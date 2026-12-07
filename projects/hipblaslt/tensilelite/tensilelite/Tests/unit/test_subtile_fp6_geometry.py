@@ -26,10 +26,8 @@ def test_fp6_lds_footprint_matches_fp8():
     assert AB_B6.gr.loadWidth == AB_B8.gr.loadWidth == 16
 
 
-def test_fp6_global_payload_is_twelve_bytes_per_slot():
+def test_fp6_global_bytes_per_element():
     assert AB_B6.globalBpe == 0.75
-    assert AB_B6.gr.payloadBytes() == 12
-    assert AB_B6.gr.ldsHoleBytes() == 4
 
 
 def test_fp6_operand_is_six_vgprs():
@@ -37,10 +35,8 @@ def test_fp6_operand_is_six_vgprs():
 
 
 @pytest.mark.parametrize("geom", [AB_B4, AB_B8])
-def test_other_types_have_no_hole(geom):
+def test_other_types_share_global_and_lds_bpe(geom):
     assert geom.globalBpe == geom.bpe
-    assert geom.gr.payloadBytes() == geom.gr.loadWidth
-    assert geom.gr.ldsHoleBytes() == 0
 
 
 def test_fp6_is_registered():

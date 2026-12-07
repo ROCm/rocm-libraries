@@ -662,14 +662,9 @@ class TileInfo:
     # that sizes or addresses LDS uses bpe.  They differ only for fp6.
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
-    self.grPayloadBytes = 0
-    self.ldsHoleBytes = 0
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
-      # c0c1 planes are read with whole 16 B loads, so nothing is left unwritten.
-      self.grPayloadBytes = geometry.gr.loadWidth if self.isC0C1 else geometry.gr.payloadBytes()
-      self.ldsHoleBytes = 0 if self.isC0C1 else geometry.gr.ldsHoleBytes()
       if self.depthU is not None:
         self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
     elif isinstance(geometry, MXScaleTilePair):

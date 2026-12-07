@@ -19,7 +19,6 @@ from rocisa.code import Module
 from rocisa.container import DSModifiers, EXEC, vgpr, sgpr
 from rocisa.enum import RegisterType
 from rocisa.instruction import (
-    DSLoadB32,
     DSLoadB64,
     DSLoadB128,
     DSLoadB64TrB4,
@@ -413,32 +412,44 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
 def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
-  Canonical operand: a 12 B DTL load leaves each lane's 16 fp6 in a 16 B slot
-  (4 B unwritten), so a lane's 24 B operand is the two adjacent slots
-  2*lane16Group and 2*lane16Group+1 of its row; offset[i] addresses slot
-  2*lane16Group+i.
+  A tile's LDS image is two 1 KB load blocks (rows 0-7 and 8-15); lane l reads
+  row r = l % 16 and K group g = l / 16 (24 B).
 
-  c0c1 operand: a tile's 16 B-per-lane plane fills its first 8 rows in MFMA lane
-  order and its 8 B-per-lane plane starts at row 8; offset[0] = 16*lane and
-  offset[1] = 8 rows + 8*lane.
+  Canonical operand: rows are packed at 96 B, and the second block is rotated by
+  two groups, so the operand is at
+      (r / 8) * 1 KB + (r % 8) * 96 + ((g + 2 * (r / 8)) % 4) * 24
+  read as three b64 from offset[0].
+
+  c0c1 operand: the 16 B-per-lane plane fills the first block in MFMA lane order
+  and the 8 B-per-lane plane the second; offset[0] = 16*lane and
+  offset[1] = 1 KB + 8*lane.
   """
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
   subIterKBytes = tileInfoA.subIterKBytes
   wavesize = kernel["WavefrontSize"]
   mi_m = tileInfoA.mmaTileShape[0]
-  slotBytes = tileInfoA.loadWidthLR
-  tmpVgpr = writer.vgprPool.checkOut(4, tag="_lraTileAssignment_fp6_tmpVgpr")
-  lane16, slot, rowOffset, laneId = range(tmpVgpr, tmpVgpr + 4)
+  rowsPerBlock = mi_m // 2
+  blockBytes = rowsPerBlock * subIterKBytes
+  groupBytes = (tileInfoA.mmaTileShape[1] * 3 // 4) // (wavesize // mi_m)
+  groups = wavesize // mi_m
+  tmpVgpr = writer.vgprPool.checkOut(5, tag="_lraTileAssignment_fp6_tmpVgpr")
+  lane16, group, laneId, tmp, rows = range(tmpVgpr, tmpVgpr + 5)
   module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment="laneId"))
-  module.add(VAndB32(dst=vgpr(lane16), src0=vgpr("Serial"), src1=mi_m-1, comment="lane16 = laneId % 16"))
-  module.add(VLShiftRightB32(dst=vgpr(slot), shiftHex=hex(mi_m.bit_length()-1), src=vgpr(laneId), comment="lane16Group = laneId // 16"))
-  module.add(VLShiftLeftB32(dst=vgpr(slot), shiftHex=hex((2*slotBytes).bit_length()-1), src=vgpr(slot),
-             comment=f"first slot byte = lane16Group * 2 * {slotBytes}"))
-  module.add(VLShiftLeftB32(dst=vgpr(rowOffset), shiftHex=hex(subIterKBytes.bit_length()-1), src=vgpr(lane16),
-             comment=f"rowOffset = lane16 * {subIterKBytes}"))
-  module.add(VAddU32(dst=vgpr(slot), src0=vgpr(slot), src1=vgpr(rowOffset), comment="row + first slot"))
-  c1Base = (mi_m // 2) * subIterKBytes
+  module.add(VAndB32(dst=vgpr(lane16), src0=vgpr("Serial"), src1=mi_m-1, comment="row = laneId % 16"))
+  module.add(VLShiftRightB32(dst=vgpr(group), shiftHex=hex(mi_m.bit_length()-1), src=vgpr(laneId), comment="K group = laneId // 16"))
+  # Canonical base: block * 1 KB + (row % 8) * 96 + rotated group * 24
+  module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(rowsPerBlock.bit_length()-1), src=vgpr(lane16), comment="block = row / 8"))
+  module.add(VLShiftLeftB32(dst=vgpr(rows), shiftHex=hex(1), src=vgpr(tmp), comment="rotation = 2 * block"))
+  module.add(VAddU32(dst=vgpr(rows), src0=vgpr(group), src1=vgpr(rows), comment=""))
+  module.add(VAndB32(dst=vgpr(rows), src0=groups - 1, src1=vgpr(rows), comment="rotated group"))
+  module.add(VMulLOU32(dst=vgpr(rows), src0=groupBytes, src1=vgpr(rows), comment=f"* {groupBytes}"))
+  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(blockBytes.bit_length()-1), src=vgpr(tmp), comment=f"block * {blockBytes}"))
+  module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment=""))
+  module.add(VAndB32(dst=vgpr(tmp), src0=rowsPerBlock - 1, src1=vgpr(lane16), comment="row in block"))
+  module.add(VMulLOU32(dst=vgpr(tmp), src0=groupBytes, src1=vgpr(tmp), comment=""))
+  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
+  module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
     off0, off1 = tileInfo.sharedVgprLROffset
     if tileInfo.isC0C1:
@@ -446,12 +457,11 @@ def _lraTileAssignment_fp6(writer, kernel, module):
                  comment=f"{tileInfo.tc}: c0 = 16 * lane"))
       module.add(VLShiftLeftB32(dst=vgpr(off1), shiftHex=hex(3), src=vgpr(laneId),
                  comment=f"{tileInfo.tc}: 8 * lane"))
-      module.add(VAddU32(dst=vgpr(off1), src0=hex(c1Base), src1=vgpr(off1),
-                 comment=f"{tileInfo.tc}: c1 = row {mi_m // 2} + 8 * lane"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(blockBytes), src1=vgpr(off1),
+                 comment=f"{tileInfo.tc}: c1 = {blockBytes} + 8 * lane"))
     else:
-      for i, off in enumerate((off0, off1)):
-        module.add(VAddU32(dst=vgpr(off), src0=hex(i * slotBytes), src1=vgpr(slot),
-                   comment=f"{tileInfo.tc}: offset[{i}] = slot {i}"))
+      for off in (off0, off1):
+        module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
   for off in tileInfoB.sharedVgprLROffset:
@@ -464,9 +474,7 @@ def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
   """Read one fp6 MFMA operand (6 VGPRs).
 
   c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
-  Canonical: two 12 B-filled LDS slots.  VGPR tuples must start even, so the
-  second slot cannot be one 3-dword read; it is read as dwords.  Every address
-  is naturally aligned.
+  Canonical: the 24 B packed in its row, as three b64.
   """
   module = Module()
   slot0, slot1 = addrVgprs
@@ -476,13 +484,9 @@ def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
     module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
                          comment="%s c1" % tag))
     return module
-  module.add(DSLoadB64(dst=vgpr(dstVgpr, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset),
-                       comment="%s slot0 dw0-1" % tag))
-  module.add(DSLoadB32(dst=vgpr(dstVgpr + 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 8),
-                       comment="%s slot0 dw2" % tag))
-  for dw in range(3):
-    module.add(DSLoadB32(dst=vgpr(dstVgpr + 3 + dw), src=vgpr(slot1), ds=DSModifiers(offset=offset + 4 * dw),
-                         comment="%s slot1 dw%u" % (tag, dw)))
+  for dw in range(0, 6, 2):
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),
+                         comment="%s dw%u-%u" % (tag, dw, dw + 1)))
   return module
 
 

@@ -29,7 +29,7 @@ def _tile(firstVgpr, numRegs):
 
 
 def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
-              subtileSize=64, gridX=2, numTiles=8, ldsHoleBytes=0, isC0C1=False):
+              subtileSize=64, gridX=2, numTiles=8, isFp6=False, isC0C1=False):
     """A tile geometry with ``subtileShapeK`` K slices per subtile.
 
     Tile i lives at VGPR 100 + 10*i so each read's destination identifies the
@@ -37,9 +37,8 @@ def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
     """
     return SimpleNamespace(
         tc=tc,
-        isFp6=bool(ldsHoleBytes) or isC0C1,
+        isFp6=isFp6 or isC0C1,
         isC0C1=isC0C1,
-        ldsHoleBytes=ldsHoleBytes,
         loadWidthLR=16,                     # 16 bytes -> 4 VGPRs per ds_read
         subtileSize=subtileSize,
         globalSubtileGrid=[gridX, 1],
@@ -97,24 +96,16 @@ class TestEmitSubtileDsRead:
         module = emitSubtileDsRead(None, {}, _tileInfo(tc='B', subtileShapeK=1), [1, 2])
         assert 'SubtileB[1, 2] subIterK=0 read=0' in str(module.flatitems()[0])
 
-    def test_fp6_reads_two_slots_into_six_vgprs(self):
-        """fp6 holds 12 B in each of two 16 B slots.  The first slot fills
-        dwords 0-2 (b64 + b32), the second dwords 3-5 (three b32, since a
-        3-dword tuple cannot start on an odd VGPR); each slot has its own
-        address register and both share the subtile offset."""
-        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, ldsHoleBytes=4)
-        readRe = re.compile(r'(ds_read_b\d+) v\[?(\d+)(?::\d+)?\]?, v(\d+) offset:(\d+)')
+    def test_fp6_reads_packed_row_as_three_b64(self):
+        """A canonical fp6 operand is 24 contiguous bytes of its packed LDS row:
+        three b64 from one address register, at the subtile offset + 0/8/16."""
+        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, isFp6=True)
+        readRe = re.compile(r'(ds_read_b\d+) v\[(\d+):\d+\], v(\d+) offset:(\d+)')
         got = [readRe.match(str(i)).groups()
                for i in emitSubtileDsRead(None, {}, info, [1, 0]).flatitems()]
         expected = []
         for dst, addr in ((100, 200), (110, 202)):
-            expected += [
-                ('ds_read_b64', dst,     addr,     2048),
-                ('ds_read_b32', dst + 2, addr,     2056),
-                ('ds_read_b32', dst + 3, addr + 1, 2048),
-                ('ds_read_b32', dst + 4, addr + 1, 2052),
-                ('ds_read_b32', dst + 5, addr + 1, 2056),
-            ]
+            expected += [('ds_read_b64', dst + 2 * i, addr, 2048 + 8 * i) for i in range(3)]
         assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
     def test_fp6_c0c1_reads_both_planes(self):

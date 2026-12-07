@@ -26,7 +26,7 @@ from rocisa.code import Module
 from rocisa.container import DPPModifiers, EXEC, MUBUFModifiers, VCC, vgpr, sgpr, mgpr
 from rocisa.enum import RegisterType
 from rocisa.instruction import (
-    BufferLoadB96, BufferLoadB128,
+    BufferLoadB128,
     SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
     SNop, SOrB32, SSubI32, SSubU32, SXorB32,
     SCBranchSCC1, SCmpEQU32, SCmpLeU32, SCSelectB32, SEndpgm,
@@ -295,16 +295,6 @@ def _deallocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
     ti.localSubtilesRegister = []
 
 
-def _dtlBufferLoad(ti, **kwargs):
-  """Direct-to-LDS buffer_load moving this operand's per-lane payload.
-
-  A 12 B load still occupies a 16 B LDS slot per lane on gfx950.
-  """
-  if ti.grPayloadBytes == 12:
-    return BufferLoadB96(dst=None, **kwargs)
-  return BufferLoadB128(dst=None, **kwargs)
-
-
 def _globalKBytes(ti, sId1):
   """Global byte offset of K-subtile sId1 along a row."""
   return sId1 * int(ti.mmaTileShape[1] * ti.subtileShape[1] * ti.globalBpe)
@@ -377,7 +367,7 @@ def _emitGR_TLU0(tag, tile, ti, writer, kernel):
         use_sgpr = rl.is_sgpr if len(rl) > 0 else True
         soffset = rl.ref(0) if len(rl) > 0 and use_sgpr else 0
         voff = tile.sharedVgprGROffset[gr_idx] if use_sgpr or len(rl) == 0 else rl.indices[gr_idx]
-        module.add(_dtlBufferLoad(legacyTi, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
+        module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
                    soffset=soffset, mubuf=mubuf, comment=f"GR{gr_idx} [{i},{j}]"))
 
   return module
@@ -677,17 +667,8 @@ def _grComputeOffset_legacy(module, writer, tileInfo, colId, rowId, output):
   tmpVgpr = writer.vgprPool.checkOut(2, tag="_grComputeOffset_legacy_tmpVgpr")
   colBytes = tmpVgpr + 1
   loadWidth = tileInfo.loadWidthGR
-  if tileInfo.ldsHoleBytes:
-    # fp6: a slot holds 16 elements but only 12 B of them are in global memory.
-    module.add(VMulLOU32(dst=vgpr(colBytes), src0=tileInfo.grPayloadBytes, src1=vgpr(colId),
-                         comment="col_id * %u B payload" % tileInfo.grPayloadBytes))
-  else:
-    module.add(VLShiftLeftB32(dst=vgpr(colBytes), shiftHex=hex(loadWidth.bit_length()-1), src=vgpr(colId), comment="scale col_id by load_width"))
-  if tileInfo.ldsHoleBytes:
-    strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
-    module.add(VMulLOU32(dst=vgpr(tmpVgpr), src0=sgpr(strideRef), src1=vgpr(rowId), comment="%s: rowId * stride"%tc))
-    _emitFp6GlobalBytes(module, tmpVgpr, tmpVgpr, "%s: rowId*stride" % tc)
-  elif tileInfo.isPreShuffled:
+  module.add(VLShiftLeftB32(dst=vgpr(colBytes), shiftHex=hex(loadWidth.bit_length()-1), src=vgpr(colId), comment="scale col_id by load_width"))
+  if tileInfo.isPreShuffled:
     # The GR enumeration covers one K-subtile at a time, so a row step is that
     # subtile's K-extent, not the whole DepthU window.  They are equal only when
     # localSubtileGrid[1] == 1.
@@ -758,7 +739,7 @@ def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffse
     module.add(VAddU32(dst=vgpr(rowOffset), src0=offset, src1=vgpr(rowOffset), comment="%s: advance row for GR offset %u"%(tileInfo.tc, i)))
     rotatedcolId = writer.vgprPool.checkOut(1, tag="_grComputeAllOffsets_legacy_rotatedcolId")
     loadWidth = tileInfo.loadWidthGR
-    if tileInfo.loadRatioGR == 0.5 and not tileInfo.isPreShuffled and not tileInfo.ldsHoleBytes:
+    if tileInfo.loadRatioGR == 0.5 and not tileInfo.isPreShuffled:
       if tileInfo.bpe == 1:  # FP8: intra-block K_group +2 rotation, preserving block bit
         tmpBlock = writer.vgprPool.checkOut(1, tag="_grComputeAllOffsets_legacy_tmpBlock")
         module.add(VAndB32(dst=vgpr(tmpBlock), src0=vgpr(colId), src1=hex(4), comment="%s: block_bit = colId & 4"%tileInfo.tc))
@@ -856,6 +837,68 @@ def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowId, rowOf
 
   writer.vgprPool.checkIn(v)
   writer.sgprPool.checkIn(sTmp)
+
+
+def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset):
+  """Per-lane GR offsets of a canonical (K-contiguous) fp6 operand.
+
+  An MFMA tile's 128 K of a row is 96 B: 6 chunks of 16 B.  A 64-lane DTL load
+  fills one 1 KB block of the LDS image; lanes 0-47 load rows 0-7 of it as
+  packed 96 B rows (lane = 6 * row + slot), and lanes 48-63 re-read lanes 0-15's
+  bytes into the block's unread 256 B tail.  The second block of a tile (rows
+  8-15) is rotated by 48 B, slot s holding chunk (s + 3) % 6, so a lane's 24 B
+  operand stays contiguous and the reads of rows r and r + 8 land on different
+  banks.
+
+  One VGPR per load; subtile rows step by a whole number of tiles through the
+  shared soffset, so they keep the rotation.
+  """
+  tc = tileInfo.tc
+  strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
+  rowsPerTile = int(tileInfo.mmaTileShape[0])
+  rowsPerLoad = rowsPerTile // 2
+  chunkBytes = tileInfo.loadWidthGR
+  rowBytes = int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1] * tileInfo.globalBpe)
+  chunksPerRow = rowBytes // chunkBytes
+  assert chunksPerRow == 6 and rowsPerLoad * chunksPerRow == 48 and kernel["WavefrontSize"] == 64
+  loadRows = int(math.ceil(rowsPerTile * tileInfo.loadRatioGR))
+  rowStep = int(math.ceil(tileInfo.numGRPerSubtile * tileInfo.loadRatioGR * rowsPerTile))
+  assert rowStep % rowsPerTile == 0, "fp6 subtile rows must step whole tiles to keep the rotation"
+
+  v = writer.vgprPool.checkOut(4, tag="_grComputeOffsetsFp6Rows_v")
+  row, col, cur, tmp = range(v, v + 4)
+  module.addComment0("%s: fp6 packed-row GR offsets" % tc)
+  # lane % 48: lanes 48-63 are the top quarter (lane / 16 == 3)
+  module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(4), src=vgpr(laneId), comment="%s: lane / 16" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(cur), shiftHex=hex(1), src=vgpr(tmp), comment=""))
+  module.add(VAndB32(dst=vgpr(tmp), src0=vgpr(tmp), src1=vgpr(cur), comment="%s: lane >= 48" % tc))
+  module.add(VMulLOU32(dst=vgpr(tmp), src0=48, src1=vgpr(tmp), comment=""))
+  module.add(VSubU32(dst=vgpr(col), src0=vgpr(laneId), src1=vgpr(tmp), comment="%s: lane %% 48" % tc))
+  # row = lane / 6 (exact as (lane * 43) >> 8 below 64), slot = lane - 6 * row
+  module.add(VMulLOU32(dst=vgpr(row), src0=43, src1=vgpr(col), comment=""))
+  module.add(VLShiftRightB32(dst=vgpr(row), shiftHex=hex(8), src=vgpr(row), comment="%s: row in block = lane / 6" % tc))
+  module.add(VMulLOU32(dst=vgpr(tmp), src0=chunksPerRow, src1=vgpr(row), comment=""))
+  module.add(VSubU32(dst=vgpr(col), src0=vgpr(col), src1=vgpr(tmp), comment="%s: LDS slot in row" % tc))
+  module.add(VAddU32(dst=vgpr(row), src0=vgpr(rowOffset), src1=vgpr(row), comment="%s: row" % tc))
+
+  for i in range(tileInfo.numGRPerSubtile):
+    out = tileInfo.sharedVgprGROffset[i]
+    module.add(VAddU32(dst=vgpr(cur), src0=i * loadRows, src1=vgpr(row), comment="%s: row of load %u" % (tc, i)))
+    # chunk = (slot + 3 * (row / 8 % 2)) % 6; the sum is at most 8, and >= 6 iff (sum + 2) >> 3
+    module.add(VBfeU32(dst=vgpr(tmp), src0=vgpr(cur), src1=rowsPerLoad.bit_length() - 1, src2=1,
+                       comment="%s: second block of the tile" % tc))
+    module.add(VMulLOU32(dst=vgpr(tmp), src0=chunksPerRow // 2, src1=vgpr(tmp), comment="%s: rotation" % tc))
+    module.add(VAddU32(dst=vgpr(tmp), src0=vgpr(col), src1=vgpr(tmp), comment=""))
+    module.add(VAddU32(dst=vgpr(out), src0=2, src1=vgpr(tmp), comment=""))
+    module.add(VLShiftRightB32(dst=vgpr(out), shiftHex=hex(3), src=vgpr(out), comment="%s: wrapped" % tc))
+    module.add(VMulLOU32(dst=vgpr(out), src0=chunksPerRow, src1=vgpr(out), comment=""))
+    module.add(VSubU32(dst=vgpr(tmp), src0=vgpr(tmp), src1=vgpr(out), comment="%s: chunk" % tc))
+    module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(chunkBytes.bit_length() - 1), src=vgpr(tmp),
+                              comment="%s: chunk * %u" % (tc, chunkBytes)))
+    module.add(VMulLOU32(dst=vgpr(out), src0=sgpr(strideRef), src1=vgpr(cur), comment="%s: row * stride" % tc))
+    _emitFp6GlobalBytes(module, out, out, "%s: row*stride" % tc)
+    module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: GR offset" % tc))
+  writer.vgprPool.checkIn(v)
 
 
 def _grSwizzleColIds(module, writer, pairs, blockSize, numRowsPerLDSBanks,
@@ -990,7 +1033,7 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   module.add(VAndB32(dst=vgpr(colIdA), src0=vgpr("Serial"), src1=(blockSize-1), comment="get col_id in wave for %uB load"%loadWidth))
   # A pre-shuffled tensor already carries the host's layout, and fp6 keeps the
   # identity layout its LR assumes, so neither is swizzled.
-  skipsSwizzle = lambda t: t.isPreShuffled or t.ldsHoleBytes
+  skipsSwizzle = lambda t: t.isPreShuffled or t.isFp6
   # The swizzle derives colIdB from colIdA, so only seed it separately when one
   # of the two skips the swizzle.
   if skipsSwizzle(tileInfoA) or skipsSwizzle(tileInfoB):
@@ -1006,6 +1049,9 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   for tile, colId, rowOff in ((tileInfoA, colIdA, rowOffsetA), (tileInfoB, colIdB, rowOffsetB)):
     if tile.isC0C1:
       _grComputeOffsetsC0C1(module, writer, kernel, tile, laneId, rowId, rowOff)
+      continue
+    if tile.isFp6:
+      _grComputeOffsetsFp6Rows(module, writer, kernel, tile, laneId, rowOff)
       continue
     _grComputeAllOffsets_legacy(module, writer, tile, colId, rowId, rowOff)
     if tile.isPreShuffled:
@@ -1773,7 +1819,7 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     else:
       mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
       loadComment = "%s%s tile=%u K=%u i=%u" % (tc, mt_s, sId0, sId1, i)
-    module.add(_dtlBufferLoad(tileInfo, vaddr=vgpr(voff), saddr=sgpr("Srd%s"%tc, 4), soffset=soffset, mubuf=mubuf, comment=loadComment))
+    module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr("Srd%s"%tc, 4), soffset=soffset, mubuf=mubuf, comment=loadComment))
 
   if kWindowSoffset is not None:
     writer.sgprPool.checkIn(kWindowSoffset)

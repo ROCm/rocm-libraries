@@ -245,8 +245,8 @@ class ABInputGeometry(TileGeometry):
   bpe: float                          # LDS bytes per element (e.g. 2 for bf16, 0.5 for fp4)
   tlu: bool = False                   # True = column-major (contiguous along M); False = row-major (contiguous along K)
   # Global-memory bytes per element; 0 means the same as bpe.  fp6 packs 0.75 B
-  # per element globally, but a 12 B direct-to-LDS load lands in a 16 B LDS slot,
-  # so its LDS image has the fp8 footprint (bpe=1).
+  # per element globally but keeps the fp8 LDS footprint (bpe=1): a 64-lane
+  # 16 B load fills 8 rows of 96 B, leaving each 1 KB load block a 256 B tail.
   globalBpe: float = 0
   supportedTypes: Tuple[str, ...] = ()                                     # dtype names this geometry supports
   loadShape: LoadShape = field(default_factory=lambda: LoadShape(m=1, k=1)) # elements loaded per lane (m, k)
@@ -265,14 +265,6 @@ class ABInputGeometry(TileGeometry):
     object.__setattr__(self, 'mmaTileRegCount', float(self.mmaLayout.vgprs))
     if not self.globalBpe:
       object.__setattr__(self, 'globalBpe', self.bpe)
-
-  def payloadBytes(self) -> int:
-    """Bytes a lane's load actually moves; loadWidth is its LDS slot size."""
-    return int(self.loadWidth * self.globalBpe / self.bpe)
-
-  def ldsHoleBytes(self) -> int:
-    """Unwritten bytes at the end of every LDS slot (4 for fp6, else 0)."""
-    return self.loadWidth - self.payloadBytes()
 
   # --- MMA tile grid queries (no subtile shape dependency) ---
 
