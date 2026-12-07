@@ -284,8 +284,8 @@ struct SearchAccount
     int64_t recoveredByDraws = 0;
     int64_t foundNothing = 0;
 
-    /// Counts one first search, whose stats are @p stats. Names every field, as operator==
-    /// does.
+    /// Counts one first search, whose stats are @p stats. Names every per-search field, as
+    /// operator== does; pooledShapes is set once for the whole exploration.
     void add(const FeasibleSetStats& stats)
     {
         ++searched;
@@ -310,10 +310,10 @@ struct SearchAccount
 
     bool operator==(const SearchAccount& other) const
     {
-        return searched == other.searched && seedChecks == other.seedChecks
-               && seedsAccepted == other.seedsAccepted && drawChecks == other.drawChecks
-               && drawsAccepted == other.drawsAccepted && walkChecks == other.walkChecks
-               && noSeedAccepted == other.noSeedAccepted
+        return searched == other.searched && pooledShapes == other.pooledShapes
+               && seedChecks == other.seedChecks && seedsAccepted == other.seedsAccepted
+               && drawChecks == other.drawChecks && drawsAccepted == other.drawsAccepted
+               && walkChecks == other.walkChecks && noSeedAccepted == other.noSeedAccepted
                && recoveredByDraws == other.recoveredByDraws && foundNothing == other.foundNothing;
     }
     bool operator!=(const SearchAccount& other) const
