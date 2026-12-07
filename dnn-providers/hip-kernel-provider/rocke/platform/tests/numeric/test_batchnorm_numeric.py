@@ -382,32 +382,41 @@ def test_dynamic_forward(arch, dtype, mode, variant, out, offset):
             case.check()
 
 
-# (block_size, vec, reg_chunks, fast_reduce) of the register-cached training forward
+# (block_size, vec, reg_chunks, fast_reduce, ragged) of the register-cached training forward
 _CACHED_TRAIN_VARIANTS = (
-    (256, 4, 2, False),
-    (256, 8, 2, True),
-    (512, 1, 3, True),
-    (128, 2, 4, False),
+    (256, 4, 2, False, False),
+    (256, 8, 2, True, False),
+    (512, 1, 3, True, False),
+    (128, 2, 4, False, False),
+    (256, 4, 2, True, True),
+    (128, 8, 2, False, True),
 )
-_CACHED_TRAIN_SHAPES = ((4, 8, 8, 8), (2, 3, 4, 6), (16, 4, 14, 14), (3, 5, 5, 5))
+_CACHED_TRAIN_SHAPES = (
+    (4, 8, 8, 8),
+    (2, 3, 4, 6),
+    (16, 4, 14, 14),
+    (3, 5, 5, 5),
+    (2, 3, 7, 7),
+    (3, 2, 3, 3),
+)
 
 
 @OFFSETS
 @OUTS
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
-    "variant", _CACHED_TRAIN_VARIANTS, ids=lambda v: "b%d_v%d_k%d_fr%d" % v
+    "variant", _CACHED_TRAIN_VARIANTS, ids=lambda v: "b%d_v%d_k%d_fr%d_rg%d" % v
 )
 def test_training_cached(arch, dtype, variant, out, offset):
     """Register-cached single-pass training forward: the channel is read once, the
     statistics come from one reduction round, ``Y`` is written from the registers."""
     _skip_unmixable(dtype, out)
     _skip_offset(dtype, offset)
-    bs, vec, k, fr = variant
+    bs, vec, k, fr, rg = variant
     spec = bn.BatchNorm2DSpec(
         n=1, c=1, h=1, w=1, block_size=bs, vec=vec, dtype=dtype, training=True,
         out_dtype=out or "", fast_reduce=fr, wave_size=_wave(arch), dynamic=True,
-        reg_chunks=k,
+        reg_chunks=k, ragged=rg,
     )  # fmt: skip
     ok, why = bn.is_valid_spec(spec, arch)
     if not ok:
@@ -748,6 +757,55 @@ def test_backward_cached_with_saved_stats(arch, dtype, variant, out):
             continue
         case = _Bwd(shape, dtype, out=out)
         _launch(launcher, case.values(), bn.batchnorm2d_bwd_grid(case.c, spec), bs)
+        case.check()
+        ran = True
+    if not ran:
+        pytest.skip("no test shape fits the register cache")
+
+
+# (block, vec, fast_reduce, reg_chunks) of the ragged register-cached backward: H*W need not be
+# a multiple of vec (an end-aligned last chunk per row, overlapped lanes masked out of the sums)
+_RAGGED_BWD_VARIANTS = (
+    (256, 4, False, 4),
+    (128, 8, True, 2),
+    (256, 2, True, 8),
+)
+_RAGGED_BWD_SHAPES = ((4, 8, 3, 5), (3, 8, 5, 5), (2, 3, 7, 7), (4, 5, 9, 9))
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@OUTS
+@OFFSETS
+@pytest.mark.parametrize("fused", (False, True), ids=("saved", "fused"))
+@pytest.mark.parametrize(
+    "variant", _RAGGED_BWD_VARIANTS, ids=lambda v: "b%d_v%d_fr%d_k%d" % v
+)
+def test_backward_cached_ragged(arch, dtype, variant, fused, out, offset):
+    _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
+    if offset and not fused:
+        pytest.skip("the offset exercises recomputed statistics (fused)")
+    bs, vec, fr, k = variant
+    spec = bn.BatchNorm2DBwdSpec(
+        block_size=bs, vec=vec, dtype=dtype, fast_reduce=fr, wave_size=_wave(arch),
+        out_dtype=out or "", recompute_stats=fused, reg_chunks=k, ragged=True,
+    )  # fmt: skip
+    ok, why = bn.is_valid_bwd_spec(spec, arch)
+    if not ok:
+        pytest.skip(why)
+    launcher = _launcher(bn.build_batchnorm2d_bwd_dynamic(spec), arch)
+    ran = False
+    for shape in _RAGGED_BWD_SHAPES:
+        if not bn.bwd_cached_admits(spec, *shape)[0]:
+            continue
+        case = _Bwd(shape, dtype, out=out, offset=offset)
+        v = case.values()
+        if fused:
+            _recompute_reference(case, EPS)
+            v = case.values()
+            del v["Mean"], v["InvStd"]
+            v["eps"] = EPS
+        _launch(launcher, v, bn.batchnorm2d_bwd_grid(case.c, spec), bs)
         case.check()
         ran = True
     if not ran:

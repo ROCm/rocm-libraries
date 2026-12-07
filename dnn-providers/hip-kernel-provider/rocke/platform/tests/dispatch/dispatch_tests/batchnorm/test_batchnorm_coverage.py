@@ -1256,7 +1256,7 @@ class TestTrainCached(unittest.TestCase):
 
     def test_names_are_unique_and_do_not_collide_with_the_loop_kernels(self):
         cached = dsp.dynamic_batchnorm_train_cached_candidates()
-        self.assertEqual(len(cached), 36)  # shipped subset of the geometries
+        self.assertEqual(len(cached), 40)  # shipped subset of the geometries
         names = [c.name for c in cached]
         self.assertEqual(len(names), len(set(names)))
         loop = {c.name for c in dsp.dynamic_batchnorm_candidates()}
@@ -1319,6 +1319,62 @@ class TestTrainCached(unittest.TestCase):
         self.assertFalse(cand.admits(self._req(training=False))[0])
         self.assertFalse(cand.admits(self._req(backward=True))[0])
 
+    def test_ragged_admits_an_hw_that_is_not_a_multiple_of_vec(self):
+        S = bn.BatchNorm2DSpec
+        base = S(n=1, c=1, h=1, w=1, block_size=512, vec=8, dynamic=True, reg_chunks=4)
+        rg = dataclasses.replace(base, ragged=True)
+        self.assertTrue(bn.is_valid_spec(rg, ARCH)[0])
+        self.assertNotEqual(base.kernel_name(), rg.kernel_name())
+        # ragged is a cached-kernel option and needs a vector width
+        self.assertFalse(
+            bn.is_valid_spec(dataclasses.replace(rg, reg_chunks=0), ARCH)[0]
+        )
+        self.assertFalse(bn.train_cached_admits(base, 16, 64, 17, 17)[0])  # 289 % 8
+        # 16 * ceil(289 / 8) = 592 chunks <= 4 * 512
+        self.assertTrue(bn.train_cached_admits(rg, 16, 64, 17, 17)[0])
+        self.assertFalse(bn.train_cached_admits(rg, 64, 64, 17, 17)[0])  # no fit
+        self.assertFalse(bn.train_cached_admits(rg, 16, 64, 1, 7)[0])  # H*W < vec
+        self.assertFalse(
+            bn.train_cached_admits(dataclasses.replace(rg, vec=1), 16, 64, 17, 17)[0]
+        )
+        # exact multiples are served by both forms and need the same number of chunks
+        self.assertTrue(bn.train_cached_admits(rg, 16, 64, 28, 28)[0])
+        shipped = [
+            c
+            for c in dsp.dynamic_batchnorm_train_cached_candidates()
+            if "_rg" in c.spec_id
+        ]
+        self.assertTrue(shipped)
+        for c in shipped:
+            self.assertFalse(c.admits(self._req(16, 64, 1, 1))[0], c.name)
+            self.assertTrue(
+                any(
+                    r.admits(self._req(n, 64, 17, 17))[0]
+                    for r in shipped
+                    for n in (1, 2, 4, 8, 16)
+                )
+            )
+
+    def test_ragged_kernels_build_for_every_dtype(self):
+        loop = bn.build_batchnorm2d(
+            bn.BatchNorm2DSpec(n=1, c=1, h=1, w=1, block_size=256, vec=4, dynamic=True)
+        )
+        for dtype in ("f16", "bf16", "f32"):
+            for out in ("", "f32"):
+                if dtype == "f32" and out:
+                    continue
+                for vec in (2, 4) if dtype == "f32" else (2, 4, 8):
+                    spec = bn.BatchNorm2DSpec(
+                        n=1, c=1, h=1, w=1, block_size=256, vec=vec, dtype=dtype,
+                        out_dtype=out, fast_reduce=True, dynamic=True,
+                        reg_chunks=2, ragged=True,
+                    )  # fmt: skip
+                    k = bn.build_batchnorm2d(spec)
+                    verify_or_raise(k)
+                    self.assertEqual(
+                        [p.name for p in k.params], [p.name for p in loop.params]
+                    )
+
     def test_kernel_arguments_match_the_dynamic_training_kernel(self):
         loop = bn.build_batchnorm2d(
             bn.BatchNorm2DSpec(n=1, c=1, h=1, w=1, block_size=256, vec=4, dynamic=True)
@@ -1345,6 +1401,57 @@ class TestTrainCached(unittest.TestCase):
                                 dataclasses.replace(spec, reg_chunks=0)
                             ),
                         )
+
+
+class TestRaggedBackward(unittest.TestCase):
+    """Register-cached backward for an ``H*W`` that is not a multiple of ``vec``."""
+
+    def _req(self, n=16, c=40, h=35, w=35, saved=True):
+        return _req(n, c, h, w, backward=True, saved=saved, dtype="fp16")
+
+    def test_validity_and_admission(self):
+        S = bn.BatchNorm2DBwdSpec
+        base = S(block_size=512, vec=8, reg_chunks=4)
+        rg = dataclasses.replace(base, ragged=True)
+        self.assertTrue(bn.is_valid_bwd_spec(rg, ARCH)[0])
+        self.assertNotEqual(base.kernel_name(), rg.kernel_name())
+        self.assertFalse(
+            bn.is_valid_bwd_spec(S(block_size=512, vec=8, ragged=True), ARCH)[0]
+        )
+        self.assertFalse(bn.bwd_cached_admits(base, 8, 40, 35, 35)[0])  # 1225 % 8
+        # 8 * ceil(1225 / 8) = 1232 chunks <= 4 * 512
+        self.assertTrue(bn.bwd_cached_admits(rg, 8, 40, 35, 35)[0])
+        self.assertFalse(bn.bwd_cached_admits(rg, 16, 40, 35, 35)[0])  # no fit
+        self.assertFalse(bn.bwd_cached_admits(rg, 8, 40, 1, 7)[0])  # H*W < vec
+        self.assertFalse(
+            bn.bwd_cached_admits(dataclasses.replace(rg, vec=1), 8, 40, 35, 35)[0]
+        )
+
+    def test_candidates_are_unique_and_admit_the_odd_shape(self):
+        # the fused-statistics form ships a subset, the saved-statistics form ships none
+        self.assertEqual(len(dsp.dynamic_batchnorm_bwd_ragged_candidates(True)), 5)
+        self.assertEqual(dsp.dynamic_batchnorm_bwd_ragged_candidates(False), ())
+        for rs in (False, True):
+            cands = dsp.dynamic_batchnorm_bwd_ragged_candidates(rs, all_geometries=True)
+            names = [c.name for c in cands]
+            self.assertEqual(len(names), len(set(names)))
+            self.assertTrue(all("_rg" in c.spec_id for c in cands))
+            req = self._req(4, 40, 35, 35, saved=not rs)
+            self.assertTrue(any(c.admits(req)[0] for c in cands))
+        shipped = dsp.dynamic_batchnorm_bwd_ragged_candidates(True)
+        self.assertTrue(
+            any(c.admits(self._req(16, 512, 25, 25, saved=False))[0] for c in shipped)
+        )
+
+    def test_kernels_build_for_every_dtype_and_form(self):
+        for dtype in ("f16", "bf16", "f32"):
+            for rs in (False, True):
+                for vec in (2, 4):
+                    spec = bn.BatchNorm2DBwdSpec(
+                        dtype=dtype, vec=vec, block_size=256, fast_reduce=True,
+                        recompute_stats=rs, reg_chunks=2, ragged=True,
+                    )  # fmt: skip
+                    verify_or_raise(bn.build_batchnorm2d_bwd_dynamic(spec))
 
 
 class TestShippedKernelsBuild(unittest.TestCase):
