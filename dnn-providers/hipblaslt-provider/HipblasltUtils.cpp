@@ -237,4 +237,25 @@ bool isTypeMxOcp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType)
            || dataType == hipdnn_flatbuffers_sdk::data_objects::DataType::FP4_E2M1;
 }
 
+void logApplicabilityFailure(const char* planBuilder, const std::exception& failure)
+{
+    const auto* pluginFailure
+        = dynamic_cast<const hipdnn_plugin_sdk::HipdnnPluginException*>(&failure);
+    if(pluginFailure != nullptr
+       && (pluginFailure->getStatus() == HIPDNN_PLUGIN_STATUS_BAD_PARAM
+           || pluginFailure->getStatus() == HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE))
+    {
+        HIPDNN_PLUGIN_LOG_INFO(failure.what());
+        return;
+    }
+
+    const std::string status
+        = pluginFailure != nullptr
+              ? " (plugin status " + std::to_string(pluginFailure->getStatus()) + ")"
+              : std::string();
+    HIPDNN_PLUGIN_LOG_ERROR(planBuilder << " isApplicable failed with an error, so the graph is "
+                                           "reported as not applicable"
+                                        << status << ": " << failure.what());
+}
+
 } // namespace hipblaslt_plugin::hipblaslt_utils

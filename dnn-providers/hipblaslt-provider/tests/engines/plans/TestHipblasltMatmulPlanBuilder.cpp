@@ -1,8 +1,10 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <algorithm>
 #include <array>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -270,6 +272,47 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesLeakyRelu)
 
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, graph));
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Leaky relu"))
+        << recorder.getRecordedLogsAsString();
+    // A decline is quiet: it is an info record, never an error.
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, ""))
+        << recorder.getRecordedLogsAsString();
+}
+
+// A check that fails for a reason other than "this graph is not served" still makes
+// isApplicable() return false, but the cause must be logged at error so it can be told
+// apart from a decline.
+TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableLogsTensorMissingFromMapAsError)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+        createMatmulBiasGraph(false, PointwiseMode::UNSET), [](auto& graph) {
+            graph.tensors.erase(
+                std::remove_if(graph.tensors.begin(),
+                               graph.tensors.end(),
+                               [](const auto& tensor) { return tensor->name == "B"; }),
+                graph.tensors.end());
+        });
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_handle, graph));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Failed to find tensor with UID"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Failed to find tensor with UID"))
+        << recorder.getRecordedLogsAsString();
+}
+
+TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableLogsStandardExceptionAsError)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const MockGraph mockGraph;
+    EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(1));
+    EXPECT_CALL(mockGraph, getNodeWrapper(::testing::_))
+        .WillOnce(::testing::Throw(std::invalid_argument("null strides")));
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_handle, mockGraph));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "null strides"))
         << recorder.getRecordedLogsAsString();
 }
 
@@ -1587,4 +1630,48 @@ TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlan)
         EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
         EXPECT_TRUE(ctx.hasValidPlan());
     }
+}
+
+// A hipBLASLt failure while building the plan is an error, not a graph the provider
+// declines: it must be logged at error. Destroying the handle makes the heuristic
+// report HIPBLAS_STATUS_NOT_INITIALIZED for an otherwise servable graph.
+TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableLogsHipblasltFailureAsError)
+{
+    hipdnn_plugin_sdk::logging::initializeCallbackLogging(
+        "hipblaslt_plugin_tests", hipdnn_test_sdk::utilities::initializeTestLogRecordingShared());
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    ASSERT_EQ(hipblasLtDestroy(_handle.hipblasltHandle), HIPBLAS_STATUS_SUCCESS);
+    _handle.hipblasltHandle = nullptr;
+    const auto builder = createMatmulBiasGraph(false, PointwiseMode::UNSET);
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_handle, graph));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "HIPBLAS_STATUS_NOT_INITIALIZED"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "HIPBLAS_STATUS_NOT_INITIALIZED"))
+        << recorder.getRecordedLogsAsString();
+}
+
+// hipBLASLt answering the heuristic with no algorithm is how it says it cannot serve a
+// graph. That is a decline: it stays quiet (info, no error) and does not look like the
+// internal errors above.
+TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableDeclinesQuietlyWhenHipblasltFindsNoAlgorithm)
+{
+    hipdnn_plugin_sdk::logging::initializeCallbackLogging(
+        "hipblaslt_plugin_tests", hipdnn_test_sdk::utilities::initializeTestLogRecordingShared());
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    // A zero-row A and C: the heuristic returns no algorithm for it.
+    const auto builder = createValidMatmulGraph({0, 8}, {8, 1}, {8, 5}, {5, 1}, {0, 5}, {5, 1});
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    if(_planBuilder.isApplicable(_handle, graph))
+    {
+        GTEST_SKIP() << "this hipBLASLt build serves the zero-row graph, so it has no decline";
+    }
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "has not found algorithm"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, ""))
+        << recorder.getRecordedLogsAsString();
 }

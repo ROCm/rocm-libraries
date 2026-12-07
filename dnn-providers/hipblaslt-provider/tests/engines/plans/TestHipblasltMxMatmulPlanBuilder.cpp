@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1173,6 +1174,37 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeValid)
     const auto fb = createValidMxMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
     EXPECT_NO_THROW(_builder.getWorkspaceSize(_handle, graph));
+}
+
+// A graph the provider does not serve is declined quietly, at info; a check that fails for
+// another reason is an error that only surfaces as "not applicable" and is logged at error.
+TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableLogsDeclineAtInfoNotError)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto fb = createMxGraphWithWrongVirtual(MxTensor::XA);
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+
+    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    EXPECT_GT(recorder.getRecordedLogs().size(), 0U);
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, ""))
+        << recorder.getRecordedLogsAsString();
+}
+
+TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableLogsTensorMissingFromMapAsError)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto fb = mutateGraph(createMxGraphWithWrongVirtual(MxTensor::NONE), [](auto& graph) {
+        graph.tensors.erase(
+            std::remove_if(graph.tensors.begin(),
+                           graph.tensors.end(),
+                           [](const auto& tensor) { return tensor->name == "x_a"; }),
+            graph.tensors.end());
+    });
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+
+    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Failed to find tensor with UID"))
+        << recorder.getRecordedLogsAsString();
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeThrowsOnInvalidGraph)

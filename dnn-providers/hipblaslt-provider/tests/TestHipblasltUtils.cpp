@@ -2,6 +2,10 @@
 // SPDX-License-Identifier:  MIT
 
 #include "HipblasltUtils.hpp"
+
+#include <new>
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
@@ -647,5 +651,79 @@ TEST(TestHipblasltUtils, LogOnHipblasltFailureEvaluatesItsArgumentOnce)
 
     EXPECT_EQ(calls, 1);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "HIPBLAS_STATUS_INVALID_VALUE"))
+        << recorder.getRecordedLogsAsString();
+}
+
+namespace
+{
+
+struct ApplicabilityFailureCase
+{
+    hipdnnPluginStatus_t status;
+    bool isDecline;
+};
+
+class TestHipblasltUtilsApplicabilityLogging : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        hipdnn_plugin_sdk::logging::initializeCallbackLogging(
+            "hipblaslt_plugin_tests",
+            hipdnn_test_sdk::utilities::initializeTestLogRecordingShared());
+    }
+};
+
+class TestHipblasltUtilsApplicabilityFailure
+    : public TestHipblasltUtilsApplicabilityLogging,
+      public ::testing::WithParamInterface<ApplicabilityFailureCase>
+{
+};
+
+} // namespace
+
+// A graph the provider does not serve is declined quietly; every other plugin status is
+// an error that must be distinguishable from a decline.
+TEST_P(TestHipblasltUtilsApplicabilityFailure, PluginExceptionSeverityFollowsStatus)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    logApplicabilityFailure(
+        "Test plan builder",
+        hipdnn_plugin_sdk::HipdnnPluginException(GetParam().status, "failure detail"));
+
+    EXPECT_TRUE(recorder.hasLogContaining("failure detail")) << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(recorder.hasLogContaining(HIPDNN_SEV_INFO, "failure detail"), GetParam().isDecline)
+        << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "failure detail"), !GetParam().isDecline)
+        << recorder.getRecordedLogsAsString();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Statuses,
+    TestHipblasltUtilsApplicabilityFailure,
+    ::testing::Values(ApplicabilityFailureCase{HIPDNN_PLUGIN_STATUS_BAD_PARAM, true},
+                      ApplicabilityFailureCase{HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, true},
+                      ApplicabilityFailureCase{HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, false},
+                      ApplicabilityFailureCase{HIPDNN_PLUGIN_STATUS_ALLOC_FAILED, false},
+                      ApplicabilityFailureCase{HIPDNN_PLUGIN_STATUS_NOT_INITIALIZED, false},
+                      ApplicabilityFailureCase{HIPDNN_PLUGIN_STATUS_INVALID_VALUE, false}));
+
+TEST_F(TestHipblasltUtilsApplicabilityLogging, StandardExceptionsAreErrors)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    logApplicabilityFailure("Test plan builder", std::invalid_argument("null dims"));
+    logApplicabilityFailure("Test plan builder", std::bad_alloc());
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Test plan builder"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "null dims"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "bad_alloc"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "null dims"))
         << recorder.getRecordedLogsAsString();
 }

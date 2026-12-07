@@ -168,4 +168,11 @@ bool isTypeFp6Ocp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType
 
 bool isTypeMxOcp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType);
 
+// Reports why a plan builder's isApplicable() is about to return false because a check
+// threw. A HipdnnPluginException with BAD_PARAM or NOT_APPLICABLE is the provider
+// declining a graph it does not serve and is logged at info. Anything else (any other
+// status, or a non-plugin std::exception such as bad_alloc) is an error that merely
+// surfaces as a decline, and is logged at error naming `planBuilder`.
+void logApplicabilityFailure(const char* planBuilder, const std::exception& failure);
+
 } // namespace hipblaslt_plugin::hipblaslt_utils
