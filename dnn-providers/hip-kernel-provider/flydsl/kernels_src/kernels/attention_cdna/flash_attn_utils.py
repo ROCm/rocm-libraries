@@ -686,13 +686,18 @@ def _scale_v_p(traits, v_p, scale_scalar, elem_dtype, fm_fast):
 
 def _bf16_rne_pack_v8(traits, f32_vals, elem_dtype):
     if const_expr(traits.DTYPE_STR == "bf16"):
-        return (
+        # Pairwise vector<2xf32>.to(bf16) lowers directly to v_cvt_pk_bf16_f32
+        # without extending the live range of all 8 f32 values at once.
+        pairs = [
             Vec.from_elements(
-                [fx.Float32(f32_vals[i]) for i in range_constexpr(8)], fx.Float32
+                [fx.Float32(f32_vals[j * 2]), fx.Float32(f32_vals[j * 2 + 1])],
+                fx.Float32,
             )
             .to(fx.BFloat16)
-            .ir_value()
-        )
+            .bitcast(fx.Int32)[0]
+            for j in range_constexpr(4)
+        ]
+        return Vec.from_elements(pairs, fx.Int32).bitcast(elem_dtype).ir_value()
     # fp16: truncate each f32 -> f16 (RNE) and build the v8 pack directly.
     f16_vals = []
     for i in range_constexpr(8):
@@ -7809,13 +7814,18 @@ class DualwaveFp8KernelContext:
 
     def bf16_rne_pack_v8(self, f32_vals):
         # The dtype-dispatched pack would incorrectly select FP16 for FP8 input.
-        return (
+        # Pairwise vector<2xf32>.to(bf16) keeps peak VGPR pressure within the
+        # 256-VGPR budget of dual-wave kernels.
+        pairs = [
             Vec.from_elements(
-                [fx.Float32(f32_vals[i]) for i in range_constexpr(8)], fx.Float32
+                [fx.Float32(f32_vals[j * 2]), fx.Float32(f32_vals[j * 2 + 1])],
+                fx.Float32,
             )
             .to(fx.BFloat16)
-            .ir_value()
-        )
+            .bitcast(fx.Int32)[0]
+            for j in range_constexpr(4)
+        ]
+        return Vec.from_elements(pairs, fx.Int32).bitcast(fx.BFloat16).ir_value()
 
     def buffer_load_128(self, elem_index):
         return _buffer_load_128(
