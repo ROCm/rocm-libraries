@@ -281,6 +281,7 @@ RppStatus hip_exec_color_twist_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstP
 
 // -------------------- contrast --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_contrast_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                    RpptDescPtr dstDescPtr, Rpp32f* contrastFactorTensor,
