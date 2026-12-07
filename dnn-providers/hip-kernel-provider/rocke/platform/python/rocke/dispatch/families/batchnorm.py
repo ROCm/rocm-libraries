@@ -721,10 +721,17 @@ _TRAIN_CACHED_CHUNKS = (1, 2, 3, 4, 6, 8, 12, 16)
 
 
 def _make_train_cached_candidate(
-    *, block_size: int, vec: int, reg_chunks: int, fast_reduce: bool, priority: int
+    *,
+    block_size: int,
+    vec: int,
+    reg_chunks: int,
+    fast_reduce: bool,
+    priority: int,
+    ragged: bool = False,
 ) -> KernelCandidate:
     fr_suffix = "_fr" if fast_reduce else ""
-    spec_id = f"batchnorm_dyn_b{block_size}_v{vec}_k{reg_chunks}{fr_suffix}"
+    rg_suffix = "_rg" if ragged else ""
+    spec_id = f"batchnorm_dyn_b{block_size}_v{vec}_k{reg_chunks}{rg_suffix}{fr_suffix}"
     name = f"batchnorm2d_{spec_id}"
 
     def _spec(req: BatchNormRequest) -> _bn.BatchNorm2DSpec:
@@ -742,6 +749,7 @@ def _make_train_cached_candidate(
             wave_size=ArchTarget.from_gfx(req.arch).wave_size,
             dynamic=True,
             reg_chunks=reg_chunks,
+            ragged=ragged,
         )
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -795,33 +803,37 @@ def _make_train_cached_candidate(
 # Shipped subset of the register-cached training geometries: the greedy cover of the A/B
 # sweep (every geometry x every corpus training row, cold-queued) that keeps each row within
 # 8 % (geomean 0.5 %) of its best geometry. Ids are the spec ids without the ``batchnorm_dyn_``
-# stem. Other geometries stay constructible through the specs.
+# stem (``_rg``: ragged, ``H*W`` not a multiple of ``vec``). Other geometries stay
+# constructible through the specs.
 _TRAIN_CACHED_SHIPPED = frozenset(
     (
-        "b1024_v1_k1",
         "b1024_v4_k12_fr",
         "b1024_v4_k16_fr",
-        "b1024_v4_k8",
+        "b1024_v4_k6_rg_fr",
         "b1024_v4_k8_fr",
+        "b1024_v8_k12_rg",
         "b1024_v8_k1_fr",
+        "b1024_v8_k1_rg_fr",
         "b1024_v8_k2_fr",
         "b1024_v8_k4_fr",
+        "b1024_v8_k4_rg_fr",
+        "b1024_v8_k6_rg_fr",
         "b1024_v8_k8_fr",
         "b256_v1_k1",
         "b256_v1_k1_fr",
         "b256_v1_k2_fr",
         "b256_v1_k4",
-        "b256_v1_k6_fr",
         "b256_v2_k2",
+        "b256_v2_k2_rg_fr",
         "b256_v2_k4_fr",
         "b256_v2_k8_fr",
         "b256_v4_k1_fr",
-        "b256_v4_k2_fr",
+        "b256_v4_k2_rg_fr",
         "b256_v4_k4",
-        "b256_v4_k6_fr",
+        "b256_v4_k6_rg_fr",
         "b256_v8_k1",
+        "b256_v8_k4_rg_fr",
         "b256_v8_k8",
-        "b512_v1_k12_fr",
         "b512_v2_k2_fr",
         "b512_v2_k4_fr",
         "b512_v4_k12_fr",
@@ -834,40 +846,52 @@ _TRAIN_CACHED_SHIPPED = frozenset(
         "b512_v8_k2",
         "b512_v8_k2_fr",
         "b512_v8_k4_fr",
+        "b512_v8_k8",
     )
 )
 
 
-def _build_train_cached_candidates() -> Tuple[KernelCandidate, ...]:
+def _build_train_cached_candidates(shipped_only: bool) -> Tuple[KernelCandidate, ...]:
     cands = []
     prio = 600000
-    for fr in (False, True):
-        for bs in _TRAIN_CACHED_BLOCK_SIZES:
-            for v in _TRAIN_CACHED_VECS:
-                for k in _TRAIN_CACHED_CHUNKS:
-                    cands.append(
-                        _make_train_cached_candidate(
-                            block_size=bs,
-                            vec=v,
-                            reg_chunks=k,
-                            fast_reduce=fr,
-                            priority=prio,
+    for ragged in (False, True):
+        for fr in (False, True):
+            for bs in _TRAIN_CACHED_BLOCK_SIZES:
+                for v in _TRAIN_CACHED_VECS:
+                    if ragged and v == 1:
+                        continue
+                    for k in _TRAIN_CACHED_CHUNKS:
+                        cands.append(
+                            _make_train_cached_candidate(
+                                block_size=bs,
+                                vec=v,
+                                reg_chunks=k,
+                                fast_reduce=fr,
+                                priority=prio,
+                                ragged=ragged,
+                            )
                         )
-                    )
-                    prio += 1
-    return tuple(
-        c
-        for c in cands
-        if c.spec_id.split("batchnorm_dyn_")[1] in _TRAIN_CACHED_SHIPPED
+                        prio += 1
+    if shipped_only:
+        stem = "batchnorm_dyn_"
+        cands = [c for c in cands if c.spec_id[len(stem) :] in _TRAIN_CACHED_SHIPPED]
+    return tuple(cands)
+
+
+_DYNAMIC_TRAIN_CACHED_CANDIDATES = _build_train_cached_candidates(True)
+_ALL_TRAIN_CACHED_CANDIDATES = _build_train_cached_candidates(False)
+
+
+def dynamic_batchnorm_train_cached_candidates(
+    *, all_geometries: bool = False
+) -> Tuple[KernelCandidate, ...]:
+    """Register-cached single-pass training candidates, unfiltered by request: the
+    shipped subset, or with ``all_geometries`` every constructible geometry."""
+    return (
+        _ALL_TRAIN_CACHED_CANDIDATES
+        if all_geometries
+        else _DYNAMIC_TRAIN_CACHED_CANDIDATES
     )
-
-
-_DYNAMIC_TRAIN_CACHED_CANDIDATES = _build_train_cached_candidates()
-
-
-def dynamic_batchnorm_train_cached_candidates() -> Tuple[KernelCandidate, ...]:
-    """Every register-cached single-pass training candidate, unfiltered by request."""
-    return _DYNAMIC_TRAIN_CACHED_CANDIDATES
 
 
 # --- flat elementwise inference candidates (extra dynamic candidates) ---
@@ -1167,10 +1191,12 @@ def _make_bwd_candidate(
     priority: int,
     recompute_stats: bool = False,
     reg_chunks: int = 0,
+    ragged: bool = False,
 ) -> KernelCandidate:
     cpb_suffix = f"_cpb{channels_per_block}" if channels_per_block != 1 else ""
     ng_suffix = f"_ng{n_groups}" if n_groups != 1 else ""
     ng_suffix += f"_k{reg_chunks}" if reg_chunks else ""
+    ng_suffix += "_rg" if ragged else ""
     fr_suffix = "_fr" if fast_reduce else ""
     # The fused no-saved form has its own id stem so the two-launch twin lookup
     # (``_single_bwd_stats_candidate``) can never pick it up.
@@ -1190,6 +1216,7 @@ def _make_bwd_candidate(
             wave_size=ArchTarget.from_gfx(req.arch).wave_size,
             recompute_stats=recompute_stats,
             reg_chunks=reg_chunks,
+            ragged=ragged,
         )
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -1390,6 +1417,71 @@ def _build_bwd_cached_candidates(
     shipped = _FUSED_RS_SHIPPED if recompute_stats else _FUSED_SV_SHIPPED
     stem = "batchnorm_bwd_rs_dyn_" if recompute_stats else "batchnorm_bwd_dyn_"
     return tuple(c for c in cands if c.spec_id.split(stem)[1] in shipped)
+
+
+def _build_bwd_ragged_candidates(
+    recompute_stats: bool,
+) -> Tuple[KernelCandidate, ...]:
+    """Register-cached backward candidates for an ``H*W`` that is not a multiple of ``vec``."""
+    cands = []
+    prio = 540000
+    for fr in (False, True):
+        for bs in _CACHED_BLOCK_SIZES:
+            for v in _CACHED_VECS:
+                if v == 1:
+                    continue
+                for k in _CACHED_CHUNKS:
+                    cands.append(
+                        _make_bwd_candidate(
+                            block_size=bs,
+                            vec=v,
+                            channels_per_block=1,
+                            n_groups=1,
+                            fast_reduce=fr,
+                            priority=prio,
+                            recompute_stats=recompute_stats,
+                            reg_chunks=k,
+                            ragged=True,
+                        )
+                    )
+                    prio += 1
+    return tuple(cands)
+
+
+# Shipped ragged fused (no saved statistics) backward geometries: the greedy cover of the A/B
+# sweep that keeps each row within 10 % (geomean 1 %) of its best geometry. The saved-statistics
+# ragged form gained under 1 % geomean over the shipped sets and is not shipped.
+_BWD_RAGGED_SHIPPED = frozenset(
+    (
+        "b1024_v8_k8_rg",
+        "b512_v4_k4_rg_fr",
+        "b512_v4_k8_rg_fr",
+        "b512_v8_k2_rg_fr",
+        "b512_v8_k8_rg_fr",
+    )
+)
+_ALL_BWD_RS_RAGGED_CANDIDATES = _build_bwd_ragged_candidates(True)
+_ALL_BWD_RAGGED_CANDIDATES = _build_bwd_ragged_candidates(False)
+_DYNAMIC_BWD_RS_RAGGED_CANDIDATES = tuple(
+    c
+    for c in _ALL_BWD_RS_RAGGED_CANDIDATES
+    if c.spec_id.split("batchnorm_bwd_rs_dyn_")[1] in _BWD_RAGGED_SHIPPED
+)
+
+
+def dynamic_batchnorm_bwd_ragged_candidates(
+    recompute_stats: bool, *, all_geometries: bool = False
+) -> Tuple[KernelCandidate, ...]:
+    """Ragged (``H*W`` not a multiple of ``vec``) register-cached backward candidates:
+    the shipped fused-statistics subset (``recompute_stats=True``, serves ``saved=False``;
+    the saved-statistics form ships none), or with ``all_geometries`` every geometry."""
+    if all_geometries:
+        return (
+            _ALL_BWD_RS_RAGGED_CANDIDATES
+            if recompute_stats
+            else _ALL_BWD_RAGGED_CANDIDATES
+        )
+    return _DYNAMIC_BWD_RS_RAGGED_CANDIDATES if recompute_stats else ()
 
 
 _DYNAMIC_BWD_RS_CACHED_CANDIDATES = _build_bwd_cached_candidates(True)
