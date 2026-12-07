@@ -1,0 +1,21 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --print-output 2>&1
+#
+# A GIR guard anchor is a scheduling fence whose mod.gir_action names its otherwise empty block:
+# TensileLite's SplitPrefetchGuardPass puts one in the prefetch-skip block. Reading .stir keeps the
+# fence's modifiers, so a dumped kernel with a guard anchor reads back with the same action, and
+# the fence is not looked up as an ISA mnemonic.
+#
+# CHECK-NOT: No ISA opcode found
+# CHECK-LABEL: @guard_anchor
+# CHECK: ^skip:
+# CHECK-NEXT: "st.FENCE"() { issueCycles = 0, latencyCycles = 0, mod.gir_action = { action = 3, anchor = 3, kind = other } }
+# CHECK-NEXT: "st.s_endpgm"()
+
+st.func @guard_anchor() {
+^entry:
+  "st.s_branch"("skip")
+  Successors: ^skip
+^skip:
+  "st.FENCE"() { issueCycles = 0, latencyCycles = 0, mod.gir_action = { action = 3, anchor = 3, kind = other } }
+  "st.s_endpgm"()
+}

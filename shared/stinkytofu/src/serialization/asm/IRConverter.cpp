@@ -46,10 +46,15 @@ static void convertInstruction(AsmIRBuilder& irBuilder,
     }
 
     // "FENCE" is the mnemonic printed by AsmPrinter; "scheduling_fence" is the
-    // rocisa instruction string. Both round-trip to a scheduling fence.
-    // Fences carry no modifiers — they are hard region boundaries with no tokens.
+    // rocisa instruction string. Both round-trip to a scheduling fence. A fence
+    // is a hard region boundary with no tokens, but a GIR guard anchor is a fence
+    // whose mod.gir_action names its otherwise empty block, so the modifiers come
+    // back with it.
     if (inst->opcodeStr == "FENCE" || inst->opcodeStr == "scheduling_fence") {
-        irBuilder.createFence();
+        StinkyInstruction* fence = irBuilder.createFence();
+        if (!inst->modifiers.empty()) ModifierSerializer::deserialize(fence, inst->modifiers);
+        if (!inst->comment.empty()) fence->addModifier<CommentData>(CommentData{inst->comment});
+        return;
     }
 
     if (inst->opcodeStr == "asm_directive") {
