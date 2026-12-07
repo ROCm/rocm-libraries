@@ -978,20 +978,20 @@ class KernelWriterConversion(KernelWriterBase):
     return kStr
 
 
-  def ldsFlushGuard(self):
-    """The #if of the architectures that take the LDS flush (ldsFlush): those with TDM of ISA 12.5, the gfx125x targets;
-    None when the kernel is built for none of them."""
+  def ldsNoopAtomicGuard(self):
+    """The #if of the architectures that take the LDS no-op atomic (ldsNoopAtomic): those with TDM of ISA 12.5, the
+    gfx125x targets; None when the kernel is built for none of them."""
     macros = [m for isa in self.isaInfoMap if self.isaInfoMap[isa].asmCaps.get("HasTDM", False)
               and tuple(isa)[:2] == (12, 5) for m in archMacroNames(isa)]
     return ("#if " + " || ".join("defined(%s)" % m for m in macros)) if macros else None
 
-  def ldsFlush(self, indent):
-    """The LDS flush of a wave: a gfx125x target can report a DS store complete while it is still buffered, so a
-    tensor instruction after s_wait_dscnt 0 could read stale LDS bytes. Six lanes OR 0 into one LDS dword, and the
-    s_wait_dscnt 0 for that atomic returns only once the stores before it reached LDS. The zero is set inside the asm,
-    after EXEC is switched, so no lane outside the original EXEC uses a stale address or value; the kernel's LDS starts
-    at the staged tile, so address 0 lies in it, and OR 0 leaves its bytes as they are. These targets run wave32, so
-    exec_lo is the whole EXEC."""
+  def ldsNoopAtomic(self, indent):
+    """The LDS no-op atomic of a wave: a gfx125x target can report a DS store complete while it is still buffered,
+    so a tensor instruction after s_wait_dscnt 0 could read stale LDS bytes. Six lanes OR 0 into one LDS dword, and
+    the s_wait_dscnt 0 for that atomic returns only once the stores before it reached LDS. The zero is set inside the
+    asm, after EXEC is switched, so no lane outside the original EXEC uses a stale address or value; the kernel's LDS
+    starts at the staged tile, so address 0 lies in it, and OR 0 leaves its bytes as they are. These targets run
+    wave32, so exec_lo is the whole EXEC."""
     el = self.endLine
     kStr = indent + "{" + el
     kStr += indent + "  uint32_t tdmExec, tdmZero;" + el
@@ -1010,11 +1010,11 @@ class KernelWriterConversion(KernelWriterBase):
     The descriptor is the two-group one of TensorDataMoverStore, with tile_dim0 = tensor_dim0 = the elements of the
     column in data_size units and tile_dim1 = tensor_dim1 = 1, so the transfer writes no byte outside them. A tensor
     instruction ignores EXEC and is unordered with the LDS stores, so before its first transfer the wave waits for its
-    staging stores, on a gfx125x target (ldsFlushGuard) with the LDS flush (ldsFlush), whose wait covers them. After its
-    transfers it waits for them with s_wait_tensorcnt 0: once that returns, the tensor store has finished reading LDS,
-    so a later DS store cannot race it. A wave reads only the vectors of its own lanes, so no barrier is needed. With a
-    general batch the wave ends with its batch, whose D the pointer array holds; the descriptors take the first lane's
-    values, read with readfirstlane."""
+    staging stores, on a gfx125x target (ldsNoopAtomicGuard) with the LDS no-op atomic (ldsNoopAtomic), whose wait
+    covers them. After its transfers it waits for them with s_wait_tensorcnt 0: once that returns, the tensor store has
+    finished reading LDS, so a later DS store cannot race it. A wave reads only the vectors of its own lanes, so no
+    barrier is needed. With a general batch the wave ends with its batch, whose D the pointer array holds; the
+    descriptors take the first lane's values, read with readfirstlane."""
     pt = self.state["ProblemType"]
     el = self.endLine
     bpe = int(pt["DestDataType"].numBytes())
@@ -1079,13 +1079,13 @@ class KernelWriterConversion(KernelWriterBase):
     kStr += "    if(tdmLeft > tdmWave) tdmLeft = tdmWave;" + el
     kStr += "    uint32_t tdmLds = (uint32_t)(size_t)((__attribute__((address_space(3))) unsigned char *)(tdmStageD + tdmT0 * sizeof(%s)));%s" \
             % (storeTypeStr, el)
-    flushGuard = self.ldsFlushGuard()
-    if flushGuard:
-      kStr += flushGuard + " // the LDS flush" + el
-      kStr += self.ldsFlush("    ")
+    noopAtomicGuard = self.ldsNoopAtomicGuard()
+    if noopAtomicGuard:
+      kStr += noopAtomicGuard + " // the LDS no-op atomic" + el
+      kStr += self.ldsNoopAtomic("    ")
       kStr += "#else" + el
     kStr += '    asm volatile("s_wait_dscnt 0x0" ::: "memory");' + el
-    if flushGuard:
+    if noopAtomicGuard:
       kStr += "#endif" + el
     kStr += "    while(tdmLeft > 0)" + el
     kStr += "    {" + el

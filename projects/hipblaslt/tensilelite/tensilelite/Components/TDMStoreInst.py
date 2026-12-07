@@ -57,13 +57,13 @@ has the shape of D and the compute type, and the PostGSU kernel reduces the slic
 D, so the store reaches generateBetaModules as one block too (tdmStoreSinglePath). The block then stages
 compute-type elements (tdmStagedBpe) at a pitch of its own, tdmStagedPitch: MacroTile0 and the pad rows of
 _TDMStoreWorkspaceLdsPad, which Solution derives with tdmStoreWorkspaceLdsPads, the rule of tdmStoreLdsPads for the
-compute type's elements, and tdmStoreLdsBytes reserves the larger of the two staged tiles. The partial tiles of a
-StreamK kernel, which the StreamK 3, 4 and 5 writers all store through partialsWriteProcedure, are thread-linear
+compute type's elements, and tdmStoreLdsReservation reserves the larger of the two staged tiles. The partial tiles
+of a StreamK kernel, which the StreamK 3, 4 and 5 writers all store through partialsWriteProcedure, are thread-linear
 slots with their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement, emitTDMStorePartialsFlush).
 Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason lets the block take the workspace
 writes (tdmStoreWorkspaceVectorBypassReason guards a future type: no admitted one reaches it); elsewhere they keep
 buffer_store and TDMStoreInst stores only D. The kernel degrades in steps, and a workspace never rejects it: the staged
-workspace tile shares the LDS region of the D tile, which tdmStoreLdsBytes sizes for the larger of the two, so where the
+workspace tile shares the LDS region of the D tile, which tdmStoreLdsReservation sizes to the larger tile, so where the
 workspace tile does not fit even unpadded, or lowers the workgroups the LDS lets a CU hold, Solution leaves the
 workspace writes on buffer_store and stages D alone; where the registers the TDM block of a workspace store takes do not
 fit when the kernel writer reaches that store (tdmStoreWorkspaceFits), the store keeps buffer_store. Only a D tile that
@@ -465,8 +465,8 @@ def _transferredColumns(state):
 
 def tdmStoreWorkspaceLdsBytes(state):
   """Return the LDS bytes of the staged workspace tile alone, at its pitch (0 without _TDMStoreWorkspace): the part
-  of tdmStoreLdsBytes that Solution weighs when it steps down _TDMStoreWorkspaceLdsPad. The thread-linear partial
-  tiles of a StreamK kernel are staged in the same reservation."""
+  of tdmStoreLdsReservation that Solution weighs when it steps down _TDMStoreWorkspaceLdsPad. The thread-linear
+  partial tiles of a StreamK kernel are staged in the same reservation."""
   if not state.get("_TDMStoreWorkspace", False):
     return 0
   return tdmStorePitch(state, workspace=True) * _transferredColumns(state) \
@@ -474,25 +474,24 @@ def tdmStoreWorkspaceLdsBytes(state):
 
 
 def tdmStoreLdsBytes(state):
-  """Return the LDS bytes of the tile the TDM block stages in LDS (0 without TDMStoreInst).
+  """Return the LDS bytes of the D tile the TDM block stages in LDS (0 without TDMStoreInst).
 
-  The reservation follows the parameters, not the store blocks tdmStoreBlocks picks for the kernel, and
-  covers the columns of the waves that transfer, each staged tile at its pitch: MacroTile1 rounded up to a multiple of
+  The reservation follows the parameter, not the store blocks tdmStoreBlocks picks for the kernel, and
+  covers the columns of the waves that transfer, at the pitch tdmStorePitch: MacroTile1 rounded up to a multiple of
   a wave's columns, since a wave that straddles the end of the tile loads and stores all of its columns, and its
   tensor_load_to_lds writes zeros past the column bound. A wave whose first column lies past the tile skips its
-  transfer. The block stages D's elements and, with _TDMStoreWorkspace, the compute type's, each tile at its pitch,
-  in passes of the kernel that never run together, so it holds the larger of the two tiles.
-  Reserving too much costs LDS only; reserving too little would stage over live LDS.
+  transfer. Reserving too much costs LDS only; reserving too little would stage over live LDS.
   """
-  return max(tdmStoreDLdsBytes(state), tdmStoreWorkspaceLdsBytes(state))
-
-
-def tdmStoreDLdsBytes(state):
-  """Return the LDS bytes of the staged D tile alone (0 without TDMStoreInst), the region a kernel whose workspace
-  writes keep buffer_store reserves (tdmStoreLdsBytes)."""
   if not state["TDMStoreInst"]:
     return 0
   return tdmStorePitch(state) * _transferredColumns(state) * int(state["ProblemType"]["DestDataType"].numBytes())
+
+
+def tdmStoreLdsReservation(state):
+  """Return the LDS bytes Solution reserves at _TDMStoreLdsOffset for the staged tiles (0 without TDMStoreInst): the
+  D tile (tdmStoreLdsBytes) and, with _TDMStoreWorkspace, the workspace tile (tdmStoreWorkspaceLdsBytes), each at its
+  pitch. The block stages them in passes of the kernel that never run together, so the reservation holds the larger."""
+  return max(tdmStoreLdsBytes(state), tdmStoreWorkspaceLdsBytes(state))
 
 
 def storesFinalD(kernel, atomic):
@@ -572,7 +571,7 @@ def _storesWorkspaceBlock(gwb):
 def tdmStagedBpe(gwb):
   """The bytes of an element of the tile gwb's TDM block stages: D's, bpeCexternalGSU1, in a final-D block, and in a
   workspace block the bpeCexternal its buffer_store would write, which is the compute type's in the GSU>1 pass and
-  what tdmStoreLdsBytes reserves."""
+  what tdmStoreLdsReservation reserves."""
   states = gwb.parentWriter.states
   if not _storesWorkspaceBlock(gwb):
     return states.bpeCexternalGSU1
@@ -1106,7 +1105,8 @@ def emitTDMStorePartialsSetup(writer, kernel, lds, gwvw, numElements) -> Module:
   ws = kernel["WavefrontSize"]
   bps = gwvw * writer.states.bpeCinternal
   assert _partialsWaves(kernel) * ws == kernel["NumThreads"], "a row of the partial tile holds every thread"
-  assert kernel["NumThreads"] * numElements * bps <= tdmStoreLdsBytes(kernel), "the partial tile fits the staged tile"
+  assert kernel["NumThreads"] * numElements * bps <= tdmStoreLdsReservation(kernel), \
+    "the partial tile fits the staged tile"
   if kernel["enableTDMA"] or kernel["enableTDMB"]:
     module.add(SWaitTensorcnt(tensorcnt=0, comment="drain tensor_load_to_lds before reusing its LDS"))
   module.add(writer._syncThreads(kernel, "all waves are done with the main-loop LDS"))

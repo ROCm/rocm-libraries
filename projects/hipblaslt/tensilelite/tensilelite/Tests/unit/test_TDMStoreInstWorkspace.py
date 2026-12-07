@@ -20,7 +20,7 @@ from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_STORE_FLUSH_SGPRS, TDM_TILE_DIM_MAX, \
-  storesWorkspace, tdmStoreBlocks, tdmStoreCoherentModifiers, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStorePitch, \
+  storesWorkspace, tdmStoreBlocks, tdmStoreCoherentModifiers, tdmStoreLdsPads, tdmStoreLdsReservation, tdmStorePitch, \
   tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreVectorRejectReason, tdmStoreWorkspaceBatchFits, \
   tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceFits, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
   tdmStoreWorkspaceVectorBypassReason
@@ -337,7 +337,7 @@ def test_lds_bytes_hold_the_wider_staged_tile(inst, flag, dest, bpe):
   state = {"TDMStoreInst": inst, "_TDMStoreWorkspace": flag, "MacroTile0": 256, "MacroTile1": 128,
            "NumThreads": 128, "WavefrontSize": 32,
            "ProblemType": {"DestDataType": DataType(dest), "ComputeDataType": DataType("s")}}
-  assert tdmStoreLdsBytes(state) == 256 * 128 * bpe
+  assert tdmStoreLdsReservation(state) == 256 * 128 * bpe
 
 
 def test_dynamic_gsu_stores_the_workspace_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -514,7 +514,7 @@ def test_lds_reject_names_no_staged_tile_that_fits(gp_gfx1250, gfx1250_iim, asse
   args = dict(mi=_MT128, DepthU=256, TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer")
   base, _ = _emit_asm(gfx1250_iim, assembler, **args)
   assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  assert base["_TDMStoreLdsOffset"] + tdmStoreLdsBytes(base) < base["LdsNumBytes"]
+  assert base["_TDMStoreLdsOffset"] + tdmStoreLdsReservation(base) < base["LdsNumBytes"]
   sol, asm = _emit_asm(gfx1250_iim, assembler, MaxLDS=base["LdsNumBytes"] - 1, **args)
   out = capsys.readouterr().out
   assert not sol.get("Valid") and asm is None, out
@@ -843,9 +843,9 @@ def test_lds_bytes_hold_the_larger_padded_tile():
            "NumThreads": 128, "WavefrontSize": 32, "_TDMStoreLdsPad": 8, "_TDMStoreWorkspaceLdsPad": 1,
            "ProblemType": {"DestDataType": DataType("b"), "ComputeDataType": DataType("s")}}
   assert tdmStorePitch(state) == 136 and tdmStorePitch(state, workspace=True) == 129
-  assert tdmStoreLdsBytes(state) == tdmStoreWorkspaceLdsBytes(state) == 129 * 128 * 4
+  assert tdmStoreLdsReservation(state) == tdmStoreWorkspaceLdsBytes(state) == 129 * 128 * 4
   state["_TDMStoreLdsPad"] = 200
-  assert tdmStoreLdsBytes(state) == 328 * 128 * 2 > tdmStoreWorkspaceLdsBytes(state)
+  assert tdmStoreLdsReservation(state) == 328 * 128 * 2 > tdmStoreWorkspaceLdsBytes(state)
 
 
 def test_kernel_name_carries_no_workspace_pad():
@@ -916,7 +916,7 @@ def test_d_and_workspace_tiles_keep_their_own_pitches(gp_gfx1250, gfx1250_iim, a
   dPad, wsPad = sol["_TDMStoreLdsPad"], sol["_TDMStoreWorkspaceLdsPad"]
   assert (dPad, wsPad) == (tdmStoreLdsPads(sol)[0], tdmStoreWorkspaceLdsPads(sol)[0])
   assert 0 < wsPad != dPad > 0
-  assert tdmStoreLdsBytes(sol) == tdmStoreWorkspaceLdsBytes(sol) == (mt0 + wsPad) * mt1 * 4
+  assert tdmStoreLdsReservation(sol) == tdmStoreWorkspaceLdsBytes(sol) == (mt0 + wsPad) * mt1 * 4
   _checkStagedAtPitch(_blockLines(asm, "MB"), mt0 + wsPad, mt0)
   tile0 = _descriptorTile0(_blockLines(asm, "GSU1"))
   assert tile0 and set(tile0) == {mt0 + dPad}
@@ -970,7 +970,7 @@ def test_workspace_pad_steps_down_while_the_padded_tile_does_not_fit(gp_gfx1250,
   sol, _ = _emit_asm(gfx1250_iim, assembler, MaxLDS=lds, **args)
   assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
   assert sol["_TDMStoreWorkspaceLdsPad"] == pad and sol["_TDMStoreLdsPad"] == base["_TDMStoreLdsPad"]
-  assert tdmStoreLdsBytes(sol) == (mt0 + pad) * mt1 * 4 and sol["LdsNumBytes"] <= lds
+  assert tdmStoreLdsReservation(sol) == (mt0 + pad) * mt1 * 4 and sol["LdsNumBytes"] <= lds
 
 
 # The notes Solution and the kernel writer print with PrintSolutionRejectionReason on where a workspace write falls back

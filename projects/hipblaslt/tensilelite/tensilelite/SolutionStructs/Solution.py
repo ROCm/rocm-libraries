@@ -96,7 +96,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
-from ..Components.TDMStoreInst import tdmStoreDLdsBytes, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, \
+from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreLdsReservation, tdmStoreRejectReason, \
   tdmStoreVectorRejectReason, tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
   tdmStoreWorkspaceVectorBypassReason
 from ..Common.Utilities import ldsLimitedWorkgroups
@@ -8406,12 +8406,12 @@ class Solution(collections.abc.Mapping):
         lds = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + stagedBytes) \
           + ldsAmaxDBytes
         return ldsLimitedWorkgroups(ldsPoolOccupancy, lds, ldsGranule)
-      if ldsWorkgroups(tdmStoreLdsBytes(state)) < ldsWorkgroups(tdmStoreDLdsBytes(state)):
+      if ldsWorkgroups(tdmStoreLdsReservation(state)) < ldsWorkgroups(tdmStoreLdsBytes(state)):
         note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: the staged workspace tile "
              "would lower the workgroups per CU that LDS allows")
         _dropTDMStoreWorkspace(state)
     _stepDownTDMStorePad(state, "_TDMStoreLdsPad", tdmStorePads, tdmStoreLdsBytes, ldsAmaxDBytes, printRejectionReason)
-    tdmStoreBytes = tdmStoreLdsBytes(state)
+    tdmStoreBytes = tdmStoreLdsReservation(state)
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
     state["LdsBytesNoAmax"] = ldsNumBytes

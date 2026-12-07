@@ -1674,14 +1674,12 @@ def test_staged_tile_goes_after_the_epilogue_vectors(gp_gfx1250, gfx1250_iim, as
                                                      useBias, factorDim):
   """The bias and ScaleAlphaVec vectors, along M or N, keep LDS offset 0, as without TDMStoreInst, and the TDM
   block stages the D tile from a 256-byte boundary after them: its setup and the descriptors of the C load and
-  the D store add that offset. A StreamK kernel stages its fp32 workspace tile in the same reservation, which then
-  holds the larger of the two tiles."""
+  the D store add that offset."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StreamK=streamk,
                        ProblemType={"UseBias": useBias, "UseScaleAlphaVec": useBias})
   assert sol.get("Valid"), capsys.readouterr().out
   staged = tdmStorePitch(sol) * sol["MacroTile1"] * 2
-  assert tdmStoreLdsBytes(sol) == staged or sol.get("_TDMStoreWorkspace")
-  assert tdmStoreLdsBytes(sol) >= staged
+  assert tdmStoreLdsBytes(sol) == staged
   assert sol["LdsOffsetBias"] == sol["LdsOffsetBiasNonGSU"] == sol["LdsOffsetBiasGSU"] == 0
   offset = sol["_TDMStoreLdsOffset"]
   assert offset % 256 == 0 and offset >= 256 * 4 * 2
