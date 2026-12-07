@@ -9,11 +9,12 @@ import pytest
 import rocisa
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1,
-                                SEndpgm, SMovB32, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds,
-                                VMovB32)
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier, SBranch,
+                                SCBranchSCC0, SCBranchSCC1, SEndpgm, SMovB32, SNop, SSetPCB64,
+                                SSwapPCB64, TensorLoadToLds, VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from toolchain_test_helpers import use_isa
 
 pytestmark = pytest.mark.unit
 
@@ -527,6 +528,38 @@ def test_a_fill_of_three_buffers_carries_the_token_of_the_one_its_descriptor_poi
                                match="fills buffer %d of A, its descriptor buffer %d"
                                      % (token, points)):
                 Finalize.nameActions(_writer(rec.records, ring=3), body)
+
+
+def _withLoopBarrier(barrier):
+    """`_rotatingKernel` with `barrier` between the loop's read and its refill, its actions named."""
+    rec, body, insts = _rotatingKernel()
+    loop = next(item for item in body.items() if item.name == "loopBody")
+    items = loop.items()
+    loop.setItems(items[:2] + [barrier] + items[2:])
+    Finalize.nameActions(_writer(rec.records), body)
+    return body, insts
+
+
+def test_handing_the_region_over_to_gir_strips_its_tokens():
+    rec, body, insts = _rotatingKernel()
+    Finalize.nameActions(_writer(rec.records), body)
+    assert all(inst.getMemToken() is not None for inst in insts)
+    span = [item for item, _ in Finalize.spanWithModules(body)]
+    tokened = sum(isinstance(item, Instruction) and item.getMemToken() is not None for item in span)
+    assert Finalize.handOver(body, "k") == tokened == len(insts)
+    assert all(inst.getMemToken() is None for inst in insts)
+    assert all(inst.getGirActionData() is not None for inst in insts)
+
+
+def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
+    """GIR's fence placement would take it for a fence it did not place."""
+    use_isa("gfx1250", 32)
+    body, _ = _withLoopBarrier(SBarrier(comment="planner barrier"))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 workgroup barrier"):
+        Finalize.handOver(body, "k")
+    body, insts = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
+    Finalize.handOver(body, "k")
+    assert all(inst.getMemToken() is None for inst in insts)
 
 
 def test_an_action_outside_the_analysed_span_is_refused():

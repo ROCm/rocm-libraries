@@ -13,7 +13,7 @@ one module that puts a token on an instruction. Outside it, no package module ma
 - write `ldsTokens` or anything reached through it, by assignment, augmented assignment, `del`,
   `setattr` or a mutating method, also through a local name bound to it;
 - import or call the recorder's token helpers `_attachTokens` and `_stamp`, or `dropTokens`
-  outside the two modules that strip tokens.
+  outside the modules that strip tokens.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.unit
 
 _PACKAGE_DIR = Path(__file__).resolve().parents[3]
 _RECORDER = "Components/GirFrame/Recorder.py"
-_DROP_CALLERS = frozenset({"GirContract.py", "Lowering/gir_to_rocisa.py"})
+_DROP_CALLERS = frozenset({"GirContract.py", "Components/GirFrame/Finalize.py", "Lowering/gir_to_rocisa.py"})
 _PRIVATE_HELPERS = frozenset({"_attachTokens", "_stamp"})
 _MUTATORS = frozenset({"append", "extend", "insert", "pop", "popitem", "remove", "clear", "update",
                        "setdefault", "sort", "reverse"})
