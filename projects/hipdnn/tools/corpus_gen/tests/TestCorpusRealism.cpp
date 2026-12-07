@@ -129,16 +129,34 @@ Composition compose(const ProblemCorpus& corpus)
     return composition;
 }
 
+/// A first pass of @p points per unweighted combination under @p seed, searched by a short walk.
+///
+/// These cases judge what the anchored draws and the declared mixture make of a corpus over every
+/// categorical combination: 432 for the shipped convolution, its weighted forms among them, and
+/// up to 1024 sampled for the largest declarations. The anchored draws come before the walk and do
+/// not depend on it; the walk fills each combination's exploration share, which a short one still
+/// does. The default walk spent 12-15 s a case on the shipped convolution and over 70 s on every
+/// declaration's; this one, the sweep's budget in EveryShippedTensorIsPackedInItsLayout, about a
+/// tenth of that.
+ExplorationRequest shortWalk(int64_t points, uint64_t seed)
+{
+    ExplorationRequest request;
+    request.pointsPerCombination = points;
+    request.seed = seed;
+    request.budgetPerCombination = 400;
+    request.probeBudget = 400;
+    request.restarts = 2;
+    request.stepsPerStart = 40;
+    request.maxSkeleton = 32;
+    return request;
+}
+
 } // namespace
 
 TEST(TestCorpusRealism, MostOfTheShippedConvolutionCorpusLooksLikeRealLayers)
 {
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 11;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(300, 11), ACCEPT_EVERYTHING));
 
     ASSERT_GT(composition.total, 0U);
     // Logged so the actual realism figure is visible, not just pass/fail.
@@ -154,12 +172,8 @@ TEST(TestCorpusRealism, MostOfTheShippedConvolutionCorpusLooksLikeRealLayers)
 TEST(TestCorpusRealism, TheCorpusStillContainsShapesNobodyDeclared)
 {
     // A corpus of only anchors teaches only the anchors; §5.4 keeps an exploration share.
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 12;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(300, 12), ACCEPT_EVERYTHING));
 
     EXPECT_LT(composition.realistic, 0.98)
         << "the corpus is entirely anchored and covers nothing unexpected";
@@ -169,12 +183,8 @@ TEST(TestCorpusRealism, TheCorpusStillContainsShapesNobodyDeclared)
 TEST(TestCorpusRealism, EverySourceContributes)
 {
     // Any source silently dropping to zero would leave the row count unchanged.
-    ExplorationRequest request;
-    request.pointsPerCombination = 200;
-    request.seed = 13;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(200, 13), ACCEPT_EVERYTHING));
 
     EXPECT_GT(composition.fromArchetypes, 0);
     EXPECT_GT(composition.fromNeighbourhood, 0);
@@ -185,20 +195,21 @@ TEST(TestCorpusRealism, TheAnchoredShapesAreTheRealisticOnes)
 {
     // Ensures the realism comes from the archetype and neighbourhood draws, not luck.
     const auto metadata = shippedConvolution();
-    ExplorationRequest request;
     // Weighted values (asymmetric padding, a sliced layout, half compute) split one unweighted
     // combination's budget (detail::firstPassTargets) rather than repeating it, so the draws
     // are judged per unweighted combination, the unit the budget is set for: a weighted slice
-    // of a dozen draws takes a run of a few archetypes, too few to judge alone.
-    request.pointsPerCombination = 200;
-    request.seed = 14;
+    // of a dozen draws takes a run of a few archetypes, too few to judge alone. Each weighted
+    // value is judged too, over its draws in every combination, so a form whose anchors go
+    // wrong cannot hide in pools the default forms carry.
+    const auto corpus = exploreProblemSpace(metadata, shortWalk(200, 14), ACCEPT_EVERYTHING);
 
-    const auto corpus = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING);
-
-    std::map<std::string, std::pair<size_t, size_t>> byUnweighted; // anchored, realistic
+    using Tallies = std::map<std::string, std::pair<size_t, size_t>>; // anchored, realistic
+    Tallies byUnweighted;
+    Tallies byWeightedValue;
     for(const auto& combination : corpus.combinations)
     {
         ProblemPoint unweighted;
+        std::vector<std::string> weightedValues;
         for(const auto& [name, value] : combination.categorical)
         {
             const auto* parameter = metadata.find(name);
@@ -206,36 +217,58 @@ TEST(TestCorpusRealism, TheAnchoredShapesAreTheRealisticOnes)
             {
                 unweighted[name] = value;
             }
+            else
+            {
+                weightedValues.push_back(name + "=" + asText(value));
+            }
         }
         const auto anchored
             = static_cast<size_t>(combination.fromArchetypes + combination.fromNeighbourhood);
-        auto& tally = byUnweighted[detail::describe(unweighted)];
+        std::pair<size_t, size_t> tally;
         for(size_t i = 0; i < anchored && i < combination.problems.size(); ++i)
         {
             ++tally.first;
             tally.second += looksLikeALayer(combination.problems[i]) ? 1 : 0;
         }
-    }
-    for(const auto& [unweighted, tally] : byUnweighted)
-    {
-        if(tally.first == 0)
+        for(const auto& key : weightedValues)
         {
-            continue;
+            byWeightedValue[key].first += tally.first;
+            byWeightedValue[key].second += tally.second;
         }
-        EXPECT_GT(static_cast<double>(tally.second) / static_cast<double>(tally.first), 0.9)
-            << unweighted << ": anchored draws are not realistic (" << tally.second << " of "
-            << tally.first << ")";
+        auto& pooled = byUnweighted[detail::describe(unweighted)];
+        pooled.first += tally.first;
+        pooled.second += tally.second;
+    }
+    for(const auto* tallies : {&byUnweighted, &byWeightedValue})
+    {
+        for(const auto& [slice, tally] : *tallies)
+        {
+            if(tally.first == 0)
+            {
+                continue;
+            }
+            EXPECT_GT(static_cast<double>(tally.second) / static_cast<double>(tally.first), 0.9)
+                << slice << ": anchored draws are not realistic (" << tally.second << " of "
+                << tally.first << ")";
+        }
+    }
+    // Every weighted value has draws to judge, not only the defaults.
+    for(const auto& parameter : metadata.parameters)
+    {
+        for(const auto& value :
+            parameter.weights.empty() ? std::vector<ParameterValue>{} : parameter.enumerable())
+        {
+            EXPECT_GT(byWeightedValue[parameter.name + "=" + asText(value)].first, 0U)
+                << parameter.name << "=" << asText(value) << " has no anchored draw";
+        }
     }
 }
 
 TEST(TestCorpusRealism, TheCorpusIsNotJustTheArchetypesRepeated)
 {
     // Realism alone could be met by repeating a few archetypes.
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 15;
-
-    const auto corpus = exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING);
+    const auto corpus
+        = exploreProblemSpace(shippedConvolution(), shortWalk(300, 15), ACCEPT_EVERYTHING);
 
     std::set<std::string> distinct;
     for(const auto& point : corpus.problems())
@@ -250,11 +283,8 @@ TEST(TestCorpusRealism, TheAnchoredGeometriesCoverStridePaddingAndDilation)
 {
     // Measured over anchored draws only: exploration varies these axes freely and would pass
     // without any realistic strided or dilated layer.
-    ExplorationRequest request;
-    request.pointsPerCombination = 400;
-    request.seed = 31;
-
-    const auto corpus = exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING);
+    const auto corpus
+        = exploreProblemSpace(shippedConvolution(), shortWalk(400, 31), ACCEPT_EVERYTHING);
 
     std::set<int64_t> strides;
     std::set<int64_t> paddings;
@@ -335,14 +365,11 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
         }
 
         // Each assertion is about whether a source contributes at all, not how much: 20 points a
-        // combination still draws from the archetypes (38 and up) and their neighbourhood (108 and
-        // up) of every shipped declaration at this seed, at a third of the 60-point cost.
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 21;
-
+        // combination, under a short walk the anchored draws do not depend on, still draw from
+        // the archetypes (40 and up) and their neighbourhood (53 and up) of every shipped
+        // declaration at this seed.
         const auto composition
-            = compose(exploreProblemSpace(*parsed.metadata, request, ACCEPT_EVERYTHING));
+            = compose(exploreProblemSpace(*parsed.metadata, shortWalk(20, 21), ACCEPT_EVERYTHING));
         EXPECT_GT(composition.fromArchetypes, 0)
             << parsed.metadata->operation << " declares " << parsed.metadata->archetypes.size()
             << " archetypes and drew from none of them";

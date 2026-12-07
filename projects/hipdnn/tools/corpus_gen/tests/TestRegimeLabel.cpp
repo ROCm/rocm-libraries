@@ -529,6 +529,25 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(conv(80, 80, 80, 31, 1, "1d", 1, 1), "large_depthwise_1d");
     EXPECT_EQ(conv(512, 512, 1, 1, 1, "1d", 1, 1), "pointwise_dense_1d");
 
+    // One row high (a 1-D sequence, or a 2-D image one row tall) a layer filters along W
+    // alone: a stride equal to that filter is a patch embedding, as the square patch is.
+    const auto oneRow = [&metadata](int64_t s, int64_t stride, const std::string& spatial) {
+        return regimeLabel(metadata,
+                           test::convolutionPoint(metadata,
+                                                  {{"H", int64_t{1}},
+                                                   {"W", int64_t{3200}},
+                                                   {"R", int64_t{1}},
+                                                   {"S", s},
+                                                   {"pad_h", int64_t{0}},
+                                                   {"pad_w", int64_t{0}},
+                                                   {"stride_w", stride},
+                                                   {"spatial", spatial}}));
+    };
+    EXPECT_EQ(oneRow(4, 4, "1d"), "patch_dense_1d");
+    EXPECT_EQ(oneRow(4, 4, "2d"), "patch_dense_2d");
+    EXPECT_EQ(oneRow(4, 2, "1d"), "large_dense_1d");
+    EXPECT_EQ(oneRow(3, 1, "1d"), "small_dense_1d");
+
     // The depthwise label ties groups to C, so its focus searches neither apart; the 3-D rank
     // pins the spatial facet (2-D is `otherwise`, which pins nothing).
     std::string error;

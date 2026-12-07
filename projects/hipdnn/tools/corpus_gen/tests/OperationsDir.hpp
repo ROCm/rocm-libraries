@@ -19,6 +19,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hipdnn_corpus_gen::test
@@ -92,6 +93,41 @@ inline ProblemPoint withDefaultCategoricals(const OperationMetadata& metadata, P
         }
     }
     return point;
+}
+
+/// A 2-D convolution, 8 -> 16 channels on 56x56 with a 3x3 filter padded to "same", in fp16,
+/// every other categorical at @p metadata's default (withDefaultCategoricals); @p overrides
+/// replaces any of it. Read by every shipped convolution declaration, whose parameters agree.
+inline ProblemPoint convolutionPoint(const OperationMetadata& metadata,
+                                     const ProblemPoint& overrides)
+{
+    ProblemPoint point{{"N", int64_t{2}},
+                       {"C", int64_t{8}},
+                       {"K", int64_t{16}},
+                       {"groups", int64_t{1}},
+                       {"H", int64_t{56}},
+                       {"W", int64_t{56}},
+                       {"R", int64_t{3}},
+                       {"S", int64_t{3}},
+                       {"pad_h", int64_t{1}},
+                       {"pad_w", int64_t{1}},
+                       {"stride_h", int64_t{1}},
+                       {"stride_w", int64_t{1}},
+                       {"dilation_h", int64_t{1}},
+                       {"dilation_w", int64_t{1}},
+                       {"D", int64_t{1}},
+                       {"T", int64_t{1}},
+                       {"pad_d", int64_t{0}},
+                       {"stride_d", int64_t{1}},
+                       {"dilation_d", int64_t{1}},
+                       {"spatial", std::string("2d")},
+                       {"layout", std::string("channels_first")},
+                       {"dtype", std::string("fp16")}};
+    for(const auto& [name, value] : overrides)
+    {
+        point[name] = value;
+    }
+    return withDefaultCategoricals(metadata, std::move(point));
 }
 
 /// The facets a narrow `--keep` names on the shipped forward: one value of each of form, layout,

@@ -246,9 +246,9 @@ struct Neighbourhood
     std::vector<int64_t> values; ///< VALUES
     std::string mirrors; ///< MIRROR: the parameter followed
     std::vector<double> ratios; ///< MIRROR: spreads applied to the anchor's proportion
-    /// Any kind: an anchor at one of these values keeps it, a value that is a form rather than a
+    /// Any kind: an anchor at one of these values holds it, a value that is a form rather than a
     /// size (a sequence's one-row height); a follower still mirrors it.
-    std::vector<int64_t> keep;
+    std::vector<int64_t> hold;
 };
 
 /// Values recorded from a real workload (§12.2, §12.3), one list per parameter. A draw picks
@@ -1419,7 +1419,7 @@ inline MetadataLoad parseOperationMetadata(const nlohmann::json& root)
             hood.steps = body.value("steps", std::vector<int64_t>{});
             hood.values = body.value("values", std::vector<int64_t>{});
             hood.ratios = body.value("ratios", std::vector<double>{});
-            hood.keep = body.value("keep", std::vector<int64_t>{});
+            hood.hold = body.value("hold", std::vector<int64_t>{});
             if(body.contains("of") && body.at("of").is_string())
             {
                 hood.mirrors = body.at("of").get<std::string>();
