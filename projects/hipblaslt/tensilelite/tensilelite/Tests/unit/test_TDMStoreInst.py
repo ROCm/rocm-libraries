@@ -337,26 +337,15 @@ def test_odd_vector_width_b_keeps_8_bytes_outside_its_layout(overrides):
   assert tdmStoreLdsPads(state)[0] * bpe == 8
 
 
-@pytest.mark.parametrize("dest, svw, vwb, pads", [
-  ("b", 1, 1, [2, 0]), ("b", 1, 2, [2, 0]), ("h", 1, 1, [2, 0]), ("f8", 1, 1, [4, 0]), ("f8", 2, 2, [4, 0]),
-  ("b", 1, 4, [0]), ("b", 1, 8, [0]), ("b", 2, 1, [0]), ("s", 1, 1, [0]),
+@pytest.mark.parametrize("dest, svw, vwb", [
+  ("b", 1, 1), ("b", 1, 2), ("h", 1, 1), ("f8", 1, 1), ("f8", 2, 2), ("b", 1, 4), ("b", 1, 8), ("b", 2, 1), ("s", 1, 1),
 ])
-def test_source_swap_pads_4_bytes_at_a_vector_width_b_of_1_or_2(dest, svw, vwb, pads):
-  """With SourceSwap the two half-waves stage columns 8 * VectorWidthB apart. At a VectorWidthB of 1 or 2 and staged
-  elements of at most 2 bytes, 4 bytes per column move the second half-wave onto other banks; otherwise the pad is 0.
-  Every derived pad passes tdmStoreRejectReason."""
+def test_source_swap_pad_is_0_at_every_vector_width_b(dest, svw, vwb):
+  """With SourceSwap a staging store serializes at most two ways without a pad, so the staged tile gets none at any
+  VectorWidthB, also at a VectorWidthB of 1 or 2 with staged elements of at most 2 bytes, where 4 bytes per column
+  would move the second half-wave onto other banks."""
   state = _state(DestDataType=DataType(dest), SourceSwap=True, StoreVectorWidth=svw, VectorWidthB=vwb)
-  assert tdmStoreLdsPads(state) == pads
-  for pad in pads:
-    state["_TDMStoreLdsPad"] = pad
-    assert tdmStoreRejectReason(state) is None, pad
-
-
-def test_source_swap_pad_keeps_tile_dim0_within_16_bits():
-  """The 4-byte pad of SourceSwap is left out when it would take tile_dim0 past 0xFFFF data_size units."""
-  swap = dict(SourceSwap=True, StoreVectorWidth=1, VectorWidthB=1)
-  assert tdmStoreLdsPads(_state(MacroTile0=TDM_TILE_DIM_MAX - 2, **swap)) == [2, 0]
-  assert tdmStoreLdsPads(_state(MacroTile0=TDM_TILE_DIM_MAX - 1, **swap)) == [0]
+  assert tdmStoreLdsPads(state) == [0]
 
 
 def test_derived_pads_keep_tile_dim0_within_16_bits():
@@ -1813,14 +1802,14 @@ def test_source_swap_0_derives_8_bytes_per_column(gp_gfx1250, gfx1250_iim, assem
 
 
 @pytest.mark.parametrize("swap, vwb, svw, pad", [(False, 1, 8, 8), (False, 1, 4, 4), (False, 2, 8, 4), (False, 8, 8, 4),
-                                                 (True, 1, 1, 2), (True, 2, 1, 2), (True, 8, 1, 0)],
+                                                 (True, 1, 1, 0), (True, 2, 1, 0), (True, 8, 1, 0)],
                          ids=["source_swap_0_vwb1", "source_swap_0_vwb1_svw4", "source_swap_0_vwb2",
                               "source_swap_0_vwb8", "source_swap_1_vwb1", "source_swap_1_vwb2", "source_swap_1_vwb8"])
 def test_vector_width_b_selects_the_derived_pad(gp_gfx1250, gfx1250_iim, assembler, capsys, swap, vwb, svw, pad):
   """The bf16 kernel derives a pad of 8 elements, 16 bytes per column, without SourceSwap at a VectorWidthB of 1 and
   StoreVectorWidth 8; at StoreVectorWidth 4 its 8-byte stores keep 4 elements, 8 bytes, as an even VectorWidthB does;
-  with SourceSwap it derives 2 elements, 4 bytes, at a VectorWidthB of 1 or 2 and 0 at 8. Every descriptor of D and C
-  has tile0 MacroTile0 + pad, and the kernel name carries no pad token."""
+  with SourceSwap it derives 0 at every VectorWidthB. Every descriptor of D and C has tile0 MacroTile0 + pad, and the
+  kernel name carries no pad token."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, VectorWidthA=1, VectorWidthB=vwb,
                        StoreVectorWidth=svw)
   assert sol.get("Valid"), capsys.readouterr().out
