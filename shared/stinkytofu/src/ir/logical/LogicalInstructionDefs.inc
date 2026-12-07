@@ -3897,3 +3897,36 @@
              false,
              false,
              "IF_HasSideEffect"},
+
+            // ========================================================================
+            // Composite (appended last on purpose)
+            //
+            // New composite opcodes go at the very end of this list, never in the
+            // middle: the logical::Opcode enum is generated in this file's order, so
+            // an insertion mid-list renumbers every later opcode. A mid-list add that
+            // is only partially rebuilt (tablegen not re-run for some TU) then leaves
+            // TUs disagreeing on opcode values -> memory corruption / segfault. An
+            // append gives every existing opcode its original value and only adds a
+            // new highest value, so a stale TU is at worst unaware of the new opcode
+            // (which it never produces) instead of mis-numbering old ones.
+            // ========================================================================
+
+                                    {"VReadfirstlaneB32Crosslane",
+             "Cross-lane read first lane into SGPR, CDNA wait-state aware (composite)",
+             1,
+             true,
+             "Vector Other",
+             false,
+             false,
+             false,
+             "IF_VALU"},
+
+                                    {"SNopCrosslaneWait",
+             "Cross-lane retrospective wait s_nop, CDNA wait-state aware (composite)",
+             0,
+             false,
+             "Scalar Control",
+             false,
+             false,
+             false,
+             ""},

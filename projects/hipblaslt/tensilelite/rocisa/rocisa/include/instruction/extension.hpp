@@ -951,4 +951,123 @@ namespace rocisa
             return std::make_shared<CvtFp8ToF16PkInplace>(*this);
         }
     };
+
+    // Architecture-neutral "copy the first active lane of a VGPR into an SGPR,
+    // honoring the CDNA cross-lane wait-state" pseudo instruction. The front-end
+    // (KernelWriterAssembly.lwaFirstOffset) emits this single op without branching
+    // on asm caps; whether an explicit s_nop ("1 wait states required before
+    // reading vgpr by lane") must precede the v_readfirstlane_b32 is decided here,
+    // in setupInstructions(), from archCaps -- expanded in the rocisa lowering
+    // (rocIsaPass' compositeToInstruction), not hand-placed by the writer. On CDNA
+    // (gfx9: CrosslaneWait && !HasSchedMode) the cross-lane read is not hardware-
+    // interlocked against its VGPR producer, so the s_nop guards it; on HasSchedMode
+    // archs (gfx12+, incl. gfx1250) the scoreboard interlocks the dependency and the
+    // s_nop is omitted. Same W3 hazard family as TransOpWait / SDWAWait: the arch
+    // decision lives in lowering, not the writer.
+    struct VReadfirstlaneB32Crosslane : public CompositeInstruction
+    {
+        VReadfirstlaneB32Crosslane(const std::shared_ptr<Container>& dst,
+                                   const std::shared_ptr<Container>& src,
+                                   const std::string&                comment = "")
+            : CompositeInstruction(InstType::INST_B32, dst, {InstructionInput(src)}, comment)
+        {
+            setInst("readfirstlane_b32_crosslane");
+        }
+
+        VReadfirstlaneB32Crosslane(const VReadfirstlaneB32Crosslane& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        // The source VGPR is carried in the base `srcs` (not a private member) so the
+        // StinkyTofu converter (createLogicalFromRocisa -> fillLogicalOperands, which
+        // reads getSrcParams()) sees it and the parallel logical composite
+        // (CompositeInstructionLoweringPass) can rebuild v_readfirstlane_b32 with the
+        // right operand -- same convention as SAddU64 / VAddNCU64.
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "CrosslaneWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(
+                    0, "1 wait states required before reading vgpr by lane"));
+            }
+            instructions.push_back(std::make_shared<VReadfirstlaneB32>(dst, srcs[0], comment));
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<VReadfirstlaneB32Crosslane>(*this);
+        }
+    };
+
+    // Architecture-neutral CDNA cross-lane wait-state pseudo (W3 CrosslaneWait
+    // family, site 3). This is the *lone retrospective* wait with NO adjacent
+    // v_readfirstlane_b32 to fold into VReadfirstlaneB32Crosslane: in the
+    // StoreSwapAddr block the first consumer (s_add_u32) reads the SGPR that the
+    // prior block's cross-lane read produced, and on CDNA that cross-lane read
+    // needs an s_nop ahead of it. The front-end (KernelWriterAssembly.lwaFirstOffset)
+    // emits this single op WITHOUT branching on asm caps; whether the s_nop is
+    // actually needed is decided here from archCaps -- expanded in the rocisa
+    // lowering (rocIsaPass' compositeToInstruction), not hand-placed by the writer.
+    // CDNA (gfx9: CrosslaneWait && !HasSchedMode) -> one s_nop; HasSchedMode archs
+    // (gfx12+, incl. gfx1250) -> nothing (empty expansion). Same W3 hazard family /
+    // same cap predicate as VReadfirstlaneB32Crosslane -- it just carries no payload
+    // instruction of its own.
+    //
+    // Dual-wired into the StinkyTofu logical path (logical opcode + isComposite +
+    // an empty expand case), mirroring VReadfirstlaneB32Crosslane. Its gfx1250
+    // expansion is EMPTY; CompositeInstructionLoweringPass represents that via its
+    // "empty expansion = delete composite" state, so the composite is removed
+    // cleanly rather than aborting in ToStinkyAsmPass. gfx1250 never actually builds
+    // this anyway -- it does not take the DirectToLds LocalWriteUseSgpr path (uses
+    // TDM) and CrosslaneWait is false -- so the logical expand case is a defensive
+    // seam that never executes today; it keeps the whole W3 family uniformly
+    // dual-wired.
+    struct SNopCrosslaneWait : public CompositeInstruction
+    {
+        SNopCrosslaneWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_crosslane_wait");
+        }
+
+        SNopCrosslaneWait(const SNopCrosslaneWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "CrosslaneWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopCrosslaneWait>(*this);
+        }
+    };
 } // namespace rocisa

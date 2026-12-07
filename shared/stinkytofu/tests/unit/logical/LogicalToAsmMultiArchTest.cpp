@@ -201,6 +201,15 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return VAccvgprWriteB32(vgpr(0), vgpr(1));
         case logical::VReadfirstlaneB32:
             return VReadfirstlaneB32(vgpr(0), vgpr(1));
+        case logical::VReadfirstlaneB32Crosslane:
+            // Composite: CompositeInstructionLoweringPass expands it to a bare
+            // v_readfirstlane_b32 on gfx1250 (the do-nothing CDNA cross-lane-wait seam).
+            return VReadfirstlaneB32Crosslane(sgpr(0), vgpr(1));
+        case logical::SNopCrosslaneWait:
+            // Composite: expands to *nothing* on gfx1250, the empty-expansion = delete
+            // path in CompositeInstructionLoweringPass (defensive seam -- gfx1250 never
+            // builds site 3 in practice).
+            return SNopCrosslaneWait();
         case logical::SCmpEQI32:
             return SCmpEQI32(sgpr(0), sgpr(1));
         case logical::SCmpEQU32:

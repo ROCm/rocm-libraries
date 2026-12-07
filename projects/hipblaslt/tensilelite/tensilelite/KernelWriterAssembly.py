@@ -58,7 +58,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   SEndpgm, SFf1B32, SGetRegB32, SFlbitI32B32, SLShiftLeft2AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
   SLShiftRightB64, SLoadB32, SLoadB64, SLoadB128, SMFMAInstruction, SMemLoadInstruction, SMaxI32, SMaxU32, SMinI32, \
   SMovMask, SAndMask, SOrSaveExecMask, \
-  SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrB64, SOrSaveExecB32, \
+  SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SNopCrosslaneWait, SOrB32, SOrB64, SOrSaveExecB32, \
   SOrSaveExecB64, SSExtI16toI32, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
   SWaitCnt, SWaitAlu, SXorB32, VAShiftRightI32, VAccvgprReadB32, VAccvgprWrite, VAccvgprWriteB32, \
   VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, \
@@ -69,7 +69,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   VCvtScalePkF16toBF8, VCvtScalePkF16toFP8, VCvtScalePkFP8toF16, VLShiftLeftB32, VLShiftLeftOrB32, \
   VLShiftLeftB64, VLShiftRightB32, VLShiftRightB64, VMadU32U24, VMaxF32, VMinI32, VMovB32, VMovB64, VMulF32, \
   VMulHIU32, VMulLOU32, VMulPKF32S, VMulU32U24, VNotB32, VOrB32, VPackF16toB32, \
-  VPermB32, VPrngB32, VReadfirstlaneB32, VReadlaneB32, VWritelaneB32, VSubF32, VSubI32, VSubU32, VXorB32, GlobalLoadTR8B64, GlobalLoadTR16B128, \
+  VPermB32, VPrngB32, VReadfirstlaneB32, VReadfirstlaneB32Crosslane, VReadlaneB32, VWritelaneB32, VSubF32, VSubI32, VSubU32, VXorB32, GlobalLoadTR8B64, GlobalLoadTR16B128, \
   GlobalLoadB32, GlobalLoadB64, GlobalLoadB96, GlobalLoadB128, GlobalLoadD16B16, GlobalLoadD16HIB16, \
   GlobalLoadD16U8, GlobalLoadD16HIU8, \
   GlobalStoreB8, GlobalStoreB16, GlobalStoreB32, GlobalStoreB64, GlobalStoreB128, GlobalStoreD16HIB16
@@ -7715,18 +7715,18 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["LocalWriteUseSgpr%s"%tc]:
       if not kernel["UseGeneralizedNLCOne%s"%tc]:
         # TODO: Can refactor code above to Compute this directly:
-        if self.states.archCaps["CrosslaneWait"]:
-          module.add(SNop(waitState=0, comment="1 wait states required before reading vgpr by lane"))
-        module.add(VReadfirstlaneB32(
+        # Cross-lane readfirstlane: the CDNA wait-state (s_nop before reading the
+        # vgpr by lane) is decided in lowering by the composite's setupInstructions
+        # (rocisa compositeToInstruction), not by a writer cap branch. See W3.
+        module.add(VReadfirstlaneB32Crosslane(
           dst=sgpr("LocalWriteAddr%s"%tc), \
           src=vgpr(destVgpr), \
           comment="Copy lds write address VGPR to SGPR"))
       else:
         tmpv = self.vgprPool.checkOut(1, tag="lwaFirstOffset_tmpv")
         module.add(VLShiftRightB32(dst=vgpr(tmpv), shiftHex=log2(kernel["WavefrontSize"]), src=vgpr("Serial"), comment="Compute waveID"))
-        if self.states.archCaps["CrosslaneWait"]:
-          module.add(SNop(waitState=0, comment="1 wait states required before reading vgpr by lane"))
-        module.add(VReadfirstlaneB32(
+        # Cross-lane readfirstlane: wait-state decided in lowering (composite), see W3.
+        module.add(VReadfirstlaneB32Crosslane(
           dst=sgpr("LocalWriteAddr%s"%tc), \
           src=vgpr(tmpv), \
           comment="Copy lds write address VGPR to SGPR"))
@@ -7745,9 +7745,13 @@ class KernelWriterAssembly(KernelWriter):
           if tc == "A":
             module.add(SMovB32(dst=sgpr("SwapCommon"), src=0, comment="Initialize SwapCommon"))
         else:
-          # needed for the VReadfirstlaneB32 in the prior code block
-          if self.states.archCaps["CrosslaneWait"]:
-            module.add(SNop(waitState=0, comment="1 wait states"))
+          # Lone retrospective cross-lane wait for the readfirstlane in the prior
+          # block (no adjacent readfirstlane here to fold into the composite). Emitted
+          # unconditionally; whether it actually becomes an s_nop is decided in rocisa
+          # lowering from archCaps (gfx9 CrosslaneWait && !HasSchedMode -> s_nop,
+          # gfx1250 / HasSchedMode -> nothing). Same W3 CrosslaneWait family as the
+          # VReadfirstlaneB32Crosslane composite, just with no payload instruction.
+          module.add(SNopCrosslaneWait(comment="cross-lane wait (retrospective)"))
           # Runtime toggle mask for non-power-of-two strides; divergent layout uses
           # compare-and-add in tdmSwapLdsOffset instead.
           _lwaBlk = self._decoupledSwapStride(kernel, tc) if self._dcpDivergent(kernel) \

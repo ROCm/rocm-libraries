@@ -188,4 +188,25 @@ void ext_inst(nb::module_ m)
         .def("__deepcopy__", [](const rocisa::CvtFp8ToF16PkInplace& self, nb::dict&) {
             return new rocisa::CvtFp8ToF16PkInplace(self);
         });
+
+    // Arch-neutral cross-lane readfirstlane (CrosslaneWait hazard family, W3):
+    // emitted caps-free by KernelWriterAssembly.lwaFirstOffset and expanded in the
+    // rocisa lowering (compositeToInstruction) to [s_nop?, v_readfirstlane_b32].
+    nb::class_<rocisa::VReadfirstlaneB32Crosslane, rocisa::CompositeInstruction>(
+        m, "VReadfirstlaneB32Crosslane")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const std::shared_ptr<rocisa::Container>&,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src"),
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::VReadfirstlaneB32Crosslane& self, nb::dict&) {
+            return new rocisa::VReadfirstlaneB32Crosslane(self);
+        });
+
+    nb::class_<rocisa::SNopCrosslaneWait, rocisa::CompositeInstruction>(m, "SNopCrosslaneWait")
+        .def(nb::init<const std::string&>(), nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::SNopCrosslaneWait& self, nb::dict&) {
+            return new rocisa::SNopCrosslaneWait(self);
+        });
 }
