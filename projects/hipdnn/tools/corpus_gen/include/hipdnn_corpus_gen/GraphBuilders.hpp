@@ -994,8 +994,8 @@ inline GraphBytes sdpaForward(const TensorSpec& q,
 /// @brief Scaled dot-product attention, backward. Stats from the forward pass are required,
 ///        not optional: the backward pass reads them rather than recomputing the softmax.
 ///
-/// @p operands binds the shared optional tensors and the backward's own: dBias, the sink and
-/// dSink.
+/// @p operands binds the shared optional tensors (the sink among them) and the backward's own:
+/// dBias and dSink.
 inline GraphBytes sdpaBackward(const TensorSpec& q,
                                const TensorSpec& k,
                                const TensorSpec& v,

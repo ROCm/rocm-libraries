@@ -57,10 +57,8 @@ OperationMetadata twoDimsAndADtype()
 
 const ProblemOracle ACCEPT_EVERYTHING = [](const ProblemPoint&) { return true; };
 
-/// The categorical products of the shipped SDPA declarations; a form or facet the declaration
-/// gains changes them here, in the CLI pin (CMakeLists.txt) and in corpus-facets.md.
-constexpr size_t SDPA_FWD_COMBINATIONS = 67200;
-constexpr size_t SDPA_BWD_COMBINATIONS = 15840;
+using test::SDPA_BWD_COMBINATIONS;
+using test::SDPA_FWD_COMBINATIONS;
 
 /// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
 /// @p liveCombinations, the combinations that can hold a problem. A stride through the product
@@ -1468,7 +1466,7 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
     // Past the bound a seed reproduces its own sample and another seed samples other
     // combinations, so a corpus regenerated under a new seed reaches combinations the first did
     // not. Keyed by its round number alone, the walk gave every seed the same 1024 of the
-    // forward's 37240 combinations that can hold a problem. Each seed's sample keeps every
+    // forward's 38872 combinations that can hold a problem. Each seed's sample keeps every
     // form at half its due share or more, as the default seed's does.
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
@@ -1507,8 +1505,8 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
             std::vector<std::string> shared;
             std::set_intersection(
                 first.begin(), first.end(), other.begin(), other.end(), std::back_inserter(shared));
-            // Two independent samples of 1024 from 10158 or more (the backward's live
-            // combinations; the forward has 37240) share about 100 at most.
+            // Two independent samples of 1024 from 11790 or more (the backward's live
+            // combinations; the forward has 38872) share about 100 at most.
             EXPECT_LT(shared.size(), first.size() / 4)
                 << operation << " seeds 1 and " << seed << " share " << shared.size() << " of "
                 << first.size() << " combinations";
@@ -1655,8 +1653,8 @@ TEST(TestProblemSpace, AKeepOnAnFp8DtypeReachesItsProblemsLikeAKeepOnALayout)
 TEST(TestProblemSpace, AKeepEveryDeclaredConstraintEmptiesExploresNothingRatherThanFailing)
 {
     // The ragged form is declared only with the token-major bshd and qkv_packed, so no
-    // combination of these two keeps can hold a problem; the bound is low enough that the sample
-    // walks the product and finds none.
+    // combination of these two keeps can hold a problem (nor can a non-FLOAT sink type outside
+    // the sink form); the bound is low enough that the sample walks the product and finds none.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     ExplorationRequest request;
     request.keep = {{"form", "ragged"}, {"layout", "bhsd"}};
@@ -1666,8 +1664,8 @@ TEST(TestProblemSpace, AKeepEveryDeclaredConstraintEmptiesExploresNothingRatherT
         = exploreProblemSpace(metadata, request, test::admitsOnlyWhatKeepKeeps(request.keep));
 
     EXPECT_TRUE(corpus.problems().empty());
-    EXPECT_EQ(corpus.categoricalTotal, 1344U);
-    EXPECT_EQ(corpus.categoricalConstraintEmpty, 1344U);
+    EXPECT_EQ(corpus.categoricalTotal, 4032U);
+    EXPECT_EQ(corpus.categoricalConstraintEmpty, 4032U);
     EXPECT_EQ(corpus.categoricalNotExplored, 0U) << "none was left out: none could hold a problem";
     ASSERT_FALSE(corpus.skippedCombinations.empty());
     EXPECT_NE(corpus.skippedCombinations.front().find("empty under the declared constraints"),
@@ -1696,51 +1694,6 @@ TEST(TestProblemSpace, TheCombinationsTheBoundLeavesOutAreCountedAgainstTheKeptP
     ASSERT_FALSE(corpus.skippedCombinations.empty());
     EXPECT_NE(corpus.skippedCombinations.front().find("2 of 6"), std::string::npos)
         << corpus.skippedCombinations.front();
-}
-
-TEST(TestProblemSpace, TheConstraintEmptyCombinationsAreCountedOverTheWholeProductPastTheBound)
-{
-    // The sample stops once it holds 1024 combinations that can hold a problem; the count of
-    // those that cannot covers the product the walk did not reach too.
-    const auto metadata = test::shippedOperation("sdpa_fwd");
-    const auto live = [&metadata](const ProblemPoint& combination) {
-        return !detail::excludedByCategoricals(metadata, combination);
-    };
-    size_t total = 0;
-    const auto everything = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-    const auto empty = static_cast<size_t>(
-        std::count_if(everything.begin(), everything.end(), [&](const ProblemPoint& combination) {
-            return !live(combination);
-        }));
-    ASSERT_GT(empty, 0U);
-
-    size_t sampledTotal = 0;
-    size_t counted = 0;
-    const auto sampled = detail::categoricalCombinations(metadata.parameters,
-                                                         ExplorationRequest{}.maxCombinations,
-                                                         ExplorationRequest{}.seed,
-                                                         sampledTotal,
-                                                         live,
-                                                         {},
-                                                         &counted);
-    EXPECT_EQ(sampled.size(), ExplorationRequest{}.maxCombinations);
-    EXPECT_EQ(counted, empty);
-
-    size_t underTheBound = 0;
-    detail::categoricalCombinations(
-        metadata.parameters, 0, 0, sampledTotal, live, test::narrowSdpaFwdKeeps(), &underTheBound);
-    EXPECT_EQ(underTheBound, 2U);
-
-    ExplorationRequest request;
-    request.pointsPerCombination = 1;
-    request.budgetPerCombination = 50;
-    request.probeBudget = 25;
-    const auto corpus
-        = exploreProblemSpace(metadata, request, [](const ProblemPoint&) { return false; });
-    EXPECT_EQ(corpus.categoricalTotal, total);
-    EXPECT_EQ(corpus.categoricalConstraintEmpty, empty);
-    EXPECT_EQ(corpus.categoricalNotExplored, total - empty - corpus.combinations.size())
-        << "the combinations that can hold a problem and the bound left out";
 }
 
 TEST(TestProblemSpace, ACombinationTheConstraintsEmptyHasNoSizeWhetherOrNotAnythingIsWeighted)
@@ -2156,104 +2109,6 @@ TEST(TestProblemSpace, AWeightedValueKeepsItsShareAtASmallPointsPerCombination)
         = exploreProblemSpace(weightedToy(R"(, "weights": {"a": 2})"), request, ACCEPT_EVERYTHING);
     EXPECT_NEAR(shareOf(grown, "layout", "a"), 0.5, 0.03);
     EXPECT_NEAR(shareOf(grown, "layout", "b") + shareOf(grown, "layout", "c"), 0.5, 0.03);
-}
-
-TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
-{
-    // (alignment bottom_right, non-causal, window none) is empty by the declaration's own
-    // constraints, while its windowed twins are not, so sizes taken as a product of weights over
-    // every combination leave window none under its declared 50%. The forms empty more: a scale
-    // the form does not state (scale_unset, scale_tensor) other than inv_sqrt_d, a ragged
-    // form over a layout that is not token-major (bshd, qkv_packed), ALiBi under anything but a
-    // causal top-left mask, and a paged cache that is not BSHD; and a fused QKV projection
-    // is square, so its diagonal is anchored top-left. The raking has to hold all
-    // five weighted facets (dtype, value_head_dim, layout, scale, window) at once over what is
-    // left. The form is not weighted.
-    const auto metadata = test::shippedOperation("sdpa_fwd");
-
-    size_t total = 0;
-    const auto combinations = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-    ASSERT_EQ(combinations.size(), SDPA_FWD_COMBINATIONS);
-    const auto sizes = detail::combinationSizes(metadata, combinations);
-
-    double all = 0.0;
-    std::map<std::string, double> window;
-    std::map<std::string, double> layout;
-    std::map<std::string, double> scale;
-    std::map<std::string, double> valueHeadDim;
-    std::map<std::string, double> dtype;
-    std::map<std::string, double> form;
-    size_t empty = 0;
-    for(size_t i = 0; i < combinations.size(); ++i)
-    {
-        const auto& c = combinations[i];
-        const auto text = [&c](const char* name) { return std::get<std::string>(c.at(name)); };
-        const bool scaleIgnored = text("form") == "scale_unset" || text("form") == "scale_tensor";
-        const bool causal = std::get<bool>(c.at("is_causal"));
-        const bool emptyByDeclaration
-            = (text("alignment") == "bottom_right" && !causal && text("window") == "none")
-              || (scaleIgnored && text("scale") != "inv_sqrt_d")
-              || (text("form") == "ragged" && text("layout") != "bshd"
-                  && text("layout") != "qkv_packed")
-              || (text("form") == "alibi" && (!causal || text("alignment") != "top_left"))
-              || (text("form") == "paged" && text("layout") != "bshd")
-              || (text("layout") == "qkv_packed" && text("alignment") == "bottom_right");
-        if(emptyByDeclaration)
-        {
-            EXPECT_EQ(sizes[i], 0.0) << detail::describe(c);
-            ++empty;
-        }
-        else
-        {
-            EXPECT_GT(sizes[i], 0.0) << detail::describe(c);
-        }
-        all += sizes[i];
-        window[text("window")] += sizes[i];
-        layout[text("layout")] += sizes[i];
-        scale[text("scale")] += sizes[i];
-        valueHeadDim[text("value_head_dim")] += sizes[i];
-        dtype[text("dtype")] += sizes[i];
-        form[text("form")] += sizes[i];
-    }
-    // Per form, 6720 combinations: 420 are the bottom_right, non-causal, no-window sixteenth of
-    // the product, and qkv_packed at bottom_right, a tenth, adds the 588 of its 672 not already
-    // among them. Five forms leave it at that; scale_unset and scale_tensor also lose the 4480
-    // whose scale is not inv_sqrt_d (672 of them already counted), ragged the 4032 whose
-    // layout is not token-major (252 already in the 420), alibi every combination but the
-    // causal top-left quarter (5040, the 1008 among them), and paged the 5376 that are not BSHD
-    // (the 84 BSHD ones of the 420 stay empty):
-    // 5 * 1008 + 2 * (4480 + 1008 - 672) + (4032 + 1008 - 252) + 5040 + (5376 + 84) = 29960.
-    EXPECT_EQ(empty, 29960U);
-    EXPECT_NEAR(window["none"] / all, 0.5, 1e-6);
-    EXPECT_NEAR(window["local_128"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["bshd"] / all, 2.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["kv_bhsd"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["qkv_packed"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(scale["inv_sqrt_d"] / all, 0.5, 1e-6);
-    EXPECT_NEAR(valueHeadDim["same"] / all, 0.75, 1e-6);
-    // The weights of dtype, 8:8:8:1:1:2:1 over fp16, bf16, fp32 and the four fp8 encodings, hold
-    // however the other facets are cut: the three wider types at 8/29 each, fp8 together at 5/29
-    // and the one gfx942 serves, fp8_e4m3_fnuz, at twice any other encoding.
-    EXPECT_NEAR(dtype["fp16"] / all, 8.0 / 29.0, 1e-6);
-    EXPECT_NEAR(dtype["bf16"] / all, 8.0 / 29.0, 1e-6);
-    EXPECT_NEAR(dtype["fp32"] / all, 8.0 / 29.0, 1e-6);
-    EXPECT_NEAR(dtype["fp8_e4m3_fnuz"] / all, 2.0 / 29.0, 1e-6);
-    EXPECT_NEAR(dtype["fp8_e4m3"] / all, 1.0 / 29.0, 1e-6);
-    EXPECT_NEAR(dtype["fp8_e5m2"] / all, 1.0 / 29.0, 1e-6);
-    EXPECT_NEAR(dtype["fp8_e5m2_fnuz"] / all, 1.0 / 29.0, 1e-6);
-    // The form carries no weight: a form's share is its share of the combinations that can hold
-    // a problem, less for the five that the declaration's constraints leave fewer of than the
-    // other five (those hold 5712 of their 6720 combinations each; scale_unset and scale_tensor
-    // 1904, ragged 1932, alibi 1680 and paged 1260), and no form is left out.
-    EXPECT_TRUE(metadata.find("form")->weights.empty());
-    for(const auto& [name, held] : form)
-    {
-        EXPECT_GT(held / all, 0.04) << name;
-    }
-    EXPECT_GT(form["sink"], form["scale_unset"]);
-    EXPECT_GT(form["sink"], form["ragged"]);
-    // The mean over combinations that can hold a problem is 1, as it is for unweighted ones.
-    EXPECT_NEAR(all, static_cast<double>(combinations.size() - empty), 1e-6);
 }
 
 namespace

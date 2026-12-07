@@ -107,6 +107,13 @@ gfx950 run's example is an fp8, dropout, packed-QKV point). Keep the warning in 
 it is the only place a declined graph is named, since corpus_gen writes only the graphs the
 engine admits.
 
+Those runs predate `sink_dtype`: every sink and dSink graph then had a FLOAT sink, which
+`hipkernel:flydsl_sdpa_bwd_split`, the one engine that writes dSink, declines beside a 16-bit Q
+(and every engine declines dSink on an fp32 graph). `gpt_oss_sink_training` now pins a bf16 sink,
+as gpt-oss keeps it, which only gfx950's sink twin serves; on gfx942, which has none, its declines
+are still the engine's. A FLOAT-sink `dsink` graph declined by every engine is not a coverage
+gap to report: no engine serves that convention.
+
 ## Silent failures: green runs with useless results
 
 | Symptom | Likely cause |

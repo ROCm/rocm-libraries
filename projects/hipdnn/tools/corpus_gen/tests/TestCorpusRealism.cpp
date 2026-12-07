@@ -25,6 +25,8 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace hipdnn_corpus_gen
 {
@@ -614,6 +616,53 @@ TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfR
     EXPECT_EQ(mlaAnchored, mlaWidths) << "an MLA pair no archetype anchors";
 }
 
+namespace
+{
+
+/// The categorical axes @p archetype pins, read the way a draw reads them.
+struct PinnedFacets
+{
+    /// Each axis it lists literals on, with those values.
+    std::vector<std::pair<std::string, std::vector<ParameterValue>>> literal;
+    /// Each axis it sets by a `$q.` reference: free, since the draw resolves it.
+    std::vector<std::string> referenced;
+};
+
+PinnedFacets pinnedFacets(const OperationMetadata& metadata, const Archetype& archetype)
+{
+    PinnedFacets pinned;
+    for(const auto& parameter : metadata.parameters)
+    {
+        const auto declared = archetype.values.find(parameter.name);
+        if(declared == archetype.values.end() || parameter.enumerable().empty())
+        {
+            continue;
+        }
+        std::vector<ParameterValue> literals;
+        for(const auto& value : declared->second)
+        {
+            const auto literal = detail::archetypeValue(value, ProblemPoint{});
+            if(!literal.has_value())
+            {
+                literals.clear();
+                break;
+            }
+            literals.push_back(*literal);
+        }
+        if(literals.empty())
+        {
+            pinned.referenced.push_back(parameter.name);
+        }
+        else
+        {
+            pinned.literal.emplace_back(parameter.name, std::move(literals));
+        }
+    }
+    return pinned;
+}
+
+} // namespace
+
 TEST_P(TestShippedSdpaRealism, EveryDrawOfAnArchetypeUnderItsOwnFacetsIsAdmitted)
 {
     // An archetype pinning a form, a window or a mask is a workload of that form; every value it
@@ -623,23 +672,19 @@ TEST_P(TestShippedSdpaRealism, EveryDrawOfAnArchetypeUnderItsOwnFacetsIsAdmitted
     const auto metadata = test::shippedOperation(GetParam());
     for(const auto& archetype : metadata.archetypes)
     {
+        const auto pinned = pinnedFacets(metadata, archetype);
+        ASSERT_TRUE(pinned.referenced.empty())
+            << archetype.name << " sets " << pinned.referenced.front()
+            << " by reference, which this check cannot enumerate";
         std::vector<ProblemPoint> assignments{ProblemPoint{}};
-        for(const auto& parameter : metadata.parameters)
+        for(const auto& [name, literals] : pinned.literal)
         {
-            const auto declared = archetype.values.find(parameter.name);
-            if(declared == archetype.values.end()
-               || (parameter.type != ParameterType::ENUM && parameter.type != ParameterType::BOOL))
-            {
-                continue;
-            }
             std::vector<ProblemPoint> widened;
-            for(const auto& value : declared->second)
+            for(const auto& literal : literals)
             {
-                const auto literal = detail::archetypeValue(value, ProblemPoint{});
-                ASSERT_TRUE(literal.has_value()) << archetype.name << " " << parameter.name;
                 for(auto assignment : assignments)
                 {
-                    assignment[parameter.name] = *literal;
+                    assignment[name] = literal;
                     widened.push_back(std::move(assignment));
                 }
             }
@@ -695,26 +740,12 @@ TEST_P(TestShippedArchetypes, EveryArchetypeHasADrawTheDeclarationAdmits)
         // rule a --keep applies (repeats of one parameter are OR-ed); a `$q.` reference leaves
         // its axis free.
         std::vector<KeepClause> pinned;
-        for(const auto& parameter : metadata.parameters)
+        for(const auto& [name, literals] : pinnedFacets(metadata, archetype).literal)
         {
-            const auto declared = archetype.values.find(parameter.name);
-            if(declared == archetype.values.end()
-               || (parameter.type != ParameterType::ENUM && parameter.type != ParameterType::BOOL))
+            for(const auto& literal : literals)
             {
-                continue;
+                pinned.push_back({name, asText(literal)});
             }
-            std::vector<KeepClause> axis;
-            for(const auto& value : declared->second)
-            {
-                const auto literal = detail::archetypeValue(value, ProblemPoint{});
-                if(!literal.has_value())
-                {
-                    axis.clear();
-                    break;
-                }
-                axis.push_back({parameter.name, asText(*literal)});
-            }
-            pinned.insert(pinned.end(), axis.begin(), axis.end());
         }
         const auto fits = [&](const ProblemPoint& combination) {
             return keeps(pinned, combination) && live(combination);

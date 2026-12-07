@@ -55,9 +55,12 @@ parameter repeated widens it. Examples:
   and its gradient; `sink` there is a frozen sink, bound without one)), `layout` (the strides:
   `bshd`, `bhsd`, `kv_bhsd`, `sbhd`, and `qkv_packed`, Q, K and
   V as views of one fused projection), `scale` (`inv_sqrt_d`, `unit`, `jitter`), `window`
-  (`none`, `local_128`, `local_1024`, `local_4096`) and `value_head_dim` (`same`, or `mla`: V
+  (`none`, `local_128`, `local_1024`, `local_4096`), `value_head_dim` (`same`, or `mla`: V
   and O 64 narrower than Q and K, at DeepSeek's 192/128 and the absorbed decode's 576/512, in
-  both directions, anchored by the `deepseek_v3` and `mla_absorbed_decode` archetypes). An
+  both directions, anchored by the `deepseek_v3` and `mla_absorbed_decode` archetypes) and
+  `sink_dtype` (the sink's and dSink's type under `sink` and `dsink`: `fp32`, cuDNN's FLOAT
+  sink, or `fp16`/`bf16` equal to Q's, the model-dtype sink HF and vLLM keep; FlyDSL's split
+  backward, the one engine that writes dSink, serves only the latter). An
   engine that serves only plain
   BSHD keeps `--keep q.form=plain --keep q.layout=bshd --keep q.value_head_dim=same`; otherwise
   leave them free, since a set with one form, layout or scale teaches a model nothing about the
@@ -66,7 +69,9 @@ parameter repeated widens it. Examples:
   pass it as a tensor, so the facet would list one graph under three scales), `ragged` takes the
   token-major `bshd` and `qkv_packed` only (it packs tokens through offset tensors), `paged`
   takes `bshd` only (a block is a run of tokens of vLLM's token-major cache), `alibi` takes a
-  causal mask anchored top-left only (the only ALiBi the references define, SEM-021), `qkv_packed`
+  causal mask anchored top-left only (the only ALiBi the references define, SEM-021), a
+  `sink_dtype` other than `fp32` takes a sink form and a `dtype` equal to it (every other form
+  binds no sink, so it is held at `fp32` and listed once), `qkv_packed`
   needs `seqlen_q == seqlen_k` (one projection is self-attention) and so `alignment=top_left`
   (on a square mask the two anchors are one graph, and the bottom-right one is declared only
   with more keys than queries), `sbhd` needs a batch and a sequence above 1 (otherwise it
@@ -93,7 +98,9 @@ declared constraints tie an unweighted parameter's values to others' (a value th
 values of another parameter admit), equal shares would leave some combination with almost no
 rows; that parameter is kept as the first pass left it, the run says so on stderr (`the
 declared constraints tie the values of ...`), and every combination keeps its place in the
-cut. A declaration that weights
+cut. The one kept is the parameter the constraints confine most whose release lets the others
+reach equal shares: on SDPA `sink_dtype`, whose `fp16` and `bf16` only the sink forms hold, so
+every SDPA run prints that line for it and the forms stay even. A declaration that weights
 nothing is cut in proportion to what its first pass holds. The SDPA files weight `layout`,
 `scale`, `window` and `value_head_dim`, and `sdpa_fwd` also `dtype`, keeping the common
 configuration (BSHD, `1/sqrt(head_dim)`, no window, V as wide as Q) at about half of each facet
@@ -111,12 +118,13 @@ than the declared weights say.
 
 The SDPA files do not weight `form`, so each form is a stratum of its own and counts toward the
 first pass's budget. That budget is `--per-combination` (default 50) for each
-live combination of the unweighted parameters (`is_causal`, `alignment`, `form`, and `dtype` on
-`sdpa_bwd`, `generate_stats` on `sdpa_fwd`), not of the weighted ones: without `--count`,
-`sdpa_bwd` is about 6,100 problems and `sdpa_fwd` about 3,700 (seed 0, measured with the
-`alibi`, `paged`, `dbias`, `sink` and `dsink` forms declared). `sdpa_fwd` was about 8,600
-while `dtype` was unweighted and three strata of it; weighted, `dtype` splits the budget
-instead of multiplying it, and `--per-combination 150` restores the larger first pass.
+live combination of the unweighted parameters (`is_causal`, `alignment`, `form`, `sink_dtype`,
+and `dtype` on `sdpa_bwd`, `generate_stats` on `sdpa_fwd`), not of the weighted ones: without
+`--count`, `sdpa_bwd` is about 6,800 problems and `sdpa_fwd` about 4,400 (seed 0, measured with
+the `alibi`, `paged`, `dbias`, `sink` and `dsink` forms and `sink_dtype` declared). `sdpa_fwd`
+was about 8,600 while `dtype` was unweighted and three strata of it; weighted, `dtype` splits
+the budget instead of multiplying it, and `--per-combination 150` restores the larger first
+pass.
 That is the default corpus cost: an engine-backed default `sdpa_fwd` run issued about
 four times the engine queries of the declaration without the SDPA facets (1.03 million against
 0.26 million, 1,600 s against 470 s, for one RDNA engine at `--count 300`, measured before the
@@ -126,29 +134,32 @@ operation, and `--per-combination 150` for `sdpa_fwd` and `sdpa_bwd` ([generate.
 step 3).
 
 Without `--count` the forms come out in proportion to the combinations that can hold them
-(seed 0): `sdpa_bwd` 621-760 each of `plain`, `dropout`, `padded`, `bias`, `dbias`, `sink`
-and `dsink`, 399 of `ragged`, 353 of `scale_unset`, 295 of `scale_tensor` and 224 of `alibi`;
-`sdpa_fwd` 436-648 each of `plain`, `dropout`, `padded`, `bias` and `sink`, 324 of
-`scale_unset`, 213 of `scale_tensor`, 192 of `alibi`, 174 of `ragged` and 122 of `paged`. The
-forms with fewer are declared with one scale (`inv_sqrt_d`), with fewer layouts (`ragged`:
-two, `paged`: `bshd` only) or with one mask (`alibi`: causal, top-left), so fewer combinations
-can hold a problem. With `--count` the cut takes each form evenly, as far as the first pass
-holds it: `sdpa_fwd` at `--count 2000 --per-combination 150` comes out at about a tenth each
-(176-207 rows, `paged` fewest, seed 1), and `sdpa_bwd` at about an eleventh each (174-189 rows,
-seeds 1 and 2). At the default 50 the backward's smaller first pass holds 132 and 176 of `alibi`
-(seeds 1 and 2) against 162-194 of the other forms. `--form-floor` tops each form up to its count
+(seed 0): `sdpa_bwd` 551-668 each of `plain`, `dropout`, `padded` and `bias`, 851 of `dbias`,
+1158-1179 of `sink` and `dsink`, 384 of `ragged`, 326 of `scale_unset`, 293 of `scale_tensor`
+and 131 of `alibi`; `sdpa_fwd` 445-627 each of `plain`, `dropout`, `padded` and `bias`, 971 of
+`sink`, 282 of `scale_unset`, 239 of `scale_tensor`, 238 of `ragged`, 230 of `paged` and 208 of
+`alibi`. The forms with fewer are declared with one scale (`inv_sqrt_d`), with fewer layouts
+(`ragged`: two, `paged`: `bshd` only) or with one mask (`alibi`: causal, top-left), so fewer
+combinations can hold a problem; the sink forms have more, since a 16-bit graph holds them
+with either `sink_dtype`. With `--count` the cut takes each form evenly, as far as the first
+pass holds it: `sdpa_fwd` at `--count 2000 --per-combination 150` comes out at about a tenth
+each (175-214 rows, seeds 1 and 2), and `sdpa_bwd` at about an eleventh each (174-188 rows,
+seeds 1 and 2). At the default 50 the backward's smaller first pass holds 147-148 of
+`scale_tensor` and `alibi` at seed 1 against 172-199 of the other forms. Within the sink forms
+the cut keeps `sink_dtype` as the first pass left it: a third to a half of the 16-bit sink and
+dSink graphs carry the sink in Q's type (seed 1). `--form-floor` tops each form up to its count
 regardless.
 
-Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 67200 combinations, 37240 of them able
-to hold a problem; `sdpa_bwd` 15840, of them 10158), so each explores a sample of the
+Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 201600 combinations, 38872 of them
+able to hold a problem; `sdpa_bwd` 47520, of them 11790), so each explores a sample of the
 combinations that can hold a problem, every declared value present. The sample walks the product
 in a pseudo-random order keyed by `--seed` (a Feistel permutation), not a stride: a stride ties
 digits of the product together and starved whole forms (`scale_unset` held 1 of the 56
 combinations it was due). A seed reproduces its sample and another seed samples other
-combinations (`sdpa_fwd` at `--count 2000`, seeds 1 and 2 shared 16 of their 600-680
+combinations (`sdpa_fwd` at `--count 2000`, seeds 1 and 2 shared 10 of their 586-595
 combinations), so a set regenerated under a new seed widens what the sets together cover. A
 `--keep` on an enum or bool facet narrows the combinations before that bound applies, so the
-sample is of the combinations the keep admits (a keep that leaves 8 of the 67200 explores all
+sample is of the combinations the keep admits (a keep that leaves 8 of the 201600 explores all
 8). `manifest.json` reports the combinations under
 `reports.categorical_combinations.<operation>`: `total` is the product the keeps admit,
 `constraint_empty` how many of them the declaration's constraints leave unable to hold a problem

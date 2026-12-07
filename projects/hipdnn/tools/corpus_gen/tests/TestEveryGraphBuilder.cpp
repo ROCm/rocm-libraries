@@ -20,10 +20,12 @@
 
 #include "OperationsDir.hpp"
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hipdnn_corpus_gen
@@ -754,44 +756,150 @@ TEST(TestSdpaForms, TheBiasTakesQsTypeAndOneScorePerQueryAndKey)
     }
 }
 
-TEST(TestSdpaForms, TheSinkIsOneFloatLogitPerQueryHead)
+namespace
 {
-    const auto built = buildForm(test::shippedOperation("sdpa_fwd"), "sink");
-    ASSERT_TRUE(built.ok()) << built.error;
-    const auto* graph = asGraph(built.bytes);
-    const auto* sink = tensorWithUid(
-        *graph, graph->nodes()->Get(0)->attributes_as_SdpaAttributes()->sink_token_tensor_uid());
-    ASSERT_NE(sink, nullptr);
-    EXPECT_EQ(dimsOf(sink), (Ints{1, HEADS, 1, 1}));
-    EXPECT_EQ(sink->data_type(), fb::DataType::FLOAT);
+
+/// A sink's declared type (sink_dtype) beside Q's: cuDNN's FLOAT sink, and the model-dtype sinks
+/// the frontend accepts equal to Q's type.
+struct SinkType
+{
+    const char* dtype;
+    const char* sinkDtype;
+    fb::DataType expected;
+};
+
+constexpr std::array<SinkType, 3> SINK_TYPES{{{"fp16", "fp32", fb::DataType::FLOAT},
+                                              {"fp16", "fp16", fb::DataType::HALF},
+                                              {"bf16", "bf16", fb::DataType::BFLOAT16}}};
+
+/// @p form of @p metadata with Q in @p sinkType's dtype and the sink in its declared type.
+BuildResult buildSinkForm(const OperationMetadata& metadata,
+                          const std::string& form,
+                          const SinkType& sinkType)
+{
+    auto point = formPoint(metadata, form, true, sinkType.dtype);
+    point["sink_dtype"] = std::string(sinkType.sinkDtype);
+    return buildGraphFor(metadata, point);
 }
 
-TEST(TestSdpaForms, TheBackwardSinkIsOneFloatLogitPerQueryHeadAndDsinkIsShapedLikeIt)
+} // namespace
+
+TEST(TestSdpaForms, TheSinkIsOneLogitPerQueryHeadInItsDeclaredType)
+{
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    for(const auto& sinkType : SINK_TYPES)
+    {
+        const auto built = buildSinkForm(metadata, "sink", sinkType);
+        ASSERT_TRUE(built.ok()) << sinkType.sinkDtype << ": " << built.error;
+        const auto* graph = asGraph(built.bytes);
+        const auto* sink = tensorWithUid(
+            *graph,
+            graph->nodes()->Get(0)->attributes_as_SdpaAttributes()->sink_token_tensor_uid());
+        ASSERT_NE(sink, nullptr) << sinkType.sinkDtype;
+        EXPECT_EQ(dimsOf(sink), (Ints{1, HEADS, 1, 1})) << sinkType.sinkDtype;
+        EXPECT_EQ(sink->data_type(), sinkType.expected) << sinkType.sinkDtype;
+    }
+}
+
+TEST(TestSdpaForms, TheBackwardSinkIsOneLogitPerQueryHeadInItsDeclaredTypeAndDsinkIsShapedLikeIt)
 {
     const auto metadata = test::shippedOperation("sdpa_bwd");
-    for(const auto* form : {"sink", "dsink"})
+    for(const auto& sinkType : SINK_TYPES)
     {
-        const auto built = buildForm(metadata, form);
-        ASSERT_TRUE(built.ok()) << form << ": " << built.error;
-        const auto* graph = asGraph(built.bytes);
-        const auto* attributes = graph->nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
-        ASSERT_NE(attributes, nullptr) << form;
-        const auto* sink = tensorWithUid(*graph, attributes->sink_token_tensor_uid());
-        ASSERT_NE(sink, nullptr) << form;
-        EXPECT_EQ(dimsOf(sink), (Ints{1, HEADS, 1, 1})) << form;
-        EXPECT_EQ(sink->data_type(), fb::DataType::FLOAT) << form;
-
-        // A frozen sink binds no gradient; a learned one writes dSink in the sink's dims and type.
-        const auto* dsink = tensorWithUid(*graph, attributes->dsink_token_tensor_uid());
-        if(std::string(form) == "sink")
+        for(const auto* form : {"sink", "dsink"})
         {
-            EXPECT_EQ(dsink, nullptr);
-            continue;
+            const auto where = std::string(form) + " " + sinkType.sinkDtype;
+            const auto built = buildSinkForm(metadata, form, sinkType);
+            ASSERT_TRUE(built.ok()) << where << ": " << built.error;
+            const auto* graph = asGraph(built.bytes);
+            const auto* attributes = graph->nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
+            ASSERT_NE(attributes, nullptr) << where;
+            const auto* sink = tensorWithUid(*graph, attributes->sink_token_tensor_uid());
+            ASSERT_NE(sink, nullptr) << where;
+            EXPECT_EQ(dimsOf(sink), (Ints{1, HEADS, 1, 1})) << where;
+            EXPECT_EQ(sink->data_type(), sinkType.expected) << where;
+
+            // A frozen sink binds no gradient; a learned one writes dSink in the sink's dims and
+            // type.
+            const auto* dsink = tensorWithUid(*graph, attributes->dsink_token_tensor_uid());
+            if(std::string(form) == "sink")
+            {
+                EXPECT_EQ(dsink, nullptr) << where;
+                continue;
+            }
+            ASSERT_NE(dsink, nullptr) << where;
+            EXPECT_NE(dsink->uid(), sink->uid()) << where;
+            EXPECT_EQ(dimsOf(dsink), dimsOf(sink)) << where;
+            EXPECT_EQ(dsink->data_type(), sink->data_type()) << where;
         }
-        ASSERT_NE(dsink, nullptr);
-        EXPECT_NE(dsink->uid(), sink->uid());
-        EXPECT_EQ(dimsOf(dsink), dimsOf(sink));
-        EXPECT_EQ(dsink->data_type(), sink->data_type());
+    }
+}
+
+TEST(TestSdpaForms, EachOptionalOperandIsWrittenInSlotOrderAndBoundToItsOwnField)
+{
+    // The graph's content key numbers tensors by position, so the order the optional operands
+    // are written in is part of every stored measurement's key; and each attribute field must
+    // name its own operand's tensor, not a sibling's of the same shape and type.
+    using detail::SdpaOperandUid;
+    struct Case
+    {
+        const char* operation;
+        const char* form;
+        const char* dtype;
+        std::vector<std::pair<std::string, SdpaOperandUid>> written;
+    };
+    const std::vector<Case> cases{
+        {"sdpa_fwd",
+         "sink",
+         "fp8_e4m3",
+         {{"sink_token", detail::SDPA_SINK_UID},
+          {"descale_q", detail::SDPA_DESCALE_Q_UID},
+          {"descale_k", detail::SDPA_DESCALE_K_UID},
+          {"descale_v", detail::SDPA_DESCALE_V_UID}}},
+        {"sdpa_fwd",
+         "dropout",
+         "fp16",
+         {{"seed", detail::SDPA_SEED_UID}, {"offset", detail::SDPA_DROPOUT_OFFSET_UID}}},
+        {"sdpa_fwd",
+         "paged",
+         "fp16",
+         {{"seq_len_q", detail::SDPA_SEQ_LEN_Q_UID},
+          {"seq_len_kv", detail::SDPA_SEQ_LEN_KV_UID},
+          {"page_table_k", detail::SDPA_PAGE_TABLE_K_UID},
+          {"page_table_v", detail::SDPA_PAGE_TABLE_V_UID}}},
+        {"sdpa_bwd",
+         "dsink",
+         "fp16",
+         {{"sink_token", detail::SDPA_SINK_UID}, {"dsink_token", detail::SDPA_DSINK_UID}}},
+        {"sdpa_bwd",
+         "dbias",
+         "fp16",
+         {{"attn_mask", detail::SDPA_BIAS_UID}, {"dbias", detail::SDPA_DBIAS_UID}}},
+    };
+    for(const auto& c : cases)
+    {
+        const auto where = std::string(c.operation) + " " + c.form;
+        const auto built = buildForm(test::shippedOperation(c.operation), c.form, true, c.dtype);
+        ASSERT_TRUE(built.ok()) << where << ": " << built.error;
+        const auto* graph = asGraph(built.bytes);
+
+        std::vector<int64_t> optional;
+        for(const auto* tensor : *graph->tensors())
+        {
+            if(tensor->uid() >= detail::SDPA_SCALE_UID)
+            {
+                optional.push_back(tensor->uid());
+            }
+        }
+        std::vector<int64_t> expected;
+        const auto bound = operandsOf(*graph);
+        for(const auto& [role, uid] : c.written)
+        {
+            expected.push_back(uid);
+            ASSERT_EQ(bound.tensors.count(role), 1U) << where << " " << role;
+            EXPECT_EQ(bound.tensors.at(role), uid) << where << ": " << role << " names another";
+        }
+        EXPECT_EQ(optional, expected) << where << ": the optional tensors' write order";
     }
 }
 

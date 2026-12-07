@@ -541,6 +541,66 @@ TEST(TestPoolAssembly, AParameterWhoseEqualSharesWouldStarveACombinationIsLeftUn
     }
 }
 
+TEST(TestPoolAssembly, AFacetOnlyOneFormReadsIsLeftUnevenAndTheFormsStayEven)
+{
+    // `subtype` is read by the sink form alone: every other form holds it at `wide`, so equal
+    // subtype shares are unreachable. Releasing the form would let the raking settle too, and
+    // the form is the furthest from equal shares, but the forms are the strata the cut keeps
+    // even; subtype, whose other values the sink form alone holds, is the one released.
+    const auto load = parseOperationMetadata(nlohmann::json::parse(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": {
+        "M":       { "type": "int64" },
+        "layout":  { "type": "enum", "values": ["a", "b"], "weights": {"a": 3, "b": 1} },
+        "form":    { "type": "enum", "values": ["plain", "bias", "dropout", "sink"] },
+        "subtype": { "type": "enum", "values": ["wide", "narrow", "packed"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "createValidMatmulGraph", "source": "x.hpp",
+                         "arguments": [] },
+      "constraints": [ { "or": [ { "==": ["$q.subtype", "wide"] },
+                                 { "==": ["$q.form", "sink"] } ] } ]
+    })"));
+    ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
+
+    std::vector<PoolEntry> pool;
+    for(const auto* layout : {"a", "b"})
+    {
+        for(const auto* form : {"plain", "bias", "dropout", "sink"})
+        {
+            for(const auto* subtype : {"wide", "narrow", "packed"})
+            {
+                if(std::string(subtype) != "wide" && std::string(form) != "sink")
+                {
+                    continue;
+                }
+                auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
+                entry.point["layout"] = std::string(layout);
+                entry.point["form"] = std::string(form);
+                entry.point["subtype"] = std::string(subtype);
+                pool.push_back(entry);
+            }
+        }
+    }
+
+    const auto weighing = weighGroups(pool, *load.metadata);
+    EXPECT_EQ(weighing.uneven, (std::vector<std::string>{"subtype"}));
+
+    double total = 0.0;
+    std::map<std::string, double> forms;
+    for(const auto& entry : pool)
+    {
+        total += entry.weight;
+        forms[std::get<std::string>(entry.point.at("form"))] += entry.weight;
+    }
+    for(const auto& [form, share] : forms)
+    {
+        EXPECT_NEAR(share / total, 0.25, 1e-6) << form;
+    }
+}
+
 TEST(TestPoolAssembly, ADeclarationWithNoWeightsLeavesItsPoolCutByWhatItHolds)
 {
     std::optional<OperationMetadata> metadata;
