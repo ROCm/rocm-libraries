@@ -101,7 +101,7 @@ static const bn_cfg_t CONFIGS[] = {
     {4, 4, 7, 7, 256, 2, "f16", true, true, 1, 4, false},
     {4, 4, 7, 7, 128, 2, "f16", true, false, 1, 2, true},
     {4, 4, 7, 7, 256, 2, "bf16", true, false, 1, 4, false},
-    /* 40..42 dynamic (AOT-generic) variant: requires cpb==1, ng==1 */
+    /* 40..42 dynamic (AOT-generic) variant, channels_per_block=1, n_groups=1 */
     {2, 8, 14, 14, 256, 4, "f16", true, false, 1, 1, false, true},
     {1, 16, 8, 8, 64, 2, "f16", false, false, 1, 1, false, true},
     {2, 8, 16, 16, 64, 2, "f16", true, true, 1, 1, true, true},

@@ -255,7 +255,7 @@ CONFIGS = [
     ),  # 37 HW=49 tail + save mean/invstd
     (4, 4, 7, 7, 128, 2, "f16", True, False, 1, 2, True),  # 38 HW=49 tail + fast_reduce
     (4, 4, 7, 7, 256, 2, "bf16", True, False, 1, 4, False),  # 39 HW=49 tail, bf16
-    # --- dynamic (AOT-generic) variant: requires cpb==1, ng==1 ---
+    # --- dynamic (AOT-generic) variant, channels_per_block=1, n_groups=1 ---
     (
         2,
         8,

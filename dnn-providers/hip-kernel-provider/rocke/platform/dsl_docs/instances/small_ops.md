@@ -395,7 +395,7 @@ RMSNorm removes the mean and beta path from LayerNorm, so it has less arithmetic
 File:
 
 ```text
-instances/batchnorm2d.py
+instances/common/batchnorm2d.py
 ```
 
 Main symbols:
@@ -444,7 +444,9 @@ Pass 1 (N-loop of per-sample row sweeps):
    mean = sum / (N*H*W)
    variance = Welford-combined M2 / (N*H*W)
    inv_std = rsqrt(variance + epsilon)
-3. Update running stats (EMA): running = (1 - momentum) * running + momentum * batch_stat
+3. Update running stats (EMA): running = (1 - momentum) * running + momentum * batch_stat,
+   where RunningVar takes the unbiased batch variance var * M / (M - 1), M = N*H*W
+   (PyTorch's and MIOpen's convention; training refuses M == 1)
 4. Optionally store mean and invstd.
 
 Pass 2 (N-loop of per-sample row writes):

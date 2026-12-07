@@ -12,13 +12,17 @@
  *     Y[n,c,h,w] = (X[n,c,h,w] - mean[c]) * inv_std[c] * gamma[c] + beta[c]
  *
  * training=true additionally updates RunningMean/RunningVar with the usual
- * EMA (running = (1-momentum)*running + momentum*batch_stat); training=false
+ * EMA (running = (1-momentum)*running + momentum*batch_stat, where RunningVar
+ * takes the unbiased batch variance var*M/(M-1), M = N*H*W, and training
+ * refuses M == 1); training=false
  * skips the reduction and normalises with the caller-supplied running stats.
  *
  * See the Python module's docstring for why this is its own family (not a
  * third `kind` in dispatch/families/norm.py), why the layout is NCHW, and
- * why the reduction is an N-loop of per-row sweeps rather than a new
- * cross-CTA primitive.
+ * why the single-kernel reduction is an N-loop of per-row sweeps inside one
+ * CTA per channel group. The standalone two-kernel split path declared at
+ * the end of this header spreads one channel over several CTAs through a
+ * workspace.
  *
  * The build entry mirrors build_batchnorm2d(spec) -> KernelDef:
  *

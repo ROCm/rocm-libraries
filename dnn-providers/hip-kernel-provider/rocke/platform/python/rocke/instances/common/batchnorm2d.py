@@ -11,9 +11,16 @@ For an ``(N, C, H, W)`` activation tensor, computes, per channel ``c``:
     Y[n,c,h,w]    = (X[n,c,h,w] - mean[c]) * inv_std[c] * gamma[c] + beta[c]
 
 ``training=True`` computes ``mean``/``var`` from the batch (as above) and
-updates ``RunningMean``/``RunningVar`` with the usual EMA:
+updates ``RunningMean``/``RunningVar`` with the usual EMA, PyTorch's and
+MIOpen's convention: the running variance takes the *unbiased* batch
+variance, while normalization uses the biased ``var`` above:
 
-    running = (1 - momentum) * running + momentum * batch_stat
+    RunningMean = (1 - momentum) * RunningMean + momentum * mean
+    RunningVar  = (1 - momentum) * RunningVar
+                  + momentum * var * M / (M - 1),      M = N*H*W
+
+so training needs ``M > 1`` values per channel (``is_valid_spec`` refuses
+``M == 1``).
 
 ``training=False`` skips the reduction entirely and normalises with the
 ``RunningMean``/``RunningVar`` the caller supplies -- the inference path is a
@@ -35,10 +42,12 @@ exactly what :func:`rocke.helpers.sweep.sweep_row_chunks` wants for coalesced
 vec-wide loads. In NHWC the same elements are strided by ``C``, which would
 force scalar/gather loads for a single-channel CTA.
 
-Reduction strategy -- an N-loop of per-row sweeps, no new reduction helper.
-There is no cross-CTA reduction primitive in this codebase (by design: every
-existing block reduction is intra-CTA), so the "one CTA owns all of this
-channel's data" design avoids ever needing one. In NCHW, channel ``c``'s data
+Reduction strategy -- an N-loop of per-row sweeps into one per-thread
+partial, then one block reduction. In the single-kernel path one CTA owns
+all of a channel's data, so it needs no cross-CTA step; the standalone
+two-kernel split path at the end of this module (not wired into dispatch)
+is the one that spreads a channel over several CTAs, through a workspace,
+for large-``H*W``/small-``C`` shapes. In NCHW, channel ``c``'s data
 for sample ``n`` is the contiguous row ``n*C + c`` of a packed ``(N*C, H*W)``
 view (see :func:`rocke.helpers.tensor_view.make_naive_tensor_view_packed`).
 The kernel therefore does, at Python *build* time (``N`` is a small compile-time
@@ -48,13 +57,17 @@ count -- a typical batch size, not a loop the hardware runs):
         sweep the (n, c) row's H*W elements, accumulating into
         the SAME per-thread sum_p / sumsq_p as every other n
 
-and only reduces once, across the workgroup, after the N-loop -- exactly
-:func:`rocke.helpers.reduction.welford_block_reduce_stable`, same as
-``layernorm2d``, just fed a sum of ``N`` rows' partials instead of one row's.
-No new function is needed in ``helpers/reduction.py`` or ``helpers/sweep.py``:
-``sweep_row_chunks`` already sweeps one row given a :class:`TileWindow`; this
-file just builds ``N`` of those windows (one per sample) and calls it ``N``
-times into shared accumulators.
+and only reduces once, across the workgroup, after the N-loop, with
+:func:`rocke.helpers.reduction.welford_block_reduce_stable` (as
+``layernorm2d`` does, fed ``N`` rows' partials instead of one row's) or, with
+``fast_reduce``, the wave-shuffle-first
+:func:`~rocke.helpers.reduction.welford_block_reduce_stable_wave_prologue`
+this family adds to ``helpers/reduction.py``. ``sweep_row_chunks`` sweeps one
+row given a :class:`TileWindow`; the static build makes ``N`` of those windows
+(one per sample) and calls it ``N`` times into shared accumulators. The
+dynamic build (``dynamic=True``) loops over the runtime ``N`` on the device
+instead, with the ``sweep_row_chunks_dynamic`` / ``pass2_row_chunks_dynamic``
+helpers this family adds to ``helpers/sweep.py``.
 
 Performance shape:
   - One CTA per channel, ``block_size`` threads
@@ -121,10 +134,8 @@ class BatchNorm2DSpec:
     """Default-off lever: how many channels one CTA reduces, run sequentially
     (not split across threads). ``=1`` (the default) reproduces the original
     one-CTA-per-channel emission byte-for-byte. ``>1`` trades a bigger CTA
-    body for fewer, bigger CTAs -- the fix for shapes whose grid (``C``
-    CTAs) is small enough that launch overhead dominates total runtime (see
-    the module docstring's "Grid lever" section for the measurements behind
-    this knob)."""
+    body for fewer, bigger CTAs -- for shapes whose grid (``C`` CTAs) is
+    small enough that launch overhead dominates total runtime."""
     n_groups: int = 1
     """Default-off lever: split one CTA's ``block_size`` threads into
     ``n_groups`` sub-groups of ``block_size // n_groups`` threads each,
@@ -561,7 +572,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
          [Mean: ptr, InvStd: ptr,]
          N: i32, C: i32, H: i32, W: i32, eps: f32, momentum: f32)``
 
-    Grid layout: ``grid_x = C`` (one CTA per channel), ``block = (block_size, 1, 1)``.
+    Grid layout: :func:`batchnorm2d_grid`, ``grid_x = C // channels_per_block``
+    (one CTA per ``channels_per_block`` channels), ``block = (block_size, 1, 1)``.
     ``N``/``C``/``H``/``W`` are accepted as runtime params for ABI/manifest
     symmetry with the rest of the DSL's conventions (mirroring ``layernorm2d``'s
     unused ``M``), but the loop bounds baked into the IR are the compile-time
