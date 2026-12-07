@@ -157,14 +157,16 @@ def spawn_results(jobs):
             future.cancel()
 
 
-def spawn_selected(request, fn):
+def spawn_selected(request, fn, keep=lambda case: True):
     """``spawn_results`` of ``fn`` over the ``case`` parameters of the requesting module's selected
-    tests, keyed by the case's ``id``. Use from a module-scoped fixture."""
+    tests that ``keep`` accepts, keyed by the case's ``id``. Use from a module-scoped fixture.
+    """
     cases = [
         item.callspec.params["case"]
         for item in request.session.items
         if item.module is request.module
         and "case" in getattr(getattr(item, "callspec", None), "params", {})
+        and keep(item.callspec.params["case"])
     ]
     yield from spawn_results({c["id"]: (fn, c) for c in cases})
 

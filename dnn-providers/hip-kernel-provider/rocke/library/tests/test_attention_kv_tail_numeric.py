@@ -20,7 +20,7 @@ from rocke.numeric.fp8 import (
     fp8e4m3fnuz_round,
 )
 from rocke.runtime.device_array import DeviceArray
-from rocke.tests.gpu import current_device_arch_in, probe_device_arch
+from rocke.tests.gpu import current_device_arch_in
 
 from ._attention_paged_reference import encode_half, paged_attention_reference
 from ._attention_tiled_launch import launch_unified
@@ -29,7 +29,6 @@ from ._paged_kv_tail import TOL, own_blocks, poison, result, spawn_selected
 
 pytestmark = pytest.mark.gpu
 
-ARCH = probe_device_arch()[0]
 # Claimed cache size that switches the default spec to 64-bit K/V addressing (the tensors stay
 # small: the kernel only addresses the sequences' own blocks).
 I64_NUM_KV_BLOCKS = 1 << 17
@@ -57,7 +56,7 @@ def _run(case):
     from kernels.common import attention_unified as au
     from rocke.runtime.hip_module import get_device_num_cus
 
-    arch = probe_device_arch()[0]
+    arch = case["arch"]
     q_lens = [q for q, _ in case["seq_lens"]]
     kv_lens = [kv for _, kv in case["seq_lens"]]
     bs, hq, hk, d = case["bs"], case["hq"], case["hk"], case["d"]
@@ -156,7 +155,10 @@ def _shape(
     path="2d",
     tile="1x",
     arches=("gfx942", "gfx950"),
+    arch_overrides=None,
 ):
+    """One shape, run on each of ``arches``; ``arch_overrides`` maps an arch to the
+    overrides it adds to ``overrides``."""
     return {
         "name": name,
         "seq_lens": seq_lens,
@@ -170,6 +172,7 @@ def _shape(
         "path": path,
         "tile": tile,
         "arches": arches,
+        "arch_overrides": arch_overrides or {},
     }
 
 
@@ -206,9 +209,9 @@ _SHAPES = [
             "use_fast_paged_kv_desc": True,
             "tile_size": 64,
             "num_warps": 4,
-            # gfx942's sliced-K ring has no fast-descriptor path
-            **({"use_k_sliced_ring": False} if ARCH == "gfx942" else {}),
         },
+        # gfx942's sliced-K ring has no fast-descriptor path
+        arch_overrides={"gfx942": {"use_k_sliced_ring": False}},
     ),
     _shape("prefill_2d_fp8_bs16", [(1000, 1000)], 16, fp8=True, arches=("gfx950",)),
     # gfx950 page copies whose copy spans pages (32 tokens of 16-token pages: each wave's
@@ -309,24 +312,33 @@ _SHAPES = [
     ),
     _shape("decode_3d_fp8_bs16", _DECODE_LENS, 16, fp8=True, path="3d"),
 ]
+# Every shape on every arch it names, so each case is collected on every runner and skips,
+# naming its arch, where the GPU is another one.
 CASES = [
-    dict(shape, id=f"{shape['name']}_{mode}", poison=mode)
+    dict(
+        shape,
+        arch=arch,
+        overrides={**shape["overrides"], **shape["arch_overrides"].get(arch, {})},
+        id=f"{shape['name']}_{arch}_{mode}",
+        poison=mode,
+    )
     for shape in _SHAPES
-    if ARCH in shape["arches"]
+    for arch in shape["arches"]
     for mode in ("nan", "far")
 ]
 
 
 @pytest.fixture(scope="module")
 def results(request):
-    """Start each selected case in its own fresh process up front, on a gfx942 or gfx950 device;
-    the tests collect the results."""
-    current_device_arch_in(("gfx942", "gfx950"), "the K/V tail guardrail")
-    yield from spawn_selected(request, _run)
+    """Start each selected case of this device's arch in its own fresh process up front, on a
+    gfx942 or gfx950 device; the tests collect the results."""
+    arch = current_device_arch_in(("gfx942", "gfx950"), "the K/V tail guardrail")
+    yield from spawn_selected(request, _run, keep=lambda case: case["arch"] == arch)
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
 def test_kv_tail_reads_in_bounds(case, results):
+    current_device_arch_in((case["arch"],), f"the K/V tail case {case['id']}")
     assert result(results, case["id"]) <= TOL
 
 
