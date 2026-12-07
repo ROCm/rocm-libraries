@@ -971,9 +971,11 @@ struct MxGemmKernel
         static_for<0, NumBTensor, 1>{}([&](auto i) {
             bs_scale_ptr[i] = reinterpret_cast<ScalePtrType>(kargs.bs_scale_ptr[i]);
         });
+        // bs_ptr_, kargs_b_ and block_idx_n_ describe B after the N shift and go together:
+        // kargs_b_.N spans one N tile, while kargs.N keeps all of N for C.
         [[maybe_unused]] std::array<const BDataType*, NumBTensor> bs_ptr_;
-        [[maybe_unused]] KernelArgs kargs_b = kargs;
-        [[maybe_unused]] index_t block_idx_n_b;
+        [[maybe_unused]] KernelArgs kargs_b_ = kargs;
+        [[maybe_unused]] index_t block_idx_n_;
 
         if constexpr(kOffsetBPtrsByTileCoords)
         {
@@ -983,13 +985,13 @@ struct MxGemmKernel
                 bs_scale_ptr[i] += static_cast<std::ptrdiff_t>(block_idx_n / NXdlPackEff) *
                                    GetScalePacksK(kargs.K);
             });
-            kargs_b.N     = BaseKernel::ClampNToOffsettedTile(kargs.N, block_idx_n);
-            block_idx_n_b = 0;
+            kargs_b_.N   = BaseKernel::ClampNToOffsettedTile(kargs.N, block_idx_n);
+            block_idx_n_ = 0;
         }
         else
         {
             static_for<0, NumBTensor, 1>{}([&](auto i) { bs_ptr_[i] = bs_ptr[i]; });
-            block_idx_n_b = block_idx_n;
+            block_idx_n_ = block_idx_n;
         }
 
         // cluster launch pads grid to cluster boundaries; skip out-of-bound blocks. The 2D
@@ -1028,7 +1030,7 @@ struct MxGemmKernel
             else
             {
                 return BaseKernel::MakeBBlockWindows(
-                    bs_ptr_, kargs_b, splitk_batch_offset.splitted_k, block_idx_n_b);
+                    bs_ptr_, kargs_b_, splitk_batch_offset.splitted_k, block_idx_n_);
             }
         }();
         const auto& ds_block_window =
@@ -1048,7 +1050,7 @@ struct MxGemmKernel
                 return MakeKMajorScaleBlockWindow<TilePartitioner::NPerBlock>(
                     bs_scale_ptr, kargs.N, kargs.K, block_idx_n);
             else
-                return MakeScaleBBlockWindow(bs_scale_ptr, kargs_b, block_idx_n_b, k_elem_offset);
+                return MakeScaleBBlockWindow(bs_scale_ptr, kargs_b_, block_idx_n_, k_elem_offset);
         }();
 
         const index_t num_loop =
