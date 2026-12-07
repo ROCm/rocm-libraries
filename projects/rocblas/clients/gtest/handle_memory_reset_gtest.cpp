@@ -31,6 +31,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 
 // ROCM-34980: rocblas_set_workspace(handle, NULL, 0) and rocblas_set_device_memory_size(handle, 0)
@@ -384,6 +385,83 @@ namespace
         thread_local_size.clear();
     }
 
+    // PyTorch resets a handle with rocblas_set_workspace(handle, NULL, 0) at creation, which
+    // restores the default pool, and then binds its own workspace while the stream is
+    // capturing. Releasing the default pool is not permitted during capture (hipFree fails),
+    // so the bind must succeed anyway and the pool must be released after capture ends.
+    //
+    // on_worker_thread: PyTorch also hands the spare handle, created outside capture on another
+    // thread, to a worker thread that sets the capturing stream and binds inside the capture
+    // started by the main thread (test_blas_handle_new_thread_under_capture).
+    void expect_workspace_bind_under_capture(const std::string& mode,
+                                             size_t             initial_size,
+                                             bool               on_worker_thread)
+    {
+        SCOPED_TRACE(mode
+                     + (on_worker_thread ? ": workspace bind under capture, worker thread"
+                                         : ": workspace bind under stream capture"));
+
+        hipStream_t stream = nullptr;
+        CHECK_HIP_ERROR(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+
+        void* workspace = nullptr;
+        CHECK_HIP_ERROR((hipMalloc)(&workspace, c_small_size));
+
+        {
+            auto handle = make_handle();
+
+            // The worker thread sets the stream itself, inside the capture
+            if(!on_worker_thread)
+                CHECK_ROCBLAS_ERROR(rocblas_set_stream(handle.get(), stream));
+
+            // Handle creation reset, outside capture: default pool is present.
+            CHECK_ROCBLAS_ERROR(rocblas_set_workspace(handle.get(), nullptr, 0));
+            expect_pool("after reset", handle.get(), initial_size, pool_owner::rocblas_managed);
+
+            // Capture on the main thread, bind the workspace on this or the worker thread, and
+            // always end the capture, whether or not the bind succeeded. Statuses are returned
+            // so no gtest assertion runs on the worker thread.
+            auto bind_in_capture = [&]() {
+                rocblas_status bind_status = rocblas_status_success;
+
+                // EXPECT, not CHECK: a failed ASSERT returns void, which this lambda cannot
+                EXPECT_EQ(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal), hipSuccess);
+
+                auto bind = [&]() {
+                    if(on_worker_thread)
+                        bind_status = rocblas_set_stream(handle.get(), stream);
+                    if(bind_status == rocblas_status_success)
+                        bind_status = rocblas_set_workspace(handle.get(), workspace, c_small_size);
+                };
+                if(on_worker_thread)
+                    std::thread(bind).join();
+                else
+                    bind();
+
+                hipGraph_t graph = nullptr;
+                EXPECT_EQ(hipStreamEndCapture(stream, &graph), hipSuccess);
+                if(graph)
+                    EXPECT_EQ(hipGraphDestroy(graph), hipSuccess);
+                return bind_status;
+            };
+
+            CHECK_ROCBLAS_ERROR(bind_in_capture());
+            expect_pool("bound during capture", handle.get(), c_small_size, pool_owner::user_owned);
+
+            // Back outside capture the reset restores the default pool and releases the one
+            // detached during capture.
+            CHECK_ROCBLAS_ERROR(rocblas_set_workspace(handle.get(), nullptr, 0));
+            expect_pool(
+                "reset after capture", handle.get(), initial_size, pool_owner::rocblas_managed);
+
+            // A second bind and a handle destroyed while holding a detached pool
+            CHECK_ROCBLAS_ERROR(bind_in_capture());
+        }
+
+        EXPECT_EQ((hipFree)(workspace), hipSuccess);
+        EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
+    }
+
     // One full pass with ROCBLAS_STREAM_ORDER_ALLOC set to stream_ordered. The stream-ordered
     // path allocates through hipMallocAsync / hipFreeAsync instead of hipMalloc / hipFree, and
     // the reset has its own copy of that branch.
@@ -426,6 +504,9 @@ namespace
         // references the workspace.
         EXPECT_EQ((hipFree)(workspace), hipSuccess);
 
+        expect_workspace_bind_under_capture(mode, initial_size, false);
+        expect_workspace_bind_under_capture(mode, initial_size, true);
+
         expect_new_handle_precedence(mode, env_size, thread_local_size, initial_size);
 
         // Size 0 skips the pool, so the stream-ordered constructor primes a zero byte request
@@ -445,19 +526,25 @@ namespace
                && value != 0;
     }
 
-    void testing_handle_memory_reset_all()
+    // graph_test selects the allocation mode, as it does for the other graph tests where it
+    // enables stream-ordered allocation: false runs the hipMalloc pass, true the
+    // stream-ordered pass. The YAML lists both values so every pass runs.
+    void testing_handle_memory_reset_all(const Arguments& arg)
     {
         scoped_env                       env_size(c_env_memory_size);
         scoped_env                       env_stream_order(c_env_stream_order);
         scoped_pending_thread_local_size thread_local_size;
 
-        run_pass(false, env_size, env_stream_order, thread_local_size);
+        const bool stream_ordered = arg.graph_test;
 
-        if(memory_pools_supported())
-            run_pass(true, env_size, env_stream_order, thread_local_size);
-        else
+        if(stream_ordered && !memory_pools_supported())
+        {
             GTEST_LOG_(INFO) << "Device does not support memory pools, "
                                 "skipping the stream-ordered allocation pass";
+            return;
+        }
+
+        run_pass(stream_ordered, env_size, env_stream_order, thread_local_size);
     }
 
     // By default, this test does not apply to any types.
@@ -473,9 +560,9 @@ namespace
     struct testing_handle_memory_reset<T, std::enable_if_t<std::is_same_v<T, float>>>
         : rocblas_test_valid
     {
-        void operator()(const Arguments&)
+        void operator()(const Arguments& arg)
         {
-            testing_handle_memory_reset_all();
+            testing_handle_memory_reset_all(arg);
         }
     };
 
