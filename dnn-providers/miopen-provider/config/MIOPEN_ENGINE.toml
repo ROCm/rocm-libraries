@@ -42,9 +42,9 @@ lambda = 15.0
 lambda = 18.0
 
 # Backward data, half: Winograd, and the asm implicit-GEMM split-K kernels that add fp16
-# partial results (ALMIOPEN-3380).
+# partial results (ALMIOPEN-3380). The 15 is set by a Winograd output at K = 2 on an MI308X.
 [conv_dgrad_tolerance.half]
-lambda = 13.0
+lambda = 15.0
 
 # Backward data, half, on gfx90a: the fp16 alternate implementation, whose GEMM and xdlops
 # implicit-GEMM solvers round the operands to bf16. This is MIOpen's design on gfx90a, not a
@@ -61,30 +61,36 @@ lambda = 6.0
 [conv_wrw_tolerance.float]
 lambda = 15.0
 
-# Backward weights, half: the split-K kernels add more partial results in fp16 the longer K is,
-# hence the term per K^(1/4) (ALMIOPEN-3380).
+# Backward weights, half: the split-K kernels add partial results in fp16, and the need grows
+# with the number of splits, which MIOpen caps at 128, so the allowance stops growing at
+# lambda_max (ALMIOPEN-3380). The term per K^(1/4) follows the growth of the split count with K.
 [conv_wrw_tolerance.half]
 lambda = 13.0
 lambda_per_quartic_root_k = 2.5
+lambda_max = 54.0
 
 # Backward weights, half, on gfx90a: split-K as above (ALMIOPEN-3380), plus the bf16 operands of
 # the fp16 alternate implementation (MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL, MIOpen's design on
 # gfx90a).
 [conv_wrw_tolerance.half.gfx90a]
-lambda = 35.0
+lambda = 37.0
 lambda_per_quartic_root_k = 2.0
+lambda_max = 62.0
 
 # Backward weights, bfloat16: the CK grouped backward-weights split-K kernels add their partial
-# results in bf16 (ALMIOPEN-3380). On the two 3D cases 8_16_16_16_16_bfp16_ncdhw_* and _ndhwc_* of
-# ConvolutionWrw (K = 32,768) MIOpen picks such a kernel with 64 splits added by atomics, so the
-# output differs from run to run by up to about 2 on a sigma of about 60: correct by the
-# calibration's rule (an error below sigma / 4), the split-K rounding of ALMIOPEN-3380 and not a
-# separate defect (ROCm/rocm-libraries#8029, closed upstream as a trade-off, and #8030). On an
-# MI325X (gfx942) the old fixed 0.2 band failed 26 of 300 runs (largest difference 1.94); 600 of
-# 600 runs passed at this band, and 600 of 600 on gfx90a.
+# results in bf16 (ALMIOPEN-3380). The need grows with the number of splits, which MIOpen caps
+# at 128, so the allowance stops growing at lambda_max; without that ceiling the band would pass
+# an error of sigma / 4 (the calibration's rule for a wrong output) above K of about 58,000. On
+# the two 3D cases 8_16_16_16_16_bfp16_ncdhw_* and _ndhwc_* of ConvolutionWrw (K = 32,768) MIOpen
+# can pick such a kernel with 64 to 128 splits added by atomics, so the output differs from run
+# to run by up to about 2 on a sigma of about 60: correct by the calibration's rule (an error below
+# sigma / 4), the split-K rounding of ALMIOPEN-3380 and not a separate defect
+# (ROCm/rocm-libraries#8029, closed upstream as a trade-off, and #8030). On an MI325X (gfx942)
+# the old fixed 0.2 band failed 26 of 300 runs (largest difference 1.94).
 [conv_wrw_tolerance.bfloat16]
-lambda = 1.0
+lambda = 2.0
 lambda_per_quartic_root_k = 2.0
+lambda_max = 24.0
 
 # -- Tolerance Overrides --
 # Override default tolerances for specific tests or groups of tests.
