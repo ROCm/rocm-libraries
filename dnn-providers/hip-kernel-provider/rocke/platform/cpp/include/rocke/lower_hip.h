@@ -94,7 +94,11 @@ extern const char* const ROCKE_HIP_PROLOGUE;
  *
  * `b` provides the arena for transient allocations (per-op temporaries, smem
  * decl accumulation) and the sticky error channel; it is not mutated as an IR
- * graph. Pass the same builder that owns `kernel`. */
+ * graph. Pass the same builder that owns `kernel`.
+ *
+ * Threads: concurrent calls are safe when each uses its own builder (and so its
+ * own kernel); a builder must not be lowered or mutated from two threads at
+ * once, since lowering allocates from its arena and sets its error channel. */
 rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
                                          const rocke_kernel_def_t* kernel,
                                          const rocke_lower_hip_opts_t* opts,

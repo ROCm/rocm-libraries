@@ -119,7 +119,7 @@ const char* rocke_normalize_dtype(const char* name, char* lowered, size_t cap)
         /* No scratch: caller guarantees a known spelling. Build a small inline
          * copy on a fixed buffer to look up; if unknown we have nowhere to
          * return it, so fall back to "". */
-        static char tmp[64];
+        char tmp[64];
         size_t m = n < sizeof(tmp) - 1 ? n : sizeof(tmp) - 1;
         for(i = 0; (size_t)i < m; i++)
         {
