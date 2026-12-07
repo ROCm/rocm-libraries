@@ -40,8 +40,8 @@ typedef enum
     ROCKE_CONV_ARG_F32_PTR, /* "f32*" */
     ROCKE_CONV_ARG_I32_PTR, /* "i32*" */
     ROCKE_CONV_ARG_I32, /* "i32"  -- scalar */
-    /* "i64" -- scalar. Large-tensor (addr64) ABI. Produced by
-     * rocke_conv_arg_names_ex(..., addr64=true, ...) for direction="fwd". */
+    /* "i64" -- scalar. Large-tensor (addr64) ABI. Produced only by
+     * rocke_conv_fwd_arg_names_addr64(). */
     ROCKE_CONV_ARG_I64
 } rocke_conv_arg_kind_t;
 
