@@ -292,6 +292,22 @@ class TestPatchSpec(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     _spec(patch=True, **kw).validate()
 
+    def test_rejects_split_k_even_with_the_cshuffle_epilogue(self):
+        # C=3's "ungrouped" rule alone refuses split_k=2 in test_rejections;
+        # an even C must not let split_k > 1 through just because the
+        # epilogue is cshuffle.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        ok, why = is_valid_dgrad_spec(
+            _spec(patch=True, problem=_problem(C=4), epilogue="cshuffle", split_k=2)
+        )
+        self.assertFalse(ok)
+        self.assertIn("split_k", why)
+        with self.assertRaises(ValueError):
+            _spec(
+                patch=True, problem=_problem(C=4), epilogue="cshuffle", split_k=2
+            ).validate()
+
     def test_only_the_store_changes(self):
         off = _lower(_spec())
         on = _lower(_spec(patch=True))

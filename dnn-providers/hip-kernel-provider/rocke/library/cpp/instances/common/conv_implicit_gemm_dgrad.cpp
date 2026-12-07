@@ -551,10 +551,12 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(s->patch)
     {
         const char* why = NULL;
-        if(s->split_k != 1 && !(s->epilogue && strcmp(s->epilogue, "cshuffle") == 0))
-            /* WIP: the cshuffle split-K epilogue takes the tilde address
-             * function, patch columns included; the atomic one does not. */
-            why = "patch with split_k > 1 needs the cshuffle epilogue";
+        if(s->split_k != 1)
+            /* split_k > 1 is refused outright, even with the cshuffle
+             * epilogue: nothing ties its K-slice to the patch column split
+             * when K is not a multiple of tile_k * split_k. Revisit once
+             * that is verified and a GPU case covers it. */
+            why = "patch with split_k > 1 is not supported";
         else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
             why = "patch is not supported with pipeline='wavelet'";
         else if(p->groups != 1)
