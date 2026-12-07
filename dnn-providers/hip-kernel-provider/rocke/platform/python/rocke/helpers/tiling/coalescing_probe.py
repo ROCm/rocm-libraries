@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 
+from ...core.dtypes import dtype_info
 from .analysis.coalescing import analyze_coalescing, assert_asm_backed
 
 __all__ = [
@@ -38,8 +39,8 @@ __all__ = [
 # raises. Values are the L2 line size for the CDNA parts we have measured against; re-verify before adding a
 # new arch (do not assume gfx90a carries over -- the user's standing rule).
 ARCH_LINE_BYTES = {
-    "gfx90a": 128,  # MI210/MI250 (CDNA2)
-    "gfx942": 128,  # MI300 (CDNA3)
+    "gfx90a": 128,  # CDNA2
+    "gfx942": 128,  # CDNA3
 }
 
 
@@ -77,19 +78,6 @@ _MNEMONIC_RE = re.compile(
 )
 
 
-def _dtype_bits(name: str) -> int:
-    n = name.lower()
-    if "16" in n:
-        return 16
-    if "32" in n:
-        return 32
-    if "64" in n:
-        return 64
-    if "8" in n:
-        return 8
-    raise ValueError(f"cannot infer dtype bits from {name!r}")
-
-
 def achieved_widths(objdump_text, *, direction, space, dtype_bits):
     """Per-lane vector widths (in ELEMENTS) the compiler ACTUALLY emitted for the ``direction``/``space`` access
     family, as a ``{width_elems: count}`` histogram read from ``llvm-objdump`` text. ``direction`` is
@@ -118,16 +106,18 @@ def achieved_widths(objdump_text, *, direction, space, dtype_bits):
     return hist
 
 
+# Axis names per GEMM operand, in the order of its tile descriptor (TileMma's a_desc / b_desc /
+# c_desc): A (M, K), B (N, K), C (M, N).
 _OPERAND_DIMS = {
     "a": ("M", "K"),
-    "b": ("K", "N"),
+    "b": ("N", "K"),
     "c": ("M", "N"),
-}  # natural axes per GEMM operand
+}
 
 
 def _dims_for_transaction(txn, pipeline):
     """Best-effort axis NAMES for a recorded transaction, matched by ENCODING IDENTITY against the MMA op's
-    a/b/c operand encodings (A=(M,K), B=(K,N), C=(M,N)). Returns ``None`` when it can't attribute the
+    a/b/c operand encodings (A=(M,K), B=(N,K), C=(M,N)). Returns ``None`` when it can't attribute the
     transaction to an operand -- the caller must then pass ``dims`` explicitly (never guessed here).
     """
     enc = txn.encoding
@@ -170,16 +160,16 @@ def report_for_transaction(txn, *, arch, dims=None, pipeline=None, n_lanes=64):
         fwd,
         dims,
         strides,
-        _dtype_bits(txn.dtype_name),
+        dtype_info(txn.dtype_name).encoded_bits,
         direction=txn.kind,
+        space=txn.space,
         line_bytes=line_bytes_for(arch),
     )
 
 
-def gate_report(report, objdump_text, *, space):
-    """HARD-GATE a coalescing ``report`` against the compiled ASM. ``space`` is the memory space the modelled
-    access targets (``"global"``/``"lds"``) -- needed to pick the ASM instruction family (``report.direction``
-    and ``report.dtype_bits`` supply the rest). Returns ``(report, achieved_hist, note)``; RAISES (via
+def gate_report(report, objdump_text):
+    """HARD-GATE a coalescing ``report`` against the compiled ASM. The report's ``space``, ``direction`` and
+    ``dtype_bits`` pick the ASM instruction family. Returns ``(report, achieved_hist, note)``; RAISES (via
     :func:`assert_asm_backed`) when the compiler's WORST (min) width in the family is below the b128-ideal the
     layout supports. An EMPTY family is itself a discrepancy -- the render claims an access the kernel never
     emits -- and is raised, never passed. This is the pure gate; :func:`gate_transaction` derives the report
@@ -187,12 +177,12 @@ def gate_report(report, objdump_text, *, space):
     hist = achieved_widths(
         objdump_text,
         direction=report.direction,
-        space=space,
+        space=report.space,
         dtype_bits=report.dtype_bits,
     )
     if not hist:
         raise AssertionError(
-            f"ASM shows NO {report.direction}/{space} access for a modelled transaction "
+            f"ASM shows NO {report.direction}/{report.space} access for a modelled transaction "
             f"-- the render claims an access the kernel never emits; investigate the "
             f"model/recording OR the codegen"
         )
@@ -208,7 +198,7 @@ def gate_transaction(txn, objdump_text, *, arch, dims=None, pipeline=None, n_lan
     report = report_for_transaction(
         txn, arch=arch, dims=dims, pipeline=pipeline, n_lanes=n_lanes
     )
-    return gate_report(report, objdump_text, space=txn.space)
+    return gate_report(report, objdump_text)
 
 
 def gate_recorded_store(

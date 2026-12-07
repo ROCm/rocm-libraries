@@ -123,10 +123,14 @@ compute_streamk_grid_size, emit_streamk_decode, streamk_num_macro_tiles
 
 # helpers
 # i4 packed-weight dequant (helpers/i4_dequant.py)
-unpack_i4_byte_to_pair_f32, unpack_i4_byte_to_pair_i32, unpack_i4_byte_to_pair_i8
-dequant_i4_byte_to_fp8_pair, dequant_i4_byte_to_bf8_pair
+unpack_i4_byte_to_pair_f32, unpack_i4_byte_to_pair_i32, unpack_i4_byte_to_pair_i8,
+unpack_i4_byte_to_pair_f16, dequant_i4_byte_to_f16_pair
+# fp8 / bf8 element encodings (helpers/fp8_encoding.py)
+Fp8ElementFormat, FP8_E4M3_OCP, BF8_E5M2_OCP, FP8_E4M3_FNUZ, BF8_E5M2_FNUZ,
+fp8_element_format
 # OCP MX E8M0 shared-exponent (helpers/mx_scale.py)
-decode_mx_scale_e8m0, apply_mx_scale, load_and_decode_mx_scale_byte
+decode_mx_scale_e8m0, apply_mx_scale, add_mx_scaled_dot, largest_safe_mx_scale_code,
+load_and_decode_mx_scale_byte
 # Preshuffled-B layout (helpers/preshuffle.py)
 PreshuffleBSpec, emit_preshuffleb_offset, host_preshuffle_layout
 # FP8 / BF8 MFMA catalog (helpers/atoms.py)
@@ -171,27 +175,30 @@ load_block_count # BlockCount[q_block]
 IOSpecRule, validate_io
 SignatureBuilder, kernel_name_join
 ceil_div_grid, ptr_type_str, sig_param, sig_scalar
+ceil_div, align_up # host integer math (no IR)
+non_default_fields, salted_kernel_name # spec-keyed kernel names
 
 # Quantization (helpers/quant.py)
-QDType, QUANT_MAX_ABS
-quantize_scalar_f32, dequantize_scalar_to_f32
+QDType
+quantize_scalar_f32, quantize_prescaled_f32, dequantize_scalar_to_f32
 quant_ir_type, quant_max_abs, ir_to_qdtype
 
 # Chiplet swizzle (helpers/grid.py)
-NUM_XCDS_MI300X, NUM_XCDS_MI325X, NUM_XCDS_MI350X
+NUM_XCDS_GFX942, NUM_XCDS_GFX950
 SuperTileSwizzleResult
 chiplet_aware_super_tile, chiplet_aware_super_tile_dynamic
-chiplet_transform_chunked, chiplet_transform_chunked_dynamic
+chiplet_transform_chunked, chiplet_transform_chunked_dynamic, chiplet_transform_chunked_runtime
 super_tile_swizzle, super_tile_swizzle_dynamic
+xcd_remap, xcd_remap_plane
 
 # Autotune (helpers/autotune.py)
 Autotuner, AutotuneConfig, AutotuneKey, AutotuneResult
 autotune_sweep, make_autotune_key, spec_replace
 
 # Fusion (helpers/fuse.py)
-compile_fn, explain_fn, fuse_matmul_bias_relu
+compile_fn, compile_graph, explain_fn, explain_graph, fuse_matmul_bias_relu
 EpilogueOp, BiasAdd, Cast, Clamp, GELU, ReLU, ResidualAdd, ResidualMul, Scale, SiLU
-FusedEpilogue, FusionMatchError, FusionPlan
+FusedEpilogue, FusionMatchError, FusionPlan, TracedGraph, TracedNode
 dtype_to_ir, ir_dtype_zero, ir_dtype_const, ir_dtype_global_load
 
 # Fusion infrastructure
@@ -352,6 +359,11 @@ b.clamp_f32(v, lo, hi) # fmin(hi, fmax(lo, v)) -- folds to v_med3_f32
 # and FMHA-backward dQ accumulate)
 b.global_atomic_add(ptr, idx, val, *, ordering="monotonic")
 b.lds_atomic_add(smem, [idx], val, *, ordering="monotonic")
+
+# : cross-workgroup synchronisation (stream-K fixup)
+b.fence(*, scope="agent", ordering="acq_rel") # memref.fence
+b.global_flag_store(ptr, idx, val_i32, *, scope="agent", ordering="release")
+b.global_flag_wait_eq(ptr, idx, expect_i32, *, scope="agent") # acquire spin
 
 # : bitwise integer helpers (also used by i4 unpack)
 b.xor(a, b) # arith.xor; same type on both operands

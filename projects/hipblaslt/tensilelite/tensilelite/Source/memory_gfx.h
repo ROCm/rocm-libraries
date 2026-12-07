@@ -30,14 +30,7 @@
 
 #if defined(__clang__) && defined(__HIP__)
 
-#if(defined(__NVCC__) || defined(__HIPCC__)) \
-    || (defined(__clang__) && (defined(__CUDA__)) || defined(__HIP__))
 #define INLINEDEVICE __forceinline__ __device__
-#elif defined(__CUDACC_RTC__)
-#define INLINEDEVICE __forceinline__ __device__
-#else
-#define INLINEDEVICE inline
-#endif
 
 #if defined(__gfx803__) || defined(__gfx900__) || defined(__gfx906__) || defined(__gfx908__) \
     || defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) // test device
@@ -47,7 +40,8 @@
 #define USE_GFX_BUFFER_INTRINSIC
 #define BUFFER_RESOURCE_3RD_DWORD 0x31014000
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) \
-    || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1153__)
+    || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1153__) \
+    || defined(__gfx1170__) || defined(__gfx1171__)
 #define USE_GFX_BUFFER_INTRINSIC
 #define BUFFER_RESOURCE_3RD_DWORD 0x31004000
 #elif defined(__gfx1200__) || defined(__gfx1201__)

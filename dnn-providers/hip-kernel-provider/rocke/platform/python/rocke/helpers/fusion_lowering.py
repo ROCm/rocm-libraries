@@ -37,8 +37,9 @@ explainable plan through it without ever touching the GPU.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
+from typing import Any, Optional, Protocol
 
 from .autotune import AutotuneConfig
 from .fusion_ir import FusionGraph, FusionRegion
@@ -71,7 +72,7 @@ class BuiltRegion:
     launcher: Any
     spec: Any
     block_size: int
-    extra: Dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 class RegionLowerer(Protocol):
@@ -81,7 +82,7 @@ class RegionLowerer(Protocol):
 
     def candidates(
         self, graph: FusionGraph, region: FusionRegion
-    ) -> List[AutotuneConfig]: ...
+    ) -> list[AutotuneConfig]: ...
 
     def build(self, config: AutotuneConfig) -> BuiltRegion: ...
 
@@ -89,16 +90,16 @@ class RegionLowerer(Protocol):
         self,
         graph: FusionGraph,
         region: FusionRegion,
-        runtime_args: Dict[str, Any],
+        runtime_args: dict[str, Any],
         built: BuiltRegion,
-    ) -> Tuple[Dict[str, Any], Tuple[int, int, int]]: ...
+    ) -> tuple[dict[str, Any], tuple[int, int, int]]: ...
 
 
 @dataclass
 class LoweringRegistry:
     """Map scheduled region kinds to lowerers."""
 
-    _lowerers: Dict[str, RegionLowerer]
+    _lowerers: dict[str, RegionLowerer]
 
     def __init__(self) -> None:
         self._lowerers = {}
@@ -139,7 +140,7 @@ class ExplainOnlyLowerer:
 
     def candidates(
         self, graph: FusionGraph, region: FusionRegion
-    ) -> List[AutotuneConfig]:
+    ) -> list[AutotuneConfig]:
         return []
 
     def build(self, config: AutotuneConfig) -> BuiltRegion:
@@ -149,9 +150,9 @@ class ExplainOnlyLowerer:
         self,
         graph: FusionGraph,
         region: FusionRegion,
-        runtime_args: Dict[str, Any],
+        runtime_args: dict[str, Any],
         built: BuiltRegion,
-    ) -> Tuple[Dict[str, Any], Tuple[int, int, int]]:
+    ) -> tuple[dict[str, Any], tuple[int, int, int]]:
         return dict(runtime_args), (1, 1, 1)
 
 
@@ -200,7 +201,7 @@ def _dtype_str_for_tensor(graph: FusionGraph, name: str) -> str:
 
 def _region_inputs_outputs(
     graph: FusionGraph, region: FusionRegion
-) -> Tuple[List[str], List[str]]:
+) -> tuple[list[str], list[str]]:
     return list(region.inputs), list(region.outputs)
 
 
@@ -218,19 +219,43 @@ class GemmEpilogueLowerer:
     The lowerer reads the region's first op as the matmul (the
     scheduler guarantees this for gemm regions) and the trailing ops
     as the epilogue chain, walking them in topological order.
+
+    Target
+    ------
+    ``arch`` names the target the GEMM is built for (e.g. ``"gfx942"``).
+    ``None`` (the default) targets the active device, which is where a
+    fusion region is launched. Pass a target explicitly to choose
+    candidates and lower them without a GPU (IR-only work). ``build()``
+    loads the kernel on the active device, so a built kernel only runs
+    when the target matches that device.
     """
 
     name = "gemm_epilogue"
     supported_kinds = {"gemm", "gemm_epilogue"}
 
+    def __init__(self, arch: Optional[str] = None) -> None:
+        self.arch = arch
+
+    def _target_arch(self) -> tuple[str, str]:
+        """Return the target arch and how it was chosen, for error messages."""
+        from ..core.arch import validate_arch
+        from ..runtime.hip_module import get_device_arch
+
+        if self.arch is not None:
+            arch, source = self.arch, "the explicit target"
+        else:
+            arch, source = get_device_arch(), "the active device"
+        validate_arch(arch)
+        return arch, source
+
     # Default sweep tile choices for fp16. bf16 currently only supports
     # 16x16x{16,32} atoms on gfx950 so we fall back to a smaller set.
-    _FP16_TILES: Tuple[Tuple[str, int, int, int, int, int, int, int, int], ...] = (
+    _FP16_TILES: tuple[tuple[str, int, int, int, int, int, int, int, int], ...] = (
         ("t128x128x32", 128, 128, 32, 2, 2, 32, 32, 16),
         ("t128x128x64", 128, 128, 64, 2, 2, 32, 32, 16),
         ("t256x128x32", 256, 128, 32, 4, 2, 32, 32, 16),
     )
-    _BF16_TILES: Tuple[Tuple[str, int, int, int, int, int, int, int, int], ...] = (
+    _BF16_TILES: tuple[tuple[str, int, int, int, int, int, int, int, int], ...] = (
         ("t64x64x32", 64, 64, 32, 2, 2, 16, 16, 32),
         ("t128x64x32", 128, 64, 32, 4, 2, 16, 16, 32),
         ("t64x128x32", 64, 128, 32, 2, 4, 16, 16, 32),
@@ -240,7 +265,7 @@ class GemmEpilogueLowerer:
     # epilogue (see ``is_valid_spec``'s WMMA gate in ``gemm_universal``), so the
     # warp tile is fixed at 16x16 and the block tiles are kept modest. Used for
     # both fp16 and bf16 (the catalog carries the WMMA atom per dtype).
-    _WMMA_TILES: Tuple[Tuple[str, int, int, int, int, int, int, int, int], ...] = (
+    _WMMA_TILES: tuple[tuple[str, int, int, int, int, int, int, int, int], ...] = (
         ("t32x32x16", 32, 32, 16, 2, 2, 16, 16, 16),
         ("t64x64x16", 64, 64, 16, 2, 2, 16, 16, 16),
         ("t64x32x16", 64, 32, 16, 2, 2, 16, 16, 16),
@@ -269,7 +294,7 @@ class GemmEpilogueLowerer:
 
     def _epilogue_for_region(
         self, graph: FusionGraph, region: FusionRegion
-    ) -> Tuple[Any, Optional[str], Tuple[str, ...]]:
+    ) -> tuple[Any, Optional[str], tuple[str, ...]]:
         """Build a :class:`FusedEpilogue` reflecting the region's ops.
 
         Also returns ``(bias_name, residual_names)`` so the runtime
@@ -287,9 +312,9 @@ class GemmEpilogueLowerer:
             SiLU,
         )
 
-        ops_list: List[Any] = []
+        ops_list: list[Any] = []
         bias_name: Optional[str] = None
-        residual_names: List[str] = []
+        residual_names: list[str] = []
         # Skip the leading matmul.
         for op_name in region.op_names[1:]:
             op = graph.ops[op_name]
@@ -314,14 +339,14 @@ class GemmEpilogueLowerer:
                 else:
                     residual_names.append(other)
                     ops_list.append(
-                        ResidualAdd(param_name=f"residual_{len(residual_names) - 1}")
+                        ResidualAdd(param_name=f"residual{len(residual_names) - 1}")
                     )
             elif op.kind == "mul":
                 # ``mul`` with a 2D placeholder -> ResidualMul.
                 other = next(i for i in op.inputs if graph.tensors[i].is_input)
                 residual_names.append(other)
                 ops_list.append(
-                    ResidualMul(param_name=f"residual_mul_{len(residual_names) - 1}")
+                    ResidualMul(param_name=f"residual_mul{len(residual_names) - 1}")
                 )
             else:
                 raise ValueError(
@@ -331,14 +356,14 @@ class GemmEpilogueLowerer:
 
     def _tile_choices(
         self, dtype: str
-    ) -> Tuple[Tuple[str, int, int, int, int, int, int, int, int], ...]:
+    ) -> tuple[tuple[str, int, int, int, int, int, int, int, int], ...]:
         if dtype in ("bf16", "bfloat16"):
             return self._BF16_TILES
         return self._FP16_TILES
 
     def candidates(
         self, graph: FusionGraph, region: FusionRegion
-    ) -> List[AutotuneConfig]:
+    ) -> list[AutotuneConfig]:
         from ..instances.common.gemm_universal import (
             DataSpec,
             TileSpec,
@@ -347,9 +372,8 @@ class GemmEpilogueLowerer:
         )
         from .fuse import dtype_to_ir
 
-        from ..core.arch import ArchTarget, validate_arch
+        from ..core.arch import ArchTarget
         from ..instances.common.gemm_universal import is_valid_spec
-        from ..runtime.hip_module import get_device_arch
 
         head = graph.ops[region.op_names[0]]
         a_name, b_name = head.inputs
@@ -359,9 +383,9 @@ class GemmEpilogueLowerer:
         epilogue = epilogue.with_dtype(ir_dtype)
         data = DataSpec(dtype_a=dtype, dtype_b=dtype, dtype_c=dtype, dtype_acc="fp32")
 
-        # Target the device this region will launch on (fall back to gfx950 for
-        # IR-only/no-GPU). The MMA *family* is selected from the target's wave
-        # size: CDNA (wave64) uses MFMA, the RDNA wave32 targets (gfx11xx) use
+        # Target the explicit ``arch`` if one was given, else the device this
+        # region will launch on. The MMA *family* is selected from the target's
+        # wave size: CDNA (wave64) uses MFMA, the RDNA wave32 targets (gfx11xx) use
         # WMMA — exactly as the unified GEMM builder does (``_mma_family``). The
         # warp-tile *K* is then selected from that target's MMA catalog so the
         # fused GEMM uses a legal atom per arch (gfx950: 32x32x16 / 16x16x32;
@@ -369,8 +393,7 @@ class GemmEpilogueLowerer:
         # filtered through the arch-aware ``is_valid_spec`` so configs that don't
         # fit (e.g. an LDS tile too large for gfx942's 64 KB, or a non-WMMA-legal
         # tile/pipeline on gfx1151) are dropped instead of crashing comgr.
-        arch = get_device_arch()
-        validate_arch(arch)
+        arch, _ = self._target_arch()
         target = ArchTarget.from_gfx(arch)
         wmma = target.wave_size == 32
         family = "wmma" if wmma else "mma"
@@ -386,14 +409,14 @@ class GemmEpilogueLowerer:
             tile_table = self._WMMA_TILES
             pipeline = "mem"
             epilogue_kind = "default"
-            wgm_choices: Tuple[int, ...] = (0,)
+            wgm_choices: tuple[int, ...] = (0,)
         else:
             tile_table = self._tile_choices(dtype)
             pipeline = "compv4"
             epilogue_kind = "cshuffle"
             wgm_choices = (4, 8)
 
-        configs: List[AutotuneConfig] = []
+        configs: list[AutotuneConfig] = []
         for tile_name, tm, tn, tk, wm, wn, wtm, wtn, _wtk in tile_table:
             atom = target.mma.select_largest_k(
                 family=family,
@@ -443,9 +466,8 @@ class GemmEpilogueLowerer:
         return configs
 
     def build(self, config: AutotuneConfig) -> BuiltRegion:
-        from ..core.arch import ArchTarget, known_arches, validate_arch
+        from ..core.arch import ArchTarget, known_arches
         from ..instances.common.gemm_universal import build_universal_gemm
-        from ..runtime.hip_module import get_device_arch
         from ..runtime.launcher import KernelLauncher
         from .fuse import dtype_to_ir
 
@@ -454,24 +476,30 @@ class GemmEpilogueLowerer:
         bias_name = getattr(spec, "_bias_arg", None)
         residual_names = getattr(spec, "_residual_args", ())
         ir_dtype = dtype_to_ir(spec.data.dtype_a)
-        # Resolve the target arch the candidate was specialised for. ``spec``
-        # carries the wave size (wave32 -> RDNA/WMMA, wave64 -> CDNA/MFMA); the
-        # GEMM body must be built for an arch whose wave size matches, else
-        # ``build_universal_gemm`` rejects the spec. Prefer the active device
-        # when it matches the spec's wave size (the common case); otherwise fall
-        # back to the first known arch with the matching wave size so a wave32
-        # WMMA candidate still builds on a wave64 host (and vice versa).
-        arch = get_device_arch()
-        validate_arch(arch)
-        if ArchTarget.from_gfx(arch).wave_size != spec.wave_size:
-            for cand in known_arches():
-                if ArchTarget.from_gfx(cand).wave_size == spec.wave_size:
-                    arch = cand
-                    break
+        # ``spec`` carries the wave size of the target ``candidates()`` chose
+        # its MMA family and tiles for. A candidate made for another wave size
+        # cannot run on this target, so it is refused rather than built for
+        # some other target.
+        arch, source = self._target_arch()
+        target_wave_size = ArchTarget.from_gfx(arch).wave_size
+        if target_wave_size != spec.wave_size:
+            matching = ", ".join(
+                a
+                for a in known_arches()
+                if ArchTarget.from_gfx(a).wave_size == spec.wave_size
+            )
+            raise ValueError(
+                f"fused GEMM candidate {spec.name!r} was made for wave size "
+                f"{spec.wave_size}, but {source} {arch} has wave size "
+                f"{target_wave_size}. Build the candidates and the kernel with "
+                f"the same lowerer, or pass a target of wave size "
+                f"{spec.wave_size} explicitly: GemmEpilogueLowerer(arch=...) "
+                f"with one of: {matching}."
+            )
         kernel = build_universal_gemm(spec, arch=arch)
         hsaco = _build_region_hsaco(kernel, explicit_arch=arch)
         ptr_ty = f"ptr<{ir_dtype.name}, global>"
-        sig: List[Mapping[str, Any]] = [
+        sig: list[Mapping[str, Any]] = [
             {"name": "A", "type": ptr_ty, "size_bytes": 8},
             {"name": "B", "type": ptr_ty, "size_bytes": 8},
             {"name": "C", "type": ptr_ty, "size_bytes": 8},
@@ -502,9 +530,9 @@ class GemmEpilogueLowerer:
         self,
         graph: FusionGraph,
         region: FusionRegion,
-        runtime_args: Dict[str, Any],
+        runtime_args: dict[str, Any],
         built: BuiltRegion,
-    ) -> Tuple[Dict[str, Any], Tuple[int, int, int]]:
+    ) -> tuple[dict[str, Any], tuple[int, int, int]]:
         spec = built.spec
         head = graph.ops[region.op_names[0]]
         a_name, b_name = head.inputs
@@ -515,7 +543,7 @@ class GemmEpilogueLowerer:
         M = int(runtime_args.get("M", A.shape[0]))
         N = int(runtime_args.get("N", C.shape[1]))
         K = int(runtime_args.get("K", A.shape[1]))
-        args: Dict[str, Any] = {"A": A, "B": B, "C": C, "M": M, "N": N, "K": K}
+        args: dict[str, Any] = {"A": A, "B": B, "C": C, "M": M, "N": N, "K": K}
         # bias + residual plumbing reads names from BuiltRegion.extra.
         bias_name = built.extra.get("bias")
         residual_names = built.extra.get("residuals") or ()
@@ -528,13 +556,11 @@ class GemmEpilogueLowerer:
                     continue
                 if pname == "bias" and bias_name is not None:
                     args["bias"] = runtime_args[bias_name]
-                elif pname.startswith("residual_") and not pname.startswith(
-                    "residual_mul_"
-                ):
-                    idx = int(pname.split("_")[-1])
-                    args[pname] = runtime_args[residual_names[idx]]
-                elif pname.startswith("residual_mul_"):
-                    idx = int(pname.split("_")[-1])
+                elif pname.startswith("residual"):
+                    # residual<i> / residual_mul<i>: <i> indexes residual_names.
+                    idx = int(
+                        pname.removeprefix("residual_mul").removeprefix("residual")
+                    )
                     args[pname] = runtime_args[residual_names[idx]]
         grid = (
             (N + spec.tile.tile_n - 1) // spec.tile.tile_n,
@@ -571,11 +597,14 @@ class ElementwiseLowerer:
         op = graph.ops[region.op_names[0]]
         if op.kind not in (self._UNARY | self._BINARY):
             return LegalResult.failure(f"{self.name}: unsupported op {op.kind!r}")
+        dtype = _dtype_str_for_tensor(graph, op.inputs[0])
+        if dtype not in ("fp16", "bf16"):
+            return LegalResult.failure(f"{self.name}: unsupported dtype {dtype!r}")
         return LegalResult.success()
 
     def candidates(
         self, graph: FusionGraph, region: FusionRegion
-    ) -> List[AutotuneConfig]:
+    ) -> list[AutotuneConfig]:
         from ..instances.common.elementwise import ElementwiseSpec, is_valid_spec
 
         op = graph.ops[region.op_names[0]]
@@ -583,7 +612,7 @@ class ElementwiseLowerer:
         ew_dtype = "f16" if dtype in ("fp16", "f16", "float16") else "bf16"
         # The elementwise instance maps gelu via ``gelu_tanh``.
         op_kind = "gelu_tanh" if op.kind == "gelu" else op.kind
-        cfgs: List[AutotuneConfig] = []
+        cfgs: list[AutotuneConfig] = []
         for block_size in (256, 512):
             for vec in (8, 4, 2):
                 spec = ElementwiseSpec(
@@ -618,13 +647,13 @@ class ElementwiseLowerer:
         self,
         graph: FusionGraph,
         region: FusionRegion,
-        runtime_args: Dict[str, Any],
+        runtime_args: dict[str, Any],
         built: BuiltRegion,
-    ) -> Tuple[Dict[str, Any], Tuple[int, int, int]]:
+    ) -> tuple[dict[str, Any], tuple[int, int, int]]:
         spec = built.spec
         op = graph.ops[region.op_names[0]]
         out_name = region.outputs[0]
-        args: Dict[str, Any] = {}
+        args: dict[str, Any] = {}
         if op.kind in self._BINARY:
             args["A"] = runtime_args[op.inputs[0]]
             args["B"] = runtime_args[op.inputs[1]]
@@ -672,11 +701,14 @@ class ReductionLowerer:
         in_t = graph.tensors[op.inputs[0]]
         if len(in_t.shape) != 2:
             return LegalResult.failure(f"{self.name}: input must be 2D")
+        dtype = _dtype_str_for_tensor(graph, op.inputs[0])
+        if dtype not in ("fp16", "bf16"):
+            return LegalResult.failure(f"{self.name}: unsupported dtype {dtype!r}")
         return LegalResult.success()
 
     def candidates(
         self, graph: FusionGraph, region: FusionRegion
-    ) -> List[AutotuneConfig]:
+    ) -> list[AutotuneConfig]:
         from ..instances.common.reduce import Reduce2DSpec, is_valid_spec
 
         op = graph.ops[region.op_names[0]]
@@ -686,7 +718,7 @@ class ReductionLowerer:
         n_per_block = int(in_t.shape[-1] or 0)
         if n_per_block <= 0:
             return []
-        cfgs: List[AutotuneConfig] = []
+        cfgs: list[AutotuneConfig] = []
         # Only emit configs that satisfy ``Reduce2DSpec``'s divisibility
         # constraint (n_per_block % (block_size * vec) == 0). For row
         # extents that don't divide cleanly into any of the canonical
@@ -727,9 +759,9 @@ class ReductionLowerer:
         self,
         graph: FusionGraph,
         region: FusionRegion,
-        runtime_args: Dict[str, Any],
+        runtime_args: dict[str, Any],
         built: BuiltRegion,
-    ) -> Tuple[Dict[str, Any], Tuple[int, int, int]]:
+    ) -> tuple[dict[str, Any], tuple[int, int, int]]:
         op = graph.ops[region.op_names[0]]
         out_name = region.outputs[0]
         X = runtime_args[op.inputs[0]]

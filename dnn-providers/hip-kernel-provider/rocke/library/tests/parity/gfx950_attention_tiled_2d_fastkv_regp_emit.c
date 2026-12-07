@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx950_attention_tiled_2d_fastkv_regp.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -75,6 +76,21 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
     case 5:
         s->use_grouped_kv2_softmax = true;
         break;
+    case 6:
+        /* LSE output through the wrapper (trailing lse_ptr, "_lse" in the
+         * wrapper's kernel name). */
+        s->emit_lse = true;
+        break;
+    /* The pack predicate admits windowed, sinks and i64 specs; pin each body. */
+    case 7:
+        s->sliding_window = 256;
+        break;
+    case 8:
+        s->use_sinks = true;
+        break;
+    case 9:
+        s->use_i64_kv_addr = true;
+        break;
     default:
         return -1;
     }
@@ -83,6 +99,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

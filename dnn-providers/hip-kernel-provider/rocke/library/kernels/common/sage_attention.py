@@ -67,6 +67,7 @@ from rocke.core.ir import (
 )
 from rocke.helpers.i4_dequant import unpack_i4_byte_to_pair_i32
 from rocke.helpers.io import io_ir_type, load_scalar_as_f32
+from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.mfma_attention import (
     MFMA_ATTN_BLOCK_K,
     MFMA_ATTN_BLOCK_M,
@@ -78,8 +79,7 @@ from rocke.helpers.qk_scale import (
     load_k_scale_for_block,
     load_q_scale_for_block,
 )
-from rocke.helpers.spec import kernel_name_join
-from rocke.helpers.transforms import calculate_magic_numbers, do_magic_division
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 from ._fmha_warp_body import WARP_SIZE, fmha_warp_fwd_inner_body
 from .fmha_arch import validate_fmha_mfma_atom
@@ -135,6 +135,10 @@ class SageAttentionSpec:
     # loaded once per outer iteration instead of every K-tile.
     # Saves a per-iter f32 scale load when scale_block is large.
     use_outer_scale_loop: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     def kernel_name(self) -> str:
         s = self.common.shape
@@ -532,7 +536,12 @@ def _build_sage_mfma(spec: SageAttentionSpec, arch: str = "gfx950") -> KernelDef
         c_block_k = b.const_i32(MFMA_ATTN_BLOCK_K)
 
         def _k_block_scale_transform(
-            b: IRBuilder, score: Value, kt: Value, _row_in_atom: int
+            b: IRBuilder,
+            score: Value,
+            kt: Value,
+            _row_in_atom: int,
+            _query_pos: Value,
+            _key_pos: Value,
         ) -> Value:
             """Apply ``k_scale[k_block_idx(kt)]`` to one per-lane score.
 

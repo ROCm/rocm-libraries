@@ -95,7 +95,6 @@ template <typename T1, typename T2>
 constexpr bool is_any_custom_type_v
     = is_hip_custom_type<T1>::value || is_hip_custom_type<T2>::value;
 
-
 template <typename T>
 constexpr auto get_real_if_complex(const T& val)
 {
@@ -381,13 +380,13 @@ void cast_mul(customVector<TcCast>& dst, const void* src, hipDataType TiA, size_
 
 template <typename TcCast, typename Tc, typename TiA>
 void cast_mul(customVector<TcCast>& dst,
-              const TiA* A,
+              const TiA*            A,
               bool                  isScaleAVec,
-              const TcCast* scaleAVec,
-              const TcCast* AlphaVec,
+              const TcCast*         scaleAVec,
+              const TcCast*         AlphaVec,
               bool                  transA,
               int64_t               m,
-              int64_t               k,
+              int64_t               ld,
               size_t                size,
               bool                  isMXFormat = false)
 {
@@ -405,6 +404,12 @@ void cast_mul(customVector<TcCast>& dst,
         else                                                                // same type
             return val;
 };
+
+    // The scale vectors hold one entry for each of the m rows; rows in the padding of ld have none.
+    auto row_scale = [&](const TcCast* vec, size_t i) {
+        size_t row = transA ? i % ld : i / ld;
+        return row < size_t(m) ? vec[row] : TcCast(1);
+    };
 
     if constexpr((std::is_same<TcCast, float>::value)
                  || (!std::is_same<TiA, hipblaslt_bf8_fnuz>::value
@@ -435,7 +440,8 @@ void cast_mul(customVector<TcCast>& dst,
 
                         if(isMXFormat)
                         {
-                            auto result = safe_multiply(static_cast<TcCast>(get_cast_val(A_val)), AlphaVec[i % m]);
+                            auto result = safe_multiply(static_cast<TcCast>(get_cast_val(A_val)),
+                                                        row_scale(AlphaVec, i));
                             if constexpr(destination_is_real)
                             {
                                 dst[i] = static_cast<TcCast>(get_real_if_complex(result));
@@ -447,7 +453,7 @@ void cast_mul(customVector<TcCast>& dst,
                         }
                         else
                         {
-                            auto scaleA = isScaleAVec ? scaleAVec[i % m] : scaleAVec[0];
+                            auto scaleA = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                             if constexpr(false
 #if defined(HIPBLASLT_USE_FP4)
                                          || std::is_same<TiA, hipblaslt_f4x2>::value
@@ -463,13 +469,13 @@ void cast_mul(customVector<TcCast>& dst,
                                 {
                                     dst[type::packed_size * i + j]
                                         = static_cast<TcCast>(A[i].castElement(j)) * scaleA
-                                          * AlphaVec[i % m];
+                                          * row_scale(AlphaVec, i);
                                 }
                             }
                             else
                             {
                                 auto scaled_A = safe_multiply(static_cast<TcCast>(get_cast_val(A_val)), scaleA);
-                                auto result   = safe_multiply(scaled_A, AlphaVec[i % m]);
+                                auto result = safe_multiply(scaled_A, row_scale(AlphaVec, i));
 
                                 if constexpr(destination_is_real)
                                 {
@@ -492,7 +498,8 @@ void cast_mul(customVector<TcCast>& dst,
 
                         if(isMXFormat)
                         {
-                            auto result = safe_multiply(static_cast<TcCast>(get_cast_val(A_val)), AlphaVec[i / k]);
+                            auto result = safe_multiply(static_cast<TcCast>(get_cast_val(A_val)),
+                                                        row_scale(AlphaVec, i));
                             if constexpr(destination_is_real)
                             {
                                 dst[i] = static_cast<TcCast>(get_real_if_complex(result));
@@ -504,7 +511,7 @@ void cast_mul(customVector<TcCast>& dst,
                         }
                         else
                         {
-                            auto scaleA = isScaleAVec ? scaleAVec[i / k] : scaleAVec[0];
+                            auto scaleA = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                             if constexpr(false
 #if defined(HIPBLASLT_USE_FP4)
                                          || std::is_same<TiA, hipblaslt_f4x2>::value
@@ -520,13 +527,13 @@ void cast_mul(customVector<TcCast>& dst,
                                 {
                                     dst[type::packed_size * i + j]
                                         = static_cast<TcCast>(A[i].castElement(j)) * scaleA
-                                          * AlphaVec[i / k];
+                                          * row_scale(AlphaVec, i);
                                 }
                             }
                             else
                             {
                                 auto scaled_A = safe_multiply(static_cast<TcCast>(get_cast_val(A_val)), scaleA);
-                                auto result   = safe_multiply(scaled_A, AlphaVec[i / k]);
+                                auto result = safe_multiply(scaled_A, row_scale(AlphaVec, i));
 
                                 if constexpr(destination_is_real)
                                 {
@@ -556,7 +563,7 @@ void cast_mul(customVector<TcCast>& dst,
                         }
                         else
                         {
-                            auto scaleA = isScaleAVec ? scaleAVec[i % m] : scaleAVec[0];
+                            auto scaleA = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                             if constexpr(false
 #if defined(HIPBLASLT_USE_FP4)
                                          || std::is_same<TiA, hipblaslt_f4x2>::value
@@ -603,7 +610,7 @@ void cast_mul(customVector<TcCast>& dst,
                         }
                         else
                         {
-                            auto scaleA = isScaleAVec ? scaleAVec[i / k] : scaleAVec[0];
+                            auto scaleA = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                             if constexpr(false
 #if defined(HIPBLASLT_USE_FP4)
                                          || std::is_same<TiA, hipblaslt_f4x2>::value
@@ -651,7 +658,7 @@ void cast_mul(customVector<TcCast>& dst,
               const TcCast*         AlphaVec,
               bool                  transA,
               int64_t               m,
-              int64_t               k,
+              int64_t               ld,
               size_t                size,
               bool                  isMXFormat = false)
 {
@@ -665,7 +672,7 @@ void cast_mul(customVector<TcCast>& dst,
                                     AlphaVec,
                                     transA,
                                     m,
-                                    k,
+                                    ld,
                                     size,
                                     isMXFormat);
         break;
@@ -677,7 +684,7 @@ void cast_mul(customVector<TcCast>& dst,
                                      AlphaVec,
                                      transA,
                                      m,
-                                     k,
+                                     ld,
                                      size,
                                      isMXFormat);
         break;
@@ -689,7 +696,7 @@ void cast_mul(customVector<TcCast>& dst,
                                                   AlphaVec,
                                                   transA,
                                                   m,
-                                                  k,
+                                                  ld,
                                                   size,
                                                   isMXFormat);
         break;
@@ -701,7 +708,7 @@ void cast_mul(customVector<TcCast>& dst,
                                                    AlphaVec,
                                                    transA,
                                                    m,
-                                                   k,
+                                                   ld,
                                                    size,
                                                    isMXFormat);
         break;
@@ -713,7 +720,7 @@ void cast_mul(customVector<TcCast>& dst,
                                             AlphaVec,
                                             transA,
                                             m,
-                                            k,
+                                            ld,
                                             size,
                                             isMXFormat);
         break;
@@ -725,7 +732,7 @@ void cast_mul(customVector<TcCast>& dst,
                                            AlphaVec,
                                            transA,
                                            m,
-                                           k,
+                                           ld,
                                            size,
                                            isMXFormat);
         break;
@@ -737,7 +744,7 @@ void cast_mul(customVector<TcCast>& dst,
                                                 AlphaVec,
                                                 transA,
                                                 m,
-                                                k,
+                                                ld,
                                                 size,
                                                 isMXFormat);
         break;
@@ -749,7 +756,7 @@ void cast_mul(customVector<TcCast>& dst,
                                                  AlphaVec,
                                                  transA,
                                                  m,
-                                                 k,
+                                                 ld,
                                                  size,
                                                  isMXFormat);
         break;
@@ -761,7 +768,7 @@ void cast_mul(customVector<TcCast>& dst,
                                            AlphaVec,
                                            transA,
                                            m,
-                                           k,
+                                           ld,
                                            size,
                                            isMXFormat);
         break;
@@ -773,7 +780,7 @@ void cast_mul(customVector<TcCast>& dst,
                                             AlphaVec,
                                             transA,
                                             m,
-                                            k,
+                                            ld,
                                             size,
                                             isMXFormat);
         break;
@@ -785,7 +792,7 @@ void cast_mul(customVector<TcCast>& dst,
                                       AlphaVec,
                                       transA,
                                       m,
-                                      k,
+                                      ld,
                                       size);
         break;
     case HIP_R_8I:
@@ -796,7 +803,7 @@ void cast_mul(customVector<TcCast>& dst,
                                             AlphaVec,
                                             transA,
                                             m,
-                                            k,
+                                            ld,
                                             size);
         break;
 #if defined(HIPBLASLT_USE_FP4)
@@ -808,7 +815,7 @@ void cast_mul(customVector<TcCast>& dst,
                                              AlphaVec,
                                              transA,
                                              m,
-                                             k,
+                                             ld,
                                              size);
         break;
 #endif
@@ -821,7 +828,7 @@ void cast_mul(customVector<TcCast>& dst,
                                               AlphaVec,
                                               transA,
                                               m,
-                                              k,
+                                              ld,
                                               size);
         break;
 #endif
@@ -834,7 +841,7 @@ void cast_mul(customVector<TcCast>& dst,
                                                AlphaVec,
                                                transA,
                                                m,
-                                               k,
+                                               ld,
                                                size);
         break;
 #endif
@@ -846,13 +853,13 @@ void cast_mul(customVector<TcCast>& dst,
 
 template <typename TcCast, typename Tc, typename TciACast, typename TiA>
 void cast_mul_with_Tci(customVector<TcCast>& dst,
-                       const TiA* A,
+                       const TiA*            A,
                        bool                  isScaleAVec,
-                       const TcCast* scaleAVec,
-                       const TcCast* AlphaVec,
+                       const TcCast*         scaleAVec,
+                       const TcCast*         AlphaVec,
                        bool                  transA,
                        int64_t               m,
-                       int64_t               k,
+                       int64_t               ld,
                        size_t                size)
 {
     // NOTE: TciACast is the intermediate type. If the result of the math (A*Scale*Alpha) is Complex,
@@ -869,6 +876,12 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
         {
             return val;
         }
+    };
+
+    // The scale vectors hold one entry for each of the m rows; rows in the padding of ld have none.
+    auto row_scale = [&](const TcCast* vec, size_t i) {
+        size_t row = transA ? i % ld : i / ld;
+        return row < size_t(m) ? vec[row] : TcCast(1);
     };
 
     if constexpr(std::is_same<TcCast, float>::value
@@ -890,9 +903,9 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
 #pragma omp for
                     for(size_t i = 0; i < size; i++)
                     {
-                        auto scaleA_val = isScaleAVec ? scaleAVec[i % m] : scaleAVec[0];
+                        auto scaleA_val = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                         auto scaled_val = safe_multiply(A[i], scaleA_val);
-                        auto result     = safe_multiply(scaled_val, AlphaVec[i % m]);
+                        auto result     = safe_multiply(scaled_val, row_scale(AlphaVec, i));
 
                         auto intermediate_val = static_cast<TciACast>(get_intermediate_val(result));
                         
@@ -912,9 +925,9 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
 #pragma omp for
                     for(size_t i = 0; i < size; i++)
                     {
-                        auto scaleA_val = isScaleAVec ? scaleAVec[i / k] : scaleAVec[0];
+                        auto scaleA_val = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                         auto scaled_val = safe_multiply(A[i], scaleA_val);
-                        auto result     = safe_multiply(scaled_val, AlphaVec[i / k]);
+                        auto result     = safe_multiply(scaled_val, row_scale(AlphaVec, i));
 
                         auto intermediate_val = static_cast<TciACast>(get_intermediate_val(result));
                         
@@ -937,7 +950,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
 #pragma omp for
                     for(size_t i = 0; i < size; i++)
                     {
-                        auto scaleA_val = isScaleAVec ? scaleAVec[i % m] : scaleAVec[0];
+                        auto scaleA_val = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                         auto scaled_val = safe_multiply(A[i], scaleA_val);
 
                         auto intermediate_val = static_cast<TciACast>(get_intermediate_val(scaled_val));
@@ -958,7 +971,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
 #pragma omp for
                     for(size_t i = 0; i < size; i++)
                     {
-                        auto scaleA_val = isScaleAVec ? scaleAVec[i / k] : scaleAVec[0];
+                        auto scaleA_val = isScaleAVec ? row_scale(scaleAVec, i) : scaleAVec[0];
                         auto scaled_val = safe_multiply(A[i], scaleA_val);
 
                         auto intermediate_val = static_cast<TciACast>(get_intermediate_val(scaled_val));
@@ -988,7 +1001,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
                        const TcCast*         AlphaVec,
                        bool                  transA,
                        int64_t               m,
-                       int64_t               k,
+                       int64_t               ld,
                        size_t                size)
 {
     switch(TiA)
@@ -1001,7 +1014,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
                                                        AlphaVec,
                                                        transA,
                                                        m,
-                                                       k,
+                                                       ld,
                                                        size);
         break;
     case HIP_R_64F:
@@ -1012,30 +1025,32 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
                                                         AlphaVec,
                                                         transA,
                                                         m,
-                                                        k,
+                                                        ld,
                                                         size);
         break;
     case HIP_C_32F:
-        cast_mul_with_Tci<TcCast, Tc, TciACast, std::complex<float>>(dst,
-                                                       static_cast<const std::complex<float>*>(src),
-                                                       isScaleAVec,
-                                                       scaleAVec,
-                                                       AlphaVec,
-                                                       transA,
-                                                       m,
-                                                       k,
-                                                       size);
+        cast_mul_with_Tci<TcCast, Tc, TciACast, std::complex<float>>(
+            dst,
+            static_cast<const std::complex<float>*>(src),
+            isScaleAVec,
+            scaleAVec,
+            AlphaVec,
+            transA,
+            m,
+            ld,
+            size);
         break;
     case HIP_C_64F:
-        cast_mul_with_Tci<TcCast, Tc, TciACast, std::complex<double>>(dst,
-                                                        static_cast<const std::complex<double>*>(src),
-                                                        isScaleAVec,
-                                                        scaleAVec,
-                                                        AlphaVec,
-                                                        transA,
-                                                        m,
-                                                        k,
-                                                        size);
+        cast_mul_with_Tci<TcCast, Tc, TciACast, std::complex<double>>(
+            dst,
+            static_cast<const std::complex<double>*>(src),
+            isScaleAVec,
+            scaleAVec,
+            AlphaVec,
+            transA,
+            m,
+            ld,
+            size);
         break;
     case HIP_R_16F:
         cast_mul_with_Tci<TcCast, Tc, TciACast, hipblasLtHalf>(
@@ -1046,7 +1061,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
             AlphaVec,
             transA,
             m,
-            k,
+            ld,
             size);
         break;
     case HIP_R_16BF:
@@ -1057,7 +1072,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
                                                               AlphaVec,
                                                               transA,
                                                               m,
-                                                              k,
+                                                              ld,
                                                               size);
         break;
     case HIP_R_8F_E4M3_FNUZ:
@@ -1069,7 +1084,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
             AlphaVec,
             transA,
             m,
-            k,
+            ld,
             size);
         break;
     case HIP_R_8F_E5M2_FNUZ:
@@ -1081,7 +1096,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
             AlphaVec,
             transA,
             m,
-            k,
+            ld,
             size);
         break;
     case HIP_R_8F_E4M3:
@@ -1092,7 +1107,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
                                                               AlphaVec,
                                                               transA,
                                                               m,
-                                                              k,
+                                                              ld,
                                                               size);
         break;
     case HIP_R_8F_E5M2:
@@ -1104,7 +1119,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
             AlphaVec,
             transA,
             m,
-            k,
+            ld,
             size);
         break;
     case HIP_R_32I:
@@ -1115,7 +1130,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
                                                          AlphaVec,
                                                          transA,
                                                          m,
-                                                         k,
+                                                         ld,
                                                          size);
         break;
     case HIP_R_8I:
@@ -1127,7 +1142,7 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
             AlphaVec,
             transA,
             m,
-            k,
+            ld,
             size);
         break;
     default:
@@ -1206,7 +1221,8 @@ void cast_mul_with_Tci(customVector<TcCast>& dst,
 }
 
 // legacy BLAS implementation
-// gemm for dim and leading dims <= 600 so no int64 multiplies
+// gemm for dim and leading dims <= 600 so no int64 multiplies; accumulates in T (double stays
+// double)
 template <typename T>
 void small_gemm(hipblasOperation_t transA,
                 hipblasOperation_t transB,
@@ -1232,9 +1248,7 @@ void small_gemm(hipblasOperation_t transA,
     {
         if(beta == 0.0)
         {
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
@@ -1245,9 +1259,7 @@ void small_gemm(hipblasOperation_t transA,
         }
         else
         {
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
@@ -1264,9 +1276,7 @@ void small_gemm(hipblasOperation_t transA,
         if(notTA)
         {
             // C = alpha*A*B + beta*C.
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 if(beta == 0.0)
@@ -1286,7 +1296,7 @@ void small_gemm(hipblasOperation_t transA,
 
                 for(int l = 0; l < k; ++l)
                 {
-                    float temp = alpha * B[j * ldb + l];
+                    T temp = alpha * B[j * ldb + l];
                     for(int i = 0; i < m; ++i)
                     {
                         C[j * ldc + i] += temp * A[l * lda + i];
@@ -1297,14 +1307,12 @@ void small_gemm(hipblasOperation_t transA,
         else
         {
             // C = alpha*A**T*B + beta*C
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
                 {
-                    float temp = 0.0f;
+                    T temp = T(0);
                     for(int l = 0; l < k; ++l)
                     {
                         temp += A[i * lda + l] * B[j * ldb + l];
@@ -1326,9 +1334,7 @@ void small_gemm(hipblasOperation_t transA,
         if(notTA)
         {
             //  C = alpha*A*B**T + beta*C
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 if(beta == 0.0)
@@ -1348,7 +1354,7 @@ void small_gemm(hipblasOperation_t transA,
 
                 for(int l = 0; l < k; ++l)
                 {
-                    float temp = alpha * B[l * ldb + j];
+                    T temp = alpha * B[l * ldb + j];
                     for(int i = 0; i < m; ++i)
                     {
                         C[j * ldc + i] += temp * A[l * lda + i];
@@ -1359,14 +1365,12 @@ void small_gemm(hipblasOperation_t transA,
         else
         {
             // C = alpha*A**T*B**T + beta*C
-#ifdef _OPENMP
 #pragma omp parallel for
-#endif
             for(int j = 0; j < n; ++j)
             {
                 for(int i = 0; i < m; ++i)
                 {
-                    float temp = 0.0;
+                    T temp = T(0);
                     for(int l = 0; l < k; ++l)
                     {
                         temp += A[i * lda + l] * B[l * ldb + j];
@@ -1471,7 +1475,7 @@ void cblas_gemm(hipblasOperation_t       transA,
                                       AlphaVec_Tc,
                                       transA == HIPBLAS_OP_N,
                                       m,
-                                      k,
+                                      lda,
                                       TciACast,
                                       sizeA);
     }
@@ -1485,7 +1489,7 @@ void cblas_gemm(hipblasOperation_t       transA,
                              AlphaVec_Tc,
                              transA == HIPBLAS_OP_N,
                              m,
-                             k,
+                             lda,
                              sizeA,
                              isScaleAMXFormat);
     }
@@ -1501,7 +1505,7 @@ void cblas_gemm(hipblasOperation_t       transA,
                                       nullptr,
                                       transB != HIPBLAS_OP_N,
                                       n,
-                                      k,
+                                      ldb,
                                       TciBCast,
                                       sizeB);
     }
@@ -1515,7 +1519,7 @@ void cblas_gemm(hipblasOperation_t       transA,
                              nullptr,
                              transB != HIPBLAS_OP_N,
                              n,
-                             k,
+                             ldb,
                              sizeB,
                              isScaleBMXFormat);
     }

@@ -28,17 +28,27 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <filesystem>
+#include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include <Tensile/Debug.hpp>
+#include <Tensile/ReadMostlyMap.hpp>
+#include <Tensile/SingleSolutionLibrary.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 #include <Tensile/Tensile.hpp>
 #include <Tensile/TensorOps.hpp>
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+#include <Tensile/LocalKernelIndex.hpp>
+#include <Tensile/LocalKernelLibrary.hpp>
+#endif
 
 #include <tensilelitehost/export.h>
 
@@ -112,6 +122,35 @@ namespace TensileLite
     }
 
     /**
+ * Like resolveContextSolution, but wraps the result in a
+ * SingleSolutionLibrary — the lazy (blobCache) or eager (solution map)
+ * form as appropriate.  Returns nullptr when the context is missing or
+ * the index is not found; the caller decides the error message.
+ */
+    template <typename MyProblem, typename MySolution>
+    std::shared_ptr<SingleSolutionLibrary<MyProblem, MySolution>>
+        resolveSSLibrary(LibraryIOContext<MySolution>* ctx, int index)
+    {
+        using SSLib = SingleSolutionLibrary<MyProblem, MySolution>;
+
+        if(ctx == nullptr || (ctx->solutions == nullptr && ctx->blobCache == nullptr))
+            return nullptr;
+
+        if(ctx->blobCache)
+        {
+            if(!ctx->blobCache->contains(index))
+                return nullptr;
+            return std::make_shared<SSLib>(index, ctx->blobCache);
+        }
+
+        auto iter = ctx->solutions->find(index);
+        if(iter == ctx->solutions->end())
+            return nullptr;
+
+        return std::make_shared<SSLib>(iter->second);
+    }
+
+    /**
  * \ingroup SolutionLibrary
  *
  * Root level library object. Contains all individual solutions in a map
@@ -144,19 +183,38 @@ namespace TensileLite
                     type(), " (", count, " solutions, next level: ", library->type(), ")");
         }
 
+        /// NotPresent: no UID map file, as in an older or UID-free library.
+        /// Failed: the file exists but could not be read or decoded.
+        enum class UidMappingStatus
+        {
+            NotPresent,
+            Loaded,
+            Failed
+        };
+
         std::string                   libraryDirectory;
         std::string                   suffix;
         std::map<int, std::string>    libraryMapping;
+        std::string                     uidMappingPath;
+        mutable std::once_flag          uidMappingLoad;
+        mutable std::map<uint64_t, int> uidIndexMapping;
+        mutable UidMappingStatus        uidMappingState = UidMappingStatus::NotPresent;
         mutable std::set<std::string> loadedFiles;
 
         mutable std::map<std::string, std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>>
             indexLoadedLibraries;
 
         std::shared_ptr<SolutionLibrary<MyProblem, MySolution>> library;
-        mutable SolutionMap<MySolution>                         solutions;
-        std::string                                             version;
-        mutable std::mutex                                      solutionsGuard;
-        mutable std::atomic<bool>                               lastFindTopRetAll = false;
+        // Entries are never erased or replaced; resolvedSolutions relies on it.
+        mutable SolutionMap<MySolution> solutions;
+        std::string                     version;
+        mutable std::mutex              solutionsGuard;
+        // Indices resolveSolutionByIndex has returned, read without
+        // solutionsGuard; written under it. Holds the objects `solutions` holds.
+        mutable ReadMostlyMap<int, std::shared_ptr<MySolution>> resolvedSolutions;
+        // Per-shard load mutexes for loadLibrary, keyed by file prefix and
+        // guarded by solutionsGuard.
+        mutable std::map<std::string, std::shared_ptr<std::mutex>> shardLoadMutexes;
 
         // Indexed-format state. `blobCache` serves this file's own solutions;
         // `solutionSources` collects the caches of lazily loaded shards, keyed by
@@ -168,6 +226,15 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> blobCache;
         mutable std::map<std::string, std::shared_ptr<SolutionBlobCache<MySolution>>>
             solutionSources;
+
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+        // Consulted by the master the caller queries, for GEMM queries only:
+        // the grouped GEMM ones go to the shipped library alone. Shard masters
+        // hold the same pointer but are never queried: placeholders call their
+        // inner library directly.
+        std::shared_ptr<LocalKernelLibrary<MyProblem, MySolution>> localLibrary
+            = globalLocalKernelLibrary<MyProblem, MySolution>();
+#endif
 
         MasterSolutionLibrary() = default;
 
@@ -206,7 +273,42 @@ namespace TensileLite
                 std::cout << "No library mapping found at " << path.string() << std::endl;
                 return false;
             }
+
+            fs::path uidPath = fs::path(libraryDirectory)
+                               / ("TensileLiteLibrary_lazy_" + arch + "_UidMapping.dat");
+            uidMappingPath = uidPath.string();
             return true;
+        }
+
+        /// Only UID lookups use this map, and it has one entry per solution, so
+        /// it is read on the first lookup instead of during library setup.
+        std::map<uint64_t, int> const& uidMapping() const
+        {
+            std::call_once(uidMappingLoad, [this] {
+                std::error_code ec;
+                if(uidMappingPath.empty()
+                   || (!fs::exists(uidMappingPath, ec)
+                       && !fs::exists(uidMappingPath + ".zlib", ec)))
+                    return;
+                // TensileCreateLibrary writes no file rather than an empty map.
+                uidIndexMapping = LoadUidMapping(uidMappingPath);
+                if(uidIndexMapping.empty())
+                {
+                    uidMappingState = UidMappingStatus::Failed;
+                    std::cerr << "Failed to load SolutionUID mapping from " << uidMappingPath
+                              << std::endl;
+                }
+                else
+                    uidMappingState = UidMappingStatus::Loaded;
+            });
+            return uidIndexMapping;
+        }
+
+        /// Loads the UID map on first use, like uidMapping().
+        UidMappingStatus uidMappingStatus() const
+        {
+            uidMapping();
+            return uidMappingState;
         }
 
         void loadLibrary(const int index) const
@@ -226,6 +328,21 @@ namespace TensileLite
             --it;
             std::string filePrefix = it->second;
             // load the file here directly and push the library for later use.
+            // Loads of one shard are serialized so it is parsed once; shards
+            // load in parallel. Lock order: shard mutex, then solutionsGuard.
+            std::shared_ptr<std::mutex> shardMutex;
+            {
+                std::lock_guard<std::mutex> lock(solutionsGuard);
+                if(loadedFiles.find(filePrefix) != loadedFiles.end())
+                {
+                    return;
+                }
+                auto& slot = shardLoadMutexes[filePrefix];
+                if(!slot)
+                    slot = std::make_shared<std::mutex>();
+                shardMutex = slot;
+            }
+            std::lock_guard<std::mutex> shardLock(*shardMutex);
             {
                 std::lock_guard<std::mutex> lock(solutionsGuard);
                 if(loadedFiles.find(filePrefix) != loadedFiles.end())
@@ -233,6 +350,7 @@ namespace TensileLite
                     return;
                 }
             }
+            beforeShardLoaded(filePrefix);
             if(Debug::Instance().printDataInit())
             {
                 std::cout << "Loading library for index " << index
@@ -244,7 +362,17 @@ namespace TensileLite
 
             auto newLibrary = LoadLibraryFile<MyProblem, MySolution>(path.string());
             auto mLibrary
-                = static_cast<MasterSolutionLibrary<MyProblem, MySolution>*>(newLibrary.get());
+                = dynamic_cast<MasterSolutionLibrary<MyProblem, MySolution>*>(newLibrary.get());
+
+            // Nothing is recorded for a shard that did not load, so a later
+            // lookup tries it again.
+            if(mLibrary == nullptr || mLibrary->library == nullptr)
+            {
+                if(Debug::Instance().printDataInit())
+                    std::cout << "Failed to load library for index " << index
+                              << " from file: " << path.string() << std::endl;
+                return;
+            }
 
             using std::begin;
             using std::end;
@@ -293,6 +421,19 @@ namespace TensileLite
         /// file's blob cache or to a loaded shard's cache.
         std::shared_ptr<MySolution> resolveSolutionByIndex(const int index) const
         {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            // Local kernels have no shard; loadLibrary would load an unrelated
+            // one.
+            if(isLocalKernelIndex(index))
+                return localLibrary ? localLibrary->lookupIndex(index)
+                                    : std::shared_ptr<MySolution>();
+#endif
+            if(auto const* resolved = resolvedSolutions.find(index))
+            {
+                assert(resolvedMatchesSolutions(index, *resolved));
+                return *resolved;
+            }
+
             // Idempotent, and a no-op unless this is a lazy-loading master.
             loadLibrary(index);
 
@@ -300,7 +441,11 @@ namespace TensileLite
                 std::lock_guard<std::mutex> lock(solutionsGuard);
                 auto                        iter = solutions.find(index);
                 if(iter != solutions.end())
+                {
+                    if(iter->second)
+                        resolvedSolutions.insert(index, iter->second);
                     return iter->second;
+                }
             }
 
             std::shared_ptr<MySolution> solution;
@@ -331,7 +476,10 @@ namespace TensileLite
             // Publish so the workspace fixups below run once per solution and
             // later lookups take the map hit.
             std::lock_guard<std::mutex> lock(solutionsGuard);
-            return solutions.emplace(index, solution).first->second;
+            auto const& published = solutions.emplace(index, solution).first->second;
+            if(published)
+                resolvedSolutions.insert(index, published);
+            return published;
         }
 
         /// Parses every solution this library can serve and publishes it into
@@ -387,27 +535,59 @@ namespace TensileLite
             }
         }
 
+        /// resolveSolutionByIndex, limited to solutions that can run on
+        /// `hardware`. The shipped library holds only this architecture's
+        /// kernels, but the local kernel library is shared by every device in the
+        /// process and its kernels are pinned to the processor they were
+        /// registered for.
+        std::shared_ptr<MySolution> resolveSolutionByIndex(Hardware const& hardware,
+                                                           const int       index) const
+        {
+            auto solution = resolveSolutionByIndex(index);
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            if(solution && isLocalKernelIndex(index) && !(*solution->hardwarePredicate)(hardware))
+                return std::shared_ptr<MySolution>();
+#endif
+            return solution;
+        }
+
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
                                                                Hardware const&  hardware,
                                                                const int index) const override
         {
-            auto solution = resolveSolutionByIndex(index);
+            auto solution = resolveSolutionByIndex(hardware, index);
             if(!solution)
             {
                 return std::shared_ptr<MySolution>();
             }
-            if(solution->requiredHostWorkspaceSizePerProblem == static_cast<size_t>(-1))
-            {
-                solution->requiredHostWorkspaceSizePerProblem
-                    = solution->requiredHostSizeGroupedGemmSingle(problem, hardware);
-            }
+            solution->ensureRequiredHostWorkspaceSize(problem, hardware);
             return solution;
+        }
+
+        /// getSolutionByIndex for a caller that uses the solution only during
+        /// the call. A resolved index is returned without touching its
+        /// reference count: resolvedSolutions keeps it for the library's
+        /// lifetime. Any other index, including every local-kernel index, is
+        /// resolved by getSolutionByIndex and also returned in `owner`.
+        MySolution const* getSolutionByIndexForCall(MyProblem const&             problem,
+                                                    Hardware const&              hardware,
+                                                    const int                    index,
+                                                    std::shared_ptr<MySolution>& owner) const
+        {
+            auto const* resolved = resolvedSolutions.find(index);
+            if(!resolved)
+            {
+                owner = getSolutionByIndex(problem, hardware, index);
+                return owner.get();
+            }
+            (*resolved)->ensureRequiredHostWorkspaceSize(problem, hardware);
+            return resolved->get();
         }
 
         virtual std::shared_ptr<MySolution> getSolutionByIndex(Hardware const& hardware,
                                                                const int       index) const override
         {
-            auto solution = resolveSolutionByIndex(index);
+            auto solution = resolveSolutionByIndex(hardware, index);
             if(!solution)
             {
                 return std::shared_ptr<MySolution>();
@@ -450,10 +630,38 @@ namespace TensileLite
                                                       nop,
                                                       solution->problemType.useGateResidual,
                                                       solution->problemType.gateResidualDataTypeWhiteList);
-                solution->requiredHostWorkspaceSizePerProblem
-                    = solution->requiredHostSizeGroupedGemmSingle(problem, hardware);
+                solution->ensureRequiredHostWorkspaceSize(problem, hardware);
             }
             return solution;
+        }
+
+        /// Finds a shipped solution by SolutionUID through this arch's UID map.
+        /// Registered local kernels and JIT kernels are not in the map, so they
+        /// are never returned; a local kernel that reuses a shipped UID resolves
+        /// to the shipped solution. Returns null when the UID is unknown and
+        /// when the map is absent or failed to load; uidMappingStatus() tells
+        /// those apart. A failed load is not retried for the life of the process.
+        std::shared_ptr<MySolution> getSolutionByUid(MyProblem const& problem,
+                                                     Hardware const&  hardware,
+                                                     uint64_t         uid) const
+        {
+            auto const& mapping = uidMapping();
+            auto        it      = mapping.find(uid);
+            if(it == mapping.end())
+                return {};
+            return getSolutionByIndex(problem, hardware, it->second);
+        }
+
+        /// As above, for a caller without a problem, like
+        /// getSolutionByIndex(hardware, index).
+        std::shared_ptr<MySolution> getSolutionByUid(Hardware const& hardware,
+                                                     uint64_t        uid) const
+        {
+            auto const& mapping = uidMapping();
+            auto        it      = mapping.find(uid);
+            if(it == mapping.end())
+                return {};
+            return getSolutionByIndex(hardware, it->second);
         }
 
         virtual std::shared_ptr<MySolution> findBestSolution(MyProblem const& problem,
@@ -507,14 +715,25 @@ namespace TensileLite
                     Task task(hardware, problem, *(selected_solution));
                     if((*selected_solution->problemPredicate)(problem)
                        && (*selected_solution->taskPredicate)(task)
-                       && (*selected_solution->hardwarePredicate)(hardware))
+                       && (*selected_solution->hardwarePredicate)(hardware)
+                       && selected_solution->deviceScalarAlphaSupported(problem))
                         rv = selected_solution;
                     else
                         return nullptr;
                 }
             }
             else
-                rv = library->findBestSolution(problem, hardware, fitness);
+            {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+                if(localLibrary && (rv = localLibrary->findExact(problem, hardware)))
+                {
+                    if(fitness)
+                        *fitness = 0.0;
+                }
+                else
+#endif
+                    rv = library->findBestSolution(problem, hardware, fitness);
+            }
 
             if(Debug::Instance().printLibraryLogicIndex())
             {
@@ -532,7 +751,17 @@ namespace TensileLite
                              SolutionLibrarySearchType searchType
                              = SolutionLibrarySearchType::DEFAULT) const override
         {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            auto rv = library->findAllSolutions(problem, hardware, searchType);
+            if(localLibrary)
+            {
+                auto local = localLibrary->findAll(problem, hardware, searchType);
+                rv.insert(local.begin(), local.end());
+            }
+            return rv;
+#else
             return library->findAllSolutions(problem, hardware, searchType);
+#endif
         }
 
         virtual SolutionSet<MySolution>
@@ -551,26 +780,41 @@ namespace TensileLite
             if(Debug::Instance().printSolutionSelectionTime())
             {
                 auto   start  = std::chrono::steady_clock::now();
-                auto   result = library->findTopSolutions(problem, hardware, numSolutions);
+                auto   result = findTopSolutions_runner(problem, hardware, numSolutions);
                 auto   end    = std::chrono::steady_clock::now();
                 double time   = std::chrono::duration<double, std::micro>(end - start).count();
                 std::cout << "Solution selection time: " << time << " us" << std::endl;
-                lastFindTopRetAll = library->lastFindTopAlreadyRetAll();
 
                 return result;
             }
             else
             {
-                const auto& result = library->findTopSolutions(problem, hardware, numSolutions);
-                lastFindTopRetAll = library->lastFindTopAlreadyRetAll();
-
-                return result;
+                return findTopSolutions_runner(problem, hardware, numSolutions);
             }
         }
 
-        virtual bool lastFindTopAlreadyRetAll() const override
+        SolutionVector<MySolution> findTopSolutions_runner(MyProblem const& problem,
+                                                           Hardware const&  hardware,
+                                                           int              numSolutions) const
         {
-            return lastFindTopRetAll;
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            // The mapped kernel goes first and the shipped library fills the
+            // rest. It cannot appear twice: the shipped library never holds a
+            // local kernel.
+            std::shared_ptr<MySolution> local;
+            if(localLibrary && numSolutions > 0)
+                local = localLibrary->findExact(problem, hardware);
+            if(local)
+            {
+                SolutionVector<MySolution> rv{local};
+                if(numSolutions == 1)
+                    return rv;
+                auto rest = library->findTopSolutions(problem, hardware, numSolutions - 1);
+                rv.insert(rv.end(), rest.begin(), rest.end());
+                return rv;
+            }
+#endif
+            return library->findTopSolutions(problem, hardware, numSolutions);
         }
 
         virtual SolutionVector<MySolution>
@@ -580,6 +824,19 @@ namespace TensileLite
         {
             return library->findTopSolutionsGroupedGemm(problems, hardware, numSolutions);
         }
+
+    private:
+        bool resolvedMatchesSolutions(int index, std::shared_ptr<MySolution> const& resolved) const
+        {
+            std::lock_guard<std::mutex> lock(solutionsGuard);
+            auto                        iter = solutions.find(index);
+            return iter != solutions.end() && iter->second == resolved;
+        }
+
+    protected:
+        // Runs in loadLibrary under the shard's load mutex, before the shard
+        // file is parsed. If it throws, nothing is registered.
+        virtual void beforeShardLoaded(std::string const& /*filePrefix*/) const {}
     };
 
 } // namespace TensileLite

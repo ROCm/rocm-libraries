@@ -88,8 +88,9 @@ label per cell (the C-body trick). `atom`, `addr_fn`, `detail_first` refine bord
   physical map is `dword = (lds_base_bytes + elem*elem_bytes) // 4`, `(depth, bank) = divmod(dword, nbanks)`;
   `4//elem_bytes` elements pack per bank. The base shifts every element's **bank by `base_dwords mod nbanks`**
   and its **depth by `base_dwords // nbanks`** -- so B / buffer-1 do NOT start at address 0. Default 0 =
-  A / buffer-0 / a standalone single-buffer tile. (The `addr_fn`'s row stride must ALSO be the true memref
-  stride -- e.g. `_bufs*free` for a double-buffered `[tile_k, _bufs*free]` tile, not `free`.)
+  A / buffer-0 / a standalone single-buffer tile. (The `addr_fn`'s row stride must ALSO be the true row
+  stride, the LDS descriptor's outer stride -- e.g. `_bufs*free` for a double-buffered `[tile_k][_bufs*free]`
+  buffer, not `free`.)
 - `label_by` = `"flow"` (logical datum) | `"thread"` (`T{lane}R{reg}`). `compact_rows=False` keeps the TRUE
   physical depths (store stride shows as gaps); `True` drops empty rows (denser, hides the stride).
   `dense_rows=40`: above this many depth rows, each occupied row collapses to one `block` summary label.
@@ -99,8 +100,8 @@ label per cell (the C-body trick). `atom`, `addr_fn`, `detail_first` refine bord
 ## 4. Composite views
 
 ### `MmaTee.from_mma(mma, **overrides)` (or the dataclass with `a_enc`/`b_enc`/`c_enc`/`atom_shape`)
-The A (left wing) / B (top wing) -> **derived C** tee in one figure. `from_mma` fills canonical refs +
-dtypes from the atom; override `a_enc=`/`b_enc=` to render a non-canonical (interleaved) operand. Inside the
+The A (left wing) / B (top wing) -> **derived C** tee in one figure. `from_mma` fills canonical refs from the
+atom and per-operand dtypes from the TileMma (its A, B and result dtypes); override `a_enc=`/`b_enc=` to render a non-canonical (interleaved) operand. Inside the
 tee the **B and C wings are transposed** (tid horizontal) to align K/N -- this is the ONLY place a register
 file is transposed. Knobs: `issue_order` (C register grouping), `show_logical_inputs`/`show_static`,
 `trace_a`/`trace_b`, `show_diagnostics` (soundness/K-match banner). `.render(out_dir, name)` -> path;
@@ -112,7 +113,7 @@ flowed data), never a single `n_waves*64`-tall monolith. A drop-in `Pipeline` st
 
 ### `render_coalescing(report, out, *, dtype_label, lane_group=16, title="", instruction=0)`
 The ADDRESS-SPACE coalescing figure -- fused-vs-scattered made literal. A pure consumer of a
-`CoalescingReport` (`analysis.coalescing.analyze_coalescing(fwd, dims, strides, dtype_bits, direction=,
+`CoalescingReport` (`analysis.coalescing.analyze_coalescing(fwd, dims, strides, dtype_bits, direction=, space=,
 line_bytes=)`, or `coalescing_probe.report_for_transaction(txn, arch=, dims=)` to DERIVE the descriptor
 from a recorded transaction). Fixed conventions (reproduce EXACTLY -- do not re-style per case):
 - **Per-SIMD grids.** The wave is split into `ceil(nlanes / lane_group)` stacked grids, `lane_group=16` (a
@@ -178,7 +179,7 @@ destination, and the starting/reorder-intermediate states carry none. The reorde
 - `flow_load_phase(*, load_desc, dims, nbanks, elem_bytes, lds_base_bytes=0, store_desc=None, dest="lds",
   scope="wave", cooperative=False, n_waves=1, wave=0, stride=None, pad=0, swizzle=None, ...)` -- global
   thread-tile -> register file -> LDS (or a register-prefetch target). `scope="macro"` makes the register
-  stage a per-wave strip. Pass `stride` = the true memref row stride.
+  stage a per-wave strip. Pass `stride` = the true row stride (the LDS descriptor's outer stride).
 - `flow_mma_phase(mma, *, a_enc=None, b_enc=None, dims_a=("M","K"), dims_b=("N","K"), trace_a=None,
   trace_b=None, **tee_overrides)` -- the tee (A/B wave operands -> derived C).
 - `flow_epilogue_phase(mma, *, nbanks, elem_bytes, lds_base_bytes=0, c_store_desc=None, dims_c=("M","N"),
@@ -220,9 +221,10 @@ which image) lives in the `/layout-viz` skill, not here.
 1. **Dtype drives bank packing.** `elem_bytes` is required; `4//elem_bytes` elements pack per 4-byte bank
    (f16 -> 2, f32 -> 1). Addresses are in ELEMENTS, banks/depths in DWORDS.
 2. **Bank count is explicit.** `nbanks` is required (gfx90a -> 32). No silent assumption.
-3. **LDS base + true stride.** Feed the operand/buffer's real `lds_base_bytes` and the true memref row
+3. **LDS base + true stride.** Feed the operand/buffer's real `lds_base_bytes` and the true row
    `stride` (`_bufs*free` for a double-buffered tile); base 0 / single-buffer stride is valid ONLY for
-   A / buffer-0 / a standalone single-buffer tile. Read the kernel's real `smem_alloc` layout -- do not guess.
+   A / buffer-0 / a standalone single-buffer tile. The LDS buffer is flat, so its layout is the LDS tensor
+   descriptor: read the kernel's real descriptor strides (a pad is a larger outer stride) -- do not guess.
 4. **Placement != conflict.** These views place data; conflict-free-ness (half-stripe parity) is the
    empirically-validated `/bank-conflict` path.
 5. **Labels flow INVARIANT; only an explicit relabel changes them.** A datum's label is its identity; a
@@ -233,18 +235,19 @@ which image) lives in the `/layout-viz` skill, not here.
 6. **SHADE = vectorized transaction time order (the ISA is what we model).** Hue = thread (who); **shade = when**. One
    shade per **vectorized access (transaction)**, `t0` = darkest = every thread's FIRST, lockstep across
    threads; a thread shows `regs/VW` shades (1 contiguous vector → 1 shade; N scalar accesses → N). Derive it
-   from `vector_transactions(map, addr_fn, dtype_bits)` — **WIDTH from the STRIDES** (stride-1 → wider, ≤ b128,
-   quantized to legal widths), NOT the recorded emit `vw` (pre-coalescing, often 1). Key on **THIS hop's own
+   from `vector_transactions(map, addr_fn, dtype_bits, space=)` — **WIDTH from the STRIDES** (stride-1 → wider,
+   ≤ b128, quantized to legal widths; an LDS access aligned to its width, a global one need not be), NOT the recorded emit `vw` (pre-coalescing, often 1). Key on **THIS hop's own
    descriptor** (store map for a store, read map for a read — never the MMA-operand map). Colour ONLY via
    `accent_tint(lane%8, t, nt)` (darkest=first). `objdump` VALIDATES, never sources. ✗ shade from register
    index / from `vw`=1 / from the operand map on a read.
 6a. **ORDER THE REGISTER AXIS BY MEMORY — the tensor descriptor decides, NOT the encoding index.** A
    memory-facing register panel (a store's registers, a load's registers) MUST lay its vreg axis out in the
    order the DESCRIPTOR's strides give (`addr_fn` from the recorded `strides`), because the encoding/vreg index
-   is NOT physical memory order. **C (and any operand) can be row- OR col-major — the descriptor is the only
-   authority**: col-major C ⇒ M is stride-1 ⇒ columns run M-fast; row-major C ⇒ N is stride-1 ⇒ columns run
-   N-fast. Sort `range(nreg)` by `addr_fn(*fwd[(lane0, r)])` and pass it as `vreg_values`. ✗ NEVER lay the
-   register axis out by encoding index — that renders an M-contiguous (col-major) store as N-fast and
+   is NOT physical memory order. **C (and any operand) can be M-contiguous OR N-contiguous -- the descriptor
+   is the only authority**: an M-contiguous C (M is stride-1) has columns running M-fast; an N-contiguous C
+   (N is stride-1) has columns running N-fast. Sort `range(nreg)` by `addr_fn(*fwd[(lane0, r)])` and pass
+   it as `vreg_values`. ✗ NEVER lay the register axis out by encoding index — that renders an M-contiguous
+   store as N-fast and
    CONTRADICTS the ASM (`objdump` shows `global_store_dwordx2/x4` over M-adjacent elements). This is a
    consequence of "a transaction = contiguous MEMORY run → CONSECUTIVE vregs": the panel must show that
    consecutiveness, so the reader (and the shade) see the real coalescing.

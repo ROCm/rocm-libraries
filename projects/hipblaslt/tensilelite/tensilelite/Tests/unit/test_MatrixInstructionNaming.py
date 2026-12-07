@@ -11,12 +11,12 @@ all (silent no-op).
 import pytest
 import rocisa
 
-from Tensile.Common.DataType import DataType
-from Tensile.Common.MatrixInstructionNaming import (
+from tensilelite.Common.DataType import DataType
+from tensilelite.Common.MatrixInstructionNaming import (
     backendCapsLoaded,
     matrixInstructionMnemonic,
 )
-from Tensile.SolutionStructs.Validators.MatrixInstruction import (
+from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
     unsupportedMatrixInstructionMnemonic,
     useF32XEmulationFor,
 )
@@ -40,8 +40,8 @@ def capsLoaded():
     """
     if backendCapsLoaded(GFX1250):
         return
-    from Tensile.Common.Capabilities import makeIsaInfoMap
-    from Tensile.Toolchain.Validators import validateToolchain
+    from tensilelite.Common.Capabilities import makeIsaInfoMap
+    from tensilelite.Toolchain.Validators import validateToolchain
 
     try:
         makeIsaInfoMap([GFX1250], validateToolchain("amdclang++"))
@@ -216,6 +216,19 @@ def test_mx_block_selects_the_scale_encoding(mxBlock, expected):
     assert mnemonic([16, 16, 128, 1], "float8", mxBlock=mxBlock) == expected
 
 
+@pytest.mark.parametrize("dtype", ["float6", "bfloat6", "float8", "bfloat8"])
+def test_32x16_mx_wmma_keeps_non_fp4_suffix(dtype):
+    """The 32x16x128 WMMA opcode family is fp4-only on gfx1250.
+
+    Non-fp4 MX types must name the missing f8f6f4 form so the StinkyTofu-backed
+    validator rejects them.
+    """
+    mi4 = [32, 16, 128, 1]
+    expected = "v_wmma_scale_f32_32x16x128_f8f6f4"
+    assert mnemonic(mi4, dtype, mxBlock=32) == expected
+    assert unsupported(solutionFor(dtype, problemType={"MXBlockA": 32, "MXBlockB": 32}), mi4) == expected
+
+
 @pytest.mark.parametrize(
     "mi4,dtype",
     [
@@ -274,7 +287,7 @@ def test_restores_the_kernel_after_the_query(monkeypatch, unpinned):
     capabilities without pinning its own ISA would silently see GFX1250's,
     rather than the defaults (or a loud error) it started with.
     """
-    import Tensile.Common.MatrixInstructionNaming as naming
+    import tensilelite.Common.MatrixInstructionNaming as naming
 
     real = naming.rocIsa.getInstance()
 
@@ -295,6 +308,9 @@ def test_restores_the_kernel_after_the_query(monkeypatch, unpinned):
 
         def getVgprMsb(self):
             return 0
+
+        def getForceScaledWMMA(self):
+            return real.getForceScaledWMMA()
 
         def setKernel(self, isa, wavefrontSize):
             self.setKernelCalls.append((isa, wavefrontSize))
@@ -333,7 +349,7 @@ def test_declines_when_the_backend_has_no_capabilities_for_the_isa(monkeypatch):
     its checks in joblib workers, so that miss reached a shipping solution and
     failed the build; declining is the only safe answer without capabilities.
     """
-    import Tensile.SolutionStructs.Validators.MatrixInstruction as validator
+    import tensilelite.SolutionStructs.Validators.MatrixInstruction as validator
 
     # A pair the suite above proves is rejected once capabilities are loaded.
     assert unsupported(solutionFor("half"), [16, 16, 4, 1]) is not None

@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from .CustomKernels import getCustomKernelConfig
+from .CustomKernels import getCustomKernelConfig, readCustomKernelConfig
 from .ExecutionPolicy import normalize_execution_policy_with_defaults
 from rocisa.enum import DataTypeEnum
 from . import SolutionLibrary
@@ -35,8 +35,9 @@ from .Common.Architectures import gfxToIsa
 from .SolutionStructs import Solution, ProblemSizes
 from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatchCollector
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
+from .Utilities import BinaryLibraryIO
 
-from typing import IO, NamedTuple, List, Dict, Optional, Any
+from typing import IO, NamedTuple, List, Dict, Optional, Any, Union
 from .Common.GlobalParameters import defaultSolution
 from .SolutionStructs.Solution import BiasTypeArgs, ActivationArgs, GateTypeArgs
 from copy import deepcopy
@@ -45,7 +46,6 @@ import os
 import sys
 import subprocess
 import re
-import zlib
 
 try:
     import orjson as json
@@ -65,7 +65,7 @@ try:
     import yaml
 except ImportError:
     printExit(
-        "You must install PyYAML to use Tensile (to parse config files). See http://pyyaml.org/wiki/PyYAML for installation instructions."
+        "You must install PyYAML to use TensileLite (to parse config files). See http://pyyaml.org/wiki/PyYAML for installation instructions."
     )
 
 try:
@@ -110,12 +110,6 @@ StrictTypeLoader.add_implicit_resolver(
     re.compile(r'^(?:true|false|True|False)$', re.X),
     list('tTfF')
 )
-
-try:
-    import msgpack
-except ImportError:
-    print("Message pack python library not detected. Must use YAML backend instead.")
-
 
 ###################
 # Writing functions
@@ -260,27 +254,44 @@ def writeYAML(filename, data, **kwargs):
     with open(filename, "w") as f:
         yaml.dump(data, f, Dumper=yamlDumper, **kwargs)
 
+
+def writeLogicYAML(filename: str, data: Union[Dict[str, Any], List[Any]]) -> None:
+    """Write a library logic file in the layout of its format.
+
+    Dict-format logic is written in the layout ``createLibraryLogic``
+    produces (:func:`layoutLogicDict`). List-format logic keeps its legacy
+    layout, with every mapping's keys sorted. Neither has YAML document
+    markers.
+
+    Args:
+        filename: Output path.
+        data: Dict- or list-format library logic. Not mutated.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If *filename* cannot be written.
+    """
+    if isinstance(data, dict):
+        writeYAML(filename, layoutLogicDict(data), explicit_start=False, explicit_end=False, sort_keys=False)
+    else:
+        writeYAML(filename, data, explicit_start=False, explicit_end=False)
+
+
 def writeJson(filename, data):
     """Writes data to file in json format."""
     with open(filename, "w") as f:
         json_object = json.dumps(data, option=json.OPT_INDENT_2).decode("utf-8") if 'orjson' in sys.modules else json.dumps(data, indent=2)
         f.write(json_object)
 
+
 def writeMsgPack(filename, data):
     """Writes data to file in compressed Message Pack format (.dat.zlib)."""
-    raw = msgpack.packb(data)
-    compressed = zlib.compress(raw, 9)
-    with open(filename + ".zlib", "wb") as f:
-        f.write(compressed)
-    try:
-        os.unlink(filename)
-    except FileNotFoundError:
-        pass
+    BinaryLibraryIO.writeMessagePack(filename, data)
 
-# Bumped only when the on-disk layout changes incompatibly. The C++ loader
-# accepts this exact value and rejects anything higher, so a reader that
-# predates a future format cannot silently misparse it.
-INDEXED_FORMAT_VERSION = 2
+# Shared with the native reader in Serialization/SolutionLibrary.hpp.
+INDEXED_FORMAT_VERSION = BinaryLibraryIO.INDEXED_FORMAT_VERSION
 
 def writeMsgPackIndexed(filename, data):
     """Writes a MasterSolutionLibrary state dict in indexed Message Pack format.
@@ -301,36 +312,7 @@ def writeMsgPackIndexed(filename, data):
         printExit("writeMsgPackIndexed requires a MasterSolutionLibrary state dict "
                   "with 'solutions' and 'library' keys")
 
-    # state() emits solutions as a list of dicts, so sorting needs an explicit
-    # key; a bare sorted() would try to order dicts and raise TypeError.
-    solutions = sorted(data["solutions"], key=lambda s: s["index"])
-
-    packer = msgpack.Packer(use_bin_type=True)
-    solutionsIndex = []
-    chunks = []
-    offset = 0
-    for solution in solutions:
-        packed = packer.pack(solution)
-        solutionsIndex.extend((solution["index"], offset, len(packed)))
-        chunks.append(packed)
-        offset += len(packed)
-
-    # Fixed key order keeps the artifact byte-reproducible across runs.
-    indexed = {"format_version": INDEXED_FORMAT_VERSION}
-    if "version" in data:
-        indexed["version"] = data["version"]
-    indexed["solutions_index"] = solutionsIndex
-    indexed["solutions_blob"] = b"".join(chunks)
-    indexed["library"] = data["library"]
-
-    raw = msgpack.packb(indexed, use_bin_type=True)
-    compressed = zlib.compress(raw, 9)
-    with open(filename + ".zlib", "wb") as f:
-        f.write(compressed)
-    try:
-        os.unlink(filename)
-    except FileNotFoundError:
-        pass
+    BinaryLibraryIO.writeMessagePack(filename, data, indexed=True)
 
 def _writeSolutionsHeader(f: IO[str], problemSizes: Optional[ProblemSizes], biasTypeArgs: Optional[BiasTypeArgs], activationArgs: Optional[ActivationArgs], gateTypeArgs: Optional[GateTypeArgs] = None) -> None:
     """Write the YAML header (version, problem sizes, bias/activation/gate args)."""
@@ -414,8 +396,17 @@ def writeSolutions(filename: str, problemSizes: Optional[ProblemSizes], biasType
 # Reading and parsing functions
 ###############################
 def read(filename, customizedLoader=False):
+    """Read YAML, JSON, or binary library data.
+
+    Binary files retain their serialized schema: legacy files have a
+    ``solutions`` list, while indexed files have ``solutions_index`` and
+    ``solutions_blob``. Use ``Utilities.BinaryLibraryIO.iterSolutionRecords`` to
+    iterate decoded solution records from either binary format.
+    """
     name, extension = os.path.splitext(filename)
-    if extension == ".yaml":
+    if str(filename).endswith((".dat", ".dat.zlib")):
+        return BinaryLibraryIO.readMessagePack(filename)
+    elif extension == ".yaml":
         return load_yaml_stream(filename, StrictTypeLoader) if customizedLoader else readYAML(filename)
     if extension == ".json":
         return readJson(filename)
@@ -473,7 +464,7 @@ def parseSolutionsData(
 
     versionString = data[0]["MinimumRequiredVersion"]
     if not versionIsCompatible(versionString):
-        printWarning("Version = {} in solution file {} does not match Tensile version = {}" \
+        printWarning("Version = {} in solution file {} does not match TensileLite version = {}" \
                 .format(srcFile, versionString, __version__) )
 
     if "ProblemSizes" not in data[1]:
@@ -586,8 +577,7 @@ def parseLibraryLogicFile(
         printSolutionRejectionReason: bool,
         printIndexAssignmentInfo: bool,
         isaInfoMap: Dict[str, IsaInfo],
-        lazyLibraryLoading: bool,
-        archRenames: Optional[Dict[str, str]] = None,
+        lazyLibraryLoading: bool
     ):
     """Wrapper function to read and parse a library logic file."""
     return parseLibraryLogicData(
@@ -598,9 +588,71 @@ def parseLibraryLogicFile(
                printSolutionRejectionReason,
                printIndexAssignmentInfo,
                isaInfoMap,
-               lazyLibraryLoading,
-               archRenames,
+               lazyLibraryLoading
            )
+
+
+def _companionCsvXzPath(yamlPath):
+    p = yamlPath + ".csv.xz"
+    return p if os.path.isfile(p) else None
+
+
+def _loadMeshTableFromCsvXz(csvXzPath):
+    import csv as _csv
+    import lzma
+
+    table = []
+    with lzma.open(csvXzPath, "rt") as f:
+        reader = _csv.reader(f)
+        header = next(reader)
+        numCols = len(header)
+        if numCols == 6:
+            if header != ["M", "N", "batch", "K", "solutionIdx", "speed"]:
+                raise ValueError(
+                    f"{csvXzPath}: unexpected 6-column header: {header}"
+                )
+            hasSpeed = True
+        elif numCols == 5:
+            if header != ["M", "N", "batch", "K", "solutionIdx"]:
+                raise ValueError(
+                    f"{csvXzPath}: unexpected 5-column header: {header}"
+                )
+            hasSpeed = False
+        else:
+            raise ValueError(
+                f"{csvXzPath}: expected 5 or 6 columns, got {numCols}: {header}"
+            )
+        for lineNum, row in enumerate(reader, start=2):
+            if len(row) != numCols:
+                raise ValueError(
+                    f"{csvXzPath}:{lineNum}: expected {numCols} columns, "
+                    f"got {len(row)}"
+                )
+            key = [int(row[0]), int(row[1]), int(row[2]), int(row[3])]
+            if hasSpeed:
+                try:
+                    speed = float(row[5])
+                except (ValueError, IndexError) as e:
+                    raise ValueError(
+                        f"{csvXzPath}:{lineNum}: invalid speed value: {row[5]!r}"
+                    ) from e
+            else:
+                speed = 0.0
+            table.append([key, [int(row[4]), speed]])
+    return table
+
+
+def _validateTableSolutionIndices(table, solutions, sourcePath):
+    validIndices = {s["SolutionIndex"] for s in solutions}
+    if not validIndices:
+        return
+    csvIndices = {entry[1][0] for entry in table}
+    invalid = csvIndices - validIndices
+    if invalid:
+        raise ValueError(
+            f"{sourcePath}: references {len(invalid)} solution "
+            f"index(es) not in YAML: {sorted(invalid)[:20]}"
+        )
 
 
 def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
@@ -630,7 +682,7 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
         data["Library"]["indexOrder"] = None
         data["Library"]["table"] = [0, len(data["Solutions"])]
         data["Library"]["distance"] = None
-    elif libraryType in ("Equality", "GridBased", "Range"):
+    elif libraryType in ("Equality", "GridBased", "MeshBased", "Range"):
         data["LibraryType"] = "Matching"
         data["Library"] = {}
         data["Library"]["indexOrder"] = data["IndexOrder"]
@@ -681,11 +733,6 @@ def reorderSolutionDictForDictMerge(state: Dict[str, Any]) -> Dict[str, Any]:
     dict), then applies :func:`reorderSolutionsParams` so the three naming
     fields lead each solution block, matching merge output.
 
-    ``InternalSupportParams.KernArgsVersion`` is dropped: it is bound to the
-    generator version rather than being a tuning result, so logic files follow
-    ``defaultInternalSupportParams`` instead of pinning a layout that goes
-    stale. The ``.s`` metadata and benchmark solution files still carry it.
-
     Args:
         state: One solution entry after library-logic serialization.
 
@@ -699,13 +746,137 @@ def reorderSolutionDictForDictMerge(state: Dict[str, Any]) -> Dict[str, Any]:
     for key in sorted(state.keys()):
         value = state[key]
         if key == "InternalSupportParams" and isinstance(value, dict):
-            out[key] = {k: v for k, v in sorted(value.items())
-                        if k != "KernArgsVersion"}
+            out[key] = dict(sorted(value.items()))
         else:
             out[key] = value
     bundle = {"Solutions": [out]}
     reorderSolutionsParams(bundle)
     return bundle["Solutions"][0]
+
+
+def dropKernArgsVersion(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop ``InternalSupportParams.KernArgsVersion`` from one solution dict.
+
+    ``InternalSupportParams.KernArgsVersion`` is dropped: it is bound to the
+    generator version rather than being a tuning result, so logic files follow
+    ``defaultInternalSupportParams`` instead of pinning a layout that goes
+    stale. The ``.s`` metadata and benchmark solution files still carry it.
+
+    Args:
+        state: One solution entry after library-logic serialization.
+
+    Returns:
+        New mapping without ``KernArgsVersion`` (does not mutate *state*).
+
+    Raises:
+        None.
+    """
+    out: Dict[str, Any] = {}
+    for key, value in state.items():
+        if key == "InternalSupportParams" and isinstance(value, dict):
+            out[key] = {k: v for k, v in sorted(value.items())
+                        if k != "KernArgsVersion"}
+        else:
+            out[key] = value
+    return out
+
+
+#: Root key order ``createLibraryLogic`` writes; other keys follow in their own order.
+LOGIC_ROOT_KEY_ORDER = (
+    "MinimumRequiredVersion",
+    "ScheduleName",
+    "ArchitectureName",
+    "CUCount",
+    "DeviceNames",
+    "ProblemType",
+    "DefaultSolution",
+    "Solutions",
+    "IndexOrder",
+    "ExactLogic",
+    "RangeLogic",
+    "TileSelectionIndices",
+    "PerfMetric",
+    "LibraryType",
+)
+
+
+def layoutLogicDict(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Lay out dict-format library logic the way ``createLibraryLogic`` writes it.
+
+    Root keys follow ``LOGIC_ROOT_KEY_ORDER``; keys not in it follow, in
+    their existing order. ``ProblemType`` and ``DefaultSolution`` keys are
+    sorted and each solution goes through
+    ``reorderSolutionDictForDictMerge``. No key is added or removed, so a
+    file missing an optional root key stays without it.
+
+    Args:
+        data: Dict-format library logic.
+
+    Returns:
+        New mapping with reordered keys (does not mutate *data*).
+
+    Raises:
+        None.
+    """
+    out: Dict[str, Any] = {k: data[k] for k in LOGIC_ROOT_KEY_ORDER if k in data}
+    out.update((k, v) for k, v in data.items() if k not in out)
+    for key in ("ProblemType", "DefaultSolution"):
+        if isinstance(out.get(key), dict):
+            out[key] = dict(sorted(out[key].items()))
+    if isinstance(out.get("Solutions"), list):
+        out["Solutions"] = [
+            reorderSolutionDictForDictMerge(s) if isinstance(s, dict) else s for s in out["Solutions"]
+        ]
+    return out
+
+
+def _warnReplacedPredicates(customKernelName, customConfig, declared, srcFile):
+    """Warn when custom.config replaces a predicate value the logic file itself declares.
+
+    custom.config wins for every key it declares, so a logic file that narrows or widens
+    a predicate differently would otherwise change meaning without notice.
+    """
+    for key, value in customConfig.items():
+        if key.startswith("Assert") and key in declared and declared[key] != value:
+            printWarning(f"custom kernel '{customKernelName}': custom.config {key} = {value!r} "
+                         f"replaces {declared[key]!r} from {srcFile}")
+
+
+def _problemTypeForCustomKernel(problemType, features, printIndexAssignmentInfo, srcFile):
+    """Return the ProblemType one custom-kernel solution is built from.
+
+    The logic file's ProblemType is shared (UseBias and hipblaslt_all stay on for
+    every other solution). A handwritten kernel whose custom.config Features declare
+    SupportsBias, SupportsActivation or SupportsScaleAlpha false has no such kernargs,
+    so that one solution must reject those problems and fall through. A config
+    without Features, or with the flag absent or true, is never restricted. The
+    config ProblemType flags are deliberately not consulted, so kernels that predate
+    Features keep their behaviour.
+
+    Returns the shared problemType itself when Features apply no restriction or the
+    restriction changes nothing (the logic file already has bias, activation and
+    scale-alpha-vector off), otherwise a new ProblemType built from a copy of its
+    state with the restriction applied. Neither argument is modified.
+    """
+    if not isinstance(features, dict):
+        return problemType
+    restrictBias = features.get("SupportsBias", True) is False
+    restrictScaleAlphaVec = features.get("SupportsScaleAlpha", True) is False
+    restrictActivation = features.get("SupportsActivation", True) is False
+    if not (restrictBias or restrictActivation or restrictScaleAlphaVec):
+        return problemType
+    state = dict(problemType.state)
+    if restrictScaleAlphaVec:
+        state["UseScaleAlphaVec"] = 0
+    if restrictBias:
+        state["UseBias"] = 0
+    if restrictActivation:
+        # ProblemType treats a present Activation key as enabled even when the
+        # value is false, unless ActivationType is outside all/hipblaslt_all.
+        state.pop("Activation", None)
+        state["ActivationType"] = "none"
+    restricted = ProblemType(state, printIndexAssignmentInfo, srcFile=srcFile, raiseOnTypeMismatch=False)
+    return problemType if restricted.state == problemType.state else restricted
 
 
 def parseLibraryLogicData(
@@ -716,14 +887,9 @@ def parseLibraryLogicData(
         printSolutionRejectionReason: bool,
         printIndexAssignmentInfo: bool,
         isaInfoMap: Dict[str, IsaInfo],
-        lazyLibraryLoading: bool,
-        archRenames: Optional[Dict[str, str]] = None,
+        lazyLibraryLoading: bool
     ):
-    """Parses the data of a library logic file.
-
-    ``archRenames`` maps a declared ArchitectureName to the name the library is
-    keyed and its files are named by, for a build alias (see ARCH_BUILD_ALIASES).
-    """
+    """Parses the data of a library logic file."""
     # Reset the type mismatch collector at the start to capture all type
     # mismatches from both ProblemType and Solution constructors
     resetTypeMismatchCollector()
@@ -733,14 +899,30 @@ def parseLibraryLogicData(
     elif isinstance(data, dict):
         prepareLibraryLogicDict(data)
 
-    if archRenames:
-        data["ArchitectureName"] = archRenames.get(data["ArchitectureName"], data["ArchitectureName"])
+    if data.get("Library", {}).get("distance") == "MeshBased" and srcFile:
+        companion = _companionCsvXzPath(srcFile)
+        if data.get("Library", {}).get("table"):
+            if companion:
+                printWarning(f"Companion CSV {companion} ignored — "
+                             f"table already present in YAML")
+        else:
+            if not companion:
+                printExit(f"No companion CSV found for {srcFile} and "
+                          f"ExactLogic is empty")
+            else:
+                data["Library"]["table"] = _loadMeshTableFromCsvXz(companion)
+                data["ExactLogic"] = data["Library"]["table"]
+                _validateTableSolutionIndices(
+                    data["Library"]["table"], data.get("Solutions", []), companion
+                )
+
+
     if "CUCount" not in data:
         data["CUCount"] = None
     normalizeLogicProblemType(data["ProblemType"])
 
     if not versionIsCompatible(data["MinimumRequiredVersion"]):
-        printWarning("Version = {} in library logic file {} does not match Tensile version = {}" \
+        printWarning("Version = {} in library logic file {} does not match TensileLite version = {}" \
                 .format(srcFile, data["MinimumRequiredVersion"], __version__) )
 
     # unpack problemType
@@ -759,6 +941,7 @@ def parseLibraryLogicData(
 
     # unpack solution
     def solutionStateToSolution(solutionState, assembler, isaInfoMap) -> Optional[Solution]:
+        declared = dict(solutionState)
         solutionState = fillSolutionDefaults(solutionState, libDefaults)
 
         if "KernelLanguage" not in solutionState.keys():
@@ -780,22 +963,35 @@ def parseLibraryLogicData(
         elif solutionState.get("CustomKernelName", ""):
             customKernelName = solutionState["CustomKernelName"]
 
+        features = None
         if customKernelName:
             isp = {}
             if "InternalSupportParams" in solutionState:
                 isp = solutionState["InternalSupportParams"]
             try:
-                customConfig = getCustomKernelConfig(customKernelName, isp)
+                rawConfig = readCustomKernelConfig(customKernelName)
+                # getCustomKernelConfig drops Features, so keep the declaration.
+                features = rawConfig.get("Features")
+                customConfig = getCustomKernelConfig(
+                    customKernelName, isp, kernelConfig=rawConfig, problemType=problemType
+                )
             except (RuntimeError, KeyError, TypeError) as e:
                 printWarning(f"Skipping custom kernel '{customKernelName}': "
                              f"missing or invalid custom.config ({e})")
                 return None
+            _warnReplacedPredicates(customKernelName, customConfig, declared, srcFile)
             solutionState = normalize_execution_policy_with_defaults(customConfig, solutionState)
 
             if "MatrixInstruction" in customConfig and len(customConfig["MatrixInstruction"]) != 4:
                 raise ValueError(f"Custom kernel MatrixInstruction can only be of length 4, found {customConfig['MatrixInstruction']}")
-        # overwrite problemType if any
-        solutionState["ProblemType"] = problemType
+        if len(problemType.get("ScaleBlockSizesA", [])) > 1:
+            args = solutionState.get("CustomKernel", {}).get("args", [])
+            if not any(a.get("semantic") == "ScaleBlockSizeA" for a in args):
+                raise ValueError("ScaleBlockSizesA requires a custom runtime group-size argument")
+        # A restricting custom.config must not leak into the library ProblemType
+        # that every other solution shares.
+        solutionState["ProblemType"] = _problemTypeForCustomKernel(
+            problemType, features, printIndexAssignmentInfo, srcFile)
         if 'MacDataTypeA' not in solutionState["ProblemType"]: #it will either be set as d['MacDataType'] or a specified input
             solutionState["ProblemType"]['MacDataTypeA'] = getRealDataTypeA(solutionState["ProblemType"]['DataType'])
 
@@ -1011,7 +1207,7 @@ def createLibraryLogic(
     Args:
         schedulePrefix: Schedule name string (e.g. ``"tensilelite"``).
         architectureName: Lowercase GPU architecture tag (e.g. ``"gfx950"``).
-        deviceNames: ROCm / Tensile device name strings for this logic file.
+        deviceNames: ROCm / TensileLite device name strings for this logic file.
         libraryType: Library tuning mode (e.g. ``"GridBased"``, ``"Equality"``).
         logicTuple: ``(problemType, solutions, indexOrder, exactLogic, rangeLogic,
             optional tileSelectionSolutions, optional tileSelectionIndices,
@@ -1082,7 +1278,7 @@ def createLibraryLogic(
 
     problemTypeForDict = dict(sorted(problemTypeState.items()))
     solutionsForDict = [
-        reorderSolutionDictForDictMerge(dict(s)) for s in solutionList
+        reorderSolutionDictForDictMerge(dropKernArgsVersion(dict(s))) for s in solutionList
     ]
     cuCount = CUCount if architectureName == "gfx942" and CUCount and CUCount != 304 else None
     data: dict[str, Any] = {

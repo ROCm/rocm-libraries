@@ -11,8 +11,8 @@
  *     / rocke_h_push_indent / rocke_h_pop_indent),
  *   - exception-based errors and the NULL guard (rocke_h_fail / rocke_h_live),
  *   - naming / type mapping (rocke_h_name / rocke_h_type_to_hip / rocke_h_hip_scalar /
- *     rocke_h_vec_prefix),
- *   - float literal formatting (rocke_h_f32_literal),
+ *     rocke_h_require_hip_scalar / rocke_h_vec_prefix),
+ *   - float literal formatting (rocke_h_f32_literal / rocke_h_f64_literal),
  *   - waitcnt encoders (rocke_h_encode_waitcnt + the two raw encoders),
  *   - arch gates (rocke_h_require_ds_read_tr / rocke_h_require_wmma_arch),
  *   - the smem storage side table (rocke_h_smem_storage / rocke_h_smem_set_storage),
@@ -29,6 +29,7 @@
  * attrs must not be mutated.
  */
 #include "rocke/tf32_internal.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -37,9 +38,12 @@
 #include "rocke/arch_target.h" /* arch catalog lookup for the arch seam guard */
 #include "rocke/arena.h"
 #include "rocke/error.hpp" /* ckc::Error boundary translation */
+#include "rocke/float_format.h"
 #include "rocke/ir.h"
+#include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
 #include "rocke/lower_hip.h"
 #include "rocke/lower_hip_internal.h"
+#include "rocke/lower_llvm_internal.h" /* rocke_ll_backend_for: the ISA backend facts */
 #include "rocke/strbuf.h"
 #include "rocke/vec.h"
 
@@ -76,6 +80,7 @@ const char* const ROCKE_HIP_PROLOGUE
       "_ROCKE_VEC(bf16, bf16x, 8); _ROCKE_VEC(bf16, bf16x, 16);\n"
       "_ROCKE_VEC(float, f32x, 1); _ROCKE_VEC(float, f32x, 2); _ROCKE_VEC(float, f32x, 4);\n"
       "_ROCKE_VEC(float, f32x, 8); _ROCKE_VEC(float, f32x, 16);\n"
+      "_ROCKE_VEC(double, f64x, 1); _ROCKE_VEC(double, f64x, 2); _ROCKE_VEC(double, f64x, 4);\n"
       "_ROCKE_VEC(int, i32x, 1); _ROCKE_VEC(int, i32x, 2); _ROCKE_VEC(int, i32x, 3);\n"
       "_ROCKE_VEC(int, i32x, 4); _ROCKE_VEC(int, i32x, 8); _ROCKE_VEC(int, i32x, 16);\n"
       "_ROCKE_VEC(int16_t, i16x, 1); _ROCKE_VEC(int16_t, i16x, 2);\n"
@@ -105,10 +110,6 @@ const char* const ROCKE_HIP_PROLOGUE
       "__device__ extern \"C\" i16x4_raw _llvm_amdgcn_ds_read_tr16_b64(\n"
       " const __attribute__((address_space(3))) void*)\n"
       " __asm(\"llvm.amdgcn.ds.read.tr16.b64\");\n"
-      "typedef short i16x8_raw __attribute__((ext_vector_type(8)));\n"
-      "__device__ extern \"C\" i16x8_raw _llvm_amdgcn_ds_read_tr16_b128(\n"
-      " const __attribute__((address_space(3))) void*)\n"
-      " __asm(\"llvm.amdgcn.ds.read.tr16.b128\");\n"
       "// ``__builtin_amdgcn_raw_ptr_buffer_load_lds`` restricts the size arg to\n"
       "// {1, 2, 4} bytes; the LLVM intrinsic itself accepts {1, 2, 4, 12, 16},\n"
       "// which is what async-DMA pipelines (compv4 / split-KV attention) need.\n"
@@ -276,8 +277,85 @@ const char* rocke_h_name(rocke_h_lowerer_t* lw, const rocke_value_t* v)
     return n;
 }
 
+/* Python _HIP_UNSIGNED_INT_TYPE, in its order: scalar integer IR name -> the
+ * unsigned HIP type of its width. */
+static const struct
+{
+    const char* ir_name;
+    const char* hip_unsigned;
+} k_hip_unsigned_int_types[] = {
+    {"i1", "bool"},
+    {"i8", "uint8_t"},
+    {"u8", "uint8_t"},
+    {"i16", "uint16_t"},
+    {"i32", "uint32_t"},
+    {"i64", "uint64_t"},
+};
+static const size_t k_hip_unsigned_int_type_count
+    = sizeof(k_hip_unsigned_int_types) / sizeof(k_hip_unsigned_int_types[0]);
+
+static const char* h_unsigned_int_type_of_name(const char* ir_type_name)
+{
+    size_t i;
+    if(!ir_type_name)
+        return NULL;
+    for(i = 0; i < k_hip_unsigned_int_type_count; ++i)
+    {
+        if(strcmp(ir_type_name, k_hip_unsigned_int_types[i].ir_name) == 0)
+            return k_hip_unsigned_int_types[i].hip_unsigned;
+    }
+    return NULL;
+}
+
+const char* rocke_h_unsigned_int_type(const rocke_type_t* t)
+{
+    return h_unsigned_int_type_of_name(t ? t->name : NULL);
+}
+
+const char* rocke_h_require_unsigned_int_type(rocke_h_lowerer_t* lw,
+                                              const char* op_name,
+                                              const char* ir_type_name)
+{
+    const char* spelling = h_unsigned_int_type_of_name(ir_type_name);
+    if(!spelling)
+    {
+        /* Python's repr of tuple(_HIP_UNSIGNED_INT_TYPE): ('i1', 'i8', ...). */
+        char names[128];
+        size_t used = 0;
+        size_t i;
+        used += (size_t)snprintf(names, sizeof names, "(");
+        for(i = 0; i < k_hip_unsigned_int_type_count && used < sizeof names; ++i)
+        {
+            used += (size_t)snprintf(names + used,
+                                     sizeof names - used,
+                                     "%s'%s'",
+                                     i ? ", " : "",
+                                     k_hip_unsigned_int_types[i].ir_name);
+        }
+        if(used < sizeof names)
+            snprintf(names + used, sizeof names - used, ")");
+        char what[ROCKE_ERR_MSG_CAP];
+        char expected[ROCKE_ERR_MSG_CAP];
+        char message[ROCKE_ERR_MSG_CAP];
+        snprintf(what, sizeof what, "HIP lowering of %s", op_name);
+        snprintf(expected, sizeof expected, "an integer type, one of %s", names);
+        rocke_h_fail(lw,
+                     ROCKE_ERR_TYPE,
+                     "%s",
+                     rocke_i_type_name_message(what,
+                                               "element type",
+                                               ir_type_name ? ir_type_name : "(null)",
+                                               expected,
+                                               message,
+                                               sizeof message));
+    }
+    return spelling;
+}
+
 /* The raw _HIP_TYPE dict: scalar IR name -> HIP scalar spelling. NULL if
- * unknown (caller decides whether that is an error). */
+ * unknown (caller decides whether that is an error).
+ * No packed-only type has an entry: rocke_i_refuse_packed_only_value keeps
+ * its values out of the IR. */
 const char* rocke_h_hip_scalar(const char* ir_scalar_name)
 {
     if(!ir_scalar_name)
@@ -291,6 +369,10 @@ const char* rocke_h_hip_scalar(const char* ir_scalar_name)
     if(strcmp(ir_scalar_name, "i8") == 0)
     {
         return "int8_t";
+    }
+    if(strcmp(ir_scalar_name, "u8") == 0)
+    {
+        return "uint8_t";
     }
     if(strcmp(ir_scalar_name, "i16") == 0)
     {
@@ -316,6 +398,10 @@ const char* rocke_h_hip_scalar(const char* ir_scalar_name)
     {
         return "float";
     }
+    if(strcmp(ir_scalar_name, "f64") == 0)
+    {
+        return "double";
+    }
     if(strcmp(ir_scalar_name, "fp8e4m3") == 0)
     {
         return "fp8e4m3";
@@ -327,6 +413,21 @@ const char* rocke_h_hip_scalar(const char* ir_scalar_name)
     return NULL;
 }
 
+const char* rocke_h_require_hip_scalar(rocke_h_lowerer_t* lw, const char* ir_type_name)
+{
+    const char* spelling = rocke_h_hip_scalar(ir_type_name);
+    if(!spelling)
+    {
+        rocke_h_fail(lw,
+                     ROCKE_ERR_NOTIMPL,
+                     "no HIP mapping for type %s",
+                     ir_type_name ? ir_type_name : "(null)");
+    }
+    return spelling;
+}
+
+/* No packed-only type has an entry: rocke_i_refuse_packed_only_value keeps its
+ * values out of the IR. */
 const char* rocke_h_vec_prefix(const char* ir_scalar_name, bool full_map)
 {
     if(ir_scalar_name)
@@ -345,6 +446,14 @@ const char* rocke_h_vec_prefix(const char* ir_scalar_name, bool full_map)
             if(strcmp(ir_scalar_name, "f32") == 0)
             {
                 return "f32x";
+            }
+            if(strcmp(ir_scalar_name, "f64") == 0)
+            {
+                return "f64x";
+            }
+            if(strcmp(ir_scalar_name, "i64") == 0)
+            {
+                return "i64x";
             }
             if(strcmp(ir_scalar_name, "i32") == 0 || strcmp(ir_scalar_name, "tf32") == 0)
             {
@@ -384,8 +493,9 @@ static bool rocke_h_scalar_in_vec_map(const char* name, bool full_map)
     {
         return false;
     }
-    return strcmp(name, "tf32") == 0 || strcmp(name, "f32") == 0 || strcmp(name, "i32") == 0
-           || strcmp(name, "i16") == 0 || strcmp(name, "i8") == 0 || strcmp(name, "fp8e4m3") == 0
+    return strcmp(name, "tf32") == 0 || strcmp(name, "f32") == 0 || strcmp(name, "f64") == 0
+           || strcmp(name, "i64") == 0 || strcmp(name, "i32") == 0 || strcmp(name, "i16") == 0
+           || strcmp(name, "i8") == 0 || strcmp(name, "fp8e4m3") == 0
            || strcmp(name, "bf8e5m2") == 0;
 }
 
@@ -407,8 +517,22 @@ const char* rocke_h_vec_prefix_checked(rocke_h_lowerer_t* lw,
     return rocke_h_vec_prefix(ir_scalar_name, full_map);
 }
 
-/* Python _type_to_hip(t). Returns an arena-owned string; throws on an unmappable
- * HIP type (KeyError parity), including logical types without direct HIP lowering. */
+/* Python _reject_f64(op, tname):
+ *   if tname == "f64":
+ *       raise NotImplementedError(f"{op.name} does not support f64") */
+void rocke_h_reject_f64(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* tname)
+{
+    if(tname && strcmp(tname, "f64") == 0)
+    {
+        rocke_h_fail(lw,
+                     ROCKE_ERR_NOTIMPL,
+                     "%s does not support f64",
+                     op->name ? op->name : rocke_opcode_name(op->opcode));
+    }
+}
+
+/* Python _type_to_hip(t). Returns an arena-owned string; a type it does not
+ * compose itself is refused by rocke_h_require_hip_scalar. */
 const char* rocke_h_type_to_hip(rocke_h_lowerer_t* lw, const rocke_type_t* t)
 {
     if(!t)
@@ -430,7 +554,7 @@ const char* rocke_h_type_to_hip(rocke_h_lowerer_t* lw, const rocke_type_t* t)
             out = rocke_arena_printf(&lw->b->arena, "%s*", pointee);
             return out ? out : "";
         }
-        /* Other ptr spaces fall through to the scalar map (KeyError in Python). */
+        /* Other ptr spaces fall through to the scalar map, which refuses them. */
     }
 
     if(t->kind == ROCKE_TYPE_VECTOR)
@@ -444,19 +568,17 @@ const char* rocke_h_type_to_hip(rocke_h_lowerer_t* lw, const rocke_type_t* t)
         }
         else
         {
-            /* full 8-entry map; fp8/bf8 fold to i8x as in Python. */
+            /* full map; fp8/bf8 fold to i8x as in Python. */
             pfx = rocke_h_vec_prefix(elem, /*full_map=*/true);
             /* vec_prefix falls back to "f16x" for unknown elems, but the
              * Python code only emits the listed elems and otherwise falls
-             * through to the KeyError. Detect the listed set explicitly so an
-             * unknown vector elem is an error rather than silently "f16x". */
-            if(strcmp(elem, "f16") != 0 && strcmp(elem, "bf16") != 0 && strcmp(elem, "f32") != 0
-               && strcmp(elem, "tf32") != 0 && strcmp(elem, "i32") != 0 && strcmp(elem, "i16") != 0
-               && strcmp(elem, "i8") != 0 && strcmp(elem, "fp8e4m3") != 0
-               && strcmp(elem, "bf8e5m2") != 0)
+             * through to the KeyError. Check the mapped set so an unknown
+             * vector elem is an error rather than silently "f16x". */
+            if(!rocke_h_scalar_in_vec_map(elem, /*full_map=*/true))
             {
-                rocke_h_fail(lw, ROCKE_ERR_KEY, "type_to_hip: unmappable vector elem '%s'", elem);
-                return "";
+                /* Python falls through to the scalar map, which refuses the
+                 * vector type by its own name. */
+                return rocke_h_require_hip_scalar(lw, t->name);
             }
         }
         out = rocke_arena_printf(&lw->b->arena, "%s%d", pfx, t->count);
@@ -475,45 +597,61 @@ const char* rocke_h_type_to_hip(rocke_h_lowerer_t* lw, const rocke_type_t* t)
         return out ? out : "";
     }
 
-    /* scalar: _HIP_TYPE[t.name] */
-    {
-        const char* s = rocke_h_hip_scalar(t->name);
-        if(!s)
-        {
-            rocke_h_fail(lw,
-                         ROCKE_ERR_KEY,
-                         "type_to_hip: unmappable type '%s'",
-                         t->name ? t->name : "(null)");
-            return "";
-        }
-        return s;
-    }
+    /* scalar: _hip_scalar_type(t.name) */
+    return rocke_h_require_hip_scalar(lw, t->name);
 }
 
 /* ============================== literals ============================= */
 
-const char* rocke_h_f32_literal(rocke_h_lowerer_t* lw, double val)
+/* Python _hip_float_literal(val, c_type, suffix): the C++ literal text for a
+ * float constant of C type `c_type`, copied into the lowerer's arena. repr()
+ * has no C++ spelling for nan and the infinities, so those become the
+ * <math.h> macros cast to `c_type`; finite values are repr(val) + `suffix`. */
+static const char*
+    h_hip_float_literal(rocke_h_lowerer_t* lw, double val, const char* c_type, const char* suffix)
 {
+    rocke_strbuf_t text;
     char* out;
     if(!lw || !lw->b)
     {
         return "";
     }
+    if(rocke_strbuf_init(&text, 32) != 0)
+    {
+        rocke_h_fail(lw, ROCKE_ERR_OOM, "float literal: out of memory");
+        return "";
+    }
     if(isnan(val))
     {
-        out = rocke_arena_strdup(&lw->b->arena, "((float)NAN)");
-        return out ? out : "";
+        rocke_strbuf_appendf(&text, "((%s)NAN)", c_type);
     }
-    if(isinf(val))
+    else if(isinf(val))
     {
-        out = rocke_arena_strdup(&lw->b->arena,
-                                 val < 0 ? "((float)-INFINITY)" : "((float)INFINITY)");
-        return out ? out : "";
+        rocke_strbuf_appendf(&text, "((%s)%sINFINITY)", c_type, val < 0 ? "-" : "");
     }
-    /* NOTE(port): Python emits repr(float)+"f"; %g is a close approximation but
-     * NOT guaranteed byte-identical to CPython repr. Known port hazard. */
-    out = rocke_arena_printf(&lw->b->arena, "%gf", val);
-    return out ? out : "";
+    else
+    {
+        rocke_append_python_float_repr(&text, val);
+        rocke_strbuf_append(&text, suffix);
+    }
+    out = text.oom ? NULL : rocke_arena_strdup(&lw->b->arena, rocke_strbuf_cstr(&text));
+    rocke_strbuf_free(&text);
+    if(!out)
+    {
+        rocke_h_fail(lw, ROCKE_ERR_OOM, "float literal: out of memory");
+        return "";
+    }
+    return out;
+}
+
+const char* rocke_h_f32_literal(rocke_h_lowerer_t* lw, double val)
+{
+    return h_hip_float_literal(lw, val, "float", "f");
+}
+
+const char* rocke_h_f64_literal(rocke_h_lowerer_t* lw, double val)
+{
+    return h_hip_float_literal(lw, val, "double", "");
 }
 
 /* ============================== waitcnt encoders ===================== */
@@ -547,8 +685,18 @@ int rocke_h_encode_waitcnt_gfx11(int vmcnt, int expcnt, int lgkmcnt)
     return (ec_b & 0x7) | ((lk_b & 0x3F) << 4) | ((vm_b & 0x3F) << 10);
 }
 
-int rocke_h_encode_waitcnt(const rocke_h_lowerer_t* lw, int vmcnt, int expcnt, int lgkmcnt)
+int rocke_h_encode_waitcnt(rocke_h_lowerer_t* lw, int vmcnt, int expcnt, int lgkmcnt)
 {
+    if(lw && lw->arch.waitcnt_family == ROCKE_HIP_WAITCNT_NONE)
+    {
+        rocke_h_fail(lw,
+                     ROCKE_ERR_NOTIMPL,
+                     "s_waitcnt is not available on %s: the target replaced it with split "
+                     "wait counters, which the HIP lowering does not emit; lower through "
+                     "the LLVM path",
+                     lw->arch.gfx);
+        return 0;
+    }
     if(lw && lw->arch.waitcnt_family == ROCKE_HIP_WAITCNT_GFX11)
     {
         return rocke_h_encode_waitcnt_gfx11(vmcnt, expcnt, lgkmcnt);
@@ -558,26 +706,50 @@ int rocke_h_encode_waitcnt(const rocke_h_lowerer_t* lw, int vmcnt, int expcnt, i
 
 /* ============================== arch gates =========================== */
 
-rocke_status_t rocke_h_require_wmma_arch(rocke_h_lowerer_t* lw, const char* op_id)
+const rocke_mma_op_t* rocke_h_require_wmma_atom(rocke_h_lowerer_t* lw, const char* op_id)
 {
     if(!rocke_h_live(lw))
     {
-        return lw ? lw->status : ROCKE_ERR_NOTIMPL;
+        return NULL;
     }
-    /* NOTE(port): Python keys off the ArchTarget MMA catalog (mma.by_op_id);
-     * that catalog is not ported, so we use lw->arch.has_wmma. */
-    if(!lw->arch.has_wmma)
+    /* Python _require_wmma_arch: admitted on any target whose MMA catalog lists
+     * the atom, never by the target's name. */
+    const rocke_arch_target_t* target
+        = lw->arch.gfx ? rocke_arch_target_from_gfx(lw->arch.gfx) : NULL;
+    const rocke_mma_op_t* atom
+        = target && op_id ? rocke_mma_catalog_by_op_id(&target->mma, op_id) : NULL;
+    if(atom)
     {
-        return rocke_h_fail(lw,
-                            ROCKE_ERR_NOTIMPL,
-                            "WMMA op '%s' is not available on %s "
-                            "(WMMA is an RDNA/gfx11 instruction; this is a %s target). "
-                            "The MFMA atoms are the matrix path on CDNA.",
-                            op_id ? op_id : "(null)",
-                            lw->arch.gfx ? lw->arch.gfx : "(unknown)",
-                            lw->arch.family ? lw->arch.family : "cdna");
+        return atom;
     }
-    return ROCKE_OK;
+    /* Not listed: refuse, naming the target's family. */
+    char family[16] = "(UNKNOWN)";
+    if(target)
+    {
+        size_t length = 0;
+        for(; target->family[length] && length + 1 < sizeof(family); ++length)
+        {
+            family[length] = (char)toupper((unsigned char)target->family[length]);
+        }
+        family[length] = '\0';
+    }
+    rocke_h_fail(lw,
+                 ROCKE_ERR_NOTIMPL,
+                 "WMMA op '%s' is not available on %s "
+                 "(WMMA is an RDNA/gfx11 instruction; this is a %s target). "
+                 "The MFMA atoms are the matrix path on CDNA.",
+                 op_id ? op_id : "(null)",
+                 lw->arch.gfx ? lw->arch.gfx : "(unknown)",
+                 family); /* [[noreturn]] */
+}
+
+rocke_status_t rocke_h_require_wmma_arch(rocke_h_lowerer_t* lw, const char* op_id)
+{
+    if(rocke_h_require_wmma_atom(lw, op_id))
+    {
+        return ROCKE_OK;
+    }
+    return lw ? lw->status : ROCKE_ERR_NOTIMPL;
 }
 
 rocke_status_t rocke_h_require_ds_read_tr(rocke_h_lowerer_t* lw, const char* op_id)
@@ -801,6 +973,11 @@ rocke_status_t rocke_h_lower_op(rocke_h_lowerer_t* lw, const rocke_op_t* op)
     const char* tf32_error = rocke_tf32_op_error(op);
     if(tf32_error)
         return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", tf32_error);
+    char operand_error[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t operand_status
+        = rocke_i_operand_rules_error(op, operand_error, sizeof operand_error);
+    if(operand_status != ROCKE_OK)
+        return rocke_h_fail(lw, operand_status, "%s", operand_error);
     fn = rocke_h_dispatch(op->opcode);
     if(!fn)
     {
@@ -847,8 +1024,6 @@ rocke_hip_arch_t rocke_hip_arch_from_gfx(const char* gfx)
     a.gfx = "gfx950";
     a.waitcnt_family = ROCKE_HIP_WAITCNT_GFX9_10;
     a.has_ds_read_tr = true;
-    a.has_wmma = false;
-    a.family = "cdna";
 
     if(!gfx)
     {
@@ -860,36 +1035,38 @@ rocke_hip_arch_t rocke_hip_arch_from_gfx(const char* gfx)
         a.gfx = "gfx950";
         a.waitcnt_family = ROCKE_HIP_WAITCNT_GFX9_10;
         a.has_ds_read_tr = true;
-        a.has_wmma = false;
-        a.family = "cdna";
     }
     else if(strcmp(gfx, "gfx942") == 0 || strcmp(gfx, "gfx940") == 0 || strcmp(gfx, "gfx90a") == 0
             || strcmp(gfx, "gfx908") == 0)
     {
-        /* CDNA, but no ds_read_*_tr_* and no WMMA. */
+        /* CDNA, but no ds_read_*_tr_*. */
         a.gfx = gfx;
         a.waitcnt_family = ROCKE_HIP_WAITCNT_GFX9_10;
         a.has_ds_read_tr = false;
-        a.has_wmma = false;
-        a.family = "cdna";
     }
     else if(strncmp(gfx, "gfx11", 5) == 0)
     {
-        /* RDNA3: contiguous waitcnt, WMMA, no ds_read_tr. */
+        /* RDNA3: contiguous waitcnt, no ds_read_tr. */
         a.gfx = gfx;
         a.waitcnt_family = ROCKE_HIP_WAITCNT_GFX11;
         a.has_ds_read_tr = false;
-        a.has_wmma = true;
-        a.family = "rdna";
     }
     else if(strncmp(gfx, "gfx12", 5) == 0)
     {
-        /* RDNA4: contiguous waitcnt family, WMMA. */
+        /* RDNA4: contiguous waitcnt family. */
         a.gfx = gfx;
         a.waitcnt_family = ROCKE_HIP_WAITCNT_GFX11;
         a.has_ds_read_tr = false;
-        a.has_wmma = true;
-        a.family = "rdna";
+    }
+    /* Python _encode_waitcnt asks the ISA backend: a target whose backend does
+     * not emit the monolithic s_waitcnt (gfx1250) has no immediate to encode. */
+    {
+        rocke_status_t st = ROCKE_OK;
+        const ckc::rocke_ll_isa_backend_t* backend = ckc::rocke_ll_backend_for(gfx, &st);
+        if(backend && !backend->emits_legacy_s_waitcnt)
+        {
+            a.waitcnt_family = ROCKE_HIP_WAITCNT_NONE;
+        }
     }
     /* Anything unrecognised keeps the gfx950 default facts (per the header).
      * rocke_lower_kernel_to_hip rejects such a string before it gets here, so
@@ -918,8 +1095,9 @@ static void
             = strcmp(t->elem->name, "i1") == 0
                   ? "boolx"
                   : ckc::rocke_h_vec_prefix_checked(lw, t->elem->name, true, "vector type");
-        const char* scalar
-            = strcmp(prefix, "i8x") == 0 ? "int8_t" : ckc::rocke_h_hip_scalar(t->elem->name);
+        const char* scalar = strcmp(prefix, "i8x") == 0
+                                 ? "int8_t"
+                                 : ckc::rocke_h_require_hip_scalar(lw, t->elem->name);
         const char* macro
             = rocke_arena_printf(&lw->b->arena, "_ROCKE_VEC(%s, %s, %d)", scalar, prefix, t->count);
         const char* declaration
@@ -1008,6 +1186,7 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
     rocke_vec_init(&lw.smem_decls);
     lw.indent = 1;
     lw.smem_counter = 0;
+    lw.gpu_check_word = NULL;
     lw.status = ROCKE_OK;
     lw.err[0] = '\0';
 
@@ -1056,6 +1235,10 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
         for(int j = 0; j < kernel->num_params; ++j)
             h_extra_vector_type(&lw, kernel->params[j]->type, out);
         h_extra_vector_region(&lw, kernel->body, out);
+        if(lw.gpu_check_word)
+        {
+            rocke_strbuf_appendf(out, "__device__ int %s;\n", lw.gpu_check_word);
+        }
         /* head */
         rocke_strbuf_appendf(out,
                              "extern \"C\" __global__ __launch_bounds__(%d)\n"
@@ -1085,6 +1268,8 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
     {
         rocke_strbuf_free(&sig);
         h_smem_release(&lw);
+        /* The header promises the reason on the builder's error channel. */
+        rocke_i_set_err_msg(b, e.code(), e.what());
         return e.code();
     }
     catch(const std::bad_alloc&)

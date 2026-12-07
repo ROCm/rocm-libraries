@@ -52,6 +52,7 @@ constexpr hipDataType string_to_hip_datatype(const std::string& value)
         value == "bf8_r"                 ? HIP_R_8F_E5M2 :
         value == "e8_r"                  ? HIP_R_8F_UE8M0 :
         value == "e5m3_r"                ? static_cast<hipDataType>(HIP_R_8F_E5M3_EXT) :
+        value == "i4_r"                  ? HIP_R_4I :
         HIPBLASLT_DATATYPE_INVALID;
 }
 
@@ -64,6 +65,10 @@ constexpr hipblasComputeType_t string_to_hipblas_computetype(const std::string& 
         value == "i32_r" || value == "i" ? HIPBLAS_COMPUTE_32I :
         value == "f32_f16_r" ? HIPBLAS_COMPUTE_32F_FAST_16F :
         value == "f32_bf16_r" ? HIPBLAS_COMPUTE_32F_FAST_16BF :
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+        value == "f64_emulated_fixedpoint_r" ? HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT :
+        value == "f32_emulated_fixedpoint_r" ? HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT :
+#endif
         HIPBLASLT_COMPUTE_TYPE_INVALID;
 }
 // clang-format on

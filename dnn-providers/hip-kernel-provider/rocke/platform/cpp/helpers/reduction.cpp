@@ -55,6 +55,12 @@ static bool rocke_red_is_f32(const rocke_value_t* v)
            && strcmp(v->type->name, "f32") == 0;
 }
 
+static bool rocke_red_is_f64(const rocke_value_t* v)
+{
+    return v != NULL && v->type != NULL && v->type->name != NULL
+           && strcmp(v->type->name, "f64") == 0;
+}
+
 static bool rocke_red_is_i32(const rocke_value_t* v)
 {
     return v != NULL && v->type != NULL && v->type->name != NULL
@@ -176,6 +182,62 @@ static rocke_value_t* rocke_red_tree_reduce_scalars(rocke_ir_builder_t* b,
     return rocke_tree_reduce(b, rocke_red_combine_cb, (void*)(intptr_t)combine, parts, n);
 }
 
+/* ---------------------------------------------------- butterfly_allreduce */
+
+/* reduction.py: _BUTTERFLY_MAX_STAGES -- masks 1 .. 32 of a 64-lane wave. */
+static const int ROCKE_BUTTERFLY_MAX_STAGES = 6;
+
+static bool rocke_red_is_i64(const rocke_value_t* v)
+{
+    return v != NULL && v->type != NULL && v->type->name != NULL
+           && strcmp(v->type->name, "i64") == 0;
+}
+
+/* reduction.py: _butterfly_exchange(b, value, lane_xor) -- what lane
+ * l ^ lane_xor holds, once the stages below lane_xor ran. */
+static rocke_value_t*
+    rocke_red_butterfly_exchange(rocke_ir_builder_t* b, rocke_value_t* value, int lane_xor)
+{
+    if(rocke_red_is_i64(value))
+    {
+        rocke_value_t* halves = rocke_b_bitcast(b, value, rocke_vector_type(b, rocke_i32(), 2));
+        rocke_value_t* remote_halves[2];
+        int half;
+        for(half = 0; half < 2; ++half)
+        {
+            rocke_value_t* own_half = rocke_b_vec_extract(b, halves, half);
+            remote_halves[half] = rocke_red_butterfly_exchange(b, own_half, lane_xor);
+        }
+        return rocke_b_bitcast(b, rocke_b_vec_pack(b, remote_halves, 2, rocke_i32()), rocke_i64());
+    }
+    if(lane_xor <= 8 && (rocke_red_is_f32(value) || rocke_red_is_i32(value)))
+    {
+        return rocke_b_warp_shuffle_xor_dpp(b, value, lane_xor <= 2 ? lane_xor : 2 * lane_xor - 1);
+    }
+    return rocke_b_warp_shuffle_xor(b, value, lane_xor);
+}
+
+rocke_value_t* rocke_butterfly_allreduce(
+    rocke_ir_builder_t* b, rocke_value_t* value, rocke_combine_fn combine, void* user, int stages)
+{
+    int stage;
+    if(stages < 0 || stages > ROCKE_BUTTERFLY_MAX_STAGES)
+    {
+        return (rocke_value_t*)rocke_red_set_err(
+            b,
+            ROCKE_ERR_VALUE,
+            "butterfly_allreduce failed - stages=%d, expected 0 .. %d",
+            stages,
+            ROCKE_BUTTERFLY_MAX_STAGES);
+    }
+    for(stage = 0; stage < stages; ++stage)
+    {
+        rocke_value_t* remote = rocke_red_butterfly_exchange(b, value, 1 << stage);
+        value = combine(b, value, remote, user);
+    }
+    return value;
+}
+
 /* _warp_xor_reduce(b, val, combine, wave_size): wave-internal XOR butterfly
  * reduce -- no LDS round-trip. Mirrors reduction.py::_warp_xor_reduce. */
 static rocke_value_t* rocke_red_warp_xor_reduce(rocke_ir_builder_t* b,
@@ -183,23 +245,17 @@ static rocke_value_t* rocke_red_warp_xor_reduce(rocke_ir_builder_t* b,
                                                 rocke_reduce_combine_t combine,
                                                 int wave_size)
 {
-    int stages;
-    int k;
-    rocke_value_t* cur;
-
     if(wave_size & (wave_size - 1))
     {
         return (rocke_value_t*)rocke_red_set_err(
             b, ROCKE_ERR_VALUE, "wave_size %d is not a power of two", wave_size);
     }
-    stages = rocke_red_bit_length(wave_size) - 1;
-    cur = val;
-    for(k = 0; k < stages; ++k)
-    {
-        rocke_value_t* remote = rocke_b_warp_shuffle_xor(b, cur, 1 << k);
-        cur = rocke_red_emit_combine(b, combine, cur, remote);
-    }
-    return cur;
+    /* Mirrors reduction.py::_warp_xor_reduce. */
+    return rocke_butterfly_allreduce(b,
+                                     val,
+                                     rocke_red_combine_cb,
+                                     (void*)(intptr_t)combine,
+                                     rocke_red_bit_length(wave_size) - 1);
 }
 
 /* --------------------------------------------------------- block_lds_reduce */
@@ -381,13 +437,14 @@ rocke_value_t* rocke_block_lds_reduce_with_wave_prologue(rocke_ir_builder_t* b,
     rocke_value_t* warp;
     rocke_value_t** parts;
     int w;
+    bool is_f64;
 
-    if(!rocke_red_is_f32(val))
+    if(!rocke_red_is_f32(val) && !rocke_red_is_f64(val))
     {
         return (rocke_value_t*)rocke_red_set_err(
             b,
             ROCKE_ERR_VALUE,
-            "block_lds_reduce_with_wave_prologue expects f32 input, got %s",
+            "block_lds_reduce_with_wave_prologue expects f32 or f64 input, got %s",
             (val && val->type) ? val->type->name : "<null>");
     }
 
@@ -402,13 +459,17 @@ rocke_value_t* rocke_block_lds_reduce_with_wave_prologue(rocke_ir_builder_t* b,
     c_wave = rocke_b_const_i32(b, wave_size);
     lane = rocke_b_mod(b, tid, c_wave);
     warp = rocke_b_div(b, tid, c_wave);
+    is_f64 = rocke_red_is_f64(val);
     {
         rocke_if_t iff = rocke_b_scf_if(b, rocke_b_cmp_eq(b, lane, rocke_b_const_i32(b, 0)));
         rocke_b_region_enter(b, iff.then_region);
         {
             rocke_value_t* idx[1];
             idx[0] = warp;
-            rocke_b_smem_store_vN_f32(b, lds_buf, idx, 1, warp_partial, 1);
+            if(is_f64)
+                rocke_b_smem_store_vN(b, lds_buf, idx, 1, warp_partial, 1);
+            else
+                rocke_b_smem_store_vN_f32(b, lds_buf, idx, 1, warp_partial, 1);
         }
         rocke_b_region_leave(b);
     }
@@ -425,7 +486,10 @@ rocke_value_t* rocke_block_lds_reduce_with_wave_prologue(rocke_ir_builder_t* b,
         rocke_value_t* idx[1];
         rocke_value_t* v_vec;
         idx[0] = rocke_b_const_i32(b, w);
-        v_vec = rocke_b_smem_load_vN_f32(b, lds_buf, idx, 1, 1);
+        if(is_f64)
+            v_vec = rocke_b_smem_load_vN(b, lds_buf, idx, 1, rocke_f64(), 1);
+        else
+            v_vec = rocke_b_smem_load_vN_f32(b, lds_buf, idx, 1, 1);
         parts[w] = rocke_b_vec_extract(b, v_vec, 0);
     }
     return rocke_red_tree_reduce_scalars(b, combine, parts, num_warps);

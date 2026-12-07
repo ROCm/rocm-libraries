@@ -1,7 +1,7 @@
 # gfx942 unified attention — parity + benchmark harness
 
-A torch-reference **parity + latency** harness for the **gfx942 (CDNA3 /
-MI300X)** unified-attention SDPA-forward kernels: `attention_tiled_2d` for
+A torch-reference **parity + latency** harness for the **gfx942 (CDNA3)**
+unified-attention SDPA-forward kernels: `attention_tiled_2d` for
 prefill and `attention_tiled_3d` for the split-KV decode path, both in
 `kernels.gfx942.attention_tiled_2d` / `..._tiled_3d`. Unlike the gfx950
 attention harness it has **no Triton/AITER dependency** — the oracle is an fp32
@@ -28,7 +28,7 @@ torch reference — so it runs on any box with torch + a gfx942 GPU.
 
 ## Prerequisites
 
-- A gfx942 (CDNA3 / MI300X) GPU and a ROCm PyTorch build (`torch.cuda` must
+- A gfx942 (CDNA3) GPU and a ROCm PyTorch build (`torch.cuda` must
   resolve to the HIP device).
 - The repo's `python/` on `PYTHONPATH` (commands below set it).
 - No numpy required: the harness uses plain Python lists for the block tables so
@@ -42,6 +42,7 @@ torch reference — so it runs on any box with torch + a gfx942 GPU.
 | `final_shapes_check.py` | the definitive correctness + perf check over every shape via the **production dispatcher** (`run_unified_attention_torch`), timed eager + graph against PyTorch's flash SDPA |
 | `prefill/gqa_head_fold_bench.py` | A/B for the **GQA head-fold** (`ALGORITHM.md` §6.4): the fold vs the same builder with the fold predicate forced false, over seqlens 512-16384 x `block_size` 16/32, correctness-checked per point |
 | `gqa_head_fold_case_study.md` | why the head-fold exists, the measured traffic + wall-clock evidence, and the levers that did **not** work |
+| [`../../common/attention_3d_decode/CASE_STUDY.md`](../../common/attention_3d_decode/CASE_STUDY.md) | the 3D split-KV decode series on gfx942 and gfx950: mechanisms, what ships by default, per-lever outcomes, honest losses and the replay recipe |
 | `__init__.py` | package marker + module docstring |
 
 ## Running
@@ -145,6 +146,16 @@ prefill shapes are not included.
   graphs decode (`max_seqlen_q == 1`) and short prefill (`<= 768`) — where host
   launch overhead is a large fraction — and ungraphs long prefill (kernel-bound).
   Toggle with `HIPDNN_GFX942_2D_GRAPH` / `HIPDNN_GFX942_3D_GRAPH` (both default-on).
+- **The 3D decode kernel is transposed too.** The split-KV segment kernel
+  (`attention_tiled_3d`) computes $S^\top = K Q^\top$ on the narrow `16x16x16` atom
+  with $P^\top$ register-resident, as the flash path above does with `32x32x8`. It
+  feeds K/V with wide 128-bit loads by default up to `head_size = 128` and with async
+  DMA copies above that, because the wide feed's load/store overlap depends on the
+  compiler's schedule. `HIPDNN_GFX942_3D_WKV=0` turns the wide feed off (and, at head
+  size 64 and 128, the default K/V swizzle that follows it and, for page-sized tiles,
+  the page-id window); unlike the variables in the table below, it is read by the
+  dispatcher, not by the harness. See [`ALGORITHM.md`](ALGORITHM.md) §8 and the
+  [3D decode case study](../../common/attention_3d_decode/CASE_STUDY.md).
 
 ### Lever environment variables
 
@@ -190,7 +201,7 @@ echoed at startup):
   slightly different masking and are reported for context only.
 - **Full sweeps are slow.** `final_shapes_check.py` runs the full set × 4 timing
   cells × `--reps` × `--iters`, plus the fp32 reference on large (up to `S8192`)
-  shapes — tens of minutes on a single MI300X. Scope it with `--groups`,
+  shapes — tens of minutes on a single gfx942 GPU. Scope it with `--groups`,
   `--iters`, and `--reps`. Cells whose spread exceeds ~10% are flagged `noisy`.
 - **`SKIP (unsupported on gfx942)`.** `parity_unified_attention.py` raises
   `NotImplementedError` (and skips) when a *narrow*-path shape fails the

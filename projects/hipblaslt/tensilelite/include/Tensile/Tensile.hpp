@@ -121,6 +121,10 @@ namespace TensileLite
     struct TENSILELITEHOST_EXPORT KernelInvocation
     {
     public:
+        // Max clusters in y and z of a cluster launch (16-bit cluster ids);
+        // larger grids launch without error but wrap on the device.
+        static constexpr size_t MaxClusterGridDimYZ = 65535;
+
         std::string kernelName;
         std::string codeObjectFile; //Code object file kernel is located in
 
@@ -134,6 +138,13 @@ namespace TensileLite
         size_t sharedMemBytes = 0;
 
         KernelArguments args;
+
+        // Carries a non-null occupancy-probe address.
+        bool occupancyProbe = false;
+
+        // Helper kernels (beta-only, output conversion, reduction) are in the
+        // helper code object, not the solution's that codeObjectFile names.
+        bool isHelperKernel = false;
     };
 
     /**
@@ -191,6 +202,7 @@ namespace TensileLite
     enum class LazyLoadingInit;
 
     TENSILELITEHOST_EXPORT std::map<int, std::string> LoadLibraryMapping(std::string const& filename);
+    TENSILELITEHOST_EXPORT std::map<uint64_t, int>     LoadUidMapping(std::string const& filename);
 
     template <typename MyProblem, typename MySolution = typename MyProblem::Solution>
     TENSILELITEHOST_EXPORT std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
@@ -202,7 +214,7 @@ namespace TensileLite
                                        const std::vector<LazyLoadingInit>& preload);
 
     template <typename MyProblem, typename MySolution = typename MyProblem::Solution>
-    std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
+    TENSILELITEHOST_EXPORT std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
         LoadLibraryData(std::vector<uint8_t> const& data);
 } // namespace TensileLite
 

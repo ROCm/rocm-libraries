@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -231,6 +232,8 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->sliding_window = 0;
         s->has_softcap = false;
         break;
+    /* 32/5 does not divide: both engines refuse it (check_head_counts), so it
+     * is a both-reject parity case rather than an emitted kernel. */
     case 21:
         s->head_size = 64;
         s->block_size = 32;
@@ -640,6 +643,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

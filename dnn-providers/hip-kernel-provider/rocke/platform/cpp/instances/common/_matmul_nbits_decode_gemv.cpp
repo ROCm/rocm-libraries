@@ -42,7 +42,7 @@
  *             b.global_store(C, b.add(b.mul(m, cN), n), out_h)
  *     return b.kernel
  *
- * The Python `global_load(ptr, idx, dtype)` defaults align=1; we pass align<=0
+ * The Python `global_load(ptr, idx, dtype)` defaults align=1; we pass align 0
  * (=> 1) to the C entry point to match. `global_store(ptr, idx, value)` likewise
  * defaults align=1.
  */
@@ -51,6 +51,7 @@
 
 #include <string.h>
 
+#include "rocke/helper_rocke.helpers.i4_dequant.h" /* rocke_unpack_i4_byte_to_pair_f32 */
 #include "rocke/ir_internal.h" /* rocke_i_live, rocke_i_set_err */
 
 rocke_kernel_def_t* rocke_build_decode_gemv_matmul_nbits(

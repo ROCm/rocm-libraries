@@ -1,0 +1,20 @@
+kernel @emit_test() {
+  %tid_1 = gpu.thread_id {axis = "x"} : i32
+  %bid_2 = gpu.block_id {axis = "x"} : i32
+  %c_3 = arith.constant {ity = "i32", value = 8} : i32
+  %mul_4 = arith.mul %bid_2, %c_3 : i32
+  %range_5 = arith.assume_range %mul_4 {ge = 0, lt = 64, multiple_of = 1, residue = 0} : i32
+  %c_6 = arith.constant {ity = "i32", value = 8} : i32
+  %div_7 = arith.div %tid_1, %c_6 : i32
+  %add_8 = arith.add %range_5, %div_7 : i32
+  %c_9 = arith.constant {ity = "i32", value = 8} : i32
+  %mod_10 = arith.mod %tid_1, %c_9 : i32
+  %add_11 = arith.add %range_5, %div_7 : i32
+  %c_12 = arith.constant {ity = "i32", value = 7} : i32
+  %and_13 = arith.and %add_11, %c_12 : i32
+  %xor_14 = arith.xor %mod_10, %and_13 : i32
+  %c_15 = arith.constant {ity = "i32", value = 8} : i32
+  %mul_16 = arith.mul %div_7, %c_15 : i32
+  %mul_17 = arith.mul %range_5, %c_15 : i32
+  %add_18 = arith.add %mul_16, %xor_14 : i32
+}

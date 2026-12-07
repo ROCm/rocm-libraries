@@ -21,14 +21,14 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-import Tensile.BenchmarkProblems as bp
-from Tensile.Common import IsaVersion
-from Tensile.Common.Capabilities import makeIsaInfoMap
-from Tensile.Common.GlobalParameters import assignGlobalParameters, globalParameters
-from Tensile.SolutionStructs.Problem import ProblemType
-from Tensile.SolutionStructs.Solution import Solution
-from Tensile.Toolchain.Assembly import makeAssemblyToolchain
-from Tensile.Toolchain.Validators import ToolchainDefaults, validateToolchain
+import tensilelite.BenchmarkProblems as bp
+from tensilelite.Common import IsaVersion
+from tensilelite.Common.Capabilities import makeIsaInfoMap
+from tensilelite.Common.GlobalParameters import assignGlobalParameters, globalParameters
+from tensilelite.SolutionStructs.Problem import ProblemType
+from tensilelite.SolutionStructs.Solution import Solution
+from tensilelite.Toolchain.Assembly import makeAssemblyToolchain
+from tensilelite.Toolchain.Validators import ToolchainDefaults, validateToolchain
 
 POOL_FILE = os.path.join(os.path.dirname(__file__), "test_data", "solution_pool_gfx950.yaml")
 _POOL_ISA = IsaVersion(9, 5, 0)  # the fixture is a gfx950 GEMM library
@@ -149,7 +149,7 @@ def test_constructAllPoolSolutions_flattens_multiple_solutions_in_one_file(pool_
 def test_constructAllPoolSolutions_keeps_duplicate_solutions(pool_env):
     # Identical solutions are intentionally NOT de-duplicated here: this helper
     # only gathers candidates, and duplicate kernels are collapsed later by the
-    # kernel builder (writeSolutionsAndKernels dedups by BaseName). So the same
+    # kernel builder (prepareSolutionsAndKernels dedups by BaseName). So the same
     # file listed twice yields two separate Solution objects at this stage.
     poolEntries = next(iter(bp._loadSolutionPool([POOL_FILE, POOL_FILE]).values()))
 

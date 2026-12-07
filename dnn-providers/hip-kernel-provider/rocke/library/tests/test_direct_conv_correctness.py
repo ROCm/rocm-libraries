@@ -4,40 +4,42 @@
 
 Covers all four grouped variants (cpg = 4, 8, 16, 32), the depthwise
 variant (cpg = 1), and the non-grouped (groups == 1) ``DirectNongroupedConvSpec``.  Each test builds a kernel, compiles it, launches it on
-GPU, and compares the output against a float32 reference produced by
-torch.nn.functional.conv2d.
+GPU, and compares the output against a float64 numpy reference of the
+stored operands (``tests._direct_conv_numeric``).
 
 The test shapes are kept intentionally small (fast compile + run) while
 hitting the branch points that differ across implementations:
   - grouped DirectConvSpec (mfma_f32_16x16x16_f16) across representative cpg values
   - depthwise scalar-FMA path (cpg=1)
 
-Requires a ROCm GPU (gfx942 or gfx950) and torch.  Run:
-    PYTHONPATH=rocke/platform/python:rocke/library <torch-python> -m pytest \
+Requires a ROCm GPU (gfx942 or gfx950).  Run:
+    PYTHONPATH=rocke/platform/python:rocke/library python -m pytest \
         rocke/library/tests/test_direct_conv_correctness.py -v
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
 import unittest
 from dataclasses import dataclass, replace
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
+import numpy as np
+import pytest
+from rocke.numeric import storage
+from rocke.numeric.compare import tolerance_excess
+from rocke.numeric.tolerance import sum_of_products_tolerance
 from rocke.runtime.hip_module import get_device_arch
+from rocke.tests.lanes import arch_skip_reason, skip_needing_arch
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-
-if _HAS_TORCH:
-    # Claim the process HIP context for torch before rocke's runtime touches it.
-    # rocke's HIP runtime and torch's fight over the context and whichever
-    # initialises first wins; rocke-first leaves torch with "No HIP GPUs are
-    # available" for the rest of the process, breaking the .cuda() reference
-    # below. See _wgrad_reference_cpu in test_conv_wgrad_correctness.py.
-    import torch
-
-    torch.cuda.is_available()
+from ._direct_conv_numeric import (
+    direct_dgrad_reference,
+    direct_fwd_reference,
+    direct_wgrad_reference,
+    launch_direct_conv,
+    launch_direct_kernel,
+    poisoned,
+    stored_uniform,
+)
 
 GPU_ARCH = get_device_arch(0)
 _IS_MFMA = GPU_ARCH in ("gfx942", "gfx950")
@@ -46,21 +48,45 @@ _IS_MFMA = GPU_ARCH in ("gfx942", "gfx950")
 def _skip_reason() -> str:
     if not GPU_ARCH:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if not _IS_MFMA:
         return f"unsupported arch {GPU_ARCH!r} (need gfx942 or gfx950)"
     return ""
 
 
 _SKIP_REASON = _skip_reason()
+# The depthwise forward kernels are scalar FMA with one lane per channel (or
+# per channel and column), so they also run on the wave32 gfx1250.
+_IS_WAVE32_DW = GPU_ARCH == "gfx1250"
 
-_TOL = 5e-2
-_TOL_BF16 = 1e-1  # bf16 has 3 fewer mantissa bits than fp16 (~8x coarser precision)
-# The tiled depthwise kernel accumulates in fp32 and rounds once on store, so a
-# correct result is within about one output ulp; the loose tolerances above
-# would still pass it with a filter tap dropped.
-_TILED_TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
+
+def _wave_size(arch: str) -> int:
+    """The target's wave size: what a direct depthwise spec must be built with."""
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).wave_size
+
+
+def _conv_excess(
+    out, ref, magnitude, *, out_dtype: str, partial_roundings: int = 2
+) -> float:
+    """How far the worst output is from its bound (at most 1.0 passes): the
+    :func:`~rocke.numeric.tolerance.sum_of_products_tolerance` of the output
+    type with fp32 partial sums (every direct kernel accumulates in fp32) and
+    each output's ``magnitude`` (the reference on the operands' absolute
+    values). A NaN output (an element left unwritten) gives ``inf``."""
+    return tolerance_excess(
+        out,
+        ref,
+        sum_of_products_tolerance(
+            out_dtype, magnitude, partial_roundings=partial_roundings
+        ),
+    )
+
+
+#: The fp32 dW outputs of the direct wgrad kernels add workgroup partials with
+#: fp32 atomics, in an order that changes from run to run; each add rounds the
+#: running sum, and the bound allows four such roundings at full magnitude.
+_WGRAD_ATOMIC_ROUNDINGS = 4
 
 
 # ---------------------------------------------------------------------------
@@ -476,41 +502,9 @@ _COL_AOT_SHAPES: List[Tuple[dict, List[Tuple[int, int, int, int]]]] = [
 ]
 
 
-# fp16 and bf16 round the *output* to 10/7 mantissa bits, so the meaningful
-# bound is on the ref_scale-normalised max-abs error.  bf16 carries 3 fewer
-# mantissa bits than fp16, so it gets the same looser bound the rest of this
-# suite already uses for it (_TOL_BF16) rather than borrowing fp16's.
-_COL_TOL = {"fp16": _TOL, "bf16": _TOL_BF16}
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _u8(t):
-    import torch  # noqa: F401
-
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
-def _conv_ref_grouped(A_t, B_t, p) -> "torch.Tensor":
-    """Return NHWK float32 reference on CUDA via torch.nn.functional.conv2d."""
-    import torch
-    import torch.nn.functional as F
-
-    # A: (N, H, W, C) → (N, C, H, W);  B: (K, KH, KW, cpg) → (K, cpg, KH, KW)
-    A_nchw = A_t.permute(0, 3, 1, 2).float()
-    B_nchw = B_t.permute(0, 3, 1, 2).float()
-    out_nchw = F.conv2d(
-        A_nchw,
-        B_nchw,
-        padding=p.PAD,
-        stride=p.stride,
-        dilation=(p.dil_h, p.dil_w),
-        groups=p.groups,
-    )
-    return out_nchw.permute(0, 2, 3, 1).contiguous().cuda()
 
 
 def _run_grouped_one(arch: str, shape: _Shape, dtype: str = "fp16") -> Tuple[bool, str]:
@@ -522,21 +516,15 @@ def _run_grouped_one(arch: str, shape: _Shape, dtype: str = "fp16") -> Tuple[boo
     Returns ``(passed, reason)``.  ``reason`` starts with ``"skip "`` when
     the combination is architecturally unsupported.
     """
-    import torch
-
     from rocke import compile_kernel
-    from kernels.common.conv_args import ConvArgs
-    from kernels.common.conv_abi import conv_direct_args_signature
+
     from kernels.common.conv_direct_grouped import (
-        direct_launch_geometry,
         DirectConvProblem,
         DirectConvSpec,
         build_direct_conv,
+        direct_launch_geometry,
         is_valid_spec,
     )
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     p = DirectConvProblem(
         N=shape.N,
@@ -571,71 +559,16 @@ def _run_grouped_one(arch: str, shape: _Shape, dtype: str = "fp16") -> Tuple[boo
     except Exception as e:
         return False, f"compile failed: {e}"
 
-    torch.manual_seed(0)
-    total_c = shape.groups * shape.cpg
-    total_k = shape.groups * shape.cpg
-    _td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    A_t = torch.empty(p.N, p.H, p.W, total_c, dtype=_td).uniform_(-1.0, 1.0)
-    B_t = torch.empty(total_k, p.KH, p.KW, shape.cpg, dtype=_td).uniform_(-1.0, 1.0)
-    D_t = torch.empty(p.N, p.Ho, p.Wo, total_k, dtype=_td)
-
-    ref = _conv_ref_grouped(A_t, B_t, p)
-
-    rt = Runtime()
-    A_dev = rt.alloc(A_t.nbytes)
-    B_dev = rt.alloc(B_t.nbytes)
-    D_dev = rt.alloc(D_t.nbytes)
-    rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
-    rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
-    rt.memset(D_dev, 0, D_t.nbytes)
-
-    sig = conv_direct_args_signature(dtype)
-    _direct_args = ConvArgs.from_problem(p)
-    try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=sig,
-        )
-    except HipError as e:
-        rt.free(A_dev)
-        rt.free(B_dev)
-        rt.free(D_dev)
-        return False, f"kernel load failed: {e}"
-
     grid, block = direct_launch_geometry(spec)
-
-    values = _direct_args.to_launch_values(
-        int(A_dev),
-        int(B_dev),
-        int(D_dev),
-        A_t.nbytes,
-        B_t.nbytes,
-        D_t.nbytes,
+    return _run_forward_device(
+        artifact,
+        p,
+        dtype=dtype,
+        grid=grid,
+        block=block,
+        label=f"{shape.id}  {dtype}",
+        arch=arch,
     )
-    launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-
-    D_cpu = torch.empty_like(D_t)
-    rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
-    rt.free(A_dev)
-    rt.free(B_dev)
-    rt.free(D_dev)
-    synchronize_and_release(0)
-
-    out_f32 = D_cpu.float()
-    ref_f32 = ref.float().cpu()
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    tol = _TOL_BF16 if dtype == "bf16" else _TOL
-    passed = rel_err < tol
-    if not passed:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
-    print(
-        f"  PASS  {shape.id}  {arch}  {dtype}  rel_err={rel_err:.2e}",
-        flush=True,
-    )
-    return True, ""
 
 
 def _run_depthwise_one(
@@ -644,6 +577,7 @@ def _run_depthwise_one(
     dtype: str = "fp16",
     spatial: bool = False,
     tiled: "dict | None" = None,
+    wave_size: "int | None" = None,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one depthwise forward kernel.
 
@@ -651,17 +585,14 @@ def _run_depthwise_one(
     ``DirectDepthwiseSpatialSpec`` (lanes split over channels and output
     columns, groups <= wave_size) with ``spatial``, and the output-stationary
     ``DirectDepthwiseTiledSpec`` with the knobs ``tiled``. cpg = kpg = 1.
+    ``wave_size`` defaults to the target's.
 
     Returns ``(passed, reason)``.  ``reason`` starts with ``"skip "`` when a
     spatial shape is architecturally unsupported.
     """
-    import torch
-
     from rocke import compile_kernel
-    from kernels.common.conv_args import ConvArgs
-    from kernels.common.conv_abi import conv_direct_args_signature
+
     from kernels.common.conv_direct_grouped import (
-        direct_launch_geometry,
         DirectConvProblem,
         DirectDepthwiseSpatialSpec,
         DirectDepthwiseSpec,
@@ -669,15 +600,15 @@ def _run_depthwise_one(
         build_direct_depthwise,
         build_direct_depthwise_spatial,
         build_direct_depthwise_tiled,
+        direct_launch_geometry,
         is_valid_depthwise_spatial_spec,
         is_valid_depthwise_spec,
         is_valid_depthwise_tiled_spec,
     )
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     assert shape.cpg == 1, "depthwise path requires cpg=1"
+    if wave_size is None:
+        wave_size = _wave_size(arch)
 
     p = DirectConvProblem(
         N=shape.N,
@@ -695,7 +626,10 @@ def _run_depthwise_one(
 
     if tiled is not None:
         spec = DirectDepthwiseTiledSpec(
-            problem=p, name=f"test_direct_dwt_{shape.id}", **tiled
+            problem=p,
+            name=f"test_direct_dwt_{shape.id}",
+            wave_size=wave_size,
+            **tiled,
         )
         ok, reason = is_valid_depthwise_tiled_spec(spec, arch=arch)
         if not ok:
@@ -703,14 +637,16 @@ def _run_depthwise_one(
         build = build_direct_depthwise_tiled
     elif spatial:
         spec = DirectDepthwiseSpatialSpec(
-            problem=p, name=f"test_direct_sp_dw_{shape.id}"
+            problem=p, name=f"test_direct_sp_dw_{shape.id}", wave_size=wave_size
         )
         ok, reason = is_valid_depthwise_spatial_spec(spec, arch=arch)
         if not ok:
             return False, f"skip {reason}"
         build = build_direct_depthwise_spatial
     else:
-        spec = DirectDepthwiseSpec(problem=p, name=f"test_direct_dw_{shape.id}")
+        spec = DirectDepthwiseSpec(
+            problem=p, name=f"test_direct_dw_{shape.id}", wave_size=wave_size
+        )
         ok, reason = is_valid_depthwise_spec(spec, arch=arch)
         if not ok:
             return False, f"invalid spec (shapes should be pre-validated): {reason}"
@@ -726,171 +662,60 @@ def _run_depthwise_one(
     except Exception as e:
         return False, f"compile failed: {e}"
 
-    torch.manual_seed(0)
-    total_c = shape.groups
-    total_k = shape.groups
-    _td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    A_t = torch.empty(p.N, p.H, p.W, total_c, dtype=_td).uniform_(-1.0, 1.0)
-    B_t = torch.empty(total_k, p.KH, p.KW, 1, dtype=_td).uniform_(-1.0, 1.0)
-    D_t = torch.empty(p.N, p.Ho, p.Wo, total_k, dtype=_td)
-
-    ref = _conv_ref_grouped(A_t, B_t, p)
-
-    rt = Runtime()
-    A_dev = rt.alloc(A_t.nbytes)
-    B_dev = rt.alloc(B_t.nbytes)
-    D_dev = rt.alloc(D_t.nbytes)
-    rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
-    rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
-    rt.memset(D_dev, 0, D_t.nbytes)
-
-    sig = conv_direct_args_signature(dtype)
-    _direct_args = ConvArgs.from_problem(p)
-    try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=sig,
-        )
-    except HipError as e:
-        rt.free(A_dev)
-        rt.free(B_dev)
-        rt.free(D_dev)
-        return False, f"kernel load failed: {e}"
-
     grid, block = direct_launch_geometry(spec)
-
-    values = _direct_args.to_launch_values(
-        int(A_dev),
-        int(B_dev),
-        int(D_dev),
-        A_t.nbytes,
-        B_t.nbytes,
-        D_t.nbytes,
+    return _run_forward_device(
+        artifact,
+        p,
+        dtype=dtype,
+        grid=grid,
+        block=block,
+        label=f"{shape.id}  {dtype}",
+        arch=arch,
     )
-    launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-
-    D_cpu = torch.empty_like(D_t)
-    rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
-    rt.free(A_dev)
-    rt.free(B_dev)
-    rt.free(D_dev)
-    synchronize_and_release(0)
-
-    out_f32 = D_cpu.float()
-    ref_f32 = ref.float().cpu()
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    if tiled is not None:
-        tol = _TILED_TOL[dtype]
-    else:
-        tol = _TOL_BF16 if dtype == "bf16" else _TOL
-    if not rel_err < tol:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
-    print(
-        f"  PASS  {shape.id}  {arch}  {dtype}  rel_err={rel_err:.2e}",
-        flush=True,
-    )
-    return True, ""
 
 
-def _torch_dtype(name: str):
-    import torch
-
-    return {"fp16": torch.float16, "bf16": torch.bfloat16}[name]
-
-
-def _run_depthwise_device(
+def _run_forward_device(
     artifact,
     p,
     *,
     dtype: str,
-    grid: Tuple[int, int, int],
-    block: Tuple[int, int, int],
-    tol: float,
+    grid: tuple[int, int, int],
+    block: tuple[int, int, int],
     label: str,
     arch: str,
-) -> Tuple[bool, str]:
-    """Allocate, launch and verify one depthwise (``cpg = kpg = 1``) kernel.
+) -> tuple[bool, str]:
+    """Launch and verify one direct forward kernel on ``p``.
 
-    The tail every depthwise runner shares: NHWC ``A``, ``(K, KH, KW, 1)`` ``B``,
-    ``(N, Ho, Wo, K)`` ``D``, torch reference in f32, and the
-    ``ref_scale``-normalised max-abs comparison.
-
-    Used by the column-streamed runner only.  The three older runners predate it
-    and are left as they are; converting them would be a rewrite of passing code,
-    not part of what this covers.
+    The tail every forward runner shares: NHWC ``x``, KRSC ``w`` (U(-1, 1)
+    draws from seed 0 stored as ``dtype``), ``(N, Ho, Wo, K)`` ``y``, the
+    float64 reference of the stored values and the element-wise comparison of
+    :func:`_conv_excess`. ``dtype`` is passed rather than read off ``p``: the
+    column-streamed spec carries its own.
 
     Returns ``(passed, reason)``.
     """
-    import torch
+    from rocke.runtime.hip_module import HipError
 
-    from kernels.common.conv_abi import conv_direct_args_signature
-    from kernels.common.conv_args import ConvArgs
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
-
-    td = _torch_dtype(dtype)
-    torch.manual_seed(0)
-    total_c = p.groups
-    total_k = p.groups
-    A_t = torch.empty(p.N, p.H, p.W, total_c, dtype=td).uniform_(-1.0, 1.0)
-    B_t = torch.empty(total_k, p.KH, p.KW, 1, dtype=td).uniform_(-1.0, 1.0)
-    D_t = torch.empty(p.N, p.Ho, p.Wo, total_k, dtype=td)
-
-    ref = _conv_ref_grouped(A_t, B_t, p)
-
-    rt = Runtime()
-    A_dev = rt.alloc(A_t.nbytes)
-    B_dev = rt.alloc(B_t.nbytes)
-    D_dev = rt.alloc(D_t.nbytes)
-    rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
-    rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
-    # Zero D rather than leaving it uninitialised: the tail guards are supposed
-    # to leave the out-of-range lanes alone, and a garbage-filled D is the only
-    # way a guard that writes where it must not shows up as a mismatch.
-    rt.memset(D_dev, 0, D_t.nbytes)
-
+    rng = np.random.default_rng(0)
+    x = stored_uniform(rng, (p.N, p.H, p.W, p.total_c), dtype, 1.0)
+    w = stored_uniform(rng, (p.total_k, p.KH, p.KW, p.cpg), dtype, 1.0)
+    x_values, w_values = storage.decode(x, dtype), storage.decode(w, dtype)
+    ref = direct_fwd_reference(p, x_values, w_values)
+    magnitude = direct_fwd_reference(p, np.abs(x_values), np.abs(w_values))
+    # NaN-fill D, so an output element the kernel leaves unwritten fails the
+    # comparison instead of matching a zero reference.
+    y = poisoned((p.N, p.Ho, p.Wo, p.total_k), dtype, 0xFF)
     try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=conv_direct_args_signature(dtype),
+        y = launch_direct_conv(
+            artifact, p, (x, w), y, grid=grid, block=block, dtype=dtype
         )
     except HipError as e:
-        rt.free(A_dev)
-        rt.free(B_dev)
-        rt.free(D_dev)
-        return False, f"kernel load failed: {e}"
+        return False, f"kernel load or launch failed: {e}"
 
-    # Direct conv is AOT: the whole shape travels as kernargs.
-    values = ConvArgs.from_problem(p).to_launch_values(
-        int(A_dev),
-        int(B_dev),
-        int(D_dev),
-        A_t.nbytes,
-        B_t.nbytes,
-        D_t.nbytes,
-    )
-    launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-
-    D_cpu = torch.empty_like(D_t)
-    rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
-    rt.free(A_dev)
-    rt.free(B_dev)
-    rt.free(D_dev)
-    synchronize_and_release(0)
-
-    out_f32 = D_cpu.float()
-    ref_f32 = ref.float().cpu()
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    if not rel_err < tol:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
-    print(f"  PASS  {label}  {arch}  rel_err={rel_err:.2e}", flush=True)
+    excess = _conv_excess(storage.decode(y, dtype), ref, magnitude, out_dtype=dtype)
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
+    print(f"  PASS  {label}  {arch}  error/bound={excess:.2e}", flush=True)
     return True, ""
 
 
@@ -907,6 +732,7 @@ def _run_depthwise_col_one(arch: str, shape: _Shape) -> Tuple[bool, str]:
     Returns ``(passed, reason)``.
     """
     from rocke import compile_kernel
+
     from kernels.common.conv_direct_grouped import (
         DirectConvProblem,
         DirectDepthwiseColSpec,
@@ -937,6 +763,7 @@ def _run_depthwise_col_one(arch: str, shape: _Shape) -> Tuple[bool, str]:
         block_w=shape.block_w,
         block_waves=shape.block_waves,
         dtype=shape.dtype,
+        wave_size=_wave_size(arch),
     )
 
     ok, reason = is_valid_depthwise_col_spec(spec, arch=arch)
@@ -957,13 +784,12 @@ def _run_depthwise_col_one(arch: str, shape: _Shape) -> Tuple[bool, str]:
         return False, f"compile failed: {e}"
 
     grid, block = direct_launch_geometry(spec)
-    return _run_depthwise_device(
+    return _run_forward_device(
         artifact,
         p,
         dtype=shape.dtype,
         grid=grid,
         block=block,
-        tol=_COL_TOL[shape.dtype],
         label=shape.id,
         arch=arch,
     )
@@ -981,6 +807,7 @@ def _run_depthwise_col_aot(
     from dataclasses import replace
 
     from rocke import compile_kernel
+
     from kernels.common.conv_direct_grouped import (
         DirectConvProblem,
         DirectDepthwiseColSpec,
@@ -997,6 +824,7 @@ def _run_depthwise_col_aot(
         name="test_direct_dw_col_aot",
         block_h=4,
         block_w=2,
+        wave_size=_wave_size(arch),
     )
     artifact = compile_kernel(build_direct_depthwise_col(spec, arch=arch), arch=arch)
     out = []
@@ -1011,13 +839,12 @@ def _run_depthwise_col_aot(
             out.append((label, False, f"shape table entry is invalid: {why}"))
             continue
         grid, block = direct_launch_geometry(run_spec)
-        passed, reason = _run_depthwise_device(
+        passed, reason = _run_forward_device(
             artifact,
             run_spec.problem,
             dtype=spec.dtype,
             grid=grid,
             block=block,
-            tol=_COL_TOL[spec.dtype],
             label=label,
             arch=arch,
         )
@@ -1163,6 +990,60 @@ class TestDirectConvCorrectness(unittest.TestCase):
         self._assert_ran(ran, "test_depthwise_col_aot_reuse")
 
 
+@unittest.skipUnless(
+    _IS_WAVE32_DW,
+    arch_skip_reason(("gfx1250",), "needs a wave32 (gfx1250) GPU"),
+)
+class TestDirectDepthwiseFwdWave32(unittest.TestCase):
+    """The depthwise forward sweeps above, at wave_size 32 on gfx1250.
+
+    The runners build every spec at the target's wave size, so these are the
+    same cases: one lane per channel (preloading, tiled, column-streamed) or a
+    lane split over channels and columns (spatial, groups below the wave).
+    """
+
+    _run_depthwise = TestDirectConvCorrectness._run_depthwise
+    _run_depthwise_spatial = TestDirectConvCorrectness._run_depthwise_spatial
+    _run_depthwise_col = TestDirectConvCorrectness._run_depthwise_col
+    _assert_ran = TestDirectConvCorrectness._assert_ran
+
+    test_depthwise = TestDirectConvCorrectness.test_depthwise
+    test_depthwise_spatial = TestDirectConvCorrectness.test_depthwise_spatial
+    test_depthwise_tiled = TestDirectConvCorrectness.test_depthwise_tiled
+    test_depthwise_col = TestDirectConvCorrectness.test_depthwise_col
+    test_depthwise_col_dtypes = TestDirectConvCorrectness.test_depthwise_col_dtypes
+    test_depthwise_col_aot_reuse = (
+        TestDirectConvCorrectness.test_depthwise_col_aot_reuse
+    )
+
+    def test_depthwise_bf16(self):
+        for s in _SHAPES:
+            if s.cpg == 1:
+                with self.subTest(shape=s.id):
+                    passed, reason = _run_depthwise_one(GPU_ARCH, s, dtype="bf16")
+                    self.assertTrue(passed, f"FAIL {s.id} bf16 on {GPU_ARCH}: {reason}")
+
+    def test_logical_wave64(self):
+        # The preloading and spatial kernels use no cross-lane operation, so a
+        # wave_size-64 spec is a logical wave the wave32 target runs as two
+        # hardware waves. groups=48 is spatial-only at wave64 (it needs
+        # groups < wave_size).
+        shapes = [s for s in _SHAPES if s.cpg == 1] + [
+            _Shape("sp_g48", N=2, H=14, W=14, groups=48, cpg=1),
+            _Shape("sp_g48_s2", N=2, H=15, W=17, groups=48, cpg=1, stride=2),
+        ]
+        ran = 0
+        for s in shapes:
+            for spatial in (False, True) if s.groups < 64 else (False,):
+                with self.subTest(shape=s.id, spatial=spatial):
+                    passed, reason = _run_depthwise_one(
+                        GPU_ARCH, s, spatial=spatial, wave_size=64
+                    )
+                    self.assertTrue(passed, f"FAIL {s.id} wave64: {reason}")
+                    ran += 1
+        self.assertGreater(ran, 0)
+
+
 # ---------------------------------------------------------------------------
 # Dgrad shapes
 # ---------------------------------------------------------------------------
@@ -1250,26 +1131,21 @@ _DW_DGRAD_STREAM_SHAPES: List[_Shape] = [
 ]
 
 
-def _run_dgrad_one(arch: str, shape: _Shape, dtype: str = "fp16") -> Tuple[bool, str]:
-    """Build, compile, launch, and verify the direct dgrad kernel.
+def _run_dgrad_one(arch: str, shape: _Shape, dtype: str) -> tuple[bool, str]:
+    """Build, compile, launch, and verify the direct dgrad kernel of ``shape``.
 
-    Returns ``(passed, reason)``.
+    Returns ``(passed, reason)``. ``reason`` starts with ``"skip "`` when the
+    spec is invalid on ``arch``.
     """
-    import torch
-
     from rocke import compile_kernel
-    from kernels.common.conv_args import ConvArgs
-    from kernels.common.conv_abi import conv_direct_args_signature
+
     from kernels.common.conv_direct_grouped import (
-        direct_launch_geometry,
         DirectConvDgradSpec,
         DirectConvProblem,
         build_direct_conv_dgrad,
+        direct_launch_geometry,
         is_valid_dgrad_spec,
     )
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     kpg = shape.kpg if shape.kpg > 0 else shape.cpg
     p = DirectConvProblem(
@@ -1293,96 +1169,25 @@ def _run_dgrad_one(arch: str, shape: _Shape, dtype: str = "fp16") -> Tuple[bool,
     ok, reason = is_valid_dgrad_spec(spec, arch=arch)
     if not ok:
         return False, f"skip invalid spec: {reason}"
-
     try:
         kernel = build_direct_conv_dgrad(spec, arch=arch)
     except ValueError as e:
         return False, f"build failed: {e}"
-
     try:
         artifact = compile_kernel(kernel, arch=arch)
     except Exception as e:
         return False, f"compile failed: {e}"
 
-    torch.manual_seed(42)
-    total_c = shape.groups * shape.cpg
-    total_k = shape.groups * kpg
-    _td = torch.bfloat16 if dtype == "bf16" else torch.float16
-
-    # dY: output gradient [N, Ho, Wo, K]
-    dY = torch.empty(p.N, p.Ho, p.Wo, total_k, dtype=_td).uniform_(-0.5, 0.5)
-    # W:  weights         [K, KH, KW, cpg]
-    W = torch.empty(total_k, p.KH, p.KW, shape.cpg, dtype=_td).uniform_(-0.5, 0.5)
-    dX = torch.zeros(p.N, p.H, p.W, total_c, dtype=_td)
-
-    # Reference: dX = conv_transpose2d(dY, W)
-    # output_padding recovers the exact input H, W (matters when stride > 1).
-    dY_nchw = dY.permute(0, 3, 1, 2).float()
-    W_nchw = W.permute(0, 3, 1, 2).float()  # [K, cpg, KH, KW]
-    h_base = (p.Ho - 1) * p.stride - 2 * p.PAD + p.KH
-    w_base = (p.Wo - 1) * p.stride - 2 * p.PAD + p.KW
-    ref_nchw = torch.nn.functional.conv_transpose2d(
-        dY_nchw,
-        W_nchw,
-        padding=p.PAD,
-        stride=p.stride,
-        groups=p.groups,
-        output_padding=(p.H - h_base, p.W - w_base),
-    )
-    ref = ref_nchw.permute(0, 2, 3, 1).contiguous()  # [N, H, W, C]
-
-    rt = Runtime()
-    dY_dev = rt.alloc(dY.nbytes)
-    W_dev = rt.alloc(W.nbytes)
-    dX_dev = rt.alloc(dX.nbytes)
-    rt.memcpy_h2d(dY_dev, _u8(dY), dY.nbytes)
-    rt.memcpy_h2d(W_dev, _u8(W), W.nbytes)
-    rt.memset(dX_dev, 0, dX.nbytes)
-
-    sig = conv_direct_args_signature(dtype, direction="dgrad")
-    _direct_args = ConvArgs.from_problem(p, direction="dgrad")
-    try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=sig,
-        )
-    except HipError as e:
-        rt.free(dY_dev)
-        rt.free(W_dev)
-        rt.free(dX_dev)
-        return False, f"kernel load failed: {e}"
-
     grid, block = direct_launch_geometry(spec)
-
-    values = _direct_args.to_launch_values(
-        int(dY_dev),
-        int(W_dev),
-        int(dX_dev),
-        dY.nbytes,
-        W.nbytes,
-        dX.nbytes,
+    return _run_dgrad_device(
+        artifact,
+        p,
+        dtype=dtype,
+        grid=grid,
+        block=block,
+        label=f"{shape.id}  {dtype}",
+        arch=arch,
     )
-    launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-
-    dX_cpu = torch.empty_like(dX)
-    rt.memcpy_d2h(_u8(dX_cpu), dX_dev, dX.nbytes)
-    rt.free(dY_dev)
-    rt.free(W_dev)
-    rt.free(dX_dev)
-    synchronize_and_release(0)
-
-    out_f32 = dX_cpu.float()
-    ref_f32 = ref.float().cpu()
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    tol = _TOL_BF16 if dtype == "bf16" else _TOL
-    passed = rel_err < tol
-    if not passed:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
-    print(f"  PASS  {shape.id}  {arch}  {dtype}  rel_err={rel_err:.2e}", flush=True)
-    return True, ""
 
 
 def _run_dw_dgrad_one(
@@ -1399,22 +1204,16 @@ def _run_dw_dgrad_one(
     build, whose prefetched dY row window and circular dX accumulator slots
     are only exercised by running it.
     """
-    import torch
-
     from rocke import compile_kernel
-    from kernels.common.conv_args import ConvArgs
-    from kernels.common.conv_abi import conv_direct_args_signature
+
     from kernels.common.conv_direct_grouped import (
-        direct_launch_geometry,
         DirectConvProblem,
         DirectDepthwiseDgradSpec,
         DirectDepthwiseDgradStreamSpec,
         build_direct_depthwise_dgrad,
         build_direct_depthwise_dgrad_streaming,
+        direct_launch_geometry,
     )
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     p = DirectConvProblem(
         N=shape.N,
@@ -1452,95 +1251,63 @@ def _run_dw_dgrad_one(
     except Exception as e:
         return False, f"compile failed: {e}"
 
-    torch.manual_seed(42)
-    total_c = shape.groups  # cpg=kpg=1
-    _td = torch.bfloat16 if dtype == "bf16" else torch.float16
-
-    dY = torch.empty(p.N, p.Ho, p.Wo, total_c, dtype=_td).uniform_(-0.5, 0.5)
-    W = torch.empty(total_c, p.KH, p.KW, 1, dtype=_td).uniform_(-0.5, 0.5)
-    dX = torch.zeros(p.N, p.H, p.W, total_c, dtype=_td)
-
-    dY_nchw = dY.permute(0, 3, 1, 2).float()
-    W_nchw = W.permute(0, 3, 1, 2).float()
-    h_base = (p.Ho - 1) * p.stride - 2 * p.PAD + p.KH
-    w_base = (p.Wo - 1) * p.stride - 2 * p.PAD + p.KW
-    ref_nchw = torch.nn.functional.conv_transpose2d(
-        dY_nchw,
-        W_nchw,
-        padding=p.PAD,
-        stride=p.stride,
-        groups=p.groups,
-        output_padding=(p.H - h_base, p.W - w_base),
+    grid, block = direct_launch_geometry(spec)
+    return _run_dgrad_device(
+        artifact,
+        p,
+        dtype=dtype,
+        grid=grid,
+        block=block,
+        label=f"{shape.id}  {dtype}",
+        arch=arch,
     )
-    ref = ref_nchw.permute(0, 2, 3, 1).contiguous()
 
-    rt = Runtime()
-    dY_dev = rt.alloc(dY.nbytes)
-    W_dev = rt.alloc(W.nbytes)
-    dX_dev = rt.alloc(dX.nbytes)
-    rt.memcpy_h2d(dY_dev, _u8(dY), dY.nbytes)
-    rt.memcpy_h2d(W_dev, _u8(W), W.nbytes)
-    rt.memset(dX_dev, 0, dX.nbytes)
 
-    sig = conv_direct_args_signature(dtype, direction="dgrad")
-    _direct_args = ConvArgs.from_problem(p, direction="dgrad")
+def _run_dgrad_device(
+    artifact,
+    p,
+    *,
+    dtype: str,
+    grid: tuple[int, int, int],
+    block: tuple[int, int, int],
+    label: str,
+    arch: str,
+) -> tuple[bool, str]:
+    """Launch and verify one direct dgrad kernel on ``p``: ``dY`` and KRSC
+    ``W`` are U(-0.5, 0.5) draws from seed 42 stored as ``dtype``, ``dX``
+    starts NaN-filled (so an element left unwritten fails), and the result is
+    checked against the float64 data gradient of the stored values (exact input
+    H, W at any stride).
+
+    Returns ``(passed, reason)``.
+    """
+    from rocke.runtime.hip_module import HipError
+
+    rng = np.random.default_rng(42)
+    dy = stored_uniform(rng, (p.N, p.Ho, p.Wo, p.total_k), dtype, 0.5)
+    w = stored_uniform(rng, (p.total_k, p.KH, p.KW, p.cpg), dtype, 0.5)
+    dy_values, w_values = storage.decode(dy, dtype), storage.decode(w, dtype)
+    ref = direct_dgrad_reference(p, dy_values, w_values)
+    magnitude = direct_dgrad_reference(p, np.abs(dy_values), np.abs(w_values))
+    dx = poisoned((p.N, p.H, p.W, p.total_c), dtype, 0xFF)
     try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=sig,
+        dx = launch_direct_conv(
+            artifact, p, (dy, w), dx, grid=grid, block=block, direction="dgrad"
         )
     except HipError as e:
-        rt.free(dY_dev)
-        rt.free(W_dev)
-        rt.free(dX_dev)
-        return False, f"kernel load failed: {e}"
+        return False, f"kernel load or launch failed: {e}"
 
-    grid, block = direct_launch_geometry(spec)
-
-    values = _direct_args.to_launch_values(
-        int(dY_dev),
-        int(W_dev),
-        int(dX_dev),
-        dY.nbytes,
-        W.nbytes,
-        dX.nbytes,
-    )
-    launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-
-    out_host = torch.empty_like(dX)
-    rt.memcpy_d2h(_u8(out_host), dX_dev, dX.nbytes)
-    rt.free(dY_dev)
-    rt.free(W_dev)
-    rt.free(dX_dev)
-    synchronize_and_release(0)
-
-    ref_f32 = ref.float().cpu()
-    out_f32 = out_host.float()
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    tol = _TOL_BF16 if dtype == "bf16" else _TOL
-    if not (rel_err < tol):
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
-    print(f"  PASS  {shape.id}  {arch}  {dtype}  rel_err={rel_err:.2e}", flush=True)
+    excess = _conv_excess(storage.decode(dx, dtype), ref, magnitude, out_dtype=dtype)
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
+    print(f"  PASS  {label}  {arch}  error/bound={excess:.2e}", flush=True)
     return True, ""
 
 
 @unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
 class TestDirectConvDgradWgradCorrectness(unittest.TestCase):
-    """Correctness tests for direct conv backward pass (dgrad only)."""
-
-    def _run_dgrad(self, shape: _Shape) -> None:
-        passed, reason = _run_dgrad_one(GPU_ARCH, shape)
-        if reason.startswith("skip"):
-            self.skipTest(reason)
-        self.assertTrue(passed, f"FAIL dgrad {shape.id} on {GPU_ARCH}: {reason}")
-
-    def test_dgrad(self):
-        for s in _DGRAD_SHAPES:
-            with self.subTest(shape=s.id):
-                self._run_dgrad(s)
+    """Correctness tests for the direct depthwise dgrad kernels (the grouped
+    dgrad kernel is tested by :class:`TestDirectConvDgradCorrectness`)."""
 
     def _run_dw_dgrad(self, shape: _Shape) -> None:
         passed, reason = _run_dw_dgrad_one(GPU_ARCH, shape)
@@ -1585,8 +1352,9 @@ class TestDirectConvBf16Correctness(unittest.TestCase):
     """Correctness tests for direct conv with bf16 I/O tensors.
 
     Uses the same harness as ``TestDirectConvCorrectness`` but with
-    ``dtype="bf16"`` and a looser tolerance (``_TOL_BF16``).  cpg=4 is
-    excluded because there is no ``mfma_f32_4x4x4_bf16`` atom on CDNA.
+    ``dtype="bf16"`` and bf16's bound.  cpg=4 is
+    excluded because there is no ``mfma_f32_4x4x4_bf16`` atom on CDNA. The
+    bf16 grouped dgrad cases are in :class:`TestDirectConvDgradCorrectness`.
     """
 
     def _run_fwd(self, shape: _Shape) -> None:
@@ -1615,20 +1383,6 @@ class TestDirectConvBf16Correctness(unittest.TestCase):
             if s.cpg == 32:
                 with self.subTest(shape=s.id):
                     self._run_fwd(s)
-
-    def _run_dgrad(self, shape: _Shape) -> None:
-        passed, reason = _run_dgrad_one(GPU_ARCH, shape, dtype="bf16")
-        if reason.startswith("skip"):
-            self.skipTest(reason)
-        self.assertTrue(
-            passed,
-            f"FAIL bf16 dgrad {shape.id} on {GPU_ARCH}: {reason}",
-        )
-
-    def test_bf16_dgrad(self):
-        for s in _BF16_DGRAD_SHAPES:
-            with self.subTest(shape=s.id):
-                self._run_dgrad(s)
 
     def test_bf16_depthwise(self):
         for s in _SHAPES:
@@ -1671,6 +1425,49 @@ class TestDirectConvBf16Correctness(unittest.TestCase):
                 self.assertTrue(
                     passed, f"FAIL bf16 dw_dgrad_stream {s.id} on {GPU_ARCH}: {reason}"
                 )
+
+
+# Rough gfx942 seconds of the two dgrad cases (kpg=32) whose kernel takes far
+# longer to compile than the others', so the CI shards and their workers share
+# them (rocke.tests.ctest_shard); the other cases take a few seconds each.
+_DGRAD_SHARD_COSTS = {"dg_32c_N2H8W8_g8": 24, "dg_asym_cpg16_kpg32_g4": 34}
+
+
+def _dgrad_case(dtype: str, shape: _Shape):
+    """One dgrad case as a pytest param. The id leads with the dtype: the shard
+    key of a case is its module and its id, so the fp16 and bf16 runs of a
+    shape stay two keys."""
+    cost = _DGRAD_SHARD_COSTS.get(shape.id)
+    return pytest.param(
+        dtype,
+        shape,
+        id=f"{dtype}-{shape.id}",
+        marks=[pytest.mark.rocke_shard_cost(cost)] if cost else [],
+    )
+
+
+def test_dgrad_shard_costs_name_dgrad_shapes():
+    """A renamed shape id cannot silently drop its shard cost."""
+    shape_ids = {s.id for s in (*_DGRAD_SHAPES, *_BF16_DGRAD_SHAPES)}
+    assert set(_DGRAD_SHARD_COSTS) <= shape_ids
+
+
+@pytest.mark.skipif(bool(_SKIP_REASON), reason=_SKIP_REASON or "no GPU")
+class TestDirectConvDgradCorrectness:
+    """The grouped direct dgrad kernel, one test per shape and dtype: each
+    kernel compiles for seconds, some for tens of seconds, so a sweep in one
+    test would be one shard key too heavy for a CI shard."""
+
+    @pytest.mark.parametrize(
+        ("dtype", "shape"),
+        [_dgrad_case("fp16", shape) for shape in _DGRAD_SHAPES]
+        + [_dgrad_case("bf16", shape) for shape in _BF16_DGRAD_SHAPES],
+    )
+    def test_dgrad(self, dtype: str, shape: _Shape):
+        passed, reason = _run_dgrad_one(GPU_ARCH, shape, dtype)
+        if reason.startswith("skip"):
+            pytest.skip(reason)
+        assert passed, f"FAIL {dtype} dgrad {shape.id} on {GPU_ARCH}: {reason}"
 
 
 # ---------------------------------------------------------------------------
@@ -1812,8 +1609,9 @@ _NG_ATOM_FALLBACK = {"32x32x16": "32x32x8", "16x16x32": "16x16x16"}
 
 def _fit_nongrouped_to_arch(spec, arch: str):
     """``spec`` with its atom / ck / tile_h narrowed until ``arch`` can run it."""
-    from kernels.common.conv_direct_nongrouped import _ATOMS, _X_LOAD_VEC
     from rocke.core.arch import ArchTarget
+
+    from kernels.common.conv_direct_nongrouped import _ATOMS, _X_LOAD_VEC
 
     target = ArchTarget.from_gfx(arch)
     ab = "bf16" if spec.problem.dtype == "bf16" else "f16"
@@ -1879,18 +1677,16 @@ def _run_nongrouped_spec(
     capabilities and tile; the shape of ``spec.problem`` then only reaches the
     kernel through its kernargs.
     """
-    import torch
-
     from rocke import compile_kernel
-    from kernels.common.conv_abi import conv_direct_args_signature
-    from kernels.common.conv_args import ConvArgs
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.hip_module import HipError
+
     from kernels.common.conv_direct_nongrouped import (
+        DirectSplitReduceSpec,
         build_direct_conv_nongrouped,
+        build_direct_conv_split_reduce,
         is_valid_nongrouped_spec,
     )
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     p = spec.problem
     ok, why = is_valid_nongrouped_spec(spec, arch=arch)
@@ -1905,60 +1701,48 @@ def _run_nongrouped_spec(
         except Exception as e:  # noqa: BLE001
             return False, f"build/compile failed: {e}"
 
-    td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    A_t = torch.empty(p.N, p.H, p.W, p.total_c, dtype=td).uniform_(-1.0, 1.0)
-    B_t = torch.empty(p.total_k, p.KH, p.KW, p.cpg, dtype=td).uniform_(-1.0, 1.0)
-    D_t = torch.empty(p.N, p.Ho, p.Wo, p.total_k, dtype=td)
-    ref = _conv_ref_grouped(A_t, B_t, p)
-
-    rt = Runtime()
-    A_dev = rt.alloc(A_t.nbytes)
-    B_dev = rt.alloc(B_t.nbytes)
-    D_dev = rt.alloc(D_t.nbytes)
-    rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
-    rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
-    rt.memset(D_dev, 0, D_t.nbytes)
-
+    rng = np.random.default_rng(0)
+    x = stored_uniform(rng, (p.N, p.H, p.W, p.total_c), p.dtype, 1.0)
+    w = stored_uniform(rng, (p.total_k, p.KH, p.KW, p.cpg), p.dtype, 1.0)
+    x_values, w_values = storage.decode(x, p.dtype), storage.decode(w, p.dtype)
+    ref = direct_fwd_reference(p, x_values, w_values)
+    magnitude = direct_fwd_reference(p, np.abs(x_values), np.abs(w_values))
+    x_dev, w_dev = DeviceArray(x, p.dtype), DeviceArray(w, p.dtype)
+    y_dev = DeviceArray.zeros((p.N, p.Ho, p.Wo, p.total_k), p.dtype)
+    # A split-C kernel writes fp32 partial sums into a workspace that a second
+    # pass folds into D. The workspace is poisoned (NaN bytes) so a slab the
+    # conv pass fails to write shows up in the output.
+    split = spec.split_c > 1
+    if split:
+        workspace = DeviceArray(poisoned((spec.workspace_bytes,), "u8", 0xFF))
+        red_spec = DirectSplitReduceSpec(dtype=p.dtype, split_c=spec.split_c)
     try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=conv_direct_args_signature(p.dtype),
+        launch_direct_kernel(
+            artifact,
+            p,
+            (x_dev, w_dev, workspace if split else y_dev),
+            grid=spec.grid(),
+            block=(spec.threads_per_block, 1, 1),
         )
+        if split:
+            red = compile_kernel(build_direct_conv_split_reduce(red_spec), arch=arch)
+            launch_direct_kernel(
+                red,
+                p,
+                (workspace, w_dev, y_dev),
+                grid=red_spec.grid(p),
+                block=(red_spec.threads, 1, 1),
+            )
     except HipError as e:
-        rt.free(A_dev)
-        rt.free(B_dev)
-        rt.free(D_dev)
-        return False, f"kernel load failed: {e}"
+        return False, f"kernel load or launch failed: {e}"
 
-    launcher(
-        ConvArgs.from_problem(p).to_launch_values(
-            int(A_dev),
-            int(B_dev),
-            int(D_dev),
-            A_t.nbytes,
-            B_t.nbytes,
-            D_t.nbytes,
-        ),
-        config=LaunchConfig(
-            grid=spec.grid(), block=(spec.threads_per_block, 1, 1), fence=True
-        ),
+    # An unwritten workspace slab gives a NaN output and an infinite excess.
+    excess = _conv_excess(
+        storage.decode(y_dev.read(), p.dtype), ref, magnitude, out_dtype=p.dtype
     )
-
-    D_cpu = torch.empty_like(D_t)
-    rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
-    rt.free(A_dev)
-    rt.free(B_dev)
-    rt.free(D_dev)
-    synchronize_and_release(0)
-
-    diff = (D_cpu.float() - ref.float().cpu()).abs()
-    rel_err = float(diff.max() / ref.abs().max().clamp(min=1.0))
-    tol = _TOL_BF16 if p.dtype == "bf16" else _TOL
-    if rel_err >= tol:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
-    print(f"  PASS  {case_id}  {arch}  rel_err={rel_err:.2e}", flush=True)
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
+    print(f"  PASS  {case_id}  {arch}  error/bound={excess:.2e}", flush=True)
     return True, ""
 
 
@@ -2001,6 +1785,7 @@ class TestDirectConvNongroupedCorrectness(unittest.TestCase):
         counts (so the runtime channel-loop trip count and the K mask change).
         """
         from rocke import compile_kernel
+
         from kernels.common.conv_direct_grouped import DirectConvProblem
         from kernels.common.conv_direct_nongrouped import (
             DirectNongroupedConvSpec,
@@ -2042,6 +1827,232 @@ class TestDirectConvNongroupedCorrectness(unittest.TestCase):
                 self.assertTrue(passed, f"FAIL {shape} on {GPU_ARCH}: {reason}")
 
 
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestDirectConvSplitGroupedCorrectness(unittest.TestCase):
+    """The split-C (fp32 workspace + reduce pass) and grouped / group-merged
+    (block-diagonal weights) modes of the LDS-halo kernel."""
+
+    def _check(self, cases):
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+        from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
+
+        for name, prob, knobs in cases:
+            spec = _fit_nongrouped_to_arch(
+                DirectNongroupedConvSpec(
+                    problem=DirectConvProblem(**prob), iglp=0, **knobs
+                ),
+                GPU_ARCH,
+            )
+            with self.subTest(case=name):
+                passed, reason = _run_nongrouped_spec(GPU_ARCH, spec, name)
+                self.assertTrue(passed, f"FAIL {name} on {GPU_ARCH}: {reason}")
+
+    def test_split_c(self):
+        dense = dict(groups=1, KH=3, KW=3, PAD=1)
+        self._check(
+            [
+                # 7x7 map, one chunk per split.
+                (
+                    "sc8_7x7",
+                    dict(
+                        N=1, H=7, W=7, cpg=256, kpg=64, stride=1, dtype="bf16", **dense
+                    ),
+                    dict(
+                        tile_h=8,
+                        tile_w=16,
+                        tile_k=32,
+                        ck=32,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x32",
+                        split_c=8,
+                    ),
+                ),
+                # Stride 2, a 12-row tile, partial K tile.
+                (
+                    "sc4_s2_th12",
+                    dict(
+                        N=2,
+                        H=24,
+                        W=24,
+                        cpg=128,
+                        kpg=96,
+                        stride=2,
+                        dtype="fp16",
+                        **dense,
+                    ),
+                    dict(
+                        tile_h=12,
+                        tile_w=16,
+                        tile_k=64,
+                        ck=32,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x32",
+                        split_c=4,
+                    ),
+                ),
+                # 10 chunks over 4 splits (2/3/2/3), double-buffered, partial
+                # spatial tiles, no swizzle.
+                (
+                    "sc4_uneven_db",
+                    dict(
+                        N=3, H=9, W=13, cpg=320, kpg=64, stride=1, dtype="bf16", **dense
+                    ),
+                    dict(
+                        tile_h=8,
+                        tile_w=16,
+                        tile_k=32,
+                        ck=32,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x32",
+                        split_c=4,
+                        double_buffer=True,
+                        chiplet_swizzle=False,
+                    ),
+                ),
+            ]
+        )
+
+    def test_grouped(self):
+        g = dict(KH=3, KW=3, PAD=1)
+        self._check(
+            [
+                (
+                    "g32_c4_gm8",
+                    dict(
+                        N=2,
+                        H=20,
+                        W=24,
+                        groups=32,
+                        cpg=4,
+                        kpg=4,
+                        stride=1,
+                        dtype="bf16",
+                        **g,
+                    ),
+                    dict(
+                        tile_h=8,
+                        tile_w=32,
+                        tile_k=32,
+                        ck=32,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x32",
+                        grouped=True,
+                        group_merge=8,
+                    ),
+                ),
+                (
+                    "g16_c8_gm4_s2",
+                    dict(
+                        N=2,
+                        H=30,
+                        W=34,
+                        groups=16,
+                        cpg=8,
+                        kpg=8,
+                        stride=2,
+                        dtype="fp16",
+                        **g,
+                    ),
+                    dict(
+                        tile_h=4,
+                        tile_w=32,
+                        tile_k=32,
+                        ck=16,
+                        waves_m=1,
+                        waves_n=2,
+                        atom="32x32x16",
+                        grouped=True,
+                        group_merge=4,
+                    ),
+                ),
+                (
+                    "g4_c32_gm1",
+                    dict(
+                        N=2,
+                        H=17,
+                        W=40,
+                        groups=4,
+                        cpg=32,
+                        kpg=32,
+                        stride=1,
+                        dtype="fp16",
+                        **g,
+                    ),
+                    dict(
+                        tile_h=8,
+                        tile_w=32,
+                        tile_k=32,
+                        ck=32,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x32",
+                        grouped=True,
+                        group_merge=1,
+                    ),
+                ),
+                # cpg 12: fragments straddle groups at offsets that are not a
+                # multiple of 8.
+                (
+                    "g8_c12_gm4",
+                    dict(
+                        N=1,
+                        H=12,
+                        W=16,
+                        groups=8,
+                        cpg=12,
+                        kpg=12,
+                        stride=1,
+                        dtype="bf16",
+                        **g,
+                    ),
+                    dict(
+                        tile_h=8,
+                        tile_w=16,
+                        tile_k=48,
+                        ck=16,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x16",
+                        grouped=True,
+                        group_merge=4,
+                    ),
+                ),
+                # Grouped and split together, double-buffered.
+                (
+                    "g8_c64_gm2_sc2",
+                    dict(
+                        N=1,
+                        H=10,
+                        W=12,
+                        groups=8,
+                        cpg=64,
+                        kpg=32,
+                        stride=1,
+                        dtype="bf16",
+                        **g,
+                    ),
+                    dict(
+                        tile_h=8,
+                        tile_w=16,
+                        tile_k=64,
+                        ck=32,
+                        waves_m=1,
+                        waves_n=4,
+                        atom="16x16x32",
+                        grouped=True,
+                        group_merge=2,
+                        split_c=2,
+                        double_buffer=True,
+                    ),
+                ),
+            ]
+        )
+
+
 class TestDirectConvNongroupedValidation(unittest.TestCase):
     """Non-grouped validation that does not require a GPU."""
 
@@ -2059,6 +2070,19 @@ class TestDirectConvNongroupedValidation(unittest.TestCase):
         p = self._problem(groups=4, cpg=16, kpg=16)
         with self.assertRaises(ValueError):
             DirectNongroupedConvSpec(problem=p).validate()
+
+    def test_grouped_without_groups_rejected(self):
+        """grouped=True needs a positive group count: 0 and negative multiples
+        of group_merge pass the divisibility check alone."""
+        from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
+
+        for groups, group_merge in ((0, 1), (0, 2), (-4, 2)):
+            p = self._problem(groups=groups, cpg=8, kpg=8)
+            with self.subTest(groups=groups, group_merge=group_merge):
+                with self.assertRaisesRegex(ValueError, "groups >= 1"):
+                    DirectNongroupedConvSpec(
+                        problem=p, grouped=True, group_merge=group_merge
+                    ).validate()
 
     def test_oversized_accumulator_rejected(self):
         """A tile needing more than 256 accumulator registers must not build.
@@ -2104,11 +2128,12 @@ class TestDirectConvNongroupedValidation(unittest.TestCase):
         when the arch-table queries past ``validate()`` fail."""
         from unittest import mock
 
+        from rocke.core.arch import ArchTarget
+
         from kernels.common.conv_direct_nongrouped import (
             DirectNongroupedConvSpec,
             is_valid_nongrouped_spec,
         )
-        from rocke.core.arch import ArchTarget
 
         spec = DirectNongroupedConvSpec(
             problem=self._problem(), tile_h=8, tile_k=64, ck=32, waves_n=2
@@ -2134,8 +2159,9 @@ class TestDirectConvNongroupedValidation(unittest.TestCase):
             for tw in tile_w_candidates(wo, at):
                 self.assertEqual(wo % tw, 0, f"Wo={wo} atom={at} tw={tw}")
         # 40 is not a multiple of 32, so the 32-wide atom falls back to its
-        # least-wasteful width rather than returning nothing.
-        self.assertEqual(tile_w_candidates(40, 32), [32])
+        # least-wasteful widths (32 and 64 both compute 64 columns) rather than
+        # returning nothing.
+        self.assertEqual(tile_w_candidates(40, 32), [32, 64])
 
     def test_specs_are_unique_and_valid(self):
         from kernels.common.conv_direct_nongrouped import (
@@ -2154,17 +2180,30 @@ class TestDirectConvNongroupedValidation(unittest.TestCase):
 class TestDirectConvValidation(unittest.TestCase):
     """Validation-only tests that do not require a GPU."""
 
-    def test_cpg4_bf16_rejected(self):
-        """cpg=4 + bf16 must raise ValueError (no mfma_f32_4x4x4_bf16 on CDNA)."""
+    def test_cpg4_bf16_accepted(self):
+        """cpg=4 + bf16 validates: the 4c kernel takes mfma_f32_4x4x4_bf16 (the
+        CDNA2+ ``_1k`` atom), and the kernel name carries the dtype. Any other
+        dtype is still refused."""
         from kernels.common.conv_direct_grouped import (
             DirectConv4cSpec,
             DirectConvProblem,
+            is_valid_spec_4c,
         )
 
         p = DirectConvProblem(N=1, H=8, W=8, groups=16, cpg=4, kpg=4, dtype="bf16")
         spec = DirectConv4cSpec(problem=p)
+        spec.validate()
+        for arch in ("gfx942", "gfx950"):
+            self.assertTrue(is_valid_spec_4c(spec, arch=arch)[0])
+        self.assertTrue(spec.kernel_name().endswith("_bf16"))
+        bad = DirectConv4cSpec(
+            problem=DirectConvProblem(
+                N=1, H=8, W=8, groups=16, cpg=4, kpg=4, dtype="fp32"
+            )
+        )
         with self.assertRaises(ValueError):
-            spec.validate()
+            bad.validate()
+        self.assertFalse(is_valid_spec_4c(bad)[0])
 
     def test_depthwise_filter_limit(self):
         """Both depthwise forward variants accept filters up to 32x32 and reject
@@ -2217,20 +2256,36 @@ class TestDirectConvValidation(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-# wgrad needs ds_read_tr16_b64 for its LDS transpose staging, which is gfx950+.
-# It therefore gets its own class gate rather than reusing _SKIP_REASON: that one
-# is empty on gfx942, so every case would come back as a per-subtest validator
-# rejection and the suite would report green without ever compiling or launching
-# a kernel.
-def _wgrad_skip_reason() -> str:
-    if _SKIP_REASON:
-        return _SKIP_REASON
-    if GPU_ARCH != "gfx950":
-        return f"wgrad needs gfx950 (ds_read_tr16_b64), got {GPU_ARCH!r}"
+# wgrad needs an LDS transpose read: ds_read_tr16_b64 (gfx950, wave64 MFMA) or
+# ds_load_tr16_b128 (gfx1250, wave32 WMMA). It therefore gets its own class gate
+# rather than reusing _SKIP_REASON: that one is empty on gfx942, so every case
+# would come back as a per-subtest validator rejection and the suite would
+# report green without ever compiling or launching a kernel.
+
+
+def _wgrad_skip_reason(arch: str | None) -> str:
+    # Not _SKIP_REASON: that one requires an MFMA arch, and gfx1250 is WMMA.
+    # The arch scope is derived from the AOT grid (asked of grid_caches_variant)
+    # rather than a local tuple so new wave32 wgrad targets are covered
+    # automatically.
+    if not arch:
+        return "no ROCm GPU detected"
+    from kernels.conv.direct_aot_jobs import grid_caches_variant
+    from rocke.core.arch.target import known_arches
+
+    if not grid_caches_variant("direct_wgrad", arch):
+        cached = sorted(
+            a for a in known_arches() if grid_caches_variant("direct_wgrad", a)
+        )
+        return arch_skip_reason(
+            cached,
+            f"the AOT grid caches no direct_wgrad kernel for {arch!r}; it caches "
+            f"them for {', '.join(cached)}",
+        )
     return ""
 
 
-_WGRAD_SKIP_REASON = _wgrad_skip_reason()
+_WGRAD_SKIP_REASON = _wgrad_skip_reason(GPU_ARCH)
 
 
 _WGRAD_SHAPES: List[_Shape] = [
@@ -2265,33 +2320,60 @@ _WGRAD_CONFIGS = [
 ]
 
 
+# Runtime-channel wgrad: per-group channel counts the AOT cache must serve
+# from one binary per knob set.
+_WGRAD_RTC_SHAPES: List[_Shape] = [
+    _Shape("wg_rtc_c24k24", N=2, H=12, W=40, groups=1, cpg=24, kpg=24),
+    _Shape("wg_rtc_c48k192", N=2, H=10, W=20, groups=1, cpg=48, kpg=192),
+    _Shape("wg_rtc_c64k256", N=2, H=8, W=12, groups=1, cpg=64, kpg=256),
+    _Shape("wg_rtc_g4_c64", N=2, H=7, W=14, groups=4, cpg=64, kpg=64),
+    _Shape("wg_rtc_g32_c16", N=2, H=7, W=7, groups=32, cpg=16, kpg=16),
+    _Shape("wg_rtc_c40k24_pad0", N=1, H=9, W=33, groups=2, cpg=40, kpg=24, PAD=0),
+]
+
+# (waves_k, waves_c, waves_q, mfma_k, ho_per_block): single wave, a K/C/Q
+# split with a three-tile C block, and the widest C block a cache entry has.
+_WGRAD_RTC_CONFIGS = [
+    (1, 1, 1, 32, 4),
+    (2, 3, 2, 32, 3),
+    (1, 4, 1, 32, 30),
+]
+
+
 def _run_wgrad_one(
     arch: str,
     shape: _Shape,
     dtype: str = "fp16",
     cfg: Tuple[int, int, int, int, int] = (1, 1, 1, 32, 4),
+    runtime_channels: bool = False,
+    extra: Optional[dict] = None,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify the direct wgrad kernel.
 
-    ``cfg`` is (waves_k, waves_c, waves_q, mfma_k, ho_per_block).
+    ``cfg`` is (waves_k, waves_c, waves_q, mfma_k, ho_per_block); ``extra``
+    sets further spec fields (the image-per-block knobs).
+
+    With ``runtime_channels`` the kernel is built the way the AOT cache builds
+    it -- on a probe problem with other channel counts, group count and image
+    size -- and launched on ``shape``, so the binary has to take every channel
+    count it uses from the kernargs.
 
     Returns ``(passed, reason)``.
     """
-    import torch
+    from dataclasses import replace
 
     from rocke import compile_kernel
-    from kernels.common.conv_args import ConvArgs
-    from kernels.common.conv_abi import conv_direct_args_signature
+    from rocke.core.arch import ArchTarget
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.hip_module import HipError
+
     from kernels.common.conv_direct_grouped import (
-        direct_launch_geometry,
-        DirectConvWgradSpec,
         DirectConvProblem,
+        DirectConvWgradSpec,
         build_direct_conv_wgrad,
+        direct_launch_geometry,
         is_valid_wgrad_spec,
     )
-    from rocke.runtime import synchronize_and_release
-    from rocke.runtime.hip_module import HipError, Runtime
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     waves_k, waves_c, waves_q, mfma_k, hpb = cfg
     kpg = shape.kpg or shape.cpg
@@ -2318,14 +2400,23 @@ def _run_wgrad_one(
         waves_q=waves_q,
         mfma_k=mfma_k,
         ho_per_block=hpb,
+        runtime_channels=runtime_channels,
+        wave_size=ArchTarget.from_gfx(arch).wave_size,
+        **(extra or {}),
     )
 
     ok, reason = is_valid_wgrad_spec(spec, arch=arch)
     if not ok:
         return False, f"skip invalid spec: {reason}"
 
+    build_spec = spec
+    if runtime_channels:
+        build_spec = replace(
+            spec,
+            problem=replace(p, N=1, H=64, W=64, groups=1, cpg=256, kpg=256),
+        )
     try:
-        kernel = build_direct_conv_wgrad(spec, arch=arch)
+        kernel = build_direct_conv_wgrad(build_spec, arch=arch)
     except ValueError as e:
         return False, f"build failed: {e}"
 
@@ -2334,92 +2425,153 @@ def _run_wgrad_one(
     except Exception as e:
         return False, f"compile failed: {e}"
 
-    torch.manual_seed(42)
-    total_c = shape.groups * shape.cpg
-    total_k = shape.groups * kpg
-
-    _td = torch.bfloat16 if dtype == "bf16" else torch.float16
+    rng = np.random.default_rng(42)
     # X:  input          [N, H, W, C]
-    X = torch.empty(p.N, p.H, p.W, total_c, dtype=_td).uniform_(-0.5, 0.5)
+    x = stored_uniform(rng, (p.N, p.H, p.W, p.total_c), dtype, 0.5)
     # dY: output gradient [N, Ho, Wo, K]
-    dY = torch.empty(p.N, p.Ho, p.Wo, total_k, dtype=_td).uniform_(-0.5, 0.5)
-    # dW: weight gradient [K, KH, KW, cpg] fp32 — zeroed before launch
-    dW = torch.zeros(total_k, p.KH, p.KW, shape.cpg, dtype=torch.float32)
+    dy = stored_uniform(rng, (p.N, p.Ho, p.Wo, p.total_k), dtype, 0.5)
+    x_values, dy_values = storage.decode(x, dtype), storage.decode(dy, dtype)
+    ref = direct_wgrad_reference(p, x_values, dy_values)  # [K, KH, KW, cpg]
+    magnitude = direct_wgrad_reference(p, np.abs(x_values), np.abs(dy_values))
 
-    # Reference: dW = conv2d wgrad via torch autograd
-    X_t = X.float().cuda().requires_grad_(False)
-    W_ref = torch.zeros(
-        total_k, shape.cpg, p.KH, p.KW, dtype=torch.float32, device="cuda"
-    )
-    W_ref.requires_grad_(True)
-    X_nchw = X_t.permute(0, 3, 1, 2)
-    out_ref = torch.nn.functional.conv2d(
-        X_nchw, W_ref, padding=p.PAD, stride=p.stride, groups=p.groups
-    )
-    dY_nchw = dY.float().cuda().permute(0, 3, 1, 2)
-    out_ref.backward(dY_nchw)
-    ref_dw = W_ref.grad  # [K, cpg, KH, KW]
-    # Convert to [K, KH, KW, cpg] layout to match dW
-    ref_dw_krsc = ref_dw.permute(0, 2, 3, 1).contiguous().cpu()
-
-    rt = Runtime()
-    X_dev = rt.alloc(X.nbytes)
-    dY_dev = rt.alloc(dY.nbytes)
-    dW_dev = rt.alloc(dW.nbytes)
-    rt.memcpy_h2d(X_dev, _u8(X), X.nbytes)
-    rt.memcpy_h2d(dY_dev, _u8(dY), dY.nbytes)
-    rt.memset(dW_dev, 0, dW.nbytes)  # caller must zero dW
-
-    # Direct conv is AOT: the whole shape travels as kernargs. D is the fp32
-    # dW accumulator rather than an io-typed tensor.
-    sig_wg = conv_direct_args_signature(dtype, direction="wgrad")
+    # With ws_replicas = R, D is the two-stage scratch: R replica slabs of
+    # each group's dW slab, which the reduce kernel would fold. The test folds
+    # them on the host, so it checks the stage-1 layout on its own. D is the
+    # fp32 dW accumulator (zeroed: the kernel adds into it), not io-typed.
+    R = spec.ws_replicas
+    dw_dev = DeviceArray.zeros((p.groups, R, ref.size // p.groups), "fp32")
+    grid, block = direct_launch_geometry(spec)
     try:
-        launcher = KernelLauncher(
-            hsaco=artifact.hsaco,
-            kernel_name=artifact.kernel_name,
-            signature=sig_wg,
+        launch_direct_kernel(
+            artifact,
+            p,
+            (DeviceArray(dy, dtype), DeviceArray(x, dtype), dw_dev),
+            grid=grid,
+            block=block,
+            direction="wgrad",
         )
     except HipError as e:
-        rt.free(X_dev)
-        rt.free(dY_dev)
-        rt.free(dW_dev)
-        return False, f"kernel load failed: {e}"
+        return False, f"kernel load or launch failed: {e}"
+    dw = dw_dev.read().sum(axis=1).reshape(ref.shape)
 
-    grid, block = direct_launch_geometry(spec)
-
-    values = ConvArgs.from_problem(p, direction="wgrad").to_launch_values(
-        int(dY_dev),
-        int(X_dev),
-        int(dW_dev),
-        dY.nbytes,
-        X.nbytes,
-        dW.nbytes,
+    excess = _conv_excess(
+        dw,
+        ref,
+        magnitude,
+        out_dtype="fp32",
+        partial_roundings=_WGRAD_ATOMIC_ROUNDINGS,
     )
-    launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
-
-    dW_cpu = torch.empty_like(dW)
-    rt.memcpy_d2h(_u8(dW_cpu), dW_dev, dW.nbytes)
-    rt.free(X_dev)
-    rt.free(dY_dev)
-    rt.free(dW_dev)
-    synchronize_and_release(0)
-
-    out_f32 = dW_cpu.float()
-    ref_f32 = ref_dw_krsc.float()
-    abs_diff = (out_f32 - ref_f32).abs()
-    ref_scale = ref_f32.abs().max().clamp(min=1.0)
-    rel_err = float(abs_diff.max() / ref_scale)
-    tol = _TOL_BF16 if dtype == "bf16" else _TOL
-    passed = rel_err < tol
-    if not passed:
-        return False, f"rel_err={rel_err:.3e} > tol={tol:.1e}"
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
     print(
         f"  PASS  {shape.id}  {arch}  {dtype}  "
         f"wk={waves_k} wc={waves_c} wq={waves_q} mk={mfma_k} hpb={hpb}  "
-        f"rel_err={rel_err:.2e}",
+        f"rtc={int(runtime_channels)}  error/bound={excess:.2e}",
         flush=True,
     )
     return True, ""
+
+
+def _run_dw_wgrad_one(
+    arch: str,
+    shape: _Shape,
+    dtype: str = "fp16",
+    extra: Optional[dict] = None,
+) -> Tuple[bool, str]:
+    """Build, launch and verify the direct depthwise wgrad kernel.
+
+    D is the ``[ws_replicas][C][KH * KW]`` fp32 scratch; the test folds the
+    replicas on the host, so it checks the stage-1 layout on its own.
+    Returns ``(passed, reason)``.
+    """
+    from rocke import compile_kernel
+    from rocke.core.arch import ArchTarget
+    from rocke.runtime.device_array import DeviceArray
+
+    from kernels.common.conv_direct_grouped import (
+        DirectConvProblem,
+        DirectDepthwiseWgradSpec,
+        build_direct_depthwise_wgrad,
+        direct_launch_geometry,
+        is_valid_depthwise_wgrad_spec,
+    )
+
+    C = shape.groups
+    p = DirectConvProblem(
+        N=shape.N,
+        H=shape.H,
+        W=shape.W,
+        groups=C,
+        cpg=1,
+        kpg=1,
+        KH=shape.KH,
+        KW=shape.KW,
+        PAD=shape.PAD,
+        stride=shape.stride,
+        dtype=dtype,
+    )
+    spec = DirectDepthwiseWgradSpec(
+        problem=p,
+        name=f"test_dw_wgrad_{shape.id}",
+        wave_size=ArchTarget.from_gfx(arch).wave_size,
+        **(extra or {}),
+    )
+    ok, reason = is_valid_depthwise_wgrad_spec(spec, arch=arch)
+    if not ok:
+        return False, f"skip invalid spec: {reason}"
+    try:
+        artifact = compile_kernel(
+            build_direct_depthwise_wgrad(spec, arch=arch), arch=arch
+        )
+    except Exception as e:
+        return False, f"build/compile failed: {e}"
+
+    rng = np.random.default_rng(42)
+    x = stored_uniform(rng, (p.N, p.H, p.W, C), dtype, 0.5)
+    dy = stored_uniform(rng, (p.N, p.Ho, p.Wo, C), dtype, 0.5)
+    x_values, dy_values = storage.decode(x, dtype), storage.decode(dy, dtype)
+    ref = direct_wgrad_reference(p, x_values, dy_values).reshape(C, p.KH * p.KW)
+    magnitude = direct_wgrad_reference(p, np.abs(x_values), np.abs(dy_values)).reshape(
+        C, p.KH * p.KW
+    )
+
+    R = spec.ws_replicas
+    workspace = DeviceArray.zeros((R, C, p.KH * p.KW), "fp32")
+    grid, block = direct_launch_geometry(spec)
+    launch_direct_kernel(
+        artifact,
+        p,
+        (DeviceArray(dy, dtype), DeviceArray(x, dtype), workspace),
+        grid=grid,
+        block=block,
+        direction="wgrad",
+    )
+    # A non-finite output gives an infinite excess.
+    excess = _conv_excess(
+        workspace.read().sum(axis=0),
+        ref,
+        magnitude,
+        out_dtype="fp32",
+        partial_roundings=_WGRAD_ATOMIC_ROUNDINGS,
+    )
+    if not excess <= 1.0:
+        return False, f"error/bound={excess:.3e} > 1"
+    return True, ""
+
+
+class TestDirectWgradGate(unittest.TestCase):
+    """CPU: the wgrad numeric test runs on every arch the AOT grid caches
+    ``direct_wgrad`` for (gfx950 and gfx1250 today), not on others."""
+
+    def test_runs_where_the_grid_caches_it(self):
+        for arch in ("gfx950", "gfx1250"):
+            with self.subTest(arch=arch):
+                self.assertEqual(_wgrad_skip_reason(arch), "")
+
+    def test_skips_elsewhere_with_a_reason(self):
+        self.assertIn("caches no", _wgrad_skip_reason("gfx942"))
+        self.assertIn("caches no", _wgrad_skip_reason("gfx1201"))
+        self.assertEqual(_wgrad_skip_reason(None), "no ROCm GPU detected")
 
 
 @unittest.skipUnless(not _WGRAD_SKIP_REASON, _WGRAD_SKIP_REASON or "no GPU")
@@ -2432,10 +2584,19 @@ class TestDirectConvWgradCorrectness(unittest.TestCase):
         # never quietly stand in for a pass the way the arch gate once let it.
         self._ran = 0
 
-    def _run_wgrad(self, shape: _Shape, dtype: str = "fp16", cfg=None) -> None:
-        kwargs = {"dtype": dtype}
+    def _run_wgrad(
+        self,
+        shape: _Shape,
+        dtype: str = "fp16",
+        cfg=None,
+        runtime_channels=False,
+        extra=None,
+    ) -> None:
+        kwargs = {"dtype": dtype, "runtime_channels": runtime_channels}
         if cfg is not None:
             kwargs["cfg"] = cfg
+        if extra is not None:
+            kwargs["extra"] = extra
         passed, reason = _run_wgrad_one(GPU_ARCH, shape, **kwargs)
         if reason.startswith("skip"):
             self.skipTest(reason)
@@ -2453,6 +2614,186 @@ class TestDirectConvWgradCorrectness(unittest.TestCase):
             0,
             f"no wgrad case ran on {GPU_ARCH} -- every spec was rejected",
         )
+
+    def test_wgrad_image_per_block(self):
+        """Image-per-block (gfx1250): runtime wo-tile and row loops, register
+        blocking, KH rows staged per synchronisation, batch-only split.
+
+        H=8 is not a multiple of KH=3 (the row loop walks zero-filled tail
+        rows), W=37 leaves a ragged last wo tile, and wave_tiles_k=2 /
+        wave_tiles_c=2 put two 16-wide tiles in one wave on each axis.
+        """
+        if GPU_ARCH != "gfx1250":
+            self.skipTest(f"image_per_block is wave32-only; running on {GPU_ARCH}")
+        shapes = [
+            s
+            for s in _WGRAD_SHAPES
+            if s.id in ("wg_16c_N2H8W8_g8", "wg_g1_c48k192", "wg_oddW37", "wg_5x5")
+        ]
+        knobs = [
+            (2, 2, dict(image_per_block=True)),
+            (4, 2, dict(image_per_block=True, rows_per_sync=3)),
+            (2, 1, dict(image_per_block=True, wave_tiles_k=2)),
+            (1, 2, dict(image_per_block=True, wave_tiles_c=2)),
+        ]
+        for dtype in ("fp16", "bf16"):
+            for s in shapes:
+                for wk, wc, extra in knobs:
+                    for rtc in (False, True):
+                        with self.subTest(
+                            shape=s.id, dtype=dtype, wk=wk, wc=wc, rtc=rtc, **extra
+                        ):
+                            ex = dict(extra)
+                            if ex.get("rows_per_sync") and s.KH != 3:
+                                ex["rows_per_sync"] = s.KH
+                            self._run_wgrad(
+                                s,
+                                dtype=dtype,
+                                cfg=(wk, wc, 1, 32, 1),
+                                runtime_channels=rtc,
+                                extra=ex,
+                            )
+        self._assert_ran()
+
+    def test_wgrad_image_row_split_tdm(self):
+        """Image-per-block row split (grid y blocks of whole KH-row steps, each
+        with its own dY ring prologue) and TDM staging (an LDS ring filled by
+        tensor_load_to_lds), alone and together, and the replicated two-stage
+        scratch (ws_replicas) and the LDS-staged coalesced epilogue
+        (lds_epilogue) on top of both.
+
+        H=8 / H=9 split into 2 or 3 blocks leaves a short last block; W=37
+        makes wo tile 0 start left of the image (the TDM strip lands PAD rows
+        down) and the last tile ragged. The 1x1 PAD=2 shape puts the last wo
+        tile's strip past the right edge, which needs a zero TDM extent.
+        """
+        if GPU_ARCH != "gfx1250":
+            self.skipTest(f"image_per_block is wave32-only; running on {GPU_ARCH}")
+        shapes = [
+            s for s in _WGRAD_SHAPES if s.id in ("wg_g1_c48k192", "wg_oddW37", "wg_5x5")
+        ]
+        shapes.append(
+            _Shape(
+                "wg_1x1_pad2",
+                N=1,
+                H=9,
+                W=29,
+                groups=1,
+                cpg=16,
+                kpg=32,
+                KH=1,
+                KW=1,
+                PAD=2,
+            )
+        )
+        knobs = [
+            (2, 2, dict(row_blocks=2)),
+            (4, 2, dict(rows_per_sync=3, row_blocks=3)),
+            (2, 2, dict(tdm_stages=2)),
+            (4, 2, dict(rows_per_sync=3, tdm_stages=3)),
+            (2, 2, dict(tdm_stages=2, row_blocks=2)),
+            (2, 2, dict(rows_per_sync=3, row_blocks=2, ws_replicas=4)),
+            (4, 2, dict(rows_per_sync=3, tdm_stages=3, ws_replicas=8)),
+            (2, 2, dict(rows_per_sync=3, lds_epilogue=True)),
+            (
+                4,
+                2,
+                dict(
+                    rows_per_sync=3,
+                    row_blocks=2,
+                    tdm_stages=3,
+                    ws_replicas=4,
+                    lds_epilogue=True,
+                ),
+            ),
+        ]
+        for dtype in ("fp16", "bf16"):
+            for s in shapes:
+                for wk, wc, extra in knobs:
+                    for rtc in (False, True):
+                        with self.subTest(
+                            shape=s.id, dtype=dtype, wk=wk, wc=wc, rtc=rtc, **extra
+                        ):
+                            ex = dict(extra, image_per_block=True)
+                            if ex.get("rows_per_sync") and s.KH != 3:
+                                ex["rows_per_sync"] = s.KH
+                            self._run_wgrad(
+                                s,
+                                dtype=dtype,
+                                cfg=(wk, wc, 1, 32, 1),
+                                runtime_channels=rtc,
+                                extra=ex,
+                            )
+        self._assert_ran()
+
+    def test_wgrad_small_c(self):
+        """Small-channel variant (gfx1250): dW as one GEMM over every output
+        pixel for stems whose cpg is too small for the 16-channel tiles.
+
+        The shapes cover C=3 at strides 2 and 4 (with padding and a patchify
+        filter whose taps never overlap), C=1 at stride 1, a 7x7 filter whose
+        21-column runs pad to 24 under vec_x, and odd extents so the last pixel
+        step is ragged. The knobs cover gathered and vector X loads, several
+        pixel chunks per synchronisation, register blocking, two N tiles, a
+        uniform wave index and a pixel split over scratch replicas. With
+        vec_x, the first and last images exercise the gathering edge loops.
+        """
+        if GPU_ARCH != "gfx1250":
+            self.skipTest(f"small_c is wave32-only; running on {GPU_ARCH}")
+        shapes = [
+            _Shape(
+                "sc_c3_3x3s2", N=3, H=17, W=23, groups=1, cpg=3, kpg=24, PAD=1, stride=2
+            ),
+            _Shape(
+                "sc_c3_4x4s4",
+                N=2,
+                H=16,
+                W=20,
+                groups=1,
+                cpg=3,
+                kpg=32,
+                KH=4,
+                KW=4,
+                PAD=0,
+                stride=4,
+            ),
+            _Shape(
+                "sc_c3_7x7s2",
+                N=2,
+                H=15,
+                W=19,
+                groups=1,
+                cpg=3,
+                kpg=64,
+                KH=7,
+                KW=7,
+                PAD=3,
+                stride=2,
+            ),
+            _Shape("sc_c1_3x3s1", N=2, H=11, W=9, groups=1, cpg=1, kpg=16, PAD=1),
+        ]
+        knobs = [
+            (2, 2, dict(row_blocks=5, ws_replicas=4)),
+            (1, 2, dict(wave_tiles_k=2, wave_tiles_c=2, row_blocks=3, vec_x=4)),
+            (2, 1, dict(wave_tiles_c=3, sub_steps=2, vec_x=8, ws_replicas=2)),
+            (
+                1,
+                1,
+                dict(wave_tiles_k=2, wave_tiles_c=2, sub_steps=3, uniform_wave=True),
+            ),
+            (2, 2, dict(row_blocks=2, sub_steps=2, vec_x=4, uniform_wave=True)),
+        ]
+        for dtype in ("fp16", "bf16"):
+            for s in shapes:
+                for wk, wc, extra in knobs:
+                    with self.subTest(shape=s.id, dtype=dtype, wk=wk, wc=wc, **extra):
+                        self._run_wgrad(
+                            s,
+                            dtype=dtype,
+                            cfg=(wk, wc, 1, 32, 1),
+                            extra=dict(extra, small_c=True),
+                        )
+        self._assert_ran()
 
     def test_wgrad(self):
         """Every shape on the default single-wave spread."""
@@ -2493,6 +2834,760 @@ class TestDirectConvWgradCorrectness(unittest.TestCase):
                     with self.subTest(shape=s.id, dtype=dtype, cfg=cfg):
                         self._run_wgrad(s, dtype=dtype, cfg=cfg)
         self._assert_ran()
+
+    def test_wgrad_runtime_channels(self):
+        """Runtime channel counts: a binary built on a cpg=kpg=256 probe, as the
+        AOT cache builds it, launched on other cpg/kpg and group counts --
+        ragged channel tiles, cpg != kpg and grouped problems included."""
+        for dtype in ("fp16", "bf16"):
+            for s in _WGRAD_RTC_SHAPES:
+                for cfg in _WGRAD_RTC_CONFIGS:
+                    with self.subTest(shape=s.id, dtype=dtype, cfg=cfg):
+                        self._run_wgrad(s, dtype=dtype, cfg=cfg, runtime_channels=True)
+        self._assert_ran()
+
+
+# ---------------------------------------------------------------------------
+# MFMA dgrad pipeline (transpose -> reorganize -> forward on the transposed
+# problem), baked and with runtime channels.
+#
+# A runtime-channel binary is built once per knob set on the first problem of
+# its list and launched, unchanged, on every problem: they share its K-atom and
+# M-tile counts but differ in N, H, W, groups and the exact cpg/kpg (dense,
+# grouped, partial K-atoms and M-tiles) -- what the AOT cache does.
+# ---------------------------------------------------------------------------
+
+# (label, fprop knobs, fold_k32, [(N, H, W, groups, cpg, kpg), ...])
+_MFMA_DGRAD_RTC_CASES = [
+    (
+        "plain_loop",
+        dict(block_q=32, block_groups=1, block_h=8),
+        False,
+        [(2, 14, 14, 1, 24, 24), (1, 9, 20, 3, 20, 28), (2, 11, 17, 2, 32, 20)],
+    ),
+    (
+        "wk4_preload",
+        dict(block_groups=1, block_h=8, waves_k=4),
+        False,
+        [(1, 12, 18, 1, 48, 192), (2, 7, 9, 1, 36, 180)],
+    ),
+    (
+        "wk2_k32",
+        dict(block_groups=1, block_h=16, waves_k=2),
+        True,
+        [(1, 12, 18, 1, 48, 192), (2, 9, 13, 2, 44, 192)],
+    ),
+    (
+        "wq2_rk",
+        dict(block_q=32, block_groups=1, waves_q=2, runtime_k_loop=True),
+        False,
+        [(2, 10, 21, 1, 20, 48), (2, 10, 21, 2, 20, 40), (1, 13, 34, 4, 32, 36)],
+    ),
+    (
+        "bg2_plain_loop",
+        dict(block_groups=2, block_h=8),
+        False,
+        [(2, 14, 14, 4, 16, 16), (1, 9, 9, 8, 12, 12)],
+    ),
+]
+
+
+def _launch_cfg(spec):
+    from rocke.runtime.launcher import LaunchConfig
+
+    from kernels.common.conv_direct_grouped import direct_launch_geometry
+
+    grid, block = direct_launch_geometry(spec)
+    return LaunchConfig(grid=grid, block=block, fence=True)
+
+
+def _run_mfma_dgrad_pipeline(arch, problem, fprop_spec, kernels, dtype):
+    """Run (transpose[, reorganize], fprop) on ``problem``; returns the
+    :func:`_conv_excess` of dX (at most 1.0 passes)."""
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import KernelLauncher
+
+    from kernels.common.conv_abi import conv_direct_transform_signature
+    from kernels.common.conv_direct_grouped import (
+        DirectReorganizeWeightsSpec,
+        DirectTransposeWeightsDgradSpec,
+        direct_dgrad_coalesced_workspace_bytes,
+        direct_dgrad_workspace_bytes,
+        direct_launch_geometry,
+    )
+
+    p = problem
+    rtc = fprop_spec.runtime_channels
+    coalesced = fprop_spec.waves_k > 1 or fprop_spec.runtime_k_loop
+    xform_sig = conv_direct_transform_signature(dtype, runtime_channels=rtc)
+    scalars = {"p_cpg": p.cpg, "p_kpg": p.kpg} if rtc else {}
+
+    rng = np.random.default_rng(7)
+    dy = stored_uniform(rng, (p.N, p.Ho, p.Wo, p.total_k), dtype, 0.5)
+    w = stored_uniform(rng, (p.total_k, p.KH, p.KW, p.cpg), dtype, 0.5)
+    dy_values, w_values = storage.decode(dy, dtype), storage.decode(w, dtype)
+    ref = direct_dgrad_reference(p, dy_values, w_values)
+    magnitude = direct_dgrad_reference(p, np.abs(dy_values), np.abs(w_values))
+
+    ws_t_bytes = direct_dgrad_workspace_bytes(p)
+    ws_coa_bytes = direct_dgrad_coalesced_workspace_bytes(
+        p, fold_k32=fprop_spec.fold_k32
+    )
+    dy_dev, w_dev = DeviceArray(dy, dtype), DeviceArray(w, dtype)
+    # NaN in dX (0xFFFF is a NaN in fp16 and bf16): every output must be
+    # written. Garbage in the workspaces: a correct pipeline overwrites what
+    # it reads.
+    dx_dev = DeviceArray(poisoned((p.N, p.H, p.W, p.total_c), dtype, 0xFF), dtype)
+    transposed = DeviceArray(poisoned((ws_t_bytes,), "u8"))
+    coalesced_ws = DeviceArray(poisoned((ws_coa_bytes,), "u8"))
+
+    t_art, r_art, f_art = kernels
+    t_spec = DirectTransposeWeightsDgradSpec(problem=p, runtime_channels=rtc)
+    KernelLauncher(
+        hsaco=t_art.hsaco, kernel_name=t_art.kernel_name, signature=xform_sig
+    )(
+        {
+            "A": w_dev.data_ptr(),
+            "D": transposed.data_ptr(),
+            "A_bytes": w_dev.nbytes,
+            "D_bytes": ws_t_bytes,
+            **scalars,
+        },
+        config=_launch_cfg(t_spec),
+    )
+    weights = transposed
+    if coalesced:
+        r_spec = DirectReorganizeWeightsSpec(
+            problem=p, fold_k32=fprop_spec.fold_k32, runtime_channels=rtc
+        )
+        KernelLauncher(
+            hsaco=r_art.hsaco, kernel_name=r_art.kernel_name, signature=xform_sig
+        )(
+            {
+                "A": transposed.data_ptr(),
+                "D": coalesced_ws.data_ptr(),
+                "A_bytes": ws_t_bytes,
+                "D_bytes": ws_coa_bytes,
+                **scalars,
+            },
+            config=_launch_cfg(r_spec),
+        )
+        weights = coalesced_ws
+    grid, block = direct_launch_geometry(fprop_spec)
+    launch_direct_kernel(
+        f_art,
+        fprop_spec.problem,
+        (dy_dev, weights, dx_dev),
+        grid=grid,
+        block=block,
+        dtype=dtype,
+    )
+    return _conv_excess(
+        storage.decode(dx_dev.read(), dtype), ref, magnitude, out_dtype=dtype
+    )
+
+
+def _dw_wgrad_skip_reason(arch: str | None) -> str:
+    """Why the depthwise wgrad numeric test cannot run on ``arch`` ("" when it
+    can). It runs wherever the direct-conv AOT grid caches the kernel (asked
+    of the grid, not listed here: the wave32 targets), and wherever the other
+    wgrad numeric tests run (gfx950), where it ran before."""
+    if not arch:
+        return "no ROCm GPU detected"
+    from kernels.conv.direct_aot_jobs import grid_caches_variant
+    from rocke.core.arch.target import known_arches
+
+    def runs_on(target: str) -> bool:
+        return grid_caches_variant("direct_depthwise_wgrad", target) or (
+            not _wgrad_skip_reason(target)
+        )
+
+    if runs_on(arch):
+        return ""
+    return arch_skip_reason(
+        [target for target in known_arches() if runs_on(target)],
+        f"the AOT grid caches no direct_depthwise_wgrad kernel for {arch!r}",
+    )
+
+
+_DW_WGRAD_SKIP_REASON = _dw_wgrad_skip_reason(GPU_ARCH)
+
+
+class TestDirectDepthwiseWgradGate(unittest.TestCase):
+    """CPU: the depthwise wgrad numeric test runs on every arch the cache
+    ships the kernel for (gfx1151 and gfx1201 included), not only on the
+    arches of the other wgrad tests."""
+
+    def test_runs_where_the_grid_caches_it(self):
+        for arch in ("gfx1151", "gfx1201", "gfx1250"):
+            with self.subTest(arch=arch):
+                self.assertEqual(_dw_wgrad_skip_reason(arch), "")
+
+    def test_runs_where_the_other_wgrad_tests_run(self):
+        self.assertEqual(_wgrad_skip_reason("gfx950"), "")
+        self.assertEqual(_dw_wgrad_skip_reason("gfx950"), "")
+
+    def test_skips_elsewhere_with_a_reason(self):
+        self.assertIn("caches no", _dw_wgrad_skip_reason("gfx942"))
+        self.assertEqual(_dw_wgrad_skip_reason(None), "no ROCm GPU detected")
+
+
+@unittest.skipUnless(not _DW_WGRAD_SKIP_REASON, _DW_WGRAD_SKIP_REASON or "no GPU")
+class TestDirectDepthwiseWgradCorrectness(unittest.TestCase):
+    """The depthwise VALU wgrad kernel on every arch the AOT cache ships it
+    for, not only on the arches of :class:`TestDirectConvWgradCorrectness`."""
+
+    def test_wgrad_depthwise(self):
+        """Direct depthwise wgrad: channels across the lanes, every tap in
+        fp32 registers, filter rows split over wave groups, the X window
+        carried across wo chunks and the next chunk prefetched.
+
+        The shapes cover 3x3 at strides 1 and 2, 5x5 and 7x7 filters (7 rows
+        split over 2 and 4 groups do not divide evenly), odd extents whose
+        last wo chunk and last row block are partial, and a channel count that
+        leaves the last lane chunk partly empty.
+        """
+        shapes = [
+            _Shape("dw_3x3s1", N=2, H=11, W=13, groups=72, cpg=1),
+            _Shape("dw_3x3s2", N=3, H=12, W=17, groups=128, cpg=1, stride=2),
+            _Shape(
+                "dw_5x5s2",
+                N=2,
+                H=10,
+                W=9,
+                groups=40,
+                cpg=1,
+                KH=5,
+                KW=5,
+                PAD=2,
+                stride=2,
+            ),
+            _Shape("dw_7x7s1", N=2, H=9, W=15, groups=96, cpg=1, KH=7, KW=7, PAD=3),
+        ]
+        knobs = [
+            dict(waves=4, rows_per_wave=2, wo_chunk=4, ws_replicas=4),
+            dict(chan_per_lane=4, waves=8, rows_per_wave=1, wo_chunk=8, prefetch=False),
+            dict(waves=4, rows_per_wave=3, wo_chunk=8, r_split=2, carry=False),
+            dict(chan_per_lane=4, waves=8, rows_per_wave=4, wo_chunk=4, r_split=4),
+            dict(chan_per_lane=8, waves=2, rows_per_wave=8, wo_chunk=3, ws_replicas=1),
+        ]
+        ran = 0
+        for dtype in ("fp16", "bf16"):
+            for s in shapes:
+                for extra in knobs:
+                    with self.subTest(shape=s.id, dtype=dtype, **extra):
+                        passed, reason = _run_dw_wgrad_one(GPU_ARCH, s, dtype, extra)
+                        if reason.startswith("skip"):
+                            continue
+                        ran += 1
+                        self.assertTrue(
+                            passed, f"FAIL dw wgrad {s.id} {dtype} {extra}: {reason}"
+                        )
+        self.assertGreater(ran, 0, f"no depthwise wgrad case ran on {GPU_ARCH}")
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestDirectConvMfmaDgradCorrectness(unittest.TestCase):
+    """The MFMA dgrad pipeline end to end, against conv_transpose2d."""
+
+    def _check(self, label, knobs, fold_k32, shapes, dtype, runtime_channels):
+        from rocke import compile_kernel
+
+        from kernels.common.conv_direct_grouped import (
+            DirectConvProblem,
+            DirectReorganizeWeightsSpec,
+            DirectTransposeWeightsDgradSpec,
+            build_direct_conv,
+            build_direct_reorganize_weights,
+            build_direct_transpose_weights_dgrad,
+            make_dgrad_fprop_spec,
+        )
+
+        if fold_k32 and GPU_ARCH != "gfx950":
+            skip_needing_arch(
+                ("gfx950",), reason="fold_k32 needs the 16x16x32 atom (gfx950 only)"
+            )
+
+        def fprop_spec_for(problem):
+            spec = replace(make_dgrad_fprop_spec(problem, **knobs), fold_k32=fold_k32)
+            if runtime_channels:
+                spec = replace(
+                    spec,
+                    runtime_channels=True,
+                    k_atoms=spec.problem_k_atoms(),
+                    m_tiles=spec.problem_m_tiles(),
+                )
+            return spec
+
+        def build(problem):
+            spec = fprop_spec_for(problem)
+            return (
+                compile_kernel(
+                    build_direct_transpose_weights_dgrad(
+                        DirectTransposeWeightsDgradSpec(
+                            problem=problem, runtime_channels=runtime_channels
+                        ),
+                        arch=GPU_ARCH,
+                    ),
+                    arch=GPU_ARCH,
+                ),
+                compile_kernel(
+                    build_direct_reorganize_weights(
+                        DirectReorganizeWeightsSpec(
+                            problem=problem,
+                            fold_k32=fold_k32,
+                            runtime_channels=runtime_channels,
+                        ),
+                        arch=GPU_ARCH,
+                    ),
+                    arch=GPU_ARCH,
+                ),
+                compile_kernel(build_direct_conv(spec, arch=GPU_ARCH), arch=GPU_ARCH),
+            )
+
+        kernels = None
+        for N, H, W, groups, cpg, kpg in shapes:
+            problem = DirectConvProblem(
+                N=N, H=H, W=W, groups=groups, cpg=cpg, kpg=kpg, dtype=dtype
+            )
+            spec = fprop_spec_for(problem)
+            if kernels is None or not runtime_channels:
+                kernels = build(problem)
+            with self.subTest(case=label, dtype=dtype, shape=problem.short()):
+                excess = _run_mfma_dgrad_pipeline(
+                    GPU_ARCH, problem, spec, kernels, dtype
+                )
+                self.assertLessEqual(
+                    excess, 1.0, f"{label} {problem.short()} {dtype}: error/bound"
+                )
+
+    def test_mfma_dgrad_baked(self):
+        # One baked binary per shape, on every shape of every case: grouped
+        # problems and partial K-atoms included. The coalesced cases
+        # (waves_k > 1, runtime_k_loop) run the baked reorganize pass, which
+        # must read W_T's per-group column and zero-fill out-of-range lanes.
+        for dtype in ("fp16", "bf16"):
+            for label, knobs, fold_k32, shapes in _MFMA_DGRAD_RTC_CASES:
+                self._check(label, knobs, fold_k32, shapes, dtype, False)
+
+    def test_mfma_dgrad_runtime_channels(self):
+        for dtype in ("fp16", "bf16"):
+            for label, knobs, fold_k32, shapes in _MFMA_DGRAD_RTC_CASES:
+                self._check(label, knobs, fold_k32, shapes, dtype, True)
+
+
+# ---------------------------------------------------------------------------
+# The AOT sweep's direct wgrad kernels: conv_direct_wgrad_tiled (fp32 atomics),
+# conv_direct_dw_wgrad (depthwise, partial slots) and conv_direct_wgrad_gather
+# (dense small C, partial slots).
+# ---------------------------------------------------------------------------
+#
+# Each case is built the way the kernel cache builds it -- on the probe problem
+# of its capability row -- and launched on the problem listed here, so every
+# extent the binary takes as a kernarg (and the host/kernel agreement on the
+# partition and split counts) is exercised. The partial-slot kernels run the
+# fold after the pass, as the sweep's two-step plan does.
+
+# (id, variant, DirectConvProblem fields, knobs)
+_AOT_WGRAD_CASES = [
+    (
+        "tiled_c64",
+        "direct_wgrad_tiled",
+        dict(N=2, H=16, W=32, groups=1, cpg=64, kpg=64),
+        dict(rows_per_seg=30),
+    ),
+    # Valid padding, a partial wave tile in K and C, grouped.
+    (
+        "tiled_g2_pad0",
+        "direct_wgrad_tiled",
+        dict(N=2, H=13, W=37, groups=2, cpg=48, kpg=40, PAD=0),
+        dict(wave_k16=1, wave_c16=1, waves_k=2, waves_c=2, rows_per_seg=12),
+    ),
+    # Four images packed into one 32-column strip of a narrow map.
+    (
+        "tiled_unfold4",
+        "direct_wgrad_tiled",
+        dict(N=6, H=15, W=8, groups=1, cpg=32, kpg=32),
+        dict(waves_k=1, waves_c=1, rows_per_seg=15, unfold_n=4),
+    ),
+    # Two wave groups, the second half a row behind (pingpong); segment counts
+    # that leave the second group a dummy segment.
+    (
+        "tiled_qg2_pp",
+        "direct_wgrad_tiled",
+        dict(N=3, H=9, W=40, groups=1, cpg=32, kpg=64),
+        dict(
+            wave_k16=1,
+            waves_k=2,
+            rows_per_seg=12,
+            prefetch=3,
+            q_groups=2,
+            pingpong=True,
+            target_blocks=8,
+        ),
+    ),
+    # Ping-pong on one wave group (the two halves of the block's waves): a
+    # short last segment.
+    (
+        "tiled_pp_halves",
+        "direct_wgrad_tiled",
+        dict(N=2, H=13, W=40, groups=1, cpg=64, kpg=128),
+        dict(pingpong=True, rows_per_seg=12),
+    ),
+    # Packed images under a deeper prefetch.
+    (
+        "tiled_pp_halves_pf4_unfold4",
+        "direct_wgrad_tiled",
+        dict(N=5, H=12, W=8, groups=1, cpg=64, kpg=64),
+        dict(
+            pingpong=True,
+            waves_k=2,
+            waves_c=4,
+            wave_c16=1,
+            prefetch=4,
+            row_unroll=6,
+            rows_per_seg=6,
+            unfold_n=4,
+        ),
+    ),
+    # Two blocks walking several segments: the per-segment stagger and
+    # realignment of the two halves.
+    (
+        "tiled_pp_halves_tb2",
+        "direct_wgrad_tiled",
+        dict(N=2, H=20, W=40, groups=1, cpg=64, kpg=64),
+        dict(
+            pingpong=True,
+            waves_k=2,
+            wave_c16=1,
+            row_unroll=4,
+            rows_per_seg=8,
+            target_blocks=2,
+        ),
+    ),
+    # Auto launch (whole strips) on one wave group.
+    (
+        "tiled_pp_halves_auto",
+        "direct_wgrad_tiled",
+        dict(N=2, H=13, W=40, groups=1, cpg=64, kpg=128),
+        dict(pingpong=True, rows_per_seg=0, target_blocks=64),
+    ),
+    # Auto launch (whole strips): a row count the unroll does not divide.
+    (
+        "tiled_auto_ru4",
+        "direct_wgrad_tiled",
+        dict(N=2, H=19, W=40, groups=1, cpg=64, kpg=64),
+        dict(waves_k=2, wave_c16=1, prefetch=3, row_unroll=4, rows_per_seg=0),
+    ),
+    # Auto launch with one row, below the row unroll: the tail rows of the
+    # only row-loop trip are masked.
+    (
+        "tiled_auto_h1_ru4",
+        "direct_wgrad_tiled",
+        dict(N=2, H=1, W=40, groups=1, cpg=64, kpg=64),
+        dict(waves_k=2, wave_c16=1, prefetch=3, row_unroll=4, rows_per_seg=0),
+    ),
+    # Auto launch with fewer blocks than strips: 8 segments (2 image groups,
+    # the second one partial, x 4 strips) over 3 blocks, so each block
+    # accumulates 2 or 3 segments.
+    (
+        "tiled_auto_unfold4_tb3",
+        "direct_wgrad_tiled",
+        dict(N=5, H=11, W=32, groups=1, cpg=32, kpg=32),
+        dict(waves_k=1, waves_c=1, rows_per_seg=0, unfold_n=4, target_blocks=3),
+    ),
+    (
+        "dw_c64",
+        "direct_wgrad_dw",
+        dict(N=2, H=17, W=33, groups=64, cpg=1, kpg=1),
+        dict(lanes_c=8, lanes_w=8, prefetch=2, rows_per_seg=16, target_blocks=1024),
+    ),
+    # Stride 2 and a channel count that leaves a partial channel tile.
+    (
+        "dw_c40_s2",
+        "direct_wgrad_dw",
+        dict(N=2, H=20, W=24, groups=40, cpg=1, kpg=1, stride=2),
+        dict(lanes_c=8, lanes_w=16, prefetch=1, rows_per_seg=16, target_blocks=2048),
+    ),
+    # The stem: C = 3, 7x7, stride 2.
+    (
+        "dw_cols_c3_7x7_s2",
+        "direct_wgrad_dw_cols",
+        dict(N=2, H=20, W=64, groups=3, cpg=1, kpg=1, KH=7, KW=7, PAD=3, stride=2),
+        dict(channels=3, strip=8, threads=128, target_blocks=2048),
+    ),
+    # Valid padding (the capability rows the probe width makes buildable).
+    (
+        "dw_cols_c4_pad0",
+        "direct_wgrad_dw_cols",
+        dict(N=2, H=12, W=34, groups=4, cpg=1, kpg=1, PAD=0),
+        dict(channels=4, strip=16, threads=256, target_blocks=4096),
+    ),
+    # Gathered X operand (S * C = 6).
+    (
+        "gather_c3_s2",
+        "direct_wgrad_gather",
+        dict(N=2, H=24, W=64, groups=1, cpg=3, kpg=24, stride=2),
+        dict(wave_k16=2, waves_k=1, prefetch=2, rows_per_seg=8, target_blocks=256),
+    ),
+    # Transpose-read X operand.
+    (
+        "gather_c24_s2",
+        "direct_wgrad_gather",
+        dict(N=2, H=30, W=40, groups=1, cpg=24, kpg=96, stride=2),
+        dict(wave_k16=1, waves_k=6, prefetch=2, rows_per_seg=8, target_blocks=256),
+    ),
+    # Stride 1 with a K that leaves a partial k tile.
+    (
+        "gather_c4_s1",
+        "direct_wgrad_gather",
+        dict(N=1, H=16, W=32, groups=1, cpg=4, kpg=40, stride=1),
+        dict(wave_k16=2, waves_k=1, prefetch=1, rows_per_seg=16, target_blocks=1024),
+    ),
+    # Valid padding, three k-waves of one atom each over two k tiles.
+    (
+        "gather_c8_pad0_w1x3",
+        "direct_wgrad_gather",
+        dict(N=2, H=20, W=32, groups=1, cpg=8, kpg=96, PAD=0, stride=1),
+        dict(wave_k16=1, waves_k=3, prefetch=2, rows_per_seg=8, target_blocks=256),
+    ),
+    # Valid padding at stride 2, three k-waves of two atoms, a partial k tile.
+    (
+        "gather_c3_pad0_w2x3_s2",
+        "direct_wgrad_gather",
+        dict(N=2, H=21, W=64, groups=1, cpg=3, kpg=104, PAD=0, stride=2),
+        dict(wave_k16=2, waves_k=3, prefetch=1, rows_per_seg=16, target_blocks=1024),
+    ),
+    # The cases above give every block one segment. Two blocks walking several
+    # segments each (ten, two): accumulation across segments and ring reuse
+    # after the end-of-segment barrier.
+    (
+        "dw_c64_tb2",
+        "direct_wgrad_dw",
+        dict(N=2, H=40, W=40, groups=64, cpg=1, kpg=1),
+        dict(lanes_c=8, lanes_w=8, prefetch=2, rows_per_seg=16, target_blocks=2),
+    ),
+    (
+        "gather_c3_s2_tb2",
+        "direct_wgrad_gather",
+        dict(N=2, H=24, W=64, groups=1, cpg=3, kpg=24, stride=2),
+        dict(wave_k16=2, waves_k=1, prefetch=2, rows_per_seg=8, target_blocks=2),
+    ),
+    # 128 partitions: the fold loops over its 64-partition stride twice.
+    (
+        "dw_c64_parts128",
+        "direct_wgrad_dw",
+        dict(N=4, H=64, W=64, groups=64, cpg=1, kpg=1),
+        dict(lanes_c=8, lanes_w=8, prefetch=2, rows_per_seg=16, target_blocks=1024),
+    ),
+    # KW * C = 72 outputs over 64 threads (a second epilogue pass), one block
+    # per filter row walking two units.
+    (
+        "dw_cols_c8_9x9_t64",
+        "direct_wgrad_dw_cols",
+        dict(N=2, H=16, W=32, groups=8, cpg=1, kpg=1, KH=9, KW=9, PAD=4),
+        dict(channels=8, strip=8, threads=64, target_blocks=9),
+    ),
+    # Depthwise 4x4x4 MFMA, 7x7 in row chunks, a partial channel tile.
+    (
+        "dw_mfma_7x7_chunks",
+        "direct_wgrad_dw_mfma",
+        dict(N=2, H=17, W=23, groups=72, cpg=1, kpg=1, KH=7, KW=7, PAD=3),
+        dict(q_tiles=4, rows_per_chunk=7, prefetch=2, target_blocks=1024, unfold_n=1),
+    ),
+    # Whole images per unit (the PAD-row prologue), one staging buffer.
+    (
+        "dw_mfma_7x7_whole",
+        "direct_wgrad_dw_mfma",
+        dict(N=3, H=9, W=30, groups=64, cpg=1, kpg=1, KH=7, KW=7, PAD=3),
+        dict(q_tiles=8, rows_per_chunk=14, prefetch=1, target_blocks=1024, unfold_n=1),
+    ),
+    # Three 7x7 images packed in one tile, a batch that leaves one short.
+    (
+        "dw_mfma_unfold3",
+        "direct_wgrad_dw_mfma",
+        dict(N=5, H=7, W=7, groups=128, cpg=1, kpg=1, KH=7, KW=7, PAD=3),
+        dict(q_tiles=8, rows_per_chunk=14, prefetch=2, target_blocks=1024, unfold_n=3),
+    ),
+    # 3x3 valid padding: no preshift, both prologue bodies differ.
+    (
+        "dw_mfma_3x3_pad0",
+        "direct_wgrad_dw_mfma",
+        dict(N=2, H=12, W=18, groups=64, cpg=1, kpg=1, PAD=0),
+        dict(q_tiles=4, rows_per_chunk=7, prefetch=2, target_blocks=2048, unfold_n=1),
+    ),
+    # Grouped 4x4x4 MFMA, 4 channels per group.
+    (
+        "grouped_mfma_c4",
+        "direct_wgrad_grouped_mfma",
+        dict(N=2, H=13, W=21, groups=32, cpg=4, kpg=4),
+        dict(waves_q=4, wave_q4=2, rows_per_chunk=28, prefetch=2, target_blocks=1024),
+    ),
+    # 8 channels per group, a partial channel tile.
+    (
+        "grouped_mfma_c8",
+        "direct_wgrad_grouped_mfma",
+        dict(N=2, H=13, W=21, groups=9, cpg=8, kpg=8),
+        dict(waves_q=2, wave_q4=1, rows_per_chunk=28, prefetch=3, target_blocks=1024),
+    ),
+]
+
+
+def _run_aot_wgrad_one(
+    arch: str, variant: str, problem, knobs: dict, integer: bool = False
+) -> float:
+    """Build ``variant`` on its cache probe, launch it on ``problem``, return
+    the :func:`_conv_excess` of dW (at most 1.0 passes).
+
+    With ``integer`` the inputs are small integers, so every partial sum is
+    exact in fp32 whatever the atomic order and a correct kernel returns 0.
+    """
+    from rocke import compile_kernel
+    from rocke.runtime.device_array import DeviceArray
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    from kernels.common.conv_direct_dw_wgrad import (
+        DW_WGRAD_FOLD_ARGS,
+        dw_wgrad_fold_signature,
+    )
+    from kernels.conv.direct_aot_jobs import DirectCaps, probe_problem
+    from kernels.conv.direct_variants import (
+        DIRECT_WGRAD_FOLD,
+        DIRECT_WGRAD_FOLDED,
+        direct_wgrad_fold_knobs,
+        make_direct_spec,
+        select_direct_kernel_builder,
+        validate_direct_spec,
+    )
+
+    p = problem
+    folded = variant in DIRECT_WGRAD_FOLDED
+    if variant == "direct_wgrad_tiled":
+        caps = DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=0, kpg=0)
+    elif variant == "direct_wgrad_gather":
+        caps = DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=p.cpg, kpg=0)
+    elif variant == "direct_wgrad_grouped_mfma":
+        caps = DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=p.cpg, kpg=p.kpg)
+    else:
+        caps = DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
+    probe = probe_problem(caps, p.dtype, variant, knobs)
+    build_spec = make_direct_spec(variant, probe, knobs)
+    spec = make_direct_spec(variant, p, knobs)
+    for s, what in ((build_spec, "probe"), (spec, "problem")):
+        ok, why = validate_direct_spec(variant, s, arch)
+        assert ok, f"{variant} rejects its {what}: {why}"
+    assert build_spec.kernel_name() == spec.kernel_name()
+    art = compile_kernel(
+        select_direct_kernel_builder(variant, build_spec, arch), arch=arch
+    )
+
+    rng = np.random.default_rng(7)
+    total_c, total_k = p.groups * p.cpg, p.groups * p.kpg
+    if folded and p.cpg == 1 and p.kpg == 1:
+        total_k = total_c = p.groups  # depthwise
+    x_shape, dy_shape = (p.N, p.H, p.W, total_c), (p.N, p.Ho, p.Wo, total_k)
+    if integer:
+        x = storage.encode(rng.integers(-2, 3, x_shape), p.dtype)
+        dy = storage.encode(rng.integers(-2, 3, dy_shape), p.dtype)
+    else:
+        x = stored_uniform(rng, x_shape, p.dtype, 0.5)
+        dy = stored_uniform(rng, dy_shape, p.dtype, 0.5)
+    x_values, dy_values = storage.decode(x, p.dtype), storage.decode(dy, p.dtype)
+    ref = direct_wgrad_reference(p, x_values, dy_values)  # [K, KH, KW, cpg]
+    magnitude = direct_wgrad_reference(p, np.abs(x_values), np.abs(dy_values))
+
+    # The atomic kernel adds into a zeroed dW; the fold writes dW whole,
+    # so poison it to catch an element the fold misses.
+    dw = DeviceArray(
+        poisoned(ref.shape, "fp32", 0xFF) if folded else np.zeros(ref.shape, np.float32)
+    )
+    out = DeviceArray(np.zeros(spec.workspace_bytes(), np.uint8)) if folded else dw
+    grid, block = spec.launch_geometry()
+    launch_direct_kernel(
+        art,
+        p,
+        (DeviceArray(dy, p.dtype), DeviceArray(x, p.dtype), out),
+        grid=grid,
+        block=block,
+        direction="wgrad",
+    )
+    if folded:
+        fold_knobs = direct_wgrad_fold_knobs(variant, p.KH, p.KW, p.cpg)
+        fold_spec = make_direct_spec(DIRECT_WGRAD_FOLD, p, fold_knobs)
+        fold_art = compile_kernel(
+            select_direct_kernel_builder(DIRECT_WGRAD_FOLD, fold_spec, arch),
+            arch=arch,
+        )
+        channels = spec.fold_channels() if hasattr(spec, "fold_channels") else p.groups
+        fgrid, fblock = fold_spec.launch_geometry(channels)
+        fold = KernelLauncher(
+            hsaco=fold_art.hsaco,
+            kernel_name=fold_art.kernel_name,
+            signature=dw_wgrad_fold_signature(fold_spec),
+        )
+        fvalues = {
+            "A": out.data_ptr(),
+            "D": dw.data_ptr(),
+            "A_bytes": out.nbytes,
+            "D_bytes": dw.nbytes,
+            **dict(zip(DW_WGRAD_FOLD_ARGS, (spec.n_partitions(), channels))),
+        }
+        fold(fvalues, config=LaunchConfig(grid=fgrid, block=fblock, fence=True))
+
+    return _conv_excess(
+        dw.read(),
+        ref,
+        magnitude,
+        out_dtype="fp32",
+        partial_roundings=_WGRAD_ATOMIC_ROUNDINGS,
+    )
+
+
+# The cases below are the gfx950 (wave64 MFMA) AOT wgrad kernels; the gfx1250
+# kernels have their own cases in TestDirectConvWgradCorrectness.
+_AOT_WGRAD_SKIP_REASON = _WGRAD_SKIP_REASON or (
+    "" if GPU_ARCH == "gfx950" else f"gfx950 AOT wgrad kernels, got {GPU_ARCH!r}"
+)
+
+
+@unittest.skipUnless(not _AOT_WGRAD_SKIP_REASON, _AOT_WGRAD_SKIP_REASON or "no GPU")
+class TestDirectWgradAotKernelsCorrectness(unittest.TestCase):
+    """The tiled, depthwise and gather direct wgrad kernels of the AOT sweep."""
+
+    def _check(self, dtype: str) -> None:
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+
+        for case_id, variant, shape, knobs in _AOT_WGRAD_CASES:
+            problem = DirectConvProblem(dtype=dtype, **shape)
+            with self.subTest(case=case_id, dtype=dtype):
+                excess = _run_aot_wgrad_one(GPU_ARCH, variant, problem, knobs)
+                print(f"  {case_id:24s} {dtype}  error/bound={excess:.2e}", flush=True)
+                self.assertLessEqual(
+                    excess, 1.0, f"{case_id} {problem.short()} {dtype}: error/bound"
+                )
+
+    def test_aot_wgrad_fp16(self):
+        self._check("fp16")
+
+    def test_aot_wgrad_bf16(self):
+        self._check("bf16")
+
+    def test_pingpong_is_exact_on_integer_data(self):
+        """A ping-pong group that reads a row buffer before its DMA lands, or
+        after the other group refills it, changes some partial sum; on integer
+        data the result is exact, so any such race shows up as a nonzero error."""
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+
+        for case_id, variant, shape, knobs in _AOT_WGRAD_CASES:
+            if not knobs.get("pingpong"):
+                continue
+            for dtype in ("bf16", "fp16"):
+                problem = DirectConvProblem(dtype=dtype, **shape)
+                with self.subTest(case=case_id, dtype=dtype):
+                    err = _run_aot_wgrad_one(
+                        GPU_ARCH, variant, problem, knobs, integer=True
+                    )
+                    self.assertEqual(err, 0.0, f"{case_id} {problem.short()} {dtype}")
 
 
 if __name__ == "__main__":

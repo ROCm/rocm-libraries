@@ -1,0 +1,127 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+name: "Component CI: hipBLASLt Logic Corpus"
+
+# Why this lane exists
+#
+# The hipBLASLt logic corpus (projects/hipblaslt/library/.../Tensile/Logic) is
+# tuning data, so a pull request can change it without touching tensilelite/,
+# and no TensileLite lane runs. Two things check that data, and both run here
+# whenever it changes:
+#
+# - TensileLogic --check-all with --strict-known-bugs, through
+#   scripts/run_tensile_logic_check.py. The build-wired call is scoped to the
+#   build's architectures, so logic for an architecture that no pull-request
+#   build targets is otherwise checked by nothing before merge, and it cannot
+#   be strict without failing local builds over someone else's stale entry.
+#   Here it covers the architectures whose logic the change touched, or the
+#   whole corpus when a validator, the code it decides with, or the
+#   known-bugs list changed, or on a manual or daily run. The whole corpus
+#   takes about 35 minutes on this runner, and the job about 45 with setup.
+# - The daily run checks the whole corpus on develop. It catches a change to
+#   code that --check-all depends on further down than the trigger list in
+#   component_ci.py names, within a day rather than before merge.
+# - The few TensileLite unit tests that still read the corpus, selected by
+#   their @needs_logic_corpus marker, with the corpus required so a skip
+#   cannot pass for green. SolutionUID uniqueness is one of them.
+#
+# CPU only. It rolls up to the required Component CI Summary.
+
+on:
+  workflow_call:
+    inputs:
+      diff_base:
+        description: >-
+          The commit Configure CI diffed HEAD against (component_ci.py's
+          diff_base). Empty checks the whole corpus.
+        type: string
+        default: ""
+  schedule:
+    - cron: "30 8 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
+    runs-on: ubuntu-24.04
+    # Leaves room over a whole-corpus run for runner variance and corpus growth.
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: projects/hipblaslt/tensilelite
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          # Enough for a pull request, whose diff base is HEAD^. A push's base
+          # can be older and is fetched below.
+          fetch-depth: 2
+          # The corpus under test, TensileLite itself, the check wrapper in
+          # scripts/, and what the rocisa build reads outside tensilelite/ (the
+          # root CMake modules, origami and stinkytofu). Parent-directory files
+          # such as tox.ini are included with them. .github/scripts lists the
+          # changed files.
+          sparse-checkout: |
+            .github/actions
+            .github/scripts
+            cmake
+            projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic
+            projects/hipblaslt/scripts
+            projects/hipblaslt/tensilelite
+            shared/origami
+            shared/stinkytofu
+          sparse-checkout-cone-mode: true
+
+      # setup-rocm-linux pip-installs into whatever python3 is first on PATH,
+      # so this has to come first.
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+
+      # setup-rocm-linux installs into /opt/rocm, which a hosted runner's user
+      # cannot create.
+      - name: Prepare /opt/rocm
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/rocm
+
+      - name: Setup ROCm
+        uses: ./.github/actions/setup-rocm-linux
+        with:
+          amdgpu_family: gfx94X-dcgpu
+
+      - name: Install tox
+        run: python -m pip install tox
+
+      # The same diff that selected this lane. With no base (a manual run, a
+      # new branch, a force push) the list stays unset, which checks the whole
+      # corpus.
+      - name: List changed files
+        if: inputs.diff_base != ''
+        env:
+          DIFF_BASE: ${{ inputs.diff_base }}
+        # component_ci.py writes no list when it cannot fetch the base.
+        run: |
+          python "${GITHUB_WORKSPACE}/.github/scripts/component_ci.py" \
+            --diff-base="${DIFF_BASE}" --changed-files="${RUNNER_TEMP}/changed_files.txt"
+          if [ -f "${RUNNER_TEMP}/changed_files.txt" ]; then
+            echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
+          fi
+
+      # PATH must include the ROCm toolchain: TensileLogic and the rocisa
+      # build both look up amdclang++ there.
+      - name: Run logic corpus checks
+        env:
+          CXX: ${{ env.ROCM_PATH }}/lib/llvm/bin/amdclang++
+          CC: ${{ env.ROCM_PATH }}/lib/llvm/bin/amdclang
+          CMAKE_PREFIX_PATH: ${{ env.ROCM_PATH }}
+          TENSILE_LOGIC_JOBS: "4"
+        run: |
+          export PATH="${ROCM_PATH}/bin:${ROCM_PATH}/lib/llvm/bin:${PATH}"
+          python -m tox -e logic-corpus

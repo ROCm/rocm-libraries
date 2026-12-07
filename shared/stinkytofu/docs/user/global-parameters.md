@@ -1,6 +1,6 @@
 # StinkyTofu Configuration via GlobalParameters
 
-Control StinkyTofu behavior through Tensile's `GlobalParameters` system -- either via `--global-parameters` on the CLI or in the YAML configuration file.
+Control StinkyTofu behavior through TensileLite's `GlobalParameters` system -- either via `--global-parameters` on the CLI or in the YAML configuration file.
 
 ## Quick Reference
 
@@ -14,6 +14,7 @@ Control StinkyTofu behavior through Tensile's `GlobalParameters` system -- eithe
 | `StinkyTofuVerifyEach` | `0`, `1` | `0` | Verify StinkyTofu ASM IR after every pass |
 | `StinkyTofuEnableRemarks` | `0`, `1` | `0` | Emit optimization remarks to stderr |
 | `StinkyTofuTimePasses` | `0`, `1` | `0` | Report per-pass wall time to stderr |
+| `StinkyTofuModuleOptions` | a dict of module options | `{}` | Set any `ModuleOptions` field, such as `VgprMsbUnusedSlotsDontCare` |
 
 ---
 
@@ -139,6 +140,36 @@ A pass that only appears as an adaptor name (e.g. `InsertVgprMsbPass`, wrapped b
 
 ---
 
+## `StinkyTofuModuleOptions`
+
+A dict merged into the module options KernelWriter passes to StinkyTofu, applied last, so it sets any `ModuleOptions` field (`bindings/python/Module.hpp`) whether or not it has a parameter of its own.
+
+### `VgprMsbUnusedSlotsDontCare`
+
+On gfx1250, `InsertVgprMsbPass` emits an `s_set_vgpr_msb` before an instruction whose operands need another VGPR bank word. Comparing the whole word, it would write 0 into the slots an instruction does not use, so a `ds_load`, which uses only src0 and dst, would switch away from a WMMA's word even when the slots it reads already hold its banks. With `VgprMsbUnusedSlotsDontCare` on, which is the default, the slots an instruction does not use are don't-care:
+
+- An instruction needs a setter only when a slot it uses holds another bank.
+- When it does, and nothing since the last setter has read the slots that must change, that setter is rewritten to give them the new banks instead of a second setter following it. An `s_set_vgpr_msb` that was in the input is never rewritten.
+- A new setter keeps the slots it does not set. With no word known, at the start of a block, after a label and after a call, they are written as 0, as before.
+
+The setters then split each block into the longest stretches whose instructions agree on every slot they use, which is as few as that order of instructions allows. So for the same instructions in the same order, it never emits more setters than comparing whole words does.
+
+- An instruction with an operand whose field selects no slot (the WMMA scale operands) still depends on the whole word.
+- The scheduler's bank tiebreak and the register allocator's `msb[...]` prediction follow the same rule: a rewritten setter costs nothing. The bank planner (`quadrant=plan`) still prices by the whole word, and so does `EpilogueStoreSinkPass` where it stops an epilogue store before a change of bank word. So it can stop a store where no setter is emitted, and let a store cross a setter emitted between two instructions whose whole words agree.
+
+It is on by default. To give every instruction its whole word, turn it off:
+
+```yaml
+GlobalParameters:
+  StinkyTofuModuleOptions: {VgprMsbUnusedSlotsDontCare: False}
+```
+
+or on the command line, `'StinkyTofuModuleOptions={"VgprMsbUnusedSlotsDontCare": False}'`. It can also be set for one kernel through `StinkyTofuParameters`. `stinkytofu-opt --no-vgpr-msb-unused-slots-dont-care` is the same switch.
+
+Whether the hardware ignores every slot an instruction does not use has not been confirmed for every format. A kernel that fails validation with it on is worth rebuilding with it off.
+
+---
+
 ## Usage
 
 ### Via CLI
@@ -168,4 +199,4 @@ GlobalParameters:
 
 ## Scope
 
-These parameters apply to the **Tensile/KernelWriter integration path**. For `stinkytofu-opt`, use the equivalent CLI flags (e.g. `--remarks`). See [stinkytofu-opt README](../../tools/stinkytofu-opt/README.md).
+These parameters apply to the **TensileLite/KernelWriter integration path**. For `stinkytofu-opt`, use the equivalent CLI flags (e.g. `--remarks`). See [stinkytofu-opt README](../../tools/stinkytofu-opt/README.md).

@@ -17,6 +17,8 @@
 #include <hipdnn_flatbuffers_sdk/utilities/json/ConvolutionFwdAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/ConvolutionWrwAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/CustomOpAttributes.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/GdnAttributes.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/KdaAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/LayernormAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/LayernormBackwardAttributes.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/json/MatmulAttributes.hpp>
@@ -61,6 +63,8 @@ NLOHMANN_JSON_SERIALIZE_ENUM(
      {NodeAttributes::ResampleBwdAttributes, "ResampleBwdAttributes"},
      {NodeAttributes::MoeGroupedMatmulAttributes, "MoeGroupedMatmulAttributes"},
      {NodeAttributes::MoeGroupedMatmulBwdAttributes, "MoeGroupedMatmulBwdAttributes"},
+     {NodeAttributes::GdnAttributes, "GdnAttributes"},
+     {NodeAttributes::KdaAttributes, "KdaAttributes"},
      {NodeAttributes::NONE, ""}})
 
 NLOHMANN_JSON_SERIALIZE_ENUM(ConvMode,
@@ -71,7 +75,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(ConvMode,
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline void to_json(nlohmann::json& nodeJson, const data_objects::Node& node)
 {
-    auto type = node.attributes_type();
+    const auto type = node.attributes_type();
 
     switch(type)
     {
@@ -144,6 +148,12 @@ inline void to_json(nlohmann::json& nodeJson, const data_objects::Node& node)
     case data_objects::NodeAttributes::MoeGroupedMatmulBwdAttributes:
         nodeJson = *node.attributes_as_MoeGroupedMatmulBwdAttributes();
         break;
+    case data_objects::NodeAttributes::GdnAttributes:
+        nodeJson = *node.attributes_as_GdnAttributes();
+        break;
+    case data_objects::NodeAttributes::KdaAttributes:
+        nodeJson = *node.attributes_as_KdaAttributes();
+        break;
     default:
         throw std::runtime_error(
             "hipdnn_flatbuffers_sdk::data_objects::to_json(Node): Unsupported NodeAttributes type: "
@@ -187,8 +197,8 @@ inline auto to<data_objects::Node>(flatbuffers::FlatBufferBuilder& builder,
                                    const nlohmann::json& entry)
 {
     auto type = entry.at("type").get<data_objects::NodeAttributes>();
-    auto name = entry.at("name").get<std::string>();
-    auto computeDataType = entry.at("compute_data_type").get<data_objects::DataType>();
+    const auto name = entry.at("name").get<std::string>();
+    const auto computeDataType = entry.at("compute_data_type").get<data_objects::DataType>();
 
     const flatbuffers::Offset<void> node = [&]() {
         switch(type)
@@ -240,6 +250,10 @@ inline auto to<data_objects::Node>(flatbuffers::FlatBufferBuilder& builder,
             return to<data_objects::MoeGroupedMatmulAttributes>(builder, entry).Union();
         case data_objects::NodeAttributes::MoeGroupedMatmulBwdAttributes:
             return to<data_objects::MoeGroupedMatmulBwdAttributes>(builder, entry).Union();
+        case data_objects::NodeAttributes::GdnAttributes:
+            return to<data_objects::GdnAttributes>(builder, entry).Union();
+        case data_objects::NodeAttributes::KdaAttributes:
+            return to<data_objects::KdaAttributes>(builder, entry).Union();
         default:
             throw std::runtime_error("hipdnn_flatbuffers_sdk::json::to<data_objects::Node>(): "
                                      "Unsupported NodeAttributes type: "
@@ -257,10 +271,10 @@ inline auto to<data_objects::Graph>(flatbuffers::FlatBufferBuilder& builder,
     using namespace data_objects;
     using namespace flatbuffers;
 
-    auto name = entry.at("name").get<std::string>();
-    auto computeType = entry.at("compute_data_type").get<data_objects::DataType>();
-    auto ioType = entry.at("io_data_type").get<data_objects::DataType>();
-    auto intermediateType = entry.at("intermediate_data_type").get<data_objects::DataType>();
+    const auto name = entry.at("name").get<std::string>();
+    const auto computeType = entry.at("compute_data_type").get<data_objects::DataType>();
+    const auto ioType = entry.at("io_data_type").get<data_objects::DataType>();
+    const auto intermediateType = entry.at("intermediate_data_type").get<data_objects::DataType>();
 
     flatbuffers::Optional<int64_t> preferredEngineId = flatbuffers::nullopt;
     if(entry.contains("preferred_engine_id"))
@@ -291,8 +305,8 @@ inline auto to<data_objects::Graph>(flatbuffers::FlatBufferBuilder& builder,
         minRequiredEngineApiVersion = &parsedMinRequiredEngineApiVersion;
     }
 
-    auto nodes = toVector<Node>(builder, entry.at("nodes"));
-    auto tensors = toVector<TensorAttributes>(builder, entry.at("tensors"));
+    const auto nodes = toVector<Node>(builder, entry.at("nodes"));
+    const auto tensors = toVector<TensorAttributes>(builder, entry.at("tensors"));
     return data_objects::CreateGraphDirect(builder,
                                            name.c_str(),
                                            computeType,
