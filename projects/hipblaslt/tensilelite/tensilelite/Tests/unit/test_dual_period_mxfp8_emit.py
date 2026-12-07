@@ -1605,3 +1605,25 @@ def test_a_partial_local_read_wait_on_the_way_in_fails_the_build(monkeypatch):
     # Kernel generation reports a failed body as a failed kernel.
     assert _codegen_kernel().err != 0
     assert len(raised) == 1 and "partial local-read wait (lgkmcnt 2)" in raised[0]
+
+
+def test_exit_paths_through_the_fused_arms_are_checked(monkeypatch):
+    """Building a fused-store kernel checks the exits through its fused arms
+    like the plain ones: each MFMA's operand reads have retired, the store
+    section's MFMAs included."""
+    from tensilelite.Components.Subtile import ScheduleChecks
+    real = ScheduleChecks.checkLocalReadsRetireBeforeMfmas
+    seen = []
+
+    def spy(bodies):
+        seen.append(([name for name, _module in bodies], real(bodies)))
+        return seen[-1][1]
+
+    monkeypatch.setattr(ScheduleChecks, "checkLocalReadsRetireBeforeMfmas", spy)
+    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2), extra={"StreamK": 3})
+    assert res.err == 0
+    tails = {tuple(names[-3:]): count for names, count in seen}
+    assert tails[("NGLL_C0_INIT", "NLL_C0_FUSED", "NLL_C0_FUSED")] == tails[
+        ("MAINLOOP_C0", "NGLL_C0", "NLL_C0")]
+    assert tails[("NGLL_C1_INIT", "NLL_C1_FUSED", "NLL_C1_FUSED")] == tails[
+        ("MAINLOOP_C1", "NGLL_C1", "NLL_C1")]

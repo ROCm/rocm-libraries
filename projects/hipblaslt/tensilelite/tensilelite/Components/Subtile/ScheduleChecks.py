@@ -7,8 +7,9 @@ from rocisa.code import Label, TextBlock
 from rocisa.instruction import LocalReadInstruction, SNop
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore,
-    _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt, _issuedCounts, _lgkmCount,
-    _mayIncrementLgkm, _registerIndex, _vmCount,
+    _instructionRegisterSpans, _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt,
+    _issuedCounts, _lgkmCount, _mayIncrementLgkm, _registerIndex, _registerSpan, _spansOverlap,
+    _vmCount,
 )
 
 _SCALE_SRDS = ("SrdMXSA", "SrdMXSB")
@@ -344,3 +345,46 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
                     + ("issues after it" if load > at else
                        "fills before an s_waitcnt retires it and an s_barrier"))
     return checked
+
+
+def checkLocalReadsRetireBeforeMfmas(bodies):
+    """Raise unless every MFMA runs after the local reads of its operands
+    have retired.
+
+    bodies are (name, module) in run order; reads left in flight by one
+    body are still in flight in the next. LDS ops return in order, so a
+    wait with lgkmcnt(N) retires all but the last N issued; while a scalar
+    load is in flight it may return out of order and only lgkmcnt(0)
+    retires anything. An MFMA that reads a register a ds_read still in
+    flight writes would take whatever the register held.
+
+    Returns the number of MFMAs checked.
+    """
+    inFlight, scalar, checked = [], False, 0
+    for name, body in bodies:
+        for _c, inst in _bodyLeaves(body):
+            if _isComment(inst):
+                continue
+            if _isWaitCnt(inst):
+                count = _lgkmCount(inst)
+                if count == 0:
+                    inFlight, scalar = [], False
+                elif count is not None and not scalar and count <= _MAX_LGKM_WAIT:
+                    inFlight = inFlight[-count:]
+            elif _isMfma(inst):
+                checked += 1
+                for role, span in _instructionRegisterSpans(inst):
+                    if role == "dst":
+                        continue
+                    for read in inFlight:
+                        if read is not None and _spansOverlap(span, read[0]):
+                            raise RuntimeError(
+                                f"{name}: an MFMA reads v{span[1]} while the ds_read "
+                                f"that writes it ({read[1]}) has not retired")
+            elif _isDsRead(inst):
+                inFlight.append((_registerSpan(inst.dst), name))
+            elif _mayIncrementLgkm(inst):
+                inFlight.append(None)
+                scalar = True
+    return checked
+
