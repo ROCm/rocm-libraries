@@ -29,30 +29,14 @@ SOFTWARE.
 
 namespace {
 
-// Rotates hue by `hue` sextants and scales saturation in [0, 1] RGB, then applies
-// x * gain + bias back in T's working range.
+// Hue and saturation in HSV, then x * brightness + contrast, all in T's working range.
 struct ColorTwistHipOp {
-    float toUnit, hue, sat, gain, bias;
-    __device__ void pixel(float& r, float& g, float& b) const {
-        r *= toUnit;
-        g *= toUnit;
-        b *= toUnit;
-        float h, s, v, add = 0.0f;
-        rgb_to_hsv_hip(&r, &g, &b, h, s, v, add);
-        h += hue + add;
-        if (h >= 6.0f) h -= 6.0f;
-        if (h < 0.0f) h += 6.0f;
-        s = fmaxf(0.0f, fminf(1.0f, s * sat));
-        hsv_to_rgb_hip(h, s, v, &r, &g, &b);
-        r = fmaf(r, gain, bias);
-        g = fmaf(g, gain, bias);
-        b = fmaf(b, gain, bias);
-    }
+    float hue, sat, brightness, contrast;
     __device__ void operator()(float4& r, float4& g, float4& b) const {
-        pixel(r.x, g.x, b.x);
-        pixel(r.y, g.y, b.y);
-        pixel(r.z, g.z, b.z);
-        pixel(r.w, g.w, b.w);
+        rpp::hsv_adjust(r, g, b, hue, sat);
+        r = r * brightness + contrast;
+        g = g * brightness + contrast;
+        b = b * brightness + contrast;
     }
 };
 
@@ -64,10 +48,7 @@ struct ColorTwistHipParams {
     const Rpp32f* hue;
     const Rpp32f* saturation;
     __device__ ColorTwistHipOp operator()(int b) const {
-        constexpr float kMax = rpp::PixelTraits<T>::kMax;
-        float degrees = fmodf(hue[b], 360.0f);
-        if (degrees < 0.0f) degrees += 360.0f;
-        return {1.0f / kMax, degrees * (6.0f / 360.0f), saturation[b], brightness[b] * kMax,
+        return {rpp::hue_sextants(hue[b]), saturation[b], brightness[b],
                 contrast[b] * rpp::intensity_scale<T>()};
     }
 };

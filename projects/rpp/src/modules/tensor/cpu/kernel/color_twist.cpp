@@ -29,41 +29,15 @@ SOFTWARE.
 
 namespace {
 
-// The shared HSV conversions, for the driver's scalar and vector channel types.
-inline void to_hsv(float& r, float& g, float& b, float& h, float& s, float& v, float& add) {
-    rgb_to_hsv(r, g, b, h, s, v, add);
-}
-inline void to_hsv(rpp::vfloat8& r, rpp::vfloat8& g, rpp::vfloat8& b, rpp::vfloat8& h,
-                   rpp::vfloat8& s, rpp::vfloat8& v, rpp::vfloat8& add) {
-    rgb_to_hsv(r.v, g.v, b.v, h.v, s.v, v.v, add.v);
-}
-inline void to_rgb(float& r, float& g, float& b, float& h, float& s, float& v, float& add) {
-    hsv_to_rgb(r, g, b, h, s, v, add);
-}
-inline void to_rgb(rpp::vfloat8& r, rpp::vfloat8& g, rpp::vfloat8& b, rpp::vfloat8& h,
-                   rpp::vfloat8& s, rpp::vfloat8& v, rpp::vfloat8& add) {
-    hsv_to_rgb(r.v, g.v, b.v, h.v, s.v, v.v, add.v);
-}
-
-// Rotates hue by `hue` sextants and scales saturation in [0, 1] RGB, then applies
-// x * gain + bias back in T's working range.
+// Hue and saturation in HSV, then x * brightness + contrast, all in T's working range.
 struct ColorTwistOp {
-    float toUnit, hue, sat, gain, bias;
+    float hue, sat, brightness, contrast;
     template <typename V>
     void operator()(V& r, V& g, V& b) const {
-        r = r * toUnit;
-        g = g * toUnit;
-        b = b * toUnit;
-        V h, s, v, add;
-        to_hsv(r, g, b, h, s, v, add);
-        h = h + (add + hue);
-        h = rpp::vselect_ge(h, 6.0f, h - 6.0f, h);
-        h = rpp::vselect_ge(h, 0.0f, h, h + 6.0f);
-        s = rpp::vmax(rpp::vmin(s * sat, 1.0f), 0.0f);
-        to_rgb(r, g, b, h, s, v, add);
-        r = r * gain + bias;
-        g = g * gain + bias;
-        b = b * gain + bias;
+        rpp::hsv_adjust(r, g, b, hue, sat);
+        r = r * brightness + contrast;
+        g = g * brightness + contrast;
+        b = b * brightness + contrast;
     }
 };
 
@@ -77,12 +51,8 @@ RppStatus color_twist_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                   RpptRoiType roiType, rpp::Handle& handle) {
     return rpp::pixelwise_host(
         srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType, handle, [&](Rpp32u b) {
-            constexpr float kMax = rpp::PixelTraits<T>::kMax;
-            float degrees = std::fmod(hueTensor[b], 360.0f);
-            if (degrees < 0.0f) degrees += 360.0f;
-            return ColorTwistOp{1.0f / kMax, degrees * (6.0f / 360.0f), saturationTensor[b],
-                                brightnessTensor[b] * kMax,
-                                contrastTensor[b] * rpp::intensity_scale<T>()};
+            return ColorTwistOp{rpp::hue_sextants(hueTensor[b]), saturationTensor[b],
+                                brightnessTensor[b], contrastTensor[b] * rpp::intensity_scale<T>()};
         });
 }
 

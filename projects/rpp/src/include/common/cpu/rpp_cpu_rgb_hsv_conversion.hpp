@@ -23,6 +23,7 @@ SOFTWARE.
 */
 
 #include "rpp_cpu_common.hpp"
+#include "rpp_cpu_pointwise.hpp"
 
 #if __AVX2__
 
@@ -271,3 +272,36 @@ inline void hsv_to_rgb(Rpp32f& rf, Rpp32f& gf, Rpp32f& bf, Rpp32f& hue, Rpp32f& 
             break;
     }
 }
+
+namespace rpp {
+
+inline float& hsv_lanes(float& x) {
+    return x;
+}
+inline __m256& hsv_lanes(vfloat8& x) {
+    return x.v;
+}
+
+// Rotates hue by `hue` sextants and scales saturation, clamped to [0, 1]. H and S don't depend on
+// the input scale, so r, g, b can be in any working range.
+template <typename V>
+inline void hsv_adjust(V& r, V& g, V& b, float hue, float sat) {
+    V h, s, v, add{};
+    rgb_to_hsv(hsv_lanes(r), hsv_lanes(g), hsv_lanes(b), hsv_lanes(h), hsv_lanes(s), hsv_lanes(v),
+               hsv_lanes(add));
+    h = h + (add + hue);
+    h = vselect_ge(h, 6.0f, h - 6.0f, h);
+    h = vselect_ge(h, 0.0f, h, h + 6.0f);
+    s = vmax(vmin(s * sat, 1.0f), 0.0f);
+    hsv_to_rgb(hsv_lanes(r), hsv_lanes(g), hsv_lanes(b), hsv_lanes(h), hsv_lanes(s), hsv_lanes(v),
+               hsv_lanes(add));
+}
+
+// Hue rotation in degrees, wrapped into [0, 360) and converted to sextants.
+inline float hue_sextants(float degrees) {
+    degrees = std::fmod(degrees, 360.0f);
+    if (degrees < 0.0f) degrees += 360.0f;
+    return degrees * (6.0f / 360.0f);
+}
+
+}  // namespace rpp

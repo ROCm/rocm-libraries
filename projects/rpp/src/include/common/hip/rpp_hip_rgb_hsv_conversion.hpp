@@ -95,3 +95,32 @@ __device__ void hsv_to_rgb_hip(float& hue, float& sat, float& val, float* pixelR
             break;
     }
 }
+
+namespace rpp {
+
+// Rotates hue by `hue` sextants and scales saturation, clamped to [0, 1]. H and S don't depend on
+// the input scale, so r, g, b can be in any working range.
+__device__ inline void hsv_adjust(float& r, float& g, float& b, float hue, float sat) {
+    float h, s, v, add = 0.0f;
+    rgb_to_hsv_hip(&r, &g, &b, h, s, v, add);
+    h += hue + add;
+    if (h >= 6.0f) h -= 6.0f;
+    if (h < 0.0f) h += 6.0f;
+    s = fmaxf(0.0f, fminf(1.0f, s * sat));
+    hsv_to_rgb_hip(h, s, v, &r, &g, &b);
+}
+__device__ inline void hsv_adjust(float4& r, float4& g, float4& b, float hue, float sat) {
+    hsv_adjust(r.x, g.x, b.x, hue, sat);
+    hsv_adjust(r.y, g.y, b.y, hue, sat);
+    hsv_adjust(r.z, g.z, b.z, hue, sat);
+    hsv_adjust(r.w, g.w, b.w, hue, sat);
+}
+
+// Hue rotation in degrees, wrapped into [0, 360) and converted to sextants.
+__device__ inline float hue_sextants(float degrees) {
+    degrees = fmodf(degrees, 360.0f);
+    if (degrees < 0.0f) degrees += 360.0f;
+    return degrees * (6.0f / 360.0f);
+}
+
+}  // namespace rpp
