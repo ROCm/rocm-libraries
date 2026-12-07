@@ -745,7 +745,9 @@ def _verify_kernel(
     if zero_init_out:
         # ROCKE_POISON_OUT=1: fill with 0xFF instead, so a kernel that leaves
         # output elements unwritten (dgrad zero residues) fails verification.
-        rt.memset(out_dev, 0xFF if os.environ.get("ROCKE_POISON_OUT") else 0, out_t.nbytes)
+        rt.memset(
+            out_dev, 0xFF if os.environ.get("ROCKE_POISON_OUT") else 0, out_t.nbytes
+        )
 
     if launch_fn is not None:
         launch_fn()

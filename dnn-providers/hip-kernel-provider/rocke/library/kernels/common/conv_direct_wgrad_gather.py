@@ -323,8 +323,11 @@ def build_wgrad_gather(spec: WgradGatherSpec, arch: str = "gfx950") -> KernelDef
         slot = b.add(b.mul(b.add(b.mul(wave, ci(IX)), ci(i)), ci(_WAVE)), lane)
         if G:
             x_chunks.append(
-                (b.div(slot, ci(CS // _VEC)), b.mul(b.mod(slot, ci(CS // _VEC)), ci(_VEC)),
-                 b.cmp_lt(slot, ci(XCH)))
+                (
+                    b.div(slot, ci(CS // _VEC)),
+                    b.mul(b.mod(slot, ci(CS // _VEC)), ci(_VEC)),
+                    b.cmp_lt(slot, ci(XCH)),
+                )
             )
         else:
             x_chunks.append((b.mul(slot, ci(_VEC)), b.cmp_lt(slot, ci(XCH))))
@@ -398,25 +401,29 @@ def build_wgrad_gather(spec: WgradGatherSpec, arch: str = "gfx950") -> KernelDef
 
     # Grouped: atom nj is filter column s = nj over the 16 input channels of
     # k atom mi: elements s * CS + (wave_k0 + 16 mi) + 0..15 of each pixel.
-    xg_tr_idx = [
+    xg_tr_idx = (
         [
             [
-                b.add(
-                    b.add(ci(nj * CS + mi * _ATOM), wave_k0),
+                [
                     b.add(
-                        b.mul(
-                            b.add(b.add(b.mul(lane_hi, ci(8)), lane_q), ci(rd * 4)),
-                            ci(S * CS),
+                        b.add(ci(nj * CS + mi * _ATOM), wave_k0),
+                        b.add(
+                            b.mul(
+                                b.add(b.add(b.mul(lane_hi, ci(8)), lane_q), ci(rd * 4)),
+                                ci(S * CS),
+                            ),
+                            b.mul(lane_c4, ci(4)),
                         ),
-                        b.mul(lane_c4, ci(4)),
-                    ),
-                )
-                for rd in (0, 1)
+                    )
+                    for rd in (0, 1)
+                ]
+                for mi in range(WK16)
             ]
-            for mi in range(WK16)
+            for nj in range(NA)
         ]
-        for nj in range(NA)
-    ] if G else None
+        if G
+        else None
+    )
 
     def read_x(buf: int, nj: int, mi: int = 0) -> Value:
         if G:
@@ -491,7 +498,13 @@ def build_wgrad_gather(spec: WgradGatherSpec, arch: str = "gfx950") -> KernelDef
                 col = b.add(col0, px)
                 ok = b.land(okl, b.land(b.cmp_ge(col, c0), b.cmp_lt(col, p_W)))
                 xg_offs.append(
-                    (b.add(b.add(b.mul(n_img, sx_n), b.mul(col, sx_w)), b.add(k_blk0, ce)), ok)
+                    (
+                        b.add(
+                            b.add(b.mul(n_img, sx_n), b.mul(col, sx_w)),
+                            b.add(k_blk0, ce),
+                        ),
+                        ok,
+                    )
                 )
 
         def issue_x(xr: Value, slot: int):
@@ -611,7 +624,10 @@ def build_wgrad_gather(spec: WgradGatherSpec, arch: str = "gfx950") -> KernelDef
                 for slot in range(4):
                     kk = b.add(k_lane0, ci(mi * _ATOM + slot))
                     ok = (
-                        b.land(b.cmp_lt(kk, p_K), b.cmp_eq(b.div(kk, ci(C)), b.div(ch, ci(C))))
+                        b.land(
+                            b.cmp_lt(kk, p_K),
+                            b.cmp_eq(b.div(kk, ci(C)), b.div(ch, ci(C))),
+                        )
                         if G
                         else b.land(n_ok, b.cmp_lt(kk, p_K))
                     )

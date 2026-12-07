@@ -247,8 +247,14 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
     w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
 
     # ---- LDS: one allocation per buffer (static indices keep the alias scopes apart)
-    win_s = [b.smem_alloc(io_type, [1, WIN_I * 512], name_hint=f"tap1d_x{i}") for i in range(1 if ONE else 2)]
-    wgt_s = [b.smem_alloc(io_type, [1, WGT_I * 512], name_hint=f"tap1d_w{i}") for i in range(2)]
+    win_s = [
+        b.smem_alloc(io_type, [1, WIN_I * 512], name_hint=f"tap1d_x{i}")
+        for i in range(1 if ONE else 2)
+    ]
+    wgt_s = [
+        b.smem_alloc(io_type, [1, WGT_I * 512], name_hint=f"tap1d_w{i}")
+        for i in range(2)
+    ]
     win_a = [b.smem_addr_of(v) for v in win_s]
     wgt_a = [b.smem_addr_of(v) for v in wgt_s]
 
@@ -270,7 +276,9 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
 
     def dma_win(ch: Value, buf: int, st: int, live: "Value | None"):
         """Window piece ``st`` of chunk ``ch`` into window buffer ``buf``."""
-        rs = b.buffer_rsrc(params["A"], a_bytes if live is None else b.select(live, a_bytes, c0))
+        rs = b.buffer_rsrc(
+            params["A"], a_bytes if live is None else b.select(live, a_bytes, c0)
+        )
         for j in range(WIN_P):
             ii = b.add(b.mul(b.add(ci(st * NWV), wave), ci(WIN_P)), ci(j))
 
@@ -281,15 +289,27 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
                 xx = b.add(b.sub(wo0, ci(PW)), row)
                 ok = b.land(b.cmp_lt(row, ci(WIN)), b.cmp_ult(xx, p_Wi))
                 pix = b.add(b.mul(nrow, p_Wi), xx)
-                off = b.mul(b.add(b.add(b.mul(pix, C), b.mul(ch, ci(CK))), b.mul(gr, ci(8))), c2)
+                off = b.mul(
+                    b.add(b.add(b.mul(pix, C), b.mul(ch, ci(CK))), b.mul(gr, ci(8))), c2
+                )
                 dst = b.smem_ptr_add(win_a[buf], b.zext(b.mul(ii, ci(1024)), I64))
                 b.async_buffer_load_lds(rs, dst, b.select(ok, off, oob), c0, 4)
 
-            guarded((st * NWV) * WIN_P + j, (st * NWV + NWV - 1) * WIN_P + j, WIN_I, ii, emit)
+            guarded(
+                (st * NWV) * WIN_P + j,
+                (st * NWV + NWV - 1) * WIN_P + j,
+                WIN_I,
+                ii,
+                emit,
+            )
 
     def dma_wgt(ch: Value, tap: int, stage: int, live: "Value | None"):
         """Weights of (chunk ``ch``, tap) into weight stage ``stage``."""
-        rs = w_rsrc if live is None else b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
+        rs = (
+            w_rsrc
+            if live is None
+            else b.buffer_rsrc(params["B"], b.select(live, params["B_bytes"], c0))
+        )
         soff = b.mul(b.add(b.mul(ci(tap), C), b.mul(ch, ci(CK))), c2)
         for j in range(WGT_P):
             ii = b.add(b.mul(wave, ci(WGT_P)), ci(j))
@@ -321,7 +341,9 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
     xrow0 = b.add(b.mod(colr, ci(DIL)), b.mul(b.div(colr, ci(DIL)), ci(DIL * SEG)))
     krow0 = b.add(b.mul(kg, ci(_KT * 16)), l16r)
 
-    def chunk(accs: List[Value], ch: Value, wb: int, ws0: int, nxt_live: "Value | None") -> List[Value]:
+    def chunk(
+        accs: List[Value], ch: Value, wb: int, ws0: int, nxt_live: "Value | None"
+    ) -> List[Value]:
         """One chunk read from window buffer wb; the weight stage of tap s is (ws0 + s) & 1.
         nxt_live: there is a next chunk (None: statically none)."""
         accs = list(accs)
@@ -340,7 +362,9 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
             a = []
             for h in range(NH):
                 gr = b.add(ci(h * 4), qr)
-                a.append([rd(wgt_s[ws], b.add(krow0, ci(kt * 16)), gr) for kt in range(_KT)])
+                a.append(
+                    [rd(wgt_s[ws], b.add(krow0, ci(kt * 16)), gr) for kt in range(_KT)]
+                )
                 for v in range(SEG) if s == 0 else (SEG + s - 1,):
                     fr[h][v] = rd(win_s[wb], b.add(xrow0, ci(DIL * v)), gr)
             b.sched_barrier(0)
@@ -348,7 +372,9 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
                 for u in range(SEG):
                     for kt in range(_KT):
                         i = u * _KT + kt
-                        accs[i] = _mfma(b, dtype, "16x16x32", a[h][kt], fr[h][u + s], accs[i])
+                        accs[i] = _mfma(
+                            b, dtype, "16x16x32", a[h][kt], fr[h][u + s], accs[i]
+                        )
             b.sched_barrier(0)
         return accs
 
@@ -365,8 +391,12 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
         accs = chunk(accs, c0, 0, 0, None)
     else:
         loop = b.scf_for_iter(
-            c0, b.div(nch, c2), c1, [(f"a{i}", v) for i, v in enumerate(accs)],
-            iv_name="pair", elide_trailing_barrier=False,
+            c0,
+            b.div(nch, c2),
+            c1,
+            [(f"a{i}", v) for i, v in enumerate(accs)],
+            iv_name="pair",
+            elide_trailing_barrier=False,
         )
         with loop as (pair, la):
             ch = b.mul(pair, c2)
@@ -388,7 +418,9 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
     l16, q = b.mod(ln, ci(16)), b.div(ln, ci(16))
     col = b.add(b.mul(xg, ci(16)), l16)
     colok = b.cmp_lt(col, ci(NCOL))
-    px0 = b.add(wo0, b.add(b.mod(col, ci(DIL)), b.mul(b.div(col, ci(DIL)), ci(DIL * SEG))))
+    px0 = b.add(
+        wo0, b.add(b.mod(col, ci(DIL)), b.mul(b.div(col, ci(DIL)), ci(DIL * SEG)))
+    )
     kbase = b.add(b.add(b.mul(kb, ci(BK)), b.mul(kg, ci(_KT * 16))), b.mul(q, ci(4)))
     obase = b.mul(nrow, p_Wo)
     for u in range(SEG):
@@ -397,5 +429,7 @@ def build_fwd_tap1d_mfma(spec: FwdTap1dMfmaSpec, *, arch: str = "gfx950") -> Ker
         for kt in range(_KT):
             k = b.add(kbase, ci(kt * 16))
             off = b.select(ok, b.mul(b.add(b.mul(b.add(obase, px), K), k), c2), oob)
-            _buf_store_vN(b, dtype, d_rsrc, off, c0, _trunc_f32(b, dtype, accs[u * _KT + kt]), 2)
+            _buf_store_vN(
+                b, dtype, d_rsrc, off, c0, _trunc_f32(b, dtype, accs[u * _KT + kt]), 2
+            )
     return b.kernel

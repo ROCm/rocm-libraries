@@ -1128,7 +1128,11 @@ WGRAD_TILED_AUTO = (
 # slab twins added).
 WGRAD_TILED_BAL = (
     (
-        "bf16", 3, 3, 0, 0,
+        "bf16",
+        3,
+        3,
+        0,
+        0,
         dict(
             pingpong=True,
             prefetch=2,
@@ -1143,7 +1147,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "bf16", 3, 3, 1, 1,
+        "bf16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pp_tight=True,
@@ -1160,7 +1168,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "bf16", 3, 3, 1, 1,
+        "bf16",
+        3,
+        3,
+        1,
+        1,
         dict(
             prefetch=5,
             row_unroll=6,
@@ -1174,7 +1186,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 1, 3, 0, 1,
+        "fp16",
+        1,
+        3,
+        0,
+        1,
         dict(
             pingpong=True,
             prefetch=2,
@@ -1190,7 +1206,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pk16=True,
@@ -1208,7 +1228,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pk16=True,
@@ -1226,7 +1250,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pk16=True,
@@ -1244,7 +1272,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pk16=True,
@@ -1261,7 +1293,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pp_tight=True,
@@ -1279,7 +1315,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             pp_tight=True,
@@ -1296,7 +1336,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             pingpong=True,
             prefetch=2,
@@ -1312,7 +1356,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             prefetch=3,
             row_unroll=0,
@@ -1327,7 +1375,11 @@ WGRAD_TILED_BAL = (
         ),
     ),
     (
-        "fp16", 3, 3, 1, 1,
+        "fp16",
+        3,
+        3,
+        1,
+        1,
         dict(
             prefetch=5,
             row_unroll=6,
@@ -1392,7 +1444,13 @@ WGRAD_TILED_PPX_RPS = (0, 48, 96, 192)
 WGRAD_TILED_PPX_UNFOLD = (1, 2, 4)
 # WIP: small 3x3 layers: auto launch with the row tail, four-wave blocks
 # (two per CU) and q-group pairs of small wave tiles.
-WGRAD_TILED_SMALL_WAVES = ((2, 2, 2, 2), (2, 1, 2, 2), (1, 2, 2, 2), (1, 1, 2, 2), (1, 2, 2, 1))
+WGRAD_TILED_SMALL_WAVES = (
+    (2, 2, 2, 2),
+    (2, 1, 2, 2),
+    (1, 2, 2, 2),
+    (1, 1, 2, 2),
+    (1, 2, 2, 1),
+)
 WGRAD_TILED_SMALL_PIPE = ((2, 0), (3, 0))
 WGRAD_TILED_SMALL_BLOCKS = (256, 512, 1024)
 WGRAD_TILED_SMALL_UNFOLD = (1, 2, 4)
@@ -1652,13 +1710,19 @@ FWD_TAP1D_LAYERS = (
 # (bk, nwv, ck, one) knobs; seg is fixed at 9 (the spec default). ck and one
 # depend on C (ck 32 for C % 64 != 0; one when C == ck), so they are knobs.
 FWD_TAP1D_KNOBS = tuple(
-    (bk, nwv, ck, one) for bk in (128, 64, 32) for nwv in (8, 4) for ck in (64, 32) for one in (False, True)
+    (bk, nwv, ck, one)
+    for bk in (128, 64, 32)
+    for nwv in (8, 4)
+    for ck in (64, 32)
+    for one in (False, True)
 )
 # Row-streaming forward (direct_fwd_rowstream_mfma, gfx950): dense 3x3, pad 1,
 # stride 1. The weights live in VGPRs, so C and K are baked and travel as
 # knobs (c, k) next to the strip width pw and the strip height hs.
 FWD_ROWSTREAM_CK = tuple((c, k) for c in (32, 64, 96, 128, 160, 192) for k in (32, 64))
-FWD_ROWSTREAM_PW_HS = tuple((32, hs) for hs in (2, 4, 8, 16, 32, 64)) + tuple((64, hs) for hs in (16, 32, 64))
+FWD_ROWSTREAM_PW_HS = tuple((32, hs) for hs in (2, 4, 8, 16, 32, 64)) + tuple(
+    (64, hs) for hs in (16, 32, 64)
+)
 FWD_ROWSTREAM_KNOBS = tuple(
     (c, k, pw, hs) for c, k in FWD_ROWSTREAM_CK for pw, hs in FWD_ROWSTREAM_PW_HS
 )
@@ -2259,8 +2323,21 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         )
         # WIP: the 1x3 / 3x1 layers, "valid" and "same" (per-axis padding).
         + tuple(
-            DirectCaps(KH=kh, kw=kw, PAD=ph, pad_w=-1 if pw == ph else pw, stride=1, cpg=0, kpg=0)
-            for kh, kw, ph, pw in ((1, 3, 0, 0), (1, 3, 0, 1), (3, 1, 0, 0), (3, 1, 1, 0))
+            DirectCaps(
+                KH=kh,
+                kw=kw,
+                PAD=ph,
+                pad_w=-1 if pw == ph else pw,
+                stride=1,
+                cpg=0,
+                kpg=0,
+            )
+            for kh, kw, ph, pw in (
+                (1, 3, 0, 0),
+                (1, 3, 0, 1),
+                (3, 1, 0, 0),
+                (3, 1, 1, 0),
+            )
         ),
     ),
     # Depthwise wgrad through LDS rings: 3x3 (8 channels x 9 taps of fp32
@@ -2511,7 +2588,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # WIP: 3x1 (column padding 0), incl. the unfolded width-1 tiles that
         # run folded 1x3 layers
         + tuple(
-            DirectCaps(KH=3, kw=1, PAD=pd, pad_w=-1 if pd == 0 else 0, stride=1, cpg=0, kpg=0)
+            DirectCaps(
+                KH=3, kw=1, PAD=pd, pad_w=-1 if pd == 0 else 0, stride=1, cpg=0, kpg=0
+            )
             for pd in (0, 1, 2)
         ),
     ),
@@ -2738,7 +2817,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=16, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=16,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2750,7 +2836,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=28, block_waves=4, lds_swz=True, prefetch_rows=2, w_fold=2, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=4,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=2,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2762,7 +2855,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=14, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=14,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2774,7 +2874,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=28, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2786,7 +2893,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=28, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2798,7 +2912,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=28, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2810,7 +2931,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=14, block_waves=8, lds_swz=True, prefetch_rows=3, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=14,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=3,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2822,7 +2950,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=12, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=12,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2834,7 +2969,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=14, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=14,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2846,7 +2988,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=14, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=2, xcd_tiles=True),
+        dict(
+            block_h=14,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=2,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2858,7 +3007,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=16, block_waves=4, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=16,
+            block_waves=4,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2870,7 +3026,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=16, block_waves=4, lds_swz=True, prefetch_rows=2, w_fold=2, xcd_tiles=True),
+        dict(
+            block_h=16,
+            block_waves=4,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=2,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2882,7 +3045,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=16, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=16,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2894,7 +3064,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=16, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=2, xcd_tiles=True),
+        dict(
+            block_h=16,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=2,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2906,7 +3083,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=24, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=24,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2918,7 +3102,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=56, block_waves=4, lds_swz=True, prefetch_rows=2, w_fold=2, xcd_tiles=True),
+        dict(
+            block_h=56,
+            block_waves=4,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=2,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2966,7 +3157,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=8, block_waves=8, lds_swz=True, prefetch_rows=3, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=8,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=3,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2978,7 +3176,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=14, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=14,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -2990,7 +3195,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=16, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=16,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -3002,7 +3214,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(block_h=28, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -3014,7 +3233,14 @@ GFX950_EXTRA_CELLS = (
         2,
         8,
         8,
-        dict(block_h=8, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=8,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -3038,7 +3264,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=14, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=2, xcd_tiles=True),
+        dict(
+            block_h=14,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=2,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -3050,7 +3283,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=28, block_waves=8, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=8,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_depthwise_win",
@@ -3062,7 +3302,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(block_h=28, block_waves=16, lds_swz=True, prefetch_rows=2, w_fold=1, xcd_tiles=True),
+        dict(
+            block_h=28,
+            block_waves=16,
+            lds_swz=True,
+            prefetch_rows=2,
+            w_fold=1,
+            xcd_tiles=True,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3134,7 +3381,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(pingpong=True, prefetch=2, row_unroll=0, rows_per_seg=48, slab=True, target_blocks=512, unfold_n=32, wave_c16=4, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            pingpong=True,
+            prefetch=2,
+            row_unroll=0,
+            rows_per_seg=48,
+            slab=True,
+            target_blocks=512,
+            unfold_n=32,
+            wave_c16=4,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3146,7 +3405,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(pingpong=True, prefetch=2, row_unroll=0, rows_per_seg=96, slab=True, target_blocks=256, unfold_n=32, wave_c16=4, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            pingpong=True,
+            prefetch=2,
+            row_unroll=0,
+            rows_per_seg=96,
+            slab=True,
+            target_blocks=256,
+            unfold_n=32,
+            wave_c16=4,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3158,7 +3429,23 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(dw16=True, one_split=True, pingpong=True, pp_tight=True, prefetch=2, q_groups=4, row_tail=True, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=2, waves_k=1),
+        dict(
+            dw16=True,
+            one_split=True,
+            pingpong=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_tail=True,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3170,7 +3457,23 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(dw16=True, one_split=True, pingpong=True, pp_tight=True, prefetch=2, q_groups=4, row_tail=True, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=2, wave_c16=2, wave_k16=2, waves_c=2, waves_k=1),
+        dict(
+            dw16=True,
+            one_split=True,
+            pingpong=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_tail=True,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=2,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=1,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3182,7 +3485,18 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(prefetch=3, row_unroll=0, rows_per_seg=48, slab=True, target_blocks=1024, unfold_n=2, wave_c16=1, wave_k16=1, waves_c=2, waves_k=2),
+        dict(
+            prefetch=3,
+            row_unroll=0,
+            rows_per_seg=48,
+            slab=True,
+            target_blocks=1024,
+            unfold_n=2,
+            wave_c16=1,
+            wave_k16=1,
+            waves_c=2,
+            waves_k=2,
+        ),
     ),
     (
         "direct_fwd_flex_mfma",
@@ -3587,7 +3901,15 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(lane_ch=4, lanes_c=16, lanes_w=8, prefetch=2, rows_per_seg=32, target_blocks=512, xcd_pair=True),
+        dict(
+            lane_ch=4,
+            lanes_c=16,
+            lanes_w=8,
+            prefetch=2,
+            rows_per_seg=32,
+            target_blocks=512,
+            xcd_pair=True,
+        ),
     ),
     (
         "direct_wgrad_dw",
@@ -3599,7 +3921,15 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(lane_ch=4, lanes_c=16, lanes_w=16, prefetch=1, rows_per_seg=64, target_blocks=512, xcd_pair=True),
+        dict(
+            lane_ch=4,
+            lanes_c=16,
+            lanes_w=16,
+            prefetch=1,
+            rows_per_seg=64,
+            target_blocks=512,
+            xcd_pair=True,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3611,7 +3941,15 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(prefetch=1, q_tiles=4, rows_per_chunk=28, swz=True, target_blocks=2048, unfold_n=1, xcd_pair=True),
+        dict(
+            prefetch=1,
+            q_tiles=4,
+            rows_per_chunk=28,
+            swz=True,
+            target_blocks=2048,
+            unfold_n=1,
+            xcd_pair=True,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3623,7 +3961,15 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(prefetch=1, q_tiles=8, rows_per_chunk=32, swz=True, target_blocks=2048, unfold_n=1, xcd_pair=True),
+        dict(
+            prefetch=1,
+            q_tiles=8,
+            rows_per_chunk=32,
+            swz=True,
+            target_blocks=2048,
+            unfold_n=1,
+            xcd_pair=True,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3635,7 +3981,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(prefetch=2, q_tiles=4, rows_per_chunk=7, swz=True, target_blocks=1024, unfold_n=1),
+        dict(
+            prefetch=2,
+            q_tiles=4,
+            rows_per_chunk=7,
+            swz=True,
+            target_blocks=1024,
+            unfold_n=1,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3647,7 +4000,14 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(prefetch=2, q_tiles=4, rows_per_chunk=7, swz=True, target_blocks=4096, unfold_n=1),
+        dict(
+            prefetch=2,
+            q_tiles=4,
+            rows_per_chunk=7,
+            swz=True,
+            target_blocks=4096,
+            unfold_n=1,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3659,7 +4019,15 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(prefetch=2, q_tiles=4, rows_per_chunk=28, swz=True, target_blocks=1024, unfold_n=1, xcd_pair=True),
+        dict(
+            prefetch=2,
+            q_tiles=4,
+            rows_per_chunk=28,
+            swz=True,
+            target_blocks=1024,
+            unfold_n=1,
+            xcd_pair=True,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3671,7 +4039,15 @@ GFX950_EXTRA_CELLS = (
         1,
         1,
         1,
-        dict(prefetch=2, q_tiles=4, rows_per_chunk=28, swz=True, target_blocks=2048, unfold_n=1, xcd_pair=True),
+        dict(
+            prefetch=2,
+            q_tiles=4,
+            rows_per_chunk=28,
+            swz=True,
+            target_blocks=2048,
+            unfold_n=1,
+            xcd_pair=True,
+        ),
     ),
     (
         "direct_wgrad_dw_mfma",
@@ -3683,7 +4059,14 @@ GFX950_EXTRA_CELLS = (
         2,
         1,
         1,
-        dict(prefetch=1, q_tiles=4, rows_per_chunk=8, swz=True, target_blocks=1024, unfold_n=1),
+        dict(
+            prefetch=1,
+            q_tiles=4,
+            rows_per_chunk=8,
+            swz=True,
+            target_blocks=1024,
+            unfold_n=1,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3695,7 +4078,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=3, row_tail=True, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=32, wave_c16=2, wave_k16=4, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=3,
+            row_tail=True,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=32,
+            wave_c16=2,
+            wave_k16=4,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3707,7 +4103,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=3, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=32, wave_c16=2, wave_k16=4, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=3,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=32,
+            wave_c16=2,
+            wave_k16=4,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3719,7 +4127,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3731,7 +4152,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3743,7 +4177,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=4, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=4,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3755,7 +4202,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3767,7 +4226,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=164, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_unroll=4,
+            rows_per_seg=164,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3779,7 +4250,21 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(pingpong=True, pp_tight=True, prefetch=2, q_groups=4, row_unroll=0, rows_per_seg=39, slab=True, target_blocks=256, unfold_n=2, wave_c16=2, wave_k16=2, waves_c=1, waves_k=2),
+        dict(
+            pingpong=True,
+            pp_tight=True,
+            prefetch=2,
+            q_groups=4,
+            row_unroll=0,
+            rows_per_seg=39,
+            slab=True,
+            target_blocks=256,
+            unfold_n=2,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=1,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3791,7 +4276,21 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, pk16=True, prefetch=3, row_tail=True, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=32, wave_c16=2, wave_k16=4, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            pk16=True,
+            prefetch=3,
+            row_tail=True,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=32,
+            wave_c16=2,
+            wave_k16=4,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3803,7 +4302,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=3, row_tail=True, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=32, wave_c16=2, wave_k16=4, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=3,
+            row_tail=True,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=32,
+            wave_c16=2,
+            wave_k16=4,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3815,7 +4327,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=3, row_unroll=0, rows_per_seg=0, target_blocks=256, unfold_n=32, wave_c16=2, wave_k16=4, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=3,
+            row_unroll=0,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=32,
+            wave_c16=2,
+            wave_k16=4,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3827,7 +4351,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3839,7 +4376,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3851,7 +4401,20 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_tail=True, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=2, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_tail=True,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=2,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3863,7 +4426,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=0, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=2, waves_k=4),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_unroll=4,
+            rows_per_seg=0,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=2,
+            waves_k=4,
+        ),
     ),
     (
         "direct_wgrad_tiled",
@@ -3875,7 +4450,19 @@ GFX950_EXTRA_CELLS = (
         1,
         0,
         0,
-        dict(l64=True, pingpong=True, prefetch=2, row_unroll=4, rows_per_seg=48, target_blocks=256, unfold_n=1, wave_c16=2, wave_k16=2, waves_c=4, waves_k=2),
+        dict(
+            l64=True,
+            pingpong=True,
+            prefetch=2,
+            row_unroll=4,
+            rows_per_seg=48,
+            target_blocks=256,
+            unfold_n=1,
+            wave_c16=2,
+            wave_k16=2,
+            waves_c=4,
+            waves_k=2,
+        ),
     ),
 )
 
@@ -3894,10 +4481,7 @@ def _knob_grid(
             # (no fp32 dW, no cast launch); bf16 pairs lose too much (verify
             # rel_err 5e-2..8e-2 at 256-way splits)
             yield dict(knobs, pk16=True)
-        if (
-            variant == "direct_wgrad_tiled"
-            and not knobs.get("one_split")
-        ):
+        if variant == "direct_wgrad_tiled" and not knobs.get("one_split"):
             # WIP: the same tile storing fp32 slabs, folded into the 16-bit
             # dW by a second launch (no zero-fill, no atomics, no cast)
             yield dict(knobs, slab=True)
@@ -4504,15 +5088,27 @@ def _knob_grid_base(
         # channels per lane; narrower channel tiles for small C
         # with no caps, every filter's lanes
         taps = caps.KH * caps.KW if caps is not None else None
-        lanes = tuple(dict.fromkeys(
-            (((8, 8), (4, 8), (4, 16), (2, 8), (2, 16)) if taps is None or taps <= 16 else ())
-            + (((4, 16), (4, 8), (2, 32), (2, 16), (2, 8)) if taps is None or 16 < taps <= 32 else ())
-            + (((2, 32), (2, 16), (2, 8)) if taps is None or taps > 32 else ())
-        ))
+        lanes = tuple(
+            dict.fromkeys(
+                (
+                    ((8, 8), (4, 8), (4, 16), (2, 8), (2, 16))
+                    if taps is None or taps <= 16
+                    else ()
+                )
+                + (
+                    ((4, 16), (4, 8), (2, 32), (2, 16), (2, 8))
+                    if taps is None or 16 < taps <= 32
+                    else ()
+                )
+                + (((2, 32), (2, 16), (2, 8)) if taps is None or taps > 32 else ())
+            )
+        )
         for (lch, lc), lw, pf, rps, tb in itertools.product(
             lanes, WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
         ):
-            k = dict(lanes_c=lc, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb)
+            k = dict(
+                lanes_c=lc, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb
+            )
             yield k if lch == 8 else dict(k, lane_ch=lch)
     elif variant == "direct_wgrad_dw_cols":
         for c, st, th, tb in itertools.product(
@@ -4748,12 +5344,15 @@ def _knob_grid_base(
                     yield dict(bk=bk, split_c=sc, wt=True, xt8=True, sw=True)
                     yield dict(bk=bk, split_c=sc, xcd=True, wt=True, xt8=True, sw=True)
                     if caps is None or (
-                        max(caps.dil_h, caps.dil_w) == 1 and (caps.KH, caps.KW) != (1, 7)
+                        max(caps.dil_h, caps.dil_w) == 1
+                        and (caps.KH, caps.KW) != (1, 7)
                     ):
                         # (channel tail on dilated / 1x7 cells: scratch)
                         yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True)
                         # WIP: positions-inner sweep
-                        yield dict(bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True, sw=True)
+                        yield dict(
+                            bk=bk, split_c=sc, c_tail=True, wt=True, xt8=True, sw=True
+                        )
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, c_tail=True, wt=True)
                 yield dict(bk=bk, split_c=sc, bx=128, wt=True, sw=True)
@@ -4766,11 +5365,14 @@ def _knob_grid_base(
                     yield dict(bk=192, split_c=sc, c_tail=True, wt=True)
         for bk, sc in FWD_FLEX_FLAT_KNOBS:
             yield dict(bk=bk, split_c=sc, flat=True)
-        if (
-            caps is not None
-            and (caps.KH, caps.KW, caps.PAD, caps.stride, caps.dil_h, caps.dil_w)
-            == (3, 3, 1, 1, 1, 1)
-        ):
+        if caps is not None and (
+            caps.KH,
+            caps.KW,
+            caps.PAD,
+            caps.stride,
+            caps.dil_h,
+            caps.dil_w,
+        ) == (3, 3, 1, 1, 1, 1):
             for bk, sc in FWD_FLEX_KTAIL_KNOBS:
                 yield dict(bk=bk, split_c=sc, k_tail=True)
             if dtype == "fp16" and FWD_FLEX_GRP:
@@ -5267,7 +5869,12 @@ def dgrad_transpose_rtc_caps(caps) -> DirectCaps:
     caps.KW`` filter is cached under: it bakes the filter alone (no padding,
     stride, channel count or dilation)."""
     return DirectCaps(
-        KH=caps.KH, kw=0 if caps.KW == caps.KH else caps.KW, PAD=0, stride=0, cpg=0, kpg=0
+        KH=caps.KH,
+        kw=0 if caps.KW == caps.KH else caps.KW,
+        PAD=0,
+        stride=0,
+        cpg=0,
+        kpg=0,
     )
 
 
@@ -5418,7 +6025,13 @@ def rr_wfmt_identity(
     K block, filter width and K wave count; WIP ``dg``: the dgrad-via-forward
     form that reads the dgrad's own filter)."""
     return _identity(
-        arch, wave_size, _RR_WFMT, _FWD_HELPER, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk, dg), dtype
+        arch,
+        wave_size,
+        _RR_WFMT,
+        _FWD_HELPER,
+        _NO_CAPS,
+        _rr_wfmt_knobs(kw16, fw, nwk, dg),
+        dtype,
     )
 
 
@@ -6016,7 +6629,12 @@ def _caps_jobs(
             cell.append(
                 _job(
                     _helper_identity(
-                        arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), tkn, dtype
+                        arch,
+                        wave_size,
+                        _TRANSPOSE_RTC,
+                        dgrad_transpose_rtc_caps(caps),
+                        tkn,
+                        dtype,
                     ),
                     dgrad_transpose_rtc_caps(caps),
                     tkn,
@@ -6030,7 +6648,12 @@ def _caps_jobs(
                 cell.append(
                     _job(
                         _helper_identity(
-                            arch, wave_size, _TRANSPOSE_RTC, dgrad_transpose_rtc_caps(caps), tkn, dtype
+                            arch,
+                            wave_size,
+                            _TRANSPOSE_RTC,
+                            dgrad_transpose_rtc_caps(caps),
+                            tkn,
+                            dtype,
                         ),
                         dgrad_transpose_rtc_caps(caps),
                         tkn,
@@ -6046,9 +6669,7 @@ def _caps_jobs(
                 # row's real caps, which direct_job_for_identity restores from
                 # the identity's zeroed padding and stride.
                 helper_caps = (
-                    dgrad_transpose_rtc_caps(caps)
-                    if helper == _TRANSPOSE_RTC
-                    else caps
+                    dgrad_transpose_rtc_caps(caps) if helper == _TRANSPOSE_RTC else caps
                 )
                 cell.append(
                     _job(

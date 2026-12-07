@@ -543,7 +543,9 @@ def build_filter(
                 vals = []
                 for ch in range(vec):
                     off = b.add(b.add(base, t), _mul_c(b, row9, ch))
-                    vals += _raw_to_f32(b, _load_raw(b, w_rsrc, off, spec.io_dtype, 1), 1)
+                    vals += _raw_to_f32(
+                        b, _load_raw(b, w_rsrc, off, spec.io_dtype, 1), 1
+                    )
                 row.append(vals)
             taps.append(row)
     else:

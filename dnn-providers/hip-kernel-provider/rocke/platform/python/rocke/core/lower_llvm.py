@@ -5414,9 +5414,11 @@ class _Lowerer:
         # rendered as a flag here.
         flag_str = (" " + " ".join(flags)) if flags else ""
         arglist = ", ".join(
-            f"ptr addrspace(8) {self._operand(v)}"
-            if self._operand(v) in self._rsrc_names
-            else self._operand_with_type(v)
+            (
+                f"ptr addrspace(8) {self._operand(v)}"
+                if self._operand(v) in self._rsrc_names
+                else self._operand_with_type(v)
+            )
             for v in op.operands
         )
         asm_expr = f'asm{flag_str} "{template}", "{constraints}"({arglist})'

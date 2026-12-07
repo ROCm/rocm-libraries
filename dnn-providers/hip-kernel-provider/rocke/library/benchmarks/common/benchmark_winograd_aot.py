@@ -824,7 +824,8 @@ def run_from_cache(args) -> int:
             n_skipped += 1
             continue
         print(
-            f"\n== [{ci}/{len(cases)}] {problem.short()} {dtype} {direction}", flush=True
+            f"\n== [{ci}/{len(cases)}] {problem.short()} {dtype} {direction}",
+            flush=True,
         )
         dg = direction == "dgrad"
         case = Case(

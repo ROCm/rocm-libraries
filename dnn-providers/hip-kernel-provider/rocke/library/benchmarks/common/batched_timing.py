@@ -353,7 +353,9 @@ def _time_each_hcbatch(runs, *, warmup, iters, stream) -> List[Optional[float]]:
     out: List[Optional[float]] = []
     for run in runs:
         try:
-            out.append(time_launches_hcbatch(run, warmup=warmup, iters=iters, stream=stream))
+            out.append(
+                time_launches_hcbatch(run, warmup=warmup, iters=iters, stream=stream)
+            )
         except (HipError, RuntimeError):
             synchronize_and_release(stream)
             out.append(None)

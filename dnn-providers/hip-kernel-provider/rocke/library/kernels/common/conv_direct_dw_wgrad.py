@@ -591,9 +591,7 @@ def build_dw_wgrad_lds(spec: DwWgradLdsSpec, arch: str = "gfx950") -> KernelDef:
         rest = b.add(
             b.mul(b.div(flat, b.mul(n_tiles, ci(8))), ci(8)), b.mod(flat, ci(8))
         )
-        ctile = b.readfirstlane(
-            b.select(on, b.mod(b.div(flat, ci(8)), n_tiles), ctile)
-        )
+        ctile = b.readfirstlane(b.select(on, b.mod(b.div(flat, ci(8)), n_tiles), ctile))
         part = b.readfirstlane(b.select(on, rest, part))
     c_blk0 = b.mul(ctile, ci(BC))
 
@@ -745,7 +743,11 @@ def build_dw_wgrad_lds(spec: DwWgradLdsSpec, arch: str = "gfx950") -> KernelDef:
                             col = b.add(b.mul(lw, ci(WL * S)), ci(xc))
                             win[xc] = cvt8(
                                 b.smem_load_vN(
-                                    x_bufs[slot], c0, col_index(col), dtype=io_type, n=LCH
+                                    x_bufs[slot],
+                                    c0,
+                                    col_index(col),
+                                    dtype=io_type,
+                                    n=LCH,
                                 )
                             )
                         xv = win[xc]

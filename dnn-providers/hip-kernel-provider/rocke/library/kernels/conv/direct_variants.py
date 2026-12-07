@@ -555,7 +555,9 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
     if variant == DIRECT_FWD_ROWSTREAM_MFMA:
         from kernels.common.conv_direct_fwd_rowstream_mfma import FwdRowstreamMfmaSpec
 
-        return FwdRowstreamMfmaSpec(problem=problem, name="rocke_fwd_rowstream_mfma", **knobs)
+        return FwdRowstreamMfmaSpec(
+            problem=problem, name="rocke_fwd_rowstream_mfma", **knobs
+        )
     if variant == "direct_wgrad_small_c":
         # Bakes its channel counts: the im2col decode walks the (s, c) run.
         return dc.DirectConvWgradSpec(
@@ -963,7 +965,9 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             why = fwd_tap1d_mfma_reason(spec, arch)
             return why is None, why or "ok"
         if variant == DIRECT_FWD_ROWSTREAM_MFMA:
-            from kernels.common.conv_direct_fwd_rowstream_mfma import fwd_rowstream_mfma_reason
+            from kernels.common.conv_direct_fwd_rowstream_mfma import (
+                fwd_rowstream_mfma_reason,
+            )
 
             why = fwd_rowstream_mfma_reason(spec, arch)
             return why is None, why or "ok"

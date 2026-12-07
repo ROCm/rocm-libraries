@@ -48,7 +48,11 @@ from kernels.common.conv_direct_grouped import (
     problem_dims_reason,
 )
 
-__all__ = ["FwdRowstreamMfmaSpec", "build_fwd_rowstream_mfma", "fwd_rowstream_mfma_reason"]
+__all__ = [
+    "FwdRowstreamMfmaSpec",
+    "build_fwd_rowstream_mfma",
+    "fwd_rowstream_mfma_reason",
+]
 
 _WAVE = 64
 _NWV = 4  # waves per block
@@ -133,7 +137,9 @@ class FwdRowstreamMfmaSpec:
         return 0
 
 
-def fwd_rowstream_mfma_reason(spec: FwdRowstreamMfmaSpec, arch: str = "gfx950") -> "str | None":
+def fwd_rowstream_mfma_reason(
+    spec: FwdRowstreamMfmaSpec, arch: str = "gfx950"
+) -> "str | None":
     p = spec.problem
     target = ArchTarget.from_gfx(arch)
     if p.dtype not in ("fp16", "bf16"):
@@ -152,7 +158,15 @@ def fwd_rowstream_mfma_reason(spec: FwdRowstreamMfmaSpec, arch: str = "gfx950") 
         return why
     if p.groups != 1:
         return "groups must be 1"
-    if (p.KH, p.KW, p.PAD, p.PAD_W, p.stride, p.dil_h, p.dil_w) != (3, 3, 1, 1, 1, 1, 1):
+    if (p.KH, p.KW, p.PAD, p.PAD_W, p.stride, p.dil_h, p.dil_w) != (
+        3,
+        3,
+        1,
+        1,
+        1,
+        1,
+        1,
+    ):
         return "3x3, padding 1, stride 1, dilation 1 only"
     if spec.k not in (32, 64) or p.total_k != spec.k:
         return f"k must be 32 or 64 and equal K ({spec.k} vs {p.total_k})"
@@ -174,7 +188,9 @@ def fwd_rowstream_mfma_reason(spec: FwdRowstreamMfmaSpec, arch: str = "gfx950") 
     return None
 
 
-def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950") -> KernelDef:
+def build_fwd_rowstream_mfma(
+    spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     why = fwd_rowstream_mfma_reason(spec, arch)
     if why is not None:
         raise ValueError(f"invalid FwdRowstreamMfmaSpec for {arch}: {why}")
@@ -225,16 +241,25 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
     n = b.div(t, nwt)
 
     # ---- LDS: one allocation per ring slot / staging buffer (static indices)
-    slot_s = [b.smem_alloc(io_type, [1, spec.slot_bytes // 2], name_hint=f"rs_x{i}") for i in range(_NSL)]
-    stg_s = [b.smem_alloc(io_type, [1, spec.stage_bytes // 2], name_hint=f"rs_y{i}") for i in range(3)]
+    slot_s = [
+        b.smem_alloc(io_type, [1, spec.slot_bytes // 2], name_hint=f"rs_x{i}")
+        for i in range(_NSL)
+    ]
+    stg_s = [
+        b.smem_alloc(io_type, [1, spec.stage_bytes // 2], name_hint=f"rs_y{i}")
+        for i in range(3)
+    ]
     slot_m0 = [
-        b.to_sgpr_u32(b.add(b.trunc(b.smem_addr_of(s), I32), b.mul(wave, ci(1024)))) for s in slot_s
+        b.to_sgpr_u32(b.add(b.trunc(b.smem_addr_of(s), I32), b.mul(wave, ci(1024))))
+        for s in slot_s
     ]
 
     # input buffer descriptor as 4 scalar words (the DMA asm takes an SGPR quad)
     a_addr = b.global_ptr_to_i64(params["A"])
     a_lo = b.to_sgpr_u32(b.trunc(a_addr, I32))
-    a_hi = b.to_sgpr_u32(b.land(b.trunc(b.lshr(a_addr, b.const_i64(32)), I32), ci(0xFFFF)))
+    a_hi = b.to_sgpr_u32(
+        b.land(b.trunc(b.lshr(a_addr, b.const_i64(32)), I32), ci(0xFFFF))
+    )
     a_rsrc = b.vec_pack([a_lo, a_hi, params["A_bytes"], ci(_RSRC_W3)], I32)
     rowpix = b.mul(W, ci(C * 2))  # bytes per input row
 
@@ -245,8 +270,12 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
         px = b.div(qq, ci(CS))
         c8 = b.sub(qq, b.mul(px, ci(CS)))
         wc = b.add(b.sub(w0, ci(1)), px)
-        ok = b.land(b.land(b.cmp_lt(px, ci(NPX)), b.cmp_lt(c8, ci(C8))), b.cmp_ult(wc, W))
-        vo.append(b.select(ok, b.mul(b.add(b.mul(wc, ci(C)), b.mul(c8, ci(8))), ci(2)), oob))
+        ok = b.land(
+            b.land(b.cmp_lt(px, ci(NPX)), b.cmp_lt(c8, ci(C8))), b.cmp_ult(wc, W)
+        )
+        vo.append(
+            b.select(ok, b.mul(b.add(b.mul(wc, ci(C)), b.mul(c8, ci(8))), ci(2)), oob)
+        )
 
     def dma_row(i: Value, sl: int, want: "Value | None") -> None:
         """Input rel row ``i`` (absolute h0 - 1 + i; outside the image or
@@ -259,15 +288,24 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
         rb = b.to_sgpr_u32(rb)
         for j in range(NIW):
             m0 = slot_m0[sl] if j == 0 else b.add(slot_m0[sl], ci(j * _NWV * 1024))
-            b.inline_asm(_DMA_ASM, "s,v,s,~{m0},~{memory}", [m0, b.add(rb, vo[j]), a_rsrc])
+            b.inline_asm(
+                _DMA_ASM, "s,v,s,~{m0},~{memory}", [m0, b.add(rb, vo[j]), a_rsrc]
+            )
 
     # ---- weights -> VGPRs: A fragment (ky, kx, c): lane = (k = kg*16 + lane%16, c8 = c*4 + lane/16)
     w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
     l16, l4 = b.mod(lane, ci(16)), b.div(lane, ci(16))
-    wbase = b.mul(b.add(b.mul(b.add(b.mul(kg, ci(16)), l16), ci(9 * C)), b.mul(l4, ci(8))), ci(2))
+    wbase = b.mul(
+        b.add(b.mul(b.add(b.mul(kg, ci(16)), l16), ci(9 * C)), b.mul(l4, ci(8))), ci(2)
+    )
     wr = [
         [
-            [b.buffer_load_vN(w_rsrc, wbase, ci(((ky * 3 + kx) * C + c * 32) * 2), io_type, 8) for c in range(NC32)]
+            [
+                b.buffer_load_vN(
+                    w_rsrc, wbase, ci(((ky * 3 + kx) * C + c * 32) * 2), io_type, 8
+                )
+                for c in range(NC32)
+            ]
             for kx in range(3)
         ]
         for ky in range(3)
@@ -314,21 +352,40 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
                 off = store_oob()
             else:
                 gs = b.xor(g, b.land(pxv, ci(G - 1)))
-                v = b.smem_load_vN(stg_s[sb], c0, b.mul(b.add(b.mul(pxv, ci(G)), gs), ci(8)), dtype=io_type, n=8)
+                v = b.smem_load_vN(
+                    stg_s[sb],
+                    c0,
+                    b.mul(b.add(b.mul(pxv, ci(G)), gs), ci(8)),
+                    dtype=io_type,
+                    n=8,
+                )
                 col = b.add(w0, pxv)
                 ok = b.land(rok, b.cmp_lt(col, W))
-                off = b.select(ok, b.mul(b.add(b.mul(b.add(rowe, col), ci(K)), b.mul(g, ci(8))), ci(2)), store_oob())
+                off = b.select(
+                    ok,
+                    b.mul(
+                        b.add(b.mul(b.add(rowe, col), ci(K)), b.mul(g, ci(8))), ci(2)
+                    ),
+                    store_oob(),
+                )
             b.buffer_store_vN(d_rsrc, off, c0, v)
 
     def compute_row(acc, ia: int, sl: int, ws: int, wsb: int) -> None:
         """All 3 ky of input row slot sl into accumulator slots (ia - ky) % NA; steps (c, p) with
-        the next step's 3 B fragments read ahead; the deferred row's slot ws is staged after step 0."""
+        the next step's 3 B fragments read ahead; the deferred row's slot ws is staged after step 0.
+        """
         ns = NC32 * NP
 
         def rd(st: int) -> List[Value]:
             c, pp = st // NP, st % NP
             return [
-                b.smem_load_vN(slot_s[sl], c0, b.add(rbase, ci(((pp * 16 + kx) * CS + c * 4) * 8)), dtype=io_type, n=8)
+                b.smem_load_vN(
+                    slot_s[sl],
+                    c0,
+                    b.add(rbase, ci(((pp * 16 + kx) * CS + c * 4) * 8)),
+                    dtype=io_type,
+                    n=8,
+                )
                 for kx in range(3)
             ]
 
@@ -342,14 +399,17 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
             for kx in range(3):
                 for ky in range(3):
                     s = (ia - ky) % _NA
-                    acc[s][pp] = _mfma(b, dtype, "16x16x32", wr[ky][kx][c], cur[kx], acc[s][pp])
+                    acc[s][pp] = _mfma(
+                        b, dtype, "16x16x32", wr[ky][kx][c], cur[kx], acc[s][pp]
+                    )
             if st == 0:
                 stage_write(acc, ws, wsb)
             b.sched_barrier(0)
 
     def sync(vmcnt: int = -1) -> None:
         """Wait (vmcnt by hand, all LDS ops), barrier, then a compiler memory fence: the
-        DMA is invisible to the compiler, so no LDS read may be hoisted above the wait."""
+        DMA is invisible to the compiler, so no LDS read may be hoisted above the wait.
+        """
         b.s_waitcnt(vmcnt=vmcnt, lgkmcnt=0)
         b.s_barrier_bare()
         b.inline_asm("", "~{memory}", [])
@@ -357,16 +417,22 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
 
     def iteration(acc, i: Value, u: int, i_static: "int | None") -> None:
         """Input rel row i; u = i mod U (static ring / slot / staging indices)."""
-        sync(NIW * (_NSL - 2) + NST * (_NSL - 1))  # row i landed (+ the stores issued after it)
+        sync(
+            NIW * (_NSL - 2) + NST * (_NSL - 1)
+        )  # row i landed (+ the stores issued after it)
         nr = b.add(i, ci(_NSL - 1))
         if i_static is None:
             want = b.cmp_lt(nr, ci(NIN))
         else:
             want = None
             if i_static + _NSL - 1 >= NIN:
-                want = b.cmp_lt(ci(0), ci(0))  # constant false: zero fill (fixed vmcnt bookkeeping)
+                want = b.cmp_lt(
+                    ci(0), ci(0)
+                )  # constant false: zero fill (fixed vmcnt bookkeeping)
         dma_row(nr, (u + _NSL - 1) % _NSL, want)
-        stage_store((u + 2) % 3, b.sub(i, ci(4)), False)  # row i - 4, staged last iteration
+        stage_store(
+            (u + 2) % 3, b.sub(i, ci(4)), False
+        )  # row i - 4, staged last iteration
         compute_row(acc, u % _NA, u % _NSL, (u + _NA - 3) % _NA, u % 3)
 
     acc = [[zero] * NP for _ in range(_NA)]
@@ -379,18 +445,22 @@ def build_fwd_rowstream_mfma(spec: FwdRowstreamMfmaSpec, *, arch: str = "gfx950"
     if nfull:
         flat = [v for row in acc for v in row]
         loop = b.scf_for_iter(
-            c0, ci(nfull), ci(1), [(f"a{x}", v) for x, v in enumerate(flat)], iv_name="grp",
+            c0,
+            ci(nfull),
+            ci(1),
+            [(f"a{x}", v) for x, v in enumerate(flat)],
+            iv_name="grp",
             elide_trailing_barrier=False,
         )
         with loop as (grp, la):
             la = list(la)
-            ac = [la[s * NP:(s + 1) * NP] for s in range(_NA)]
+            ac = [la[s * NP : (s + 1) * NP] for s in range(_NA)]
             i0 = b.mul(grp, ci(_U))
             for u in range(_U):
                 iteration(ac, b.add(i0, ci(u)), u, None)
             b.scf_yield(*[v for row in ac for v in row])
         res = list(loop.results)
-        acc = [res[s * NP:(s + 1) * NP] for s in range(_NA)]
+        acc = [res[s * NP : (s + 1) * NP] for s in range(_NA)]
     for i in range(nfull * _U, NIN):
         iteration(acc, ci(i), i % _U, i)
 

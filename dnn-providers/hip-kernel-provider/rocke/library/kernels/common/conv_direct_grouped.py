@@ -8918,7 +8918,11 @@ def _build_transpose_weights_dgrad_tiled(
     c0 = ci(0)
     oob = ci((1 << 31) - 1)
     tid = b.thread_id_x()
-    bx, k0, cc0 = b.block_id_x(), b.mul(b.block_id_y(), ci(64)), b.mul(b.block_id_z(), ci(64))
+    bx, k0, cc0 = (
+        b.block_id_x(),
+        b.mul(b.block_id_y(), ci(64)),
+        b.mul(b.block_id_z(), ci(64)),
+    )
     grp, rs = b.div(bx, ci(RS)), b.mod(bx, ci(RS))
     rf = b.sub(ci(RS - 1), rs)  # flipped (r, s) = (KH-1-r', KW-1-s'), flattened
     a_rsrc = b.buffer_rsrc(A, A_bytes)
@@ -8931,7 +8935,9 @@ def _build_transpose_weights_dgrad_tiled(
         k, c = b.add(k0, row), b.add(cc0, b.mul(gc, ci(8)))
         ok = b.land(b.cmp_lt(k, kpg), b.cmp_lt(c, cpg))
         src = b.add(b.mul(b.add(b.mul(b.add(b.mul(grp, kpg), k), ci(RS)), rf), cpg), c)
-        v = b.buffer_load_vN(a_rsrc, b.select(ok, b.mul(src, ci(eb)), oob), c0, io_type, n)
+        v = b.buffer_load_vN(
+            a_rsrc, b.select(ok, b.mul(src, ci(eb)), oob), c0, io_type, n
+        )
         b.smem_store_vN(lds, [c0, b.add(b.mul(row, ci(ROW)), b.mul(gc, ci(8)))], v, n)
     b.s_waitcnt(lgkmcnt=0)
     b.s_barrier_bare()
@@ -8941,15 +8947,20 @@ def _build_transpose_weights_dgrad_tiled(
         vals = []
         for j in range(8):
             e = b.smem_load_vN(
-                lds, c0, b.add(b.mul(b.add(b.mul(kg, ci(8)), ci(j)), ci(ROW)), crow),
-                dtype=io_type, n=1,
+                lds,
+                c0,
+                b.add(b.mul(b.add(b.mul(kg, ci(8)), ci(j)), ci(ROW)), crow),
+                dtype=io_type,
+                n=1,
             )
             vals.append(b.vec_extract(e, 0))
         v = b.vec_pack(vals, io_type)
         c, k = b.add(cc0, crow), b.add(k0, b.mul(kg, ci(8)))
         ok = b.land(b.cmp_lt(c, cpg), b.cmp_lt(k, kpg))
         dst = b.add(b.mul(b.add(b.mul(b.add(b.mul(grp, cpg), c), ci(RS)), rs), kpg), k)
-        _buf_store_vN(b, p.dtype, d_rsrc, b.select(ok, b.mul(dst, ci(eb)), oob), c0, v, 4)
+        _buf_store_vN(
+            b, p.dtype, d_rsrc, b.select(ok, b.mul(dst, ci(eb)), oob), c0, v, 4
+        )
     return b.kernel
 
 
@@ -10973,7 +10984,11 @@ def _dw_win_swz_layout(
                         read,
                         width,
                         [
-                            (l, _dw_swz_chunk(px, c // 8, w, img, Q, rot) * 16 + (c % 8) * 2)
+                            (
+                                l,
+                                _dw_swz_chunk(px, c // 8, w, img, Q, rot) * 16
+                                + (c % 8) * 2,
+                            )
                             for l, px, c in lanes
                         ],
                     )
@@ -10990,22 +11005,71 @@ def _dw_win_swz_layout(
             grp = wch // cpg * cpg
             for s_ in range(KW):
                 for h in range(cpg // DW_WIN_DENSE_K):
-                    ins.append((True, 16, [
-                        (l, (l % 16) // SUB * U + (l % 16) % SUB + s_,
-                         grp + 8 * (l // 16) + DW_WIN_DENSE_K * h) for l in L]))
-            outs.append((False, 8, [
-                (l, (l % 16) // SUB * TW + (l % 16) % SUB, wch + 4 * (l // 16)) for l in L]))
+                    ins.append(
+                        (
+                            True,
+                            16,
+                            [
+                                (
+                                    l,
+                                    (l % 16) // SUB * U + (l % 16) % SUB + s_,
+                                    grp + 8 * (l // 16) + DW_WIN_DENSE_K * h,
+                                )
+                                for l in L
+                            ],
+                        )
+                    )
+            outs.append(
+                (
+                    False,
+                    8,
+                    [
+                        (l, (l % 16) // SUB * TW + (l % 16) % SUB, wch + 4 * (l // 16))
+                        for l in L
+                    ],
+                )
+            )
         else:
             grp = wch // max(cpg, 8) * max(cpg, 8) if cpg > 1 else wch
             for ph in range(KWP):
                 for h in range(max(1, cpg // DW_DGRAD_MFMA_CH)):
-                    ins.append((True, 16, [
-                        (l, (l % 16) // SUB * U + 2 * ((l % 16) % SUB) + l // 16 + 4 * ph,
-                         grp + 8 * h) for l in L]))
-            outs.append((False, 8, [
-                (l, (l % 16) // SUB * TW + 2 * ((l % 16) % SUB) + (l // 16) // 2,
-                 wch + 4 * ((l // 16) % 2)) for l in L]))
-        for n, shapes, read in ((F * U * Q, ins, False), (F * (TW // S) * Q, outs, True)):
+                    ins.append(
+                        (
+                            True,
+                            16,
+                            [
+                                (
+                                    l,
+                                    (l % 16) // SUB * U
+                                    + 2 * ((l % 16) % SUB)
+                                    + l // 16
+                                    + 4 * ph,
+                                    grp + 8 * h,
+                                )
+                                for l in L
+                            ],
+                        )
+                    )
+            outs.append(
+                (
+                    False,
+                    8,
+                    [
+                        (
+                            l,
+                            (l % 16) // SUB * TW
+                            + 2 * ((l % 16) % SUB)
+                            + (l // 16) // 2,
+                            wch + 4 * ((l // 16) % 2),
+                        )
+                        for l in L
+                    ],
+                )
+            )
+        for n, shapes, read in (
+            (F * U * Q, ins, False),
+            (F * (TW // S) * Q, outs, True),
+        ):
             for i in range(-(-n // T)):
                 lanes = []
                 for l in L:
@@ -11197,7 +11261,9 @@ class DirectDepthwiseDgradWindowedSpec:
         (wi, ii, ri), (wo, io, ro) = self.swz_layout()
         q = self.block_ch // DW_DGRAD_MFMA_CH
         in_px = ceil_div(self._mfma_in_passes() * self.threads_per_block, q)
-        n_in = max(_dw_swz_chunk(px, c, wi, ii, q, ri) for px in range(in_px) for c in range(q))
+        n_in = max(
+            _dw_swz_chunk(px, c, wi, ii, q, ri) for px in range(in_px) for c in range(q)
+        )
         n_out = max(
             _dw_swz_chunk(px, c, wo, io, q, ro)
             for px in range(self.w_fold * self.tile_w)
@@ -11317,9 +11383,7 @@ def _depthwise_dgrad_win_mfma_check(
                 f"fwd at wave_size=32 needs out_stride=1 (got {spec.out_stride})"
             )
     if spec.dense and not (
-        spec.grouped
-        and spec.wave_size == 64
-        and p.cpg % DW_WIN_DENSE_K == 0
+        spec.grouped and spec.wave_size == 64 and p.cpg % DW_WIN_DENSE_K == 0
     ):
         return False, (
             f"dense needs the wave64 grouped form with cpg % {DW_WIN_DENSE_K} == 0"
@@ -11330,7 +11394,10 @@ def _depthwise_dgrad_win_mfma_check(
     if spec.lds_swz and spec.wave_size != 64:
         return False, f"lds_swz needs the wave64 MFMA (got wave_size={spec.wave_size})"
     if spec.xcd_tiles and spec.wave_size != 64:
-        return False, f"xcd_tiles needs the wave64 MFMA (got wave_size={spec.wave_size})"
+        return (
+            False,
+            f"xcd_tiles needs the wave64 MFMA (got wave_size={spec.wave_size})",
+        )
     if spec.prefetch_rows > DW_DGRAD_MFMA_MAX_PREFETCH_ROWS:
         return False, (
             f"prefetch_rows must be <= {DW_DGRAD_MFMA_MAX_PREFETCH_ROWS} "
@@ -11389,7 +11456,10 @@ def _depthwise_dgrad_win_check(
             and spec.wave_size == 64
             and spec.block_h % 2 == 0
         ):
-            return False, f"requires stride=1, or 2 on the mfma dgrad form (got {p.stride})"
+            return (
+                False,
+                f"requires stride=1, or 2 on the mfma dgrad form (got {p.stride})",
+            )
     why = dilation_reason(p)
     if why is not None:
         return False, why
@@ -12096,11 +12166,18 @@ def _build_dw_dgrad_win_toeplitz(
                         tap = (KH - 1 - r) * KW + s_
                         off = b.add(
                             b.mul(c_m, b.const_i32(kk_bytes)),
-                            b.add(b.const_i32(tap * tap_bytes), b.mul(kin, b.const_i32(2))),
+                            b.add(
+                                b.const_i32(tap * tap_bytes), b.mul(kin, b.const_i32(2))
+                            ),
                         )
                         hs.append(
                             _buf_load_vN(
-                                b, p.dtype, b_rsrc, b.select(ch_ok, off, oob_lane), c0, 4
+                                b,
+                                p.dtype,
+                                b_rsrc,
+                                b.select(ch_ok, off, oob_lane),
+                                c0,
+                                4,
                             )
                         )
                         continue
@@ -12451,7 +12528,11 @@ def _build_dw_dgrad_win_toeplitz(
                     x = b.smem_load_vN(
                         i_smem,
                         buf,
-                        *(sw_at(lay_in, b_px_dn[s_], ch_dn) if SW else (b_px_dn[s_], ch_dn)),
+                        *(
+                            sw_at(lay_in, b_px_dn[s_], ch_dn)
+                            if SW
+                            else (b_px_dn[s_], ch_dn)
+                        ),
                         dtype=io_type,
                         n=8,
                     )
@@ -12462,9 +12543,11 @@ def _build_dw_dgrad_win_toeplitz(
             # Input chunk h of the wave's group: its 8 channels at grp_ch + 8h.
             xs = [
                 [
-                    b_frag(buf, ph, None, h)
-                    if SW
-                    else b_frag(buf, ph, b.add(grp_ch, b.const_i32(8 * h)))
+                    (
+                        b_frag(buf, ph, None, h)
+                        if SW
+                        else b_frag(buf, ph, b.add(grp_ch, b.const_i32(8 * h)))
+                    )
                     for h in range(H8)
                 ]
                 for ph in range(KWP)
@@ -15280,7 +15363,11 @@ def direct_launch_geometry(spec) -> Tuple[Tuple[int, int, int], Tuple[int, int, 
     if isinstance(spec, DirectDepthwiseWgradSpec):
         return spec.grid(), (spec.threads_per_block, 1, 1)
     if isinstance(spec, DirectTransposeWeightsDgradSpec) and spec.tiled:
-        return (p.groups * p.KH * p.KW, ceil_div(p.kpg, 64), ceil_div(p.cpg, 64)), (256, 1, 1)
+        return (p.groups * p.KH * p.KW, ceil_div(p.kpg, 64), ceil_div(p.cpg, 64)), (
+            256,
+            1,
+            1,
+        )
     if isinstance(spec, DirectTransposeWeightsDgradSpec):
         # One (group, r, s) per x, a 64-wide kpg tile per y, one cpg per z.
         return (p.groups * p.KH * p.KW, ceil_div(p.kpg, 64), p.cpg), (64, 1, 1)

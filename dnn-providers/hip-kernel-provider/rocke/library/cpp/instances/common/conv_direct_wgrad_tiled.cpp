@@ -574,7 +574,8 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
         long long x = (long long)p->H * p->W * p->groups * p->cpg;
         if((long long)s->unfold_n * 2 * (dy > x ? dy : x) >= (1LL << 31) - 1)
         {
-            ROCKE_SPEC_FAIL(reason, reason_cap, "l64: a segment's images exceed the i32 buffer range");
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "l64: a segment's images exceed the i32 buffer range");
         }
     }
     if(s->row_unroll < 0)
@@ -2024,12 +2025,13 @@ extern "C" rocke_kernel_def_t* rocke_build_wgrad_slab_fold_new(
         [&]() { return rocke_build_wgrad_slab_fold(b, spec, arch); });
 }
 
-extern "C" rocke_status_t rocke_wgrad_slab_fold_lower_to_llvm(const rocke_wgrad_slab_fold_spec_t* spec,
-                                                              const char* arch,
-                                                              rocke_llvm_flavor_t flavor,
-                                                              char** out_ll,
-                                                              char* err,
-                                                              size_t err_cap)
+extern "C" rocke_status_t
+    rocke_wgrad_slab_fold_lower_to_llvm(const rocke_wgrad_slab_fold_spec_t* spec,
+                                        const char* arch,
+                                        rocke_llvm_flavor_t flavor,
+                                        char** out_ll,
+                                        char* err,
+                                        size_t err_cap)
 {
     if(arch == NULL)
     {

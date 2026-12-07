@@ -144,7 +144,8 @@ static rocke_direct_conv_problem_t base_problem(void)
 static const int kFwdBlockKs[3] = {64, 128, 256};
 static const int kDgradBlockKs[2] = {128, 256};
 static const rocke_pp::PpFamily kFwd = {"fwd_pp_mfma", kFwdBlockKs, 3, "bk fwd", false, false};
-static const rocke_pp::PpFamily kDgrad = {"dgrad_pp_mfma", kDgradBlockKs, 2, "bk dgrad", true, false};
+static const rocke_pp::PpFamily kDgrad
+    = {"dgrad_pp_mfma", kDgradBlockKs, 2, "bk dgrad", true, false};
 
 static void expect_pp_ok(const char* what,
                          const rocke_pp::PpFamily& fam,
