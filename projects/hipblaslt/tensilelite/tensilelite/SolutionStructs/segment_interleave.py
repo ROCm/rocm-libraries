@@ -562,7 +562,7 @@ def evaluate(state):
             "blockSpan": end if aligned else 0, "reason": reason}
 
 
-def b_rotate_reason(state, persistent=False):
+def b_rotate_reason(state):
     """LDSSegmentBRotate gate. Returns None when B-rotate can be applied, else the reject reason.
 
     Validate the logical [2,2] split layout used by aligned and paired tight kernels.
@@ -630,7 +630,6 @@ def b_rotate_reason(state, persistent=False):
         if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
     if state.get("LocalSplitU", 1) > 1:                       return "LocalSplitU>1 not supported"
     if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
-    if persistent:                                            return "persistent / StreamK not supported"
     return None
 
 

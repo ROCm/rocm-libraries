@@ -3,6 +3,8 @@
 
 Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/projects/MIOpen/en/latest/)
 
+## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues

@@ -16,7 +16,10 @@
 #include "norm.hpp"
 
 #include <hip/hip_runtime.h>
-#include <hipblaslt/hipblaslt.h>
+#if !defined(ROCM_ENABLE_EXPERIMENTAL_APIS) || !ROCM_ENABLE_EXPERIMENTAL_APIS
+#error "a2a_bench.hpp needs roc::hipblaslt_experimental (ROCM_ENABLE_EXPERIMENTAL_APIS=1)"
+#endif
+#include <hipblaslt/hipblaslt-experimental.h>
 
 #include <SdmaQueue.hpp>
 
@@ -81,34 +84,34 @@ namespace hipblaslt_bench
 
     struct RankResources
     {
-        Collective                         collective = Collective::GemmA2A;
-        hipblasLtHandle_t                  handle    = nullptr;
-        hipblasLtFusionDescriptor_t        fused      = nullptr;
-        hipblasLtMatmulDesc_t              mm        = nullptr;
-        hipblasLtMatrixLayout_t            lay[4]    = {};
-        hipblasLtMatmulPreference_t        pref      = nullptr;
-        hipStream_t                        stream    = nullptr;
-        void*                              dA        = nullptr;
-        void*                              dB        = nullptr;
-        void*                              dC        = nullptr;
-        void*                              dD        = nullptr;
-        void*                              workspace = nullptr;
+        Collective                              collective = Collective::GemmA2A;
+        hipblasLtHandle_t                       handle     = nullptr;
+        hipblasLtExperimentalFusionDescriptor_t fused      = nullptr;
+        hipblasLtMatmulDesc_t                   mm         = nullptr;
+        hipblasLtMatrixLayout_t                 lay[4]     = {};
+        hipblasLtMatmulPreference_t             pref       = nullptr;
+        hipStream_t                             stream     = nullptr;
+        void*                                   dA         = nullptr;
+        void*                                   dB         = nullptr;
+        void*                                   dC         = nullptr;
+        void*                                   dD         = nullptr;
+        void*                                   workspace  = nullptr;
 
-        void* dRecv[kRecvSlices]                                     = {};
-        void* recvPtrs[kRecvSlices][HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
+        void* dRecv[kRecvSlices]                                                  = {};
+        void* recvPtrs[kRecvSlices][HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 
         // A2AGemm only. peerB[rank] aliases dB; the rest are IPC maps.
-        void*                            dGather                                = nullptr;
-        void*                            peerB[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
-        hipblasLtMatmulDesc_t            plainMm                                = nullptr;
-        hipblasLtMatmulHeuristicResult_t plainHeur                              = {};
-        void*                            dRefB                                  = nullptr;
-        void*                            dRefD                                  = nullptr;
+        void*                            dGather = nullptr;
+        void*                            peerB[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+        hipblasLtMatmulDesc_t            plainMm   = nullptr;
+        hipblasLtMatmulHeuristicResult_t plainHeur = {};
+        void*                            dRefB     = nullptr;
+        void*                            dRefD     = nullptr;
 
-        void* dFlags                                    = nullptr;
-        void* flagPtrs[HIPBLASLT_DEVICE_COMM_MAX_WORLD] = {};
+        void* dFlags                                                 = nullptr;
+        void* flagPtrs[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 
-        hipblasLtSdmaQueue_t queues[HIPBLASLT_DEVICE_COMM_MAX_WORLD]   = {};
+        hipblasLtExperimentalSdmaQueue_t queues[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
         std::vector<std::unique_ptr<TensileLite::Client::SdmaQueue>> ownedQueues;
         TcpRendezvous*                                               rendezvous = nullptr;
 
@@ -140,7 +143,7 @@ namespace hipblaslt_bench
             if(plainMm != nullptr)
                 static_cast<void>(hipblasLtMatmulDescDestroy(plainMm));
             if(fused != nullptr)
-                static_cast<void>(hipblasLtFusionDestroy(fused));
+                static_cast<void>(hipblasLtExperimentalFusionDestroy(fused));
 
             static_cast<void>(hipFree(dA));
             static_cast<void>(hipFree(dB));
@@ -478,7 +481,7 @@ namespace hipblaslt_bench
 
         // Fine-grained: peers write it (copy engines or kernel stores) while this device polls.
         size_t bytesFlags = 0;
-        CHECK_LT_RC(hipblasLtDeviceCommFlagBytes(kCommChannels, &bytesFlags));
+        CHECK_LT_RC(hipblasLtExperimentalDeviceCommFlagBytes(kCommChannels, &bytesFlags));
         CHECK_HIP_RC(hipExtMallocWithFlags(&res.dFlags, bytesFlags, hipDeviceMallocFinegrained));
         CHECK_HIP_RC(hipMemset(res.dFlags, 0, bytesFlags));
         CHECK_HIP_RC(hipDeviceSynchronize());
@@ -526,8 +529,8 @@ namespace hipblaslt_bench
 
         if(!exchange_ipc_pointers(env, *res.rendezvous, res.dFlags, res.flagPtrs))
             return false;
-        CHECK_LT_RC(
-            hipblasLtSetDeviceComm(res.handle, env.rank, env.world, kCommChannels, res.flagPtrs));
+        CHECK_LT_RC(hipblasLtExperimentalSetDeviceComm(
+            res.handle, env.rank, env.world, kCommChannels, res.flagPtrs));
 
         const bool a2aGemm = res.collective == Collective::A2AGemm;
         if(a2aGemm)
@@ -542,36 +545,46 @@ namespace hipblaslt_bench
                     return false;
         }
 
-        CHECK_LT_RC(hipblasLtFusionCreate(&res.fused));
+        CHECK_LT_RC(hipblasLtExperimentalFusionCreate(&res.fused));
         if(a2aGemm)
         {
-            CHECK_LT_RC(
-                hipblasLtFusionAddPrologue(res.fused, HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX));
-            CHECK_LT_RC(hipblasLtFusionSetAttribute(res.fused,
-                                                    HIPBLASLT_FUSION_A2A_PEER_B_PTRS,
-                                                    res.peerB,
-                                                    arg.a2a_world * sizeof(res.peerB[0])));
-            CHECK_LT_RC(hipblasLtFusionSetAttribute(
-                res.fused, HIPBLASLT_FUSION_A2A_GATHER_BUFFER, &res.dGather, sizeof(res.dGather)));
+            CHECK_LT_RC(hipblasLtExperimentalFusionAddPrologue(
+                res.fused, HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX));
+            CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
+                res.fused,
+                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_PEER_B_PTRS,
+                res.peerB,
+                arg.a2a_world * sizeof(res.peerB[0])));
+            CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
+                res.fused,
+                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER,
+                &res.dGather,
+                sizeof(res.dGather)));
         }
         else
         {
-            CHECK_LT_RC(
-                hipblasLtFusionAddEpilogue(res.fused, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX));
-            CHECK_LT_RC(hipblasLtFusionSetAttribute(res.fused,
-                                                    HIPBLASLT_FUSION_A2A_RECV_PTRS,
-                                                    res.recvPtrs[0],
-                                                    arg.a2a_world * sizeof(res.recvPtrs[0][0])));
+            CHECK_LT_RC(hipblasLtExperimentalFusionAddEpilogue(
+                res.fused, HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX));
+            CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
+                res.fused,
+                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS,
+                res.recvPtrs[0],
+                arg.a2a_world * sizeof(res.recvPtrs[0][0])));
         }
-        CHECK_LT_RC(hipblasLtFusionSetAttribute(res.fused,
-                                                HIPBLASLT_FUSION_A2A_SDMA_QUEUES,
-                                                res.queues,
-                                                arg.a2a_world * sizeof(res.queues[0])));
-        CHECK_LT_RC(hipblasLtFusionSetAttribute(
-            res.fused, HIPBLASLT_FUSION_A2A_EXTENT, &arg.a2a_extent, sizeof(arg.a2a_extent)));
-        const hipblasLtA2ACompletionMode_t mode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
-        CHECK_LT_RC(hipblasLtFusionSetAttribute(
-            res.fused, HIPBLASLT_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)));
+        CHECK_LT_RC(
+            hipblasLtExperimentalFusionSetAttribute(res.fused,
+                                                    HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES,
+                                                    res.queues,
+                                                    arg.a2a_world * sizeof(res.queues[0])));
+        CHECK_LT_RC(
+            hipblasLtExperimentalFusionSetAttribute(res.fused,
+                                                    HIPBLASLT_EXPERIMENTAL_FUSION_A2A_EXTENT,
+                                                    &arg.a2a_extent,
+                                                    sizeof(arg.a2a_extent)));
+        const hipblasLtExperimentalA2ACompletionMode_t mode
+            = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+        CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
+            res.fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)));
 
         CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
             &res.lay[0], HIP_R_16BF, arg.K[0], arg.M[0], arg.K[0]));
@@ -588,11 +601,12 @@ namespace hipblaslt_bench
             res.mm, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT)));
         CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
             res.mm, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN)));
-        CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(res.mm,
-                                                    a2aGemm ? HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE
-                                                            : HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE,
-                                                    &res.fused,
-                                                    sizeof(res.fused)));
+        CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
+            res.mm,
+            a2aGemm ? HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE
+                    : HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE,
+            &res.fused,
+            sizeof(res.fused)));
 
         CHECK_LT_RC(hipblasLtMatmulPreferenceCreate(&res.pref));
         CHECK_LT_RC(hipblasLtMatmulPreferenceSetAttribute(
@@ -654,8 +668,8 @@ namespace hipblaslt_bench
             const float    alpha   = 1.0f;
             const uint32_t channel = launchCount++ % kCommChannels;
 
-            const hipblasStatus_t attrStatus = hipblasLtFusionSetAttribute(
-                res.fused, HIPBLASLT_FUSION_COMM_CHANNEL, &channel, sizeof(channel));
+            const hipblasStatus_t attrStatus = hipblasLtExperimentalFusionSetAttribute(
+                res.fused, HIPBLASLT_EXPERIMENTAL_FUSION_COMM_CHANNEL, &channel, sizeof(channel));
             if(attrStatus != HIPBLAS_STATUS_SUCCESS)
             {
                 lastStatus = attrStatus;
