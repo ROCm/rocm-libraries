@@ -88,6 +88,20 @@ def test_random_label_suffixes_are_renamed_by_first_appearance():
     assert "abcdefghijklmnop_ is no label" in corpus.canonicalLabels(one)
 
 
+def test_a_random_suffix_of_upper_case_letters_and_digits_only_is_renamed_like_any_other():
+    """StinkyTofu draws a random suffix from both cases, so one now and then has the form
+    `canonicalize_asm` renames by itself."""
+    text = ("s_cbranch_scc0 label_skipCBPreSignal_{0}\n"
+            "label_skipCBPreSignal_{0}:\n"
+            "label_skipCBPreSignal_{1}:\n"
+            "v_wmma_f32_16x16x32_bf16 v[0:7], v[8:15], v[16:23], v[0:7] matrix_a_reuse\n")
+    mixed = text.format("3zkY9jL7kopy33Nw", "c0eVCnX25qocb4Ai")
+    upper = text.format("3ZKY9JL7KOPY33NW", "c0eVCnX25qocb4Ai")
+    assert corpus.canonicalAsm(upper) == corpus.canonicalAsm(mixed)
+    assert "label_skipCBPreSignal_RND1:" in corpus.canonicalAsm(upper)
+    assert "matrix_a_reuse" not in corpus.canonicalAsm(upper)
+
+
 def _kernel(name, **fields):
     record = {"entry": "e-0", "kernel": name, "err": 0, "family": Families.TDM2_PGR2,
               "persistence": Families.NOT_PERSISTENT, "asm": "a", "tokens": "t"}
