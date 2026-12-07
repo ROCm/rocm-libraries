@@ -59,6 +59,46 @@ inline vfloat8 operator-(vfloat8 a, float b) {
 inline vfloat8 operator*(vfloat8 a, float b) {
     return a * vfloat8{_mm256_set1_ps(b)};
 }
+inline vfloat8 operator-(float a, vfloat8 b) {
+    return vfloat8{_mm256_set1_ps(a)} - b;
+}
+
+// Math beyond + - * for op functors, overloaded for float (scalar tails) and vfloat8.
+inline float vfloor(float x) {
+    return std::floor(x);
+}
+inline vfloat8 vfloor(vfloat8 x) {
+    return {_mm256_floor_ps(x.v)};
+}
+inline float vmin(float x, float hi) {
+    return std::fmin(x, hi);
+}
+inline vfloat8 vmin(vfloat8 x, float hi) {
+    return {_mm256_min_ps(x.v, _mm256_set1_ps(hi))};
+}
+inline float vmax(float x, float lo) {
+    return std::fmax(x, lo);
+}
+inline vfloat8 vmax(vfloat8 x, float lo) {
+    return {_mm256_max_ps(x.v, _mm256_set1_ps(lo))};
+}
+// x^g for x >= 0, lane by lane through std::pow.
+inline float vpow(float x, float g) {
+    return std::pow(x, g);
+}
+inline vfloat8 vpow(vfloat8 x, float g) {
+    alignas(32) float lanes[8];
+    _mm256_store_ps(lanes, x.v);
+    for (float& l : lanes) l = std::pow(l, g);
+    return {_mm256_load_ps(lanes)};
+}
+// a where x >= t, else b.
+inline float vselect_ge(float x, float t, float a, float b) {
+    return x >= t ? a : b;
+}
+inline vfloat8 vselect_ge(vfloat8 x, float t, vfloat8 a, vfloat8 b) {
+    return {_mm256_blendv_ps(b.v, a.v, _mm256_cmp_ps(x.v, _mm256_set1_ps(t), _CMP_GE_OQ))};
+}
 
 // Per-dtype HOST loads and stores. Vector loads widen to f32 in the working range (I8 shifted
 // into the U8 range); vector stores narrow back with rounding and saturation.

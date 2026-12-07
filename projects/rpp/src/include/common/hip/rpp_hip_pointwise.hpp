@@ -46,6 +46,26 @@ __device__ __forceinline__ int2 roi_origin(const RpptROI* roi, int n) {
     return {roi[n].xywhROI.xy.x, roi[n].xywhROI.xy.y};
 }
 
+// Math beyond + - * for op functors, lane by lane.
+__device__ __forceinline__ float4 vfloor(float4 x) {
+    return make_float4(floorf(x.x), floorf(x.y), floorf(x.z), floorf(x.w));
+}
+__device__ __forceinline__ float4 vmin(float4 x, float hi) {
+    return make_float4(fminf(x.x, hi), fminf(x.y, hi), fminf(x.z, hi), fminf(x.w, hi));
+}
+__device__ __forceinline__ float4 vmax(float4 x, float lo) {
+    return make_float4(fmaxf(x.x, lo), fmaxf(x.y, lo), fmaxf(x.z, lo), fmaxf(x.w, lo));
+}
+// x^g for x >= 0.
+__device__ __forceinline__ float4 vpow(float4 x, float g) {
+    return make_float4(powf(x.x, g), powf(x.y, g), powf(x.z, g), powf(x.w, g));
+}
+// a where x >= t, else b.
+__device__ __forceinline__ float4 vselect_ge(float4 x, float t, float4 a, float4 b) {
+    return make_float4(x.x >= t ? a.x : b.x, x.y >= t ? a.y : b.y, x.z >= t ? a.z : b.z,
+                       x.w >= t ? a.w : b.w);
+}
+
 // Applies op to 8 pixels in T's working range: shift in, apply, clamp, shift out.
 template <typename T, typename Op>
 __device__ __forceinline__ void apply_op8(const Op& op, d_float8* v) {
