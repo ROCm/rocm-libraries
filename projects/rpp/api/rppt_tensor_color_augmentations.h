@@ -54,6 +54,7 @@ extern "C" {
  * \pre layouts: NCHW, NHWC; PKD3 <-> PLN3 toggles when c = 3.
  * \pre channels: 1, 3; src == dst.
  * \pre batch: 1 <= n <= handle batch size; src == dst.
+ * \post The caller's ROI buffer is not modified.
  * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)
  * \param [in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
  * \param [out] dstPtr destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)

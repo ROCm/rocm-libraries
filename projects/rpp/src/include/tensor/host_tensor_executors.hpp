@@ -222,25 +222,12 @@ RppStatus tensor_binary_bitwise_op_dispatch_host_tensor(
 
 // -------------------- brightness --------------------
 
-RppStatus brightness_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus brightness_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                  RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus brightness_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus brightness_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus brightness_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle);
+                                 rpp::Handle& handle);
 
 // -------------------- blend --------------------
 

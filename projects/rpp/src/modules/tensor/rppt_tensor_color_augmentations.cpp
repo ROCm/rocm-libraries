@@ -50,9 +50,8 @@ RppStatus rppt_brightness(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return brightness_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, alphaTensor, betaTensor, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return brightness_host_tensor(src, srcDescPtr, dst, dstDescPtr, alphaTensor,
+                                              betaTensor, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_brightness_tensor(

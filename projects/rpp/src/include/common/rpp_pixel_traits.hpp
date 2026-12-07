@@ -1,0 +1,76 @@
+/*
+MIT License
+
+Copyright (c) 2026 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+#ifndef RPP_PIXEL_TRAITS_HPP
+#define RPP_PIXEL_TRAITS_HPP
+
+#include "rppdefs.h"  // RPP_HOST_DEVICE
+
+#if RPP_BACKEND_HIP
+#include <hip/hip_fp16.h>
+#endif
+
+namespace rpp {
+
+// How a pixel type maps onto the working range op formulas use, shared by HOST and HIP.
+//   kMax    : top of the working range, 255 for integer types and 1 for float types.
+//   kOffset : added on load and removed on store; I8 works in the U8 range.
+template <typename T>
+struct PixelTraits;
+
+template <>
+struct PixelTraits<Rpp8u> {
+    static constexpr float kMax = 255.0f;
+    static constexpr float kOffset = 0.0f;
+};
+
+template <>
+struct PixelTraits<Rpp8s> {
+    static constexpr float kMax = 255.0f;
+    static constexpr float kOffset = 128.0f;
+};
+
+template <>
+struct PixelTraits<Rpp32f> {
+    static constexpr float kMax = 1.0f;
+    static constexpr float kOffset = 0.0f;
+};
+
+template <>
+struct PixelTraits<Rpp16f> : PixelTraits<Rpp32f> {};
+
+#if RPP_BACKEND_HIP
+template <>
+struct PixelTraits<half> : PixelTraits<Rpp32f> {};
+#endif
+
+// Scales a parameter given in 0-255 intensity units into T's working range.
+template <typename T>
+constexpr float intensity_scale() {
+    return PixelTraits<T>::kMax / 255.0f;
+}
+
+}  // namespace rpp
+
+#endif  // RPP_PIXEL_TRAITS_HPP
