@@ -13,7 +13,11 @@
 
 name: TheRock Multi-Arch CI
 
-# TheRock ref: pinned to ROCm/TheRock commit 6556692441938aa778423281e998f54c116b38cd.
+# TESTING ONLY -- DO NOT MERGE AS-IS.
+# TheRock ref: tracks the branch ROCm/TheRock@users/geomin12/fix-gaps-ci-r-l,
+# which adds the external-repo plumbing to multi_arch_ci.yml that lets this
+# workflow collapse setup/linux/windows into the single `ci` job below.
+# Pin back to a concrete commit before merging.
 # NOTE: update all `@<ref>` refs and `ref:` inputs together when switching.
 
 on:
@@ -186,11 +190,19 @@ jobs:
           echo "Resolved rpp_changed: ${rpp_changed}"
           echo "rpp_changed=${rpp_changed}" >> "$GITHUB_OUTPUT"
 
-  setup:
+  ci:
     needs: [ci-env, ci_overrides]
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    # Single entry point: multi_arch_ci.yml wires setup -> linux -> windows ->
+    # summary internally, so this one call replaces what used to be four jobs.
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci.yml@users/geomin12/fix-gaps-ci-r-l
+    permissions:
+      contents: read
+      # Stage reuse queries workflow runs via the Actions API.
+      actions: read
+      # AWS OIDC in the build and test jobs. A called workflow's permissions are
+      # intersected with the caller's, so this must be granted here.
+      id-token: write
     with:
-      build_variant: "release"
       # Limit GPU families for rocm-libraries CI.
       # gfx125X (CDNA5/gfx1250) is included build-only on every PR/push: TheRock
       # runs its tests only on nightly because MI455 runners are scarce (see
@@ -244,7 +256,10 @@ jobs:
           'off'
         }}
       repository: ROCm/TheRock
-      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+      # TESTING: tracks the branch under test, not a pinned SHA. Must be pinned
+      # back to a concrete commit (and kept equal to the `@<ref>` above) before
+      # this merges.
+      ref: users/geomin12/fix-gaps-ci-r-l
       # Pass external repo info for stage-impact analysis.
       external_repo: >-
         {
@@ -258,65 +273,6 @@ jobs:
           "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}
         }
 
-  linux_build_and_test:
-    name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
-    needs: [setup]
-    if: >-
-      ${{
-        needs.setup.outputs.linux_build_config != '' &&
-        needs.setup.outputs.enable_build_jobs == 'true'
-      }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-    secrets: inherit
-    with:
-      build_config: ${{ needs.setup.outputs.linux_build_config }}
-      test_labels: ${{ needs.setup.outputs.linux_test_labels }}
-      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
-      rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
-      rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
-      test_type: ${{ needs.setup.outputs.test_type }}
-      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # TheRock's determine_rocm_test_dependencies.py natively resolves
-      # shared/* monorepo subtrees (shared/stinkytofu, shared/tensile,
-      # shared/origami, shared/mxdatagenerator, shared/rocroller) into the
-      # right consumer set, so changed_projects is passed straight through
-      # without a rocm-libraries-side translation step.
-      # See ROCm/rocm-libraries#11784 for the retired stopgap this replaces.
-      # Empty string triggers a full test run in the downstream workflow.
-      changed_projects: ${{ needs.setup.outputs.changed_projects }}
-      repository: ROCm/TheRock
-      # Concrete SHA resolved once by setup; do not re-resolve main here.
-      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-    permissions:
-      contents: read
-      id-token: write
-
-  windows_build_and_test:
-    name: Windows::${{ fromJSON(needs.setup.outputs.windows_build_config || '{}').build_variant_label || 'skip' }}
-    needs: [setup]
-    if: >-
-      ${{
-        needs.setup.outputs.windows_build_config != '' &&
-        needs.setup.outputs.enable_build_jobs == 'true'
-      }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-    secrets: inherit
-    with:
-      build_config: ${{ needs.setup.outputs.windows_build_config }}
-      test_labels: ${{ needs.setup.outputs.windows_test_labels }}
-      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
-      rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
-      test_type: ${{ needs.setup.outputs.test_type }}
-      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # Empty string triggers a full test run in the downstream workflow.
-      changed_projects: ${{ needs.setup.outputs.changed_projects }}
-      repository: ROCm/TheRock
-      # Concrete SHA resolved once by setup; do not re-resolve main here.
-      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-    permissions:
-      contents: read
-      id-token: write
-
   notify_teams_on_failure:
     name: Notify Teams Channel on Failure
     # Build and test jobs run inside TheRock's reusable workflows, so
@@ -325,17 +281,19 @@ jobs:
     # ([miopen], [hipdnn], [miopenprovider]) or component name.
     # The Teams flow looks up each message by PR number, so runs without a PR
     # (push, dispatch) are not reported.
-    needs: [setup, linux_build_and_test, windows_build_and_test]
+    needs: [ci]
     # A notification problem must never fail the PR.
     continue-on-error: true
+    # The Linux:: and Windows:: jobs are now nested one level deeper, inside
+    # multi_arch_ci.yml, so their individual results are no longer visible as
+    # separate `needs` entries. --failed-jobs-from-run enumerates the run's jobs
+    # through the API regardless of nesting depth, so gating on the aggregate
+    # result reports exactly the same set of failures.
     if: >-
       ${{
         always() &&
         github.event_name == 'pull_request' &&
-        (
-          needs.linux_build_and_test.result == 'failure' ||
-          needs.windows_build_and_test.result == 'failure'
-        )
+        needs.ci.result == 'failure'
       }}
     runs-on: ubuntu-24.04
     # Secrets are not available to every PR (forks, Dependabot), and a fork
@@ -359,7 +317,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-          CHANGED_PROJECTS: ${{ needs.setup.outputs.changed_projects }}
+          CHANGED_PROJECTS: ${{ needs.ci.outputs.changed_projects }}
         run: |
           python3 .github/scripts/notify_teams.py \
             --failed-jobs-from-run \
@@ -371,20 +329,23 @@ jobs:
   multi_arch_ci_summary:
     name: Multi-Arch CI Summary
     if: always()
+    # multi_arch_ci.yml now runs its own CI Summary over the build graph, so
+    # this job is redundant for setup/linux/windows. It is kept because the
+    # job name is an established status check and because it is the only thing
+    # covering the caller-side ci-env and ci_overrides jobs. Drop it once the
+    # branch protection checks are renamed.
     needs:
       - ci-env
       - ci_overrides
-      - setup
-      - linux_build_and_test
-      - windows_build_and_test
+      - ci
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout TheRock repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          # Concrete SHA resolved once by setup; do not re-resolve main here.
-          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+          # TESTING: tracks the branch under test; pin before merging.
+          ref: users/geomin12/fix-gaps-ci-r-l
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 
