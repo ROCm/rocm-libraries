@@ -18,7 +18,11 @@ import pytest
 
 from benchmarks.common import direct_kernel_sweep as dks
 from benchmarks.common.kernel_cache import KernelCache
-from kernels.conv.direct_aot_jobs import _DENSE_MFMA_DGRAD_CHANNELS, _knob_grid
+from kernels.conv.direct_aot_jobs import (
+    _DENSE_MFMA_DGRAD_CHANNELS,
+    PYTHON_ONLY_DIRECT_VARIANTS,
+    _knob_grid,
+)
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.conv.direct_aot_jobs import _knob_grid
 from kernels.conv.direct_variants import (
@@ -120,10 +124,10 @@ def test_forward_entries_only_use_same_padding(jobs):
 
 
 def test_only_the_nongrouped_kernel_is_dilated(jobs):
-    """On gfx950 (``_ARCH``) the non-grouped kernel, the flattened-pixel
-    MFMA forward and the 1-D tap-reuse MFMA forward (column dilation) are the
-    direct variants with dilated rows; the gfx1250 WMMA variants add their
-    own."""
+    """On gfx950 (``_ARCH``) the non-grouped kernel and the flattened-pixel
+    MFMA forward are the direct variants with dilated rows in the shipped grid
+    (the 1-D tap-reuse MFMA forward has some too, but is Python-only and
+    out of it); the gfx1250 WMMA variants add their own."""
     dilated = [
         j.identity for j in jobs if j.identity.dilation_h * j.identity.dilation_w > 1
     ]
@@ -131,8 +135,50 @@ def test_only_the_nongrouped_kernel_is_dilated(jobs):
     assert {i.algorithm for i in dilated} == {
         "direct_nongrouped",
         DIRECT_FWD_FLEX_MFMA,
+    }
+
+
+def test_python_only_families_stay_out_of_the_shipped_grid(jobs, monkeypatch):
+    """The forward families with no C++ mirror (rr, rowstream, tap1d) and the
+    rr filter format are not in the grid ``enumerate_direct_jobs`` walks by
+    default (the one the hipDNN packaging enumerates); the benchmark's
+    ``compile_all_direct`` still builds them."""
+    from kernels.conv.direct_aot_jobs import direct_grid_variants
+    from kernels.conv.direct_variants import DIRECT_FWD_RR_WFMT
+
+    assert PYTHON_ONLY_DIRECT_VARIANTS == {
+        DIRECT_FWD_RR_MFMA,
+        DIRECT_FWD_ROWSTREAM_MFMA,
         DIRECT_FWD_TAP1D_MFMA,
     }
+    shipped = {j.identity.algorithm for j in jobs}
+    assert not shipped & (PYTHON_ONLY_DIRECT_VARIANTS | {DIRECT_FWD_RR_WFMT})
+    assert set(direct_grid_variants(True)) - set(direct_grid_variants()) == (
+        PYTHON_ONLY_DIRECT_VARIANTS
+    )
+    assert dks.count_direct_jobs(("fwd",), _ARCH, python_only=True) > (
+        dks.count_direct_jobs(("fwd",), _ARCH)
+    )
+    # Each still has buildable jobs for the benchmark sweep.
+    for variant in PYTHON_ONLY_DIRECT_VARIANTS:
+        direction, caps_list = dks.DIRECT_CAPABILITIES[variant]
+        assert dks._caps_jobs(_ARCH, 64, variant, direction, caps_list[0], "fp16")[1]
+    seen = {}
+
+    def enumerate_direct_jobs(**kw):
+        seen.update(kw)
+        return []
+
+    monkeypatch.setattr(dks, "enumerate_direct_jobs", enumerate_direct_jobs)
+    monkeypatch.setattr(dks, "compile_jobs", lambda **kw: 0)
+    dks.compile_all_direct(
+        cache=None,
+        arch=_ARCH,
+        target=ArchTarget.from_gfx(_ARCH),
+        directions=("dgrad",),
+        log=lambda *_: None,
+    )
+    assert seen["python_only"] is True
 
 
 @pytest.mark.parametrize(
@@ -193,6 +239,9 @@ def test_every_capability_row_is_built(jobs):
         for j in jobs
     }
     for variant, (_, caps_list) in dks.DIRECT_CAPABILITIES.items():
+        if variant in PYTHON_ONLY_DIRECT_VARIANTS:
+            # Built by the benchmark sweep only (the test above).
+            continue
         if variant in _WAVE32_ONLY:
             # No tuning for this arch at all (see the gfx1250 test below).
             assert not any(True for _ in _knob_grid(variant, _ARCH, "fp16"))

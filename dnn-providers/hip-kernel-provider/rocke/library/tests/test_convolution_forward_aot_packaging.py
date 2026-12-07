@@ -826,21 +826,18 @@ _DIRECT_COUNTS = {
 }
 #: Forward direct identities per algorithm the packaged launch refuses as an
 #: instance, fp16: the split-C fold (the second launch of each split-C
-#: instance), the forward helpers (the rr filter format, the dgrad-via-forward
-#: filter transpose), the gfx950 MFMA direct families not yet in
-#: AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells that set a knob of
-#: _UNPACKAGED_DIRECT_KNOBS.
+#: instance), the dgrad-via-forward filter transpose, the gfx950 MFMA direct
+#: families not yet in AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells
+#: that set a knob of _UNPACKAGED_DIRECT_KNOBS. The families with no C++ mirror
+#: (PYTHON_ONLY_DIRECT_VARIANTS, and with them the rr filter format) are not in
+#: the grid.
 _REFUSED_DIRECT_COUNTS = {
     "direct_split_reduce": 7,
-    "direct_fwd_rr_wfmt": 16,
     "direct_dgrad_transpose_rtc": 14,
     "direct_fwd_smallc_mfma": 222,
     "direct_fwd_smallk_mfma": 44,
     "direct_fwd_pp_mfma": 4,
     "direct_fwd_flex_mfma": 12053,
-    "direct_fwd_rr_mfma": 111,
-    "direct_fwd_rowstream_mfma": 105,
-    "direct_fwd_tap1d_mfma": 245,
     "direct_depthwise_spatial": 72,
     "direct_depthwise_win": 155,
 }
@@ -848,8 +845,6 @@ _REFUSED_DIRECT_COUNTS = {
 _BF16_DIRECT_COUNTS = {"direct_depthwise_win": 1719}
 _BF16_REFUSED_DIRECT_COUNTS = {
     "direct_fwd_flex_mfma": 12017,
-    "direct_fwd_rr_mfma": 102,
-    "direct_fwd_rowstream_mfma": None,
     "direct_depthwise_win": 142,
 }
 
@@ -891,8 +886,6 @@ def test_unmodeled_direct_identities_are_refused(all_direct_jobs):
         assert spec is None, job.identity.label()
         if key == "direct_split_reduce":
             assert reason == AOT_REFUSED_SPLIT_REDUCE
-        elif key == "direct_fwd_rr_wfmt":
-            assert reason == f"forward helper {key!r} is not packaged"
         elif job.identity.direction != "direct_fwd":
             assert reason.startswith("not a gfx950 forward implicit-GEMM or direct")
         elif key in AOT_DIRECT_ALGORITHMS:

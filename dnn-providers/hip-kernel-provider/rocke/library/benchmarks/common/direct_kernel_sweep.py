@@ -101,6 +101,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     _split_reduce_identity,
     rr_wfmt_identity,
     count_direct_jobs,
+    direct_grid_variants,
     dgrad_rtc_k_atoms,
     dgrad_rtc_spills,
     dgrad_rtc_vgprs,
@@ -178,8 +179,13 @@ def enumerate_direct_jobs(
     jobs: int = 1,
     log=None,
     log_every_s: float = 5.0,
+    python_only: bool = False,
 ) -> List[BuildJob]:
     """Every direct kernel worth caching for ``arch``, pre-validated.
+
+    ``python_only`` adds the families with no C++ mirror
+    (``PYTHON_ONLY_DIRECT_VARIANTS``): the benchmark sweep builds them, the
+    shipped grid does not.
 
     ``directions`` takes the benchmark's names, ``fwd``, ``dgrad`` and
     ``wgrad``. The MFMA dgrad entries pull in their weight-transform helpers.
@@ -201,14 +207,15 @@ def enumerate_direct_jobs(
     jobs = max(1, int(jobs))
     payloads = [
         (arch, wave_size, variant, direction, caps, dtype)
-        for variant, (direction, caps_list) in DIRECT_CAPABILITIES.items()
+        for variant in direct_grid_variants(python_only)
+        for direction, caps_list in (DIRECT_CAPABILITIES[variant],)
         if direction in directions
         for caps in caps_list
     ]
 
     total = 0
     if log is not None:
-        total = count_direct_jobs(directions, arch, dtype)
+        total = count_direct_jobs(directions, arch, dtype, python_only)
         log(f"  {total} candidates to check with {jobs} process(es)")
 
     n_raw = n_valid = 0
@@ -282,7 +289,8 @@ def compile_all_direct(
     dtype: str = DIRECT_DTYPE,
 ) -> int:
     """Populate ``cache`` with every direct kernel in :data:`DIRECT_CAPABILITIES`
-    for operand dtype ``dtype``."""
+    for operand dtype ``dtype``, the Python-only families included (the
+    benchmark sweep measures them)."""
     log(
         f"AOT compile-all: enumerating direct variants for {arch}/{dtype} "
         f"({', '.join(directions)})"
@@ -294,6 +302,7 @@ def compile_all_direct(
         dtype=dtype,
         jobs=jobs,
         log=log,
+        python_only=True,
     )
     rc = compile_jobs(
         cache=cache,

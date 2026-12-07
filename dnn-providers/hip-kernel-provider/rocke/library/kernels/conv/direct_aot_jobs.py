@@ -2655,6 +2655,27 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     ),
 }
 
+#: Forward families with no C++ mirror (rows-in-registers, row-streaming,
+#: tap-reuse; no parity pair, golden or engine-agreement test): the benchmark
+#: sweep builds them (``python_only=True``, as ``compile_all_direct`` asks),
+#: the shipped grid that :func:`count_direct_jobs` and
+#: ``direct_kernel_sweep.enumerate_direct_jobs`` walk by default does not.
+PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset(
+    {_FWD_RR_MFMA, _FWD_ROWSTREAM_MFMA, _FWD_TAP1D_MFMA}
+)
+
+
+def direct_grid_variants(python_only: bool = False) -> Tuple[str, ...]:
+    """The variants of :data:`DIRECT_CAPABILITIES` a grid walk builds:
+    every one with ``python_only``, else all but
+    :data:`PYTHON_ONLY_DIRECT_VARIANTS`."""
+    return tuple(
+        v
+        for v in DIRECT_CAPABILITIES
+        if python_only or v not in PYTHON_ONLY_DIRECT_VARIANTS
+    )
+
+
 # The Stage 2 fold of the two-stage wgrad kernels reads every extent from its
 # kernargs: one binary per replica count, keyed by these placeholder caps.
 _WGRAD_REDUCE_CAPS = DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0)
@@ -6696,13 +6717,18 @@ def _caps_jobs(
 
 
 def count_direct_jobs(
-    directions: Sequence[str], arch: str, dtype: str = DIRECT_DTYPE
+    directions: Sequence[str],
+    arch: str,
+    dtype: str = DIRECT_DTYPE,
+    python_only: bool = False,
 ) -> int:
     """Raw candidate count ``direct_kernel_sweep.enumerate_direct_jobs`` walks
-    (the progress denominator): capabilities times tuning knobs, before validation."""
+    (the progress denominator): capabilities times tuning knobs, before
+    validation. ``python_only`` as for :func:`direct_grid_variants`."""
     return sum(
         sum(1 for _ in _knob_grid(variant, arch, dtype, caps))
-        for variant, (direction, caps_list) in DIRECT_CAPABILITIES.items()
+        for variant in direct_grid_variants(python_only)
+        for direction, caps_list in (DIRECT_CAPABILITIES[variant],)
         if direction in directions
         for caps in caps_list
     )

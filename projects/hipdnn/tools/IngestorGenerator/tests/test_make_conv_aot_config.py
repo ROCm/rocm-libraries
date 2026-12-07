@@ -440,14 +440,14 @@ _UNPACKAGED_DIRECT_KNOBS = {
 }
 #: Forward identities per dtype and algorithm of the direct sweep the packaged launch
 #: does not run, fp16: the split-C fold (the second launch of each split-C
-#: instance), the forward helpers (the rr filter format, the dgrad-via-forward
-#: filter transpose), the gfx950 MFMA direct families (small-channel, small-K,
-#: ping-pong, flattened-pixel, rows-in-registers, row-streaming, tap-reuse) not
-#: yet in AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells that set a
-#: knob of _UNPACKAGED_DIRECT_KNOBS.
+#: instance), the dgrad-via-forward filter transpose, the gfx950 MFMA direct
+#: families (small-channel, small-K, ping-pong, flattened-pixel) not yet in
+#: AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells that set a knob of
+#: _UNPACKAGED_DIRECT_KNOBS. The families with no C++ mirror (rows-in-registers,
+#: row-streaming, tap-reuse, and the rr filter format) are not in the grid at
+#: all (rocKE's PYTHON_ONLY_DIRECT_VARIANTS).
 _DIRECT_REFUSED = {
     "direct_split_reduce": (7, "'direct_split_reduce' is not packaged"),
-    "direct_fwd_rr_wfmt": (16, "forward helper 'direct_fwd_rr_wfmt' is not packaged"),
     "direct_dgrad_transpose_rtc": (
         14,
         "not a gfx950 forward implicit-GEMM or direct",
@@ -468,26 +468,12 @@ _DIRECT_REFUSED = {
         12053,
         "direct algorithm 'direct_fwd_flex_mfma' has no packaged launch",
     ),
-    "direct_fwd_rr_mfma": (
-        111,
-        "direct algorithm 'direct_fwd_rr_mfma' has no packaged launch",
-    ),
-    "direct_fwd_rowstream_mfma": (
-        105,
-        "direct algorithm 'direct_fwd_rowstream_mfma' has no packaged launch",
-    ),
-    "direct_fwd_tap1d_mfma": (
-        245,
-        "direct algorithm 'direct_fwd_tap1d_mfma' has no packaged launch",
-    ),
     "direct_depthwise_spatial": (72, "knobs "),
     "direct_depthwise_win": (155, "knobs "),
 }
 #: Where bf16's refused counts differ from fp16's (None: no such identity).
 _BF16_DIRECT_REFUSED = {
     "direct_fwd_flex_mfma": 12017,
-    "direct_fwd_rr_mfma": 102,
-    "direct_fwd_rowstream_mfma": None,
     "direct_depthwise_win": 142,
 }
 
