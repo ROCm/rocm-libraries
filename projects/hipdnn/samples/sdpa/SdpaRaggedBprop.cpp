@@ -135,7 +135,7 @@ bool checkGapRowsUntouched(const char* label,
     }
 
     const auto* hostPtr = tensor.memory().hostData();
-    const float expectedVal = static_cast<float>(sentinel);
+    const auto expectedVal = static_cast<float>(sentinel);
     size_t checkedGapRows = 0;
 
     for(size_t row = 0; row < totalRows; ++row)
@@ -149,8 +149,7 @@ bool checkGapRowsUntouched(const char* label,
         const size_t rowBase = row * static_cast<size_t>(tokenStride);
         for(int64_t elem = 0; elem < tokenStride; ++elem)
         {
-            const float actualVal
-                = static_cast<float>(hostPtr[rowBase + static_cast<size_t>(elem)]);
+            const auto actualVal = static_cast<float>(hostPtr[rowBase + static_cast<size_t>(elem)]);
             if(actualVal != expectedVal)
             {
                 std::cout << "  " << label << " gap check: failed (row " << row << ", elem " << elem
