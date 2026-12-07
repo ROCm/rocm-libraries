@@ -50,6 +50,20 @@
 #include <hipblas/hipblas.h>
 #endif
 
+/*! \brief 1 if hipblas-common provides the emulation types, 0 otherwise.
+ *
+ *  hipblas-common 1.5.0 added ``HIPBLAS_COMPUTE_{64F,32F}_EMULATED_FIXEDPOINT`` and
+ *  ``hipblasEmulationStrategy_t``. Earlier releases do not define ``HIPBLAS_COMMON_VERSION``.
+ *  Without them, fixed-point emulation is still available: enable it through the environment
+ *  variables, or pass the strategy attribute as a plain ``int32_t``. */
+#ifndef HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+#if defined(HIPBLAS_COMMON_VERSION) && HIPBLAS_COMMON_VERSION >= 10500
+#define HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES 1
+#else
+#define HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES 0
+#endif
+#endif
+
 #ifdef __cplusplus
 #include <memory>
 #include <vector>
@@ -81,10 +95,44 @@
 #define ROCBLASLT_COMPUTE_TYPE_INVALID ((rocblaslt_compute_type)255)
 #endif
 
+// C has no expression form of static_assert. Leaving these removed names
+// undefined in C still makes any use fail to compile.
+#ifdef __cplusplus
 #define HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER_VEC_EXT \
     static_assert(false, "HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER_VEC_EXT is deprecated and not supported. Please set HIPBLASLT_MATMUL_DESC_A_SCALE_MODE as HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F instead.")
 #define HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER_VEC_EXT \
     static_assert(false, "HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER_VEC_EXT is deprecated and not supported. Please set HIPBLASLT_MATMUL_DESC_B_SCALE_MODE as HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F instead.")
+#endif
+
+/*! \ingroup types_module
+ *  \brief Attributes of a ``hipblasLtEmulationDesc_t`` descriptor.
+ *
+ *  \note The strategy attribute takes ``hipblasEmulationStrategy_t`` (defined in
+ *  ``hipblas-common``, counterpart of ``cublasEmulationStrategy_t``). The special-values
+ *  attribute takes an ``int32_t`` bitmask (bit 0 = Inf, bit 1 = NaN) with the same values as
+ *  CUDA's ``cudaEmulationSpecialValuesSupport``; a matching ``hipEmulationSpecialValuesSupport_t``
+ *  type is planned for the HIP headers.
+ *
+ *  \details
+ *  Used with ``hipblasLtEmulationDescSetAttribute`` and
+ *  ``hipblasLtEmulationDescGetAttribute`` to configure per-matmul
+ *  FP64/FP32 emulation settings.  Attach the descriptor to a matmul
+ *  descriptor via ``HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR``; detach (set
+ *  to NULL) to fall back to env-var / built-in defaults.  Attaching it does
+ *  not enable emulation: emulation is requested by the compute type
+ *  (``HIPBLAS_COMPUTE_{64F,32F}_EMULATED_FIXEDPOINT``) or, for plain
+ *  ``HIPBLAS_COMPUTE_{64F,32F}``, by setting the environment variable
+ *  ``HIPBLAS_EMULATE_{DOUBLE,SINGLE}_PRECISION=1``.
+ */
+typedef enum {
+    HIPBLASLT_EMULATION_DESC_STRATEGY                              = 0, /**<Emulation strategy. Data type: ``int32_t`` (``hipblasEmulationStrategy_t``). ``DEFAULT`` (0) = use process-wide env-var default (PERFORMANT unless overridden); ``PERFORMANT`` (1) = only when predicted faster; ``EAGER`` (2) = always emulate. Default: ``DEFAULT``. */
+    HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT                = 1, /**<Inf/NaN detection support level. Data type: ``int32_t`` bitmask (bit 0 = Inf, bit 1 = NaN; values match ``cudaEmulationSpecialValuesSupport``). ``0`` = skip detection; ``1`` = Inf; ``2`` = NaN; ``3`` = both; ``0xFFFF`` (default) = use the ``HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK`` env var (both Inf and NaN unless overridden). */
+    HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL           = 2, /**<Not used at the moment: the value is stored and returned by ``hipblasLtEmulationDescGetAttribute``, but has no effect. Data type: ``int32_t``. Default: ``0``. */
+    HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT     = 3, /**<ADP precision target in mantissa bits. Data type: ``int32_t``. ``1``..``52`` for FP64 (``1``..``23`` for FP32; larger values are clamped to ``23`` for an FP32 matmul); ``0`` = inherit from env var (default). Only affects ADP mode. */
+    HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET        = 4, /**<Not used at the moment: the value is stored and returned by ``hipblasLtEmulationDescGetAttribute``, but has no effect. Data type: ``int32_t``. Default: ``0``. */
+    HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER = 5, /**<Not used at the moment: the pointer is stored as-is (never dereferenced) and returned by ``hipblasLtEmulationDescGetAttribute``, but has no effect. Data type: ``int32_t*``. Default: ``NULL``. */
+} hipblasLtEmulationDescAttributes_t;
+
 
 /*! \ingroup types_module
  *  \brief Specifies the enumeration type to set the postprocessing options for the epilogue.
@@ -241,6 +289,27 @@ typedef struct hipblasLtFusionDescriptor* hipblasLtFusionDescriptor_t;
 #endif
 
 /*! \ingroup types_module
+ *  \brief Opaque descriptor for per-matmul FP64/FP32 emulation settings.
+ *
+ *  \details
+ *  Use the following functions to manipulate this handle:
+ *
+ *  \ref hipblasLtEmulationDescCreate(): To create one instance.
+ *
+ *  \ref hipblasLtEmulationDescSetAttribute(): To configure emulation settings.
+ *
+ *  \ref hipblasLtEmulationDescGetAttribute(): To query emulation settings.
+ *
+ *  \ref hipblasLtEmulationDescDestroy(): To destroy a previously created handle.
+ *
+ *  Attach the descriptor to a matmul descriptor via
+ *  \c HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR.  The descriptor is non-owning:
+ *  it must remain valid for the lifetime of any matmul descriptor that
+ *  references it.
+ */
+typedef struct hipblasLtEmulationDescriptor* hipblasLtEmulationDesc_t;
+
+/*! \ingroup types_module
  *  \brief Specify the batch mode of the matrices.
  */
 
@@ -252,11 +321,26 @@ typedef enum {
 
 /*! \ingroup types_module
  *  \brief Specifies the attributes that define the details of the matrix.
+ *
+ *  \details
+ *  Size limit: the rows, columns, leading dimension, and batch stride are set as 64-bit
+ *  values, but the GPU kernels receive them as 32-bit unsigned integers. The library refuses
+ *  a matmul when M, N, K, the leading dimension of A, B, C, or D, or (for a batch count above
+ *  1) the batch stride of A, B, C, or D is 2^32 (4294967296) elements or more. With a batch
+ *  count of 1 the batch stride is not used, so it is not checked. For a refused problem,
+ *  ``hipblasLtMatmulAlgoGetHeuristic`` returns ``HIPBLAS_STATUS_SUCCESS`` with
+ *  ``returnAlgoCount`` set to 0, and ``hipblasLtMatmul`` returns
+ *  ``HIPBLAS_STATUS_INTERNAL_ERROR``. With error logging on (``HIPBLASLT_LOG_LEVEL=1`` or
+ *  higher), the log says that sizes, leading dimensions and batch strides of 2^32 elements or
+ *  more are not supported. The ``hipblaslt_ext`` ``Gemm`` and ``GroupedGemm`` ``setProblem``
+ *  functions return ``HIPBLAS_STATUS_INTERNAL_ERROR`` for the same problems. Grouped layouts
+ *  (``HIPBLASLT_BATCH_MODE_GROUPED``) have the same 32-bit limit, but the library does not
+ *  check all of it; see ``hipblasLtGroupedMatrixLayoutCreate``.
  */
 
 typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT = 0,         /**<Number of batches of this matrix. Default value is 1. Data type: ``int32_t``. */
-  HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET = 1, /**<Stride (in elements) to the next matrix for the strided batch operation. Default value is 0. Data type: ``int64_t``. */
+  HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET = 1, /**<Stride (in elements) to the next matrix for the strided batch operation. With a batch count above 1, a stride of 2^32 elements or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``. Default value is 0. Data type: ``int64_t``. */
   /** Data type. See ``hipDataType``.
    *
    * ``uint32_t``
@@ -280,7 +364,8 @@ typedef enum {
 
   /** Number of rows.
    *
-   * Typically only values that can be expressed as ``int32_t`` are supported.
+   * Typically only values that can be expressed as ``int32_t`` are supported. A matmul
+   * with 2^32 rows or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``uint64_t``
    */
@@ -288,7 +373,8 @@ typedef enum {
 
   /** Number of columns.
    *
-   * Typically only values that can be expressed as ``int32_t`` are supported.
+   * Typically only values that can be expressed as ``int32_t`` are supported. A matmul
+   * with 2^32 columns or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``uint64_t``
    */
@@ -301,6 +387,8 @@ typedef enum {
    *
    * Currently only non-negative values are supported. The value must be large enough so that matrix memory locations are not
    * overlapping (that is, greater or equal to ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` in the case of ``HIPBLASLT_ORDER_COL``).
+   * A matmul with a leading dimension of 2^32 elements or more is refused; see
+   * ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``int64_t``
    */
@@ -329,21 +417,24 @@ typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_OFFSET = 8,
 
   /** Grouped layouts only: device array of ``groupCount`` row counts, or NULL to use
-   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group.
+   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group. Each value must be less than 2^32;
+   * see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY = 9,
 
   /** Grouped layouts only: device array of ``groupCount`` column counts, or NULL to
-   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group.
+   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group. Each value must be less than
+   * 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY = 10,
 
   /** Grouped layouts only: device array of ``groupCount`` leading dimensions, or
-   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group.
+   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group. Each value must be less
+   * than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
@@ -455,8 +546,8 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER = 8,            /**<Equivalent to ``HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER`` for matrix D. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER = 9, /**<Not supported: no kernel applies a scale to the AUX output. Setting a non-NULL pointer returns ``HIPBLAS_STATUS_NOT_SUPPORTED``; setting NULL succeeds. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER = 10,      /**<Epilogue auxiliary buffer pointer in the device memory. Data type: ``void*`` / ``const void*``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. Data type: ``int64_t``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. When the epilogue uses the auxiliary buffer, the kernels receive this value as a 32-bit unsigned integer, so it must be less than 2^32 elements. The library does not check this, and a larger value is undefined behavior. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. With a batch count above 1 it must be less than 2^32 elements, for the same reason as ``HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD``, and the library does not check it either. Data type: ``int64_t``. */
   HIPBLASLT_MATMUL_DESC_POINTER_MODE = 13,              /**<Specifies that alpha and beta are passed by reference, whether they are scalars on the host or on the device, or device vectors. Default value is: ``HIPBLASLT_POINTER_MODE_HOST`` (on the host). Data type: ``int32_t`` based on ``hipblasLtPointerMode_t``. */
   HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER = 14,           /**<Device pointer to the memory location that on completion will be set to the maximum of the absolute values in the output matrix. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE = 22,    /**<Type of the auxiliary vector in the device memory. Default value is: ``HIPBLASLT_DATATYPE_INVALID`` (using D matrix type). Data type: ``int32_t`` based on ``hipDataType``. */
@@ -471,7 +562,7 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT,              /**<First extra argument for the activation function. Data type: ``float``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT,              /**<Second extra argument for the activation function. Data type: ``float``. */
   HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT = 104,      /**<Select the hipBLASLt StreamK tile scheduling mode for kernels compiled with TileProcessingStrategy=StreamK and WorkAssignment=Hybrid. Provided as an ``_EXT`` attribute. Accepts values from ``hipblasLtStreamKTileSchedulingMode_t``: ``0`` (``OFF``, default) uses the SK3 static sub-path; when ``HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET`` is set to a positive value the library heuristic still runs per launch to pick SK4 when appropriate; ``1`` (``ON``) always requests the SK4 dynamic work-queue sub-path when the selected kernel supports it; ``2`` (``AUTO``) always lets the library's heuristic pick between static and dynamic per launch. Values outside ``{0, 1, 2}`` are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Data type: ``int32_t``. */
-  HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105, /**<Request a uniform summation order across the M and N dimensions. Provided as an ``_EXT`` attribute. When enabled, hipBLASLt guarantees that if every row of op(A) is the identical vector, every row of the output matrix D is bitwise identical, and that if every column of op(B) is the identical vector, every column of D is bitwise identical (provided C, any bias or scale vectors, any block scales of op(A) (for rows) or op(B) (for columns), and the auxiliary buffer a gradient epilogue reads are uniform along the same dimension). This is uniformity within a single run; it is **not** run-to-run determinism. ``-1`` (default) inherits the handle-level request (``hipblasLtSetUniformSummationOrder``); ``0`` disables this GEMM; ``1`` enables this GEMM. Other values are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Enabling the mode restricts kernel selection and the launch configuration, so it can reduce performance, and hipblasLtMatmul() returns ``HIPBLAS_STATUS_INVALID_VALUE`` when no uniform-safe configuration exists for the resolved launch rather than silently producing a non-uniform result. Data type: ``int32_t``. */
+  HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105, /**<Request a uniform summation order across the M and N dimensions. Provided as an ``_EXT`` attribute. When enabled, hipBLASLt guarantees that if every row of op(A) is the identical vector, every row of the output matrix D is bitwise identical, and that if every column of op(B) is the identical vector, every column of D is bitwise identical (provided C, any bias or scale vectors, any block scales of op(A) (for rows) or op(B) (for columns), and the auxiliary buffer a gradient epilogue reads are uniform along the same dimension). This is uniformity within a single run; it is **not** run-to-run determinism. ``-1`` (default) inherits the handle-level request (``hipblasLtSetUniformSummationOrder``); ``0`` disables this GEMM; ``1`` enables this GEMM. Other values are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Enabling the mode restricts kernel selection and the launch configuration, so it can reduce performance, and hipblasLtMatmul() returns ``HIPBLAS_STATUS_INVALID_VALUE`` when no uniform-safe configuration exists for the resolved launch rather than silently producing a non-uniform result. In a build without rocRoller (``HIPBLASLT_ENABLE_ROCROLLER=OFF``), a rocRoller Stream-K launch whose grid does not divide the output tiles is rejected with ``HIPBLAS_STATUS_INVALID_VALUE`` while this request is on. In that build the kernel runs when the request is off, and when the grid divides the tiles. A GEMM is routed to rocRoller on devices other than gfx1250 when A or B uses ``HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0`` or ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``. Other scale modes are not treated as block scaling. These GEMMs are not routed: FP4 x FP4 and FP8 E4M3 x E4M3 whose A and B scales are both ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``; FP6 x FP6 whose A and B scales are both ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT``; and a fused all-to-all. ``HIPBLASLT_USE_ROCROLLER`` routes every remaining GEMM when its first character is ``1`` (``1``, ``10`` and ``1abc`` all route) and routes none for any other value. Unset uses the block-scaling rule above. Routing applies to hipblasLtMatmul() and, when hipBLASLt is built without rocRoller (``HIPBLASLT_ENABLE_ROCROLLER=OFF``), also to the ``hipblaslt_ext`` API; in a build with rocRoller the ``hipblaslt_ext`` API is not routed and honors this request. Data type: ``int32_t``. */
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
   HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE = 106,              /**<Attach a fused epilogue to this matmul. The value is a ``hipblasLtFusionDescriptor_t`` built with ``hipblasLtFusionCreate`` / ``hipblasLtFusionAddEpilogue`` / ``hipblasLtFusionSetAttribute``. The descriptor is referenced, not copied, so it must outlive every matmul call that uses this matmul descriptor. Required parameters are validated when the matmul runs: ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` reject a descriptor whose selected stages are incomplete. Set the value to NULL to detach. Data type: ``hipblasLtFusionDescriptor_t``. */
 #endif
@@ -479,6 +570,7 @@ typedef enum {
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
   HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,              /**<Attach a fused prologue to this matmul. The value is a ``hipblasLtFusionDescriptor_t`` whose stages were added with ``hipblasLtFusionAddPrologue``. It is referenced, not copied, and validated, as for ``HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE``. A matmul runs at most one all-to-all, so ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` reject a matmul with all-to-all stages attached through both attributes, and a descriptor attached through the attribute that does not match its stages. With an all-to-all attached through either attribute, ``HIPBLASLT_MATMUL_DESC_EPILOGUE`` must stay ``HIPBLASLT_EPILOGUE_DEFAULT`` now. Set the value to NULL to detach. Data type: ``hipblasLtFusionDescriptor_t``. */
 #endif
+  HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR = 109, /**<Attach an emulation descriptor to this matmul. The value is a ``hipblasLtEmulationDesc_t`` built with ``hipblasLtEmulationDescCreate`` / ``...SetAttribute``. The descriptor is referenced, not copied, so it must outlive every matmul call that uses this matmul descriptor. Set to NULL to detach. Data type: ``hipblasLtEmulationDesc_t``. */
   HIPBLASLT_MATMUL_DESC_MAX,
 } hipblasLtMatmulDescAttributes_t;
 
@@ -487,7 +579,7 @@ typedef enum {
  */
 typedef enum {
   HIPBLASLT_MATMUL_PREF_SEARCH_MODE = 0,          /**<Search mode. Data type: ``uint32_t``. */
-  HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES = 1,  /**<Maximum allowed workspace memory. Default is 0 (no workspace memory allowed). Values above ``UINT32_MAX`` (4 GiB - 1), such as ``SIZE_MAX`` for no limit, are clamped to ``UINT32_MAX``, which is the value read back. Data type: ``uint64_t``. */
+  HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES = 1,  /**<Maximum allowed workspace memory. Default is 0 (no workspace memory allowed). ``SIZE_MAX`` means no limit. The value is stored and read back as set. Native kernels address the workspace with 32-bit offsets and are selected as if the limit were at most ``UINT32_MAX`` (4 GiB - 1); FP64/FP32 emulation can use a larger workspace. Data type: ``uint64_t``. */
   HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET = 2,      /**<Bias heuristic algorithm selection toward kernels that perform well at this targeted compute-unit count. ``0`` (default) means no constraint. Negative values are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Data type: ``int32_t``. */
   HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS = 3,    /**<Grouped GEMM only. Expected average number of rows of D per group. ``0`` (default) means not set. Data type: ``int64_t``. */
   HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS = 4,    /**<Grouped GEMM only. Expected average number of columns of D per group. ``0`` (default) means not set. Data type: ``int64_t``. */
@@ -845,7 +937,10 @@ hipblasStatus_t hipblasLtGetSmCountTarget(hipblasLtHandle_t handle,
  *  Enables or disables uniform summation order for subsequent GEMMs on
  *  this handle. ``0`` off, ``1`` on. The default is ``1``, except on gfx11,
  *  gfx120x, and gfx942, where it is ``0``. See
- *  ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``.
+ *  ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``. In a build without
+ *  rocRoller, a routed Stream-K kernel is rejected when this request is on
+ *  and its grid does not divide the output tiles. A kernel whose grid divides
+ *  the tiles, and a data-parallel rocRoller kernel, still run.
  *
  *  @param[in]
  *  handle                     hipBLASLt library context.
@@ -1019,6 +1114,9 @@ hipblasStatus_t hipblasLtSetDeviceComm(hipblasLtHandle_t handle,
  * number of elements to jump to reach the next column. Therefore, ld >= m (number of
  * rows).
  *
+ *  This function accepts any \p rows, \p cols, and \p ld, but a matmul refuses values of
+ *  2^32 or more; see \ref hipblasLtMatrixLayoutAttribute_t.
+ *
  *  \retval HIPBLAS_STATUS_SUCCESS If the descriptor was created successfully.
  *  \retval HIPBLAS_STATUS_ALLOC_FAILED If the memory could not be allocated.
  */
@@ -1034,6 +1132,14 @@ hipblasStatus_t hipblasLtMatrixLayoutCreate(
  *  ``groupCount`` groups has its own shape, read on the device when ``hipblasLtMatmul`` runs.
  *  In grouped mode, the matrix arguments of ``hipblasLtMatmul`` are device arrays of
  *  ``groupCount`` pointers.
+ *
+ *  The kernels receive each group's M, N, K, and leading dimensions as 32-bit unsigned
+ *  integers, so every value must be less than 2^32. The library does not check the values
+ *  it reads from the device arrays or the leading dimension, and a larger value is undefined
+ *  behavior. Arrays of the default
+ *  ``HIPBLASLT_INTEGER_WIDTH_32`` cannot hold such a value; the limit matters for
+ *  ``HIPBLASLT_INTEGER_WIDTH_64`` arrays and for the ``HIPBLASLT_MATRIX_LAYOUT_ROWS``,
+ *  ``_COLS``, and ``_LD`` values used when an array is NULL.
  *
  *  @param[out]
  *  matLayout Pointer to the grouped layout descriptor.
@@ -1474,7 +1580,10 @@ hipblasStatus_t hipblasLtMatmulPreferenceGetAttribute(hipblasLtMatmulPreference_
  * operation hipblasLtMatmul() with the given input matrices A, B, and
  * C, and the output matrix D. The output is placed in ``heuristicResultsArray``
  * in order of increasing estimated compute time. Note that the wall duration
- * increases if the ``requestedAlgoCount`` increases.
+ * increases if the ``requestedAlgoCount`` increases. For a problem (other than a grouped
+ * one) with a size or leading dimension, or, for a batch count above 1, a batch stride, of
+ * 2^32 elements or more, it returns ``HIPBLAS_STATUS_SUCCESS`` with \p returnAlgoCount set
+ * to 0; see \ref hipblasLtMatrixLayoutAttribute_t.
  *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the
@@ -1563,8 +1672,8 @@ hipblasStatus_t
  * memory. Pointer must be 16B aligned (that is, the lowest 4 bits of the address must
  * be 0).
  *  @param[in]
- *  workspaceSizeInBytes    Size of the workspace. Values above ``UINT32_MAX``
- * (4 GiB - 1) are clamped to ``UINT32_MAX``.
+ *  workspaceSizeInBytes    Size of the workspace. Native kernels use at most
+ * ``UINT32_MAX`` (4 GiB - 1) bytes of it; FP64/FP32 emulation can use more.
  *  @param[in]
  *  stream                  The HIP stream where all GPU work is
  * submitted.
@@ -1578,6 +1687,9 @@ hipblasStatus_t
  * HIPBLAS_STATUS_INVALID_VALUE     If the parameters are unexpectedly NULL, in
  * conflict, or in an impossible configuration. For example, when
  * workspaceSizeInBytes is less than the workspace required by the configured algorithm.
+ *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension, or, for a batch
+ * count above 1, a batch stride, of a non-grouped problem is 2^32 elements or more (see
+ * \ref hipblasLtMatrixLayoutAttribute_t), or if another internal step fails.
  *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
  * initialized.
  */
@@ -1696,6 +1808,130 @@ hipblasStatus_t hipblasLtMatrixTransform(hipblasLtHandle_t              lightHan
                                          void*                   C,
                                          hipblasLtMatrixLayout_t Cdesc,
                                          hipStream_t             stream);
+
+/*! \ingroup library_module
+ *  \brief Create an emulation descriptor.
+ *
+ *  \details
+ *  Creates an emulation descriptor with all settings initialised to their
+ *  sentinel values ("inherit from env var").  Configure settings with
+ *  ``hipblasLtEmulationDescSetAttribute`` and attach to a matmul descriptor
+ *  via ``HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR``.
+ *
+ *  @param[out] desc  receives the created descriptor.
+ *
+ *  \retval HIPBLAS_STATUS_SUCCESS       the descriptor was created.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null.
+ *  \retval HIPBLAS_STATUS_ALLOC_FAILED  the descriptor could not be allocated.
+ */
+HIPBLASLT_EXPORT
+hipblasStatus_t hipblasLtEmulationDescCreate(hipblasLtEmulationDesc_t* desc);
+
+/*! \ingroup library_module
+ *  \brief Destroy an emulation descriptor.
+ *
+ *  \details
+ *  Releases the descriptor.  Any matmul descriptor still referencing it must
+ *  not be used afterwards.  Passing NULL is not an error.
+ *
+ *  @param[in] desc  the descriptor to destroy.
+ *
+ *  \retval HIPBLAS_STATUS_SUCCESS the descriptor was destroyed.
+ */
+HIPBLASLT_EXPORT
+hipblasStatus_t hipblasLtEmulationDescDestroy(hipblasLtEmulationDesc_t desc);
+
+/*! \ingroup library_module
+ *  \brief Set an attribute on an emulation descriptor.
+ *
+ *  @param[in] desc         the descriptor to configure.
+ *  @param[in] attr         which attribute to set (see \ref hipblasLtEmulationDescAttributes_t).
+ *  @param[in] buf          pointer to the new value; must not be null.
+ *  @param[in] sizeInBytes  size of \p buf in bytes; must match the attribute's type.
+ *
+ *  \retval HIPBLAS_STATUS_SUCCESS       the value was stored.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc or \p buf is null, \p attr is unrecognized,
+ *                                       \p sizeInBytes does not match the attribute, or the
+ *                                       value is outside the attribute's accepted range.
+ */
+HIPBLASLT_EXPORT
+hipblasStatus_t hipblasLtEmulationDescSetAttribute(hipblasLtEmulationDesc_t          desc,
+                                                   hipblasLtEmulationDescAttributes_t attr,
+                                                   const void*                        buf,
+                                                   size_t                             sizeInBytes);
+
+/*! \ingroup library_module
+ *  \brief Get an attribute from an emulation descriptor.
+ *
+ *  @param[in]  desc         the descriptor to query.
+ *  @param[in]  attr         which attribute to retrieve.
+ *  @param[out] buf          receives the attribute value.
+ *  @param[in]  sizeInBytes  size of \p buf in bytes.
+ *  @param[out] sizeWritten  if non-null, receives the number of bytes written.
+ *
+ *  \retval HIPBLAS_STATUS_SUCCESS       the value was written to \p buf.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p attr is unrecognized, or
+ *                                       \p sizeInBytes is insufficient.
+ */
+HIPBLASLT_EXPORT
+hipblasStatus_t hipblasLtEmulationDescGetAttribute(hipblasLtEmulationDesc_t          desc,
+                                                   hipblasLtEmulationDescAttributes_t attr,
+                                                   void*                              buf,
+                                                   size_t                             sizeInBytes,
+                                                   size_t*                            sizeWritten);
+
+/*! \ingroup library_module
+ *  \brief Compute the GPU workspace required by FP64/FP32 emulation for a given problem.
+ *
+ *  \details
+ *  Returns the number of bytes needed in the workspace buffer that must be
+ *  passed to \ref hipblasLtMatmul when emulation is active.  The size depends
+ *  on the matrix dimensions and on the input precision: the workspace layout
+ *  always covers the maximum number of CRT moduli for the requested precision.
+ *
+ *  The transpose modes for A and B are read from \p matmulDesc
+ *  (``HIPBLASLT_MATMUL_DESC_TRANSA`` / ``HIPBLASLT_MATMUL_DESC_TRANSB``); they
+ *  do not need to be passed separately.  When \p matmulDesc is NULL both
+ *  transposes default to ``HIPBLAS_OP_N``.
+ *
+ *  Pass the return value to \ref hipblasLtMatmulPreferenceSetAttribute as
+ *  \c HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES to guarantee that the
+ *  heuristic selects a compatible algorithm, and allocate at least this many
+ *  bytes for the workspace pointer supplied to \ref hipblasLtMatmul.
+ *
+ *  @param[in]  handle           hipBLASLt handle (provides device selection).
+ *  @param[in]  matmulDesc       Matmul descriptor carrying emulation settings
+ *                               (reads its compute type, the emulation
+ *                               descriptor attached via
+ *                               ``HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR``,
+ *                               and ``HIPBLASLT_MATMUL_DESC_TRANSA`` /
+ *                               ``HIPBLASLT_MATMUL_DESC_TRANSB``).  May be NULL
+ *                               to use env-var / built-in defaults and
+ *                               ``HIPBLAS_OP_N`` transposes.
+ *  @param[in]  computeInputType Element precision of the A/B inputs to the
+ *                               emulated GEMM.  Only ``HIP_R_64F`` and
+ *                               ``HIP_R_32F`` are supported; any other value
+ *                               returns 0.
+ *  @param[in]  m           Number of rows of op(A) and D.
+ *  @param[in]  n           Number of columns of op(B) and D.
+ *  @param[in]  k           Shared dimension of op(A) and op(B).
+ *  @param[in]  batch_count Number of matrices in the batch.  Currently only
+ *                          ``batch_count=1`` is supported; any other value
+ *                          returns 0 (reserved for future batched support).
+ *
+ *  \retval  Workspace size in bytes, or 0 if emulation is not applicable
+ *           (device not supported, emulation disabled, unsupported
+ *           \p computeInputType, or ``batch_count != 1``).
+ */
+HIPBLASLT_EXPORT
+size_t hipblasLtEmulationWorkspaceSize(hipblasLtHandle_t     handle,
+                                       hipblasLtMatmulDesc_t matmulDesc,
+                                       hipDataType           computeInputType,
+                                       int64_t               m,
+                                       int64_t               n,
+                                       int64_t               k,
+                                       int32_t               batch_count);
+
 #ifdef __cplusplus
 }
 #endif

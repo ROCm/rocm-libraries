@@ -49,7 +49,8 @@ using Traits = ck_tile::TileFmhaFwdSplitKVTraits<true,
                                                  /*kHasUnevenSplits=*/true,
                                                  /*kMergeNumHeadGroupsSeqLenQ=*/false,
                                                  -1,
-                                                 false,
+                                                 /*kHasSink=*/false,
+                                                 /*kPageShorterThanTile=*/false,
                                                  ck_tile::BlockAttentionQuantScaleEnum::DYNAMIC_Q>;
 using Problem =
     ck_tile::BlockFmhaFwdSplitKVPipelineProblem<fp8_t,

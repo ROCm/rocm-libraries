@@ -27,6 +27,8 @@ jobs:
       tensilelite-coverage: ${{ steps.configure.outputs.tensilelite_coverage }}
       logic-corpus: ${{ steps.configure.outputs.hipblaslt_logic_corpus }}
       hipblaslt-rocjitsu-scripts: ${{ steps.configure.outputs.hipblaslt_rocjitsu_scripts }}
+      diff-base: ${{ steps.configure.outputs.diff_base }}
+      hipblaslt-jit: ${{ steps.configure.outputs.hipblaslt_jit }}
       docker-image: ${{ steps.env.outputs.docker-image }}
       linux-runner: ${{ steps.env.outputs.linux-runner }}
       windows-runner: ${{ steps.env.outputs.windows-runner }}
@@ -39,6 +41,9 @@ jobs:
             .github/scripts/ci_utils.py
             .github/scripts/component_ci.py
             .github/scripts/tests/test_component_ci_paths.py
+            .github/workflows
+          # A pull request's base tip is HEAD^. A push's previous tip can be
+          # older, so component_ci.py fetches it.
           fetch-depth: 2
       - name: Test component CI path selection
         run: python .github/scripts/tests/test_component_ci_paths.py
@@ -46,6 +51,10 @@ jobs:
         id: env
       - name: Detect changed components
         id: configure
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+          PUSH_DELETED: ${{ github.event.deleted }}
         run: python .github/scripts/component_ci.py
 
   stinkytofu:
@@ -98,12 +107,20 @@ jobs:
     needs: changes
     if: needs.changes.outputs.logic-corpus == 'true'
     uses: ./.github/workflows/component-ci-logic-corpus.yml
+    with:
+      diff_base: ${{ needs.changes.outputs.diff-base }}
 
   hipblaslt-rocjitsu-scripts:
     name: "hipBLASLt rocjitsu scripts"
     needs: changes
     if: needs.changes.outputs.hipblaslt-rocjitsu-scripts == 'true'
     uses: ./.github/workflows/component-ci-hipblaslt-rocjitsu-scripts.yml
+
+  hipblaslt-jit:
+    name: "hipBLASLt JIT"
+    needs: changes
+    if: needs.changes.outputs.hipblaslt-jit == 'true'
+    uses: ./.github/workflows/component-ci-hipblaslt-jit.yml
 
   component-ci-summary:
     name: "Component CI Summary"
@@ -119,6 +136,7 @@ jobs:
       - tensilelite-coverage
       - logic-corpus
       - hipblaslt-rocjitsu-scripts
+      - hipblaslt-jit
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout TheRock repository

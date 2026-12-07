@@ -124,6 +124,7 @@ struct BlockFmhaPipelineProblem
     static constexpr auto QScaleEnum        = Traits::QScaleEnum;
     static constexpr index_t kBlockPerCu    = Traits::kBlockPerCu;
     static constexpr bool kHasSink          = Traits::kHasSink;
+    static constexpr bool kStoreMaxLogits   = Traits::kStoreMaxLogits;
 
     // Only TileFmhaMergeHeadsTraits sets it; other traits leave it false.
     static constexpr bool kMergeNumHeadGroupsSeqLenQ = kTraitsMergeNumHeadGroupsSeqLenQ<Traits>;
@@ -300,6 +301,7 @@ struct BlockFmhaFwdSplitKVPipelineProblem
     static constexpr bool kMergeNumHeadGroupsSeqLenQ = Traits::kMergeNumHeadGroupsSeqLenQ;
     static constexpr index_t kBlockPerCu             = Traits::kBlockPerCu;
     static constexpr bool kHasSink                   = Traits::kHasSink;
+    static constexpr bool kPageShorterThanTile       = Traits::kPageShorterThanTile;
     static constexpr auto QScaleEnum                 = Traits::QScaleEnum;
     // Q is read as QInputDataType and quantized per row to QDataType in the pipeline
     static constexpr bool kDynamicQ       = QScaleEnum == BlockAttentionQuantScaleEnum::DYNAMIC_Q;
