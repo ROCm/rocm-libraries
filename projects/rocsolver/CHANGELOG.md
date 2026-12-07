@@ -8,7 +8,7 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Added
 ### Changed
 
-* Corrected the documentation of `abstol` for SYEVJ/HEEVJ, SYGVJ/HEGVJ and GESVDJ: it is a tolerance relative to the Frobenius norm of the matrix, `off(A) <= abstol * ||A||_F`, not an absolute one. Behavior is unchanged.
+* Renamed the `abstol` parameter of SYEVJ/HEEVJ, SYGVJ/HEGVJ and GESVDJ to `reltol` and corrected its documentation: it is a tolerance relative to the Frobenius norm of the matrix, `off(A) <= reltol * ||A||_F`, not an absolute one. Function signatures and behavior are unchanged.
 * Corrected the SYEVJ/HEEVJ documentation for `A` on non-convergence: when eigenvectors are requested it holds the partially rotated vectors, not the unchanged input.
 
 ### Removed

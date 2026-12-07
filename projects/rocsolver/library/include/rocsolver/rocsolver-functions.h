@@ -14888,11 +14888,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesdd_strided_batched(rocblas_handle 
     lda         rocblas_int. lda >= m.
                 The leading dimension of A.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance. The algorithm is considered to have converged once
-                \f$\mathrm{off}(A^H A) \leq \mathrm{abstol} \cdot \|A^H A\|_F\f$
-                [resp. \f$\mathrm{off}(A A^H) \leq \mathrm{abstol} \cdot \|A A^H\|_F\f$], where off is the
-                Frobenius norm of the off-diagonal elements. If abstol <= 0,
+                \f$\mathrm{off}(A^H A) \leq \mathrm{reltol} \cdot \|A^H A\|_F\f$
+                [resp. \f$\mathrm{off}(A A^H) \leq \mathrm{reltol} \cdot \|A A^H\|_F\f$], where off is the
+                Frobenius norm of the off-diagonal elements. If reltol <= 0,
                 then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to real type on the GPU.
@@ -14935,7 +14935,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_sgesvdj(rocblas_handle handle,
                                                   const rocblas_int n,
                                                   float* A,
                                                   const rocblas_int lda,
-                                                  const float abstol,
+                                                  const float reltol,
                                                   float* residual,
                                                   const rocblas_int max_sweeps,
                                                   rocblas_int* n_sweeps,
@@ -14953,7 +14953,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dgesvdj(rocblas_handle handle,
                                                   const rocblas_int n,
                                                   double* A,
                                                   const rocblas_int lda,
-                                                  const double abstol,
+                                                  const double reltol,
                                                   double* residual,
                                                   const rocblas_int max_sweeps,
                                                   rocblas_int* n_sweeps,
@@ -14971,7 +14971,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_cgesvdj(rocblas_handle handle,
                                                   const rocblas_int n,
                                                   rocblas_float_complex* A,
                                                   const rocblas_int lda,
-                                                  const float abstol,
+                                                  const float reltol,
                                                   float* residual,
                                                   const rocblas_int max_sweeps,
                                                   rocblas_int* n_sweeps,
@@ -14989,7 +14989,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj(rocblas_handle handle,
                                                   const rocblas_int n,
                                                   rocblas_double_complex* A,
                                                   const rocblas_int lda,
-                                                  const double abstol,
+                                                  const double reltol,
                                                   double* residual,
                                                   const rocblas_int max_sweeps,
                                                   rocblas_int* n_sweeps,
@@ -15071,11 +15071,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj(rocblas_handle handle,
     lda         rocblas_int. lda >= m.
                 The leading dimension of A_l.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance. The algorithm is considered to have converged once
-                \f$\mathrm{off}(A_l^H A_l) \leq \mathrm{abstol} \cdot \|A_l^H A_l\|_F\f$
-                [resp. \f$\mathrm{off}(A_l A_l^H) \leq \mathrm{abstol} \cdot \|A_l A_l^H\|_F\f$], where off is the
-                Frobenius norm of the off-diagonal elements. If abstol <= 0,
+                \f$\mathrm{off}(A_l^H A_l) \leq \mathrm{reltol} \cdot \|A_l^H A_l\|_F\f$
+                [resp. \f$\mathrm{off}(A_l A_l^H) \leq \mathrm{reltol} \cdot \|A_l A_l^H\|_F\f$], where off is the
+                Frobenius norm of the off-diagonal elements. If reltol <= 0,
                 then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to real type on the GPU.
@@ -15136,7 +15136,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_sgesvdj_batched(rocblas_handle handle,
                                                           const rocblas_int n,
                                                           float* const A[],
                                                           const rocblas_int lda,
-                                                          const float abstol,
+                                                          const float reltol,
                                                           float* residual,
                                                           const rocblas_int max_sweeps,
                                                           rocblas_int* n_sweeps,
@@ -15158,7 +15158,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dgesvdj_batched(rocblas_handle handle,
                                                           const rocblas_int n,
                                                           double* const A[],
                                                           const rocblas_int lda,
-                                                          const double abstol,
+                                                          const double reltol,
                                                           double* residual,
                                                           const rocblas_int max_sweeps,
                                                           rocblas_int* n_sweeps,
@@ -15180,7 +15180,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_cgesvdj_batched(rocblas_handle handle,
                                                           const rocblas_int n,
                                                           rocblas_float_complex* const A[],
                                                           const rocblas_int lda,
-                                                          const float abstol,
+                                                          const float reltol,
                                                           float* residual,
                                                           const rocblas_int max_sweeps,
                                                           rocblas_int* n_sweeps,
@@ -15202,7 +15202,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj_batched(rocblas_handle handle,
                                                           const rocblas_int n,
                                                           rocblas_double_complex* const A[],
                                                           const rocblas_int lda,
-                                                          const double abstol,
+                                                          const double reltol,
                                                           double* residual,
                                                           const rocblas_int max_sweeps,
                                                           rocblas_int* n_sweeps,
@@ -15292,11 +15292,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj_batched(rocblas_handle handle,
                 There is no restriction for the value of strideA.
                 The normal use case is strideA >= lda*n.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance. The algorithm is considered to have converged once
-                \f$\mathrm{off}(A_l^H A_l) \leq \mathrm{abstol} \cdot \|A_l^H A_l\|_F\f$
-                [resp. \f$\mathrm{off}(A_l A_l^H) \leq \mathrm{abstol} \cdot \|A_l A_l^H\|_F\f$], where off is the
-                Frobenius norm of the off-diagonal elements. If abstol <= 0,
+                \f$\mathrm{off}(A_l^H A_l) \leq \mathrm{reltol} \cdot \|A_l^H A_l\|_F\f$
+                [resp. \f$\mathrm{off}(A_l A_l^H) \leq \mathrm{reltol} \cdot \|A_l A_l^H\|_F\f$], where off is the
+                Frobenius norm of the off-diagonal elements. If reltol <= 0,
                 then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to real type on the GPU.
@@ -15358,7 +15358,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_sgesvdj_strided_batched(rocblas_handle
                                                                   float* A,
                                                                   const rocblas_int lda,
                                                                   const rocblas_stride strideA,
-                                                                  const float abstol,
+                                                                  const float reltol,
                                                                   float* residual,
                                                                   const rocblas_int max_sweeps,
                                                                   rocblas_int* n_sweeps,
@@ -15381,7 +15381,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dgesvdj_strided_batched(rocblas_handle
                                                                   double* A,
                                                                   const rocblas_int lda,
                                                                   const rocblas_stride strideA,
-                                                                  const double abstol,
+                                                                  const double reltol,
                                                                   double* residual,
                                                                   const rocblas_int max_sweeps,
                                                                   rocblas_int* n_sweeps,
@@ -15404,7 +15404,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_cgesvdj_strided_batched(rocblas_handle
                                                                   rocblas_float_complex* A,
                                                                   const rocblas_int lda,
                                                                   const rocblas_stride strideA,
-                                                                  const float abstol,
+                                                                  const float reltol,
                                                                   float* residual,
                                                                   const rocblas_int max_sweeps,
                                                                   rocblas_int* n_sweeps,
@@ -15427,7 +15427,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj_strided_batched(rocblas_handle
                                                                   rocblas_double_complex* A,
                                                                   const rocblas_int lda,
                                                                   const rocblas_stride strideA,
-                                                                  const double abstol,
+                                                                  const double reltol,
                                                                   double* residual,
                                                                   const rocblas_int max_sweeps,
                                                                   rocblas_int* n_sweeps,
@@ -21559,10 +21559,10 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvdj_strided_batched(rocblas_handle
     lda         rocblas_int. lda >= n.
                 Specifies the leading dimension of matrix A.
     @param[in]
-    abstol      type.
+    reltol      type.
                 The relative tolerance. The algorithm is considered to have converged once
-                off(A) <= abstol * ||A||_F, where off(A) is the Frobenius norm of the off-diagonal
-                elements. If abstol <= 0, then the tolerance will be set to machine precision.
+                off(A) <= reltol * ||A||_F, where off(A) is the Frobenius norm of the off-diagonal
+                elements. If reltol <= 0, then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to type on the GPU.
                 The Frobenius norm of the off-diagonal elements of A (that is, off(A)) at the final iteration.
@@ -21587,7 +21587,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_ssyevj(rocblas_handle handle,
                                                  const rocblas_int n,
                                                  float* A,
                                                  const rocblas_int lda,
-                                                 const float abstol,
+                                                 const float reltol,
                                                  float* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -21601,7 +21601,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsyevj(rocblas_handle handle,
                                                  const rocblas_int n,
                                                  double* A,
                                                  const rocblas_int lda,
-                                                 const double abstol,
+                                                 const double reltol,
                                                  double* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -21661,10 +21661,10 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsyevj(rocblas_handle handle,
     lda         rocblas_int. lda >= n.
                 Specifies the leading dimension of matrix A.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance. The algorithm is considered to have converged once
-                off(A) <= abstol * ||A||_F, where off(A) is the Frobenius norm of the off-diagonal
-                elements. If abstol <= 0, then the tolerance will be set to machine precision.
+                off(A) <= reltol * ||A||_F, where off(A) is the Frobenius norm of the off-diagonal
+                elements. If reltol <= 0, then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to real type on the GPU.
                 The Frobenius norm of the off-diagonal elements of A (that is, off(A)) at the final iteration.
@@ -21689,7 +21689,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_cheevj(rocblas_handle handle,
                                                  const rocblas_int n,
                                                  rocblas_float_complex* A,
                                                  const rocblas_int lda,
-                                                 const float abstol,
+                                                 const float reltol,
                                                  float* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -21703,7 +21703,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zheevj(rocblas_handle handle,
                                                  const rocblas_int n,
                                                  rocblas_double_complex* A,
                                                  const rocblas_int lda,
-                                                 const double abstol,
+                                                 const double reltol,
                                                  double* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -21763,10 +21763,10 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zheevj(rocblas_handle handle,
     lda         rocblas_int. lda >= n.
                 Specifies the leading dimension of matrices A_l.
     @param[in]
-    abstol      type.
+    reltol      type.
                 The relative tolerance. The algorithm is considered to have converged once
-                off(A_l) <= abstol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
-                elements. If abstol <= 0, then the tolerance will be set to machine precision.
+                off(A_l) <= reltol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
+                elements. If reltol <= 0, then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to type. Array of batch_count scalars on the GPU.
                 The Frobenius norm of the off-diagonal elements of A_l (that is, off(A_l)) at the final iteration.
@@ -21798,7 +21798,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_ssyevj_batched(rocblas_handle handle,
                                                          const rocblas_int n,
                                                          float* const A[],
                                                          const rocblas_int lda,
-                                                         const float abstol,
+                                                         const float reltol,
                                                          float* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -21814,7 +21814,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsyevj_batched(rocblas_handle handle,
                                                          const rocblas_int n,
                                                          double* const A[],
                                                          const rocblas_int lda,
-                                                         const double abstol,
+                                                         const double reltol,
                                                          double* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -21876,10 +21876,10 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsyevj_batched(rocblas_handle handle,
     lda         rocblas_int. lda >= n.
                 Specifies the leading dimension of matrices A_l.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance. The algorithm is considered to have converged once
-                off(A_l) <= abstol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
-                elements. If abstol <= 0, then the tolerance will be set to machine precision.
+                off(A_l) <= reltol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
+                elements. If reltol <= 0, then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to real type. Array of batch_count scalars on the GPU.
                 The Frobenius norm of the off-diagonal elements of A_l (that is, off(A_l)) at the final iteration.
@@ -21911,7 +21911,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_cheevj_batched(rocblas_handle handle,
                                                          const rocblas_int n,
                                                          rocblas_float_complex* const A[],
                                                          const rocblas_int lda,
-                                                         const float abstol,
+                                                         const float reltol,
                                                          float* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -21927,7 +21927,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zheevj_batched(rocblas_handle handle,
                                                          const rocblas_int n,
                                                          rocblas_double_complex* const A[],
                                                          const rocblas_int lda,
-                                                         const double abstol,
+                                                         const double reltol,
                                                          double* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -21993,10 +21993,10 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zheevj_batched(rocblas_handle handle,
                 Stride from the start of one matrix A_l to the next one A_(l+1).
                 There is no restriction for the value of strideA. The normal use case is strideA >= lda*n.
     @param[in]
-    abstol      type.
+    reltol      type.
                 The relative tolerance. The algorithm is considered to have converged once
-                off(A_l) <= abstol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
-                elements. If abstol <= 0, then the tolerance will be set to machine precision.
+                off(A_l) <= reltol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
+                elements. If reltol <= 0, then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to type. Array of batch_count scalars on the GPU.
                 The Frobenius norm of the off-diagonal elements of A_l (that is, off(A_l)) at the final iteration.
@@ -22029,7 +22029,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_ssyevj_strided_batched(rocblas_handle 
                                                                  float* A,
                                                                  const rocblas_int lda,
                                                                  const rocblas_stride strideA,
-                                                                 const float abstol,
+                                                                 const float reltol,
                                                                  float* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -22046,7 +22046,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsyevj_strided_batched(rocblas_handle 
                                                                  double* A,
                                                                  const rocblas_int lda,
                                                                  const rocblas_stride strideA,
-                                                                 const double abstol,
+                                                                 const double reltol,
                                                                  double* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -22112,10 +22112,10 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsyevj_strided_batched(rocblas_handle 
                 Stride from the start of one matrix A_l to the next one A_(l+1).
                 There is no restriction for the value of strideA. The normal use case is strideA >= lda*n.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance. The algorithm is considered to have converged once
-                off(A_l) <= abstol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
-                elements. If abstol <= 0, then the tolerance will be set to machine precision.
+                off(A_l) <= reltol * ||A_l||_F, where off(A_l) is the Frobenius norm of the off-diagonal
+                elements. If reltol <= 0, then the tolerance will be set to machine precision.
     @param[out]
     residual    pointer to real type. Array of batch_count scalars on the GPU.
                 The Frobenius norm of the off-diagonal elements of A_l (that is, off(A_l)) at the final iteration.
@@ -22148,7 +22148,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_cheevj_strided_batched(rocblas_handle 
                                                                  rocblas_float_complex* A,
                                                                  const rocblas_int lda,
                                                                  const rocblas_stride strideA,
-                                                                 const float abstol,
+                                                                 const float reltol,
                                                                  float* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -22165,7 +22165,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zheevj_strided_batched(rocblas_handle 
                                                                  rocblas_double_complex* A,
                                                                  const rocblas_int lda,
                                                                  const rocblas_stride strideA,
-                                                                 const double abstol,
+                                                                 const double reltol,
                                                                  double* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -24586,11 +24586,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvd_strided_batched(rocblas_handle 
     ldb         rocblas_int. ldb >= n.
                 Specifies the leading dimension of B.
     @param[in]
-    abstol      type.
+    reltol      type.
                 The relative tolerance of the Jacobi eigensolver, applied to the matrix C of the
                 equivalent standard problem (for example C = inv(L) * A * inv(L') for the 1st form,
-                where B = L * L'): it has converged once off(C) <= abstol * ||C||_F, where off(C) is
-                the Frobenius norm of the off-diagonal elements. If abstol <= 0, then the tolerance
+                where B = L * L'): it has converged once off(C) <= reltol * ||C||_F, where off(C) is
+                the Frobenius norm of the off-diagonal elements. If reltol <= 0, then the tolerance
                 will be set to machine precision.
     @param[out]
     residual    pointer to type on the GPU.
@@ -24621,7 +24621,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_ssygvj(rocblas_handle handle,
                                                  const rocblas_int lda,
                                                  float* B,
                                                  const rocblas_int ldb,
-                                                 const float abstol,
+                                                 const float reltol,
                                                  float* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -24637,7 +24637,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsygvj(rocblas_handle handle,
                                                  const rocblas_int lda,
                                                  double* B,
                                                  const rocblas_int ldb,
-                                                 const double abstol,
+                                                 const double reltol,
                                                  double* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -24712,11 +24712,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsygvj(rocblas_handle handle,
     ldb         rocblas_int. ldb >= n.
                 Specifies the leading dimension of B.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance of the Jacobi eigensolver, applied to the matrix C of the
                 equivalent standard problem (for example C = inv(L) * A * inv(L') for the 1st form,
-                where B = L * L'): it has converged once off(C) <= abstol * ||C||_F, where off(C) is
-                the Frobenius norm of the off-diagonal elements. If abstol <= 0, then the tolerance
+                where B = L * L'): it has converged once off(C) <= reltol * ||C||_F, where off(C) is
+                the Frobenius norm of the off-diagonal elements. If reltol <= 0, then the tolerance
                 will be set to machine precision.
     @param[out]
     residual    pointer to real type on the GPU.
@@ -24747,7 +24747,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_chegvj(rocblas_handle handle,
                                                  const rocblas_int lda,
                                                  rocblas_float_complex* B,
                                                  const rocblas_int ldb,
-                                                 const float abstol,
+                                                 const float reltol,
                                                  float* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -24763,7 +24763,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvj(rocblas_handle handle,
                                                  const rocblas_int lda,
                                                  rocblas_double_complex* B,
                                                  const rocblas_int ldb,
-                                                 const double abstol,
+                                                 const double reltol,
                                                  double* residual,
                                                  const rocblas_int max_sweeps,
                                                  rocblas_int* n_sweeps,
@@ -24834,11 +24834,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvj(rocblas_handle handle,
     ldb         rocblas_int. ldb >= n.
                 Specifies the leading dimension of B_l.
     @param[in]
-    abstol      type.
+    reltol      type.
                 The relative tolerance of the Jacobi eigensolver, applied to the matrix C of the
                 equivalent standard problem (for example C = inv(L) * A * inv(L') for the 1st form,
-                where B = L * L'): it has converged once off(C) <= abstol * ||C||_F, where off(C) is
-                the Frobenius norm of the off-diagonal elements. If abstol <= 0, then the tolerance
+                where B = L * L'): it has converged once off(C) <= reltol * ||C||_F, where off(C) is
+                the Frobenius norm of the off-diagonal elements. If reltol <= 0, then the tolerance
                 will be set to machine precision.
     @param[out]
     residual    pointer to type. Array of batch_count scalars on the GPU.
@@ -24876,7 +24876,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_ssygvj_batched(rocblas_handle handle,
                                                          const rocblas_int lda,
                                                          float* const B[],
                                                          const rocblas_int ldb,
-                                                         const float abstol,
+                                                         const float reltol,
                                                          float* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -24894,7 +24894,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsygvj_batched(rocblas_handle handle,
                                                          const rocblas_int lda,
                                                          double* const B[],
                                                          const rocblas_int ldb,
-                                                         const double abstol,
+                                                         const double reltol,
                                                          double* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -24967,11 +24967,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsygvj_batched(rocblas_handle handle,
     ldb         rocblas_int. ldb >= n.
                 Specifies the leading dimension of B_l.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance of the Jacobi eigensolver, applied to the matrix C of the
                 equivalent standard problem (for example C = inv(L) * A * inv(L') for the 1st form,
-                where B = L * L'): it has converged once off(C) <= abstol * ||C||_F, where off(C) is
-                the Frobenius norm of the off-diagonal elements. If abstol <= 0, then the tolerance
+                where B = L * L'): it has converged once off(C) <= reltol * ||C||_F, where off(C) is
+                the Frobenius norm of the off-diagonal elements. If reltol <= 0, then the tolerance
                 will be set to machine precision.
     @param[out]
     residual    pointer to real type. Array of batch_count scalars on the GPU.
@@ -25009,7 +25009,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_chegvj_batched(rocblas_handle handle,
                                                          const rocblas_int lda,
                                                          rocblas_float_complex* const B[],
                                                          const rocblas_int ldb,
-                                                         const float abstol,
+                                                         const float reltol,
                                                          float* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -25027,7 +25027,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvj_batched(rocblas_handle handle,
                                                          const rocblas_int lda,
                                                          rocblas_double_complex* const B[],
                                                          const rocblas_int ldb,
-                                                         const double abstol,
+                                                         const double reltol,
                                                          double* residual,
                                                          const rocblas_int max_sweeps,
                                                          rocblas_int* n_sweeps,
@@ -25108,11 +25108,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvj_batched(rocblas_handle handle,
                 Stride from the start of one matrix B_l to the next one B_(l+1).
                 There is no restriction for the value of strideB. Normal usage is strideB >= ldb*n.
     @param[in]
-    abstol      type.
+    reltol      type.
                 The relative tolerance of the Jacobi eigensolver, applied to the matrix C of the
                 equivalent standard problem (for example C = inv(L) * A * inv(L') for the 1st form,
-                where B = L * L'): it has converged once off(C) <= abstol * ||C||_F, where off(C) is
-                the Frobenius norm of the off-diagonal elements. If abstol <= 0, then the tolerance
+                where B = L * L'): it has converged once off(C) <= reltol * ||C||_F, where off(C) is
+                the Frobenius norm of the off-diagonal elements. If reltol <= 0, then the tolerance
                 will be set to machine precision.
     @param[out]
     residual    pointer to type. Array of batch_count scalars on the GPU.
@@ -25152,7 +25152,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_ssygvj_strided_batched(rocblas_handle 
                                                                  float* B,
                                                                  const rocblas_int ldb,
                                                                  const rocblas_stride strideB,
-                                                                 const float abstol,
+                                                                 const float reltol,
                                                                  float* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -25172,7 +25172,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsygvj_strided_batched(rocblas_handle 
                                                                  double* B,
                                                                  const rocblas_int ldb,
                                                                  const rocblas_stride strideB,
-                                                                 const double abstol,
+                                                                 const double reltol,
                                                                  double* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -25253,11 +25253,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_dsygvj_strided_batched(rocblas_handle 
                 Stride from the start of one matrix B_l to the next one B_(l+1).
                 There is no restriction for the value of strideB. Normal usage is strideB >= ldb*n.
     @param[in]
-    abstol      real type.
+    reltol      real type.
                 The relative tolerance of the Jacobi eigensolver, applied to the matrix C of the
                 equivalent standard problem (for example C = inv(L) * A * inv(L') for the 1st form,
-                where B = L * L'): it has converged once off(C) <= abstol * ||C||_F, where off(C) is
-                the Frobenius norm of the off-diagonal elements. If abstol <= 0, then the tolerance
+                where B = L * L'): it has converged once off(C) <= reltol * ||C||_F, where off(C) is
+                the Frobenius norm of the off-diagonal elements. If reltol <= 0, then the tolerance
                 will be set to machine precision.
     @param[out]
     residual    pointer to real type. Array of batch_count scalars on the GPU.
@@ -25297,7 +25297,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_chegvj_strided_batched(rocblas_handle 
                                                                  rocblas_float_complex* B,
                                                                  const rocblas_int ldb,
                                                                  const rocblas_stride strideB,
-                                                                 const float abstol,
+                                                                 const float reltol,
                                                                  float* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
@@ -25317,7 +25317,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zhegvj_strided_batched(rocblas_handle 
                                                                  rocblas_double_complex* B,
                                                                  const rocblas_int ldb,
                                                                  const rocblas_stride strideB,
-                                                                 const double abstol,
+                                                                 const double reltol,
                                                                  double* residual,
                                                                  const rocblas_int max_sweeps,
                                                                  rocblas_int* n_sweeps,
