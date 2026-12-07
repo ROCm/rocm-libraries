@@ -1,0 +1,95 @@
+# The Layernorm forward engine on the kernel ingestor (ALMIOPEN-3066), one of the nine
+# engines that serve the HIP MLOps operations, one per primary operation node. Every kernel
+# is embedded source compiled at plan build, with the graph baked in as compile options, as
+# the retired hand-written HIP_MLOPS_ENGINE did. The bundle ships under
+# descriptors/HipMlops/layernorm_fwd/ with its kernel source in kernels/, and is packed with
+# the kernel ingestor.
+
+engine:
+  name: hipkernel:LayernormFwd
+  sdk_version: "1.4.0"
+  behavior_notes: [runtime_compilation, supports_graph_capture]
+  # No kernel uses atomics, and each cross-workgroup reduction is a later launch in a
+  # fixed order, so a (graph, configuration, device) gives the same bits every run:
+  # TestHipMlopsDeterminism.cpp proves it for every kernel the engine ships.
+  numerical_notes: []
+  # Each workgroup size is a kernel of its own, addressed by this knob. The native scorer
+  # ranks the hand-written plan's first.
+  knobs: [local_size]
+  heuristic: native
+
+# local_size defaults to LayernormFwdConfig's own default, the widest workgroup. The launch
+# heuristics (defaultLayernormFwdConfig()) pick a workgroup from the row length.
+kmd_fields:
+  - name: operation
+    type: string
+  - name: local_size
+    type: int
+    default_value: 1024
+
+graph_match:
+  shape: shared_shape
+  discriminator: none
+
+kernel_source_kind: embedded_source
+workspace_policy: none
+
+authored_subpath: descriptors/HipMlops/layernorm_fwd
+
+packs:
+  # One launch, a workgroup per row. One kernel per workgroup size the build takes: a power
+  # of two the kernel's tree reduction halves, 64 to 1024 threads.
+  - name: layernorm_fwd
+    kernels:
+      - name: hip_mlops.layernorm_fwd.local64
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 64
+        priority: 0
+      - name: hip_mlops.layernorm_fwd.local128
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 128
+        priority: 0
+      - name: hip_mlops.layernorm_fwd.local256
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 256
+        priority: 0
+      - name: hip_mlops.layernorm_fwd.local512
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 512
+        priority: 0
+      - name: hip_mlops.layernorm_fwd.local1024
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 1024
+        priority: 0
+
+# Embedded source compiled at plan build: every field is matcher-only.
+specialization:
+  metadata_fields: []
+  matcher_only_fields: [operation, local_size]
+  bindings: {}
+  vocabulary: {}

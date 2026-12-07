@@ -314,8 +314,9 @@ def test_flydsl_toml_fp16_golden_cases_take_the_flat_fp16_row():
     flat fp16 row names them, and their bf16 ids take the engine default."""
     before, _, _ = _flydsl_rows()
     golden = [
-        f"quick_SdpaBackward_Golden_{suite.parent.parent.name}.{case.name}"
-        for suite in sorted(BUNDLES.glob("quick/SdpaBackward/Golden/*/golden"))
+        f"{tier}_SdpaBackward_Golden_{suite.parent.parent.name}.{case.name}"
+        for tier in ("quick", "standard")
+        for suite in sorted(BUNDLES.glob(f"{tier}/SdpaBackward/Golden/*/golden"))
         for case in sorted(suite.iterdir())
     ]
     assert golden

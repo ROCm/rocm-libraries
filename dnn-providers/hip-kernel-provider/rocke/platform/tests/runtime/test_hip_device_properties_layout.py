@@ -7,6 +7,10 @@ Set ROCM_PATH, ROCM_HOME, or HIP_PATH, or put hipcc on PATH. The test skips
 if the headers or a host C++ compiler are unavailable, and the launch-config
 check skips on headers that predate cluster launch. Layout mismatches and
 compiler errors fail the test.
+
+The device-properties check builds and runs a host program, because C++ cannot
+check bit-field positions at compile time. The launch-config check is
+static assertions only, so it compiles without linking or running anything.
 """
 
 from __future__ import annotations
@@ -30,6 +34,16 @@ from rocke.runtime.hip_module import (
     _HipLaunchAttributeValue,
     _HipLaunchConfig,
 )
+from rocke.tests.item_time_limit import LIMIT_HEADROOM, MEASURED_SECONDS_MARKER
+
+# One host compile on a Windows CI runner takes most of the entry's 60 s
+# per-test limit for either probe, the trivial one too, and has run past it.
+# Both tests declare 60 s, so their entry raises their limit alone
+# (rocke.tests.item_time_limit); the compile's own limit is that raised limit,
+# for runs without the plugin.
+_SLOWEST_CI_COMPILE_SECONDS = 60
+_COMPILE_LIMIT_SECONDS = LIMIT_HEADROOM * _SLOWEST_CI_COMPILE_SECONDS
+pytestmark = getattr(pytest.mark, MEASURED_SECONDS_MARKER)(_SLOWEST_CI_COMPILE_SECONDS)
 
 
 def _hip_toolchain() -> tuple[Path, str]:
@@ -143,16 +157,12 @@ def _launch_probe() -> str:
         "static_assert(hipLaunchAttributeClusterDimension == "
         f'{_HIP_LAUNCH_ATTRIBUTE_CLUSTER_DIMENSION}, "cluster attribute id");'
     )
-    lines.append("int main() { return 0; }")
     return "\n".join(lines)
 
 
-def _compile_and_run(tmp_path: Path, probe: str) -> None:
+def _compile(probe: str, source: Path, *output_arguments: str) -> None:
     include, compiler = _hip_toolchain()
-    source = tmp_path / "hip_layout.cpp"
-    executable = tmp_path / ("hip_layout.exe" if os.name == "nt" else "hip_layout")
     source.write_text(probe, encoding="utf-8")
-    # This is a host executable; it neither links libamdhip64 nor needs a GPU.
     built = subprocess.run(
         [
             compiler,
@@ -160,16 +170,21 @@ def _compile_and_run(tmp_path: Path, probe: str) -> None:
             "-D__HIP_PLATFORM_AMD__",
             f"-I{include}",
             str(source),
-            "-o",
-            str(executable),
+            *output_arguments,
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=_COMPILE_LIMIT_SECONDS,
     )
     assert (
         built.returncode == 0
     ), f"{compiler}, HIP headers: {include}\n{built.stdout}\n{built.stderr}"
+
+
+def _compile_and_run(tmp_path: Path, probe: str) -> None:
+    executable = tmp_path / ("hip_layout.exe" if os.name == "nt" else "hip_layout")
+    # This is a host executable; it neither links libamdhip64 nor needs a GPU.
+    _compile(probe, tmp_path / "hip_layout.cpp", "-o", str(executable))
     checked = subprocess.run(
         [str(executable)], capture_output=True, text=True, timeout=10
     )
@@ -187,4 +202,4 @@ def test_hip_launch_config_layout(tmp_path: Path) -> None:
         for header in (include / "hip").rglob("*.h")
     ):
         pytest.skip(f"HIP headers under {include} predate cluster launch")
-    _compile_and_run(tmp_path, _launch_probe())
+    _compile(_launch_probe(), tmp_path / "hip_launch_config.cpp", "-fsyntax-only")
