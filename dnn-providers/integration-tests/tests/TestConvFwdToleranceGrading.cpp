@@ -558,16 +558,15 @@ protected:
     }
 
     /// The band of the model in tolerances.md, written out here and not taken from the library:
-    /// 2 * eps * |ref| + (sqrt(K) * u32 + lambda * eps) * sigma + minNormal.
+    /// 2 * eps * |ref| + sqrt(K) * u32 * sigma + minNormal. The SDK's allowance for half and
+    /// bfloat16 outputs is 0.
     static double documentedBand(bool isHalf, double sigma, double reference)
     {
         const double eps = std::ldexp(1.0, isHalf ? -10 : -7);
-        const double lambda = isHalf ? 3.0 : 0.0;
         const double minNormal = std::ldexp(1.0, isHalf ? -14 : -126);
         const double u32 = std::ldexp(1.0, -24);
         const double atol
-            = (std::sqrt(static_cast<double>(K_ACCUMULATION)) * u32 + lambda * eps) * sigma
-              + minNormal;
+            = std::sqrt(static_cast<double>(K_ACCUMULATION)) * u32 * sigma + minNormal;
         return atol + 2.0 * eps * std::abs(reference);
     }
 
@@ -617,13 +616,13 @@ protected:
         }
     }
 
-    /// An engine value two half steps from the reference passes and one eight steps from it fails.
+    /// An engine value one half step from the reference passes and one eight steps from it fails.
     /// Asserts first that the band of `tolerance` at the reference lies between the two by a
     /// margin (inside is under 0.75 of it, outside over 1.5 of it), so that a change of the model
     /// that moves the band across a value fails there and not as a grading bug.
     void expectBackwardBandIsTheLimit(const Spec& spec, const AbsRelTolerance& tolerance)
     {
-        constexpr float INSIDE = 0.015625f; // 2^-6: two half steps at 8
+        constexpr float INSIDE = 0.0078125f; // 2^-7: one half step at 8
         constexpr float OUTSIDE = 0.0625f; // 2^-4: eight half steps at 8
         const double band = tolerance.atol + tolerance.rtol * static_cast<double>(K_REFERENCE);
         ASSERT_LT(static_cast<double>(INSIDE), 0.75 * band);
@@ -1279,12 +1278,14 @@ summation_order = 12.0
 
 ConvToleranceCoefficients coefficientsOf(std::optional<double> summationOrder,
                                          std::optional<double> lambda = std::nullopt,
-                                         std::optional<double> lambdaPerQuarticRootK = std::nullopt)
+                                         std::optional<double> lambdaPerQuarticRootK = std::nullopt,
+                                         std::optional<double> lambdaMax = std::nullopt)
 {
     ConvToleranceCoefficients coefficients;
     coefficients.summationOrder = summationOrder;
     coefficients.lambda = lambda;
     coefficients.lambdaPerQuarticRootK = lambdaPerQuarticRootK;
+    coefficients.lambdaMax = lambdaMax;
     return coefficients;
 }
 
@@ -1493,6 +1494,37 @@ TEST_F(TestConvFwdToleranceGradingFixture, EngineLambdaIsPricedOnTheMeansOfTheIn
                    expected);
 }
 
+// The ceiling of the table caps the allowance of the output: lambda 2 and 3 per K^(1/4) is 8 at
+// K = 16, and the ceiling of 4 brings it to 4. The graded band is the one with the ceiling, not
+// the uncapped one, and a ceiling that is not reached changes nothing.
+TEST_F(TestConvFwdToleranceGradingFixture, LambdaMaxOfTheTableCapsTheAllowanceOfTheOutput)
+{
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 2.0
+lambda_per_quartic_root_k = 3.0
+lambda_max = 4.0
+)");
+    const auto capped = wrwTolerance<half>(coefficientsOf(std::nullopt, 2.0, 3.0, 4.0));
+    expectApart(capped, wrwTolerance<half>(coefficientsOf(std::nullopt, 2.0, 3.0)));
+    expectApart(capped, wrwTolerance<half>());
+    EXPECT_DOUBLE_EQ(capped.atol, wrwTolerance<half>(coefficientsOf(std::nullopt, 4.0)).atol);
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE), capped);
+
+    useTomlSettings(R"([meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 2.0
+lambda_per_quartic_root_k = 3.0
+lambda_max = 100.0
+)");
+    expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE),
+                   wrwTolerance<half>(coefficientsOf(std::nullopt, 2.0, 3.0)));
+}
+
 // An arch table of an engine file grades the outputs of the devices it names, in place of the
 // table of the output type, and no other device's.
 namespace
@@ -1510,10 +1542,12 @@ lambda = 46.0
 [conv_wrw_tolerance.half]
 lambda = 13.0
 lambda_per_quartic_root_k = 2.5
+lambda_max = 54.0
 
 [conv_wrw_tolerance.half.gfx90a]
-lambda = 35.0
+lambda = 37.0
 lambda_per_quartic_root_k = 2.0
+lambda_max = 62.0
 )";
 
 } // namespace
@@ -1523,9 +1557,9 @@ TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfTheDeviceChangesTheBandOfE
     useTomlSettings(K_ARCH_TABLES_TOML);
     _arch = "gfx90a:sramecc+:xnack-";
     const auto dgrad = dgradTolerance<half>(coefficientsOf(std::nullopt, 46.0));
-    const auto wrw = wrwTolerance<half>(coefficientsOf(std::nullopt, 35.0, 2.0));
+    const auto wrw = wrwTolerance<half>(coefficientsOf(std::nullopt, 37.0, 2.0, 62.0));
     expectApart(dgrad, dgradTolerance<half>(coefficientsOf(std::nullopt, 20.0)));
-    expectApart(wrw, wrwTolerance<half>(coefficientsOf(std::nullopt, 13.0, 2.5)));
+    expectApart(wrw, wrwTolerance<half>(coefficientsOf(std::nullopt, 13.0, 2.5, 54.0)));
     expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE), dgrad);
     expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE), wrw);
 }
@@ -1537,7 +1571,7 @@ TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfAnotherDeviceLeavesTheType
     expectReported(grade(backwardSpec(Direction::DGRAD, true), K_FAR_OFF, K_REFERENCE),
                    dgradTolerance<half>(coefficientsOf(std::nullopt, 20.0)));
     expectReported(grade(backwardSpec(Direction::WRW, true), K_FAR_OFF, K_REFERENCE),
-                   wrwTolerance<half>(coefficientsOf(std::nullopt, 13.0, 2.5)));
+                   wrwTolerance<half>(coefficientsOf(std::nullopt, 13.0, 2.5, 54.0)));
 }
 
 // The arch table replaces the type table whole: with no key of its own it is the SDK's values.
@@ -1571,18 +1605,18 @@ TEST_F(TestConvFwdToleranceGradingFixture, ArchTableOfOneTypeLeavesTheOtherTypes
                    dgradTolerance<float>());
 }
 
-// Half at |ref| = 8, with the SDK's allowance (lambda 6 for dgrad) and the default fills (uniform
-// on [-1, 1]). dx has K = 72 and sigma = sqrt(72/9) = 2.83, so atol is 6 * 2^-10 * 2.83 = 0.0166
-// and the band, with rtol * 8 = 2^-9 * 8 = 0.0156, is 0.0323. Two half steps (0.0156, 0.48 of it)
-// are inside and eight (0.0625, 1.94 of it) outside.
+// Half at |ref| = 8, with the SDK's allowance (lambda 0 for dgrad half) and the default fills
+// (uniform on [-1, 1]). dx has K = 72 and sigma = sqrt(72/9) = 2.83, so atol is the
+// summation-order term (about 1.4e-6) and the smallest normal number (6.1e-5) and the band, with
+// rtol * 8 = 2^-9 * 8 = 0.0156, is 0.0157. One half step (0.0078, 0.50 of it) is inside and eight
+// (0.0625, 3.98 of it) outside.
 TEST_F(TestConvFwdToleranceGradingFixture, DgradOutputInsideTheDynamicBandPassesAndOutsideFails)
 {
     expectBackwardBandIsTheLimit(backwardSpec(Direction::DGRAD, true), dgradTolerance<half>());
 }
 
-// The same for dw with lambda 11, K = 16 and sigma = sqrt(16/9) = 1.33: atol is
-// 11 * 2^-10 * 1.33 = 0.0143 and the band 0.0300, so two half steps are 0.52 of it and eight 2.08
-// of it.
+// The same for dw with lambda 0, K = 16 and sigma = sqrt(16/9) = 1.33: atol is 6.1e-5 and the band
+// 0.0157, so one half step is 0.50 of it and eight 3.98 of it.
 TEST_F(TestConvFwdToleranceGradingFixture, WrwOutputInsideTheDynamicBandPassesAndOutsideFails)
 {
     expectBackwardBandIsTheLimit(backwardSpec(Direction::WRW, true), wrwTolerance<half>());

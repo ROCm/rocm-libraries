@@ -1119,6 +1119,7 @@ version = 1
             EXPECT_FALSE(c.summationOrder.has_value()) << type;
             EXPECT_FALSE(c.lambda.has_value()) << type;
             EXPECT_FALSE(c.lambdaPerQuarticRootK.has_value()) << type;
+            EXPECT_FALSE(c.lambdaMax.has_value()) << type;
         }
     }
 }
@@ -1169,7 +1170,8 @@ TEST(TestSettingsParser, EveryDirectionAndTypeKeepsItsOwnCoefficients)
                 body += "summation_order = " + std::to_string(next++) + "\n";
             }
             body += "lambda = " + std::to_string(next++) + "\n";
-            body += "lambda_per_quartic_root_k = " + std::to_string(next++) + "\n\n";
+            body += "lambda_per_quartic_root_k = " + std::to_string(next++) + "\n";
+            body += "lambda_max = " + std::to_string(next++) + "\n\n";
         }
     }
     const TempTomlFile file("[meta]\nversion = 1\n\n" + body);
@@ -1194,6 +1196,8 @@ TEST(TestSettingsParser, EveryDirectionAndTypeKeepsItsOwnCoefficients)
             EXPECT_DOUBLE_EQ(*c.lambda, expected++) << type;
             ASSERT_TRUE(c.lambdaPerQuarticRootK.has_value()) << type;
             EXPECT_DOUBLE_EQ(*c.lambdaPerQuarticRootK, expected++) << type;
+            ASSERT_TRUE(c.lambdaMax.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambdaMax, expected++) << type;
         }
     }
 }
@@ -1261,6 +1265,33 @@ lambda_per_quartic_root_k = 0.0
     EXPECT_DOUBLE_EQ(*c.lambdaPerQuarticRootK, 0.0);
 }
 
+// The ceiling is a number like the other keys, an integer included, and zero is a value.
+TEST(TestSettingsParser, ParsesALambdaMaxAsANumber)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 13
+lambda_per_quartic_root_k = 2.5
+lambda_max = 54
+
+[conv_dgrad_tolerance.bfloat16]
+lambda = 0.0
+lambda_max = 0.0
+)");
+    const TestSettings settings(file.path());
+    const auto wrw
+        = settings.convToleranceCoefficients(ConvToleranceDirection::WRW, "half", NO_ARCH);
+    ASSERT_TRUE(wrw.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*wrw.lambdaMax, 54.0);
+    const auto dgrad
+        = settings.convToleranceCoefficients(ConvToleranceDirection::DGRAD, "bfloat16", NO_ARCH);
+    ASSERT_TRUE(dgrad.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*dgrad.lambdaMax, 0.0);
+}
+
 TEST(TestSettingsParser, RejectsASummationOrderThatIsNotFiniteAndPositive)
 {
     for(const auto* table : CONV_TABLES)
@@ -1283,7 +1314,7 @@ TEST(TestSettingsParser, RejectsALambdaThatIsNotFiniteAndNotNegative)
         {
             for(const char* bad : {"-1.5", "-0.001", "inf", "-inf", "nan"})
             {
-                for(const char* key : {"lambda", "lambda_per_quartic_root_k"})
+                for(const char* key : {"lambda", "lambda_per_quartic_root_k", "lambda_max"})
                 {
                     // The per-K key needs a lambda beside it: the rejection is of its value.
                     const std::string body
@@ -1305,14 +1336,17 @@ TEST(TestSettingsParser, RejectsACoefficientOfTheWrongType)
 {
     for(const auto* table : CONV_TABLES)
     {
-        for(const char* key : {"summation_order", "lambda", "lambda_per_quartic_root_k"})
+        for(const char* key :
+            {"summation_order", "lambda", "lambda_per_quartic_root_k", "lambda_max"})
         {
             for(const char* bad : {R"("9")", "true", "[9.0]", "{ a = 1 }"})
             {
-                const std::string body
-                    = std::string("[") + table + ".float]\n"
-                      + (std::string(key) == "lambda_per_quartic_root_k" ? "lambda = 1.0\n" : "")
-                      + key + " = " + bad + "\n";
+                const std::string body = std::string("[") + table + ".float]\n"
+                                         + (std::string(key) == "lambda_per_quartic_root_k"
+                                                    || std::string(key) == "lambda_max"
+                                                ? "lambda = 1.0\n"
+                                                : "")
+                                         + key + " = " + bad + "\n";
                 const auto message = loadErrorOf(body);
                 EXPECT_NE(message.find(std::string("'") + key + "' must be a number"),
                           std::string::npos)
@@ -1348,6 +1382,53 @@ TEST(TestSettingsParser, RejectsAPerQuarticRootKCoefficientWithoutALambda)
                                              + "]\nlambda_per_quartic_root_k = 1.0\n");
             EXPECT_NE(message.find("lambda_per_quartic_root_k"), std::string::npos) << message;
             EXPECT_NE(message.find(std::string(table) + "." + type), std::string::npos) << message;
+        }
+    }
+}
+
+// The ceiling caps a lambda; alone it would silently keep the SDK's lambda and cap nothing.
+TEST(TestSettingsParser, RejectsALambdaMaxWithoutALambda)
+{
+    for(const auto* table : CONV_TABLES)
+    {
+        for(const char* type : CONV_TYPES)
+        {
+            const auto message
+                = loadErrorOf(std::string("[") + table + "." + type + "]\nlambda_max = 5.0\n");
+            EXPECT_NE(message.find("lambda_max"), std::string::npos) << message;
+            EXPECT_NE(message.find(std::string(table) + "." + type), std::string::npos) << message;
+
+            // With a per-K coefficient beside it, there is still no lambda: the load fails.
+            const auto both = loadErrorOf(std::string("[") + table + "." + type
+                                          + "]\nlambda_per_quartic_root_k = 1.0\nlambda_max = "
+                                            "5.0\n");
+            EXPECT_NE(both.find("needs 'lambda'"), std::string::npos) << both;
+        }
+    }
+}
+
+// A ceiling below lambda would cut the allowance under the value the file states for it. One
+// equal to lambda loads. The order of the keys in the file does not matter.
+TEST(TestSettingsParser, RejectsALambdaMaxBelowLambda)
+{
+    for(const auto* table : CONV_TABLES)
+    {
+        for(const char* type : CONV_TYPES)
+        {
+            const std::string header = std::string("[") + table + "." + type + "]\n";
+            for(const std::string body :
+                {"lambda = 5.0\nlambda_max = 4.9\n",
+                 "lambda_max = 4.9\nlambda = 5.0\n",
+                 "lambda = 5.0\nlambda_per_quartic_root_k = 1.0\nlambda_max = 0.0\n"})
+            {
+                const auto message = loadErrorOf(header + body);
+                EXPECT_NE(message.find("lambda_max"), std::string::npos) << message;
+                EXPECT_NE(message.find(std::string(table) + "." + type), std::string::npos)
+                    << message;
+            }
+            const TempTomlFile file("[meta]\nversion = 1\n\n" + header
+                                    + "lambda = 5.0\nlambda_max = 5.0\n");
+            EXPECT_NO_THROW(const TestSettings settings(file.path())) << table << "." << type;
         }
     }
 }
@@ -1440,6 +1521,7 @@ lambda = 20.0
 [conv_wrw_tolerance.bfloat16]
 lambda = 30.0
 lambda_per_quartic_root_k = 1.0
+lambda_max = 40.0
 )");
     const TestSettings settings(file.path());
     EXPECT_EQ(settings.toleranceOverrideCount(), 1u);
@@ -1494,6 +1576,33 @@ lambda_per_quartic_root_k = 2.0
         EXPECT_DOUBLE_EQ(*c.lambda, 10.0) << other;
         EXPECT_FALSE(c.lambdaPerQuarticRootK.has_value()) << other;
     }
+}
+
+// The ceiling of an arch table applies to the devices it names and to no other.
+TEST(TestSettingsParser, ALambdaMaxOfAnArchTableAppliesToTheDevicesItNames)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[conv_wrw_tolerance.half]
+lambda = 10.0
+lambda_max = 30.0
+
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 40.0
+lambda_per_quartic_root_k = 2.0
+lambda_max = 62.0
+)");
+    const TestSettings settings(file.path());
+    const auto onGfx90a
+        = settings.convToleranceCoefficients(ConvToleranceDirection::WRW, "half", GFX90A);
+    ASSERT_TRUE(onGfx90a.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*onGfx90a.lambdaMax, 62.0);
+    const auto other
+        = settings.convToleranceCoefficients(ConvToleranceDirection::WRW, "half", GFX942);
+    ASSERT_TRUE(other.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*other.lambdaMax, 30.0);
 }
 
 // The arch table is the whole of the coefficients of its device: a key it leaves unset is the
@@ -1766,6 +1875,9 @@ TEST(TestSettingsParser, RejectsAnArchTableWithAnInvalidCoefficientNamingIt)
             "[" + name + "]\nlambda = \"9\"\n",
             "[" + name + "]\nlambda_per_quartic_root_k = 1.0\n",
             "[" + name + "]\nlambda = 1.0\nlambda_per_quartic_root_k = -1.0\n",
+            "[" + name + "]\nlambda_max = 1.0\n",
+            "[" + name + "]\nlambda = 2.0\nlambda_max = 1.0\n",
+            "[" + name + "]\nlambda = 1.0\nlambda_max = -1.0\n",
             "[" + name + "]\nsummation_order = 2.0\n",
             "[" + name + "]\npartial_result = 12.0\n",
             "[" + std::string(table) + ".float.gfx90a]\nsummation_order = 0.0\n",

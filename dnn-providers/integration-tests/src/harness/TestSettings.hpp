@@ -119,6 +119,7 @@ struct ValidatorOverride
 //   [conv_wrw_tolerance.half]
 //   lambda                    = 40.0
 //   lambda_per_quartic_root_k = 1.5
+//   lambda_max                = 60.0
 //
 //   # A table of the same keys named by an architecture applies to the devices that
 //   # architecture matches, instead of the table above it
@@ -141,6 +142,10 @@ struct ValidatorOverride
 //   - 'lambda_per_quartic_root_k' is added to 'lambda' per K^(1/4), for kernels that split a
 //     longer reduction into more parts. A finite number, not negative, and only together with
 //     'lambda'.
+//   - 'lambda_max' is a ceiling on the allowance 'lambda' + 'lambda_per_quartic_root_k' *
+//     K^(1/4): the need of a split-K kernel follows its split count, which is bounded, while
+//     K^(1/4) is not. A finite number, not negative, not below 'lambda', and only together
+//     with 'lambda'.
 // A table named by an architecture, nested under an output type's table, holds the same keys
 // for the devices whose raw gcnArchName contains that name (the match of 'archs' in
 // [[test_skips]]: "gfx90a" matches "gfx90a:sramecc+:xnack-"). It replaces the coefficients of
@@ -154,11 +159,11 @@ struct ValidatorOverride
 // under an arch table. The name is matched as a case-sensitive substring and is not checked
 // against any list: a misspelt one loads without error and never matches, so the output type's
 // table applies.
-// An output type other than float, half or bfloat16, a key other than these three that is not an
+// An output type other than float, half or bfloat16, a key other than these four that is not an
 // arch table, a key of the wrong type or value, 'summation_order' outside the float sub-table,
-// and 'lambda_per_quartic_root_k' without 'lambda' are load errors. A matching
-// [[tolerance_overrides]] entry still replaces the dynamic tolerance as a whole. Only the bundle
-// harness reads these tables.
+// 'lambda_per_quartic_root_k' or 'lambda_max' without 'lambda', and a 'lambda_max' below
+// 'lambda' are load errors. A matching [[tolerance_overrides]] entry still replaces the dynamic
+// tolerance as a whole. Only the bundle harness reads these tables.
 //
 // A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips,
 // conv_fwd_tolerance, conv_dgrad_tolerance and conv_wrw_tolerance is a load error, so a misspelt
@@ -646,7 +651,8 @@ private:
         {
             const std::string keyName(key.str());
             const bool isCoefficient = keyName == "summation_order" || keyName == "lambda"
-                                       || keyName == "lambda_per_quartic_root_k";
+                                       || keyName == "lambda_per_quartic_root_k"
+                                       || keyName == "lambda_max";
             if(!isCoefficient && value.is_table())
             {
                 if(archTables == nullptr)
@@ -670,8 +676,8 @@ private:
                                              .append(" has unknown key '")
                                              .append(keyName)
                                              .append("' (expected 'summation_order', 'lambda', "
-                                                     "'lambda_per_quartic_root_k' or a table "
-                                                     "named by an arch)"));
+                                                     "'lambda_per_quartic_root_k', 'lambda_max' "
+                                                     "or a table named by an arch)"));
             }
             const auto number = value.value<double>();
             if(!number.has_value())
@@ -699,12 +705,31 @@ private:
                 throw std::runtime_error(std::string(where).append(" '").append(keyName).append(
                     "' must be finite and not negative"));
             }
-            (keyName == "lambda" ? parsed.lambda : parsed.lambdaPerQuarticRootK) = number;
+            if(keyName == "lambda")
+            {
+                parsed.lambda = number;
+            }
+            else if(keyName == "lambda_per_quartic_root_k")
+            {
+                parsed.lambdaPerQuarticRootK = number;
+            }
+            else
+            {
+                parsed.lambdaMax = number;
+            }
         }
         if(parsed.lambdaPerQuarticRootK.has_value() && !parsed.lambda.has_value())
         {
             throw std::runtime_error(
                 where + " 'lambda_per_quartic_root_k' needs 'lambda': it adds to it");
+        }
+        if(parsed.lambdaMax.has_value() && !parsed.lambda.has_value())
+        {
+            throw std::runtime_error(where + " 'lambda_max' needs 'lambda': it caps it");
+        }
+        if(parsed.lambdaMax.has_value() && *parsed.lambdaMax < *parsed.lambda)
+        {
+            throw std::runtime_error(where + " 'lambda_max' must not be below 'lambda'");
         }
         return parsed;
     }

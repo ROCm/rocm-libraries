@@ -1563,9 +1563,10 @@ TEST(TestConvFwdDynamicTolerance, FixedFillOfBothConvolutionInputsIsNotModeled)
 
 // ── Output dispatch ─────────────────────────────────────────────────────────
 
-// The three types differ in atol (half carries the lambda term, bfloat16 and float do not) and in
-// rtol (2^-9, 2^-6 and, at K = 144 and c = 4, 13 * 2^-22: 2^-22 and the summation-order term), so
-// a swap of the dispatch shows in the values.
+// The three types differ in atol (the smallest normal number of half is 2^-14 and that of
+// bfloat16 2^-126, and float adds the summation-order term) and in rtol (2^-9, 2^-6 and, at
+// K = 144 and c = 4, 13 * 2^-22: 2^-22 and the summation-order term), so a swap of the dispatch
+// shows in the values.
 TEST(TestConvFwdDynamicTolerance, OutputTypeSelectsItsOwnTolerance)
 {
     hipdnn_test_sdk::utilities::conv::ConvFpropErrorScale scale;

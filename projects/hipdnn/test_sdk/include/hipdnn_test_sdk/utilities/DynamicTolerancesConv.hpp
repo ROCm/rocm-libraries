@@ -500,6 +500,11 @@ struct ConvToleranceCoefficients
     /// whose partial results they add in the output type. Unset counts as 0. Finite and not
     /// negative, and only together with lambda.
     std::optional<double> lambdaPerQuarticRootK;
+    /// Ceiling of the allowance lambda + lambdaPerQuarticRootK * K^(1/4). A split-K kernel's
+    /// need follows its split count, which is bounded (MIOpen caps it at 128), while K^(1/4)
+    /// is not. Unset is no ceiling. Finite and not negative, not below lambda, and only
+    /// together with lambda.
+    std::optional<double> lambdaMax;
 };
 
 namespace detail
@@ -516,17 +521,25 @@ enum class ConvDirection
 /// covers intermediates and partial results, in units of eps * sigma0; summationOrder is c, in
 /// units of sqrt(K) * u32. Both are flat in K.
 ///
-/// These are the allowance of kernels that sum the K products in float and round once. They were
-/// measured on MIOpen's GEMM, CK, naive and non-split xdlops solvers, at a headroom of 1.5. What
-/// such a kernel does not do is an engine's own allowance, set through ConvToleranceCoefficients
-/// (in its TOML), which replaces lambda and is priced on the root mean square of the output
-/// instead of sigma0: Winograd, split-K kernels that add their partial results in the output
-/// type, and operands rounded below the io type.
+/// These are the allowance of kernels that sum the K products in float and round once. What such
+/// a kernel does not do is an engine's own allowance, set through ConvToleranceCoefficients (in
+/// its TOML), which replaces lambda and is priced on the root mean square of the output instead
+/// of sigma0: Winograd, split-K kernels that add their partial results in the output type, and
+/// operands rounded below the io type.
+///
+/// A kernel that sums the K products in float and rounds once needs no lambda for half or
+/// bfloat16: the rounding of two floats a and b to the output type differs by at most
+/// |a - b| + one unit in the last place, and the tolerance already has 2 * eps * |ref| and the
+/// summation term for that. The largest need of a conforming kernel was measured on MIOpen's
+/// GEMM, CK, naive and non-split xdlops solvers, with each output's solver taken from the
+/// MIOpen log of the same run, at a headroom of 1: at most 0.01 in every half and bfloat16
+/// group, and none for float forward and wrw. Float dgrad needs 0.7 at a headroom of 1.5
+/// (GEMM-based 1x1 stride-1 solver, K = 512), so its lambda is 1.
 ///
 ///   lambda (c)    float     half      bfloat16
-///   forward       0 (4)     3 (1)     0 (1)
-///   dgrad         13 (4)    6 (1)     3 (1)
-///   wrw           5 (4)     11 (1)    9 (1)
+///   forward       0 (4)     0 (1)     0 (1)
+///   dgrad         1 (4)     0 (1)     0 (1)
+///   wrw           0 (4)     0 (1)     0 (1)
 struct ConvToleranceAllowances
 {
     double intermediateLambda = 0.0;
@@ -541,27 +554,11 @@ constexpr ConvToleranceAllowances convToleranceAllowances()
                   "the convolution output tolerance models half, bfloat16 and float outputs only");
     if constexpr(std::is_same_v<OutputType, float>)
     {
-        if constexpr(Direction == ConvDirection::FPROP)
-        {
-            return {0.0, DEFAULT_FLOAT_SUMMATION_ORDER};
-        }
-        return {Direction == ConvDirection::WRW ? 5.0 : 13.0, DEFAULT_FLOAT_SUMMATION_ORDER};
-    }
-    else if constexpr(std::is_same_v<OutputType, half>)
-    {
-        if constexpr(Direction == ConvDirection::FPROP)
-        {
-            return {3.0, 1.0};
-        }
-        return {Direction == ConvDirection::WRW ? 11.0 : 6.0, 1.0};
-    }
-    else if constexpr(Direction == ConvDirection::FPROP)
-    {
-        return {0.0, 1.0};
+        return {Direction == ConvDirection::DGRAD ? 1.0 : 0.0, DEFAULT_FLOAT_SUMMATION_ORDER};
     }
     else
     {
-        return {Direction == ConvDirection::WRW ? 9.0 : 3.0, 1.0};
+        return {0.0, 1.0};
     }
 }
 
@@ -600,16 +597,24 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
                                     + ": the summation-order coefficient must be finite and "
                                       "positive.");
     }
-    if(!validAllowance(coefficients.lambda) || !validAllowance(coefficients.lambdaPerQuarticRootK))
+    if(!validAllowance(coefficients.lambda) || !validAllowance(coefficients.lambdaPerQuarticRootK)
+       || !validAllowance(coefficients.lambdaMax))
     {
         throw std::invalid_argument(std::string(caller)
                                     + ": the lambda coefficients must be finite and not "
                                       "negative.");
     }
-    if(coefficients.lambdaPerQuarticRootK.has_value() && !coefficients.lambda.has_value())
+    if((coefficients.lambdaPerQuarticRootK.has_value() || coefficients.lambdaMax.has_value())
+       && !coefficients.lambda.has_value())
     {
         throw std::invalid_argument(std::string(caller)
-                                    + ": lambdaPerQuarticRootK needs lambda: it adds to it.");
+                                    + ": lambdaPerQuarticRootK and lambdaMax need lambda: they "
+                                      "adjust it.");
+    }
+    if(coefficients.lambdaMax.has_value() && coefficients.lambda.has_value()
+       && *coefficients.lambdaMax < *coefficients.lambda)
+    {
+        throw std::invalid_argument(std::string(caller) + ": lambdaMax must not be below lambda.");
     }
     if(s.accumulationLength == 0 || !validMoment(s.firstMeanSquare)
        || !validMoment(s.secondMeanSquare) || !std::isfinite(s.firstMean)
@@ -665,6 +670,10 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
         const double quarticRootK = std::sqrt(std::sqrt(k));
         lambda = *coefficients.lambda
                  + coefficients.lambdaPerQuarticRootK.value_or(0.0) * quarticRootK;
+        if(coefficients.lambdaMax.has_value())
+        {
+            lambda = std::min(lambda, *coefficients.lambdaMax);
+        }
         const double meanProduct = s.firstMean * s.secondMean;
         magnitude = std::sqrt(k * s.firstMeanSquare * s.secondMeanSquare
                               + k * (k - 1.0) * meanProduct * meanProduct)
@@ -711,14 +720,17 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  *   minNormal the smallest normal number of the output type.
  * - c is the summation-order coefficient: 1 for half and bfloat16, and for float
  *   DEFAULT_FLOAT_SUMMATION_ORDER, unless `coefficients` sets it.
- * - Without an engine lambda, lambda(K) is the SDK's allowance for the output type (3 for half,
- *   0 for bfloat16 and float), flat in K, and M = sigma0. These values are for kernels that sum
- *   the K products in float and round once (measured on MIOpen's GEMM, CK, naive and non-split
- *   xdlops solvers, at a headroom of 1.5).
- * - With `coefficients.lambda`, lambda(K) = lambda + lambdaPerQuarticRootK * K^(1/4) (an unset
- *   per-K coefficient is 0) replaces the SDK's allowance, and M = rms. An engine whose kernels
- *   need more than the SDK's allowance (Winograd, split-K kernels that add partial results in
- *   the output type) sets its own this way.
+ * - Without an engine lambda, lambda(K) is the SDK's allowance for the output type (1 for float
+ *   dgrad, 0 for the rest), flat in K, and M = sigma0. These values are for kernels that sum
+ *   the K products in float and round once: a kernel that does so needs no allowance for half
+ *   or bfloat16, because the rounding of two nearby float sums to the output type differs by
+ *   at most their difference plus one unit in the last place, which the 2 * eps * |ref| and
+ *   summation terms already cover.
+ * - With `coefficients.lambda`, lambda(K) = min(lambda + lambdaPerQuarticRootK * K^(1/4),
+ *   lambdaMax) (an unset per-K coefficient is 0, an unset lambdaMax no ceiling) replaces the
+ *   SDK's allowance, and M = rms. An engine whose kernels need more than the SDK's allowance
+ *   (Winograd, split-K kernels that add partial results in the output type) sets its own this
+ *   way.
  * - sigma0 is the root mean square of an output element for independent zero-mean inputs: the
  *   partial sums cancel and it grows as sqrt(K). rms adds what nonzero means of both inputs sum
  *   to, which grows as K; it enters only through an engine lambda.
@@ -737,9 +749,9 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  * @return atol and rtol for an allclose comparison.
  * @throws std::invalid_argument if scale.accumulationLength is 0, a mean square is negative or
  * not finite, a mean or outputScale is not finite, a rounding point has a negative or not finite
- * field, the summation-order coefficient is not finite or not positive, lambda or
- * lambdaPerQuarticRootK is negative or not finite, or lambdaPerQuarticRootK is set without
- * lambda.
+ * field, the summation-order coefficient is not finite or not positive, lambda,
+ * lambdaPerQuarticRootK or lambdaMax is negative or not finite, lambdaPerQuarticRootK or
+ * lambdaMax is set without lambda, or lambdaMax is below lambda.
  * @throws std::overflow_error if atol exceeds the largest value of OutputType, or if sigma0 (or
  * rms, with an engine lambda) is not a number (an overflowing product of the statistics against
  * a zero factor).
@@ -767,13 +779,12 @@ AbsRelTolerance calculateConvFpropOutputTolerance(const ConvFpropErrorScale& sca
  *
  * The model of calculateConvFpropOutputTolerance() with dy and w in place of x and w, K from
  * convDgradAccumulationLength(), and the SDK's allowance of this direction, for kernels that sum
- * the K products in float and round once (measured on MIOpen's GEMM, CK, naive and non-split
- * xdlops solvers, at a headroom of 1.5): lambda 6 for half, 3 for bfloat16 and 13 for float; c 1
+ * the K products in float and round once: lambda 0 for half and bfloat16 and 1 for float; c 1
  * for half and bfloat16 and DEFAULT_FLOAT_SUMMATION_ORDER for float. The float lambda covers the
- * shortest reductions, where a few products differ by several float steps of a typical output.
- * An engine whose kernels need more (Winograd, split-K kernels that add partial results in the
- * output type, operands rounded below the io type) sets `coefficients`, priced on the root mean
- * square of the output (see calculateConvFpropOutputTolerance()).
+ * largest need of a conforming kernel, 0.7 at a headroom of 1.5 (GEMM-based 1x1 stride-1 solver,
+ * K = 512). An engine whose kernels need more (Winograd, split-K kernels that add partial
+ * results in the output type, operands rounded below the io type) sets `coefficients`, priced
+ * on the root mean square of the output (see calculateConvFpropOutputTolerance()).
  *
  * @tparam OutputType half, bfloat16 or float.
  * @param scale The problem statistics; see ConvDgradErrorScale.
@@ -804,10 +815,9 @@ AbsRelTolerance calculateConvDgradOutputTolerance(const ConvDgradErrorScale& sca
  *
  * The model of calculateConvFpropOutputTolerance() with x and dy in place of x and w, K from
  * convWrwAccumulationLength(), and the SDK's allowance of this direction, for kernels that sum
- * the K products in float and round once (measured on MIOpen's GEMM, CK, naive and non-split
- * xdlops solvers, at a headroom of 1.5): lambda 11 for half, 9 for bfloat16 and 5 for float; c 1
- * for half and bfloat16 and DEFAULT_FLOAT_SUMMATION_ORDER for float. An engine whose kernels need
- * more (Winograd, split-K kernels that add partial results in the output type, more of them the
+ * the K products in float and round once: lambda 0 for half, bfloat16 and float; c 1 for half and
+ * bfloat16 and DEFAULT_FLOAT_SUMMATION_ORDER for float. An engine whose kernels need more
+ * (Winograd, split-K kernels that add partial results in the output type, more of them the
  * longer the reduction, operands rounded below the io type) sets `coefficients`, priced on the
  * root mean square of the output (see calculateConvFpropOutputTolerance()).
  *

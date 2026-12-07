@@ -1365,9 +1365,9 @@ TYPED_TEST(ConvFpropOutputToleranceFixture, NearZeroOutputsNeedTheSummationOrder
     }
 }
 
-// lambda is the allowance for half outputs of kernels that keep intermediates in half, and
-// the SDK's is for kernels that sum in float and round once: near zero the band is
-// 3 * eps * sigma. 2.9 * eps * sigma passes and 3.5 * eps * sigma fails, on either side. A
+// The SDK's allowance for half is 0: a kernel that sums in float and rounds once needs no
+// partial-result term. Near zero the band is the summation-order term and the smallest normal
+// number: an error just inside it passes, a quarter of eps * sigma fails, on either side. A
 // kernel that needs more (MIOpen's Winograd solvers reach 8.09, tracked by ALMIOPEN-3243) sets
 // its own lambda in its engine file. K = 144 and mean squares 1/3 give sigma = 4.
 TEST(TestConvFpropOutputToleranceFp16, AllowanceIsThatOfKernelsThatRoundOnce)
@@ -1380,14 +1380,14 @@ TEST(TestConvFpropOutputToleranceFp16, AllowanceIsThatOfKernelsThatRoundOnce)
     const double epsSigma = std::ldexp(1.0, -10) * 4.0;
     for(const double sign : {1.0, -1.0})
     {
-        EXPECT_TRUE(withinTolerance<half>(sign * 2.9 * epsSigma, 0.0, tol));
-        EXPECT_FALSE(withinTolerance<half>(sign * 3.5 * epsSigma, 0.0, tol));
+        EXPECT_TRUE(withinTolerance<half>(sign * 0.9 * tol.atol, 0.0, tol));
+        EXPECT_FALSE(withinTolerance<half>(sign * 0.25 * epsSigma, 0.0, tol));
     }
 }
 
 // The calibrated constants at one scale: K = 144, mean squares 1/3, so sigma = 4. rtol is
-// 2 eps; atol is (12 * u32 + lambda * eps) * 4 + minNormal with lambda 3 for half and 0 for
-// bfloat16.
+// 2 eps; atol is 12 * u32 * 4 + minNormal, with no partial-result term (lambda 0 for half and
+// bfloat16).
 TYPED_TEST(ConvFpropOutputToleranceFixture, ConstantsAtAFixedScale)
 {
     using T = TypeParam;
@@ -1400,8 +1400,7 @@ TYPED_TEST(ConvFpropOutputToleranceFixture, ConstantsAtAFixedScale)
 
     const double eps = std::ldexp(1.0, IS_HALF ? -10 : -7);
     const double minNormal = std::ldexp(1.0, IS_HALF ? -14 : -126);
-    const double lambda = IS_HALF ? 3.0 : 0.0;
-    const double expectedAtol = (12.0 * std::ldexp(1.0, -24) + lambda * eps) * 4.0 + minNormal;
+    const double expectedAtol = 12.0 * std::ldexp(1.0, -24) * 4.0 + minNormal;
     EXPECT_NEAR(tol.rtol, 2.0 * eps, 1e-12 * eps);
     EXPECT_NEAR(tol.atol, expectedAtol, 1e-9 * expectedAtol);
 }
@@ -1435,8 +1434,7 @@ TYPED_TEST(ConvFpropOutputToleranceFixture, RoundingPointsAddSlopeTimesEpsilonTi
 // 1.0078125, and after adding -1 the output is 0.0078125 where the exact result is 0.005. No
 // relative term of the output (0.005) or sum-order term covers the 0.0028 between them; the point
 // of the rounding, at the size of the value rounded, does. A graph that has no such point keeps
-// its band, and fails this. (Half has its lambda term, which is wider than this at this scale, so
-// the test is for the outputs whose atol does not reach that far.)
+// its band, and fails this.
 TEST(TestConvFpropOutputToleranceRoundingPoints, BfloatRoundingBeforeACancellingAddIsCovered)
 {
     using T = bfloat16;
@@ -1902,15 +1900,11 @@ constexpr Allowances calibratedAllowances()
     using T = typename Case::OutputType;
     if constexpr(std::is_same_v<T, float>)
     {
-        return {byDirection(Case::DIRECTION, 0.0, 13.0, 5.0), 4.0};
-    }
-    else if constexpr(std::is_same_v<T, half>)
-    {
-        return {byDirection(Case::DIRECTION, 3.0, 6.0, 11.0), 1.0};
+        return {byDirection(Case::DIRECTION, 0.0, 1.0, 0.0), 4.0};
     }
     else
     {
-        return {byDirection(Case::DIRECTION, 0.0, 3.0, 9.0), 1.0};
+        return {0.0, 1.0};
     }
 }
 
@@ -2081,14 +2075,15 @@ using ConvBackwardLowPrecisionCases = ::testing::Types<OutputCase<ConvDirection:
                                                        OutputCase<ConvDirection::WRW, bfloat16>>;
 TYPED_TEST_SUITE(ConvBackwardLowPrecisionToleranceFixture, ConvBackwardLowPrecisionCases, );
 
-// lambda is the allowance for intermediates kept in the output type, and it does not depend on
-// the reduction length. Near zero the band is that allowance at every K: an error just below
-// lambda * eps * sigma passes, and one half an eps * sigma above it fails, from the shortest
-// reduction to the longest. Mean squares 1/3 give sigma = sqrt(K) / 3.
-TYPED_TEST(ConvBackwardLowPrecisionToleranceFixture, AllowanceIsFlatInTheReductionLength)
+// The SDK's allowance of half and bfloat16 is 0 at every reduction length: a kernel that sums in
+// float and rounds once needs none. Near zero the band is the summation-order term and the
+// smallest normal number, and an error of half an eps * sigma fails from the shortest reduction
+// to the longest, while one just inside the band passes. Mean squares 1/3 give
+// sigma = sqrt(K) / 3.
+TYPED_TEST(ConvBackwardLowPrecisionToleranceFixture, AllowanceIsZeroAtEveryReductionLength)
 {
     using T = typename TypeParam::OutputType;
-    const double lambda = calibratedAllowances<TypeParam>().lambda;
+    ASSERT_EQ(calibratedAllowances<TypeParam>().lambda, 0.0);
     for(const uint64_t k : {uint64_t{2}, uint64_t{1568}, uint64_t{65536}, uint64_t{2765952}})
     {
         const auto tol = TypeParam::tolerance(DotScale{k, 1.0 / 3.0, 1.0 / 3.0});
@@ -2096,10 +2091,8 @@ TYPED_TEST(ConvBackwardLowPrecisionToleranceFixture, AllowanceIsFlatInTheReducti
                                 * std::sqrt(static_cast<double>(k)) / 3.0;
         for(const double sign : {1.0, -1.0})
         {
-            EXPECT_TRUE(withinTolerance<T>(sign * (lambda - 0.1) * epsSigma, 0.0, tol))
-                << "K=" << k;
-            EXPECT_FALSE(withinTolerance<T>(sign * (lambda + 0.5) * epsSigma, 0.0, tol))
-                << "K=" << k;
+            EXPECT_TRUE(withinTolerance<T>(sign * 0.9 * tol.atol, 0.0, tol)) << "K=" << k;
+            EXPECT_FALSE(withinTolerance<T>(sign * 0.5 * epsSigma, 0.0, tol)) << "K=" << k;
         }
     }
 }
@@ -2234,7 +2227,8 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, EngineSummationOrderReplacesTheSdkOne
 }
 
 // An engine's lambda that is not finite and not negative is rejected, and so is a per-K
-// coefficient without a lambda to add to; zero is allowed, since an engine may need nothing.
+// coefficient or a ceiling without a lambda to adjust; zero is allowed, since an engine may need
+// nothing.
 TYPED_TEST(ConvOutputMeanToleranceFixture, InvalidEngineLambdaCoefficientsAreRejected)
 {
     const DotScale scale{144, 1.0, 1.0};
@@ -2244,6 +2238,7 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, InvalidEngineLambdaCoefficientsAreRej
     ConvToleranceCoefficients zero;
     zero.lambda = 0.0;
     zero.lambdaPerQuarticRootK = 0.0;
+    zero.lambdaMax = 0.0;
     EXPECT_NO_THROW(TypeParam::tolerance(scale, zero));
 
     for(const double bad : {-1.0, nan, inf, -inf})
@@ -2256,11 +2251,83 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, InvalidEngineLambdaCoefficientsAreRej
         badPerK.lambda = 1.0;
         badPerK.lambdaPerQuarticRootK = bad;
         EXPECT_THROW(TypeParam::tolerance(scale, badPerK), std::invalid_argument) << bad;
+
+        ConvToleranceCoefficients badMax;
+        badMax.lambda = 1.0;
+        badMax.lambdaMax = bad;
+        EXPECT_THROW(TypeParam::tolerance(scale, badMax), std::invalid_argument) << bad;
     }
 
     ConvToleranceCoefficients perKAlone;
     perKAlone.lambdaPerQuarticRootK = 1.0;
     EXPECT_THROW(TypeParam::tolerance(scale, perKAlone), std::invalid_argument);
+
+    ConvToleranceCoefficients maxAlone;
+    maxAlone.lambdaMax = 1.0;
+    EXPECT_THROW(TypeParam::tolerance(scale, maxAlone), std::invalid_argument);
+
+    ConvToleranceCoefficients maxWithPerKButNoLambda;
+    maxWithPerKButNoLambda.lambdaPerQuarticRootK = 1.0;
+    maxWithPerKButNoLambda.lambdaMax = 5.0;
+    EXPECT_THROW(TypeParam::tolerance(scale, maxWithPerKButNoLambda), std::invalid_argument);
+}
+
+// The ceiling stops the growth of lambda + lambdaPerQuarticRootK * K^(1/4): lambda 2 and 3 per
+// K^(1/4) reach the ceiling of 14 at K = 256 (K^(1/4) = 4). Below the crossing the allowance is
+// the uncapped one (K = 16: 8); at it and above, the ceiling.
+TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaMaxCapsTheAllowance)
+{
+    using T = typename TypeParam::OutputType;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto c = calibratedAllowances<TypeParam>().c;
+    ConvToleranceCoefficients engine;
+    engine.lambda = 2.0;
+    engine.lambdaPerQuarticRootK = 3.0;
+    engine.lambdaMax = 14.0;
+
+    for(const auto& [k, expectedLambda] : {std::pair{uint64_t{16}, 8.0},
+                                           std::pair{uint64_t{81}, 11.0},
+                                           std::pair{uint64_t{256}, 14.0},
+                                           std::pair{uint64_t{4096}, 14.0},
+                                           std::pair{uint64_t{65536}, 14.0}})
+    {
+        const DotScale scale{k, 1.0, 1.0};
+        const double sigma0 = std::sqrt(static_cast<double>(k));
+        const auto tol = TypeParam::tolerance(scale, engine);
+        EXPECT_NEAR(tol.atol,
+                    atolWithoutLambda<TypeParam>(c, k, sigma0) + expectedLambda * eps * sigma0,
+                    1e-9 * tol.atol)
+            << "K=" << k;
+    }
+
+    // A ceiling equal to lambda pins the allowance there at every K, and one with no per-K
+    // coefficient that is above lambda changes nothing.
+    ConvToleranceCoefficients pinned;
+    pinned.lambda = 2.0;
+    pinned.lambdaPerQuarticRootK = 3.0;
+    pinned.lambdaMax = 2.0;
+    ConvToleranceCoefficients flat;
+    flat.lambda = 2.0;
+    flat.lambdaMax = 100.0;
+    const DotScale scale{65536, 1.0, 1.0};
+    const double expected = atolWithoutLambda<TypeParam>(c, 65536, 256.0) + 2.0 * eps * 256.0;
+    EXPECT_NEAR(TypeParam::tolerance(scale, pinned).atol, expected, 1e-9 * expected);
+    EXPECT_NEAR(TypeParam::tolerance(scale, flat).atol, expected, 1e-9 * expected);
+}
+
+// A ceiling below lambda is rejected; one equal to lambda is the smallest allowed.
+TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaMaxBelowLambdaIsRejected)
+{
+    const DotScale scale{144, 1.0, 1.0};
+    ConvToleranceCoefficients below;
+    below.lambda = 5.0;
+    below.lambdaMax = 4.9;
+    EXPECT_THROW(TypeParam::tolerance(scale, below), std::invalid_argument);
+
+    ConvToleranceCoefficients equal;
+    equal.lambda = 5.0;
+    equal.lambdaMax = 5.0;
+    EXPECT_NO_THROW(TypeParam::tolerance(scale, equal));
 }
 
 // C/groups times the filter volume, for 1D, 2D and 3D weights.
