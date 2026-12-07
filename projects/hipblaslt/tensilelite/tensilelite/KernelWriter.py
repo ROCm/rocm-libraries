@@ -73,13 +73,13 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.GirFrame.Finalize import nameActions
+from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
-from .Components.LoopModel.Program import (
-    attachFrameContract, early_exit_label)
+from .Components.LoopModel.Program import early_exit_label
 from .Components.LoopModel.Registers import loopModelRegBuffers, \
     loopModelRegisterLayout, loopModelValuRegs, operandValuPuVaVg
 from .GirContract import girFrameApplies, finalizeGirContract, girNamesStorage
@@ -8950,23 +8950,21 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - runOptimizationPipeline() optimizes the instruction body
       # - emitAssembly() outputs complete kernel: signature + optimized instructions
       t1a_start = time.perf_counter()
+      girFrameDump = frameDumpPaths(kernel, self.debugConfig.splitGSU, stinky_module_options)
       memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
       if memTokenDump:
         writeTokenDump(memTokenDump, moduleKernelBody.body)
-      # Conversion copies the GIR action data onto StinkyTofu's instructions, so the recorder's
-      # provisional actions are named first.
+      # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
+      # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
-      # GIR authors the contract of a loop-model kernel, the recorder that of a recorded one, and
-      # GirContract.py that of a legacy 3-LDS TDM kernel the recorder does not record.
+      # GirContract.py authors the contract of a legacy 3-LDS TDM kernel the recorder does not record.
       if girContract is not None:
         stModule.setGirFrameContract(girContract)
-      elif stinky_module_options["GirFrameMode"] != GirFrameMode.OFF and kernel.get("UseLoopModel"):
-        attachFrameContract(self, stModule, kernel)
-      elif legacyFrame is not None:
-        legacyFrame.install(stModule)
+      else:
+        attachGirFrame(self, kernel, stModule, stinky_module_options, girFrameDump, legacyFrame)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 

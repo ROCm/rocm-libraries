@@ -42,3 +42,24 @@ def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
                                     overrides=_mode("observe"))
     assert len(default["kernels"]) == len(entries) > 1
     assert corpus.compareDigests(default, observe) == []
+
+
+def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_agree(monkeypatch,
+                                                                                    tmp_path):
+    """Recording tdm2_pgr2 as well takes the recorder, Finalize, the contract StinkyTofu imports and
+    both frame dumps through a real kernel of the first tdm2_pgr2 entry, also where no family is
+    recorded yet: Observe emits it as the default does, and FrameDiff finds TensileLite's frame
+    and StinkyTofu's in agreement."""
+    from tensilelite.Components.GirFrame import Recorder
+    from tensilelite.Components.GirFrame.FrameDiff import compare_directory
+    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES",
+                        Recorder.RECORDED_FAMILIES | {Families.TDM2_PGR2})
+    entry = next(entry for entry in corpus.MANIFEST
+                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
+    frames = os.path.join(str(tmp_path), "frames")
+    default = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "default"))
+    observe = corpus.digestManifest((entry,), os.path.join(str(tmp_path), "observe"),
+                                    overrides={**_mode("observe"), "StinkyTofuGirFrameDumpDir": frames})
+    assert corpus.compareDigests(default, observe) == []
+    reports = compare_directory(frames)
+    assert reports and not [str(report) for report in reports if report.errors()]
