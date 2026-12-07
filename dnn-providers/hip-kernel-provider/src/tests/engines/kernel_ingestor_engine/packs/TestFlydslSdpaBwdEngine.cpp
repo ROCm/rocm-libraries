@@ -36,6 +36,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestFlydslSdpaBwdEngine.cpp
@@ -653,6 +654,32 @@ TEST(TestFlydslSdpaBwdMergedGraph, DeclinesAForwardGraphWithoutAnalysingIt)
     const auto spec
         = baseSpec().withEdit([](SdpaBwdGraph& g) { g.nodeKind = SdpaBwdNodeKind::FORWARD; });
     EXPECT_FALSE(graphMatch(spec).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, SK0ServesASinkWithoutDsinkAndDeclinesADsink)
+{
+    // The merged kernels read the caller's sink-inclusive LSE: a sink alone changes nothing.
+    EXPECT_TRUE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                    addSink(g, DataType::HALF);
+                })).has_value());
+    EXPECT_FALSE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                     addSink(g, DataType::HALF);
+                     addDsink(g, DataType::HALF);
+                 })).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, RN1DeclinesAGraphWithAnRngDump)
+{
+    EXPECT_FALSE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                     g.attributes.rngDumpUid = sdpa_bwd_uid::RNG_DUMP;
+                 })).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, DE1ServesADeterministicGraph)
+{
+    EXPECT_TRUE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                    g.attributes.isDeterministicAlgorithm = true;
+                })).has_value());
 }
 
 TEST(TestFlydslSdpaBwdMergedGraph, EN1DeclinesAHeadSizeNoMergedObjectCovers)
@@ -2005,9 +2032,8 @@ KernelDefinition sourcesRow(const RowSpec& row,
                             = recordedSignature(reduceSlots()))
 {
     auto kernel = makeRow(row);
-    const auto tree = std::filesystem::temp_directory_path().string();
-    kernel.originDirectory = tree;
-    kernel.treeRoot = tree;
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     KernelSource merged;
     merged.kind = KernelSourceKind::KPACK;
     merged.library = "there-is-no-archive-here.kpack";

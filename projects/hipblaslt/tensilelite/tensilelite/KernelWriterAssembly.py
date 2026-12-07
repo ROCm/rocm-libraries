@@ -58,11 +58,11 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   SEndpgm, SFf1B32, SGetRegB32, SFlbitI32B32, SLShiftLeft2AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
   SLShiftRightB64, SLoadB32, SLoadB64, SLoadB128, SMFMAInstruction, SMemLoadInstruction, SMaxI32, SMaxU32, SMinI32, \
   SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrB64, SOrSaveExecB32, \
-  SOrSaveExecB64, SSExtI16toI32, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
+  SOrSaveExecB64, SSExtI16toI32, SSetMask, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
   SWaitCnt, SWaitAlu, SXorB32, VAShiftRightI32, VAccvgprReadB32, VAccvgprWrite, VAccvgprWriteB32, \
   VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, \
   VBfeU32, VBfiB32, VSwapB32, VCmpEQI32, VCmpEQU32, VCmpGEI32, VCmpGEU32, VCmpGtU32, VCmpGTI32, VCmpLeI32, VCmpLtI32, \
-  VCmpLtU32, VCmpNeU64, VCmpUF32, VCmpXEqU32, VCmpXGeU32, VCmpXGtU32, VCmpXLtU32, VCmpXLtU64, VCndMaskB32, VCvtF16toF32, VCvtI32toF32, \
+  VCmpLtU32, VCmpNeU64, VCmpUF32, VCmpXEqU32, VCmpXGtU32, VCmpXLtU64, VCndMaskB32, VCvtF16toF32, VCvtI32toF32, \
   VCvtF32toF16, VCvtFP8toF32, VCvtInstruction, VCvtPkF32toBF16, VCvtPkF32toBF8, \
   VCvtPkF32toFP8, VCvtPkFP8toF32, VCvtSRF32toBF8, VCvtSRF32toFP8, VCvtScaleFP8toF16, \
   VCvtScalePkF16toBF8, VCvtScalePkF16toFP8, VCvtScalePkFP8toF16, VLShiftLeftB32, VLShiftLeftOrB32, \
@@ -75,7 +75,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
 
 from .Component import Component, TensorDataMover, GL2Prefetch
 from .Components.TensorDataMover import TensorDataMoverLoad
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxReadVectorWidth, mxTdmTile0, mxTdmTileM, \
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
   mxLraFreeShift, mxSegmentSplit, mxsbRotateSplit
 from .Components.LraTileAssignment import mx2dFreeOffset
 from .Components.GL2Prefetch import GL2PrefetchLoad
@@ -109,7 +109,7 @@ from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgp
 from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_kernel
 from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
-from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor
+from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
@@ -1288,8 +1288,7 @@ class KernelWriterAssembly(KernelWriter):
         localReadWidth = (self.states.lrvwUnrollB * tP["bpeDS"]) / bpr
       elif tChar == "MXSA":
         if self.states.asmCaps["HasWMMA_V3"] and kernel["MXScaleFormat"] == "InMemorySwizzle":
-          vectorWidth = mxReadVectorWidth(kernel, tChar) if kernel.get("_WaveTileContiguousA") else kernel["VectorWidthA"]
-          localReadWidth = (self.states.lrvwUnrollMXSA * vectorWidth * tP["bpeDS"]) / bpr
+          localReadWidth = (self.states.lrvwUnrollMXSA * kernel["VectorWidthA"] * tP["bpeDS"]) / bpr
         else:
           localReadWidth = (self.states.lrvwUnrollMXSA * tP["bpeDS"]) / bpr
       elif tChar == "MXSB":
@@ -7641,8 +7640,8 @@ class KernelWriterAssembly(KernelWriter):
       module.add(vectorStaticDivide(tReg, lReg, miN, tmpVgprRes, "kM = L // MI_N"))
       module.add(vectorStaticMultiply(vgpr(tReg), vgpr(tReg), blockOff, tmpSgprInfo, "kM * (MI_N*innerK)"))
       module.add(vectorStaticRemainder(dummy, lReg, lReg, miN, tmpVgprRes, tmpSgprInfo, "nIdx = L mod MI_N"))
-      vw = kernel["VectorWidth%s" % tP["tensorChar"]]
-      if vw > 1 and not geom.contiguous:
+      vw = geom.vw
+      if vw > 1:
         # VectorWidth>1: a lane's per-tile N stride is VW, so its 16 columns span VW nO-tiles. Decompose
         # nVWB = VW*nIdx into nO_lane (//MI_N) and nI_lane (%MI_N):
         #   lro += nO_lane*nOStride + nI_lane*innerK   (eIdx phase + vIdx group are in the ds_load imm).
@@ -12001,6 +12000,21 @@ class KernelWriterAssembly(KernelWriter):
     module.add(skip)
     return module
 
+  def storeBiasSum(self, kernel, tPA, tPB):
+    """Store the bias-gradient partial sums (bias source A or B) to LDS and free their VGPRs."""
+    module = Module("storeBiasSum")
+    if kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] and (kernel["ProblemType"]["BiasSrc"] == "A" or kernel["ProblemType"]["BiasSrc"] == "B"):
+
+      tP = tPA if kernel["ProblemType"]["BiasSrc"] == "A" else tPB
+      module.add(self.exclasses.biasSumUnroll.storeSumLDS(self, kernel, tP))
+
+      vbegin = self.states.bias.startVgprValu
+      vsize = self.states.bias.numVgprValu
+      self.vgprPool.add(vbegin, vsize, "free vgpr of biasSumUnroll")
+      module.addComment0("storeBiasSum: add vgpr [%u...%u) to pool" % \
+                        (vbegin, vbegin+vsize))
+    return module
+
   def endSummation(self, kernel, tPA, tPB, noSkipLoad = True, label = None, isOptNLL = False):
     module = Module("endSummation")
 
@@ -12025,17 +12039,9 @@ class KernelWriterAssembly(KernelWriter):
       module.addComment0("endSummation: add vgpr [%u...%u) to pool" % \
                         (vbegin, vbegin+vsize))
 
-    # Write bias A, B data to LDS
-    if kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] and (kernel["ProblemType"]["BiasSrc"] == "A" or kernel["ProblemType"]["BiasSrc"] == "B"):
-
-      tP = tPA if kernel["ProblemType"]["BiasSrc"] == "A" else tPB
-      module.add(self.exclasses.biasSumUnroll.storeSumLDS(self, kernel, tP))
-
-      vbegin = self.states.bias.startVgprValu
-      vsize = self.states.bias.numVgprValu
-      self.vgprPool.add(vbegin, vsize, "free vgpr of biasSumUnroll")
-      module.addComment0("endSummation: add vgpr [%u...%u) to pool" % \
-                        (vbegin, vbegin+vsize))
+    # Defer the LDS writes if the LocalSplitU reduction needs the same space.
+    if not kernel.get("_BiasSumAfterLSU", False):
+      module.add(self.storeBiasSum(kernel, tPA, tPB))
 
     # Bridge the LDSTr local read's VW=1 M order to the store's VW-interleaved M order.
     # Must run before any consumer of ValuC -- ShiftVectorComponents, computeStoreVgprs and
@@ -20243,7 +20249,9 @@ class KernelWriterAssembly(KernelWriter):
     module = Module("SubtileStoreLaneMath")
     self.states.subtileHoistedLaneGroupDelta = False
     self.states.subtileHoistedPermAddr = False
-    if not isMxf4SubtilePath(kernel) or cvtVgprStruct is None:
+    # Feeds the permlane16 store, so it follows the same scope: fp4 always,
+    # fp8 only where PLSIN is built.
+    if not plsinStoreScope(kernel) or cvtVgprStruct is None:
       return module
     if getattr(cvtVgprStruct, "vgprLaneGroupDelta", -1) < 0:
       return module
@@ -21466,9 +21474,19 @@ class KernelWriterAssembly(KernelWriter):
           # Calculate max vgpr for bias write A, B
           tP          = tPA if kernel["ProblemType"]["BiasSrc"] == "A" else tPB
           tile01      = tP["tile01Idx"]
-          maxKId      = self.states.lraTileProperties[tile01].maxKId
-          biasMaxVgpr = kernel["VectorWidthA"] * kernel["ProblemType"]["ComputeDataType"].numRegisters() * maxKId
-          maxAlign    = max(1, (kernel["VectorWidthA"] + 1) // 2 * 2)
+          # Partial sums per value: one per K group of each LocalSplitU group.
+          maxKId      = self.states.lraTileProperties[tile01].maxKId * kernel["LocalSplitU"]
+          mt          = kernel["MacroTile%u" % tile01]
+          gwvw        = min(max(mt // kernel["NumThreads"], kernel["VectorWidthA"]), tP["glvw"])
+          # Narrow the write for LocalSplitU to limit the number of partial sums
+          # held per thread. Each write vector must fit the tile and the read
+          # vector used for ShiftPtr.
+          gwvw        = max(1, gwvw // kernel["LocalSplitU"])
+          gwvw        = 1 << (gwvw.bit_length() - 1)
+          while mt % gwvw or tP["glvw"] % gwvw:
+            gwvw //= 2
+          biasMaxVgpr = gwvw * kernel["ProblemType"]["ComputeDataType"].numRegisters() * maxKId
+          maxAlign    = max(1, (gwvw + 1) // 2 * 2)
           tmpVgpr     = self.vgprPool.checkOutAligned(biasMaxVgpr, maxAlign, "store tmps")
           tmpVgprRes  = ContinuousRegister(idx=tmpVgpr, size=biasMaxVgpr)
 
@@ -21494,14 +21512,6 @@ class KernelWriterAssembly(KernelWriter):
             multiBiasTypeLabel.append(Label(name, ""))
           writeBiasEndLabel = Label(self.labels.getNameInc("Write_Bias_End"), "")
           multiBiasTypeLabel.append(writeBiasEndLabel)
-          # Get gwvw
-          '''
-          gwvw is set to max(mt // kernel["NumThreads"], kernel["VectorWidthA"]) instead of kernel["VectorWidthA"] is that we don't want batch exists.
-          If VW is set to 1, MT=512, and flat work group = 256. We will have to set gwvw to 2 to store all the bias data.
-          '''
-          tile01 = tP["tile01Idx"]
-          mt     = kernel["MacroTile%u" % tile01]
-          gwvw   = min(max(mt // kernel["NumThreads"], kernel["VectorWidthA"]), tP["glvw"])
           offsetVgpr  = self.vgprPool.checkOut(gwvw, tag="globalWriteElements_Bias_offsetVgpr")
           with self.allocTmpSgpr(5, 2, tag="globalWriteElements_tmpSgprRes3") as tmpSgprRes:
             if kernel["GlobalSplitU"] > 1 or kernel["GlobalSplitU"] == -1:
@@ -23813,7 +23823,10 @@ class KernelWriterAssembly(KernelWriter):
       barrier = SBarrier(comment="reuse vector epilogue LDS scratch")
       barrier.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
       module.add(barrier)
-    elif kernel["LdsOffsetBias"] == 0:
+    elif kernel["LdsOffsetBias"] == 0 or (kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] \
+         and kernel["ProblemType"]["BiasSrc"] in ("A", "B")):
+      # A bias gradient from A or B was just read from the same LDS by
+      # writeBiasToGlobal, possibly still by other waves.
       module.add(SBarrier(comment="wait for all global loads."))
 
     # rearrange them and add waitcnt
@@ -23852,7 +23865,7 @@ class KernelWriterAssembly(KernelWriter):
   Read reduction results from LDS
   In edge case the gwvw will be set to 1.
   '''
-  def writeBiasToBlobalLdsRead(self, kernel, offsetVgpr, gwvw, maxKId, outVgpr):
+  def writeBiasToGlobalLdsRead(self, kernel, offsetVgpr, gwvw, maxKId, outVgpr):
     module = Module("WriteBiasToGlobalLdsRead")
     module.add(VLShiftLeftB32(dst=vgpr(offsetVgpr), \
                               shiftHex=hex(log2(self.states.bpeCinternal)), \
@@ -23878,12 +23891,13 @@ class KernelWriterAssembly(KernelWriter):
       for _ in range(0, gwvw):
         idx = 0
         while idx < maxKId:
-          gwvwK = 2 if (idx + 1 < maxKId * gwvw) else 1
+          # Pair two K groups of the same value; a pair never spans two values.
+          gwvwK = 2 if (idx + 1 < maxKId) else 1
           bps = kernel["ProblemType"]["ComputeDataType"].numBytes() * gwvwK
           numRegs = max(1, bps // 4)
           ds  = DSModifiers(offset=dsOffset)
           module.add(dsLoad(bps, dst=vgpr(outVgprN, numRegs), src=srcAddr, ds=ds, comment="load bias"))
-          outVgprN += gwvwK
+          outVgprN += numRegs
           idx += gwvwK
           dsOffset += bps
     return module, outVgprN
@@ -23901,17 +23915,17 @@ class KernelWriterAssembly(KernelWriter):
   def writeBiasToGlobal(self, biasDataType, kernel, tP, gwvw, offsetVgpr, tmpSgprRes, tmpVgpr1Res: ContinuousRegister):
     tile01 = tP["tile01Idx"]
     mt     = kernel["MacroTile%u" % tile01]
-    maxKId = self.states.lraTileProperties[tile01].maxKId
+    # Partial sums per value: one per K group of each LocalSplitU group.
+    maxKId = self.states.lraTileProperties[tile01].maxKId * kernel["LocalSplitU"]
     assert tmpSgprRes.size >= 1
-    assert tmpVgpr1Res.size >= kernel["VectorWidthA"] * kernel["ProblemType"]["ComputeDataType"].numRegisters() * maxKId
+    assert tmpVgpr1Res.size >= gwvw * kernel["ProblemType"]["ComputeDataType"].numRegisters() * maxKId
 
-
-    assert gwvw % 2 == 0 or gwvw == 1
 
     # Params
     biasBpe = int(self.states.bpr * biasDataType.numRegisters())
     module = Module("WriteBiasToGlobal")
     module.addComment2("Write Bias to Global")
+    module.add(SWaitCnt(dscnt=0, comment="finish storing bias sums to LDS"))
     module.add(SBarrier(comment="wait for bias lds store."))
 
     # Recalculate bias length
@@ -23923,211 +23937,215 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SMulI32(dst=sgpr("SrdBias+2"), src0=hex(biasBpe), src1=sgpr("SrdBias+2"), comment="scaled by BPE"))
       module.add(self.shiftSrd("Bias"))
 
-    # Local read
-    # remaining size % VW
-    module.add(vectorStaticMultiply(vgpr(offsetVgpr), vgpr("Serial"), maxKId, tmpSgprRes, \
-            "offset = serial * maxKId"))
-    module.add(vectorStaticMultiply(vgpr(offsetVgpr), vgpr(offsetVgpr), gwvw, tmpSgprRes, \
-            "apply VectorWidth: offset = bnOffset * vw(%u)" % gwvw))
+    # Each thread writes gwvw values, so one pass covers NumThreads * gwvw of the
+    # MT values. Further passes write the rest of the macro tile, as if thread
+    # serial + pass * NumThreads.
+    numThreads = kernel["NumThreads"]
+    tileThreads = mt // gwvw
+    numPasses = ceilDivide(tileThreads, numThreads)
+    passSerialVgpr = self.vgprPool.checkOut(1, tag="writeBiasToGlobal_passSerial") if numPasses > 1 else None
+    serial = vgpr("Serial")
+    for biasPass in range(numPasses):
+      if biasPass:
+        module.add(SWaitCnt(vlcnt=0, vscnt=0, comment="previous pass's bias stores have read their data"))
+        serial = vgpr(passSerialVgpr)
+        module.add(VAddU32(dst=serial, src0=hex(biasPass * numThreads), src1=vgpr("Serial"),
+                           comment="serial for this bias write pass"))
+      partialPass = (biasPass + 1) * numThreads > tileThreads
+      if partialPass:
+        tileLimit = sgpr(tmpSgprRes.idx)
+        module.add(SMovB32(dst=tileLimit, src=hex(tileThreads), comment="lanes needed for the bias tile"))
+        module.add(VCmpXGtU32(dst=EXEC(), src0=tileLimit, src1=serial,
+                             comment="enable lanes within the bias tile"))
+      # Local read
+      module.add(vectorStaticMultiply(vgpr(offsetVgpr), serial, maxKId, tmpSgprRes, \
+              "offset = serial * maxKId"))
+      module.add(vectorStaticMultiply(vgpr(offsetVgpr), vgpr(offsetVgpr), gwvw, tmpSgprRes, \
+              "apply VectorWidth: offset = bnOffset * vw(%u)" % gwvw))
 
-    enableEdge = False
-    serialOffsetVgpr  = tmpVgpr1Res.idx
-    serialOffsetVgpr2 = tmpVgpr1Res.idx + 1
-    # ShiftPtr
-    if not (kernel["BufferLoad"] and kernel["GuaranteeNoPartialA"]) and (kernel["ProblemType"]["BiasSrc"] == "A"):
-      enableEdge = True
-    if not (kernel["BufferLoad"] and kernel["GuaranteeNoPartialB"]) and (kernel["ProblemType"]["BiasSrc"] == "B"):
-      enableEdge = True
-    if kernel["EdgeType"] == "ShiftPtr" and enableEdge:
-      jumpLabel    = Label(self.labels.getNameInc("ShiftPtrSkip"), comment="Skip shift ptr")
-      jumpLabelEnd = Label(self.labels.getNameInc("ShiftPtrEnd"), comment="Skip shift ptr end")
-      assert tmpSgprRes.size >= 5 # For ShiftPtr
-      assert tP["glvw"] % gwvw == 0 # Make sure the magic trick works (serial = serial * gwvw)
-      tmpSgpr = tmpSgprRes.idx
-      tmpSgprShift = ContinuousRegister(idx=tmpSgprRes.idx+2, size=3)
-      margin = tP["glvw"] if tP["rtv"] else 1
-      module.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(tP["wg"]), src1=kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
-      module.add(SSubU32(dst=sgpr(tmpSgpr), src0=self.sizeRef(tP["idx"]), src1=sgpr(tmpSgpr), \
-                comment="edge = Size%s - WG*MT"%(tP["tileChar"])))
-      module.add(SCmpGeU32(src0=sgpr(tmpSgpr), src1=kernel[tP["mt"]], comment="skip shift ptr if edge >= MT"))
-      module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), comment="" ))
-      module.add(scalarStaticRemainder(tmpSgpr+1, tmpSgpr+1, tmpSgpr, tP["glvw"], tmpSgprShift, comment="remainder = edge %% glvw(%d)"%tP["glvw"]))
-      module.add(SSubU32(dst=sgpr(tmpSgpr+1), src0=hex(tP["glvw"]), src1=sgpr(tmpSgpr+1), comment="shift = glvw(%d) - remainder"%tP["glvw"]))
-      #module.add(SCmpKEQU32(src=sgpr(tmpSgpr+1), simm16=hex(tP["glvw"]), comment="if shift == glvw(%d)?"%tP["glvw"]))
-      module.add(self.getSCMPKInstruction("EQU32", tmpSgpr+1, tP["glvw"], comment="if shift == glvw(%d)?"%tP["glvw"]))
-      module.add(SCMovB32(dst=sgpr(tmpSgpr+1), src=0, comment="shift = glvw(%d) ? 0 : NOP"%(tP["glvw"])))
-      module.add(SSubU32(dst=sgpr(tmpSgpr), src0=sgpr(tmpSgpr), src1=margin, comment="edge -= margin(%u)"%(margin)))
-      module.add(SCMovB32(dst=sgpr(tmpSgpr), src=0, comment="edge = edge < 0 ? 0 : edge")) # Saturation
-      if gwvw != 1:
-        '''
-        Edge case, the gwvw is set to 1 instead, do boundary check on every element.
-
+      enableEdge = not (kernel["BufferLoad"] and kernel["GuaranteeNoPartial" + kernel["ProblemType"]["BiasSrc"]])
+      if kernel["EdgeType"] == "ShiftPtr" and enableEdge:
+        jumpLabel    = Label(self.labels.getNameInc("ShiftPtrSkip"), comment="Skip shift ptr")
+        jumpLabelEnd = Label(self.labels.getNameInc("ShiftPtrEnd"), comment="Skip shift ptr end")
+        assert tmpSgprRes.size >= 5 # For ShiftPtr
+        tmpSgpr = tmpSgprRes.idx
+        tmpSgprShift = ContinuousRegister(idx=tmpSgprRes.idx+2, size=3)
+        margin = tP["glvw"] if tP["rtv"] else 1
+        module.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr(tP["wg"]), src1=kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
+        module.add(SSubU32(dst=sgpr(tmpSgpr), src0=self.sizeRef(tP["idx"]), src1=sgpr(tmpSgpr), \
+                  comment="edge = Size%s - WG*MT"%(tP["tileChar"])))
+        module.add(SCmpGeU32(src0=sgpr(tmpSgpr), src1=kernel[tP["mt"]], comment="skip shift ptr if edge >= MT"))
+        module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), comment="" ))
+        module.add(scalarStaticRemainder(tmpSgpr+1, tmpSgpr+1, tmpSgpr, tP["glvw"], tmpSgprShift, comment="remainder = edge %% glvw(%d)"%tP["glvw"]))
+        module.add(SSubU32(dst=sgpr(tmpSgpr+1), src0=hex(tP["glvw"]), src1=sgpr(tmpSgpr+1), comment="shift = glvw(%d) - remainder"%tP["glvw"]))
+        #module.add(SCmpKEQU32(src=sgpr(tmpSgpr+1), simm16=hex(tP["glvw"]), comment="if shift == glvw(%d)?"%tP["glvw"]))
+        module.add(self.getSCMPKInstruction("EQU32", tmpSgpr+1, tP["glvw"], comment="if shift == glvw(%d)?"%tP["glvw"]))
+        module.add(SCMovB32(dst=sgpr(tmpSgpr+1), src=0, comment="shift = glvw(%d) ? 0 : NOP"%(tP["glvw"])))
+        module.add(SSubU32(dst=sgpr(tmpSgpr), src0=sgpr(tmpSgpr), src1=margin, comment="edge -= margin(%u)"%(margin)))
+        module.add(SCMovB32(dst=sgpr(tmpSgpr), src=0, comment="edge = edge < 0 ? 0 : edge")) # Saturation
+        coord = serial
+        shift = vgpr(tmpVgpr1Res.idx)
         if gwvw > 1:
-            for g in rangw(gwvw):
-              if(out_of_bound(g))
-                offset_at_g += shit_offset
-              ds_read vpgr_at_g, offset_at_g
-        else:
-          if(out_of_bound(g))
-            offset_at_g += shit_offset
-          ds_read vpgr_at_g, offset_at_g
-        '''
-        module.add(vectorStaticMultiply(vgpr(serialOffsetVgpr), vgpr("Serial"), gwvw, tmpSgprShift, comment="serial = serial * gwvw"))
+          coord = shift
+          shift = vgpr(tmpVgpr1Res.idx + 1)
+          module.add(vectorStaticMultiply(coord, serial, gwvw, tmpSgprShift, comment="first bias element in lane"))
+        module.add(SMulI32(dst=sgpr(tmpSgpr+1), src0=hex(maxKId), src1=sgpr(tmpSgpr+1),
+                           comment="scale shift by K groups per bias element"))
+        for g in range(1, gwvw):
+          module.add(VAddU32(dst=vgpr(offsetVgpr+g), src0=maxKId, src1=vgpr(offsetVgpr+g-1),
+                             comment="next bias element's LDS offset"))
         for g in range(gwvw):
-          if g != 0:
-            module.add(VAddU32(dst=vgpr(offsetVgpr+g), src0=vgpr(offsetVgpr+(g-1)), src1=maxKId, comment="new offset = offset + maxKId"))
-        module.add(VMulLOU32(dst=vgpr(serialOffsetVgpr2), src0=hex(maxKId), src1=sgpr(tmpSgpr+1), comment="ds_offset = K * offset"))
+          addr = vgpr(offsetVgpr+g)
+          module.add(VCmpGEU32(dst=VCC(), src0=coord, src1=sgpr(tmpSgpr), comment="element needs pointer shift"))
+          module.add(VMovB32(dst=shift, src=sgpr(tmpSgpr+1), comment="LDS offset adjustment"))
+          module.add(VCndMaskB32(dst=shift, src0=0, src1=shift, src2=VCC(),
+                                comment="select LDS offset adjustment"))
+          module.add(VAddU32(dst=addr, src0=shift, src1=addr, comment="apply pointer shift"))
+          # The buffer store clips elements outside the problem. Their shifted
+          # LDS addresses still need to point inside the tile.
+          module.add(VMinI32(dst=addr, src0=hex((mt - 1) * maxKId), src1=addr,
+                             comment="keep shifted address in bias tile"))
+          if g + 1 < gwvw:
+            module.add(VAddU32(dst=coord, src0=1, src1=coord, comment="next bias element in lane"))
+        outVgprNext = tmpVgpr1Res.idx
+        # Shiftptr
         for g in range(gwvw):
-          module.add(VCmpXGeU32(dst=EXEC(), src0=vgpr(serialOffsetVgpr), src1=sgpr(tmpSgpr), comment="needs shift if serial > edge"))
-          module.add(VAddU32(dst=vgpr(offsetVgpr+g), src0=vgpr(offsetVgpr+g), src1=vgpr(serialOffsetVgpr2), comment="real offset = offset + ds_offset"))
-          if g < gwvw - 1:
-              module.add(VAddU32(dst=vgpr(serialOffsetVgpr), src0=1, src1=vgpr(serialOffsetVgpr), comment="inc += 1"))
+          wb2blr, outVgprNext = self.writeBiasToGlobalLdsRead(kernel, offsetVgpr + g, 1, maxKId, outVgprNext)
+          module.add(wb2blr)
+        module.add(SBranch(labelName=jumpLabelEnd.getLabelName(), comment=""))
+        module.add(jumpLabel)
+        # Shiftptr case, but no need to shift
+        wb2blrGwvw, _ = self.writeBiasToGlobalLdsRead(kernel, offsetVgpr, gwvw, maxKId, tmpVgpr1Res.idx)
+        module.add(wb2blrGwvw)
+        module.add(jumpLabelEnd)
       else:
-        module.add(VCmpXGeU32(dst=EXEC(), src0=vgpr("Serial"), src1=sgpr(tmpSgpr), comment="needs shift if serial > edge"))
-        module.add(VMulLOU32(dst=vgpr(serialOffsetVgpr), src0=hex(maxKId), src1=sgpr(tmpSgpr+1), comment="ds_offset = K * offset"))
-        module.add(VAddU32(dst=vgpr(offsetVgpr), src0=vgpr(offsetVgpr), src1=vgpr(serialOffsetVgpr), comment="real offset = offset + ds_offset"))
-      SMovBX_sp = SMovB32 if (kernel["WavefrontSize"] == 32) else SMovB64
-      module.add(SMovBX_sp(dst=EXEC(), src=-1, comment="reset mask"))
-      outVgprNext = tmpVgpr1Res.idx
-      # Shiftptr
-      for g in range(gwvw):
-        wb2blr, outVgprNext = self.writeBiasToBlobalLdsRead(kernel, offsetVgpr + g, 1, maxKId, outVgprNext)
-        module.add(wb2blr)
-      module.add(SBranch(labelName=jumpLabelEnd.getLabelName(), comment=""))
-      module.add(jumpLabel)
-      # Shiftptr case, but no need to shift
-      wb2blrGwvw, _ = self.writeBiasToBlobalLdsRead(kernel, offsetVgpr, gwvw, maxKId, tmpVgpr1Res.idx)
-      module.add(wb2blrGwvw)
-      module.add(jumpLabelEnd)
-    else:
-      # Non-shiftptr case
-      wb2blrGwvw, _ = self.writeBiasToBlobalLdsRead(kernel, offsetVgpr, gwvw, maxKId, tmpVgpr1Res.idx)
-      module.add(wb2blrGwvw)
+        # Non-shiftptr case
+        wb2blrGwvw, _ = self.writeBiasToGlobalLdsRead(kernel, offsetVgpr, gwvw, maxKId, tmpVgpr1Res.idx)
+        module.add(wb2blrGwvw)
 
 
-    module.add(SWaitCnt(dscnt=0, comment="wait for bias lds load"))
-    # Sum K (if needed)
-    '''
-    The vgprs are rearranged in this step.
-    For example, gwvw = 2, k = 2, we have [v6, v7] [v8, v9]
-    v6 = v6 + v7
-    v7 = v8 + v9
-    '''
-    tmpVgpr1 = tmpVgpr1Res.idx
-    tmpVgprN = tmpVgpr1 + 1
-    if maxKId != 1:
-      for gidx in range(0, gwvw):
-        tmpVgprAccum = tmpVgpr1 + gidx
-        if gidx != 0:
-          module.add(VMovB32(dst=vgpr(tmpVgprAccum), src=vgpr(tmpVgprN), comment="Copy address"))
-          tmpVgprN += 1
-        for idx in range(1, maxKId):
+      module.add(SWaitCnt(dscnt=0, comment="wait for bias lds load"))
+      # Sum K (if needed)
+      '''
+      The vgprs are rearranged in this step.
+      For example, gwvw = 2, k = 2, we have [v6, v7] [v8, v9]
+      v6 = v6 + v7
+      v7 = v8 + v9
+      '''
+      tmpVgpr1 = tmpVgpr1Res.idx
+      tmpVgprN = tmpVgpr1 + 1
+      if maxKId != 1:
+        for gidx in range(0, gwvw):
+          tmpVgprAccum = tmpVgpr1 + gidx
+          if gidx != 0:
+            module.add(VMovB32(dst=vgpr(tmpVgprAccum), src=vgpr(tmpVgprN), comment="Copy address"))
+            tmpVgprN += 1
+          for idx in range(1, maxKId):
+            if kernel["ProblemType"]["ComputeDataType"].isSingle():
+              module.add(VAddF32(dst=vgpr(tmpVgprAccum), src0=vgpr(tmpVgprN), src1=vgpr(tmpVgprAccum), comment="Sum K"))
+            else:
+              assert 0
+            tmpVgprN += 1
+      # Convert
+      freeElementMultiple = kernel["AssertFree%dElementMultiple"%tile01]
+      enablePack = True if (freeElementMultiple % gwvw == 0) else False
+      tmpVgprN = tmpVgpr1
+      if biasDataType != kernel["ProblemType"]["ComputeDataType"]:
+        bf16CVTVgprStruct = None
+        bf16CVTVgpr       = None
+        if biasDataType.isBFloat16():
+          bf16CVTVgpr = self.vgprPool.checkOut(4, tag="writeBiasToGlobal_bf16CVTVgpr")
+          bf16CVTVgprStruct = self.BF16CVTVgprStruct(vgprBf16Temp=bf16CVTVgpr, vgprBf16Mask=(bf16CVTVgpr+1), \
+                                             vgprFp32Nan=(bf16CVTVgpr+2), vgprBf16Inc=(bf16CVTVgpr+3))
+          module.add(VMovB32(vgpr(bf16CVTVgprStruct.vgprBf16Mask), "0xffff0000", comment="mask for pack two bfloat16 element to 32bit" ))
+          module.add(VMovB32(vgpr(bf16CVTVgprStruct.vgprFp32Nan), "0x7fff0000", comment="fp32 Nan" ))
+          module.add(VMovB32(vgpr(bf16CVTVgprStruct.vgprBf16Inc), "0x7fff", comment="rounding bias for bfloat16" ))
+        for vi in range(gwvw):
+          # Does not support hi/lo yet
           if kernel["ProblemType"]["ComputeDataType"].isSingle():
-            module.add(VAddF32(dst=vgpr(tmpVgprAccum), src0=vgpr(tmpVgprN), src1=vgpr(tmpVgprAccum), comment="Sum K"))
+            if biasDataType.isHalf():
+              # sel=LOW writes vN.l (VPackF16toB32 packs adjacent pairs); true16 on
+              # NoSDWA, SDWA WORD_0 on legacy.
+              module.add(ECvtF32toF16(dst=vgpr(tmpVgprN), src=vgpr(tmpVgprN), sel=HighBitSel.LOW, comment="convert to FP16"))
+              if vi % 2 == 1 and enablePack:
+                module.add(VPackF16toB32(dst=vgpr(tmpVgprN - 1), src0=vgpr(tmpVgprN - 1), src1=vgpr(tmpVgprN), \
+                           comment="Pack with neighbor"))
+            elif biasDataType.isBFloat16():
+              module.add(VCmpUF32(dst=sgpr(tmpSgprRes.idx,self.states.laneSGPRCount), src0=vgpr(tmpVgprN), src1=vgpr(tmpVgprN), comment="check Nan"))
+              module.add(VBfeU32(dst=vgpr(bf16CVTVgprStruct.vgprBf16Temp), src0=vgpr(tmpVgprN), src1=16, src2=1, \
+                           comment="Non-Nan case: store lsb of bf16" ))
+              module.add(VAdd3U32(dst=vgpr(bf16CVTVgprStruct.vgprBf16Temp), src0=vgpr(tmpVgprN), src1=vgpr(bf16CVTVgprStruct.vgprBf16Temp), \
+                           src2=vgpr(bf16CVTVgprStruct.vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
+              module.add(VCndMaskB32(dst=vgpr(tmpVgprN), src0=vgpr(bf16CVTVgprStruct.vgprBf16Temp), \
+                           src1=vgpr(bf16CVTVgprStruct.vgprFp32Nan), src2=sgpr(tmpSgprRes.idx,self.states.laneSGPRCount)))
+              module.add(VLShiftRightB32(dst=vgpr(tmpVgprN), shiftHex=16, src=vgpr(tmpVgprN), comment="convert to bf16"))
+              if vi % 2 == 1 and enablePack:
+                module.add(VPackF16toB32(dst=vgpr(tmpVgprN - 1), src0=vgpr(tmpVgprN - 1), src1=vgpr(tmpVgprN), \
+                           comment="Pack with neighbor"))
+            elif biasDataType == kernel["ProblemType"]["ComputeDataType"]:
+              pass # Same, no need to convert
+            else:
+              printExit("Unrecognized bias type %s."%str(biasDataType))
+            tmpVgprN += 1
           else:
-            assert 0
-          tmpVgprN += 1
-    # Convert
-    freeElementMultiple = kernel["AssertFree%dElementMultiple"%tile01]
-    enablePack = True if (freeElementMultiple % gwvw == 0) else False
-    tmpVgprN = tmpVgpr1
-    if biasDataType != kernel["ProblemType"]["ComputeDataType"]:
-      bf16CVTVgprStruct = None
-      bf16CVTVgpr       = None
-      if biasDataType.isBFloat16():
-        bf16CVTVgpr = self.vgprPool.checkOut(4, tag="writeBiasToGlobal_bf16CVTVgpr")
-        bf16CVTVgprStruct = self.BF16CVTVgprStruct(vgprBf16Temp=bf16CVTVgpr, vgprBf16Mask=(bf16CVTVgpr+1), \
-                                           vgprFp32Nan=(bf16CVTVgpr+2), vgprBf16Inc=(bf16CVTVgpr+3))
-        module.add(VMovB32(vgpr(bf16CVTVgprStruct.vgprBf16Mask), "0xffff0000", comment="mask for pack two bfloat16 element to 32bit" ))
-        module.add(VMovB32(vgpr(bf16CVTVgprStruct.vgprFp32Nan), "0x7fff0000", comment="fp32 Nan" ))
-        module.add(VMovB32(vgpr(bf16CVTVgprStruct.vgprBf16Inc), "0x7fff", comment="rounding bias for bfloat16" ))
-      for vi in range(gwvw):
-        # Does not support hi/lo yet
-        if kernel["ProblemType"]["ComputeDataType"].isSingle():
-          if biasDataType.isHalf():
-            # sel=LOW writes vN.l (VPackF16toB32 packs adjacent pairs); true16 on
-            # NoSDWA, SDWA WORD_0 on legacy.
-            module.add(ECvtF32toF16(dst=vgpr(tmpVgprN), src=vgpr(tmpVgprN), sel=HighBitSel.LOW, comment="convert to FP16"))
-            if vi % 2 == 1 and enablePack:
-              module.add(VPackF16toB32(dst=vgpr(tmpVgprN - 1), src0=vgpr(tmpVgprN - 1), src1=vgpr(tmpVgprN), \
-                         comment="Pack with neighbor"))
-          elif biasDataType.isBFloat16():
-            module.add(VCmpUF32(dst=sgpr(tmpSgprRes.idx,self.states.laneSGPRCount), src0=vgpr(tmpVgprN), src1=vgpr(tmpVgprN), comment="check Nan"))
-            module.add(VBfeU32(dst=vgpr(bf16CVTVgprStruct.vgprBf16Temp), src0=vgpr(tmpVgprN), src1=16, src2=1, \
-                         comment="Non-Nan case: store lsb of bf16" ))
-            module.add(VAdd3U32(dst=vgpr(bf16CVTVgprStruct.vgprBf16Temp), src0=vgpr(tmpVgprN), src1=vgpr(bf16CVTVgprStruct.vgprBf16Temp), \
-                         src2=vgpr(bf16CVTVgprStruct.vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
-            module.add(VCndMaskB32(dst=vgpr(tmpVgprN), src0=vgpr(bf16CVTVgprStruct.vgprBf16Temp), \
-                         src1=vgpr(bf16CVTVgprStruct.vgprFp32Nan), src2=sgpr(tmpSgprRes.idx,self.states.laneSGPRCount)))
-            module.add(VLShiftRightB32(dst=vgpr(tmpVgprN), shiftHex=16, src=vgpr(tmpVgprN), comment="convert to bf16"))
-            if vi % 2 == 1 and enablePack:
-              module.add(VPackF16toB32(dst=vgpr(tmpVgprN - 1), src0=vgpr(tmpVgprN - 1), src1=vgpr(tmpVgprN), \
-                         comment="Pack with neighbor"))
-          elif biasDataType == kernel["ProblemType"]["ComputeDataType"]:
-            pass # Same, no need to convert
-          else:
-            printExit("Unrecognized bias type %s."%str(biasDataType))
-          tmpVgprN += 1
-        else:
-          printExit("Does not support ComputeDataType != float")
-      if bf16CVTVgpr != None:
-        self.vgprPool.checkIn(bf16CVTVgpr)
-    # Global write
-    # Calculate global offset- macro tile 0 part
-    tmpSgpr = tmpSgprRes.idx
-    module.add(SMulI32(dst=sgpr(tmpSgpr), src0=mt, src1=sgpr("WorkGroup%u" % tile01), comment="wgp * MT"))
-    module.add(vectorStaticMultiply(vgpr(offsetVgpr), vgpr("Serial"), gwvw, tmpSgprRes, \
-            "apply VectorWidth: offset = serial * vw(%u)" % gwvw))
-    module.add(VAddU32(dst=vgpr(offsetVgpr), src0=sgpr(tmpSgpr), src1=vgpr(offsetVgpr), comment="coord = wgp * MT + thread offset"))
-    module.add(VLShiftLeftB32(dst=vgpr(offsetVgpr), \
-                              shiftHex=hex(log2(biasBpe)), \
-                              src=vgpr(offsetVgpr), \
-                              comment="Global bias address scaled by BPE"))
-    with self.allocTmpSgpr(1, 1, tag="writeBiasToGlobal_tmpSgprRes") as tmpSgprRes:
-      module.add(SMovB32(dst=sgpr(tmpSgprRes.idx), src=hex(mt//gwvw), comment="%d=%d//%d"%(mt//gwvw, mt, gwvw)))
-      module.add(VCmpXLtU32(dst=EXEC(), src0=vgpr("Serial"), src1=sgpr(tmpSgprRes.idx), comment="if serial < MacroTile%d/gwvw"%tile01))
-    if kernel["BufferStore"]:
-      addr0 = vgpr(offsetVgpr)
-      addr1 = sgpr("SrdBias", 4)
-    else:
-      addr0 = vgpr(offsetVgpr, 2)
-      addr1 = ""
-    dataType = biasDataType
-    useBuffer = kernel["BufferStore"]
-    tmpVgprN = tmpVgpr1
-    if enablePack: # no partial
-      bps = int(biasDataType.numBytes()) * gwvw
-      rpe = int(biasDataType.numBytes()) / self.states.bpr
-      rpv = rpe * gwvw
-      if dataType.isHalf() or dataType.isBFloat16():
-        module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
-                          addr0, addr1, offset=0, hi16=0, comment="global store bias"))
-      elif dataType.isInt32() or dataType.isSingle():
-        module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
-                          addr0, addr1, offset=0, comment="global store bias"))
-      elif dataType.isDouble() or dataType.isSingleComplex() :
-        module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
-                          addr0, addr1, offset=0, comment="global store bias"))
-    else: # edge
-      tmpVgprNStep = max(1, biasDataType.numRegisters())
-      globalOffset = 0
-      for gidx in range(0, gwvw):
-        bps = int(biasDataType.numBytes())
+            printExit("Does not support ComputeDataType != float")
+        if bf16CVTVgpr != None:
+          self.vgprPool.checkIn(bf16CVTVgpr)
+      # Global write
+      # Calculate global offset- macro tile 0 part
+      tmpSgpr = tmpSgprRes.idx
+      module.add(SMulI32(dst=sgpr(tmpSgpr), src0=mt, src1=sgpr("WorkGroup%u" % tile01), comment="wgp * MT"))
+      module.add(vectorStaticMultiply(vgpr(offsetVgpr), serial, gwvw, tmpSgprRes, \
+              "apply VectorWidth: offset = serial * vw(%u)" % gwvw))
+      module.add(VAddU32(dst=vgpr(offsetVgpr), src0=sgpr(tmpSgpr), src1=vgpr(offsetVgpr), comment="coord = wgp * MT + thread offset"))
+      module.add(VLShiftLeftB32(dst=vgpr(offsetVgpr), \
+                                shiftHex=hex(log2(biasBpe)), \
+                                src=vgpr(offsetVgpr), \
+                                comment="Global bias address scaled by BPE"))
+      if kernel["BufferStore"]:
+        addr0 = vgpr(offsetVgpr)
+        addr1 = sgpr("SrdBias", 4)
+      else:
+        addr0 = vgpr(offsetVgpr, 2)
+        addr1 = ""
+      dataType = biasDataType
+      useBuffer = kernel["BufferStore"]
+      tmpVgprN = tmpVgpr1
+      if enablePack: # no partial
+        bps = int(biasDataType.numBytes()) * gwvw
         rpe = int(biasDataType.numBytes()) / self.states.bpr
-        rpv = rpe
+        rpv = rpe * gwvw
         if dataType.isHalf() or dataType.isBFloat16():
           module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
-                            addr0, addr1, offset=globalOffset, hi16=0, comment="global store bias"))
+                            addr0, addr1, offset=0, hi16=0, comment="global store bias"))
         elif dataType.isInt32() or dataType.isSingle():
           module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
-                            addr0, addr1, offset=globalOffset, comment="global store bias"))
+                            addr0, addr1, offset=0, comment="global store bias"))
         elif dataType.isDouble() or dataType.isSingleComplex() :
           module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
-                            addr0, addr1, offset=globalOffset, comment="global store bias"))
-        tmpVgprN += tmpVgprNStep
-        globalOffset += biasBpe
-    SMovBX = SMovB32 if (kernel["WavefrontSize"] == 32) else SMovB64
-    module.add(SMovBX(dst=EXEC(), src=-1, comment="Reset exec mask"))
+                            addr0, addr1, offset=0, comment="global store bias"))
+      else: # edge
+        tmpVgprNStep = max(1, biasDataType.numRegisters())
+        globalOffset = 0
+        for gidx in range(0, gwvw):
+          bps = int(biasDataType.numBytes())
+          rpe = int(biasDataType.numBytes()) / self.states.bpr
+          rpv = rpe
+          if dataType.isHalf() or dataType.isBFloat16():
+            module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
+                              addr0, addr1, offset=globalOffset, hi16=0, comment="global store bias"))
+          elif dataType.isInt32() or dataType.isSingle():
+            module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
+                              addr0, addr1, offset=globalOffset, comment="global store bias"))
+          elif dataType.isDouble() or dataType.isSingleComplex() :
+            module.add(self.chooseGlobalWrite(useBuffer, bps, tmpVgprN, rpv, \
+                              addr0, addr1, offset=globalOffset, comment="global store bias"))
+          tmpVgprN += tmpVgprNStep
+          globalOffset += biasBpe
+      if partialPass:
+        module.add(SSetMask(dst=EXEC(), src=-1, comment="reset bias tile lane mask"))
+    if passSerialVgpr is not None:
+      self.vgprPool.checkIn(passSerialVgpr)
     return module
 
   ########################################
@@ -28152,6 +28170,10 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(comp.issueLoad(self, kernel, tp))
     return mod
   
+  def gl2PrefetchLeadCycles(self, kernel, tPA, tPB) -> int:
+    """Cycles the prefetches in front of one tensor_load need ahead of it (PrefetchLeadCycles)."""
+    return GL2PrefetchLoad.leadCycles(kernel, self.gl2PrefetchTpList(kernel, tPA, tPB))
+
   def gl2PrefetchClearIncrement(self, kernel, tPA, tPB) -> Module:
     mod = Module("GL2 Prefetch Clear Increment")
     comp = GL2PrefetchLoad.find(self)

@@ -89,9 +89,9 @@ and [packed FP6 input contract](../examples/gfx1250/gemm/FP6.md).
 `universal_gemm`, `batched_gemm` and `grouped_gemm` also accept fp64 on gfx90a,
 gfx942 and gfx950 (A/B/C fp64, fp64 accumulation, warp tile 16x16x4): pipelines
 `mem`, `compv3` and `compv4`, `default` and `cshuffle` epilogues, and
-`pad_m`/`pad_n`/`pad_k`. `split_k > 1`, fused epilogues and `direct_to_lds` with
-`pad_k` are rejected for fp64, and so is `direct_to_lds` on gfx90a, which has no
-DRAM->LDS DMA. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
+`pad_m`/`pad_n`/`pad_k`. `split_k > 1` and fused epilogues are rejected for fp64,
+and so is `direct_to_lds` on gfx90a, which has no DRAM->LDS DMA. `direct_to_lds`
+with `pad_k` is rejected for every dtype: the direct-to-LDS loader has no K mask. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
 be smaller than 2 GiB.
 
 ---
@@ -247,7 +247,7 @@ parity runs on the matching device and is not implied by the ✅ here.
   parity emitter builds unmerged configs exclusively, so merged *wgrad* specs
   carry no structural parity coverage and are verified by on-GPU numerics
   alone. That gap predates the forward port and is tracked as follow-up work.
-- **GPU-numeric verification on gfx1151** (launched on the Radeon 8060S,
+- **GPU-numeric verification on gfx1151** (launched on a 40-CU gfx1151,
   output compared against a numpy reference). **Verified PASS:**
   `elementwise`, `reduce2d`, `rmsnorm2d`, `layernorm2d`, `transpose2d`,
   `batched_transpose2d`, `transpose_bc`, `permute_nd`, `pooling2d`,

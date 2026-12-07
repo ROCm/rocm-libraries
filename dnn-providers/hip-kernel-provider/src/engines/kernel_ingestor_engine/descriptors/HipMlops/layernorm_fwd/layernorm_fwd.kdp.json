@@ -28,6 +28,36 @@
   "kernelDescriptors": [
     {
       "version": "1.0",
+      "id": "a6bca609-c951-4bb9-96bc-e4b6bdf5e65b",
+      "name": "hip_mlops.layernorm_fwd.local64",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormFwd.cpp",
+        "entry_point": "LayernormFwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_FWD",
+        "local_size": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "4929a698-9006-4e47-b06d-e9d060b32d44",
+      "name": "hip_mlops.layernorm_fwd.local128",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/LayernormFwd.cpp",
+        "entry_point": "LayernormFwd"
+      },
+      "metadata": {
+        "operation": "LAYERNORM_FWD",
+        "local_size": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
       "id": "dd150826-7f68-4837-abaa-61b3ba698d5f",
       "name": "hip_mlops.layernorm_fwd.local256",
       "kernel_source": {

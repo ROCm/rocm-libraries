@@ -26,9 +26,11 @@
   },
   "metadata": "330ae779-3bb5-5a68-9a64-75bfdcbfd1fe",
   "knobs": [
+    "head_dim",
     "block_m",
     "block_n",
     "dv_split",
+    "head_dim_max",
     "hd_pair"
   ],
   "behavior_notes": [
