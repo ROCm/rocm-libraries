@@ -260,3 +260,5 @@ rocm_create_package(
     LDCONFIG
     # LDCONFIG_DIR ${ROCRAND_CONFIG_DIR}
 )
+
+# CI plumbing smoke test: no-op touch to exercise rocRAND change detection.
