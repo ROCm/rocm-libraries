@@ -54,7 +54,7 @@ it is not the parity verdict. The byte-identity gate (`tools/check_byte_identity
 needs the engine source, so CI cannot run it.
 
 For the 20 attention backward families (`attention_bwd_*`, `attention_dense_bwd_*`) CI also
-checks the C++ side. The quick-tier CTest entry `rocke_native_golden_ll`
+checks the C++ side. The standard-tier CTest entry `rocke_native_golden_ll`
 (`check_native_golden.py`, emitters built by `tests/cmake/NativeGoldenTests.cmake`) runs
 the installed C++ emitters against the same `ll` hashes at llvm20, llvm22, llvm23 and
 llvm24. These are library families, so their hashes live in the library's golden
