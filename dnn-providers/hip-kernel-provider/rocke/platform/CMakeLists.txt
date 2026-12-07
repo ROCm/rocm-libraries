@@ -439,6 +439,9 @@ include(CTest)
 # The CTest TIMEOUT of every test entry, one limit per resource class. Outside
 # BUILD_TESTING: the installed test text below uses the limits too.
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/TestTimeouts.cmake")
+# The installed entries Windows leaves out until a Windows CI job times them
+# (rocke_registers_installed_entry).
+include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/WindowsUntimedEntries.cmake")
 # The shape of every installed pytest entry (rocke_installed_pytest_entry).
 include("${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/InstalledPytestEntry.cmake")
 
@@ -829,6 +832,10 @@ if(ROCKE_INSTALL_TESTS)
   set(_ROCKE_INSTALLED_CTEST_ENTRIES "")
   get_property(_ROCKE_INSTALL_TEST_TARGETS GLOBAL PROPERTY ROCKE_INSTALL_TEST_TARGETS)
   foreach(_test_target ${_ROCKE_INSTALL_TEST_TARGETS})
+    rocke_registers_installed_entry(_rocke_registered ${_test_target})
+    if(NOT _rocke_registered)
+      continue()
+    endif()
     rocke_cxx_test_installed_name(_rocke_installed_name ${_test_target})
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(${_test_target} \"${ROCKE_CXX_TEST_CTEST_REL}${_rocke_installed_name}\")\n")
@@ -1072,7 +1079,8 @@ if(ROCKE_INSTALL_TESTS)
     # by tests/cmake/NativeGoldenTests.cmake, checked against the hashes the
     # Python reference is checked against above. Both passing means C++ == Python.
     get_property(_ROCKE_NATIVE_GOLDEN_EMITTERS GLOBAL PROPERTY ROCKE_INSTALL_NATIVE_GOLDEN_EMITTERS)
-    if(_ROCKE_NATIVE_GOLDEN_EMITTERS)
+    rocke_registers_installed_entry(_rocke_registered rocke_native_golden_ll)
+    if(_ROCKE_NATIVE_GOLDEN_EMITTERS AND _rocke_registered)
       set(_rocke_native_golden_args "")
       foreach(_rocke_emitter ${_ROCKE_NATIVE_GOLDEN_EMITTERS})
         string(REPLACE "=" ";" _rocke_emitter "${_rocke_emitter}")
