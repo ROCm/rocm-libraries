@@ -121,7 +121,6 @@ def _validate_sweep_arch(
     baseline: dict[str, dict[str, str]],
     *,
     allow_spill_regression: bool,
-    allow_floor_twin_collisions: bool = False,
 ) -> tuple[dict[str, dict[str, str]], dict[str, Path]]:
     manifest_path = sweep_dir / "manifest.csv"
     rows = _read_csv_by_hash(manifest_path, f"{arch} sweep")
@@ -168,14 +167,13 @@ def _validate_sweep_arch(
                 f"({row['spec']!r} != {baseline[h]['spec']!r})"
             )
 
-    if not allow_floor_twin_collisions:
-        kept, dropped = prune_floor_twins(rows)
-        if dropped or len(kept) != len(rows):
-            pairs = ", ".join(f"{r['hash']}->{k['hash']}" for r, k in dropped[:5])
-            raise RefreshError(
-                f"{arch}: prune_floor_twins detected {len(dropped)} floor-twin "
-                f"collision(s): {pairs}"
-            )
+    kept, dropped = prune_floor_twins(rows)
+    if dropped or len(kept) != len(rows):
+        pairs = ", ".join(f"{r['hash']}->{k['hash']}" for r, k in dropped[:5])
+        raise RefreshError(
+            f"{arch}: prune_floor_twins detected {len(dropped)} floor-twin "
+            f"collision(s): {pairs}"
+        )
 
     if not allow_spill_regression:
         regressions = []
@@ -251,7 +249,6 @@ def refresh(
     reference_dir: Path | None = None,
     nondet_csv: Path | None = None,
     allow_spill_regression: bool = False,
-    allow_floor_twin_collisions: bool = False,
     dry_run: bool = False,
 ) -> dict[str, int]:
     """Validate sweep outputs and refresh reference CSVs, pin functions, and nondet CSV.
@@ -282,7 +279,6 @@ def refresh(
             sweep_dir,
             baseline,
             allow_spill_regression=allow_spill_regression,
-            allow_floor_twin_collisions=allow_floor_twin_collisions,
         )
         baselines[arch] = baseline
         all_ref_rows[arch] = ref_rows
@@ -475,11 +471,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Allow rows whose vgpr_spill exceeds the pre-refresh baseline",
     )
     parser.add_argument(
-        "--allow-floor-twin-collisions",
-        action="store_true",
-        help="Allow distinct floor-twin rows that compile to identical bytes while keeping row count",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Validate all invariants without writing CSVs or reference objects",
@@ -495,7 +486,6 @@ def main(argv: list[str] | None = None) -> int:
             reference_dir=args.reference_dir,
             nondet_csv=args.nondet_csv,
             allow_spill_regression=args.allow_spill_regression,
-            allow_floor_twin_collisions=args.allow_floor_twin_collisions,
             dry_run=args.dry_run,
         )
     except (RefreshError, OSError, ValueError) as exc:

@@ -169,17 +169,17 @@ def test_the_superseded_pins_are_replaced_in_the_tables_and_the_reference(
 ) -> None:
     """Asserted against literals, not against the generator's own filter: a regression there would feed both sides."""
     in_tables = {to_spec(i, "gfx950").hash() for rows in tables.values() for i in rows}
-    assert sum(len(rows) for rows in tables.values()) == 2700
+    assert sum(len(rows) for rows in tables.values()) == 2699
     assert {op: len(rows) for op, rows in tables.items()} == {
         "sdpa_bwd_prep": 86,
         "sdpa_bwd_dkdv": 1329,
-        "sdpa_bwd_dq": 955,
+        "sdpa_bwd_dq": 954,
         "sdpa_bwd_merged": 325,
         "sdpa_bwd_dbias_reduce": 3,
         "sdpa_bwd_dsink_reduce": 2,
     }
     for held in (in_tables, _reference().keys()):
-        assert len(held) == 2700
+        assert len(held) == 2699
         assert not held & SUPERSEDED.keys()
         assert set(SUPERSEDED.values()) <= held
 

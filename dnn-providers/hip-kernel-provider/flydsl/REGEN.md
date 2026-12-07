@@ -122,7 +122,7 @@ Each target has its own ops; pick one row and set `ARCH` and `OPS` from it:
 |---|---|---|
 | `gfx11-generic` | `rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 1,108 (90 + 63 + 312 + 116 + 1 + 1 + 33 + 250 + 242; the dQ op also writes 8 companions, its manifest's `companions`: 3 standalone `dbias_reduce` objects, 3 tail-zero objects and 2 V-head tail-zero objects, which the comparison below does not count) |
 | `gfx12-generic` | `rmsnorm rmsnorm_bwd sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 1,385 (90 + 63 + 192 + 116 + 256 + 1 + 1 + 42 + 328 + 296; the dQ op also writes the same 8 companions as gfx11-generic, which the comparison below does not count) |
-| `gfx950` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_dualwave sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged` | 3,150 (90 + 63 + 248 + 26 + 24 + 1 + 1 + 86 + 2 + 1,329 + 955 + 325) |
+| `gfx950` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_dualwave sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dsink_reduce sdpa_bwd_dkdv sdpa_bwd_dq sdpa_bwd_merged` | 3,149 (90 + 63 + 248 + 26 + 24 + 1 + 1 + 86 + 2 + 1,329 + 954 + 325) |
 | `gfx942` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 958 (90 + 63 + 278 + 24 + 1 + 1 + 33 + 238 + 230; the dQ op also writes 8 companions, its manifest's `companions`: 3 standalone `dbias_reduce` objects, 3 tail-zero objects and 2 V-head tail-zero objects, which the comparison below does not count) |
 | `gfx90a` | `rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_decode sdpa_dropout_mask sdpa_head_pad sdpa_bwd_prep sdpa_bwd_dkdv sdpa_bwd_dq` | 966 (90 + 63 + 286 + 24 + 1 + 1 + 33 + 238 + 230; the dQ op also writes 8 companions, its manifest's `companions`: 3 standalone `dbias_reduce` objects, 3 tail-zero objects and 2 V-head tail-zero objects, which the comparison below does not count) |
 
@@ -205,8 +205,8 @@ Regenerating the shipped pins is the public path above and needs none of it. A g
 A row that builds differently across the sample is a nondeterministic row: list it by the policy above before it ships.
 
 **Nondeterministic builds & pinned exceptions.** Both `tests/data/sdpa_bwd_nondeterministic.csv`
-and `tests/data/sdpa_bwd_pinned_exceptions.csv` currently hold **0 rows**: all 4,905 backward pins
-across all 5 arches build deterministically across 2× fresh-process sweeps, and all 3,708 CDNA pins
+and `tests/data/sdpa_bwd_pinned_exceptions.csv` currently hold **0 rows**: all 4,904 backward pins
+across all 5 arches build deterministically across 2× fresh-process sweeps, and all 3,707 CDNA pins
 (`gfx950`, `gfx942`, `gfx90a`) record `rmir_scan == clean`. Both tables and their schema/gate hooks
 remain active in `generators/_sdpa_bwd_nondet.py` and `generators/_sdpa_bwd_cdna_build.py` so any
 future nondeterministic row or R-MIR finding fails loudly unless explicitly recorded. To refresh all

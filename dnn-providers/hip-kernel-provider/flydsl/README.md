@@ -205,7 +205,7 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
-**SDPA backward** (**gfx950**: split and merged, 2,700 object files; **gfx942**, **gfx90a** and
+**SDPA backward** (**gfx950**: split and merged, 2,699 object files; **gfx942**, **gfx90a** and
 **gfx11-generic**: split only, 509 object files each on gfx942 and gfx90a, 533 on gfx11-generic; **gfx12-generic**: split only, 674): two engines over one graph
 matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
 computing dK, dV, dQ and, on a bias graph, dBias; its plans are not serializable (no plan
@@ -408,8 +408,8 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.6.0)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,150/3,150 gfx950,
-   │                                    958/958 gfx942, 966/966 gfx90a (all 4,905 backward pins 100% deterministic)
+   │  gen_<op>.py (flydsl 0.6.0)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,149/3,149 gfx950,
+   │                                    958/958 gfx942, 966/966 gfx90a (all 4,904 backward pins 100% deterministic)
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree
 <content>/<op>/**/*.json (KDPs of inline hsaco UKDs)
