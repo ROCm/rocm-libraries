@@ -203,7 +203,9 @@ def _make_candidate(
     ng_suffix = f"_ng{n_groups}" if n_groups != 1 else ""
     fr_suffix = "_fr" if fast_reduce else ""
     dyn_prefix = "dyn_" if dynamic else ""
-    spec_id = f"batchnorm_{dyn_prefix}b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
+    spec_id = (
+        f"batchnorm_{dyn_prefix}b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
+    )
     name = f"batchnorm2d_{spec_id}"
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -469,9 +471,11 @@ def dynamic_batchnorm_candidates() -> Tuple[KernelCandidate, ...]:
     unfiltered by any request -- for introspection and direct testing of
     the admission machinery.
     """
-    return tuple(c for c in BATCHNORM_REGISTRY.candidates() if c.spec_id.startswith(
-        "batchnorm_dyn_"
-    ))
+    return tuple(
+        c
+        for c in BATCHNORM_REGISTRY.candidates()
+        if c.spec_id.startswith("batchnorm_dyn_")
+    )
 
 
 def dynamic_batchnorm_candidates_for(

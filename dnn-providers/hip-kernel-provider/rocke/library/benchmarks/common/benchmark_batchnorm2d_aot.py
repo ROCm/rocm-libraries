@@ -50,7 +50,10 @@ from benchmarks.common.norm_bench_common import (
     rank_candidates,
     time_candidate,
 )
-from benchmarks.common.norm_sweep_space import batchnorm_combos, batchnorm_dynamic_combos
+from benchmarks.common.norm_sweep_space import (
+    batchnorm_combos,
+    batchnorm_dynamic_combos,
+)
 
 
 def _parse_args(argv):
@@ -63,35 +66,51 @@ def _parse_args(argv):
     p.add_argument("--arch", default="gfx950")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
-        "--training", dest="training", action="store_true", default=True,
+        "--training",
+        dest="training",
+        action="store_true",
+        default=True,
         help="training-mode forward: compute batch mean/var, update running stats (default)",
     )
     mode.add_argument(
-        "--inference", dest="training", action="store_false",
+        "--inference",
+        dest="training",
+        action="store_false",
         help="inference-mode forward: normalize with the given running mean/var",
     )
-    p.add_argument("--results", default=None, metavar="FILE",
-                    help="write FILE (JSON Lines), one row per candidate")
     p.add_argument(
-        "--compile-only", action="store_true",
+        "--results",
+        default=None,
+        metavar="FILE",
+        help="write FILE (JSON Lines), one row per candidate",
+    )
+    p.add_argument(
+        "--compile-only",
+        action="store_true",
         help="build every valid (block_size, vec) candidate for this shape "
         "and confirm compile success; do not launch (no GPU required)",
     )
     p.add_argument("--warmup", type=int, default=5)
     p.add_argument("--iters", type=int, default=25)
     p.add_argument(
-        "--timing", choices=("block", "staged"), default="staged",
+        "--timing",
+        choices=("block", "staged"),
+        default="staged",
         help="'staged' (default) is the protocol comparable to MIOpen/hipDNN; "
         "'block' amortises per-call event overhead across a launch loop",
     )
     p.add_argument(
-        "--validate", action="store_true",
+        "--validate",
+        action="store_true",
         help="after picking the fastest candidate, relaunch it once and check "
         "its output against a torch.nn.functional.batch_norm reference (the "
         "runbook rule: never report speed without correctness)",
     )
     p.add_argument(
-        "--cache-dir", default=None, metavar="DIR", dest="cache_dir",
+        "--cache-dir",
+        default=None,
+        metavar="DIR",
+        dest="cache_dir",
         help="load/store compiled KernelArtifacts here instead of compiling "
         "inline (see norm_kernel_cache.py); pairs with norm_compile_all.py "
         "pre-warming the cache across many CPU workers before a GPU-pinned "
@@ -99,7 +118,10 @@ def _parse_args(argv):
     )
     dyn = p.add_mutually_exclusive_group()
     dyn.add_argument(
-        "--dynamic", dest="dynamic", action="store_true", default=True,
+        "--dynamic",
+        dest="dynamic",
+        action="store_true",
+        default=True,
         help="sweep the AOT-generic (dynamic=True) candidates (default): one "
         "compiled binary per tuning config "
         "(block_size/vec/channels_per_block/n_groups/fast_reduce) serves any "
@@ -108,7 +130,9 @@ def _parse_args(argv):
         "norm_kernel_cache.py's dynamic cache-key note",
     )
     dyn.add_argument(
-        "--static", dest="dynamic", action="store_false",
+        "--static",
+        dest="dynamic",
+        action="store_false",
         help="sweep the shape-specialized candidates instead (one compile per "
         "exact N/C/H/W) -- the old default, kept for comparison/debugging",
     )
@@ -122,12 +146,30 @@ def _compile(spec, candidate, *, args, dims):
     from benchmarks.common.norm_kernel_cache import compile_candidate_cached
 
     return compile_candidate_cached(
-        spec, candidate, arch=args.arch, cache_dir=args.cache_dir, family="batchnorm2d",
+        spec,
+        candidate,
+        arch=args.arch,
+        cache_dir=args.cache_dir,
+        family="batchnorm2d",
     )
 
 
-def _validate_batchnorm(artifact, *, grid, block, x, y, gamma, beta, running_mean,
-                         running_var, training, dtype, key, writer) -> None:
+def _validate_batchnorm(
+    artifact,
+    *,
+    grid,
+    block,
+    x,
+    y,
+    gamma,
+    beta,
+    running_mean,
+    running_var,
+    training,
+    dtype,
+    key,
+    writer,
+) -> None:
     """Relaunch *artifact* once and check ``y`` against a torch reference.
 
     Only rocke's own output is checked here -- this is not a MIOpen
@@ -137,18 +179,29 @@ def _validate_batchnorm(artifact, *, grid, block, x, y, gamma, beta, running_mea
     reference sees the same pre-update stats the kernel's own momentum update
     reads from, whichever mode is being validated.
     """
-    from rocke.runtime.launcher import KernelLauncher, LaunchConfig, synchronize_and_release
+    from rocke.runtime.launcher import (
+        KernelLauncher,
+        LaunchConfig,
+        synchronize_and_release,
+    )
 
     rm_before = running_mean.clone()
     rv_before = running_var.clone()
     launcher = KernelLauncher.from_artifact(artifact)
     cfg = LaunchConfig(grid=grid, block=block)
     values = {
-        "X": x.data_ptr(), "Gamma": gamma.data_ptr(), "Beta": beta.data_ptr(),
-        "Y": y.data_ptr(), "RunningMean": running_mean.data_ptr(),
+        "X": x.data_ptr(),
+        "Gamma": gamma.data_ptr(),
+        "Beta": beta.data_ptr(),
+        "Y": y.data_ptr(),
+        "RunningMean": running_mean.data_ptr(),
         "RunningVar": running_var.data_ptr(),
-        "N": x.shape[0], "C": x.shape[1], "H": x.shape[2], "W": x.shape[3],
-        "eps": 1e-5, "momentum": 0.1,
+        "N": x.shape[0],
+        "C": x.shape[1],
+        "H": x.shape[2],
+        "W": x.shape[3],
+        "eps": 1e-5,
+        "momentum": 0.1,
     }
     launcher(values, config=cfg)
     synchronize_and_release()
@@ -156,9 +209,14 @@ def _validate_batchnorm(artifact, *, grid, block, x, y, gamma, beta, running_mea
     import torch.nn.functional as F
 
     ref = F.batch_norm(
-        x.float(), rm_before.clone(), rv_before.clone(),
-        weight=gamma.float(), bias=beta.float(),
-        training=training, momentum=0.1, eps=1e-5,
+        x.float(),
+        rm_before.clone(),
+        rv_before.clone(),
+        weight=gamma.float(),
+        bias=beta.float(),
+        training=training,
+        momentum=0.1,
+        eps=1e-5,
     )
     max_abs = float((y.float() - ref).abs().max().item())
     tol = VALIDATE_TOL[dtype]
@@ -172,16 +230,24 @@ def main(argv=None) -> int:
 
     combo_fn = batchnorm_dynamic_combos if args.dynamic else batchnorm_combos
     combos = combo_fn(
-        n=args.n, c=args.c, h=args.h, w=args.w,
-        dtype=args.dtype, arch=args.arch, training=args.training,
+        n=args.n,
+        c=args.c,
+        h=args.h,
+        w=args.w,
+        dtype=args.dtype,
+        arch=args.arch,
+        training=args.training,
     )
     if not combos:
-        print("no valid batchnorm2d candidates for this shape/dtype/arch", file=sys.stderr)
+        print(
+            "no valid batchnorm2d candidates for this shape/dtype/arch", file=sys.stderr
+        )
         return 1
 
     dims = {"n": args.n, "c": args.c, "h": args.h, "w": args.w}
-    key = case_key(dims, dtype=args.dtype, family="batchnorm2d",
-                    extra=f"training={args.training}")
+    key = case_key(
+        dims, dtype=args.dtype, family="batchnorm2d", extra=f"training={args.training}"
+    )
     writer = JsonlResultsWriter(args.results)
 
     print(f"batchnorm2d sweep: {key}, {len(combos)} candidate(s)")
@@ -235,9 +301,16 @@ def main(argv=None) -> int:
             label = plans[r.index][0]
             spec = combos[r.index][1]
             print(f"  {label}: {r.ms:.4f} ms")
-            writer.row(key=key, candidate=label, block_size=spec.block_size,
-                       vec=spec.vec, training=args.training, dtype=args.dtype,
-                       ms=r.ms, **dims)
+            writer.row(
+                key=key,
+                candidate=label,
+                block_size=spec.block_size,
+                vec=spec.vec,
+                training=args.training,
+                dtype=args.dtype,
+                ms=r.ms,
+                **dims,
+            )
             if best is None or r.ms < best[1]:
                 best = (label, r.ms)
                 best_idx = r.index
@@ -245,9 +318,19 @@ def main(argv=None) -> int:
         if args.validate and best_idx is not None:
             _, artifact, grid, block, _values = plans[best_idx]
             _validate_batchnorm(
-                artifact, grid=grid, block=block, x=x, y=y, gamma=gamma, beta=beta,
-                running_mean=running_mean, running_var=running_var,
-                training=args.training, dtype=args.dtype, key=key, writer=writer,
+                artifact,
+                grid=grid,
+                block=block,
+                x=x,
+                y=y,
+                gamma=gamma,
+                beta=beta,
+                running_mean=running_mean,
+                running_var=running_var,
+                training=args.training,
+                dtype=args.dtype,
+                key=key,
+                writer=writer,
             )
     else:
         best_validate = None
@@ -259,8 +342,12 @@ def main(argv=None) -> int:
             shape = (args.n, args.c, args.h, args.w)
             x = torch.empty(shape, dtype=torch_dtype, device="cuda").uniform_(-1.0, 1.0)
             y = torch.empty_like(x)
-            gamma = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(0.5, 1.5)
-            beta = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(-0.5, 0.5)
+            gamma = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(
+                0.5, 1.5
+            )
+            beta = torch.empty(args.c, dtype=torch_dtype, device="cuda").uniform_(
+                -0.5, 0.5
+            )
             running_mean = torch.zeros(args.c, dtype=torch.float32, device="cuda")
             running_var = torch.ones(args.c, dtype=torch.float32, device="cuda")
 
@@ -282,24 +369,57 @@ def main(argv=None) -> int:
             grid = batchnorm2d_grid(args.c, spec)
             block = (spec.block_size, 1, 1)
             ms = time_candidate(
-                artifact, grid=grid, block=block, args=values,
-                warmup=args.warmup, iters=args.iters, timing=args.timing,
+                artifact,
+                grid=grid,
+                block=block,
+                args=values,
+                warmup=args.warmup,
+                iters=args.iters,
+                timing=args.timing,
             )
             print(f"  {label}: {ms:.4f} ms")
-            writer.row(key=key, candidate=label, block_size=spec.block_size,
-                       vec=spec.vec, training=args.training, dtype=args.dtype,
-                       ms=ms, **dims)
+            writer.row(
+                key=key,
+                candidate=label,
+                block_size=spec.block_size,
+                vec=spec.vec,
+                training=args.training,
+                dtype=args.dtype,
+                ms=ms,
+                **dims,
+            )
             if best is None or ms < best[1]:
                 best = (label, ms)
-                best_validate = (artifact, grid, block, x, y, gamma, beta,
-                                  running_mean, running_var)
+                best_validate = (
+                    artifact,
+                    grid,
+                    block,
+                    x,
+                    y,
+                    gamma,
+                    beta,
+                    running_mean,
+                    running_var,
+                )
 
         if args.validate and best is not None:
-            artifact, grid, block, x, y, gamma, beta, running_mean, running_var = best_validate
+            artifact, grid, block, x, y, gamma, beta, running_mean, running_var = (
+                best_validate
+            )
             _validate_batchnorm(
-                artifact, grid=grid, block=block, x=x, y=y, gamma=gamma, beta=beta,
-                running_mean=running_mean, running_var=running_var,
-                training=args.training, dtype=args.dtype, key=key, writer=writer,
+                artifact,
+                grid=grid,
+                block=block,
+                x=x,
+                y=y,
+                gamma=gamma,
+                beta=beta,
+                running_mean=running_mean,
+                running_var=running_var,
+                training=args.training,
+                dtype=args.dtype,
+                key=key,
+                writer=writer,
             )
 
     writer.close()
