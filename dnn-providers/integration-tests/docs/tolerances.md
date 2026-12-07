@@ -114,7 +114,7 @@ acceptance band (see "What kind of tolerance this is") is:
 | `M` | The magnitude `lambda` is priced on: `sigma` for the SDK's `lambda`, `rms` for an engine's (see "SDK defaults and an engine's allowance"). |
 | `eps` | Machine epsilon of the output type: 2^-7 for bfloat16, 2^-10 for half. |
 | `u32` | Unit roundoff of float, 2^-24. |
-| `lambda` | The allowance for intermediates and partial results, in units of `eps * M`. The SDK's is for kernels that sum the `K` products in float and round once: forward 0 for bfloat16 and 3 for half (backward data and backward weights have their own, see "SDK defaults and an engine's allowance"). An engine's own allowance replaces it. |
+| `lambda` | The allowance for intermediates and partial results, in units of `eps * M`. The SDK's is for kernels that sum the `K` products in float and round once: 0 for half and bfloat16 in every direction (float has its own, see "SDK defaults and an engine's allowance"). An engine's own allowance replaces it. |
 | `minNormal` | The smallest normal number of the output type. |
 | `eps_p`, `m`, `s` | One rounding point: the epsilon of the type rounded to, the root mean square of the value rounded, and the largest factor by which an error in it reaches the output. |
 
@@ -130,12 +130,12 @@ Each term is one way two correct implementations differ:
   about `u32 * sqrt(K) * sigma`. This is what decides an output near zero,
   where the relative term is small. See "Where the summation term comes from".
 - **Intermediates in the io type** (`lambda * eps * M`). A kernel that sums
-  the `K` products in float and rounds once still leaves a little beyond the
-  final rounding (forward half: up to 1.98 `eps * sigma` for the non-split
-  assembly implicit GEMM; bfloat16 none): the SDK's `lambda`. Kernels that are
-  not that arithmetic need more: Winograd transforms, split-K kernels that add
-  partial results in the io type, operands rounded below the io type. That is an
-  engine's own allowance (see "SDK defaults and an engine's allowance").
+  the `K` products in float and rounds once leaves nothing beyond the final
+  rounding and the order of the sum, so the SDK's `lambda` is 0 for half and
+  bfloat16. Kernels that are not that arithmetic need more: Winograd
+  transforms, split-K kernels that add partial results in the io type, operands
+  rounded below the io type. That is an engine's own allowance (see "SDK
+  defaults and an engine's allowance").
 - **Denormals** (`minNormal`). Hardware may flush denormal results to zero.
 - **Roundings of intermediates** (the sum over the rounding points). A value
   rounded to half or bfloat16 before the output, which the reference does not
@@ -150,8 +150,9 @@ somewhat at large `K`, but that follows which solvers MIOpen picks for which
 shapes, not a rounding law, so the tolerance does not model it.
 The SDK's `lambda` is flat in `K`. An engine's may grow with `K`: split-K
 kernels that add partial results in the output type split a longer reduction
-into more parts, and the allowance for them has a term in `K^(1/4)` (see "SDK
-defaults and an engine's allowance").
+into more parts, and the allowance for them has a term in `K^(1/4)`, up to a
+ceiling, because the number of parts stops growing (see "SDK defaults and an
+engine's allowance").
 
 `sigma` grows as `sqrt(K)` exactly as the output does, so the band is a fixed
 fraction of the output at every reduction length. At a typical output
@@ -166,16 +167,17 @@ dynamic tolerance at the SDK's defaults and at MIOpen's allowance, `lambda` of
 | bfloat16 | 16 | 0.175 | 0.22 | 0.016 | 0.016 |
 | bfloat16 | 1,152 | 0.109 | 10.1 | 0.016 | 0.016 |
 | bfloat16 | 65,536 | 0.101 | 535 | 0.016 | 0.016 |
-| half | 16 | 0.175 | 0.027 | 0.0049 | 0.014 |
-| half | 1,152 | 0.109 | 1.6 | 0.0049 | 0.014 |
-| half | 65,536 | 0.101 | 82 | 0.0049 | 0.014 |
+| half | 16 | 0.175 | 0.027 | 0.0020 | 0.014 |
+| half | 1,152 | 0.109 | 1.6 | 0.0020 | 0.014 |
+| half | 65,536 | 0.101 | 82 | 0.0020 | 0.014 |
 
 The SDK bound column prices `calculateConvFpropTolerance<T, T, float>()`, as
 the sample passes it. With `double` compute, as the GPU reference tests pass
 it, bfloat16 is 9.8 and 518 and half 1.2 and 65 at the two larger `K`.
 
-The SDK bound is tighter than the dynamic tolerance only for half: at `K` of 6
-or less against MIOpen's allowance, at `K` = 1 against the SDK's defaults.
+The SDK bound is tighter than the dynamic tolerance only for half, and then only
+against MIOpen's allowance, at `K` of 6 or less; the SDK's defaults are tighter
+than it at every `K`.
 Counted by its largest error against its `atol` alone, as the
 first calibration did, it failed 22 of the 10,434 correct half and bfloat16
 outputs graded (12 distinct cases); recounted at the current head, over more seeds,
@@ -193,17 +195,40 @@ direction and output type.
 
 The SDK's defaults (`detail::convToleranceAllowances` in
 `DynamicTolerancesConv.hpp`) price kernels that sum the `K` products in float
-and round once, called conforming here. They were fitted on MIOpen's GEMM, CK,
-naive, depthwise and non-split xdlops implicit-GEMM solvers, at a headroom of
-at least 1.5 (data: "Which half solvers need lambda" for forward, "Calibration:
-backward data and backward weights"). An engine gets them when it sets nothing,
-and they are priced on `sigma`.
+and round once, called conforming here. An engine gets them when it sets
+nothing, and they are priced on `sigma`.
 
 | Direction | float: `lambda`, `c` | half: `lambda`, `c` | bfloat16: `lambda`, `c` |
 |---|---|---|---|
-| forward | 0, 4 | 3, 1 | 0, 1 |
-| backward data | 13, 4 | 6, 1 | 3, 1 |
-| backward weights | 5, 4 | 11, 1 | 9, 1 |
+| forward | 0, 4 | 0, 1 | 0, 1 |
+| backward data | 1, 4 | 0, 1 | 0, 1 |
+| backward weights | 0, 4 | 0, 1 | 0, 1 |
+
+For half and bfloat16 the allowance is 0, by derivation and by measurement.
+Let `a` and `b` be two float sums of the same products in different orders,
+and `rnd(a)` and `rnd(b)` their roundings to the output type. Half and bfloat16
+products are exact in float, so only the order differs. Rounding is monotone
+and moves a value by at most half a unit in the last place, so `|rnd(a) -
+rnd(b)| <= |a - b| + ulp`. The two sums differ by what the summation term,
+`c * sqrt(K) * u32 * (sigma + |ref|)`, allows for, and the unit in the last
+place is at most `eps * |ref|`: the band has both, with `2 * eps * |ref|`, and
+nothing is left for `lambda`. A need above 0 is the sign of a kernel that is not
+that arithmetic. The measurements agree: with each output's solver taken from
+the MIOpen log of the run that produced it (see "Calibration: backward data and
+backward weights" and, for forward half, "Which half solvers need lambda"), the
+largest need of a conforming solver at a headroom of 1 is at most 0.01 `eps *
+sigma` in every half and bfloat16 group of backward data and backward weights on
+the MI250, the MI308X and the MI325X, and none in forward half on the MI308X.
+On the MI250 the CK and assembly xdlops kernels leave an error of 1.0 to 1.8
+times the smallest normal half on some outputs near zero, which the band's
+`minNormal` term covers once: 2 of the 1,332 conforming backward-data half
+outputs and 8 of the 2,401 conforming forward half outputs fail at 0 by it, each
+needing at most 0.005 `eps * sigma`.
+
+For float the same arithmetic leaves a need only at the shortest reductions of
+backward data: 0.70 `eps * sigma` at a headroom of 1.5 (`GemmBwd1x1_stride1`,
+`K` = 512, one MI308X seed), so its `lambda` is 1; forward and backward weights
+need none (at most -2.0 at a headroom of 1), so theirs is 0.
 
 Three kinds of kernel are not conforming, and what they leave is the engine's
 allowance, not the SDK's:
@@ -212,7 +237,11 @@ allowance, not the SDK's:
 - Split-K kernels that add their partial results in the output type: the
   assembly backward-weights kernels for half (`_gkgs`, packed fp16 atomics), the
   CK grouped backward-weights kernels (2D and 3D), the CK grouped backward-data
-  kernels (2D) and the assembly backward-data kernels for half (`_gkgs`).
+  kernels (2D), the assembly backward-data kernels for half (`_gkgs`) and the
+  GEMM solvers that add partial results per sample or per column in the output
+  type (`GemmBwdRest`, whose `Col2Im` adds overlapping columns; for half the
+  per-sample loop of `GemmWrwUniversal` and of `GemmWrw1x1_stride1` in NCHW with
+  more than one sample).
 - Kernels that round the operands below the io type: on gfx90a, MIOpen's
   backward fp16 alternate implementation rounds the operands to bfloat16.
 
@@ -223,10 +252,12 @@ An engine sets its allowance in its TOML, per direction and output type, next to
 [conv_wrw_tolerance.half]
 lambda = 13.0
 lambda_per_quartic_root_k = 2.5
+lambda_max = 54.0
 
 [conv_wrw_tolerance.half.gfx90a]
-lambda = 35.0
+lambda = 37.0
 lambda_per_quartic_root_k = 2.0
+lambda_max = 62.0
 ```
 
 | Key | Meaning |
@@ -234,6 +265,7 @@ lambda_per_quartic_root_k = 2.0
 | `summation_order` | Float tables only: `c`, a finite positive number that replaces the SDK's 4 (see "The base coefficient and the engine's"). |
 | `lambda` | A finite number, not negative, that replaces the SDK's `lambda` of the direction and type. |
 | `lambda_per_quartic_root_k` | A finite number, not negative, only with `lambda`: it adds that times `K^(1/4)` to `lambda`, for kernels that split a longer reduction into more parts. Unset is 0. |
+| `lambda_max` | A finite number, not negative and not below `lambda`, only with `lambda`: a ceiling on `lambda + lambda_per_quartic_root_k * K^(1/4)`, for kernels whose number of parts stops growing (MIOpen's split count stops at 128). Unset is no ceiling. |
 
 The tables are `[conv_fwd_tolerance.<type>]`, `[conv_dgrad_tolerance.<type>]`
 and `[conv_wrw_tolerance.<type>]`, with `<type>` one of `float`, `half` and
@@ -250,14 +282,13 @@ table applies; check the name against the device's `gcnArchName`.
 Only the bundle harness reads the tables. A `[[tolerance_overrides]]` entry that
 matches a test still replaces the dynamic tolerance whole.
 
-An engine value replaces the SDK's, also where it is lower: MIOpen's
-backward-weights bfloat16 allowance, 1 + 2 `K^(1/4)`, is below the SDK's 9 for
-`K` under 256. It is also priced differently. The SDK's own terms, the summation
-term and its `lambda`, use `sigma`; an engine's `lambda` uses `rms`, means
-included:
+An engine value replaces the SDK's, also where it is lower (a table that sets
+`lambda` to 0 for backward-data float drops the SDK's 1). It is also priced
+differently. The SDK's own terms, the summation term and its `lambda`, use
+`sigma`; an engine's `lambda` uses `rms`, means included:
 
 ```text
-lambda_engine(K) = lambda + lambda_per_quartic_root_k * K^(1/4)
+lambda_engine(K) = min(lambda + lambda_per_quartic_root_k * K^(1/4), lambda_max)
 atol = c * sqrt(K) * u32 * sigma + lambda_engine(K) * eps * rms
        + sum over rounding points of s * eps_p * m + minNormal
 ```
@@ -274,16 +305,17 @@ covers (the two-step derivation of "Where the summation term comes from": the
 MIOpen's allowances are in
 `dnn-providers/miopen-provider/config/MIOPEN_ENGINE.toml`, each with its solver
 family and ticket (ALMIOPEN-3243 for Winograd, ALMIOPEN-3380 for the split-K
-kernels). Each keeps a headroom of 1.5 or more over the largest need of its solver family on
-the calibration data of both architectures, except forward half: its 12 is 1.48 times
-Winograd's 8.09, and the smallest headroom measured over every output is 1.437 (see
-"Calibration"). Where gfx90a needs more, an arch table holds its own value.
+kernels). Each keeps a headroom of 1.5 or more over the largest need of its
+solver family on the calibration data (forward: gfx942 and gfx90a; backward: the
+MI250, MI308X and MI325X), except forward half: its 12 is 1.48 times
+Winograd's 8.09, and the smallest headroom measured over every output is 1.437
+(see "Calibration"). Where gfx90a needs more, an arch table holds its own value.
 
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
 | forward | `summation_order` 9 | `lambda` 12 | the SDK's |
-| backward data | `lambda` 15 (gfx90a 18) | `lambda` 13 (gfx90a 46) | `lambda` 6 |
-| backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)` (gfx90a 35 + 2 `K^(1/4)`) | `lambda` 1 + 2 `K^(1/4)` |
+| backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
+| backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) | `lambda` 2 + 2 `K^(1/4)`, at most 24 |
 
 The float tables of backward data and backward weights keep `c` = 4, and the
 forward float table keeps the SDK's `lambda` of 0.
@@ -310,12 +342,12 @@ inside it is not a proof that the kernel is right. It rests on:
   errors, and each fails on cases of its own (below).
 - **Derived and fitted constants.** Derived: the factor 2 on `eps * |ref|` (a
   margin over two units in the last place), the form `sqrt(K) * u32` of the
-  summation term with its split over `sigma` and `|ref|`, and the coefficient 1
-  of the rounding points. Fitted: every `lambda` (the SDK's to the conforming
-  solvers of MIOpen, an engine's to its own kernels; see "SDK defaults and an
-  engine's allowance") and the float
-  coefficient `c` (the value 1 of half and bfloat16 is a margin over a
-  measured bfloat16 need of at most 0.43).
+  summation term with its split over `sigma` and `|ref|`, the coefficient 1
+  of the rounding points and the SDK's `lambda` of 0 for half and bfloat16.
+  Fitted: every engine's `lambda`, to its own kernels (see "SDK defaults and an
+  engine's allowance"), the SDK's float `lambda` (to the conforming solvers of
+  MIOpen) and the float coefficient `c` (the value 1 of half and bfloat16 is a
+  margin over a measured bfloat16 need of at most 0.43).
 - **The probability it stands for.** A fixed `c` is a fixed number of standard
   deviations of the error at each element: at least `c / 0.41`, since 0.41 is
   the largest factor of the standard deviation (step 2), which is 9.8 for the
@@ -363,12 +395,13 @@ base 4 is a margin over theory and does not depend on the engine, as long as
 the engine accumulates in float and sums in some order. MIOpen's measured
 non-Winograd solver families (1.77 to 2.59) sit there. Winograd's 5.68 is the
 one number the derivation does not explain; MIOpen's file sets 9 for it (see
-"The base coefficient and the engine's"). The SDK's `lambda` is measured on the
-conforming solvers only, at a headroom of 1.5, so it prices a kernel that sums
-the `K` products in float and rounds once. An engine whose kernels differ sets
-its own `summation_order` and `lambda` in its TOML; a kernel that errs more than
-its allowance needs a `[[tolerance_overrides]]` entry (see "When an engine
-needs more").
+"The base coefficient and the engine's"). The SDK's `lambda` is the arithmetic
+of a kernel that sums the `K` products in float and rounds once: 0 for half and
+bfloat16 by derivation, and for float measured on the conforming solvers only,
+at a headroom of 1.5. An engine whose kernels differ sets its own
+`summation_order` and `lambda` in its TOML; a kernel that errs more than its
+allowance needs a `[[tolerance_overrides]]` entry (see "When an engine needs
+more").
 
 ### Where the summation term comes from
 
@@ -643,13 +676,15 @@ same inputs.
 - half: MIOpen's Winograd solvers and one assembly implicit-GEMM solver leave up
   to 8.1 `eps * sigma` on outputs near zero, mostly short reductions (table in
   "Which half solvers need lambda"). MIOpen's `lambda` of 12 is 1.48 times the
-  largest value seen, 8.09. The SDK's 3 is 1.5 times 1.98, the largest need of a
-  conforming solver, the non-split assembly implicit GEMM (the other conforming
-  families need none).
+  largest value seen, 8.09. The SDK's 0: a conforming solver needs none. The 1.98
+  that the find-run attribution of this fit gave to the non-split assembly
+  implicit GEMM did not reproduce with each output's solver taken from the log
+  of its own run (see "Which half solvers need lambda").
 
 The runs and tables below were made with `lambda` = 12 for half, which is
-MIOpen's allowance (its file sets 12); the SDK's 3 follows from the per-class
-needs of "Which half solvers need lambda".
+MIOpen's allowance (its file sets 12); the SDK's 0 follows from the derivation
+(see "SDK defaults and an engine's allowance") and the per-class needs of
+"Which half solvers need lambda".
 
 Validation on data the fit did not see:
 
@@ -715,13 +750,13 @@ Against the fixed 0.1 per element (a band of 0.1 + 0.1 * `|ref|`), bfloat16 is
 tighter at every element and every `K`: for inputs uniform in [-1, 1] its
 `atol` is 0.0013 at `K` = 65,536 and its `rtol` is 0.0156. half is tighter
 relative to a typical output at every `K` (1.4 % of it at MIOpen's `lambda` of
-12, 0.5 % at the SDK's 3, against 10 % to 17.5 %), but not for an element near
+12, 0.2 % at the SDK's 0, against 10 % to 17.5 %), but not for an element near
 zero, where the band is the `atol`. The `atol` grows with `sigma`, which is
 `sqrt(K / 9)` for those inputs. At 12 it passes 0.1 from `K` of about 650 on:
-0.133 at `K` = 1,152 and 0.53 at 18,432 (at 3: from about 10,500 on, 0.033 and
-0.133). At `K` = 18,432 (`sigma` about 45) the dynamic band is wider than the
-fixed one for outputs smaller than about 4.4 in magnitude (0.33 at 3). That is
-the intended
+0.133 at `K` = 1,152 and 0.53 at 18,432 (at the SDK's 0 it stays below 0.001
+up to `K` = 18,432). At `K` = 18,432 (`sigma` about 45) the dynamic band is
+wider than the fixed one for outputs smaller than about 4.4 in magnitude (never,
+at the SDK's 0). That is the intended
 behavior and it cannot be capped at 0.1: the error of the half kernels in
 absolute terms grows with the size of the outputs, and the correct gfx90a
 output above, 0.12 off at `K` = 18,432, is already outside the fixed 0.1.
@@ -740,13 +775,12 @@ No per-element tolerance detects an output truncated instead of rounded:
 that error is half a rounding step. half cannot tell an io-type accumulator
 apart from the kernels the `lambda` term allows for. For half the absolute
 term (`12 * eps * sigma`) passes the fixed 0.1 from `K` of about 660 on for
-inputs uniform in [-1, 1], and is about 0.5 at `K` = 16,000 (with the SDK's 3:
-from about 10,500 on, and about 0.12 at 16,000). A missing filter
+inputs uniform in [-1, 1], and is about 0.5 at `K` = 16,000 (the SDK's 0 has no
+such term). A missing filter
 tap is `sqrt(C)` products against an output of `sqrt(C * R * S)` of them, so
 how much of the half `atol` it fills depends on the filter volume `R * S`, not
 on `K` alone: its ratio to the `lambda` term is `1 / (lambda * eps * sqrt(R * S))`
-for uniform fills, above 1 only while `R * S` is below about 7,000 at 12 and
-117,000 at 3 (computed,
+for uniform fills, above 1 only while `R * S` is below about 7,000 at 12 (computed,
 not measured). Among the 21 calibration outputs of half with `K` above 16,000
 (their filter shapes are not listed here), a missing filter tap (the products
 of one filter position over all input channels) is caught in 29 % against
@@ -822,7 +856,7 @@ are half (`F25first`, `F25full`, `F25scalar`), which also fail the fixed
 
 A float output is graded with the same model (ALMIOPEN-3249), under the same
 conditions as half and bfloat16. The forward output has no `lambda` term (the
-backward ones have, see below), and the order
+backward ones can have one, see below), and the order
 of the float summation sets both bands: summation error grows as
 `c * sqrt(K) * u32` times the size of the partial sums, which are about
 `sigma` for an output near zero and about `|ref|` or more for a large one, so
@@ -950,9 +984,9 @@ summation_order = 9.0
 
 `summation_order` is `c`. It must be a finite positive number. It replaces the
 base coefficient for that engine's float outputs of that direction and changes
-nothing for half and bfloat16. The other keys of the table, `lambda` and
-`lambda_per_quartic_root_k`, the tables of the other directions and the rules
-for the file are in "SDK defaults and an engine's allowance".
+nothing for half and bfloat16. The other keys of the table, `lambda`,
+`lambda_per_quartic_root_k` and `lambda_max`, the tables of the other directions
+and the rules for the file are in "SDK defaults and an engine's allowance".
 
 MIOpen's file sets 9. Its worst solver family, Winograd, needs 5.68 on gfx942
 and 5.40 on gfx90a, so 9 leaves it a headroom of 1.58 and 1.67: at least 1.5,
@@ -998,28 +1032,36 @@ kernel, the `lambda` needed at a headroom of 1:
 |---|---|---|
 | Winograd | 8.09 | 6.80 |
 | assembly implicit GEMM, split-K (`_gkgs`) | 5.21 (`K` = 18,432) | not logged (3.50 at most, all assembly) |
-| assembly implicit GEMM, no split | 1.98 | - |
+| assembly implicit GEMM, no split | 1.98 (find-run attribution; none with the solver of the output's own run, below) | - |
 | CK, GEMM, naive, depthwise | none (at most 0) | none (at most 0) |
 
 Winograd and the split-K assembly kernels are not conforming: they are MIOpen's
-allowance, 12 for half (1.48 times Winograd's 8.09). The SDK's forward half
-`lambda` is 3: 1.5 times 1.98, the largest need of a conforming solver, about the factor
-that 12 has over Winograd's need (1.48). The gfx950 AOT conv-forward
-engine (`hipkernel:Gfx950ConvFwdAot`), which sets no allowance, passes the same
-346 cases at 3 as at 12 on an MI355X (gfx950), every conv-forward bundle case it
-accepts.
+allowance, 12 for half (1.48 times Winograd's 8.09). The 1.98 of the non-split
+assembly implicit GEMM is not a need of conforming arithmetic: with the solver
+of each output taken from the log of its own run (below) it is not there. The
+SDK's forward half `lambda` is 0, as its bfloat16 one is (see "SDK defaults and
+an engine's allowance"). The gfx950 AOT conv-forward engine
+(`hipkernel:Gfx950ConvFwdAot`), which sets no allowance, passed the same 346
+cases at 3 as at 12 on an MI355X (gfx950), every conv-forward bundle case it
+accepts; it has not been run at 0.
 
-A later check of that margin, on 5 new input seeds per architecture, MI308X
-(gfx942) and MI250 (gfx90a), took the solver of each output from the MIOpen log
-of the same run that produced it. The conforming solvers (`GemmFwdRest`,
-`GemmFwd1x1_0_1`, the CK xdlops solvers, the non-split assembly implicit GEMM,
-naive and depthwise) needed no `lambda` on either architecture, and at the SDK's
-3 their smallest headroom was 2.59 on gfx942 and 2.88 on gfx90a, with no correct
-output failing. Outputs without a logged solver were left out. A run of the
-same seeds attributed through a separate find run looked tighter (1.05 and
-1.18): that run's timing-based choice gave some outputs of Winograd and
-split-K kernels to conforming solvers. Attribution for this fit needs the log
-of the run whose outputs are graded.
+A later check on 5 new input seeds per architecture, MI308X (gfx942) and MI250
+(gfx90a), took the solver of each output from the MIOpen log of the same run
+that produced it. The conforming solvers (`GemmFwdRest`, `GemmFwd1x1_0_1`, the
+CK xdlops solvers, the non-split assembly implicit GEMM, naive and depthwise:
+2,544 of the 4,235 half outputs on gfx942 and 2,401 of the 3,260 on gfx90a)
+needed at most 0.005 `eps * sigma` at a headroom of 1, and none on
+gfx942. At the SDK's 3 their smallest headroom was 2.59 on gfx942 and 2.87 on
+gfx90a, with no correct output failing. At the SDK's 0 it is 1.64 on gfx942 with
+no output failing; on gfx90a it is 0.71 and 8 outputs fail (6 of
+`ConvHipImplicitGemm3DGroupFwdXdlops` and 2 of
+`ConvAsmImplicitGemmGTCDynamicFwdXdlopsNHWC`, each an element of `|ref|` below
+0.013 whose error, 6.3e-5 to 1.1e-4, is 1.0 to 1.8 times the smallest normal
+half). Outputs without a logged solver were left out. A run of the same seeds
+attributed through a separate find run looked tighter (1.05 and 1.18): that
+run's timing-based choice gave some outputs of Winograd and split-K kernels to
+conforming solvers. Attribution for this fit needs the log of the run whose
+outputs are graded.
 
 ### The cases the SDK bound failed
 
@@ -1106,18 +1148,22 @@ large as the image (the backward-weights cases `S13` and `S14`, a 16x16 and an
 
 Derived and fitted. As for forward, the factor 2 on `eps * |ref|`, the form
 `sqrt(K) * u32` of the summation term and `c` = 1 for half and bfloat16 are
-derived; `c` = 4 for float is the forward base, a margin over the summation
-theory (below). Every backward `lambda` is fitted. The SDK's is the smallest
-value that leaves a headroom of at least 1.5 on the conforming solvers of the
-calibration data, with `c` held at its value; MIOpen's is the smallest that
-leaves 1.5 on every clean output, of both architectures (an arch table where
-gfx90a needs more). Each traces to particular solvers (see "Which backward
-solvers need lambda"), and none of them is a law of the arithmetic: a solver
-that sums the `K` products in float and rounds once needs only the SDK's. The
-backward-weights half and bfloat16 allowance of MIOpen grows as `K^(1/4)`
+derived, and so is the SDK's `lambda` of 0 for half and bfloat16 (see "SDK
+defaults and an engine's allowance"); `c` = 4 for float is the forward base, a
+margin over the summation theory (below). The other backward `lambda` values
+are fitted. The SDK's float value is the smallest that leaves a headroom of at
+least 1.5 on the conforming solvers of the calibration data (1 for backward
+data, 0 for backward weights), with `c` held at its value; MIOpen's is the
+smallest that leaves 1.5 on every clean output, of the three GPUs (an arch
+table where gfx90a needs more). Each traces to particular solvers (see "Which
+backward solvers need lambda"), and none of them is a law of the arithmetic: a
+solver that sums the `K` products in float and rounds once needs only the SDK's.
+The backward-weights half and bfloat16 allowance of MIOpen grows as `K^(1/4)`
 because the split-K kernels that set it split longer reductions into more
-parts; the two coefficients are fitted together, to a headroom of 1.5 on the
-data, with the smallest band at `K` = 1,152.
+parts, up to a ceiling, `lambda_max`, because the split count stops at 128 (see
+"Which backward solvers need lambda"); the three coefficients are fitted
+together, to a headroom of at least 1.5 on the data, and `lambda_max` is the
+largest need at that headroom.
 
 A backward activation fused behind a dgrad multiplies the gradient, the dgrad
 result, by the activation's derivative at the forward input: at most 1 for relu,
@@ -1138,20 +1184,21 @@ the dynamic tolerance at the SDK's defaults and at MIOpen's allowance):
 
 | Direction | Output | per-op default | worst-case bound | dynamic, SDK defaults | dynamic, MIOpen |
 |---|---|---|---|---|---|
-| backward data | float | 9.25e-6 | 0.344 | 1.8e-5 | 1.82e-5 |
-| backward data | half | 0.022 | 1.6 | 0.0078 | 0.015 |
-| backward data | bfloat16 | 0.022 | 10.1 | 0.039 | 0.063 |
-| backward weights | float | 2.18e-4 | 0.344 | 1.7e-5 | 1.82e-5 |
-| backward weights | half | 0.218 | 1.6 | 0.013 | 0.029 |
-| backward weights | bfloat16 | 0.218 | 10.1 | 0.086 | 0.11 |
+| backward data | float | 9.25e-6 | 0.344 | 1.65e-5 | 1.82e-5 |
+| backward data | half | 0.022 | 1.6 | 0.0020 | 0.017 |
+| backward data | bfloat16 | 0.022 | 10.1 | 0.016 | 0.063 |
+| backward weights | float | 2.18e-4 | 0.344 | 1.64e-5 | 1.82e-5 |
+| backward weights | half | 0.218 | 1.6 | 0.0020 | 0.029 |
+| backward weights | bfloat16 | 0.218 | 10.1 | 0.016 | 0.12 |
 
 The backward-weights half band is, at MIOpen's allowance, 0.020 of `sigma` at
-`K` = 16, 0.054 at 65,536 and 0.107 at 2 million (the SDK's: 0.013 at every
-`K`); bfloat16 is 0.055, 0.27 and 0.61 (the SDK's: 0.086).
+`K` = 16, 0.054 at 65,536 and 0.055 at 2 million, where `lambda_max` holds it
+(the SDK's: 0.0020 at every `K`); bfloat16 is 0.063, 0.20 and 0.20 (the SDK's:
+0.016).
 
 Where the dynamic band is wider than the per-op default (float backward data,
-bfloat16 backward data), the default fails correct output; see the
-calibration below.
+and bfloat16 backward data at MIOpen's allowance), the default fails correct
+output; see the calibration below.
 
 ### Calibration: backward data and backward weights
 
@@ -1159,20 +1206,50 @@ Data: the float, half and bfloat16 cases MIOpen runs of the conv-dgrad
 test-plan bundles (`ConvolutionBwd`, `ConvolutionBwdPointwise`; no fused case
 executes), of the same problems posed as backward weights (x the shape of dx,
 dw the shape of w; calibration bundles not in the tree) together with the
-backward-weights bundles in the tree, at all four levels. gfx942 (MI325X and
-MI308X): 5 input seeds, 6 for the outputs above 4 M elements. gfx90a (MI250):
-4 input seeds, 3 for the outputs above 4 M elements. Each output was compared
-with the harness reference and with a float64 recomputation from the same
-inputs, over every element.
+backward-weights bundles in the tree, at all four levels, on three GPUs: an
+MI250 (gfx90a), an MI308X (gfx942) and an MI325X (gfx942). The MI250 ran 4
+input seeds, 3 for the outputs above 4 M elements; the MI308X 5, and 6 above
+4 M elements; the MI325X 1, and 3 above 4 M elements. 46,651 outputs are
+correct by the rules below: 18,373 on the MI250, 23,933 on the MI308X and 4,345
+on the MI325X. Each output was compared with the harness reference and with a
+float64 recomputation from the same inputs, over every element.
+
+The solver, the kernel and the CK split count of each output come from the
+MIOpen log of the run that produced the output. The previous calibration took
+the solver from a separate find run, whose timing-based choice is not always
+the one the run used, and that gave outputs of non-conforming kernels to
+conforming solvers. The cases this corrected:
+
+- `R073_2d_i28x28_n56c256k2_f1x1_fp32_cf` (float backward data, `K` = 2) ran
+  `GemmBwd1x1_stride1` on every seed of the MI250 and the MI308X and on two of
+  the MI325X's three, with a need of -2.8; on the third it ran
+  `ConvBinWinogradRxSf2x3g1`, which needs 6.5.
+- The bfloat16 NDHWC backward-weights case of #8029
+  (`8_16_16_16_16_bfp16_ndhwc_*`, `K` = 32,768) was `GemmWrw1x1_stride1` in the
+  find run, and its 4.92 set the old SDK value for bfloat16. It ran a single
+  GEMM on every seed of the MI308X and the CK kernel without a split on the
+  MI250, with a need below 0.
+- `L68_2d_i64x109_n2c64k64_f3x3_fp16_cf` (half backward weights, `K` = 13,952)
+  was `GemmWrwUniversal` in the find run, and its 5.64 set the old SDK value
+  for half. It ran the assembly implicit GEMM with a split-K fp16 kernel on the
+  MI308X and the MI325X (a need of 3.4 to 4.9) and the fp16 alternate
+  implementation of the assembly solver on the MI250 (17 to 20).
+
 Outputs above 4 M elements are analysed whole in both directions (backward
 weights up to `K` of 2.8 million), so their headroom is exact. The backward-data
-ones on gfx942, 6 seeds, at MIOpen's allowance:
+ones, at MIOpen's allowance:
 
-| Output | Outputs with a tensor above 4 M elements | `K` | Fail | Smallest headroom |
-|---|---|---|---|---|
-| half | 630 | 2 to 628,864 | 0 | 1.54 |
-| float | 348 | 2 to 628,864 | 0 | 1.54 |
-| bfloat16 | 336 | 3 to 628,864 | 0 | 3.31 |
+| GPU | Output | Outputs with a tensor above 4 M elements | `K` | Fail | Smallest headroom |
+|---|---|---|---|---|---|
+| MI250 | half | 315 | 2 to 628,864 | 0 | 1.50 |
+| MI250 | float | 174 | 2 to 628,864 | 0 | 2.36 |
+| MI250 | bfloat16 | 168 | 3 to 628,864 | 0 | 3.31 |
+| MI308X | half | 630 | 2 to 628,864 | 0 | 1.50 |
+| MI308X | float | 348 | 2 to 628,864 | 0 | 1.88 |
+| MI308X | bfloat16 | 336 | 3 to 628,864 | 0 | 3.31 |
+| MI325X | half | 315 | 2 to 628,864 | 0 | 2.34 |
+| MI325X | float | 174 | 2 to 628,864 | 0 | 1.88 |
+| MI325X | bfloat16 | 168 | 3 to 628,864 | 0 | 3.31 |
 
 Not in the data: the mixed-type class `F20` (MIOpen faults on it on gfx942:
 ALMIOPEN-3302).
@@ -1184,60 +1261,91 @@ rules:
    against the float64 result above a quarter of `sigma`, or a NaN or an
    infinity. That takes the mixed-layout class `F15` (ALMIOPEN-3298), the
    non-packed-stride classes `F16plane`, `F16chan` and `F16fast`
-   (ALMIOPEN-3300) and, on gfx90a, five bfloat16 NCHW 3x3 backward-weights
-   cases (`H3` to `H6`, `M9`; 0.28 to 0.49 `sigma`, ALMIOPEN-3564).
+   (ALMIOPEN-3300) and, on the MI250, one bfloat16 NCHW 3x3 backward-weights
+   case (`M9`: its multipass Winograd output is 0.28 to 0.32 `sigma` off,
+   ALMIOPEN-3564).
 2. The case is outside what the band describes: the class `F21`, values that
    underflow or overflow (`F21tiny`, `F21large`), a zero `sigma` (`F21zero`) or
    two constant operands (`F21const`, which takes the per-op default).
 3. A ticketed MIOpen accuracy defect below that rule (ALMIOPEN-3564, gfx90a):
-   13 float32 backward-weights cases (the multipass Winograd backward-weights
-   solver and 4 assembly implicit-GEMM shapes), which err by about 3e-5 to
-   1.9e-4 relative (at most 2e-4 `sigma`), and two bfloat16 assembly
-   backward-weights cases (`H13`, `S2`) at 0.23 and 0.25 `sigma` on one seed.
+   13 float32 backward-weights cases, 12 of which ran the multipass Winograd
+   backward-weights solver on some seed, where it errs by 2e-5 to 1.9e-4
+   `sigma`, and two bfloat16 assembly backward-weights cases (`H13`, `S2`) that
+   erred by 0.23 and 0.25 `sigma` on one seed of the previous calibration and by
+   0.009 at most on the four seeds of this one.
+
+The bfloat16 NCHW 3x3 assembly cases `H3` to `H6`, which erred by 0.28 to 0.49
+`sigma` on some seeds of the previous calibration, are correct on every seed
+here (0.008 `sigma` at most) and are in the data: that defect comes and goes.
 
 An allowance prices arithmetic MIOpen chose and documents, the same on every
 shape a kernel runs (Winograd's transforms, split-K partial results in the
 output type, the fp16 alternate implementation); an error that is not of that
 kind is a defect, with a ticket and not an allowance. The float cases of rule 3
-are of the second kind: the assembly implicit-GEMM solver errs on those 4
-shapes and is at float roundoff on the 276 other backward-weights shapes it runs
-on gfx90a (a need of at most -2.0), the multipass Winograd solver errs on every
-shape it runs, and covering them would take a float backward-weights `lambda`
-of 680 or more on every MIOpen output, against 15.
+are of the second kind: the multipass Winograd solver errs on every shape it
+runs (40 outputs of 12 cases, each 2e-5 `sigma` or more), and covering them
+would take a float backward-weights `lambda` of 678 or more, at a headroom of
+1, on every MIOpen output, against 15. The assembly implicit-GEMM solver is at
+float roundoff on its outputs of these shapes (10 outputs, 3.2e-6 `sigma` at
+most): the previous calibration counted 4 of the shapes as assembly defects,
+and the logs of the runs give their erring outputs to the multipass solver.
 
-Left out, counted as cases under the first rule that takes each (outputs are
-cases times seeds): 524 cases (2,620 outputs) on gfx942, 168 by rule 1 and 356
-by rule 2; 525 cases (2,097 outputs) on gfx90a, 154 by rule 1, 356 by rule 2
-and 15 by rule 3. These cases come from the conv-dgrad test-plan bundles and
-the backward-weights bundles derived from them for the calibration; neither set
-is in this tree, so no skip goes with this change.
+Left out, counted as cases, each under one rule (the class `F21` under rule 2
+whatever its outputs do, the rest under the first rule that takes it). An
+output is one case on one seed:
 
-| Arch | Direction | Output | Correct outputs | Fail the per-op default | Fail MIOpen's allowance | Smallest headroom (MIOpen's) | Conforming outputs | Fail the SDK defaults | Smallest headroom (SDK, conforming) |
+| GPU | Cases run | Left out: cases (outputs) | Rule 1 | Rule 2 | Rule 3 |
+|---|---|---|---|---|---|
+| MI250 | 5,227 | 525 (2,097) | 154 (615) | 356 (1,424) | 15 (58) |
+| MI308X | 5,227 | 528 (2,640) | 172 (860) | 356 (1,780) | 0 |
+| MI325X | 3,585 | 116 (116) | 44 (44) | 72 (72) | 0 |
+
+Rule 2 takes 94 `F21tiny`, 92 `F21zero`, 86 `F21large` and 84 `F21const` cases
+on the MI250 and the MI308X, and 18 of each on the MI325X. These cases come from
+the conv-dgrad test-plan bundles and the backward-weights bundles derived from
+them for the calibration; neither set is in this tree, so no skip goes with
+this change.
+
+| GPU | Direction | Output | Correct outputs | Fail the per-op default | Fail MIOpen's allowance | Smallest headroom (MIOpen's) | Conforming outputs | Fail the SDK defaults | Smallest headroom (SDK, conforming) |
 |---|---|---|---|---|---|---|---|---|---|
-| gfx942 | backward data | float | 3,758 | 1,004 | 0 | 1.54 | 2,944 | 0 | 1.55 |
-| gfx942 | backward data | half | 4,265 | 244 | 0 | 1.54 | 2,213 | 0 | 1.61 |
-| gfx942 | backward data | bfloat16 | 3,566 | 278 | 0 | 1.56 | 3,033 | 0 | 1.78 |
-| gfx942 | backward weights | float | 4,008 | 447 | 0 | 1.55 | 3,659 | 0 | 1.64 |
-| gfx942 | backward weights | half | 4,525 | 155 | 0 | 1.55 | 1,177 | 0 | 1.55 |
-| gfx942 | backward weights | bfloat16 | 3,831 | 425 | 0 | 1.55 | 2,409 | 0 | 1.60 |
-| gfx90a | backward data | float | 2,930 | 756 | 0 | 1.52 | 2,430 | 0 | 2.16 |
-| gfx90a | backward data | half | 3,239 | 1,343 | 0 | 1.50 | 1,344 | 16 | 0.54 |
-| gfx90a | backward data | bfloat16 | 2,776 | 202 | 0 | 3.22 | 2,686 | 0 | 2.28 |
-| gfx90a | backward weights | float | 3,052 | 237 | 0 | 1.55 | 2,773 | 0 | 2.08 |
-| gfx90a | backward weights | half | 3,431 | 515 | 0 | 1.51 | 801 | 8 | 0.78 |
-| gfx90a | backward weights | bfloat16 | 2,945 | 3 | 0 | 3.08 | 2,489 | 0 | 4.02 |
+| MI250 | backward data | float | 2,922 | 754 | 0 | 1.52 | 2,414 | 0 | 1.77 |
+| MI250 | backward data | half | 3,239 | 1,334 | 0 | 1.50 | 1,332 | 2 | 0.81 |
+| MI250 | backward data | bfloat16 | 2,768 | 199 | 0 | 3.22 | 2,396 | 0 | 1.89 |
+| MI250 | backward weights | float | 3,052 | 236 | 0 | 1.55 | 2,777 | 0 | 2.02 |
+| MI250 | backward weights | half | 3,431 | 515 | 0 | 1.51 | 795 | 0 | 2.01 |
+| MI250 | backward weights | bfloat16 | 2,961 | 3 | 0 | 3.31 | 2,471 | 0 | 1.59 |
+| MI308X | backward data | float | 3,768 | 1,005 | 0 | 1.88 | 3,201 | 0 | 1.51 |
+| MI308X | backward data | half | 4,260 | 237 | 0 | 1.50 | 2,096 | 0 | 1.77 |
+| MI308X | backward data | bfloat16 | 3,571 | 288 | 0 | 2.06 | 2,915 | 0 | 1.74 |
+| MI308X | backward weights | float | 4,008 | 443 | 0 | 1.55 | 3,833 | 0 | 1.85 |
+| MI308X | backward weights | half | 4,505 | 194 | 0 | 1.55 | 999 | 0 | 1.57 |
+| MI308X | backward weights | bfloat16 | 3,821 | 500 | 0 | 1.53 | 2,264 | 0 | 1.59 |
+| MI325X | backward data | float | 660 | 163 | 0 | 1.88 | 554 | 0 | 1.71 |
+| MI325X | backward data | half | 854 | 56 | 0 | 2.07 | 430 | 0 | 1.86 |
+| MI325X | backward data | bfloat16 | 616 | 72 | 0 | 2.00 | 475 | 0 | 2.00 |
+| MI325X | backward weights | float | 689 | 120 | 0 | 1.55 | 664 | 0 | 2.01 |
+| MI325X | backward weights | half | 882 | 105 | 0 | 1.50 | 190 | 0 | 1.36 |
+| MI325X | backward weights | bfloat16 | 644 | 75 | 0 | 1.53 | 395 | 0 | 1.59 |
 
 "Conforming" outputs are those of solvers that sum the `K` products in float
 and round once, from the MIOpen log's solver of each output; Winograd, the
-split-K kernels that add partial results in the output type, the gfx90a fp16
-alternate implementation and outputs with no attributed solver are not counted
-(see "Which backward solvers need lambda"). The SDK defaults fail none of them
-except 24 gfx90a rows, 16 of half backward data and 8 of half backward weights,
-all attributed to the naive solvers, with errors at bfloat16 level. That is the
-error of the alternate implementation, not of a naive kernel: the solver log
-comes from a separate find run whose choice of kernel is timing-based, and the
-runs that produced these outputs used the alternate-implementation kernels, so
-the attribution of these rows is the uncertain part.
+split-K kernels that add partial results in the output type, the GEMM solvers
+that add per-sample or per-column results in the output type, and the gfx90a
+fp16 alternate implementation are not counted (see "Which backward solvers need
+lambda"). The SDK defaults, which are 0 for half and bfloat16 and 0 or 1 for
+float, fail none of them except 2 MI250 outputs of half backward data,
+`L6_3d_i32x32x32_n2c32k32_f3x3x3_fp16_cf` (`K` = 864, headroom 0.995) and
+`L16b_3d_i32x32x32_n2c32k32_f3x1x1_fp16_cl` (`K` = 96, 0.81), both on seed
+`base` and both `ConvHipImplicitGemm3DGroupBwdXdlops`. The failing element is
+near zero (`|ref|` of 5.4e-4 and 4.3e-3) and its error, 8.0e-5 and 8.8e-5, is
+1.3 and 1.4 times the smallest normal half, which the band's `minNormal` term
+covers once; the `lambda` needed to pass them is 4e-5 and 0.005 `eps * sigma`.
+CK and assembly xdlops kernels leave the same excess on MI250 forward outputs
+(see "Which half solvers need lambda"). No conforming output of the MI308X or
+the MI325X fails, and the smallest headroom of a conforming output there is
+1.36, half backward weights on the MI325X (`GemmWrw1x1_stride1`, `K` = 73,728).
+Of the 16,450 correct outputs the table does not count as conforming, 11,135
+fail the SDK defaults; of the 30,201 it counts, 2 do.
 
 Headroom here is exact for every analysed output: the smallest factor by which
 the whole band `atol + rtol * |ref_i|` could shrink, over every element of the
@@ -1249,47 +1357,118 @@ fails grows with its element count.
 
 `lambda` needed, in units of `eps * rms`, is the error left after `2 * eps *
 |ref|` and the summation term, over `eps * rms`, over every element, from
-the MIOpen log's solver of each output (the calibration set above; outputs with
-no attributed solver are in the allowance fit and not in the SDK's). The largest
-need per class of solver and the allowances:
+the MIOpen log's solver of each output (the calibration set above; the log is
+that of the run that produced the output, and `rms` is `sigma` for zero-mean
+fills). The largest need per class of solver at a headroom of 1, MI250 /
+MI308X / MI325X, and the allowances:
 
-| Direction, output | Not conforming: largest need, gfx942 / gfx90a | Conforming: largest need, gfx942 / gfx90a | SDK | MIOpen |
+| Direction, output | Not conforming: largest need, MI250 / MI308X / MI325X | Conforming: largest need, MI250 / MI308X / MI325X | SDK | MIOpen |
 |---|---|---|---|---|
-| backward data, half | Winograd (`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3`, `Sf2x3g1`, `Sf3x2`) 8.34 / none; CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) 3.05 / 12.01; assembly split-K fp16 2.81 / none; fp16 alternate implementation (`GemmBwdRest`, `GemmBwd1x1_stride1`, `GemmBwd1x1_stride2`, `ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`) none / 27.87 | 3.68 (assembly implicit GEMM, `K` = 128) / 15.98 (naive direct, with the attribution caveat above) | 6 | 13 (gfx90a 46) |
-| backward data, bfloat16 | CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) 2.33 / none | 1.65 (assembly implicit GEMM, `K` = 2,304) / 1.25 (`GemmBwdRest`) | 3 | 6 |
-| backward weights, half | assembly split-K fp16 (`ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC`) 43.6 at `K` = 1.6 million (36.6 at 2.8 million, split not logged) / none; fp16 alternate implementation (the assembly solver again, `GemmWrw1x1_stride1`, `GemmWrwUniversal`) none / 38.1 at 1.6 million; CK split-K (`ConvHipImplicitGemm3DGroupWrwXdlops`) 14.0 / 17.2; Winograd 9.48 / none | 5.64 (`GemmWrwUniversal`, `K` = 13,952) / 16.15 (naive direct, with the attribution caveat above) | 11 | 13 + 2.5 `K^(1/4)` (gfx90a 35 + 2 `K^(1/4)`) |
-| backward weights, bfloat16 | CK split-K (`ConvHipImplicitGemm3DGroupWrwXdlops`, `ConvHipImplicitGemmGroupWrwXdlops`) 14.1 at `K` = 524,288 / none | 4.92 (`GemmWrw1x1_stride1`, `K` = 32,768) / 1.08 | 9 | 1 + 2 `K^(1/4)` |
-| backward data, float | Winograd (`ConvBinWinogradRxSf2x3g1`, `Sf3x2`) at `K` = 2 to 12: 6.52 / 5.86 | 7.14 (`GemmBwd1x1_stride1`, `K` = 2) / none needed | 13 | 15 (gfx90a 18) |
-| backward weights, float | Winograd (`ConvBinWinogradRxSf2x3`, `Sf2x3g1`) at `K` = 1 to 2: 8.76 / 8.76 | 1.28 (assembly implicit GEMM, `K` = 4) / none needed | 5 | 15 |
+| backward data, half | Winograd (`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3`, `Sf2x3g1`, `Sf3x2`) none / 9.87 / 7.02; CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) none / 2.55 / 2.01; assembly split-K fp16 (`ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`, kernel named in the log or not) none / 3.01 / 2.45; `GemmBwdRest` (column results added in half) none / 1.63 / 1.45; fp16 alternate implementation (`GemmBwdRest`, `GemmBwd1x1_stride1`, `GemmBwd1x1_stride2`, `ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`) 27.87 / none / none | 0.01 (`ConvHipImplicitGemm3DGroupBwdXdlops`, `K` = 96) / none / none | 0 | 15 (gfx90a 46) |
+| backward data, bfloat16 | CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) none / 1.85 / 2.01; `GemmBwdRest` (column results added in bfloat16) 1.25 / 1.59 / 1.16 | none / none / none | 0 | 6 |
+| backward weights, half | assembly split-K fp16 (`ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC`) none / 26.57 at `K` = 819,200 / 26.80 at `K` = 819,200, and, kernel not named in the log, none / 14.38 / 34.45 at `K` = 2.77 million; CK split-K (`ConvHipImplicitGemm3DGroupWrwXdlops`, `ConvHipImplicitGemmGroupWrwXdlops`) none / 14.12 at `K` = 32,768 / 13.91 at `K` = 524,288; per-sample GEMMs added in half (`GemmWrwUniversal`, `GemmWrw1x1_stride1` in NCHW, `N` > 1) none / 1.08 / 0.91; Winograd none / 9.48 / 8.54; fp16 alternate implementation (the assembly solver again, `GemmWrw1x1_stride1`, `GemmWrwUniversal`) 38.34 at `K` = 25,088 / none / none | none / none / none | 0 | 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) |
+| backward weights, bfloat16 | CK split-K (`ConvHipImplicitGemm3DGroupWrwXdlops`, `ConvHipImplicitGemmGroupWrwXdlops`) none / 13.69 at `K` = 32,768 / 13.66 at `K` = 65,536; per-sample GEMMs added in bfloat16 (`GemmWrw1x1_stride1` in NCHW, `N` > 1) 1.08 / 0.47 / 0.42; multipass Winograd (one output) 2.31 / none / none | none / none / none | 0 | 2 + 2 `K^(1/4)`, at most 24 |
+| backward data, float | Winograd (`ConvBinWinogradRxSf2x3g1`, `Sf2x3`, `Sf3x2`) at `K` = 2 to 9: 5.86 / 1.37 / 6.52 | -2.8 / -2.6 / -2.6 (`GemmBwd1x1_stride1`, `K` = 2 to 3) | 1 | 15 (gfx90a 18) |
+| backward weights, float | Winograd (`ConvBinWinogradRxSf2x3g1`) at `K` = 1: 8.76 / 8.76 / 8.76 | -2.0 / -2.0 / -2.0 (`GemmWrwUniversal`, `K` = 1) | 0 | 15 |
+
+"None" is a need of 0 or less (the CK split-K kernels run unsplit on the MI250).
+The conforming column is the largest need of the solvers that sum the `K`
+products in float and round once: at most 0.01 for half and bfloat16 in every
+direction, so the SDK's allowance for them is 0 (see "SDK defaults and an
+engine's allowance"), and negative for float, where the summation term alone
+passes at a headroom of 1. The float rows are in units of `eps * rms` as the
+others; at a headroom of 1.5 the SDK's float backward-data need is 0.70 (below).
 
 A value in the allowance columns is not 1.5 times the need: the headroom is
 that of the whole band, `rtol` included, at the element where it is smallest,
 so the case that sets an allowance need not be the one with the largest need.
-MIOpen's backward-data float values are set so: 15 on gfx942 by `R073` (`K` =
-2, a 1x1 filter; 14.5 at the headroom on a seed whose solver the log does not
-name; the log gives `GemmBwd1x1_stride1` on one seed and
-`ConvBinWinogradRxSf2x3g1` on another, with needs of 7.14 and 6.52) and 18 on
-gfx90a by `L16a` (`ConvBinWinogradRxSf3x2`, `K` = 384; 17.2 at the headroom),
-whose error fits inside the summation term at headroom 1 (a need of -2.1) and
-needs `lambda` only for the headroom.
+What sets each of MIOpen's values is the largest need at a headroom of 1.5,
+against the allowance at that `K`:
+
+| Value | Largest need at 1.5 | Set by |
+|---|---|---|
+| backward data, float, 15 | 11.3 | `R073_2d_i28x28_n56c256k2_f1x1_fp32_cf`, `ConvBinWinogradRxSf2x3g1`, `K` = 2, one MI325X seed |
+| backward data, float, gfx90a 18 | 17.2 | `L16a_2d_i56x56_n4c64k128_f1x3_fp32_cf`, `ConvBinWinogradRxSf3x2`, `K` = 384, whose error fits inside the summation term at headroom 1 (a need of -2.1) |
+| backward data, half, 15 | 15.05 | `R197_2d_i256x256_n16c64k2_f1x1_fp16_cf`, `ConvWinoRageRxS<2-3>`, `K` = 2, an MI308X seed |
+| backward data, half, gfx90a 46 | 45.9 | `R186_2d_i56x56_n128c128k128g32_f3x3_fp16_cf`, `GemmBwdRest` (fp16 alternate implementation), `K` = 36 |
+| backward data, bfloat16, 6 | 3.6 | `S30_2d_i16x16_n2c16k32_f7x7_bf16_cl`, CK split-K, `K` = 512, split 16 |
+| backward weights, float, 15 | 14.5 | `L13_2d_i56x56_n1c32k64_f56x56_fp32_cf`, `ConvBinWinogradRxSf2x3g1`, `K` = 1 |
+| backward weights, half, at most 54 | 53.8 | `R153_2d_i147x147_n128c32k64_f3x3_fp16_cf`, assembly kernel not named in the log, `K` = 2,765,952, an MI325X seed |
+| backward weights, half, gfx90a, at most 62 | 61.4 | `M2_2d_i56x56_n8c64k256_f1x1_fp16_cf`, fp16 alternate implementation (assembly solver), `K` = 25,088 |
+| backward weights, bfloat16, at most 24 | 23.4 | `L49_3d_i32x32x32_n2c64k128g4_f3x3x3_bf16_cl`, CK split-K, `K` = 65,536, split 128, an MI325X seed |
+
+The float values, 15 and 18, are not set by the same Winograd outputs on every
+GPU: on gfx942 the Winograd outputs of backward data need at most 11.3 at the
+headroom (`R073` on one MI325X seed, where the MI250 and MI308X ran the 1x1
+GEMM), so 15 keeps a headroom of 1.88 at the smallest. On gfx90a `L16a` runs
+Winograd, and its table is higher than gfx942's for that case alone; on the
+MI308X `L16a` runs the assembly implicit GEMM (a need of -39).
+
+Two GEMM solvers are not conforming by their code. `GemmBwdRest` writes the
+column results of the GEMM to a workspace in the io type and `Col2Im` adds the
+overlapping columns (`projects/miopen/src/solver/conv/gemm_bwd.cpp`): two
+roundings, where the float workspace is float. `GemmWrwUniversal` loops over
+the batch, one GEMM per sample into `dw` with `beta` = 1: for half the `N`
+partial results are added in half, and bfloat16 with `N` > 1 gets an fp32
+buffer and conforms (`projects/miopen/src/solver/conv/gemm_wrw.cpp`).
+`GemmWrw1x1_stride1` in NCHW loops `rocblas_gemm_ex` over the batch with `C` in
+the io type and `beta` = 1 (`projects/miopen/src/gemm_v2.cpp`); its NHWC path
+is a single GEMM and conforms. Their needs are small (up to 1.6 for backward
+data and 1.1 for backward weights), but they are not zero, so they are MIOpen's
+allowance and not the SDK's.
 
 The backward-weights half and bfloat16 need is not that of a half running
 sum, which grows as `sqrt(K)`. It comes from split-K kernels that add their
 partial results in the output type in a non-deterministic order: two
-identical runs differ in 62 to 73 % of the elements, the error's rms equals
-that of an io-type running sum over `G` = 8 to 128 partials (the split count
-the MIOpen log shows) and not over `K`. Longer reductions get more partials,
-so the need grows with `K`: its largest value per range of `K` rises about as
-`K^(1/4)`, from 9 below `K` = 4,096 to 22 near 8,192, 26 near 1 million and
-43 at 1.6 million, where one correct output of a single run, of 7,168
-elements, fell outside a flat `lambda` of 36. The same
-kernels on an fp32 workspace (the assembly solver for bfloat16, and for half
-when its split is not packed) need about 0. This is a kernel that does not
-honour the float compute type (ALMIOPEN-3380), and MIOpen's growing `lambda`
-is what the tolerance pays for it. Its size
-depends on the GPU: the split count follows the CU count, and the largest
-needs are from an MI325X. Beyond `K` of 2.8 million the growth is an
-extrapolation.
+identical runs differ in 62 to 73 % of the elements, and the error's rms equals
+that of an io-type running sum over the split count `G` (the number after the
+`+` of the CK kernel id in the MIOpen log) and not over `K`. The need follows
+`G`, which MIOpen caps at 128. The largest need of the CK split-K solvers by
+`G` for backward weights, in units of `eps * rms` at a headroom of 1 (outputs
+in brackets; "none" is 0 or less):
+
+| `G` | half: MI250 | MI308X | MI325X | largest / sqrt(`G`) | `K` of the MI308X and MI325X outputs |
+|---|---|---|---|---|---|
+| 1 | none (494) | none (133) | none (33) | - | 1 to 784 |
+| 2 | - | 1.11 (6) | - | 0.79 | 62 to 1,600 |
+| 4 | - | 2.05 (60) | 2.14 (9) | 1.07 | 16 to 4,096 |
+| 8 | - | 2.64 (162) | 2.22 (27) | 0.93 | 32 to 32,768 |
+| 16 | - | 3.76 (346) | 3.04 (61) | 0.94 | 128 to 50,176 |
+| 32 | - | 6.08 (260) | 4.43 (54) | 1.07 | 162 to 131,072 |
+| 64 | - | 8.76 (224) | 10.61 (32) | 1.33 | 3,136 to 401,408 |
+| 128 | - | 14.12 (369) | 13.91 (82) | 1.25 | 1,024 to 2,841,728 |
+
+| `G` | bfloat16: MI250 | MI308X | MI325X | largest / sqrt(`G`) | `K` of the MI308X and MI325X outputs |
+|---|---|---|---|---|---|
+| 1 | none (450) | none (92) | none (19) | - | 1 to 1,024 |
+| 2 | - | 1.20 (5) | 1.12 (1) | 0.85 | 1,568 |
+| 4 | - | 1.69 (46) | 1.73 (7) | 0.86 | 2 to 2,048 |
+| 8 | - | 2.91 (319) | 1.85 (53) | 1.03 | 64 to 6,400 |
+| 16 | - | 3.73 (351) | 2.87 (57) | 0.93 | 128 to 21,296 |
+| 32 | - | 6.49 (223) | 6.86 (35) | 1.21 | 162 to 25,600 |
+| 64 | - | 7.01 (201) | 8.92 (29) | 1.11 | 2,048 to 71,874 |
+| 128 | - | 13.69 (287) | 13.66 (42) | 1.21 | 1,024 to 524,288 |
+
+The need grows about as `sqrt(G)` (0.8 to 1.3 times it at every `G`), and the
+MI308X and the MI325X agree at each `G`; the MI250's CK kernels do not split.
+At a fixed `G` it is flat in `K` above 4,096: at `G` = 128 the largest need is
+14.12 for half and 13.69 for bfloat16 up to `K` = 65,536, and 13.91 and 13.52
+above (at `G` = 64: 10.61 and 8.46 for half, 8.92 and 5.68 for bfloat16). It
+rises with `K` only as far as the split count does, which is what the `K^(1/4)`
+term of MIOpen's allowance follows; it has no reason to rise past `G` = 128.
+The assembly fp16 split-K kernel adds partial results in half too, but its split
+count is not in the log, so it is not in the tables: its largest needs are
+26.6 on the MI308X and 26.8 on the MI325X (`K` = 819,200) and, from kernels
+whose name the log does not give, 34.5 on the MI325X (`K` = 2.77 million). The
+same kernels on an fp32 workspace (the assembly solver for bfloat16, and for
+half when its split is not packed) need about 0. This is a kernel that does not
+honour the float compute type (ALMIOPEN-3380), and MIOpen's allowance is what
+the tolerance pays for it, with a ceiling, `lambda_max`: 54 for half, 24 for
+bfloat16 and, on gfx90a, 62 for half. Each is the largest need at a headroom of
+1.5 (53.8, 23.4 and 61.4, above), and with 54 and 24 `eps * rms` the `atol` is
+0.053 and 0.19 `sigma`. Without a ceiling the bfloat16 allowance, 2 + 2
+`K^(1/4)`, would pass a quarter of `sigma`, the calibration's rule for a wrong
+output, from `K` of about 51,000 on; 24 keeps it below.
 
 On gfx90a the half kernels have a second class. MIOpen's backward fp16
 alternate implementation, which the GEMM and xdlops implicit-GEMM solvers use
@@ -1300,19 +1479,20 @@ fp16 denormal flush. Its error is about 6 bfloat16 roundoffs (2^-8) of `sigma`,
 where the CK, naive and depthwise solvers, which stay at half precision, leave
 about 0.4. It is not an io-type sum either, so it is MIOpen's allowance and
 not the SDK's: the gfx90a tables of backward-data half (46) and
-backward-weights half (35 + 2 `K^(1/4)`).
+backward-weights half (37 + 2 `K^(1/4)`, at most 62).
 
 The float `lambda` covers what the summation term leaves at the shortest
 reductions, where 2 or 3 products of a correct output differ from the reference
 by up to 10 `sqrt(K) * u32 * sigma`. Winograd is the class MIOpen's allowance
 (15; 18 for backward data on gfx90a) is for: a Winograd solver does not sum the
-`K` products. The SDK's covers the conforming solvers: their largest need is
-the 1x1 GEMM's at `K` = 2 on gfx942 for backward data (7.1; the SDK's is 13) and
-the assembly implicit GEMM's for backward weights (1.3; the SDK's is 5). The
-other conforming families need a negative `lambda` at `c` = 4. Covering
-Winograd with `c` alone would take `c` of about 12
-(backward data) and 22 (backward weights), three to five times wider at large
-`K`.
+`K` products. The SDK's covers the conforming solvers, whose needs are negative
+at a headroom of 1 (above). At 1.5, the headroom the SDK's float values keep,
+backward weights needs none and backward data 0.70 `eps * sigma`
+(`R077_2d_i80x80_n2c128k512_f1x1_fp32_cf`, `GemmBwd1x1_stride1`, `K` = 512, one
+MI308X seed; -1.3 on the MI325X and -1.5 on the MI250 at their largest): the
+SDK's `lambda` is 1 for backward data and 0 for backward weights. Covering
+Winograd with `c` alone would take `c` of about 13 (backward data) and 19
+(backward weights), three to five times wider at large `K`.
 
 ### Backward summation coefficient against the theory and float64
 
@@ -1342,7 +1522,12 @@ and against the float64 result:
 (One seed, every element; the reference itself needs up to 1.90 against
 float64.) As for forward, the exact oracle lowers the need by at most about
 0.5 for the non-Winograd families and not at all for Winograd, whose error is
-its own: `c` stays 4.
+its own: `c` stays 4. These are the data of the earlier calibration, one seed
+and the solver families of a find run; on the same-run data of "Calibration:
+backward data and backward weights" (every seed, K above 64) the largest `c`
+needed against the reference is 2.69 for backward data (rocBLAS GEMM; Winograd
+3.79) and 2.16 for backward weights (assembly implicit GEMM; Winograd 1.84),
+and the reading is the same.
 
 Two operands with a nonzero mean (uniform on `[0, a]`: the class `F21large`,
 the only such class in the data of the earlier gfx942 fit, now excluded) are
@@ -1361,68 +1546,79 @@ band is the same, and for fills with a nonzero mean on both operands it is wider
 
 The worst-case bound (`calculateConvDgradTolerance<T, T, float>()` and
 `calculateConvWrwTolerance<T, T, float>()`, as `atol` and `rtol`, with the
-true input maxima) fails 149 correct outputs of 34 cases, all at `K` = 1 to 16,
+true input maxima) fails 177 correct outputs of 33 cases, all at `K` = 1 to 16,
 and no bfloat16 output (outputs, with cases in brackets):
 
-| Arch | Backward data, half | Backward weights, half | Backward weights, float |
+| GPU | Backward data, half | Backward weights, half | Backward weights, float |
 |---|---|---|---|
-| gfx942 | 14 (4) | 17 (4) | 12 (2) |
-| gfx90a | 63 (19) | 37 (12) | 6 (2) |
+| MI250 | 61 (18) | 37 (12) | 6 (2) |
+| MI308X | 28 (5) | 17 (4) | 12 (2) |
+| MI325X | 2 (2) | 8 (4) | 6 (2) |
 
-There are two causes. On gfx942, and for float on gfx90a, every one runs a
-Winograd solver (`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3g1`,
-`ConvBinWinogradRxSf2x3`): backward data `L37`, `L77`, `R124` and `R125`,
-backward weights `S13` and `S14` (a 16x16 and an 18x18 filter over a 16x16
-image) and, half and float, `L13` and `L14` (a 56x56 or 58x58 filter over a
-56x56 image, `K` = 1). Winograd does not sum the `K` products; with half
-transform intermediates its error is about 0.7 `eps * sigma` rms whatever `K`
-is, against a bound of 2 to 3 `eps`. On gfx90a the other 100 half outputs come
-from the kernels of MIOpen's fp16 alternate implementation, whose operands are
-rounded to bfloat16 (`GemmBwd1x1_stride1` and the assembly implicit-GEMM
-backward-data and backward-weights solvers; 2 are attributed to the naive
-solver, see "Which backward solvers need lambda" for that attribution).
+There are two causes. On the MI308X and the MI325X, and for float on the MI250,
+every one runs a Winograd solver (`ConvWinoRageRxS<2-3>`,
+`ConvBinWinogradRxSf2x3g1`, `ConvBinWinogradRxSf2x3`): backward data `L37`,
+`L77`, `R124`, `R125`, `R195` and `R197`, backward weights `S13` and `S14` (a
+16x16 and an 18x18 filter over a 16x16 image) and, half and float, `L13` and
+`L14` (a 56x56 or 58x58 filter over a 56x56 image, `K` = 1). Winograd does not
+sum the `K` products; with half transform intermediates its error is about 0.7
+`eps * sigma` rms whatever `K` is, against a bound of 2 to 3 `eps`. On the MI250
+the other 98 half outputs come from the kernels of MIOpen's fp16 alternate
+implementation, whose operands are rounded to bfloat16 (`GemmBwd1x1_stride1`, 46
+outputs, and the assembly implicit-GEMM backward-data, 15, and backward-weights,
+37, solvers). The counts are of the same-run data of the calibration table
+above, with the solver of each output from its own run's log.
 
 Detection, measured by injecting each bug into the exact result and grading
-it against the real reference (gfx942, the fit seeds; the fraction of mutated
-outputs that fail). gfx90a is within 4 points of every cell. Where the per-op
-default is narrower (half and bfloat16 backward data) it catches more io-type
-accumulators, at the price of failing correct outputs (table above):
+it against the real reference (MI308X, seeds `base`, `s1` and `s2` of the
+test-plan cases, every correct output, at the constants of this document; the
+fraction of mutated outputs that fail). The MI250 is within 1 point of every
+cell. The per-op default is narrower than MIOpen's allowance for half and
+bfloat16 backward data and catches more io-type accumulators, at the price of
+failing correct outputs (table above); the SDK defaults, 0 for half and
+bfloat16, are narrower still, and fail the correct outputs of the kernels that
+are not conforming (above):
 
 | Direction, output | Injected bug | per-op default | MIOpen's allowance | SDK defaults |
 |---|---|---|---|---|
 | backward data, float | one filter tap / one output channel missing | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
 | backward data, float | inputs rounded to tf32 / to bfloat16 | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
-| backward data, float | one element off by 4 ULP / output truncated | 27 % / 27 % | 0 % / 0 % | 0 % / 0 % |
+| backward data, float | one element off by 4 ULP / output truncated | 26 % / 26 % | 0 % / 0 % | 0 % / 0 % |
 | backward data, half | one filter tap / one output channel missing | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
-| backward data, half | accumulator in the io type | 24 % | 3 % | 17 % |
-| backward data, half | one element off by 4 ULP / output truncated | 0 % / 0 % | 0 % / 0 % | 28 % / 0 % |
-| backward data, bfloat16 | one filter tap / one output channel missing | 100 % / 100 % | 100 % / 99 % | 100 % / 99 % |
-| backward data, bfloat16 | accumulator in the io type | 68 % | 16 % | 35 % |
-| backward data, bfloat16 | one element off by 4 ULP / output truncated | 54 % / 0 % | 25 % / 0 % | 55 % / 0 % |
+| backward data, half | accumulator in the io type | 24 % | 1 % | 100 % |
+| backward data, half | one element off by 4 ULP / output truncated | 0 % / 0 % | 0 % / 0 % | 99 % / 0 % |
+| backward data, bfloat16 | one filter tap / one output channel missing | 100 % / 100 % | 100 % / 99 % | 100 % / 100 % |
+| backward data, bfloat16 | accumulator in the io type | 67 % | 15 % | 100 % |
+| backward data, bfloat16 | one element off by 4 ULP / output truncated | 53 % / 0 % | 25 % / 0 % | 100 % / 0 % |
 | backward weights, float | one batch sample / one dy row missing | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
 | backward weights, float | inputs rounded to tf32 / to bfloat16 | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
-| backward weights, float | one element off by 4 ULP / output truncated | 10 % / 10 % | 0 % / 0 % | 0 % / 0 % |
+| backward weights, float | one element off by 4 ULP / output truncated | 7 % / 7 % | 0 % / 0 % | 0 % / 0 % |
 | backward weights, half | one batch sample / one dy row missing | 100 % / 99 % | 100 % / 100 % | 100 % / 100 % |
-| backward weights, half | accumulator in the io type | 1 % | 0 % | 0 % |
-| backward weights, half | one element off by 4 ULP / output truncated | 0 % / 0 % | 0 % / 0 % | 0 % / 0 % |
-| backward weights, bfloat16 | one batch sample / one dy row missing | 100 % / 99 % | 100 % / 94 % | 100 % / 99 % |
-| backward weights, bfloat16 | accumulator in the io type | 48 % | 0 % | 1 % |
-| backward weights, bfloat16 | one element off by 4 ULP / output truncated | 0 % / 0 % | 2 % / 0 % | 1 % / 0 % |
+| backward weights, half | accumulator in the io type | 0 % | 0 % | 100 % |
+| backward weights, half | one element off by 4 ULP / output truncated | 0 % / 0 % | 0 % / 0 % | 100 % / 0 % |
+| backward weights, bfloat16 | one batch sample / one dy row missing | 100 % / 99 % | 100 % / 95 % | 100 % / 100 % |
+| backward weights, bfloat16 | accumulator in the io type | 47 % | 0 % | 100 % |
+| backward weights, bfloat16 | one element off by 4 ULP / output truncated | 0 % / 0 % | 1 % / 0 % | 100 % / 0 % |
 
 An accumulator in the io type is what the allowance of half and of bfloat16
 backward weights allows for, so it is not detected there: that is the cost of
-the split-K kernels of ALMIOPEN-3380, and the SDK's defaults do not detect it
-either. With a bfloat16 backward-weights `lambda` of about 13 at `K` = 1,152
-(MIOpen's 1 + 2 `K^(1/4)`; the SDK's is 9), one missing product of a 1,152-product
-sum is not detected either; a missing batch sample or row of `dy` still is.
+the split-K kernels of ALMIOPEN-3380. The SDK's defaults, which allow nothing
+for it, detect it, and for a kernel that accumulates in the io type they fail
+correct output. With a bfloat16 backward-weights `lambda` of about 14 at `K` =
+1,152 (MIOpen's 2 + 2 `K^(1/4)`), one missing product of a 1,152-product sum is
+not detected either; a missing batch sample or row of `dy` still is.
 
 ### Harness runs, backward
 
-The bundle harness with the MIOpen engine at the constants of this document (the
-SDK's defaults and MIOpen's file), every level, the conv-dgrad test-plan bundles
-and the backward-weights bundles derived from them together with every conv
-bundle in the tree, two input seeds (the bundles' own and one not used in the
-calibration), the classes `X3` and `F20` left out:
+The bundle harness with the MIOpen engine at MIOpen's allowances before
+`lambda_max` (backward-weights half 13 + 2.5 `K^(1/4)`, gfx90a 35 + 2
+`K^(1/4)`, bfloat16 1 + 2 `K^(1/4)`, backward-data half 13; MIOpen sets every
+backward table, so the SDK's defaults graded none of its outputs), every level,
+the conv-dgrad test-plan bundles and the backward-weights bundles derived from
+them together with every conv bundle in the tree, two input seeds (the bundles'
+own and one not used in the calibration), the classes `X3` and `F20` left out.
+It has not been repeated at the current allowances; the calibration table above
+grades the same-run outputs at them, with no failure. The run:
 
 | GPU | Direction | Cases run (2 seeds) | Passed | Failed |
 |---|---|---|---|---|
@@ -1438,10 +1634,11 @@ both seeds: the classes `F15`, `F16plane`, `F16chan` and `F16fast` (values of
 backward-weights cases of the multipass Winograd and asm igemm solvers and
 bfloat16 backward-weights outputs of the asm igemm solver on NCHW 3x3 shapes
 that are off by 0.7 to 27 on outputs of 2 to 53 (see "Calibration: backward
-data and backward weights"). No correct output fails. The forward outputs in the same runs were
-graded with the entries MIOpen's file then held for float forward; the failures there are graphs
-the engine does not execute. Those entries are removed: at the head, without them, the MIOpen
-conv bundle tiers pass on gfx942 and gfx90a with no failure (counts in the conv-fwd test plan,
+data and backward weights"). No correct output fails. The forward outputs in the
+same runs were graded with the entries MIOpen's file then held for float
+forward; the failures there are graphs the engine does not execute. Those
+entries are removed: at the head, without them, the MIOpen conv bundle tiers
+pass on gfx942 and gfx90a with no failure (counts in the conv-fwd test plan,
 [Measured run](test-plans/convolution-fwd.md#45-measured-run)).
 
 ### When an engine needs more
