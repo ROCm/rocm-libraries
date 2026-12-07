@@ -37,6 +37,7 @@ from builders.common.convolution_forward import (
     KERNEL_FAMILY_DIRECT_DEPTHWISE,
     Gfx950ConvFwdAotSpec,
     Gfx950ConvFwdSpec,
+    _AotServesQuery,
     aot_direct_fields_from_knobs,
     aot_direct_instance_fields,
     build_gfx950_conv_fwd_aot,
@@ -748,15 +749,21 @@ def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
     judges every instance against that request, so an instance whose request read
     any other field would be judged against another instance's request."""
     specs = [_spec(job.identity) for job in forward_sweep(dtype)]
-    specs += [_direct_spec(job.identity) for d, job in direct_jobs if d == dtype]
+    specs += [
+        _direct_spec(job.identity)
+        for job_dtype, job in direct_jobs
+        if job_dtype == dtype
+    ]
     assert specs
     for values in _SELECTION_GRID:
         problem = _selection_problem(values, dtype)
+        scan = _AotServesQuery(problem)
         per_flavor: dict[str, ConvGroupedRequest] = {}
         for spec in specs:
             request = spec.request(problem)
             first = per_flavor.setdefault(spec.identity().llvm_flavor, request)
             assert request == first, (values, spec.instance_id)
+            assert scan.request(spec) == request, (values, spec.instance_id)
 
 
 def test_a_problem_outside_the_contract_is_served_by_no_instance(sweep_jobs):
