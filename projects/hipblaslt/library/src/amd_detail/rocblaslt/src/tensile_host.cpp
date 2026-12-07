@@ -83,10 +83,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstring>
 #include <chrono>
 #include <complex>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <iomanip>
@@ -100,6 +100,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
 #include <cstdlib>
@@ -4327,18 +4328,51 @@ void initTensileGemmData(rocblaslt_handle       handle,
 
 namespace
 {
-    // One spare per (data type, compute type), per thread: what the last destroyed descriptor of that
-    // kind owned, next to a pristine copy to restore it from.
+    TensileDataGemm makeDefaultDescData(hipDataType dataType, rocblaslt_compute_type typeCompute)
+    {
+        return {.problem = CreateTensileProblem(HIPBLAS_OP_N,
+                                                HIPBLAS_OP_N,
+                                                dataType,
+                                                dataType,
+                                                dataType,
+                                                dataType,
+                                                typeCompute,
+                                                1.0f,
+                                                1.0f,
+                                                false,
+                                                0)};
+    }
+
     struct DescDataSlot
     {
-        TensileDataGemm                  pristine;
+        DescDataSlot(hipDataType dataType, rocblaslt_compute_type typeCompute)
+            : pristine(makeDefaultDescData(dataType, typeCompute))
+        {
+        }
+
+        const TensileDataGemm            pristine;
         std::shared_ptr<TensileDataGemm> spare;
     };
 
-    std::unordered_map<int, DescDataSlot>& descDataSlots()
+    thread_local bool descDataSlotsDestroyed = false;
+
+    struct DescDataSlots
     {
-        thread_local std::unordered_map<int, DescDataSlot> slots;
-        return slots;
+        std::unordered_map<int, DescDataSlot> entries;
+
+        ~DescDataSlots()
+        {
+            descDataSlotsDestroyed = true;
+        }
+    };
+
+    DescDataSlots* descDataSlots()
+    {
+        // A caller's thread-local destructor can use descriptors after the slots are destroyed.
+        if(descDataSlotsDestroyed)
+            return nullptr;
+        thread_local DescDataSlots slots;
+        return &slots;
     }
 }
 
@@ -4346,42 +4380,38 @@ int acquireTensileGemmData(hipDataType            dataType,
                            rocblaslt_compute_type typeCompute,
                            std::shared_ptr<void>& gemmData)
 {
-    const int key   = (static_cast<int>(dataType) << 16) | static_cast<int>(typeCompute);
-    auto&     slots = descDataSlots();
-    auto      it    = slots.find(key);
-    if(it == slots.end())
+    auto slots = descDataSlots();
+    if(!slots)
     {
-        it = slots.emplace(key, DescDataSlot{}).first;
-        it->second.pristine.problem = CreateTensileProblem(HIPBLAS_OP_N,
-                                                           HIPBLAS_OP_N,
-                                                           dataType,
-                                                           dataType,
-                                                           dataType,
-                                                           dataType,
-                                                           typeCompute,
-                                                           1.0f,
-                                                           1.0f,
-                                                           false,
-                                                           0);
+        gemmData = std::make_shared<TensileDataGemm>(makeDefaultDescData(dataType, typeCompute));
+        return -1;
     }
-    auto& slot = it->second;
-    // Assigning the whole object puts every member back to what a new descriptor has, so nothing the
-    // previous owner set can survive; a recycled object keeps its heap blocks, which is the saving.
-    auto data = slot.spare ? std::move(slot.spare) : std::make_shared<TensileDataGemm>();
-    slot.spare.reset();
-    *data    = slot.pristine;
-    gemmData = std::static_pointer_cast<void>(data);
+
+    const int key  = (static_cast<int>(dataType) << 16) | static_cast<int>(typeCompute);
+    auto&     slot = slots->entries.try_emplace(key, dataType, typeCompute).first->second;
+    if(auto data = std::move(slot.spare))
+    {
+        // Assignment resets every field and lets the vectors reuse their allocations.
+        *data    = slot.pristine;
+        gemmData = std::move(data);
+    }
+    else
+    {
+        gemmData = std::make_shared<TensileDataGemm>(slot.pristine);
+    }
     return key;
 }
 
 void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData)
 {
     if(gemmData.use_count() != 1)
-        return; // still shared: let the last owner free it
-    auto it = descDataSlots().find(poolKey);
-    if(it != descDataSlots().end() && !it->second.spare)
-        it->second.spare = std::static_pointer_cast<TensileDataGemm>(gemmData);
-    gemmData.reset();
+        return;
+    auto slots = descDataSlots();
+    if(!slots)
+        return;
+    auto it = slots->entries.find(poolKey);
+    if(it != slots->entries.end() && !it->second.spare)
+        it->second.spare = std::static_pointer_cast<TensileDataGemm>(std::move(gemmData));
 }
 
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob)

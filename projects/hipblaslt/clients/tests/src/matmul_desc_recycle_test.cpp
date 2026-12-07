@@ -1,11 +1,6 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-// hipblasLtMatmulDescCreate hands a new descriptor the problem data of the last destroyed
-// descriptor of the same type (see acquireTensileGemmData). These tests pin the contract that
-// goes with it: a descriptor created after another one was destroyed behaves like a new one,
-// whatever the destroyed descriptor was used for and whichever thread destroyed it.
-
 #include "hipblaslt_arguments.hpp"
 
 #include <gtest/gtest.h>
@@ -109,6 +104,8 @@ namespace
                                                   results.data(),
                                                   &returned),
                   HIPBLAS_STATUS_SUCCESS);
+        if(biasType == HIP_R_16F)
+            EXPECT_GT(returned, 0);
         for(int i = 0; i < returned; ++i)
         {
             size_t workspace = 0;
@@ -144,6 +141,32 @@ namespace
     }
 }
 
+TEST(MatmulDescRecycle, smoke_CreateAndDestroyDuringThreadExit)
+{
+    struct ThreadDescriptor
+    {
+        hipblasLtMatmulDesc_t desc = nullptr;
+
+        ~ThreadDescriptor()
+        {
+            if(desc)
+                EXPECT_EQ(hipblasLtMatmulDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
+
+            hipblasLtMatmulDesc_t fresh = nullptr;
+            EXPECT_EQ(hipblasLtMatmulDescCreate(&fresh, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            if(fresh)
+                EXPECT_EQ(hipblasLtMatmulDescDestroy(fresh), HIPBLAS_STATUS_SUCCESS);
+        }
+    };
+    std::thread([] {
+        // Register the caller's cleanup before creation initializes the thread cache.
+        thread_local ThreadDescriptor owner;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&owner.desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+    }).join();
+}
+
 TEST(MatmulDescRecycle, smoke_NewDescriptorAfterADestroyedBiasDescriptor)
 {
     if(no_device())
@@ -170,11 +193,17 @@ TEST(MatmulDescRecycle, smoke_DescriptorDestroyedOnAnotherThread)
     for(int round = 0; round < 4; ++round)
     {
         hipblasLtMatmulDesc_t desc = nullptr;
-        std::thread([&] { desc = use_bias_descriptor(HIP_R_16BF); }).join();
+        std::thread([&] { desc = use_bias_descriptor(HIP_R_16F); }).join();
         ASSERT_NE(desc, nullptr);
         std::thread([&] {
+            // Open a slot in this thread and keep it empty until desc is destroyed.
+            hipblasLtMatmulDesc_t receiver = nullptr;
+            EXPECT_EQ(hipblasLtMatmulDescCreate(&receiver, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
             EXPECT_EQ(hipblasLtMatmulDescDestroy(desc), HIPBLAS_STATUS_SUCCESS);
             testing_matmul(small_unit_check_case(HIP_R_32F));
+            if(receiver)
+                EXPECT_EQ(hipblasLtMatmulDescDestroy(receiver), HIPBLAS_STATUS_SUCCESS);
         }).join();
         testing_matmul(small_unit_check_case(HIP_R_16F));
         if(HasFatalFailure())

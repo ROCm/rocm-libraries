@@ -466,8 +466,7 @@ struct _rocblaslt_matmul_desc
     const struct hipblasLtEmulationDescriptor* emulation_desc = nullptr;
 
     std::shared_ptr<void> m_data; // Tensile data
-    // Identity of the gemm data this descriptor took from acquireTensileGemmData(); nullptr once it is replaced.
-    // Only data that is still the acquired object goes back to the recycling pool on destroy.
+    // Only the original problem data is eligible for recycling.
     const void* m_data_acquired = nullptr;
     int         m_data_pool_key = -1;
 

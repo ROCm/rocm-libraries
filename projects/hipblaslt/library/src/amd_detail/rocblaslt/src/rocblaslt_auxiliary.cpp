@@ -1825,11 +1825,10 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
                 throw rocblaslt_status_invalid_value;
             }
 
-            *matmulDesc = new _rocblaslt_matmul_desc();
-
-            (*matmulDesc)->compute_type          = computeType;
-            (*matmulDesc)->compute_type_original = computeType;
-            (*matmulDesc)->scale_type            = scaleType;
+            auto desc                   = std::make_unique<_rocblaslt_matmul_desc>();
+            desc->compute_type          = computeType;
+            desc->compute_type_original = computeType;
+            desc->scale_type            = scaleType;
             /* Fixed-point emulated compute types initialize the Tensile gemm data
              * with their native compute type (used for the non-emulated fallback). */
             const rocblaslt_compute_type computeTypeNative
@@ -1843,9 +1842,9 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
             else if(computeType == rocblaslt_compute_i32)
                 dataType = HIP_R_32I;
 
-            (*matmulDesc)->m_data_pool_key
-                = acquireTensileGemmData(dataType, computeTypeInit, (*matmulDesc)->m_data);
-            (*matmulDesc)->m_data_acquired = (*matmulDesc)->m_data.get();
+            desc->m_data_pool_key = acquireTensileGemmData(dataType, computeTypeInit, desc->m_data);
+            if(desc->m_data_pool_key >= 0)
+                desc->m_data_acquired = desc->m_data.get();
 
             log_api(__func__,
                     "matmulDesc[out]",
@@ -1854,6 +1853,7 @@ rocblaslt_status rocblaslt_matmul_desc_create(rocblaslt_matmul_desc* matmulDesc,
                     rocblaslt_compute_type_to_string(computeType),
                     "scaleType",
                     hipDataType_to_string(scaleType));
+            *matmulDesc = desc.release();
         }
         catch(const rocblaslt_status& status)
         {
@@ -1879,10 +1879,8 @@ rocblaslt_status rocblaslt_matmul_desc_destroy(const rocblaslt_matmul_desc matmu
     // Destruct
     try
     {
-        // Recycle the gemm data if it is still the object this descriptor was created with.
-        auto desc = const_cast<rocblaslt_matmul_desc>(matmulDesc);
-        if(desc->m_data_acquired && desc->m_data.get() == desc->m_data_acquired)
-            releaseTensileGemmData(desc->m_data_pool_key, desc->m_data);
+        if(matmulDesc->m_data_acquired && matmulDesc->m_data.get() == matmulDesc->m_data_acquired)
+            releaseTensileGemmData(matmulDesc->m_data_pool_key, matmulDesc->m_data);
         delete matmulDesc;
     }
     catch(const rocblaslt_status& status)
