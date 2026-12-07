@@ -108,6 +108,142 @@
         "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "tanh_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
       },
       "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_clipped_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": 0.5, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_clipped_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": 0.5, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_lower_clip_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": 0.25, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_lower_clip_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": 0.25, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_clamp_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": 0.25, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": 0.75, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_clamp_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": 0.25, "inputs__relu_lower_clip_slope": null, "inputs__relu_upper_clip": 0.75, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_leaky_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "float"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": 0.125, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
+    },
+    {
+      "id": "relu_leaky_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "compute_data_type": "float",
+        "is_override_shape_enabled": false,
+        "min_required_engine_api_version": {"major": 1, "minor": 0, "patch": 0},
+        "tensors": [
+          {"uid": 0, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 1, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"},
+          {"uid": 2, "dims": [2, 4, 8, 8], "strides": [256, 64, 8, 1], "data_type": "half"}
+        ],
+        "attributes": {"compute_data_type": "float", "inputs__elu_alpha": null, "inputs__operation": "relu_bwd", "inputs__relu_lower_clip": null, "inputs__relu_lower_clip_slope": 0.125, "inputs__relu_upper_clip": null, "inputs__softplus_beta": null, "inputs__swish_beta": null}
+      },
+      "metadata": {"format_version": 1, "reference_source": "hipDNN pointwise backward reference", "seed": 1, "generator": "import_graph.py"}
     }
   ]
 }
