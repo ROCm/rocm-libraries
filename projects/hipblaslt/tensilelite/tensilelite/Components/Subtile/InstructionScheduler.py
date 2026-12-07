@@ -774,17 +774,6 @@ def _scaleOperandTensors(instructions):
                 if index is not None:
                     tensors[index] = tensor
     return tensors
-# Waits _relaxCrossedFences turned into lgkmcnt(N). Instruction objects cannot
-# carry a Python attribute, so they are recorded by id. emitMainAndExitLoops
-# clears the set around each kernel.
-_relaxedFenceIds = set()
-
-
-def clearRelaxedFenceMarks():
-    """Drop relaxed-fence marks left by the previous kernel."""
-    _relaxedFenceIds.clear()
-
-
 _isBufferLoad = lambda x: isinstance(x, GlobalReadInstruction)
 _isBufferStore = lambda x: isinstance(x, GlobalWriteInstruction)
 _isWaitCnt = lambda x: isinstance(x, SWaitCnt)
@@ -2693,7 +2682,7 @@ _MAX_LGKM_COUNT = 15
 _MAX_LGKM_WAIT = _MAX_LGKM_COUNT - 1
 
 
-def _relaxCrossedFences(sequence, cellOf, fenceCell):
+def _relaxCrossedFences(sequence, cellOf, fenceCell, relaxed):
     """Let a later cell's local-read drain leave the reads moved ahead of it.
 
     sequence is a half's (moduleId, instruction) in issue order and
@@ -2704,7 +2693,8 @@ def _relaxCrossedFences(sequence, cellOf, fenceCell):
     among those keeps the full drain: it may return out of order.
     Later passes still add reads to the body, so whether such a fence
     retires anything is decided on the final order
-    (dropRelaxedFencesThatRetireNothing).
+    (dropRelaxedFencesThatRetireNothing): each wait relaxed here is appended
+    to ``relaxed`` for it. An instruction cannot carry a Python attribute.
     """
     issued = []
     for mid, inst in sequence:
@@ -2717,7 +2707,7 @@ def _relaxCrossedFences(sequence, cellOf, fenceCell):
             if tail and not any(isinstance(op, SMemLoadInstruction) for _, op in tail):
                 count = min(len(tail), _MAX_LGKM_WAIT)
                 inst.dscnt = count
-                _relaxedFenceIds.add(id(inst))
+                relaxed.append(inst)
                 issued = issued[-count:]
                 continue
         if _isFullLgkmDrain(inst):
@@ -2726,18 +2716,20 @@ def _relaxCrossedFences(sequence, cellOf, fenceCell):
             issued.append((cell, inst))
 
 
-def dropRelaxedFencesThatRetireNothing(bodies):
+def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
     """Remove a relaxed fence lgkmcnt(N) when N covers every op in flight.
 
     In flight is bounded only after a full drain in the same body: at
     most the lgkm ops issued since, or N' after a later lgkmcnt(N').
     Body entry, a label, a branch or raw text leaves it unbounded. A
-    wait that also carries vmcnt keeps that half.
+    wait that also carries vmcnt keeps that half. relaxedFences holds the
+    waits the half schedulers relaxed (instructionScheduleHalf).
     """
+    marked = {id(inst) for inst in relaxedFences}
     for body in bodies:
         bound = None
         for container, inst in _bodyLeaves(body):
-            if id(inst) in _relaxedFenceIds and _isWaitCnt(inst) and (
+            if id(inst) in marked and _isWaitCnt(inst) and (
                     bound is not None and inst.kmcnt < 0
                     and 0 < inst.dscnt and bound <= inst.dscnt):
                 if inst.vlcnt >= 0 or inst.vscnt >= 0:
@@ -2905,7 +2897,8 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
 
 def _scheduleHalfDisjointHalf(
         cells, minGapDsReadToWait, mfmaBase=0,
-        scaleShadows=None, cellComments=(), crossCellReads=False, *, followerSlots):
+        scaleShadows=None, cellComments=(), crossCellReads=False, *, followerSlots,
+        relaxedFences=None):
     """Schedule every partition cell of one half-disjoint half together.
 
     cells holds (emittedModules, pathOrders, preMfmaOrders, mfmas) per cell
@@ -3411,7 +3404,8 @@ def _scheduleHalfDisjointHalf(
     if crossCellReads:
         _relaxCrossedFences(
             keyed, cellOf,
-            {id(inst): c for c in seams.values() for _, inst in split[c][1]})
+            {id(inst): c for c in seams.values() for _, inst in split[c][1]},
+            [] if relaxedFences is None else relaxedFences)
 
     bufLoadCount = 0
     for inst in scheduled.flatitems():
@@ -3545,7 +3539,7 @@ def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], Li
 def instructionScheduleHalf(
         emittedLists, minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
         mfmaBase: int = 0, scaleShadows=None,
-        cellComments=(), *, followerSlots):
+        cellComments=(), *, followerSlots, relaxedFences=None):
     """Schedule the partition cells of one half-disjoint MXFP8 half.
 
     emittedLists holds each cell's emitted modules in issue order and
@@ -3555,6 +3549,8 @@ def instructionScheduleHalf(
     as instructionSchedule would; the schedule estimated to run closest
     to the MFMA cadence (_issueExcess) wins.
     The C0-entry scale refreshes the winner reserves leave ``scaleShadows``.
+    The local-read drains the winner relaxed are appended to ``relaxedFences``
+    for dropRelaxedFencesThatRetireNothing.
     """
     cells = []
     for emitted in emittedLists:
@@ -3573,14 +3569,15 @@ def instructionScheduleHalf(
         for inst, (vlcnt, dscnt) in zip(waits, counts):
             inst.vlcnt, inst.dscnt = vlcnt, dscnt
 
-    def joint(crossCellReads, shadows):
+    def joint(crossCellReads, shadows, relaxed):
         if not all(_isMx8Schedule(cell[3]) for cell in cells):
             return None
         return _scheduleHalfDisjointHalf(
             cells, minGapDsReadToWait, mfmaBase,
-            shadows, cellComments, crossCellReads, followerSlots=followerSlots)
+            shadows, cellComments, crossCellReads, followerSlots=followerSlots,
+            relaxedFences=relaxed)
 
-    def alone(shadows):
+    def alone(shadows, relaxed):
         result = Module()
         base = mfmaBase
         for c, cell in enumerate(cells):
@@ -3594,25 +3591,29 @@ def instructionScheduleHalf(
 
     # In order of preference on equal cost. Each build reserves from its
     # own copy of the refreshes.
-    builds = [lambda shadows: joint(True, shadows),
-              lambda shadows: joint(False, shadows), alone]
+    builds = [lambda shadows, relaxed: joint(True, shadows, relaxed),
+              lambda shadows, relaxed: joint(False, shadows, relaxed), alone]
     best = None
     for index, build in enumerate(builds):
         restoreCounts()
         shadows = None if scaleShadows is None else list(scaleShadows)
-        scheduled = build(shadows)
+        relaxed = []
+        scheduled = build(shadows, relaxed)
         if scheduled is None:
             continue
         cost = _issueExcess(_moduleGaps(scheduled))
         if best is None or cost < best[0]:
-            best = (cost, index, scheduled, shadows)
-    _cost, index, scheduled, shadows = best
+            best = (cost, index, scheduled, shadows, relaxed)
+    _cost, index, scheduled, shadows, relaxed = best
     if index != len(builds) - 1:
         restoreCounts()
         shadows = None if scaleShadows is None else list(scaleShadows)
-        scheduled = builds[index](shadows)
+        relaxed = []
+        scheduled = builds[index](shadows, relaxed)
     if scaleShadows is not None:
         scaleShadows[:] = shadows
+    if relaxedFences is not None:
+        relaxedFences.extend(relaxed)
     return scheduled
 
 
