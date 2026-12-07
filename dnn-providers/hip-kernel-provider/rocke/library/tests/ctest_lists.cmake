@@ -388,6 +388,11 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_bias_gfx942.py"
     "test_attention_dense_bias_gfx950.py"
     "test_attention_additive_bias_routes.py"
+    # The host tests of the next two files; their gpu-marked tests run in
+    # rocke_library_attention_bias_gpu_pytest and
+    # rocke_library_attention_strided_gpu_pytest.
+    "test_attention_additive_bias_gfx950_numeric.py"
+    "test_attention_dense_strided_numeric.py"
     "test_attention_dense_strided_admission.py"
     "test_attention_dense_strided_runner.py"
     "test_attention_dense_stride_reads.py"
@@ -939,9 +944,19 @@ rocke_library_pytest_entry(rocke_library_attention_biased_mixes_gpu_pytest GPU
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
 # gfx950 additive-bias numeric lane. Its own entry (selected by name, like the
-# one above) so its runtime does not eat into that entry's timeout.
+# one above) so its runtime does not eat into that entry's timeout. It runs the
+# file's gpu-marked tests; rocke_library_attention_cpu_pytest runs the rest.
+set(_ROCKE_LIBRARY_ATTENTION_BIAS_GPU_TESTS
+    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_with_features_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_combo_cohort_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_with_more_features_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_fp8_single_batch_combo_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_neg_inf_bias_masks_rows_and_segments"
+    "test_attention_additive_bias_gfx950_numeric.py::test_dispatched_attn_bias_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_offset_view_storage_bounds")
 rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
-  TESTS test_attention_additive_bias_gfx950_numeric.py
+  TESTS ${_ROCKE_LIBRARY_ATTENTION_BIAS_GPU_TESTS}
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
@@ -957,10 +972,10 @@ rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest GPU
 
 # Strided dense attention numeric lane, gfx942 and gfx950: one launch matrix per
 # body that reads the launch-time strides. Its own entry, selected by name like
-# the two above; a GPU of another arch skips the device cases while the host
-# cases still run.
+# the two above; a GPU of another arch skips the device cases. It runs the
+# file's gpu-marked test; rocke_library_attention_cpu_pytest runs the host ones.
 rocke_library_pytest_entry(rocke_library_attention_strided_gpu_pytest GPU
-  TESTS test_attention_dense_strided_numeric.py
+  TESTS test_attention_dense_strided_numeric.py::test_strided_launches
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
