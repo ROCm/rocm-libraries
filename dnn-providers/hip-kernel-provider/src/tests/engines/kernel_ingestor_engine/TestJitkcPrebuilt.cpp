@@ -643,6 +643,22 @@ hipdnnPluginStatus_t tryLoad(const MatchContext& context,
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
+/// Checks that jitkc's compile worker can start. Fails loudly when JIT is unavailable unless
+/// JITKC_TEST_ALLOW_NO_JIT=1 is explicitly set (matching jitkc/tests/common/test_util.h).
+void requireJit()
+{
+    const std::string unavailable = jitkcWorkerUnavailableReason();
+    if(unavailable.empty())
+    {
+        return;
+    }
+    if(hipdnn_data_sdk::utilities::getEnv("JITKC_TEST_ALLOW_NO_JIT") == "1")
+    {
+        GTEST_SKIP() << "JIT unavailable (JITKC_TEST_ALLOW_NO_JIT=1): " << unavailable;
+    }
+    FAIL() << "JIT unavailable (set JITKC_TEST_ALLOW_NO_JIT=1 to skip): " << unavailable;
+}
+
 TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
 {
     const auto kernel = variant(0x01);
@@ -670,13 +686,13 @@ TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
 
 TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
 {
-    std::optional<JitkcLoadedKernel> loaded;
-    const auto status = tryLoad(context(), variant(0x02), RELU_FUSION, loaded);
-    if(status == HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE)
+    ASSERT_NO_FATAL_FAILURE(requireJit());
+    if(IsSkipped())
     {
-        GTEST_SKIP() << "JIT is unavailable here (no jitkc-worker)";
+        return;
     }
-    ASSERT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
+    std::optional<JitkcLoadedKernel> loaded;
+    ASSERT_EQ(tryLoad(context(), variant(0x02), RELU_FUSION, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_FALSE(loaded->prebuilt);
     const auto metadata = nlohmann::json::parse(jitkcArtifactMetadataJson(loaded->artifact.get()));
     EXPECT_EQ(metadata.at("knobs"), artifactKnobs());
@@ -684,20 +700,18 @@ TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
 
 TEST_F(TestJitkcPrebuiltOnDevice, AnotherTargetsArtifactIsNotPrebuilt)
 {
+    ASSERT_NO_FATAL_FAILURE(requireJit());
+    if(IsSkipped())
+    {
+        return;
+    }
     auto kernel = variant(0x03);
     auto artifact = nlohmann::json::parse(kernel.getStringMetadata("jitkc_artifact"));
     artifact["target"] = _arch == "gfx942" ? "gfx950" : "gfx942";
     kernel.metadata["jitkc_artifact"] = artifact.dump();
     std::optional<JitkcLoadedKernel> loaded;
-    const auto status = tryLoad(context(), kernel, nullptr, loaded);
-    if(status == HIPDNN_PLUGIN_STATUS_SUCCESS)
-    {
-        EXPECT_FALSE(loaded->prebuilt);
-    }
-    else
-    {
-        EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << "JIT is the only path left";
-    }
+    ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
+    EXPECT_FALSE(loaded->prebuilt);
 }
 
 TEST_F(TestJitkcPrebuiltOnDevice, CorruptObjectIsRefused)
