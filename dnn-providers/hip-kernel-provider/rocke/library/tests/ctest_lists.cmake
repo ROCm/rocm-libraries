@@ -1028,3 +1028,13 @@ rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# GPU numerics of the gfx950-only cells of the conv AOT grids (the direct
+# GFX950_EXTRA_CELLS, the windowed depthwise dense twins, the width-8 and
+# chiplet_swizzle patch dgrads): about 900 compiles. Scheduled CI only (the
+# comprehensive tier); skips off gfx950.
+rocke_library_pytest_entry(rocke_library_conv_gfx950_wip_gpu_pytest GPU
+  TESTS test_conv_gfx950_wip_cells_numeric.py
+  ARGUMENTS -v -rs
+  LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
