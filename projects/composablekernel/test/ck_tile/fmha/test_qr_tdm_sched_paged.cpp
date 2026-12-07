@@ -27,7 +27,11 @@ using namespace ck_tile;
 // logical Q/K/V content and compare the outputs.
 // ---------------------------------------------------------------------------
 
-using Data              = ck_tile::bf16_t;
+#if defined(CK_TILE_FMHA_QR_TDM_SCHED_PAGED_TEST_FP16)
+using Data = ck_tile::fp16_t;
+#else
+using Data = ck_tile::bf16_t;
+#endif
 constexpr int kHeadDim  = 128;
 constexpr int kHeadDimV = 128;
 
@@ -316,6 +320,14 @@ void LaunchDirect(const typename Kernel::Kargs& kargs,
 // on whether it should run the paged kernel, whether a mask is active,
 // whether the compile-time sink branches are present, and whether LSE is
 // written out.
+// Optional parts of a LaunchBatch run.
+struct BatchOptions
+{
+    bool key_length_ptr = false; // key length through seqlen_k_ptr, with a spare NaN page
+    int nhead_k         = 0;     // K/V heads when fewer than the query heads (0: the same)
+    bool sink_logit     = false; // pass sink_ptr, one virtual-sink logit per query head
+};
+
 template <bool IsPaged, bool Mask, bool Sink, bool Lse, bool KPad = true>
 FwdResult LaunchBatch(int batch,
                       int nhead,
@@ -327,16 +339,18 @@ FwdResult LaunchBatch(int batch,
                       MaskKind mask_kind,
                       int window,
                       int sink,
-                      const OLayout& o_layout = {},
-                      bool key_length_ptr     = false)
+                      const OLayout& o_layout    = {},
+                      const BatchOptions& option = {})
 {
+    const bool key_length_ptr = option.key_length_ptr;
+    const int nhead_k         = option.nhead_k > 0 ? option.nhead_k : nhead;
     if(hdim != kHeadDim)
         throw std::invalid_argument("harness only supports hdim=128 (fixed tile geometry)");
     constexpr int hdim_v = kHeadDimV;
 
     const auto q          = make_input(batch, nhead, seqlen_q, kHeadDim, 0);
-    const auto k          = make_input(batch, nhead, seqlen_k, kHeadDim, 1);
-    const auto v          = make_input(batch, nhead, seqlen_k, hdim_v, 2);
+    const auto k          = make_input(batch, nhead_k, seqlen_k, kHeadDim, 1);
+    const auto v          = make_input(batch, nhead_k, seqlen_k, hdim_v, 2);
     const bool o_padded   = o_layout.row_pad != 0 || o_layout.spare_rows != 0;
     const int o_row_elems = hdim_v + o_layout.row_pad;
     const int o_head_rows = seqlen_q + o_layout.spare_rows;
@@ -384,6 +398,13 @@ FwdResult LaunchBatch(int batch,
     if constexpr(Lse)
         lb.Upload(lse);
 
+    // One virtual-sink logit per query head.
+    std::vector<float> sink_logit(static_cast<std::size_t>(nhead));
+    for(int h = 0; h < nhead; ++h)
+        sink_logit[static_cast<std::size_t>(h)] = 0.5f + 0.25f * static_cast<float>(h);
+    Buffer<float> sink_logit_buf(sink_logit.size());
+    sink_logit_buf.Upload(sink_logit);
+
     const ck_tile::stream_config stream{nullptr, false, 0, 0, 1};
 
     if constexpr(IsPaged)
@@ -405,14 +426,15 @@ FwdResult LaunchBatch(int batch,
         }();
 
         const std::size_t page_elems_k =
-            static_cast<std::size_t>(nhead) * page_block_size * kHeadDim;
-        const std::size_t page_elems_v = static_cast<std::size_t>(nhead) * page_block_size * hdim_v;
+            static_cast<std::size_t>(nhead_k) * page_block_size * kHeadDim;
+        const std::size_t page_elems_v =
+            static_cast<std::size_t>(nhead_k) * page_block_size * hdim_v;
         const Data slack = ck_tile::type_convert<Data>(std::numeric_limits<float>::quiet_NaN());
         std::vector<Data> k_phys(static_cast<std::size_t>(total_pages) * page_elems_k, slack);
         std::vector<Data> v_phys(static_cast<std::size_t>(total_pages) * page_elems_v, slack);
 
         for(int b = 0; b < batch; ++b)
-            for(int h = 0; h < nhead; ++h)
+            for(int h = 0; h < nhead_k; ++h)
                 for(int lp = 0; lp < pages_per_batch; ++lp)
                 {
                     const std::int32_t physical =
@@ -432,10 +454,10 @@ FwdResult LaunchBatch(int batch,
                             static_cast<std::size_t>(row) * hdim_v;
                         for(int d = 0; d < kHeadDim; ++d)
                             k_phys[page_base_k + d] =
-                                k[Offset(b, h, s, d, nhead, seqlen_k, kHeadDim)];
+                                k[Offset(b, h, s, d, nhead_k, seqlen_k, kHeadDim)];
                         for(int d = 0; d < hdim_v; ++d)
                             v_phys[page_base_v + d] =
-                                v[Offset(b, h, s, d, nhead, seqlen_k, hdim_v)];
+                                v[Offset(b, h, s, d, nhead_k, seqlen_k, hdim_v)];
                     }
                 }
 
@@ -464,7 +486,7 @@ FwdResult LaunchBatch(int batch,
         args.seqstart_q_ptr = nullptr;
         args.seqstart_k_ptr = nullptr;
         args.seqlen_k_ptr   = key_length_ptr ? key_length_buf.ptr : nullptr;
-        args.sink_ptr       = nullptr;
+        args.sink_ptr       = option.sink_logit ? sink_logit_buf.ptr : nullptr;
 
         args.seqlen_q     = seqlen_q;
         args.seqlen_k     = key_length_ptr ? pages_per_batch * page_block_size : seqlen_k;
@@ -473,7 +495,7 @@ FwdResult LaunchBatch(int batch,
         args.hdim_q       = kHeadDim;
         args.hdim_v       = hdim_v;
         args.nhead_q      = nhead;
-        args.nhead_k      = nhead;
+        args.nhead_k      = nhead_k;
 
         args.scale_s         = scale_s;
         args.scale_p         = 1.0f;
@@ -494,8 +516,8 @@ FwdResult LaunchBatch(int batch,
         args.nhead_stride_o    = nhead_stride_o;
 
         args.batch_stride_q    = batch_stride_q;
-        args.batch_stride_k    = static_cast<ck_tile::index_t>(nhead) * args.nhead_stride_k;
-        args.batch_stride_v    = static_cast<ck_tile::index_t>(nhead) * args.nhead_stride_v;
+        args.batch_stride_k    = static_cast<ck_tile::index_t>(nhead_k) * args.nhead_stride_k;
+        args.batch_stride_v    = static_cast<ck_tile::index_t>(nhead_k) * args.nhead_stride_v;
         args.batch_stride_bias = 0;
         args.batch_stride_lse  = batch_stride_lse;
         args.batch_stride_o    = batch_stride_o;
@@ -523,7 +545,7 @@ FwdResult LaunchBatch(int batch,
         args.bias_ptr = nullptr;
         args.lse_ptr  = Lse ? static_cast<void*>(lb.ptr) : nullptr;
         args.o_ptr    = ob.ptr;
-        args.sink_ptr = nullptr;
+        args.sink_ptr = option.sink_logit ? sink_logit_buf.ptr : nullptr;
 
         args.seqlen_q     = seqlen_q;
         args.seqlen_k     = seqlen_k;
@@ -532,7 +554,7 @@ FwdResult LaunchBatch(int batch,
         args.hdim_q       = kHeadDim;
         args.hdim_v       = hdim_v;
         args.nhead_q      = nhead;
-        args.nhead_k      = nhead;
+        args.nhead_k      = nhead_k;
 
         args.scale_s         = scale_s;
         args.logits_soft_cap = 0.0f;
@@ -549,8 +571,8 @@ FwdResult LaunchBatch(int batch,
         args.nhead_stride_o   = nhead_stride_o;
 
         args.batch_stride_q   = batch_stride_q;
-        args.batch_stride_k   = static_cast<ck_tile::index_t>(nhead) * args.nhead_stride_k;
-        args.batch_stride_v   = static_cast<ck_tile::index_t>(nhead) * args.nhead_stride_v;
+        args.batch_stride_k   = static_cast<ck_tile::index_t>(nhead_k) * args.nhead_stride_k;
+        args.batch_stride_v   = static_cast<ck_tile::index_t>(nhead_k) * args.nhead_stride_v;
         args.batch_stride_lse = batch_stride_lse;
         args.batch_stride_o   = batch_stride_o;
 
@@ -1214,7 +1236,7 @@ TEST(QrTdmSchedPaged, KeyLengthPointerMatchesDense)
                                                        0,
                                                        0,
                                                        OLayout{},
-                                                       /*key_length_ptr=*/true),
+                                                       BatchOptions{.key_length_ptr = true}),
                 what);
             ExpectSameOutput(
                 LaunchBatch<false, true, false, false>(
@@ -1230,9 +1252,131 @@ TEST(QrTdmSchedPaged, KeyLengthPointerMatchesDense)
                                                       0,
                                                       0,
                                                       OLayout{},
-                                                      /*key_length_ptr=*/true),
+                                                      BatchOptions{.key_length_ptr = true}),
                 what + " causal");
         }
+}
+
+// Fewer K/V heads than query heads: the page pool is indexed by the K/V head.
+TEST(QrTdmSchedPaged, GroupedQueryHeadsMatchDense)
+{
+    constexpr int batch = 2, nhead = 8, nhead_k = 2, seqlen = 1000, hdim = 128;
+    const BatchOptions option{.nhead_k = nhead_k};
+    for(int page_block_size : {128, 256})
+    {
+        const std::string what = "page=" + std::to_string(page_block_size);
+        ExpectSameOutput(LaunchBatch<false, false, false, false>(batch,
+                                                                 nhead,
+                                                                 seqlen,
+                                                                 seqlen,
+                                                                 hdim,
+                                                                 0,
+                                                                 false,
+                                                                 MaskKind::None,
+                                                                 0,
+                                                                 0,
+                                                                 OLayout{},
+                                                                 option),
+                         LaunchBatch<true, false, false, false>(batch,
+                                                                nhead,
+                                                                seqlen,
+                                                                seqlen,
+                                                                hdim,
+                                                                page_block_size,
+                                                                true,
+                                                                MaskKind::None,
+                                                                0,
+                                                                0,
+                                                                OLayout{},
+                                                                option),
+                         what);
+        ExpectSameOutput(LaunchBatch<false, true, false, false>(batch,
+                                                                nhead,
+                                                                seqlen,
+                                                                seqlen,
+                                                                hdim,
+                                                                0,
+                                                                false,
+                                                                MaskKind::Causal,
+                                                                0,
+                                                                0,
+                                                                OLayout{},
+                                                                option),
+                         LaunchBatch<true, true, false, false>(batch,
+                                                               nhead,
+                                                               seqlen,
+                                                               seqlen,
+                                                               hdim,
+                                                               page_block_size,
+                                                               true,
+                                                               MaskKind::Causal,
+                                                               0,
+                                                               0,
+                                                               OLayout{},
+                                                               option),
+                         what + " causal");
+    }
+}
+
+// sink_ptr adds one virtual-sink term per query head to the softmax normalization.
+TEST(QrTdmSchedPaged, VirtualSinkLogitMatchesDense)
+{
+    constexpr int batch = 2, nhead = 4, seqlen = 1024, hdim = 128, page_block_size = 128;
+    const BatchOptions option{.sink_logit = true};
+    const auto plain = run_dense_tdm_sched(batch, nhead, seqlen, seqlen, hdim);
+    const auto dense = LaunchBatch<false, false, false, false>(
+        batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::None, 0, 0, OLayout{}, option);
+    ASSERT_NE(plain.out, dense.out) << "the sink logit did not change the dense output";
+    ExpectSameOutput(dense,
+                     LaunchBatch<true, false, false, false>(batch,
+                                                            nhead,
+                                                            seqlen,
+                                                            seqlen,
+                                                            hdim,
+                                                            page_block_size,
+                                                            true,
+                                                            MaskKind::None,
+                                                            0,
+                                                            0,
+                                                            OLayout{},
+                                                            option),
+                     "no mask");
+    ExpectSameOutput(LaunchBatch<false, true, false, false>(batch,
+                                                            nhead,
+                                                            seqlen,
+                                                            seqlen,
+                                                            hdim,
+                                                            0,
+                                                            false,
+                                                            MaskKind::Causal,
+                                                            0,
+                                                            0,
+                                                            OLayout{},
+                                                            option),
+                     LaunchBatch<true, true, false, false>(batch,
+                                                           nhead,
+                                                           seqlen,
+                                                           seqlen,
+                                                           hdim,
+                                                           page_block_size,
+                                                           true,
+                                                           MaskKind::Causal,
+                                                           0,
+                                                           0,
+                                                           OLayout{},
+                                                           option),
+                     "causal");
+}
+
+TEST(QrTdmSchedPaged, GroupModeSlidingWindowMatchesDense)
+{
+    const std::vector<int> seqlens = {300, 1000, 130, 512};
+    for(int page_block_size : {128, 256})
+        ExpectSameOutput(
+            LaunchGroup<false, true>(seqlens, seqlens, 128, 0, false, MaskKind::SlidingWindow, 100),
+            LaunchGroup<true, true>(
+                seqlens, seqlens, 128, page_block_size, true, MaskKind::SlidingWindow, 100),
+            "page=" + std::to_string(page_block_size));
 }
 
 TEST(QrTdmSchedPaged, GroupModeKeyLengthPointerMatchesDense)

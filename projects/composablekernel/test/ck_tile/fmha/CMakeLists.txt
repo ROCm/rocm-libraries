@@ -413,11 +413,22 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         endif()
     endforeach()
 
-    add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_paged
-        test_qr_tdm_sched_paged.cpp)
-    # Same edge as test_ck_tile_fmha_tdm_page_tracker above.
-    add_dependencies(${TEST_NAME} test_ck_tile_fmha_qr_tdm_sched_paged)
-    target_compile_options(test_ck_tile_fmha_qr_tdm_sched_paged PRIVATE -Wno-float-equal)
+    # Built like the generated qr_pagedkv_tdm_sched blobs (expert scheduling mode), which the
+    # default gfx125x build does not compile.
+    foreach(dtype IN ITEMS bf16 fp16)
+        set(target test_ck_tile_fmha_qr_tdm_sched_paged_${dtype})
+        add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_paged.cpp)
+        if(TARGET ${target})
+            # Same edge as test_ck_tile_fmha_tdm_page_tracker above.
+            add_dependencies(${TEST_NAME} ${target})
+            target_compile_options(${target} PRIVATE
+                -Wno-float-equal -mllvm -amdgpu-expert-scheduling-mode)
+            if(dtype STREQUAL "fp16")
+                target_compile_definitions(${target} PRIVATE
+                    CK_TILE_FMHA_QR_TDM_SCHED_PAGED_TEST_FP16=1)
+            endif()
+        endif()
+    endforeach()
 
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_softmax
         test_qr_tdm_sched_softmax.cpp)

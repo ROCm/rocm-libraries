@@ -1418,6 +1418,10 @@ struct FmhaFwdPagedKVKernel
             {
                 static_assert(kIsPagedKV,
                               "qr_pagedkv_tdm_sched is only reachable with paged kv kargs");
+                // The async O store, the expert-scheduling flag rule and kUseDoubleKVLdsBuffer of
+                // the paged problem are set up for this geometry only.
+                static_assert(FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN1 == 128,
+                              "qr_pagedkv_tdm_sched is set up for the D128 / V128 geometry");
 
                 // K/V go through TdmPageTrackers over unpadded per-page views (the TDM box
                 // clamp zero-fills past a view). The pipeline takes no kv_l2p_offset; the
@@ -1433,6 +1437,16 @@ struct FmhaFwdPagedKVKernel
                                __LINE__);
                         __builtin_trap();
                     }
+                }
+                // A tile must not straddle a page: its rows past the page would be zero-filled
+                // instead of read from the next page. The host gate checks this as well.
+                if(kargs.page_block_size % FmhaPipeline::kN0 != 0)
+                {
+                    printf("%s:%d: error: qr_pagedkv_tdm_sched needs page_block_size to be a "
+                           "multiple of the K tile\n",
+                           __FILE__,
+                           __LINE__);
+                    __builtin_trap();
                 }
                 const index_t kv_global_len = kargs.seqlen_k;
 
