@@ -211,7 +211,10 @@ GEMMs, in both the MI350 file
 and MI355X's (`gfx950/gfx950_id75a3/Equality/`, same name). MI355X searches its
 own tuned logic first, so there those shapes keep their tuned kernels, with or
 without a bias. On MI350 the files above come first, so these kernels take
-over the 20 of them inside the BF16 rows.
+over the 15 of them inside the BF16 rows. The rows leave out 5 more, where
+these kernels ran 6% to 33% slower than the tuned ones on MI355X: K = 8192
+with `m` = 8192 or 57344 at `n` = 2, and with `m` = 8192, 10240 or 57344 at
+`n` = 4.
 
 ## Tensile metadata
 
