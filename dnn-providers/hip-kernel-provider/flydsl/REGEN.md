@@ -681,7 +681,7 @@ production-catalog suites and the engine-pinned external SDPA lanes.
 The census binary needs the production gfx1250 shard as its explicit
 `HIPDNN_DESCRIPTOR_DIR`, as its registered CTest entries provide.
 
-### Concrete gfx1250 backward: split and Q1 decode
+### Concrete gfx1250 backward: split, direct and Q1 decode
 
 Generate the three split slots, their companions, and the two-launch Q1
 decode pack together with the same isolated FlyDSL 0.5.0 environment.
@@ -697,7 +697,7 @@ The generator validates concrete ELF targets, launch geometry, and kernarg
 signatures. It writes `FlyDSL/sdpa_bwd_{prep,dkdv,dq,decode}/gfx1250/`, including
 manifests, and checks the generated descriptors before returning. Materialize
 those four `gfx1250/` directories under the standard `$CONTENT` root; copy
-the shared JSON files from the generated `sdpa_bwd_decode/` directory as well.
+the shared JSON from `sdpa_bwd_decode/` and `sdpa_bwd_direct/` as well.
 Keep the architecture directories out of Git. They contain generated objects,
 not source.
 
@@ -705,13 +705,28 @@ Build and install with `HIPKERNELPROVIDER_ENABLE_AOTRITON=OFF`,
 `HIPKERNELPROVIDER_ENABLE_FLYDSL=ON`, `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
 `HIPDNN_ENABLE_SDPA=ON`, and `GPU_TARGETS=gfx1250`. The ordinary build packages
 the generated objects; it does not run FlyDSL. Run `flydsl_shard_check` and
-exercise both `hipkernel:flydsl_sdpa_bwd_split` and
-`hipkernel:flydsl_sdpa_bwd_decode`. For a default-dispatch census, do not pin
-the engine or filter the provider's ranked list. Check the selected engine
+exercise `hipkernel:flydsl_sdpa_bwd_split`, `hipkernel:flydsl_sdpa_bwd_decode`
+and `hipkernel:flydsl_sdpa_bwd_direct`. For a default-dispatch census, do not
+pin the engine or filter the provider's ranked list. Check the selected engine
 and stage IDs in the receipts.
 Decode uses a single RFC 0021 slot with `producer` and `merge` launches.
 Its partial dQ plane is slot scratch, not shared workspace. A saved plan
 embeds both objects and restores them without reranking the catalog.
+The padded B4/H9 Q1/K147 MHA rows serve FP16 and BF16, plain and
+top-left causal, with equal head widths from 1 through 128. The
+exact D59/D111 rows retain their original ABI and priority. Runtime-width
+rows pass the physical width to both launches and pad only the FP32
+partial pitch to a multiple of 32. The producer reads Q/K length
+pointers; the merge stores only physical columns. Plain rows use 37
+partial tiles and causal rows use 10. Neither stage allocates head-pack
+buffers. The original dense decode rows are unchanged.
+
+The separate direct engine handles the qualified dense multi-query D59,
+D111 and D203 tight-pitch layouts. Its ordered dK/dV and dQ slots read
+natural-log Stats in place, normalize an empty row's `-inf` to `+inf`,
+and recompute FP32 Delta from saved O and dO. It has no prep slot,
+repack or shared workspace. Packed split remains the preferred route
+when its workspace fits.
 
 The guarded long-causal BF16 D128 rows retain the padded incumbents and add
 exact Q32/BK64 dK/dV and M64/N32 dQ objects. These rows enable

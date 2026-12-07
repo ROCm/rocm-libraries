@@ -59,12 +59,13 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
     const sdk::MatchContext context{graph, device, props};
     constexpr auto& splitNames = RestoredSlotProgram::SLOT_NAMES;
     const auto count = payload.stages.size();
-    if(count != splitNames.size() && count != 1)
+    const bool direct = count == 2 && payload.alignedSharedBytes == 0;
+    if(count != splitNames.size() && count != 1 && !direct)
     {
         serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
                                           "unsupported saved slot program length");
     }
-    const auto* names = count == 1 ? &SDPA_BWD_DECODE_SLOT : splitNames.data();
+    const auto* names = count == 1 ? &SDPA_BWD_DECODE_SLOT : splitNames.data() + (direct ? 1 : 0);
 
     registerNativeIngestorSymbols();
     std::array<const ISlottedDispatchSerialization*, splitNames.size()> dispatches;

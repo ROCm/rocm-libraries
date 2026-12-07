@@ -270,7 +270,10 @@ bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::Descr
         const bool decode = set.engine.name == "hipkernel:flydsl_sdpa_bwd_decode"
                             && set.slots.size() == 1
                             && set.slots.front().name == SDPA_BWD_DECODE_SLOT;
-        if(!split && !decode)
+        const bool direct = set.engine.name == "hipkernel:flydsl_sdpa_bwd_direct"
+                            && set.slots.size() == 2 && set.slots[0].name == "dkdv"
+                            && set.slots[1].name == "dq";
+        if(!split && !decode && !direct)
         {
             return false;
         }
@@ -369,20 +372,30 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
         = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
 
     auto engine = set.engine;
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
     if(engine.name == "hipkernel:flydsl_sdpa_gfx1250")
     {
         engine.advertiseWorkspaceLimit
             = std::any_of(set.packs.begin(), set.packs.end(), [](const auto& pack) {
                   return std::any_of(
                       pack.kernels.begin(), pack.kernels.end(), [](const auto& kernel) {
+                          const auto direct = kernel.metadata.find("direct_odd");
+                          const auto* flag = direct == kernel.metadata.end()
+                                                 ? nullptr
+                                                 : std::get_if<int64_t>(&direct->second);
+                          if(flag != nullptr && *flag == 1)
+                          {
+                              return true;
+                          }
+#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
                           const auto* source
                               = hipdnn_plugin_sdk::ingestor::singleLaunchSource(kernel);
                           return source != nullptr && source->symbol == "hkp_fp32_sdpa_workspace";
+#else
+                          return false;
+#endif
                       });
               });
     }
-#endif
 #ifdef HIPDNN_ENGINE_AOTRITON_BWD
     if(engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250_decode"
        || engine.name == "hipkernel:aotriton_sdpa_bwd_gfx1250_d59"

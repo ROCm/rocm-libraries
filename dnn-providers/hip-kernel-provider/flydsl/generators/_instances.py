@@ -7391,6 +7391,12 @@ GFX1250_BWD_D256_MQA_SCHEDULES = {
         (GFX1250_BWD_BF16_D256_MQA_DQ_POLICY, "bf16", 0),
     ),
 }
+# Policy: (operand type, WMMA rung, physical head width, causal).
+GFX1250_BWD_DIRECT_SCHEDULES = {
+    53: ("f16", 64, 59, 0),
+    54: ("bf16", 128, 111, 1),
+    55: ("f16", 256, 203, 0),
+}
 
 
 # Exact head-width objects can still consume per-batch sequence lengths.
@@ -8173,6 +8179,25 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 ),
             )
         )
+    if kind in ("dkdv", "dq"):
+        for policy, (dtype, tile, _, causal) in GFX1250_BWD_DIRECT_SCHEDULES.items():
+            base = next(
+                row
+                for row in instances
+                if row.dtype == dtype
+                and row.knobs["head_dim"] == row.knobs["head_dim_v"] == tile
+                and row.knobs["causal"] == causal
+                and row.knobs["padded"] == 1
+                and row.knobs["floor"] == "g1"
+                and row.knobs["u2"] == "auto"
+                and not any(
+                    row.knobs.get(key)
+                    for key in ("gfx1250_long_causal_bshd", "has_bias", "has_dropout")
+                )
+            )
+            instances.append(
+                replace(base, knobs=base.knobs | {"gfx1250_long_causal_bshd": policy})
+            )
     return instances
 
 
@@ -8397,6 +8422,22 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
             knobs=wide_transport.knobs | {"wide_transport": 1},
         )
     )
+    # Keep the packed fast path first. These exact direct rows are the
+    # workspace-cap fallback when head packing cannot fit.
+    for dtype, width, causal in (("f16", 64, 0), ("bf16", 128, 1), ("f16", 256, 0)):
+        donor = next(
+            row
+            for row in instances
+            if row.dtype == dtype
+            and row.knobs["head_dim"] is None
+            and row.knobs["head_dim_v"] is None
+            and row.knobs["head_dim_max"] == width
+            and row.knobs["causal"] == causal
+            and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
+        )
+        instances.append(
+            replace(donor, priority=0, knobs=donor.knobs | {"direct_odd": 1})
+        )
     for width in SDPA_RDNA_F32_TIERS:
         for causal in SDPA_CAUSAL:
             for has_bias in SDPA_HAS_BIAS:
@@ -8637,7 +8678,7 @@ def sdpa_bwd_decode_instances(arch: str) -> list[Instance]:
         (128, 8, 16384, 128, 4, 8, 1),
         (128, 8, 32768, 128, 4, 8, 1),
     )
-    return [
+    dense = [
         Instance(
             "sdpa_bwd_decode",
             "bf16",
@@ -8654,6 +8695,43 @@ def sdpa_bwd_decode_instances(arch: str) -> list[Instance]:
         )
         for h, k, s, d, w, p, stream in schedules
     ]
+    # Padded B4/H9 MHA, plain or top-left causal; use longer tiles on causal
+    # rows to reduce scratch without giving up a repeatable latency win.
+    odd = [
+        Instance(
+            "sdpa_bwd_decode",
+            dtype,
+            0,
+            dict(
+                heads_q=9,
+                heads_kv=9,
+                keys=147,
+                width=width,
+                tiles=10 if causal else 37,
+                producer_threads=128,
+                streamed_q=0,
+                causal=causal,
+            ),
+        )
+        for dtype, width, causal in (
+            ("bf16", 59, 0),
+            ("bf16", 111, 0),
+            ("bf16", 111, 1),
+            ("f16", 59, 0),
+            ("f16", 59, 1),
+            ("f16", 111, 0),
+            ("f16", 111, 1),
+        )
+    ]
+    # A negative width identifies a runtime-width object and its FP32
+    # partial pitch. Exact D59/D111 rows remain preferred at equal fit.
+    generic = [
+        replace(row, priority=-1, knobs=row.knobs | {"width": -pitch})
+        for row in odd
+        if row.knobs["width"] == 111
+        for pitch in (32, 64, 96, 128)
+    ]
+    return dense + odd + generic
 
 
 OPS = {

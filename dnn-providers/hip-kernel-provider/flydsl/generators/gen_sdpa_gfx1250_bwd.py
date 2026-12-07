@@ -49,6 +49,7 @@ from ._instances import (
     GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,
     GFX1250_BWD_D64_MQA_SPLITS,
     GFX1250_BWD_D256_MQA_SCHEDULES,
+    GFX1250_BWD_DIRECT_SCHEDULES,
     GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY,
     GFX1250_BWD_BF16_D256_MQA_DQ_POLICY,
     GFX1250_BWD_FP16_D256_MQA_MERGES,
@@ -791,6 +792,10 @@ def _launcher(
             )
     elif policy in (GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY, GFX1250_BWD_BF16_D256_MQA_DQ_POLICY):
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
+    elif policy in GFX1250_BWD_DIRECT_SCHEDULES:
+        launch = builder(
+            meta, knobs, runtime_axes=(), direct_width=GFX1250_BWD_DIRECT_SCHEDULES[policy][2]
+        )
     elif split_kv:
         # Keep the legacy C2 call intact; C3/C4 use the identical producer ABI.
         split_options = {"split_count": policy - 3} if policy in (6, 7) else {}

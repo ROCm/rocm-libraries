@@ -100,6 +100,7 @@ from generators._manifest import inputs_digest  # noqa: E402
 from generators._gfx1250_codeobject import verify_launch, verify_target  # noqa: E402
 from generators._instances import GFX1250_BWD_D128_DQ_TDM_POLICY  # noqa: E402
 from generators._instances import GFX1250_BWD_D64_MQA_MERGES  # noqa: E402
+from generators._instances import GFX1250_BWD_DIRECT_SCHEDULES  # noqa: E402
 from generators._instances import GFX1250_BWD_FP16_D256_MQA_MERGES  # noqa: E402
 from generators._sdpa_bwd_spec import U2_SYMBOLS, Spec, knobs_of  # noqa: E402
 
@@ -336,6 +337,7 @@ GRAPH_DETERMINED_FIELDS = {
     "tiles",
     "producer_threads",
     "streamed_q",
+    "direct_odd",
 }
 
 # Fields that say when an object is preferred rather than how it was built: the
@@ -408,7 +410,8 @@ KMD_DEFAULTS: dict[str, dict[str, Any]] = {
     "sdpa_bwd_prep": {"vec_tail": -1},
     "sdpa_bwd_dkdv": {"gfx1250_long_causal_bshd": 0},
     "sdpa_bwd_dq": {"gfx1250_long_causal_bshd": 0},
-    "sdpa_gfx1250": {"fp32_wmma": 0, "wide_transport": 0},
+    "sdpa_bwd_decode": {"causal": 0},
+    "sdpa_gfx1250": {"fp32_wmma": 0, "wide_transport": 0, "direct_odd": 0},
     "sdpa_gfx1250_prefill": {"aligned_causal": 0, "single_kv_tile": 0, "carry_zero": 0},
 }
 
@@ -898,8 +901,16 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             if op == GFX1250_BWD_DECODE:
                 from generators.gen_sdpa_bwd_decode import verify_object
 
+                width = knobs["width"]
+                pointers = 11 if width in (59, 111) or width < 0 else 9
+
                 verify_object(
-                    data, record["symbol"], knobs["producer_threads"], 9, True, where
+                    data,
+                    record["symbol"],
+                    knobs["producer_threads"],
+                    pointers,
+                    2 if width < 0 else 1,
+                    where,
                 )
                 merge = record["merge"]
                 merge_path = manifest_path.parent / merge["file"]
@@ -909,7 +920,7 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                         f"{merge_path}: decode merge SHA256 disagrees with manifest"
                     )
                 verify_object(
-                    merge_data, merge["symbol"], 128, 2, False, str(merge_path)
+                    merge_data, merge["symbol"], 128, 2, int(width < 0), str(merge_path)
                 )
                 row_companions["merge"] = {**merge, "path": merge_path}
             split_policy = knobs.get("gfx1250_long_causal_bshd")
@@ -1772,6 +1783,70 @@ def _selective_backward_documents(folders, slot_packs, arch):
             }
 
 
+def _direct_backward_engine_documents(split):
+    """The two-stage engine has no prep slot or shared workspace."""
+    engine = "sdpa_bwd_direct"
+    stem = f"flydsl_{engine}"
+    engine_id = _uuid(f"ued/{engine}")
+    ued = {**split, "id": engine_id, "name": f"hipkernel:{stem}"}
+    ued.pop("shared_workspace")
+    ued["graph_match"] = {"native": f"hipkernel.{stem}.graph_match"}
+    ued["slots"] = [slot for slot in split["slots"] if slot["name"] != "prep"]
+    return {f"{stem}.ued.json": ued} | {
+        f"{stem}_{slot}.udd.json": {
+            "version": DESCRIPTOR_VERSION,
+            "id": _uuid(f"udd/{engine}/{slot}"),
+            "name": f"flydsl direct backward {slot} dispatch",
+            "dispatch_symbol": f"hipkernel.{stem}.{slot}.dispatch",
+        }
+        for slot in ("dkdv", "dq")
+    }
+
+
+def _direct_backward_documents(folders, slot_packs, arch):
+    """Move the tight-pitch rows out of the incumbent packs."""
+    engine = "sdpa_bwd_direct"
+    [split] = folders[Path(SPLIT_ENGINE)].values()
+    folders[Path(engine)] = _direct_backward_engine_documents(split)
+    engine_id = _uuid(f"ued/{engine}")
+    for slot in ("dkdv", "dq"):
+        matches = [
+            (pack, row)
+            for pack in slot_packs[slot]
+            for row in pack["kernelDescriptors"]
+            if row["metadata"].get("gfx1250_long_causal_bshd")
+            in GFX1250_BWD_DIRECT_SCHEDULES
+        ]
+        if len(matches) != len(GFX1250_BWD_DIRECT_SCHEDULES):
+            raise HkpPackError(f"{arch}: missing or ambiguous direct backward {slot} rows")
+        template = matches[0][0]
+        rows = []
+        for pack, row in matches:
+            if pack is not template:
+                raise HkpPackError(f"{arch}: direct backward {slot} has different source packs")
+            pack["kernelDescriptors"].remove(row)
+            rows.append(row)
+        dispatch_id = _uuid(f"udd/{engine}/{slot}")
+        contract = template["provenance"]["specialization_contract"]
+        folders[Path(f"sdpa_bwd_{slot}") / arch][f"direct-{slot}.kdp.json"] = {
+            **template,
+            "id": _uuid(f"kdp/{engine}/{slot}"),
+            "engine": engine_id,
+            "dispatch": dispatch_id,
+            "name": f"flydsl direct backward {slot}",
+            "kernelDescriptors": rows,
+            "provenance": {
+                "specialization_contract": {
+                    **contract,
+                    "consumers": [
+                        {**consumer, "engine_id": engine_id}
+                        for consumer in contract["consumers"]
+                    ],
+                }
+            },
+        }
+
+
 def build_documents(
     entries: list[KernelEntry], arch: str, content_dir: Path = CONTENT_DIR
 ) -> dict[Path, dict[str, dict[str, Any]]]:
@@ -1811,6 +1886,7 @@ def build_documents(
         folders[Path(SPLIT_ENGINE)] = engine.documents()
         if arch == "gfx1250":
             _selective_backward_documents(folders, slot_packs, arch)
+            _direct_backward_documents(folders, slot_packs, arch)
     return folders
 
 

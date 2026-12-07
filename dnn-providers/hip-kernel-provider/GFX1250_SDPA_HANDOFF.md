@@ -590,6 +590,62 @@ projects **1.562× / 1.561×** backward geomean (from 1.531× / 1.534×).
 This is not another 518-graph census. The 1.75× geomean and 4× aggregate
 targets remain open; the nine wins alone cannot close them.
 
+### Phase 2: direct odd-width Q1 backward
+
+The installed AOTriton-OFF package selected direct FlyDSL decode
+unforced on all seven padded B4/H9 Q1/K147 D59/D111 witnesses.
+Across both GPU1 seeds, the 28 default/exact-cap arms ran
+**4.083–9.297×** faster than external stock. FP64 saved-state and
+gradient comparisons, zero tails, and poisoned eager/dirty replay passed.
+The BF16 D111 round-trip exercised empty query and key batches and
+both saved-plan formats; cap minus one rejected the decode plan.
+
+There are no global pack/unpack buffers. Workspace is limited to the
+ordered FP32 dQ partials (92,160–681,984 B). The standard build and
+packed-shard check passed; the seven source-generated producer/merge
+pairs match the raw executable bytes. See `phase2-odd-decode.YL3T1v/`
+for the raw guard-band checks, `installed-gpu1.HB4W4X/` for the
+installed panel, and `installed-gpu1.22Y9kX/serialization.log` for the
+saved-plan test. Substituting only these seven ratios into the
+Phase 1 ledgers projects **1.599× / 1.598×** backward geomean.
+
+The decode catalog also supports runtime widths 1–128 on the same
+padded packed B4/H9 Q1/K147 MHA contract. Four FP32 partial pitches
+cover FP16/BF16, plain and top-left causal. The original 27
+producer/merge pairs regenerate byte-for-byte; the exact D59/D111
+rows retain precedence. Installed serialization and cap tests
+exercise D17, D61, D65 and D128 (`phase2-generic-q1.HvuKAQ/`).
+The final install retained the expected exact IDs on all 28 GPU1
+default/exact-cap arms, at **3.961–9.172×** external stock.
+`complete-q1.OTxseW/panel/results.json` reconciles the completed arms
+with the interrupted run. One exact-cap worker exited with SIGSEGV
+before writing a receipt; the isolated rerun did not reproduce it.
+
+### Phase 2: zero-workspace multi-query training
+
+The standard AOTriton-OFF install serves tight FP16 D59, causal BF16
+D111 and FP16 D203 without global head packing, in forward and
+backward. Forward stores physical columns only; backward uses two
+gradient launches and recomputes Delta from the actual saved O/dO.
+Packed plans remain the default because they are faster. For backward,
+the zero-cap route was still faster than external stock on both seeds.
+
+| Width | Default scratch FWD / BWD | Zero-cap FWD replay (µs) | Zero-cap BWD replay (µs) |
+|---|---:|---:|---:|
+| D59 | 24.0 / 48.4 MiB | 243–244 | 662–666 |
+| D111 | 42.0 / 84.4 MiB | 421–423 | 1,386–1,403 |
+| D203 | 118.7 / 238.4 MiB | 1,551–1,595 | 6,601–6,614 |
+
+The GPU1 seed-2/3 panel checked sampled FP64 O/Stats and dQ/dK/dV,
+paired-stock gradients, guard bands and poisoned replay using the
+actual direct forward O/Stats. A C++ zero-cap test chose the fallback
+without pinning and restored both saved-plan formats. Its empty-LSE
+batch exposed a fast-math issue in the first candidate; the final
+objects detect the sentinel by its bits and mask probabilities
+explicitly. See `phase2-odd-fwd-paired.TMmP30/installed-gpu1.egDqqu/`
+and `phase2-empty-row.7tcDav/installed-gpu1.zHdJcy/`. These fallback
+latencies do not replace the unbounded census ratios.
+
 For each passing source census seed the audit attributed all 645
 archived stage uses: 257 byte-identical, 189 differing only in the
 linker comment, and 199 selecting a different executable. Meeting the
@@ -639,10 +695,10 @@ Before an approved push or PR:
 | DVC target relative to the descriptor root | HSACOs / payload files |
 |---|---:|
 | `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
-| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 313 / 320 |
-| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 277 / 282 |
-| `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 40 / 42 |
-| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 236 / 238 |
+| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 316 / 324 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 280 / 286 |
+| `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 86 / 88 |
+| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 239 / 241 |
 | `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
 | `FlyDSL/sdpa_gfx1250_dropout_mask/gfx1250.dvc` | 1 / 3 |
 | `FlyDSL/sdpa_gfx1250_head_pad/gfx1250.dvc` | 1 / 3 |
@@ -652,8 +708,7 @@ Before an approved push or PR:
 
 The four backward FlyDSL pointers and the general gfx1250 forward pointer
 match the verified local DVC cache and recovery mirror
-(`phase0-provenance-dvc.QoJURf/`, with prep, dK/dV, and dQ updated in
-`phase1-final-payload.MCnBBQ/dvc-local.tsv`). The forward provenance fix records the
+(`phase2-generic-q1.HvuKAQ/dvc-local.tsv`). The forward provenance fix records the
 prefill TDM helper dependency. The 236 regenerated forward objects contain
 one byte-identical object and 235 with only ELF linker-comment differences.
 No DVC objects have been published and no CMake default changed.

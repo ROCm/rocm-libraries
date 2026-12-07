@@ -279,6 +279,7 @@ def build_flash_attn_func_module(
     v_mask=False,
     fp32_wmma=False,
     wide_transport=False,
+    direct_odd=False,
 ):
     """Build the gfx1250 Flash Attention launcher.
 
@@ -751,6 +752,8 @@ def build_flash_attn_func_module(
         # allocation. The slice must fit the descriptor's 32-bit num_records.
         def _kv_buf_ptr(elem_ptr, sb, ss, sh, slice_head, row_elems, rt_width):
             slice_base = row_kv * sb + slice_head * sh
+            if const_expr(direct_odd):
+                return fx.add_offset(elem_ptr, fx.Int64(slice_base))
             # A batch with no key still gets one row's extent: its scores are all
             # masked, and the extent must not go negative.
             _last_row = fx.Int64(
@@ -790,6 +793,54 @@ def build_flash_attn_func_module(
                 fx.make_layout(val.numel, 1),
             )
             view.store(Vec(val))
+
+        def _load_odd_vec(elem_ptr, base_idx, first_col, width, live_width):
+            index = fx.Int64(base_idx)
+            result = Vec.filled(width, 0.0, elem_dtype)
+            if fx.Int64(first_col) + fx.Int64(width) <= fx.Int64(live_width):
+                # The complete allocation starts on a dword boundary. A
+                # shifted full vector reads one earlier halfword within that
+                # allocation and loads the final halfword separately.
+                shift = (
+                    fx.Int64(fx.ptrtoint(elem_ptr)).shrui(fx.Int64(1)) + index
+                ) & fx.Int64(1)
+                aligned = fx.add_offset(elem_ptr, index - shift)
+                word_ptr = fx.recast_iter(
+                    fx.PointerType.get(fx.Int32.ir_type, elem_ptr.address_space, alignment=4),
+                    aligned,
+                )
+                words = Vec(fx.ptr_load(word_ptr, Vec.make_type(width // 2, fx.Int32)))
+                if shift != fx.Int64(0):
+                    last = fx.ptr_load(
+                        fx.add_offset(elem_ptr, index + fx.Int64(width - 1)), elem_dtype
+                    )
+                    suffix = last.bitcast(fx.Int16).to(fx.Int32)
+                    words = Vec.from_elements(
+                        [
+                            fx.Int32(words[j]).shrui(fx.Int32(16))
+                            | (fx.Int32(words[j + 1] if j + 1 < width // 2 else suffix)
+                               << fx.Int32(16))
+                            for j in range_constexpr(width // 2)
+                        ],
+                        fx.Int32,
+                    )
+                result = words.bitcast(elem_dtype)
+            else:
+                values = []
+                for j in range_constexpr(width):
+                    value = elem_dtype(0.0)
+                    if first_col + fx.Int64(j) < fx.Int64(live_width):
+                        value = fx.ptr_load(
+                            fx.add_offset(elem_ptr, index + fx.Int64(j)), elem_dtype
+                        )
+                    values.append(value)
+                result = Vec.from_elements(values, elem_dtype)
+            return result
+
+        def _store_odd_vec(elem_ptr, base_idx, first_col, val, live_width):
+            for j in range_constexpr(8):
+                if first_col + fx.Int64(j) < fx.Int64(live_width):
+                    fx.ptr_store(val[j], fx.add_offset(elem_ptr, fx.Int64(base_idx) + fx.Int64(j)))
 
         def _bitcast_i32(value):
             return fx.Float32(value).bitcast(fx.Int32)
@@ -853,9 +904,14 @@ def build_flash_attn_func_module(
                     # a far-strided prefetch can wrap back into the live slice.
                     raw = Vec.filled(KV_PIECE, 0.0, elem_dtype)
                     if valid:
-                        raw = _load_global_half_vec(
-                            buf_ptr, idx_fn(row_idx, col), KV_PIECE
-                        )
+                        if const_expr(direct_odd):
+                            raw = _load_odd_vec(
+                                buf_ptr, idx_fn(row_idx, col), col, KV_PIECE, rt_width
+                            )
+                        else:
+                            raw = _load_global_half_vec(
+                                buf_ptr, idx_fn(row_idx, col), KV_PIECE
+                            )
                     vecs.append(raw)
             return vecs
 
@@ -1033,14 +1089,17 @@ def build_flash_attn_func_module(
         else:
             _v_width = fx.Int64(HEAD_DIM_V)
         _v_elems = (v_end - v_first - fx.Int64(1)) * v_ss + _v_width
-        v_buf_ptr = _bounds_checked_buf_ptr(
-            fx.add_offset(
-                v_elem_ptr,
-                fx.Int64(row_kv * v_sb + v_head_idx * v_sh + v_first * v_ss),
-            ),
-            fx.Int64((v_end > v_first).select(_v_elems, fx.Int64(0)))
-            * fx.Int64(ELEM_BYTES),
+        v_slice = fx.add_offset(
+            v_elem_ptr, fx.Int64(row_kv * v_sb + v_head_idx * v_sh + v_first * v_ss)
         )
+        if const_expr(direct_odd):
+            v_buf_ptr = v_slice
+        else:
+            v_buf_ptr = _bounds_checked_buf_ptr(
+                v_slice,
+                fx.Int64((v_end > v_first).select(_v_elems, fx.Int64(0)))
+                * fx.Int64(ELEM_BYTES),
+            )
 
         # First KV column fully masked for this wave.
         wave_kv_limit_i32 = (
@@ -1069,7 +1128,10 @@ def build_flash_attn_func_module(
                 if const_expr(GENERIC_D):
                     col_ok = col_ok & (col < fx.Int64(hd_qk_rt))
                 safe = col_ok.select(col, fx.Int64(0))
-                raw = _load_global_half_vec(q_elem_ptr, q_idx(q_row_safe, safe), 8)
+                if const_expr(direct_odd):
+                    raw = _load_odd_vec(q_elem_ptr, q_idx(q_row_safe, safe), safe, 8, hd_qk_rt)
+                else:
+                    raw = _load_global_half_vec(q_elem_ptr, q_idx(q_row_safe, safe), 8)
                 groups.append(col_ok.select(raw, Vec.filled(8, 0.0, elem_dtype)))
             return Vec(groups[0]).shuffle(Vec(groups[1]), list(range(16)))
 
@@ -1847,7 +1909,9 @@ def build_flash_attn_func_module(
                 if const_expr(not F32):
                     o_trunc = o_trunc.to(elem_dtype)
                 d_col = dv_col_base + fx.Int64(dc * D_CHUNK) + klane * 8
-                if const_expr(GENERIC_V):
+                if const_expr(direct_odd):
+                    _store_odd_vec(o_elem_ptr, o_idx(q_row, d_col), d_col, o_trunc, hd_v_rt)
+                elif const_expr(GENERIC_V):
                     if d_col < fx.Int64(hd_v_rt):
                         _store_global_half(o_elem_ptr, o_idx(q_row, d_col), o_trunc)
                 else:
@@ -1857,7 +1921,9 @@ def build_flash_attn_func_module(
             o_zero = Vec.filled(8, 0.0, elem_dtype)
             for dc in range_constexpr(O_CHUNKS):
                 d_col = dv_col_base + fx.Int64(dc * D_CHUNK) + klane * 8
-                if const_expr(GENERIC_V):
+                if const_expr(direct_odd):
+                    _store_odd_vec(o_elem_ptr, o_idx(q_row, d_col), d_col, o_zero, hd_v_rt)
+                elif const_expr(GENERIC_V):
                     if d_col < fx.Int64(hd_v_rt):
                         _store_global_half(o_elem_ptr, o_idx(q_row, d_col), o_zero)
                 else:

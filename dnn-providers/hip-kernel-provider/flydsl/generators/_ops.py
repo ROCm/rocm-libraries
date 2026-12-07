@@ -62,7 +62,10 @@ OP_KERNEL_DIRS = {
     "sdpa_bwd_prep": _SDPA_BWD_SPLIT_DIRS,
     "sdpa_bwd_dkdv": _SDPA_BWD_SPLIT_DIRS,
     "sdpa_bwd_dq": _SDPA_BWD_SPLIT_DIRS,
-    "sdpa_bwd_decode": ("attention_bwd_gfx1250/fmha_bwd_decode.py",),
+    "sdpa_bwd_decode": (
+        "attention_bwd_gfx1250/fmha_bwd_decode.py",
+        "attention_bwd_gfx1250/fmha_bwd_decode_odd.py",
+    ),
     "sdpa_bwd_merged": _SDPA_BWD_CDNA_DIRS,
     "sdpa_bwd_dbias_reduce": _SDPA_BWD_CDNA_DIRS,
     "sdpa_bwd_dsink_reduce": _SDPA_BWD_CDNA_DIRS,

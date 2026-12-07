@@ -182,6 +182,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     transport="sync",
     single_shard=False,
     preload_kv=True,
+    direct_width=0,
 ):
     """Build the concrete gfx1250 dQ kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -575,19 +576,44 @@ def build_fmha_bwd_dq_gfx11_module_primary(
             needs_guard=V_NEEDS_GUARD,
         )
 
+        def direct_load(base_ptr, base64, off32, n):
+            col = (fx.Int64(base64) + fx.Int64(off32)) % fx.Int64(direct_width)
+            values = []
+            for j in range_constexpr(n):
+                valid = col + fx.Int64(j) < fx.Int64(direct_width)
+                safe = valid.select(fx.Int64(off32) + fx.Int64(j), fx.Int64(off32))
+                v = elem_dtype(
+                    _pointer_load(elem_type, fmha.split_ptr(base_ptr, base64, safe, elem_type))
+                )
+                values.append(valid.select(v, elem_dtype(0.0)))
+            return Vec.from_elements(values, elem_dtype).ir_value()
+
         def load_global_vx(base_ptr, base64, off32):
+            if const_expr(direct_width):
+                return direct_load(base_ptr, base64, off32, VEC_WIDTH)
             return _pointer_load(
                 vx_type, fmha.split_ptr(base_ptr, base64, off32, elem_type)
             )
 
         def load_global_v8(base_ptr, base64, off32, n=8):
+            if const_expr(direct_width):
+                return direct_load(base_ptr, base64, off32, n)
             return _pointer_load(
                 Vec.make_type(n, elem_dtype),
                 fmha.split_ptr(base_ptr, base64, off32, elem_type),
             )
 
         def store_global_v8(base_ptr, base64, off32, val):
-            _pointer_store(val, fmha.split_ptr(base_ptr, base64, off32, elem_type))
+            if const_expr(direct_width):
+                for j in range_constexpr(ACC):
+                    _pointer_store(
+                        Vec(val)[j],
+                        fmha.split_ptr(
+                            base_ptr, base64, fx.Int64(off32) + fx.Int64(j), elem_type
+                        ),
+                    )
+            else:
+                _pointer_store(val, fmha.split_ptr(base_ptr, base64, off32, elem_type))
 
         fetch_k = fmha.reader(k_addr, lambda b, o: load_global_vx(k_ptr, b, o))
         fetch_v = fmha.reader(v_addr, lambda b, o: load_global_vx(v_ptr, b, o))
@@ -679,9 +705,37 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         _lse_nat = fx.Float32(
             fx.Float32(_load_row_f32(LSE)) if _q_in else fx.Float32(float("inf"))
         )
-        delta_i = fx.Float32(
-            fx.Float32(_load_row_f32(Delta)) if _q_in else fx.Float32(0.0)
-        )
+        if const_expr(direct_width):
+            # Compare the saved bits so finite-only math cannot discard the
+            # empty-row check. Mask P explicitly after the exponentiation.
+            empty = (
+                _lse_nat.bitcast(fx.Int32) & fx.Int32(0x7FFFFFFF)
+            ) == fx.Int32(0x7F800000)
+            _lse_nat = empty.select(fx.Float32(0.0), _lse_nat)
+            # Saved O replaces the materialized Delta plane for direct rows.
+            o_ptr = fmha.pointer_to_llvm_ptr(Delta)
+            addr = (
+                fx.Int64(z_i32) * a.stride_do_batch
+                + fx.Int64(head_q) * a.stride_do_head
+                + fx.Int64(_tok_row) * a.stride_do_seq
+            )
+            for j, carried in range(
+                fx.Index(0), fx.Index(direct_width), 1, init=[fx.as_ir_value(fx.Float32(0.0))]
+            ):
+                o = elem_dtype(
+                    _pointer_load(elem_type, fmha.split_ptr(o_ptr, addr, j, elem_type))
+                )
+                do = elem_dtype(
+                    _pointer_load(elem_type, fmha.split_ptr(do_ptr, addr, j, elem_type))
+                )
+                res = yield [
+                    fx.as_ir_value(fx.Float32(carried[0]) + o.to(fx.Float32) * do.to(fx.Float32))
+                ]
+            delta_i = _q_in.select(fx.Float32(res), fx.Float32(0.0))
+        else:
+            delta_i = fx.Float32(
+                fx.Float32(_load_row_f32(Delta)) if _q_in else fx.Float32(0.0)
+            )
         if const_expr(BIAS):
             lse2_i = _lse_nat  # natural: the bias exponent scales by log2 e last
         else:
@@ -1207,6 +1261,8 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 else:
                     _ex = fastmath.sub(fx.Float32(s_raw[_i]), lse2_i)
                 _e = rocdl.exp2(f32_ty, fx.as_ir_value(_ex))
+                if const_expr(direct_width):
+                    _e = empty.select(fx.Float32(0.0), fx.Float32(_e))
                 if const_expr(CAUSAL and _MASK_STEPS):
                     # Selected after the exponential: a masked score may be anything against any LSE', so no -inf is formed before `exp2`.
                     _e = _vis[_i].select(fx.Float32(_e), fx.Float32(0.0))

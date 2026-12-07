@@ -234,6 +234,64 @@ bool matchesWideTransport(const MatchContext& context, const BoundTokens& bound)
                context, binding.stats, 16, q, 1, data_objects::DataType::FLOAT);
 }
 
+bool isDirectOdd(const KernelDefinition& kernel)
+{
+    return integerMetadata(kernel, "direct_odd") == 1;
+}
+
+bool matchesDirectOdd(const MatchContext& context,
+                      const BoundTokens& bound,
+                      const KernelDefinition& kernel)
+{
+    // The head-pad graph matcher already checked the attributes and bound the
+    // original UIDs. Only the dimensions and strides of Q/K/V/O were padded.
+    const auto binding = flydslSdpaRdnaBinding(bound);
+    if(binding.packed() || binding.padded() || binding.dropsOut() || binding.bias != NO_BIAS
+       || binding.sink != NO_SINK || binding.stats == NO_STATS || binding.alignBottomRight != 0
+       || binding.leftBound != UNBOUNDED
+       || (binding.rightBound != UNBOUNDED && binding.rightBound != 0)
+       || binding.scaleSource != ScaleSource::BAKED)
+    {
+        return false;
+    }
+    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    const auto width = p.headDim;
+    const bool causal = binding.rightBound == 0;
+    const bool bf16 = p.dataType == data_objects::DataType::BFLOAT16;
+    const bool half = p.dataType == data_objects::DataType::HALF;
+    const auto tile = candidateTile(kernel);
+    const bool square = p.batch == 4 && p.numHeads == 6 && p.numKvHeads == 6 && p.seqLenQ == 2048
+                        && p.seqLenKv == 2048;
+    const bool wide = width == 203 && half && !causal && p.batch == 4 && p.numHeads == 16
+                      && p.numKvHeads == 8 && p.seqLenQ == 2048 && p.seqLenKv == 579;
+    if(!(wide || (square && ((width == 59 && half && !causal) || (width == 111 && bf16 && causal))))
+       || !tile || tile->blockM != 32 || tile->blockN != 32 || tile->dvSplit != (wide ? 2 : 1)
+       || tile->wavesPerRowTile != (width == 59 ? 1 : 2)
+       || integerMetadata(kernel, CAUSAL_FIELD) != static_cast<int64_t>(causal)
+       || integerMetadata(kernel, HEAD_DIM_FIELD) != GENERIC_HEAD_DIM
+       || integerMetadata(kernel, HEAD_DIM_V_FIELD) != GENERIC_HEAD_DIM
+       || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != (wide ? 256 : (width == 111 ? 128 : 64))
+       || integerMetadata(kernel, V_MASK_FIELD) != 1
+       || flydsl_sdpa::stringMetadata(kernel, "dtype") != (bf16 ? "bf16" : "f16"))
+    {
+        return false;
+    }
+    const auto packed = [&](int64_t uid, int64_t heads, int64_t seq) {
+        const auto& t = requireTensor(context, uid);
+        const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
+        const std::array<int64_t, 4> strides
+            = wide ? std::array<int64_t, 4>{heads * seq * width, seq * width, width, 1}
+                   : std::array<int64_t, 4>{heads * seq * width, width, heads * width, 1};
+        return t.data_type() == p.dataType && t.dims() && t.strides()
+               && std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
+               && std::equal(
+                   t.strides()->begin(), t.strides()->end(), strides.begin(), strides.end());
+    };
+    return packed(binding.q, p.numHeads, p.seqLenQ) && packed(binding.o, p.numHeads, p.seqLenQ)
+           && packed(binding.k, p.numKvHeads, p.seqLenKv)
+           && packed(binding.v, p.numKvHeads, p.seqLenKv) && candidateGrid(p, *tile).has_value();
+}
+
 /**
  * @brief Kernel-scoped applicability: does THIS candidate's baked metadata fit the graph?
  *
@@ -247,6 +305,10 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
         return false;
+    }
+    if(isDirectOdd(kernel))
+    {
+        return matchesDirectOdd(context, bound, kernel);
     }
     SdpaProblem problem;
     const bool useMaterialized = materializedProfile(kernel);
@@ -951,8 +1013,8 @@ const flydsl_sdpa::HeadPadDispatchHandler& flydslSdpaGfx1250DispatchHandler()
     static const HipMlopsKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslSdpaGfx1250KpackModuleCache());
     static const FlydslSdpaGfx1250DispatchHandler s_engineHandler(s_kernelCompiler, s_kpackLoader);
-    static const flydsl_sdpa::HeadPadDispatchHandler s_dispatchHandler(s_engineHandler,
-                                                                       s_kpackLoader);
+    static const flydsl_sdpa::HeadPadDispatchHandler s_dispatchHandler(
+        s_engineHandler, s_kpackLoader, &isDirectOdd);
     return s_dispatchHandler;
 }
 
@@ -965,6 +1027,10 @@ bool matchOriginalOrPaddedGraph(const MatchContext& context,
                                 const BoundTokens& bound,
                                 const KernelDefinition& kernel)
 {
+    if(isDirectOdd(kernel))
+    {
+        return flydslSdpaGfx1250KernelMatches(context, bound, kernel);
+    }
     // These schedules were measured on original operands, not padded copies.
     if((flydsl_sdpa_local_schedule::shapeOf(kernel)
         || integerMetadata(kernel, "fp32_wmma").value_or(0) != 0)

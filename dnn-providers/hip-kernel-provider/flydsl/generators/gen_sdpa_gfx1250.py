@@ -190,6 +190,7 @@ def _build_one(
         q_resident=bool(knobs["q_resident"]),
         fp32_wmma=bool(knobs.get("fp32_wmma", 0)),
         wide_transport=bool(knobs.get("wide_transport", 0)),
+        direct_odd=bool(knobs.get("direct_odd", 0)),
     )
     if launch.dv_split != knobs["dv_split"]:
         raise GeneratorError(

@@ -620,6 +620,113 @@ std::variant<bwd::SdpaBwdProblem, bwd::Decline>
     return matched;
 }
 
+constexpr std::string_view DIRECT_WIDTH_TOKEN = "direct_width";
+constexpr std::string_view DIRECT_GRAPH_SYMBOL = "hipkernel.flydsl_sdpa_bwd_direct.graph_match";
+constexpr std::string_view DIRECT_DKDV_SYMBOL = "hipkernel.flydsl_sdpa_bwd_direct.dkdv.dispatch";
+constexpr std::string_view DIRECT_DQ_SYMBOL = "hipkernel.flydsl_sdpa_bwd_direct.dq.dispatch";
+
+int64_t directWidthOf(const KernelDefinition& kernel)
+{
+    switch(flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd").value_or(0))
+    {
+    case 53:
+        return 59;
+    case 54:
+        return 111;
+    case 55:
+        return 203;
+    default:
+        return 0;
+    }
+}
+
+std::variant<bwd::SdpaBwdProblem, bwd::Decline> matchDirectProblem(const MatchContext& context)
+{
+    const bwd::Decline unsupported{};
+    if(context.graph.nodeCount() != 1
+       || context.deviceProperties.warpSize != 32
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
+    {
+        return unsupported;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
+    {
+        return unsupported;
+    }
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
+    const auto* q = sdpa_graph::findTensor(context, a.q_tensor_uid());
+    if(!q || !q->dims() || q->dims()->size() != 4 || q->dims()->Get(0) != 4
+       || q->dims()->Get(2) != 2048
+       || (q->dims()->Get(3) != 59 && q->dims()->Get(3) != 111 && q->dims()->Get(3) != 203))
+    {
+        return unsupported;
+    }
+    auto options = bwd::SPLIT_MATCH_OPTIONS;
+    options.acceptUnalignedDataStrides = true;
+    auto matched = bwd::matchSdpaBackward(context, options);
+    const auto* p = std::get_if<bwd::SdpaBwdProblem>(&matched);
+    if(!p)
+    {
+        return matched;
+    }
+    if(p->batch != 4 || p->seqLenQ != 2048 || p->numVHeads != p->numKvHeads
+       || p->headDimV != p->headDimQk || p->paddingMask || p->ragged.any() || p->dropoutP != 0.0F
+       || p->biasUid != bwd::NO_UID || p->dbiasUid != bwd::NO_UID
+       || p->scaleSource != bwd::ScaleSource::VALUE)
+    {
+        return unsupported;
+    }
+    const bool causal = a.causal_mask() || a.right_bound().value_or(bwd::NO_WINDOW) == 0;
+    const bool wide = p->headDimQk == 203 && p->dtype == data_objects::DataType::HALF && !causal
+                      && p->numHeads == 16 && p->numKvHeads == 8 && p->seqLenKv == 579;
+    const bool square
+        = p->numHeads == 6 && p->numKvHeads == 6 && p->seqLenKv == p->seqLenQ
+          && ((p->headDimQk == 59 && p->dtype == data_objects::DataType::HALF && !causal)
+              || (p->headDimQk == 111 && p->dtype == data_objects::DataType::BFLOAT16 && causal));
+    const auto right = causal ? 0 : bwd::NO_WINDOW;
+    if((!wide && !square) || a.alibi_mask() || a.causal_mask_bottom_right()
+       || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+       || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+       || a.right_bound().value_or(right) != right)
+    {
+        return unsupported;
+    }
+
+    const auto packed = [&](int64_t uid, int64_t heads, int64_t seq, bool stats = false) {
+        const auto* t = sdpa_graph::findTensor(context, uid);
+        const auto d = stats ? 1 : p->headDimQk;
+        const bool headMajor = wide || stats;
+        const std::array<int64_t, 4> dims{p->batch, heads, seq, d};
+        const std::array<int64_t, 4> strides{
+            heads * seq * d, headMajor ? seq * d : d, headMajor ? d : heads * d, 1};
+        return t && t->dims() && t->strides()
+               && t->data_type() == (stats ? data_objects::DataType::FLOAT : p->dtype)
+               && std::equal(t->dims()->begin(), t->dims()->end(), dims.begin(), dims.end())
+               && std::equal(
+                   t->strides()->begin(), t->strides()->end(), strides.begin(), strides.end());
+    };
+    for(const auto uid : {a.q_tensor_uid(), a.o_tensor_uid(), a.do_tensor_uid(), a.dq_tensor_uid()})
+    {
+        if(!packed(uid, p->numHeads, p->seqLenQ))
+        {
+            return unsupported;
+        }
+    }
+    for(const auto uid : {a.k_tensor_uid(), a.v_tensor_uid(), a.dk_tensor_uid(), a.dv_tensor_uid()})
+    {
+        if(!packed(uid, p->numKvHeads, p->seqLenKv))
+        {
+            return unsupported;
+        }
+    }
+    if(!packed(a.stats_tensor_uid(), p->numHeads, p->seqLenQ, true))
+    {
+        return unsupported;
+    }
+    return matched;
+}
+
 bool supportsVariableWindow(const KernelDefinition& kernel, Slot slot)
 {
     if(slot == Slot::PREP)
@@ -650,17 +757,20 @@ bool supportsVariableWindow(const KernelDefinition& kernel, Slot slot)
  * Each decline of a graph with an SDPA-backward node logs its rule or cause at INFO; any
  * other graph declines silently.
  */
-std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& context)
+std::optional<BoundTokens> matchSplitGraph(const MatchContext& context, bool direct)
 {
     if(!native::hasSdpaBackwardNode(context))
     {
         return std::nullopt;
     }
     std::optional<PitchRepack> repack;
-    const auto matched = matchSplitProblem(context, repack);
+    const auto matched = direct ? matchDirectProblem(context) : matchSplitProblem(context, repack);
     if(const auto* decline = std::get_if<bwd::Decline>(&matched))
     {
-        native::logDecline(ENGINE_NAME, decline->cause, decline->detail);
+        if(!direct)
+        {
+            native::logDecline(ENGINE_NAME, decline->cause, decline->detail);
+        }
         return std::nullopt;
     }
     const auto& problem = std::get<bwd::SdpaBwdProblem>(matched);
@@ -698,7 +808,7 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
     // SP-WS: every region of the shared workspace and the dBias scratch is sized by checked
     // arithmetic and proven to lie within the workspace the runtime will allocate.
     std::string why;
-    const auto layout = provenLayout(problem, why);
+    const auto layout = direct ? native::WorkspaceLayout{} : provenLayout(problem, why);
     if(!why.empty())
     {
         native::logDecline(ENGINE_NAME, "SP-WS", why);
@@ -725,6 +835,10 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
     bound[std::string(DTYPE_TOKEN)] = *dtype;
     bound[std::string(HEAD_DIM_QK_TOKEN)] = problem.headDimQk;
     bound[std::string(HEAD_DIM_V_TOKEN)] = problem.headDimV;
+    if(direct)
+    {
+        bound[std::string(DIRECT_WIDTH_TOKEN)] = problem.headDimQk;
+    }
     bound[std::string(DROPOUT_TOKEN)] = int64_t{problem.dropoutP > 0.0F ? 1 : 0};
     bound[std::string(VARIABLE_WINDOW_TOKEN)] = int64_t{perSequenceWindow(problem) ? 1 : 0};
     bound[std::string(DBIAS_TOKEN)] = int64_t{problem.dbiasUid != bwd::NO_UID ? 1 : 0};
@@ -755,6 +869,16 @@ std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& co
         bound[std::string(WS_SEED_OFFSET_TOKEN)] = static_cast<int64_t>(layout.seed.offset);
     }
     return bound;
+}
+
+std::optional<BoundTokens> flydslSdpaBwdSplitGraphMatches(const MatchContext& context)
+{
+    return matchSplitGraph(context, false);
+}
+
+std::optional<BoundTokens> flydslSdpaBwdDirectGraphMatches(const MatchContext& context)
+{
+    return matchSplitGraph(context, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -2341,6 +2465,11 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
     {
         return false;
     }
+    const auto directWidth = tryGetBoundInt(bound, DIRECT_WIDTH_TOKEN).value_or(0);
+    if(directWidth != directWidthOf(kernel))
+    {
+        return false;
+    }
     static const std::string s_longCausalField = "gfx1250_long_causal_bshd";
     if(const auto it = kernel.metadata.find(s_longCausalField); it != kernel.metadata.end())
     {
@@ -2703,6 +2832,14 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                 return false;
             }
             break;
+        case 53:
+        case 54:
+        case 55:
+            if(SLOT == Slot::PREP || row->padded != 1)
+            {
+                return false;
+            }
+            break;
         default:
             return false;
         }
@@ -2799,6 +2936,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
 struct SplitPlan : native::BwdPlanCommon
 {
     Slot slot = Slot::PREP;
+    bool direct = false;
     Grid grid;
     size_t c2PartK = 0;
     size_t c2PartV = 0;
@@ -2817,12 +2955,17 @@ struct SplitPlan : native::BwdPlanCommon
     std::optional<PitchRepack> repack;
 };
 
-bwd::SdpaBwdProblem problemOf(const MatchContext& context, std::optional<PitchRepack>& repack)
+bwd::SdpaBwdProblem
+    problemOf(const MatchContext& context, std::optional<PitchRepack>& repack, bool direct = false)
 {
-    auto matched = matchSplitProblem(context, repack);
+    auto matched = direct ? matchDirectProblem(context) : matchSplitProblem(context, repack);
     if(const auto* problem = std::get_if<bwd::SdpaBwdProblem>(&matched))
     {
         return *problem;
+    }
+    if(direct)
+    {
+        native::failBadParam(ERROR_SCOPE, "the graph no longer matches direct backward");
     }
     const auto& decline = std::get<bwd::Decline>(matched);
     native::failBadParam(ERROR_SCOPE,
@@ -2861,7 +3004,8 @@ SplitPlan planFor(Slot slot,
 {
     SplitPlan plan;
     plan.slot = slot;
-    plan.problem = problemOf(context, plan.repack);
+    plan.direct = directWidthOf(kernel) != 0;
+    plan.problem = problemOf(context, plan.repack, plan.direct);
     const auto& problem = plan.problem;
 
     const auto row = readRow(kernel, slot);
@@ -2928,7 +3072,10 @@ SplitPlan planFor(Slot slot,
         plan.runtimeFlags |= RT_FLAG_VARIABLE_WINDOW;
     }
 
-    plan.workspace = native::workspaceLayout(problem, requestFor(problem));
+    if(!plan.direct)
+    {
+        plan.workspace = native::workspaceLayout(problem, requestFor(problem));
+    }
     if(plan.repack)
     {
         plan.workspace.sharedBytes = plan.repack->sharedBytes;
@@ -3349,8 +3496,9 @@ LaunchArguments launchArguments(const SplitPlan& plan,
 
     // A tensor the graph does not use is passed as O, as the harness does.
     void* const unused = buffer(plan.uids.o);
-    void* const delta = native::inWorkspace(workspace, layout.delta.offset);
-    void* const lseWorkspace = native::inWorkspace(workspace, layout.lse.offset);
+    void* const delta = plan.direct ? unused : native::inWorkspace(workspace, layout.delta.offset);
+    void* const lseWorkspace
+        = plan.direct ? buffer(plan.uids.stats) : native::inWorkspace(workspace, layout.lse.offset);
 
     LaunchArguments arguments;
     if(plan.slot == Slot::PREP)
@@ -3744,7 +3892,7 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
     return {shared.scratchOffset, shared.scratchOffset + bytes / 2, bytes};
 }
 
-template <Slot SLOT, bool SOURCES = false, bool DQ_U2 = false, bool C2 = false>
+template <Slot SLOT, bool SOURCES = false, bool DQ_U2 = false, bool C2 = false, bool DIRECT = false>
 class FlydslSdpaBwdSplitDispatchHandler : public IKernelDispatchHandler<Handle>,
                                           public ISlottedDispatchSerialization
 {
@@ -3756,6 +3904,7 @@ public:
     {
         static_assert(!SOURCES || SLOT != Slot::PREP, "prep is one launch");
         static_assert(!DQ_U2 || (SLOT == Slot::DQ && !SOURCES), "dq_u2 is a dq dispatch");
+        static_assert(!DIRECT || (SLOT != Slot::PREP && !SOURCES && !DQ_U2 && !C2));
     }
 
     std::set<std::string> launchNames() const override
@@ -3785,6 +3934,10 @@ public:
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
     {
+        if constexpr(DIRECT)
+        {
+            return 0;
+        }
         if constexpr(C2)
         {
             std::optional<PitchRepack> repack;
@@ -3812,6 +3965,14 @@ public:
 
     size_t alignedSharedBytes(const MatchContext& context) const override
     {
+        if constexpr(DIRECT)
+        {
+            if(!flydslSdpaBwdDirectGraphMatches(context))
+            {
+                refuseSlot("the saved graph does not match direct backward");
+            }
+            return 0;
+        }
         std::optional<PitchRepack> repack;
         const auto problem = problemOf(context, repack);
         const auto bytes = repack
@@ -3881,7 +4042,7 @@ public:
         {
             refuseSlot("the saved slot dispatch contract is not supported");
         }
-        auto bound = flydslSdpaBwdSplitGraphMatches(context);
+        auto bound = matchSplitGraph(context, DIRECT);
         if(!bound)
         {
             refuseSlot("the saved graph does not match split backward");
@@ -3952,6 +4113,11 @@ private:
 public:
     static std::string savedDispatchSymbol()
     {
+        if constexpr(DIRECT)
+        {
+            return std::string(SLOT == Slot::DKDV ? DIRECT_DKDV_SYMBOL : DIRECT_DQ_SYMBOL)
+                   + ".saved.v1";
+        }
         const std::string_view dispatch
             = C2                   ? "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch"
               : SLOT == Slot::PREP ? PREP_DISPATCH_SYMBOL
@@ -3997,6 +4163,13 @@ private:
             return IngestorKernelCode::fromSavedKernelCode(
                 std::move(object), kernel.name, context.deviceId);
         };
+        if constexpr(DIRECT)
+        {
+            if(!flydslSdpaBwdSplitKernelMatches<SLOT>(context, bound, kernel))
+            {
+                native::failBadParam(ERROR_SCOPE, "direct backward invocation outside contract");
+            }
+        }
         auto plan = planFor(SLOT, context, bound, kernel);
         if constexpr(C2)
         {
@@ -4405,13 +4578,17 @@ constexpr std::string_view Q1_SCOPE = "flydsl_sdpa_bwd_decode";
 
 struct Q1Problem
 {
+    int64_t batch;
     int64_t heads;
     int64_t kvHeads;
     int64_t keys;
     int64_t width;
     float scale;
-    std::array<int64_t, 9> uids;
-    std::array<size_t, 9> bytes;
+    data_objects::DataType dtype;
+    bool causal;
+    bool padded;
+    std::array<int64_t, 11> uids;
+    std::array<size_t, 11> bytes;
 };
 
 std::optional<Q1Problem> matchQ1(const MatchContext& context)
@@ -4421,13 +4598,14 @@ std::optional<Q1Problem> matchQ1(const MatchContext& context)
     {
         return std::nullopt;
     }
-    const auto matched = bwd::matchSdpaBackward(context, bwd::SPLIT_MATCH_OPTIONS);
+    auto options = bwd::SPLIT_MATCH_OPTIONS;
+    options.acceptUnalignedDataStrides = true;
+    const auto matched = bwd::matchSdpaBackward(context, options);
     const auto* p = std::get_if<bwd::SdpaBwdProblem>(&matched);
-    if(!p || p->dtype != data_objects::DataType::BFLOAT16 || p->batch != 1 || p->seqLenQ != 1
-       || p->seqLenKv > 32768 || p->numHeads > 128 || p->numKvHeads != p->numVHeads
-       || (p->headDimQk != 128 && p->headDimQk != 256) || p->headDimQk != p->headDimV || p->masked
-       || p->paddingMask || p->ragged.any() || p->dropoutP != 0.0F || p->biasUid != bwd::NO_UID
-       || p->dbiasUid != bwd::NO_UID || p->scaleSource != bwd::ScaleSource::VALUE)
+    if(!p || p->seqLenQ != 1 || p->seqLenKv > 32768 || p->numHeads > 128
+       || p->numKvHeads != p->numVHeads || p->headDimQk != p->headDimV || p->ragged.any()
+       || p->dropoutP != 0.0F || p->biasUid != bwd::NO_UID || p->dbiasUid != bwd::NO_UID
+       || p->scaleSource != bwd::ScaleSource::VALUE)
     {
         return std::nullopt;
     }
@@ -4437,16 +4615,48 @@ std::optional<Q1Problem> matchQ1(const MatchContext& context)
     const auto k = p->numKvHeads;
     const auto s = p->seqLenKv;
     const auto d = p->headDimQk;
+    const bool padded = p->paddingMask && d <= 128;
+    const bool bf16 = p->dtype == data_objects::DataType::BFLOAT16;
+    const bool causal = a.causal_mask() || a.right_bound().value_or(bwd::NO_WINDOW) == 0;
+    if(padded)
+    {
+        if((!bf16 && p->dtype != data_objects::DataType::HALF) || p->batch != 4 || h != 9 || k != h
+           || s != 147 || !p->paddingMask || a.alibi_mask() || a.causal_mask_bottom_right()
+           || a.diagonal_alignment() != data_objects::DiagonalAlignment::TOP_LEFT
+           || a.left_bound().value_or(bwd::NO_WINDOW) != bwd::NO_WINDOW
+           || a.right_bound().value_or(causal ? 0 : bwd::NO_WINDOW) != (causal ? 0 : bwd::NO_WINDOW))
+        {
+            return std::nullopt;
+        }
+        for(const auto uid : {p->seqLenQUid, p->seqLenKvUid})
+        {
+            const auto* length = sdpa_graph::findTensor(context, uid);
+            if(!length || !length->strides() || length->strides()->size() != 4
+               || length->strides()->Get(0) != 1)
+            {
+                return std::nullopt;
+            }
+        }
+    }
+    else if(!bf16 || p->batch != 1 || (d != 128 && d != 256) || p->masked || p->paddingMask)
+    {
+        return std::nullopt;
+    }
     const std::array<int64_t, 4> query{h * d, d, h * d, 1};
     const std::array<int64_t, 4> key{k * s * d, d, k * d, 1};
     const std::array<int64_t, 4> stats{h, 1, 1, 1};
-    const auto qBytes = static_cast<size_t>(h * d * p->elementBytes);
-    const auto kBytes = static_cast<size_t>(k * s * d * p->elementBytes);
-    Q1Problem problem{h,
+    const auto qBytes = static_cast<size_t>(p->batch * h * d * p->elementBytes);
+    const auto kBytes = static_cast<size_t>(p->batch * k * s * d * p->elementBytes);
+    const auto lengthBytes = static_cast<size_t>(p->batch) * sizeof(int32_t);
+    Q1Problem problem{p->batch,
+                      h,
                       k,
                       s,
                       d,
                       p->scaleValue,
+                      p->dtype,
+                      causal,
+                      padded,
                       {a.q_tensor_uid(),
                        a.k_tensor_uid(),
                        a.v_tensor_uid(),
@@ -4455,17 +4665,21 @@ std::optional<Q1Problem> matchQ1(const MatchContext& context)
                        a.stats_tensor_uid(),
                        a.dk_tensor_uid(),
                        a.dv_tensor_uid(),
-                       a.dq_tensor_uid()},
+                       a.dq_tensor_uid(),
+                       p->seqLenQUid,
+                       p->seqLenKvUid},
                       {qBytes,
                        kBytes,
                        kBytes,
                        qBytes,
                        qBytes,
-                       static_cast<size_t>(h) * 4,
+                       static_cast<size_t>(p->batch * h) * sizeof(float),
                        kBytes,
                        kBytes,
-                       qBytes}};
-    for(size_t i = 0; i < problem.uids.size(); ++i)
+                       qBytes,
+                       lengthBytes,
+                       lengthBytes}};
+    for(size_t i = 0; i < 9; ++i)
     {
         const auto* t = sdpa_graph::findTensor(context, problem.uids[i]);
         const auto* strides = t ? t->strides() : nullptr;
@@ -4485,6 +4699,7 @@ struct Q1Geometry
     unsigned tiles;
     unsigned producerThreads;
     size_t bytes;
+    bool runtimeWidth = false;
 };
 
 std::optional<Q1Geometry> matchQ1Kernel(const Q1Problem& p, const KernelDefinition& kernel)
@@ -4494,9 +4709,30 @@ std::optional<Q1Geometry> matchQ1Kernel(const Q1Problem& p, const KernelDefiniti
     };
     const auto tiles = get("tiles");
     const auto threads = get("producer_threads");
-    if(get("heads_q") != p.heads || get("heads_kv") != p.kvHeads || get("keys") != p.keys
-       || get("width") != p.width || tiles < 16 || tiles > 2048 || tiles % 16 != 0
-       || p.keys % tiles != 0 || (threads != 64 && threads != 128 && threads != 256)
+    const auto width = get("width");
+    if(get("heads_q") != p.heads || get("heads_kv") != p.kvHeads || get("keys") != p.keys)
+    {
+        return std::nullopt;
+    }
+    if(p.padded)
+    {
+        const auto dtype = p.dtype == data_objects::DataType::HALF ? "f16" : "bf16";
+        const auto pitch = ((p.width + 31) / 32) * 32;
+        const bool runtimeWidth = width == -pitch;
+        if((!runtimeWidth && (width != p.width || (width != 59 && width != 111)))
+           || flydsl_sdpa::stringMetadata(kernel, "dtype") != dtype
+           || get("causal") != static_cast<int64_t>(p.causal) || threads != 128
+           || tiles != (p.causal ? 10 : 37) || get("streamed_q") != 0)
+        {
+            return std::nullopt;
+        }
+        return Q1Geometry{static_cast<unsigned>(tiles),
+                          128U,
+                          static_cast<size_t>(p.batch * p.heads * tiles * pitch) * sizeof(float),
+                          runtimeWidth};
+    }
+    if(width != p.width || tiles < 16 || tiles > 2048 || tiles % 16 != 0 || p.keys % tiles != 0
+       || (threads != 64 && threads != 128 && threads != 256)
        || (p.keys / tiles) % (threads / 32) != 0)
     {
         return std::nullopt;
@@ -4528,11 +4764,13 @@ struct Q1Prepared final : PreparedDispatch
 {
     Q1Prepared(Q1Problem p,
                size_t bytes,
+               bool runtimeWidth_,
                DeviceId device,
                IngestorKernelCode producer,
                IngestorKernelCode merge)
         : problem(p)
         , workspaceBytes(bytes)
+        , runtimeWidth(runtimeWidth_)
         , deviceId(device)
         , producerCode(std::move(producer))
         , mergeCode(std::move(merge))
@@ -4542,6 +4780,7 @@ struct Q1Prepared final : PreparedDispatch
     }
     Q1Problem problem;
     size_t workspaceBytes;
+    bool runtimeWidth;
     DeviceId deviceId;
     IngestorKernelCode producerCode;
     IngestorKernelCode mergeCode;
@@ -4639,9 +4878,12 @@ public:
         }
         auto& producer = stage.launches[0].second;
         auto& merge = stage.launches[1].second;
+        requireSignatureMatch(producer.recordedSignature,
+                              producerSignature(p->padded, g->runtimeWidth),
+                              producer.symbol,
+                              kernel.name);
         requireSignatureMatch(
-            producer.recordedSignature, producerSignature(), producer.symbol, kernel.name);
-        requireSignatureMatch(merge.recordedSignature, mergeSignature(), merge.symbol, kernel.name);
+            merge.recordedSignature, mergeSignature(g->runtimeWidth), merge.symbol, kernel.name);
         return makePlan(context,
                         *p,
                         *g,
@@ -4665,10 +4907,14 @@ public:
             context,
             *p,
             *g,
-            buildIngestorKernelCode(
-                _loader, context, launchKernelDefinition(kernel, "producer"), producerSignature()),
-            buildIngestorKernelCode(
-                _loader, context, launchKernelDefinition(kernel, "merge"), mergeSignature()));
+            buildIngestorKernelCode(_loader,
+                                    context,
+                                    launchKernelDefinition(kernel, "producer"),
+                                    producerSignature(p->padded, g->runtimeWidth)),
+            buildIngestorKernelCode(_loader,
+                                    context,
+                                    launchKernelDefinition(kernel, "merge"),
+                                    mergeSignature(g->runtimeWidth)));
     }
 
     void launch(const Handle& handle,
@@ -4686,15 +4932,18 @@ public:
             native::failBadParam(
                 Q1_SCOPE, "buffers and aligned workspace on the prepare device are required");
         }
-        std::array<void*, 9> ptr{};
-        for(size_t i = 0; i < ptr.size(); ++i)
+        std::array<void*, 11> ptr{};
+        const size_t operands = plan.problem.padded ? 11 : 9;
+        const auto isGradient = [](size_t i) { return i >= 6 && i <= 8; };
+        for(size_t i = 0; i < operands; ++i)
         {
             ptr[i] = hipdnn_plugin_sdk::findDeviceBuffer(plan.problem.uids[i], buffers, count).ptr;
             const auto addr = reinterpret_cast<uintptr_t>(ptr[i]);
             const auto overlap = [](uintptr_t a, size_t n, uintptr_t b, size_t m) {
                 return a <= b ? b - a < n : a - b < m;
             };
-            if(!ptr[i] || addr % (i == 5 ? 4 : 16) != 0
+            const size_t alignment = i == 5 || i >= 9 ? 4 : (plan.problem.padded ? 2 : 16);
+            if(!ptr[i] || addr % alignment != 0
                || overlap(start, plan.workspaceBytes, addr, plan.problem.bytes[i]))
             {
                 native::failBadParam(Q1_SCOPE,
@@ -4702,44 +4951,85 @@ public:
             }
             for(size_t j = 0; i >= 6 && j < i; ++j)
             {
-                if(overlap(addr,
-                           plan.problem.bytes[i],
-                           reinterpret_cast<uintptr_t>(ptr[j]),
-                           plan.problem.bytes[j]))
+                if((isGradient(i) || isGradient(j))
+                   && overlap(addr,
+                              plan.problem.bytes[i],
+                              reinterpret_cast<uintptr_t>(ptr[j]),
+                              plan.problem.bytes[j]))
                 {
                     native::failBadParam(Q1_SCOPE,
                                          "gradient operands must not alias other buffers");
                 }
             }
         }
-        plan.producerKernel.launch(stream,
-                                   ptr[0],
-                                   ptr[1],
-                                   ptr[2],
-                                   ptr[3],
-                                   ptr[4],
-                                   ptr[5],
-                                   ptr[6],
-                                   ptr[7],
-                                   workspace,
-                                   plan.problem.scale);
+        if(plan.problem.padded)
+        {
+            const auto launchPadded = [&](auto... dim) {
+                plan.producerKernel.launch(stream,
+                                           ptr[0],
+                                           ptr[1],
+                                           ptr[2],
+                                           ptr[3],
+                                           ptr[4],
+                                           ptr[5],
+                                           ptr[6],
+                                           ptr[7],
+                                           workspace,
+                                           ptr[9],
+                                           ptr[10],
+                                           plan.problem.scale,
+                                           dim...);
+                plan.mergeKernel.launch(stream, workspace, ptr[8], dim...);
+            };
+            if(plan.runtimeWidth)
+            {
+                launchPadded(static_cast<int32_t>(plan.problem.width));
+            }
+            else
+            {
+                launchPadded();
+            }
+            return;
+        }
+        else
+        {
+            plan.producerKernel.launch(stream,
+                                       ptr[0],
+                                       ptr[1],
+                                       ptr[2],
+                                       ptr[3],
+                                       ptr[4],
+                                       ptr[5],
+                                       ptr[6],
+                                       ptr[7],
+                                       workspace,
+                                       plan.problem.scale);
+        }
         plan.mergeKernel.launch(stream, workspace, ptr[8]);
     }
 
 private:
-    static std::vector<KernelArgument> producerSignature()
+    static std::vector<KernelArgument> producerSignature(bool padded, bool runtimeWidth)
     {
         const KernelArgument pointer{"global_buffer", sizeof(void*), 0, ""};
         std::vector<KernelArgument> signature;
-        signature.reserve(10);
-        signature.assign(9, pointer);
+        signature.reserve((padded ? 12U : 10U) + (runtimeWidth ? 1U : 0U));
+        signature.assign(padded ? 11 : 9, pointer);
         signature.push_back({"by_value", sizeof(float), 0, ""});
+        if(runtimeWidth)
+        {
+            signature.push_back({"by_value", sizeof(int32_t), 0, ""});
+        }
         return signature;
     }
 
-    static std::vector<KernelArgument> mergeSignature()
+    static std::vector<KernelArgument> mergeSignature(bool runtimeWidth)
     {
         const KernelArgument pointer{"global_buffer", sizeof(void*), 0, ""};
+        if(runtimeWidth)
+        {
+            return {pointer, pointer, {"by_value", sizeof(int32_t), 0, ""}};
+        }
         return {pointer, pointer};
     }
 
@@ -4750,11 +5040,13 @@ private:
                                                       IngestorKernelCode merge)
     {
         producer.setBlockSize(g.producerThreads, 1, 1);
-        producer.setGridSize(g.tiles, static_cast<unsigned>(p.kvHeads), 1);
+        producer.setGridSize(g.tiles, static_cast<unsigned>(p.kvHeads), static_cast<unsigned>(p.batch));
         merge.setBlockSize(128, 1, 1);
-        merge.setGridSize(static_cast<unsigned>(p.heads), static_cast<unsigned>(p.width / 32), 1);
+        merge.setGridSize(static_cast<unsigned>(p.batch * p.heads),
+                          p.padded ? 1U : static_cast<unsigned>(p.width / 32),
+                          1);
         return std::make_unique<Q1Prepared>(
-            p, g.bytes, context.deviceId, std::move(producer), std::move(merge));
+            p, g.bytes, g.runtimeWidth, context.deviceId, std::move(producer), std::move(merge));
     }
 
     compilation::KpackKernelLoader _loader;
@@ -4786,6 +5078,13 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
     static const FlydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, true> c2Handler(
         c2Compiler, c2Loader);
     addDispatch("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch", c2Handler);
+    scope.add(std::string(DIRECT_GRAPH_SYMBOL), &flydslSdpaBwdDirectGraphMatches);
+    static const FlydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, false, true>
+        directDkdv(c2Compiler, c2Loader);
+    static const FlydslSdpaBwdSplitDispatchHandler<Slot::DQ, false, false, false, true> directDq(
+        c2Compiler, c2Loader);
+    addDispatch(DIRECT_DKDV_SYMBOL, directDkdv);
+    addDispatch(DIRECT_DQ_SYMBOL, directDq);
     addDispatch(DQ_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DQ>());
     addDispatch(DQ_REDUCE_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DQ, true>());
     addDispatch(DKDV_U2_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DKDV, true>());

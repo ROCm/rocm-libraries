@@ -80,6 +80,11 @@
       "name": "wide_transport",
       "type": "int",
       "default_value": 0
+    },
+    {
+      "name": "direct_odd",
+      "type": "int",
+      "default_value": 0
     }
   ]
 }

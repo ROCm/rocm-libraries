@@ -153,7 +153,7 @@ protected:
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     }
 
-    void compareWithReference(VerificationRun& run, const Graph& graph)
+    virtual void compareWithReference(VerificationRun& run, const Graph& graph)
     {
         auto [serializedGraph, error] = graph.to_binary();
         ASSERT_TRUE(error.is_good()) << error.get_message();
@@ -1063,6 +1063,228 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithP
     }
     ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, WORKSPACE));
 }
+
+class IntegrationGpuGfx1250SdpaOddDecode : public NativeSdpaVerification
+{
+protected:
+    static constexpr int64_t B = 4, H = 9, K = 147;
+    static constexpr int64_t QLEN_UID = 12, KLEN_UID = 13;
+    static constexpr float DECODE_SCALE = 0.0949158F;
+    void verifyTightPitchRoundTrip(int64_t width);
+
+    void initializeBundle(const Graph& graph, GraphTensorBundle& bundle, unsigned int seed) override
+    {
+        NativeSdpaVerification::initializeBundle(graph, bundle, seed);
+        auto& qLen = dynamic_cast<TensorBase<int32_t>&>(bundle.getTensor(QLEN_UID));
+        auto& kLen = dynamic_cast<TensorBase<int32_t>&>(bundle.getTensor(KLEN_UID));
+        const std::array<int32_t, B> qCounts{1, 0, 1, 1};
+        const std::array<int32_t, B> kCounts{147, 147, 0, 13};
+        ASSERT_EQ(qLen.fillWithData(qCounts.data(), sizeof(qCounts)), sizeof(qCounts));
+        ASSERT_EQ(kLen.fillWithData(kCounts.data(), sizeof(kCounts)), sizeof(kCounts));
+
+        using T = hipdnn_data_sdk::types::bfloat16;
+        const auto tensor = [&](int64_t uid) -> TensorBase<T>& {
+            return dynamic_cast<TensorBase<T>&>(bundle.getTensor(uid));
+        };
+        auto& stats = dynamic_cast<TensorBase<float>&>(bundle.getTensor(STATS_UID));
+        CpuFpReferenceSdpa::forward<T, T, T, T, double, float>(
+            tensor(Q_UID),
+            tensor(K_UID),
+            tensor(V_UID),
+            tensor(O_UID),
+            SdpaFwdOptions<float>{}.setScale(DECODE_SCALE).setSeqLens(&qLen, &kLen).setLse(&stats));
+        tensor(O_UID).markHostModified();
+        stats.markHostModified();
+    }
+};
+
+void IntegrationGpuGfx1250SdpaOddDecode::verifyTightPitchRoundTrip(int64_t width)
+{
+    constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_decode";
+    constexpr auto TYPE = DataType::BFLOAT16;
+    SCOPED_TRACE(width);
+    const int64_t workspace
+        = B * H * 37 * ((width + 31) / 32) * 32 * static_cast<int64_t>(sizeof(float));
+    const std::vector<int64_t> qDims{B, H, 1, width}, kvDims{B, H, K, width};
+    const auto useBshd = [width](const auto& tensor, const auto& dims) {
+        tensor->set_stride({dims[1] * dims[2] * width, width, dims[1] * width, 1});
+    };
+    const auto makeGraph = [&](Graph& graph) {
+        graph.set_io_data_type(TYPE)
+            .set_intermediate_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT);
+        const auto packed = [&](auto uid, auto name, const auto& dims) {
+            auto tensor = makeTensor(uid, name, TYPE, dims);
+            useBshd(tensor, dims);
+            return tensor;
+        };
+        auto [dq, dk, dv]
+            = graph.sdpa_backward(packed(Q_UID, "Q", qDims),
+                                  packed(K_UID, "K", kvDims),
+                                  packed(V_UID, "V", kvDims),
+                                  packed(O_UID, "O", qDims),
+                                  packed(DO_UID, "dO", qDims),
+                                  makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, 1, 1}),
+                                  SdpaBackwardAttributes()
+                                      .set_attn_scale(DECODE_SCALE)
+                                      .set_padding_mask(true)
+                                      .set_seq_len_q(makeTensor(
+                                          QLEN_UID, "QLength", DataType::INT32, {B, 1, 1, 1}))
+                                      .set_seq_len_kv(makeTensor(
+                                          KLEN_UID, "KVLength", DataType::INT32, {B, 1, 1, 1})));
+        setOutput(dq, TYPE, qDims);
+        setOutput(dk, TYPE, kvDims);
+        setOutput(dv, TYPE, kvDims);
+        useBshd(dq, qDims);
+        useBshd(dk, kvDims);
+        useBshd(dv, kvDims);
+        return std::array{dq, dk, dv};
+    };
+
+    Graph tooSmall;
+    makeGraph(tooSmall);
+    ASSERT_TRUE(tooSmall.validate().is_good());
+    ASSERT_TRUE(tooSmall.build_operation_graph(_handle).is_good());
+    const KnobSetting limit(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, workspace - 1);
+    EXPECT_FALSE(tooSmall.create_execution_plan_ext(engineNameToId(ENGINE), {limit}).is_good());
+
+    Graph source;
+    const auto gradients = makeGraph(source);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, workspace));
+    int64_t size = 0;
+    ASSERT_TRUE(source.get_workspace_size(size).is_good());
+    ASSERT_EQ(size, workspace);
+    GraphVerificationContext context(source);
+    for(const auto& grad : gradients)
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 1e-2f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, workspace));
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaOddDecode, TightPitchAndEmptyBatchesSurviveSaveLoad)
+{
+    verifyTightPitchRoundTrip(111);
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaOddDecode, RuntimeWidthsKeepTightPitchAcrossBuckets)
+{
+    for(const auto width : {17, 61, 65, 128})
+    {
+        ASSERT_NO_FATAL_FAILURE(verifyTightPitchRoundTrip(width));
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Native,
+                         IntegrationGpuGfx1250SdpaOddDecode,
+                         ::testing::Values(WorkspaceMode::Default));
+
+class IntegrationGpuGfx1250SdpaOddDirect : public NativeSdpaVerification
+{
+protected:
+    static constexpr int64_t B = 4, H = 6, S = 2048, D = 59;
+    static constexpr auto TYPE = DataType::HALF;
+    using Half = hipdnn_data_sdk::types::half;
+
+    void initializeBundle(const Graph&, GraphTensorBundle& bundle, unsigned int seed) override
+    {
+        // Zero Q/K and constant V give uniform attention. Batch zero is an
+        // empty saved row state (-inf LSE); it contributes nothing.
+        for(const auto uid : {Q_UID, K_UID, V_UID, O_UID, DO_UID})
+        {
+            const float value = uid == DO_UID ? static_cast<float>(1u + seed % 4u) * 0.125f
+                                              : (uid == V_UID || uid == O_UID ? 0.5f : 0.0f);
+            bundle.getTensor(uid).fillTensorWithValue(value);
+        }
+        std::vector<float> stats(B * H * S, static_cast<float>(std::log(S)));
+        std::fill_n(stats.begin(), H * S, -std::numeric_limits<float>::infinity());
+        const auto bytes = stats.size() * sizeof(float);
+        ASSERT_EQ(bundle.getTensor(STATS_UID).fillWithData(stats.data(), bytes), bytes);
+    }
+
+    void compareWithReference(VerificationRun& run, const Graph&) override
+    {
+        const auto* dO = static_cast<const Half*>(run.cpuBundle.getTensor(DO_UID).rawHostData());
+        std::vector<Half> expectedV(B * H * S * D, dO[0]);
+        std::fill_n(expectedV.begin(), H * S * D, Half{0.0f});
+        for(const auto& output : run.outputs)
+        {
+            auto& expected = run.cpuBundle.getTensor(output.uid);
+            if(output.name == "dV")
+            {
+                const auto bytes = expectedV.size() * sizeof(Half);
+                ASSERT_EQ(expected.fillWithData(expectedV.data(), bytes), bytes);
+            }
+            else
+            {
+                expected.fillTensorWithValue(0.0f);
+            }
+            auto& actual = run.gpuBundle.getTensor(output.uid);
+            actual.markDeviceModified();
+            EXPECT_TRUE(output.validator->allClose(expected, actual)) << output.name;
+        }
+    }
+};
+
+TEST_P(IntegrationGpuGfx1250SdpaOddDirect, ZeroCapFallsBackAndSavedPlanReplays)
+{
+    constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_direct";
+    const std::vector<int64_t> dims{B, H, S, D}, strides{H * S * D, D, H * D, 1};
+    const auto makeGraph = [&](Graph& graph) {
+        graph.set_io_data_type(TYPE)
+            .set_intermediate_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT);
+        const auto operand = [&](auto uid, auto name) {
+            auto tensor = makeTensor(uid, name, TYPE, dims);
+            tensor->set_stride(strides);
+            return tensor;
+        };
+        auto [dq, dk, dv] = graph.sdpa_backward(
+            operand(Q_UID, "Q"),
+            operand(K_UID, "K"),
+            operand(V_UID, "V"),
+            operand(O_UID, "O"),
+            operand(DO_UID, "dO"),
+            makeTensor(STATS_UID, "Stats", DataType::FLOAT, {B, H, S, 1}),
+            SdpaBackwardAttributes().set_attn_scale(0.13018891f));
+        for(const auto& grad : {dq, dk, dv})
+        {
+            setOutput(grad, TYPE, dims);
+            grad->set_stride(strides);
+        }
+        dq->set_name("dQ");
+        dk->set_name("dK");
+        dv->set_name("dV");
+        return std::array{dq, dk, dv};
+    };
+
+    Graph source;
+    const auto gradients = makeGraph(source);
+    ASSERT_TRUE(source.validate().is_good());
+    ASSERT_TRUE(source.build_operation_graph(_handle).is_good());
+    std::vector<int64_t> ranked;
+    ASSERT_TRUE(source.get_ranked_engine_ids(ranked).is_good());
+    ASSERT_FALSE(ranked.empty());
+    EXPECT_NE(ranked.front(), engineNameToId(ENGINE));
+    source.deselect_workspace_greater_than(0);
+    ASSERT_TRUE(source.create_execution_plans({HeuristicMode::FALLBACK}).is_good());
+    ASSERT_TRUE(source.check_support().is_good());
+    ASSERT_TRUE(source.build_plans().is_good());
+    int64_t selected = 0;
+    ASSERT_TRUE(source.get_execution_plan_engine_id(selected).is_good());
+    ASSERT_EQ(selected, engineNameToId(ENGINE));
+
+    GraphVerificationContext context(source);
+    for(const auto& grad : gradients)
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 1e-4f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, 0));
+}
+
+INSTANTIATE_TEST_SUITE_P(Native,
+                         IntegrationGpuGfx1250SdpaOddDirect,
+                         ::testing::Values(WorkspaceMode::Zero));
 #endif
 
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, ScalarBiasGradientMatchesCpuThroughCapture)

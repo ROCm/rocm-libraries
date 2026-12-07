@@ -711,9 +711,11 @@ class HeadPadDispatchHandler : public IKernelDispatchHandler<Handle>
 public:
     /// @param inner, @param kpackLoader Must outlive this handler; all are process-lifetime.
     HeadPadDispatchHandler(const IKernelDispatchHandler<Handle>& inner,
-                           const compilation::KpackKernelLoader& kpackLoader)
+                           const compilation::KpackKernelLoader& kpackLoader,
+                           bool (*useOriginal)(const KernelDefinition&) = nullptr)
         : _inner(inner)
         , _kpackLoader(kpackLoader)
+        , _useOriginal(useOriginal)
     {
     }
 
@@ -726,7 +728,7 @@ public:
                           const BoundTokens& bound,
                           const KernelDefinition& kernel) const override
     {
-        if(!needsHeadPad(context))
+        if(!needsHeadPad(context) || (_useOriginal && _useOriginal(kernel)))
         {
             return _inner.workspaceBytes(context, bound, kernel);
         }
@@ -741,7 +743,7 @@ public:
                                               const BoundTokens& bound,
                                               const KernelDefinition& kernel) const override
     {
-        if(!needsHeadPad(context))
+        if(!needsHeadPad(context) || (_useOriginal && _useOriginal(kernel)))
         {
             return _inner.prepare(context, bound, kernel);
         }
@@ -898,6 +900,7 @@ private:
 
     const IKernelDispatchHandler<Handle>& _inner;
     const compilation::KpackKernelLoader& _kpackLoader;
+    bool (*_useOriginal)(const KernelDefinition&);
 };
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa

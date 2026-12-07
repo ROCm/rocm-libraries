@@ -312,6 +312,7 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     const auto flyBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
     const auto flyBwdDecode = engineNameToId("hipkernel:flydsl_sdpa_bwd_decode");
     const auto selectiveBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_selective");
+    const auto directBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_direct");
     const auto available = [&](int64_t id) { return std::find(ids.begin(), ids.end(), id); };
     const auto prefer = [&](int64_t first, int64_t second) {
         const auto a = available(first);
@@ -321,6 +322,24 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
             std::rotate(b, a, a + 1);
         }
     };
+    // Direct odd-width backward trades speed for zero workspace. Keep the
+    // measured packed and hosted routes ahead without changing their order.
+    if(const auto direct = available(directBwd); direct != ids.end())
+    {
+        auto last = direct;
+        for(const auto other : {flyBwd, selectiveBwd, grouped, aotBwd, aotBwdD59})
+        {
+            const auto it = available(other);
+            if(it != ids.end() && last < it)
+            {
+                last = it;
+            }
+        }
+        if(direct != last)
+        {
+            std::rotate(direct, direct + 1, last + 1);
+        }
+    }
     if(ids.size() < 2 || graph.nodeCount() != 1
        || (available(split) == ids.end() && available(prefill) == ids.end()
            && available(flyDecode) == ids.end() && available(directTail) == ids.end()

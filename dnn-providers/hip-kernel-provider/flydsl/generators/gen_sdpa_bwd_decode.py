@@ -19,13 +19,12 @@ from ._manifest import inputs_digest, sha256, write_op_manifest
 OP = "sdpa_bwd_decode"
 
 
-def verify_object(blob, symbol, threads, pointers, scalar, where):
+def verify_object(blob, symbol, threads, pointers, scalars, where):
     metadata = describe(blob, where, symbol)
     verify_target(blob, metadata, where)
     verify_launch(blob, metadata["symbol"], threads, where)
     expected = [("global_buffer", 8, i * 8) for i in range(pointers)]
-    if scalar:
-        expected.append(("by_value", 4, pointers * 8))
+    expected.extend(("by_value", 4, pointers * 8 + i * 4) for i in range(scalars))
     if metadata["signature"] != tuple(expected):
         raise GeneratorError(f"{where}: decode launch signature disagrees with ELF")
     pack = hkp_pack_module()
@@ -37,7 +36,7 @@ def verify_object(blob, symbol, threads, pointers, scalar, where):
     return metadata
 
 
-def _compile_object(builder, filename, threads, alignments, scalar):
+def _compile_object(builder, filename, threads, alignments, scalar, *, runtime_width=False):
     import flydsl.compiler as flyc
     import flydsl.expr as fx
 
@@ -47,6 +46,8 @@ def _compile_object(builder, filename, threads, alignments, scalar):
     ]
     if scalar:
         args.append(0.0)
+    if runtime_width:
+        args.append(fx.Int32(1))
     args.append(fx.Stream(None))
 
     with tempfile.TemporaryDirectory(prefix="flydsl-bwd-decode-") as tmp:
@@ -54,7 +55,9 @@ def _compile_object(builder, filename, threads, alignments, scalar):
         env.set_dump_dir(dump)
         flyc.compile(builder, *args)
         blob, _ = hsaco_from_dump(dump)
-    metadata = verify_object(blob, None, threads, len(alignments), scalar, filename)
+    metadata = verify_object(
+        blob, None, threads, len(alignments), int(scalar) + int(runtime_width), filename
+    )
     return blob, dict(file=filename, symbol=metadata["symbol"], sha256=sha256(blob))
 
 
@@ -69,6 +72,29 @@ def _compile(row: Instance):
     h, hk, s, d = (k[name] for name in ("heads_q", "heads_kv", "keys", "width"))
     tiles, threads = k["tiles"], k["producer_threads"]
     waves = threads // 32
+    if d in (59, 111) or d < 0:
+        from kernels.attention_bwd_gfx1250 import fmha_bwd_decode_odd as odd
+
+        causal = bool(k["causal"])
+        per_wave = 4 if causal else 1
+        return (
+            _compile_object(
+                odd.build_producer(row.dtype, 4, h, s, d, causal, per_wave),
+                f"{row.name}.hsaco",
+                threads,
+                (2, 2, 2, 2, 2, 4, 2, 2, 16, 4, 4),
+                True,
+                runtime_width=d < 0,
+            ),
+            _compile_object(
+                odd.build_merge(row.dtype, 4, h, d, tiles),
+                f"{row.name}_merge.hsaco",
+                128,
+                (16, 2),
+                False,
+                runtime_width=d < 0,
+            ),
+        )
     builder = build_streamed_producer if k["streamed_q"] else build_producer
     producer = builder(h, hk, s, d, waves, s // (tiles * waves))
     merge = build_merge(h, d, tiles, 4)

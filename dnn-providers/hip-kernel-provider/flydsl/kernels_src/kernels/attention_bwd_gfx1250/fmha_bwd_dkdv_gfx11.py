@@ -201,6 +201,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
     causal_intervals=False,
     write_full_partials=False,
     query_heads_per_token=0,
+    direct_width=0,
 ):
     """Build the concrete gfx1250 dK/dV kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -764,16 +765,64 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         )
 
         def load_global_f16xN(base_ptr, base64, off32, n=VEC_WIDTH):
+            if const_expr(direct_width):
+                # Direct rows have pitches that are multiples of the physical
+                # width; never issue a vector crossing the end of that row.
+                col = (fx.Int64(base64) + fx.Int64(off32)) % fx.Int64(direct_width)
+                values = []
+                for j in range_constexpr(n):
+                    valid = col + fx.Int64(j) < fx.Int64(direct_width)
+                    safe = valid.select(fx.Int64(off32) + fx.Int64(j), fx.Int64(off32))
+                    v = elem_dtype(
+                        _pointer_load(
+                            elem_type, fmha.split_ptr(base_ptr, base64, safe, elem_type)
+                        )
+                    )
+                    values.append(valid.select(v, elem_dtype(0.0)))
+                return Vec.from_elements(values, elem_dtype).ir_value()
             return _pointer_load(
                 Vec.make_type(n, elem_dtype),
                 fmha.split_ptr(base_ptr, base64, off32, elem_type),
             )
 
         def store_global_v8f16(base_ptr, base64, off32, val):
-            _pointer_store(val, fmha.split_ptr(base_ptr, base64, off32, elem_type))
+            if const_expr(direct_width):
+                for j in range_constexpr(ACC):
+                    _pointer_store(
+                        Vec(val)[j],
+                        fmha.split_ptr(
+                            base_ptr, base64, fx.Int64(off32) + fx.Int64(j), elem_type
+                        ),
+                    )
+            else:
+                _pointer_store(val, fmha.split_ptr(base_ptr, base64, off32, elem_type))
 
         def store_global_elem(base_ptr, base64, off32, val):
             _pointer_store(val, fmha.split_ptr(base_ptr, base64, off32, elem_type))
+
+        def direct_delta(row):
+            # The direct ABI binds saved O, not a materialized Delta plane, to
+            # this row-state pointer. O and dO have equal physical strides.
+            valid = fx.Int32(row) < seqlen_q_i32
+            row = valid.select(fx.Int32(row), fx.Int32(0))
+            addr = (
+                fx.Int64(z_i32) * stride_do_batch
+                + fx.Int64(head_q) * stride_do_head
+                + fx.Int64(row) * stride_do_seq
+            )
+            for j, carried in range(
+                fx.Index(0), fx.Index(direct_width), 1, init=[fx.as_ir_value(fx.Float32(0.0))]
+            ):
+                o = elem_dtype(
+                    _pointer_load(elem_type, fmha.split_ptr(delta_ptr, addr, j, elem_type))
+                )
+                do = elem_dtype(
+                    _pointer_load(elem_type, fmha.split_ptr(do_ptr, addr, j, elem_type))
+                )
+                res = yield [
+                    fx.as_ir_value(fx.Float32(carried[0]) + o.to(fx.Float32) * do.to(fx.Float32))
+                ]
+            return valid.select(fx.Float32(res), fx.Float32(0.0))
 
         def store_chunk(cols, write, write_elem, row, col, val):
             """One `acc_elems`-column dK / dV chunk (8 on WMMA, 4 on MFMA16). Padded: a chunk wholly inside the extent is one vector store (16 B, 8 B on MFMA16) and a chunk that straddles it
@@ -1333,6 +1382,17 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         )
                     else:
                         _o = stats_base + fx.Index(_rr)
+                    if const_expr(direct_width):
+                        lse = fx.Float32(load_global_f32(l_ptr, _o))
+                        # Preserve the empty-row sentinel outside of the
+                        # finite-only contraction arithmetic.
+                        empty = (lse.bitcast(fx.Int32) & fx.Int32(0x7FFFFFFF)) == fx.Int32(
+                            0x7F800000
+                        )
+                        lse = empty.select(
+                            fx.Float32(float("inf")),
+                            fastmath_e.mul(lse, fx.Float32(_LOG2E)),
+                        )
                     if const_expr(BIAS):
                         fmha.lds_f32_store(
                             _lds_byte_base,
@@ -1345,7 +1405,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             _lds_byte_base,
                             ROWQ_BYTE0,
                             _r,
-                            fastmath.mul(
+                            lse
+                            if const_expr(direct_width)
+                            else fastmath.mul(
                                 fx.Float32(load_global_f32(l_ptr, _o)),
                                 fx.Float32(_LOG2E),
                             ),
@@ -1354,7 +1416,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                         _lds_byte_base,
                         ROWQ_BYTE0,
                         _r + fx.Int32(BLOCK_M),
-                        load_global_f32(delta_ptr, _o),
+                        direct_delta(_rr)
+                        if const_expr(direct_width)
+                        else load_global_f32(delta_ptr, _o),
                     )
             gpu.barrier()
 
@@ -1729,6 +1793,9 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     _lse2 = fx.Float32(
                         fmha.lds_f32_load(_lds_byte_base, ROWQ_BYTE0, _lrow)
                     )
+                    if const_expr(direct_width):
+                        _empty = _lse2.bitcast(fx.Int32) == fx.Int32(0x7F800000)
+                        _lse2 = _empty.select(fx.Float32(0.0), _lse2)
                     _di = fx.Float32(
                         fmha.lds_f32_load(
                             _lds_byte_base, ROWQ_BYTE0, _lrow + fx.Int32(BLOCK_M)
@@ -1752,6 +1819,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                             fastmath.mul(fx.Float32(_s_vals[_si]), sm_log2e), _lse2
                         )
                     _p = fx.Float32(rocdl.exp2(f32_ty, fx.as_ir_value(_e)))
+                    if const_expr(direct_width):
+                        _p = _empty.select(fx.Float32(0.0), _p)
                     if const_expr(masked):
                         _dead = _kv_dead | (_q_ok == fx.Boolean(False))
                         if const_expr(CAUSAL):
