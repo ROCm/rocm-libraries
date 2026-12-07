@@ -792,10 +792,11 @@ def _single_loop_optnll_config():
 
 @pytest.mark.parametrize("no_comment", [False, True], ids=["comments", "disable_asm_comments"])
 def test_fold_single_loop_escape_keeps_its_sync(tmp_path, no_comment):
-    # The barrier planner keeps the one-tile escape barrier by its comment. The hipblaslt build passes
-    # --disable-asm-comments, under which str() of the barrier has no comment: the planner dropped the
-    # barrier and its tensorcnt drain, so the ordinary NLL of an edge tile read LDS before the TDM tile
-    # landed (K <= DU with the fold; K in [DU, 2*DU) without it).
+    # The barrier planner keeps the one-tile escape barrier, a scaffold-owned sync. It once matched the
+    # barrier's text, and the hipblaslt build passes --disable-asm-comments, under which str() of the
+    # barrier has no comment: the planner dropped the barrier and its tensorcnt drain, so the ordinary
+    # NLL of an edge tile read LDS before the TDM tile landed (K <= DU with the fold; K in [DU, 2*DU)
+    # without it).
     from rocisa import rocIsa
     ri = rocIsa.getInstance()
     opts = ri.getOutputOptions()

@@ -11562,7 +11562,8 @@ class KernelWriterAssembly(KernelWriter):
             module.add(self._wait(
                 kernel, tPA, tPB, 0, -1, -1,
                 "wait for single-loop PGR TDM loads"))
-            module.add(self._pgrEscapeBarrier(kernel, "single-loop PGR bypass sync"))
+            module.add(self._scaffoldOwnedSync(
+                kernel, "single-loop PGR bypass sync", skipForceWaitcnt0=True))
             module.add(SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1"))
             module.add(continueLabel)
           else:
@@ -11611,7 +11612,7 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SCBranchSCC0(labelName=continueLabel.getLabelName(), \
                     comment="enter Loop%s, skip loop-skip PGR synchronization"%loopChar))
           module.add(self._wait(kernel, tPA, tPB, 0, -1, -1, "wait for prefetched PGR TDM loads"))
-          module.add(self._pgrEscapeBarrier(kernel, "loop-skip PGR bypass sync"))
+          module.add(self._scaffoldOwnedSync(kernel, "loop-skip PGR bypass sync", skipForceWaitcnt0=True))
           module.add(SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar))
           module.add(continueLabel)
         else:
