@@ -70,7 +70,12 @@ from .immediate import (
     training_binding,
     validate_signature,
 )
-from .optional import default_for, optional_feature_of, optional_features
+from .optional import (
+    default_for,
+    optional_feature_of,
+    optional_features,
+    safe_signature,
+)
 from .proposal import (
     identifier_omissions,
     presence_flag,
@@ -2300,7 +2305,10 @@ def _search_recipe(
         # A catalog ranker is judged by the regret within each problem, as `evaluate`
         # groups one; an engine estimate by its error.
         problems=None if immediate else problem_keys(train_frame, grouping),
-        baseline=proposal,
+        # The proposal reads optional features bare and `train` guards them; the search
+        # evaluates the baseline on every training row itself, so it reads them as `train`
+        # will (a 2-D graph has no `dilation[2]`).
+        baseline=safe_signature(proposal, declared, args.feature_evaluator)[0],
         catalog_values=catalog_values_from_tree(tree, args.engine),
         catalog_source=str(tree),
         seed=args.seed,
