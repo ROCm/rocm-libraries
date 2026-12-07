@@ -186,16 +186,6 @@ def spillC0ScaleRefreshes(schedule, entries):
     return True
 
 
-_SCALE_SRDS = ("SrdMXSA", "SrdMXSB")
-
-
-def _isScaleLoad(inst) -> bool:
-    """A buffer load through the MXSA or MXSB SRD."""
-    return _isBufferLoad(inst) and any(
-        getattr(getattr(param, "regName", None), "name", None) in _SCALE_SRDS
-        for param in inst.getParams())
-
-
 def _readsSpans(inst, spans) -> bool:
     if not spans:
         return False
@@ -872,51 +862,6 @@ def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
                 bound = None
             elif _mayIncrementLgkm(inst) and bound is not None:
                 bound += _issuedCounts(inst)[0]
-
-
-def retireScaleLoadsBeforeShadowReads(c0Schedule, c1Module, entryRegisters):
-    """Make the wait ahead of the C1 scale refreshes retire the scale loads.
-
-    Under a dual period the preloop seeds one scale epoch, so the load C0
-    issues is the epoch the C0-entry refreshes read: in the C1 tail, or in
-    the next C0 prologue ahead of the entry wait.  vmcnt is one in-order
-    counter, so the last VMEM wait before the first of those reads covers
-    the scale loads only if its count is at most the number of VMEM ops
-    issued after the last scale load.  Cap it there.  The refreshes are
-    the ds_reads into entryRegisters, the C0-entry scale VGPRs.
-
-    Returns the (old, new) count when a wait was tightened, else None.
-    """
-    c0 = list(c0Schedule.flatitems())
-    scaleLoads = [i for i, inst in enumerate(c0) if _isScaleLoad(inst)]
-    if not scaleLoads:
-        raise RuntimeError("C0 issues no scale load for the C0-entry scale refreshes")
-    issued = sum(
-        1 for inst in c0[scaleLoads[-1] + 1:]
-        if _isBufferLoad(inst) or _isBufferStore(inst))
-    wait, synced = None, False
-    for inst in c1Module.flatitems():
-        if _isDsRead(inst) and _registerIndex(
-                _dsReadDstAddr(inst)[0]) in entryRegisters:
-            break
-        if _isBufferLoad(inst) or _isBufferStore(inst):
-            issued += 1
-        elif _isWaitCnt(inst) and getattr(inst, "vlcnt", -1) >= 0:
-            wait, synced = (inst, issued), False
-        elif _isBarrier(inst):
-            synced = True
-    assert wait is not None, "no VMEM wait ahead of the C1 scale refreshes"
-    # The scale loads write LDS directly; other waves' bytes need the barrier too.
-    assert synced, "no barrier between the last VMEM wait and the C1 scale refreshes"
-    inst, limit = wait
-    if inst.vlcnt <= limit:
-        return None
-    old = inst.vlcnt
-    inst.vlcnt = limit
-    inst.comment = (
-        f"{getattr(inst, 'comment', '') or ''}; capped {old}->{limit}: "
-        "retire the scale loads before the C0-entry scale refreshes")
-    return old, limit
 
 
 def relaxWaitGrForOutstandingStores(module):
