@@ -46,6 +46,7 @@ from timeit import default_timer as timer
 from typing import Collection, Dict, List, NamedTuple, Optional, Union
 
 from .. import LibraryIO
+from ..SolutionIdGen import draw_unused_solution_id, encode_solution_uid
 from ..Common import (
     CHeader,
     CPUThreadCount,
@@ -1709,7 +1710,80 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
 
 
 @profile
-def main(argv=None):
+def buildSolutionUidMappings(
+    masterLibraries: Dict[str, MasterSolutionLibrary],
+) -> Dict[str, Dict[int, int]]:
+    """Map each architecture's SolutionUIDs to library indices, lazy libraries included.
+
+    UIDs stored in the logic files must be non-zero and name one solution
+    index per architecture. A UID drawn for this build, because the logic file
+    stores none, is drawn again when another solution index already holds it,
+    and the solution takes the new UID so the written library matches the
+    map. A solution with no ``solutionUidStored`` flag counts as stored.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        For each architecture with any solution, the map from UID to index.
+
+    Raises:
+        ValueError: If a stored UID is zero or names two solution indices.
+        RuntimeError: If a replacement UID cannot be drawn.
+    """
+    uidMappingPerArch = {}
+    for archName, masterLibrary in masterLibraries.items():
+        archUidMapping: Dict[int, int] = {}
+        uidSources: Dict[int, str] = {}
+        drawn = []
+        for library in (masterLibrary, *masterLibrary.lazyLibraries.values()):
+            for solution in library.solutions.values():
+                if not getattr(solution, "solutionUidStored", True):
+                    drawn.append(solution)
+                    continue
+                uid = solution.solutionUid
+                if uid == 0:
+                    raise ValueError(
+                        f"{solution.srcName}: zero SolutionUID "
+                        f"({archName} library index {solution.index})"
+                    )
+                if uid in archUidMapping and archUidMapping[uid] != solution.index:
+                    raise ValueError(
+                        f"{archName}: duplicate SolutionUID {encode_solution_uid(uid)} in "
+                        f"{uidSources[uid]} and {solution.srcName} "
+                        f"(library indices {archUidMapping[uid]} and {solution.index})"
+                    )
+                archUidMapping[uid] = solution.index
+                uidSources[uid] = solution.srcName
+        # Keyed by (old UID, index) so copies of one solution keep sharing a UID.
+        redrawn: Dict[tuple, int] = {}
+        for solution in drawn:
+            uid = solution.solutionUid
+            if uid in archUidMapping and archUidMapping[uid] != solution.index:
+                key = (uid, solution.index)
+                if key not in redrawn:
+                    redrawn[key] = draw_unused_solution_id(archUidMapping)
+                uid = redrawn[key]
+                solution.solutionUid = uid
+            archUidMapping[uid] = solution.index
+        if archUidMapping:
+            uidMappingPerArch[archName] = archUidMapping
+    return uidMappingPerArch
+
+
+def main(argv: Optional[List[str]] = None) -> Optional[int]:
+    """Run TensileCreateLibrary.
+
+    Args:
+        argv: Command-line arguments; ``sys.argv`` when None.
+
+    Returns:
+        0 after a single-group build, None after building groups separately.
+
+    Raises:
+        ValueError: If a stored SolutionUID is zero or names two solution
+            indices of one architecture.
+    """
     start = timer()
     print1("")
     print1(HR)
@@ -1841,6 +1915,7 @@ def main(argv=None):
     solutions, masterLibraries, libraryMapping = generateLogicDataAndSolutions(
         logicFiles, arguments, asmToolchain.assembler, isaInfoMap
     )
+    uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
     stop_glds = timer()
     print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
     # Codegen gets fresh workers rather than ones still holding the heap they
@@ -1921,6 +1996,14 @@ def main(argv=None):
                 archDir, "TensileLiteLibrary_lazy_" + archName + "_Mapping"
             )
             LibraryIO.write(archMappingFile, archMapping, "msgpack")
+
+        archUidMapping = uidMappingPerArch.get(archName, {})
+        if archUidMapping:
+            archDir = libraryDir(outputPath, outDir)
+            archUidMappingFile = os.path.join(
+                archDir, "TensileLiteLibrary_lazy_" + archName + "_UidMapping"
+            )
+            LibraryIO.write(archUidMappingFile, archUidMapping, "msgpack")
 
     start_msl = timer()
     for archName, newMasterLibrary in masterLibraries.items():

@@ -469,7 +469,7 @@ int main(void)
             rocke_status_t st;
             err[0] = '\0';
             st = rocke_direct_conv_wgrad_lower_to_llvm(
-                &s, c->arch, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof err);
+                &s, c->arch, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof err);
             expect_refused(c->id, st == ROCKE_OK, err, reason_of(c->id));
             free(ll);
         }
