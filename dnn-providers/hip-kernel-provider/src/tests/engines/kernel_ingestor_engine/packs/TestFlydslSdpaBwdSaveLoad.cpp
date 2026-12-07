@@ -27,6 +27,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdLaunchValues.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSmallSq.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 
@@ -44,9 +45,11 @@
  * The split engine's plan is a slot program of three stages (prep, dkdv, dq), and its dq stage
  * is the `dq_reduce` handler's, with the reduce kernel as a second source (two code objects),
  * when the graph has a broadcast dBias; a graph whose V has other heads than K is served by the
- * u2 dkdv and dq handlers. The merged engine ships on gfx950 only, and its reduce kernel is the
- * second launch of the `merged_reduce` handler. The cases of an engine no device here can run
- * skip with a message that names the architecture they need.
+ * u2 dkdv and dq handlers. On gfx11 a head-dim-16 graph with a broadcast dBias is served, up to
+ * Sq 128, by the small-Sq rows (dq `block_m` 16, dkdv `block_q` 16) and above it by the
+ * policy-tile rows; one case round trips each. The merged engine ships on gfx950 only, and its
+ * reduce kernel is the second launch of the `merged_reduce` handler. The cases of an engine or a
+ * row no device here can run skip with a message that names the architecture they need.
  *
  * Refusals are driven through the load hook on a re-encoded or resealed copy of the saved
  * bytes, so that each one is the check it targets.
@@ -670,6 +673,162 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, RoundTripsAMergedPlanWithAndWithoutIt
         EXPECT_EQ(launchNamesOfStage(payload.stages[0]),
                   (std::vector<std::string>{"merged", "dbias_reduce"}));
     }
+}
+
+// ---------------------------------------------------------------------------
+// gfx11 head-dim-16 rows on either side of the small-Sq gate
+// ---------------------------------------------------------------------------
+
+/// A query length the small-Sq rows serve, and one above their bound that only the policy-tile
+/// rows serve.
+constexpr int64_t SMALL_SQ = 64;
+constexpr int64_t ABOVE_SMALL_SQ = 192;
+static_assert(SMALL_SQ <= SMALL_SQ_MAX && ABOVE_SMALL_SQ > SMALL_SQ_MAX);
+
+/// A broadcast dBias at head dim 16 and query length @p seqQ. Every gfx11-generic dq row that
+/// serves it stores the dBias (`store_db` 1) and names the gfx11 dBias reduce kernel, which
+/// ships in an object of its own.
+BwdCase headDim16BroadcastBiasCase(int64_t seqQ)
+{
+    auto c = broadcastBiasCase();
+    c.headDim = SMALL_TILE;
+    c.seqQ = seqQ;
+    return c;
+}
+
+/// The gfx11-generic rows the split engine selects for a half-precision head-dim-16 graph with a
+/// broadcast dBias, and what each saves. The dkdv contract saves no query tile: `block_q` is
+/// compiled into the dkdv object and its grid runs over the K blocks. The dq contract saves
+/// `block_m` and `block_threads`, which give the dq launch its grid and block.
+struct Gfx11HeadDim16Rows
+{
+    const char* dkdvName;
+    int64_t dkdvBlockQ;
+    int64_t dkdvBlockKv;
+    int64_t dkdvBlockThreads;
+    const char* dqName;
+    int64_t dqBlockM;
+    int64_t dqBlockThreads;
+};
+
+/// The small-Sq rows (sdpa_bwd_dkdv/gfx11-generic/flydsl_sdpa_bwd_dkdv.kdp.json and
+/// sdpa_bwd_dq/gfx11-generic/gfx11-generic.reduce.kdp.json), ranked above the policy-tile rows
+/// and served up to Sq SMALL_SQ_MAX.
+constexpr Gfx11HeadDim16Rows SMALL_SQ_ROWS{
+    "sdpa_bwd_dkdv_f16_d16_causal0_bias1_pad1_flg1_dfbk_bq16",
+    SMALL_BLOCK,
+    64,
+    128,
+    "sdpa_bwd_dq_f16_d16_causal0_bias1_pad1_flg1_dfbk_bm16_sdb1",
+    SMALL_BLOCK,
+    32};
+
+/// The policy-tile rows of the same files: above SMALL_SQ_MAX the small-Sq gate declines the
+/// small-Sq rows and these are the only head-dim-16 rows that match.
+constexpr Gfx11HeadDim16Rows POLICY_ROWS{"sdpa_bwd_dkdv_f16_d16_causal0_bias1_pad1_flg1_dfbk",
+                                         32,
+                                         64,
+                                         128,
+                                         "sdpa_bwd_dq_f16_d16_causal0_bias1_pad1_flg1_dfbk_sdb1",
+                                         256,
+                                         512};
+
+/// Builds the split engine's plan for headDim16BroadcastBiasCase(@p seqQ) and expects it to
+/// select @p rows. The fresh plan writes the same bytes twice; the saved dq stage is the reduce
+/// form, with the reduce kernel in an object of its own (gfx11 never shares the dq row's), and
+/// both stages save the selected rows' values; the loaded plan writes the fresh plan's dQ, dK,
+/// dV and dBias, byte for byte.
+void expectGfx11HeadDim16DbiasRoundTrip(int64_t seqQ, const Gfx11HeadDim16Rows& rows)
+{
+    const auto c = headDim16BroadcastBiasCase(seqQ);
+    BwdRoundTripRig rig;
+    ASSERT_NO_FATAL_FAILURE(rig.build(SPLIT_ENGINE, c));
+
+    const auto* dkdvKernel = stageKernelOf(rig.context(), "dkdv");
+    const auto* dqKernel = stageKernelOf(rig.context(), "dq");
+    ASSERT_NE(dkdvKernel, nullptr);
+    ASSERT_NE(dqKernel, nullptr);
+    EXPECT_EQ(dkdvKernel->name, rows.dkdvName);
+    EXPECT_EQ(intField(*dkdvKernel, "block_q"), rows.dkdvBlockQ) << dkdvKernel->name;
+    EXPECT_EQ(dqKernel->name, rows.dqName);
+    EXPECT_EQ(intField(*dqKernel, "block_m"), rows.dqBlockM) << dqKernel->name;
+    EXPECT_EQ(intField(*dqKernel, "store_db"), 1) << dqKernel->name;
+
+    Outputs fresh;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), nullptr, fresh));
+    ASSERT_NO_FATAL_FAILURE(expectWritten(fresh));
+    const auto& dbias = fresh[3];
+    ASSERT_FALSE(dbias.empty()) << "dBias";
+    EXPECT_FALSE(std::all_of(dbias.begin(), dbias.end(), [](uint8_t b) { return b == 0xFF; }))
+        << "dBias was never written";
+    Outputs again;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), nullptr, again));
+    ASSERT_NO_FATAL_FAILURE(expectSameOutputs(again, fresh, "second run of one fresh plan"));
+
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(hooks::save(rig.handle(), rig.context(), bytes));
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    ASSERT_EQ(payload.stages.size(), 3U);
+
+    const auto* dkdv = stageOf(payload, "dkdv");
+    ASSERT_NE(dkdv, nullptr);
+    EXPECT_EQ(dkdv->kernelDescriptorId, dkdvKernel->kernelId);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dkdv), std::vector<std::string>{""});
+    EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("head_dim")), SMALL_TILE);
+    EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("block_kv")), rows.dkdvBlockKv);
+    EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("block_threads")), rows.dkdvBlockThreads);
+    EXPECT_EQ(std::get<std::string>(dkdv->launchValues.at("grid")), "kvblocks_by_kheads_by_seqs");
+
+    const auto* dq = stageOf(payload, "dq");
+    ASSERT_NE(dq, nullptr);
+    EXPECT_EQ(dq->kernelDescriptorId, dqKernel->kernelId);
+    EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_REDUCE_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dq), (std::vector<std::string>{"dq", "dbias_reduce"}));
+    ASSERT_EQ(dq->kernels.size(), 2U);
+    EXPECT_EQ(dq->kernels[0].symbol, "fmha_bwd_dq_gfx11_kernel_0");
+    EXPECT_EQ(dq->kernels[1].symbol, "fmha_bwd_dbias_reduce_gfx11_kernel_0");
+    EXPECT_NE(dq->kernels[0].codeObjectIndex, dq->kernels[1].codeObjectIndex);
+    EXPECT_EQ(std::get<int64_t>(dq->launchValues.at("head_dim")), SMALL_TILE);
+    EXPECT_EQ(std::get<int64_t>(dq->launchValues.at("block_m")), rows.dqBlockM);
+    EXPECT_EQ(std::get<int64_t>(dq->launchValues.at("block_threads")), rows.dqBlockThreads);
+    EXPECT_EQ(std::get<std::string>(dq->launchValues.at("grid")), "qheads_by_qblocks_by_seqs");
+
+    for(int run = 0; run < 2; ++run)
+    {
+        Outputs loaded;
+        ASSERT_NO_FATAL_FAILURE(runLoaded(rig, bytes, nullptr, loaded));
+        ASSERT_NO_FATAL_FAILURE(
+            expectSameOutputs(loaded, fresh, "loaded plan, run " + std::to_string(run)));
+    }
+}
+
+// Within the small-Sq gate the dq stage launches the 16-row dq object and the dBias reduce: the
+// loaded plan takes the dq grid and block from the saved `block_m` 16 and `block_threads` 32,
+// not from the policy tile, and launches the reduce from its own object.
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASmallSqRowWithADbiasOnGfx11)
+{
+    const auto arch = deviceArch();
+    if(arch.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "this round trip runs on a gfx11 device; " << arch
+                     << " ships no gfx11-generic small-Sq row";
+    }
+    expectGfx11HeadDim16DbiasRoundTrip(SMALL_SQ, SMALL_SQ_ROWS);
+}
+
+// Above the small-Sq gate the policy-tile rows serve the same graph. The saved values restore
+// them as they were selected: the restore applies no query-length gate of its own.
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsAPolicyTileRowAboveTheSmallSqGateOnGfx11)
+{
+    const auto arch = deviceArch();
+    if(arch.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "this round trip runs on a gfx11 device; " << arch
+                     << " ships no gfx11-generic row";
+    }
+    expectGfx11HeadDim16DbiasRoundTrip(ABOVE_SMALL_SQ, POLICY_ROWS);
 }
 
 // ---------------------------------------------------------------------------
