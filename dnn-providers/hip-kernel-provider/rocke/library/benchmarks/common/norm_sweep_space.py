@@ -28,6 +28,7 @@ from rocke.dispatch.families.batchnorm import (
     dynamic_batchnorm_bwd_recompute_candidates,
     dynamic_batchnorm_bwd_split_candidates,
     dynamic_batchnorm_candidates,
+    dynamic_batchnorm_train_cached_candidates,
     dynamic_batchnorm_split_candidates,
     registered_batchnorm_combos,
 )
@@ -127,7 +128,10 @@ def batchnorm_dynamic_combos(
         out_dtype=out_dtype,
     )
     out = []
-    for candidate in dynamic_batchnorm_candidates():
+    for candidate in (
+        *dynamic_batchnorm_candidates(),
+        *(dynamic_batchnorm_train_cached_candidates() if training else ()),
+    ):
         ok, _why = candidate.admits(req)
         if ok:
             out.append((candidate, candidate.select_spec(req)))

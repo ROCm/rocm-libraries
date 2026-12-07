@@ -708,6 +708,168 @@ def dynamic_batchnorm_candidates_for(
     return tuple(c for c in dynamic_batchnorm_candidates() if c.admits(req)[0])
 
 
+# --- register-cached single-pass training candidates (extra dynamic candidates) ---
+#
+# One CTA per channel, the channel's chunks of ``X`` held in registers (see
+# ``build_batchnorm2d_train_cached``). Opt-in like every dynamic candidate; kept out of
+# ``_DYNAMIC_BATCHNORM_CANDIDATES`` (own list, queried through
+# :func:`dynamic_batchnorm_train_cached_candidates`).
+
+_TRAIN_CACHED_BLOCK_SIZES = (1024, 512, 256)
+_TRAIN_CACHED_VECS = (8, 4, 2, 1)
+_TRAIN_CACHED_CHUNKS = (1, 2, 3, 4, 6, 8, 12, 16)
+
+
+def _make_train_cached_candidate(
+    *, block_size: int, vec: int, reg_chunks: int, fast_reduce: bool, priority: int
+) -> KernelCandidate:
+    fr_suffix = "_fr" if fast_reduce else ""
+    spec_id = f"batchnorm_dyn_b{block_size}_v{vec}_k{reg_chunks}{fr_suffix}"
+    name = f"batchnorm2d_{spec_id}"
+
+    def _spec(req: BatchNormRequest) -> _bn.BatchNorm2DSpec:
+        return _bn.BatchNorm2DSpec(
+            n=1,
+            c=1,
+            h=1,
+            w=1,
+            block_size=block_size,
+            vec=vec,
+            dtype=_bn_dtype(req.dtype),
+            out_dtype=req.out_dtype_name,
+            training=True,
+            fast_reduce=fast_reduce,
+            wave_size=ArchTarget.from_gfx(req.arch).wave_size,
+            dynamic=True,
+            reg_chunks=reg_chunks,
+        )
+
+    def support(req: OperatorRequest) -> Tuple[bool, str]:
+        errors = _request_errors(req)
+        if errors:
+            return False, "; ".join(errors)
+        assert isinstance(req, BatchNormRequest)
+        if req.backward or not req.training:
+            return False, "register-cached forward kernel serves training requests"
+        ok, why = _nchw_only(req)
+        if not ok:
+            return False, why
+        ok, why = selector_matches(req, candidate)
+        if not ok:
+            return False, why
+        spec = _spec(req)
+        ok, why = _bn.is_valid_spec(spec, arch=req.arch)
+        if not ok:
+            return ok, why
+        return _bn.train_cached_admits(
+            spec, int(req.n), int(req.c), int(req.h), int(req.w)
+        )
+
+    def select(req: OperatorRequest) -> _bn.BatchNorm2DSpec:
+        ok, why = candidate.admits(req)
+        if not ok:
+            raise ValueError(f"{name} does not support request: {why}")
+        assert isinstance(req, BatchNormRequest)
+        return _spec(req)
+
+    candidate = KernelCandidate(
+        name=name,
+        family=_FAMILY,
+        algorithm="batchnorm",
+        spec_id=spec_id,
+        abi_version=BATCHNORM_ABI_VERSION,
+        priority=priority,
+        capability=Capability(arches=_BATCHNORM_ARCHES, dtypes=("f16", "bf16", "f32")),
+        _supports=support,
+        select_spec=select,
+        signature=lambda _spec: (),
+        grid=_grid,
+        block=lambda spec: (int(spec.block_size), 1, 1),
+        sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
+        build=_build,
+        opt_in=True,
+    )
+    return candidate
+
+
+# Shipped subset of the register-cached training geometries: the greedy cover of the A/B
+# sweep (every geometry x every corpus training row, cold-queued) that keeps each row within
+# 8 % (geomean 0.5 %) of its best geometry. Ids are the spec ids without the ``batchnorm_dyn_``
+# stem. Other geometries stay constructible through the specs.
+_TRAIN_CACHED_SHIPPED = frozenset(
+    (
+        "b1024_v1_k1",
+        "b1024_v4_k12_fr",
+        "b1024_v4_k16_fr",
+        "b1024_v4_k8",
+        "b1024_v4_k8_fr",
+        "b1024_v8_k1_fr",
+        "b1024_v8_k2_fr",
+        "b1024_v8_k4_fr",
+        "b1024_v8_k8_fr",
+        "b256_v1_k1",
+        "b256_v1_k1_fr",
+        "b256_v1_k2_fr",
+        "b256_v1_k4",
+        "b256_v1_k6_fr",
+        "b256_v2_k2",
+        "b256_v2_k4_fr",
+        "b256_v2_k8_fr",
+        "b256_v4_k1_fr",
+        "b256_v4_k2_fr",
+        "b256_v4_k4",
+        "b256_v4_k6_fr",
+        "b256_v8_k1",
+        "b256_v8_k8",
+        "b512_v1_k12_fr",
+        "b512_v2_k2_fr",
+        "b512_v2_k4_fr",
+        "b512_v4_k12_fr",
+        "b512_v4_k16_fr",
+        "b512_v4_k2",
+        "b512_v4_k2_fr",
+        "b512_v4_k8_fr",
+        "b512_v8_k16",
+        "b512_v8_k1_fr",
+        "b512_v8_k2",
+        "b512_v8_k2_fr",
+        "b512_v8_k4_fr",
+    )
+)
+
+
+def _build_train_cached_candidates() -> Tuple[KernelCandidate, ...]:
+    cands = []
+    prio = 600000
+    for fr in (False, True):
+        for bs in _TRAIN_CACHED_BLOCK_SIZES:
+            for v in _TRAIN_CACHED_VECS:
+                for k in _TRAIN_CACHED_CHUNKS:
+                    cands.append(
+                        _make_train_cached_candidate(
+                            block_size=bs,
+                            vec=v,
+                            reg_chunks=k,
+                            fast_reduce=fr,
+                            priority=prio,
+                        )
+                    )
+                    prio += 1
+    return tuple(
+        c
+        for c in cands
+        if c.spec_id.split("batchnorm_dyn_")[1] in _TRAIN_CACHED_SHIPPED
+    )
+
+
+_DYNAMIC_TRAIN_CACHED_CANDIDATES = _build_train_cached_candidates()
+
+
+def dynamic_batchnorm_train_cached_candidates() -> Tuple[KernelCandidate, ...]:
+    """Every register-cached single-pass training candidate, unfiltered by request."""
+    return _DYNAMIC_TRAIN_CACHED_CANDIDATES
+
+
 # --- flat elementwise inference candidates (extra dynamic candidates) ---
 
 _FLAT_BLOCK_SIZES = (1024, 512, 256, 128)

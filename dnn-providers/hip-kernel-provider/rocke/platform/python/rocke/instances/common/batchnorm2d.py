@@ -423,6 +423,13 @@ class BatchNorm2DSpec:
     is not a multiple of ``wave_size`` (see ``is_valid_spec``)."""
     wave_size: int = 64
     name: str = "rocke_batchnorm2d_fwd"
+    reg_chunks: int = 0
+    """> 0 (training, ``dynamic``): register-cached single-pass form
+    (:func:`build_batchnorm2d_train_cached`): every thread keeps ``reg_chunks`` vector
+    chunks of the CTA's channel of ``X`` in registers, all loads issued up front, so the
+    channel is read from memory once and the load latency is paid once, not per loop
+    trip. Admits only ``H*W % vec == 0`` and ``N*H*W <= reg_chunks * block_size * vec``
+    (:func:`train_cached_admits`); ``channels_per_block`` and ``n_groups`` stay 1."""
 
     @property
     def hw(self) -> int:
@@ -446,6 +453,7 @@ class BatchNorm2DSpec:
             f"v{self.vec}",
             f"cpb{self.channels_per_block}" if self.channels_per_block != 1 else "",
             f"ng{self.n_groups}" if self.n_groups != 1 else "",
+            f"k{self.reg_chunks}" if self.reg_chunks else "",
             flags={
                 "train": self.training,
                 "fr": self.fast_reduce,
@@ -454,6 +462,9 @@ class BatchNorm2DSpec:
             },
         )
 
+
+# Register-cache depths (chunks per thread) of the register-cached kernels.
+REG_CHUNKS = (1, 2, 3, 4, 6, 8, 12, 16)
 
 # Flat element indexes of every batchnorm kernel are i32.
 I32_ELEMENT_LIMIT = 1 << 31
@@ -538,6 +549,15 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
         return False, f"wave_size {spec.wave_size} must be a positive power of two"
 
+    if spec.reg_chunks:
+        if spec.reg_chunks not in REG_CHUNKS:
+            return False, "reg_chunks must be one of " + "/".join(map(str, REG_CHUNKS))
+        if not (spec.dynamic and spec.training):
+            return False, "register-cached forward is the dynamic training kind"
+        if spec.channels_per_block != 1 or spec.n_groups != 1:
+            return False, "register-cached forward is one channel per CTA, one group"
+        if spec.block_size % spec.wave_size != 0:
+            return False, "block_size must be a wave multiple"
     if spec.fast_reduce and not spec.training:
         return (
             False,
@@ -556,6 +576,8 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     # f32 data: 4 or 2 elements per thread (16 B / 8 B accesses); 8 would be
     # a 32 B access per thread and is not a candidate.
     _vecs = (2, 4) if spec.dtype == "f32" else (2, 4, 8)
+    if spec.reg_chunks:
+        _vecs = (1, *_vecs)
     ok, why = validate_io(
         IOSpecRule(
             dtype=spec.dtype,
@@ -642,6 +664,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
         raise ValueError(f"invalid batchnorm2d spec: {why}")
 
     if spec.dynamic:
+        if spec.reg_chunks:
+            return build_batchnorm2d_train_cached(spec)
         return _build_batchnorm2d_dynamic(spec)
 
     io_ty = io_ir_type(spec.dtype)
@@ -1697,6 +1721,145 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         y_val = b.fadd(b.fmul(b.fsub(x_raw, mean), scale), beta_v)
                         store_scalar_from_f32(b, Y, flat, y_val, dtype=out_dt)
 
+    return b.kernel
+
+
+def train_cached_admits(
+    spec: BatchNorm2DSpec, n: int, c: int, h: int, w: int
+) -> Tuple[bool, str]:
+    """Runtime-shape admission of a register-cached training instance."""
+    hw = int(h) * int(w)
+    total = int(n) * hw
+    if hw % spec.vec != 0:
+        return False, "H*W not a multiple of vec"
+    if total > spec.reg_chunks * spec.block_size * spec.vec:
+        return False, "channel does not fit the register cache"
+    if not i32_index_fits(int(n) * int(c) * hw, spec.block_size * spec.vec):
+        return False, "element count out of i32 range"
+    return True, ""
+
+
+def _train_block_sums2(b, spec, vals, lds, tid):
+    """Block-wide sums of two per-thread f32 partials in ONE reduction round (result on
+    every lane): ``fast_reduce`` = the wave butterflies, one barrier, then every thread
+    adds the per-wave partials; otherwise one paired LDS tree."""
+    if spec.fast_reduce:
+        warps = spec.block_size // spec.wave_size
+        parts = [
+            _warp_xor_reduce(b, v, combine="sum", wave_size=spec.wave_size)
+            for v in vals
+        ]
+        if warps == 1:
+            return parts
+        warp = b.div(tid, b.const_i32(spec.wave_size))
+        lane = b.mod(tid, b.const_i32(spec.wave_size))
+        with b.scf_if(b.cmp_eq(lane, b.const_i32(0))):
+            for part, buf in zip(parts, lds):
+                b.smem_store_vN_f32(buf, [warp], part, 1)
+        b.sync()
+        out = []
+        for buf in lds:
+            slots = [
+                b.vec_extract(b.smem_load_vN_f32(buf, b.const_i32(w), n=1), 0)
+                for w in range(warps)
+            ]
+            out.append(tree_reduce(b, b.fadd, slots))
+        return out
+    return list(
+        block_lds_reduce_pair(
+            b, vals[0], vals[1], lds[0], lds[1], tid, block_size=spec.block_size
+        )
+    )
+
+
+def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
+    """Register-cached single-pass training forward (dynamic ``N/H/W``): one CTA per
+    channel, every thread loads its ``reg_chunks`` chunks of ``X`` up front (all loads in
+    flight at once), the statistics come from the registers in one reduction round, and
+    ``Y`` is written from the same registers -- the channel is read from memory once and
+    the load latency is paid once, not per loop trip of the streaming two-pass kernel.
+
+    One round reduces two sums of the values shifted by the channel's first sample ``s``
+    (the shift of every training kernel, so the variance does not cancel at a large
+    mean): ``sum(x - s)`` and ``sum((x - s)^2)``; ``mean = s + sum(d) / M``,
+    ``var = max(sum(d^2) / M - (sum(d) / M)^2, 0)`` (biased). Same ABI as the dynamic
+    training kernel; a null ``Y`` skips the write pass."""
+    ok, why = is_valid_spec(spec)
+    if not ok or not spec.reg_chunks:
+        raise ValueError(
+            f"invalid batchnorm2d cached training spec: {why or 'reg_chunks == 0'}"
+        )
+    io_ty = io_ir_type(spec.dtype)
+    out_dt = bn_out_dtype(spec)
+    out_ty = io_ir_type(out_dt)
+    BS, VEC, K = spec.block_size, spec.vec, spec.reg_chunks
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = BS
+    X = b.param("X", PtrType(io_ty, "global"), noalias=True, readonly=True, align=16)
+    Gamma, Beta = bn_gamma_beta_params(b)
+    Y = b.param("Y", PtrType(out_ty, "global"), noalias=True, writeonly=True, align=16)
+    stat = bn_stat_ptr_params(b)
+    p_n = b.param("N", I32)
+    p_c = b.param("C", I32)
+    p_h = b.param("H", I32)
+    p_w = b.param("W", I32)
+    eps = b.param("eps", F32)
+    momentum = b.param("momentum", F32)
+
+    HW = b.mul(p_h, p_w)
+    total = b.mul(p_n, HW)
+    tid = b.thread_id_x()
+    channel = b.block_id_x()
+    last_start = b.sub(total, b.const_i32(VEC))  # >= 0: HW % VEC == 0 and HW > 0
+    lds = tuple(
+        make_lds_view(b, dtype=F32, shape=(BS,), name_hint=nm).base
+        for nm in ("lds_s1", "lds_s2")
+    )
+    zero = b.const_f32(0.0)
+
+    def load(flat):
+        if VEC == 1:
+            return [load_scalar_as_f32(b, X, flat, dtype=spec.dtype)]
+        return load_vec_as_f32(b, X, flat, dtype=spec.dtype, n=VEC)
+
+    # Phase 1: every chunk's address math and loads (clamped, always in bounds).
+    chunks = []
+    for j in range(K):
+        e0 = b.mul(b.add(tid, b.const_i32(j * BS)), b.const_i32(VEC))
+        valid = b.cmp_lt(e0, total)
+        e = b.smin(e0, last_start)
+        n_idx = b.div(e, HW)
+        col = b.sub(e, b.mul(n_idx, HW))
+        flat = b.add(b.mul(b.add(b.mul(n_idx, p_c), channel), HW), col)
+        chunks.append((valid, flat, load(flat)))
+    gamma_v = b.global_load_f32(Gamma, channel)
+    beta_v = b.global_load_f32(Beta, channel)
+    shift = bn_channel_shift(b, spec, X, channel, HW)
+
+    sd, sq = zero, zero
+    for valid, _flat, xs in chunks:
+        ds = [b.select(valid, b.fsub(x, shift), zero) for x in xs]
+        sd = b.fadd(sd, tree_reduce(b, b.fadd, ds))
+        sq = b.fadd(sq, tree_reduce(b, b.fadd, [b.fmul(d, d) for d in ds]))
+    sd, sq = _train_block_sums2(b, spec, [sd, sq], lds, tid)
+
+    m_f = b.sitofp_f32(total)
+    inv_m = b.fdiv(b.const_f32(1.0), m_f)
+    mean_d = b.fmul(sd, inv_m)
+    mean = b.fadd(mean_d, shift)
+    var = b.fmax(b.fsub(b.fmul(sq, inv_m), b.fmul(mean_d, mean_d)), zero)
+    with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
+        bn_emit_stat_outputs(b, stat, channel, mean, var, m_f, eps, momentum)
+    scale = b.fmul(b.rsqrt(b.fadd(var, eps)), gamma_v)
+    with b.scf_if(bn_ptr_nonnull(b, Y)):
+        for valid, flat, xs in chunks:
+            outs = [b.fadd(b.fmul(b.fsub(x, mean), scale), beta_v) for x in xs]
+            with b.scf_if(valid):
+                if VEC == 1:
+                    store_scalar_from_f32(b, Y, flat, outs[0], dtype=out_dt)
+                else:
+                    store_vec(b, Y, flat, pack_f32_to(b, outs, dtype=out_dt), n=VEC)
     return b.kernel
 
 
@@ -3003,8 +3166,8 @@ def is_valid_bwd_spec(
     _vecs = (2, 4) if spec.dtype == "f32" else (2, 4, 8)
     if spec.reg_chunks:
         _vecs = (1, *_vecs)
-        if spec.reg_chunks not in (1, 2, 3, 4, 6, 8, 12, 16):
-            return False, "reg_chunks must be 1/2/3/4/6/8/12/16"
+        if spec.reg_chunks not in REG_CHUNKS:
+            return False, "reg_chunks must be one of " + "/".join(map(str, REG_CHUNKS))
         if spec.channels_per_block != 1 or spec.n_groups != 1:
             return False, "register-cached backward is one channel per CTA, one group"
         if spec.block_size % spec.wave_size != 0:
