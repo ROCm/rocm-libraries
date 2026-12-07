@@ -841,6 +841,32 @@ Policy 39 uses a four-wave BF16 D128 Q64/BK32 transpose producer on the
 packed B1 Hq40/Hkv8 S1024 top-left causal square. Other lengths and
 head groups keep their existing producer.
 
+Policies 40–45 add deterministic dK/dV splits to the ordinary split
+engine for padded BF16 D64 packed BSHD at scale 0.125 and Hq8/Hkv1.
+B1 uses C8, C4, C2, or unsplit as the workspace cap allows: plain
+Q1023/K1024 and top-left causal Q1024/K1023. B4 Q1023/K1024 uses C4,
+C2, or unsplit for both masks. Policy 46 adds the short M64/N32 K32
+dQ for the B1 plain rectangle and does not increase workspace.
+
+Policies 47–50 cover padded FP16 D256 B1 Hq8/Hkv1 Q1023/K1024
+top-left causal. The Q16/BK32 producer ranks C8, C4, then tuned
+unsplit. Its M32/N16 dQ stays fixed under the cap. Policies 51/52
+serve the padded BF16 D256 plain B4 Hq8/Hkv1 Q128/K217 rectangle
+with a Q16/BK16 transpose producer and M32/N16 K32 dQ, without split
+scratch. The wide schedules require packed BSHD and scale 0.0625.
+
+The MQA split producers write every physical FP32 partial, including
+zeros past the active K length. The merge sums in split order, then
+scales dK and converts the outputs once; no workspace preclear is
+needed. Legacy D128 full splits still preclear as before.
+
+Existing TDM objects also serve the padded D64 B1/Hq8/Hkv1 causal
+Q256/K512 and B1/Hq8/Hkv8 plain Q1024/K1023 fixtures. For dense BF16
+D128 B1/Hq32/Hkv8 Q256/K4096 top-left causal, policy 39 launches
+dK/dV only over the visible Q256 prefix and clears the packed
+output suffix; policy 24 supplies dQ. The original tensor pitches and
+the shared prep workspace are unchanged.
+
 Policy 16 reuses the four-wave M32/N16, two-shard BF16 D256 dQ
 object. In addition to the packed B1/Hq64/Hkv64 S32768 causal MHA
 witness, it serves packed B1/Hkv2/Hv2 top-left causal GQA for

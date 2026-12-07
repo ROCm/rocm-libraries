@@ -862,6 +862,147 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSh
 #endif
 }
 
+class IntegrationGpuGfx1250SdpaMqaC4 : public NativeSdpaVerification
+{
+protected:
+    static constexpr int64_t QLEN_UID = 12;
+    static constexpr int64_t KLEN_UID = 13;
+
+    void initializeBundle(const Graph& graph, GraphTensorBundle& bundle, unsigned int seed) override
+    {
+        NativeSdpaVerification::initializeBundle(graph, bundle, seed);
+        auto& qLen = dynamic_cast<TensorBase<int32_t>&>(bundle.getTensor(QLEN_UID));
+        auto& kLen = dynamic_cast<TensorBase<int32_t>&>(bundle.getTensor(KLEN_UID));
+        const std::array<int32_t, 4> qCounts{63, 129, 33, 71};
+        const std::array<int32_t, 4> kCounts{65, 35, 72, 109};
+        const auto lengthBytes = static_cast<size_t>(_batch) * sizeof(int32_t);
+        ASSERT_EQ(qLen.fillWithData(qCounts.data(), lengthBytes), lengthBytes);
+        ASSERT_EQ(kLen.fillWithData(kCounts.data(), lengthBytes), lengthBytes);
+        auto& stats = dynamic_cast<TensorBase<float>&>(bundle.getTensor(STATS_UID));
+        auto options = SdpaFwdOptions<float>{}.setScale(_scale).setSeqLens(&qLen, &kLen).setLse(&stats);
+        if(_causal)
+        {
+            options.setBand(1024, 0, true);
+        }
+        const auto forward = [&](auto value) {
+            using T = decltype(value);
+            const auto tensor = [&](int64_t uid) -> TensorBase<T>& {
+                return dynamic_cast<TensorBase<T>&>(bundle.getTensor(uid));
+            };
+            CpuFpReferenceSdpa::forward<T, T, T, T, double, float>(
+                tensor(Q_UID), tensor(K_UID), tensor(V_UID), tensor(O_UID), options);
+            tensor(O_UID).markHostModified();
+        };
+        if(_causal)
+        {
+            forward(hipdnn_data_sdk::types::half{});
+        }
+        else
+        {
+            forward(hipdnn_data_sdk::types::bfloat16{});
+        }
+        stats.markHostModified();
+    }
+
+    void verifySplitRoundTrip(DataType type, int64_t batch, int64_t width, bool causal);
+
+private:
+    int64_t _batch = 0;
+    float _scale = 0.0F;
+    bool _causal = false;
+};
+
+void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
+                                                        int64_t batch,
+                                                        int64_t width,
+                                                        bool causal)
+{
+    constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
+    constexpr int64_t H = 8, Q = 1023, K = 1024;
+    _batch = batch;
+    _scale = width == 64 ? 0.125F : 0.0625F;
+    _causal = causal;
+    const int64_t shared = batch * 65536;
+    const int64_t splits = width == 64 ? 4 : 8;
+    const int64_t exact
+        = shared + 2 * batch * splits * K * width * static_cast<int64_t>(sizeof(float));
+    const int64_t next = shared + (exact - shared) / 2;
+    const std::vector<int64_t> qDims{batch, H, Q, width}, kvDims{batch, 1, K, width};
+    const auto useBshd = [width](const auto& tensor, const auto& dims) {
+        tensor->set_stride({dims[1] * dims[2] * width, width, dims[1] * width, 1});
+    };
+    const auto makeGraph = [&](Graph& graph) {
+        graph.set_io_data_type(type)
+            .set_intermediate_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT);
+        const auto packed = [&](int64_t uid, const char* name, const auto& dims) {
+            auto tensor = makeTensor(uid, name, type, dims);
+            useBshd(tensor, dims);
+            return tensor;
+        };
+        auto [dq, dk, dv]
+            = graph.sdpa_backward(packed(Q_UID, "Q", qDims),
+                                  packed(K_UID, "K", kvDims),
+                                  packed(V_UID, "V", kvDims),
+                                  packed(O_UID, "O", qDims),
+                                  packed(DO_UID, "dO", qDims),
+                                  makeTensor(STATS_UID, "Stats", DataType::FLOAT, {batch, H, Q, 1}),
+                                  SdpaBackwardAttributes()
+                                      .set_attn_scale(_scale)
+                                      .set_causal_mask(causal)
+                                      .set_padding_mask(true)
+                                      .set_seq_len_q(makeTensor(
+                                          QLEN_UID, "QLength", DataType::INT32, {batch, 1, 1, 1}))
+                                      .set_seq_len_kv(makeTensor(
+                                          KLEN_UID, "KVLength", DataType::INT32, {batch, 1, 1, 1})));
+        setOutput(dq, type, qDims);
+        setOutput(dk, type, kvDims);
+        setOutput(dv, type, kvDims);
+        useBshd(dq, qDims);
+        useBshd(dk, kvDims);
+        useBshd(dv, kvDims);
+        return std::array{dq, dk, dv};
+    };
+    Graph fallback;
+    makeGraph(fallback);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(fallback, ENGINE, exact - 1));
+    int64_t size = 0;
+    ASSERT_TRUE(fallback.get_workspace_size(size).is_good());
+    ASSERT_EQ(size, next);
+
+    Graph unsplit;
+    makeGraph(unsplit);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(unsplit, ENGINE, next - 1));
+    ASSERT_TRUE(unsplit.get_workspace_size(size).is_good());
+    ASSERT_EQ(size, shared);
+
+    Graph source;
+    const auto gradients = makeGraph(source);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, exact));
+    ASSERT_TRUE(source.get_workspace_size(size).is_good());
+    ASSERT_EQ(size, exact);
+    GraphVerificationContext context(source);
+    for(const auto& grad : gradients)
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 1e-2f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, exact));
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaMqaC4, Bf16D64PrivatePartialsSurviveSaveLoadAndDirtyReplay)
+{
+    ASSERT_NO_FATAL_FAILURE(verifySplitRoundTrip(DataType::BFLOAT16, 4, 64, false));
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaMqaC4, Fp16D256PrivatePartialsSurviveSaveLoadAndDirtyReplay)
+{
+    ASSERT_NO_FATAL_FAILURE(verifySplitRoundTrip(DataType::HALF, 1, 256, true));
+}
+
+INSTANTIATE_TEST_SUITE_P(Native,
+                         IntegrationGpuGfx1250SdpaMqaC4,
+                         ::testing::Values(WorkspaceMode::Default));
+
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithPrivateWorkspace)
 {
     if(GetParam() == WorkspaceMode::Zero)

@@ -202,7 +202,16 @@ def bwd_dkdv_knobs(
             )
         )
         if geometry != (32, 64) and not (
-            short_bf16 or (length_mask and geometry == (64, 32))
+            short_bf16
+            or (length_mask and geometry == (64, 32))
+            or (
+                length_mask
+                and dtype == "bf16"
+                and tile == 64
+                and geometry == (32, 32)
+                and knobs.num_waves == 4
+                and knobs.split_head_dim
+            )
         ):
             raise ValueError("unsupported transpose dK/dV tile")
     layout = dkdv_lds_layout(
@@ -285,6 +294,14 @@ def bwd_dq_knobs(
             plain_bf16_transpose=plain_bf16_transpose,
         )
     block_m = 128 if (length_mask or plain_bf16_transpose) and tile == 64 else 64
+    if (
+        length_mask
+        and dtype == "bf16"
+        and tile == 64
+        and knobs.BLOCK_M == 64
+        and knobs.contraction_shards == 1
+    ):
+        block_m = 64
     if (knobs.BLOCK_M, knobs.block_n, knobs.kt_lds_layout) != (block_m, 32, "scalar"):
         raise ValueError("unsupported transpose dQ tile or K layout")
     return BwdDqKnobs(

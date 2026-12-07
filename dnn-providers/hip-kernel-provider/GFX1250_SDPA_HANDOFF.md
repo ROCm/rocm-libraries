@@ -549,15 +549,46 @@ Phase 0 checkpoints the verified standard baseline. The 15 unmatched
 archive digests and a fresh final full-corpus qualification remain
 Phase 6 gates; the scoped reconciliation does not pass those gates.
 
-For Phase 1, the installed launch geometry gives 8–64 unsplit dK/dV
-CTAs on the seven Hkv=1 witnesses. Use these to measure the crossover
-between unsplit, C2, and C4, and separate the effect of the odd-length
-interior. The dense Hkv8/K4096 witness already launches 512 CTAs and
-would require an extra 64 MiB for C2; it is not an underfill witness.
-With all other ratios fixed, moving only the nine named Phase 1
-witnesses to 1.1–1.5× stock would project **1.554–1.562×** on the
-seed-2 ledger, not 1.75×. Reaching the higher target requires wins
-across a broader cohort.
+### Phase 1: MQA occupancy and odd-length backward
+
+The installed AOTriton-OFF package cleared 1.10× external stock on
+all nine frozen witnesses on both GPU1 seeds. It chooses deterministic
+splits only on the measured regions: BF16 D64 uses C8/C4/C2 or unsplit
+as the cap and geometry permit; FP16 D256 uses C8/C4/tuned unsplit.
+Short BF16 D256 is faster unsplit. Padded D64 short causal and odd
+MHA reuse TDM objects. Dense D128 Q256/K4096 clips the dK/dV
+launch to visible keys and zeros the packed output suffix; the tuned
+dQ is needed to clear the target. Merely clipping K, or splitting the
+plain odd-length interior from its tail, did not yield the required
+repeatable win.
+
+| Witness | Engine route | vs external stock (seeds 2 / 3) | vs Phase 0 FlyDSL (seeds 2 / 3) | Total workspace |
+|---|---|---:|---:|---:|
+| `c09f4b11` | D64 plain C4 | 1.850× / 1.901× | 3.091× / 3.134× | 8,650,752 B |
+| `e7f5ce77` | D64 causal C4 | 1.690× / 2.617× | 3.263× / 3.533× | 8,650,752 B |
+| `c3d9d19f` | D64 causal C8 | 1.763× / 1.547× | 4.660× / 3.212× | 4,255,744 B |
+| `9f639b85` | D64 plain C8 + short dQ | 1.825× / 1.252× | 5.336× / 3.107× | 4,259,840 B |
+| `527e2225` | FP16 D256 causal C8 + short dQ | 1.530× / 1.125× | 3.823× / 2.577× | 16,842,752 B |
+| `9343c65b` | BF16 D256 plain unsplit | 1.188× / 1.202× | 2.664× / 2.700× | 32,768 B |
+| `df99c571` | D64 padded causal TDM producer | 1.222× / 1.325× | 2.126× / 1.863× | 16,384 B |
+| `b9999781` | D64 odd-length MHA TDM | 1.368× / 1.445× | 2.854× / 2.708× | 65,536 B |
+| `0d8eafcb` | D128 visible-prefix producer + TDM dQ | 1.244× / 1.247× | 2.467× / 2.463× | 65,536 B |
+
+All 78 arms passed paired-stock gradients, sampled FP64 O/Stats and
+gradients, output-tail checks, poisoned eager execution, and two dirty
+HIP graph replays. Exact fits and cap-minus-one fallbacks selected
+the expected stages. BF16 D64 C4 and FP16 D256 C8 passed both saved-plan
+formats. Four host matcher tests, descriptor generation, and the
+packed-shard check passed. The audit preserved all incumbent objects
+and matched each newly selected producer and dQ to the measured raw
+executables. Receipts and payload digests:
+`phase1-final-payload.MCnBBQ/installed-gpu1.oZxXHA/`,
+`runtime-sha256.txt`, and `dvc-local.tsv` under the same payload root.
+
+Substituting the nine final ratios while reusing 509 Phase 0 ratios
+projects **1.562× / 1.561×** backward geomean (from 1.531× / 1.534×).
+This is not another 518-graph census. The 1.75× geomean and 4× aggregate
+targets remain open; the nine wins alone cannot close them.
 
 For each passing source census seed the audit attributed all 645
 archived stage uses: 257 byte-identical, 189 differing only in the
@@ -608,8 +639,8 @@ Before an approved push or PR:
 | DVC target relative to the descriptor root | HSACOs / payload files |
 |---|---:|
 | `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
-| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 298 / 305 |
-| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 274 / 279 |
+| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 313 / 320 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 277 / 282 |
 | `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 40 / 42 |
 | `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 236 / 238 |
 | `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
@@ -622,7 +653,7 @@ Before an approved push or PR:
 The four backward FlyDSL pointers and the general gfx1250 forward pointer
 match the verified local DVC cache and recovery mirror
 (`phase0-provenance-dvc.QoJURf/`, with prep, dK/dV, and dQ updated in
-`phase0-bf16-plain-dvc.eegFgV/`). The forward provenance fix records the
+`phase1-final-payload.MCnBBQ/dvc-local.tsv`). The forward provenance fix records the
 prefill TDM helper dependency. The 236 regenerated forward objects contain
 one byte-identical object and 235 with only ELF linker-comment differences.
 No DVC objects have been published and no CMake default changed.

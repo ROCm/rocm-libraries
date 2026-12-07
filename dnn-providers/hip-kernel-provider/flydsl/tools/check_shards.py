@@ -30,6 +30,7 @@ it names; a companion kept in another op's folder is resolved relative to the ro
 
 A dK-only dK/dV row of the value-head split (``u2=dk``) is a multi-launch UKD too: ``dkdv``, then ``dvonly``, the manifest's dV-only row (``u2=dv``)
 whose Spec equals its own apart from ``u2``. A dV-only row is no UKD of its own.
+A gfx1250 split dK/dV UKD ships one producer and the split policy's merge.
 
 The gfx1250 backward decode UKD ships one producer and its row-specific dQ merge.
 
@@ -52,6 +53,10 @@ sys.path.insert(0, str(_HERE.parent))
 sys.path.insert(0, str(_HERE.parent.parent / "descriptor-packaging" / "python"))
 
 from generators import _arch_families as families  # noqa: E402
+from generators._instances import (  # noqa: E402
+    GFX1250_BWD_D64_MQA_MERGES,
+    GFX1250_BWD_FP16_D256_MQA_MERGES,
+)
 from generators._sdpa_bwd_spec import Spec  # noqa: E402
 from hkp_pack import provenance_sidecar  # noqa: E402
 from gen_descriptors import (  # noqa: E402
@@ -82,6 +87,14 @@ def _manifests(content_dir: Path) -> list[tuple[str, str, dict]]:
 MAIN_LAUNCH = {"sdpa_bwd_dq": "dq", "sdpa_bwd_merged": "merged"}
 # The launch name of the op's own object in a multi-launch row; a dK-only row is the one multi-launch row of dkdv.
 LAUNCH_NAME = {**MAIN_LAUNCH, "sdpa_bwd_dkdv": "dkdv", GFX1250_BWD_DECODE: "producer"}
+DKDV_SPLIT_MERGES = {
+    2: "c2_merge",
+    6: "c3_merge",
+    7: "c4_merge",
+    9: "c2_merge",
+    **GFX1250_BWD_D64_MQA_MERGES,
+    **GFX1250_BWD_FP16_D256_MQA_MERGES,
+}
 REDUCE_ROLE = "dbias_reduce"
 TAILZERO_ROLE = "tailzero"
 # The V-head tail-zero object, the ``tailzero`` launch of a ``u2=dq`` row; the dV-only object, the second launch of a ``u2=dk`` row.
@@ -165,13 +178,12 @@ def _launch_problems(
     if main_launch == "producer":
         merge = record["merge"]
         wanted["merge"] = (merge["file"], merge["sha256"], merge["symbol"])
-    split_count = {2: 2, 6: 3, 7: 4, 9: 2}.get(
-        record["knobs"].get("gfx1250_long_causal_bshd")
-    )
-    if main_launch == "dkdv" and split_count is not None:
-        merge = _companion_of(companions, f"c{split_count}_merge", record["dtype"])
+    policy = record["knobs"].get("gfx1250_long_causal_bshd")
+    merge_role = DKDV_SPLIT_MERGES.get(policy)
+    if main_launch == "dkdv" and merge_role is not None:
+        merge = _companion_of(companions, merge_role, record["dtype"])
         if merge is None:
-            return [f"{where}: {name} has no C{split_count} merge companion"]
+            return [f"{where}: {name} has no {merge_role} companion"]
         wanted["producer"] = wanted.pop(main_launch)
         wanted["merge"] = (merge["file"], merge["sha256"], merge["symbol"])
     reduce_symbol = record["knobs"].get("reduce_symbol", "")
@@ -328,7 +340,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                     (
                         op == "sdpa_bwd_dkdv"
                         and record["knobs"].get("gfx1250_long_causal_bshd")
-                        in (2, 6, 7, 9)
+                        in DKDV_SPLIT_MERGES
                     )
                     or op == GFX1250_BWD_DECODE
                     or _launches_companions(manifest.get("companions", []), record)

@@ -99,6 +99,8 @@ from generators._flydsl_env import CONTENT_DIR  # noqa: E402
 from generators._manifest import inputs_digest  # noqa: E402
 from generators._gfx1250_codeobject import verify_launch, verify_target  # noqa: E402
 from generators._instances import GFX1250_BWD_D128_DQ_TDM_POLICY  # noqa: E402
+from generators._instances import GFX1250_BWD_D64_MQA_MERGES  # noqa: E402
+from generators._instances import GFX1250_BWD_FP16_D256_MQA_MERGES  # noqa: E402
 from generators._sdpa_bwd_spec import U2_SYMBOLS, Spec, knobs_of  # noqa: E402
 
 # Descriptor schema version, as the loader spells it: UKD_VERSION_MAJOR = 1,
@@ -918,6 +920,14 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                     raise HkpPackError(
                         f"{path}: missing concrete C{count} merge object"
                     )
+                row_companions["merge"] = merge
+            role = GFX1250_BWD_FP16_D256_MQA_MERGES.get(
+                split_policy
+            ) or GFX1250_BWD_D64_MQA_MERGES.get(split_policy)
+            if op == "sdpa_bwd_dkdv" and role is not None:
+                merge = by_key.get((role, record["dtype"]))
+                if merge is None or not backward:
+                    raise HkpPackError(f"{path}: missing concrete {role} object")
                 row_companions["merge"] = merge
             # A dQ or merged row that stores dB through a reduce names its symbol; the reduce is a standalone companion object (gfx11) or a
             # second kernel of the row's own object (gfx950; a gfx942/gfx90a ``ship: combined`` fp32 row, beside 16-bit rows whose reduce is

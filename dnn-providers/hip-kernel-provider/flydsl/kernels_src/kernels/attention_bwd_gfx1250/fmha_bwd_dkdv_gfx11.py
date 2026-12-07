@@ -199,6 +199,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
     paired_tdm=False,
     tdm_transport=False,
     causal_intervals=False,
+    write_full_partials=False,
     query_heads_per_token=0,
 ):
     """Build the concrete gfx1250 dK/dV kernel from the donor meta and gfx1250 tuning record."""
@@ -262,8 +263,8 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
         not score_relay or not bf16_relay or paired_score_relay or meta.cls != "causal"
     ):
         raise ValueError("causal intervals require the dense top-left D128 score relay")
-    if split_count != 2 and not (split_kv and split_count in (3, 4)):
-        raise ValueError("dK/dV partial producer supports only 2, 3, or 4 splits")
+    if split_count != 2 and not (split_kv and split_count in (3, 4, 8)):
+        raise ValueError("unsupported dK/dV partial count")
     if prefix_keys and (
         not split_kv
         or split_count != 2
@@ -275,22 +276,48 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             "prefix dK/dV requires two splits of whole KV tiles in KV-first order"
         )
     if split_kv and not (
-        meta.dtype == "bf16"
-        and meta.cls == "causal"
-        and meta.tile == 128
+        (
+            meta.dtype == "bf16"
+            and knobs.rne
+            and knobs.transpose_load
+            and knobs.contraction_shards == 1
+            and (
+                (
+                    write_full_partials
+                    and not prefix_keys
+                    and split_count in (2, 4, 8)
+                    and meta.cls in ("plain", "causal")
+                    and meta.tile == meta.hdim_qk == meta.hdim_vo == 64
+                    and (knobs.block_q, knobs.block_kv, knobs.num_waves) == (32, 32, 4)
+                )
+                or (
+                    not write_full_partials
+                    and split_count <= 4
+                    and meta.cls == "causal"
+                    and meta.tile == 128
+                    and (knobs.block_q, knobs.block_kv, knobs.num_waves) == (32, 64, 8)
+                )
+            )
+            or (
+                meta.dtype == "f16"
+                and meta.cls == "causal"
+                and meta.tile == meta.hdim_qk == meta.hdim_vo == 256
+                and write_full_partials
+                and not prefix_keys
+                and split_count in (4, 8)
+                and knobs.contraction_shards == 2
+                and (knobs.block_q, knobs.block_kv, knobs.num_waves) == (16, 32, 8)
+            )
+        )
         and not meta.padded
         and not meta.dropout
         and not knobs.u2
         and not knobs.dump
-        and knobs.rne
-        and knobs.transpose_load
-        and knobs.contraction_shards == 1
         and knobs.split_head_dim
-        and (knobs.block_q, knobs.block_kv, knobs.num_waves) == (32, 64, 8)
     ):
-        raise ValueError(
-            "split dK/dV requires the exact BF16 D128 causal Q32/BK64 schedule"
-        )
+        raise ValueError("split dK/dV requires a qualified exact head tile")
+    if write_full_partials and not split_kv:
+        raise ValueError("full partial writes require a split dK/dV producer")
     if tuple(runtime_axes):
         raise ValueError(
             f"runtime axes {tuple(runtime_axes)} are not built: dropout is baked (dform=bk)"
@@ -2176,7 +2203,7 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
             )
             base = (
                 (plane + fx.Int64(split_id)) * pitch + fx.Int64(kv_row_abs_i32)
-            ) * fx.Int64(128)
+            ) * fx.Int64(BLOCK_DMODEL)
             for dc in range_constexpr(D_STEPS_SHARD):
                 rows = lay.acc_to_rows8(
                     [
@@ -2187,12 +2214,22 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     klane_is_zero,
                     ABI,
                 )
-                col = fx.Int64(dc * WMMA_N) + fx.Int64(lay.rows8_origin(klane, ABI))
+                col = (
+                    fx.Int64((fx.Int32(dc) + _shard_k0) * fx.Int32(WMMA_N))
+                    if const_expr(CONTRACTION_SHARDS > 1)
+                    else fx.Int64(dc * WMMA_N)
+                ) + fx.Int64(lay.rows8_origin(klane, ABI))
                 if _role0:
                     out = fmha.pointer_to_llvm_ptr(part_k)
                     for i in range_constexpr(ACC):
                         _pointer_store(
-                            fx.as_ir_value(fx.Float32(rows[i])),
+                            fx.as_ir_value(
+                                (kv_row_abs_i32 < seqlen_k_i32).select(
+                                    fx.Float32(rows[i]), fx.Float32(0.0)
+                                )
+                                if const_expr(write_full_partials)
+                                else fx.Float32(rows[i])
+                            ),
                             buffer_ops.get_element_ptr(
                                 out, base + col + fx.Int64(i), elem_type=f32_ty
                             ),
@@ -2201,7 +2238,13 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     out = fmha.pointer_to_llvm_ptr(part_v)
                     for i in range_constexpr(ACC):
                         _pointer_store(
-                            fx.as_ir_value(fx.Float32(rows[i])),
+                            fx.as_ir_value(
+                                (kv_row_abs_i32 < seqlen_k_i32).select(
+                                    fx.Float32(rows[i]), fx.Float32(0.0)
+                                )
+                                if const_expr(write_full_partials)
+                                else fx.Float32(rows[i])
+                            ),
                             buffer_ops.get_element_ptr(
                                 out, base + col + fx.Int64(i), elem_type=f32_ty
                             ),
@@ -2230,7 +2273,11 @@ def build_fmha_bwd_dkdv_gfx11_module_primary(
                     _gc = fx.Index(dc * WMMA_N) + lay.rows8_origin(klane, ABI)
                 store_chunk(my_cols, write_out, write_out_elem, kv_row_in_tile, _gc, _t)
 
-        if _row_live:
+        if const_expr(write_full_partials):
+            # The merge covers the physical capacity, including inactive padded rows.
+            if kv_row_abs_i32 < max_seqlen_k:
+                store_partial()
+        elif _row_live:
             if const_expr(prefix_keys):
                 if prefix_owner:
                     store_partial()

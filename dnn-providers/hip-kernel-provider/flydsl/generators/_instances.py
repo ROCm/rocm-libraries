@@ -7353,6 +7353,44 @@ GFX1250_BWD_D256_PINNED_PRODUCER_POLICY = 36
 GFX1250_BWD_D128_HEAD_PACKED_POLICY = 37
 GFX1250_BWD_D128_HEAD_PACKED8_POLICY = 38
 GFX1250_BWD_D128_Q64_DKDV_POLICY = 39
+# (policy, exact-length donor policy, number of partials).
+GFX1250_BWD_D64_MQA_SCHEDULES = (
+    (40, 5007, 4),
+    (41, 5028, 4),
+    (42, 5007, 8),
+    (43, 5028, 8),
+    (44, 5007, 2),
+    (45, 5028, 2),
+)
+GFX1250_BWD_D64_MQA_SPLITS = {
+    policy: splits for policy, _, splits in GFX1250_BWD_D64_MQA_SCHEDULES
+}
+GFX1250_BWD_D64_MQA_MERGES = {
+    policy: f"c{splits}_d64_merge"
+    for policy, splits in GFX1250_BWD_D64_MQA_SPLITS.items()
+}
+GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY = 46
+GFX1250_BWD_FP16_D256_MQA_C1_POLICY = 47
+GFX1250_BWD_FP16_D256_MQA_C4_POLICY = 48
+GFX1250_BWD_FP16_D256_MQA_C8_POLICY = 49
+GFX1250_BWD_FP16_D256_MQA_DQ_POLICY = 50
+GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY = 51
+GFX1250_BWD_BF16_D256_MQA_DQ_POLICY = 52
+GFX1250_BWD_FP16_D256_MQA_MERGES = {
+    GFX1250_BWD_FP16_D256_MQA_C4_POLICY: "c4_d256_f16_merge",
+    GFX1250_BWD_FP16_D256_MQA_C8_POLICY: "c8_d256_f16_merge",
+}
+GFX1250_BWD_D256_MQA_SCHEDULES = {
+    "dkdv": (
+        (GFX1250_BWD_FP16_D256_MQA_C1_POLICY, "f16", 1),
+        *((policy, "f16", 1) for policy in GFX1250_BWD_FP16_D256_MQA_MERGES),
+        (GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY, "bf16", 0),
+    ),
+    "dq": (
+        (GFX1250_BWD_FP16_D256_MQA_DQ_POLICY, "f16", 1),
+        (GFX1250_BWD_BF16_D256_MQA_DQ_POLICY, "bf16", 0),
+    ),
+}
 
 
 # Exact head-width objects can still consume per-batch sequence lengths.
@@ -8066,6 +8104,73 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 priority=instances[-1].priority + 1,
                 knobs=base.knobs
                 | dict(block_q=64, gfx1250_long_causal_bshd=GFX1250_BWD_D128_Q64_DKDV_POLICY),
+            )
+        )
+        base_priority = max(row.priority for row in instances)
+        for policy, donor_policy, splits in GFX1250_BWD_D64_MQA_SCHEDULES:
+            base = next(
+                row
+                for row in instances
+                if row.knobs.get("gfx1250_long_causal_bshd") == donor_policy
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=base_priority
+                    + {2: 0, 4: 1 + base.knobs["causal"], 8: 3}[splits],
+                    knobs=base.knobs
+                    | dict(block_kv=32, gfx1250_long_causal_bshd=policy),
+                )
+            )
+    elif kind == "dq":
+        base = next(
+            row
+            for row in instances
+            if row.knobs.get("gfx1250_long_causal_bshd") == 5007
+        )
+        instances.append(
+            replace(
+                base,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=base.knobs
+                | dict(
+                    block_m=64,
+                    num_waves=4,
+                    block_threads=128,
+                    gfx1250_long_causal_bshd=GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,
+                ),
+            )
+        )
+    for policy, dtype, causal in GFX1250_BWD_D256_MQA_SCHEDULES.get(kind, ()):
+        base = next(
+            row
+            for row in instances
+            if row.dtype == dtype
+            and row.knobs["head_dim"] == 256
+            and row.knobs["causal"] == causal
+            and row.knobs["padded"] == 1
+            and row.knobs["floor"] == "g1"
+            and not (row.knobs["has_bias"] or row.knobs["has_dropout"])
+            and row.knobs["u2"] == "auto"
+        )
+        if kind == "dkdv":
+            waves = 8 if dtype == "f16" else 4
+            geometry = dict(block_q=16, block_kv=4 * waves, num_waves=waves)
+        else:
+            waves = 4
+            geometry = dict(block_m=32, block_n=16, num_waves=waves)
+        instances.append(
+            replace(
+                base,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=base.knobs
+                | geometry
+                | dict(
+                    padded=0,
+                    floor="tail",
+                    block_threads=32 * waves,
+                    gfx1250_long_causal_bshd=policy,
+                ),
             )
         )
     return instances

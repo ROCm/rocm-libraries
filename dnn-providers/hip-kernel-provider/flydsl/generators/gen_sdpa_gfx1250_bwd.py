@@ -45,6 +45,13 @@ from ._instances import (
     GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
     GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
     GFX1250_BWD_D64_DQ_TDM_POLICY,
+    GFX1250_BWD_D64_MQA_MERGES,
+    GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,
+    GFX1250_BWD_D64_MQA_SPLITS,
+    GFX1250_BWD_D256_MQA_SCHEDULES,
+    GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY,
+    GFX1250_BWD_BF16_D256_MQA_DQ_POLICY,
+    GFX1250_BWD_FP16_D256_MQA_MERGES,
     GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
     GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
     GFX1250_BWD_FP16_D64_RELAY_POLICY,
@@ -71,7 +78,9 @@ from . import gen_sdpa_bwd_decode
 
 OPS = tuple(f"sdpa_bwd_{kind}" for kind in abi.SPLIT_KERNELS)
 LDS_LIMIT = 320 * 1024
-LENGTH_MASK_POLICIES = frozenset(row[0] for row in GFX1250_BWD_LENGTH_MASK_SCHEDULES)
+LENGTH_MASK_POLICIES = frozenset(
+    row[0] for row in GFX1250_BWD_LENGTH_MASK_SCHEDULES
+).union(GFX1250_BWD_D64_MQA_SPLITS, (GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,))
 DEVICE_CODEGEN_REVISION = "d196b6e0be625ae654e4d7e06bbeba0e380b51f4"
 _DEVICE_LIBS = (
     "opencl",
@@ -94,6 +103,26 @@ _SYMBOLS = {
     "c2_merge": "fmha_bwd_c2_merge_gfx1250",
     "c3_merge": "fmha_bwd_c2_merge_gfx1250",
     "c4_merge": "fmha_bwd_c2_merge_gfx1250",
+    **dict.fromkeys(GFX1250_BWD_D64_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
+    **dict.fromkeys(GFX1250_BWD_FP16_D256_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
+}
+SPLIT_PRODUCER_POLICIES = (
+    2,
+    6,
+    7,
+    9,
+    *GFX1250_BWD_D64_MQA_SPLITS,
+    *GFX1250_BWD_FP16_D256_MQA_MERGES,
+)
+SPLIT_MERGE_KINDS = (
+    "c2_merge",
+    "c3_merge",
+    "c4_merge",
+    *dict.fromkeys(GFX1250_BWD_D64_MQA_MERGES.values()),
+    *GFX1250_BWD_FP16_D256_MQA_MERGES.values(),
+)
+D256_MQA_POLICIES = {
+    policy for rows in GFX1250_BWD_D256_MQA_SCHEDULES.values() for policy, _, _ in rows
 }
 _FP32_SYMBOLS = {
     "prep": "fmha_bwd_prep_f32_gfx11_kernel_0",
@@ -171,7 +200,9 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
         )
         lookup = (
             replace(instance, knobs=instance.knobs | {"padded": 1})
-            if guarded or policy in LENGTH_MASK_POLICIES
+            if guarded
+            or policy in LENGTH_MASK_POLICIES
+            or policy in D256_MQA_POLICIES
             else instance
         )
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
@@ -283,6 +314,29 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
                 )
         elif policy == 5:
             spec = replace(spec, num_waves=4, block_q=32)
+        elif policy in GFX1250_BWD_D64_MQA_SPLITS:
+            spec = replace(
+                spec,
+                padded=0,
+                floor="tail",
+                block_q=32,
+                num_waves=4,
+                split_head_dim=1,
+                contraction_shards=1,
+                rne=1,
+                transposed_source="derived",
+            )
+        elif policy == GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY:
+            spec = replace(
+                spec,
+                padded=0,
+                floor="tail",
+                block_m=64,
+                block_n=32,
+                num_waves=4,
+                contraction_shards=1,
+                rne=1,
+            )
         elif policy in LENGTH_MASK_POLICIES:
             k = instance.knobs
             spec = replace(spec, padded=0, floor="tail")
@@ -292,6 +346,22 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
                 spec = replace(
                     spec, block_m=64, block_n=32, num_waves=8, contraction_shards=2
                 )
+        elif policy in D256_MQA_POLICIES:
+            k = instance.knobs
+            geometry = (
+                dict(block_q=k["block_q"], split_head_dim=1, transposed_source="derived")
+                if kind == "dkdv"
+                else dict(block_m=k["block_m"], block_n=k["block_n"])
+            )
+            spec = replace(
+                spec,
+                padded=0,
+                floor="tail",
+                num_waves=k["num_waves"],
+                contraction_shards=2,
+                rne=1 if instance.dtype == "bf16" else None,
+                **geometry,
+            )
         elif policy == 6005:
             spec = replace(spec, num_waves=8, block_q=16, transposed_source="derived")
         rows.append((instance, spec))
@@ -329,7 +399,9 @@ def cohort_digest(op: str) -> str:
 
 def companion_specs(op: str) -> tuple[str, ...]:
     if op == "sdpa_bwd_dkdv":
-        return tuple(f"c{count}_merge,bf16;arch=gfx1250" for count in (2, 3, 4))
+        return tuple(
+            f"{kind},{_merge_dtype(kind)};arch=gfx1250" for kind in SPLIT_MERGE_KINDS
+        )
     if op != "sdpa_bwd_dq":
         return ()
     return (
@@ -347,7 +419,7 @@ def _expected_arguments(kind: str, u2: bool = False) -> tuple[tuple, int, list[d
         signature, _, args = _expected_arguments("dkdv")
         extra = (("global_buffer", 8, 440), ("global_buffer", 8, 448))
         return signature + extra, 456, args + arg_records(("part_k", "part_v"), extra)
-    if kind in ("c2_merge", "c3_merge", "c4_merge"):
+    if kind in SPLIT_MERGE_KINDS:
         names = (
             "partK",
             "partV",
@@ -378,10 +450,14 @@ def _expected_arguments(kind: str, u2: bool = False) -> tuple[tuple, int, list[d
 
 
 def _threads(kind: str, knobs: dict) -> int:
-    if kind in ("c2_merge", "c3_merge", "c4_merge"):
+    if kind in SPLIT_MERGE_KINDS:
         return 128
     if kind == "c2_producer":
-        return 256
+        return (
+            128
+            if knobs.get("gfx1250_long_causal_bshd") in GFX1250_BWD_D64_MQA_SPLITS
+            else 256
+        )
     if kind in ("dkdv", "dq"):
         threads = knobs.get("block_threads")
         allowed = (
@@ -410,12 +486,8 @@ def verify_record(
     kind: str, record: dict, blob: bytes, described: dict, where: str
 ) -> None:
     """Check every slot or companion against the native dispatch wire contract."""
-    if kind == "dkdv" and record.get("knobs", {}).get("gfx1250_long_causal_bshd") in (
-        2,
-        6,
-        7,
-        9,
-    ):
+    policy = record.get("knobs", {}).get("gfx1250_long_causal_bshd")
+    if kind == "dkdv" and policy in SPLIT_PRODUCER_POLICIES:
         kind = "c2_producer"
     verify_target(blob, described, where)
     u2 = record.get("knobs", {}).get("u2") in ("dk", "dv", "dq")
@@ -604,6 +676,7 @@ def _launcher(
         19,
         GFX1250_BWD_D256_DKDV_Q16_POLICY,
         GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
+        GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY,
     ):
         # Keep the donor's wave ownership and stage the exact width with +8 pitch.
         layout = tuning.dkdv_lds_layout(
@@ -716,11 +789,22 @@ def _launcher(
             launch = builder(
                 meta, knobs, runtime_axes=(), native_k32=True, single_shard=True
             )
+    elif policy in (GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY, GFX1250_BWD_BF16_D256_MQA_DQ_POLICY):
+        launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
     elif split_kv:
         # Keep the legacy C2 call intact; C3/C4 use the identical producer ABI.
         split_options = {"split_count": policy - 3} if policy in (6, 7) else {}
         if policy == 9:
             split_options["prefix_keys"] = 896
+        if policy in GFX1250_BWD_D64_MQA_SPLITS:
+            split_options = dict(
+                split_count=GFX1250_BWD_D64_MQA_SPLITS[policy], write_full_partials=True
+            )
+        if policy in GFX1250_BWD_FP16_D256_MQA_MERGES:
+            split_options = dict(
+                split_count=int(GFX1250_BWD_FP16_D256_MQA_MERGES[policy][1]),
+                write_full_partials=True,
+            )
         launch = builder(meta, knobs, runtime_axes=(), split_kv=True, **split_options)
     elif late_kv_load:
         # This load order preserves the qualified D128 device schedule.
@@ -736,6 +820,10 @@ def _launcher(
             | {"amdgpu-use-amdgpu-trackers": False}
         }
     return launch, hints, knobs
+
+
+def _merge_dtype(kind: str) -> str:
+    return "f16" if kind.endswith("_f16_merge") else "bf16"
 
 
 def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
@@ -756,6 +844,16 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
                 "-ffp-contract=off",
                 f"--rocm-path={sdk}",
                 f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}",
+                *(
+                    ["-DHIPDNN_BWD_D64_MQA_MERGE"]
+                    if kind.endswith("_d64_merge")
+                    else []
+                ),
+                *(
+                    ["-DHIPDNN_BWD_D256_MQA_MERGE"]
+                    if _merge_dtype(kind) == "f16"
+                    else []
+                ),
                 # HIP's default unit ID hashes the source and temporary output paths.
                 f"-cuid=hipdnn_flydsl_gfx1250_bwd_{kind}",
                 str(src),
@@ -779,8 +877,8 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
     _, size, args = _expected_arguments("c2_merge")
     symbol = _SYMBOLS["c2_merge"]
     record = dict(
-        spec=f"{kind},bf16;arch=gfx1250",
-        dtype="bf16",
+        spec=f"{kind},{_merge_dtype(kind)};arch=gfx1250",
+        dtype=_merge_dtype(kind),
         file=f"sdpa_bwd_dkdv_{kind}.hsaco",
         symbol=symbol,
         args=args,
@@ -883,10 +981,10 @@ def _compile(
     from flydsl.compiler.kernel_function import CompilationContext
 
     kind, dtype, instance, spec = task
-    if kind in ("c2_merge", "c3_merge", "c4_merge"):
+    if kind in SPLIT_MERGE_KINDS:
         return _compile_c2_merge(kind)
     policy = instance.knobs.get("gfx1250_long_causal_bshd", 0) if instance else 0
-    split_kv = policy in (2, 6, 7, 9)
+    split_kv = policy in SPLIT_PRODUCER_POLICIES
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
