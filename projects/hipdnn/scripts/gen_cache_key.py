@@ -504,16 +504,34 @@ class Emitter:
         self.w("#include <cstring>")
         self.w("#include <string_view>")
         self.w("#include <type_traits>")
+        self.w("#include <vector>")
         self.w("")
         self.w("#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>")
         self.w("")
         self.w(f"namespace {namespace}::cachekey")
         self.w("{")
         self.w("")
-        self.w("/// Streaming FNV-1a. Folds a value at a time so nothing is buffered.")
+        self.w(
+            "/// Streaming FNV-1a. Folds a value at a time so nothing is buffered, unless a"
+        )
+        self.w(
+            "/// sink is given: then every folded byte is also appended to it. Those bytes"
+        )
+        self.w(
+            "/// are the canonical byte form of the content: fields length-prefixed or"
+        )
+        self.w("/// tagged, the same skipped fields and UID folding as the hash.")
         self.w("class Hasher")
         self.w("{")
         self.w("public:")
+        self.w("    Hasher() = default;")
+        self.w("")
+        self.w("    /// Also appends every folded byte to @p sink.")
+        self.w("    explicit Hasher(std::vector<uint8_t>* sink)")
+        self.w("        : _sink(sink)")
+        self.w("    {")
+        self.w("    }")
+        self.w("")
         self.w(
             "    /// Presence and union discriminators are folded through this, so an absent"
         )
@@ -522,6 +540,10 @@ class Emitter:
         self.w("    {")
         self.w("        _state ^= value;")
         self.w("        _state *= PRIME;")
+        self.w("        if(_sink != nullptr)")
+        self.w("        {")
+        self.w("            _sink->push_back(value);")
+        self.w("        }")
         self.w("    }")
         self.w("")
         self.w("    template <typename TValue>")
@@ -546,6 +568,7 @@ class Emitter:
         self.w("    static constexpr uint64_t PRIME        = 0x100000001b3ULL;")
         self.w("")
         self.w("    uint64_t _state = OFFSET_BASIS;")
+        self.w("    std::vector<uint8_t>* _sink = nullptr;")
         self.w("};")
         self.w("")
         self.emit_uid_canon()

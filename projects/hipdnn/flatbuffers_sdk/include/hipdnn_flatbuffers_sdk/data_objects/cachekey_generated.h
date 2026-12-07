@@ -11,22 +11,38 @@
 #include <cstring>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 
 namespace hipdnn_flatbuffers_sdk::data_objects::cachekey
 {
 
-/// Streaming FNV-1a. Folds a value at a time so nothing is buffered.
+/// Streaming FNV-1a. Folds a value at a time so nothing is buffered, unless a
+/// sink is given: then every folded byte is also appended to it. Those bytes
+/// are the canonical byte form of the content: fields length-prefixed or
+/// tagged, the same skipped fields and UID folding as the hash.
 class Hasher
 {
 public:
+    Hasher() = default;
+
+    /// Also appends every folded byte to @p sink.
+    explicit Hasher(std::vector<uint8_t>* sink)
+        : _sink(sink)
+    {
+    }
+
     /// Presence and union discriminators are folded through this, so an absent
     /// field and a field holding the tag's value cannot collide.
     void tag(uint8_t value)
     {
         _state ^= value;
         _state *= PRIME;
+        if(_sink != nullptr)
+        {
+            _sink->push_back(value);
+        }
     }
 
     template <typename TValue>
@@ -51,6 +67,7 @@ private:
     static constexpr uint64_t PRIME        = 0x100000001b3ULL;
 
     uint64_t _state = OFFSET_BASIS;
+    std::vector<uint8_t>* _sink = nullptr;
 };
 
 /// Resolves a tensor uid to its ordinal in the domain vector, so the key

@@ -881,5 +881,102 @@ TEST(TestGraphContentKey, AnUnusableKeyRoundTripsToAnUnusableKeyThatMatchesNothi
 }
 #endif // HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
 
+/// RFC 0026 §7.1: cache keys hold the canonical bytes, compared in full. They must agree with
+/// `operator==` on every pair, or a cache would either miss graphs it should share or serve
+/// a record across graphs that differ.
+TEST(TestGraphContentKey, CanonicalBytesAreEqualExactlyWhenTheKeysAre)
+{
+    struct Case
+    {
+        const char* what;
+        Spec first;
+        Spec second;
+        bool equal;
+    };
+    std::vector<Case> cases;
+    cases.push_back({"identical", Spec{}, Spec{}, true});
+    {
+        Spec first;
+        first.graphId = makeGraphId(0xA1);
+        Spec second;
+        second.graphId = makeGraphId(0xB2);
+        cases.push_back({"per-finalize graph id", first, second, true});
+    }
+    {
+        Spec low;
+        low.tensors
+            = {ContentCarryingTestGraph::TensorSpec{1}, ContentCarryingTestGraph::TensorSpec{2}};
+        low.nodes[0].in0TensorUid = 1;
+        low.nodes[0].out0TensorUid = 2;
+        Spec high;
+        high.tensors = {ContentCarryingTestGraph::TensorSpec{1000},
+                        ContentCarryingTestGraph::TensorSpec{2000}};
+        high.nodes[0].in0TensorUid = 1000;
+        high.nodes[0].out0TensorUid = 2000;
+        cases.push_back({"renumbered tensors", low, high, true});
+    }
+    {
+        Spec narrow;
+        narrow.tensors[0].dims = {4, 8};
+        Spec wide;
+        wide.tensors[0].dims = {4, 16};
+        cases.push_back({"tensor shape", narrow, wide, false});
+    }
+    {
+        Spec packed;
+        packed.tensors[0].strides = {8, 1};
+        Spec strided;
+        strided.tensors[0].strides = {16, 1};
+        cases.push_back({"tensor stride", packed, strided, false});
+    }
+    {
+        Spec asSecondInput;
+        asSecondInput.nodes[0].in1TensorUid = 2;
+        Spec asOutput;
+        asOutput.nodes[0].out0TensorUid = 2;
+        cases.push_back({"operand slot", asSecondInput, asOutput, false});
+    }
+    {
+        Spec distinct;
+        distinct.nodes[0].in0TensorUid = 1;
+        distinct.nodes[0].in1TensorUid = 2;
+        Spec aliased;
+        aliased.nodes[0].in0TensorUid = 1;
+        aliased.nodes[0].in1TensorUid = 1;
+        cases.push_back({"aliased operands", distinct, aliased, false});
+    }
+    {
+        Spec quiet;
+        quiet.nodes[0].reluLowerClip = std::numeric_limits<float>::quiet_NaN();
+        Spec signaling;
+        signaling.nodes[0].reluLowerClip = std::numeric_limits<float>::signaling_NaN();
+        cases.push_back({"same NaN", quiet, quiet, true});
+        cases.push_back({"different NaN payloads", quiet, signaling, false});
+    }
+    {
+        const Spec absent;
+        Spec present;
+        present.nodes[0].reluLowerClip = 0.0F;
+        cases.push_back({"absent and present optional", absent, present, false});
+    }
+
+    for(const auto& testCase : cases)
+    {
+        const auto first = keyFor(ContentCarryingTestGraph{testCase.first});
+        const auto second = keyFor(ContentCarryingTestGraph{testCase.second});
+        const auto firstBytes = first.canonicalBytes();
+        const auto secondBytes = second.canonicalBytes();
+        ASSERT_FALSE(firstBytes.empty()) << testCase.what;
+        EXPECT_EQ(first == second, testCase.equal) << testCase.what;
+        EXPECT_EQ(firstBytes == secondBytes, testCase.equal) << testCase.what;
+    }
+}
+
+TEST(TestGraphContentKey, AnUnusableKeyHasNoCanonicalBytes)
+{
+    const UnkeyableGraph graph;
+    EXPECT_TRUE(GraphContentKey{graph}.canonicalBytes().empty());
+}
+
 } // namespace
 } // namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities::testing

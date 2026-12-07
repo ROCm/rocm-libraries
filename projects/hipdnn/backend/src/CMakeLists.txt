@@ -24,6 +24,9 @@ add_library(
     cache/CachePlacement.cpp
     $<$<BOOL:${WIN32}>:cache/CachePlacement.windows.cpp>
     $<$<BOOL:${UNIX}>:cache/CachePlacement.linux.cpp>
+    cache/CodeIdentity.cpp
+    $<$<BOOL:${WIN32}>:cache/CodeIdentity.windows.cpp>
+    $<$<BOOL:${UNIX}>:cache/CodeIdentity.linux.cpp>
     cache/FileCacheStore.cpp
     $<$<BOOL:${WIN32}>:cache/FileOps.windows.cpp>
     $<$<BOOL:${UNIX}>:cache/FileOps.linux.cpp>

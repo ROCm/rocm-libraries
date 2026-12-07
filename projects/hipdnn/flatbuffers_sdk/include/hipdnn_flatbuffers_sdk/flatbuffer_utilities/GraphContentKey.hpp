@@ -92,6 +92,24 @@ public:
         return root() != nullptr;
     }
 
+    /// The graph's content as bytes, for keys that are stored and compared in full rather
+    /// than by hash (RFC 0026 §7.1). It is the byte stream `hash()` folds: every field
+    /// length-prefixed or tagged, `(cache_ignore)` fields skipped, tensor references folded
+    /// to their ordinal. Two keys have equal bytes exactly when `operator==` holds, in any
+    /// process. Empty for an unusable key.
+    std::vector<uint8_t> canonicalBytes() const
+    {
+        std::vector<uint8_t> bytes;
+        const auto* graph = root();
+        if(graph == nullptr)
+        {
+            return bytes;
+        }
+        hipdnn_flatbuffers_sdk::data_objects::cachekey::Hasher hasher(&bytes);
+        hipdnn_flatbuffers_sdk::data_objects::cachekey::hashAppend(hasher, graph);
+        return bytes;
+    }
+
     bool operator!=(const GraphContentKey& other) const
     {
         return !(*this == other);

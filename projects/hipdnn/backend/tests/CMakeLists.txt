@@ -20,6 +20,7 @@ add_executable(
     hipdnn_backend_tests
     cache/TestCacheConfig.cpp
     cache/TestCachePlacement.cpp
+    cache/TestCodeIdentity.cpp
     cache/TestCacheStoreContract.cpp
     cache/TestFileCacheStore.cpp
     cache/TestUnifiedCache.cpp
