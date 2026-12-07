@@ -568,6 +568,32 @@ tested -- unlike `channels_per_block`/`n_groups`, this is not a
 shape-specific lever: it never regressed on any shape tried. See
 `platform/python/rocke/instances/SUPPORT_MATRIX.md` for the full table.
 
+**`reg_chunks` (register-cached single-pass training forward, dynamic only, `build_batchnorm2d_train_cached`).**
+`BatchNorm2DSpec.reg_chunks > 0` (default `0`, other kernels unchanged) builds a one-CTA-per-channel
+training kernel whose threads load their `reg_chunks` vector chunks of the channel's `X` up front (every
+load in flight at once, clamped in bounds), reduce two shifted sums in ONE round (`sum(x - s)`,
+`sum((x - s)^2)`, `s` = the channel's first sample, the shift of every training kernel, so the
+variance keeps the large-mean stability of the Welford kernels; `fast_reduce` = wave butterflies + one
+barrier, else one paired LDS tree) and write `Y` from the same registers. The channel is read from memory
+once and the load latency is paid once, where the streaming dynamic kernel re-reads `X` in a second
+runtime loop and pays a dependent load wait per loop trip and masked scalar tails. In a block of up to 512
+threads the running statistics are read (by the thread that writes them) next to the chunk loads, so their
+latency overlaps the reduction, and `Y` is stored before the statistics epilogue (a 1024-thread block has
+128 VGPRs per thread; the extra live values spill the deep caches, so it keeps the epilogue first). Admission (`train_cached_admits`):
+`H*W % vec == 0` and `N*H*W <= reg_chunks * block_size * vec`; one channel per CTA and one group; `vec` 1
+is a cached-only width. `ragged=True` lifts the `H*W % vec` condition (`H*W >= vec`, `vec > 1`,
+`N * ceil(H*W / vec) <= reg_chunks * block_size`): a row is covered by `ceil(H*W / vec)` chunks, the last of a
+row is loaded end-aligned (it overlaps the previous chunk and stays inside the row), its overlapped lanes
+are masked out of the sums, and its stores rewrite the previous chunk's values; vector accesses then carry
+element alignment only (the backend still emits `global_load_dwordx4`). Same kernel arguments and ABI as the
+dynamic training kernel (null `Y` = statistics-only launch, optional running / saved outputs); candidates
+`batchnorm_dyn_b{bs}_v{vec}_k{reg_chunks}[_rg][_fr]` (opt-in, shipped subset in
+`dynamic_batchnorm_train_cached_candidates`, every geometry with `all_geometries=True`). On gfx950 it
+replaces the best streaming kernel on about half of the 452 corpus training rows (N >= 4, 4k..51k
+elements per channel: 0.6-0.8x of MIOpen -> 1.0-1.3x; odd `H*W` such as 17x17 / 35x35 / 65x65: up to 6x).
+The same `ragged` option exists on the register-cached backward (`BatchNorm2DBwdSpec.ragged`); only its
+fused-statistics (no saved statistics) form ships a subset, the saved-statistics form gained under 1 %.
+
 **HW scalar tail (`n_groups=1` row sweep, always on -- not a spec flag).**
 Every registered candidate used to require `H*W % (block_size * vec) == 0`,
 with `block_size * vec` always a power of two (minimum 128) -- real conv

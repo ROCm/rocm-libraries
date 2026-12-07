@@ -24,10 +24,12 @@ from typing import Sequence, Tuple
 from rocke.dispatch.families.batchnorm import (
     BatchNormRequest,
     dynamic_batchnorm_bwd_cached_candidates,
+    dynamic_batchnorm_bwd_ragged_candidates,
     dynamic_batchnorm_bwd_candidates,
     dynamic_batchnorm_bwd_recompute_candidates,
     dynamic_batchnorm_bwd_split_candidates,
     dynamic_batchnorm_candidates,
+    dynamic_batchnorm_train_cached_candidates,
     dynamic_batchnorm_split_candidates,
     registered_batchnorm_combos,
 )
@@ -127,7 +129,14 @@ def batchnorm_dynamic_combos(
         out_dtype=out_dtype,
     )
     out = []
-    for candidate in dynamic_batchnorm_candidates():
+    for candidate in (
+        *dynamic_batchnorm_candidates(),
+        *(
+            dynamic_batchnorm_train_cached_candidates(all_geometries=True)
+            if training
+            else ()
+        ),
+    ):
         ok, _why = candidate.admits(req)
         if ok:
             out.append((candidate, candidate.select_spec(req)))
@@ -167,6 +176,7 @@ def batchnorm_bwd_dynamic_combos(
     for candidate in (
         *dynamic_batchnorm_bwd_candidates(),
         *dynamic_batchnorm_bwd_cached_candidates(False),
+        *dynamic_batchnorm_bwd_ragged_candidates(False, all_geometries=True),
     ):
         ok, _why = candidate.admits(req)
         if ok:
@@ -193,6 +203,7 @@ def batchnorm_bwd_recompute_combos(
     for candidate in (
         *dynamic_batchnorm_bwd_recompute_candidates(),
         *dynamic_batchnorm_bwd_cached_candidates(True),
+        *dynamic_batchnorm_bwd_ragged_candidates(True, all_geometries=True),
     ):
         ok, _why = candidate.admits(req)
         if ok:
