@@ -53,11 +53,11 @@ void rocblas_uniform_int_1_10_run_double(double* ptr, size_t num)
 void rocblas_uniform_int_1_10_run_float_complex(rocblas_float_complex* ptr, size_t num)
 {
     for(size_t i = 0; i < num; i++)
-        ptr[i] = random_generator<rocblas_float_complex>();
+        ptr[i] = {float(rocblas_uniform_int_1_10()), float(rocblas_uniform_int_1_10())};
 }
 
 void rocblas_uniform_int_1_10_run_double_complex(rocblas_double_complex* ptr, size_t num)
 {
     for(size_t i = 0; i < num; i++)
-        ptr[i] = random_generator<rocblas_double_complex>();
+        ptr[i] = {double(rocblas_uniform_int_1_10()), double(rocblas_uniform_int_1_10())};
 }
