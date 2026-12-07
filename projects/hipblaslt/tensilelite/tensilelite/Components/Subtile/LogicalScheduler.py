@@ -6721,6 +6721,13 @@ class LogicalScheduler:
         # The woven store is generated in capture mode first. Its actual ACC-read
         # instructions and Phase1/Phase2 gaps then drive terminal-MFMA placement.
         fusedEmitted = copy.deepcopy(emitted_3d)
+        # The arm issues no entry scale read the body ahead refreshed (_emitLoop
+        # drops them). Plan from that schedule: the planner keeps an MFMA in the
+        # loop when a later read overwrites its source, and would hold back the
+        # MFMAs these reads only appear to overwrite.
+        if self._scaleShadowPlan and label in self._entryScalesRefreshedBefore:
+            from .SchedulePasses import dropEntryScaleReads
+            dropEntryScaleReads(fusedEmitted, self._entryScalesRefreshedBefore[label])
         # The fused epilogue weaves: the planner moves last-subIterK MFMAs into
         # store gaps. Tiles <=256x256 have occupancy headroom; MT>256x256
         # (256x320 and 320x256) first lends K=0 A/B (+ unused scale) so store

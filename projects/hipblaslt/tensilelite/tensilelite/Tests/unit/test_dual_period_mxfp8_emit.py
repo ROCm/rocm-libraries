@@ -1461,3 +1461,13 @@ def test_fused_exit_arms_read_the_scales_their_plain_arms_read(fused_6x4_src):
         assert _scale_read_dests(src, fused) == _scale_read_dests(src, plain), fused
     assert _scale_read_dests(src, "NGLL_C0_INIT") == _scale_read_dests(src, "MAINLOOP_C1")
     assert _scale_read_dests(src, "NLL_C0_FUSED") == _scale_read_dests(src, "MAINLOOP_C0")
+
+
+def test_fused_nll_arms_weave_the_same_mfmas_into_the_store(fused_6x4_src):
+    """The store planner leaves an MFMA in the loop when a later read
+    overwrites its source.  NLL_C0's arm issues no entry scale read, so it
+    must be planned without them and keep no more MFMAs than NLL_C1's arm."""
+    def loop_mfmas(name):
+        return sum("v_mfma" in line for line in _region_lines(fused_6x4_src, name))
+    assert loop_mfmas("NLL_C1_FUSED") > 0
+    assert loop_mfmas("NLL_C0_FUSED") == loop_mfmas("NLL_C1_FUSED")
