@@ -881,7 +881,7 @@ def _scheduleHalfDisjointCell(
     reads left free, so a load issues alone.  When too few gaps are free,
     only the requests left over take gaps with the fewest reads; when no
     such placement fits, requests are spaced over every gap after the
-    barrier.  appendC1ScaleShadowReads later adds the ``scaleShadows``
+    barrier.  placeTailScaleRefreshes later adds the ``scaleShadows``
     C0-entry scale refreshes to the C1 tail.  The gaps of this cell that
     placeScaleShadowReads gives them without sharing a load stay free of
     requests, and the entries placed here are removed from the list, so
@@ -1418,7 +1418,7 @@ def _scheduleHalfDisjointHalf(
     cross. A half with a partial local-read wait keeps its reads in their
     cells, since a read moved ahead of it would change what it waits for.
 
-    appendC1ScaleShadowReads later adds the ``scaleShadows`` C0-entry
+    placeTailScaleRefreshes later adds the ``scaleShadows`` C0-entry
     scale refreshes to the C1 tail. The gaps placeScaleShadowReads gives
     them without sharing a load, from the half's barrier and fences, are
     left out of the plan and take no load and no data read past the
@@ -1533,7 +1533,7 @@ def _scheduleHalfDisjointHalf(
     # As in the cell scheduler, a refresh keeps a gap the reads and loads
     # could take only while the half has such gaps to spare, one per load
     # and per _MXFP8_DATA_DS_READS reads. Past that, a refresh takes a gap
-    # no load can take if one fits it, and appendC1ScaleShadowReads finds
+    # no load can take if one fits it, and placeTailScaleRefreshes finds
     # it there; one with no such gap keeps its own, so no refresh is left
     # to share a gap with a load.
     if scaleShadows:

@@ -359,11 +359,14 @@ class InstructionEmitter:
         elif tensor in ('SA', 'SB'):
             # Dual-period MXFP8: one scale dword covers both K phases of the
             # epoch and lives in a globally-colored VGPR that survives across
-            # the scaleReuse-unrolled data iterations.  Read it once per epoch
-            # (unroll_iter 0); later data iterations reuse the resident dword
-            # (the MFMA selects the K-phase byte via op_sel_hi).  This keeps the
-            # steady-state epoch at exactly six scale ds_reads.
-            if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0:
+            # the scaleReuse-unrolled data iterations.  Read it once per epoch,
+            # in the one unroll body its placement names (body 0 unless the
+            # logical schedule moved it, see _place_scale_LRs_epoch); the other
+            # data iterations reuse the resident dword (the MFMA selects the
+            # K-phase byte via op_sel_hi).  This keeps the steady-state epoch
+            # at exactly six scale ds_reads.
+            if getattr(self.config, 'dualPeriodScale', False) \
+                    and unroll_iter != (placement.unrollBody or 0):
                 return []
             ti = self.tileInfoMap[tensor]
             lrGran = self.config.lrSA if tensor == 'SA' else self.config.lrSB

@@ -5039,18 +5039,89 @@ class TestHalfDisjointLds:
                 for slots in parts for slot in slots for lr in slot.lrs
                 if lr.entryScale is not None}
 
+    @classmethod
+    def _epoch_cfg(cls, m, n, **sizes):
+        """_cfg with the scale LR the dual-period kernels have: one read
+        spans both K phases of the epoch, so only _place_scale_LRs_epoch
+        places it."""
+        cfg = cls._cfg(m, n, grB=1, grSA=m, **sizes)
+        cfg.lrSA = ReadGranularity(2, 2)
+        cfg.lrSB = ReadGranularity(2, 2)
+        return cfg
+
+    @staticmethod
+    def _scale_lrs(parts):
+        return [[(lr.tensor, lr.tiles.tileId_start, lr.mtIteration, lr.unrollBody)
+                 for slot in slots for lr in slot.lrs if lr.tensor in ("SA", "SB")]
+                for slots in parts]
+
     def test_partition_zero_scales_carry_their_first_and_last_mfma(self):
         # 8x4 tiles in 4x2 partitions, n-major: partition 0 issues A[0-3] x
         # B[0-1] as MFMAs 0-7, and the body issues 32.
-        s = LogicalScheduler(self._cfg(8, 4, grB=1, grSA=8))
+        s = LogicalScheduler(self._epoch_cfg(8, 4))
         parts = s.build(stop_after=Pass.LR)
         assert self._entry_scales(parts) == {
             ("SA", 0): (0, 11), ("SA", 2): (4, 15), ("SB", 0): (0, 23)}
 
+    def test_entry_scales_are_read_in_the_last_partition_of_the_last_body(self):
+        """Partition 0's scales are a next-epoch read in the last partition,
+        issued by unroll body 1 only, in first-use order with ScaleA first.
+        The other scales stay at the epoch start."""
+        s = LogicalScheduler(self._epoch_cfg(8, 4))
+        parts = s.build(stop_after=Pass.LR)
+        assert self._scale_lrs(parts) == [
+            [("SA", 4, 0, None), ("SA", 6, 0, None), ("SB", 2, 0, None)],
+            [], [],
+            [("SA", 0, 1, 1), ("SB", 0, 1, 1), ("SA", 2, 1, 1)],
+        ]
+        assert all(lr.partition == 3 and lr.targetPartition == 0
+                   for lr in parts[3][0].lrs if lr.entryScale is not None)
+        assert "LR SA (MT n+1, subIterK [0]) [0-1] body 1" in s.print_lr(parts)
+
     def test_scales_have_no_entry_reads_when_one_dimension_is_whole(self):
-        s = LogicalScheduler(self._cfg(8, 4, grB=1, grSA=8, size_n=4))
+        s = LogicalScheduler(self._epoch_cfg(8, 4, size_n=4))
         assert s.config.numPartitionsN == 1
-        assert self._entry_scales(s.build(stop_after=Pass.LR)) == {}
+        parts = s.build(stop_after=Pass.LR)
+        assert self._entry_scales(parts) == {}
+        assert [len(lrs) for lrs in self._scale_lrs(parts)] == [6, 0]
+
+    def test_scale_read_offset_swaps_once_behind_the_epoch_start_reads(self):
+        """The entry reads use the half the epoch-start reads swapped to, so
+        each scale tensor keeps one lr_inc: behind its last epoch-start read."""
+        s = LogicalScheduler(self._epoch_cfg(8, 4))
+        parts = s.build(stop_after=Pass.GR_INC)
+        from tensilelite.Components.Subtile.LogicalScheduler import LRIncOp
+        incs = [(pi, lr.tensor, lr.tiles.tileId_start, kind, op.tensor)
+                for pi, slots in enumerate(parts) for slot in slots for lr in slot.lrs
+                for kind, ops in (("pre", lr.preOps), ("post", lr.postOps))
+                for op in ops if isinstance(op, LRIncOp) and op.tensor in ("SA", "SB")]
+        assert incs == [(0, "SA", 6, "post", "SA"), (0, "SB", 2, "post", "SB")]
+
+    def test_preloop_seeds_the_entry_scales_at_the_current_mt(self):
+        s = LogicalScheduler(self._epoch_cfg(8, 4))
+        s.build()
+        seeds = [em.source for em in s.build_preloop()[0][0]
+                 if em.opType == "lr" and em.source.tensor in ("SA", "SB")]
+        assert [(lr.tensor, lr.tiles.tileId_start, lr.mtIteration, lr.unrollBody,
+                 lr.partition) for lr in seeds] == [
+            ("SA", 0, 0, None, 0), ("SB", 0, 0, None, 0), ("SA", 2, 0, None, 0)]
+        entries = [lr for lr in s._partitions[3][0].lrs if lr.entryScale is not None]
+        assert [lr.vgpr_tile_map for lr in seeds] == [lr.vgpr_tile_map for lr in entries]
+
+    def test_exit_bodies_keep_the_entry_scales_only_ahead_of_an_nll(self):
+        """The NGLL keeps the last partition's next-epoch reads, as it keeps
+        the A/B wrap reads; the NLL has no next epoch."""
+        s = LogicalScheduler(self._epoch_cfg(8, 4))
+        s.build()
+
+        def entries(emitted):
+            return [(pi, em.source.tensor, em.source.tiles.tileId_start)
+                    for pi, partition in enumerate(emitted) for cell in partition
+                    for em in cell if em.opType == "lr"
+                    and em.source.entryScale is not None]
+
+        assert entries(s.build_ngll()) == [(3, "SA", 0), (3, "SB", 0), (3, "SA", 2)]
+        assert entries(s.build_nll()) == []
 
     def test_preloop_issues_first_half_tiles_first(self):
         s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8))
@@ -5534,7 +5605,7 @@ class TestMxfp8BodyPasses:
         from rocisa.instruction import (
             DSLoadB32, MXMFMAInstruction, SBarrier, SNop, SWaitCnt, VXorB32)
         from tensilelite.Components.Subtile.SchedulePasses import (
-            appendC1ScaleShadowReads, spillC0ScaleRefreshes,
+            placeTailScaleRefreshes, spillC0ScaleRefreshes,
         )
 
         def mfma(sa=18, sb=84):
@@ -5547,7 +5618,7 @@ class TestMxfp8BodyPasses:
             return {
                 "canonicalVgpr": register,
                 "tensor": tensor,
-                "readTemplate": DSLoadB32(
+                "read": DSLoadB32(
                     dst=vgpr(register), src=vgpr(1),
                     ds=DSModifiers(offset=0),
                     comment=f"{tensor} MT=n tile=0 K=0"),
@@ -5565,7 +5636,7 @@ class TestMxfp8BodyPasses:
             held.add(mfma(sa=18 if index == 0 else 20))
             if index == 6:
                 held.add(SBarrier(comment="final barrier"))
-        placed = appendC1ScaleShadowReads(held, [entry(18, "SA", 0)], 4, MX_FOLLOWER_SLOTS)
+        placed = placeTailScaleRefreshes(held, [entry(18, "SA", 0)], 4, MX_FOLLOWER_SLOTS)
         assert placed == []
         held_items = items(held)
         refresh_at = next(
@@ -5580,7 +5651,7 @@ class TestMxfp8BodyPasses:
             if index == 6:
                 stale.add(SBarrier(comment="final barrier"))
         with pytest.raises(RuntimeError, match="precedes its reader M9"):
-            appendC1ScaleShadowReads(stale, [entry(18, "SA", 0)], 4, MX_FOLLOWER_SLOTS)
+            placeTailScaleRefreshes(stale, [entry(18, "SA", 0)], 4, MX_FOLLOWER_SLOTS)
 
         # No room behind the last reader: the entry is handed back.
         short = Module("C1-short")
@@ -5591,7 +5662,7 @@ class TestMxfp8BodyPasses:
             if index >= 2:
                 for _ in range(5):
                     short.add(SNop(waitState=0, comment="full"))
-        missed = appendC1ScaleShadowReads(short, [entry(18, "SA", 3)], 2, MX_FOLLOWER_SLOTS)
+        missed = placeTailScaleRefreshes(short, [entry(18, "SA", 3)], 2, MX_FOLLOWER_SLOTS)
         assert missed
 
         c0 = Module("C0")
@@ -5632,7 +5703,7 @@ class TestMxfp8BodyPasses:
         def entry(register, last_use):
             return {
                 "canonicalVgpr": register, "tensor": "SB",
-                "readTemplate": DSLoadB32(
+                "read": DSLoadB32(
                     dst=vgpr(register), src=vgpr(1), ds=DSModifiers(offset=0),
                     comment="SB MT=n tile=0 K=0"),
                 "firstC0Mfma": 0, "lastC1Mfma": last_use,
@@ -6473,7 +6544,7 @@ class TestMainLoopLdsOverwrites:
 
 
 class TestC1ScaleShadowReads:
-    """Where appendC1ScaleShadowReads puts the next C0's entry scales."""
+    """Where placeTailScaleRefreshes puts the next C0's entry scales."""
 
     MFMAS = 24
     BARRIER = 12
@@ -6494,7 +6565,7 @@ class TestC1ScaleShadowReads:
         return {
             "canonicalVgpr": register,
             "tensor": tensor,
-            "readTemplate": DSLoadB32(
+            "read": DSLoadB32(
                 dst=vgpr(register), src=vgpr(12), ds=DSModifiers(offset=0),
                 comment=f"{tensor} v{register}"),
             "firstC0Mfma": firstUse,
@@ -6512,7 +6583,7 @@ class TestC1ScaleShadowReads:
             BufferLoadB128, DSLoadB128, MXMFMAInstruction, SAddU32, SBarrier,
             SWaitCnt)
         from rocisa.enum import InstType
-        from tensilelite.Components.Subtile.SchedulePasses import appendC1ScaleShadowReads
+        from tensilelite.Components.Subtile.SchedulePasses import placeTailScaleRefreshes
         body = Module("C1")
 
         def scale(tensor, index, idle):
@@ -6540,7 +6611,7 @@ class TestC1ScaleShadowReads:
             for _ in range(reads.count(index)):
                 body.add(DSLoadB128(dst=vgpr(100, 4), src=vgpr(7),
                                     ds=DSModifiers(offset=0), comment="data"))
-        placed = appendC1ScaleShadowReads(
+        placed = placeTailScaleRefreshes(
             body, entries, self.MFMAS - self.BARRIER, MX_FOLLOWER_SLOTS)
         assert placed is not None
         gap, where = -1, []
@@ -6566,7 +6637,7 @@ class TestC1ScaleShadowReads:
         from rocisa.container import vgpr
         from rocisa.enum import InstType
         from rocisa.instruction import MXMFMAInstruction, SBarrier
-        from tensilelite.Components.Subtile.SchedulePasses import appendC1ScaleShadowReads
+        from tensilelite.Components.Subtile.SchedulePasses import placeTailScaleRefreshes
         # The plan says M5, but the scheduled body still reads v17 in M20.
         body = Module("C1")
         for index in range(self.MFMAS):
@@ -6578,7 +6649,7 @@ class TestC1ScaleShadowReads:
             if index == self.BARRIER:
                 body.add(SBarrier(comment="barrier"))
         with pytest.raises(RuntimeError, match="precedes its reader M20"):
-            appendC1ScaleShadowReads(
+            placeTailScaleRefreshes(
                 body, [self._entry(17, "SA", 5, 0)], self.MFMAS - self.BARRIER,
                 MX_FOLLOWER_SLOTS)
 
@@ -6664,7 +6735,7 @@ class TestSpillC0ScaleRefreshesSwap:
         from rocisa.container import DSModifiers, vgpr
         from rocisa.instruction import DSLoadB32
         return {"canonicalVgpr": 17, "tensor": "SA",
-                "readTemplate": DSLoadB32(dst=vgpr(17), src=vgpr(12),
+                "read": DSLoadB32(dst=vgpr(17), src=vgpr(12),
                                           ds=DSModifiers(offset=0), comment="SA v17"),
                 "firstC0Mfma": 6, "lastC1Mfma": 5}
 

@@ -880,13 +880,16 @@ def test_single_period_mxfp8_keeps_its_comments_and_clears_the_tail_hazard():
     assert checked
 
 
-def test_no_scale_local_read_in_preloop(dual_src):
-    """The pre-loop prefetches data operands but not scales.
+def test_preloop_reads_only_the_entry_scales(dual_src):
+    """The pre-loop prefetches partition 0's data operands and its scales.
 
-    Scale local reads are epoch-granular: the mainloop, NLL, NGLL and tail
-    paths each re-read the whole group set at their head, so a pre-loop copy
-    would be overwritten before any MFMA consumes it.  Data local reads are
-    partition-granular and must still be there, feeding partition 0's MFMAs.
+    The loop reads a scale once per epoch.  The scales partition 0 consumes
+    (the entry scales) are read for the next epoch in the tail of C1, so
+    the pre-loop reads them for the first epoch, where no C1 has run; they
+    are the scale reads MAINLOOP_C1 issues.  Every other scale is read at the
+    head of MAINLOOP_C0, NGLL_C1 and NLL_C0, so a pre-loop copy would be
+    overwritten before any MFMA consumes it.  Data local reads are
+    partition-granular and feed partition 0's MFMAs.
     """
     preloop = []
     for ln in dual_src.splitlines():
@@ -894,8 +897,10 @@ def test_no_scale_local_read_in_preloop(dual_src):
             break
         preloop.append(ln)
 
-    scale_lr = [l for l in preloop if "ds_read" in l and re.search(r"// S[AB] MT=", l)]
-    assert not scale_lr, "pre-loop re-reads scales the mainloop reloads: %s" % scale_lr
+    scale_lr = sorted(l.split()[1].rstrip(",") for l in preloop
+                      if l.startswith("ds_read") and re.search(r"// S[AB] MT=n ", l))
+    assert scale_lr and scale_lr == _scale_read_dests(dual_src, "MAINLOOP_C1")
+    assert not set(scale_lr) & set(_scale_read_dests(dual_src, "MAINLOOP_C0"))
 
     data_lr = [l for l in preloop if "ds_read" in l and re.search(r"// [AB] MT=", l)]
     assert data_lr, "pre-loop lost its data operand prefetch"
@@ -1085,6 +1090,82 @@ def test_exit_bodies_read_only_their_roles_scales(exit_src):
     exits = _scale_read_dests(exit_src, "NGLL_C0") + _scale_read_dests(exit_src, "NLL_C0")
     main = _scale_read_dests(exit_src, "MAINLOOP_C1") + _scale_read_dests(exit_src, "MAINLOOP_C0")
     assert sorted(exits) == sorted(main)
+
+
+@pytest.fixture(scope="module")
+def fused_6x4_src():
+    """The 6x4 as a StreamK kernel: its exit bodies carry the fused-store arms."""
+    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 4, 2, 2), extra={"StreamK": 3})
+    assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
+    src = res.src
+    return src.decode(errors="replace") if isinstance(src, (bytes, bytearray)) else src
+
+
+def test_fused_exit_arms_read_the_scales_their_plain_arms_read(fused_6x4_src):
+    """The fused-store arms are emitted from the same logical schedule as
+    the plain exit bodies, so each reads its role's scales and no more: the
+    NGLL arm behind C0 refreshes the entry scales in its tail, and the arms
+    that run C0's role leave them to the body ahead."""
+    src = fused_6x4_src
+    for plain, fused in (("NGLL_C1", "NGLL_C1_INIT"), ("NGLL_C0", "NGLL_C0_INIT"),
+                         ("NLL_C0", "NLL_C0_FUSED"), ("NLL_C1", "NLL_C1_FUSED")):
+        assert _scale_read_dests(src, fused) == _scale_read_dests(src, plain), fused
+    assert _scale_read_dests(src, "NGLL_C0_INIT") == _scale_read_dests(src, "MAINLOOP_C1")
+    assert _scale_read_dests(src, "NLL_C0_FUSED") == _scale_read_dests(src, "MAINLOOP_C0")
+
+
+@pytest.mark.parametrize("mi,regions", [
+    (_MI_8X4, ("MAINLOOP_C0", "NGLL_C1")),
+    ((16, 16, 128, 1, 1, 6, 4, 2, 2), ("MAINLOOP_C0", "NGLL_C1", "NGLL_C1_INIT")),
+], ids=["8x4", "6x4-fused"])
+def test_entry_scales_spill_into_the_next_c0_when_the_tail_has_no_gap(mi, regions):
+    """No library kernel fills its C1 tail, so this takes every tail gap away.
+    Each entry scale read then issues in the prologue of the bodies that
+    follow C1 -- the next C0 and the NGLL copies behind the loop -- and at
+    the end of the NGLL copies ahead of NLL_C0, and every MFMA still reads
+    its own epoch."""
+    from mxfp8_scale_provenance import Kernel
+    from tensilelite.Components.Subtile import InstructionScheduler, SchedulePasses
+    place = InstructionScheduler.placeScaleShadowReads
+
+    def noGap(entries, gaps, start, **kwargs):
+        return place(entries, gaps, start, **dict(kwargs, tiers=()))
+
+    with pytest.MonkeyPatch.context() as mp:
+        # The half schedulers and placeTailScaleRefreshes each hold the name.
+        mp.setattr(InstructionScheduler, "placeScaleShadowReads", noGap)
+        mp.setattr(SchedulePasses, "placeScaleShadowReads", noGap)
+        res = _codegen_kernel(mi=mi, extra={"StreamK": 3})
+    assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
+    src = res.src
+    src = src.decode(errors="replace") if isinstance(src, (bytes, bytearray)) else src
+    assert "prior C1 shadow" not in src
+
+    def comments(name):
+        lines = src.splitlines()
+        start = lines.index("/* %s start */" % name)
+        return lines[start:lines.index("/* %s end */" % name, start)]
+
+    entry = _scale_read_dests(src, "PRELOOP")
+    assert entry
+    for name in regions:
+        body = comments(name)
+        spilled = sorted(ln.split()[1].rstrip(",") for ln in body
+                         if "next C0 prologue" in ln)
+        assert spilled == entry, name
+        first = next(k for k, ln in enumerate(body) if ln.startswith("v_mfma"))
+        assert all("next C0 prologue" not in ln for ln in body[first:]), name
+    assert sum("load next scale epoch for NLL after NGLL" in ln
+               for ln in comments("NGLL_C0")) == len(entry)
+
+    kernel = Kernel(src)
+    for K in (128, 256, 352, 640, 4288, 4416):
+        for start in (0, 2):
+            if start >= -(-K // 128):
+                continue
+            checks, unresolved = kernel.run(K, start)
+            assert checks and unresolved == 0, (K, start)
+            assert all(c["got"] == (c["du"] // 2, c["du"] % 2) for c in checks), (K, start)
 
 
 def _opening(body):
@@ -1440,29 +1521,6 @@ def test_entry_scale_ranks_are_checked_against_both_scheduled_bodies(monkeypatch
     assert all(n > 0 for _name, _bound, n in seen)
 
 
-
-@pytest.fixture(scope="module")
-def fused_6x4_src():
-    """The 6x4 as a StreamK kernel: its exit bodies carry the fused-store arms."""
-    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 4, 2, 2), extra={"StreamK": 3})
-    assert res.err == 0, "kernel codegen failed (err=%s)" % res.err
-    src = res.src
-    return src.decode(errors="replace") if isinstance(src, (bytes, bytearray)) else src
-
-
-def test_fused_exit_arms_read_the_scales_their_plain_arms_read(fused_6x4_src):
-    """A fused-store arm runs in its plain arm's place in the loop, so it
-    reads that role's scales and no more: the NGLL arm behind C0 refreshes
-    the entry scales in its tail, and the arms that run C0's role leave them
-    to the body ahead."""
-    src = fused_6x4_src
-    for plain, fused in (("NGLL_C1", "NGLL_C1_INIT"), ("NGLL_C0", "NGLL_C0_INIT"),
-                         ("NLL_C0", "NLL_C0_FUSED"), ("NLL_C1", "NLL_C1_FUSED")):
-        assert _scale_read_dests(src, fused) == _scale_read_dests(src, plain), fused
-    assert _scale_read_dests(src, "NGLL_C0_INIT") == _scale_read_dests(src, "MAINLOOP_C1")
-    assert _scale_read_dests(src, "NLL_C0_FUSED") == _scale_read_dests(src, "MAINLOOP_C0")
-
-
 def test_fused_nll_arms_weave_the_same_mfmas_into_the_store(fused_6x4_src):
     """The store planner leaves an MFMA in the loop when a later read
     overwrites its source.  NLL_C0's arm issues no entry scale read, so it
@@ -1482,20 +1540,20 @@ def test_fused_arms_are_scheduled_from_the_waits_their_plain_arms_were_given(mon
     from tensilelite.Components.Subtile.InstructionPredicates import _isWaitCnt
     real = ls.LogicalScheduler._emitLoop
     given = {}
-    written = []
 
     def spy(self, writer, kernel, label, emitted_3d, *args, **kwargs):
-        waits = [inst for partition in emitted_3d for cell in partition
-                 for em in cell for inst in em.instructions if _isWaitCnt(inst)]
-        given[label] = [(inst.vlcnt, inst.dscnt) for inst in waits]
-        module = real(self, writer, kernel, label, emitted_3d, *args, **kwargs)
-        written.append(given[label] != [(inst.vlcnt, inst.dscnt) for inst in waits])
-        return module
+        given[label] = [
+            (inst.vlcnt, inst.dscnt) for partition in emitted_3d for cell in partition
+            for em in cell for inst in em.instructions if _isWaitCnt(inst)]
+        return real(self, writer, kernel, label, emitted_3d, *args, **kwargs)
 
     monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", spy)
     res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2), extra={"StreamK": 3})
     assert res.err == 0
-    assert any(written), "no body wrote a wait count: the test shows nothing"
+    src = res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
+    relaxed = [line for line in _region_lines(src, "NGLL_C0")
+               if line.startswith("s_waitcnt lgkmcnt") and "lgkmcnt(0)" not in line]
+    assert relaxed, "the plain arm relaxed no drain: the test shows nothing"
     for plain, fused in (("NGLL_C1", "NGLL_C1_INIT"), ("NGLL_C0", "NGLL_C0_INIT"),
                          ("NLL_C0", "NLL_C0_FUSED"), ("NLL_C1", "NLL_C1_FUSED")):
         assert given[fused] == given[plain], fused
