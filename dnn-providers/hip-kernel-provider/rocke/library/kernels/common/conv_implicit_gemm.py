@@ -58,6 +58,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace as dc_replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from rocke.core.storage import element_bytes
 from rocke.core.ir import (
     F32,
     I32,
@@ -118,6 +119,7 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     make_d_descriptor_addr64,
     addr64_a_origin_bytes,
     addr64_d_origin_bytes,
+    addr64_problem_reason,
     magic_divmod,
     mul_u24,
 )
@@ -521,23 +523,23 @@ class ImplicitGemmConvSpec:
                 )
             if self.pipeline == "wavelet":
                 raise ValueError("addr64 does not yet support the wavelet pipeline")
-            # make_a_descriptor_addr64/make_d_descriptor_addr64 drop "n" and
-            # decode hi/wo absolutely against an i64 origin that only carries
-            # n0's contribution -- a tile whose M-range crosses from image n0
-            # into n0+1 would read/write through the wrong image for every
-            # lane past the crossing. With N==1 there is no n0+1 to cross
-            # into; otherwise every tile must land inside a single image, so
-            # Ho*Wo must be an exact multiple of tile_m.
-            if (
-                self.problem.N > 1
-                and (self.problem.Ho * self.problem.Wo) % self.tile_m != 0
-            ):
-                raise ValueError(
-                    f"addr64 tiles may not cross an image boundary: need N==1 "
-                    f"or Ho*Wo % tile_m == 0 (Phase 1 slice A); got N="
-                    f"{self.problem.N}, Ho*Wo={self.problem.Ho * self.problem.Wo}, "
-                    f"tile_m={self.tile_m}"
-                )
+            # Image-boundary and per-image i32-offset rules: one predicate,
+            # shared with ConvArgs.to_launch_values and cache admission.
+            p = self.problem
+            why = addr64_problem_reason(
+                N=p.N,
+                Hi=p.Hi,
+                Wi=p.Wi,
+                C=p.C,
+                Ho=p.Ho,
+                Wo=p.Wo,
+                K=p.K,
+                tile_m=self.tile_m,
+                a_elem_bytes=element_bytes(self.data.dtype_a),
+                d_elem_bytes=element_bytes(self.data.dtype_d),
+            )
+            if why is not None:
+                raise ValueError(why)
         # ``ImplicitGemmConvSpec.groups`` (the legacy P86 field) must not
         # contradict the authoritative ``problem.groups``. The kernel body reads
         # the problem's grouping; the spec field is kept for back-compat and, if

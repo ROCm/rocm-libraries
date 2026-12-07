@@ -893,7 +893,11 @@ def _launch_values_for(direction, problem, identity, ptrs, sizes, extras):
                 ws_bytes=extras["ws_bytes"],
             )
         return ConvArgs.from_problem(problem, tile_m=tm, tile_n=tn).to_launch_values(
-            *ptrs, *sizes, addr64=identity.addr64
+            *ptrs,
+            *sizes,
+            addr64=identity.addr64,
+            dtype_a=identity.dtype_a,
+            dtype_d=identity.dtype_d,
         )
     if direction == "wgrad":
         return ConvArgs.from_problem(

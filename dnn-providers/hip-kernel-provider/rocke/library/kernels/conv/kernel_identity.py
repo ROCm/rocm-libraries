@@ -556,6 +556,32 @@ def identity_supports_problem(
         if why is not None:
             return False, why
 
+    # An addr64 binary is shape-agnostic in the ISA but not in its addressing:
+    # a tile crossing an image, or one image past the i32 per-lane offset,
+    # reads/writes the wrong elements with no fault. Same predicate as
+    # ImplicitGemmConvSpec.validate() and ConvArgs.to_launch_values, so the
+    # cache never offers a binary the launch would then refuse.
+    if identity.addr64:
+        from kernels.common._conv_implicit_gemm_common import (
+            addr64_problem_reason,
+        )
+        from rocke.core.storage import element_bytes
+
+        why = addr64_problem_reason(
+            N=getattr(problem, "N", None),
+            Hi=getattr(problem, "Hi", None),
+            Wi=getattr(problem, "Wi", None),
+            C=getattr(problem, "C", None),
+            Ho=getattr(problem, "Ho", None),
+            Wo=getattr(problem, "Wo", None),
+            K=getattr(problem, "K", None),
+            tile_m=identity.tile_m,
+            a_elem_bytes=element_bytes(identity.dtype_a),
+            d_elem_bytes=element_bytes(identity.dtype_d),
+        )
+        if why is not None:
+            return False, why
+
     # Split-K wgrad without two-stage atomic-adds straight into dW. For a
     # 16-bit dW that is a packed <2 x dtype> atomic, which needs an even
     # dW row (wg_N = [Z*]Y*X*cpg) and store width; on an odd row it
@@ -752,6 +778,8 @@ IDENTITY_CAPABILITY_FIELDS = (
     "tap_outer_k",
     "dy_halo",
     "halo_max_wo",
+    "addr64",
+    "dtype_a",
 )
 
 #: Problem attributes the predicate reads when the identity is a *direct* one.
