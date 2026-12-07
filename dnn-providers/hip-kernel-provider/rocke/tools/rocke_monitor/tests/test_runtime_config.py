@@ -213,6 +213,9 @@ NEW_DEPLOY_KEYS = (
     "claude.api_key_scheme",
     "gh.max_requests_per_hour",
     "features.review_automation.automated_reviewer_name",
+    "features.ticket_creation.follow_up_sources.blocking",
+    "features.ticket_creation.follow_up_sources.highly_recommended",
+    "features.ticket_creation.follow_up_sources.other_reviewers",
 )
 # The modes of the features that send and had none: a file an older setup wrote holds none
 # and has those features off, and the running configuration has each at its default, prototype, which is what

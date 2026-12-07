@@ -280,6 +280,24 @@ def empty_state() -> dict:
     }
 
 
+def _record(kind: str, pr: int, head: str, ref: str, note: str) -> dict:
+    """One ledger record, stamped now."""
+    return {"ts": now(), "kind": kind, "pr": pr, "head": head, "ref": ref, "note": note}
+
+
+def _record_of(data: bytes, kind: str, ref: str) -> dict | None:
+    """The first ledger record of KIND with REF in DATA (the ledger's bytes), else None; a line that does not parse (a
+    write cut short) is skipped."""
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("kind") == kind and r.get("ref") == ref:
+            return r
+    return None
+
+
 class Store:
     """Owns state/ (state.json, journal.md, actions.jsonl, lock): in the monitor's home by default (config.state_dir)."""
 
@@ -365,26 +383,39 @@ class Store:
     ) -> dict:
         """Append one record. A torn last line (a write cut short: a full disk, a kill) is moved to actions.torn first,
         so the new record starts a line of its own and the ledger stays readable."""
-        rec = {
-            "ts": now(),
-            "kind": kind,
-            "pr": pr,
-            "head": head,
-            "ref": ref,
-            "note": note,
-        }
+        rec = _record(kind, pr, head, ref, note)
+        self._ledger_write(rec, once=False)
+        return rec
+
+    def ledger_add_once(
+        self, kind: str, pr: int, head: str, ref: str, note: str = ""
+    ) -> tuple[dict, bool]:
+        """Append one record, as ledger_add, unless a record of KIND with REF is there already: (the record appended,
+        True), else (the one there, False). The check and the append hold the writers' one lock, so two writers never
+        both append it."""
+        rec = _record(kind, pr, head, ref, note)
+        there = self._ledger_write(rec, once=True)
+        return (rec, True) if there is None else (there, False)
+
+    def _ledger_write(self, rec: dict, once: bool) -> dict | None:
+        """Append REC under the writers' lock; with ONCE, the record of its kind and ref already there instead, if
+        any, and nothing appended. None when appended."""
         line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
         fd = os.open(self.ledger_path, os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o664)
         try:
             # the writers' own lock: a repair never cuts another writer's line
             fcntl.flock(fd, fcntl.LOCK_EX)
             size = os.lseek(fd, 0, os.SEEK_END)
+            if once:
+                there = _record_of(os.pread(fd, size, 0), rec["kind"], rec["ref"])
+                if there is not None:
+                    return there
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 self._cut_torn(fd, size)
             os.write(fd, line)
         finally:
             os.close(fd)
-        return rec
+        return None
 
     def _cut_torn(self, fd: int, size: int) -> None:
         start = max(0, size - 65536)

@@ -13,14 +13,14 @@ follows and the registry's rules:
 - the private keys and no others, every private-shaped name marked private, every key public or private and none
   named like a secret, no site in a private key's default or template value, and a secret named only by a binding's
   api_key_secret_name;
-- units in names, names and enum values in snake_case (but the base images' own names), booleans only for switches,
-  and a mode that is "prototype" or "live";
+- units in names, names and enum values in snake_case (but the base images' own names), booleans only for switches
+  (an `enabled`, or a switch beside one), and a mode that is "prototype" or "live";
 - no rejected word in a name, a value or any text a person reads;
 - x-source on each key whose template value is a placeholder, and a new settings file, in each profile, that fails
   only on those (but the updates section's, which no profile has), once each, and passes once they are filled in,
   the checks across keys included; each profile's values in the file it writes;
 - the updates section: in no profile; the section command prints it as the every-key text has it, which, pasted into
-  each profile's file with its placeholders filled in, passes; 113 deploy keys, 111 of them in the every-key text,
+  each profile's file with its placeholders filled in, passes; 116 deploy keys, 114 of them in the every-key text,
   and 21 build keys;
 - a binding pasted into model_bindings as the template gives it, its name a placeholder too, one row for each key;
 - in the every-key text, the model bindings' three forms, a price's entry and the team dashboard's serve block,
@@ -206,6 +206,9 @@ KEYS = {
         f"{TICKETS}.labels",
         f"{TICKETS}.required_fields",
         f"{TICKETS}.follow_up_tickets.enabled",
+        f"{TICKETS}.follow_up_tickets.blocking",
+        f"{TICKETS}.follow_up_tickets.highly_recommended",
+        f"{TICKETS}.follow_up_tickets.other_reviewers",
         f"{TICKETS}.found_issue_tickets.enabled",
         "features.weekly_report.enabled",
         "integrations.github_cli.username",
@@ -916,11 +919,17 @@ class TestTheSchemas(unittest.TestCase):
                             self.assertTrue(SNAKE_CASE.fullmatch(value), value)
 
     def test_booleans_are_only_switches_and_a_mode_is_prototype_or_live(self):
+        """A boolean is a switch: an `enabled`, or a switch beside one (follow_up_tickets' sources)."""
         for name in ("deploy", "build"):
-            for path, node, _ in settings_file.schema_keys(FILE_TYPES[name].load()):
-                last = path.rsplit(".", 1)[-1]
+            found_keys = settings_file.schema_keys(FILE_TYPES[name].load())
+            paths = {path for path, _, _ in found_keys}
+            for path, node, _ in found_keys:
+                parent, _, last = path.rpartition(".")
                 with self.subTest(file=name, key=path):
-                    self.assertEqual("boolean" in types(node), last == "enabled")
+                    if "boolean" in types(node):
+                        self.assertTrue(
+                            last == "enabled" or f"{parent}.enabled" in paths
+                        )
                     if last == "enabled":
                         self.assertEqual(types(node), ["boolean"])
                     if last == "mode":
@@ -1291,10 +1300,10 @@ class TestTheSchemas(unittest.TestCase):
                 self.assertEqual([r for r in rows if r.status != Status.PASS], [])
 
     def test_the_key_counts(self):
-        """113 deploy keys, the header's two included and each named map counted once, 111 of them in the every-key
+        """116 deploy keys, the header's two included and each named map counted once, 114 of them in the every-key
         text, which comments out the serve block that delivery "publish" does not choose; 21 build keys.
         """
-        self.assertEqual(len(KEYS["deploy"]), 113)
+        self.assertEqual(len(KEYS["deploy"]), 116)
         self.assertEqual(len(KEYS["build"]), 21)
         deploy = file_types.DEPLOY
         with tempfile.TemporaryDirectory() as d:
@@ -1305,7 +1314,7 @@ class TestTheSchemas(unittest.TestCase):
             values = settings_file.read(path, deploy).values
         values = {"kind": deploy.kind, "schema_version": deploy.version, **values}
         shown = [k for k in KEYS["deploy"] if found(values, k)]
-        self.assertEqual(len(shown), 111)
+        self.assertEqual(len(shown), 114)
         self.assertEqual(
             [k for k in KEYS["deploy"] if k not in shown],
             [f"{TEAM}.serve.address", f"{TEAM}.serve.port"],

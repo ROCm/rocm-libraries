@@ -263,9 +263,12 @@ on a commit from before an incident's merged fix, failing only in jobs the incid
 | develop is green again | The incident closes, the queue unfreezes, the journal records it |
 
 Problems found along the way that are neither a develop break nor a PR's own finding get a proposed JIRA ticket, filed
-only on the operator's Approve. Our should-fix items still open on develop after their PR merged get a follow-up
-ticket, assigned to the PR's author. Each type has its switch in ticket creation (`features.ticket_creation`:
-`found_issue_tickets`, `follow_up_tickets`), and a new ticket is linked to the epic (`epic_key`) when one is set.
+only on the operator's Approve. Review items still open after a PR merged get a follow-up ticket, assigned to the
+PR's author. Each type has its switch in ticket creation (`features.ticket_creation`: `found_issue_tickets`,
+`follow_up_tickets`), and a new ticket is linked to the epic (`epic_key`) when one is set. Follow-up tickets come from
+three sources, each with its own switch beside `enabled`: `blocking` (our "Needed to merge" items), `highly_recommended`
+(our "Highly recommended follow-up" items) and `other_reviewers` (other reviewers' items). The orchestrator records each
+one it files in the ledger (`rk followup-filed`), under the found-issue tickets' kind, `ticket`.
 
 ## GitHub access
 

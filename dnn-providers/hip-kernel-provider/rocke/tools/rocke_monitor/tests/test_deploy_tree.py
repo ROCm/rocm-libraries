@@ -7,7 +7,8 @@ for the listed differences, each in the comparisons its row names and with the v
 key of the schema carried, or named with the reason it is not; the features' modes, the passes, the bindings, the keys
 layout 2 merges into the file's and the rules the schema cannot say; an image's reference split into its name and its
 tag; the file read, or refused (a file in the layout before layout 1 in migrate's words); the names messages give
-configuration keys; a section of secrets' values refused; the gateway a file names, over the Claude login's.
+configuration keys; a section of secrets' values refused; the gateway a file names, over the Claude login's; each
+follow-up ticket source on by default and carried as its own switch.
 """
 
 import copy
@@ -500,6 +501,35 @@ class TestTheModes(unittest.TestCase):
             [features.on(cfg, n) for n in ("chat-alerts", "needs-you-alerts")],
             [True, False],
         )
+
+    def test_each_follow_up_source_is_on_by_default_and_carried_as_its_own_switch(self):
+        """A file that leaves the follow-up tickets' sources out runs each one (the schema's default true); one the
+        file sets false reaches its own configuration key alone, which feeds back from that one file key.
+        """
+        sources = ("blocking", "highly_recommended", "other_reviewers")
+        cfg = deploy_tree.to_config(layout_2("minimal"))
+        self.assertEqual(
+            [
+                config.lookup(cfg, f"features.ticket_creation.follow_up_sources.{s}")
+                for s in sources
+            ],
+            [True, True, True],
+        )
+        self.assertEqual(features.follow_up_sources(cfg), sources)
+        fed = dict(deploy_tree.feeds())
+        for source in sources:
+            with self.subTest(source=source):
+                key = f"features.ticket_creation.follow_up_tickets.{source}"
+                internal = f"features.ticket_creation.follow_up_sources.{source}"
+                self.assertEqual(fed[key], internal)
+                self.assertEqual(deploy_tree.name(internal), key)
+                values = layout_2("minimal")
+                deploy_tree.put(values, key, False)
+                cfg = deploy_tree.to_config(values)
+                self.assertEqual(
+                    features.follow_up_sources(cfg),
+                    tuple(s for s in sources if s != source),
+                )
 
 
 class TestThePasses(unittest.TestCase):

@@ -500,9 +500,9 @@ def automerge_risks(cfg: dict, st: dict, store=None) -> list[str]:
             and ours.get("verdict") == "\U0001f7e0"
             and reasons[0].startswith("our latest review")
         ):
-            # The user armed a PR in the plan's wave 1 (what lands first) over our 🟠: the auto-merge guard lets it be
-            # (its open items get follow-up tickets anyway). Merged, its open items become follow-up tickets
-            # (MERGED_OVER_RED). A 🔴, a hold or a hold label still alerts: a ticket does not undo a develop break.
+            # The user armed a PR in the plan's wave 1 (what lands first) over our 🟠: the auto-merge guard lets it be.
+            # Merged, its open items become follow-up tickets (MERGED_OVER_RED) only while follow-up tickets and their
+            # `blocking` source are on. A 🔴, a hold or a hold label still alerts: a ticket does not undo a develop break.
             kept[k] = {
                 "head": rec["head"],
                 "since": (st.get("automerge_kept") or {}).get(k, {}).get("since")

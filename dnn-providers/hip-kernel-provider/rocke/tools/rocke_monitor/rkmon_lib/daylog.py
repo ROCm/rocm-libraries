@@ -199,6 +199,9 @@ def from_lines(store, cfg: dict, st: dict, lines: list[str]) -> None:
 
 VERDICT = re.compile(r"^## PR #\d+ .*?— ([🟢🟡🟠🔴])\s*(.*)$", re.M)
 FINDING = re.compile(r"^\| (N\d+) \| ([🔴🟠🟡]) \| ([^|]*)\| (.*?)\s*\|\s*$", re.M)
+# A row of a post's "Highly recommended follow-up (not blocking)" table: "| F1 | 🟠 | `file:line` | **item**<br>• gain:
+# …<br>• fix: … |".
+FOLLOW_UP = re.compile(r"^\| (F\d+) \| ([🟠🟡]) \| ([^|]*)\| (.*?)\s*\|\s*$", re.M)
 FIXED = re.compile(r"^\| Our (\d\d-\d\d) (N\d+)[^|]*\| 🟢 FIXED", re.M)
 # A follow-up's status table carries each prior item forward, ours and other reviewers': "| Our 11-02 N3: what |
 # 🟠 OPEN<br>• why |", "| reviewer (11-02) ×8 threads | 🟠 OPEN<br>…". Its summary rows ("Bots / CI", "Our checks")

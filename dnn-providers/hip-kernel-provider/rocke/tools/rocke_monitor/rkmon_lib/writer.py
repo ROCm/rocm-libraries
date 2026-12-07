@@ -127,7 +127,8 @@ _KEPT: dict = {}
 TIMEOUT_OPTION = "--timeout-s"
 ATLASSIAN_TIMEOUT_S, ATLASSIAN_TIMEOUT_MAX_S = 90, 600
 SITE = r"[A-Za-z0-9][A-Za-z0-9.-]*"
-_KEY = r"[A-Z][A-Z0-9_]*-[0-9]+"
+# A JIRA issue key: its project's key in capitals, a dash, then its number (tickets.KEY compiles it).
+JIRA_KEY = r"[A-Z][A-Z0-9_]*-[0-9]+"
 _PROJECT = r"[A-Z][A-Z0-9_]*"
 _NUMBER = r"[0-9]{1,4}"
 _ACCOUNT = r"[A-Za-z0-9:_-]{1,128}"
@@ -175,7 +176,7 @@ ATLASSIAN_COMMANDS = {
         required=("--product", "--method", "--path"),
     ),
     # The tickets: read one, search, a person's account; file one, link it to its epic, edit it, comment on it.
-    ("jira", "issue", "get"): Listed((_KEY,)),
+    ("jira", "issue", "get"): Listed((JIRA_KEY,)),
     ("jira", "issue", "list"): Listed(
         options={"--jql": _TEXT, "--max-results": _NUMBER}
     ),
@@ -189,16 +190,16 @@ ATLASSIAN_COMMANDS = {
         required=("--project",),
     ),
     ("jira", "issue", "link-epic"): Listed(
-        (_KEY,), {"--epic": _KEY}, writes=True, required=("--epic",)
+        (JIRA_KEY,), {"--epic": JIRA_KEY}, writes=True, required=("--epic",)
     ),
     ("jira", "issue", "update"): Listed(
-        (_KEY,), {"--assignee": _ACCOUNT, **_TICKET_FIELDS}, writes=True
+        (JIRA_KEY,), {"--assignee": _ACCOUNT, **_TICKET_FIELDS}, writes=True
     ),
     ("jira", "issue", "comment", "add"): Listed(
-        (_KEY,), {"--body": _TEXT}, writes=True, required=("--body",)
+        (JIRA_KEY,), {"--body": _TEXT}, writes=True, required=("--body",)
     ),
     ("jira", "issue", "remote-link"): Listed(
-        (_KEY,), {"--url": _URL, "--title": _TEXT}, writes=True, required=("--url",)
+        (JIRA_KEY,), {"--url": _URL, "--title": _TEXT}, writes=True, required=("--url",)
     ),
 }
 
@@ -360,7 +361,7 @@ def held(call: Call, site: str, project: str, epic: str = "") -> str:
             "a JIRA write goes to the configured project alone, and "
             f"{deploy_tree.name('jira.project')} is not set"
         )
-    keys = [a for a in call.args if _form(a, _KEY)] + [
+    keys = [a for a in call.args if _form(a, JIRA_KEY)] + [
         v for n, v in call.options if n == "--epic" and v != epic
     ]
     outside = [v for n, v in call.options if n == "--project" and v != project] + [

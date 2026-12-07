@@ -614,8 +614,10 @@ after the post).
      one line per item, such as `F1 · GIST · FILE:LINE · awaiting AUTHOR` (the row, its gist, where, and the PR's
      author), with the post's link. At each later round, read the verifier's `followup:` lines; at the PR's merge,
      read the threads yourself. Then, per item:
-     - the author agreed, or has not answered: file a <JIRA_PROJECT> follow-up ticket by `rules.md`, Follow-up
-       tickets (dedup against <JIRA_PROJECT> first), and write its key on the item's line;
+     - the author agreed, or has not answered: while `features.ticket_creation.follow_up_tickets.highly_recommended`
+       is on, file a <JIRA_PROJECT> follow-up ticket by `rules.md`, Follow-up tickets (dedup against <JIRA_PROJECT>
+       first), record it (`<RK> followup-filed KEY --pr N --source highly_recommended`), and write its key on the
+       item's line; while it is off, write `no ticket (highly_recommended off)`;
      - the author declined with a reason: write `DEFERRED (author: out of scope)`; no ticket;
      - fixed in the PR: write `FIXED` and the commit; no ticket.
 

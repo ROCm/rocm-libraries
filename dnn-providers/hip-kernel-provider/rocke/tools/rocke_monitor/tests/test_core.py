@@ -1632,6 +1632,34 @@ class TestFacts(unittest.TestCase):
             ],
         )
 
+    def test_our_last_posts_follow_up_rows_are_named_not_blocking(self):
+        """Our last post's "Highly recommended follow-up (not blocking)" rows come through as follow-ups, each with its
+        item's text (bold or not), never as a finding or a status row."""
+        from rkmon_lib import facts
+
+        body = (
+            "## PR #7 — t (a, "
+            + TK
+            + "-1) — 🟠 First-round: x\n\n| # | Sev | file:line | Finding |\n|---|---|---|---|\n"
+            "| N1 | 🟠 | `a.py:1` | **a finding**<br>• impact: y |\n\n"
+            "### Highly recommended follow-up (not blocking)\n\n| # | Sev | file:line | Follow-up |\n|---|---|---|---|\n"
+            "| F1 | 🟠 | `e.py:5` | **Cache the parsed table**<br>• gain: one parse per run |\n"
+            "| F2 | 🟡 | `f.py:6` | Name the retry limit<br>• gain: one place to change it |\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "PR_FIRST_ROUND_7.md").write_text(body, encoding="utf-8")
+            lines = facts._last_findings({"paths": {"posted_dir": d}}, {}, None, 7, {})
+        self.assertEqual(
+            lines,
+            [
+                "from PR_FIRST_ROUND_7.md",
+                "## PR #7 — t (a, " + TK + "-1) — 🟠 First-round: x",
+                "N1 🟠 a finding",
+                "F1 🟠 follow-up (not blocking): Cache the parsed table",
+                "F2 🟡 follow-up (not blocking): Name the retry limit",
+            ],
+        )
+
     def test_our_last_posts_findings_come_from_the_comment_on_github(self):
         """Our last post's findings come from the comment as GitHub holds it, an edit made on GitHub included, ahead of
         its copy (post.our_last_review)."""

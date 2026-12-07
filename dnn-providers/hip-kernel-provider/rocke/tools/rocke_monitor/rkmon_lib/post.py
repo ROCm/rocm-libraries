@@ -1950,8 +1950,10 @@ def our_last_review(cfg: dict, n: int, ours: dict | None) -> tuple[str, str]:
 
 
 def open_rows(body: str, prior: bool = False) -> list[tuple[str, str, str]]:
-    """One of our posts' open 🔴/🟠 rows, as (key, where, text): its findings; with `prior`, also the prior items its
-    status table still calls OPEN (key "Our 11-02 N3: what", where "", text "🟠 OPEN • why").
+    """One of our posts' open 🔴/🟠 rows, its "Needed to merge" part, as (key, where, text): its findings; with `prior`,
+    also the prior items its status table still calls OPEN (key "Our 11-02 N3: what", where "", text "🟠 OPEN • why"),
+    other reviewers' items it carries too ("rev9 (11-01) ×2 threads"). Its "Highly recommended follow-up" rows are
+    follow_up_rows.
     """
     rows = [
         (k, where.strip(), text.strip())
@@ -1968,6 +1970,17 @@ def open_rows(body: str, prior: bool = False) -> list[tuple[str, str, str]]:
             for item, sev, rest in daylog.STILL_OPEN.findall(body)
         ]
     return rows
+
+
+def follow_up_rows(body: str) -> list[tuple[str, str, str]]:
+    """One of our posts' "Highly recommended follow-up (not blocking)" rows, as (key, where, text): key "F1", where
+    "`file:line`" as the row has it, stripped, text "**item**<br>• gain: …<br>• fix: …". A post lists only its own
+    round's new items; earlier rounds' items are in its Follow-ups row (and state/followups/tickets_<N>.md).
+    """
+    return [
+        (k, where.strip(), text.strip())
+        for k, _sev, where, text in daylog.FOLLOW_UP.findall(body)
+    ]
 
 
 def open_findings(cfg: dict, ours: dict | None) -> list[str]:

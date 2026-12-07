@@ -188,6 +188,9 @@ container those run as the write user, through the broker (docker/rk_write.py).
   jira-account add LOGIN ACCOUNT | jira-account list   the JIRA account (an email or an account id) that the follow-up
                        tickets of GitHub login LOGIN's items are assigned to, recorded in the internal state (a pair
                        recorded already is replaced); list: every pair the configuration runs with (local)
+  followup-filed KEY --pr N --source SOURCE   record in the ledger the follow-up ticket KEY just filed for PR N;
+                       SOURCE is where its item came from: blocking, highly_recommended or other_reviewers. A key in the
+                       ledger already is refused; a source switched off is recorded, with a warning line (local)
   ledger [N]           show the last N outward actions
   log TYPE PR TEXT...  add an entry of type TYPE to the daily log by hand, such as a ticket, for PR (a number, or -)
   save PR TYPE TEXT...   record in the daily log an issue the system kept out of develop, for PR (a number, or -):
@@ -372,10 +375,11 @@ container those run as the write user, through the broker (docker/rk_write.py).
   shadow-report [N ...]   the shadow trial: per PR, the offload's findings against the review we posted (read from
                        GitHub): matched, missed and extra, with their evidence check; then a summary over the last
                        offload.trial_prs PRs, in <OUTPUTS_DIR>/rocke_shadow/ (GitHub reads only)
-  followup-scan N [--out FILE]   the follow-up ticket candidates in every reviewer's feedback on PR N: deferrals
-                       ("follow up", "next PR", "TODO", a ticket; in resolved threads too), requests nobody answered,
-                       and our open 🔴/🟠 rows, into FILE (default state/followups/followups_N.md); the tick runs it once
-                       when an in-scope PR merges (read-only but that file)
+  followup-scan N [--out FILE]   the follow-up ticket candidates in every reviewer's feedback on PR N: our open 🔴/🟠
+                       Needed to merge rows (blocking), our Highly recommended follow-up rows, deferrals ("follow up",
+                       "next PR", "TODO", a ticket; in resolved threads too) and requests nobody answered, into FILE
+                       (default state/followups/followups_N.md); a source switched off is left out. The tick runs it
+                       once when an in-scope PR merges (read-only but that file)
   overlaps [N] [--section]   work an open PR adds that another open PR also adds (same name, same logic) and copies of
                        a develop pattern, with the land order and recorded owners: every group, or PR N's; --section
                        prints checks.md's section for N (read-only)
@@ -3320,6 +3324,15 @@ def main(argv=None) -> int:
     jira_account_parser.add_argument("action", choices=("add", "list"))
     jira_account_parser.add_argument("login", nargs="?", default="")
     jira_account_parser.add_argument("account", nargs="?", default="")
+    p = sub.add_parser("followup-filed")
+    p.add_argument("key", help="the JIRA key of the follow-up ticket filed")
+    p.add_argument("--pr", type=int, required=True, help="the PR it follows up")
+    p.add_argument(
+        "--source",
+        required=True,
+        choices=features.FOLLOW_UP_SOURCES,
+        help="where its item came from",
+    )
     p = sub.add_parser("ledger")
     p.add_argument("n", type=int, nargs="?", default=20)
     sub.add_parser("abi")
@@ -4439,6 +4452,10 @@ def _run_command(args, cfg: dict, store) -> int:
                 st = store.load()
                 ok, msg = priority.decline(cfg, st, store, args.n)
                 store.save(st)
+            print(msg if ok else f"REFUSED: {msg}")
+            return 0 if ok else 4
+        if args.cmd == "followup-filed":  # local: the ledger
+            ok, msg = followups.record(cfg, store, args.key, args.pr, args.source)
             print(msg if ok else f"REFUSED: {msg}")
             return 0 if ok else 4
         if args.cmd == "ledger":

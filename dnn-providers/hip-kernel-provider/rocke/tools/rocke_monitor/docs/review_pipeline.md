@@ -177,8 +177,9 @@ light marks importance only). The words ACCEPT and REJECT are never used in post
     The post's Needed to merge part lists every blocker, each with its light, so the author can fix them in one
     revision; significant items outside the pull request's scope go to Highly recommended follow-up (not blocking),
     and nits are left out. The author's reasoned scope call on a follow-up stands. Once the pull request merges, the
-    agreed follow-up items it did not fix become follow-up tickets, from posted reviews only. Correctness and breaking
-    changes are never follow-ups.
+    agreed follow-up items it did not fix become follow-up tickets, from posted reviews only, while their source
+    (`features.ticket_creation.follow_up_tickets.highly_recommended`) is on. Correctness and breaking changes are never
+    follow-ups.
 
 ## 3. Architecture and roles
 
@@ -1252,7 +1253,8 @@ The verifier's team member file holds the exact format. In short:
 
 Each F item of a posted review is tracked in `state/followups/tickets_<N>.md` until it is settled: fixed in the PR,
 declined by the author with a reason (DEFERRED, no ticket), or, when the author agrees or does not answer, a follow-up
-ticket for the PR's author (with `features.ticket_creation.follow_up_tickets.enabled`).
+ticket for the PR's author (with `features.ticket_creation.follow_up_tickets.enabled` and its `highly_recommended`
+source on; with that source off, the item stays listed and gets no ticket).
 
 ## 7. Guardrails
 
@@ -1269,7 +1271,7 @@ ticket for the PR's author (with `features.ticket_creation.follow_up_tickets.ena
 | 7 | Every outward action belongs to a feature, and writes to GitHub only once the operator sets it live | `features` in the deploy settings (review automation and the merge queue start in prototype); a command whose capability is off says `OFF` and does nothing |
 | 8 | Verification, gate decisions, overlap owner decisions and posts stay with Claude | The verification pass, the code quality pass and the orchestrator take Claude models only; no setting hands them to another model |
 | 9 | Overlap notices only after an owner decision is recorded: one per PR and group, naming both copies, the owner, the landing order and the rebase | `rk notice --kind overlap` refuses a key already posted (the ledger); `rk overlap-decide` refuses an owner that is not a member |
-| 10 | Follow-up tickets only for significant follow-up items the author agreed to or left unanswered, and for non-trivial items still open on develop after a merge; deduplicated, assigned to the PR's author and linked to the PR and our comment; never for nits or items the author declined with a reason; never for CI runner infrastructure, which another team owns | The standing rules. Follow-up tickets are filed by the orchestrator, through the atlassian CLI; a found issue's proposed ticket waits on the admin dashboard for the operator's Approve. Never a first review pass, the review passes (read tools only) or the toolkit on its own |
+| 10 | Follow-up tickets only for significant follow-up items the author agreed to or left unanswered, and for non-trivial items still open on develop after a merge, each only while its source is switched on (`blocking`, `highly_recommended`, `other_reviewers`); deduplicated, assigned to the PR's author, linked to the PR and the review comment, and recorded in the ledger (`rk followup-filed`); never for nits or items the author declined with a reason; never for CI runner infrastructure, which another team owns | The standing rules. Follow-up tickets are filed by the orchestrator, through the atlassian CLI; a found issue's proposed ticket waits on the admin dashboard for the operator's Approve. Never a first review pass, the review passes (read tools only) or the toolkit on its own |
 | 11 | Auto-merge is turned off only by the auto-merge guard or on the operator's explicit instruction, and armed only for PRs the operator cleared; never a direct merge, admin rights or a force | `rk automerge-off` (once per head, ledgered) and `rk arm`, which re-checks every condition; the merge queue's Auto-merge and Auto-merge guard (live) |
 
 ### 7.2 Containment of PR code and the first review pass

@@ -784,7 +784,22 @@ The deploy settings' `features` decide everything the monitor does. Each key, it
 - `features.ticket_creation`: JIRA tickets through the atlassian CLI (`integrations.atlassian_cli.jira_url`, its
   login `rkmon login atlassian`) in `project_key`; with an `epic_key`, each ticket is created, linked to the epic
   (`atlassian jira issue link-epic KEY --epic EPIC`), and only then given its description. `follow_up_tickets` and
-  `found_issue_tickets` each have a switch.
+  `found_issue_tickets` each have a switch. Follow-up tickets also have a switch for each source of items, each on by
+  default: `blocking`, our "Needed to merge" items still open when the pull request merges, other reviewers' items that
+  our review lists there as open included; `highly_recommended`, our "Highly recommended follow-up" items;
+  `other_reviewers`, other reviewers' promises to fix later and requests nobody
+  answered. For example, to file tickets for blocking items and other reviewers' items only:
+
+  ```yaml
+  follow_up_tickets:
+    enabled: true
+    blocking: true
+    highly_recommended: false   # our reviews still list these items; they get no ticket
+    other_reviewers: true
+  ```
+
+  With `enabled: true`, at least one source must be on; to file no follow-up tickets, set `enabled: false`. Each
+  follow-up ticket filed is recorded in the ledger (`rk followup-filed`, kind `ticket`), as found-issue tickets are.
 - `features.weekly_report`: the weekly statistics report and the material for a lessons-learned review.
 
 The alerts, the team dashboard and ticket creation have a `mode` too: five features send, each in prototype or live
@@ -823,7 +838,7 @@ would post, send or file is kept ([Prototype, live and standby](#prototype-live-
 | Team dashboard | features.dashboards.team.enabled is true | The dashboard for other teams, with its request box and no admin controls: published on a team web host, or served by this monitor on a port of its own (features.dashboards.team.delivery). | publish: its public_url and its publish block (web_host, username, site_folder) and, in live, the web host's SSH key (a secret); serve: its serve block (address and port) |
 | Develop break alerts | features.alerts.develop_breaks.enabled is true | When develop's CI is red and no fix is planned, the team chat channel gets a short message. | in live, the channel's webhook URL (a secret) |
 | Needs-you alerts | features.alerts.needs_you.enabled is true | The decisions on the dashboard's Needs-you list (a merge to propose, a stale hold, a priority request, a PR ready for your approval, an in-depth review to approve, reviews that have waited on verification for hours, and the like) go once each to the team chat channel. | in live, the channel's webhook URL (a secret) |
-| Follow-up tickets | features.ticket_creation.follow_up_tickets.enabled is true | When a PR merges with our significant review items still open, each gets a follow-up ticket for the PR's author. | features.ticket_creation.project_key and the atlassian CLI (integrations.atlassian_cli.jira_url; in live, logged in) |
+| Follow-up tickets | features.ticket_creation.follow_up_tickets.enabled is true | When a PR merges with review items still open, each gets a follow-up ticket for the PR's author, from each source switched on: our Needed to merge items, our Highly recommended follow-up items, and other reviewers' items. | features.ticket_creation.project_key and the atlassian CLI (integrations.atlassian_cli.jira_url; in live, logged in) |
 | Out-of-scope issue tickets | features.ticket_creation.found_issue_tickets.enabled is true | An issue found outside any PR's review gets a proposed ticket, which waits on the admin dashboard's Tickets card: your Approve files it, your Decline drops it. | features.ticket_creation.project_key and the atlassian CLI (integrations.atlassian_cli.jira_url; in live, logged in) |
 | Weekly report | features.weekly_report.enabled is true | Each week the monitor writes a statistics report and the raw material for a lessons-learned review. | nothing |
 | Claude session | features.review_automation.enabled is true (in the container) | Claude's part of each tick runs unattended: in the container the orchestrator's long-lived session (rk orchestrate), which runs while review automation is enabled. | Claude Code and its login (the claude login, the session's key) |
@@ -970,8 +985,8 @@ the key in the ledger and shows it in the row; **Decline** drops it, journaled. 
 ticket creation is in prototype, or the monitor in standby, Approve files nothing: it keeps the proposed ticket as an
 unsent item, listed under "Not sent". Nothing is filed while ticket creation is off or the monitor is stopped.
 `rk tickets` lists them; `rk ticket-file ID` and `rk ticket-decline ID` are your command-line fallback, which the
-session's guard never lets it run. Follow-up tickets for merged PRs (`follow_up_tickets`) are not proposed: they are
-filed without asking. Ticket creation is set up only when `features.ticket_creation.project_key` and
+session's guard never lets it run. Follow-up tickets (`follow_up_tickets`) are not proposed: they are filed without
+asking, from each source switched on. Ticket creation is set up only when `features.ticket_creation.project_key` and
 `integrations.atlassian_cli.jira_url` are set and the atlassian CLI, which every image carries, is logged in
 (`rkmon login atlassian`): until then `rk features` and `rkmon doctor` name what is missing, and a ticket command
 refuses with `NOT SET UP`.
@@ -1791,6 +1806,9 @@ container those run as the write user, through the broker (docker/rk_write.py).
   jira-account add LOGIN ACCOUNT | jira-account list   the JIRA account (an email or an account id) that the follow-up
                        tickets of GitHub login LOGIN's items are assigned to, recorded in the internal state (a pair
                        recorded already is replaced); list: every pair the configuration runs with (local)
+  followup-filed KEY --pr N --source SOURCE   record in the ledger the follow-up ticket KEY just filed for PR N;
+                       SOURCE is where its item came from: blocking, highly_recommended or other_reviewers. A key in the
+                       ledger already is refused; a source switched off is recorded, with a warning line (local)
   ledger [N]           show the last N outward actions
   log TYPE PR TEXT...  add an entry of type TYPE to the daily log by hand, such as a ticket, for PR (a number, or -)
   save PR TYPE TEXT...   record in the daily log an issue the system kept out of develop, for PR (a number, or -):
@@ -1975,10 +1993,11 @@ container those run as the write user, through the broker (docker/rk_write.py).
   shadow-report [N ...]   the shadow trial: per PR, the offload's findings against the review we posted (read from
                        GitHub): matched, missed and extra, with their evidence check; then a summary over the last
                        offload.trial_prs PRs, in <OUTPUTS_DIR>/rocke_shadow/ (GitHub reads only)
-  followup-scan N [--out FILE]   the follow-up ticket candidates in every reviewer's feedback on PR N: deferrals
-                       ("follow up", "next PR", "TODO", a ticket; in resolved threads too), requests nobody answered,
-                       and our open 🔴/🟠 rows, into FILE (default state/followups/followups_N.md); the tick runs it once
-                       when an in-scope PR merges (read-only but that file)
+  followup-scan N [--out FILE]   the follow-up ticket candidates in every reviewer's feedback on PR N: our open 🔴/🟠
+                       Needed to merge rows (blocking), our Highly recommended follow-up rows, deferrals ("follow up",
+                       "next PR", "TODO", a ticket; in resolved threads too) and requests nobody answered, into FILE
+                       (default state/followups/followups_N.md); a source switched off is left out. The tick runs it
+                       once when an in-scope PR merges (read-only but that file)
   overlaps [N] [--section]   work an open PR adds that another open PR also adds (same name, same logic) and copies of
                        a develop pattern, with the land order and recorded owners: every group, or PR N's; --section
                        prints checks.md's section for N (read-only)
@@ -2506,8 +2525,11 @@ Every key of the deploy settings file but the model bindings, in the file's orde
 | `features.ticket_creation.components` | Components to set on every new ticket, each one your JIRA project allows. A project that requires components on a new ticket needs at least one here. A name may not hold a comma. Default: none. |
 | `features.ticket_creation.labels` | Labels to set on every new ticket. A project that requires labels on a new ticket needs at least one here. Default: none. |
 | `features.ticket_creation.required_fields` | Other fields your JIRA project requires on a new ticket: a line for each, its field id and its value, such as customfield_10010: "High". Set only the fields JIRA requires and gives no value of its own, never one the monitor or JIRA fills: the monitor fills the project, the summary, the issue type, the priority, the labels and components their keys list, and the description while epic_key is blank; JIRA fills the reporter. rkmon check asks JIRA which fields these are. On a terminal it then asks you for each one's value, from those JIRA allows, and on your yes adds their lines here, keeping the file as it was as FILE.bak: in place of {}, after the last entry, or with required_fields itself at the end of features.ticket_creation. It adds none to a required_fields written as {...} with entries: add those lines by hand. Default: none. |
-| **`features.ticket_creation.follow_up_tickets`** | Follow-up tickets: when a pull request merges with review items still open, each one becomes a ticket for the pull request's author. Open items are the monitor's own blocking and should-fix findings, review comments answered with a promise to fix them later ("next PR", "TODO"), and reviewers' requests nobody answered. Never nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed unassigned. |
-| `features.ticket_creation.follow_up_tickets.enabled` | true: file them (in live). It needs review automation. false: only list the items for you. Required. |
+| **`features.ticket_creation.follow_up_tickets`** | Follow-up tickets: review items a pull request leaves open become JIRA tickets for its author. The items come from three sources, each with its own switch: blocking, highly_recommended and other_reviewers. Never nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed unassigned. |
+| `features.ticket_creation.follow_up_tickets.enabled` | true: file them (in live), from each source switched on (each is on by default; keep at least one on). It needs review automation. false: only list the items for you. Required. |
+| `features.ticket_creation.follow_up_tickets.blocking` | Our "Needed to merge" items still open when the pull request merges, other reviewers' items that our review lists there as open included. true: a ticket for each (a failing test or red CI gets a develop issue instead). false: no ticket. Default: true. |
+| `features.ticket_creation.follow_up_tickets.highly_recommended` | Our "Highly recommended follow-up" items that the author agreed to, or did not answer by the merge. true: a ticket for each. false: no ticket; our reviews still list the items. Default: true. |
+| `features.ticket_creation.follow_up_tickets.other_reviewers` | Other reviewers' items still open when the pull request merges: comments answered with a promise to fix them later ("next PR", "TODO"), and requests nobody answered. true: a ticket for each. false: no ticket. Default: true. |
 | **`features.ticket_creation.found_issue_tickets`** | Found-issue tickets: when the monitor finds a problem that belongs to no pull request and isn't a develop break, such as a flaky test, it proposes a ticket on the admin dashboard. Approve files it; Decline drops it. |
 | `features.ticket_creation.found_issue_tickets.enabled` | true: propose tickets. It needs the admin dashboard. false: only report such problems to you. Required. |
 | **`features.weekly_report`** | Weekly report: every week, a statistics report and notes for a lessons-learned review, saved in the monitor's rocke_weekly/ folder (README.md, "Where things live"). |

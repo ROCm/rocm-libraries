@@ -394,14 +394,15 @@ features:
   # Install its login with: rkmon login atlassian (the login needs permission to create tickets). Each type of ticket
   # has its own on/off switch.
   ticket_creation:
-    # Follow-up tickets: when a pull request merges with review items still open, each one becomes a ticket for the
-    # pull request's author. Open items are the monitor's own blocking and should-fix findings, review comments
-    # answered with a promise to fix them later ("next PR", "TODO"), and reviewers' requests nobody answered. Never
-    # nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the
-    # monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is
-    # filed unassigned.
+    # Follow-up tickets: review items a pull request leaves open become JIRA tickets for its author. The items come
+    # from three sources, each with its own switch: blocking, highly_recommended and other_reviewers. Never nits.
+    # Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor
+    # needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed
+    # unassigned.
     follow_up_tickets:
-      # true: file them (in live). It needs review automation. false: only list the items for you. Required.
+      # true: file them (in live), from each source switched on (each is on by default; keep at least one on). It
+      # needs review automation. false: only list the items for you. To turn it on, see QUICK_USER_GUIDE.md,
+      # "Turn on a feature". Required.
       enabled: false
     # Found-issue tickets: when the monitor finds a problem that belongs to no pull request and isn't a develop break,
     # such as a flaky test, it proposes a ticket on the admin dashboard. Approve files it; Decline drops it.
@@ -703,14 +704,15 @@ features:
   # Install its login with: rkmon login atlassian (the login needs permission to create tickets). Each type of ticket
   # has its own on/off switch.
   ticket_creation:
-    # Follow-up tickets: when a pull request merges with review items still open, each one becomes a ticket for the
-    # pull request's author. Open items are the monitor's own blocking and should-fix findings, review comments
-    # answered with a promise to fix them later ("next PR", "TODO"), and reviewers' requests nobody answered. Never
-    # nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the
-    # monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is
-    # filed unassigned.
+    # Follow-up tickets: review items a pull request leaves open become JIRA tickets for its author. The items come
+    # from three sources, each with its own switch: blocking, highly_recommended and other_reviewers. Never nits.
+    # Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor
+    # needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed
+    # unassigned.
     follow_up_tickets:
-      # true: file them (in live). It needs review automation. false: only list the items for you. Required.
+      # true: file them (in live), from each source switched on (each is on by default; keep at least one on). It
+      # needs review automation. false: only list the items for you. To turn it on, see QUICK_USER_GUIDE.md,
+      # "Turn on a feature". Required.
       enabled: false
     # Found-issue tickets: when the monitor finds a problem that belongs to no pull request and isn't a develop break,
     # such as a flaky test, it proposes a ticket on the admin dashboard. Approve files it; Decline drops it.
@@ -952,14 +954,15 @@ features:
   # Install its login with: rkmon login atlassian (the login needs permission to create tickets). Each type of ticket
   # has its own on/off switch.
   ticket_creation:
-    # Follow-up tickets: when a pull request merges with review items still open, each one becomes a ticket for the
-    # pull request's author. Open items are the monitor's own blocking and should-fix findings, review comments
-    # answered with a promise to fix them later ("next PR", "TODO"), and reviewers' requests nobody answered. Never
-    # nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the
-    # monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is
-    # filed unassigned.
+    # Follow-up tickets: review items a pull request leaves open become JIRA tickets for its author. The items come
+    # from three sources, each with its own switch: blocking, highly_recommended and other_reviewers. Never nits.
+    # Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor
+    # needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed
+    # unassigned.
     follow_up_tickets:
-      # true: file them (in live). It needs review automation. false: only list the items for you. Required.
+      # true: file them (in live), from each source switched on (each is on by default; keep at least one on). It
+      # needs review automation. false: only list the items for you. To turn it on, see QUICK_USER_GUIDE.md,
+      # "Turn on a feature". Required.
       enabled: false
     # Found-issue tickets: when the monitor finds a problem that belongs to no pull request and isn't a develop break,
     # such as a flaky test, it proposes a ticket on the admin dashboard. Approve files it; Decline drops it.
@@ -1459,15 +1462,26 @@ features:
     # after the last entry, or with required_fields itself at the end of features.ticket_creation. It adds none to a
     # required_fields written as {...} with entries: add those lines by hand. Default: none.
     required_fields: {}
-    # Follow-up tickets: when a pull request merges with review items still open, each one becomes a ticket for the
-    # pull request's author. Open items are the monitor's own blocking and should-fix findings, review comments
-    # answered with a promise to fix them later ("next PR", "TODO"), and reviewers' requests nobody answered. Never
-    # nits. Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the
-    # monitor needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is
-    # filed unassigned.
+    # Follow-up tickets: review items a pull request leaves open become JIRA tickets for its author. The items come
+    # from three sources, each with its own switch: blocking, highly_recommended and other_reviewers. Never nits.
+    # Tickets are filed without asking you, so agree on this with your team first. To assign a ticket, the monitor
+    # needs the author's JIRA account (rkmon rk jira-account add LOGIN ACCOUNT); without it, the ticket is filed
+    # unassigned.
     follow_up_tickets:
-      # true: file them (in live). It needs review automation. false: only list the items for you. Required.
+      # true: file them (in live), from each source switched on (each is on by default; keep at least one on). It
+      # needs review automation. false: only list the items for you. Required.
       enabled: false
+      # Our "Needed to merge" items still open when the pull request merges, other reviewers' items that our review
+      # lists there as open included. true: a ticket for each (a failing test or red CI gets a develop issue instead).
+      # false: no ticket. Default: true.
+      blocking: true
+      # Our "Highly recommended follow-up" items that the author agreed to, or did not answer by the merge. true: a
+      # ticket for each. false: no ticket; our reviews still list the items. Default: true.
+      highly_recommended: true
+      # Other reviewers' items still open when the pull request merges: comments answered with a promise to fix them
+      # later ("next PR", "TODO"), and requests nobody answered. true: a ticket for each. false: no ticket. Default:
+      # true.
+      other_reviewers: true
     # Found-issue tickets: when the monitor finds a problem that belongs to no pull request and isn't a develop break,
     # such as a flaky test, it proposes a ticket on the admin dashboard. Approve files it; Decline drops it.
     found_issue_tickets:

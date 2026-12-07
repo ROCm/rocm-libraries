@@ -71,7 +71,8 @@ after every compaction, and before an outward action you have not taken since th
   - Each follow-up row carries a light (🟠 or 🟡) for its importance; it never sets the header light. Trivial things
     (nits, style, wording) are left out entirely.
   - Follow-ups are listed once. The author may fix them before merging; otherwise, when the author agrees or does not
-    answer, we file a <JIRA_PROJECT> follow-up ticket (Follow-up tickets, below). Later rounds do not re-raise them: they stay as one compact Follow-ups row, with ticket keys once
+    answer, we file a <JIRA_PROJECT> follow-up ticket while the highly_recommended source is on (Follow-up tickets,
+    below). Later rounds do not re-raise them: they stay as one compact Follow-ups row, with ticket keys once
     filed.
   - The author's scope call stands: a non-blocking item the author declines with a reason becomes DEFERRED (author: out
     of scope) and is not raised again. Only a real break overrides that.
@@ -247,8 +248,9 @@ after every compaction, and before an outward action you have not taken since th
   on the PR and turn auto-merge off (`rk automerge-off N`). The gates are our 🔴/🟠 at head, a confirmed G5–G7
   failure and a hold label. This applies while the merge queue sends (`features.merge_queue.mode` live, the monitor not in standby); otherwise it is an alert to <user_login>.
   **Exception:** auto-merge <user_login> enabled on a PR in the merge plan's wave 1 (its rebasing priorities included)
-  stays on when our 🟠 is its only open gate, and the tick does not flag it. If it merges with our 🟠 open, the
-  follow-up tickets (MERGED_OVER_RED) cover the open items. A 🔴, a confirmed hold or a hold label still alerts.
+  stays on when our 🟠 is its only open gate, and the tick does not flag it. If it merges with our 🟠 open, its open items
+  get follow-up tickets (MERGED_OVER_RED) only while follow-up tickets and their `blocking` source are on. A 🔴, a
+  confirmed hold or a hold label still alerts.
   `rk automerge-off N` refuses auto-merge <user_login> turned on, and <user_login>'s own PRs unless
   `features.merge_queue.auto_merge_guard.on_your_pull_requests` is `same_as_others`. Turning off someone's auto-merge
   on <user_login>'s own instruction (e.g. to land other PRs first) is `rk automerge-off N --user FILE`, with their
@@ -282,28 +284,39 @@ after every compaction, and before an outward action you have not taken since th
 
 ## Follow-up tickets (open PRs' follow-ups; merged should-fix items: tick step 4, `!! MERGED_OVER_RED` / `!! HELD_MERGED`)
 
-Follow-up tickets come from two places: the follow-ups our posts list on open PRs, and the should-fix items still open
-when a PR merges.
+Follow-up tickets come from three sources, each with its own switch under
+`features.ticket_creation.follow_up_tickets` (each on by default; `<RK> features` names the ones that are off):
+- `blocking`: our "Needed to merge" items still open when the PR merges, other reviewers' items our post carries there
+  as OPEN included: file each of those once, under `blocking`, even when the scan lists it as deferred or unanswered too;
+- `highly_recommended`: the F items of our posts, the "Highly recommended follow-up (not blocking)" part, on open PRs
+  and at the merge;
+- `other_reviewers`: other reviewers' items, deferred or unanswered (Scan every reviewer's feedback, below).
 
-**Follow-ups on open PRs:** each F item of our posts (a significant 🟠/🟡 row of the "Highly recommended follow-up
-(not blocking)" part; trivial items are never listed, so never ticketed), tracked in
-`<TOOLKIT_DIR>/state/followups/tickets_<N>.md` (`review_procedure.md`, step 5):
+File a ticket only for an item whose source is on. A source that is off changes nothing else: with
+`highly_recommended` off, our posts still list the F items, and the Follow-ups row still tracks them, but none gets a
+ticket.
+
+**Follow-ups on open PRs** (`highly_recommended`): each F item of our posts (a significant 🟠/🟡 row; trivial items are
+never listed, so never ticketed), tracked in `<TOOLKIT_DIR>/state/followups/tickets_<N>.md` (`review_procedure.md`,
+step 5):
 - the author agreed, or did not answer by our next round or the merge: file a follow-up ticket;
 - the author declined with a reason: DEFERRED (author: out of scope), no ticket;
 - fixed in the PR: no ticket.
 
-Write each key on the item's line, so later rounds show it in the Follow-ups row and never raise the item again.
+Write each key on the item's line, so later rounds show it in the Follow-ups row and never raise the item again. With
+`highly_recommended` off, write `no ticket (highly_recommended off)` instead.
 
-**Merged should-fix items:** tickets only for non-trivial issues that warrant a follow-up, those leading to test
-failures, crashes, incorrect behaviour or poor development practices. For each open 🟠/🔴 still present on develop and
-not already fixed or ticketed, and each F item of ours not ticketed yet:
+**Merged should-fix items** (`blocking`, and `highly_recommended` for F items): tickets only for non-trivial issues
+that warrant a follow-up, those leading to test failures, crashes, incorrect behaviour or poor development practices.
+For each open 🟠/🔴 still present on develop and not already fixed or ticketed, and each F item of ours not ticketed
+yet:
 - a failing test or red CI is a develop breakage: file the develop issue, as above;
 - any other non-trivial item gets a follow-up ticket. Assign it to the PR's author. Link it to the merged PR
   and to our review comment where the ask came from, and say plainly that it is a follow-up from that merged PR;
 - nits (🟡) get no ticket; neither does an F item the author declined with a reason.
 
-**Scan every reviewer's feedback, not only our rows.** On every merge of an in-scope PR, read all review threads and PR
-comments, resolved or not:
+**Scan every reviewer's feedback, not only our rows** (`other_reviewers`). On every merge of an in-scope PR, read all
+review threads and PR comments, resolved or not:
 - a thread or comment answered with a deferral ("follow up", "follow-up", "later", "separate/next/future PR",
   "TODO", "out of scope", a ticket promise) whose fix is not on develop is an open item, even when the thread was
   resolved;
@@ -311,7 +324,7 @@ comments, resolved or not:
 - each open item is judged like ours: a breakage gets the develop issue, a non-trivial item a follow-up ticket
   (crediting the reviewer and linking their comment), a nit nothing. A deferral already ticketed needs no new ticket.
 
-**Every follow-up ticket, either source.** Every step goes through the atlassian CLI (`commands.md`, JIRA through the
+**Every follow-up ticket, any source.** Every step goes through the atlassian CLI (`commands.md`, JIRA through the
 atlassian CLI), never an MCP server. Dedup first: search <JIRA_PROJECT> for an existing ticket, and use it when one covers
 the item. Follow-up tickets go to <JIRA_PROJECT>: components <JIRA_COMPONENT>; labels <JIRA_LABELS>
 follow-up; linked to the default epic (`features.ticket_creation.epic_key`) when one is set: create the
@@ -319,5 +332,8 @@ ticket without its description, link it, then set its description (`commands.md`
 CLI); priority by impact. Assign it to the PR's author's JIRA account: `<RK> jira-account list` shows the account
 recorded for each GitHub login; for a login with none, look the account up with the CLI's `jira user get` and record
 it with `<RK> jira-account add LOGIN ACCOUNT`. Link the PR and our review comment where the
-item was listed. File without asking once the item is confirmed (on develop for a merged PR, at head for an open one),
-then tell <user_login> in one line.
+item was listed. File without asking once the item is confirmed (on develop for a merged PR, at head for an open one).
+Right after filing, record it in the ledger (in prototype there is no key: nothing to record): `<RK> followup-filed KEY
+--pr N --source SOURCE` (SOURCE `blocking`, `highly_recommended` or `other_reviewers`; it refuses a key the ledger has
+already, which means it is recorded). Then
+tell <user_login> in one line.

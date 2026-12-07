@@ -1,8 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""`rk followup-scan N` and the tick's scan on merge: every reviewer's open items,
-resolved threads included, as candidates for the follow-up tickets."""
+"""`rk followup-scan N` and the tick's scan on merge: every reviewer's open items, resolved threads included, as
+candidates for the follow-up tickets, our own split into blocking and highly recommended by the part of our post each
+row is in; each source switched off (features.ticket_creation.follow_up_sources) listed nowhere, and named as off.
+`rk followup-filed KEY --pr N --source SOURCE`: one follow-up ticket filed, recorded in the ledger once.
+"""
 
+import contextlib
+import io
 import pathlib
 import sys
 import tempfile
@@ -12,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import rkmon  # noqa: E402
-from rkmon_lib import followups, gh, registry  # noqa: E402
+from rkmon_lib import daylog, followups, gh, registry  # noqa: E402
 from rkmon_lib.store import Store, empty_state  # noqa: E402
 
 CFG = {
@@ -200,8 +205,21 @@ POST = (
     "| Bots / CI | \U0001f7e0 Running |\n| Code quality | \U0001f7e0 Should-fix<br>• N3 |\n\n"
     "| # | Sev | file:line | Finding |\n|---|---|---|---|\n"
     f"| N3 | \U0001f7e0 | `platform/b.py:5` | **Empty input crashes** see {TK}-2000 |\n"
-    "| N4 | \U0001f7e1 | `platform/c.py:1` | **Nit** |\n"
+    "| N4 | \U0001f7e1 | `platform/c.py:1` | **Nit** |\n\n"
+    "**Highly recommended follow-up (not blocking)**\n\n"
+    "| # | Sev | file:line | Item |\n|---|---|---|---|\n"
+    "| F1 | \U0001f7e0 | `platform/a.py:30` | **Cache the parsed table**<br>• gain: one parse per run<br>• fix: "
+    "keep it |\n"
+    "| F2 | \U0001f7e1 | `platform/c.py:9` | **Name the retry limit**<br>• gain: one place to change it |\n"
 )
+# The sources switched off, as config.json holds them (features.ticket_creation.follow_up_sources).
+
+
+def sources_off(*names: str) -> dict:
+    return dict(
+        CFG,
+        features={"ticket_creation": {"follow_up_sources": {n: False for n in names}}},
+    )
 
 
 class Fake:
@@ -271,13 +289,20 @@ class TestFollowupScan(unittest.TestCase):
         a, b = fake.patch()
         with a, b:
             data = followups.read(cfg, 7)
-            rows = followups.post.open_rows(
-                followups.post.our_post_body(cfg, self.st["prs"]["7"]["ours"]),
-                prior=True,
-            )
-        cands, counts = followups.candidates(cfg, data, rows, f"{URL}#issuecomment-99")
+            body = followups.post.our_post_body(cfg, self.st["prs"]["7"]["ours"])
+        cands, counts = followups.candidates(
+            cfg,
+            data,
+            followups.post.open_rows(body, prior=True),
+            f"{URL}#issuecomment-99",
+            followups.post.follow_up_rows(body),
+        )
+        ours = ("blocking", "highly_recommended")
         return (
-            {c["url"] if c["kind"] != "ours" else c["quotes"][0][0]: c for c in cands},
+            {
+                c["url"] if c["kind"] not in ours else c["quotes"][0][0]: c
+                for c in cands
+            },
             counts,
             fake,
         )
@@ -343,20 +368,121 @@ class TestFollowupScan(unittest.TestCase):
         self.assertIn(f"{URL}#discussion_r203", found)
         self.assertEqual(counts["bots"], 3)
 
-    def test_our_open_rows_come_from_our_latest_post(self):
+    def test_our_rows_are_split_by_the_part_of_our_latest_post_they_are_in(self):
+        """Blocking: the open 🔴/🟠 rows of our post's Needed to merge part, its findings and the prior items it still
+        calls OPEN, other reviewers' among them; highly recommended: its Highly recommended follow-up rows. A 🟡 finding
+        is neither."""
         found, _, _ = self.scan()
-        ours = {k: v for k, v in found.items() if v["kind"] == "ours"}
+        kinds = {k: v["kind"] for k, v in found.items() if v["src"] == "post"}
         self.assertEqual(
-            sorted(ours), ["N3", "Our 11-01 N2: label order", "rev9 (11-01) ×2 threads"]
+            kinds,
+            {
+                "Our 11-01 N2: label order": "blocking",
+                "rev9 (11-01) ×2 threads": "blocking",
+                "N3": "blocking",
+                "F1": "highly_recommended",
+                "F2": "highly_recommended",
+            },
         )
         self.assertEqual(
-            (ours["N3"]["where"], ours["N3"]["tickets"]),
+            (found["N3"]["where"], found["N3"]["tickets"]),
             ("platform/b.py:5", [f"{TK}-2000"]),
         )
         self.assertEqual(
-            ours["Our 11-01 N2: label order"]["quotes"][0][1],
+            found["Our 11-01 N2: label order"]["quotes"][0][1],
             "\U0001f7e0 OPEN • untouched (read)",
         )
+        self.assertEqual(
+            (found["F1"]["where"], found["F1"]["url"], found["F1"]["quotes"]),
+            (
+                "platform/a.py:30",
+                f"{URL}#issuecomment-99",
+                [
+                    (
+                        "F1",
+                        "**Cache the parsed table** • gain: one parse per run • fix: keep it",
+                    )
+                ],
+            ),
+        )
+
+    def test_a_post_s_follow_up_rows_are_its_highly_recommended_part_alone(self):
+        self.assertEqual(
+            followups.post.follow_up_rows(POST),
+            [
+                (
+                    "F1",
+                    "`platform/a.py:30`",
+                    "**Cache the parsed table**<br>• gain: one parse per run<br>• fix: keep it",
+                ),
+                (
+                    "F2",
+                    "`platform/c.py:9`",
+                    "**Name the retry limit**<br>• gain: one place to change it",
+                ),
+            ],
+        )
+        self.assertEqual(
+            [k for k, _w, _t in followups.post.open_rows(POST)], ["N3"]
+        )  # no F row among the blocking ones
+        self.assertEqual(
+            [m[0] for m in daylog.FINDING.findall(POST)], ["N3", "N4"]
+        )  # no F row among the findings
+        self.assertEqual(followups.post.follow_up_rows("no table"), [])
+
+    def test_a_source_switched_off_is_listed_nowhere_and_named_as_off(self):
+        cases = (
+            (
+                ("other_reviewers",),
+                "5 candidates (3 blocking, 2 highly recommended; off: other reviewers' items)",
+                ["## Blocking (3)", "## Highly recommended (2)"],
+                "other reviewers' items.",
+            ),
+            (
+                ("highly_recommended",),
+                "7 candidates (3 blocking, 2 deferred, 2 unanswered; off: our Highly recommended follow-up items)",
+                ["## Blocking (3)", "## Deferred (2)", "## Unanswered (2)"],
+                "our Highly recommended follow-up items.",
+            ),
+            (
+                ("blocking", "highly_recommended"),
+                "4 candidates (2 deferred, 2 unanswered; off: our Needed to merge items, our Highly recommended follow-up items)",
+                ["## Deferred (2)", "## Unanswered (2)"],
+                "our Needed to merge items, our Highly recommended follow-up items.",
+            ),
+        )
+        for off, counted, sections, named in cases:
+            with self.subTest(off=off):
+                cfg = sources_off(*off)
+                found, _, _ = self.scan(cfg)
+                self.assertFalse(
+                    {v["kind"] for v in found.values()}
+                    & {k for k, src in followups.SOURCE.items() if src in off}
+                )
+                out = pathlib.Path(self.tmp.name) / "f.md"
+                a, b = Fake().patch()
+                with a, b:
+                    path, counts = followups.scan(cfg, self.st, 7, out)
+                self.assertEqual(
+                    followups.line(7, counts, path),
+                    f"FOLLOWUP_SCAN #7: {counted}: {out}",
+                )
+                text = out.read_text(encoding="utf-8")
+                self.assertEqual(
+                    [
+                        ln.split(" (")[0]
+                        for ln in text.splitlines()
+                        if ln.startswith("## ")
+                    ],
+                    [x.split(" (")[0] for x in sections],
+                )
+                for want in sections:
+                    self.assertIn(want, text)
+                self.assertIn(
+                    "Not listed, as their source is switched off "
+                    f"(features.ticket_creation.follow_up_tickets): {named}",
+                    text,
+                )
 
     def test_the_jira_projects_tickets_defer_from_config(self):
         # The package: the JIRA project's key comes from config (jira.project, tracker_keys), never from the code; a
@@ -503,7 +629,8 @@ class TestFollowupScan(unittest.TestCase):
             self.assertEqual(
                 lines,
                 [
-                    f"FOLLOWUP_SCAN #7: 7 candidates (2 deferred, 2 unanswered, 3 ours): {path}"
+                    "FOLLOWUP_SCAN #7: 9 candidates (3 blocking, 2 highly recommended, 2 deferred, 2 unanswered): "
+                    f"{path}"
                 ],
             )
             self.assertEqual(
@@ -513,15 +640,19 @@ class TestFollowupScan(unittest.TestCase):
         self.assertEqual(self.st["followup_scans"]["7"]["file"], str(path))
         text = path.read_text(encoding="utf-8")
         for want in (
+            "## Blocking (3)",
+            "## Highly recommended (2)",
+            "Our latest post's rows; earlier rounds' rows are in state/followups/tickets_7.md.",
+            "- **H1** post · reviewer me · `platform/a.py:30`",
             "## Deferred (2)",
             "## Unanswered (2)",
-            "## Ours (3)",
             f"ticket {TK}-1234",
             "resolved yes by dev",
             "`platform/a.py:12`",
             "> reply: Good catch.",
         ):
             self.assertIn(want, text)
+        self.assertNotIn("Not listed", text)  # every source on
 
     def test_a_scan_writes_only_in_the_scans_folder_the_configuration_names(self):
         a, b = Fake().patch()
@@ -569,12 +700,142 @@ class TestFollowupScan(unittest.TestCase):
         self.assertEqual(
             printed,
             [
-                f"FOLLOWUP_SCAN #7: 7 candidates (2 deferred, 2 unanswered, 3 ours): {out}"
+                "FOLLOWUP_SCAN #7: 9 candidates (3 blocking, 2 highly recommended, 2 deferred, 2 unanswered): "
+                f"{out}"
             ],
         )
         self.assertFalse(
             self.store.state_path.exists()
         )  # an untracked PR: ours read from GitHub, no state written
+
+
+class TestFollowupFiled(unittest.TestCase):
+    """`rk followup-filed KEY --pr N --source SOURCE` (followups.record): the ledger records the ticket once, kind
+    ticket, the found-issue tickets' kind too; a key recorded already, of either, is refused and nothing is added; so is
+    a key that is no JIRA key."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(pathlib.Path(tmp.name) / "state")
+
+    def rk(self, *args: str) -> tuple:
+        out = io.StringIO()
+        with mock.patch.object(rkmon, "load_config", lambda: CFG), mock.patch.object(
+            rkmon, "Store", lambda: self.store
+        ), contextlib.redirect_stdout(out):
+            code = rkmon.main(["followup-filed", *args])
+        return code, out.getvalue()
+
+    def test_a_ticket_is_recorded_once(self):
+        key = f"{TK}-51"
+        self.assertEqual(
+            self.rk(key, "--pr", "7", "--source", "highly_recommended"),
+            (
+                0,
+                f"{key}: follow-up ticket for #7 (highly_recommended) recorded in the ledger\n",
+            ),
+        )
+        (rec,) = self.store.ledger()
+        self.assertEqual(
+            {k: rec[k] for k in ("kind", "pr", "head", "ref", "note")},
+            {
+                "kind": "ticket",
+                "pr": 7,
+                "head": "highly_recommended",
+                "ref": key,
+                "note": "follow-up ticket: our Highly recommended follow-up items",
+            },
+        )
+        code, out = self.rk(key, "--pr", "8", "--source", "blocking")
+        self.assertEqual(code, 4)
+        self.assertEqual(
+            out,
+            f"REFUSED: {key} is in the ledger already, recorded {rec['ts']} for #7 (highly_recommended); "
+            "nothing recorded\n",
+        )
+        self.assertEqual(len(self.store.ledger()), 1)
+
+    def test_a_found_issue_ticket_s_key_is_refused_too(self):
+        key = f"{TK}-52"
+        self.store.ledger_add("ticket", 0, "0a1b2c3d", key, note="a found issue")
+        ok, why = followups.record(CFG, self.store, key, 7, "other_reviewers")
+        self.assertFalse(ok)
+        self.assertIn(f"{key} is in the ledger already", why)
+        self.assertEqual(len(self.store.ledger()), 1)
+
+    def test_what_is_no_jira_key_or_no_source_is_refused(self):
+        for key in ("51", f"{TK.lower()}-51", f"{TK}-", f"{TK}-51 "):
+            with self.subTest(key=key):
+                self.assertEqual(
+                    followups.record(CFG, self.store, key, 7, "blocking"),
+                    (
+                        False,
+                        f"{key} is not a JIRA key: the project's key in capitals, a dash, then the number",
+                    ),
+                )
+        self.assertEqual(
+            followups.record(CFG, self.store, f"{TK}-51", 7, "ours"),
+            (
+                False,
+                "ours is not a source: blocking, highly_recommended, other_reviewers",
+            ),
+        )
+        self.assertEqual(self.store.ledger(), [])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.rk(f"{TK}-51", "--pr", "7", "--source", "ours")  # argparse's choices
+
+    def test_a_source_switched_off_is_recorded_with_a_warning(self):
+        """A ticket filed from a source switched off is recorded all the same, and a warning line says the source is
+        off."""
+        key = f"{TK}-53"
+        with mock.patch.object(
+            rkmon, "load_config", lambda: sources_off("other_reviewers")
+        ), mock.patch.object(
+            rkmon, "Store", lambda: self.store
+        ), contextlib.redirect_stdout(
+            io.StringIO()
+        ) as out:
+            code = rkmon.main(
+                ["followup-filed", key, "--pr", "7", "--source", "other_reviewers"]
+            )
+        self.assertEqual(
+            (code, out.getvalue()),
+            (
+                0,
+                f"{key}: follow-up ticket for #7 (other_reviewers) recorded in the ledger\n"
+                "warning: the other_reviewers source is switched off "
+                "(features.ticket_creation.follow_up_tickets.other_reviewers is false), so no ticket from it was due; "
+                "recorded anyway\n",
+            ),
+        )
+        self.assertEqual([r["ref"] for r in self.store.ledger()], [key])
+        ok, said = followups.record(
+            sources_off("other_reviewers"), self.store, f"{TK}-54", 7, "blocking"
+        )
+        self.assertEqual(
+            (ok, said),
+            (
+                True,
+                f"{TK}-54: follow-up ticket for #7 (blocking) recorded in the ledger",
+            ),
+        )  # a source switched on: no warning
+
+    def test_once_holds_across_writers_and_a_torn_line(self):
+        """ledger_add_once: the record there is returned and nothing is appended; a torn last line is no record."""
+        first, added = self.store.ledger_add_once("ticket", 7, "blocking", f"{TK}-1")
+        self.assertTrue(added)
+        with self.store.ledger_path.open("a") as f:
+            f.write('{"kind": "ticket", "ref": "')
+        again, added = Store(self.store.dir).ledger_add_once(
+            "ticket", 8, "blocking", f"{TK}-1"
+        )
+        self.assertEqual((again, added), (first, False))
+        other, added = self.store.ledger_add_once("ticket", 8, "blocking", f"{TK}-2")
+        self.assertTrue(added)
+        self.assertEqual(
+            [r["ref"] for r in self.store.ledger()], [f"{TK}-1", f"{TK}-2"]
+        )
 
 
 class TestDeletedPost(unittest.TestCase):

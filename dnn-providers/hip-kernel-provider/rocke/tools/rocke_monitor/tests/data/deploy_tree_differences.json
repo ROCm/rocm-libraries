@@ -652,6 +652,52 @@
       },
       "why": "The automated reviewer name reaches the configuration at the file's value, blank in each file: line 1 of each review gives the container's name, \"Automated review by <name>: Model - <model>, effort: <effort>\". Set it to give another name, such as your team's.",
       "files": "schema/deploy_settings.schema.json, rkmon_lib/reviewer_name.py"
+    },
+    {
+      "comparisons": {
+        "defaults": {
+          "old": {
+            "features.ticket_creation.follow_up_sources": {}
+          },
+          "new": {
+            "features.ticket_creation.follow_up_sources.blocking": true,
+            "features.ticket_creation.follow_up_sources.highly_recommended": true,
+            "features.ticket_creation.follow_up_sources.other_reviewers": true
+          }
+        },
+        "full": {
+          "old": {
+            "features.ticket_creation.follow_up_sources": {}
+          },
+          "new": {
+            "features.ticket_creation.follow_up_sources.blocking": true,
+            "features.ticket_creation.follow_up_sources.highly_recommended": true,
+            "features.ticket_creation.follow_up_sources.other_reviewers": true
+          }
+        },
+        "minimal": {
+          "old": {
+            "features.ticket_creation.follow_up_sources": {}
+          },
+          "new": {
+            "features.ticket_creation.follow_up_sources.blocking": true,
+            "features.ticket_creation.follow_up_sources.highly_recommended": true,
+            "features.ticket_creation.follow_up_sources.other_reviewers": true
+          }
+        },
+        "prototype": {
+          "old": {
+            "features.ticket_creation.follow_up_sources": {}
+          },
+          "new": {
+            "features.ticket_creation.follow_up_sources.blocking": true,
+            "features.ticket_creation.follow_up_sources.highly_recommended": true,
+            "features.ticket_creation.follow_up_sources.other_reviewers": true
+          }
+        }
+      },
+      "why": "A file in layout 1 has no switch for each source of follow-up tickets, so each takes its default, on: follow-up tickets come from our Needed to merge items, our Highly recommended follow-up items and other reviewers' items, as they did in layout 1.",
+      "files": "schema/deploy_settings.schema.json, rkmon_lib/features.py"
     }
   ]
 }

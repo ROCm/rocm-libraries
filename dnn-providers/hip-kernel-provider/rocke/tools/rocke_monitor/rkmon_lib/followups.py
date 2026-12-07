@@ -6,7 +6,12 @@ comments too, when they defer work ("follow up") or got no response at all.
 MERGED_OVER_RED looks only at our own rows, and only when one is open. This reads all the feedback through gh.py (GETs
 only): every review thread, resolved or not, with all its comments (GraphQL), every review body, every issue comment,
 and the PR's commits. It writes candidates, never verdicts: the orchestrator judges each one and files by rules.md,
-Follow-up tickets. Three kinds:
+Follow-up tickets. Four kinds, each listed only while its source is switched on
+(features.ticket_creation.follow_up_tickets; SOURCE gives each kind's source):
+- blocking: our latest post's open 🔴/🟠 rows, its "Needed to merge" part: its findings and the prior items it still
+  calls OPEN, other reviewers' items it carries included (post.open_rows);
+- highly_recommended: our latest post's "Highly recommended follow-up" rows (post.follow_up_rows). A post lists only
+  its round's new items: earlier rounds' items are in state/followups/tickets_<N>.md, which the file points to;
 - deferred: a reply that defers: a later comment in a review thread (resolved or not), a PR owner's comment in the
   conversation, or a reviewer's approval, matching the `followup_scan.defer_patterns` regexes, case-insensitive
   ("follow up", "later", "next PR", "TODO", a ticket). A reviewer's own words (a thread's first comment, a comment, a
@@ -14,10 +19,13 @@ Follow-up tickets. Three kinds:
   recorded;
 - unanswered: a reviewer's request (`request_patterns`) with no later reply from the PR author and no later commit
   referencing it. A thread whose code a later commit changed (GitHub marks it outdated) or that its reviewer resolved
-  counts as answered; so does a commit message naming the comment or @-mentioning its reviewer;
-- ours: our latest post's open 🔴/🟠 rows, its findings and the prior items it still calls OPEN (post.open_rows).
+  counts as answered; so does a commit message naming the comment or @-mentioning its reviewer.
 Bots are skipped, but Copilot's review threads count (not its review bodies). Our automated posts are only read for
-ours. The tick scans each in-scope PR once, when it merges (`tick`); `rk followup-scan N` writes only its file.
+blocking and highly_recommended. The tick scans each in-scope PR once, when it merges (`tick`); `rk followup-scan N`
+writes only its file.
+
+`rk followup-filed KEY --pr N --source SOURCE` (record) puts each follow-up ticket the orchestrator files in the
+ledger, kind "ticket", the kind of the found-issue tickets too (tickets.py), and refuses a key already there.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ import re
 
 from . import (
     config,
+    features,
     gh,
     idle,
     paths,
@@ -53,7 +62,21 @@ NOT_DEFER = re.compile(
 MENTION = re.compile(r"@([\w-]+(?:/[\w-]+)?)")  # a login or a team (@acme/team)
 TRIES = 3  # a failed scan is retried by the next ticks: this many tries in all
 CUT = 300  # characters quoted per comment
-KINDS = ("deferred", "unanswered", "ours")
+KINDS = ("blocking", "highly_recommended", "deferred", "unanswered")
+# Each kind's source: the follow-up ticket source (features.FOLLOW_UP_SOURCES) whose switch lists it.
+SOURCE = {
+    "blocking": "blocking",
+    "highly_recommended": "highly_recommended",
+    "deferred": "other_reviewers",
+    "unanswered": "other_reviewers",
+}
+# Each kind's heading in the file; its first letter numbers the kind's items (B1, H1, D1, U1).
+TITLE = {
+    "blocking": "Blocking",
+    "highly_recommended": "Highly recommended",
+    "deferred": "Deferred",
+    "unanswered": "Unanswered",
+}
 
 _THREADS = """query($n: Int!, $after: String) { repository(owner: "%s", name: "%s") { pullRequest(number: $n) {
   title mergedAt author { login } mergedBy { login }
@@ -185,11 +208,22 @@ def _where(cfg: dict, t: dict) -> str:
     return f"{path}:{line}" if line else path
 
 
+def kinds_on(cfg: dict) -> tuple[str, ...]:
+    """The kinds whose source is switched on in CFG (features.follow_up_sources), in KINDS order."""
+    on = features.follow_up_sources(cfg)
+    return tuple(k for k in KINDS if SOURCE[k] in on)
+
+
 def candidates(
-    cfg: dict, data: dict, ours_rows: list[tuple[str, str, str]], ours_url: str | None
+    cfg: dict,
+    data: dict,
+    blocking_rows: list[tuple[str, str, str]],
+    ours_url: str | None,
+    recommended_rows: list[tuple[str, str, str]] = (),
 ):
-    """(candidates, read counts) for PR data from `read`; pure. Each candidate: kind, src, reviewer, by, url, quotes
-    [(label, text)], resolved / resolved_by / outdated (threads), tickets, where.
+    """(candidates, read counts) for PR data from `read`, of the kinds switched on (kinds_on); pure. BLOCKING_ROWS and
+    RECOMMENDED_ROWS are our latest post's (post.open_rows, post.follow_up_rows), at OURS_URL. Each candidate: kind,
+    src, reviewer, by, url, quotes [(label, text)], resolved / resolved_by / outdated (threads), tickets, where.
 
     The PR's owners, its author and its commits' authors, answer for it (a co-author may answer the threads "Fixed in
     <sha>"); their own comments are no requests."""
@@ -321,10 +355,13 @@ def candidates(
                     tickets=[],
                 )
             )
-    for k, where, text in ours_rows:
-        out.append(
+    for kind, rows in (
+        ("blocking", blocking_rows),
+        ("highly_recommended", recommended_rows),
+    ):
+        out += [
             {
-                "kind": "ours",
+                "kind": kind,
                 "src": "post",
                 "reviewer": me,
                 "by": None,
@@ -336,7 +373,10 @@ def candidates(
                 "quotes": [(k, _cut(text))],
                 "tickets": keys([text]),
             }
-        )
+            for k, where, text in rows
+        ]
+    on = kinds_on(cfg)
+    out = [c for c in out if c["kind"] in on]
     read_counts = {
         "threads": len(data["threads"]),
         "resolved": sum(bool(t["isResolved"]) for t in data["threads"]),
@@ -353,9 +393,17 @@ def _yes(v) -> str:
 
 
 def render(
-    data: dict, cands: list[dict], read_counts: dict, ts: str, project: str = ""
+    data: dict,
+    cands: list[dict],
+    read_counts: dict,
+    ts: str,
+    project: str = "",
+    kinds: tuple[str, ...] = KINDS,
 ) -> str:
+    """PR data's candidates file: a section for each of KINDS (the kinds switched on), and a line naming the sources
+    switched off."""
     n, r = data["n"], read_counts
+    off = [s for s in features.FOLLOW_UP_SOURCES if s not in {SOURCE[k] for k in kinds}]
     merged = (
         f"merged {data['merged_at']} by {data.get('merged_by') or '?'}"
         if data.get("merged_at")
@@ -369,16 +417,30 @@ def render(
         f"{r['reviews']} reviews, {r['commits']} commits; {r['bots']} bot items skipped (Copilot's threads kept).",
         f"Candidates, not verdicts: dedup each against {project or 'the JIRA project'} and the open develop "
         "issues, then judge it (rules.md, Follow-up tickets).",
-        "",
     ]
-    for kind in KINDS:
+    lines += (
+        [
+            "Not listed, as their source is switched off (features.ticket_creation.follow_up_tickets): "
+            + _words(off)
+            + "."
+        ]
+        if off
+        else []
+    )
+    lines += [""]
+    for kind in kinds:
         group = [c for c in cands if c["kind"] == kind]
-        lines += [f"## {kind.capitalize()} ({len(group)})", ""] + (
+        lines += [f"## {TITLE[kind]} ({len(group)})", ""] + (
             [] if group else ["none", ""]
         )
+        if kind == "highly_recommended":
+            lines += [
+                f"Our latest post's rows; earlier rounds' rows are in state/followups/tickets_{n}.md.",
+                "",
+            ]
         for i, c in enumerate(group, 1):
             head = [
-                f"- **{kind[0].upper()}{i}** {c['src']}",
+                f"- **{TITLE[kind][0]}{i}** {c['src']}",
                 f"reviewer {c['reviewer']}",
             ]
             head += (
@@ -411,13 +473,21 @@ def out_path(cfg: dict, n: int) -> pathlib.Path:
 def scan(
     cfg: dict, st: dict, n: int, out: pathlib.Path | None = None
 ) -> tuple[pathlib.Path, dict]:
-    """Read PR n's feedback and write its candidates file: (path, counts per kind). Writes nothing else."""
+    """Read PR n's feedback and write its candidates file: (path, counts per kind switched on, kinds_on). Writes nothing
+    else."""
     data = read(cfg, n)
     ours = ((st.get("prs") or {}).get(str(n)) or {}).get(
         "ours"
     ) or snapshot.our_latest_review(cfg, n)
-    rows = post.open_rows(post.our_post_body(cfg, ours), prior=True)
-    cands, read_counts = candidates(cfg, data, rows, (ours or {}).get("url"))
+    body = post.our_post_body(cfg, ours)
+    cands, read_counts = candidates(
+        cfg,
+        data,
+        post.open_rows(body, prior=True),
+        (ours or {}).get("url"),
+        post.follow_up_rows(body),
+    )
+    kinds = kinds_on(cfg)
     path = out or out_path(cfg, n)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -427,17 +497,28 @@ def scan(
             read_counts,
             now(),
             tickets.jira_project(cfg),
+            kinds,
         ),
         encoding="utf-8",
     )
-    return path, {k: sum(c["kind"] == k for c in cands) for k in KINDS}
+    return path, {k: sum(c["kind"] == k for c in cands) for k in kinds}
+
+
+def _words(sources) -> str:
+    """SOURCES (features.FOLLOW_UP_SOURCES) in words, as the scan's file and line name the ones switched off."""
+    return ", ".join(features.FOLLOW_UP_WORDS[s] for s in sources)
 
 
 def line(n: int, counts: dict, path) -> str:
-    return (
-        f"FOLLOWUP_SCAN #{n}: {sum(counts.values())} candidates ({counts['deferred']} deferred, "
-        f"{counts['unanswered']} unanswered, {counts['ours']} ours): {path}"
-    )
+    """The FOLLOWUP_SCAN line of PR n's scan: its count of each kind switched on (`scan`), then the sources switched
+    off: "FOLLOWUP_SCAN #7: 3 candidates (2 blocking, 1 highly recommended; off: other reviewers' items): FILE".
+    """
+    off = [
+        s for s in features.FOLLOW_UP_SOURCES if not any(SOURCE[k] == s for k in counts)
+    ]
+    each = ", ".join(f"{counts[k]} {TITLE[k].lower()}" for k in KINDS if k in counts)
+    said = "; ".join(x for x in (each, "off: " + _words(off) if off else "") if x)
+    return f"FOLLOWUP_SCAN #{n}: {sum(counts.values())} candidates ({said}): {path}"
 
 
 def tick(cfg: dict, st: dict, store, events: list[dict]) -> list[str]:
@@ -477,6 +558,41 @@ def tick(cfg: dict, st: dict, store, events: list[dict]) -> list[str]:
         done[k] = {"at": now(), "file": str(path), **counts}
         lines.append(line(int(k), counts, path))
     return lines
+
+
+def record(cfg: dict, store, key: str, n: int, source: str) -> tuple[bool, str]:
+    """`rk followup-filed KEY --pr N --source SOURCE`: record in the ledger the follow-up ticket KEY the orchestrator
+    filed for PR n from SOURCE (features.FOLLOW_UP_SOURCES): kind "ticket", pr n, head SOURCE, ref KEY. (True, what was
+    recorded, with a warning line when SOURCE is switched off in CFG), or (False, why not): KEY is no JIRA key
+    (tickets.KEY), SOURCE no source, or KEY is in the ledger already (a ticket record, found-issue tickets' too), which
+    is left as it is."""
+    if not tickets.KEY.fullmatch(key):
+        return False, (
+            f"{key} is not a JIRA key: the project's key in capitals, a dash, then the number"
+        )
+    if source not in features.FOLLOW_UP_SOURCES:
+        return False, (
+            f"{source} is not a source: {', '.join(features.FOLLOW_UP_SOURCES)}"
+        )
+    rec, added = store.ledger_add_once(
+        "ticket",
+        n,
+        source,
+        key,
+        note=f"follow-up ticket: {features.FOLLOW_UP_WORDS[source]}",
+    )
+    if not added:
+        return False, (
+            f"{key} is in the ledger already, recorded {rec.get('ts')} for #{rec.get('pr')} "
+            f"({rec.get('head')}); nothing recorded"
+        )
+    said = f"{key}: follow-up ticket for #{n} ({source}) recorded in the ledger"
+    if source not in features.follow_up_sources(cfg):
+        said += (
+            f"\nwarning: the {source} source is switched off (features.ticket_creation.follow_up_tickets.{source} "
+            "is false), so no ticket from it was due; recorded anyway"
+        )
+    return True, said
 
 
 @idle.timer("follow-up scan retries", again=True)

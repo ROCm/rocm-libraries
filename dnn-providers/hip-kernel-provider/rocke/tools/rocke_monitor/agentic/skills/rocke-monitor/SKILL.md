@@ -78,8 +78,9 @@ interruption, run `resume`.
   starts. The five features that send each run in prototype or live: review automation (`features.review_automation`),
   the merge queue (`features.merge_queue`), the team-chat alerts (`features.alerts`: develop break alerts and Needs-you
   alerts, each kind on its own clock), the team dashboard (`features.dashboards.team`) and ticket creation
-  (`features.ticket_creation`: follow-up tickets, `follow_up_tickets.enabled`, and tickets for other issues found along
-  the way, `found_issue_tickets.enabled`). In `prototype` a feature does all its work here and sends nothing: reviews
+  (`features.ticket_creation`: follow-up tickets, `follow_up_tickets.enabled`, from the sources switched on beside it,
+  and tickets for other issues found along the way, `found_issue_tickets.enabled`). In `prototype` a feature does all
+  its work here and sends nothing: reviews
   are saved as drafts, overlap owners are decided locally, the merge plan and the gates are shown, the auto-merge guard
   only alerts, and what it sends in live (a post, a notice, a hold, an issue, an auto-merge change, a team-chat message,
   the team dashboard's page, a ticket) is kept as an unsent item instead. `live` sends: review automation posts the
@@ -140,8 +141,12 @@ interruption, run `resume`.
   `<RK> atlassian --site <ATLASSIAN_SITE> --json jira ...`), never an MCP server. With an epic
   (`features.ticket_creation.epic_key`) a new ticket is created without its description, linked with
   `<RK> atlassian --site <ATLASSIAN_SITE> jira issue link-epic KEY --epic EPIC`, and only then given its description.
-  Follow-up tickets for merged PRs (`features.ticket_creation.follow_up_tickets.enabled`) are filed without asking. A
-  ticket for another problem found along the way (`features.ticket_creation.found_issue_tickets.enabled`) is never
+  Follow-up tickets (`features.ticket_creation.follow_up_tickets.enabled`) are filed without asking, only from the
+  sources switched on (`rules.md`, Follow-up tickets; `<RK> features` names any that are off): `blocking`, our Needed
+  to merge items; `highly_recommended`, our Highly recommended follow-up items; `other_reviewers`, other reviewers'
+  items. Record each one in the ledger right after filing it: `<RK> followup-filed KEY --pr N --source SOURCE` (in
+  prototype there is no key: nothing to record). A ticket for another problem found along the way
+  (`features.ticket_creation.found_issue_tickets.enabled`) is never
   yours to file: write the draft (a `---` block with `title:`, `type:`, `priority:`, `assignee:` and a one-line
   `summary:`, then the full description) and run `<RK> ticket-draft FILE`. It waits on the admin dashboard's
   "Tickets waiting for you" card, where <user_login>'s Approve files it (while ticket creation sends nothing, it is
@@ -301,16 +306,22 @@ the like) wake the loop once; the heartbeat repeats them.
 
        Then file the follow-up tickets for merged should-fix items: `rules.md`, Follow-up tickets.
    - **Follow-up tickets** (`features.ticket_creation.follow_up_tickets.enabled`):
-     `FOLLOWUP_SCAN #N: K candidates (D deferred, U unanswered, O ours): FILE`: PR N merged, and the tick scanned every
-     reviewer's feedback on it, once (`rk followup-scan`). Read the file. Its candidates are leads, not verdicts:
-     resolved threads that defer ("follow up", "next PR", "TODO", a ticket), reviewer requests nobody answered, and our
-     open 🔴/🟠 rows (the same ones MERGED_OVER_RED names, which keeps its own line). For each one:
+     `FOLLOWUP_SCAN #N: K candidates (B blocking, H highly recommended, D deferred, U unanswered): FILE`: PR N merged,
+     and the tick scanned every reviewer's feedback on it, once (`rk followup-scan`). A source switched off is not
+     counted or listed; the line names it after `off:`. Read the file. Its candidates are leads, not verdicts: our open
+     🔴/🟠 rows of the Needed to merge part (blocking: the same ones MERGED_OVER_RED names, which keeps its own line),
+     the Highly recommended follow-up rows of our last post (earlier rounds' are in
+     `<TOOLKIT_DIR>/state/followups/tickets_<N>.md`), resolved threads that defer ("follow up", "next PR", "TODO", a
+     ticket), and reviewer requests nobody answered (deferred and unanswered: the other_reviewers source). For each
+     one:
      - dedup it against <JIRA_PROJECT> (the atlassian CLI's search: `commands.md`, JIRA through the atlassian CLI) and
        the open develop issues (`rk breakages`). A deferral that names a ticket needs no new one once you have checked
        that the ticket exists;
      - judge it on develop, and file it by `rules.md`, Follow-up tickets: a breakage gets the develop issue; a
        non-trivial item gets a <JIRA_PROJECT> follow-up, crediting the reviewer and linking their comment; a nit, or an
-       item answered or fixed since, gets nothing.
+       item answered or fixed since, gets nothing;
+     - right after filing a follow-up, record it: `<RK> followup-filed KEY --pr N --source SOURCE` (`blocking` for a
+       B item, `highly_recommended` for an H item, `other_reviewers` for a D or U item).
 
      Tell <user_login> in one line per PR what you filed and what you dropped. A
      `(followup scan #N failed, try k of 3: …)` line needs nothing: the next tick retries it. After

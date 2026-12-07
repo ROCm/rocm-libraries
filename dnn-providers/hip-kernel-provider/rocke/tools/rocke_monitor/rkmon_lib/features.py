@@ -515,6 +515,30 @@ def _tickets(trigger: str):
     )
 
 
+# The sources of follow-up tickets, each switched on or off by
+# features.ticket_creation.follow_up_sources.<source>: our "Needed to merge" items, our "Highly recommended
+# follow-up" items, and other reviewers' items (promises to fix later, requests nobody answered).
+FOLLOW_UP_SOURCES = ("blocking", "highly_recommended", "other_reviewers")
+# Where their switches are, under features.
+_SOURCES_AT = ("ticket_creation", "follow_up_sources")
+
+# Each source in plain words, for messages.
+FOLLOW_UP_WORDS = {
+    "blocking": "our Needed to merge items",
+    "highly_recommended": "our Highly recommended follow-up items",
+    "other_reviewers": "other reviewers' items",
+}
+
+
+def follow_up_sources(cfg: dict) -> tuple[str, ...]:
+    """The follow-up ticket sources switched on in CFG (each on by default), in FOLLOW_UP_SOURCES order. It does not
+    look at whether follow-up tickets themselves are on (_tickets("review_follow_up")).
+    """
+    return tuple(
+        s for s in FOLLOW_UP_SOURCES if switch(cfg, ".".join((*_SOURCES_AT, s))) is True
+    )
+
+
 def _alert(kind: str):
     return lambda c: enabled(c, "alerts") and switch(c, f"alerts.{kind}") is True
 
@@ -782,8 +806,9 @@ CAPABILITIES = {
         Capability(
             "follow-up-tickets",
             "Follow-up tickets",
-            "When a PR merges with our significant review items still open, each gets a follow-up ticket for the PR's "
-            "author.",
+            "When a PR merges with review items still open, each gets a follow-up ticket for the PR's author, from "
+            "each source switched on: our Needed to merge items, our Highly recommended follow-up items, and other "
+            "reviewers' items.",
             "features.ticket_creation.project_key and the atlassian CLI (integrations.atlassian_cli.jira_url; in "
             "live, logged in)",
             _tickets("review_follow_up"),
@@ -1142,6 +1167,20 @@ def coherence(cfg: dict, file: str = "") -> list[tuple[str, str, object, bool]]:
                     admin_on,
                     ", or",
                     *off("features.ticket_creation.triggers.out_of_scope_issue"),
+                ),
+                True,
+            )
+        )
+    if follow and not follow_up_sources(cfg):
+        out.append(
+            (
+                "FAIL",
+                f"{deploy_tree.name('features.ticket_creation.triggers.review_follow_up')} is true but "
+                f"{', '.join(FOLLOW_UP_SOURCES[:-1])} and {FOLLOW_UP_SOURCES[-1]} are all false: no follow-up "
+                "ticket would be filed",
+                either(
+                    *off("features.ticket_creation.triggers.review_follow_up"),
+                    "instead, or turn one of them on",
                 ),
                 True,
             )
@@ -1526,9 +1565,19 @@ def feature_lines(cfg: dict) -> list[str]:
             for t in ("review_follow_up", "out_of_scope_issue")
             if switch(cfg, f"ticket_creation.triggers.{t}") is True
         ]
+        sources_off = (
+            [s for s in FOLLOW_UP_SOURCES if s not in follow_up_sources(cfg)]
+            if "review_follow_up" in on_
+            else []
+        )
         out.append(
             f"- `features.ticket_creation`: on, {mode(cfg, 'ticket_creation')}, triggers "
             f"{', '.join(on_) or 'none'}"
+            + (
+                f"; follow-up sources off: {', '.join(sources_off)}"
+                if sources_off
+                else ""
+            )
         )
     else:
         out.append("- `features.ticket_creation`: off")

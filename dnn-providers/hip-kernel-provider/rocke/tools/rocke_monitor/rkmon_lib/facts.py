@@ -25,7 +25,7 @@ import json
 import pathlib
 import re
 
-from . import abi, breakage, gh, guard, reviewer_name, snapshot
+from . import abi, breakage, daylog, gh, guard, reviewer_name, snapshot
 from . import config
 from .plan import last_review
 from .snapshot import worker_meta_head
@@ -177,8 +177,9 @@ def _account(cfg: dict, st: dict, store, n: int, ctx: dict) -> list[str]:
 
 
 _FINDING = re.compile(r"\| ([NQ]\d+[a-z]?) \| (\S+) \| .*?\*\*(.+?)\*\*")
-# A "Highly recommended follow-up (not blocking)" row: | F<k> | 🟠/🟡 | file:line | **item** ... |
-_FOLLOWUP = re.compile(r"^\| (F\d+) \| (🟠|🟡) \| [^|]*\| (?:\*\*)?([^|*<]+)")
+# A "Highly recommended follow-up (not blocking)" row's item (daylog.FOLLOW_UP's last cell): its text up to the first
+# bold end, line break or bar.
+_ITEM = re.compile(r"(?:\*\*)?([^|*<]+)")
 _FLAGGED = re.compile(r"\| ([^|]+?) \| ((?:🔴|🟠|🟡)[^|<]*)")
 
 
@@ -203,8 +204,8 @@ def _last_findings(cfg: dict, st: dict, store, n: int, ctx: dict) -> list[str]:
             lines.append(line)
         elif m := _FINDING.match(line):
             lines.append(f"{m[1]} {m[2]} {m[3]}")
-        elif m := _FOLLOWUP.match(line):
-            lines.append(f"{m[1]} {m[2]} follow-up (not blocking): {m[3]}")
+        elif (m := daylog.FOLLOW_UP.match(line)) and (item := _ITEM.match(m[4])):
+            lines.append(f"{m[1]} {m[2]} follow-up (not blocking): {item[1]}")
         elif (m := _FLAGGED.match(line)) and m[1] not in ("#", "Prior item"):
             lines.append(f"{m[1]}: {m[2].strip()}")
     return lines

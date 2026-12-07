@@ -705,6 +705,54 @@ class TestCoherence(unittest.TestCase):
             any("teams_channel" in p for p in features.problems(settings_only))
         )
 
+    def test_follow_up_tickets_with_every_source_off_are_refused(self):
+        """Follow-up tickets on with blocking, highly_recommended and other_reviewers all false would file nothing:
+        a configuration problem, whose fix turns follow-up tickets off instead. Each source is on by default, and one
+        on is enough; the feature lines name the sources that are off."""
+        top = {"jira": {"project": "P"}, "atlassian": {"site": "s"}}
+        self.assertEqual(
+            features.follow_up_sources(base_cfg(pathlib.Path("/w"))),
+            ("blocking", "highly_recommended", "other_reviewers"),
+        )
+        off = {s: False for s in features.FOLLOW_UP_SOURCES}
+        tickets = dict(LIVE["ticket_creation"], follow_up_sources=off)
+        cfg = base_cfg(pathlib.Path("/w"), {"ticket_creation": tickets}, **top)
+        refused = [
+            (what, str(fix))
+            for status, what, fix, structural in features.coherence(cfg)
+            if status == "FAIL" and structural and "all false" in what
+        ]
+        self.assertEqual(
+            refused,
+            [
+                (
+                    "features.ticket_creation.follow_up_tickets.enabled is true but blocking, highly_recommended and "
+                    "other_reviewers are all false: no follow-up ticket would be filed",
+                    "set features.ticket_creation.follow_up_tickets.enabled in your deploy settings file to false "
+                    "instead, or turn one of them on",
+                )
+            ],
+        )
+        self.assertIn(refused[0][0], features.problems(cfg))
+        one_on = dict(tickets, follow_up_sources=dict(off, other_reviewers=True))
+        cfg = base_cfg(pathlib.Path("/w"), {"ticket_creation": one_on}, **top)
+        self.assertFalse(any("all false" in p for p in features.problems(cfg)))
+        self.assertEqual(features.follow_up_sources(cfg), ("other_reviewers",))
+        self.assertIn(
+            "- `features.ticket_creation`: on, live, triggers review_follow_up, out_of_scope_issue; follow-up "
+            "sources off: blocking, highly_recommended",
+            features.feature_lines(cfg),
+        )
+        no_follow = dict(
+            tickets, triggers=dict(tickets["triggers"], review_follow_up=False)
+        )
+        cfg = base_cfg(pathlib.Path("/w"), {"ticket_creation": no_follow}, **top)
+        self.assertFalse(any("all false" in p for p in features.problems(cfg)))
+        self.assertIn(
+            "- `features.ticket_creation`: on, live, triggers out_of_scope_issue",
+            features.feature_lines(cfg),
+        )
+
     def test_a_blank_message_label_fails_nothing(self):
         """The message label only labels each message, and the webhook decides the channel: alerts on with a
         blank label meet no rule, lack their webhook alone, and say the label is none.

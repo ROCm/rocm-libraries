@@ -218,8 +218,9 @@ lists items beyond its threads: each is a Copilot prior item. Rules for the stat
 - Our follow-ups are listed once, as F rows in the round that finds them. The author may fix them before the merge;
   otherwise each is tracked with a <JIRA_PROJECT> ticket. Later rounds never re-raise them: they sit in one compact
   Follow-ups row (Output Format), each with its state from `tickets_<N>.md` and the threads (<JIRA_PROJECT> key once
-  filed, FIXED `sha`, DEFERRED, or awaiting the author). Write one `followup:` line per F item still awaiting a ticket
-  in block 2, with the author's answer, so the coordinator files the tickets.
+  filed, FIXED `sha`, DEFERRED, `no ticket (highly_recommended off)`, or awaiting the author). Write one `followup:`
+  line per F item still awaiting a ticket in block 2, with the author's answer, so the coordinator files the tickets.
+  With the highly_recommended source off no item awaits a ticket, so there are no `followup:` lines.
 - Approvals: "🟢 APPROVED `sha`"; at an older head add "<br>• older head; still counts on develop" (never "Stale":
   develop does not dismiss older approvals). Never ask for re-approval, except after a hold.
   Name what an older approval does not cover when another PR's code or a feature half came in after it (L-218).
@@ -527,7 +528,7 @@ dropped: <draft item> — <the reason>
 downgraded: <the claim> ran→read — <the reason>
 added: <the item> — <the evidence>
 fixcheck: N2 ran|read — <how the fix line was checked: compiled and linted, run as CI's image runs it, every clause named> (L-158)
-followup: F3 <gist, ≤8 words> — agreed|no answer|declined "<their reason>"|fixed `<short sha>`   (one per F item still awaiting a ticket: What to Check §3)
+followup: F3 <gist, ≤8 words> — agreed|no answer|declined "<their reason>"|fixed `<short sha>`   (one per F item still awaiting a ticket: What to Check §3; none while the highly_recommended source is off)
 <tag> G3 match|new N1 · <tag> G4 false|dropped <the reason>   (one line per judgement, per draft: What to Check §0)
 <tag> missed N2 🟠 · <tag> prior <row key> right|wrong · <tag> none (no draft, or the shadow not done)
 unverified, needs a check: <what to run>

@@ -47,8 +47,10 @@ import re
 import secrets
 import shutil
 
-from . import config, control, deploy_tree, derived, ticket_fields
+from . import config, control, deploy_tree, derived, ticket_fields, writer
 from .store import minutes_since, now
+
+KEY = re.compile(writer.JIRA_KEY)  # a JIRA issue key
 
 BOOK = "tickets"
 ID = re.compile(r"[0-9a-f]{8}")
@@ -944,7 +946,7 @@ def file_ticket(cfg: dict, item: dict, by: str, run=None) -> tuple[str, str]:
         (
             str(o["key"])
             for o in _json_objects(text)
-            if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", str(o.get("key")))
+            if KEY.fullmatch(str(o.get("key")))
         ),
         "",
     )
@@ -1017,9 +1019,7 @@ def find_ticket(cfg: dict, title: str, since: str, run=None) -> str:
     want = (title or "").strip()
     for r in rows:
         summary = r.get("summary") or (r.get("fields") or {}).get("summary") or ""
-        if str(summary).strip() == want and re.fullmatch(
-            r"[A-Z][A-Z0-9_]*-\d+", str(r.get("key"))
-        ):
+        if str(summary).strip() == want and KEY.fullmatch(str(r.get("key"))):
             return str(r["key"])
     return ""
 
