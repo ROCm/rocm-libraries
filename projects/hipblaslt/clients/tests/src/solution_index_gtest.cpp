@@ -153,10 +153,10 @@ namespace
 
         // An indexed table still lists records that cannot be decoded.
         // Include those indices so their cases fail when resolving the record.
-        std::set<int> indices;
-        auto const    add = [&](int index) {
+        std::vector<int> indices;
+        auto const       add = [&](int index) {
             if(index >= *begin && index < *end)
-                indices.insert(index);
+                indices.push_back(index);
         };
         auto const addIndexed = [&](auto const& cache) {
             for(int index : cache->indices())
@@ -170,7 +170,9 @@ namespace
             addIndexed(entry.second);
         if(indices.empty())
             return "the library has no index in " + std::string(range);
-        return std::vector<int>(indices.begin(), indices.end());
+        std::sort(indices.begin(), indices.end());
+        indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+        return indices;
     }
 
     // M * N * K summed over every batch and grouped member.
