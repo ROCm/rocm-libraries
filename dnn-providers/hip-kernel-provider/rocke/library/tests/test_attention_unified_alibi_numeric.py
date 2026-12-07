@@ -12,21 +12,28 @@ are built in (hipDNN's per-head formula) or read from a caller tensor.
 import math
 from dataclasses import replace
 
+import kernels.common.attention_unified as au
 import pytest
-
-torch = pytest.importorskip("torch")
-
-import kernels.common.attention_unified as au  # noqa: E402
-from dispatch.attention.common import AttentionTuningSpec  # noqa: E402
-from kernels.common._attention_alibi import ALIBI_MODES  # noqa: E402
-from kernels.common.attention_unified import (  # noqa: E402
+from dispatch.attention.common import AttentionTuningSpec
+from dispatch.attention.gfx942_unified import GFX942_TUNING_VARIANTS
+from dispatch.attention.unified_rules import canonicalize_tuning_spec
+from kernels.common._attention_alibi import ALIBI_MODES
+from kernels.common.attention_unified import (
     UnifiedAttentionProblem,
     run_unified_attention_torch,
 )
-from rocke.numeric.sdpa_reference import alibi_slopes  # noqa: E402
+from rocke.numeric.sdpa_reference import alibi_slopes
 
-from _gpu_gate import gpu_arch, requires_gpu  # noqa: E402
-from _unified_paged_reference import paged_inputs, paged_reference  # noqa: E402
+from _gpu_gate import gpu_arch, requires_gpu
+
+# No module-level skip: a file that collects nothing makes pytest exit 5, a CTest
+# failure; without torch ``requires_gpu`` skips each case instead.
+try:
+    import torch
+except ImportError:
+    torch = None
+if torch is not None:
+    from _unified_paged_reference import paged_inputs, paged_reference
 
 
 _ARCH = gpu_arch()
@@ -86,6 +93,7 @@ def _run_case(
     off_kernel=False,
     softcap=0.0,
     skip_default_mode=False,
+    tuned_4warp=False,
     seed=0,
 ):
     """``family``: a 2D spec flag the dispatched kernel must set (or
@@ -93,7 +101,8 @@ def _run_case(
     it names; ``alibi_mode`` forces that arm on it. ``off_kernel``: run ALiBi on the kernel the problem
     without ALiBi dispatches to (a path dispatch keeps ALiBi off).
     ``skip_default_mode``: skip when ``alibi_mode`` is the family's default,
-    which the default-mode test already runs."""
+    which the default-mode test already runs. ``tuned_4warp``: run the spec a
+    tuned or pinned selection of the gfx942 4-warp GQA variant builds."""
     g, tdt, q, kc, vc, bt, cu, seqused, slopes, problem = _inputs(
         q_lens, kv_lens, hq, hkv, d, bs, dtype, external, seed
     )
@@ -107,7 +116,15 @@ def _run_case(
     )
     sink_t = torch.randn(hq, device="cuda", dtype=tdt, generator=g) if sinks else None
     tuning_spec = None
-    if family is not None or alibi_mode != "auto" or off_kernel:
+    if tuned_4warp:
+        (variant,) = [
+            v for v in GFX942_TUNING_VARIANTS if v.builder_kind == "gfx942_4warp_gqa"
+        ]
+        tuning_spec, why = canonicalize_tuning_spec(problem, variant, {})
+        assert tuning_spec is not None, why
+        assert tuning_spec.builder_kind == "gfx942_4warp_gqa"
+        assert tuning_spec.kernel_spec.use_alibi
+    elif family is not None or alibi_mode != "auto" or off_kernel:
         assert au.select_auto_path(problem, _ARCH) == "2d"
         if off_kernel:
             spec = replace(
@@ -397,6 +414,16 @@ def test_gfx942_register_p(mode):
         family="use_register_pv",
         alibi_mode=mode,
     )
+
+
+@pytest.mark.parametrize("external", [False, True], ids=["builtin", "external"])
+def test_gfx942_4warp_tuning_variant(external):
+    # The family cases reach the 4-warp body through auto dispatch; a tuned or
+    # pinned selection reaches it through this variant, whose capability admits
+    # ALiBi.
+    _gfx942_only()
+    kw, _ = _GFX942_FAMILIES["4-warp d256"]
+    _run_case(backend="tiled", tuned_4warp=True, external=external, **kw)
 
 
 def test_sinks_on_the_top_left_diagonal_split_kv():

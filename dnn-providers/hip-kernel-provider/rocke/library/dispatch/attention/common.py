@@ -18,9 +18,8 @@ decision is a PURE function of the problem
 on the C++ side. Backend coverage is gated by
 :func:`attention_unified.supports_native_unified_attention` (head_size /
 block_size / dtype / feature gate -- also pure); for a problem with a
-tiled-only feature (additive bias, the LSE output),
-:func:`_unified_path_coverage` runs that scalar gate with the feature stripped
-and then lets the path's own tiled gate judge the feature.
+tiled-only feature, :func:`_unified_path_coverage` runs that scalar gate with
+the feature stripped and then lets the path's own tiled gate judge the feature.
 
 The structural identity used for selection parity is therefore::
 

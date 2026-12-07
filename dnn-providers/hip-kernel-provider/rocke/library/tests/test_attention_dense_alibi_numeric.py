@@ -18,7 +18,12 @@ from rocke.numeric.sdpa_reference import alibi_bias, alibi_slopes, sdpa_referenc
 
 from _gpu_gate import gpu_arch, requires_gpu
 
-torch = pytest.importorskip("torch", reason="ROCm torch required")
+# No module-level skip: a file that collects nothing makes pytest exit 5, a CTest
+# failure; without torch ``requires_gpu`` skips each case instead.
+try:
+    import torch
+except ImportError:
+    torch = None
 
 
 _ARCH = gpu_arch()
