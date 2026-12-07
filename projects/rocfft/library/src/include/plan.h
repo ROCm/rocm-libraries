@@ -176,6 +176,36 @@ struct rocfft_field_t
     rocfft_field_t reinterpret_as(rocfft_array_type new_array_type) const;
 
     /**
+     * @brief Extracts the field describing the same data as a set of lower-dimensional
+     * transforms over the selected length axes, all other length axes becoming batch
+     * axes (see `data_set_t::get_data_set_for_len_axes`). Bricks keep their
+     * locations and precision, and their array type unless @p len_dims selects fewer
+     * axes than this field has: Hermitian bricks then get the complex counterpart.
+     *
+     * @param[in] len_dims indices of the length axes to be kept as length axes.
+     *
+     * @throw std::invalid_argument if @p len_dims is empty or has out-of-bounds indices.
+     */
+    rocfft_field_t get_field_for_lengths(const std::set<size_t>& len_dims) const;
+
+    /**
+     * @return This field if none of its bricks is embedded (see
+     * `data_set_t::is_embedded`). Otherwise, the field made of the bricks'
+     * embedding layouts (same locations), with the complex counterpart of a Hermitian
+     * array type (complex-conjugate symmetry relationships no longer hold upon
+     * re-interpretation into a higher-dimensional data set, see
+     * `data_set_t::get_embedding_data_set`).
+     */
+    rocfft_field_t get_embedding_field() const;
+
+    /**
+     * @return `true` iff both fields have identical bricks once hermitian bricks are
+     * relabeled as complex bricks of the same format (interleaved or planar), i.e., this
+     * tolerates hermitian/complex relabelings of the same data.
+     */
+    bool is_same_up_to_hermitian_relabel(const rocfft_field_t& other) const;
+
+    /**
      * @brief Returns the corresponding input or output field for an
      * embarrassingly-parallel Fourier transform. All length axes must be
      * undistributed. Complex fields retain their array type; real and Hermitian
@@ -777,8 +807,6 @@ private:
     {
         field_view_t(const rocfft_field_t&         field_,
                      const std::vector<BufferPtr>& buffers_,
-                     rocfft_array_type             array_type_,
-                     rocfft_precision              precision_,
                      const std::string&            group_name_ = "");
 
         field_view_t get_view_for_lengths(const std::set<size_t>& len_dims) const;
@@ -786,26 +814,11 @@ private:
 
         inline bool operator==(const field_view_t& other) const
         {
-            // Ignore group names. Hermitian and complex views of the same storage
-            // format compare equal if their buffers, precision and brick layouts match.
-            if(precision != other.precision || buffers != other.buffers
-               || (array_type != other.array_type
-                   && !(array_type_is_complex(array_type) && array_type_is_complex(other.array_type)
-                        && array_type_is_planar(array_type)
-                               == array_type_is_planar(other.array_type))))
-                return false;
-            if(field.empty() || other.field.empty())
-                return field.empty() && other.field.empty();
-
-            const auto type       = field.get_array_type();
-            const auto other_type = other.field.get_array_type();
-            if(type == other_type)
-                return field == other.field;
-
-            return array_type_is_complex(type) && array_type_is_complex(other_type)
-                   && array_type_is_planar(type) == array_type_is_planar(other_type)
-                   && field.get_precision() == other.field.get_precision()
-                   && field.reinterpret_as(other_type) == other.field;
+            // group_name is irrelevant for logical comparisons of field views
+            // Do not use a strict equality of the fields' array types as that would prevent
+            // simple re-interpretation of `rocfft_array_type_hermitian_interleaved` into
+            // `rocfft_array_type_complex_interleaved` and vice-versa.
+            return field.is_same_up_to_hermitian_relabel(other.field) && buffers == other.buffers;
         }
         inline bool operator!=(const field_view_t& other) const
         {
@@ -814,8 +827,6 @@ private:
 
         const rocfft_field_t         field;
         const std::vector<BufferPtr> buffers;
-        const rocfft_array_type      array_type;
-        const rocfft_precision       precision;
         const std::string            group_name;
     };
 
