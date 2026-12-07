@@ -261,6 +261,7 @@ This table is normative.
 | By-id calls work | The five by-id calls complete the engine with no operation filter and then forward (§ 9). |
 | Plan restore needs no provider engine | hipDNN core routes the restore to the owning plugin by engine id; inside the provider, restore never consults the engine manager and completes nothing (§ 9). |
 | Concurrent handles are safe | Completion runs once per engine behind a library-wide once-latch (shared by every `Container` of one library load); each proxy builds its engine object behind its own once-latch; the registry is immutable after construction; completed state is immutable and shared (§ 8). |
+| Completion keeps the support-query contract | Completion is host work only: no device or pinned host memory, no code-object load, no synchronization (§ 5.3). Code objects load at plan build or deserialization, as with the eager load. |
 | Engine order equals an eager manager's | The provider builds its engine manager in definition order at `Container` construction and never mutates it, so the order equals that of an eager manager holding the same advertised engines in the same insertion order. The order can differ from an eager load of the same tree when a declining engine is present (§ 7). |
 | One engine slot per engine | A provider-local proxy engine occupies the slot from construction (§ 8.1). The SDK's `EngineManager` and the provider's `ApplicabilityManager` do not change. |
 | `HIPDNN_PLUGIN_UNLOAD_EAGER` is safe | Lazy state lives in explicit objects owned by the plugin library and is rebuilt on reload (§ 8.4). |
@@ -463,6 +464,7 @@ Reusing the RFC 0020 § 16 tiers, this RFC adds:
 - **Gate and parity.** One case per applicability path (staged, guarded sequential, base fast): a graph no ingestor engine tags completes no ingestor engine; a convolution graph completes only engines tagged for convolution; untagged engines complete on the first query; the admitted ids are the same on the three paths. The in-process order differential of § 7.
 - **By-id and restore.** The five by-id calls complete an engine with no operation filter; a declined engine returns the statuses of § 6.5; plan restore completes nothing.
 - **Concurrency and lifetime.** Many threads racing the first completion and the first index build run each once; many threads racing the first use of one proxy build one engine object; two `Container`s share one completed state; a complete, unload and reload cycle re-completes and retries a decline.
+- **Host-only completion.** Completing engines in the gate, decline and concurrency cases loads no code object, allocates no device or pinned host memory and does not synchronize, checked with a counter on those HIP calls or with no device visible (§ 5.3).
 - **Census.** Every UED the build packs carries `operations` and every opcode is in the vocabulary; no engine id or name changes.
 
 ## 17. Compatibility and risks
