@@ -3059,14 +3059,21 @@ static double tile_latency_impl(const problem_t&      problem,
   // Edge / spatial waste penalty.  utilization is the ratio
   // of useful problem volume to launched volume; the kernel still pays for
   // the launched volume, so per-iter latency scales by 1/utilization.
+  // On gfx115x the per-iteration costs already are those of the whole launched tile (every MI and
+  // dequantize instruction of MT_M x MT_N x MT_K), and tiles and K-iterations are counted whole,
+  // so the edge waste is paid once already.  Measured with DebugDisableInstrMask on the
+  // gfx1151/gfx1150 W4A16 Stream-K kernels (2200 MHz): on N <= 128 problems the model gave
+  // 2.4-20x their compute-only time with the penalty and 1.8-2.5x without it, near the 1.3-2.1x of
+  // N > 128 problems.
+  const bool edge_paid_by_tile = is_gfx115X(hardware);
   const double utilization = calculate_work_utilization(problem, config);
-  // gfx1250 charges no edge-waste penalty.
+  // gfx1250 charges no edge-waste penalty, gfx115x pays it in the tile (above).
   const double effective_tile_penalty =
-      (!hardware.is_cdna5() && utilization > 1e-9) ? (1.0 / utilization) : 1.0;
+      (!hardware.is_cdna5() && !edge_paid_by_tile && utilization > 1e-9) ? (1.0 / utilization) : 1.0;
   // The compute terms' penalty leaves out sub-MFMA waste, which L_compute already pays.
   const double compute_utilization = calculate_compute_utilization(problem, config);
   const double compute_tile_penalty =
-      (!hardware.is_cdna5() && compute_utilization > 1e-9) ? (1.0 / compute_utilization) : 1.0;
+      (!hardware.is_cdna5() && !edge_paid_by_tile && compute_utilization > 1e-9) ? (1.0 / compute_utilization) : 1.0;
 
   // ---------------------------------------------------------------------------
   // 1. Prologue (PGR first-load stall)
@@ -3252,7 +3259,8 @@ static double tile_latency_impl(const problem_t&      problem,
   // M-edge waste: when the whole M fits one tile (grid_M == 1, M <= MT_M), an
   // oversized MT_M computes rows it doesn't use with nothing to amortize against,
   // and ETP under-charges this single-tile case.  Restricted to grid_M == 1 (for
-  // grid_M >= 2 ETP already covers the partial tile).  Zero when MT_M divides M.
+  // grid_M >= 2 ETP already covers the partial tile).  Zero when MT_M divides M, and on gfx115x
+  // (edge_paid_by_tile).
   //
   // GEMV in M (M == 1) with a deep enough K-loop: the m_edge waste is unavoidable
   // (every candidate uses MT_M >= MI_M > 1) and identical across tiles, so applying
@@ -3262,7 +3270,7 @@ static double tile_latency_impl(const problem_t&      problem,
   const double M_problem = static_cast<double>(problem.size.m);
   const bool submi_gemv =
       (problem.size.m == 1 && problem.size.k >= heuristic_defaults_t::SUBMI_GEMV_K_MIN);
-  const double m_edge_ratio = (!submi_gemv && M_problem > 0.0 && M_problem <= m_dd)
+  const double m_edge_ratio = (!edge_paid_by_tile && !submi_gemv && M_problem > 0.0 && M_problem <= m_dd)
       ? (m_dd - M_problem) / M_problem : 0.0;
 
   const double L_du_waste =

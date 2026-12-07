@@ -229,10 +229,33 @@ TEST_CASE("GEMM: gfx1151 W4A16 tiles keep the memory model they were fitted with
   const auto w4 = latencies(origami::data_type_t::Int4, 2);
   CAPTURE(w4.first, w4.second, latencies(origami::data_type_t::Int4, 1).second);
   REQUIRE(w4.first < origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
-  // PGR 1 adds loads and compute for W4A16, overlaps them (as PGR 2) otherwise.
-  REQUIRE(latencies(origami::data_type_t::Int4, 1).second > w4.second * 1.01);
+  // PGR 1 adds loads and compute for W4A16 (+12%), overlaps them (as PGR 2) otherwise; PGR 2 differs
+  // only by the one drain iteration it charges compute alone (2%: this bf16 tile is memory bound).
+  REQUIRE(latencies(origami::data_type_t::Int4, 1).second > w4.second * 1.05);
   REQUIRE(latencies(origami::data_type_t::BFloat16, 1).second ==
-          Approx(latencies(origami::data_type_t::BFloat16, 2).second));
+          Approx(latencies(origami::data_type_t::BFloat16, 2).second).epsilon(0.03));
+}
+
+TEST_CASE("GEMM: gfx115x tiles narrower than their macro tile cost the whole tile once", "[gemm][gfx1151]") {
+  // A launched tile issues every MI of MT_M x MT_N whatever part of it holds the problem, and
+  // compute_tile_latency already charges them: on gfx115x the edge waste is not charged again.
+  auto tile = [](const origami::hardware_t& hardware, size_t m, size_t n) {
+    auto problem   = make_problem(m, n, 4096);
+    problem.a_dtype = problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype =
+        origami::data_type_t::BFloat16;
+    const auto config = make_config(64, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
+    origami::gemm::context_t ctx(problem, hardware, config);
+    return origami::gemm::compute_tile_latency(problem, hardware, config, ctx);
+  };
+  const auto gfx1151 = make_w4a16_gfx1151_hardware();
+  // N = 8 of MT_N = 128, and M = 32 of MT_M = 64 (one tile in M): no dearer than the full tile.
+  CHECK(tile(gfx1151, 4096, 8) <= tile(gfx1151, 4096, 128));
+  CHECK(tile(gfx1151, 32, 128) <= tile(gfx1151, 64, 128));
+  // Elsewhere (the same device constants as another RDNA part) the narrow tile still pays the
+  // launched over useful volume (8x, sub-MI waste aside).
+  auto gfx1100 = gfx1151;
+  gfx1100.arch = origami::hardware_t::architecture_t::gfx1100;
+  CHECK(tile(gfx1100, 4096, 8) > 4.0 * tile(gfx1100, 4096, 128));
 }
 
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
