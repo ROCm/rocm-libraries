@@ -137,34 +137,7 @@ class GirFrameDumpPass final : public Pass {
                 << "\n";
         }
 
-        // Walk from every block that has an anchor, through blocks that have none, to the next
-        // anchor. Staying in one anchor without a back edge is a continuation of the same GIR
-        // block, unless the block entered realizes the anchor action itself: then the GIR block
-        // starts over, which is a second physical copy of it.
-        std::set<std::tuple<uint64_t, uint64_t, bool>> transitions;
-        for (BasicBlock& block : function) {
-            const auto owner = frames.girBlockOf.find(&block);
-            if (owner == frames.girBlockOf.end()) continue;
-            std::vector<std::pair<BasicBlock*, bool>> work;
-            for (BasicBlock* successor : block.getSuccessors())
-                work.emplace_back(successor, frames.isBackEdge(&block, successor));
-            std::set<std::pair<const BasicBlock*, bool>> seen;
-            while (!work.empty()) {
-                const auto [here, crossed] = work.back();
-                work.pop_back();
-                if (!seen.insert({here, crossed}).second) continue;
-                const auto target = frames.girBlockOf.find(here);
-                if (target == frames.girBlockOf.end()) {
-                    for (BasicBlock* successor : here->getSuccessors())
-                        work.emplace_back(successor, crossed || frames.isBackEdge(here, successor));
-                    continue;
-                }
-                if (target->second != owner->second || crossed ||
-                    perBlock[here].realizes(target->second))
-                    transitions.insert({owner->second, target->second, crossed});
-            }
-        }
-        for (const auto& [source, destination, crossed] : transitions)
+        for (const auto& [source, destination, crossed] : girAnchorTransitions(function, frames))
             out << "transition src=" << external(source) << " dst=" << external(destination)
                 << " back=" << (crossed ? 1 : 0) << "\n";
 
@@ -205,6 +178,10 @@ class GirFrameDumpPass final : public Pass {
             out << "requires dst=" << external(need.destinationAction)
                 << " src=" << external(need.sourceAction) << " gen=" << need.genId << " values="
                 << joined(need.values, [](int value) { return std::to_string(value); }) << "\n";
+        for (const GirFrameEdgeSpec& edge : contract.cfgEdges)
+            out << "edge src=" << external(edge.sourceAction)
+                << " dst=" << external(edge.destinationAction) << " back=" << (edge.back ? 1 : 0)
+                << "\n";
         out << "contract-end\n";
     }
 

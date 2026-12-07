@@ -13,7 +13,8 @@ rotation and control-flow facts while instruction modifiers supply the accesses.
 
 | Component | File |
 | --- | --- |
-| `GirFrameContractImportPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
+| `GirFrameContractImportPass`, `GirFrameContractDropPass` | `src/transforms/asm/GirFrameContractImportPass.cpp` |
+| `GirFrameEdgeCheckPass` | `src/transforms/asm/GirFrameEdgeCheckPass.cpp` |
 | `GirFrameAnalysis` | `src/analysis/asm/GirFrameAnalysis.cpp` |
 | `GirFrameHazardAnalysis` | same file, `GirFrameHazardAnalysis::run` |
 | Split-fence window constraints | same file, `buildGirFenceWindowConstraints` |
@@ -33,7 +34,10 @@ STINKYTOFU_EXPORT std::unique_ptr<Pass> createGirFencePlacementPass();
 
 ```mermaid
 flowchart TD
-  imp["GirFrameContractImportPass"] --> region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
+  imp["GirFrameContractImportPass"] --> dump["GirFrameDumpPass (with GirFrameDumpPath)"]
+  dump --> edge["GirFrameEdgeCheckPass"]
+  edge -->|Observe| drop["GirFrameContractDropPass, then the same passes as Off"]
+  edge -->|Own| region["addGfx1250RegionPasses (peepholes, wait removal, ...)"]
   region --> fence["GirFencePlacementPass"]
   fence --> dep["StinkyBuildImplicitDependencyPass (barrier memory tokens)"]
   dep --> sched["StinkyDAGSchedulerPass + StinkyMergeBarrierPass"]
@@ -42,10 +46,16 @@ flowchart TD
 ```
 
 `GirFrameContractImportPass` runs before ST region scheduling and only moves
-data: it copies the module's contract onto each function as struct metadata, and
-fails loudly if the pipeline is enabled with no contract or with no instruction
-carrying an action tag. See
+data: it copies the module's contract onto each function as struct metadata.
+Under Own it fails loudly when the module carries no contract or no instruction
+carries an action tag; under Observe both are warnings. See
 [How the contract reaches a function](gir-frame-contract.md#how-the-contract-reaches-a-function).
+
+`GirFrameEdgeCheckPass` runs right after the import and the dump. When the
+contract carries `edge` records, a physical anchor-to-anchor transition that is
+not one of them is fatal: a branch GIR has no edge for would otherwise leave the
+frame unchanged on that path. It runs after the dump so the dump is still
+written.
 
 Fence placement runs before wait insertion. `StinkyWaitCntInsertionPass` then
 emits register def-use waits and, with `girFrameWaits`, adds the GIR waits last
@@ -64,20 +74,35 @@ scheduler also consumes the hazard analysis; see
 
 ### Enabling
 
+The `GirFrameMode` module option (`ModuleOptions::girFrameMode()`) selects one
+of three modes:
+
+- **Off** (0): no contract is imported.
+- **Observe** (1): the contract is imported, dumped and its edges checked, then
+  `GirFrameContractDropPass` removes it. A contract on the function changes
+  scheduler region cuts, DAG edges, barrier pairing and waits by its presence
+  alone, so nothing after the drop may see it, and the kernel comes out exactly
+  as with Off.
+- **Own** (2): GIR owns LDS ordering, as below.
+
+TensileLite sets Own for UseLoopModel kernels and Off for the others; its
+`StinkyTofuGirFrameMode` global forces Off or Observe.
+
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
-three `ModuleOptions` hold:
+three hold:
 
 ```cpp
 moduleOptions.EnableWaitCntInsertion &&
-moduleOptions.EnableGirFramePipeline &&
+moduleOptions.girFrameMode() == GirFrameMode::Own &&
 moduleOptions.EnableGirFrameWaitCntInsertion
 ```
 
-`GirFrameContractImportPass` itself is gated only by
-`EnableGirFramePipeline`. `StinkyWaitCntInsertionPass` is gated by
-`EnableWaitCntInsertion` and runs whether or not GIR is enabled. A module with
-the GIR frame pipeline off therefore still gets generic register waits, but no
-GIR fence or storage wait.
+The other Own-only effects are the scheduler's `dagFeatures.girFramePipeline`,
+keeping dscnt pruning off, and the tensor-counter stop rule of
+`InsertClusterBarrierPass`. `StinkyWaitCntInsertionPass` is gated by
+`EnableWaitCntInsertion` and runs whatever the mode. A module that GIR does not
+own therefore still gets generic register waits, but no GIR fence or storage
+wait.
 
 Independently of the options, both passes return `PreservedAnalyses::all()`
 immediately when `GirFrameAnalysis` or `GirFrameHazardAnalysis` is empty — no

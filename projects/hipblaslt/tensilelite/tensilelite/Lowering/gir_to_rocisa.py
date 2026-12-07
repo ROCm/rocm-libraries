@@ -17,6 +17,7 @@ from .gir.nodes import BlockRoleKind, FILL_OPS, Move, frame_contract_basis
 from .gir.render import inst_line
 from .leaves import LeafEmitters, facts_from_writer, gir_tag
 from dataclasses import dataclass
+from ..Components.GirFrame import Mode as GirFrameMode
 from ..Components.TDMFuse import tdmFusedGroups, tdmSetOwner
 from rocisa.instruction import GirActionKind, SSchedulingFence
 
@@ -258,7 +259,9 @@ class GirToRocisa:
                 # `Other` with no accesses -- enough to name the block, nothing a hazard reads.
                 out.add(SSchedulingFence("GIR guard anchor"))
             self._stamp_action(out.flatitems()[before:], act)
-        self._drop_mem_tokens(out)
+        # Off and Observe order LDS by the tokens, so every block keeps them.
+        if GirFrameMode.girFrameMode(self.kernel) == GirFrameMode.OWN:
+            self._drop_mem_tokens(out)
         return out
 
     def _emit_loop_masks(self, out, act):

@@ -57,6 +57,8 @@ The module-scoped portion contains:
 - `generations`: ring size and entry phase for each generation
 - `incomings`: phase assignment or relative advance on a CFG edge
 - `requires_`: phase constraints that make CFG edges feasible or infeasible
+- `cfgEdges`: optional; when present, every CFG edge between two anchors, so
+  that an undeclared physical transition is fatal
 
 The instruction-scoped portion contains:
 
@@ -193,8 +195,12 @@ module.setGirFrameContract(
 ```
 
 The structured module contract normally supplies `loaded`, `generations`,
-`incomings`, and `requires_`. Instruction modifiers supply the action and access
-facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+`incomings`, `requires_` and `cfgEdges`. Instruction modifiers supply the action
+and access facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+
+Handing a contract over from Python (`setGirFrameContract`, through
+`declareGirFrameContract`) declares it even when it has no record at all: a
+region whose accesses are all absolute needs no generation and no `incoming`.
 
 ### Textual representation
 
@@ -216,13 +222,14 @@ The first non-comment record must be the exact marker
 `gir-frame-contract`. Empty lines and lines whose first non-space character is
 `#` are ignored. Do not use trailing comments on records.
 
-Only three record tags are accepted:
+Only four record tags are accepted:
 
 | Record | Required spelling | Meaning |
 | --- | --- | --- |
 | Generation | `gen ID ring=R entry=E` | Declare generation `ID`, its rotation period, and its phase on a non-backedge entry into the mapped loop. |
 | Edge assignment | `incoming dst=DST src=SRC gen=G value=V [relative=1]` | On edge `SRC -> DST`, assign phase `V`, or add `V` modulo the ring when relative. |
 | Edge guard | `requires dst=DST src=SRC gen=G values=V0,V1,...` | Permit edge `SRC -> DST` only for the listed phases. |
+| CFG edge | `edge src=SRC dst=DST back=0\|1` | Anchor `DST` is entered from anchor `SRC`, across a back edge when `back=1`. |
 
 `ring` must be positive. `incoming` values are normalized modulo the generation
 ring. Write `requires` values in canonical range `0 <= value < ring`; its parser
@@ -320,6 +327,23 @@ comma-separated list without spaces: `values=0,1`.
 If no matching `requires` exists, the edge is unconstrained. Add these records
 only for real control-flow correlation; unnecessary guards can remove valid
 paths from the frame graph.
+
+### Edge records
+
+`edge` records state every CFG edge between two anchors, walking through blocks
+that carry no anchor, as the producer knows them:
+
+```text
+edge src=10 dst=20 back=0
+edge src=20 dst=20 back=1
+```
+
+A physical edge with no `incoming` forwards the frame unchanged, so a branch the
+producer has no edge for would silently give that path wrong slots. When a
+contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes every
+physical anchor-to-anchor transition that is not declared fatal, and names it. A
+contract without `edge` records is not checked. UseLoopModel kernels state their
+edges; a declared edge with no physical transition is not an error.
 
 ---
 
