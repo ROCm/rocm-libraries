@@ -262,7 +262,10 @@ void testing_ger(const Arguments& arg)
         {
             size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
+            {
+                getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
+            }
 
             DAPI_DISPATCH(hipblasGerFn,
                           (handle,
@@ -277,6 +280,7 @@ void testing_ger(const Arguments& arg)
                            lda));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
+        getFrequencyMonitor().stop();
 
         hipblasGerModel{}.log_args<T>(std::cout,
                                       arg,

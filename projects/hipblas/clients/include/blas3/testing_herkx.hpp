@@ -371,7 +371,10 @@ void testing_herkx(const Arguments& arg)
         {
             size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
+            {
+                getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
+            }
 
             DAPI_DISPATCH(hipblasHerkxFn,
                           (handle,
@@ -389,6 +392,7 @@ void testing_herkx(const Arguments& arg)
                            ldc));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used; // in microseconds
+        getFrequencyMonitor().stop();
 
         hipblasHerkxModel{}.log_args<T>(std::cout,
                                         arg,

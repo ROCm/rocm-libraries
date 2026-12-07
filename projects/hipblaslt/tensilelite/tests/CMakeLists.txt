@@ -36,6 +36,7 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/FusedA2AProblem_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Float8ConversionArguments_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/HardwareMonitor_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HelperKernelInvocation_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/HipUtilsCopyTensor_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/HybridAssignmentPolicy_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/../../clients/common/src/hipblaslt_bench_options.cpp"
@@ -47,6 +48,7 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/include/TestData.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/TestUtils.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/LaunchDimGuard_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/LogReporter_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/MagicDivision_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SolutionAdapterModuleLoad_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/MXScalePadding_test.cpp"
@@ -69,6 +71,8 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/ResultFileReporter_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/RotatingBuffer_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceMXFastPath_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/RocRollerStreamKGrid_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/RocRollerStreamKKernargs_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/RocRollerWgmKernargs_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SolutionIteratorSelection_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SolutionValidation_test.cpp"
@@ -78,13 +82,11 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/TensorDescriptor_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/TestData.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ThreadSafeValue_test.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/HashmapEnumLookup_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/EnumStrings_test.cpp"
 )
 
-# MasterSolutionLibraryMapping_test exercises TensileLite::LoadLibraryMapping,
-# which is only defined when MSGPACK is the active serialization format
-# (see tensilelite/src/Tensile.cpp). The test also writes msgpack mapping
-# files directly via <msgpack.hpp>, so it has no meaning in YAML builds.
+# These tests exercise MessagePack loaders or serialization traits that are not
+# part of the YAML backend.
 if(NOT TENSILELITE_ENABLE_YAML)
     # The solution-record fixtures are written into TEST_DATA_DIR on every
     # build, where TestData::Instance() finds them in build and installed trees.
@@ -105,6 +107,7 @@ if(NOT TENSILELITE_ENABLE_YAML)
         PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/MasterSolutionLibraryMapping_test.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/CompressedLibraryLoad_test.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/HashmapEnumLookup_test.cpp"
             # The indexed library layout is msgpack-only: its solution blob is a
             # msgpack BIN, and mapRawBytes has no YAML implementation.
             "${CMAKE_CURRENT_SOURCE_DIR}/IndexedLibraryLoad_test.cpp"

@@ -99,6 +99,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install requirements
+        run: |
+          choco source disable -n=chocolatey
+          choco source add -n=internal -s http://nexus-service.nexus-ns.svc.cluster.local:8081/repository/choco-group/ --priority=1
+          choco install --no-progress -y ninja --version 1.13.2
+
       - name: Setup ROCm
         uses: ./.github/actions/setup-rocm-windows
         with:
@@ -114,15 +120,13 @@ jobs:
         run: invoke build --build-dir "${{ env.BUILD_DIR }}/stinkytofu"
 
       - name: Test
-        working-directory: ${{ env.BUILD_DIR }}/stinkytofu
-        run: ctest --output-on-failure
+        run: ctest --test-dir "${{ env.BUILD_DIR }}/stinkytofu" --output-on-failure
 
       - name: Build (static)
         run: invoke build --static --build-dir "${{ env.BUILD_DIR }}/stinkytofu-static" --clean
 
       - name: Test (static)
-        working-directory: ${{ env.BUILD_DIR }}/stinkytofu-static
-        run: ctest --output-on-failure
+        run: ctest --test-dir "${{ env.BUILD_DIR }}/stinkytofu-static" --output-on-failure
 
       - name: Test pip install
         uses: ./.github/actions/pip-install-test

@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /* Native C counterpart of optimization_barrier_emit.py. */
+#include "parity_stdio.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_hip.h"
@@ -125,6 +126,7 @@ static const int NUM_CONFIGS = sizeof(ARCHES) / sizeof(ARCHES[0]);
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr,

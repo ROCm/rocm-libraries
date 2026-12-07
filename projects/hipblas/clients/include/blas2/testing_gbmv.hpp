@@ -419,7 +419,10 @@ void testing_gbmv(const Arguments& arg)
         {
             size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
+            {
+                getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
+            }
 
             DAPI_DISPATCH(hipblasGbmvFn,
                           (handle,
@@ -438,6 +441,7 @@ void testing_gbmv(const Arguments& arg)
                            incy));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
+        getFrequencyMonitor().stop();
 
         hipblasGbmvModel{}.log_args<T>(std::cout,
                                        arg,

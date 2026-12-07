@@ -2,6 +2,16 @@
 
 Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projects/rocPRIM/en/latest/](https://rocm.docs.amd.com/projects/rocPRIM/en/latest/).
 
+## rocPRIM 5.2.0 for ROCm 10.4.0
+
+### Added
+
+* gfx1251 support.
+
+## Resolved issues
+
+* Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
 ### Added
@@ -20,6 +30,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 ### Optimizations
 
+* Optimize `warp_reduce` for less than full wavefront size.
 * Added autotuned gfx950 (MI355X) configs for the following device algorithms:
   * `adjacent_find`, `merge`, `partition` (flag, predicate, three-way, two-way flag, two-way predicate), `radix_sort` (block sort), `reduce`, `run_length_encode`, `run_length_encode_non_trivial_runs`, `scan`, `scan_by_key`, `search_n`, `segmented_reduce`, `select` (flag, predicate, predicated flag, unique, unique by key), `transform`, and `transform` (pointer).
 

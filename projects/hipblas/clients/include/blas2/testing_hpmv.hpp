@@ -303,7 +303,10 @@ void testing_hpmv(const Arguments& arg)
         {
             size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
+            {
+                getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
+            }
 
             DAPI_DISPATCH(hipblasHpmvFn,
                           (handle,
@@ -318,6 +321,7 @@ void testing_hpmv(const Arguments& arg)
                            incy));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
+        getFrequencyMonitor().stop();
 
         hipblasHpmvModel{}.log_args<T>(std::cout,
                                        arg,
