@@ -541,10 +541,10 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         # Must be 0 here: TDM rejects 1LDSBuffer=1 ("1LDSBuffer must be 0 for TDM").
         return self._make_param("1LDSBuffer", [0])
 
-    @param
-    def tdm_iterate_mode(self, ctx: SizeContext) -> ForkParameter:
-        """0 (default) and -1 (auto, Tensile picks based on shape alignment)."""
-        return self._make_param("TDMIterateMode", [0, -1])
+    # @param
+    # def tdm_iterate_mode(self, ctx: SizeContext) -> ForkParameter:
+    #     """0 (default) and -1 (auto, Tensile picks based on shape alignment)."""
+    #     return self._make_param("TDMIterateMode", [0, -1])
 
     @param
     def tdm_split(self, ctx: SizeContext) -> ForkParameter:
@@ -552,37 +552,22 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         # currently disabled"), so [False] is the only value that can build.
         return self._make_param("TDMSplit", [False])
 
+    # TDMFuse as a flat param — used only with TDMFuseHintPolicy: "flat".
+    # With the default "grouped" policy, tdm_fuse_hint_group below emits a
+    # group dimension instead and these flat params are not generated.
     @param
-    def tdm_fuse(self, ctx: SizeContext) -> ForkParameter:
-        """[0, 1], plus 3 for MX problems; flat, independent of the MI group.
-
-        TDMFuse picks which tensors share a TDM descriptor set (Components/TDMFuse.py):
-        0 {A, B} + {MXSA, MXSB} (develop's default), 1 {A, MXSA} + {MXSB, B},
-        2 {A, MXSA, MXSB} + {B}, 3 {B, MXSA, MXSB} + {A}.
-
-        A ``tensor_load_to_lds`` carries one set of th/scope/nv bits for every
-        tensor it moves. Under TDMFuse=0 on more than one wave A and B share that
-        instruction, and a TemporalHint is applied only when TemporalHintA and
-        TemporalHintB agree. TDMFuse 1 and 3 give A and B a descriptor set each.
-
-        0 is the only grouping with the paired LDS layout of
-        LDSSegmentInterleave=1 (TensileLite rejects a non-persistent
-        LDSSegmentInterleave=1 kernel it cannot pair) and the only value a
-        one-wave MI builds. 3 is offered for MX problems only: without MX scales
-        TDMFuse 1-3 all reduce to {A} + {B} and issue the same loads, so 3 would
-        rebuild the TDMFuse=1 kernel under another name. 2 is not offered.
-
-        TDMFuse 1-3 need more than one wave, and with MX scales on both tensors
-        TDMFuse 3 builds only on 2 or 4 waves; TensileLite rejects the others
-        and the GA redraws them. TDMFuse stays flat so the GA can change it
-        without redrawing the MI; ``_GFX1250TDMFuseNarrowing`` in
-        post_processor.py only drops a value no MI of the size can use.
-        """
+    def tdm_fuse(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if self.config.get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return None
         return self._make_param("TDMFuse", [0, 1, 3] if self._mx_block() else [0, 1])
+
+    # @param
+    # def tdm_store_inst(self, ctx: SizeContext) -> ForkParameter:
+    #     return self._make_param("TDMStoreInst", [False, True])
 
     @param
     def compact_loop_store(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("CompactLoopStore", [False])
+        return self._make_param("CompactLoopStore", [True])
 
     @param
     def preload_kern_args(self, ctx: SizeContext) -> ForkParameter:
@@ -608,19 +593,33 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
     @param
     def cluster_dim(self, ctx: SizeContext) -> ForkParameter:
-        """Every cluster shape the device can place whole; [[1, 1]] on A0.
+        """ClusterDim shapes to search.
 
-        A0 has no TDM multicast, which is what clusters are for, so there a
-        cluster would only add synchronization. Elsewhere the post-processor
-        narrows these shapes per MI to the ones worth tuning on its tile grid
-        (see ``cluster_dim.py``). The shapes follow the physical topology of the
-        ARCH key, not a ``CUs`` override, which only budgets work.
+        Two policies, selected by ``ClusterDimPolicy`` in the input config:
+
+        ``"flat"`` (default): a fixed list of seven shapes searched as a flat
+        fork parameter.  The post-processor does not couple ClusterDim into
+        the MI groups, so every MI is benchmarked with every shape.
+
+        ``"coupled"``: every hardware-legal shape whose size divides the WGPs
+        of a shader engine (13 on 16-WGP engines).  The post-processor moves
+        ClusterDim into the MI groups and, for each MI's tile grid, keeps only
+        the shapes with the least traffic per cluster size
+        (see ``cluster_dim.py``).
+
+        A0 (strict) has no TDM multicast and always uses ``[[1, 1]]``.
         """
         if self._is_strict():
             return self._make_param("ClusterDim", [[1, 1]])
-        hw = HARDWARE_MAP[self.config["ARCH"]]
-        shapes = hardware_cluster_dims(wgps_per_shader_engine(hw["CUs"], hw["XCC"]))
-        return self._make_param("ClusterDim", [list(shape) for shape in shapes])
+        policy = self.config.get("ClusterDimPolicy", "flat")
+        if policy == "coupled":
+            hw = HARDWARE_MAP[self.config["ARCH"]]
+            shapes = hardware_cluster_dims(wgps_per_shader_engine(hw["CUs"], hw["XCC"]))
+            return self._make_param("ClusterDim", [list(shape) for shape in shapes])
+        return self._make_param(
+            "ClusterDim",
+            [[1, 1], [1, 2], [1, 4], [2, 1], [2, 2], [2, 4], [4, 4]],
+        )
 
     @param
     def prefetch_gl2(self, ctx: SizeContext) -> ForkParameter:
@@ -632,6 +631,11 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         if self._is_strict():
             return self._make_param("PrefetchGL2", [0])
         return self._make_param("PrefetchGL2", [0, 1, 2])
+
+    @param
+    def prefetch_gl2_saddr(self, ctx: SizeContext) -> ForkParameter:
+        # A0 has no GL2 prefetch to address.
+        return self._make_param("PrefetchGL2SAddr", [False] if self._is_strict() else [False, True])
 
     @param
     def lds_pad_a(self, ctx: SizeContext) -> ForkParameter:
@@ -818,8 +822,8 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         expressible; the bf16/fp16 K=32 WMMA takes 64 to 512.
         """
         if self._gt.data_type in ("F8", "F8B8", "B8F8", "F4"):
-            return self._make_param("DepthU", [128, 256, 512])
-        return self._make_param("DepthU", [64, 128, 256, 512])
+            return self._make_param("DepthU", [128, 256, 512, 1024])
+        return self._make_param("DepthU", [64, 128, 256, 512, 1024])
 
     @param
     def wave_separate_global_read_a(self, ctx: SizeContext) -> ForkParameter:
@@ -915,6 +919,14 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
     @param
     def global_read_vector_width_b(self, ctx: SizeContext) -> ForkParameter:
         return self._make_param("GlobalReadVectorWidthB", [-1])
+
+    @param
+    def vector_width_a(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("VectorWidthA", [-1, 4])
+
+    @param
+    def vector_width_b(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("VectorWidthB", [-1, 4])
 
     @param
     def cluster_local_read(self, ctx: SizeContext) -> Optional[ForkParameter]:
@@ -1021,12 +1033,7 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
     @param
     def lds_segment_interleave(self, ctx: SizeContext) -> ForkParameter:
-        """[0, 1]; independent of LDSSegmentBRotate, which stays pinned to 0.
-
-        AIHPBLAS-5252 is about LDSSegmentBRotate=1 only, which Tensile rejects
-        on StreamK. LDSSegmentInterleave=1 with LDSSegmentBRotate=0 builds on
-        StreamK as well, and TensileLite builds the paired LDS layouts for
-        StreamK / persistent kernels too.
+        """[0, 1]; LDSSegmentBRotate is now also searched as [0, 1].
 
         The paired layout needs TDMFuse=0, which ``tdm_fuse`` offers next to
         1 and 3. Both parameters stay flat: TensileLite rejects a
@@ -1040,8 +1047,8 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
 
     @param
     def lds_segment_b_rotate(self, ctx: SizeContext) -> ForkParameter:
-        # AIHPBLAS-5252: force LDSSegmentBRotate to 0.
-        return self._make_param("LDSSegmentBRotate", [0])
+        """Rotate the B segment in the paired LDS layout; awaiting a fix."""
+        return self._make_param("LDSSegmentBRotate", [0, 1])
 
     # TDMPlusLdsBuf: DO NOT ENABLE (MI455X Sep-7 warning — cross-wave RAW race).
     # Tensile unconditionally forces to 0 (Solution.py L6246). Omitted.
@@ -1058,30 +1065,33 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
     def non_volatile(self, ctx: SizeContext) -> ForkParameter:
         return self._make_param("NonVolatile", [-1])
 
-    # TemporalHint: 0 or 1 (TH_NT). Tensile accepts 0-7, but rejects 7 on any
-    # load tensor ("TemporalHint=7 is reserved for loads").
+    # TemporalHint load params: flat only with TDMFuseHintPolicy: "flat".
+    # With the default "grouped" policy, tdm_fuse_hint_group emits them
+    # as a group dimension paired with TDMFuse.
     @param
-    def temporal_hint_a(self, ctx: SizeContext) -> ForkParameter:
-        """[0, 1]; flat, like TemporalHintB.
-
-        Under TDMFuse=0 on more than one wave A and B share one TDM load, so
-        only agreeing pairs build distinct kernels (see ``tdm_fuse``).
-        """
+    def temporal_hint_a(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if self.config.get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return None
         return self._make_param("TemporalHintA", [0, 1])
 
     @param
-    def temporal_hint_b(self, ctx: SizeContext) -> ForkParameter:
-        """[0, 1]; see ``temporal_hint_a``."""
+    def temporal_hint_b(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if self.config.get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return None
         return self._make_param("TemporalHintB", [0, 1])
 
     @param
     def temporal_hint_mxsa(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if self.config.get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return None
         if not self._mx_block():
             return None
         return self._make_param("TemporalHintMXSA", [0, 1])
 
     @param
     def temporal_hint_mxsb(self, ctx: SizeContext) -> Optional[ForkParameter]:
+        if self.config.get("TDMFuseHintPolicy", "grouped") == "grouped":
+            return None
         if not self._mx_block():
             return None
         return self._make_param("TemporalHintMXSB", [0, 1])
@@ -1094,6 +1104,79 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
         hint most likely to pay.
         """
         return self._make_param("TemporalHintD", [0, 1])
+
+    @group
+    def tdm_fuse_hint_group(self, ctx: SizeContext) -> Optional[GroupDimension]:
+        """TDMFuse × TemporalHint pre-paired group (default policy).
+
+        Each entry pairs TDMFuse with the TemporalHint values valid for that
+        fuse mode's descriptor sets.  TemporalHintD stays flat.
+        Entries where both THA and THB are non-temporal are excluded.
+
+        Non-MX (3 entries, TH values 0/1):
+          Fuse 0 {A,B}: THA=THB=0 only (THA=THB=1 excluded).
+          Fuse 1 {A}+{B}: (1,0) and (0,1).
+
+        MX (11 entries, TH values 0/3, TDMFuse 0/1/2/3):
+          Fuse 0 {A,B}+{MXSA,MXSB}: THA=THB, THMXA=THMXB; AB=3 excluded.
+          Fuse 1 {A,MXSA}+{MXSB,B}: THA=THMXA, THB=THMXB; exclude both-sides=3.
+          Fuse 2 {A,MXSA,MXSB}+{B}: THA=THMXA=THMXB, THB indep; exclude both=3.
+          Fuse 3 {B,MXSA,MXSB}+{A}: THB=THMXA=THMXB, THA indep; exclude both=3.
+
+        Returns None with ``TDMFuseHintPolicy: "flat"``; the flat @param methods
+        handle that path.
+        """
+        if self.config.get("TDMFuseHintPolicy", "grouped") != "grouped":
+            return None
+
+        def _fp(name, val):
+            return self._make_param(name, [val])
+
+        is_mx = bool(self._mx_block())
+
+        if not is_mx:
+            entries = []
+            # Fuse 0: THA=THB (shared load), only (0,0); (1,1) excluded.
+            entries.append({
+                "TDMFuse": _fp("TDMFuse", 0),
+                "TemporalHintA": _fp("TemporalHintA", 0),
+                "TemporalHintB": _fp("TemporalHintB", 0),
+            })
+            # Fuse 1: independent, exclude both=1 and (0,0)
+            for a, b in ((1, 0), (0, 1)):
+                entries.append({
+                    "TDMFuse": _fp("TDMFuse", 1),
+                    "TemporalHintA": _fp("TemporalHintA", a),
+                    "TemporalHintB": _fp("TemporalHintB", b),
+                })
+            return entries
+
+        # MX path: TH non-temporal value is 3 (not 1).
+        NT = 3
+
+        def _entry(fuse, a, b, mxsa, mxsb):
+            return {
+                "TDMFuse": _fp("TDMFuse", fuse),
+                "TemporalHintA": _fp("TemporalHintA", a),
+                "TemporalHintB": _fp("TemporalHintB", b),
+                "TemporalHintMXSA": _fp("TemporalHintMXSA", mxsa),
+                "TemporalHintMXSB": _fp("TemporalHintMXSB", mxsb),
+            }
+
+        entries = []
+        # Fuse 0 {A,B}+{MXSA,MXSB}: THA=THB, THMXA=THMXB; AB=NT excluded
+        for ab, mx in ((0, 0), (0, NT)):
+            entries.append(_entry(0, ab, ab, mx, mx))
+        # Fuse 1 {A,MXSA}+{MXSB,B}: THA=THMXA, THB=THMXB; exclude both=NT
+        for a, b in ((0, 0), (NT, 0), (0, NT)):
+            entries.append(_entry(1, a, b, a, b))
+        # Fuse 2 {A,MXSA,MXSB}+{B}: THA=THMXA=THMXB, THB indep; exclude both=NT
+        for a, b in ((0, 0), (NT, 0), (0, NT)):
+            entries.append(_entry(2, a, b, a, a))
+        # Fuse 3 {B,MXSA,MXSB}+{A}: THB=THMXA=THMXB, THA indep; exclude both=NT
+        for a, b in ((0, 0), (NT, 0), (0, NT)):
+            entries.append(_entry(3, a, b, b, b))
+        return entries
 
     @param
     def mbsk_prefetch_method(self, ctx: SizeContext) -> ForkParameter:
