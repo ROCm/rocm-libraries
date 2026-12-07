@@ -497,36 +497,6 @@ def test_each_device_of_a_batch_measures_on_its_own_gpu(tmp_path, monkeypatch):
     }
 
 
-def test_a_catalog_sweep_is_not_batched(tmp_path, caplog):
-    pytest.importorskip("lightgbm")
-    pytest.importorskip("flatbuffers")
-    from uhd_gen.__main__ import main
-
-    world = _world(tmp_path, ["g0"])
-    code = main(
-        [
-            "generate",
-            "--collect-only",
-            "--graphs",
-            str(world["graphs"]),
-            "--descriptor-tree",
-            str(world["tree"]),
-            "--engine-id",
-            "7",
-            "--role",
-            "sort_kernel_catalog",
-            "--bench",
-            world["bench"],
-            "--bench-batch",
-            "4",
-            "--output-dir",
-            str(tmp_path / "out"),
-        ]
-    )
-    assert code == 1
-    assert "--bench-batch batches engine-level" in caplog.text
-
-
 def _bench_argvs(world: dict) -> list[list[str]]:
     return [
         json.loads(line)
@@ -616,7 +586,16 @@ def test_without_bench_timing_options_the_bench_command_is_unchanged(
     assert not set(row) & {*recorded, "timedTotalMs"}
 
 
-def test_a_catalog_sweep_takes_no_min_timed_floor(tmp_path, caplog):
+@pytest.mark.parametrize(
+    "given, refusal",
+    [
+        (["--bench-batch", "4"], "--bench-batch batches engine-level"),
+        (["--bench-min-timed-ms", "5"], "--bench-min-timed-ms extends engine-level"),
+    ],
+)
+def test_a_catalog_sweep_refuses_what_only_engine_level_collection_takes(
+    tmp_path, caplog, given, refusal
+):
     pytest.importorskip("lightgbm")
     pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
@@ -636,14 +615,13 @@ def test_a_catalog_sweep_takes_no_min_timed_floor(tmp_path, caplog):
             "sort_kernel_catalog",
             "--bench",
             world["bench"],
-            "--bench-min-timed-ms",
-            "5",
+            *given,
             "--output-dir",
             str(tmp_path / "out"),
         ]
     )
     assert code == 1
-    assert "--bench-min-timed-ms extends engine-level" in caplog.text
+    assert refusal in caplog.text
     assert not world["argv"].exists()
 
 
@@ -657,6 +635,9 @@ def test_a_catalog_sweep_takes_no_min_timed_floor(tmp_path, caplog):
         ["--bench-stability", "-0.1"],
         ["--bench-warmup", "-1"],
         ["--bench-max-iterations", "0"],
+        # hipdnn_bench reads both into an `int`.
+        ["--bench-warmup", "2147483648"],
+        ["--bench-max-iterations", "2147483648"],
     ],
 )
 def test_a_bench_option_the_bench_cannot_parse_is_a_usage_error(tmp_path, given):
@@ -673,6 +654,15 @@ def test_a_bench_option_the_bench_cannot_parse_is_a_usage_error(tmp_path, given)
         (["--bench-warmup", "0"], "--bench-warmup must be at least 1"),
         (["--bench-stability", "0"], "--bench-stability must be above 0 and below 1"),
         (["--bench-stability", "1"], "--bench-stability must be above 0 and below 1"),
+        # The bench holds the stability as a float: these round to 1 and to 0.
+        (
+            ["--bench-stability", "0.99999999"],
+            "--bench-stability must be above 0 and below 1",
+        ),
+        (
+            ["--bench-stability", "1e-50"],
+            "--bench-stability must be above 0 and below 1",
+        ),
         (["--bench-max-iterations", "2"], "stability window (3)"),
         (
             ["--bench-min-timed-ms", "5", "--bench-max-iterations", "10001"],
@@ -701,6 +691,8 @@ def test_engine_level_collection_refuses_what_the_bench_would_before_measuring(
         ["--bench-min-timed-ms", "5", "--bench-max-iterations", "10000"],
         # Without a floor the timed-iteration cap does not apply.
         ["--bench-max-iterations", "10001"],
+        ["--bench-warmup", "2147483647"],
+        ["--bench-max-iterations", "2147483647"],
     ],
 )
 def test_engine_level_collection_takes_the_bench_s_limits(tmp_path, monkeypatch, given):
@@ -708,6 +700,118 @@ def test_engine_level_collection_takes_the_bench_s_limits(tmp_path, monkeypatch,
     world = _world(tmp_path, ["g0"])
     assert _collect(world, tmp_path / "out", 1, *given) == 0
     (argv,) = _bench_argvs(world)
+    for flag, value in zip(given[::2], given[1::2]):
+        forwarded = argv[argv.index(flag.replace("--bench-", "--")) + 1]
+        assert float(forwarded) == float(value)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        [
+            "--bench-warmup",
+            "0",
+            "--bench-stability",
+            "0",
+            "--bench-max-iterations",
+            "2",
+        ],
+        ["--bench-stability", "1"],
+    ],
+)
+def test_a_catalog_sweep_takes_what_only_engine_level_collection_refuses(
+    tmp_path, monkeypatch, caplog, given
+):
+    """hipdnn_bench refuses these for --collect-immediate only; a sweep times through the
+    runtime's autotuner, which takes them, so generate passes them on unchanged."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+
+    world = _world(tmp_path, ["g0"])
+    ued, kmd = (
+        "6d2b90f4-8c15-4a37-9e58-04b7c3fa1d62",
+        "3f8a1c07-52d9-4e61-b0a4-9c7d61e2830f",
+    )
+    (world["tree"] / "engine.ued.json").write_text(
+        json.dumps(
+            {"version": "1.0", "id": ued, "name": "provider:engine7", "metadata": kmd}
+        ),
+        encoding="utf-8",
+    )
+    (world["tree"] / "metadata.kmd.json").write_text(
+        json.dumps(
+            {"version": "1.0", "id": kmd, "fields": [{"name": "tile_m", "type": "int"}]}
+        ),
+        encoding="utf-8",
+    )
+    seen = []
+
+    # A `--sweep --json` answer: a one-kernel catalog and its timing.
+    def sweep(command, environment, log_dir, ordinal, commands, timeout=None):
+        seen.append(command)
+        commands.append({"argv": command})
+        candidate = {
+            "id": "kernel-a",
+            "knob_settings": {"tile_m": 32},
+            "kernel_features": {"kernel.tile_m": 32},
+        }
+        return {
+            "engine_id": 7,
+            "graph_key": "g0",
+            "graph_id": "g0",
+            "device_id": "board",
+            "device_arch": "gfx942",
+            "problem_features": {"graph.flops": 4e12},
+            "device_features": {"device.cu_count": 120},
+            "engine_descriptor_id": ued,
+            "engine_name": "provider:engine7",
+            "candidates": [candidate],
+            "total_count": 1,
+            "next_offset": None,
+            "results": [
+                {
+                    "candidate_id": candidate["id"],
+                    "knob_settings": candidate["knob_settings"],
+                    "kernel_features": candidate["kernel_features"],
+                    "succeeded": True,
+                    "is_valid": True,
+                    "numerically_valid": True,
+                    "validation": "agrees_with_catalog: 1 of 1 cross-checked candidates "
+                    "produced this output",
+                    "robust_time_ms": 2.5,
+                    "min_time_ms": 2.0,
+                    "avg_time_ms": 2.6,
+                    "stddev_ms": 0.01,
+                    "iterations": 40,
+                }
+            ],
+        }
+
+    monkeypatch.setattr("uhd_gen.generate._run_json", sweep)
+    code = main(
+        [
+            "generate",
+            "--collect-only",
+            "--graphs",
+            str(world["graphs"]),
+            "--descriptor-tree",
+            str(world["tree"]),
+            "--engine-id",
+            "7",
+            "--role",
+            "sort_kernel_catalog",
+            "--arch",
+            "gfx942",
+            "--bench",
+            world["bench"],
+            *given,
+            "--output-dir",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 0, caplog.text
+    (argv,) = seen
     for flag, value in zip(given[::2], given[1::2]):
         forwarded = argv[argv.index(flag.replace("--bench-", "--")) + 1]
         assert float(forwarded) == float(value)

@@ -5,6 +5,8 @@ puts on them, and the timing basis a collection's recorded `bench_options` stand
 
 from __future__ import annotations
 
+import math
+import struct
 from collections import Counter
 from typing import Any, Iterable
 
@@ -23,8 +25,16 @@ BENCH_OPTIONS = (
     ),
 )
 
-#: The per-row columns `bench_option_columns` writes.
-BENCH_OPTION_COLUMNS = tuple(column for _, _, _, column in BENCH_OPTIONS)
+#: The field of a hipdnn_bench `--collect-immediate` response that reports each option it ran
+#: under (TimedFloor.hpp `writeImmediateSettings`; `min_timed_ms` only under a floor).
+#: `warmup_iterations` counts the warmup runs done (HipdnnBench.cpp), which a valid response
+#: completed in full; `stability_threshold` is the bench's `float` at double precision.
+RESPONSE_FIELDS = {
+    "min_timed_ms": "min_timed_ms",
+    "warmup": "warmup_iterations",
+    "stability": "stability_threshold",
+    "max_iterations": "max_iterations",
+}
 
 #: hipdnn_bench's defaults for those options (HipdnnBench.cpp `Options`), so recorded options
 #: compare by what the bench ran: `{}` and `{"warmup": 10}` are one basis.
@@ -42,6 +52,30 @@ STABILITY_WINDOW = 3
 #: hipdnn_bench's default `--max-timed-iterations`, which generate does not forward: under a
 #: floor the bench refuses a `--max-iterations` above it.
 MAX_TIMED_ITERATIONS = 10000
+
+#: The most hipdnn_bench's `int` options (`--warmup`, `--max-iterations`) can hold; its
+#: parser refuses a larger value.
+MOST_INT = 2**31 - 1
+
+
+def as_bench_float(value: float) -> float:
+    """`value` as hipdnn_bench holds a `float` option (`--stability`): rounded to single
+    precision, infinite past its range."""
+    try:
+        return struct.unpack("f", struct.pack("f", value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+
+def shortest_bench_float(value: float) -> float:
+    """The shortest decimal hipdnn_bench reads as the same `float` as `value`, which it
+    reports at double precision (`stability_threshold`): what the request gave."""
+    target = as_bench_float(value)
+    for digits in range(1, 10):
+        shortest = float(f"{target:.{digits}g}")
+        if as_bench_float(shortest) == target:
+            return shortest
+    return target
 
 
 def bench_options(args) -> dict:
@@ -72,12 +106,14 @@ def bench_option_columns(options: dict) -> dict:
 def check_immediate_options(options: dict) -> None:
     """Refuse what hipdnn_bench refuses for `--collect-immediate` (HipdnnBench.cpp
     `parseArguments`), so a request fails here and not in every bench process it starts.
-    The argparse types already hold each option to the bench's own parsing bounds."""
+    The argparse types already hold each option to the bench's own parsing bounds; the
+    stability is judged as the bench holds it, in single precision."""
     if options.get("warmup", BENCH_DEFAULTS["warmup"]) < 1:
         raise ValueError(
             "--bench-warmup must be at least 1 for engine-level collection"
         )
-    if not 0 < options.get("stability", BENCH_DEFAULTS["stability"]) < 1:
+    stability = as_bench_float(options.get("stability", BENCH_DEFAULTS["stability"]))
+    if not 0 < stability < 1:
         raise ValueError(
             "--bench-stability must be above 0 and below 1 for engine-level collection"
         )

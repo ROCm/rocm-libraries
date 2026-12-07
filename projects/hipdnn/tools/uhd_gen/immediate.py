@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from .bench_timing import BENCH_OPTION_COLUMNS
+from .bench_timing import (
+    BENCH_DEFAULTS,
+    BENCH_OPTIONS,
+    RESPONSE_FIELDS,
+    shortest_bench_float,
+)
 from .correctness import (
     REASON,
     VERDICT,
@@ -368,20 +373,28 @@ def normalize_row(value: dict) -> dict:
             )
         row["timingQuality"] = quality
     # What the label was timed under, so training can record it (`bench_timing.training_bases`):
-    # the --bench-* options a collection recorded on its rows and, under a floor, the sum of
-    # the timings (`timed_total_ms` in a bench response).
-    carried = {"timedTotalMs": value.get("timedTotalMs", value.get("timed_total_ms"))}
-    carried.update({column: value.get(column) for column in BENCH_OPTION_COLUMNS})
-    for column, item in carried.items():
-        if not _missing(item):
-            if (
-                isinstance(item, bool)
-                or not isinstance(item, (int, float))
-                or not math.isfinite(item)
-                or item < 0
-            ):
-                raise ValueError(f"{column} must be a finite number >= 0")
-            row[column] = item
+    # under a floor, the sum of the timings (`timed_total_ms` in a bench response), and the
+    # --bench-* options a collection recorded on its rows. A raw bench response carries no
+    # such column but reports the options it ran under (`RESPONSE_FIELDS`); a recorded column
+    # wins. A reported value equal to the bench's default adds no column, as a collection that
+    # did not pass the option records none.
+    total = _optional_spread(
+        value.get("timedTotalMs", value.get("timed_total_ms")), "timedTotalMs"
+    )
+    if total is not None:
+        row["timedTotalMs"] = total
+    for _, _, key, column in BENCH_OPTIONS:
+        whole = isinstance(BENCH_DEFAULTS[key], int)
+        check = _optional_count if whole else _optional_spread
+        option = check(value.get(column), column)
+        if option is None:
+            option = check(value.get(RESPONSE_FIELDS[key]), RESPONSE_FIELDS[key])
+            if option is not None and key == "stability":
+                option = shortest_bench_float(option)
+            if option == BENCH_DEFAULTS[key]:
+                continue
+        if option is not None:
+            row[column] = option
     return row
 
 

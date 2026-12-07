@@ -226,22 +226,64 @@ def test_contributions_timed_under_different_bench_options_join_with_a_warning(
     assert len(store.read_rows(dataset)) == 9, "warned, not refused"
 
 
-def test_a_holdout_from_another_compiler_does_not_warn_about_training(tmp_path, capsys):
-    """The warning is over the training contributions, as `load_dataset` decides the
-    model's `codegen_revision` over them: a holdout from another compiler leaves it, and a
-    dataset that holds no training contribution yet has nothing to warn about."""
+@pytest.mark.parametrize(
+    "holdout, training",
+    [
+        (
+            {"trained_against": {"selector_revision": "r", "codegen_revision": "cg-B"}},
+            {"trained_against": {"selector_revision": "r", "codegen_revision": "cg-A"}},
+        ),
+        ({"bench_options": {"min_timed_ms": 5.0}}, {}),
+    ],
+    ids=["compiler", "timing"],
+)
+def test_a_holdout_measured_otherwise_does_not_warn_about_training(
+    tmp_path, capsys, holdout, training
+):
+    """The warnings are over the training contributions, as `load_dataset` decides the
+    model's `codegen_revision` over them: a holdout from another compiler, or timed under
+    other bench options, leaves them, and a dataset that holds no training contribution yet
+    has nothing to warn about."""
     dataset = tmp_path / "ds"
-    for name, codegen, purpose in (("b", "cg-B", "holdout"), ("a", "cg-A", "training")):
-        collection = _collection(
-            tmp_path,
-            name,
-            trained_against={"selector_revision": "r", "codegen_revision": codegen},
-        )
+    for name, manifest, purpose in (
+        ("b", holdout, "holdout"),
+        ("a", training, "training"),
+    ):
+        collection = _collection(tmp_path, name, **manifest)
         command = ["--into", str(dataset), "--collection", str(collection)]
         assert store.main([*command, "--purpose", purpose]) == 0
         printed = capsys.readouterr()
         assert json.loads(printed.out)["warnings"] == []
         assert "warning" not in printed.err
+
+
+def test_training_on_differently_timed_contributions_warns_as_adding_them_did(tmp_path):
+    """`load_dataset`, which `generate --dataset` trains from, says the contributions it
+    trains on were timed under different bench options; a `--contribution` subset timed
+    under one, or a differently timed holdout, leaves no such warning."""
+    from uhd_gen.generate import load_dataset
+
+    dataset = tmp_path / "ds"
+    for name, manifest, purpose in (
+        ("default", {}, "training"),
+        ("floored", {"bench_options": {"min_timed_ms": 5.0}}, "training"),
+        ("held", {"bench_options": {"warmup": 20}}, "holdout"),
+    ):
+        collection = _collection(tmp_path, name, **manifest)
+        command = ["--into", str(dataset), "--collection", str(collection)]
+        assert store.main([*command, "--purpose", purpose]) == 0
+
+    def warnings(only=None):
+        return load_dataset(
+            dataset, role="sort_kernel_catalog", sources=[None], only=only
+        )["warnings"]
+
+    (warning,) = warnings()
+    assert "different hipdnn_bench timing options" in warning
+    assert "min_timed_ms=5.0 (1 contribution)" in warning
+    assert "the bench's defaults (1 contribution)" in warning
+    assert "warmup" not in warning
+    assert warnings(only=["floored"]) == []
 
 
 def test_knob_addressing_that_contradicts_the_dataset_is_refused_and_nothing_is_written(

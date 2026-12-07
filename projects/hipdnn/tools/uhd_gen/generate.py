@@ -25,10 +25,12 @@ import pandas as pd
 
 from . import addressing
 from .bench_timing import (
+    MOST_INT,
     bench_option_columns,
     bench_option_flags,
     bench_options,
     check_immediate_options,
+    timing_basis_warning,
 )
 from .catalog import CatalogDensity, DeterministicCatalogError, candidate_density
 from .correctness import (
@@ -104,7 +106,8 @@ def _positive_seconds(text: str) -> float:
 
 
 def _count_at_least(least: int):
-    """An argparse type: a whole number of at least `least`."""
+    """An argparse type: a whole number of at least `least` that hipdnn_bench's `int`
+    options hold (`MOST_INT`)."""
 
     def parse(text: str) -> int:
         try:
@@ -115,6 +118,8 @@ def _count_at_least(least: int):
             ) from None
         if value < least:
             raise argparse.ArgumentTypeError(f"{value} is below {least}")
+        if value > MOST_INT:
+            raise argparse.ArgumentTypeError(f"{value} is above {MOST_INT}")
         return value
 
     return parse
@@ -724,7 +729,8 @@ def load_dataset(
 
     `provenance` records a `codegen_revision` only when every chosen contribution records
     the same one; contributions measured with different compilers train together, and
-    `warnings` says so.
+    `warnings` says so. It also says when the chosen contributions were measured under
+    different hipdnn_bench timing options (`timing_basis_warning`).
     """
     directory, chosen = dataset_contributions(
         directory, role=role, purposes=purposes, only=only
@@ -755,13 +761,16 @@ def load_dataset(
     first = chosen[0]
     # The binding is the one every contribution shares; their code objects may differ.
     provenance, warning = shared_provenance(c["trained_against"] for c in chosen)
+    warnings = [
+        text for text in (warning, timing_basis_warning(chosen)) if text is not None
+    ]
     return {
         "rows": rows,
         "published": published,
         "superseded_rows": superseded,
         "excluded_rows": excluded,
         "provenance": provenance,
-        "warnings": [warning] if warning else [],
+        "warnings": warnings,
         "knob_encodings": knob_encodings,
         "shipping_knobs": first["shipping_knobs"],
         "collection_knobs": first["collection_knobs"],

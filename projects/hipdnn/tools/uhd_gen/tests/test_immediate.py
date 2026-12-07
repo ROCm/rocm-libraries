@@ -144,6 +144,41 @@ def test_a_label_keeps_what_it_was_timed_under_through_every_normalization():
     assert not set(normalize_row(measurement())) & set(recorded)
 
 
+def test_a_raw_bench_response_keeps_the_options_it_reports_it_ran_under():
+    """A `--collect-immediate` response names its floor, warmup, stability and iteration
+    ceiling; normalizing it records them as the bench* columns a collection writes, the
+    stability as the request gave it rather than the float the bench printed. A column a
+    collection recorded wins, and a reported default adds no column."""
+    response = {
+        **measurement(),
+        "min_timed_ms": 5.0,
+        "max_timed_iterations": 10000,
+        "timed_total_ms": 5.02,
+        "warmup_iterations": 20,
+        "stability_threshold": 0.019999999552965164,
+        "max_iterations": 50,
+    }
+    columns = ("benchMinTimedMs", "benchWarmup", "benchStability", "benchMaxIterations")
+    row = normalize_row(response)
+    assert {key: row.get(key) for key in columns} == {
+        "benchMinTimedMs": 5.0,
+        "benchWarmup": 20,
+        "benchStability": 0.02,
+        "benchMaxIterations": 50,
+    }
+    assert (
+        normalize_row({**response, "benchMaxIterations": 60})["benchMaxIterations"]
+        == 60
+    )
+    defaults = {
+        **measurement(),
+        "warmup_iterations": 10,
+        "stability_threshold": 0.05000000074505806,
+        "max_iterations": 100,
+    }
+    assert not set(normalize_row(defaults)) & set(columns)
+
+
 @pytest.mark.parametrize(
     "field, bad",
     [
@@ -151,6 +186,10 @@ def test_a_label_keeps_what_it_was_timed_under_through_every_normalization():
         ("timed_total_ms", -1.0),
         ("timed_total_ms", float("inf")),
         ("benchMinTimedMs", "5"),
+        # A count the bench could only have run whole.
+        ("benchWarmup", 2.5),
+        ("benchMaxIterations", 99.9),
+        ("max_iterations", 99.9),
     ],
 )
 def test_a_timing_record_the_bench_could_not_have_written_is_refused(field, bad):
