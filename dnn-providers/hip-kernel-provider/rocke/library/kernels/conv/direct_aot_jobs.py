@@ -2817,9 +2817,7 @@ def _knob_grid(
                     yield dict(knobs, col_split=col_split)
             else:
                 yield knobs
-        yield dict(
-            small_ck, lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False
-        )
+        yield dict(small_ck, lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
     elif variant == DIRECT_NCHW_DGRAD:
         # A small lever grid (as the native-NCHW forward's row, minus the
         # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,

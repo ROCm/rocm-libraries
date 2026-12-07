@@ -386,9 +386,7 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
     if variant == DIRECT_NCHW_FWD:
         from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
 
-        return DirectNchwFwdSpec(
-            problem=problem, name="conv_direct_nchw_fwd", **knobs
-        )
+        return DirectNchwFwdSpec(problem=problem, name="conv_direct_nchw_fwd", **knobs)
     if variant == DIRECT_NCHW_DGRAD:
         from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
 

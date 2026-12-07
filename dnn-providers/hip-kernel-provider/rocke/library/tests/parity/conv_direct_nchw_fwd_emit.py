@@ -10,7 +10,10 @@
 # emitter conv_direct_nchw_fwd_emit.c. Keep the config table in lockstep with
 # that file's make_cfg().
 from kernels.common.conv_direct_grouped import DirectConvProblem
-from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec, build_direct_conv_nchw_fwd
+from kernels.common.conv_direct_nchw_fwd import (
+    DirectNchwFwdSpec,
+    build_direct_conv_nchw_fwd,
+)
 from _emit_common import run_emit
 
 

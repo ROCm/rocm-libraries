@@ -26,21 +26,20 @@
 #include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
+using rocke_dnchw::Atom;
+using rocke_dnchw::atom_lookup;
+using rocke_dnchw::halo_vec;
+using rocke_dnchw::kAlign;
+using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
 using rocke_dwg::problem_dtype_ok;
 using rocke_dwg::problem_is_bf16;
 using rocke_dwg::V;
-using rocke_dnchw::Atom;
-using rocke_dnchw::atom_lookup;
-using rocke_dnchw::halo_vec;
-using rocke_dnchw::kAlign;
-using rocke_dnchw::kOobBase;
 
 namespace
 {
-
 
 /* Every host-computed (compile-time) geometry constant of the spec: the C++
  * twin of DirectNchwFwdSpec's @property methods, computed once the atom is
@@ -96,8 +95,7 @@ Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
     d.lds_x_elems = (long long)d.lds_h * d.lds_row * d.c_stride;
     d.lds_w_elems = (long long)s->tile_k * p->KH * p->KW * s->ck;
     d.lds_bytes = 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
-    d.acc_vgprs = (long long)d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave
-                  * d.acc_per_lane;
+    d.acc_vgprs = (long long)d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave * d.acc_per_lane;
     return d;
 }
 
@@ -213,7 +211,8 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
     const long long eb = 2;
     if(rocke_dnchw::max_operand_bytes(p, eb) + eb * s->ck * p->H * p->W > kOobBase)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tensors must fit below the masked-access offset");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tensors must fit below the masked-access offset");
         return false;
     }
     return true;
@@ -244,8 +243,9 @@ extern "C" rocke_direct_nchw_fwd_spec_t rocke_direct_nchw_fwd_spec_default(void)
     return s;
 }
 
-extern "C" rocke_status_t
-    rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* s, char* out, size_t out_cap)
+extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* s,
+                                                            char* out,
+                                                            size_t out_cap)
 {
     if(s == NULL)
     {
@@ -346,9 +346,8 @@ struct WSlot
     V lds_idx;
 };
 
-rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
-                                 const rocke_direct_nchw_fwd_spec_t* spec,
-                                 const Derived& d)
+rocke_kernel_def_t*
+    build_kernel(rocke_ir_builder_t* b, const rocke_direct_nchw_fwd_spec_t* spec, const Derived& d)
 {
     Em e{b};
     const rocke_direct_conv_problem_t* p = &spec->problem;
@@ -976,10 +975,8 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_fwd(rocke_ir_builder_t* b
     return build_kernel(b, spec, d);
 }
 
-extern "C" rocke_kernel_def_t*
-    rocke_build_direct_nchw_fwd_new(rocke_ir_builder_t* b,
-                                    const rocke_direct_nchw_fwd_spec_t* spec,
-                                    const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_fwd_new(
+    rocke_ir_builder_t* b, const rocke_direct_nchw_fwd_spec_t* spec, const char* arch)
 {
     return rocke_dwg::build_new(
         b,

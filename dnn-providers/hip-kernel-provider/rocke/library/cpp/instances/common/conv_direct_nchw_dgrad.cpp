@@ -26,21 +26,20 @@
 #include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
+using rocke_dnchw::Atom;
+using rocke_dnchw::atom_lookup;
+using rocke_dnchw::halo_vec;
+using rocke_dnchw::kAlign;
+using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
 using rocke_dwg::problem_dtype_ok;
 using rocke_dwg::problem_is_bf16;
 using rocke_dwg::V;
-using rocke_dnchw::Atom;
-using rocke_dnchw::atom_lookup;
-using rocke_dnchw::halo_vec;
-using rocke_dnchw::kAlign;
-using rocke_dnchw::kOobBase;
 
 namespace
 {
-
 
 /* phase_taps(n_taps, pad, stride): per stride phase, the (tap, d) pairs that
  * reach it. Since every pair here has an exact ((ph + pad - t) % stride == 0)
@@ -151,8 +150,8 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
     d.lds_w_elems = (long long)s->tile_c * p->KH * p->KW * s->ck;
     d.lds_bytes = 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
     d.n_phases = S * S;
-    d.acc_vgprs = (long long)d.n_phases * d.rows_per_wave * d.n_col_blocks
-                  * d.m_tiles_per_wave * d.acc_per_lane;
+    d.acc_vgprs = (long long)d.n_phases * d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave
+                  * d.acc_per_lane;
     return d;
 }
 
@@ -246,7 +245,8 @@ bool validate_host(const rocke_direct_nchw_dgrad_spec_t* s,
     long long Ho = rocke_direct_conv_problem_Ho(p);
     if(rocke_dnchw::max_operand_bytes(p, eb) + eb * s->ck * Ho * Wo > kOobBase)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tensors must fit below the masked-access offset");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tensors must fit below the masked-access offset");
         return false;
     }
     return true;
@@ -1006,9 +1006,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
 
 } // namespace
 
-extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad(rocke_ir_builder_t* b,
-                                                             const rocke_direct_nchw_dgrad_spec_t* spec,
-                                                             const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad(
+    rocke_ir_builder_t* b, const rocke_direct_nchw_dgrad_spec_t* spec, const char* arch)
 {
     if(b == NULL || spec == NULL)
     {
@@ -1036,10 +1035,8 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad(rocke_ir_builder_t*
     return build_kernel(b, spec, d);
 }
 
-extern "C" rocke_kernel_def_t*
-    rocke_build_direct_nchw_dgrad_new(rocke_ir_builder_t* b,
-                                      const rocke_direct_nchw_dgrad_spec_t* spec,
-                                      const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_dgrad_new(
+    rocke_ir_builder_t* b, const rocke_direct_nchw_dgrad_spec_t* spec, const char* arch)
 {
     return rocke_dwg::build_new(
         b,

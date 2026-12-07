@@ -2503,8 +2503,7 @@ def test_every_native_nchw_row_is_built_on_gfx950(dtype):
         layout="NCHW",
     )
     built = {
-        (j.identity.algorithm, j.identity.filter_h, j.identity.stride_h)
-        for j in jobs
+        (j.identity.algorithm, j.identity.filter_h, j.identity.stride_h) for j in jobs
     }
     assert {j.identity.algorithm for j in jobs} == set(DIRECT_NCHW_CAPABILITIES)
     for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
