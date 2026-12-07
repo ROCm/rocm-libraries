@@ -245,10 +245,12 @@ struct heuristic_defaults_t {
 
   /// gfx115x Stream-K: cycles per C element of a partial tile on the critical path (the
   /// workgroup that finishes a tile waits for, reads and adds the f32 partial of each other
-  /// workgroup).  Fitted on gfx1151 W4A16 Stream-K kernels, which hold the partials in the MALL;
-  /// gfx1150 (no MALL) takes the same value: from 0 to twice it none of 632 measured problems
-  /// changes kernel.
-  static constexpr double GFX115X_SK_FIXUP_CYCLES_PER_ELEM = 2.71;
+  /// workgroup).  Measured on the gfx1151/gfx1150 W4A16 Stream-K kernels (DebugDisableInstrMask,
+  /// 2200 MHz): the spread of predicted over measured time between the kernels of a problem is
+  /// smallest from 0.75 to 1.5 (1743 / 346 kernel x problem pairs where the term acts), and on
+  /// single-tile problems the time the global loads add to the 128x128 and 160x128 kernels is
+  /// 1.2 cycles per partial element.
+  static constexpr double GFX115X_SK_FIXUP_CYCLES_PER_ELEM = 1.0;
 
   /// gfx1151: round trip of one K-iteration's global loads that hit the caches, in compute
   /// cycles.  Fitted to memory-only kernel timings at 2100 MHz (tests/test_gemm.cpp, gfx1151
