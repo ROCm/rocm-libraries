@@ -219,6 +219,8 @@ structure, and it holds whichever of the two arms (§ 4.3, § 4.5) this engine m
 
 **Field specification (normative).**
 
+Not yet built: a check in this table that resolves another descriptor (the UHD ids of `sort_kernel_catalog`, `predict_engine` and `predict_applicable_kernels`, the KMD of `metadata`, the `knobs` subset against the KMD) runs at the engine's completion, and a failure declines the engine ([RFC 0028](0028_LazyEngineLoading.md) § 6.3, § 6.5); "at load" in those rows reads as "at completion".
+
 | Field | Req. | JSON type | Value constraints |
 |---|---|---|---|
 | `version` | yes | string | `<major>.<minor>`, both numeric, and one of the values the schema enumerates (§ 14.3), e.g. `1.0`. The compatibility field the accept rule gates on (§ 14). |
@@ -253,7 +255,9 @@ major. Every field is present, with fields introduced after the earliest version
 structurally but does not, on its own, enforce which fields are required or forbidden at a specific
 version. Confirming whether a given field is permitted or required at the UED's declared version is
 possible from the `addedInVersion` data but is not part of this schema's own validation (§ 13.1,
-§ 14).
+§ 14). The inline copy enumerates only `1.0` and does not yet carry the fields of later minor
+versions, such as `operations` (UED 1.2, [RFC 0028](0028_LazyEngineLoading.md) § 4); those fields
+and versions are added when the schema file is built.
 
 The schema is also the limit of what a structural check can do for `graph_match`: it fixes the
 arms' *shape* — that exactly one is present, the node members, the binding-form spelling, the
