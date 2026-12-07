@@ -27,6 +27,7 @@ SOFTWARE.
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 #include "rpp_cpu_common.hpp"
 #include "rpp_pixel_traits.hpp"
@@ -234,24 +235,126 @@ inline void apply_op(const Op& op, __m256* p, int count) {
     for (int k = 0; k < count; k++) p[k] = op(vfloat8{p[k]}).v;
 }
 
-// One row of a HOST pointwise image: vector steps of kStep3 elements for PKD3 <-> PLN3 (kStep
-// otherwise), then a scalar tail. The op and lengths are taken by value so the hot loop keeps them
-// in registers; byte stores may alias anything the OpenMP region reaches through a pointer.
+// Optional native 8-bit path. An op whose U8/I8 result depends only on each input byte can
+// specialize this with enabled = true and a static __m256i apply(const Op&, __m256i) over 32 raw
+// bytes; U8/I8 then skip the f32 widening. Scalar tails still use the float op, so both must agree.
+template <typename Op>
+struct HostByteOp {
+    static constexpr bool enabled = false;
+};
+
+// Ops with costly per-pixel math can set this to run U8/I8 through a 256-entry table built once
+// per image from the op itself.
+template <typename Op>
+struct HostByteLut : std::false_type {};
+
+template <typename Op>
+struct LutOp {
+    Op op;
+    alignas(32) Rpp8u table[256];
+    float operator()(float x) const {
+        return op(x);
+    }
+};
+
+template <typename Op>
+struct HostByteOp<LutOp<Op>> {
+    static constexpr bool enabled = true;
+    static __m256i apply(const LutOp<Op>& op, __m256i x) {
+        alignas(32) Rpp8u b[32];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(b), x);
+        for (Rpp8u& v : b) v = op.table[v];
+        return _mm256_load_si256(reinterpret_cast<const __m256i*>(b));
+    }
+};
+
+// The op the HOST driver runs for T: op itself, or op with its byte table.
+template <typename T, typename Op>
+auto host_op(const Op& op) {
+    if constexpr (sizeof(T) == 1 && HostByteLut<Op>::value) {
+        using IO = HostPixelIO<T>;
+        LutOp<Op> lut{op, {}};
+        // Indexed by the raw byte, so I8 entries 128-255 are the negative values.
+        for (int i = 0; i < 256; i++)
+            lut.table[i] = static_cast<Rpp8u>(IO::from_float(op(IO::to_float(static_cast<T>(i)))));
+        return lut;
+    } else {
+        return op;
+    }
+}
+
+// One vector step of a HOST pointwise row: kStep3 elements for PKD3 <-> PLN3, kStep otherwise.
+// kSpill is how far a PKD3 step reads or writes past its nominal width.
+template <typename T, typename Op, bool Bytes = HostByteOp<Op>::enabled>
+struct HostVec {
+    using IO = HostPixelIO<T>;
+    static constexpr int kStep3 = IO::kStep3, kStep = IO::kStep, kSpill = 0;
+    static void pkd3_to_pln3(const Op& op, T* s, T* d0, T* d1, T* d2) {
+        __m256 p[kStep3 / 8];
+        IO::load_pkd3(s, p);
+        apply_op(op, p, kStep3 / 8);
+        IO::store_pln3(d0, d1, d2, p);
+    }
+    static void pln3_to_pkd3(const Op& op, T* s0, T* s1, T* s2, T* d) {
+        __m256 p[kStep3 / 8];
+        IO::load_pln3(s0, s1, s2, p);
+        apply_op(op, p, kStep3 / 8);
+        IO::store_pkd3(d, p);
+    }
+    static void same(const Op& op, T* s, T* d) {
+        __m256 p[kStep / 8];
+        IO::load(s, p);
+        apply_op(op, p, kStep / 8);
+        IO::store(d, p);
+    }
+};
+
+template <typename T, typename Op>
+struct HostVec<T, Op, true> {
+    static_assert(sizeof(T) == 1, "the byte path is for U8/I8 only");
+    using B = HostByteOp<Op>;
+    static constexpr int kStep3 = 96, kStep = 32;
+    static constexpr int kSpill = 4;  // the 96-byte PKD3 load/store helpers touch bytes 96-99
+    static Rpp8u* u8(T* p) {
+        return reinterpret_cast<Rpp8u*>(p);
+    }
+    static void apply3(const Op& op, __m256i* p) {
+        for (int k = 0; k < 3; k++) p[k] = B::apply(op, p[k]);
+    }
+    static void pkd3_to_pln3(const Op& op, T* s, T* d0, T* d1, T* d2) {
+        __m256i p[3];
+        rpp_load96_u8pkd3_to_u8pln3(u8(s), p);
+        apply3(op, p);
+        rpp_store96_u8pln3_to_u8pln3(u8(d0), u8(d1), u8(d2), p);
+    }
+    static void pln3_to_pkd3(const Op& op, T* s0, T* s1, T* s2, T* d) {
+        __m256i p[3];
+        rpp_load96_u8_avx(u8(s0), u8(s1), u8(s2), p);
+        apply3(op, p);
+        rpp_store96_u8pln3_to_u8pkd3(u8(d), p);
+    }
+    static void same(const Op& op, T* s, T* d) {
+        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s));
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(d), B::apply(op, v));
+    }
+};
+
+// One row of a HOST pointwise image: vector steps, then a scalar tail. A PKD3 step that spills
+// stops early enough that the spill lands on pixels this row writes later, never on the next row.
+// The op and lengths are taken by value so the hot loop keeps them in registers; byte stores may
+// alias anything the OpenMP region reaches through a pointer.
 template <typename T, typename Op>
 struct HostRow {
     using IO = HostPixelIO<T>;
-    static constexpr int kStep3 = IO::kStep3, kStep = IO::kStep, kPixels = kStep3 / 3;
+    using Vec = HostVec<T, Op>;
+    static constexpr int kPixels = Vec::kStep3 / 3;
     static T scalar(const Op& op, T v) {
         return IO::from_float(op(IO::to_float(v)));
     }
     static void pkd3_to_pln3(Op op, T* s, T* d0, T* d1, T* d2, int width) {
         int x = 0;
-        for (; x <= width - kPixels; x += kPixels) {
-            __m256 p[kStep3 / 8];
-            IO::load_pkd3(s + 3 * x, p);
-            apply_op(op, p, kStep3 / 8);
-            IO::store_pln3(d0 + x, d1 + x, d2 + x, p);
-        }
+        for (; 3 * (x + kPixels) + Vec::kSpill <= 3 * width; x += kPixels)
+            Vec::pkd3_to_pln3(op, s + 3 * x, d0 + x, d1 + x, d2 + x);
         for (; x < width; x++) {
             d0[x] = scalar(op, s[3 * x]);
             d1[x] = scalar(op, s[3 * x + 1]);
@@ -260,12 +363,8 @@ struct HostRow {
     }
     static void pln3_to_pkd3(Op op, T* s0, T* s1, T* s2, T* d, int width) {
         int x = 0;
-        for (; x <= width - kPixels; x += kPixels) {
-            __m256 p[kStep3 / 8];
-            IO::load_pln3(s0 + x, s1 + x, s2 + x, p);
-            apply_op(op, p, kStep3 / 8);
-            IO::store_pkd3(d + 3 * x, p);
-        }
+        for (; 3 * (x + kPixels) + Vec::kSpill <= 3 * width; x += kPixels)
+            Vec::pln3_to_pkd3(op, s0 + x, s1 + x, s2 + x, d + 3 * x);
         for (; x < width; x++) {
             d[3 * x] = scalar(op, s0[x]);
             d[3 * x + 1] = scalar(op, s1[x]);
@@ -274,12 +373,7 @@ struct HostRow {
     }
     static void same(Op op, T* s, T* d, int length) {
         int j = 0;
-        for (; j <= length - kStep; j += kStep) {
-            __m256 p[kStep / 8];
-            IO::load(s + j, p);
-            apply_op(op, p, kStep / 8);
-            IO::store(d + j, p);
-        }
+        for (; j <= length - Vec::kStep; j += Vec::kStep) Vec::same(op, s + j, d + j);
         for (; j < length; j++) d[j] = scalar(op, s[j]);
     }
 };
@@ -338,8 +432,8 @@ RppStatus pointwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDes
         compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
         const Rpp32u intraThreads = get_intra_image_threads(handle, n, roi.xywhROI.roiHeight);
         pointwise_host_image(src + b * srcDesc->strides.nStride, srcDesc,
-                             dst + b * dstDesc->strides.nStride, dstDesc, roi, makeOp(b),
-                             intraThreads);
+                             dst + b * dstDesc->strides.nStride, dstDesc, roi,
+                             host_op<T>(makeOp(b)), intraThreads);
     }
     return RPP_SUCCESS;
 }
