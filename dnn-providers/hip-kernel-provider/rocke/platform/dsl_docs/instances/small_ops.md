@@ -414,8 +414,8 @@ beta: [C]
 Y: [N, C, H, W]
 running_mean: [C]  (f32, read in inference, read-modify-write in training)
 running_var:  [C]  (f32, read in inference, read-modify-write in training)
-optional mean: [C]      (training only)
-optional invstd: [C]    (training only)
+optional mean: [C]      (f32, training only)
+optional invstd: [C]    (f32, training only)
 ```
 
 Own dispatch family (`dispatch/families/batchnorm.py`), not a third `kind` in

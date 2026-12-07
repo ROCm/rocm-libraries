@@ -572,7 +572,6 @@ def _update_running_stats(
     Mean=None,
     InvStd=None,
     eps=None,
-    dtype: str = "f16",
 ) -> None:
     """Apply one channel's RunningMean/RunningVar EMA update (guarded to lane
     0 of the CTA), plus the optional Mean/InvStd save.
@@ -603,8 +602,10 @@ def _update_running_stats(
         b.global_store(RunningVar, channel, new_running_var)
         if save_mean_invstd:
             inv_std_save = b.rsqrt(b.fadd(var, eps))
-            store_scalar_from_f32(b, Mean, channel, mean, dtype=dtype)
-            store_scalar_from_f32(b, InvStd, channel, inv_std_save, dtype=dtype)
+            # f32, like the running stats: the saved batch statistics feed the
+            # backward pass, which PyTorch and MIOpen also keep in f32.
+            b.global_store(Mean, channel, mean)
+            b.global_store(InvStd, channel, inv_std_save)
 
 
 def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelDef:
@@ -613,7 +614,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
     Kernel signature:
       ``(X: ptr, Gamma: ptr, Beta: ptr, Y: ptr,
          RunningMean: ptr<f32>, RunningVar: ptr<f32>,
-         [Mean: ptr, InvStd: ptr,]
+         [Mean: ptr<f32>, InvStd: ptr<f32>,]
          N: i32, C: i32, H: i32, W: i32, eps: f32, momentum: f32)``
 
     Grid layout: :func:`batchnorm2d_grid`, ``grid_x = C // channels_per_block``
@@ -673,10 +674,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
     RunningMean = b.param("RunningMean", PtrType(F32, "global"), noalias=True)
     RunningVar = b.param("RunningVar", PtrType(F32, "global"), noalias=True)
     if spec.save_mean_invstd:
-        Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, writeonly=True)
-        InvStd = b.param(
-            "InvStd", PtrType(io_ty, "global"), noalias=True, writeonly=True
-        )
+        Mean = b.param("Mean", PtrType(F32, "global"), noalias=True, writeonly=True)
+        InvStd = b.param("InvStd", PtrType(F32, "global"), noalias=True, writeonly=True)
     _ = b.param("N", I32)  # noqa: F841 - ABI symmetry; baked as spec.n
     _ = b.param("C", I32)  # noqa: F841 - ABI symmetry; baked as spec.c
     _ = b.param("H", I32)  # noqa: F841 - ABI symmetry; baked as spec.h
@@ -862,7 +861,6 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
                     Mean=Mean if spec.save_mean_invstd else None,
                     InvStd=InvStd if spec.save_mean_invstd else None,
                     eps=eps,
-                    dtype=spec.dtype,
                 )
             else:
                 # Inference: no reduction, no LDS, no sync -- just read the
@@ -1090,7 +1088,6 @@ def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelD
                     Mean=Mean if spec.save_mean_invstd else None,
                     InvStd=InvStd if spec.save_mean_invstd else None,
                     eps=eps,
-                    dtype=spec.dtype,
                 )
 
                 inv_std = b.rsqrt(b.fadd(var, eps))
@@ -1266,10 +1263,8 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     RunningMean = b.param("RunningMean", PtrType(F32, "global"), noalias=True)
     RunningVar = b.param("RunningVar", PtrType(F32, "global"), noalias=True)
     if spec.save_mean_invstd:
-        Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, writeonly=True)
-        InvStd = b.param(
-            "InvStd", PtrType(io_ty, "global"), noalias=True, writeonly=True
-        )
+        Mean = b.param("Mean", PtrType(F32, "global"), noalias=True, writeonly=True)
+        InvStd = b.param("InvStd", PtrType(F32, "global"), noalias=True, writeonly=True)
     p_n = b.param("N", I32)
     p_c = b.param("C", I32)
     p_h = b.param("H", I32)
@@ -1422,7 +1417,6 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     Mean=Mean if spec.save_mean_invstd else None,
                     InvStd=InvStd if spec.save_mean_invstd else None,
                     eps=eps,
-                    dtype=spec.dtype,
                 )
             else:
                 mean = b.global_load_f32(RunningMean, channel)
@@ -1599,7 +1593,6 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     Mean=Mean if spec.save_mean_invstd else None,
                     InvStd=InvStd if spec.save_mean_invstd else None,
                     eps=eps,
-                    dtype=spec.dtype,
                 )
             else:
                 mean = b.global_load_f32(RunningMean, channel)
@@ -1701,7 +1694,7 @@ def batchnorm2d_signature(spec: BatchNorm2DSpec):
         .ptr("RunningVar", "f32")
     )
     if spec.save_mean_invstd:
-        sb.ptr("Mean", spec.dtype).ptr("InvStd", spec.dtype)
+        sb.ptr("Mean", "f32").ptr("InvStd", "f32")
     return (
         sb.scalar("N", "i32")
         .scalar("C", "i32")

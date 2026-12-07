@@ -65,7 +65,9 @@ typedef struct rocke_batchnorm2d_spec
     int vec; /* default 4                         */
     const char* dtype; /* default "f16" ("f16"|"bf16")      */
     bool training; /* default true                      */
-    bool save_mean_invstd; /* default false                     */
+    bool save_mean_invstd; /* default false; training only. Adds f32
+                            * Mean/InvStd outputs (the saved batch stats the
+                            * backward pass reads), whatever `dtype` is. */
     int channels_per_block; /* default 1 (byte-identical when 1) */
     int n_groups; /* default 1 (byte-identical when 1) */
     bool fast_reduce; /* default false (byte-identical when false) */

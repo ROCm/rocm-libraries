@@ -571,8 +571,7 @@ static void bn_update_running_stats(rocke_ir_builder_t* b,
                                     bool save_mean_invstd,
                                     rocke_value_t* Mean,
                                     rocke_value_t* InvStd,
-                                    rocke_value_t* eps,
-                                    const char* dtype)
+                                    rocke_value_t* eps)
 {
     rocke_if_t iff = rocke_b_scf_if(b, rocke_b_cmp_eq(b, tid, rocke_b_const_i32(b, 0)));
     rocke_b_region_enter(b, iff.then_region);
@@ -596,8 +595,10 @@ static void bn_update_running_stats(rocke_ir_builder_t* b,
         if(save_mean_invstd)
         {
             rocke_value_t* inv_std_save = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
-            rocke_b_store_scalar_from_f32(b, Mean, channel, mean, dtype);
-            rocke_b_store_scalar_from_f32(b, InvStd, channel, inv_std_save, dtype);
+            /* f32, like the running stats: the saved batch statistics feed
+             * the backward pass, which PyTorch and MIOpen keep in f32. */
+            rocke_b_global_store(b, Mean, channel, mean, 1);
+            rocke_b_global_store(b, InvStd, channel, inv_std_save, 1);
         }
     }
     rocke_b_region_leave(b);
@@ -850,8 +851,8 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
         opts.noalias_set = true;
         opts.writeonly = true;
         opts.writeonly_set = true;
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
+        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
+        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
     }
 
     p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
@@ -1051,8 +1052,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                         spec->save_mean_invstd,
                                         Mean,
                                         InvStd,
-                                        eps,
-                                        spec->dtype);
+                                        eps);
             }
             else
             {
@@ -1290,8 +1290,7 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                                         spec->save_mean_invstd,
                                         Mean,
                                         InvStd,
-                                        eps,
-                                        spec->dtype);
+                                        eps);
             }
             else
             {
@@ -1513,8 +1512,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
         opts.noalias_set = true;
         opts.writeonly = true;
         opts.writeonly_set = true;
-        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, io_ty, "global"), &opts);
-        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, io_ty, "global"), &opts);
+        Mean = rocke_b_param(b, "Mean", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
+        InvStd = rocke_b_param(b, "InvStd", rocke_ptr_type(b, rocke_f32(), "global"), &opts);
     }
 
     (void)rocke_b_param(b, "N", rocke_i32(), NULL);
@@ -1737,8 +1736,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                                 spec->save_mean_invstd,
                                                 Mean,
                                                 InvStd,
-                                                eps,
-                                                spec->dtype);
+                                                eps);
                     }
                 }
                 else
@@ -2001,8 +1999,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                                 spec->save_mean_invstd,
                                                 Mean,
                                                 InvStd,
-                                                eps,
-                                                spec->dtype);
+                                                eps);
                     }
 
                     inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
@@ -2255,8 +2252,8 @@ rocke_status_t rocke_batchnorm2d_signature(rocke_signature_builder_t* sb,
     rocke_signature_builder_ptr(sb, "RunningVar", "f32", NULL);
     if(spec->save_mean_invstd)
     {
-        rocke_signature_builder_ptr(sb, "Mean", spec->dtype, NULL);
-        rocke_signature_builder_ptr(sb, "InvStd", spec->dtype, NULL);
+        rocke_signature_builder_ptr(sb, "Mean", "f32", NULL);
+        rocke_signature_builder_ptr(sb, "InvStd", "f32", NULL);
     }
     rocke_signature_builder_scalar(sb, "N", "i32");
     rocke_signature_builder_scalar(sb, "C", "i32");
@@ -3016,8 +3013,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
                                     false,
                                     NULL,
                                     NULL,
-                                    NULL,
-                                    spec->dtype);
+                                    NULL);
         }
 
         inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
