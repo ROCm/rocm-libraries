@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -110,6 +111,8 @@ namespace
     static_assert(sizeof(GroupedRecordMX) == 228, "grouped MX record layout changed");
 
     constexpr size_t kRecordAlignment = 256;
+    // The records hold each group's sizes and leading dimensions as 32-bit unsigned values.
+    constexpr int64_t kMaxRecordDim = std::numeric_limits<uint32_t>::max();
     // Used for the reduction dimension when neither a scalar K nor an average hint is set.
     // It only steers selection and split-K; any value gives correct results.
     constexpr int64_t kDefaultK = 512;
@@ -224,11 +227,21 @@ namespace
                 log_error(__func__, "grouped layouts must be column major");
                 return rocblaslt_status_invalid_value;
             }
-            // A per-group ld array is in device memory, so only the uniform ld is checked.
-            if(!l->ld_array && l->ld < 0)
+            // Per-group arrays are in device memory, so only the uniform values are checked
+            // here; packGroupedRecords skips a group whose per-group values do not fit.
+            constexpr uint64_t maxDim = kMaxRecordDim;
+            if((!l->rows_array && l->m > maxDim) || (!l->cols_array && l->n > maxDim)
+               || (!l->ld_array && (l->ld < 0 || l->ld > kMaxRecordDim)))
             {
-                log_error(
-                    __func__, "a grouped leading dimension must be zero or positive", "ld", l->ld);
+                log_error(__func__,
+                          "grouped rows, cols and leading dimensions must be at least 0 and less "
+                          "than 2^32",
+                          "rows",
+                          l->m,
+                          "cols",
+                          l->n,
+                          "ld",
+                          l->ld);
                 return rocblaslt_status_invalid_size;
             }
         }
@@ -605,6 +618,11 @@ namespace
         return (v + multiple - 1) / multiple * multiple;
     }
 
+    __device__ bool fitsRecord(int64_t v)
+    {
+        return v >= 0 && v <= kMaxRecordDim;
+    }
+
     // Packed strides of an MX scale tensor, which has the sizes of its data tensor with K
     // replaced by padded K blocks and the free dimension padded.
     __device__ void mxScaleStrides(
@@ -629,6 +647,11 @@ namespace
         groupShape(args.c, g, cRows, cCols, ldC);
         groupShape(args.d, g, m, n, ldD);
         int64_t k = args.transA ? aRows : aCols;
+        // The host cannot check per-group values. A group with a size or leading dimension
+        // that the record cannot hold gets no tiles, so its D is not written.
+        if(!fitsRecord(m) || !fitsRecord(n) || !fitsRecord(k) || !fitsRecord(ldA)
+           || !fitsRecord(ldB) || !fitsRecord(ldC) || !fitsRecord(ldD))
+            m = n = k = 0;
 
         float alpha = loadScalar(args.alphaMode, args.alphaValue, args.alphaPtr, g);
         float beta  = loadScalar(args.betaMode, args.betaValue, args.betaPtr, g);
