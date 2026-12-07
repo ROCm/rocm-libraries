@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <exception>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <utility>
@@ -25,10 +26,12 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_plugin_sdk/ingestor/UhdKernelHeuristic.hpp>
 
+#include "ShippedEnginePredictorSources.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/EnginePredictorCensus.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ModelBindingTestSupport.hpp"
 
@@ -48,12 +51,29 @@
  * answers every query INVALID, and a model the artifact cannot back answers UNAVAILABLE.
  * Neither the loader nor the revision sees either, and a score transform that does not
  * match the model passes all of them while reporting a value that is not in TFLOPS. This
- * suite fails the build instead, so the L1 is retrained against this build.
+ * suite fails the build instead, for every engine the build packs: FlyDSL, rocKE when it is
+ * enabled, and any family added later, with no list to keep in step. A change to an engine
+ * that moves its revision must therefore retrain or restamp that engine's L1s in the same
+ * change; the failure names the model, what its provenance shows moved, this build's
+ * selector document and both fixes (ModelBindingTestSupport.hpp,
+ * describeRevisionMismatch).
  *
  * A shard carries its UED's models for every architecture, but each architecture's selector
  * is its own shard's (its packs are that architecture's), so a model is held to this shard's
  * revision only under the census architecture's key or `default`, the keys this shard's
  * engine serves; the other architectures' entries check theirs.
+ *
+ * The ASM SDPA engine's L1s are not descriptor sets; TestAsmSdpaEngine holds them to its own
+ * revision.
+ *
+ * EveryEnginePredictorThisShardShipsMatchesThisBuild also holds every trained L1 the product
+ * root binds for this architecture to being checked: an engine the product pack ships for it
+ * whose descriptor set is missing from the shard fails. Engines it does not pack (rocKE with
+ * HIPKERNELPROVIDER_ENABLE_ROCKE off, for one) cannot be checked here and are listed as a
+ * NOTE, so a run says which shipped models it did not cover. Both tables are generated at
+ * configure time (ShippedEnginePredictorSources.hpp): the bindings from the product root's
+ * UEDs, and what the pack ships from the packer's own answer. The rules are in
+ * EnginePredictorCensus.hpp.
  *
  * A bound model the packed tree lacks (its `model.bin` never pulled) is judged as
  * ModelBindingTestSupport.hpp describes.
@@ -66,6 +86,7 @@ using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 namespace ingestor = hipdnn_plugin_sdk::ingestor;
 namespace uhd = hipdnn_plugin_sdk::uhd;
 namespace graphs = hip_kernel_provider::kernel_ingestor_engine::testing::attention_dense_graphs;
+namespace sources = shipped_engine_predictor_sources;
 using PredictionStatus = hipdnn_flatbuffers_sdk::data_objects::PredictionStatus;
 
 constexpr const char* ROLE = "L1 predict_engine";
@@ -238,6 +259,22 @@ const ingestor::HeuristicDescriptor* servedModel(const ingestor::DescriptorSet& 
         }
     }
     return nullptr;
+}
+
+TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisBuild)
+{
+    const auto arch = censusArch();
+    ASSERT_FALSE(arch.empty()) << "a census entry names its architecture";
+
+    const auto compared
+        = expectEveryShippedEnginePredictorMatchesThisBuild(discoverDescriptorSets(),
+                                                            arch,
+                                                            sources::BINDINGS,
+                                                            sources::SHIPPED,
+                                                            sources::SHIPPED_KNOWN);
+    std::cout << "[  NOTE    ] compared the selector revision of " << compared
+              << " trained L1 model(s) on " << arch << "; selector documents are in "
+              << HKP_SELECTOR_DUMP_DIR << "\n";
 }
 
 TEST(TestShippedEnginePredictors, EveryServedEnginePredictorLoadsAndMatchesThisBuild)
