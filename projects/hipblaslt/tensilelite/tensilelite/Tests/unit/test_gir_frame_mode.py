@@ -65,6 +65,16 @@ def test_any_other_value_is_refused(monkeypatch, value):
         Mode.girFrameMode(LOOP_MODEL)
 
 
+def test_gir_owns_the_lds_of_a_legacy_kernel_only_in_mode_own(auto, monkeypatch):
+    assert not Mode.ownsLegacyLds(TDM3)
+    auto(["tdm3"])
+    assert Mode.ownsLegacyLds(TDM3)
+    assert not Mode.ownsLegacyLds(TDM2_PGR2)
+    assert not Mode.ownsLegacyLds(LOOP_MODEL)
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
+    assert not Mode.ownsLegacyLds(TDM3)
+
+
 def test_a_legacy_kernel_keeps_the_third_buffer_only_if_gir_owns_or_observes_it(auto, monkeypatch):
     assert not Mode.keepsLegacyTripleBuffer(TDM3)
     auto(["tdm3"])

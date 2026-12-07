@@ -20,11 +20,12 @@ import pytest
 
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
-from rocisa.instruction import DSLoadB64, DSStoreB32, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCmpLeU32, SLShiftRightB32, TensorLoadToLds, VReadfirstlaneB32
+from rocisa.instruction import DSLoadB64, DSStoreB32, GirActionKind, Instruction, SAndB32, SBarrier, SBranch, SBitcmp1B32, SCBranchSCC1, SCmpEQU32, SCmpLeU32, SLShiftRightB32, SNop, TensorLoadToLds, VReadfirstlaneB32
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
 from tensilelite.Components.Subtile.ClusterBarrier import insertClusterBarrier
-from tensilelite.KernelWriter import SCAFFOLD_OWNED_SYNC, KernelWriter
+from tensilelite.KernelWriter import SCAFFOLD_OWNED_SYNC, KernelWriter, stripGirFencedBarriers
+from toolchain_test_helpers import use_isa
 
 
 pytestmark = pytest.mark.unit
@@ -383,6 +384,33 @@ def test_the_pass_preserves_the_sdma_handshake_barrier():
     barriers = _barriers(root)
     assert handshake in barriers, "the planner removed the SDMA handshake barrier"
     assert authored not in barriers, "an ordinary authored barrier was not rebuilt"
+
+
+def _girAction(action):
+    inst = SNop(0, "GIR action %d" % action)
+    inst.setGirActionData(action, action, GirActionKind.Other, [])
+    return inst
+
+
+def test_a_legacy_kernel_gir_owns_strips_only_the_barriers_between_gir_s_first_and_last_action():
+    """GIR's frame contract describes a legacy kernel's LDS accesses only from GIR's first action
+    on, so a barrier before that action stays, as do one after the last action, a cluster-scope
+    barrier and a scaffold-owned sync."""
+    use_isa("gfx1250", 32)
+    tileStart, inLoop, escape, tail = (SBarrier(comment=comment) for comment in
+                                       ("tile start", "loop", "escape", "tail loop"))
+    cluster = SBarrier(True, True, True, "cluster wait")
+    owned = Module(SCAFFOLD_OWNED_SYNC)
+    owned.add(escape)
+    root = Module("kernelBody")
+    root.add(tileStart)
+    root.add(_seq(_girAction(0), inLoop, owned, cluster, _girAction(1)))
+    root.add(tail)
+
+    assert cluster.clusterScope and not inLoop.clusterScope
+    assert stripGirFencedBarriers(root) == 1
+    assert [barrier.comment for barrier in _barriers(root)] \
+        == ["tile start", "escape", "cluster wait", "tail loop"]
 
 
 def test_the_pass_preserves_pgr1_tdm_synchronization():

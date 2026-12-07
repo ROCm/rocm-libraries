@@ -10,10 +10,12 @@ import types
 import pytest
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, sgpr, vgpr
-from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1,
-                                SEndpgm, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds, VMovB32)
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier, SBranch,
+                                SCBranchSCC0, SCBranchSCC1, SEndpgm, SMovB32, SNop, SSetPCB64,
+                                SSwapPCB64, TensorLoadToLds, VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from toolchain_test_helpers import use_isa
 
 pytestmark = pytest.mark.unit
 
@@ -334,6 +336,94 @@ def test_only_a_marked_swap_moves_an_lds_address_the_frame_follows():
     rec = _Recording()
     with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
         Finalize.nameActions(_writer(rec.records), body(rec, [], [write()]))
+
+
+def _prefetchKernel(rec, refresh, *after):
+    """A loop trip filling and reading A, then a next-tile fill in the no-load loop after the
+    descriptor `refresh`, and `after` that."""
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    return _module("body", _module("setupNewTile", rec.fill(0), rec.swap(tensor)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.fill(1),
+                           rec.swap(read), rec.swap(tensor),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", *refresh, *after)))
+
+
+def test_a_marked_rebuild_writes_a_followed_lds_address_and_moves_no_stream(monkeypatch):
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda kernel: ())
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda kernel: ())
+
+    def named(refresh):
+        rec = _Recording()
+        fill = rec.fill(0)
+        frame = Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh(rec), fill))
+        return frame, _named(fill)[2]
+
+    plain, plainFill = named(lambda rec: [])
+    rebuilt, rebuiltFill = named(lambda rec: [rec.rebuild(True)])
+    assert rebuiltFill == plainFill
+    assert (rebuilt.generations, rebuilt.swaps) == (plain.generations, plain.swaps)
+    assert sorted(record.kind for record, _ in rebuilt.actions.values()).count(Recorder.REBUILD) == 1
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
+        named(lambda rec: [_tdmAddressWrite()])
+
+
+def test_no_access_of_a_stream_follows_its_reset():
+    rec = _Recording()
+    Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.fill(0), rec.rebuild(False)],
+                                                               rec.read(1)))
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError, match="put back at buffer 0"):
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.rebuild(False)],
+                                                                   rec.fill(0)))
+
+
+def test_a_fill_carries_the_token_of_the_buffer_its_descriptor_points_at():
+    """K6: the loop leaves the descriptor at buffer 0, and a swap in the no-load loop moves it on
+    to buffer 1 before the fill there. A fill whose token stayed one swap behind is refused."""
+    tensor = Recorder.TENSOR_STREAM
+    for swaps, points in ((0, 0), (1, 1)):
+        rec = _Recording()
+        refresh = [rec.swap(tensor) for _ in range(swaps)]
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh, rec.fill(points)))
+        rec = _Recording()
+        refresh = [rec.swap(tensor) for _ in range(swaps)]
+        with pytest.raises(Recorder.GirFrameCheckError,
+                           match="fills buffer %d of A, its descriptor buffer %d"
+                                 % (1 - points, points)):
+            Finalize.nameActions(_writer(rec.records),
+                                 _prefetchKernel(rec, refresh, rec.fill(1 - points)))
+
+
+def _withLoopBarrier(barrier):
+    """`_rotatingKernel` with `barrier` between the loop's read and its refill, its actions named."""
+    rec, body, insts = _rotatingKernel()
+    loop = next(item for item in body.items() if item.name == "loopBody")
+    items = loop.items()
+    loop.setItems(items[:2] + [barrier] + items[2:])
+    Finalize.nameActions(_writer(rec.records), body)
+    return body, insts
+
+
+def test_handing_the_region_over_to_gir_strips_its_tokens():
+    rec, body, insts = _rotatingKernel()
+    Finalize.nameActions(_writer(rec.records), body)
+    assert all(inst.getMemToken() is not None for inst in insts)
+    span = Finalize.analysedSpan(body)
+    assert Finalize.handOver(body, "k") == sum(isinstance(item, Instruction) for item in span)
+    assert all(inst.getMemToken() is None for inst in insts)
+    assert all(inst.getGirActionData() is not None for inst in insts)
+
+
+def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
+    """GIR's fence placement would take it for a fence it did not place."""
+    use_isa("gfx1250", 32)
+    body, _ = _withLoopBarrier(SBarrier(comment="planner barrier"))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 workgroup barrier"):
+        Finalize.handOver(body, "k")
+    body, insts = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
+    Finalize.handOver(body, "k")
+    assert all(inst.getMemToken() is None for inst in insts)
 
 
 def test_an_action_outside_the_analysed_span_is_refused():

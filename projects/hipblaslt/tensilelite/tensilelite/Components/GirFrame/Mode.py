@@ -32,6 +32,13 @@ def ownedFamilies():
     return frozenset(families)
 
 
+def ownsLegacyLds(kernel):
+    """Whether GIR owns the LDS ordering of `kernel` although it is written without the loop model:
+    between its first and last action GIR places the fences and the storage waits, and the
+    writer's barriers there go."""
+    return not kernel.get("UseLoopModel") and girFrameMode(kernel) == OWN
+
+
 def keepsLegacyTripleBuffer(state):
     """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
     LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
