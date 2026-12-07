@@ -103,7 +103,8 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartne
 from .Components.TDMStoreInst import storeRemapVectorWidth, storesWorkspace, tdmStoreBlocks, tdmStorePersistentFlush, \
   tdmStoreSinglePath, tdmStoreWorkspaceBatchFits
 from .SolutionStructs import isPackedIndex
-from .AsmStoreState import StoreState, VectorDataTypes
+from .AsmStoreState import StoreState, VectorDataTypes, batchSgprTotal
+from .Common.Utilities import ldsLimitedWorkgroups
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
@@ -433,16 +434,7 @@ class KernelWriterAssembly(KernelWriter):
     occupies a whole number of granules, so the rounding can cost a workgroup at a
     boundary.
     """
-    if ldsSize == 0:
-      # No LDS usage: LDS is not the binding constraint.
-      # Return a large sentinel so other limits (VGPR, wave cap) win in min().
-      return deviceLdsSize // granularity
-    # As ldsSize gets large, rounding might push us slightly higher than deviceLdsSize.
-    # Clamp at deviceLdsSize
-    ldsSize = min(ldsSize + granularity - 1, deviceLdsSize) & ~(granularity - 1)
-
-    ldsLimitedOccupancy = deviceLdsSize//ldsSize
-    return ldsLimitedOccupancy
+    return ldsLimitedWorkgroups(deviceLdsSize, ldsSize, granularity)
 
   @staticmethod
   def getLdsSize(kernel):
@@ -22468,10 +22460,8 @@ class KernelWriterAssembly(KernelWriter):
     # numVgprAvailable = self.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
     # print("Available vgprs =", numVgprAvailable, "pool size =", self.vgprPool.size())
 
-    numSgprs = ss.cfg.numTempSgprPerBatch + ss.cfg.numMaskSgprPerBatch + ss.cfg.numMaskSgprPerElement * numElementsPerBatch
-
-    if actPCMaxTempSgpr:
-      numSgprs = max(actPCMaxTempSgpr, numSgprs)
+    numSgprs = batchSgprTotal((ss.cfg.numTempSgprPerBatch, ss.cfg.numMaskSgprPerBatch, ss.cfg.numMaskSgprPerElement),
+                              numElementsPerBatch, actPCMaxTempSgpr or 0)
 
     self.sgprPool.resetOccupancyLimit()
     self.sgprPool.checkIn(self.sgprPool.checkOutAligned(numSgprs, 2, tag="refineOccupancy_numSgprs", preventOverflow=False))

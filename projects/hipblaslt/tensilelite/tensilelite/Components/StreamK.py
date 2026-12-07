@@ -37,7 +37,7 @@ from .TileProcessingStrategy import TileProcessingStrategy, TileWork
 from .WorkAssignment import QueuePartition, StaticPartition, \
     _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox, _mailboxLds0Token
 from .ClusterTileMapping import ClusterTileMapping
-from ..AsmStoreState import StoreState, VectorDataTypes
+from ..AsmStoreState import StoreState, VectorDataTypes, batchSgprTotal
 from ..AsmAddressCalculation import AddrCalculation
 import abc
 
@@ -430,6 +430,10 @@ class StreamKMemoryOrderingDevScopeFences(StreamKMemoryOrdering):
 
     def flagBufferMubuf(self) -> MUBUFModifiers:
         return MUBUFModifiers(offen=True, scope=CacheScope.SCOPE_DEV)
+
+
+# The SGPRs emitArrival borrows from the block of a partial-tile store batch once the batches are done.
+ARRIVAL_FIXUP_SGPRS = 4
 
 
 class StreamK(TileProcessingStrategy):
@@ -1894,6 +1898,11 @@ class StreamK(TileProcessingStrategy):
 
         return module
 
+    def batchSgprFloor(self, writer, kernel):
+        """The fewest SGPRs a partial-tile store batch checks out: ARRIVAL_FIXUP_SGPRS where emitArrival borrows its
+        block once the batches are done (usesArrivalFixup), else none."""
+        return ARRIVAL_FIXUP_SGPRS if self.usesArrivalFixup(writer, kernel) else 0
+
     def partialsWriteProcedure(self, writer, kernel, vectorWidths, elements, alpha, beta, edge, tmpVgpr, cvtVgprStruct, endLabel):
         module = Module("StreamK Common partialsWriteProcedure")
         memOrder = Component.StreamKMemoryOrdering.find(writer)
@@ -1957,10 +1966,9 @@ class StreamK(TileProcessingStrategy):
         if kernel.get("_TDMStoreWorkspace", False):
             from .TDMStoreInst import tdmStorePartialsVgprs, tdmStoreWorkspaceFits
             numTdmVgprs = tdmStorePartialsVgprs(writer, kernel, gwvw, len(elements[edgeI]))
-            batchSgprs = ss.cfg.numTempSgprPerBatch + ss.cfg.numMaskSgprPerBatch \
-                + ss.cfg.numMaskSgprPerElement * len(elements[edgeI])
-            if self.usesArrivalFixup(writer, kernel):
-                batchSgprs = max(batchSgprs, 4)
+            batchSgprs = batchSgprTotal((ss.cfg.numTempSgprPerBatch, ss.cfg.numMaskSgprPerBatch,
+                                         ss.cfg.numMaskSgprPerElement), len(elements[edgeI]),
+                                        self.batchSgprFloor(writer, kernel))
             vgprs = ((numTdmVgprs, 1),) + (((ss.numVgprsPerElement, ss.align),) if ss.numVgprsPerElement else ())
             if tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
                 tdmStoreLds = writer.vgprPool.checkOut(numTdmVgprs, "tdmStorePartials")
@@ -2094,10 +2102,8 @@ class StreamK(TileProcessingStrategy):
 
         numBatches = max(1, ceilDivide(len(elements[edgeI]),numElementsPerBatch))
 
-        numSgprs = ss.cfg.numTempSgprPerBatch + ss.cfg.numMaskSgprPerBatch + ss.cfg.numMaskSgprPerElement * numElementsPerBatch
-        if self.usesArrivalFixup(writer, kernel):
-            # emitArrival borrows this block once the batches are done.
-            numSgprs = max(numSgprs, 4)
+        numSgprs = batchSgprTotal((ss.cfg.numTempSgprPerBatch, ss.cfg.numMaskSgprPerBatch, ss.cfg.numMaskSgprPerElement),
+                                  numElementsPerBatch, self.batchSgprFloor(writer, kernel))
 
         # TODO STREAM-K activation code
 

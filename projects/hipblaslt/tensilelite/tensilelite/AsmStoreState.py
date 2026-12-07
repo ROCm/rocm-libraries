@@ -49,6 +49,33 @@ def batchSgprCounts(kernelWriter, kernel, optSGPRUsage):
   return 2 * laneSGPRCount, 0, laneSGPRCount
 
 
+def valueCopyVgprs(kernelWriter):
+  """The VGPRs of one accumulator value of a store element where the store copies it from the VGPR pool
+  (serializedStore); otherwise the value stays in the kernel's own VGPRs and takes none."""
+  if kernelWriter.states.serializedStore:
+    return kernelWriter.states.bpeCinternal // kernelWriter.states.bpr
+  return 0
+
+
+def addressVgprsPerElement(kernelWriter, kernel, singleColVgpr):
+  """The address VGPRs of a store element: none where one VGPR addresses the columns of a row with the store's offsets
+  (optSingleColVgpr), else those of a buffer store or of a global store."""
+  if singleColVgpr:
+    return 0
+  return kernelWriter.states.rpgo if kernel["BufferStore"] else kernelWriter.states.rpga
+
+
+def elementVgprAlign(addressVgprs, valueVgprs, dataVgprs):
+  """The alignment of a store element's VGPRs: the largest of its address, value-copy and data VGPRs, at least 1."""
+  return max(1, addressVgprs, valueVgprs, dataVgprs)
+
+
+def batchSgprTotal(counts, numElements, floor=0):
+  """The SGPRs of a store batch of numElements elements, from its batchSgprCounts counts, at least floor."""
+  tempSgprs, maskSgprs, elementMaskSgprs = counts
+  return max(tempSgprs + maskSgprs + elementMaskSgprs * numElements, floor)
+
+
 @dataclass
 class VectorUnit:
   dataType: Optional[DataType] = None
@@ -94,12 +121,8 @@ class StoreState:
             self.gwvw = gwvw
             self.lsu = kernel["LocalSplitU"]
 
-            if ss.optSingleColVgpr:
-                # use one vgpr (allocated in ss.sharedColDVgprs) for all addressing
-                # - need 0 additional vgpr per element.
-                self.numVgprsPerAddr = 0
-            else:
-                self.numVgprsPerAddr = kernelWriter.states.rpgo if kernel["BufferStore"] else kernelWriter.states.rpga
+            # With optSingleColVgpr one vgpr (allocated in ss.sharedColDVgprs) addresses every element.
+            self.numVgprsPerAddr = addressVgprsPerElement(kernelWriter, kernel, ss.optSingleColVgpr)
 
             self.numTempSgprPerBatch, self.numMaskSgprPerBatch, self.numMaskSgprPerElement = \
                 batchSgprCounts(kernelWriter, kernel, ss.optSGPRUsage)
@@ -132,11 +155,9 @@ class StoreState:
             else:
                 self.numVgprsPerDataPerVI = 0.0
 
-            if kernelWriter.states.serializedStore:
-                #self.numVgprPerValuC = kernel["MIRegPerOut"]
-                self.numVgprPerValuC = kernelWriter.states.bpeCinternal//kernelWriter.states.bpr # vgpr needed from register pool
-            else:
-                self.numVgprPerValuC = 0 # null since they are already declared in macro part of assembly kernel
+            # vgpr needed from register pool; null without serializedStore, since they are already declared in macro
+            # part of assembly kernel
+            self.numVgprPerValuC = valueCopyVgprs(kernelWriter)
 
             # indicates each vector element is actually half -
             # changes vgpr allocation so two elements share a data vgpr
@@ -417,14 +438,8 @@ class StoreState:
             self.numVgprsPerElement += self.cfg.numVgprsPerAddr   # addrGSUSyncVgprs
 
         # Calculate align
-        self.align = 1
-        # align adjustment
-        if self.cfg.numVgprsPerAddr > 1:
-            self.align = max(self.align, self.cfg.numVgprsPerAddr)
-        if self.cfg.numVgprPerValuC*gwvw > 1:
-            self.align = max(self.align, self.cfg.numVgprPerValuC*gwvw)
-        if int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)) > 1:
-            self.align = max(self.align, int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)))
+        self.align = elementVgprAlign(self.cfg.numVgprsPerAddr, self.cfg.numVgprPerValuC*gwvw,
+                                      int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)))
 
     ##############################################################################
     # Setup data structures to feed store loops:
