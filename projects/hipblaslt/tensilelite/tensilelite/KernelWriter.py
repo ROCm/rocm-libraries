@@ -61,6 +61,7 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
+from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition
@@ -119,6 +120,20 @@ def clusterBarrierSplitWaveLoop(kernel):
   # loop has to stay off or that clone cannot cover the accumulators.
   return bool(kernel.get("HalfPLR", 0) and kernel.get("ClusterBarrier", False)
               and kernel.get("InitCIterWmma", 0) != 1)
+
+
+def applyStinkyTofuOverrides(options, *overrideSets):
+  """Apply the StinkyTofu module option overrides to options, later sets winning.
+
+  A PrefetchLeadCycles > 0 replaces PrefetchLeadWmmas, so a set that gives PrefetchLeadWmmas
+  without PrefetchLeadCycles also clears PrefetchLeadCycles: the explicit lead in WMMAs then
+  takes effect instead of the lead KernelWriter computed in cycles.
+  """
+  for overrides in overrideSets:
+    options.update(overrides)
+    if "PrefetchLeadWmmas" in overrides and "PrefetchLeadCycles" not in overrides:
+      options["PrefetchLeadCycles"] = 0
+  return options
 
 
 def duplicateLabels(module):
@@ -544,6 +559,21 @@ class StateValues:
   subtileHoistedAddrBlockN: int          = -1
   subtileHoistedAddrArm: int             = -1
   subtileStoreArmId: int                 = 0       # bumped per StoreState (store arm)
+  # Scale scheme per dimension (M/A, N/B) of an odd MX scale dimension of a
+  # subtile kernel, None otherwise: decided once in _initKernel
+  # (SubtileScaleEmit.oddScaleSchemes) and read from here everywhere.
+  oddScaleScheme: tuple                  = (None, None)
+  # "modtile": dimensions whose global read has been emitted with the row remap
+  # of the ownership (the only global-read path that implements it).
+  modTileGlobalReadDims: set             = field(default_factory=set)
+  # "modtile": {dim: [sgpr, placeholder module, emitted]} of the store arm being
+  # emitted.
+  modTileDist: dict                      = field(default_factory=dict)
+  # The partition of the per-wave MFMA tiles the subtile main loop was scheduled
+  # with: (size or piece list along M, along N), and the candidates tried before
+  # it with the reason each was passed over (Subtile/Kernel.py, mainLoop).
+  subtilePartition: Optional[tuple]      = None
+  subtilePartitionsPassedOver: tuple     = ()
   subtileFusedStoreNoActivation: bool    = False   # fused arm emits only the no-activation store body
   subtileM32ValidBlocksSgpr: Optional[int] = None  # SubtileMGuard SGPR
   subtileN16ValidBlocksSgpr: Optional[int] = None  # SubtileNGuard SGPR
@@ -7704,6 +7734,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("LocalSplitU: local write and read")
       lsuComponent = Component.LSU.find(self)
       module.add(lsuComponent.writeReadReduction(self, kernel))
+      if kernel.get("_BiasSumAfterLSU", False):
+        module.add(self.storeBiasSum(kernel, tensorParametersA, tensorParametersB))
 
       # LocalSplitU: global write indices
       module.addComment1("LocalSplitU: global write indices")
@@ -7901,12 +7933,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       stinky_module_options["PrefetchLeadWmmas"] = \
         4 if not kernel["HalfPLR"] else \
         25 if kernel["ProblemType"]["DataTypeA"].numBytes() < 1 else 30
+      # With HalfPLR the lead comes from the time the prefetch group's GL2 chunks need to drain
+      # (GL2PrefetchLoad.leadCycles; stinkytofu turns the cycles into WMMAs of the loop). 0 keeps
+      # the constant lead above; an override of PrefetchLeadWmmas alone also sets it to 0.
+      stinky_module_options["PrefetchLeadCycles"] = \
+        self.gl2PrefetchLeadCycles(kernel, tensorParametersA, tensorParametersB) \
+        if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
-      # Tuning overrides from GlobalParameters win over the values above.
-      stinky_module_options.update(globalParameters.get("StinkyTofuModuleOptions") or {})
-
-      stinky_module_options.update(kernel.get("_StinkyTofuParameters") or {})
+      # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
+      applyStinkyTofuOverrides(stinky_module_options,
+                               globalParameters.get("StinkyTofuModuleOptions") or {},
+                               kernel.get("_StinkyTofuParameters") or {})
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only
@@ -8099,6 +8137,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     self.consts = ConstValues()
     self.states = StateValues(version=version, kernel=kernel, kernelName=getKernelNameMin(kernel, self.debugConfig.splitGSU))
+    # The scale scheme of the odd MIWaveTile dimensions: the kernel's one
+    # decision, made here before anything is emitted.
+    self.states.oddScaleScheme = oddScaleSchemes(kernel, self.states.kernelName)
     # Allocation capabilities stay fixed even when a GSU store branch temporarily
     # uses the ordinary policy. Execution hooks resolve that branch's policy.
     self.states.tileProcessing = TileProcessingSettings(supportsSubtileImpl=True)
@@ -11001,6 +11042,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("SwapMXSB")
+        # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
+        # MIWaveTile) starts in the second half of a 32-row scale swizzle group
+        # for every other workgroup: remember that parity (set per tile in
+        # computeLoadSrd, consumed by the scale local-read address setup).  With
+        # several waves in the dim the macrotile is whole groups and the parity
+        # is per wave instead, computed in the setup code.
+        for _d, _tc in ((0, "MXSA"), (1, "MXSB")):
+          if isOddScaleDim(kernel, _d) and kernel["MIWaveGroup"][_d] == 1:
+            requiredUnalignedSgprVar.append("ScaleStartParity%s" % _tc)
       if kernel["ProblemType"]["Sparse"] and kernel["LocalWriteUseSgprMetadata"]:
         requiredUnalignedSgprVar.append("SwapMetadata")
 
@@ -13277,6 +13327,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def gl2PrefetchIssueLoad(self, kernel, tPA, tPB) -> Module:
     return ""
+
+  @abc.abstractmethod
+  def gl2PrefetchLeadCycles(self, kernel, tPA, tPB) -> int:
+    return 0
   
   @abc.abstractmethod
   def gl2PrefetchClearIncrement(self, kernel, tPA, tPB) -> Module:

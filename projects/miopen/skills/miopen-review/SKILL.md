@@ -141,6 +141,13 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
   untested devices.
 - For each gap: the risky `file:line`, the uncovered scenario, and the test to add (file, name, assertion).
   Mark each `must-have` or `nice-to-have`.
+- For GPU-sensitive changes, distinguish affected GPU families from families that actually ran the
+  relevant tests. Cite run evidence; builds, skips, and unknown execution do not count as runtime
+  coverage. Name the missing coverage without launching extra runs.
+- For PRs touching public API/ABI, solver registration or dispatch, DB keys, or build/plugin
+  wiring, check overlapping target-branch changes since the merge base. Recommend a rebase and a
+  targeted rerun only when the overlap creates a concrete integration risk. If target evidence
+  is unavailable, say so.
 
 **Lane 3 - Clean code and C++20 (stronger model)**
 
@@ -159,7 +166,7 @@ model is enough for lanes 2 and 4 (enumeration and cross-checking).
 - In-code: new public APIs, changed semantics with stale comments, new env vars, CMake options and flags
   missing from `docs/reference/env_variables.rst` or other docs, new failure modes, non-obvious hardware or
   performance choices with no *why*.
-- Missing `CHANGELOG.md` entry for a user-visible change; removed or renamed solver env vars.
+- Missing `changelog.d/` fragment for a user-visible change; removed or renamed solver env vars.
 - PR text (PR mode) or commit messages (local mode): states the motivation (the why, not a restatement of
   the diff); every factual claim matches the diff; scope claims ("only affects X") hold; risk claims ("no
   allocation on the hot path") are not contradicted by the code; the test plan matches the tests actually
@@ -229,8 +236,28 @@ any. End with the level you used and why, and the deep-review recommendation fro
 
 ## Step 6 - Draft comments (no posting)
 
-Turn Confirmed and Overstated findings, blind spots and anything reproduced into comments a human can act
-on. Drop rejected findings, and drop `[not reproduced]` ones unless the user asks to keep them.
+Before drafting, curate in the same pass; no additional agent or ledger:
+
+- Recheck each candidate against the reviewed head. Keep only claims you can support;
+  narrow overstated claims. Don't draft rejected or `[not reproduced]` findings unless
+  the user asks to keep a `[not reproduced]` finding.
+- Combine findings that share a root cause and one fix into one comment. Preserve
+  distinct consequences and relevant evidence, and pick the best diff anchor.
+- For PRs, read existing review threads and skip a duplicate ask already covered by
+  an open thread. Cite the thread URL in the local report. If thread data is unavailable,
+  say so rather than implying that duplicates were checked.
+- Judge whether a comment is worth posting separately from the finding's severity.
+  Use `P1` for must-fix-before-merge, `P2` for actionable improvements worth requesting,
+  `Optional` for discretionary improvements, and `Nit` for small polish. Keep low-value
+  items in the report only; default to not drafting nits. Briefly explain why a
+  supported finding was left out, especially a blocker or major finding.
+- In PR mode, anchor an inline draft on a head-side diff line that causes or exposes the
+  issue. If none exists, surface the finding in the report or as a general draft; don't
+  invent an anchor. Each draft states the consequence and one concrete ask.
+
+If the user wants separate curation and verification for a PR, offer
+[miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with standalone findings
+instead of using the draft and posting steps below.
 
 - Per comment: a short italicized title, anchor (`file:line` or general), and one short paragraph
   (what is wrong, why it matters, the scenario); evidence when reproduced (command, arch, short real
@@ -243,14 +270,16 @@ on. Drop rejected findings, and drop `[not reproduced]` ones unless the user ask
 - One top-level summary comment: overview, count of suggestions and which are verified, and a line stating
   the review was AI-assisted.
 
-Show each draft comment with a small control number on its own line, separate from the comment body.
-Keep surviving numbers stable when comments are dropped or edited, so later instructions remain
-unambiguous. These numbers are local review controls, not part of the text approved for posting.
+Show each draft with a line in the format `<number>. <priority> · <path:line or General>`,
+separate from the body. Use `General` for the summary and other unanchored drafts.
+Keep surviving numbers stable when drafts are dropped or edited. The line is local
+review metadata, not part of the approved comment body.
+Start an Optional or Nit comment body with `Optional:` or `Nit:` before presenting
+it for approval. Keep that prefix when posting.
 For example:
 
 ```text
-Draft 1
-Anchor: <file:line>
+6. P2 · projects/miopen/src/kernels/MIOpenBatchNormBwdSpatial.cpp:485
 
 *Regression test selection*
 
@@ -266,8 +295,8 @@ Never post, submit or edit anything on GitHub without explicit approval of the e
 "looks good so far" is not approval, and a changed draft needs re-confirmation. PR mode only; in local
 mode the approved drafts stay in the response.
 
-Before posting, strip the local control numbers (`Draft 1`, etc.), anchor labels, suggestion veto
-IDs/table, and editing instructions. Preserve the approved italicized titles, comment paragraphs,
+Before posting, omit the draft metadata lines, suggestion veto IDs/table, and editing
+instructions. Preserve the approved italicized titles, comment paragraphs,
 evidence, and GitHub suggestion blocks; use anchors as API metadata, not comment text. Posted inline
 comments and the summary have no draft numbering or Markdown headings. This presentation-only
 stripping does not require another approval; any change to the approved comment bodies does.
