@@ -491,7 +491,9 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
         return None, "slab scratch past 2 GiB"
     dt = identity.dtype_a
     slices = 8 if parts > 8 else 2
-    fold_id = wgrad_slab_fold_identity(identity.arch, identity.wave_size, dt, slices, dt)
+    fold_id = wgrad_slab_fold_identity(
+        identity.arch, identity.wave_size, dt, slices, dt
+    )
     entry = cache.entry_meta(fold_id)
     if entry is None:
         return None, "missing cached wgrad slab fold (rebuild the cache)"
@@ -672,7 +674,10 @@ def plan_for(
         conv = _conv_step(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "ws_wf", "y")
         )
-        return DirectPlan(identity, (fmt, conv), {"ws_wf": spec.workspace_bytes()}), "ok"
+        return (
+            DirectPlan(identity, (fmt, conv), {"ws_wf": spec.workspace_bytes()}),
+            "ok",
+        )
     if identity.direction == "direct_fwd":
         step = _conv_step(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "y")
@@ -700,9 +705,9 @@ def plan_for(
         if entry is None:
             return None, "missing cached wgrad fold (rebuild the cache)"
         out = "dw"
-        if (
-            os.environ.get("ROCKE_WGRAD_HONEST") == "1"
-            and identity.dtype_a in ("fp16", "bf16")
+        if os.environ.get("ROCKE_WGRAD_HONEST") == "1" and identity.dtype_a in (
+            "fp16",
+            "bf16",
         ):
             # WIP: the fold writes the 16-bit dW itself when the cache has it
             fold16_knobs = dict(fold_knobs, out=identity.dtype_a)
@@ -925,7 +930,15 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
         weights = "ws_t"
     if spec.split_c == 1:
         steps.append(
-            _conv_step(identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", weights, "dx"))
+            _conv_step(
+                identity,
+                hsaco_path,
+                meta,
+                spec,
+                problem,
+                "dgrad",
+                ("dy", weights, "dx"),
+            )
         )
         return DirectPlan(identity, tuple(steps), ws), "ok"
     reduce_id = _split_reduce_identity(
@@ -937,7 +950,15 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
     fp = replace(problem, kpg=problem.cpg, KH=1, KW=1, PAD=0, stride=1, pad_w=-1)
     reduce_spec = make_spec(_SPLIT_REDUCE, fp, {"split_c": spec.split_c})
     steps.append(
-        _conv_step(identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", weights, "ws_split"))
+        _conv_step(
+            identity,
+            hsaco_path,
+            meta,
+            spec,
+            problem,
+            "dgrad",
+            ("dy", weights, "ws_split"),
+        )
     )
     steps.append(
         DirectStep(
@@ -1071,7 +1092,9 @@ def folded_1d_problem(problem):
     ):
         return None
     pw = p.PAD_W
-    return dc_replace(p, N=p.N * p.H, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0)
+    return dc_replace(
+        p, N=p.N * p.H, H=p.W, W=1, KH=p.KW, KW=1, PAD=pw, pad_w=-1 if pw == 0 else 0
+    )
 
 
 #: WIP (python only): also serve a 1xN wgrad on a one-row image with the
@@ -1138,14 +1161,21 @@ def dgrad_via_fwd_plans(
     # channel counts take it, else the per-element one
     tkn = (
         {"tiled": True}
-        if TILED_TRANSPOSE and problem.cpg % 8 == 0 and problem.kpg % 8 == 0 and dtype in ("fp16", "bf16")
+        if TILED_TRANSPOSE
+        and problem.cpg % 8 == 0
+        and problem.kpg % 8 == 0
+        and dtype in ("fp16", "bf16")
         else {}
     )
-    hid = _helper_identity(arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype)
+    hid = _helper_identity(
+        arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+    )
     entry = cache.entry_meta(hid)
     if entry is None and tkn:
         tkn = {}
-        hid = _helper_identity(arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype)
+        hid = _helper_identity(
+            arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
+        )
         entry = cache.entry_meta(hid)
     if entry is None:
         return [], []
@@ -1213,8 +1243,15 @@ def _rr_dg_plan(cache: KernelCache, fp: DirectPlan, tp) -> Optional[DirectPlan]:
     entry = cache.entry_meta(did)
     if entry is None:
         return None
-    fmt = replace(fmt, kernel_name=entry["kernel_name"], hsaco_path=cache.hsaco_path(did))
-    conv = replace(conv, buffers=tuple({"x": "dy", "y": "dx"}.get(n, n) if n else n for n in conv.buffers))
+    fmt = replace(
+        fmt, kernel_name=entry["kernel_name"], hsaco_path=cache.hsaco_path(did)
+    )
+    conv = replace(
+        conv,
+        buffers=tuple(
+            {"x": "dy", "y": "dx"}.get(n, n) if n else n for n in conv.buffers
+        ),
+    )
     return DirectPlan(fp.identity, (fmt, conv), dict(fp.workspaces), fp.zeroed)
 
 

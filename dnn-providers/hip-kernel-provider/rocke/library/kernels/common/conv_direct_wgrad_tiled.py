@@ -223,7 +223,9 @@ class DirectWgradTiledSpec:
         if self.q_groups == 2:
             return 2
         ik, ic = self.dma_instrs()
-        rings = self.n_buffers * self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
+        rings = (
+            self.n_buffers * self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
+        )
         one = self.red_slices() * self.red_slice_bytes()
         return 2 if rings + 2 * one <= 160 * 1024 else 1
 
@@ -365,9 +367,11 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
-    if spec.l64 and spec.unfold_n * 2 * max(
-        p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c
-    ) >= (1 << 31) - 1:
+    if (
+        spec.l64
+        and spec.unfold_n * 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
+        >= (1 << 31) - 1
+    ):
         return False, "l64: a segment's images exceed the i32 buffer range"
     if spec.row_unroll < 0:
         return False, "row_unroll must be >= 0"
@@ -1126,7 +1130,10 @@ def build_direct_wgrad_tiled(
                 b.mul(src, ci(slice_f)),
                 b.add(
                     b.mul(
-                        b.add(b.mul(b.add(b.mul(wave, ci(n_atoms)), atom), ci(_WAVE)), lane),
+                        b.add(
+                            b.mul(b.add(b.mul(wave, ci(n_atoms)), atom), ci(_WAVE)),
+                            lane,
+                        ),
                         ci(4),
                     ),
                     b.mod(flt, ci(4)),
@@ -1159,7 +1166,9 @@ def build_direct_wgrad_tiled(
                     c_in = b.add(c_lane0, b.mul(ni_v, ci(_ATOM)))
                     c_ok = b.cmp_lt(c_in, c_cpg_ok)
                     for e in range(vw):
-                        k_off = b.add(b.mul(mi_v, ci(_ATOM)), b.add(b.mod(flt, ci(4)), ci(e)))
+                        k_off = b.add(
+                            b.mul(mi_v, ci(_ATOM)), b.add(b.mod(flt, ci(4)), ci(e))
+                        )
                         k_in = b.add(k_in_grp0, k_off)
                         k_glb = b.add(k_lane0, k_off)
                         ok = b.land(c_ok, b.cmp_lt(k_in, c_kpg))

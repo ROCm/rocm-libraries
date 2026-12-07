@@ -333,12 +333,8 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
             ),
         )
         flat = b.add(ctile, b.mul(r_gx, b.add(qtile, b.mul(r_gy, zall))))
-        rest = b.add(
-            b.mul(b.div(flat, b.mul(r_gx, ci(8))), ci(8)), b.mod(flat, ci(8))
-        )
-        ctile = b.readfirstlane(
-            b.select(on, b.mod(b.div(flat, ci(8)), r_gx), ctile)
-        )
+        rest = b.add(b.mul(b.div(flat, b.mul(r_gx, ci(8))), ci(8)), b.mod(flat, ci(8)))
+        ctile = b.readfirstlane(b.select(on, b.mod(b.div(flat, ci(8)), r_gx), ctile))
         qtile = b.readfirstlane(b.select(on, b.mod(rest, r_gy), qtile))
         zall = b.readfirstlane(b.select(on, b.div(rest, r_gy), zall))
     if PH:
@@ -368,7 +364,8 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     if PH:
         h_big = b.div(b.add(params["p_Hi"], c1), c2)
         n_units_z = b.mul(
-            n_ngrp, b.div(b.add(h_big, ci(spec.rows_per_chunk - 1)), ci(spec.rows_per_chunk))
+            n_ngrp,
+            b.div(b.add(h_big, ci(spec.rows_per_chunk - 1)), ci(spec.rows_per_chunk)),
         )
     n_ct = b.div(b.add(p_C, ci(_BC - 1)), ci(_BC))
     planes = b.mul(n_ct, n_q)
@@ -702,7 +699,9 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
         for rgi in range(RG):
             kk = b.add(lane4, ci(rgi * _TAPS))
             r = tap_of(kk, pa if PH else None, KH0)
-            ok_r = b.land(b.cmp_lt(kk, ci(KH)), b.land(b.cmp_ge(r, c0), b.cmp_lt(r, ci(KH0))))
+            ok_r = b.land(
+                b.cmp_lt(kk, ci(KH)), b.land(b.cmp_ge(r, c0), b.cmp_lt(r, ci(KH0)))
+            )
             row0 = b.add(
                 b.mul(b.add(b.mul(part, ci(TAPS)), b.mul(r, ci(KW0))), p_C), c_glb
             )
