@@ -440,9 +440,9 @@ def test_handwritten_custom_kernel_keeps_its_path(fakeCodegen, parseEnv, monkeyp
     calls = []
     real = LibraryIO.getCustomKernelConfig
 
-    def spy(name, isp, *args):
+    def spy(name, isp, *args, **kwargs):
         calls.append(name)
-        return real(name, isp, *args)
+        return real(name, isp, *args, **kwargs)
 
     monkeypatch.setattr(LibraryIO, "getCustomKernelConfig", spy)
     raw = readLogic()
@@ -634,9 +634,17 @@ def customKernelState(fileName=None):
     return ck
 
 
+class FakeOriginalSolution(dict):
+    """A Mapping like Solution, with the _state view the writers use."""
+
+    @property
+    def _state(self):
+        return self
+
+
 def fakeSolution(state):
     return SimpleNamespace(
-        originalSolution=SimpleNamespace(_state=state),
+        originalSolution=FakeOriginalSolution(state),
         customKernel=Contractions.CustomKernel.FromOriginalState(state["CustomKernel"]),
     )
 
