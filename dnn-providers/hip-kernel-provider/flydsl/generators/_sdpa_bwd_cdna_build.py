@@ -129,7 +129,7 @@ from ._codeobject import (
     kernel_names,
     verify_arch,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import SDPA_BWD_REDUCE_SYMBOL, instances_for
 from ._manifest import (
     FLYDSL_DIR,
@@ -1270,12 +1270,15 @@ def _compile_one(task: _Task) -> Outcome:
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(dump_dir / "cache")
             greedy = dump_dir / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             with _stderr_to(greedy):
                 _print_after_greedy()
                 with hints_ctx(built):
-                    built.jf(*synth_compile_args(built.jf))
-            ((_, artifact),) = built.jf._mem_cache.items()
-            blob = extract_bin_attr(artifact._ir_text, f"{spec.key()} cache artifact")
+                    cf = flyc.compile(
+                        built.jf, *synth_compile_args(built.jf), compile_only=True
+                    )
+            blob = hsaco_from_compiled(cf, f"{spec.key()} compiled artifact")
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(
                     f"{spec.key()}: the extracted object is not an ELF"

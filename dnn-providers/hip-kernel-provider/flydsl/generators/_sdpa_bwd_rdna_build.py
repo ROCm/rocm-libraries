@@ -51,7 +51,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import (
     SDPA_BWD_CDNA9_KNOBS,
     SDPA_BWD_CDNA9_TARGETS,
@@ -397,16 +397,25 @@ def _compile_one(task: tuple[str, ...]) -> cdna.Outcome:
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(work / "cache")
             greedy = work / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             if gated or scan:
                 with cdna._stderr_to(greedy):
                     cdna._print_after_greedy()
                     with cdna.hints_ctx(built):
-                        built.jf(*cdna.synth_compile_args(built.jf))
+                        cf = flyc.compile(
+                            built.jf,
+                            *cdna.synth_compile_args(built.jf),
+                            compile_only=True,
+                        )
             else:
                 with cdna.hints_ctx(built):
-                    built.jf(*cdna.synth_compile_args(built.jf))
-            ((_, artifact),) = built.jf._mem_cache.items()
-            blob = extract_bin_attr(artifact._ir_text, f"{spec.key()} cache artifact")
+                    cf = flyc.compile(
+                        built.jf,
+                        *cdna.synth_compile_args(built.jf),
+                        compile_only=True,
+                    )
+            blob = hsaco_from_compiled(cf, f"{spec.key()} compiled artifact")
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(
                     f"{spec.key()}: the extracted object is not an ELF"
