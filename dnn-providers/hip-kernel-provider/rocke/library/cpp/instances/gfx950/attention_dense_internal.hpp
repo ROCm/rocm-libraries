@@ -22,6 +22,39 @@ inline constexpr double log2e = 1.4426950408889634;
 inline constexpr int max_block_n = 256, max_head_size = 128;
 const Spec& checked_native_tile(Builder* b, const Spec& spec);
 
+// LDS-DMA widths of the K / V feeds, in dwords, from the attention capability
+// table: the default path issues the narrowest gfx950 width, the wide_lds_dma
+// path the widest. The lane addressing is written for (1, 4); any other table
+// entry is refused, as the Python module refuses it at import.
+struct LdsDmaDwords
+{
+    int narrow, wide;
+};
+LdsDmaDwords lds_dma_dwords(Builder* b);
+
+// _reads_dense_strides: whether the body addresses Q, K, V and O through its 12
+// stride kernargs. Every body declares them; the others keep packed addressing.
+bool reads_dense_strides(const Spec& s);
+// _dense_row_offset: slab-relative element offset of row qb * block_m + 32 * wave
+// + lane_row; the query tile start goes through a scalar register.
+V dense_row_offset(Builder* b, V token_stride, V lane_row, V qb, int block_m, V wave);
+// _dense_kv_lane_offsets and _dense_kv_lane_offsets_wide: the per-lane K and V
+// element offsets of a workgroup's first DMA issue, computed once per workgroup.
+struct KvLaneOffsets
+{
+    V k, v;
+};
+KvLaneOffsets dense_kv_lane_offsets(Builder* b,
+                                    V k_token_stride,
+                                    V v_token_stride,
+                                    V lane,
+                                    V wave,
+                                    int rows_per_wave,
+                                    int rows_per_instr,
+                                    int head_size);
+KvLaneOffsets
+    dense_kv_lane_offsets_wide(Builder* b, V k_token_stride, V v_token_stride, V lane, V wave_s);
+
 inline V pointer_param(Builder* b, const char* name, Type type, bool writing, int align)
 {
     rocke_param_opts_t opts{};

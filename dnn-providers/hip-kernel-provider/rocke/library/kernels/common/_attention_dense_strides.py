@@ -58,6 +58,12 @@ things these bodies need: vector loads through a buffer view serve f16 only
 claim 8 and 16 bytes), and a descriptor offset is one ``i32`` element offset,
 with no 64-bit (batch, head) slab rebase.
 
+The IR-emitting functions (:func:`declare_dense_stride_params`,
+:func:`emit_dense_slab_ptr` and :func:`dense_slab_bytes` with a builder) are
+mirrored for the C++ gfx950 dense builder by
+``library/cpp/include/rocke/instance_attention_dense_strides.h``; the
+byte-identity gate holds the two engines together.
+
 Pure host code, apart from the IR helpers that take a builder ``b``
 (:func:`declare_dense_stride_params`, :func:`emit_dense_slab_ptr` and
 :func:`dense_slab_bytes`): no torch import, no GPU.

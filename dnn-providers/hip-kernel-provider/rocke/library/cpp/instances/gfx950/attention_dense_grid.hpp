@@ -4,6 +4,7 @@
 #define ROCKE_GFX950_ATTENTION_DENSE_GRID_HPP
 
 #include "attention_dense_internal.hpp"
+#include "rocke/instance_attention_dense_strides.h"
 
 namespace rocke_dense_gfx950::grid
 {
@@ -28,8 +29,9 @@ struct Grid
     int RIGHT, DIAG_OFF, KVS, D_TILES, K_STEPS, N_SUB, KK_STEPS, ROWS_PER_INSTR;
     int n_per, n_ktiles, K_GROUP, LOOP_VMCNT, PV_PRIORITY, PV_FENCE_MASK, IGLP;
     int64_t DIAG_TILES;
+    LdsDmaDwords DMA_DWORDS;
     bool runtime_shape, causal, RAGGED, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
-    bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE;
+    bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, STRIDED;
     double LAZY_THRESHOLD;
     Type dtype, kv_dtype;
 
@@ -42,6 +44,12 @@ struct Grid
     V qb, hq, bt, hkv, seg, q_tok0, q_base, k_base;
     V q_seq0, kv_seq1, seqlen_q_b, seqlen_kv_b;
     std::array<V, 3> workspace;
+    rocke_dense_stride_params_t stride_args{};
+
+    // Strided bodies (reads_dense_strides): the wave index as an SGPR, the four
+    // (batch, head) slab bases and each tensor's own token stride.
+    V wave_s = nullptr, q_slab = nullptr, k_slab = nullptr, v_slab = nullptr, o_slab = nullptr;
+    V s_q = nullptr, s_k = nullptr, s_v = nullptr, s_o = nullptr;
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc;
@@ -49,6 +57,11 @@ struct Grid
     std::array<V, max_head_size / 16> q_packs;
     int K_BYTES_PER_BUF, K_GROUP_BYTES, V_BYTES_PER_BUF, V_GROUP_BYTES, ROWS_PER_WAVE;
     V start_tile, n_upper, seg_lo1, seg_hi;
+    // Strided bodies: each wave's first DMA-group byte offset in a K / V buffer (an
+    // SGPR value; V shares K's when the group sizes match) and the per-lane parts of
+    // the K / V tile loads.
+    V lds_wave_bytes_k = nullptr, lds_wave_bytes_v = nullptr;
+    KvLaneOffsets kv_lane{};
 
     void configure();
     void declare_params();

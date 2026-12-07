@@ -62,15 +62,31 @@ void Grid::prepare_loads()
 
     // Keep Q unscaled through the QK MFMA. Only the ragged path uses a
     // bounds-checked resource; the normal aligned path loads Q directly.
-    V q_rsrc = RAGGED ? DENSE_OP(buffer_rsrc, q, c(int64_t(B) * Sq * Hq * D * 2)) : nullptr;
-    V q_tok = rocke_b_add(b, q_tok0, lane_m);
-    for(int ks = 0; ks < K_STEPS; ++ks)
+    if(STRIDED)
     {
-        V col = DENSE_OP(add, c(ks * 16), d_base);
-        V addr = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
-        q_packs[ks]
-            = RAGGED ? DENSE_OP(buffer_load_vN, q_rsrc, DENSE_OP(mul, addr, c(2)), c(0), dtype, 8)
-                     : rocke_b_global_load_vN(b, q, addr, dtype, 8, 16);
+        // Q from its slab with its own token stride (never ragged): the query tile
+        // start is one scalar added to the lane offset.
+        V q_lane = dense_row_offset(b, s_q, lane_m, qb, BLOCK_M, wave);
+        for(int ks = 0; ks < K_STEPS; ++ks)
+        {
+            V col = DENSE_OP(add, c(ks * 16), d_base);
+            V addr = DENSE_OP(add, q_lane, col);
+            q_packs[ks] = rocke_b_global_load_vN(b, q_slab, addr, dtype, 8, 16);
+        }
+    }
+    else
+    {
+        V q_rsrc = RAGGED ? DENSE_OP(buffer_rsrc, q, c(int64_t(B) * Sq * Hq * D * 2)) : nullptr;
+        V q_tok = rocke_b_add(b, q_tok0, lane_m);
+        for(int ks = 0; ks < K_STEPS; ++ks)
+        {
+            V col = DENSE_OP(add, c(ks * 16), d_base);
+            V addr = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
+            q_packs[ks]
+                = RAGGED
+                      ? DENSE_OP(buffer_load_vN, q_rsrc, DENSE_OP(mul, addr, c(2)), c(0), dtype, 8)
+                      : rocke_b_global_load_vN(b, q, addr, dtype, 8, 16);
+        }
     }
 
     K_BYTES_PER_BUF = k_rows * ldrow * 2;
@@ -83,6 +99,17 @@ void Grid::prepare_loads()
     zero_soff = c(0);
     K_lds_addr = rocke_b_smem_addr_of(b, K_lds);
     V_lds_addr = rocke_b_smem_addr_of(b, V_lds);
+    // Scalar LDS-DMA destination of the strided bodies: the byte offset of the
+    // wave's first DMA group in a K / V buffer is one SGPR value, so each DMA's M0 is
+    // a scalar add of the constant group offset.
+    if(STRIDED)
+    {
+        const int groups_per_wave = ROWS_PER_WAVE / ROWS_PER_INSTR;
+        lds_wave_bytes_k = DENSE_OP(mul, wave_s, c(groups_per_wave * K_GROUP_BYTES));
+        lds_wave_bytes_v = V_GROUP_BYTES == K_GROUP_BYTES
+                               ? lds_wave_bytes_k
+                               : DENSE_OP(mul, wave_s, c(groups_per_wave * V_GROUP_BYTES));
+    }
 
     auto row_bytes = [&]() {
         return runtime_shape ? DENSE_OP(mul, stride_k(), c(2)) : c(int64_t(Hkv) * D * 2);
@@ -101,6 +128,16 @@ void Grid::prepare_loads()
     };
     if(KV_FP8)
         k_rsrc = v_rsrc = nullptr;
+    else if(STRIDED)
+    {
+        // One resource per (batch, KV head) slab, bounded at the slab's last valid row;
+        // K and V each use their own token stride.
+        k_rsrc = rocke_b_buffer_rsrc(
+            b, k_slab, rocke_dense_slab_bytes(b, seqlen_kv_p, s_k, D, ROCKE_DENSE_ELEM_BYTES));
+        v_rsrc = rocke_b_buffer_rsrc(
+            b, v_slab, rocke_dense_slab_bytes(b, seqlen_kv_p, s_v, D, ROCKE_DENSE_ELEM_BYTES));
+        kv_lane = dense_kv_lane_offsets(b, s_k, s_v, lane, wave, ROWS_PER_WAVE, ROWS_PER_INSTR, D);
+    }
     else
     {
         k_rsrc = make_resource(k);
@@ -151,6 +188,48 @@ void Grid::load_tile(V buf_val, V tile_idx)
         return;
     }
 
+    if(STRIDED)
+    {
+        // Slab-relative offsets with the tensor's own token stride: the lane part plus
+        // a wave-uniform row term through a scalar register, stepping one DMA issue's
+        // rows per issue; the LDS destination is the wave's scalar group offset.
+        const int step = ROWS_PER_INSTR;
+        const int n_issue = ROWS_PER_WAVE / ROWS_PER_INSTR;
+        auto async_load_strided = [&](V rsrc,
+                                      V lds_base,
+                                      int bytes_per_buf,
+                                      int group_bytes,
+                                      V lds_wave_bytes,
+                                      V token_stride,
+                                      V lane_part) {
+            V buf_off = DENSE_OP(
+                mul, DENSE_OP(zext, buf_val, rocke_i64()), rocke_b_const_i64(b, bytes_per_buf));
+            V row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(mul, tk0, token_stride));
+            V step_elems = step == 1 ? token_stride : DENSE_OP(mul, token_stride, c(step));
+            for(int i = 0; i < n_issue; ++i)
+            {
+                V group_off = DENSE_OP(
+                    zext, DENSE_OP(add, lds_wave_bytes, c(i * group_bytes)), rocke_i64());
+                V dst = DENSE_OP(smem_ptr_add, lds_base, DENSE_OP(add, buf_off, group_off));
+                V voff = DENSE_OP(add, lane_part, row_u);
+                DENSE_OP(async_buffer_load_lds_addr,
+                         rsrc,
+                         dst,
+                         DENSE_OP(mul, voff, c(2)),
+                         zero_soff,
+                         DMA_DWORDS.narrow,
+                         0);
+                if(i + 1 < n_issue)
+                    row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(add, row_u, step_elems));
+            }
+        };
+        async_load_strided(
+            k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, lds_wave_bytes_k, s_k, kv_lane.k);
+        async_load_strided(
+            v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, lds_wave_bytes_v, s_v, kv_lane.v);
+        return;
+    }
+
     const int block_size = spec.base.block_size;
     auto async_load = [&](V rsrc, V lds_base, int bytes_per_buf, int group_bytes) {
         V buf_off = DENSE_OP(
@@ -186,8 +265,13 @@ void Grid::load_tile(V buf_val, V tile_idx)
             if(spec.base.paged)
                 key = paged_kv_row(b, phys_base, key, block_size);
             V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, key, stride_k())), col);
-            DENSE_OP(
-                async_buffer_load_lds_addr, rsrc, dst, DENSE_OP(mul, voff, c(2)), zero_soff, 1, 0);
+            DENSE_OP(async_buffer_load_lds_addr,
+                     rsrc,
+                     dst,
+                     DENSE_OP(mul, voff, c(2)),
+                     zero_soff,
+                     DMA_DWORDS.narrow,
+                     0);
         }
     };
     async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES);
