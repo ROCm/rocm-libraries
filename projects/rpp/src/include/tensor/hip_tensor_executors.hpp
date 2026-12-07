@@ -352,6 +352,7 @@ RppStatus hip_exec_copy_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, Rpp
 
 // -------------------- channel_permute --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_channel_permute_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                           RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,

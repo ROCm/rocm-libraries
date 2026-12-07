@@ -1,7 +1,7 @@
 /*
 MIT License
 
-Copyright (c) 2019 - 2025 Advanced Micro Devices, Inc.
+Copyright (c) 2026 Advanced Micro Devices, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -22,198 +22,47 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include "channel_permute_op.hpp"
 #include "hip_tensor_executors.hpp"
+#include "rpp_hip_pixelwise.hpp"
 
-__device__ void channel_permute_hip_compute(d_float24* pix_f24, uint3 permutationTensor) {
-    // Temporary structure to hold swapped values
-    d_float24 pixSwap_f24;
+namespace {
 
-    // Reorder channels based on permutationTensor
-    pixSwap_f24.f8[0] = pix_f24->f8[permutationTensor.x];  // Map R
-    pixSwap_f24.f8[1] = pix_f24->f8[permutationTensor.y];  // Map G
-    pixSwap_f24.f8[2] = pix_f24->f8[permutationTensor.z];  // Map B
+// Output channel i takes source channel p[i]; out-of-range entries are clamped to 2.
+struct ChannelPermuteHipOp {
+    Rpp32u p[3];
+    __device__ void operator()(float4& r, float4& g, float4& b) const {
+        const float4 c[3] = {r, g, b};
+        r = c[p[0]];
+        g = c[p[1]];
+        b = c[p[2]];
+    }
+};
 
-    // Write back the swapped values to pix_f24
-    pix_f24->f8[0] = pixSwap_f24.f8[0];  // Write R
-    pix_f24->f8[1] = pixSwap_f24.f8[1];  // Write G
-    pix_f24->f8[2] = pixSwap_f24.f8[2];  // Write B
-}
+// Builds image b's op on the device from the permutation tensor.
+struct ChannelPermuteHipParams {
+    const Rpp32u* permutation;
+    __device__ ChannelPermuteHipOp operator()(int b) const {
+        const Rpp32u* p = permutation + b * 3;
+        return {{min(p[0], 2u), min(p[1], 2u), min(p[2], 2u)}};
+    }
+};
 
-template <typename T>
-__global__ void channel_permute_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr,
-                                               uint2 dstStridesNH, uint2 maxDim,
-                                               uint* permutationTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    if ((id_y >= maxDim.y) || (id_x >= maxDim.x)) return;
-
-    uint srcIdx = (id_z * srcStridesNH.x) + (id_y * srcStridesNH.y) + (id_x * 3);
-    uint dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + (id_x * 3);
-
-    d_float24 pix_f24;
-
-    // Load the 3-channel permutation order (e.g., {0, 2, 1} for R-B-G) for the current image in the
-    // batch
-    uint3 permutationOrder = ((uint3*)permutationTensor)[id_z];
-
-    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &pix_f24);
-    channel_permute_hip_compute(&pix_f24, permutationOrder);
-    rpp_hip_pack_float24_pln3_and_store24_pkd3(dstPtr + dstIdx, &pix_f24);
-}
-
-template <typename T>
-__global__ void channel_permute_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dstPtr,
-                                               uint3 dstStridesNCH, uint2 maxDim,
-                                               uint* permutationTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    if ((id_y >= maxDim.y) || (id_x >= maxDim.x)) return;
-
-    uint srcIdx = (id_z * srcStridesNCH.x) + (id_y * srcStridesNCH.z) + id_x;
-    uint dstIdx = (id_z * dstStridesNCH.x) + (id_y * dstStridesNCH.z) + id_x;
-
-    d_float24 pix_f24;
-
-    // Load the 3-channel permutation order (e.g., {0, 2, 1} for R-B-G) for the current image in the
-    // batch
-    uint3 permutationOrder = ((uint3*)permutationTensor)[id_z];
-
-    rpp_hip_load24_pln3_and_unpack_to_float24_pln3(srcPtr + srcIdx, srcStridesNCH.y, &pix_f24);
-    channel_permute_hip_compute(&pix_f24, permutationOrder);
-    rpp_hip_pack_float24_pln3_and_store24_pln3(dstPtr + dstIdx, dstStridesNCH.y, &pix_f24);
-}
-
-template <typename T>
-__global__ void channel_permute_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr,
-                                                     uint3 dstStridesNCH, uint2 maxDim,
-                                                     uint* permutationTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    if ((id_y >= maxDim.y) || (id_x >= maxDim.x)) return;
-
-    uint srcIdx = (id_z * srcStridesNH.x) + (id_y * srcStridesNH.y) + (id_x * 3);
-    uint dstIdx = (id_z * dstStridesNCH.x) + (id_y * dstStridesNCH.z) + id_x;
-
-    d_float24 pix_f24;
-
-    // Load the 3-channel permutation order (e.g., {0, 2, 1} for R-B-G) for the current image in the
-    // batch
-    uint3 permutationOrder = ((uint3*)permutationTensor)[id_z];
-
-    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(srcPtr + srcIdx, &pix_f24);
-    channel_permute_hip_compute(&pix_f24, permutationOrder);
-    rpp_hip_pack_float24_pln3_and_store24_pln3(dstPtr + dstIdx, dstStridesNCH.y, &pix_f24);
-}
-
-template <typename T>
-__global__ void channel_permute_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dstPtr,
-                                                     uint2 dstStridesNH, uint2 maxDim,
-                                                     uint* permutationTensor) {
-    int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
-    int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-
-    if ((id_y >= maxDim.y) || (id_x >= maxDim.x)) return;
-
-    uint srcIdx = (id_z * srcStridesNCH.x) + (id_y * srcStridesNCH.z) + id_x;
-    uint dstIdx = (id_z * dstStridesNH.x) + (id_y * dstStridesNH.y) + (id_x * 3);
-
-    d_float24 pix_f24;
-
-    // Load the 3-channel permutation order (e.g., {0, 2, 1} for R-B-G) for the current image in the
-    // batch
-    uint3 permutationOrder = ((uint3*)permutationTensor)[id_z];
-
-    rpp_hip_load24_pln3_and_unpack_to_float24_pln3(srcPtr + srcIdx, srcStridesNCH.y, &pix_f24);
-    channel_permute_hip_compute(&pix_f24, permutationOrder);
-    rpp_hip_pack_float24_pln3_and_store24_pkd3(dstPtr + dstIdx, &pix_f24);
-}
+}  // namespace
 
 template <typename T>
 RppStatus hip_exec_channel_permute_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                           RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
                                           rpp::Handle& handle) {
-    if ((srcDescPtr->c == 3) && (dstDescPtr->c == 3)) {
-        int globalThreads_x = (dstDescPtr->strides.hStride + 7) >> 3;
-        int globalThreads_y = dstDescPtr->h;
-        int globalThreads_z = handle.GetBatchSize();
-
-        if ((srcDescPtr->layout == RpptLayout::NHWC) && (dstDescPtr->layout == RpptLayout::NHWC)) {
-            globalThreads_x = (dstDescPtr->strides.hStride / 3 + 7) >> 3;
-            hipLaunchKernelGGL(
-                channel_permute_pkd_hip_tensor,
-                dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                     ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                     ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0, handle.GetStream(),
-                srcPtr, make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
-                dstPtr, make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
-                make_uint2(srcDescPtr->w, srcDescPtr->h), permutationTensor);
-            HIP_CHECK_LAUNCH_RETURN();
-        } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
-                   (dstDescPtr->layout == RpptLayout::NCHW)) {
-            hipLaunchKernelGGL(channel_permute_pln_hip_tensor,
-                               dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                    ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                    ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                               dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                               handle.GetStream(), srcPtr,
-                               make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                          srcDescPtr->strides.hStride),
-                               dstPtr,
-                               make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                          dstDescPtr->strides.hStride),
-                               make_uint2(srcDescPtr->w, srcDescPtr->h), permutationTensor);
-            HIP_CHECK_LAUNCH_RETURN();
-        } else if ((srcDescPtr->layout == RpptLayout::NHWC) &&
-                   (dstDescPtr->layout == RpptLayout::NCHW)) {
-            hipLaunchKernelGGL(channel_permute_pkd3_pln3_hip_tensor,
-                               dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                    ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                    ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                               dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                               handle.GetStream(), srcPtr,
-                               make_uint2(srcDescPtr->strides.nStride, srcDescPtr->strides.hStride),
-                               dstPtr,
-                               make_uint3(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
-                                          dstDescPtr->strides.hStride),
-                               make_uint2(srcDescPtr->w, srcDescPtr->h), permutationTensor);
-            HIP_CHECK_LAUNCH_RETURN();
-        } else if ((srcDescPtr->layout == RpptLayout::NCHW) &&
-                   (dstDescPtr->layout == RpptLayout::NHWC)) {
-            globalThreads_x = (srcDescPtr->strides.hStride + 7) >> 3;
-            hipLaunchKernelGGL(channel_permute_pln3_pkd3_hip_tensor,
-                               dim3(ceil((float)globalThreads_x / LOCAL_THREADS_X),
-                                    ceil((float)globalThreads_y / LOCAL_THREADS_Y),
-                                    ceil((float)globalThreads_z / LOCAL_THREADS_Z)),
-                               dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
-                               handle.GetStream(), srcPtr,
-                               make_uint3(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
-                                          srcDescPtr->strides.hStride),
-                               dstPtr,
-                               make_uint2(dstDescPtr->strides.nStride, dstDescPtr->strides.hStride),
-                               make_uint2(srcDescPtr->w, srcDescPtr->h), permutationTensor);
-            HIP_CHECK_LAUNCH_RETURN();
-        }
-    }
-
-    return RPP_SUCCESS;
+    return rpp::pixelwise_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, nullptr, RpptRoiType::XYWH,
+                              handle, ChannelPermuteHipParams{permutationTensor});
 }
 
-template RppStatus hip_exec_channel_permute_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr,
-                                                          Rpp32u*, rpp::Handle&);
-
-template RppStatus hip_exec_channel_permute_tensor<half>(half*, RpptDescPtr, half*, RpptDescPtr,
-                                                         Rpp32u*, rpp::Handle&);
-
-template RppStatus hip_exec_channel_permute_tensor<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*,
-                                                           RpptDescPtr, Rpp32u*, rpp::Handle&);
-
-template RppStatus hip_exec_channel_permute_tensor<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*, RpptDescPtr,
-                                                          Rpp32u*, rpp::Handle&);
+template RppStatus hip_exec_channel_permute_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr,
+                                                   Rpp32u*, rpp::Handle&);
+template RppStatus hip_exec_channel_permute_tensor(half*, RpptDescPtr, half*, RpptDescPtr, Rpp32u*,
+                                                   rpp::Handle&);
+template RppStatus hip_exec_channel_permute_tensor(Rpp32f*, RpptDescPtr, Rpp32f*, RpptDescPtr,
+                                                   Rpp32u*, rpp::Handle&);
+template RppStatus hip_exec_channel_permute_tensor(Rpp8s*, RpptDescPtr, Rpp8s*, RpptDescPtr,
+                                                   Rpp32u*, rpp::Handle&);

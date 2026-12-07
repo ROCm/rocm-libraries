@@ -24,7 +24,9 @@ SOFTWARE.
 
 #include "rppt_tensor_data_exchange_operations.h"
 
+#include "channel_permute_op.hpp"
 #include "host_tensor_executors.hpp"
+#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
 
@@ -118,77 +120,25 @@ RppStatus rppt_copy(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
 RppStatus rppt_channel_permute(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                                RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
                                rppHandle_t rppHandle, RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return channel_permute_u8_u8_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                permutationTensor, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return channel_permute_f16_f16_host_tensor(
-                (Rpp16f*)(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes), srcDescPtr,
-                (Rpp16f*)(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes), dstDescPtr,
-                permutationTensor, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return channel_permute_f32_f32_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, permutationTensor, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return channel_permute_i8_i8_host_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                permutationTensor, layoutParams, handle);
-        } else {
-            return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-        }
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_channel_permute_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                permutationTensor, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return hip_exec_channel_permute_tensor(
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, permutationTensor, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_channel_permute_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, permutationTensor, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return hip_exec_channel_permute_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                permutationTensor, handle);
-        } else {
-            return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-        }
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ChannelPermuteSpec>(
+        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
+    return rpp::dispatch_dtype(srcDescPtr->dataType, [&](auto tag) {
+        using T = typename decltype(tag)::type;
+        T* src = rpp::tensor_ptr<T>(srcPtr, srcDescPtr);
+        T* dst = rpp::tensor_ptr<T>(dstPtr, dstDescPtr);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return channel_permute_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                   permutationTensor, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_channel_permute_tensor(rpp::hip_ptr(src), srcDescPtr,
+                                                                    rpp::hip_ptr(dst), dstDescPtr,
+                                                                    permutationTensor, handle));
+            });
+    });
 }
 
 /******************** color_to_greyscale ********************/

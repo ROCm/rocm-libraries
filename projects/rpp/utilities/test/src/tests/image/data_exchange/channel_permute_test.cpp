@@ -88,8 +88,7 @@ void run_channel_permute(const TestConfig& cfg, const ChannelPermuteParams& op) 
     handle.sync();  // drain the op's stream before copying results back
     dst.read(actual.data(), bytes);
 
-    // Pure reordering, so bit-exact. HOST_I8toI8_PKD3 can fail because the HOST I8 packed kernel
-    // reads out of bounds for a few elements; do not loosen the tolerance to hide it.
+    // Pure reordering, so bit-exact.
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH, 0.0));
 }
 

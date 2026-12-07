@@ -63,28 +63,44 @@ extern "C" {
 RppStatus rppt_copy(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptDescPtr dstDescPtr, rppHandle_t rppHandle, RppBackend executionBackend);
 
-/*! \brief Channel permute operation on HIP/HOST backend for a NCHW/NHWC layout tensor
- * \details This function performs one of six possible channel permutations (R-G-B, R-B-G, G-R-B,
- * G-B-R, B-R-G, B-G-R) for an image in a batch of RGB(3 channel) images with an NHWC/NCHW tensor
- * layout.<br>
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input
- * \image html data_exchange_operations_channel_permute_img150x150.png Sample Output
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- * backend) \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4,
- * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 3) \param [out] dstPtr
- * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
- * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
- * permutationTensor A tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend)
- * specifying the channel permutation for each image. Size: 3 × srcDescPtr->n. Each value must
- * satisfy: 0 ≤ permutationTensor[i] ≤ 2. \param [in] rppHandle RPP HIP/HOST handle created with
- * <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for execution
- * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
- * enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR* Unsuccessful
- * completion.
+// clang-format off
+/*! @brief Channel permute: reorders the three channels of every pixel of a batch of 3-channel images.
+ *
+ * @f[ \mathrm{dst}_i = \mathrm{src}_{p_i}, \quad i \in \{0, 1, 2\} @f]
+ *
+ * @details The whole image is processed; the op takes no ROI. Values are copied exactly.
+ *
+ * @image html img150x150.png Sample Input
+ * @image html data_exchange_operations_channel_permute_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                 |
+ * |----------|------------------------|----------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                      |
+ * | layouts  | NCHW, NHWC             | may differ (PKD3 <-> PLN3) |
+ * | channels | 3                      | equal                      |
+ * | batch    | 1 <= n <= handle batch | equal                      |
+ *
+ * @param[in] srcPtr source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] permutationTensor per-image source channel for each output channel @f$p_0, p_1, p_2@f$, size 3n, each @f$0 \le p_i \le 2@f$ (larger values read channel 2); HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_channel_permute(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                                RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
                                rppHandle_t rppHandle, RppBackend executionBackend);
