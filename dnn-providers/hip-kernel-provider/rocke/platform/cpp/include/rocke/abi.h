@@ -167,7 +167,15 @@ extern "C" {
  * 22: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs in its old
  *     tail padding: size unchanged, but an old caller leaves that byte unset.
  * 23: rocke_dgrad_conv_spec_t gained prefetch_global_regs in its old tail
- *     padding: size unchanged, but an old caller leaves that byte unset. */
+ *     padding (size unchanged). The direct wgrad specs gained their WIP knobs
+ *     at their end: rocke_dw_wgrad_fold_spec_t out, rocke_dw_wgrad_lds_spec_t
+ *     lane_ch and xcd_pair, rocke_dw_wgrad_mfma_spec_t xcd_pair and swz,
+ *     rocke_direct_wgrad_tiled_spec_t pp_tight through l64,
+ *     rocke_direct_wgrad_gather_spec_t grouped and
+ *     rocke_direct_transpose_weights_dgrad_spec_t tiled, and
+ *     rocke_direct_depthwise_dgrad_win_spec_t dense, lds_swz and xcd_tiles,
+ *     which changes their size or fills their old tail padding. An old caller
+ *     leaves the new fields unset. */
 #define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

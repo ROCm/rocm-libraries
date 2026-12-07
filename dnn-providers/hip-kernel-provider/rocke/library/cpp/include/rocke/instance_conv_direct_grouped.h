@@ -1290,11 +1290,16 @@ rocke_kernel_def_t* rocke_build_direct_conv_new(rocke_ir_builder_t* b,
  *  Both take A, D, A_bytes, D_bytes; with runtime_channels two more i32
  *  kernargs follow, p_cpg and p_kpg (the original problem's per-group channel
  *  counts), and the kernel names gain "_rtc".
+ *
+ *  WIP: DirectTransposeWeightsDgradSpec(tiled=True) moves 64 x 64 (k, c)
+ *  tiles through LDS with 16-byte loads and stores (runtime channels, cpg and
+ *  kpg multiples of 8; fp16 / bf16): kernel name ..._rtc_t64, block 256.
  * ===================================================================== */
 typedef struct rocke_direct_transpose_weights_dgrad_spec
 {
     rocke_direct_conv_problem_t problem;
     bool runtime_channels; /* default false */
+    bool tiled; /* default false (WIP) */
 } rocke_direct_transpose_weights_dgrad_spec_t;
 
 typedef struct rocke_direct_reorganize_weights_spec
