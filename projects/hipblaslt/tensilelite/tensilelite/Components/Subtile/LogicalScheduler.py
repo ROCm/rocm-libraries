@@ -1234,6 +1234,9 @@ class LogicalScheduler:
         # Exit-body label -> C0 entry scale VGPRs the body ahead of it refreshed.
         self._entryScalesRefreshedBefore: Dict[str, set] = {}
         # (leftovers, C1 MFMA count) of the C1 tail refreshes NGLL_C1 re-places.
+        # Local-read drains the half schedulers relaxed in this kernel, for
+        # dropRelaxedFencesThatRetireNothing.
+        self._relaxedFences = []
         self._ngllC1Spill = None
         self._ngll_emitted: Optional[EmittedSchedule] = None
         self._nll_emitted: Optional[EmittedSchedule] = None
@@ -6046,7 +6049,8 @@ class LogicalScheduler:
                             scaleShadows=(
                                 shadow_entries if pi in shadow_tail else None),
                             cellComments=markers.items(),
-                            followerSlots=followerSlots))
+                            followerSlots=followerSlots,
+                            relaxedFences=self._relaxedFences))
                         body_mfma_base += sum(
                             len(em.instructions)
                             for group_list in group_lists
@@ -8342,8 +8346,7 @@ class LogicalScheduler:
         assert self._emitter is not None, \
             "populate_instructions() must be called first"
 
-        from .InstructionScheduler import clearRelaxedFenceMarks
-        clearRelaxedFenceMarks()
+        self._relaxedFences = []
         self._preloopSchedule = None
         self._mainLoopOrigins = {}
         self._entryScalesRefreshedBefore = {}
@@ -8556,8 +8559,9 @@ class LogicalScheduler:
         module.add(endLabel)
         if self.halfDisjoint:
             from .InstructionScheduler import dropRelaxedFencesThatRetireNothing
-            dropRelaxedFencesThatRetireNothing(self._mainLoopBodies(mainloop))
-        clearRelaxedFenceMarks()
+            dropRelaxedFencesThatRetireNothing(
+                self._mainLoopBodies(mainloop), self._relaxedFences)
+        self._relaxedFences = []
         self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)

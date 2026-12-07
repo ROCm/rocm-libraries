@@ -1371,3 +1371,26 @@ def test_follower_slots_come_from_the_writers_mfma_latency_model(monkeypatch):
     monkeypatch.setattr(InstructionScheduler, "mxFollowerSlots", spy)
     _emit_dual_period_kernel()
     assert seen and set(seen) == {(6, 5)}
+
+
+def test_relaxed_drains_reach_their_pass_from_the_schedule_that_won(monkeypatch):
+    """instructionScheduleHalf tries several schedules and restores the wait
+    counts between them. The drains handed to
+    dropRelaxedFencesThatRetireNothing are the ones the kept schedules
+    relaxed: each still waits with a count above zero. The NGLL copies
+    contribute theirs too; the pass only looks at the main-loop bodies."""
+    from tensilelite.Components.Subtile import InstructionScheduler
+    real = InstructionScheduler.dropRelaxedFencesThatRetireNothing
+    seen = []
+
+    def spy(bodies, relaxedFences):
+        inBodies = {id(inst) for body in bodies for inst in body.flatitems()}
+        seen.append([(id(inst) in inBodies, inst.dscnt) for inst in relaxedFences])
+        assert len({id(inst) for inst in relaxedFences}) == len(relaxedFences)
+        return real(bodies, relaxedFences)
+
+    monkeypatch.setattr(InstructionScheduler, "dropRelaxedFencesThatRetireNothing", spy)
+    _emit_dual_period_kernel()
+    assert len(seen) == 1 and seen[0]
+    assert all(count > 0 for _present, count in seen[0]), seen[0]
+    assert any(present for present, _count in seen[0]), seen[0]

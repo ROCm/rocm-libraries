@@ -5768,15 +5768,15 @@ class TestMxfp8BodyPasses:
         from rocisa.code import Label, Module
         from rocisa.container import sgpr
         from rocisa.instruction import SLoadB64, SWaitCnt
-        from tensilelite.Components.Subtile import InstructionScheduler
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            clearRelaxedFenceMarks, dropRelaxedFencesThatRetireNothing)
+            dropRelaxedFencesThatRetireNothing)
 
         self._gfx950()
+        relaxed = []
 
         def fence(count, comment):
             wait = SWaitCnt(dscnt=count, comment=comment)
-            InstructionScheduler._relaxedFenceIds.add(id(wait))
+            relaxed.append(wait)
             return wait
 
         body = Module("MAINLOOP_C0")
@@ -5803,10 +5803,7 @@ class TestMxfp8BodyPasses:
         body.add(unmarked)
         body.add(SWaitCnt(dscnt=3, comment="not-relaxed"))
 
-        try:
-            dropRelaxedFencesThatRetireNothing([body])
-        finally:
-            clearRelaxedFenceMarks()
+        dropRelaxedFencesThatRetireNothing([body], relaxed)
 
         assert [inst.comment for inst in body.flatitems()
                 if isinstance(inst, SWaitCnt)] == [
@@ -5816,37 +5813,31 @@ class TestMxfp8BodyPasses:
     def test_relaxed_fence_counts_at_most_fourteen(self):
         from rocisa.instruction import SWaitCnt
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            _relaxCrossedFences, clearRelaxedFenceMarks)
+            _relaxCrossedFences)
 
         self._gfx950()
         fence = SWaitCnt(dscnt=0, comment="cell 2 drain")
         sequence = [(0, self._read("A MT=n tile=0 K=0 read=0"))]
         sequence += [(2, self._read(f"A MT=n tile={n} K=0 read=0")) for n in range(1, 17)]
         sequence.append((2, fence))
-        try:
-            _relaxCrossedFences(sequence, {0: 0, 2: 2}, {id(fence): 2})
-        finally:
-            clearRelaxedFenceMarks()
+        relaxed = []
+        _relaxCrossedFences(sequence, {0: 0, 2: 2}, {id(fence): 2}, relaxed)
         assert fence.dscnt == 14
+        assert relaxed == [fence]
 
     def test_relaxed_fence_after_raw_text_stays(self):
         from rocisa.code import Module
         from rocisa.instruction import SWaitCnt
-        from tensilelite.Components.Subtile import InstructionScheduler
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            clearRelaxedFenceMarks, dropRelaxedFencesThatRetireNothing)
+            dropRelaxedFencesThatRetireNothing)
 
         self._gfx950()
         fence = SWaitCnt(dscnt=2, comment="after-text")
-        InstructionScheduler._relaxedFenceIds.add(id(fence))
         body = Module("MAINLOOP_C0")
         body.add(SWaitCnt(dscnt=0, comment="drain"))
         body.add(TextBlock("ds_read_b32 v1, v2\nds_read_b32 v3, v2\nds_read_b32 v4, v2\n"))
         body.add(fence)
-        try:
-            dropRelaxedFencesThatRetireNothing([body])
-        finally:
-            clearRelaxedFenceMarks()
+        dropRelaxedFencesThatRetireNothing([body], [fence])
         assert "after-text" in [getattr(inst, "comment", "") for inst in body.flatitems()]
 
     def test_scale_refreshes_need_a_barrier_behind_the_capped_wait(self):
@@ -7387,7 +7378,7 @@ class TestHalfDisjointHalf:
             sequence = [(i, self._read_into(212, f"r{i}")) for i in range(len(cells))]
             cellOf = dict(enumerate(cells))
             sequence.append(("f", fence))
-            _relaxCrossedFences(sequence, cellOf, {id(fence): 1})
+            _relaxCrossedFences(sequence, cellOf, {id(fence): 1}, [])
             return fence.dscnt
         assert run([0, 1, 1]) == 2
         assert run([0, 1, 0]) == 0
