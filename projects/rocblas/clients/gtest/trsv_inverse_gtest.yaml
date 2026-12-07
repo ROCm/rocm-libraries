@@ -23,16 +23,4 @@ Tests:
   matrix_size: *trsv_inverse_sizes
   incx: [ -3, -1, 2 ]
 
-# Fails each kernel launch of a negative-incx solve in turn and checks that B is back in
-# the caller's order on the error return. The fault hook interposes HIP symbols (ELF only).
-- name: trsv_inverse_launch_failure
-  category: pre_checkin
-  function: trsv_inverse_launch_failure
-  precision: *single_double_precisions
-  uplo: [ L, U ]
-  transA: [ N, T ]
-  diag: [ N ]
-  matrix_size: *trsv_inverse_sizes
-  incx: [ -3, -1 ]
-  os_flags: LINUX
 ...

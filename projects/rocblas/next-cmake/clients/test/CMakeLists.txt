@@ -17,9 +17,6 @@ if(ROCBLAS_ENABLE_TENSILE)
 endif()
 
 target_link_libraries(rocblas-test PRIVATE rocblas-clients-common)
-if(NOT WIN32)
-  target_link_libraries(rocblas-test PRIVATE ${CMAKE_DL_LIBS})
-endif()
 
 if(ROCBLAS_ENABLE_ASAN)
   rocblas_target_configure_sanitizers(rocblas-test PRIVATE)

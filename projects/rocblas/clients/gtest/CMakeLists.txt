@@ -137,7 +137,7 @@ endif( )
 target_link_libraries( rocblas-test PRIVATE roc::rocblas hip::host hip::device )
 
 if (NOT WIN32)
-  list( APPEND COMMON_LINK_LIBS "-lm -lstdc++fs" ${CMAKE_DL_LIBS} )
+  list( APPEND COMMON_LINK_LIBS "-lm -lstdc++fs" )
 endif()
 target_link_libraries( rocblas-test PRIVATE ${COMMON_LINK_LIBS} )
 apply_omp_settings( rocblas-test )
