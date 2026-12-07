@@ -1,0 +1,256 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Checks and queries over scheduled subtile code. None of them rewrites it."""
+
+from rocisa.code import Label, TextBlock
+from rocisa.instruction import LocalReadInstruction, SNop
+from .InstructionPredicates import (
+    _MAX_LGKM_WAIT, _bodyLeaves, _isBarrier, _isBufferLoad, _isComment, _isControlFlow, _isDsRead,
+    _isMfma, _isWaitCnt, _issuedCounts, _lgkmCount, _mayIncrementLgkm, _registerIndex, _vmCount,
+)
+
+
+def lateScaleReadsPrecedeSecondHalf(module, registers, firstHalfMfmas):
+    """Whether every scale read of ``registers`` issues before the barrier
+    that opens the second half.
+
+    That barrier is the first one once ``firstHalfMfmas`` MFMAs have
+    issued. The second half's scale loads overwrite the buffer these reads
+    come from.
+    """
+    pending = set(registers)
+    issued = 0
+    for inst in module.flatitems():
+        if _isMfma(inst):
+            issued += 1
+        elif _isBarrier(inst) and issued >= firstHalfMfmas:
+            break
+        elif _isDsRead(inst):
+            pending.discard(_registerIndex(getattr(inst, "dst", None)))
+    return not pending
+
+
+def loadsAfterBranch(module, labelName):
+    """The buffer loads between the branch to labelName and the next VMEM wait.
+
+    -> (load count, that s_waitcnt)
+    """
+    items = list(module.flatitems())
+    start = next((i for i, inst in enumerate(items)
+                  if getattr(inst, "labelName", None) == labelName), None)
+    assert start is not None, f"no branch to {labelName}"
+    count = 0
+    for inst in items[start + 1:]:
+        if _isWaitCnt(inst) and _vmCount(inst) is not None:
+            return count, inst
+        assert not isinstance(inst, Label), f"no VMEM wait after the branch to {labelName}"
+        count += _isBufferLoad(inst)
+    raise AssertionError(f"no VMEM wait after the branch to {labelName}")
+
+
+def _codeText(inst) -> str:
+    return str(inst).split("//", 1)[0].strip()
+
+
+def readsAfterBarrier(module, labelName):
+    """The LDS reads module issues behind the first barrier after labelName.
+
+    -> code texts, or empty when anything other than a read, a wait, a scalar
+    compare or control flow follows that barrier, since it could change a
+    read's address before code that repeats it.
+    """
+    items = list(module.flatitems())
+    at = next((i for i, inst in enumerate(items)
+               if isinstance(inst, Label) and inst.getLabelName() == labelName), None)
+    if at is None:
+        return frozenset()
+    barrier = next((i for i in range(at + 1, len(items)) if _isBarrier(items[i])), None)
+    if barrier is None:
+        return frozenset()
+    reads = set()
+    for inst in items[barrier + 1:]:
+        if isinstance(inst, LocalReadInstruction):
+            reads.add(_codeText(inst))
+        elif not (_isComment(inst) or _isWaitCnt(inst) or _isControlFlow(inst)
+                  or type(inst).__name__.startswith("SCmp")):
+            return frozenset()
+    return frozenset(reads)
+
+
+def readsBehindVmemWait(items, bound, landed=frozenset()) -> bool:
+    """Does straight-line code reach a VMEM wait for at most bound and then a
+    barrier before its first LDS read?
+
+    With loads retiring in order, a wait that leaves at most the bound youngest
+    in flight retires every older load, and the barrier extends that to every
+    wave's LDS-DMA writes. A read in landed repeats one already made of data
+    that had landed; it may come first, behind nothing but waits and s_nops.
+    """
+    waited = False
+    leading = True
+    for inst in items:
+        if isinstance(inst, LocalReadInstruction):
+            if leading and _codeText(inst) in landed:
+                continue
+            return False
+        if not (_isWaitCnt(inst) or _isComment(inst) or isinstance(inst, SNop)):
+            leading = False
+        if isinstance(inst, TextBlock):
+            if _isComment(inst):
+                continue
+            return False
+        if _isControlFlow(inst):
+            return False
+        if _isWaitCnt(inst):
+            vm = _vmCount(inst)
+            waited = waited or (vm is not None and vm <= bound)
+        elif _isBarrier(inst) and waited:
+            return True
+    return False
+
+
+def _mainLoopLdsSequence(bodies, origins, repeats=2):
+    """bodies run ``repeats`` times back to back, each A/B instruction tagged.
+
+    bodies are the loop's (name, module) copies in order. origins maps an
+    instruction id to (body name, 'lr' or 'gr', tensor, mtIteration,
+    tiles) of the placement it was emitted for. Each entry is (inst, tag),
+    tag None or (kind, tensor, absolute MT, tiles, iteration, body name):
+    body b of the loop issues MT b + mtIteration. Scales get no tag.
+    Raises when an instruction sits in a body other than the one it was
+    emitted for, since its MT would then be unknown.
+    """
+    seq = []
+    for rep in range(repeats):
+        for b, (name, body) in enumerate(bodies):
+            at = rep * len(bodies) + b
+            for _c, inst in _bodyLeaves(body):
+                origin = origins.get(id(inst))
+                if _isComment(inst) or origin is None or origin[2] not in ("A", "B"):
+                    seq.append((inst, None))
+                    continue
+                home, kind, tensor, mt, tiles = origin
+                if home != name:
+                    raise RuntimeError(
+                        f"{name}: {kind} of {tensor} was emitted for {home}")
+                seq.append((inst, (kind, tensor, at + mt, tiles, rep, name)))
+    return seq
+
+
+def _tileCells(tiles):
+    """The (tile, subIterK) cells of an MFMATileRange."""
+    return {(t, k) for t in range(tiles.tileId_start, tiles.tileId_end)
+            for k in range(tiles.subIterK_start, tiles.subIterK_end)}
+
+
+def _tilesOverlap(a, b):
+    return (a.tileId_start < b.tileId_end and b.tileId_start < a.tileId_end
+            and a.subIterK_start < b.subIterK_end and b.subIterK_start < a.subIterK_end)
+
+
+def checkMainLoopLdsOverwrites(bodies, origins):
+    """Raise unless every main-loop A/B direct-to-LDS load is ordered after
+    the reads of the bytes it overwrites.
+
+    A load of MT n+2 overwrites MT n. Over two iterations laid out back to
+    back (_mainLoopLdsSequence), so the back edge counts, each load of the
+    second is checked: every read of its tiles comes before it, then a
+    wait that retires the read, then an s_barrier. Scale loads are not
+    checked.
+
+    Returns the number of loads checked.
+    """
+    seq = _mainLoopLdsSequence(bodies, origins)
+    overlaps = _tilesOverlap
+    checked = 0
+
+    def guarded(read, load):
+        later, scalar, retired = 0, False, False
+        for inst, _o in seq[read + 1:load]:
+            if not retired:
+                count = _lgkmCount(inst) if _isWaitCnt(inst) else None
+                if count is not None and (count == 0 or (
+                        not scalar and count <= _MAX_LGKM_WAIT and later >= count)):
+                    retired = True
+                elif type(inst).__name__.startswith("DS"):
+                    later += 1
+                elif _mayIncrementLgkm(inst):
+                    scalar = True
+            elif _isBarrier(inst):
+                return True
+        return False
+
+    reads = [(i, o) for i, (_inst, o) in enumerate(seq) if o and o[0] == "lr"]
+    for at, (inst, o) in enumerate(seq):
+        if not (o and o[0] == "gr" and o[4] == 1 and _isBufferLoad(inst)):
+            continue
+        _kind, tensor, mt, tiles, _rep, name = o
+        checked += 1
+        for read, r in reads:
+            if r[1] != tensor or r[2] != mt - 2 or not overlaps(r[3], tiles):
+                continue
+            if read > at or not guarded(read, at):
+                raise RuntimeError(
+                    f"{name}: {tensor} load {tiles.fmt_tiles()} of MT n+2 overwrites "
+                    f"LDS that a read of {r[3].fmt_tiles()} in {r[5]} "
+                    + ("still reads after it" if read > at else
+                       "has not retired behind an s_waitcnt and s_barrier"))
+    return checked
+
+
+def checkMainLoopLdsReads(bodies, origins, repeats=2):
+    """Raise unless every main-loop A/B read of LDS the loop's own
+    direct-to-LDS loads fill comes after those loads have landed.
+
+    Over ``repeats`` runs of bodies laid out back to back
+    (_mainLoopLdsSequence), a read of an MT the loop loads needs loads of
+    its tensor and MT that cover its tiles, and each such load comes
+    before it, then a VMEM wait that retires the load, then an s_barrier,
+    so every wave's copy has landed. Loads retire in order. Reads of the
+    MTs the preloop loads are not checked, nor are scales. An exit path
+    is checked by passing its bodies in run order with ``repeats=1``.
+
+    Returns the number of reads checked.
+    """
+    seq = _mainLoopLdsSequence(bodies, origins, repeats)
+    loads = [(i, o) for i, (inst, o) in enumerate(seq)
+             if o and o[0] == "gr" and _isBufferLoad(inst)]
+    if not loads:
+        return 0
+    firstLoaded = min(o[2] for _i, o in loads)
+    checked = 0
+
+    def published(load, read):
+        later, retired = 0, False
+        for inst, _o in seq[load + 1:read]:
+            if not retired:
+                count = _vmCount(inst) if _isWaitCnt(inst) else None
+                if count is not None and later >= count:
+                    retired = True
+                elif count is None:
+                    later += _issuedCounts(inst)[1] or 0
+            elif _isBarrier(inst):
+                return True
+        return False
+
+    for at, (_inst, o) in enumerate(seq):
+        if not (o and o[0] == "lr" and o[2] >= firstLoaded):
+            continue
+        _kind, tensor, mt, tiles, _rep, name = o
+        fills = [(load, l) for load, l in loads
+                 if l[1] == tensor and l[2] == mt and _tilesOverlap(l[3], tiles)]
+        filled = {cell for _load, l in fills for cell in _tileCells(l[3])}
+        if not _tileCells(tiles) <= filled:
+            raise RuntimeError(
+                f"{name}: {tensor} read {tiles.fmt_tiles()} of an MT the loop "
+                "loads has no load of " + ("its tiles" if not fills else "some of its tiles"))
+        checked += 1
+        for load, l in fills:
+            if load > at or not published(load, at):
+                raise RuntimeError(
+                    f"{name}: {tensor} read {tiles.fmt_tiles()} reads LDS that a load "
+                    f"of {l[3].fmt_tiles()} in {l[5]} "
+                    + ("issues after it" if load > at else
+                       "fills before an s_waitcnt retires it and an s_barrier"))
+    return checked

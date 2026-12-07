@@ -5914,24 +5914,17 @@ class LogicalScheduler:
         for interleaving. When schedule=False, emits instructions sequentially.
         """
         from .InstructionScheduler import (
-            appendC1ScaleShadowReads,
-            deferBalancedCurrentCellWait,
-            dropEntryScaleReads,
-            instructionSchedule,
-            instructionScheduleHalf,
-            issueSaluFirst,
-            keepValuBehindLeader,
-            mxFollowerSlots,
-            lateScaleReadsPrecedeSecondHalf,
-            readInOpeningBarrierGap,
-            dropDominatedLgkmWaits,
-            relaxWaitGrForOutstandingStores,
-            retireScaleLoadsBeforeShadowReads,
-            spillC0ScaleRefreshes,
-            _isDsRead,
-            _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
-            _MIN_MFMA_GAP_DS_READ_TO_WAIT_GFX1250,
+            instructionSchedule, instructionScheduleHalf, mxFollowerSlots,
+            _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT, _MIN_MFMA_GAP_DS_READ_TO_WAIT_GFX1250,
         )
+        from .InstructionPredicates import _isDsRead
+        from .SchedulePasses import (
+            appendC1ScaleShadowReads, deferBalancedCurrentCellWait, dropEntryScaleReads,
+            issueSaluFirst, keepValuBehindLeader, readInOpeningBarrierGap, dropDominatedLgkmWaits,
+            relaxWaitGrForOutstandingStores, retireScaleLoadsBeforeShadowReads,
+            spillC0ScaleRefreshes,
+        )
+        from .ScheduleChecks import lateScaleReadsPrecedeSecondHalf
         from .WaitAluInsertion import (
             insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu)
         from rocisa.code import Module, Label
@@ -6308,7 +6301,8 @@ class LogicalScheduler:
         of partition 0's LDS drain, which retires them before the first MFMA.
         """
         from rocisa.instruction import SWaitCnt
-        from .InstructionScheduler import _isFullLgkmDrain, _isMfma, spillC0ScaleRefreshes
+        from .InstructionPredicates import _isFullLgkmDrain, _isMfma
+        from .SchedulePasses import spillC0ScaleRefreshes
         if not leftovers:
             return
         mainC0 = self._mainloopC0Schedule
@@ -7810,7 +7804,7 @@ class LogicalScheduler:
         # A gap must not end right before an SCC-consuming carry or select, so an
         # add/addc chain is never split across MFMA gaps. VALU carries read VCC and
         # never appear in the pure-SALU store-init units.
-        from .InstructionScheduler import readsSccCarry
+        from .InstructionPredicates import readsSccCarry
 
         def _emitUnit(uidx, woven):
             """Emit units[uidx] (a 'block' drops contiguously; an 'alu' drops one, then
@@ -8558,7 +8552,7 @@ class LogicalScheduler:
 
         module.add(endLabel)
         if self.halfDisjoint:
-            from .InstructionScheduler import dropRelaxedFencesThatRetireNothing
+            from .SchedulePasses import dropRelaxedFencesThatRetireNothing
             dropRelaxedFencesThatRetireNothing(
                 self._mainLoopBodies(mainloop), self._relaxedFences)
         self._relaxedFences = []
@@ -8566,8 +8560,7 @@ class LogicalScheduler:
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
         if self.halfDisjoint:
-            from .InstructionScheduler import (
-                checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
+            from .ScheduleChecks import checkMainLoopLdsOverwrites, checkMainLoopLdsReads
             bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
             # A pass that rebuilt the tagged instructions would leave both
             # checks with nothing to look at, so an empty check is an error.
@@ -8598,7 +8591,7 @@ class LogicalScheduler:
         A path is given only when each of its exit bodies was emitted once,
         as a plain region: the fused and merged tails are not modelled.
         """
-        from .InstructionScheduler import _isCodeModule
+        from .InstructionPredicates import _isCodeModule
         found = {}
 
         def walk(container):
@@ -8622,7 +8615,7 @@ class LogicalScheduler:
 
     def _mainLoopBodies(self, mainloop):
         """The MAINLOOP_C* region modules of mainloop, in emit order."""
-        from .InstructionScheduler import _isCodeModule
+        from .InstructionPredicates import _isCodeModule
         bodies = []
 
         def walk(container):
@@ -8644,7 +8637,8 @@ class LogicalScheduler:
         The main-loop bodies run it in _emitLoop. Each region starts with
         nothing proven, so a wait right after a region's entry label stays.
         """
-        from .InstructionScheduler import _isCodeModule, dropDominatedLgkmWaits
+        from .InstructionPredicates import _isCodeModule
+        from .SchedulePasses import dropDominatedLgkmWaits
         if not self.halfDisjoint:
             return
 
@@ -8669,7 +8663,7 @@ class LogicalScheduler:
         preloop leaves the previous tile's prefetch in flight, so it never does.
         """
         from rocisa.code import Label
-        from .InstructionScheduler import dropRedundantExitSyncs
+        from .SchedulePasses import dropRedundantExitSyncs
         if not self.halfDisjoint:
             return
         papPreloop = (kernel.get("UseSubtileImpl")
@@ -8694,8 +8688,7 @@ class LogicalScheduler:
         if not self._preloopDefersMt0:
             return
         from rocisa.code import Label
-        from .InstructionScheduler import (
-            loadsAfterBranch, readsAfterBarrier, readsBehindVmemWait)
+        from .ScheduleChecks import loadsAfterBranch, readsAfterBarrier, readsBehindVmemWait
         mt1, wait = loadsAfterBranch(self._preloopSchedule,
                                      Label("SubtilePreloopNoMT1", "").getLabelName())
         landed = readsAfterBarrier(self._preloopSchedule,

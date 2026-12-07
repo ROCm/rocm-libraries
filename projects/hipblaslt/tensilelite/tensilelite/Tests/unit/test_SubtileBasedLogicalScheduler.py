@@ -5217,8 +5217,7 @@ class TestDeferBalancedCurrentCellWait:
         return module, balanced
 
     def test_barrier_returns_behind_m0_and_reads_spread(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            deferBalancedCurrentCellWait)
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body()
         assert deferBalancedCurrentCellWait(
             module, balanced, followerSlots=MX_FOLLOWER_SLOTS)
@@ -5232,8 +5231,7 @@ class TestDeferBalancedCurrentCellWait:
         assert wait[0].dscnt == 1
 
     def test_drain_stays_for_other_prefix_reads(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            deferBalancedCurrentCellWait)
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body(other_prefix_read=True)
         assert deferBalancedCurrentCellWait(
             module, balanced, followerSlots=MX_FOLLOWER_SLOTS)
@@ -5248,8 +5246,7 @@ class TestDeferBalancedCurrentCellWait:
         from rocisa.code import Module
         from rocisa.container import mgpr, sgpr, vgpr
         from rocisa.instruction import BufferLoadB128, SMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            deferBalancedCurrentCellWait)
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body()
         items = list(module.flatitems())
         extra = (BufferLoadB128(dst=vgpr(240, 4), vaddr=vgpr(1), saddr=sgpr(1),
@@ -5266,8 +5263,7 @@ class TestDeferBalancedCurrentCellWait:
 
     def test_unlisted_reads_are_a_no_op(self):
         from rocisa.code import Module
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            deferBalancedCurrentCellWait)
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         mfma, read, drain, SBarrier, SWaitCnt = self._parts()
         module = Module("MAINLOOP")
         for inst in [SBarrier(comment="b"), read(108, 2, "plain; balanced current-cell"),
@@ -5282,8 +5278,7 @@ class TestDeferBalancedCurrentCellWait:
         from rocisa.code import Module
         from rocisa.container import vgpr
         from rocisa.instruction import VXorB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            deferBalancedCurrentCellWait)
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body()
         items = list(module.flatitems())
         swap = VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="swap A")
@@ -5301,8 +5296,7 @@ class TestDeferBalancedCurrentCellWait:
         """Defer the balanced reads of _body with the extra instructions inserted
         ahead of the one labelled before. -> labels, waits for the balanced reads"""
         from rocisa.code import Module
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            deferBalancedCurrentCellWait)
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body()
         items = list(module.flatitems())
         at = _labels(module).index(before)
@@ -5352,7 +5346,7 @@ class TestDeferBalancedCurrentCellWait:
 
     def test_a_wait_for_fifteen_covers_nothing(self):
         from rocisa.instruction import SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import _lgkmCovers
+        from tensilelite.Components.Subtile.SchedulePasses import _lgkmCovers
         assert _lgkmCovers(SWaitCnt(dscnt=14), 14)
         assert not _lgkmCovers(SWaitCnt(dscnt=14), 13)
         assert not _lgkmCovers(SWaitCnt(dscnt=15), 20)
@@ -5519,8 +5513,9 @@ class TestMxfp8BodyPasses:
         from rocisa.enum import InstType
         from rocisa.instruction import (
             DSLoadB32, MXMFMAInstruction, SBarrier, SNop, SWaitCnt, VXorB32)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            appendC1ScaleShadowReads, spillC0ScaleRefreshes)
+        from tensilelite.Components.Subtile.SchedulePasses import (
+            appendC1ScaleShadowReads, spillC0ScaleRefreshes,
+        )
 
         def mfma(sa=18, sb=84):
             return MXMFMAInstruction(
@@ -5612,8 +5607,7 @@ class TestMxfp8BodyPasses:
         from rocisa.enum import InstType
         from rocisa.instruction import (
             DSLoadB32, MXMFMAInstruction, SNop, SWaitCnt)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            spillC0ScaleRefreshes)
+        from tensilelite.Components.Subtile.SchedulePasses import spillC0ScaleRefreshes
 
         def entry(register, last_use):
             return {
@@ -5648,8 +5642,9 @@ class TestMxfp8BodyPasses:
 
     def test_named_sgpr_spans_overlap_by_name(self):
         from rocisa.container import sgpr
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _registerSpan, _spansOverlap)
+        from tensilelite.Components.Subtile.InstructionPredicates import (
+            _registerSpan, _spansOverlap,
+        )
 
         srd = _registerSpan(sgpr("SrdA", 4))
         assert _spansOverlap(srd, _registerSpan(sgpr("SrdA", 4)))
@@ -5675,8 +5670,7 @@ class TestMxfp8BodyPasses:
         from rocisa.code import Module
         from rocisa.container import DSModifiers, vgpr
         from rocisa.instruction import DSLoadB128, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            dropDominatedLgkmWaits)
+        from tensilelite.Components.Subtile.SchedulePasses import dropDominatedLgkmWaits
 
         self._gfx950()
         inner = Module()
@@ -5743,8 +5737,7 @@ class TestMxfp8BodyPasses:
     def test_dominated_wait_at_a_join_stays(self):
         from rocisa.code import Label, Module
         from rocisa.instruction import SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            dropDominatedLgkmWaits)
+        from tensilelite.Components.Subtile.SchedulePasses import dropDominatedLgkmWaits
 
         self._gfx950()
         join = Label("Join", "")
@@ -5768,8 +5761,7 @@ class TestMxfp8BodyPasses:
         from rocisa.code import Label, Module
         from rocisa.container import sgpr
         from rocisa.instruction import SLoadB64, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            dropRelaxedFencesThatRetireNothing)
+        from tensilelite.Components.Subtile.SchedulePasses import dropRelaxedFencesThatRetireNothing
 
         self._gfx950()
         relaxed = []
@@ -5828,8 +5820,7 @@ class TestMxfp8BodyPasses:
     def test_relaxed_fence_after_raw_text_stays(self):
         from rocisa.code import Module
         from rocisa.instruction import SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            dropRelaxedFencesThatRetireNothing)
+        from tensilelite.Components.Subtile.SchedulePasses import dropRelaxedFencesThatRetireNothing
 
         self._gfx950()
         fence = SWaitCnt(dscnt=2, comment="after-text")
@@ -5843,8 +5834,7 @@ class TestMxfp8BodyPasses:
     def test_scale_refreshes_need_a_barrier_behind_the_capped_wait(self):
         from rocisa.code import Module
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            retireScaleLoadsBeforeShadowReads)
+        from tensilelite.Components.Subtile.SchedulePasses import retireScaleLoadsBeforeShadowReads
 
         self._gfx950()
         for barrier in ("after", "before", None):
@@ -5869,8 +5859,7 @@ class TestMxfp8BodyPasses:
 
     def test_scale_refreshes_need_a_c0_scale_load(self):
         from rocisa.code import Module
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            retireScaleLoadsBeforeShadowReads)
+        from tensilelite.Components.Subtile.SchedulePasses import retireScaleLoadsBeforeShadowReads
 
         self._gfx950()
         c0 = Module("MAINLOOP_C0")
@@ -5912,7 +5901,7 @@ class TestMxfp8BodyPasses:
     def test_exit_syncs_drop_what_the_ngll_drain_settled(self):
         from rocisa.code import Module
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         main = Module("MAINLOOP_C1")
@@ -5936,7 +5925,7 @@ class TestMxfp8BodyPasses:
     def test_exit_syncs_keep_a_barrier_an_lds_write_needs(self):
         from rocisa.code import Label, Module
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         body = Module("NLL_C1")
@@ -5989,7 +5978,7 @@ class TestMxfp8BodyPasses:
         return outer, nll
 
     def test_exit_syncs_carry_a_vouched_skip_into_nll(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         outer, nll = self._skipToNllKernel(issueAfterBarrier=False)
@@ -5999,7 +5988,7 @@ class TestMxfp8BodyPasses:
             "skip other exit paths"]
 
     def test_exit_syncs_keep_the_nll_entry_unless_the_skip_is_vouched_and_quiet(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         for issueAfterBarrier, drained in ((False, set()), (True, {"label_SkipToNLL"})):
@@ -6012,7 +6001,7 @@ class TestMxfp8BodyPasses:
     def test_loads_after_branch_counts_up_to_the_next_wait(self):
         from rocisa.code import Module
         from rocisa.instruction import SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import loadsAfterBranch
+        from tensilelite.Components.Subtile.ScheduleChecks import loadsAfterBranch
 
         self._gfx950()
         preloop = Module("PRELOOP")
@@ -6030,7 +6019,7 @@ class TestMxfp8BodyPasses:
     def test_loads_after_branch_passes_an_lgkm_only_wait(self):
         from rocisa.code import Module
         from rocisa.instruction import SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import loadsAfterBranch
+        from tensilelite.Components.Subtile.ScheduleChecks import loadsAfterBranch
 
         self._gfx950()
         preloop = Module("PRELOOP")
@@ -6046,7 +6035,7 @@ class TestMxfp8BodyPasses:
     def test_loads_after_branch_stops_at_a_label(self):
         from rocisa.code import Label, Module
         from rocisa.instruction import SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import loadsAfterBranch
+        from tensilelite.Components.Subtile.ScheduleChecks import loadsAfterBranch
 
         self._gfx950()
         preloop = Module("PRELOOP")
@@ -6064,7 +6053,7 @@ class TestMxfp8BodyPasses:
     def test_exit_syncs_keep_a_barrier_behind_a_partial_vmem_wait(self):
         from rocisa.code import Module
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         for left, expected in ((1, ["b1", "b2", "b3"]), (0, ["b1", "b3"])):
@@ -6085,7 +6074,7 @@ class TestMxfp8BodyPasses:
     def test_exit_syncs_keep_the_last_barrier(self):
         from rocisa.code import Module
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         body = Module("NLL_C1")
@@ -6103,7 +6092,7 @@ class TestMxfp8BodyPasses:
         stand in for one ahead of the branch."""
         from rocisa.code import Label, Module
         from rocisa.instruction import SBarrier, SBranch, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         body = Module("NLL_C1")
@@ -6122,7 +6111,7 @@ class TestMxfp8BodyPasses:
     def test_exit_syncs_need_every_branch_into_a_join_quiet(self):
         from rocisa.code import Label, Module
         from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         for loud, kept in ((True, True), (False, False)):
@@ -6147,7 +6136,7 @@ class TestMxfp8BodyPasses:
     def test_exit_syncs_join_a_fall_through_with_a_load_in_flight(self):
         from rocisa.code import Label, Module
         from rocisa.instruction import SBarrier, SCBranchSCC1, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import dropRedundantExitSyncs
+        from tensilelite.Components.Subtile.SchedulePasses import dropRedundantExitSyncs
 
         self._gfx950()
         preloop = Module("PRELOOP")
@@ -6167,7 +6156,7 @@ class TestMxfp8BodyPasses:
     def test_reads_behind_vmem_wait_needs_a_bounded_wait_then_a_barrier(self):
         from rocisa.code import Label
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import readsBehindVmemWait
+        from tensilelite.Components.Subtile.ScheduleChecks import readsBehindVmemWait
 
         self._gfx950()
         read = self._read("A MT=n tile=4 K=0 read=0")
@@ -6186,8 +6175,7 @@ class TestMxfp8BodyPasses:
     def test_reads_behind_vmem_wait_lets_a_leading_repeat_of_a_landed_read_first(self):
         from rocisa.container import vgpr
         from rocisa.instruction import SBarrier, SNop, SWaitCnt, VMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _codeText, readsBehindVmemWait)
+        from tensilelite.Components.Subtile.ScheduleChecks import _codeText, readsBehindVmemWait
 
         self._gfx950()
         seed = self._read("SB seed")
@@ -6203,8 +6191,7 @@ class TestMxfp8BodyPasses:
         from rocisa.code import Label, Module
         from rocisa.container import sgpr, vgpr
         from rocisa.instruction import SBarrier, SCBranchSCC1, SCmpLeU32, VMovB32
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _codeText, readsAfterBarrier)
+        from tensilelite.Components.Subtile.ScheduleChecks import _codeText, readsAfterBarrier
 
         self._gfx950()
 
@@ -6261,8 +6248,7 @@ class TestMainLoopLdsReads:
         return bodies, origins
 
     def _check(self, c0, c1):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsReads)
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
         checkMainLoopLdsReads(*self._loop(c0, c1))
 
     def _published(self, wait):
@@ -6317,8 +6303,7 @@ class TestMainLoopLdsReads:
 
     def test_returns_the_number_of_reads_checked(self):
         from rocisa.instruction import SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsReads)
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
         bodies, origins = self._loop(*self._published(SWaitCnt(vlcnt=0)))
         # The C1 read, once in each of the two iterations.
         assert checkMainLoopLdsReads(bodies, origins) == 2
@@ -6326,8 +6311,7 @@ class TestMainLoopLdsReads:
 
     def test_an_exit_path_is_checked_as_one_run_of_its_bodies(self):
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsReads)
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
         load = (self._load("A n+2"), ("gr", "A", 2, 0, 2))
         read = (self._read("A n"), ("lr", "A", 0, 0, 2))
         for sync in ([(SWaitCnt(vlcnt=0), None), (SBarrier(), None)], []):
@@ -6408,8 +6392,7 @@ class TestMainLoopLdsOverwrites:
         return bodies, origins
 
     def _check(self, c0, c1):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsOverwrites)
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsOverwrites
         checkMainLoopLdsOverwrites(*self._loop(c0, c1))
 
     def _overwrite(self, *guard):
@@ -6446,8 +6429,7 @@ class TestMainLoopLdsOverwrites:
 
     def test_returns_the_number_of_loads_checked(self):
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsOverwrites)
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsOverwrites
         bodies, origins = self._loop(
             self._overwrite(SWaitCnt(dscnt=0), SBarrier()), [])
         assert checkMainLoopLdsOverwrites(bodies, origins) == 1
@@ -6459,8 +6441,7 @@ class TestMainLoopLdsOverwrites:
             self._overwrite(SWaitCnt(dscnt=0), SBarrier()), [])
         read = next(iter(bodies[0][1].flatitems()))
         origins[id(read)] = ("C1",) + origins[id(read)][1:]
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            checkMainLoopLdsOverwrites)
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsOverwrites
         with pytest.raises(RuntimeError, match="was emitted for C1"):
             checkMainLoopLdsOverwrites(bodies, origins)
 
@@ -6511,8 +6492,7 @@ class TestC1ScaleShadowReads:
             BufferLoadB128, DSLoadB128, MXMFMAInstruction, SAddU32, SBarrier,
             SWaitCnt)
         from rocisa.enum import InstType
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            appendC1ScaleShadowReads)
+        from tensilelite.Components.Subtile.SchedulePasses import appendC1ScaleShadowReads
         body = Module("C1")
 
         def scale(tensor, index, idle):
@@ -6566,8 +6546,7 @@ class TestC1ScaleShadowReads:
         from rocisa.container import vgpr
         from rocisa.enum import InstType
         from rocisa.instruction import MXMFMAInstruction, SBarrier
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            appendC1ScaleShadowReads)
+        from tensilelite.Components.Subtile.SchedulePasses import appendC1ScaleShadowReads
         # The plan says M5, but the scheduled body still reads v17 in M20.
         body = Module("C1")
         for index in range(self.MFMAS):
@@ -6671,8 +6650,7 @@ class TestSpillC0ScaleRefreshesSwap:
 
     @staticmethod
     def _spill(schedule):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            spillC0ScaleRefreshes)
+        from tensilelite.Components.Subtile.SchedulePasses import spillC0ScaleRefreshes
         return spillC0ScaleRefreshes(
             schedule, [TestSpillC0ScaleRefreshesSwap._entry()])
 
@@ -6822,8 +6800,7 @@ class TestHalfDisjointCell:
         from rocisa.code import Module
         from rocisa.container import DSModifiers, vgpr
         from rocisa.instruction import DSLoadB32, SBarrier
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            lateScaleReadsPrecedeSecondHalf)
+        from tensilelite.Components.Subtile.ScheduleChecks import lateScaleReadsPrecedeSecondHalf
 
         def body(lateAfterOpener):
             mfmas = self._mfmas(4)
@@ -6920,8 +6897,7 @@ class TestHalfDisjointCell:
         assert placer._firstPos[1] == 1
 
     def test_independent_read_leads_a_valu_placed_first(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            keepValuBehindLeader)
+        from tensilelite.Components.Subtile.SchedulePasses import keepValuBehindLeader
         path = self._opener() + [self._swap(), self._data_read(4)]
         scheduled = keepValuBehindLeader(
             self._schedule([path], self._mfmas(8)), MX_FOLLOWER_SLOTS)
@@ -6932,8 +6908,7 @@ class TestHalfDisjointCell:
     def test_valu_stays_ahead_of_a_read_of_its_result(self):
         from rocisa.container import DSModifiers, vgpr
         from rocisa.instruction import DSLoadB128
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            keepValuBehindLeader)
+        from tensilelite.Components.Subtile.SchedulePasses import keepValuBehindLeader
         dependent = (LRPlacement(
             tensor="B", mtIteration=0, tiles=MFMATileRange(0, 1, 6, 7),
             subIterK_slot=0, partition=0, targetPartition=1), [DSLoadB128(
@@ -7463,8 +7438,7 @@ class TestKeepValuBehindLeader:
 
     @staticmethod
     def _run(module):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            keepValuBehindLeader)
+        from tensilelite.Components.Subtile.SchedulePasses import keepValuBehindLeader
         return TestHalfDisjointCell._gaps(
             keepValuBehindLeader(module, MX_FOLLOWER_SLOTS))[1]
 
@@ -7563,8 +7537,7 @@ class TestIssueSaluFirst:
 
     @staticmethod
     def _run(module):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            issueSaluFirst)
+        from tensilelite.Components.Subtile.SchedulePasses import issueSaluFirst
         return TestHalfDisjointCell._gaps(issueSaluFirst(module))[1]
 
     @staticmethod
@@ -7663,8 +7636,8 @@ class TestReadInOpeningBarrierGap:
     @staticmethod
     def _run(*gaps, scale=()):
         """Every ds_read is a data read except those named in scale."""
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _isDsRead, readInOpeningBarrierGap)
+        from tensilelite.Components.Subtile.InstructionPredicates import _isDsRead
+        from tensilelite.Components.Subtile.SchedulePasses import readInOpeningBarrierGap
         body = TestKeepValuBehindLeader._body(*gaps)
         data = [inst for inst in body.flatitems()
                 if _isDsRead(inst) and inst.comment not in scale]
@@ -7839,8 +7812,9 @@ class TestHalfDisjointClumping:
             followerSlots=MX_FOLLOWER_SLOTS)
 
     def _body(self):
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            issueSaluFirst, keepValuBehindLeader)
+        from tensilelite.Components.Subtile.SchedulePasses import (
+            issueSaluFirst, keepValuBehindLeader,
+        )
         first = self._scheduledFirstHalf()
         assert first is not None
         body = Module()
@@ -7864,7 +7838,7 @@ class TestHalfDisjointClumping:
 
     @staticmethod
     def _kinds(gap):
-        from tensilelite.Components.Subtile import InstructionScheduler as IS
+        from tensilelite.Components.Subtile import InstructionPredicates as IS
         out = []
         for inst in gap:
             if IS._isBarrier(inst):
@@ -8041,8 +8015,9 @@ class TestSccClassification:
         from rocisa.instruction import (
             SAddCU32, SAddU32, SCBranchSCC0, SCBranchSCC1, SCSelectB32, SCmpEQU32,
             SMovB32, SSubBU32)
-        from tensilelite.Components.Subtile.InstructionScheduler import (
-            _readsScc, _writesScc, readsSccCarry)
+        from tensilelite.Components.Subtile.InstructionPredicates import (
+            _readsScc, _writesScc, readsSccCarry,
+        )
 
         a, b, c = sgpr(1), sgpr(2), sgpr(3)
         carries = [SAddCU32(dst=a, src0=b, src1=c), SSubBU32(dst=a, src0=b, src1=c),
