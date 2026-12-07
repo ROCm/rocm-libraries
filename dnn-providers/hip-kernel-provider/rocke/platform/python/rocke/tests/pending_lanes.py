@@ -1080,6 +1080,15 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
+        "its cases that read the hip-kernel-provider source tree or export the rocKE "
+        "source tree to a subprocess skip in the installed test tree; run_all.py runs "
+        "them",
+        _LIBRARY,
+        "library/tests/test_attention_dense_decode.py",
+        "library/tests/test_attention_dense_strided_ab_dryrun.py",
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
         "source-tree only: it reads cpp/, tools/ or dsl_docs/, or needs a native "
         "build, so the install leaves it out or it skips there; run_all.py runs it",
         _PLATFORM,

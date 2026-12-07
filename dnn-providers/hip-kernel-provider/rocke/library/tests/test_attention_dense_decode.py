@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -334,7 +335,10 @@ def _require_generator():
     tree); in a source checkout a missing generator is a failure, so moving it cannot
     turn its tests into skips."""
     if not (_PROVIDER / "src").is_dir():
-        pytest.skip("rocKE is not inside the hip-kernel-provider source tree")
+        skip_until(
+            SOURCE_TREE,
+            reason="rocKE is not inside the hip-kernel-provider source tree",
+        )
     assert _GENERATOR.is_file(), f"the census generator moved: {_GENERATOR}"
 
 
