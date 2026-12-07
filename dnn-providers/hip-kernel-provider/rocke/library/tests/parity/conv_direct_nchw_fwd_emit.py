@@ -46,8 +46,9 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=2, PAD=1, dtype="fp16", col_split=True),
     # 4: fp16 5x5 s1 p2, default knobs (pad=2).
     dict(KH=5, KW=5, stride=1, PAD=2, dtype="fp16"),
-    # 5: fp16 5x5 s2 p2, col_split on.
-    dict(KH=5, KW=5, stride=2, PAD=2, dtype="fp16", col_split=True),
+    # 5: fp16 5x5 s2 p2, col_split on, ck=16 (the 5x5 stride-2 window
+    # outgrows the LDS at the default ck=32).
+    dict(KH=5, KW=5, stride=2, PAD=2, dtype="fp16", col_split=True, ck=16),
     # 6: fp16 3x3 s1 p0 (pad=0).
     dict(KH=3, KW=3, stride=1, PAD=0, dtype="fp16"),
     # 7: fp16 3x3 s1 p1, lds_pad=0.
@@ -58,8 +59,10 @@ _CONFIGS = [
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", waves_per_eu=2),
     # 10: fp16 3x3 s1 p1, pin_prefetch on.
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pin_prefetch=True),
-    # 11: bf16 5x5 s2 p2, col_split + waves_per_eu + pin_prefetch combined.
+    # 11: bf16 5x5 s2 p2, col_split + waves_per_eu + pin_prefetch combined
+    # (ck=16, as config 5).
     dict(
+        ck=16,
         KH=5,
         KW=5,
         stride=2,
