@@ -8371,6 +8371,13 @@ class Solution(collections.abc.Mapping):
         # force 1LDSBuffer = 0
         state["1LDSBuffer"] = 0
 
+    # Outside the loop model the memory tokens cannot follow a three-buffer rotation: the main loop
+    # waits on no tensor fill, and a fast wave overwrites a buffer a slow wave is still reading. So
+    # every TDMPlusLdsBuf value (auto -1 and forced 1) falls back to two buffers there, ahead of the
+    # checks below, so that existing library logic that selected a triple kernel keeps building.
+    if not state.get("UseLoopModel", False):
+      state["TDMPlusLdsBuf"] = 0
+
     # disable TDMPlusLdsBuf if not applicable. TDMPlusLdsBuf asks for PGR+1 (3) LDS
     # buffers for PGR2 without requiring DirectToLds. -1 (auto) is still unresolved
     # after this block; it is settled by the MaxLDS check further below.
