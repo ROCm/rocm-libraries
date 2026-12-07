@@ -8,6 +8,10 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * gfx1251 support.
 
+## Resolved issues
+
+* Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
 ### Added
