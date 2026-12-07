@@ -654,7 +654,17 @@ def a_rotate_reason(state):
     pt = state["ProblemType"]
     if not state.get("LDSSegmentBRotate"):                    return "needs LDSSegmentBRotate=1 (A-only rotation is not supported)"
     if list(state["MIWaveGroup"]) != [1, 4]:                 return "supported on MIWaveGroup [1,4] only"
-    if pt.get("MXBlockA") or pt.get("MXBlockB"):              return "MX scales not supported"
+    if pt.get("MXBlockA"):
+        if tuple(state.get("ISA", ())) != (12, 5, 0):         return "MX: needs ISA (12, 5, 0)"
+        if state.get("DirectToVgprMXSA"):                     return "MX: DirectToVgprMXSA not supported"
+        if state.get("MXScaleFormat") != "InMemorySwizzle":   return "MX: needs MXScaleFormat InMemorySwizzle"
+        if state["MatrixInstM"] != state["WavefrontSize"] // 2:
+            return "MX: MXSA rotation needs MatrixInstM == WavefrontSize/2"
+        nA = state["MIWaveTile"][0] // state["VectorWidthA"] if state["VectorWidthA"] > 0 else 0
+        if nA != 2 and (pt.get("MXBlockFreeA") or 1) > 1:
+            return "MX: 2D MXSA scales need MIWaveTile[0]/VectorWidthA == 2"
+        if nA != 2 and (state.get("LdsPadMXSA") or 0) > 0:
+            return "MX: padded MXSA needs MIWaveTile[0]/VectorWidthA == 2"
     if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
     o = state.get("LDSSegInterleaveOffsets") or {}
     if not o.get("rotateAB"):                                 return "needs the [1,4] A+B layout [A0][B0][A1][B1]"
@@ -724,7 +734,7 @@ def b_rotate_reason(state):
         if baseB < S - SEG + b_rotate_col_bytes(state, waveCols):
             return "ldsBaseB below S - 64K + one B wave block"
     if pt.get("MXBlockB"):
-        # MXSB must follow the rotation. MXSA needs nothing (A is not rotated).
+        # MXSB must follow the rotation. MXSA needs nothing unless A is rotated (a_rotate_reason).
         # - TileSpan (MatrixInstN == wave/2, G = nV/2 groups): group g holds vIdx g / g + G in the
         #   lower/upper half-wave of one ds_load, so pair 1 flips the half-wave select in LRA.
         # - Full-wave tile (MatrixInstN == wave, e.g. 32x16 MI with SourceSwap) or odd nV (no TileSpan):
@@ -734,8 +744,6 @@ def b_rotate_reason(state):
         if state.get("DirectToVgprMXSB"):                     return "MX: DirectToVgprMXSB not supported"
         if state.get("MXScaleFormat") != "InMemorySwizzle":   return "MX: needs MXScaleFormat InMemorySwizzle"
         if state["MatrixInstN"] == state["WavefrontSize"] // 2:
-            if state["MIWaveGroup"][1] == 1 and wtb // vwb != 2:
-                return "MX: MIWaveGroup [4,1] MXSB needs MIWaveTile[1]/VectorWidthB == 2"
             if wtb // vwb != 2 and (pt.get("MXBlockFreeB") or 1) > 1:
                 return "MX: 2D MXSB scales need MIWaveTile[1]/VectorWidthB == 2"
             if wtb // vwb != 2 and (state.get("LdsPadMXSB") or 0) > 0:

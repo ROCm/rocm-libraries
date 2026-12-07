@@ -1490,7 +1490,9 @@ def test_brotate_41_off_or_auto_keeps_asymmetric_layout():
 
 def test_brotate_41_rejects_unsupported():
     _brot_rejects(_brot41_state(VectorWidthB=8), "even")  # nV == 1: B stays one component
-    _brot_rejects(_with_mx(_brot41_state(VectorWidthB=2), MXBlockB=32), "MIWaveTile[1]/VectorWidthB == 2")
+    assert b_rotate_reason(_with_mx(_brot41_state(VectorWidthB=2), MXBlockB=32)) is None
+    _brot_rejects(_with_mx(_brot41_state(VectorWidthB=2), MXBlockB=32, MXBlockFreeB=32), "2D MXSB")
+    _brot_rejects(_with_mx(_brot41_state(VectorWidthB=2, LdsPadMXSB=4), MXBlockB=32), "padded MXSB")
     # A not coarse (VWA != WaveTileA) and no TDMSplit: no split layout, so no B-rotate.
     s = _brot41_state(VectorWidthA=2)
     assert not evaluate(s)["applicable"]
@@ -1649,7 +1651,6 @@ def test_abrotate_rejects_unsupported():
     _arot_rejects(_brot_state(LDSSegmentARotate=1), "[1,4] only")
     _arot_rejects(_brot41_state(LDSSegmentARotate=1), "[1,4] only")
     _arot_rejects(_brot14_state(), "A+B layout")
-    _arot_rejects(_with_mx(_abrot14_state(), MXBlockA=32, MXBlockB=32), "MX")
     s = _abrot14_state()
     s["ProblemType"] = {**s["ProblemType"], "SwizzleTensorA": True}
     _arot_rejects(s, "SwizzleTensorA")
@@ -1659,3 +1660,18 @@ def test_abrotate_rejects_unsupported():
     _arot_rejects(s, "[64K, 128K)")
     s["LDSSegInterleaveOffsets"] = {**o, "ldsBaseA": 0, "writeStrideBytes": SEG + 4096}
     _arot_rejects(s, "S - 64K")
+
+
+def test_abrotate_mx_scales_gate():
+    for vwa in (4, 2):
+        for mx in (dict(MXBlockA=32), dict(MXBlockA=32, MXBlockB=32)):
+            s = _with_mx(_abrot14_state(VectorWidthA=vwa), **mx)
+            assert a_rotate_reason(s) is None and b_rotate_reason(s) is None, (vwa, mx)
+    _arot_rejects(_with_mx(_abrot14_state(VectorWidthA=2), MXBlockA=32, MXBlockFreeA=32), "2D MXSA")
+    _arot_rejects(_with_mx(_abrot14_state(VectorWidthA=2, LdsPadMXSA=4), MXBlockA=32), "padded MXSA")
+    assert a_rotate_reason(_with_mx(_abrot14_state(LdsPadMXSA=4), MXBlockA=32)) is None
+    _arot_rejects(_with_mx(_abrot14_state(DirectToVgprMXSA=True), MXBlockA=32), "DirectToVgprMXSA")
+    _arot_rejects(_with_mx(_abrot14_state(MatrixInstM=32), MXBlockA=32), "MatrixInstM")
+    s = _with_mx(_abrot14_state(), MXBlockA=32)
+    s["MXScaleFormat"] = "Auto"
+    _arot_rejects(s, "InMemorySwizzle")

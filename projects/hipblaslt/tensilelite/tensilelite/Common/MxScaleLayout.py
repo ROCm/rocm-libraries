@@ -87,6 +87,24 @@ def mxsbRotateGroups(kernel: Mapping) -> int:
     return kernel["MIWaveTile"][1] // vw // 2
 
 
+def mxsRotateGroups(kernel: Mapping, tc: str) -> int:
+    if tc == "MXSB":
+        return mxsbRotateGroups(kernel)
+    if tc != "MXSA" or not (kernel.get("LDSSegmentARotate") and kernel["ProblemType"].get("MXBlockA")):
+        return 0
+    if kernel["MatrixInstM"] != kernel["WavefrontSize"] // 2:
+        return 0
+    vw = kernel.get("VectorWidthMXSA") or kernel["VectorWidthA"]
+    if (kernel["MIWaveTile"][0] // vw) % 2:
+        return 0
+    return kernel["MIWaveTile"][0] // vw // 2
+
+
+def mxsRotated(kernel: Mapping, tc: str) -> bool:
+    return (tc == "MXSB" and bool(kernel.get("LDSSegmentBRotate"))) or \
+           (tc == "MXSA" and bool(kernel.get("LDSSegmentARotate")))
+
+
 def mxsbRotateMidGroup(kernel: Mapping) -> int:
     if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
         return 0
