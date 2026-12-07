@@ -101,6 +101,7 @@ enum class Stage
     MERGED_REDUCE,
     DKDV_U2,
     DQ_U2,
+    PREP_SINK,
 };
 
 std::string_view stageName(Stage stage)
@@ -119,6 +120,8 @@ std::string_view stageName(Stage stage)
         return "SplitDkdvU2";
     case Stage::DQ_U2:
         return "SplitDqU2";
+    case Stage::PREP_SINK:
+        return "SplitPrepSink";
     default:
         break;
     }
@@ -142,19 +145,22 @@ std::string_view dispatchSymbolOf(Stage stage)
         return FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1;
     case Stage::DQ_U2:
         return FLYDSL_SDPA_BWD_SPLIT_DQ_U2_DISPATCH_SYMBOL_V1;
+    case Stage::PREP_SINK:
+        return FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1;
     default:
         break;
     }
     return {};
 }
 
-/// What a stage launches for a problem: the dV-only kernel, the dBias reduce kernel, and the
-/// tail-zero kernel.
+/// What a stage launches for a problem: the dV-only kernel, the dBias reduce kernel, the
+/// tail-zero kernel, and the dSink reduce kernel.
 struct StageLaunches
 {
     bool reduces;
     bool zeroesTails;
     bool dvonly = false;
+    bool dsinkReduces = false;
 };
 
 /// The sample problem as the dq_reduce and merged_reduce stages serve it: a broadcast dBias and a
@@ -172,6 +178,15 @@ constexpr StageLaunches DKDV_U2_STAGE{false, false, true};
 /// dV, and no bias, so a tail-zero kernel and no reduce.
 constexpr StageLaunches DQ_U2_STAGE{false, true};
 
+/// What the sample problem of the prep_sink stage launches: the sink twin and the dSink reduce
+/// kernel. Its prep stage has no tail-zero launch, which belongs to the dq stage.
+constexpr StageLaunches PREP_SINK_STAGE{false, false, false, true};
+
+/// The sink and dSink tensors of the prep_sink stage's sample problem: uids no other tensor of the
+/// sample has.
+constexpr int64_t SAMPLE_SINK_UID = 401;
+constexpr int64_t SAMPLE_DSINK_UID = 402;
+
 constexpr StageLaunches fullStageOf(Stage stage)
 {
     switch(stage)
@@ -180,6 +195,8 @@ constexpr StageLaunches fullStageOf(Stage stage)
         return DKDV_U2_STAGE;
     case Stage::DQ_U2:
         return DQ_U2_STAGE;
+    case Stage::PREP_SINK:
+        return PREP_SINK_STAGE;
     case Stage::SPLIT_DQ_REDUCE:
     case Stage::MERGED_REDUCE:
         return FULL_STAGE;
@@ -206,6 +223,8 @@ std::string primaryLaunchOf(Stage stage)
     {
     case Stage::DKDV_U2:
         return "dkdv";
+    case Stage::PREP_SINK:
+        return std::string(FLYDSL_SDPA_BWD_PREP_LAUNCH);
     case Stage::MERGED:
     case Stage::MERGED_REDUCE:
         return std::string(FLYDSL_SDPA_BWD_MERGED_LAUNCH);
@@ -226,6 +245,8 @@ std::vector<KernelArgument> primarySignatureOf(Stage stage)
         return flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DKDV, true);
     case Stage::DQ_U2:
         return flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::DQ, true);
+    case Stage::PREP_SINK:
+        return flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::PREP, false, true);
     case Stage::MERGED:
     case Stage::MERGED_REDUCE:
         return flydslSdpaBwdMergedSignature();
@@ -248,7 +269,7 @@ std::vector<KernelArgument> tailzeroSignatureOf(Stage stage)
 /// unnamed launch when it launches nothing beside its primary kernel.
 std::vector<std::string> expectedLaunchesOf(Stage stage, const StageLaunches& shape)
 {
-    if(!shape.reduces && !shape.zeroesTails && !shape.dvonly)
+    if(!shape.reduces && !shape.zeroesTails && !shape.dvonly && !shape.dsinkReduces)
     {
         return {""};
     }
@@ -264,6 +285,10 @@ std::vector<std::string> expectedLaunchesOf(Stage stage, const StageLaunches& sh
     if(shape.zeroesTails)
     {
         names.emplace_back("tailzero");
+    }
+    if(shape.dsinkReduces)
+    {
+        names.emplace_back(FLYDSL_SDPA_BWD_DSINK_REDUCE_LAUNCH);
     }
     return names;
 }
@@ -297,6 +322,14 @@ void shapeLaunch(TLaunch& launch, const StageLaunches& shape)
 SavedLaunchInputs inputsOf(Stage stage, const StageLaunches& shape)
 {
     const std::string symbol(dispatchSymbolOf(stage));
+    if(stage == Stage::PREP_SINK)
+    {
+        auto launch = sample::prepInputs();
+        shapeLaunch(launch, shape);
+        launch.problem.sinkUid = SAMPLE_SINK_UID;
+        launch.problem.dsinkUid = SAMPLE_DSINK_UID;
+        return SavedLaunchInputs{symbol, flydslSdpaBwdPrepSinkLaunchValues(launch)};
+    }
     if(stage == Stage::DKDV_U2)
     {
         auto launch = sample::dkdvU2Inputs();
@@ -316,10 +349,10 @@ SavedLaunchInputs inputsOf(Stage stage, const StageLaunches& shape)
 
 /// The full valid saved launches of the sample problem of @p stage, shaped as @p shape: the
 /// primary launch, named only when the stage launches more than one kernel, then the dBias
-/// reduce and tail-zero launches the shape has. A test changes one thing in them.
+/// reduce, tail-zero and dSink reduce launches the shape has. A test changes one thing in them.
 std::vector<SavedKernelCode> savedLaunches(Stage stage, const StageLaunches& shape)
 {
-    const bool named = shape.reduces || shape.zeroesTails || shape.dvonly;
+    const bool named = shape.reduces || shape.zeroesTails || shape.dvonly || shape.dsinkReduces;
     std::vector<SavedKernelCode> codes;
     codes.push_back(
         savedKernel(named ? primaryLaunchOf(stage) : std::string(), primarySignatureOf(stage)));
@@ -334,6 +367,12 @@ std::vector<SavedKernelCode> savedLaunches(Stage stage, const StageLaunches& sha
     if(shape.zeroesTails)
     {
         codes.push_back(savedKernel("tailzero", tailzeroSignatureOf(stage)));
+    }
+    if(shape.dsinkReduces)
+    {
+        codes.push_back(savedKernel(std::string(FLYDSL_SDPA_BWD_DSINK_REDUCE_LAUNCH),
+                                    flydslSdpaBwdDsinkReduceSignature(),
+                                    "dsink_reduce_sample"));
     }
     return codes;
 }
@@ -652,7 +691,8 @@ INSTANTIATE_TEST_SUITE_P(,
                                            Stage::MERGED,
                                            Stage::MERGED_REDUCE,
                                            Stage::DKDV_U2,
-                                           Stage::DQ_U2),
+                                           Stage::DQ_U2,
+                                           Stage::PREP_SINK),
                          [](const ::testing::TestParamInfo<Stage>& info) {
                              return std::string(stageName(info.param));
                          });
@@ -752,6 +792,201 @@ TEST(TestFlydslSdpaBwdHandlerRestore, TakesTheSingleUnnamedU2LaunchPastTheSetRul
     constexpr StageLaunches NO_TAILS{false, false};
 
     expectSetAccepted(Stage::DQ_U2, NO_TAILS);
+}
+
+// ---------------------------------------------------------------------------
+// The sink twin's prep dispatch
+// ---------------------------------------------------------------------------
+
+// The prep_sink contract is the prep contract with the uids of the sink and dSink tensors, and
+// its stage launches the twin and the dSink reduce kernel. The launch set rules every stage
+// shares run over PREP_SINK in TestFlydslSdpaBwdLaunchSetRestore.
+
+const IKernelDispatchHandler<Handle>& plainPrepHandler()
+{
+    return handlerOf(FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1);
+}
+
+SavedLaunchInputs plainPrepInputs()
+{
+    return SavedLaunchInputs{std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1),
+                             flydslSdpaBwdPrepLaunchValues(sample::prepInputs())};
+}
+
+/// The one unnamed launch of a plain prep stage.
+std::vector<SavedKernelCode> plainPrepLaunch()
+{
+    std::vector<SavedKernelCode> codes;
+    codes.push_back(savedKernel("", flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::PREP)));
+    return codes;
+}
+
+SavedLaunchInputs prepSinkInputs()
+{
+    return inputsOf(Stage::PREP_SINK, PREP_SINK_STAGE);
+}
+
+void expectWriteRefusal(const std::function<void()>& write, std::string_view cause)
+{
+    try
+    {
+        write();
+        ADD_FAILURE() << "the launch values were written; expected a refusal naming '" << cause
+                      << "'";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR) << error.getMessage();
+        EXPECT_NE(error.getMessage().find(cause), std::string::npos) << error.getMessage();
+    }
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePrepSinkValuesAreThePrepValuesAndTheSinkAndDsinkUids)
+{
+    auto launch = sample::prepInputs();
+    launch.problem.sinkUid = SAMPLE_SINK_UID;
+    launch.problem.dsinkUid = SAMPLE_DSINK_UID;
+
+    // The plain prep contract holds no sink uid: the two values are what the twin adds.
+    auto expected = flydslSdpaBwdPrepLaunchValues(sample::prepInputs());
+    expected["sink.uid"] = SAMPLE_SINK_UID;
+    expected["dsink.uid"] = SAMPLE_DSINK_UID;
+    const auto values = flydslSdpaBwdPrepSinkLaunchValues(launch);
+    EXPECT_TRUE(values == expected);
+
+    const auto read = readFlydslSdpaBwdPrepSinkLaunchInputs(
+        SavedLaunchInputs{std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1), values});
+    EXPECT_EQ(read.problem.sinkUid, SAMPLE_SINK_UID);
+    EXPECT_EQ(read.problem.dsinkUid, SAMPLE_DSINK_UID);
+    sample::expectSampleProblem(read.problem);
+    EXPECT_EQ(read.headDim, launch.headDim);
+    EXPECT_EQ(read.grid, launch.grid);
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePlainPrepValuesRefuseAProblemWithADsink)
+{
+    auto launch = sample::prepInputs();
+    launch.problem.dsinkUid = SAMPLE_DSINK_UID;
+
+    expectWriteRefusal([&] { flydslSdpaBwdPrepLaunchValues(launch); },
+                       "the problem has a dSink, which the prep contract does not save");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePrepSinkValuesRefuseAProblemWithoutItsSinkOrDsink)
+{
+    const std::pair<int64_t, int64_t> missing[]
+        = {{flydsl_sdpa_bwd::NO_UID, flydsl_sdpa_bwd::NO_UID},
+           {SAMPLE_SINK_UID, flydsl_sdpa_bwd::NO_UID},
+           {flydsl_sdpa_bwd::NO_UID, SAMPLE_DSINK_UID}};
+    for(const auto& [sink, dsink] : missing)
+    {
+        SCOPED_TRACE("sink " + std::to_string(sink) + ", dsink " + std::to_string(dsink));
+        auto launch = sample::prepInputs();
+        launch.problem.sinkUid = sink;
+        launch.problem.dsinkUid = dsink;
+
+        expectWriteRefusal([&] { flydslSdpaBwdPrepSinkLaunchValues(launch); },
+                           "the sink twin launch needs the problem's sink and dSink uids");
+    }
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesAPrepSinkPlanWithoutItsSinkOrDsinkUid)
+{
+    for(const char* name : {"sink.uid", "dsink.uid"})
+    {
+        SCOPED_TRACE(name);
+        auto inputs = prepSinkInputs();
+        inputs.values.erase(name);
+
+        expectRefusal(
+            [&] {
+                handlerOf(Stage::PREP_SINK)
+                    .restoreLaunches(inputs, savedLaunches(Stage::PREP_SINK, PREP_SINK_STAGE), 0);
+            },
+            "needs launch value '" + std::string(name) + "'");
+    }
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesAPrepSinkPlanWhoseSinkOrDsinkUidIsUnset)
+{
+    for(const char* name : {"sink.uid", "dsink.uid"})
+    {
+        SCOPED_TRACE(name);
+        auto inputs = prepSinkInputs();
+        inputs.values[name] = int64_t{flydsl_sdpa_bwd::NO_UID};
+
+        expectRefusal(
+            [&] {
+                handlerOf(Stage::PREP_SINK)
+                    .restoreLaunches(inputs, savedLaunches(Stage::PREP_SINK, PREP_SINK_STAGE), 0);
+            },
+            "launch value '" + std::string(name)
+                + "' of dispatch 'hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1' must be a "
+                  "tensor uid, and the plan holds unset");
+    }
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePrepSinkHandlerRefusesThePlainPrepContract)
+{
+    auto inputs = prepSinkInputs();
+    inputs.dispatchSymbol = std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1);
+
+    expectRefusal(
+        [&] {
+            handlerOf(Stage::PREP_SINK)
+                .restoreLaunches(inputs, savedLaunches(Stage::PREP_SINK, PREP_SINK_STAGE), 0);
+        },
+        "the handler reads the contract 'hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1'");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePlainPrepHandlerRefusesThePrepSinkContract)
+{
+    expectRefusal(
+        [&] { plainPrepHandler().restoreLaunches(prepSinkInputs(), plainPrepLaunch(), 0); },
+        "the handler reads the contract 'hipkernel.flydsl_sdpa_bwd_split.prep.dispatch.v1'");
+}
+
+// A twin's values under the plain contract's name would restore as a plain prep: the plain
+// contract refuses the sink uids, so the dSink is not dropped.
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePlainPrepContractRefusesTheSinkAndDsinkUids)
+{
+    auto inputs = prepSinkInputs();
+    inputs.dispatchSymbol = std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1);
+
+    expectRefusal([&] { plainPrepHandler().restoreLaunches(inputs, plainPrepLaunch(), 0); },
+                  "launch value 'dsink.uid' is not part of the contract of dispatch "
+                  "'hipkernel.flydsl_sdpa_bwd_split.prep.dispatch.v1'");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, ThePlainPrepHandlerRefusesADsinkReduceLaunch)
+{
+    std::vector<SavedKernelCode> saved = plainPrepLaunch();
+    saved.push_back(savedKernel(std::string(FLYDSL_SDPA_BWD_DSINK_REDUCE_LAUNCH),
+                                flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::PREP)));
+    const std::string cause = setRefusal({""}, saved);
+
+    expectRefusal(
+        [&] { plainPrepHandler().restoreLaunches(plainPrepInputs(), std::move(saved), 0); }, cause);
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesAPrepSinkTwinKernelWithThePlainPrepSignature)
+{
+    auto saved = savedLaunches(Stage::PREP_SINK, PREP_SINK_STAGE);
+    saved.front().recordedSignature = flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot::PREP);
+
+    expectRefusal(
+        [&] { handlerOf(Stage::PREP_SINK).restoreLaunches(prepSinkInputs(), std::move(saved), 0); },
+        "do not match what this provider launches");
+}
+
+TEST(TestFlydslSdpaBwdHandlerRestore, RefusesADsinkReduceKernelWithTheTwinSignature)
+{
+    auto saved = savedLaunches(Stage::PREP_SINK, PREP_SINK_STAGE);
+    saved.back().recordedSignature = primarySignatureOf(Stage::PREP_SINK);
+
+    expectRefusal(
+        [&] { handlerOf(Stage::PREP_SINK).restoreLaunches(prepSinkInputs(), std::move(saved), 0); },
+        "do not match what this provider launches");
 }
 
 // ---------------------------------------------------------------------------

@@ -121,7 +121,10 @@ namespace hipblaslt_ext
          *  The mode is tri-state: a caller can use the uniform summation order (``1``),
          *  disable the uniform summation order (``0``), or inherit the handle request (``-1``).
          *
-         *  See ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``.
+         *  See ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``. When hipBLASLt
+         *  is built without rocRoller, a routed Stream-K kernel is rejected only
+         *  when this request is on and its grid does not divide the output tiles.
+         *  A build with rocRoller honors the request on this API.
          */
         HIPBLASLT_EXPORT void setUniformSummationOrder(int32_t value);
 
@@ -763,6 +766,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If m, n, or k is 2^32 or more, or, for a
+        * batch_count above 1, a batch stride this function derives from them (m * k for A, for
+        * example) is 2^32 elements or more. See \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(int64_t       m,
                                                     int64_t       n,
@@ -803,6 +809,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If m, n, k, or a leading dimension is 2^32
+        * or more, or, for a batch_count above 1, a batch stride is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(int64_t          m,
                                                     int64_t          n,
@@ -852,6 +861,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension in the
+        * layouts, or, for a batch count above 1, a batch stride, is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(hipblasLtMatmulDesc_t   matmul_descr,
                                                     const void*             alpha,
@@ -972,6 +984,10 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If, in any problem, m, n, or k is 2^32 or
+        * more, or, for a batch_count above 1, a batch stride this function derives from them
+        * (m * k for A, for example) is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(std::vector<int64_t>&      m,
                                                     std::vector<int64_t>&      n,
@@ -1013,6 +1029,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If, in any problem, m, n, k, or a leading
+        * dimension is 2^32 or more, or, for a batch_count above 1, a batch stride is 2^32
+        * elements or more. See \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(std::vector<int64_t>&      m,
                                                     std::vector<int64_t>&      n,
@@ -1062,6 +1081,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension in any of the
+        * layouts, or, for a batch count above 1, a batch stride, is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t
             setProblem(std::vector<hipblasLtMatmulDesc_t>&   matmul_descr,

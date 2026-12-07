@@ -32,15 +32,17 @@
  *        Every handler writes its values from its prepared dispatch and reads them back into
  *        its launch inputs.
  *
- * Eight contracts, one per dispatch handler: the split engine's `prep`, `dkdv`, `dq`,
- * `dq_reduce` (the dBias reduce kernel is its own launch of the row's `sources`), `dkdv_u2`
- * (the dK-only and the dV-only launch) and `dq_u2` (the V-head dQ and tail-zero launches), the
- * last two for V heads that differ from K's; and the merged engine's `merged` and
- * `merged_reduce` (the reduce kernel is its own launch of the row's `sources`). The plain `dq`
- * and `merged` handlers launch no reduce kernel, and refuse a saved plan whose problem needs
- * one. A dq, dq_reduce, dq_u2, merged or merged_reduce stage whose problem has a padding mask
- * and a dense gradient output also launches the tail-zero kernel, a launch of its own that the
- * saved problem implies.
+ * Nine contracts, one per dispatch handler: the split engine's `prep`, `prep_sink` (the sink
+ * twin of a graph with dSink: it adds the sink and dSink uids, and its stage also launches the
+ * `dsink_reduce` kernel as a launch of its own), `dkdv`, `dq`, `dq_reduce` (the dBias reduce
+ * kernel is its own launch of the row's `sources`), `dkdv_u2` (the dK-only and the dV-only
+ * launch) and `dq_u2` (the V-head dQ and tail-zero launches), the last two for V heads that
+ * differ from K's; and the merged engine's `merged` and `merged_reduce` (the reduce kernel is
+ * its own launch of the row's `sources`). The plain `dq` and `merged` handlers launch no reduce
+ * kernel, and refuse a saved plan whose problem needs one. The plain `prep` handler launches no
+ * `dsink_reduce` kernel and its contract holds no sink uid. A dq, dq_reduce, dq_u2, merged or
+ * merged_reduce stage whose problem has a padding mask and a dense gradient output also
+ * launches the tail-zero kernel, a launch of its own that the saved problem implies.
  *
  * The version in a dispatch name identifies the contract between the saved values and the
  * launch. A saved plan pairs an older code object with this launch. Use a new version for a
@@ -71,6 +73,8 @@ inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_
     = "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_DQ_U2_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch.v1";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1
+    = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_DISPATCH_SYMBOL_V1
     = "hipkernel.flydsl_sdpa_bwd_merged.dispatch.v1";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_REDUCE_DISPATCH_SYMBOL_V1
@@ -82,6 +86,12 @@ inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_REDUCE_DISPATCH_SYMBOL_
 /// launches one kernel uses the empty name.
 inline constexpr std::string_view FLYDSL_SDPA_BWD_DQ_LAUNCH = "dq";
 inline constexpr std::string_view FLYDSL_SDPA_BWD_MERGED_LAUNCH = "merged";
+
+/// The launch names of a `prep_sink` stage, which launches the sink twin and the dSink reduce
+/// kernel in that order: `prep` and `dsink_reduce`. A prep stage without a dSink launches one
+/// kernel and uses the empty name.
+inline constexpr std::string_view FLYDSL_SDPA_BWD_PREP_LAUNCH = "prep";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_DSINK_REDUCE_LAUNCH = "dsink_reduce";
 
 /// The `grid` values of a split row, one launch order per spelling: x, y, z, with the batch
 /// always on z.
@@ -95,7 +105,11 @@ inline constexpr std::string_view FLYDSL_SDPA_BWD_GRID_DQ = "qheads_by_qblocks_b
 /// The tensor uids a matched SDPA backward graph binds.
 using FlydslSdpaBwdUids = flydsl_sdpa_bwd_native::Uids;
 
-/// Everything a split prep launch is computed from. The launch has 256 threads.
+/// Everything a split prep launch is computed from, whichever of the `prep` and `prep_sink`
+/// dispatches launches it. The launch has 256 threads. `problem.sinkUid` and `problem.dsinkUid`
+/// are the sink and dSink the sink twin and the `dsink_reduce` launch of a `prep_sink` stage
+/// read: only that contract saves them, and the `prep` contract holds neither. The
+/// `dsink_reduce` launch adds no other value.
 struct FlydslSdpaBwdPrepLaunchInputs
 {
     flydsl_sdpa_bwd::SdpaBwdProblem problem;
@@ -149,9 +163,12 @@ struct FlydslSdpaBwdMergedLaunchInputs
 
 /// The arguments the split handler of @p slot launches, as the launch passes them; with
 /// @p valueHeads, the arguments of the `dkdv_u2` or `dq_u2` handler (V heads that differ from
-/// K's).
-const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>&
-    flydslSdpaBwdSplitSignature(FlydslSdpaBwdSplitSlot slot, bool valueHeads = false);
+/// K's); with @p sinkTwin (prep only), the sink twin's, which the `prep_sink` handler launches.
+const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& flydslSdpaBwdSplitSignature(
+    FlydslSdpaBwdSplitSlot slot, bool valueHeads = false, bool sinkTwin = false);
+
+/// The arguments the `dsink_reduce` launch of the `prep_sink` handler passes.
+const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& flydslSdpaBwdDsinkReduceSignature();
 
 /// The arguments the merged handler launches.
 const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& flydslSdpaBwdMergedSignature();
@@ -188,6 +205,8 @@ inline constexpr std::string_view SEED_WIDTH = "seed_width";
 inline constexpr std::string_view SEED_FORM = "seed_form";
 inline constexpr std::string_view SEED_UID = "seed.uid";
 inline constexpr std::string_view OFFSET_UID = "offset.uid";
+inline constexpr std::string_view SINK_UID = "sink.uid";
+inline constexpr std::string_view DSINK_UID = "dsink.uid";
 inline constexpr std::string_view HEAD_DIM = "head_dim";
 inline constexpr std::string_view BLOCK_THREADS = "block_threads";
 inline constexpr std::string_view BLOCK_KV = "block_kv";
@@ -834,6 +853,50 @@ inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inpu
     return launch;
 }
 
+/// The values the two prep contracts share: the common values, the row's `head_dim` and `grid`.
+inline MetadataValues bwdPrepValues(const FlydslSdpaBwdPrepLaunchInputs& launch)
+{
+    MetadataValues values;
+    writeBwdCommonValues(values, launch.problem, launch.uids, launch.scalars);
+    values[std::string(bwdv::HEAD_DIM)] = launch.headDim;
+    values[std::string(bwdv::GRID)] = launch.grid;
+    return values;
+}
+
+/// Reads the values of a prep contract, whose dispatch name is @p contract; with @p sinkTwin
+/// the contract also holds the sink and dSink uids, which a launch needs set.
+inline FlydslSdpaBwdPrepLaunchInputs
+    readBwdPrepInputs(const SavedLaunchInputs& inputs, std::string_view contract, bool sinkTwin)
+{
+    requireLaunchContract(inputs, contract);
+    auto names = bwdAllowedValueNames(inputs, {bwdv::HEAD_DIM, bwdv::GRID});
+    if(sinkTwin)
+    {
+        names.emplace_back(bwdv::SINK_UID);
+        names.emplace_back(bwdv::DSINK_UID);
+    }
+    requireOnlyLaunchValues(inputs, names);
+    const auto common = readBwdCommonInputs(inputs, BwdValueHeads::ANY);
+    FlydslSdpaBwdPrepLaunchInputs launch;
+    takeBwdCommon(launch, common);
+    launch.headDim = requireBwdHeadDim(inputs);
+    launch.grid = requireBwdGrid(inputs, {FLYDSL_SDPA_BWD_GRID_PREP});
+    if(sinkTwin)
+    {
+        for(const auto& [name, uid] :
+            {std::pair<std::string_view, int64_t*>{bwdv::SINK_UID, &launch.problem.sinkUid},
+             std::pair<std::string_view, int64_t*>{bwdv::DSINK_UID, &launch.problem.dsinkUid}})
+        {
+            *uid = requireLaunchInt(inputs, name);
+            if(*uid == bwd::NO_UID)
+            {
+                refuseLaunchValue(inputs, name, "a tensor uid", "unset");
+            }
+        }
+    }
+    return launch;
+}
+
 } // namespace detail
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.prep.dispatch.v1` contract: the shared
@@ -844,15 +907,18 @@ inline FlydslSdpaBwdDqLaunchInputs readBwdDqInputs(const SavedLaunchInputs& inpu
 /// and the stats save their three element strides. A pass-by-value scalar saves the bindings of
 /// IngestorScalarBindings.hpp under the roles `scale`, `seed` and `offset`, and never a value
 /// the user supplies at execute.
+///
+/// @throws HipdnnPluginException when the problem has a dSink: its plan is a `prep_sink` plan.
 inline hipdnn_plugin_sdk::ingestor::MetadataValues
     flydslSdpaBwdPrepLaunchValues(const FlydslSdpaBwdPrepLaunchInputs& launch)
 {
-    namespace v = flydsl_sdpa_bwd_value;
-    hipdnn_plugin_sdk::ingestor::MetadataValues values;
-    detail::writeBwdCommonValues(values, launch.problem, launch.uids, launch.scalars);
-    values[std::string(v::HEAD_DIM)] = launch.headDim;
-    values[std::string(v::GRID)] = launch.grid;
-    return values;
+    if(launch.problem.dsinkUid != flydsl_sdpa_bwd::NO_UID)
+    {
+        detail::refuseBwdWrite(
+            "the problem has a dSink, which the prep contract does not save; the prep_sink "
+            "contract does");
+    }
+    return detail::bwdPrepValues(launch);
 }
 
 /// Reads the values of the `...prep.dispatch.v1` contract. Extents must be in [1, INT32_MAX],
@@ -860,22 +926,43 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues
 /// uid or -1 with a multiplier of at least 1 exactly when it is a uid, only with a padding mask,
 /// on a tensor whose batch stride is 0, and on the stats exactly when on Q, the window bounds in
 /// [-1, INT64_MAX], the dropout probability in [0, 1) with a seed exactly when it is above 0,
-/// and `grid` the prep launch order.
+/// and `grid` the prep launch order. The problem has no sink or dSink uid.
 ///
 /// @throws HipdnnPluginException with a load refusal when the dispatch name is not that
 ///         contract, or when a value is missing, extra, of another type or out of range.
 inline FlydslSdpaBwdPrepLaunchInputs
     readFlydslSdpaBwdPrepLaunchInputs(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
 {
-    namespace v = flydsl_sdpa_bwd_value;
-    requireLaunchContract(inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1);
-    requireOnlyLaunchValues(inputs, detail::bwdAllowedValueNames(inputs, {v::HEAD_DIM, v::GRID}));
-    const auto common = detail::readBwdCommonInputs(inputs, detail::BwdValueHeads::ANY);
-    FlydslSdpaBwdPrepLaunchInputs launch;
-    detail::takeBwdCommon(launch, common);
-    launch.headDim = detail::requireBwdHeadDim(inputs);
-    launch.grid = detail::requireBwdGrid(inputs, {FLYDSL_SDPA_BWD_GRID_PREP});
-    return launch;
+    return detail::readBwdPrepInputs(inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1, false);
+}
+
+/// The values of the `hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1` contract: the
+/// values of `prep`, plus `sink.uid` and `dsink.uid`, the tensors the sink twin and the
+/// `dsink_reduce` launch read. The workspace's dSink term, the `dsink_reduce` grid (one block
+/// per query head) and the memset that zeroes the term are recomputed on restore.
+///
+/// @throws HipdnnPluginException when the problem has no sink or no dSink.
+inline hipdnn_plugin_sdk::ingestor::MetadataValues
+    flydslSdpaBwdPrepSinkLaunchValues(const FlydslSdpaBwdPrepLaunchInputs& launch)
+{
+    if(launch.problem.sinkUid == flydsl_sdpa_bwd::NO_UID
+       || launch.problem.dsinkUid == flydsl_sdpa_bwd::NO_UID)
+    {
+        detail::refuseBwdWrite("the sink twin launch needs the problem's sink and dSink uids");
+    }
+    auto values = detail::bwdPrepValues(launch);
+    values[std::string(flydsl_sdpa_bwd_value::SINK_UID)] = launch.problem.sinkUid;
+    values[std::string(flydsl_sdpa_bwd_value::DSINK_UID)] = launch.problem.dsinkUid;
+    return values;
+}
+
+/// Reads the values of the `...prep_sink.dispatch.v1` contract: the values of `prep` with the
+/// sink and dSink uids in `problem.sinkUid` and `problem.dsinkUid`, each a tensor uid (not -1).
+inline FlydslSdpaBwdPrepLaunchInputs readFlydslSdpaBwdPrepSinkLaunchInputs(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs)
+{
+    return detail::readBwdPrepInputs(
+        inputs, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1, true);
 }
 
 /// The values of the `hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch.v1` contract: the shared

@@ -789,6 +789,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq.dispatch",
         "hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch",
+        "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
     };
 #else
     const std::vector<std::string_view> slotDispatchSymbols;

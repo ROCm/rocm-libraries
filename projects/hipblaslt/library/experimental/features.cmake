@@ -23,3 +23,13 @@ hipblaslt_experimental_feature(PARTITIONED_GEMM
     INTRODUCED   10.3
     LAST_RELEASE 11.0
 )
+
+# A GEMM fused with an all-to-all across the ranks of a device communicator: an epilogue that
+# redistributes D, or a prologue that gathers B. C API.
+hipblaslt_experimental_feature(GEMM_A2A
+    HEADER       hipblaslt-experimental-gemm-a2a.h
+    OWNER        "@yzhang93"
+    TRACKING     "https://amd-hub.atlassian.net/browse/AIHPBLAS-6031"
+    INTRODUCED   10.4
+    LAST_RELEASE 11.1
+)

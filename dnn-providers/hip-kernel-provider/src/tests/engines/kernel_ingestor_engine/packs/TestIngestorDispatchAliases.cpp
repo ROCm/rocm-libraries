@@ -89,9 +89,11 @@ struct FlydslSdpaBwdDispatch
     std::string_view versioned;
 };
 
-const std::array<FlydslSdpaBwdDispatch, 8> FLYDSL_SDPA_BWD_DISPATCHES = {{
+const std::array<FlydslSdpaBwdDispatch, 9> FLYDSL_SDPA_BWD_DISPATCHES = {{
     {"hipkernel.flydsl_sdpa_bwd_split.prep.dispatch",
      FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1},
+    {"hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
+     FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
      FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dq.dispatch", FLYDSL_SDPA_BWD_SPLIT_DQ_DISPATCH_SYMBOL_V1},

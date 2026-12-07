@@ -84,18 +84,21 @@ BwdScalarValues secondValues()
 }
 
 /// Fails, naming the output and the first offset, when @p actual differs from @p expected.
-void expectSameOutputs(const Outputs& actual, const Outputs& expected, const std::string& what)
+/// @p names names the output groups.
+void expectSameOutputs(const Outputs& actual,
+                       const Outputs& expected,
+                       const std::string& what,
+                       const std::array<const char*, 4>& names = OUTPUT_NAMES)
 {
     ASSERT_EQ(actual.size(), expected.size()) << what;
     for(size_t group = 0; group < expected.size(); ++group)
     {
-        ASSERT_EQ(actual[group].size(), expected[group].size())
-            << what << ": " << OUTPUT_NAMES[group];
+        ASSERT_EQ(actual[group].size(), expected[group].size()) << what << ": " << names[group];
         const auto [left, right]
             = std::mismatch(actual[group].begin(), actual[group].end(), expected[group].begin());
         if(left != actual[group].end())
         {
-            ADD_FAILURE() << what << ": " << OUTPUT_NAMES[group] << " first differs at byte offset "
+            ADD_FAILURE() << what << ": " << names[group] << " first differs at byte offset "
                           << (left - actual[group].begin()) << " (0x" << std::hex
                           << static_cast<int>(*left) << " against 0x" << static_cast<int>(*right)
                           << ")";
@@ -174,6 +177,17 @@ class TestGpuFlydslSdpaBwdSaveLoadMerged : public Gfx950SaveLoad
 protected:
     TestGpuFlydslSdpaBwdSaveLoadMerged()
         : Gfx950SaveLoad(MERGED_OPS)
+    {
+    }
+};
+
+/// The split engine's plan for a graph with a dSink: only the gfx950 content ships the prep sink
+/// twin and its dsink_reduce kernel.
+class TestGpuFlydslSdpaBwdSaveLoadSink : public Gfx950SaveLoad
+{
+protected:
+    TestGpuFlydslSdpaBwdSaveLoadSink()
+        : Gfx950SaveLoad(SPLIT_OPS)
     {
     }
 };
@@ -992,6 +1006,191 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RefusesALaunchSetThatDiffersFromTheHandlers
                                  IngestorPlanRefusal::INCOMPATIBLE,
                                  "for the saved problem");
     }
+}
+
+// ---------------------------------------------------------------------------
+// A graph with a dSink: the prep sink twin and its dsink_reduce launch
+// ---------------------------------------------------------------------------
+
+/// The split engine's plan for a graph with a sink and a dSink, with deterministic device inputs.
+/// BwdRoundTripRig stages no sink and its outputs are dQ, dK, dV and dBias; this rig stages the
+/// sink and the dSink, and its outputs are dQ, dK, dV and dSink.
+class DsinkRoundTripRig
+{
+public:
+    /// Records a fatal failure when the engine does not claim the case.
+    void build(const BwdCase& c)
+    {
+        ASSERT_TRUE(c.dsink);
+        ASSERT_EQ(c.dtype, DataType::HALF) << "the rig builds half-precision cases";
+        ASSERT_NO_FATAL_FAILURE(_enginePlan.build(SPLIT_ENGINE, specOf(c)));
+
+        using T = hipdnn_data_sdk::types::half;
+        const auto host = hostStagingOf<T, T>(c);
+        _device = uploadStaging(host);
+        _buffers = bufferListOf<T>(host.views, _device);
+        _dq = _device[host.views.dq.group].get();
+        _dk = _device[host.views.dk.group].get();
+        _dv = _device[host.views.dv.group].get();
+
+        // The sink and dSink are 16-byte aligned (hipMalloc) and at least one vector long.
+        const auto elements = static_cast<size_t>((c.heads + 7) / 8 * 8);
+        std::vector<T> sinkHost(elements, T(0.0F));
+        for(size_t head = 0; head < host.in.sink.size(); ++head)
+        {
+            sinkHost[head] = T(static_cast<float>(host.in.sink[head]));
+        }
+        _sink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
+        _sink->upload(sinkHost);
+        _dsink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
+        _buffers.push_back({uid::SINK, _sink->get()});
+        _buffers.push_back({uid::DSINK, _dsink->get()});
+    }
+
+    Handle& handle()
+    {
+        return _enginePlan.handle();
+    }
+
+    /// The context the engine built: the plan the save hook is given.
+    Context& context()
+    {
+        return _enginePlan.context();
+    }
+
+    const hipdnn_plugin_sdk::IPlan<Handle>& plan() const
+    {
+        return _enginePlan.plan();
+    }
+
+    /// Executes @p plan on @p handle over the rig's inputs, from poisoned outputs and a poisoned
+    /// workspace, and gives the bytes of dQ, dK, dV and dSink.
+    void run(const hipdnn_plugin_sdk::IPlan<Handle>& plan, const Handle& handle, Outputs& outputs)
+    {
+        const std::array<DeviceBuffer*, 4> results{_dq, _dk, _dv, _dsink.get()};
+        for(auto* result : results)
+        {
+            result->poison();
+        }
+        const size_t bytes = plan.getWorkspaceSize(handle);
+        const GuardedWorkspace workspace(bytes);
+        if(bytes > 0)
+        {
+            ASSERT_EQ(hipSuccess, hipMemset(workspace.get(), 0xFF, bytes));
+        }
+        ASSERT_NO_THROW(plan.execute(
+            handle, _buffers.data(), static_cast<uint32_t>(_buffers.size()), workspace.get()));
+        ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+        EXPECT_EQ(workspace.overwrittenGuardBytes(), 0U)
+            << "the launch wrote past the " << bytes << "-byte workspace it reported";
+
+        outputs.clear();
+        for(const auto* result : results)
+        {
+            outputs.push_back(result->download<uint8_t>());
+        }
+    }
+
+private:
+    BwdEnginePlan _enginePlan;
+    DeviceGroups _device;
+    std::vector<hipdnnPluginDeviceBuffer_t> _buffers;
+    DeviceBuffer* _dq = nullptr;
+    DeviceBuffer* _dk = nullptr;
+    DeviceBuffer* _dv = nullptr;
+    std::unique_ptr<DeviceBuffer> _sink;
+    std::unique_ptr<DeviceBuffer> _dsink;
+};
+
+constexpr std::array<const char*, 4> DSINK_OUTPUT_NAMES{"dQ", "dK", "dV", "dSink"};
+
+/// Every output was written: none still holds the all-ones bytes it was poisoned with.
+void expectDsinkOutputsWritten(const Outputs& outputs)
+{
+    ASSERT_EQ(outputs.size(), DSINK_OUTPUT_NAMES.size());
+    for(size_t group = 0; group < outputs.size(); ++group)
+    {
+        const auto& bytes = outputs[group];
+        ASSERT_FALSE(bytes.empty()) << DSINK_OUTPUT_NAMES[group];
+        EXPECT_FALSE(std::all_of(bytes.begin(), bytes.end(), [](uint8_t b) { return b == 0xFF; }))
+            << DSINK_OUTPUT_NAMES[group] << " was never written";
+    }
+}
+
+BwdCase dsinkCase()
+{
+    BwdCase c;
+    c.dsink = true;
+    return c;
+}
+
+// The prep stage of a dSink graph is the `prep_sink` handler's: it launches the sink twin and
+// then the dsink_reduce kernel, saved as two launches under the contract that holds the uids of
+// the sink and the dSink. The loaded plan zeroes the workspace's dSink term, launches both, and
+// writes the same dQ, dK, dV and dSink as the fresh plan: a plan restored as a plain prep would
+// leave dSink as it was poisoned.
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSinkTwin)
+{
+    DsinkRoundTripRig rig;
+    ASSERT_NO_FATAL_FAILURE(rig.build(dsinkCase()));
+
+    Outputs fresh;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), fresh));
+    ASSERT_NO_FATAL_FAILURE(expectDsinkOutputsWritten(fresh));
+    Outputs again;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), again));
+    ASSERT_NO_FATAL_FAILURE(
+        expectSameOutputs(again, fresh, "second run of one fresh plan", DSINK_OUTPUT_NAMES));
+
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(hooks::save(rig.handle(), rig.context(), bytes));
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    ASSERT_EQ(payload.stages.size(), 3U);
+    const auto* prep = stageOf(payload, "prep");
+    ASSERT_NE(prep, nullptr);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink.uid")), uid::SINK);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("dsink.uid")), uid::DSINK);
+    for(const auto slot : {"dkdv", "dq"})
+    {
+        const auto* stage = stageOf(payload, slot);
+        ASSERT_NE(stage, nullptr) << slot;
+        EXPECT_EQ(launchNamesOfStage(*stage), std::vector<std::string>{""}) << slot;
+    }
+
+    const auto loadHandle = hooks::makeHandle();
+    hooks::LoadedPlan loaded(*loadHandle);
+    ASSERT_NO_FATAL_FAILURE(loaded.load(bytes));
+    EXPECT_EQ(loaded.plan().getWorkspaceSize(*loadHandle),
+              rig.plan().getWorkspaceSize(rig.handle()));
+    for(int run = 0; run < 2; ++run)
+    {
+        Outputs got;
+        ASSERT_NO_FATAL_FAILURE(rig.run(loaded.plan(), *loadHandle, got));
+        ASSERT_NO_FATAL_FAILURE(expectSameOutputs(
+            got, fresh, "loaded plan, run " + std::to_string(run), DSINK_OUTPUT_NAMES));
+    }
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RefusesALoadWhoseSinkTwinStageLacksItsDsinkReduceLaunch)
+{
+    DsinkRoundTripRig rig;
+    ASSERT_NO_FATAL_FAILURE(rig.build(dsinkCase()));
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(hooks::save(rig.handle(), rig.context(), bytes));
+    auto payload = kindTwoPayloadOf(bytes);
+    auto* prep = stageOf(payload, "prep");
+    ASSERT_NE(prep, nullptr);
+    ASSERT_EQ(prep->kernels.size(), 2U);
+    prep->kernels.pop_back();
+
+    const auto loadHandle = hooks::makeHandle();
+    hooks::expectLoadRefusal(*loadHandle,
+                             serialization::encodeIngestorPlan(payload),
+                             IngestorPlanRefusal::INCOMPATIBLE,
+                             "for the saved problem");
 }
 
 // ---------------------------------------------------------------------------

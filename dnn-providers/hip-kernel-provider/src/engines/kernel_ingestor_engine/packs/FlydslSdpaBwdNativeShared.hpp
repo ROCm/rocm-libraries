@@ -363,6 +363,10 @@ struct WorkspaceRequest
     bool rowStatistics = false;
     /// Bytes of one element of the broadcast dBias region: its dtype's, 2 for f16 and bf16.
     int64_t dbiasElementBytes = WORKSPACE_ELEMENT_BYTES;
+    /// The dSink twin's per-row term (fp32 `[B, Hq, Sq]`), after LSE': written by the prep
+    /// sink twin, summed by dsink_reduce. Zeroed by the caller before the twin runs. Needs
+    /// `rowStatistics`.
+    bool sinkTerm = false;
 };
 
 /// Where the workspace's regions are: the one place its size and its offsets are decided,
@@ -370,11 +374,11 @@ struct WorkspaceRequest
 ///
 /// Shared regions come first, each after the one before on a 256-byte boundary: `[seed u64 |
 /// offset u64]` at offset 0 when the seed and offset are not 64-bit device tensors, then
-/// Delta, then LSE' when requested. They end at `sharedBytes`. The scratch region, the
-/// full-shape dBias buffer when dBias is broadcast over batch or head, starts at
-/// `scratchOffset`, `sharedBytes` rounded up to 256. The dBias region is never zeroed: the dQ
-/// role writes every in-range element of it exactly once. Every offset and extent is a checked
-/// sum, so every region ends within `totalBytes`.
+/// Delta, then LSE', then the dSink term when requested. They end at `sharedBytes`. The
+/// scratch region, the full-shape dBias buffer when dBias is broadcast over batch or head,
+/// starts at `scratchOffset`, `sharedBytes` rounded up to 256. The dBias region is never
+/// zeroed: the dQ role writes every in-range element of it exactly once. Every offset and
+/// extent is a checked sum, so every region ends within `totalBytes`.
 struct WorkspaceLayout
 {
     bool uploadsSeed = false;
@@ -382,6 +386,8 @@ struct WorkspaceLayout
     Region seed;
     Region delta;
     Region lse;
+    bool hasSinkterm = false;
+    Region sinkterm;
     size_t sharedBytes = 0;
     size_t scratchOffset = 0;
     /// Meaningful when `reduces`; its offset is `scratchOffset`.
@@ -425,6 +431,11 @@ inline WorkspaceLayout workspaceLayout(const bwd::SdpaBwdProblem& problem,
         };
         place(layout.delta);
         place(layout.lse);
+        if(request.sinkTerm)
+        {
+            place(layout.sinkterm);
+            layout.hasSinkterm = true;
+        }
     }
     layout.scratchOffset = alignedUp(layout.sharedBytes);
     layout.totalBytes = layout.sharedBytes;
@@ -608,6 +619,16 @@ inline void uploadSeed(const SeedUpload& upload, void* workspace, hipStream_t st
                                      stream),
                    "hipMemsetD32Async of the seed words");
     }
+}
+
+/// Zeroes the dSink term region of @p workspace on @p stream: the prep sink twin accumulates
+/// into it.
+inline void zeroSinkterm(const WorkspaceLayout& layout, void* workspace, hipStream_t stream)
+{
+    requireHip(
+        hipMemsetAsync(
+            inWorkspace(workspace, layout.sinkterm.offset), 0, layout.sinkterm.bytes, stream),
+        "hipMemsetAsync of the dSink term region");
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,26 +1215,30 @@ struct LaunchRecord
 };
 
 /// The launch names of a handler: its primary launch, the dV-only launch of a `dkdv_u2` stage,
-/// the dBias reduce launch and the tail-zero launch. The primary launch is named only when the
-/// stage launches more than one kernel.
+/// the dBias reduce launch, the tail-zero launch and the dSink reduce launch of a `prep_sink`
+/// stage. The primary launch is named only when the stage launches more than one kernel. A
+/// stage without a dSink reduce launch leaves its name empty.
 struct LaunchNames
 {
     std::string_view primary;
     std::string_view dvonly;
     std::string_view reduce;
     std::string_view tailzero;
+    std::string_view dsinkReduce = {};
 };
 
 /// Refuses the plan, as INCOMPATIBLE, unless every kernel of @p codes records the signature its
 /// launch passes: the reduce kernel's for the launch named @p names.reduce, @p tailzero for
 /// the launch named @p names.tailzero (the V-head variant's for a `dq_u2` stage),
-/// @p primarySignature for every other.
+/// @p dsinkReduce for the launch named @p names.dsinkReduce (a stage that has one passes its
+/// signature, any other passes null), @p primarySignature for every other.
 inline void requireSavedSignatures(
     const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
     const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes,
     const LaunchNames& names,
     const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& primarySignature,
-    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& tailzero)
+    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>& tailzero,
+    const std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>* dsinkReduce = nullptr)
 {
     for(const auto& code : codes)
     {
@@ -1225,6 +1250,10 @@ inline void requireSavedSignatures(
         {
             requireRestoredSignature(inputs, code, tailzero);
         }
+        else if(dsinkReduce != nullptr && code.launchName == names.dsinkReduce)
+        {
+            requireRestoredSignature(inputs, code, *dsinkReduce);
+        }
         else
         {
             requireRestoredSignature(inputs, code, primarySignature);
@@ -1233,29 +1262,32 @@ inline void requireSavedSignatures(
 }
 
 /// The saved kernel of a handler's primary launch and, when they are launched, of the dV-only,
-/// dBias reduce and tail-zero launches.
+/// dBias reduce, tail-zero and dSink reduce launches.
 struct SavedLaunches
 {
     hipdnn_plugin_sdk::ingestor::SavedKernelCode* primary = nullptr;
     hipdnn_plugin_sdk::ingestor::SavedKernelCode* dvonly = nullptr;
     hipdnn_plugin_sdk::ingestor::SavedKernelCode* reduce = nullptr;
     hipdnn_plugin_sdk::ingestor::SavedKernelCode* tailzero = nullptr;
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode* dsinkReduce = nullptr;
 };
 
 /// The launches of @p codes by role. Refuses the plan, as INCOMPATIBLE, unless the launch names
 /// are exactly the set the recomputed problem implies: the single unnamed launch when the
-/// stage launches neither @p dvonly, nor the dBias @p reduces, nor @p zeroesTails; otherwise
-/// @p names.primary and the dV-only, reduce and tail-zero launches the stage has.
+/// stage launches neither @p dvonly, nor the dBias @p reduces, nor @p zeroesTails, nor
+/// @p dsinkReduces; otherwise @p names.primary and the dV-only, reduce, tail-zero and dSink
+/// reduce launches the stage has.
 inline SavedLaunches
     selectSavedLaunches(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
                         std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes,
                         bool dvonly,
                         bool reduces,
                         bool zeroesTails,
-                        const LaunchNames& names)
+                        const LaunchNames& names,
+                        bool dsinkReduces = false)
 {
     std::vector<std::string> expected;
-    if(dvonly || reduces || zeroesTails)
+    if(dvonly || reduces || zeroesTails || dsinkReduces)
     {
         expected.emplace_back(names.primary);
         if(dvonly)
@@ -1269,6 +1301,10 @@ inline SavedLaunches
         if(zeroesTails)
         {
             expected.emplace_back(names.tailzero);
+        }
+        if(dsinkReduces)
+        {
+            expected.emplace_back(names.dsinkReduce);
         }
     }
     else
@@ -1291,6 +1327,10 @@ inline SavedLaunches
         else if(zeroesTails && code.launchName == names.tailzero)
         {
             selected.tailzero = &code;
+        }
+        else if(dsinkReduces && code.launchName == names.dsinkReduce)
+        {
+            selected.dsinkReduce = &code;
         }
         else
         {
