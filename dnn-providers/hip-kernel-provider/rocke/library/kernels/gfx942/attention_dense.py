@@ -230,6 +230,7 @@ from kernels.common.attention_dense_decode import (
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec,
     DENSE_TILE_GEOMETRIES,
+    RuntimeShapeSpecMixin,
     attention_dense_cache_key,
     check_dense_scale,
     check_dense_spec_preflight,
@@ -239,7 +240,8 @@ from kernels.common.attention_dense_spec import (
 
 # C-output lane maps: IDENTICAL between the 32x32x8 (gfx942) and 32x32x16 (gfx950)
 # atoms (mfma_atom_catalog.md), so the softmax reductions + epilogue port verbatim.
-from kernels.gfx942.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.common._attention_dense_shared import emit_o_store
+from kernels.common._attention_tiled_shared import mfma_32x32_c_col, mfma_32x32_c_row
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_cache_bytes,
@@ -273,7 +275,6 @@ from kernels.common._attention_additive_bias import (
 from kernels.common._lse_store import (
     dense_row_has_key,
     lse_store,
-    zero_keyless_row,
 )
 from kernels.common._attention_dense_strides import (
     DENSE_ELEM_BYTES,
@@ -337,7 +338,7 @@ check_bias_constants(_MASK_SENTINEL, LOG2E)
 
 
 @dataclass(frozen=True)
-class Gfx942AttentionDenseSpec(AttentionDenseSpec):
+class Gfx942AttentionDenseSpec(RuntimeShapeSpecMixin, AttentionDenseSpec):
     """The gfx942 dense prefill spec: the shared spec plus gfx942-private knobs.
 
     A SUBCLASS of :class:`AttentionDenseSpec`, not a fork and not a sidecar struct.
@@ -703,30 +704,6 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         cache key AND a kernel name while lowering to different IR, which neither the
         name assert nor this predicate can catch."""
         return not (self.ragged or self.varlen or self.paged)
-
-    @property
-    def runtime_param_fields(self) -> tuple[str, ...]:
-        """The shape fields this body reads *only* from its kernel params, and so
-        the fields ``attention_dense_cache_key`` may drop.
-
-        The tuple also opens the ABI: the body declares one i32 param per field, in
-        this order, after ``scale`` (then the fast-division params of
-        :attr:`runtime_kernarg_fields`), and :func:`attention_dense_signature` /
-        :func:`attention_dense_runtime_args` read the same tuple -- so the kernel and
-        its launchers cannot skew. Kept in sync with :meth:`kernel_name` by hand,
-        which drops ``sq``/``sk`` (via :meth:`_shape_name_parts`), ``hq``/``kv`` (via
-        :meth:`_head_name_parts`) and ``b{batch}`` for exactly this tuple. A field
-        declared here but still baked anywhere would be a cache collision serving one
-        shape's binary to another."""
-        if not self.runtime_shape:
-            return ()
-        return ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
-
-    def _shape_name_parts(self) -> tuple[str, ...]:
-        return () if self.runtime_shape else super()._shape_name_parts()
-
-    def _head_name_parts(self) -> tuple[str, ...]:
-        return () if self.runtime_shape else super()._head_name_parts()
 
     def kernel_name(self) -> str:
         """The gfx942 kernel symbol: the shared name plus everything THIS body bakes.
@@ -1707,31 +1684,6 @@ def build_attention_dense(
     if not ok:
         raise ValueError(f"unsupported gfx942 attention_dense spec: {why}")
     return _build_attention_dense_single_buffer(_as_gfx942_spec(spec))
-
-
-def _emit_o_store(
-    b, o, q_row_byte, d_half, o_acc, rcp_l, dtype, d_tiles, width, row_has_key=None
-):
-    """O = acc / l, ``width`` contiguous head-dim elements per global store.
-
-    ``row_has_key`` zeroes rows that see no key (the LSE path and sliding-window specs
-    without sinks); ``None`` emits the unchanged store sequence.
-    """
-    for dt in range(d_tiles):
-        for g in range(4):
-            for c in range(0, 4, width):
-                d0 = b.add(b.const_i32(dt * 32 + g * 8 + c), d_half)
-                addr = b.add(q_row_byte, d0)
-                vals = [
-                    b.cast_f32_to(
-                        b.fmul(b.vec_extract(o_acc[dt], g * 4 + kk), rcp_l), dtype
-                    )
-                    for kk in range(c, c + width)
-                ]
-                packed = b.vec_pack(vals, dtype)
-                if row_has_key is not None:
-                    packed = zero_keyless_row(b, packed, row_has_key, dtype, width)
-                b.global_store_vN(o, addr, packed, width, align=2 * width)
 
 
 # qk_lookahead LDS layout. Each helper builds one address term from the builder's
@@ -2875,7 +2827,7 @@ def _build_attention_dense_single_buffer(
             if not causal:
                 return
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-            query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            query_tok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
             if BR:
                 query_tok = b.add(query_tok, diag_off)
             win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
@@ -2885,7 +2837,7 @@ def _build_attention_dense_single_buffer(
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
-                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, mask_lane, i))
+                    ktok = b.add(sub_base, mfma_32x32_c_row(b, mask_lane, i))
                     if upper:
                         s_reg[nsub][i] = b.select(
                             b.cmp_le(ktok, query_tok), s_reg[nsub][i], neg_inf
@@ -2980,7 +2932,7 @@ def _build_attention_dense_single_buffer(
             # every item it decodes. Every query row and key the loops visit is in
             # range (no ragged body; the loops stop at n_up <= Skv / BN), so the
             # bias loads below need no mask.
-            c_col = _mfma_32x32_c_col(b, lane, 0)
+            c_col = mfma_32x32_c_col(b, lane, 0)
             bias_q_row = b.add(q_tok0, c_col)
             bias_row = additive_bias_row(
                 b, additive_bias, seq_idx=bt, q_head=hq, q_row=bias_q_row
@@ -3005,7 +2957,7 @@ def _build_attention_dense_single_buffer(
                 # loads below read at constant element offsets from it, which the
                 # backend folds into their immediates instead of extending and scaling
                 # an i32 index per load. No mask: every key is in range (see bias_row).
-                c_row_lane = _mfma_32x32_c_row(b, lane, 0)
+                c_row_lane = mfma_32x32_c_row(b, lane, 0)
                 key0 = b.add(tile_key0, c_row_lane)
                 tile_ptr = additive_bias_elem_ptr(
                     b, additive_bias, row=bias_row, col=key0
@@ -3013,7 +2965,7 @@ def _build_attention_dense_single_buffer(
             for nsub in range(N_SUB):
                 if BIAS_X4:
                     # C elements i0..i0+3 are keys c_row(i0)..c_row(i0)+3 of the
-                    # lane's bias row (_mfma_32x32_c_row: c_row(i) = (i//4)*8 +
+                    # lane's bias row (mfma_32x32_c_row: c_row(i) = (i//4)*8 +
                     # (lane//32)*4 + i%4), so one 16-byte load per group replaces four
                     # scalar ones, at nsub*32 + c_row(i0) - c_row(0) = nsub*32 +
                     # (i0//4)*8 keys past the tile pointer.
@@ -3030,7 +2982,7 @@ def _build_attention_dense_single_buffer(
                     nsub_off = b.const_i32(nsub * 32)
                     sub_base = b.add(tile_key0, nsub_off)
                     for i in range(16):
-                        c_row = _mfma_32x32_c_row(b, lane, i)
+                        c_row = mfma_32x32_c_row(b, lane, i)
                         ktok = b.add(sub_base, c_row)
                         s_reg[nsub][i] = add_additive_bias_at(
                             b,
@@ -3385,13 +3337,13 @@ def _build_attention_dense_single_buffer(
                 if MSK:
                     # do_mask's causal bound, one element at a time (same selects).
                     tile_key0 = b.mul(j, b.const_i32(BN))
-                    query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+                    query_tok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
                 for n in range(N_SUB):
                     if MSK:
                         sub_base = b.add(tile_key0, b.const_i32(n * 32))
                     for i in range(16):
                         if MSK:
-                            ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                            ktok = b.add(sub_base, mfma_32x32_c_row(b, lane, i))
                             sv[n][i] = b.select(
                                 b.cmp_le(ktok, query_tok), sv[n][i], neg_inf
                             )
@@ -4209,7 +4161,7 @@ def _build_attention_dense_single_buffer(
                 b,
                 segment_params,
                 token=b.add(
-                    b.mul(bt, seqlen_q_p), b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+                    b.mul(bt, seqlen_q_p), b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
                 ),
                 head=hq,
                 num_heads=hq_p,
@@ -4235,7 +4187,7 @@ def _build_attention_dense_single_buffer(
             # keys: a -inf bias or a mask (a finite bias is a live key, finfo.min
             # included). The zeros come from rcp_l here when no row_has_key exists, and
             # from row_has_key, which gains bias_row_live below, whenever one does
-            # (with LSE, or with a window and no sinks); it zeroes O in _emit_o_store.
+            # (with LSE, or with a window and no sinks); it zeroes O in emit_o_store.
             # A sink seeds m above the threshold, so with sinks the row keeps m = sink:
             # O = 0 from P = 0, LSE = the sink logit.
             live_row_min = b.const_f32(_BIAS_LIVE_ROW_MIN)
@@ -4253,7 +4205,7 @@ def _build_attention_dense_single_buffer(
         if STRIDED:
             # O's own slab and token stride (not Q's).
             o_dst = emit_dense_slab_ptr(b, stride_args, o, bt, hq, "o")
-            qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            qtok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
             q_row_byte = b.mul(qtok, stride_args["stride_o_token"])
         else:
             o_dst = o
@@ -4264,7 +4216,7 @@ def _build_attention_dense_single_buffer(
                 ),
                 b.mul(hq, b.const_i32(D)),
             )
-            qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            qtok = b.add(q_tok0, mfma_32x32_c_col(b, lane, 0))
             q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
         d_half = b.mul(lane_h, b.const_i32(4))
         # A sliding window can leave the last query rows (seqlen_q - seqlen_kv >= SW)
@@ -4321,7 +4273,7 @@ def _build_attention_dense_single_buffer(
             # Opaque lane: the staging addresses are computed here, after the
             # loops, instead of being CSE'd with pre-loop values and kept live.
             lane_o = b.optimization_barrier(lane)
-            rr = _mfma_32x32_c_col(b, lane_o, 0)
+            rr = mfma_32x32_c_col(b, lane_o, 0)
             lane_ho = b.div(lane_o, b.const_i32(32))
             w_sw = b.land(rr, b.const_i32(15))
             o_lrow = b.div(lane_o, b.const_i32(8))
@@ -4381,7 +4333,7 @@ def _build_attention_dense_single_buffer(
                     )
                     b.global_store_vN(o, addr, v8, 8, align=16)
             return
-        _emit_o_store(
+        emit_o_store(
             b,
             o_dst,
             q_row_byte,
