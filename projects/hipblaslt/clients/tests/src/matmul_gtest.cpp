@@ -1937,9 +1937,9 @@ namespace
             else
                 EXPECT_NE(&gemm, first);
 
-            // The heuristic applies its preference to block zero. The other
-            // paths may find no candidates, so check each instance's stored request.
-            if(method != 0 || observed == 2)
+            // Selection queries only the first instance, and the all-algorithm
+            // path can have an empty candidate list.
+            if(method == 1 || observed == 2)
             {
                 hipblasLtMatmulAlgo_t     algo{};
                 hipblaslt_ext::GemmTuning tuning;
