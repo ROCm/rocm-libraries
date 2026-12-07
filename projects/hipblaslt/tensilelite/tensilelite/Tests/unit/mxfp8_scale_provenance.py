@@ -155,13 +155,25 @@ class Kernel:
         parked = re.search(r"v_mov_b32 v(\d+), s\[sgprItersPerTile\]", src)
         self.itersPerTileVgpr = int(parked.group(1)) if parked else None
         self.strides = _load_strides(self.prog, self.syms)
+        self._lines = src.splitlines()
 
-    def run(self, K, start=0, max_steps=400000):
+    def body(self, line):
+        """Name of the loop body (PRELOOP, MAINLOOP_C0, NLL_C0_FUSED, ...) a
+        source line of a check sits in, or None."""
+        for text in reversed(self._lines[:line]):
+            m = re.match(r"/\* (\S+) (start|end) \*/$", text)
+            if m:
+                return m.group(1) if m.group(2) == "start" else None
+        return None
+
+    def run(self, K, start=0, max_steps=400000, fused=False):
         """The scaled MFMAs on the path for (K, start).
 
         A PostLoopStoreInNll kernel picks its fused or plain exit bodies at run
-        time. Only the plain bodies are followed: the fused ones weave in the
-        store setup, which branches on kernel arguments not modelled here.
+        time; ``fused`` says which are followed. The fused ones weave in the
+        store setup, which branches on the argument type: it is taken as 0, a
+        plain GEMM. Their path does not return to label_Summation_End, so it
+        ends at the persistent loop's close.
 
         Returns (checks, unresolved): one dict per scale operand with the
         DepthU it serves ('du') and the (epoch, half) it reads ('got'; epoch
@@ -176,7 +188,12 @@ class Kernel:
              syms["sgprItersPerTile"]: nIter, syms["sgprSizesSum"]: K}
         fusedFlag = syms.get("sgprPostLoopFusedStore")
         if fusedFlag is not None:
-            S[fusedFlag] = 0
+            S[fusedFlag] = int(fused)
+        elif fused:
+            raise AssertionError("kernel has no fused store")
+        if fused:
+            S[syms["sgprArgType"]] = 0
+        ends = ("label_Summation_End",) + (("label_PersistentLoopClose",) if fused else ())
         scc = None
         lwPhase = {t: 0 for t in TENSORS}
         lrPhase = {v: 0 for v in self.lr}
@@ -203,7 +220,7 @@ class Kernel:
         for _ in range(max_steps):
             ins = prog[pc]
             if ins.label is not None:
-                if ins.label.startswith("label_Summation_End"):
+                if ins.label.startswith(ends):
                     return checks, unresolved
                 pc += 1
                 continue
@@ -292,7 +309,7 @@ class Kernel:
                               r"ashr|bfe|min|max|abs|bcnt|absdiff)", op):
                     newScc = None
                 if dst is not None and sreg(dst) is not None:
-                    S[sreg(dst)] = 0 if sreg(dst) == fusedFlag else res
+                    S[sreg(dst)] = int(fused) if sreg(dst) == fusedFlag else res
                 if newScc != "keep":
                     scc = newScc
             elif op.startswith("buffer_load") and ins.mod("lds"):

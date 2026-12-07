@@ -733,6 +733,26 @@ def test_every_mfma_reads_the_scales_of_its_depthu(streamk_kernel):
     assert not bad, "(K, start, line, DU, (epoch, half) read): %s" % bad[:8]
 
 
+def test_every_mfma_of_the_fused_store_arms_reads_the_scales_of_its_depthu(streamk_kernel):
+    """A PostLoopStoreInNll kernel leaves the loop through NGLL_C*_INIT and
+    NLL_C*_FUSED when its store is fused. The scales those bodies read are
+    checked like the plain ones, and all four bodies are reached."""
+    if "sgprPostLoopFusedStore" not in streamk_kernel.syms:
+        pytest.skip("this geometry has no fused store")
+    bad, bodies = [], set()
+    for K in _PROVENANCE_K:
+        for start in (0, 2, 4):
+            if start >= -(-K // 128):
+                continue
+            checks, unresolved = streamk_kernel.run(K, start, fused=True)
+            assert checks and unresolved == 0, (K, start, len(checks), unresolved)
+            bodies |= {streamk_kernel.body(c["line"]) for c in checks}
+            bad += [(K, start, c["line"], c["du"], c["got"]) for c in checks
+                    if c["got"] != (c["du"] // 2, c["du"] % 2)]
+    assert not bad, "(K, start, line, DU, (epoch, half) read): %s" % bad[:8]
+    assert {"NGLL_C0_INIT", "NGLL_C1_INIT", "NLL_C0_FUSED", "NLL_C1_FUSED"} <= bodies, bodies
+
+
 def _code(ln):
     return ln.split("//")[0].strip()
 
