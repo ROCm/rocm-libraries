@@ -2612,7 +2612,7 @@ namespace TensileLite
                                                        takeMXScaleTileMax(dataInitMode,
                                                                           unsignedExponentScale));
                           if(shouldVaryMXScaleFreeTiles(
-                                 dataInitMode, scaleInitMode, mxBlockFree, unsignedExponentScale))
+                                 dataInitMode, scaleInitMode, unsignedExponentScale))
                               varyMXScaleFreeTiles(scalePtr, tiledFree, compactKBlocks, kFast);
                           if(kFast)
                               restrideMXScaleBufferKFast(

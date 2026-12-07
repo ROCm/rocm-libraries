@@ -155,16 +155,16 @@ namespace TensileLite
             }
 
             // Whether initOneMXSide applies varyMXScaleFreeTiles: random-like scale
-            // init on E8 scales with a free-dim block above one. The MAF data modes
-            // prescribe their scales (MAF1.0 0.5, MAF2.0 drawn, unit scale 1.0), so
-            // they are never varied.
+            // init on E8 scales, 1D as well as 2D tiles. Random data quantizes nearly
+            // every block to the same exponent, so without it a kernel reading the
+            // wrong row's or K block's scale validates. The MAF data modes prescribe
+            // their scales (MAF1.0 0.5, MAF2.0 drawn, unit scale 1.0), so they are
+            // never varied.
             inline bool shouldVaryMXScaleFreeTiles(InitMode dataInit,
                                                    InitMode scaleInit,
-                                                   size_t   mxBlockFree,
                                                    bool     unsignedExponentScale)
             {
-                return mxBlockFree > 1 && unsignedExponentScale && IsRandomLike(scaleInit)
-                       && !IsMaf(dataInit);
+                return unsignedExponentScale && IsRandomLike(scaleInit) && !IsMaf(dataInit);
             }
 
             // ----------------------------------------------------------------
