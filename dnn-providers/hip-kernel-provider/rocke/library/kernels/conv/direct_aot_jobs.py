@@ -41,6 +41,10 @@ from kernels.conv.direct_variants import (
     DIRECT_GROUPED_HALO as _GROUPED_HALO,
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
+    DIRECT_NCHW_FWD,
+    DIRECT_NCHW_DGRAD,
+    check_direct_layout,
+    variant_layout,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     direct_spec_takes_target_wave,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
@@ -1992,6 +1996,52 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     ),
 }
 
+# The native-NCHW families' capability table, kept apart from
+# :data:`DIRECT_CAPABILITIES`: every reader of that table (the NHWC launch
+# planner, the packaged-identity checks, the hipDNN AOT config) assumes NHWC
+# operands, so these rows are walked only when a caller asks for
+# ``layout="NCHW"`` (:func:`direct_capabilities`). Both families take N/H/W/C/K
+# from ``ConvArgs`` kernargs (cpg == kpg == 0); the restriction is the one
+# every row-streaming forward kernel has: "same" padding only, dilation 1,
+# stride 1 or 2 (``DirectNchwFwdSpec.validate`` / ``DirectNchwDgradSpec.validate``).
+# The native-NCHW wgrad (``DIRECT_NCHW_WGRAD``) has no row: its binary bakes
+# N, H, W, C and K, which a ``DirectCaps`` key cannot carry, so one cache key
+# would stand for binaries of different shapes. It stays JIT-only until those
+# extents are kernargs.
+DIRECT_NCHW_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
+    DIRECT_NCHW_FWD: (
+        "fwd",
+        tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
+            for k, s in itertools.product((3, 5), _STRIDES)
+        ),
+    ),
+    DIRECT_NCHW_DGRAD: (
+        "dgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
+            for k, s in itertools.product((3, 5), _STRIDES)
+        ),
+    ),
+}
+
+
+def direct_capabilities(
+    layout: str = "NHWC",
+) -> Dict[str, Tuple[str, Tuple[DirectCaps, ...]]]:
+    """The capability table of activation layout ``layout``:
+    :data:`DIRECT_CAPABILITIES` for ``"NHWC"`` (the default -- every existing
+    caller's table), :data:`DIRECT_NCHW_CAPABILITIES` for ``"NCHW"``. Any other
+    value raises ``ValueError`` (:func:`check_direct_layout`)."""
+    check_direct_layout(layout)
+    return DIRECT_NCHW_CAPABILITIES if layout == "NCHW" else DIRECT_CAPABILITIES
+
+
+def _capability_row(variant: str) -> Tuple[str, Tuple[DirectCaps, ...]]:
+    """``variant``'s ``(direction, caps)`` row, from the table of its layout."""
+    return direct_capabilities(variant_layout(variant))[variant]
+
+
 # The Stage 2 fold of the two-stage wgrad kernels reads every extent from its
 # kernargs: one binary per replica count, keyed by these placeholder caps.
 _WGRAD_REDUCE_CAPS = DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0)
@@ -2740,6 +2790,41 @@ def _knob_grid(
                 prefetch=pf,
                 carry=cy,
             )
+    elif variant == DIRECT_NCHW_FWD:
+        # A small lever grid (as direct_wgrad's wave64 row): the LDS pads and
+        # the two scheduling knobs, crossed; col_split only applies at stride
+        # 2 (DirectNchwFwdSpec.validate rejects it otherwise). lds_wpad gets
+        # one extra row at the default of every other knob so it is touched
+        # without doubling the whole grid. A 5x5 stride-2 tile's input window
+        # outgrows the LDS at the default ck=32, so that row stages 16
+        # channels per step instead.
+        small_ck = (
+            dict(ck=16)
+            if caps is not None and caps.KH >= 5 and caps.stride == 2
+            else {}
+        )
+        for lds_pad, waves_per_eu, pin_prefetch in itertools.product(
+            (0, 8), (0, 2), (False, True)
+        ):
+            knobs = dict(
+                small_ck,
+                lds_pad=lds_pad,
+                waves_per_eu=waves_per_eu,
+                pin_prefetch=pin_prefetch,
+            )
+            if caps is not None and caps.stride == 2:
+                for col_split in (False, True):
+                    yield dict(knobs, col_split=col_split)
+            else:
+                yield knobs
+        yield dict(small_ck, lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
+    elif variant == DIRECT_NCHW_DGRAD:
+        # A small lever grid (as the native-NCHW forward's row, minus the
+        # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,
+        # col_split or lds_wpad): the LDS pad crossed with every stage_group
+        # value (DirectNchwDgradSpec.validate: 1/2/4/8, must divide ck).
+        for lds_pad, stage_group in itertools.product((0, 8), (1, 2, 4, 8)):
+            yield dict(lds_pad=lds_pad, stage_group=stage_group)
     else:
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
@@ -3518,13 +3603,20 @@ def _caps_jobs(
 
 
 def count_direct_jobs(
-    directions: Sequence[str], arch: str, dtype: str = DIRECT_DTYPE
+    directions: Sequence[str],
+    arch: str,
+    dtype: str = DIRECT_DTYPE,
+    layout: str = "NHWC",
 ) -> int:
     """Raw candidate count ``direct_kernel_sweep.enumerate_direct_jobs`` walks
-    (the progress denominator): capabilities times tuning knobs, before validation."""
+    (the progress denominator): capabilities times tuning knobs, before validation.
+
+    ``layout`` picks the table (:func:`direct_capabilities`): ``"NHWC"``, the
+    default, is :data:`DIRECT_CAPABILITIES`; ``"NCHW"`` the native-NCHW rows.
+    """
     return sum(
         sum(1 for _ in _knob_grid(variant, arch, dtype, caps))
-        for variant, (direction, caps_list) in DIRECT_CAPABILITIES.items()
+        for variant, (direction, caps_list) in direct_capabilities(layout).items()
         if direction in directions
         for caps in caps_list
     )
@@ -3532,8 +3624,8 @@ def count_direct_jobs(
 
 def grid_caches_variant(variant: str, arch: str, dtype: str = DIRECT_DTYPE) -> bool:
     """Whether the direct-conv AOT grid has a valid job of ``variant`` for
-    ``arch``: some capability of :data:`DIRECT_CAPABILITIES` with a tuning
-    knob there that the variant's validator accepts.
+    ``arch``: some capability of its layout's table (:func:`direct_capabilities`)
+    with a tuning knob there that the variant's validator accepts.
 
     The grid and the validators are where each variant's arch scope lives
     (the depthwise wgrad one, for example, is the wave32 targets), so a test
@@ -3546,7 +3638,7 @@ def grid_caches_variant(variant: str, arch: str, dtype: str = DIRECT_DTYPE) -> b
         wave_size = ArchTarget.from_gfx(arch).wave_size
     except KeyError:
         return False
-    direction, caps_list = DIRECT_CAPABILITIES[variant]
+    direction, caps_list = _capability_row(variant)
     return any(
         _caps_jobs(arch, wave_size, variant, direction, caps, dtype)[1]
         for caps in caps_list
