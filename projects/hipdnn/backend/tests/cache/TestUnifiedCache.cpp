@@ -435,18 +435,18 @@ TEST(TestUnifiedCache, GetOrCreateProducesOncePerKeyAcrossThreads)
     Harness harness;
     auto cache = harness.makeCache();
     constexpr int THREADS = 8;
-    std::atomic<int> entered{0};
     std::atomic<int> calls{0};
-    // The producer does not finish until every thread has asked for the key, so a cache
-    // without single-flight would have to call it again for the threads that arrive while it
-    // runs; a finished value cannot answer them.
+    // Every caller counts its miss before it registers as a waiter, so once all misses are in,
+    // each caller is waiting on this production or will find its result in process memory. A
+    // cache without single-flight would have called the producer once per miss.
     const ValueProducer producer = [&] {
         ++calls;
-        while(entered.load() < THREADS)
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while(cache->counters("plugins/test/code").misses < static_cast<uint64_t>(THREADS)
+              && std::chrono::steady_clock::now() < deadline)
         {
             std::this_thread::yield();
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         return std::optional<std::vector<uint8_t>>(bytesOf("compiled"));
     };
 
@@ -455,8 +455,7 @@ TEST(TestUnifiedCache, GetOrCreateProducesOncePerKeyAcrossThreads)
     std::vector<std::shared_ptr<const std::vector<uint8_t>>> results(THREADS);
     for(auto& result : results)
     {
-        threads.emplace_back([&cache, &entered, &producer, slot = &result] {
-            ++entered;
+        threads.emplace_back([&cache, &producer, slot = &result] {
             *slot = cache->getOrCreate(codeSpec(), KEY, producer);
         });
     }
@@ -488,14 +487,15 @@ TEST(TestUnifiedCache, AThrowingProducerReleasesWaitersAndIsNotCached)
     Harness harness;
     auto cache = harness.makeCache();
     std::atomic<bool> leaderRunning{false};
-    std::atomic<bool> followerStarted{false};
     const ValueProducer throwing = [&]() -> std::optional<std::vector<uint8_t>> {
         leaderRunning = true;
-        while(!followerStarted.load())
+        // Wait until the follower has missed, so it waits on this production.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while(cache->counters("plugins/test/code").misses < 2
+              && std::chrono::steady_clock::now() < deadline)
         {
             std::this_thread::yield();
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         throw 42; // Not a std::exception.
     };
 
@@ -505,7 +505,6 @@ TEST(TestUnifiedCache, AThrowingProducerReleasesWaitersAndIsNotCached)
     {
         std::this_thread::yield();
     }
-    followerStarted = true;
     const auto followerResult = cache->getOrCreate(
         codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("follower")); });
     leader.join();
@@ -513,11 +512,12 @@ TEST(TestUnifiedCache, AThrowingProducerReleasesWaitersAndIsNotCached)
     EXPECT_EQ(leaderResult, nullptr);
     ASSERT_NE(followerResult, nullptr);
     EXPECT_EQ(*followerResult, bytesOf("follower"));
-    // The key is free again for the next producer.
-    const auto again = cache->getOrCreate(codeSpec(), bytesOf("other"), [] {
-        return std::optional<std::vector<uint8_t>>(bytesOf("x"));
-    });
+    // The failed production left no slot behind: the same key is produced again.
+    cache->remove(codeSpec(), KEY);
+    const auto again = cache->getOrCreate(
+        codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("again")); });
     ASSERT_NE(again, nullptr);
+    EXPECT_EQ(*again, bytesOf("again"));
 }
 
 TEST(TestUnifiedCache, AThrowingMergeRuleIsAFailedWrite)
@@ -615,6 +615,168 @@ TEST(TestUnifiedCache, SmallCapsStillKeepPinnedRecords)
         cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
     }
     EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "selection record");
+}
+
+TEST(TestUnifiedCache, TheWholePinnedReserveSurvivesPruning)
+{
+    // A cap of 8 reserves 2 entries for pinned records (§8.7); both stay while rotating writes
+    // force pruning, even though the prune target is below the cap.
+    Harness harness;
+    harness.config.maxEntries = 8;
+    auto cache = harness.makeCache();
+    cache->put(recordSpec(), bytesOf("graph A"), bytesOf("record A"));
+    cache->put(recordSpec(), bytesOf("graph B"), bytesOf("record B"));
+    for(int i = 0; i < 20; ++i)
+    {
+        cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+    }
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(recordSpec(), bytesOf("graph A"))), "record A");
+    EXPECT_EQ(textOf(reader->get(recordSpec(), bytesOf("graph B"))), "record B");
+}
+
+TEST(TestUnifiedCache, ReplacingOneRecordDoesNotLetTheCacheOutgrowItsCap)
+{
+    // Each replacement is first counted as a new entry. The prune that follows must correct
+    // the estimate, not back off as if the store could not be reduced.
+    Harness harness;
+    harness.config.maxEntries = 10;
+    NamespaceSpec rotatingRecords;
+    rotatingRecords.name = "plugins/test/records";
+    rotatingRecords.replaceable = true;
+    auto cache = harness.makeCache();
+    for(int i = 0; i < 200; ++i)
+    {
+        cache->put(rotatingRecords, KEY, bytesOf("version " + std::to_string(i)));
+    }
+    for(int i = 0; i < 40; ++i)
+    {
+        cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+    }
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingEntries + usage.pinnedEntries, 10U);
+}
+
+TEST(TestUnifiedCache, LoweredCapsApplyWithoutChangingTheRoot)
+{
+    Harness harness;
+    harness.config.maxEntries = 100;
+    auto cache = harness.makeCache();
+    for(int i = 0; i < 10; ++i)
+    {
+        cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+    }
+    harness.config.maxEntries = 4;
+    EXPECT_EQ(cache->info().maxEntries, 4U);
+    cache->put(codeSpec(), bytesOf("one more"), bytesOf("value"));
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingEntries + usage.pinnedEntries, 4U);
+}
+
+RecordMergeRule appendRule()
+{
+    return [](const std::optional<ConstBytes>& existing,
+              ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        std::vector<uint8_t> merged;
+        if(existing)
+        {
+            merged.assign(existing->data, existing->data + existing->size);
+        }
+        merged.insert(merged.end(), incoming.data, incoming.data + incoming.size);
+        return merged;
+    };
+}
+
+TEST(TestUnifiedCache, AMergedValueOverTheLimitIsNotStored)
+{
+    for(const bool persistent : {true, false})
+    {
+        Harness harness;
+        if(!persistent)
+        {
+            harness.placement.l1Root.reset();
+        }
+        auto spec = recordSpec();
+        spec.maxEntryBytes = 4;
+        auto cache = harness.makeCache();
+        ASSERT_NE(cache->merge(spec, KEY, bytesOf("abcd"), appendRule()), CacheWrite::FAILED);
+        // Each value fits, but the merged result does not.
+        EXPECT_EQ(cache->merge(spec, KEY, bytesOf("e"), appendRule()), CacheWrite::SKIPPED)
+            << (persistent ? "persistent" : "memory only");
+        EXPECT_EQ(textOf(cache->get(spec, KEY)), "abcd");
+        EXPECT_EQ(cache->counters(spec.name).oversize, 1U);
+        if(persistent)
+        {
+            EXPECT_EQ(textOf(harness.makeCache()->get(spec, KEY)), "abcd");
+        }
+    }
+}
+
+TEST(TestUnifiedCache, ACheapResultOverTheLimitIsReturnedButNotCached)
+{
+    Harness harness;
+    auto spec = codeSpec();
+    spec.maxEntryBytes = 4;
+    spec.minCostToPersist = std::chrono::seconds(10);
+    auto cache = harness.makeCache();
+    const auto result = cache->getOrCreate(
+        spec, KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("too large")); });
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(*result, bytesOf("too large"));
+    EXPECT_FALSE(cache->get(spec, KEY).has_value());
+    EXPECT_EQ(cache->counters(spec.name).oversize, 1U);
+}
+
+TEST(TestUnifiedCache, ConcurrentMergesOfOneKeyKeepTheWinnerInProcessMemory)
+{
+    // Longer wins. Rules for one key must not overlap in a process, or a narrower result
+    // published to L0 after a wider one would be served from then on (§7.4).
+    for(const bool persistent : {true, false})
+    {
+        Harness harness;
+        if(!persistent)
+        {
+            harness.placement.l1Root.reset();
+        }
+        auto cache = harness.makeCache();
+        std::atomic<int> inRule{0};
+        std::atomic<int> overlaps{0};
+        const RecordMergeRule longerWins
+            = [&](const std::optional<ConstBytes>& existing,
+                  ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+            if(++inRule > 1)
+            {
+                ++overlaps;
+            }
+            // Long enough that unserialized merges of the same key would overlap here.
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            --inRule;
+            if(existing && existing->size >= incoming.size)
+            {
+                return std::nullopt;
+            }
+            return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+        };
+
+        constexpr size_t THREADS = 8;
+        std::vector<std::thread> threads;
+        threads.reserve(THREADS);
+        for(size_t t = 0; t < THREADS; ++t)
+        {
+            threads.emplace_back([&cache, &longerWins, t] {
+                cache->merge(recordSpec(), KEY, bytesOf(std::string(t + 1, 'x')), longerWins);
+            });
+        }
+        for(auto& thread : threads)
+        {
+            thread.join();
+        }
+        EXPECT_EQ(overlaps.load(), 0) << (persistent ? "persistent" : "memory only");
+        EXPECT_EQ(textOf(cache->get(recordSpec(), KEY)), std::string(THREADS, 'x'))
+            << (persistent ? "persistent" : "memory only");
+    }
 }
 
 TEST(TestUnifiedCache, AFailedProducerIsNotCached)

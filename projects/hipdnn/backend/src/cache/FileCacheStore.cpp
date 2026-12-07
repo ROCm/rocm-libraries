@@ -79,6 +79,13 @@ bool isVanished(const std::error_code& ec)
     return ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory;
 }
 
+/// An error that means the medium or directory refuses writes (C6).
+bool isWriteDenied(const std::error_code& ec)
+{
+    return ec == std::errc::read_only_file_system || ec == std::errc::permission_denied
+           || ec == std::errc::operation_not_permitted;
+}
+
 void appendHex(std::string& text, uint64_t value)
 {
     constexpr std::string_view HEX_DIGITS = "0123456789abcdef";
@@ -489,11 +496,20 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
         return StoreStatus::FAILED;
     }
 
-    if(file_ops::writeAll(file, bytes) != FileError::OK
-       || file_ops::syncToStorage(file) != FileError::OK)
+    auto written = file_ops::writeAll(file, bytes);
+    if(written == FileError::OK)
+    {
+        written = file_ops::syncToStorage(file);
+    }
+    if(written != FileError::OK)
     {
         file.close();
         file_ops::removeFile(temp);
+        if(written == FileError::READ_ONLY)
+        {
+            markReadOnly();
+            return StoreStatus::READ_ONLY;
+        }
         return StoreStatus::FAILED;
     }
     file.close();
@@ -636,6 +652,9 @@ StoreStatus FileCacheStore::remove(const CacheAddress& address)
             return StoreStatus::OK;
         case FileError::NOT_FOUND:
             return StoreStatus::MISS;
+        case FileError::READ_ONLY:
+            markReadOnly();
+            return StoreStatus::READ_ONLY;
         default:
             return StoreStatus::FAILED;
         }
@@ -825,7 +844,12 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     if(!fs::is_directory(_options.root, ec))
     {
         // Nothing has been written yet. The root is not created here.
-        return ec && !isVanished(ec) ? StoreStatus::FAILED : StoreStatus::OK;
+        if(ec && !isVanished(ec))
+        {
+            return StoreStatus::FAILED;
+        }
+        result.remainingKnown = true;
+        return StoreStatus::OK;
     }
 
     // On a node-local root one prune runs at a time. On a shared root a lock would have to cross
@@ -907,10 +931,12 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
 
     // Removes one entry. An entry another process removed first counts as gone but not as
     // removed by this prune. An entry that cannot be removed stays counted and is skipped.
+    bool deniedWrite = false;
     const auto evict = [&](const ScannedFile& entry, bool pinned) {
         const auto error = file_ops::removeFile(entry.path);
         if(error != FileError::OK && error != FileError::NOT_FOUND)
         {
+            deniedWrite = deniedWrite || error == FileError::READ_ONLY;
             complete = false;
             return;
         }
@@ -930,28 +956,30 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
 
     size_t nextPinned = 0;
     while((pinnedBytes > target.pinnedMaxBytes || pinnedCount > target.pinnedMaxEntries)
-          && nextPinned < pinnedEntries.size())
+          && nextPinned < pinnedEntries.size() && !deniedWrite)
     {
         evict(pinnedEntries[nextPinned++], true);
     }
 
+    // Pinned entries within their budget stay, even if the total is still over the target.
     size_t nextRotating = 0;
-    while(totalBytes > target.maxBytes || totalCount > target.maxEntries)
+    while((totalBytes > target.maxBytes || totalCount > target.maxEntries)
+          && nextRotating < rotatingEntries.size() && !deniedWrite)
     {
-        if(nextRotating < rotatingEntries.size())
-        {
-            evict(rotatingEntries[nextRotating++], false);
-        }
-        else if(nextPinned < pinnedEntries.size())
-        {
-            evict(pinnedEntries[nextPinned++], true);
-        }
-        else
-        {
-            break;
-        }
+        evict(rotatingEntries[nextRotating++], false);
     }
 
+    result.remaining.pinnedBytes = pinnedBytes;
+    result.remaining.pinnedEntries = pinnedCount;
+    result.remaining.rotatingBytes = totalBytes - pinnedBytes;
+    result.remaining.rotatingEntries = totalCount - pinnedCount;
+    result.remainingKnown = complete;
+    if(deniedWrite)
+    {
+        // C6: a store refused a write once reports itself read-only from then on.
+        markReadOnly();
+        return StoreStatus::READ_ONLY;
+    }
     return complete ? StoreStatus::OK : StoreStatus::FAILED;
 }
 
@@ -968,11 +996,18 @@ StoreStatus FileCacheStore::clear()
             return StoreStatus::FAILED;
         }
         bool complete = true;
+        bool denied = false;
         for(const bool pinned : {false, true})
         {
             std::error_code ec;
             fs::remove_all(classDirectory(pinned), ec);
+            denied = denied || isWriteDenied(ec);
             complete = complete && (!ec || isVanished(ec));
+        }
+        if(denied)
+        {
+            markReadOnly();
+            return StoreStatus::READ_ONLY;
         }
         return complete ? StoreStatus::OK : StoreStatus::FAILED;
     }

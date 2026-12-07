@@ -70,7 +70,9 @@ struct StoreCapabilities
     bool sharedWriteSafe = false;
     /// enumerate() is supported.
     bool enumerable = false;
-    /// merge() runs as one step with respect to other writers of the store.
+    /// merge() runs as one step with respect to other merge() calls on the same address. It does
+    /// not serialize put() or remove(): each namespace uses one write mode, merge for replaceable
+    /// records and put otherwise, so the two never meet on one address.
     bool atomicMerge = false;
 };
 
@@ -102,11 +104,15 @@ struct PruneTarget
     uint64_t pinnedMaxEntries = 0;
 };
 
-/// What prune() removed.
+/// What prune() removed, and what it left.
 struct PruneResult
 {
     uint64_t removedEntries = 0;
     uint64_t removedBytes = 0;
+    /// Usage after the prune, as counted by the prune itself; valid if remainingKnown. The core
+    /// resets its usage estimate from it, so replacements counted as new entries do not drift.
+    StoreUsage remaining;
+    bool remainingKnown = false;
 };
 
 /// Decides what merge() stores. Receives the existing framed entry, if any, and returns the
@@ -149,7 +155,8 @@ public:
     virtual StoreStatus usage(StoreUsage& out) = 0;
 
     /// Removes entries, least recently used first, until usage is within @p target. Rotating
-    /// entries go first; pinned entries go only beyond their own budget.
+    /// entries go first; pinned entries go only beyond their own budget, even if the total stays
+    /// over the target.
     virtual StoreStatus prune(const PruneTarget& target, PruneResult& result) = 0;
 
     /// Removes every entry. Used by the clear call (§11.2).

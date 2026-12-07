@@ -256,10 +256,7 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
     {
         state->store = _storeFactory(state->placement);
     }
-    const bool ram = state->placement.l1Kind == FilesystemKind::RAM;
-    state->maxBytes = config.maxBytes.value_or(ram ? CacheLimitDefaults::MAX_BYTES_RAM
-                                                   : CacheLimitDefaults::MAX_BYTES);
-    state->maxEntries = config.maxEntries.value_or(CacheLimitDefaults::MAX_ENTRIES);
+    applyLimits(*state, config);
 
     logOnce("placement|" + identity + "|" + state->placement.summary,
             "unified cache: " + state->placement.summary,
@@ -281,13 +278,21 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConf
         identity = pathText(config.root) + (config.explicitRoot ? "|explicit" : "|default");
     }
 
+    std::shared_ptr<StoreState> existing;
     {
         const std::lock_guard<std::mutex> lock(_mutex);
         const auto found = _stores.find(identity);
         if(found != _stores.end())
         {
-            return found->second;
+            existing = found->second;
         }
+    }
+    if(existing)
+    {
+        // Storage identity is the root; limits are policy and follow the environment on every
+        // lookup (§11.2).
+        applyLimits(*existing, config);
+        return existing;
     }
 
     auto state = makeStoreState(config, identity);
@@ -344,6 +349,27 @@ uint64_t UnifiedCache::entryLimit(const NamespaceSpec& spec)
         return spec.maxEntryBytes;
     }
     return spec.code ? CacheLimitDefaults::MAX_CODE_BYTES : CacheLimitDefaults::MAX_RECORD_BYTES;
+}
+
+void UnifiedCache::applyLimits(StoreState& state, const CacheConfig& config)
+{
+    const bool ram = state.placement.l1Kind == FilesystemKind::RAM;
+    const auto maxBytes = config.maxBytes.value_or(ram ? CacheLimitDefaults::MAX_BYTES_RAM
+                                                       : CacheLimitDefaults::MAX_BYTES);
+    const auto maxEntries = config.maxEntries.value_or(CacheLimitDefaults::MAX_ENTRIES);
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    if(maxBytes < state.maxBytes || maxEntries < state.maxEntries)
+    {
+        // A lowered cap takes effect at the next write, not after a back-off.
+        state.pruneBackoff = 0;
+    }
+    state.maxBytes = maxBytes;
+    state.maxEntries = maxEntries;
+}
+
+std::mutex& UnifiedCache::mergeLockFor(const std::string& l0Key)
+{
+    return _mergeLocks[std::hash<std::string>{}(l0Key) % MERGE_LOCK_STRIPES];
 }
 
 bool UnifiedCache::prepareForWrite(const std::shared_ptr<StoreState>& statePtr)
@@ -547,7 +573,8 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
     std::unique_lock<std::mutex> lock(state.mutex);
     if(!state.usageKnown)
     {
-        // One scan per root and process; later writes advance the estimate (§8.7).
+        // One scan per root and process; later writes advance the estimate and each prune
+        // resets it (§8.7).
         lock.unlock();
         StoreUsage usage;
         const auto status = state.store->usage(usage);
@@ -561,6 +588,7 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
     }
     else
     {
+        // A replacement is counted as a new entry; the next prune corrects the overcount.
         state.bytes += bytes;
         state.entries += 1;
     }
@@ -575,26 +603,35 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         return;
     }
 
-    // Prune below the caps, so the writes that follow do not each trigger a prune.
+    // Prune below the caps, so the writes that follow do not each trigger a prune. The pinned
+    // reserve is a share of the configured caps, not of the lower target (§8.7).
     PruneTarget target;
     target.maxBytes = percentOf(state.maxBytes, PRUNE_LOW_WATER_PERCENT);
     target.maxEntries = percentOf(state.maxEntries, PRUNE_LOW_WATER_PERCENT);
-    target.pinnedMaxBytes = percentOf(target.maxBytes, CacheLimitDefaults::PINNED_PERCENT);
-    target.pinnedMaxEntries = percentOf(target.maxEntries, CacheLimitDefaults::PINNED_PERCENT);
+    target.pinnedMaxBytes = percentOf(state.maxBytes, CacheLimitDefaults::PINNED_PERCENT);
+    target.pinnedMaxEntries = percentOf(state.maxEntries, CacheLimitDefaults::PINNED_PERCENT);
     lock.unlock();
 
     PruneResult result;
     const auto pruned = state.store->prune(target, result);
 
     lock.lock();
-    state.bytes -= std::min(state.bytes, result.removedBytes);
-    state.entries -= std::min(state.entries, result.removedEntries);
+    if(result.remainingKnown)
+    {
+        state.bytes = result.remaining.pinnedBytes + result.remaining.rotatingBytes;
+        state.entries = result.remaining.pinnedEntries + result.remaining.rotatingEntries;
+    }
+    else
+    {
+        state.bytes -= std::min(state.bytes, result.removedBytes);
+        state.entries -= std::min(state.entries, result.removedEntries);
+    }
     if(pruned == StoreStatus::OK)
     {
         if(state.bytes > state.maxBytes || state.entries > state.maxEntries)
         {
-            // Nothing more could be removed (for example pinned entries within their budget):
-            // do not walk the store again on every write.
+            // Still over with an exact count: nothing more could be removed (pinned entries
+            // within their reserve). Do not walk the store again on every write.
             state.pruneBackoff = PRUNE_BACKOFF_WRITES;
         }
         return;
@@ -747,6 +784,10 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
             return CacheWrite::SKIPPED;
         }
         const auto flags = flagsFor(spec);
+        const auto limit = entryLimit(spec);
+        // Another merge of this key in this process waits until this one has published its
+        // result to L0, so a narrower result can never overwrite a wider one there (§7.4).
+        const std::lock_guard<std::mutex> mergeLock(mergeLockFor(context.l0Key));
 
         if(!l1Usable(context, spec) || !prepareForWrite(context.store)
            || !writableNow(*context.store))
@@ -763,6 +804,11 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
             {
                 return CacheWrite::KEPT_EXISTING;
             }
+            if(merged->size() > limit)
+            {
+                count(spec.name, &CacheCounters::oversize);
+                return CacheWrite::SKIPPED;
+            }
             l0Put(context.l0Key, CachedValue{share(std::move(merged)), flags});
             return CacheWrite::MEMORY_ONLY;
         }
@@ -775,6 +821,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         std::shared_ptr<const std::vector<uint8_t>> finalValue;
         bool replaced = false;
         bool framingFailed = false;
+        bool oversized = false;
         uint64_t framedBytes = 0;
         const MergeResolver resolver = [&](const std::optional<std::vector<uint8_t>>& existingFrame)
             -> std::optional<std::vector<uint8_t>> {
@@ -789,8 +836,10 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
                 }
             }
             auto merged = rule(existingValue, value);
-            if(!merged)
+            if(!merged || merged->size() > limit)
             {
+                // Keep the existing record; an oversized result is not stored anywhere (§8.7).
+                oversized = merged.has_value();
                 finalValue = existingValue ? copyBytes(*existingValue) : nullptr;
                 replaced = false;
                 return std::nullopt;
@@ -833,7 +882,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
             }
         }
 
-        if(framingFailed)
+        if(framingFailed || oversized)
         {
             count(spec.name, &CacheCounters::oversize);
         }
@@ -854,6 +903,10 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         if(finalValue)
         {
             l0Put(context.l0Key, CachedValue{finalValue, flags});
+        }
+        if(oversized)
+        {
+            return CacheWrite::SKIPPED;
         }
         return replaced ? CacheWrite::STORED : CacheWrite::KEPT_EXISTING;
     }
@@ -997,9 +1050,14 @@ std::shared_ptr<const std::vector<uint8_t>> UnifiedCache::getOrCreate(const Name
         {
             put(spec, key, *release.result);
         }
-        else
+        else if(release.result->size() <= entryLimit(spec))
         {
             l0Put(context.l0Key, CachedValue{release.result, flagsFor(spec)});
+        }
+        else
+        {
+            // Returned to the caller but not cached, like any oversize value (§8.7).
+            count(spec.name, &CacheCounters::oversize);
         }
         return release.result;
     }
@@ -1022,10 +1080,10 @@ CacheInfo UnifiedCache::info()
         info.relocated = state->placement.relocated;
         info.placementSummary = state->placement.summary;
         info.placementWarnings = state->placement.warnings;
-        info.maxBytes = state->maxBytes;
-        info.maxEntries = state->maxEntries;
         {
             const std::lock_guard<std::mutex> lock(state->mutex);
+            info.maxBytes = state->maxBytes;
+            info.maxEntries = state->maxEntries;
             info.codeAllowed = state->codeAllowed && !state->unusable;
         }
         if(state->store != nullptr)

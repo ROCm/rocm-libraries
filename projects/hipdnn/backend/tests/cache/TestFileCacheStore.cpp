@@ -540,8 +540,15 @@ TEST_F(TestFileCacheStore, PruneEvictsRotatingOldestFirstThenPinned)
     EXPECT_FALSE(fs::exists(store.entryPath(newest)));
     EXPECT_TRUE(fs::exists(store.entryPath(pinned)));
 
-    // With no rotating entry left, the total cap evicts pinned entries too.
+    // With no rotating entry left, a pinned entry within its budget stays even though the total
+    // is still over (§8.7); only a smaller pinned budget evicts it.
     EXPECT_EQ(store.prune(PruneTarget{0, 0, 1000, 1000}, result), StoreStatus::OK);
+    EXPECT_EQ(result.removedEntries, 0u);
+    EXPECT_TRUE(fs::exists(store.entryPath(pinned)));
+    ASSERT_TRUE(result.remainingKnown);
+    EXPECT_EQ(result.remaining.pinnedEntries, 1u);
+    EXPECT_EQ(result.remaining.rotatingEntries, 0u);
+    EXPECT_EQ(store.prune(PruneTarget{0, 0, 0, 0}, result), StoreStatus::OK);
     EXPECT_EQ(result.removedEntries, 1u);
     EXPECT_FALSE(fs::exists(store.entryPath(pinned)));
 }
@@ -867,6 +874,65 @@ TEST_F(TestFileCacheStore, ReadOnlyRootTurnsStoreReadOnly)
     ASSERT_EQ(::chmod(_root.c_str(), 0700), 0);
     EXPECT_EQ(store.put(fresh, bytesOf("v"), PutMode::REPLACE), StoreStatus::READ_ONLY);
     EXPECT_FALSE(fs::exists(_root / "rotating"));
+}
+
+TEST_F(TestFileCacheStore, RefusedRemoveTurnsStoreReadOnly)
+{
+    if(::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root ignores directory permissions";
+    }
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "entry");
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    const auto shard = store.entryPath(address).parent_path();
+    ASSERT_EQ(::chmod(shard.c_str(), 0500), 0);
+
+    EXPECT_EQ(store.remove(address), StoreStatus::READ_ONLY);
+    // C6: still read-only after the directory becomes writable again.
+    ASSERT_EQ(::chmod(shard.c_str(), 0700), 0);
+    EXPECT_FALSE(store.capabilities().writable);
+    EXPECT_EQ(store.put(makeAddress(CODE_NAMESPACE, "other"), bytesOf("v"), PutMode::REPLACE),
+              StoreStatus::READ_ONLY);
+}
+
+TEST_F(TestFileCacheStore, RefusedPruneTurnsStoreReadOnly)
+{
+    if(::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root ignores directory permissions";
+    }
+    if(!_hasFlock)
+    {
+        GTEST_SKIP() << "the temp directory's file system has no local flock";
+    }
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "entry");
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    const auto shard = store.entryPath(address).parent_path();
+    ASSERT_EQ(::chmod(shard.c_str(), 0500), 0);
+
+    PruneResult result;
+    EXPECT_EQ(store.prune(PruneTarget{0, 0, 0, 0}, result), StoreStatus::READ_ONLY);
+    ASSERT_EQ(::chmod(shard.c_str(), 0700), 0);
+    EXPECT_FALSE(store.capabilities().writable);
+    EXPECT_TRUE(fs::exists(store.entryPath(address)));
+}
+
+TEST_F(TestFileCacheStore, RefusedClearTurnsStoreReadOnly)
+{
+    if(::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root ignores directory permissions";
+    }
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "entry");
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    setTreeMode(_root / "rotating", 0500);
+
+    EXPECT_EQ(store.clear(), StoreStatus::READ_ONLY);
+    setTreeMode(_root / "rotating", 0700);
+    EXPECT_FALSE(store.capabilities().writable);
 }
 
 TEST_F(TestFileCacheStore, GetOnReadOnlyRootReadsAndCreatesNothing)

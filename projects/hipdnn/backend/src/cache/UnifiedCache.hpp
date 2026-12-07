@@ -9,6 +9,7 @@
 
 #include <hipdnn_data_sdk/utilities/cache/CacheBytes.hpp>
 
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -205,6 +206,11 @@ private:
     bool prepareForWrite(const std::shared_ptr<StoreState>& state);
     bool writableNow(StoreState& state);
     static uint64_t entryLimit(const NamespaceSpec& spec);
+    /// Sets the caps of @p state from @p config, under the state's mutex (§8.7, §11.2).
+    static void applyLimits(StoreState& state, const CacheConfig& config);
+    /// The lock that serializes merges of one key in this process, from reading the existing
+    /// record through publishing the result to L0 (§7.4).
+    std::mutex& mergeLockFor(const std::string& l0Key);
 
     /// L0 then L1, counting hits and misses only if @p countIt.
     std::optional<CachedValue>
@@ -249,6 +255,10 @@ private:
     uint64_t _l0Bytes = 0;
 
     std::map<std::string, std::shared_ptr<InFlight>> _inFlight;
+
+    /// Striped by key, so merges of different keys rarely wait on each other.
+    static constexpr size_t MERGE_LOCK_STRIPES = 64;
+    std::array<std::mutex, MERGE_LOCK_STRIPES> _mergeLocks;
 };
 
 } // namespace hipdnn_backend::cache

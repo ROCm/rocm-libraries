@@ -238,10 +238,9 @@ StoreStatus MemoryCacheStore::prune(const PruneTarget& target, PruneResult& resu
         {
             evict(rotating[nextRotating++]);
         }
-        while(overTotal() && nextPinned < pinned.size())
-        {
-            evict(pinned[nextPinned++]);
-        }
+        // Pinned entries within their budget stay, even if the total is still over the target.
+        result.remaining = current;
+        result.remainingKnown = true;
         return StoreStatus::OK;
     }
     catch(...)

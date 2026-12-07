@@ -205,6 +205,36 @@ TEST_P(TestCacheStoreContract, PruneMeetsTheTargetAndKeepsPinnedWithinBudget)
     EXPECT_EQ(result.removedEntries, 4U);
 }
 
+TEST_P(TestCacheStoreContract, PrunedPinnedEntriesWithinBudgetStayAndRemainingIsReported)
+{
+    auto& store = *_store;
+    ASSERT_EQ(store.put(addressOf("selection", 20, true), bytesOf("p1"), PutMode::REPLACE),
+              StoreStatus::OK);
+    ASSERT_EQ(store.put(addressOf("selection", 21, true), bytesOf("p2"), PutMode::REPLACE),
+              StoreStatus::OK);
+    ASSERT_EQ(store.put(addressOf("plugins/t/code", 22), bytesOf("r"), PutMode::REPLACE),
+              StoreStatus::OK);
+
+    // The total target allows one entry, but both pinned entries are within their budget.
+    PruneTarget target;
+    target.maxBytes = 1000;
+    target.maxEntries = 1;
+    target.pinnedMaxBytes = 1000;
+    target.pinnedMaxEntries = 2;
+    PruneResult result;
+    ASSERT_EQ(store.prune(target, result), StoreStatus::OK);
+    EXPECT_EQ(result.removedEntries, 1U);
+
+    StoreUsage usage;
+    ASSERT_EQ(store.usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.pinnedEntries, 2U);
+    EXPECT_EQ(usage.rotatingEntries, 0U);
+    ASSERT_TRUE(result.remainingKnown);
+    EXPECT_EQ(result.remaining.pinnedEntries, usage.pinnedEntries);
+    EXPECT_EQ(result.remaining.pinnedBytes, usage.pinnedBytes);
+    EXPECT_EQ(result.remaining.rotatingEntries, usage.rotatingEntries);
+}
+
 TEST_P(TestCacheStoreContract, ClearRemovesEverything)
 {
     auto& store = *_store;
@@ -237,8 +267,12 @@ TEST_P(TestCacheStoreContract, MergeIsOneStepUnderConcurrency)
         threads.emplace_back([&] {
             for(int i = 0; i < MERGES; ++i)
             {
+                // A store may time out under contention (C5); retry a bounded number of times
+                // so a store that always times out fails here instead of hanging the suite.
+                constexpr int MAX_ATTEMPTS = 200;
                 StoreStatus status = StoreStatus::TIMEOUT;
-                while(status == StoreStatus::TIMEOUT)
+                for(int attempt = 0; attempt < MAX_ATTEMPTS && status == StoreStatus::TIMEOUT;
+                    ++attempt)
                 {
                     status = store.merge(address, [](const auto& existing) {
                         auto next = existing.value_or(std::vector<uint8_t>{});
