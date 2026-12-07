@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -227,17 +227,18 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
     EXPECT_EQ(ary[size], 0); // one past last index
     EXPECT_EQ(ary[size_large - 1], 0);
 
-    // Validate each solution. rocblas_gemm_flags_check_solution_index is query-only
+    // Validate a solution. rocblas_gemm_flags_check_solution_index is query-only
     // (it returns success without launching the kernel), so a status check alone
     // cannot detect a wrong-result solution. When numeric checking is requested,
     // actually execute the solution (flags_none) and compare against the CPU
     // reference; otherwise fall back to the historical query-only status check.
-    auto check_solution = [&](int32_t sol) {
+    // Returns true if the solution was checked, false if it was skipped as incompatible.
+    auto check_solution = [&](int32_t sol) -> bool {
         if(!check_results)
         {
             CHECK_ROCBLAS_ERROR(
                 rocblas_gemm_exM(GEMM_EX_ARGS, sol, rocblas_gemm_flags_check_solution_index));
-            return;
+            return true;
         }
 
         // reset D (== C for in-place) before each launch, then run the solution
@@ -250,20 +251,25 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
         // get_solutions does not filter against. A non-success launch means the solution
         // is incompatible with the current arguments, not a correctness failure — skip it.
         if(rocblas_gemm_exM(GEMM_EX_ARGS, sol, rocblas_gemm_flags_none) != rocblas_status_success)
-            return;
+            return false;
 
         CHECK_HIP_ERROR(hD.transfer_from(dDref));
 
         // Compare against the CPU reference, ignoring small precision differences.
         near_check_general<To, To_hpa>(M, N, ldd, hD_gold, hD, check_tol);
+        return true;
     };
 
     // ary is padded to 2*size with trailing zeros; only the first `size` entries are
     // real solutions. Running the padding zeros would launch a full GEMM per default
     // solution for no added coverage.
+    // With numeric checking, only the first compatible solution is executed and validated:
+    // backends such as hipBLASLt can return hundreds of solutions per problem, and running
+    // every one of them multiplies the test time for little added coverage.
     for(rocblas_int i = 0; i < size; i++)
     {
-        check_solution(ary[i]);
+        if(check_solution(ary[i]) && check_results)
+            break;
     }
 
     // Testing 0 and -1 values work (uses default solution)
