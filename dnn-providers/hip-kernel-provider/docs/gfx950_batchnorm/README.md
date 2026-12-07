@@ -105,7 +105,7 @@ same result. The engines keep no state across executions.
   (`rocke/library/dispatch/batchnorm_default_order/`).
   `tools/make_bn_default_order.py` flattens it into `packs/BatchnormAotOrderModel.hpp`.
 - No engine binds a trained L2 ranker. The forward-training order model was refitted on
-  the measured times of every catalog instance of 3396 swept graphs (300 trees, depth 8) and
+  the measured times of every catalog instance of 3396 swept graphs (100 trees, depth 8) and
   replaces the earlier bound `tflops` ranker; the inference and backward engines keep their
   static order, which a retrained model did not beat on held-out graphs.
 - Autotuning (`BenchmarkPlan`) times every serving instance and replaces both.
