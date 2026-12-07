@@ -196,8 +196,8 @@ def balanced_8x10():
     Returns the assembly and one (body, balanced reads, applied) entry per
     main-loop body, in emit order. The bodies are the scheduler's modules
     after every post-pass, so they hold the final order."""
-    from tensilelite.Components.Subtile import InstructionScheduler
-    defer = InstructionScheduler.deferBalancedCurrentCellWait
+    from tensilelite.Components.Subtile import SchedulePasses
+    defer = SchedulePasses.deferBalancedCurrentCellWait
     calls = []
 
     def record(module, balancedReads, *args, **kwargs):
@@ -206,7 +206,7 @@ def balanced_8x10():
         return applied
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(InstructionScheduler, "deferBalancedCurrentCellWait", record)
+        mp.setattr(SchedulePasses, "deferBalancedCurrentCellWait", record)
         src = _emit_dual_period_kernel(mi=_MI_8X10)
     return src, calls
 
@@ -948,10 +948,10 @@ def idle_partition_src(request):
 def test_main_loop_lds_checks_run_during_a_half_disjoint_build():
     """checkMainLoopLdsOverwrites/Reads are invoked on a half-disjoint emit.
     Guards against the call sites being dropped from the scheduler."""
-    from tensilelite.Components.Subtile import InstructionScheduler
+    from tensilelite.Components.Subtile import ScheduleChecks
     seen = set()
-    real_reads = InstructionScheduler.checkMainLoopLdsReads
-    real_over = InstructionScheduler.checkMainLoopLdsOverwrites
+    real_reads = ScheduleChecks.checkMainLoopLdsReads
+    real_over = ScheduleChecks.checkMainLoopLdsOverwrites
 
     def spy_reads(*a, **k):
         seen.add("reads")
@@ -962,8 +962,8 @@ def test_main_loop_lds_checks_run_during_a_half_disjoint_build():
         return real_over(*a, **k)
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(InstructionScheduler, "checkMainLoopLdsReads", spy_reads)
-        mp.setattr(InstructionScheduler, "checkMainLoopLdsOverwrites", spy_over)
+        mp.setattr(ScheduleChecks, "checkMainLoopLdsReads", spy_reads)
+        mp.setattr(ScheduleChecks, "checkMainLoopLdsOverwrites", spy_over)
         _emit_dual_period_kernel()
     assert seen == {"reads", "overwrites"}
 
@@ -1147,8 +1147,8 @@ def test_c1_tail_takes_every_entry_refresh(late_reader_6x4_src):
 def test_preloop_drains_mt0_when_an_entry_reads_before_its_wait(monkeypatch):
     """When MAINLOOP_C0 or the NGLL could read ahead of the wait for the
     deferred loads, the MT1 arm waits for every MT0 load again."""
-    from tensilelite.Components.Subtile import InstructionScheduler
-    monkeypatch.setattr(InstructionScheduler, "readsBehindVmemWait", lambda *a, **k: False)
+    from tensilelite.Components.Subtile import ScheduleChecks
+    monkeypatch.setattr(ScheduleChecks, "readsBehindVmemWait", lambda *a, **k: False)
     src = _emit_dual_period_kernel()
     _mt0, mt1, wait, _reads = _preloop_mt1_arm(src)
     assert wait == mt1
@@ -1158,7 +1158,8 @@ def test_8x10_balanced_reads_follow_their_opening_barrier(balanced_8x10):
     """Each balanced read follows the barrier that publishes its tile. An NLL
     has dropped its opening barrier, so that is the NGLL's last one, and no LDS
     write may come between the body's entry and the read."""
-    from tensilelite.Components.Subtile.InstructionScheduler import _isBarrier, _writesLds
+    from tensilelite.Components.Subtile.InstructionPredicates import _isBarrier
+    from tensilelite.Components.Subtile.SchedulePasses import _writesLds
     for body, reads, _applied in balanced_8x10[1]:
         items = list(body.flatitems())
         at = [next(k for k, inst in enumerate(items) if inst is read) for read in reads]
@@ -1173,8 +1174,10 @@ def test_8x10_balanced_reads_have_one_covering_wait(balanced_8x10):
     """Between each balanced read and its first consumer MFMA exactly one
     lgkm wait retires it: none is missing and none is redundant."""
     from rocisa.instruction import SWaitCnt
-    from tensilelite.Components.Subtile.InstructionScheduler import (
-        _incrementsLgkm, _instructionRegisterSpans, _isMfma, _readsSpans)
+    from tensilelite.Components.Subtile.InstructionPredicates import (
+        _incrementsLgkm, _instructionRegisterSpans, _isMfma,
+    )
+    from tensilelite.Components.Subtile.SchedulePasses import _readsSpans
 
     def lgkm(wait):
         counts = [c for c in (wait.dscnt, wait.kmcnt) if c >= 0]
@@ -1379,8 +1382,8 @@ def test_relaxed_drains_reach_their_pass_from_the_schedule_that_won(monkeypatch)
     dropRelaxedFencesThatRetireNothing are the ones the kept schedules
     relaxed: each still waits with a count above zero. The NGLL copies
     contribute theirs too; the pass only looks at the main-loop bodies."""
-    from tensilelite.Components.Subtile import InstructionScheduler
-    real = InstructionScheduler.dropRelaxedFencesThatRetireNothing
+    from tensilelite.Components.Subtile import SchedulePasses
+    real = SchedulePasses.dropRelaxedFencesThatRetireNothing
     seen = []
 
     def spy(bodies, relaxedFences):
@@ -1389,7 +1392,7 @@ def test_relaxed_drains_reach_their_pass_from_the_schedule_that_won(monkeypatch)
         assert len({id(inst) for inst in relaxedFences}) == len(relaxedFences)
         return real(bodies, relaxedFences)
 
-    monkeypatch.setattr(InstructionScheduler, "dropRelaxedFencesThatRetireNothing", spy)
+    monkeypatch.setattr(SchedulePasses, "dropRelaxedFencesThatRetireNothing", spy)
     _emit_dual_period_kernel()
     assert len(seen) == 1 and seen[0]
     assert all(count > 0 for _present, count in seen[0]), seen[0]
