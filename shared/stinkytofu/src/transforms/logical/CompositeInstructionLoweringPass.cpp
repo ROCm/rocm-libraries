@@ -333,6 +333,27 @@ class CompositeInstructionLoweringPassImpl : public Pass {
         // ================================================================
         else if (irInst->getOpcode() == logical::SNopTransOpWait) {
             // Intentionally emit nothing: empty result -> composite deleted.
+        }
+        // ================================================================
+        // SNopSdwaWait: the SDWA write->read wait s_nop (composite).
+        // Logicalir-side extension point mirroring the rocisa composite
+        // rocisa::SNopSdwaWait::setupInstructions().
+        //
+        // The logical path only ever runs on gfx1250, which has NoSDWA (no SDWA
+        // op is emitted, the plain v_or path is taken) and HasSchedMode (the
+        // remaining VALU->VALU dependency is hardware-interlocked), so the wait
+        // collapses to *zero* instructions. Returning an empty expansion drives
+        // the empty=delete path above, which removes the composite. gfx9
+        // (gfx942/gfx950) keeps the "s_nop 0 // 1 wait states" via the rocisa
+        // composite but has no StinkyTofu and is not expected to run the logical
+        // path, so no arch check is done here.
+        //
+        // This is the deliberate "empty expansion = delete" seam: if a future
+        // SDWAWait arch ever runs the logical path without HasSchedMode, push the
+        // SNop here to mirror the rocisa composite.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::SNopSdwaWait) {
+            // Intentionally emit nothing: empty result -> composite deleted.
         } else {
             // Unknown composite - keep as-is
             result.push_back(irInst);

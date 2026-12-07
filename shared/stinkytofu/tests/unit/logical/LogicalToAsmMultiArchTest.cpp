@@ -215,6 +215,11 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             // TRANS32_DEP covers the hazard), exercising the empty-expansion = delete
             // path in CompositeInstructionLoweringPass.
             return SNopTransOpWait();
+        case logical::SNopSdwaWait:
+            // Composite: expands to *nothing* on gfx1250 (NoSDWA -> no SDWA op, and
+            // HasSchedMode interlocks the VALU->VALU dependency), exercising the
+            // empty-expansion = delete path in CompositeInstructionLoweringPass.
+            return SNopSdwaWait();
         case logical::SCmpEQI32:
             return SCmpEQI32(sgpr(0), sgpr(1));
         case logical::SCmpEQU32:

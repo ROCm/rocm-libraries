@@ -1122,4 +1122,58 @@ namespace rocisa
             return std::make_shared<SNopTransOpWait>(*this);
         }
     };
+
+    // Payload-free SDWA wait pseudo. On CDNA (gfx9) an SDWA write->read is not
+    // hardware-interlocked, so the int8 byte/word pack (PackData_INT8) needs a
+    // following "s_nop 0 // 1 wait states" after its SDWA v_or_b32; gfx1250
+    // (HasSchedMode) has NoSDWA (no SDWA op is even emitted -- plain v_or path)
+    // and the remaining VALU->VALU dependency is hardware-interlocked, so the
+    // s_nop is pure legacy redundancy and is dropped. Sinking the wait here lets
+    // PackData emit one arch-neutral composite instead of an `if archCaps` branch.
+    // Mirror of SNopTransOpWait, with the SDWAWait cap predicate. gfx9 -> [s_nop];
+    // gfx1250 -> [] (which the logical CompositeInstructionLoweringPass deletes).
+    struct SNopSdwaWait : public CompositeInstruction
+    {
+        SNopSdwaWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_sdwa_wait");
+        }
+
+        SNopSdwaWait(const SNopSdwaWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "SDWAWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopSdwaWait>(*this);
+        }
+    };
 } // namespace rocisa

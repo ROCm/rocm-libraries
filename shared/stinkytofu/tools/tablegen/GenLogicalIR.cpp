@@ -612,6 +612,7 @@ static bool genIRClasses(const std::string& outdir) {
     out << "        case logical::VReadfirstlaneB32Crosslane:\n";
     out << "        case logical::SNopCrosslaneWait:\n";
     out << "        case logical::SNopTransOpWait:\n";
+    out << "        case logical::SNopSdwaWait:\n";
     out << "            return true;\n";
     out << "        default:\n";
     out << "            return false;\n";
