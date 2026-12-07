@@ -32,11 +32,13 @@ DISPATCHER_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(DISPATCHER_DIR / "python"))
 
 from mx_gemm_utils import (  # noqa: E402
+    SCALE_BLOCK,
     GpuMxGemmRunner,
     MxGemmProblem,
     MxGemmKernelConfig,
     default_fp4_config,
     default_fp8_config,
+    e8m0_to_float,
     setup_multiple_mx_gemm_dispatchers,
 )
 
@@ -71,6 +73,20 @@ def _max_rel_err(got: np.ndarray, ref: np.ndarray) -> float:
     ref_max = float(np.abs(r).max())
     den = np.abs(r) + max(ref_max * 1e-2, 1e-6)
     return float(np.max(np.abs(g - r) / den))
+
+
+def _large_b_cols(N: int, K: int) -> np.ndarray:
+    # Both ends of B plus the tiles either side of the first row whose element
+    # offset n * K reaches 2^31.
+    n31 = (1 << 31) // K
+    return np.r_[0:32, n31 - 32 : n31 + 32, N - 32 : N]
+
+
+def _scaled_ref(A_deq, sa, B_deq_rows, sb_rows) -> np.ndarray:
+    # A_deq [M, K] and B_deq_rows [n, K] with their e8m0 scales; C [M, n] in fp16.
+    A = A_deq * np.repeat(e8m0_to_float(sa), SCALE_BLOCK, axis=1)
+    B = B_deq_rows * np.repeat(e8m0_to_float(sb_rows), SCALE_BLOCK, axis=1)
+    return (A @ B.T).astype(np.float16)
 
 
 class TestMxGemmGpu(unittest.TestCase):
@@ -258,8 +274,9 @@ class TestMxGemmGpu(unittest.TestCase):
         )
         self.assertTrue(all(so_paths), "mx_gemm fp8 kernel failed to build")
 
-        # Grid values are multiples of 0.5 with |x| <= 2, so every fp32 partial sum is
-        # exact and the reference only differs from the kernel by the fp16 rounding.
+        # Grid values are multiples of 0.5 with |x| <= 2 and scales are 2^-3 .. 2^2, so
+        # every product sits on a 2^-8 grid and the fp32 partial sums of these sizes
+        # stay exact; the reference only differs from the kernel by the fp16 rounding.
         rng = np.random.default_rng(7)
         codes = quantize_fp8(
             np.array(
@@ -273,12 +290,12 @@ class TestMxGemmGpu(unittest.TestCase):
         for r in range(0, N, 1024):
             np.take(codes, B_bytes[r : r + 1024], out=B_bytes[r : r + 1024])
         problem = MxGemmProblem(M, N, K)
-        sa = np.full((M, problem.scale_k), 127, dtype=np.uint8)
-        sb = np.full((N, problem.scale_k), 127, dtype=np.uint8)
-        # Columns at both ends of B; the last ones sit past the 2^31-byte offset.
-        cols = np.r_[0:32, N - 32 : N]
-        ref = (dequantize_fp8(A_bytes) @ dequantize_fp8(B_bytes[cols]).T).astype(
-            np.float16
+        # Uniform scales cannot detect a B-scale pointer shifted to the wrong N tile.
+        sa = rng.integers(124, 130, size=(M, problem.scale_k), dtype=np.uint8)
+        sb = rng.integers(124, 130, size=(N, problem.scale_k), dtype=np.uint8)
+        cols = _large_b_cols(N, K)
+        ref = _scaled_ref(
+            dequantize_fp8(A_bytes), sa, dequantize_fp8(B_bytes[cols]), sb[cols]
         )
 
         for config, so in zip(configs, so_paths):
@@ -321,8 +338,9 @@ class TestMxGemmGpu(unittest.TestCase):
         )
         self.assertTrue(all(so_paths), "mx_gemm fp4 kernel failed to build")
 
-        # Grid values are multiples of 0.5 with |x| <= 2, so every fp32 partial sum is
-        # exact and the reference only differs from the kernel by the fp16 rounding.
+        # Grid values are multiples of 0.5 with |x| <= 2 and scales are 2^-3 .. 2^2, so
+        # every product sits on a 2^-8 grid and the fp32 partial sums of these sizes
+        # stay exact; the reference only differs from the kernel by the fp16 rounding.
         rng = np.random.default_rng(7)
         grid = np.array(
             [-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float32
@@ -336,14 +354,16 @@ class TestMxGemmGpu(unittest.TestCase):
         for r in range(0, N, 1024):
             np.take(pairs, B_bytes[r : r + 1024], out=B_bytes[r : r + 1024])
         problem = MxGemmProblem(M, N, K)
-        sa = np.full((M, problem.scale_k), 127, dtype=np.uint8)
-        sb = np.full((N, problem.scale_k), 127, dtype=np.uint8)
-        # Columns at both ends of B; the last ones sit past the 2^31-element offset.
-        cols = np.r_[0:32, N - 32 : N]
-        ref = (
-            dequantize_fp4_packed(A_bytes, K)
-            @ dequantize_fp4_packed(B_bytes[cols], K).T
-        ).astype(np.float16)
+        # Uniform scales cannot detect a B-scale pointer shifted to the wrong N tile.
+        sa = rng.integers(124, 130, size=(M, problem.scale_k), dtype=np.uint8)
+        sb = rng.integers(124, 130, size=(N, problem.scale_k), dtype=np.uint8)
+        cols = _large_b_cols(N, K)
+        ref = _scaled_ref(
+            dequantize_fp4_packed(A_bytes, K),
+            sa,
+            dequantize_fp4_packed(B_bytes[cols], K),
+            sb[cols],
+        )
 
         for config, so in zip(configs, so_paths):
             with self.subTest(pipeline=config.pipeline):
