@@ -738,6 +738,27 @@ def test_runtime_candidates_admit_each_instance_at_its_own_llvm_flavor(sweep_job
     assert gfx950_conv_fwd_aot_runtime_candidates(problem, specs) == specs
 
 
+@pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
+def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
+    forward_sweep, direct_jobs, dtype
+):
+    """Over the whole packaged catalog, every instance of one LLVM flavor makes the
+    same dispatcher request of a problem. A catalog scan
+    (gfx950_conv_fwd_aot_runtime_candidates) asks the dispatcher once per flavor and
+    judges every instance against that request, so an instance whose request read
+    any other field would be judged against another instance's request."""
+    specs = [_spec(job.identity) for job in forward_sweep(dtype)]
+    specs += [_direct_spec(job.identity) for d, job in direct_jobs if d == dtype]
+    assert specs
+    for values in _SELECTION_GRID:
+        problem = _selection_problem(values, dtype)
+        per_flavor: dict[str, ConvGroupedRequest] = {}
+        for spec in specs:
+            request = spec.request(problem)
+            first = per_flavor.setdefault(spec.identity().llvm_flavor, request)
+            assert request == first, (values, spec.instance_id)
+
+
 def test_a_problem_outside_the_contract_is_served_by_no_instance(sweep_jobs):
     """The runtime problem checks come before any instance's own: serves names the
     problem's fault, and a catalog scan selects nothing."""

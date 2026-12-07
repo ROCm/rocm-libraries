@@ -1229,28 +1229,8 @@ class Gfx950ConvFwdAotSpec:
 
     def request(self, problem: Gfx950ConvFwdSpec) -> ConvGroupedRequest:
         """``problem`` as a request to rocKE's grouped-convolution dispatcher, for
-        this instance's LLVM flavor."""
-        return ConvGroupedRequest(
-            N=problem.N,
-            C=problem.C,
-            K=problem.K,
-            Hi=problem.Hi,
-            Wi=problem.Wi,
-            Y=problem.Y,
-            X=problem.X,
-            arch=_ARCH,
-            G=problem.groups,
-            stride_h=problem.sH,
-            stride_w=problem.sW,
-            pad_h=problem.pH,
-            pad_w=problem.pW,
-            dilation_h=problem.dH,
-            dilation_w=problem.dW,
-            dtype=problem.dtype,
-            layout=problem.layout,
-            direction="fwd",
-            llvm_flavor=self.identity().llvm_flavor,
-        )
+        this instance's LLVM flavor (:func:`_dispatcher_request`)."""
+        return _dispatcher_request(problem, self.identity().llvm_flavor)
 
     def launch_step(self, problem: Gfx950ConvFwdSpec):
         """The dispatcher's launch (``launch_plan_for``) of this instance's own
@@ -1922,6 +1902,35 @@ def gfx950_conv_fwd_aot_serves(
     return _AotServesQuery(problem).serves(spec)
 
 
+def _dispatcher_request(
+    problem: Gfx950ConvFwdSpec, llvm_flavor: str
+) -> ConvGroupedRequest:
+    """``problem`` as a request to rocKE's grouped-convolution dispatcher at
+    ``llvm_flavor``. It reads nothing else, which is what lets
+    :class:`_AotServesQuery` build one request per flavor for a whole catalog."""
+    return ConvGroupedRequest(
+        N=problem.N,
+        C=problem.C,
+        K=problem.K,
+        Hi=problem.Hi,
+        Wi=problem.Wi,
+        Y=problem.Y,
+        X=problem.X,
+        arch=_ARCH,
+        G=problem.groups,
+        stride_h=problem.sH,
+        stride_w=problem.sW,
+        pad_h=problem.pH,
+        pad_w=problem.pW,
+        dilation_h=problem.dH,
+        dilation_w=problem.dW,
+        dtype=problem.dtype,
+        layout=problem.layout,
+        direction="fwd",
+        llvm_flavor=llvm_flavor,
+    )
+
+
 class _AotServesQuery:
     """One runtime problem asked of many instances.
 
@@ -1942,12 +1951,13 @@ class _AotServesQuery:
         return _problem_error(self.problem, decline_grouped_pointwise=False)
 
     def request(self, spec: Gfx950ConvFwdAotSpec) -> ConvGroupedRequest:
-        """``spec.request(problem)``: built once per LLVM flavor, its only
-        dependence on the instance."""
+        """``spec.request(problem)``, built once per LLVM flavor: the request is
+        :func:`_dispatcher_request` of the problem and the flavor, so the flavor is
+        all it reads of the instance."""
         flavor = spec.identity().llvm_flavor
         request = self._requests.get(flavor)
         if request is None:
-            request = self._requests[flavor] = spec.request(self.problem)
+            request = self._requests[flavor] = _dispatcher_request(self.problem, flavor)
         return request
 
     def serves(self, spec: Gfx950ConvFwdAotSpec) -> tuple[bool, str]:
