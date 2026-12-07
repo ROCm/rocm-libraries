@@ -10,7 +10,7 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+      ReadGranularity, PlaneReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
@@ -66,6 +66,7 @@ from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
 from .SubtileLdsRing import numLdsBuffers
+from .SubtileFp6Planes import LINE_BYTES, MFMA_ROWS, lrAddressGroups, planeKRange
 from .SubtileGeometry import (
   RegList,
   LoadShape,
@@ -667,6 +668,7 @@ class TileInfo:
     # that sizes or addresses LDS uses bpe.  They differ only for fp6.
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
+    self.isLinePlanes = False  # set by _initLdsImage
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -725,9 +727,29 @@ class TileInfo:
     self.ldsSubtileSize = int(self.subtileSize * packing)
     self.ldsRowBytes = int(self.subIterKBytes * packing)
     self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
+    # Canonical fp6 with whole lines per row's DepthU: line planes instead
+    # (SubtileFp6Planes).  A K window there is a plane, and a tile's LDS is
+    # its 16 rows of 128 B in each plane.
+    self.isLinePlanes = (self.isFp6 and not self.isC0C1
+                         and self.depthUGlobalBytes % (3 * LINE_BYTES) == 0)
+    if self.isLinePlanes:
+      self.numLinePlanes = self.depthUGlobalBytes // LINE_BYTES
+      self.linePlaneKRanges = [planeKRange(p) for p in range(self.numLinePlanes)]
+      self.ldsRowBytes = LINE_BYTES
+      self.ldsSubtileSize = MFMA_ROWS * LINE_BYTES
+      self.ldsLoadBackoff = 0
+      self.linePlaneBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
+      numKSteps = int(self.localSubtileGrid[1])
+      self.linePlaneLRReps, self.linePlaneLRMap = lrAddressGroups(
+          numKSteps, self.linePlaneBytes, self.waveSize)
+      self.numLRPerSubtile = len(self.linePlaneLRReps)
+      self.numGRTotal = int(self.localSubtileGrid[0] * self.numLinePlanes / self.loadRatioGR)
 
   def ldsSubtileOffset(self, sId0, sId1):
-    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window (the
+    line plane for line planes)."""
+    if self.isLinePlanes:
+      return int(sId0 * self.ldsSubtileSize + sId1 * self.linePlaneBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1503,6 +1525,11 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.localMMATileGrid[1])
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
+  # Line planes load by plane rather than by K step.
+  if tiA.isLinePlanes:
+    grAGran = PlaneReadGranularity(mn=grAGran.mn, k=1, planes=tuple(tiA.linePlaneKRanges))
+  if tiB.isLinePlanes:
+    grBGran = PlaneReadGranularity(mn=grBGran.mn, k=1, planes=tuple(tiB.linePlaneKRanges))
   lrSAGran = ReadGranularity(mn=scaleTiA.lrSubtileShape[0], k=scaleTiA.lrSubtileShape[1]) if scaleTiA else None
   lrSBGran = ReadGranularity(mn=scaleTiB.lrSubtileShape[0], k=scaleTiB.lrSubtileShape[1]) if scaleTiB else None
   grSAGran = ReadGranularity(mn=scaleTiA.localMMATileGrid[0], k=scaleTiA.localMMATileGrid[1]) if scaleTiA else None

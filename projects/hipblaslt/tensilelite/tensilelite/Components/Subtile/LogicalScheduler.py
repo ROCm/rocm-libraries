@@ -278,6 +278,25 @@ class ReadGranularity:
         return MFMATileRange(ks, ks + self.k, ts, te)
 
 
+@dataclass
+class PlaneReadGranularity(ReadGranularity):
+    """GR granularity of an operand loaded as LDS line planes.
+
+    A load covers one plane, which the K steps in planes[p] = (start, end)
+    read; the plane ranges overlap.  A plane's load is generated at the K step
+    it starts on, so tile_range returns None at a K step no plane starts on.
+    """
+    planes: Tuple[Tuple[int, int], ...] = ()
+
+    def tile_range(self, k: int, t_start: int, t_end: int) -> Optional['MFMATileRange']:
+        for ks, ke in self.planes:
+            if ks == k:
+                ts = (t_start // self.mn) * self.mn
+                te = ((t_end + self.mn - 1) // self.mn) * self.mn
+                return MFMATileRange(ks, ke, ts, te)
+        return None
+
+
 class GRPlacementStrategy(IntEnum):
     """How Global Reads are spread across (partition, subIterK) slots.
 
@@ -2207,6 +2226,8 @@ class LogicalScheduler:
                         continue
                     k_shifted = k + unrollId * gr_gran.k
                     tr = gr_gran.tile_range(k_shifted, t_start, t_end)
+                    if tr is None:
+                        continue
 
                     key = (tensor, mt_val, tr.tileId_start, tr.tileId_end,
                            tr.subIterK_start, tr.subIterK_end)
@@ -2655,7 +2676,10 @@ class LogicalScheduler:
             if len(deps) <= 1:
                 return deps
             def _exec_order(dep):
-                return (dep.mt_offset, dep.ref.partition, dep.ref.subIterK_slot)
+                # GRs in one slot issue in _gr_sort_key order.
+                rank = (self._gr_sort_key(dep.ref)
+                        if isinstance(dep.ref, GRPlacement) else ())
+                return (dep.mt_offset, dep.ref.partition, dep.ref.subIterK_slot, rank)
             by_uid = {}
             for dep in deps:
                 uid = getattr(dep.ref, 'unrollId', 0)
@@ -2926,6 +2950,8 @@ class LogicalScheduler:
         gr_gran = self._gr_granularity(gr.tensor)
         tiles = gr.tiles
         n_tile = (tiles.tileId_end - tiles.tileId_start) // gr_gran.mn
+        if isinstance(gr_gran, PlaneReadGranularity):
+            return n_tile  # one plane per placement
         n_k = (tiles.subIterK_end - tiles.subIterK_start) // gr_gran.k
         return n_tile * n_k
 
@@ -4729,6 +4755,14 @@ class LogicalScheduler:
                                              tile.tileId_start, tile.tileId_end)
                 else:
                     uid_tile = tile
+                if isinstance(gr, PlaneReadGranularity):
+                    # One placement per plane: a plane's K range, not the
+                    # tile's, says which plane it loads.
+                    for ks, ke in gr.planes:
+                        result.extend(self._make_preloop_gr_placements(
+                            tensor, mt, MFMATileRange(ks, ke, uid_tile.tileId_start,
+                                                      uid_tile.tileId_end), uid))
+                    continue
                 result.extend(self._make_preloop_gr_placements(
                     tensor, mt, uid_tile, uid))
         return result
@@ -4901,6 +4935,8 @@ class LogicalScheduler:
                             if k < uid_k_start or k >= uid_k_end:
                                 continue
                         tr = gr_gran.tile_range(k, t_start, t_end)
+                        if tr is None:
+                            continue
                         key = (tensor, uid, tr.tileId_start, tr.tileId_end,
                                tr.subIterK_start, tr.subIterK_end)
                         if key in seen:
@@ -5060,6 +5096,8 @@ class LogicalScheduler:
                         if k < uid_k_start or k >= uid_k_end:
                             continue
                     tr = gr_gran.tile_range(k, t_start, t_end)
+                    if tr is None:
+                        continue
                     key = (tensor, uid, tr.tileId_start, tr.tileId_end,
                            tr.subIterK_start, tr.subIterK_end)
                     if key in seen:

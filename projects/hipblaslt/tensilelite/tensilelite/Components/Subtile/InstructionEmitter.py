@@ -412,6 +412,12 @@ class InstructionEmitter:
             uid_k_base = placement.unrollId * grGran.k
             subtileShapeK = int(ti.subtileShape[1])
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, grGran.mn):
+                if ti.isLinePlanes:
+                    # A plane placement loads the plane its K range starts at.
+                    plane = [ks for ks, _ in grGran.planes].index(placement.tiles.subIterK_start)
+                    module.add(emitSingleBufferLoad(ti, self.kernel, tileId, plane,
+                                                    writer=self.writer))
+                    continue
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
                     subtileK = (k - uid_k_base) // subtileShapeK
                     request = emitSingleBufferLoad(

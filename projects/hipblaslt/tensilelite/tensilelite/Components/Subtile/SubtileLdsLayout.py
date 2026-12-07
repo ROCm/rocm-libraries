@@ -105,7 +105,9 @@ def subtileRegionSize(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   A granularity would round B's strips up to A's much larger stack.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
-  payload = (int(numStrips * tileInfo.ldsSubtileSize)
+  image = (tileInfo.numLinePlanes * tileInfo.linePlaneBytes if tileInfo.isLinePlanes
+           else numStrips * tileInfo.ldsSubtileSize)
+  payload = (int(image)
              + int(tileInfo.ldsRowPadBytes) * macroTile
              + swizzlePadPerStrip(tileInfo) * numStrips)
 
