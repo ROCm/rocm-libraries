@@ -127,7 +127,7 @@ namespace TensileLite
                                        Hardware const&          hardware,
                                        float                    flushTimeUs)
             : m_numWarmups(args["num-warmups"].as<int>())
-            , m_syncAfterWarmups(args["sync-after-warmups"].as<bool>())
+            , m_syncAfterWarmups(syncsAfterWarmups(args))
             , m_numBenchmarks(args["num-benchmarks"].as<int>())
             , m_numEnqueuesPerSync(args["num-enqueues-per-sync"].as<int>())
             , m_maxEnqueuesPerSync(args["max-enqueues-per-sync"].as<int>())
@@ -137,6 +137,8 @@ namespace TensileLite
             , m_numEnqueuesPerSolution(m_numEnqueuesPerSync * m_numSyncsPerBenchmark)
             , m_useGPUTimer(args["use-gpu-timer"].as<bool>())
             , m_sleepPercent(args["sleep-percent"].as<int>())
+            , m_csvExportExtraCols(args["csv-export-extra-cols"].as<bool>())
+            , m_nothingTimed(nothingIsTimed(args))
             , m_timeInSolution(0)
             , m_totalGPUTime(0)
             , m_currentBestWarmUpTime(std::numeric_limits<double>::max())
@@ -147,6 +149,29 @@ namespace TensileLite
             , m_numSolutionSkip(0)
             , m_prob_sol_map(args["prob-sol-map"].as<prob_sol_map>())
         {
+        }
+
+        bool BenchmarkTimer::nothingIsTimed(po::variables_map const& args)
+        {
+            // Mirrors numSyncs() and numEnqueuesPerSync(): the timed loop runs only when both
+            // are non-zero. Negative counts and caps cast to a huge size_t, so they time.
+            return args["num-syncs-per-benchmark"].as<int>() == 0
+                   || args["max-enqueues-per-sync"].as<int>() == 0
+                   || (args["num-enqueues-per-sync"].as<int>() == 0
+                       && args["min-flops-per-sync"].as<size_t>() == 0);
+        }
+
+        bool BenchmarkTimer::syncsAfterWarmups(po::variables_map const& args)
+        {
+            // The sync only makes sure the warmups have finished before the timed runs start.
+            // With nothing timed it protects nothing, so sync-after-warmups is ignored.
+            return args["sync-after-warmups"].as<bool>() && !nothingIsTimed(args);
+        }
+
+        bool BenchmarkTimer::readsWarmupEvents(po::variables_map const& args)
+        {
+            return !nothingIsTimed(args) || args["skip-slow-solution-ratio"].as<float>() != 0
+                   || syncsAfterWarmups(args);
         }
 
         bool BenchmarkTimer::needMoreBenchmarkRuns() const
@@ -214,34 +239,57 @@ namespace TensileLite
             if((m_probOnlyRunSolIdx != -1) && (m_probOnlyRunSolIdx != m_currSolutionIdx))
                 m_skiprun_from_map = true;
 
-            ContractionSolution::ProjectedPerformance pp;
+            m_solution = solution;
+            m_projectedPerformance.reset();
+
+            // The results file's extra columns read TilesPerCu and TotalGranularity when TimeUS
+            // is reported, so they are reported now. Otherwise only the log rows show these
+            // values, and whether a row is printed depends on the verdict, which is reported
+            // later (rejection after preSolution, FAILED and INVALID during or after the runs):
+            // the reporters that print the row ask for them then.
+            if(m_csvExportExtraCols)
+                reportProjectedPerformance(*m_reporter);
+            else
+                m_reporter->setRowValueProvider(
+                    [this](ResultReporter& reporter) { reportProjectedPerformance(reporter); });
+        }
+
+        ContractionSolution::ProjectedPerformance const& BenchmarkTimer::projectedPerformance()
+        {
+            if(m_projectedPerformance)
+                return *m_projectedPerformance;
 
             if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
             {
-                pp = solution->projectedPerformance(problem->gemms[0], m_hardware);
+                m_projectedPerformance
+                    = m_solution->projectedPerformance(problem->gemms[0], m_hardware);
             }
             else if(auto problem = dynamic_cast<ContractionProblemGemm*>(deviceProblem()))
             {
-                pp = solution->projectedPerformance(*problem, m_hardware);
+                m_projectedPerformance = m_solution->projectedPerformance(*problem, m_hardware);
             }
             else
             {
                 throw std::runtime_error(
                     "[BenchmarkTimer] Failed to cast problem to any ContractionProblem.");
             }
+            return *m_projectedPerformance;
+        }
 
-            m_solution = solution;
+        void BenchmarkTimer::reportProjectedPerformance(ResultReporter& reporter)
+        {
+            auto const& pp = projectedPerformance();
 
-            m_reporter->report(ResultKey::Tile0Granularity, pp.granularities.tile0Granularity);
-            m_reporter->report(ResultKey::Tile1Granularity, pp.granularities.tile1Granularity);
-            m_reporter->report(ResultKey::CuGranularity, pp.granularities.cuGranularity);
-            m_reporter->report(ResultKey::WaveGranularity, pp.granularities.waveGranularity);
-            m_reporter->report(ResultKey::TotalGranularity, pp.granularities.totalGranularity);
+            reporter.report(ResultKey::Tile0Granularity, pp.granularities.tile0Granularity);
+            reporter.report(ResultKey::Tile1Granularity, pp.granularities.tile1Granularity);
+            reporter.report(ResultKey::CuGranularity, pp.granularities.cuGranularity);
+            reporter.report(ResultKey::WaveGranularity, pp.granularities.waveGranularity);
+            reporter.report(ResultKey::TotalGranularity, pp.granularities.totalGranularity);
 
-            m_reporter->report(ResultKey::NumCus, perf.CUs);
-            m_reporter->report(ResultKey::TilesPerCu, pp.granularities.tilesPerCu);
-            m_reporter->report(ResultKey::MemReadBytes, pp.staticModel.memReadBytes);
-            m_reporter->report(ResultKey::MemWriteBytes, pp.staticModel.memWriteBytesD);
+            reporter.report(ResultKey::NumCus, perf.CUs);
+            reporter.report(ResultKey::TilesPerCu, pp.granularities.tilesPerCu);
+            reporter.report(ResultKey::MemReadBytes, pp.staticModel.memReadBytes);
+            reporter.report(ResultKey::MemWriteBytes, pp.staticModel.memWriteBytesD);
         }
 
         void BenchmarkTimer::postSolution()
@@ -254,61 +302,69 @@ namespace TensileLite
             {
                 ScopedTimer timer("post_solution_perf_calc");
                 bool   sol_is_skipped    = (m_skiprun_from_map || m_skip_slow_solution);
-                timePerEnqueue_us = !sol_is_skipped ? double_micros(m_timeInSolution).count()
-                                                                     / m_numEnqueuesInSolution
-                                                                 - m_flushTimeUs
-                                                           : std::numeric_limits<double>::quiet_NaN();
-
-                ContractionSolution::ProjectedPerformance pp;
-                double                                    flopCount = 0;
-                if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
+                if(m_nothingTimed && !sol_is_skipped)
                 {
-                    pp        = m_solution->projectedPerformance(problem->gemms[0], m_hardware);
-                    flopCount = 0.0;
-                    for(auto& gemm : problem->gemms)
-                        flopCount += gemm.flopCount();
-                }
-                else if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
-                {
-                    // m_problem is the full problem under --split-devices; the slice
-                    // gives the per-device projection.
-                    pp = m_solution->projectedPerformance(
-                        *dynamic_cast<ContractionProblemGemm*>(deviceProblem()), m_hardware);
-                    flopCount = problem->flopCount();
+                    // Without timed enqueues the calculation below divides a zero time by zero
+                    // enqueues, and the resulting NaN carries through every value. That 0/0 is
+                    // the default NaN, which has the sign bit set and prints as -nan.
+                    timePerEnqueue_us = gflops = gflopsPerCu = bandwidthGbps
+                        = -std::numeric_limits<double>::quiet_NaN();
                 }
                 else
                 {
-                    throw std::runtime_error(
-                        "[BenchmarkTimer] Failed to cast problem to any ContractionProblem.");
-                }
+                    timePerEnqueue_us = !sol_is_skipped ? double_micros(m_timeInSolution).count()
+                                                                  / m_numEnqueuesInSolution
+                                                              - m_flushTimeUs
+                                                        : std::numeric_limits<double>::quiet_NaN();
 
-                // split-devices: the slices ran concurrently, so the time is the slowest
-                // device and the work is the full problem.
-                gflops      = !sol_is_skipped ? flopCount / (timePerEnqueue_us) / 1000.0 : 0;
-                int    tiles       = pp.granularities.tilesPerCu * perf.CUs;
-                int    usedCus     = std::min(tiles, perf.CUs);
-                gflopsPerCu = gflops / (m_split ? m_split->numSlices() : 1) / usedCus;
-
-                if(!sol_is_skipped)
-                {
-                    double totalBytes = 0.0;
-                    if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
+                    double flopCount = 0;
+                    if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
                     {
-                        totalBytes = computeByteRWForGEMM(*problem);
+                        for(auto& gemm : problem->gemms)
+                            flopCount += gemm.flopCount();
                     }
-                    else if(auto problem = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
+                    else if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
                     {
-                        for (const auto &gemm : problem->gemms)
-                            totalBytes += computeByteRWForGEMM(gemm);
+                        flopCount = problem->flopCount();
                     }
                     else
                     {
                         throw std::runtime_error(
                             "[BenchmarkTimer] Failed to cast problem to any ContractionProblem.");
                     }
+                    // m_problem is the full problem under --split-devices; the projection is
+                    // for one device's slice (see projectedPerformance()).
+                    auto const& pp = projectedPerformance();
 
-                    // Calculate total GB/s bandwidth from timePerEnqueue_us and update the report.
-                    bandwidthGbps = (totalBytes / timePerEnqueue_us) / (double)1e3;
+                    // split-devices: the slices ran concurrently, so the time is the slowest
+                    // device and the work is the full problem.
+                    gflops      = !sol_is_skipped ? flopCount / (timePerEnqueue_us) / 1000.0 : 0;
+                    int tiles   = pp.granularities.tilesPerCu * perf.CUs;
+                    int usedCus = std::min(tiles, perf.CUs);
+                    gflopsPerCu = gflops / (m_split ? m_split->numSlices() : 1) / usedCus;
+
+                    if(!sol_is_skipped)
+                    {
+                        double totalBytes = 0.0;
+                        if(auto problem = dynamic_cast<ContractionProblemGemm*>(m_problem))
+                        {
+                            totalBytes = computeByteRWForGEMM(*problem);
+                        }
+                        else if(auto problem
+                                = dynamic_cast<ContractionProblemGroupedGemm*>(m_problem))
+                        {
+                            for(const auto& gemm : problem->gemms)
+                                totalBytes += computeByteRWForGEMM(gemm);
+                        }
+                        else
+                        {
+                            throw std::runtime_error("[BenchmarkTimer] Failed to cast problem to "
+                                                     "any ContractionProblem.");
+                        }
+
+                        // Calculate total GB/s bandwidth from timePerEnqueue_us and update the report.
+                        bandwidthGbps = (totalBytes / timePerEnqueue_us) / (double)1e3;
+                    }
                 }
             }
 
