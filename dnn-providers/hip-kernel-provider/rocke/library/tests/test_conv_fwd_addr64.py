@@ -26,6 +26,13 @@ import pytest
 from kernels.common.conv_abi import conv_arg_names, conv_args_signature
 
 
+_A64_LAUNCH = dict(addr64=True, dtype_a="fp16", dtype_d="fp16")
+
+# N=1, Hi=Wi=8192, C=64, 3x3 pad-1 filter: one A (and D) image is 2**32 fp16
+# elements' worth of bytes -- past the i32 per-lane offset addr64 keeps.
+_HUGE_IMAGE = dict(N=1, Hi=8192, Wi=8192, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+
+
 def _spec(**kw):
     from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
     from kernels.common.conv_implicit_gemm import ImplicitGemmConvSpec
@@ -148,6 +155,13 @@ class TestFwdAddr64Gate(unittest.TestCase):
         self.assertEqual(problem.Ho * problem.Wo % 64, 4)
         replace(_spec(problem=problem), addr64=True).validate()
 
+    def test_image_past_the_i32_offset_is_refused(self):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        problem = ConvProblem(**_HUGE_IMAGE)
+        with self.assertRaisesRegex(ValueError, "below 2\\*\\*31 bytes"):
+            replace(_spec(problem=problem), addr64=True).validate()
+
     def test_mfma_only_is_enforced_by_the_builder(self):
         """validate() cannot see the arch, so the WMMA refusal lives in the
         builder (see conv_implicit_gemm.py's _resolve_conv_op check)."""
@@ -182,7 +196,7 @@ class TestFwdAddr64ArgsAndAbi(unittest.TestCase):
         )
         args = ConvArgs.from_problem(problem, tile_m=64, tile_n=64)
         with self.assertRaisesRegex(ValueError, "addr64"):
-            args.to_launch_values(0, 0, 0, 0, 0, 0, split_k=2, addr64=True)
+            args.to_launch_values(0, 0, 0, 0, 0, 0, split_k=2, **_A64_LAUNCH)
 
     def test_to_launch_values_rejects_an_image_crossing_tile(self):
         from kernels.common.conv_args import ConvArgs
@@ -191,7 +205,7 @@ class TestFwdAddr64ArgsAndAbi(unittest.TestCase):
         problem = ConvProblem(N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1)
         args = ConvArgs.from_problem(problem, tile_m=64, tile_n=64)
         with self.assertRaisesRegex(ValueError, "image boundary"):
-            args.to_launch_values(0, 0, 0, 0, 0, 0, addr64=True)
+            args.to_launch_values(0, 0, 0, 0, 0, 0, **_A64_LAUNCH)
 
     def test_to_launch_values_allows_an_image_crossing_tile_at_n_equals_1(self):
         from kernels.common.conv_args import ConvArgs
@@ -199,7 +213,134 @@ class TestFwdAddr64ArgsAndAbi(unittest.TestCase):
 
         problem = ConvProblem(N=1, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1)
         args = ConvArgs.from_problem(problem, tile_m=64, tile_n=64)
-        args.to_launch_values(0, 0, 0, 0, 0, 0, addr64=True)
+        args.to_launch_values(0, 0, 0, 0, 0, 0, **_A64_LAUNCH)
+
+
+    def test_to_launch_values_needs_the_dtypes(self):
+        from kernels.common.conv_args import ConvArgs
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        problem = ConvProblem(
+            N=1, Hi=15, Wi=15, C=64, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1
+        )
+        args = ConvArgs.from_problem(problem, tile_m=64, tile_n=64)
+        with self.assertRaisesRegex(ValueError, "dtype_a and dtype_d"):
+            args.to_launch_values(0, 0, 0, 0, 0, 0, addr64=True)
+
+    def test_to_launch_values_rejects_an_image_past_the_i32_offset(self):
+        from kernels.common.conv_args import ConvArgs
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        args = ConvArgs.from_problem(
+            ConvProblem(**_HUGE_IMAGE), tile_m=64, tile_n=64
+        )
+        with self.assertRaisesRegex(ValueError, "below 2\\*\\*31 bytes"):
+            args.to_launch_values(0, 0, 0, 0, 0, 0, **_A64_LAUNCH)
+
+
+class TestAddr64ProblemReason(unittest.TestCase):
+    """The one predicate validate(), the launch and cache admission share."""
+
+    @staticmethod
+    def _reason(**kw):
+        from kernels.common._conv_implicit_gemm_common import (
+            addr64_problem_reason,
+        )
+
+        base = dict(
+            N=2, Hi=8, Wi=8, C=64, Ho=8, Wo=8, K=64, tile_m=64,
+            a_elem_bytes=2, d_elem_bytes=2,
+        )  # fmt: skip
+        base.update(kw)
+        return addr64_problem_reason(**base)
+
+    def test_aligned_shape_is_admitted(self):
+        self.assertIsNone(self._reason())
+
+    def test_crossing_tile_is_refused_unless_n_is_1(self):
+        self.assertIn("image boundary", self._reason(Ho=9, Wo=9))
+        self.assertIsNone(self._reason(N=1, Ho=9, Wo=9))
+
+    def test_a_image_bytes_bound_is_exclusive_at_2_pow_31(self):
+        # Hi*Wi*C*2 == 2**31 exactly: refused; one row fewer: admitted.
+        self.assertIn("image of A", self._reason(Hi=8192, Wi=2048, C=64))
+        self.assertIsNone(self._reason(Hi=8191, Wi=2048, C=64))
+
+    def test_d_image_bytes_bound(self):
+        self.assertIn(
+            "image of D", self._reason(Ho=8192, Wo=2048, K=32, d_elem_bytes=4)
+        )
+
+    def test_non_integer_or_non_positive_inputs_are_refused(self):
+        self.assertIn("integer tile_m", self._reason(tile_m=64.0))
+        self.assertIn("integer N", self._reason(N=True))
+        self.assertIn("tile_m > 0", self._reason(tile_m=0))
+
+
+def _addr64_job(pipeline="mem", mma_family="mma"):
+    from types import SimpleNamespace
+
+    from kernels.conv.aot_jobs import _fwd_addr64_jobs
+
+    geometry = (64, 64, 64, 2, 2, 32, pipeline, "cshuffle", SimpleNamespace(k=16))
+    return list(
+        _fwd_addr64_jobs(
+            "gfx950", "fp16", "fp16", "fp16", "llvm22", 64, geometry, mma_family
+        )
+    )
+
+
+class TestFwdAddr64CacheAdmission(unittest.TestCase):
+    def _supports(self, problem):
+        from kernels.conv.kernel_identity import identity_supports_problem
+
+        (job,) = _addr64_job()
+        self.assertTrue(job.identity.addr64)
+        return identity_supports_problem(job.identity, problem, llvm_flavor="llvm22")
+
+    def test_admits_an_aligned_shape(self):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        ok, why = self._supports(
+            ConvProblem(N=2, Hi=15, Wi=15, C=64, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1)
+        )
+        self.assertTrue(ok, why)
+
+    def test_refuses_an_image_crossing_tile(self):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        ok, why = self._supports(
+            ConvProblem(N=2, Hi=14, Wi=14, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        )
+        self.assertFalse(ok)
+        self.assertIn("image boundary", why)
+
+    def test_refuses_an_image_past_the_i32_offset(self):
+        from kernels.common._conv_implicit_gemm_common import ConvProblem
+
+        ok, why = self._supports(ConvProblem(**_HUGE_IMAGE))
+        self.assertFalse(ok)
+        self.assertIn("below 2**31 bytes", why)
+
+    def test_addr64_is_a_capability_field(self):
+        from kernels.conv.kernel_identity import IDENTITY_CAPABILITY_FIELDS
+
+        self.assertIn("addr64", IDENTITY_CAPABILITY_FIELDS)
+        self.assertIn("dtype_a", IDENTITY_CAPABILITY_FIELDS)
+
+
+class TestFwdAddr64CppBackendRefused(unittest.TestCase):
+    """engine_bridge refuses addr64 on the C++ engine (no mirror yet) instead
+    of silently building the plain i32 kernel there."""
+
+    def test_cpp_and_both_backends_are_refused(self):
+        from kernels.conv.engine_bridge import lower_conv_implicit_gemm
+
+        spec = replace(_spec(), addr64=True)
+        for backend in ("cpp", "both"):
+            with self.subTest(backend=backend):
+                with self.assertRaisesRegex(NotImplementedError, "C\\+\\+ engine"):
+                    lower_conv_implicit_gemm(spec, arch="gfx950", backend=backend)
 
 
 class TestFwdAddr64AotJobs(unittest.TestCase):
@@ -208,6 +349,11 @@ class TestFwdAddr64AotJobs(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "forward-only"):
             _direction_jobs("wgrad", "gfx950", "fp16", None, (1,), 4, addr64=True)
+
+    def test_excluded_geometry_yields_no_addr64_job(self):
+        self.assertEqual(len(_addr64_job()), 1)
+        self.assertEqual(_addr64_job(pipeline="compv3"), [])
+        self.assertEqual(_addr64_job(mma_family="wmma"), [])
 
 
 # ---------------------------------------------------------------------

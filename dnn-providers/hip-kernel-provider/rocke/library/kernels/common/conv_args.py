@@ -723,6 +723,8 @@ class ConvArgs:
         sk_flags: Optional[int] = None,
         sk_partials: Optional[int] = None,
         addr64: bool = False,
+        dtype_a: Optional[str] = None,
+        dtype_d: Optional[str] = None,
     ) -> Dict[str, int]:
         """Return the ``values`` dict for ``KernelLauncher.__call__()``.
 
@@ -741,6 +743,10 @@ class ConvArgs:
           fills its partition block. The ``workspace`` reduction takes
           ``ws_ptr``/``ws_bytes``; ``linear``/``tree`` take ``sk_flags`` and
           ``sk_partials`` (see ``wgrad_streamk_workspace_layout``).
+        * ``addr64`` -- a large-tensor forward launch; selects the addr64 ABI.
+          Needs ``dtype_a`` / ``dtype_d`` (the binary's A and D dtypes) and
+          refuses any shape ``addr64_problem_reason`` rejects: a tile that
+          crosses an image, or one image of A or D of ``2**31`` bytes or more.
 
         Anything the ABI needs but was not passed, and anything passed that
         the ABI does not have, is an error here rather than a misread on the
@@ -764,23 +770,43 @@ class ConvArgs:
             )
         if addr64 and (split_k != 1 or ws_ptr is not None or streamk is not None):
             raise ValueError("addr64 does not yet support split-K or stream-K")
-        if (
-            addr64
-            and self.geom.N > 1
-            and (self.geom.Ho * self.geom.Wo) % self.tile_m != 0
-        ):
-            # addr64's A/D descriptors exclude "n" and decode hi/wo absolutely
-            # against an i64 origin that only carries n0 -- a tile crossing
-            # from image n0 into n0+1 would read/write through the wrong
-            # image. A launch replays whatever shape the caller passes (e.g.
-            # from a cached identity), so this must be re-checked here even
-            # though ImplicitGemmConvSpec.validate() already checks it at
-            # build time.
-            raise ValueError(
-                f"addr64 tiles may not cross an image boundary: need N==1 or "
-                f"Ho*Wo % tile_m == 0; got N={self.geom.N}, "
-                f"Ho*Wo={self.geom.Ho * self.geom.Wo}, tile_m={self.tile_m}"
+        if addr64:
+            # A launch replays whatever shape the caller passes (e.g. from a
+            # cached identity), so addr64's shape rules (no tile crossing an
+            # image, one image within the i32 per-lane offset) are re-checked
+            # here even though ImplicitGemmConvSpec.validate() checks them at
+            # build time. The per-image byte bound needs the element sizes.
+            from kernels.common._conv_implicit_gemm_common import (
+                addr64_problem_reason,
             )
+            from rocke.core.storage import element_bytes
+
+            if self.algorithm != "implicit_gemm" or self.direction != "fwd":
+                raise ValueError(
+                    f"addr64 is implicit-GEMM fwd only (got {self.algorithm} "
+                    f"{self.direction})"
+                )
+            if not isinstance(dtype_a, str) or not isinstance(dtype_d, str):
+                raise ValueError(
+                    "an addr64 launch needs dtype_a and dtype_d (str) to check "
+                    f"the per-image byte bound; got dtype_a={dtype_a!r}, "
+                    f"dtype_d={dtype_d!r}"
+                )
+            g = self.geom
+            why = addr64_problem_reason(
+                N=g.N,
+                Hi=g.Hi,
+                Wi=g.Wi,
+                C=g.C,
+                Ho=g.Ho,
+                Wo=g.Wo,
+                K=g.K,
+                tile_m=self.tile_m,
+                a_elem_bytes=element_bytes(dtype_a),
+                d_elem_bytes=element_bytes(dtype_d),
+            )
+            if why is not None:
+                raise ValueError(why)
         abi = self.arg_names(
             two_stage=ws_ptr is not None and streamk is None,
             streamk=streamk.reduction if streamk is not None else None,

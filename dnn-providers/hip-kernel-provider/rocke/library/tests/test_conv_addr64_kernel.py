@@ -136,6 +136,8 @@ class TestConvAddr64Kernel(unittest.TestCase):
             B_t.nbytes,
             D_t.nbytes,
             addr64=True,
+            dtype_a=spec.data.dtype_a,
+            dtype_d=spec.data.dtype_d,
         )
         launcher(values, config=LaunchConfig(grid=grid, block=block, fence=True))
         synchronize_and_release()
