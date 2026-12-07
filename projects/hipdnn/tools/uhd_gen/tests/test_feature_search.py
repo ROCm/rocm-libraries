@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Tests for `uhd_gen feature-search`: the candidates, the search, its gate and its recipe."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -292,7 +293,12 @@ def test_every_template_computes_what_the_shared_evaluator_computes():
     ]
     columns.remove("t.bias.uid")
     pool, details = build_candidates(
-        frame, columns, ["t.bias.uid"], {"head_dim_max": [64.0, 128.0, 256.0]}, 2000
+        frame,
+        columns,
+        ["t.bias.uid"],
+        {"head_dim_max": [64.0, 128.0, 256.0]},
+        2000,
+        arch="gfx942",
     )
     assert {
         "base",
@@ -303,6 +309,10 @@ def test_every_template_computes_what_the_shared_evaluator_computes():
         "grid",
         "tier",
         "tile",
+        "extent",
+        "extent_tile",
+        "workgroup",
+        "wave",
     } == set(pool.stats)
     assert all(stat["kept"] for stat in pool.stats.values())
     assert any(
@@ -989,7 +999,9 @@ def test_the_standalone_search_publishes_the_columns_any_row_binds(tmp_path):
     ), report["recipe"]
 
 
-def test_a_baseline_reading_an_optional_feature_bare_is_scored_as_train_reads_it(tmp_path):
+def test_a_baseline_reading_an_optional_feature_bare_is_scored_as_train_reads_it(
+    tmp_path,
+):
     frame = _optional_rows()
     baseline = tmp_path / "baseline.json"
     # A hand-written recipe reads the optional bias dim bare; rows that leave it unbound
@@ -1226,3 +1238,170 @@ def test_an_existing_output_directory_is_refused(tmp_path):
     (tmp_path / "out").mkdir()
     code, report = _run_search(_csv(tmp_path, _rows(count=100)), tmp_path / "out")
     assert code == 1 and report is None
+
+
+#: Real corpus records (the dims of each tensor of `graph.nodes[0]`) of the engines whose
+#: hand-written derived recipes the generic templates must reproduce.
+DERIVED_RECORDS = Path(__file__).parent / "fixtures" / "derived_feature_records.json"
+#: The compute units the hand-written recipes wrote in, per arch.
+DERIVED_CU = {"gfx942": 304, "gfx950": 256, "gfx1100": 96, "gfx1101": 60, "gfx1201": 64}
+NODE = "$graph.nodes[0]."
+
+
+def _fill(extent, tile):
+    return {"/": [extent, {"*": [{"ceil_div": [extent, tile]}, tile]}]}
+
+
+def _conv_gemm(refs: set, cu: int) -> list:
+    """The hand-written implicit-GEMM expressions of a convolution, forward or data-grad."""
+    inp = "dx" if NODE + "dx.dims[0]" in refs else "x"
+    n, ch = NODE + f"{inp}.dims[0]", NODE + f"{inp}.dims[1]"
+    k, cg, r, s = (NODE + f"w.dims[{i}]" for i in range(4))
+    groups = {"/": [ch, cg]}
+    kg = {"/": [k, groups]}
+    if inp == "dx":
+        m = {"*": [n, NODE + "dx.dims[2]", NODE + "dx.dims[3]"]}
+        gn, gk = cg, {"*": [kg, r, s]}
+    else:
+        m = {"*": [n, NODE + "y.dims[2]", NODE + "y.dims[3]"]}
+        gn, gk = kg, {"*": [cg, r, s]}
+    expressions = [
+        m,
+        gn,
+        gk,
+        groups,
+        {"log2": [m]},
+        {"log2": [gn]},
+        {"log2": [gk]},
+        {"*": [m, gn]},
+        {"log2": [{"/": [m, gn]}]},
+    ]
+    for tile in (16, 32, 64, 128, 256):
+        expressions += [_fill(m, tile), _fill(gn, tile)]
+    expressions += [_fill(gk, tile) for tile in (16, 32, 64)]
+    for tile_m, tile_n in ((256, 256), (256, 128), (128, 128), (128, 64), (64, 64)):
+        grid = {"*": [groups, {"ceil_div": [m, tile_m]}, {"ceil_div": [gn, tile_n]}]}
+        expressions += [
+            grid,
+            {"/": [grid, cu]},
+            {"/": [grid, {"*": [{"ceil_div": [grid, cu]}, cu]}]},
+        ]
+    return expressions
+
+
+def _attention_tiles(refs: set, cu: int) -> list:
+    """The hand-written tile and wave expressions of an attention over its q and k dims."""
+    expressions = [
+        _fill(NODE + f"{tensor}.dims[{i}]", tile)
+        for tensor in ("q", "k")
+        for i in range(3)
+        for tile in (16, 32, 64, 128)
+    ]
+    q = [NODE + f"q.dims[{i}]" for i in range(3)]
+    for i in range(3):
+        rest = [q[j] for j in range(3) if j != i]
+        for tile in (64, 128):
+            grid = {"*": [*rest, {"ceil_div": [q[i], tile]}]}
+            expressions += [grid, {"/": [grid, {"*": [{"ceil_div": [grid, cu]}, cu]}]}]
+    return expressions
+
+
+def _aliases(frame: pd.DataFrame) -> dict:
+    """`$column` -> the first column by name holding the same values on every row: a
+    convolution's batch is `x.dims[0]` and `y.dims[0]` alike, and either reads it."""
+    aliases: dict[str, str] = {}
+    for name in sorted(frame.columns):
+        first = next(
+            prior
+            for prior in sorted(frame.columns)
+            if aliases.get("$" + prior, "$" + prior) == "$" + prior
+            and np.array_equal(frame[prior].to_numpy(), frame[name].to_numpy())
+        )
+        aliases["$" + name] = "$" + first
+    return aliases
+
+
+def _renamed(entry, aliases: dict):
+    if isinstance(entry, str):
+        return aliases.get(entry, entry)
+    if isinstance(entry, dict):
+        return {key: _renamed(value, aliases) for key, value in entry.items()}
+    if isinstance(entry, list):
+        return [_renamed(value, aliases) for value in entry]
+    return entry
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "Gfx950ConvFwdAot@gfx950",
+        "Gfx950ConvDgradAot@gfx950",
+        "Gfx1151WmmaAttention@gfx1101",
+        "Gfx1151WmmaAttentionDecode@gfx1101",
+        "Gfx942AttentionDense@gfx942",
+    ],
+)
+def test_the_templates_propose_every_hand_written_gemm_and_wave_feature(engine):
+    """Each hand-written expression is a candidate, the same expression up to which of two
+    always-equal dims it reads, with the shared evaluator's values; or it is constant on the
+    records (a sequence padded to 64 always fills its 16s), which no template offers."""
+    record = json.loads(DERIVED_RECORDS.read_text(encoding="utf-8"))[engine]
+    frame = pd.DataFrame(record["rows"], columns=record["columns"])
+    pool, details = build_candidates(
+        frame, list(frame.columns), [], None, 2000, arch=record["arch"]
+    )
+    assert details["waves"].startswith("added")
+    build = _conv_gemm if record["kind"] == "conv" else _attention_tiles
+    refs = {"$" + name for name in frame.columns}
+    expressions = build(refs, DERIVED_CU[record["arch"]])
+    aliases = _aliases(frame)
+    offered = {
+        feature_search._canonical(_renamed(c.entry, aliases)): c
+        for c in pool.candidates
+    }
+    _, values = evaluate_feature_rows(frame, expressions, {}, _evaluator_path())
+    values = np.asarray(values, dtype=np.float64).reshape(len(frame), len(expressions))
+    matched, constant = [], 0
+    for place, expression in enumerate(expressions):
+        column = values[:, place]
+        if column.min() == column.max():
+            constant += 1
+            continue
+        candidate = offered.get(
+            feature_search._canonical(_renamed(expression, aliases))
+        )
+        assert candidate is not None, json.dumps(expression)
+        matched.append((column, candidate))
+    assert constant <= 5
+    _, found = evaluate_feature_rows(
+        frame, [candidate.entry for _, candidate in matched], {}, _evaluator_path()
+    )
+    found = np.asarray(found, dtype=np.float64).reshape(len(frame), len(matched))
+    for place, (column, candidate) in enumerate(matched):
+        assert np.allclose(found[:, place], column, rtol=1e-12, atol=0), candidate.name
+        assert np.allclose(candidate.values, column, rtol=1e-12, atol=0), candidate.name
+
+
+def test_waves_need_one_arch_whose_compute_units_are_known(caplog):
+    record = json.loads(DERIVED_RECORDS.read_text(encoding="utf-8"))[
+        "Gfx950ConvFwdAot@gfx950"
+    ]
+    frame = pd.DataFrame(record["rows"], columns=record["columns"])
+    for arch, note in ((None, "no one arch"), ("gfx90a", "no compute-unit count")):
+        caplog.clear()
+        with caplog.at_level("INFO", logger="uhd_gen.feature_search"):
+            pool, details = build_candidates(
+                frame, list(frame.columns), [], None, 2000, arch=arch
+            )
+        assert "wave" not in pool.stats and pool.stats["workgroup"]["kept"]
+        assert details["waves"].startswith("skipped") and note in details["waves"]
+        assert note in caplog.text
+    pool, _ = build_candidates(
+        frame, list(frame.columns), [], None, 2000, arch="gfx950"
+    )
+    # Each wave divides a workgroup grid by gfx950's 256 compute units, or rounds it up to
+    # whole waves of them.
+    divisors = [c.entry["/"][1] for c in pool.candidates if c.template == "wave"]
+    assert divisors and all(
+        divisor == 256 or divisor["*"][1] == 256 for divisor in divisors
+    )

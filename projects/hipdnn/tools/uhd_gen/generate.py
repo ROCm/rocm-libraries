@@ -69,7 +69,12 @@ from .immediate import (
     training_binding,
     validate_signature,
 )
-from .optional import default_for, optional_feature_of, optional_features, safe_signature
+from .optional import (
+    default_for,
+    optional_feature_of,
+    optional_features,
+    safe_signature,
+)
 from .proposal import (
     identifier_omissions,
     presence_flag,
@@ -310,8 +315,10 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--feature-search",
         action="store_true",
-        help="Search what to add to the proposed recipe (padding, ratio, grid, tier and, for "
-        "a catalog ranker, kernel tile expressions over the published columns) on the "
+        help="Search what to add to the proposed recipe (padding, ratio, grid, tier, "
+        "implicit-GEMM extent, tile, workgroup and wave (over the training rows' arch's "
+        "compute units) and, for a catalog ranker, kernel tile expressions over the published "
+        "columns) on the "
         "training rows, scored by the role's own loss (top-1 regret, or the relative error "
         "of an engine estimate). The additions are kept only if the --adapter tree_data or "
         "mlp_data model beats the proposal on a gate fold of the training graphs the "
@@ -2384,10 +2391,13 @@ def _search_recipe(
     stage: Path,
     proposal: list,
     immediate: bool,
+    arch: str | None,
 ) -> dict:
     """What `--feature-search` adds to `proposal` on the training rows (never the evaluation
     slice), for the label of the run's one metric: the recipe, the proposals omitted, and the
     summary the manifest records. The report and `recipe.json` are written under `stage`.
+    `arch` is the training rows' one arch (None when they span several): the compute units
+    the search's wave template divides by.
     """
     from .feature_search import (
         catalog_values_from_tree,
@@ -2427,6 +2437,7 @@ def _search_recipe(
         adapter=args.adapter,
         boost_rounds=args.num_boost_round,
         mlp_options=_mlp_options(args),
+        arch=arch,
     )
     paths = write_search(report, stage / "feature_search")
     return {
@@ -2790,6 +2801,9 @@ def run_generate(args: argparse.Namespace) -> int:
                 stage,
                 proposal,
                 immediate,
+                # The wave template's compute units are one arch's: rows on several arches
+                # get none.
+                arches[0] if len(arches) == 1 else None,
             )
         signature, omitted, withheld = _feature_signature(
             args, train_frame, published, kmd_fields, knobs, immediate, search

@@ -843,7 +843,36 @@ integer field of at least 1 with two or more values above 1, such as `bm`): the 
 extent `e` is a tensor dim or a tensor's product of all its dims but one (a convolution's GEMM
 view). These order one problem's configurations, which the raw dims and fields give a tree only
 as a sawtooth. `generate` offers the shipping UED's knobs; `feature-search --knobs` names them
-(none by default). More than `--max-candidates` (2000) candidates are refused, not sampled.
+(none by default).
+
+Four more templates read a node's tensors as the extents a kernel tiles and launches over,
+whatever the operation (a convolution's implicit GEMM and an attention's query tiles both fall
+out of them). They read only dims that every row binds with integers of at least 1; a tensor
+shaped like an earlier one on every row (an attention's output like its query) adds nothing,
+and of extents equal on every row only the first is offered:
+
+- **extent**: a quotient `a / b` of dims of two tensors that is a whole number on every row
+  and varies (a grouped convolution's group count `x.dims[1] / w.dims[1]`); a per-group dim
+  `d / q` where the quotient `q` divides `d` and no dim already holds the result (`K / g`,
+  `w.dims[0] / (x.dims[1] / w.dims[1])`); a tensor's product of all its dims but one, also with
+  one dim per group (the GEMM's M, `N*Ho*Wo` of the output, and K, `C/g*R*S`); the log2 of
+  each dim and extent; and for a **GEMM pair**, a tensor's product of all its dims but `j`
+  against another tensor's dim or per-group dim that equals `dims[j]` (or `dims[j] / q`) on
+  every row, their product `M*N` and `log2(M / N)`.
+- **extent_tile**: for each dim and extent `e` and each `t` in 16, 32, 64, 128, 256 below its
+  largest value, the tile count `ceil_div(e, t)` and the fill `e / (ceil_div(e, t) * t)`.
+- **workgroup**: a GEMM pair's grid `q * ceil_div(M, tm) * ceil_div(N, tn)` (the quotient
+  only when the pair has one) for the macro tiles `(tm, tn)` (256, 256), (256, 128), (128, 128),
+  (128, 64), (64, 64); and one non-innermost axis of a tensor cut into 64, 128 or 256 times the
+  tensor's other non-innermost axes (an attention's `B * H * ceil_div(S, 64)`).
+- **wave**: each workgroup grid `w` over the arch's compute units, `w / cu`, and how full its
+  last wave is, `w / (ceil_div(w, cu) * cu)`. `cu` is a literal (an expression may not read a
+  device field that never varies in the corpus): gfx942 304, gfx950 256, gfx1100 96, gfx1101
+  60, gfx1201 64. `generate` reads the arch of its training rows; `feature-search` the rows'
+  `arch` column or `--arch`. Rows on several arches, or an arch not listed, get no wave
+  candidates, and `candidates.waves` in the report says why.
+
+More than `--max-candidates` (2000) candidates are refused, not sampled.
 
 The **score** is the loss the shipped model is judged by: for a catalog ranker the mean top-1
 regret within each problem (a graph on a device, the row ranked first by the prediction as

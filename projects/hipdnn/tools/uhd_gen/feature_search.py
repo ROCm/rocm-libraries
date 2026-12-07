@@ -5,9 +5,11 @@
 The baseline is the recipe a run uses without a search (`generate`'s default proposal; for
 `feature-search`, every published column the exclusion rules pass and the presence flags).
 The candidates are canonical jsonexpr expressions over the published columns -- padding,
-ratios, stride order, grid counts, rounding up to the tiers a catalog offers, and, for a
-catalog ranker, a problem extent against a kernel's tile field (its tile count and how full
-its last tile is). The search never removes a baseline feature.
+ratios, stride order, grid counts, rounding up to the tiers a catalog offers, a node's tensors
+read as the extents a kernel tiles (a convolution's implicit GEMM), their tile counts and fills,
+workgroup grids and the waves they make on the arch's compute units, and, for a catalog ranker,
+a problem extent against a kernel's tile field (its tile count and how full its last tile is).
+The search never removes a baseline feature.
 
 Every score is the loss the shipped model is judged by: mean top-1 regret over the problems
 of a catalog ranker, or the mean absolute relative error of an engine estimate. The training
@@ -90,7 +92,29 @@ SEARCH_ADAPTERS = ("tree_data", "mlp_data")
 #: What a search scores: a catalog ranker's regret, or an engine estimate's error.
 LOSSES = ("regret", "relative_error")
 #: The templates the search adds; base columns and presence flags are the baseline's.
-ADDED_TEMPLATES = ("pad", "ratio", "stride_order", "grid", "tier", "tile")
+ADDED_TEMPLATES = (
+    "pad",
+    "ratio",
+    "stride_order",
+    "grid",
+    "tier",
+    "tile",
+    "extent",
+    "extent_tile",
+    "workgroup",
+    "wave",
+)
+#: The tiles an extent is cut into: how many it takes, and how full the last one is.
+EXTENT_TILES = (16, 32, 64, 128, 256)
+#: The (M, N) macro tiles a two-extent workgroup grid is cut into: square, or twice as long
+#: on the M side.
+MACRO_TILES = ((256, 256), (256, 128), (128, 128), (128, 64), (64, 64))
+#: The tiles a one-axis workgroup grid cuts its axis into.
+AXIS_TILES = (64, 128, 256)
+#: Compute units per arch, the literal a workgroup grid is divided into waves by: an
+#: expression may not read a device field that never varies in the corpus, and a per-arch
+#: model's rows hold one device. An arch absent here gets no wave candidates.
+CU_COUNTS = {"gfx942": 304, "gfx950": 256, "gfx1100": 96, "gfx1101": 60, "gfx1201": 64}
 DEFAULT_BOOST_ROUNDS = 500
 
 _DIMS = re.compile(r"(.*?)\.?dims\[(\d+)\]")
@@ -118,6 +142,11 @@ def _canonical(entry) -> str:
 def _literal(value: float):
     """A JSON number the evaluator reads back as the same value."""
     return int(value) if float(value).is_integer() else float(value)
+
+
+def _digest(values: np.ndarray) -> bytes:
+    """A key equal for two columns exactly when their values are."""
+    return hashlib.blake2b(values.tobytes(), digest_size=16).digest()
 
 
 class _Pool:
@@ -155,7 +184,7 @@ class _Pool:
                 "or narrow the published columns (`feature-search --columns`; `generate` "
                 "skips the search when it is given --features or --feature-signature)"
             )
-        digest = hashlib.blake2b(values.tobytes(), digest_size=16).digest()
+        digest = _digest(values)
         self._equal.setdefault(digest, []).append(name)
         self._names.add(name)
         self.candidates.append(Candidate(name, entry, template, values))
@@ -224,6 +253,11 @@ class _Term:
             values,
         )
 
+    def log2(self) -> "_Term":
+        with np.errstate(divide="ignore", invalid="ignore"):
+            values = np.log2(self.values)
+        return _Term({"log2": [self.expr]}, values)
+
     @property
     def is_guarded(self) -> bool:
         """Whether this reads an optional feature through its default."""
@@ -250,9 +284,12 @@ def _derived_candidates(
     tiles: list[int],
     stats: dict,
     column_terms: dict[str, _Term],
+    wave_cu: int | None = None,
 ) -> None:
     """Add the pad, ratio, stride-order, grid and tier templates over the base columns that
-    the pool kept (`representative`: column name -> its candidate's name).
+    the pool kept (`representative`: column name -> its candidate's name), then the tile
+    template and the extent, extent-tile, workgroup and wave templates (`wave_cu`: the
+    compute units a workgroup grid is divided into waves by, or None for no waves).
 
     A column's term is its signature entry: a bare `$name`, or `value_or_default` of it where
     the column is an optional feature, so every expression built on it reads it guarded.
@@ -345,10 +382,7 @@ def _derived_candidates(
     for role, dims in sorted(roles.items()):
         if len(every_dim[role]) < 3:
             continue
-        innermost = max(every_dim[role])
-        for index, stride_column in strides.get(role, ()):
-            if np.all(column_terms[stride_column].values == 1):
-                innermost = index
+        innermost = _innermost(role, every_dim[role], strides, column_terms)
         members = sorted({name for index, name in dims if index != innermost})
         for name in members:
             dim = term(name)
@@ -386,6 +420,31 @@ def _derived_candidates(
             fill = dim.over(rounded)
             pool.add("tier", fill.expr, fill.values)
     _tile_candidates(pool, columns, column_terms, stats)
+    _extent_candidates(pool, columns, column_terms, strides, wave_cu)
+
+
+def _innermost(
+    role: str,
+    indices,
+    strides: dict[str, list[tuple[int, str]]],
+    column_terms: dict[str, _Term],
+) -> int:
+    """The contiguous axis of a tensor: the one whose stride is 1 on every row, else the
+    last."""
+    innermost = max(indices)
+    for index, stride_column in strides.get(role, ()):
+        if np.all(column_terms[stride_column].values == 1):
+            innermost = index
+    return innermost
+
+
+def _whole(term: _Term) -> bool:
+    """Whether `term` is read bare and holds integers of at least 1 on every row."""
+    return not term.is_guarded and _is_integral(term.values) and term.values.min() >= 1
+
+
+def _varies(term: _Term) -> bool:
+    return bool(term.values.min() < term.values.max())
 
 
 def _tile_candidates(
@@ -402,16 +461,11 @@ def _tile_candidates(
     field)`: what orders the configurations of one problem, which the raw dims and fields
     give a tree only as a sawtooth it cannot fit."""
 
-    def whole(term: _Term) -> bool:
-        return (
-            not term.is_guarded and _is_integral(term.values) and term.values.min() >= 1
-        )
-
     fields = [
         name
         for name in sorted(columns)
         if name.startswith("kernel.")
-        and whole(column_terms[name])
+        and _whole(column_terms[name])
         and len(np.unique(column_terms[name].values[column_terms[name].values > 1]))
         >= 2
     ]
@@ -426,7 +480,7 @@ def _tile_candidates(
     extents: list[_Term] = []
     for role, dims in sorted(tensors.items()):
         terms = [column_terms[dims[index]] for index in sorted(dims)]
-        usable = [term for term in terms if whole(term)]
+        usable = [term for term in terms if _whole(term)]
         extents += [term for term in usable if term.values.min() < term.values.max()]
         if len(usable) == len(terms) >= 3:
             for skipped in range(len(terms)):
@@ -445,6 +499,200 @@ def _tile_candidates(
             pool.add("tile", count.expr, count.values)
             fill = extent.over(_product([count, field]))
             pool.add("tile", fill.expr, fill.values)
+
+
+def _extent_candidates(
+    pool: _Pool,
+    columns: list[str],
+    column_terms: dict[str, _Term],
+    strides: dict[str, list[tuple[int, str]]],
+    cu: int | None,
+) -> None:
+    """The extent, extent-tile, workgroup and wave templates: a node's tensors read as the
+    extents a kernel tiles and launches over (a convolution's implicit GEMM, an attention's
+    query tiles), whatever the operation.
+
+    Only dims read bare and holding integers of at least 1 take part (`_whole`); a tensor
+    is read as a whole only if every one of its dims, `dims[0]` on, does, and one shaped
+    like an earlier tensor on every row (an attention's output like its query) is left out.
+    Of extents equal on every row, the first is offered. The extents:
+
+    - a quotient `a / b` of two dims of different tensors that is a whole number on every
+      row and varies (a convolution's group count `C / (C/g)`): of quotients equal on every
+      row only the first (by tensor, then dim), and none equal to a dim;
+    - a per-group dim `d / q` of a quotient `q` that divides `d` on every row, unless `d`
+      is one of `q`'s own dims or a dim of the node already holds its values (`K / g`);
+    - a tensor's product of all its dims but one, over its dims and over the view of it
+      with one dim per group (a GEMM's M is N*H*W of the output; its K is C/g*R*S);
+    - a GEMM pair: a tensor's product of all its dims but `j` against the first extent by
+      name of another tensor (a dim, or a per-group dim) equal to `dims[j]`, or to
+      `dims[j] / q` for a quotient `q`, on every row: their product and the log2 of their
+      ratio.
+
+    Each dim, per-group dim and product also gives its log2, and for each EXTENT_TILES `t`
+    below its largest value its tile count `ceil_div(e, t)` and the fill of its tiles
+    `e / (ceil_div(e, t) * t)` (extent_tile). The workgroups: a GEMM pair cut into each of
+    MACRO_TILES, times its quotient if it has one, and each non-innermost axis of a tensor
+    cut into each AXIS_TILES tile times the tensor's other non-innermost axes. With `cu`,
+    the compute units of the arch, each workgroup grid also gives its waves `w / cu` and how
+    full its last wave is, `w / (ceil_div(w, cu) * cu)`."""
+    tensors: dict[str, dict[int, str]] = {}
+    for name in sorted(columns):
+        match = _DIMS.fullmatch(name)
+        if match:
+            tensors.setdefault(match.group(1), {})[int(match.group(2))] = name
+    dims = {
+        role: {
+            index: column_terms[name]
+            for index, name in found.items()
+            if _whole(column_terms[name])
+        }
+        for role, found in sorted(tensors.items())
+    }
+    whole_roles, shapes = [], set()
+    for role in list(dims):
+        indices = sorted(dims[role])
+        if indices != sorted(tensors[role]) or indices != list(range(len(indices))):
+            continue
+        shape = tuple(_digest(dims[role][index].values) for index in indices)
+        if shape in shapes:
+            del dims[role]
+            continue
+        shapes.add(shape)
+        whole_roles.append(role)
+    flat = [
+        (role, index, term)
+        for role, found in dims.items()
+        for index, term in sorted(found.items())
+    ]
+    held = {_digest(term.values) for _, _, term in flat}
+
+    quotients: list[tuple[set, _Term]] = []
+    for (role_a, index_a, a), (role_b, index_b, b) in itertools.permutations(flat, 2):
+        if role_a == role_b or not _varies(b):
+            continue
+        quotient = a.over(b)
+        if not (_is_integral(quotient.values) and _varies(quotient)):
+            continue
+        key = _digest(quotient.values)
+        if key in held:
+            continue
+        held.add(key)
+        quotients.append(({(role_a, index_a), (role_b, index_b)}, quotient))
+        pool.add("extent", quotient.expr, quotient.values)
+
+    # role -> (index, per-group dim)
+    per_group: dict[str, list[tuple[int, _Term]]] = {}
+    dim_values = {_digest(term.values) for _, _, term in flat}
+    for role, index, dim in flat:
+        for owners, quotient in quotients:
+            if (role, index) in owners:
+                continue
+            part = dim.over(quotient)
+            if (
+                _is_integral(part.values)
+                and _varies(part)
+                and _digest(part.values) not in dim_values
+            ):
+                per_group.setdefault(role, []).append((index, part))
+
+    sizes = [term for _, _, term in flat if _varies(term)]
+    sizes += [part for parts in per_group.values() for _, part in parts]
+    whole_tensors: dict[str, list[_Term]] = {}
+    products: dict[tuple[str, int], _Term] = {}
+    for role in whole_roles:
+        found = dims[role]
+        if len(found) < 3:
+            continue
+        view = [found[index] for index in range(len(found))]
+        whole_tensors[role] = view
+        views = [(None, view)] + [
+            (index, view[:index] + [part] + view[index + 1 :])
+            for index, part in per_group.get(role, ())
+        ]
+        for replaced, terms in views:
+            for skipped in range(len(terms)):
+                if skipped == replaced:
+                    continue
+                kept = [t for place, t in enumerate(terms) if place != skipped]
+                rest = _product(kept)
+                if not _varies(rest):
+                    continue
+                sizes.append(rest)
+                if replaced is None:
+                    products[(role, skipped)] = rest
+
+    offered: set[bytes] = set()
+    for size in sizes:
+        if _digest(size.values) in offered:
+            continue
+        offered.add(_digest(size.values))
+        pool.add("extent", size.expr, size.values)
+        log = size.log2()
+        pool.add("extent", log.expr, log.values)
+        top = size.values.max()
+        for tile in EXTENT_TILES:
+            if tile >= top:
+                continue
+            count = size.ceil_div(tile)
+            pool.add("extent_tile", count.expr, count.values)
+            fill = size.over(count.times(tile))
+            pool.add("extent_tile", fill.expr, fill.values)
+
+    def workgroups(grid: _Term) -> None:
+        pool.add("workgroup", grid.expr, grid.values)
+        if cu is not None:
+            count = grid.over(_Term(cu, np.full(len(grid.values), float(cu))))
+            pool.add("wave", count.expr, count.values)
+            fill = grid.over(grid.ceil_div(cu).times(cu))
+            pool.add("wave", fill.expr, fill.values)
+
+    # The N side of a GEMM pair: another tensor's dim or per-group dim, first by name.
+    sides = sorted(
+        [(role, term) for role, _, term in flat]
+        + [(role, part) for role, parts in per_group.items() for _, part in parts],
+        key=lambda side: _canonical(side[1].expr),
+    )
+    for (role, skipped), rest in sorted(products.items()):
+        axis = dims[role][skipped]
+        for quotient in [None, *(quotient for _, quotient in quotients)]:
+            if quotient is None:
+                target = axis.values
+            else:
+                target = axis.values / quotient.values
+                if not _is_integral(target):
+                    continue
+            side = next(
+                (
+                    term
+                    for other, term in sides
+                    if other != role and np.array_equal(term.values, target)
+                ),
+                None,
+            )
+            if side is None:
+                continue
+            pair = _product([rest, side])
+            pool.add("extent", pair.expr, pair.values)
+            aspect = rest.over(side).log2()
+            pool.add("extent", aspect.expr, aspect.values)
+            for tile_m, tile_n in MACRO_TILES:
+                if tile_m >= rest.values.max() or tile_n >= side.values.max():
+                    continue
+                tiles = [rest.ceil_div(tile_m), side.ceil_div(tile_n)]
+                workgroups(_product(tiles if quotient is None else [quotient, *tiles]))
+
+    for role, view in sorted(whole_tensors.items()):
+        innermost = _innermost(role, range(len(view)), strides, column_terms)
+        members = [index for index in range(len(view)) if index != innermost]
+        for index in members:
+            axis = view[index]
+            if not _varies(axis):
+                continue
+            others = [view[other] for other in members if other != index]
+            for tile in AXIS_TILES:
+                if tile < axis.values.max():
+                    workgroups(_product(others + [axis.ceil_div(tile)]))
 
 
 def _column_terms(
@@ -483,11 +731,14 @@ def build_candidates(
     tiles: list[int] = FALLBACK_TILES,
     guards: dict[str, object] | None = None,
     feature_evaluator: str | None = None,
+    arch: str | None = None,
 ) -> tuple[_Pool, dict]:
     """(pool, details): the base columns and presence flags, then the derived templates.
 
     `guards` maps an optional column to the default it is read with when unbound; every
-    candidate over it reads it through `value_or_default`."""
+    candidate over it reads it through `value_or_default`. `arch` is the one arch of the
+    rows: its CU_COUNTS entry divides the workgroup grids into waves, and without one (no
+    arch, or one CU_COUNTS lacks) the wave template is skipped and says why."""
     pool = _Pool(max_candidates)
     details: dict = {}
     representative: dict[str, str] = {}
@@ -507,6 +758,16 @@ def build_candidates(
         name for name in columns if name not in representative
     )
     details["grid_tiles"] = list(tiles)
+    wave_cu = CU_COUNTS.get(arch) if arch else None
+    if wave_cu is not None:
+        details["waves"] = f"added: {arch} has {wave_cu} compute units"
+    else:
+        details["waves"] = (
+            f"skipped: no compute-unit count for {arch} in CU_COUNTS"
+            if arch
+            else "skipped: the rows name no one arch"
+        )
+        logger.info("feature search: the wave template is %s", details["waves"])
     _derived_candidates(
         pool,
         frame,
@@ -516,6 +777,7 @@ def build_candidates(
         list(tiles),
         details,
         terms,
+        wave_cu,
     )
     return pool, details
 
@@ -762,6 +1024,7 @@ def search_features(
     boost_rounds: int = DEFAULT_BOOST_ROUNDS,
     mlp_options: dict | None = None,
     guards: dict[str, object] | None = None,
+    arch: str | None = None,
 ) -> dict:
     """Search what to add to `baseline` over the training rows `frame`; the report, whose
     `recipe` is the features signature: `baseline` itself, or `baseline` plus the derived
@@ -779,7 +1042,8 @@ def search_features(
 
     `baseline` defaults to the base columns and presence flags. `seed` deals the folds and
     seeds every fit. `adapter` is the model the recipe will train, and the gate fits it;
-    LightGBM ranks and cross-validates the candidates whatever the adapter."""
+    LightGBM ranks and cross-validates the candidates whatever the adapter. `arch`, the
+    one arch of the rows, names the compute units the wave template divides by."""
     from .train_uhd import TREE_PARAMS
 
     started = time.monotonic()
@@ -823,6 +1087,7 @@ def search_features(
         tiles,
         guards,
         feature_evaluator,
+        arch,
     )
     candidates = pool.candidates
     if baseline is None:
@@ -1048,6 +1313,7 @@ def search_features(
             "constant_columns": details["constant_columns"],
             "equal_candidates": pool.equal_candidates(),
             "grid_per_cu": details["grid_per_cu"],
+            "waves": details["waves"],
             "grid_tiles": {"tiles": details["grid_tiles"], "source": tile_source},
             "tile_fields": details.get("tile_fields", []),
         },
@@ -1162,6 +1428,7 @@ def _summary(report: dict) -> str:
     ]
     if report["catalog"]["note"]:
         lines.append(f"- catalog: {report['catalog']['note']}")
+    lines.append(f"- waves: {report['candidates']['waves']}")
     if report["ladder"]:
         lines += [
             "",
@@ -1280,6 +1547,11 @@ def add_feature_search_arguments(parser: argparse.ArgumentParser) -> None:
         help="With --descriptor-tree: the UED name or id whose kernels count (default: all)",
     )
     parser.add_argument(
+        "--arch",
+        help="The arch whose compute units (CU_COUNTS) the wave template divides workgroup "
+        "grids by (default: the rows' `arch` column when it holds one; else no waves)",
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=0,
@@ -1372,6 +1644,10 @@ def run_feature_search(args: argparse.Namespace) -> int:
             source = str(Path(args.descriptor_tree).resolve())
         else:
             catalog, source = {}, None
+        arch = args.arch
+        if arch is None and "arch" in frame.columns:
+            arches = frame["arch"].astype(str).str.split(":").str[0].unique()
+            arch = arches[0] if len(arches) == 1 else None
         baseline = (
             # Read as `train` reads it: an optional feature some rows leave unbound goes
             # through value_or_default, or the shared evaluator refuses those rows.
@@ -1401,6 +1677,7 @@ def run_feature_search(args: argparse.Namespace) -> int:
             feature_evaluator=args.feature_evaluator,
             adapter=args.adapter,
             boost_rounds=args.num_boost_round,
+            arch=arch,
         )
         paths = write_search(report, output)
     except (OSError, TypeError, ValueError, KeyError) as error:
