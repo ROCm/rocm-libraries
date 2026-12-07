@@ -552,8 +552,6 @@ def welford_block_reduce_stable(
     b.smem_store_vN_f32(lds_count, [tid], count_val, 1)
     b.sync()
 
-    zero = b.const_f32(0.0)
-
     n = block_size
     while n > 1:
         half = n // 2
@@ -568,20 +566,9 @@ def welford_block_reduce_stable(
             m2_b = b.vec_extract(b.smem_load_vN_f32(lds_m2, j, n=1), 0)
             cnt_b = b.vec_extract(b.smem_load_vN_f32(lds_count, j, n=1), 0)
 
-            # count = count_a + count_b
-            count = b.fadd(cnt_a, cnt_b)
-            # count_b_over_count = count == 0 ? 0 : count_b / count
-            is_empty = b.fcmp("oeq", count, zero)
-            ratio = b.fmul(cnt_b, b.rcp(count))
-            count_b_over_count = b.select(is_empty, zero, ratio)
-            # delta = mean_b - mean_a
-            delta = b.fsub(mean_b, mean_a)
-            # mean_a += delta * count_b_over_count
-            new_mean = b.fadd(mean_a, b.fmul(delta, count_b_over_count))
-            # M2_a += M2_b + delta*delta * count_a * count_b_over_count
-            dd = b.fmul(delta, delta)
-            cross = b.fmul(b.fmul(dd, cnt_a), count_b_over_count)
-            new_m2 = b.fadd(m2_a, b.fadd(m2_b, cross))
+            new_mean, new_m2, count = _welford_merge_pair(
+                b, mean_a, m2_a, cnt_a, mean_b, m2_b, cnt_b
+            )
 
             b.smem_store_vN_f32(lds_mean, [tid], new_mean, 1)
             b.smem_store_vN_f32(lds_m2, [tid], new_m2, 1)
@@ -669,11 +656,15 @@ def welford_block_reduce_stable_wave_prologue(
     deterministic) pairing order.
     """
     if mean_val.type.name != "f32":
-        raise ValueError("welford_block_reduce_stable_wave_prologue expects f32 mean_val")
+        raise ValueError(
+            "welford_block_reduce_stable_wave_prologue expects f32 mean_val"
+        )
     if m2_val.type.name != "f32":
         raise ValueError("welford_block_reduce_stable_wave_prologue expects f32 m2_val")
     if count_val.type.name != "f32":
-        raise ValueError("welford_block_reduce_stable_wave_prologue expects f32 count_val")
+        raise ValueError(
+            "welford_block_reduce_stable_wave_prologue expects f32 count_val"
+        )
     if wave_size & (wave_size - 1):
         raise ValueError(f"wave_size {wave_size} is not a power of two")
 
@@ -690,7 +681,9 @@ def welford_block_reduce_stable_wave_prologue(
             mean_r = b.warp_shuffle_xor(mean_w, mask)
             m2_r = b.warp_shuffle_xor(m2_w, mask)
             cnt_r = b.warp_shuffle_xor(cnt_w, mask)
-        mean_w, m2_w, cnt_w = _welford_merge_pair(b, mean_w, m2_w, cnt_w, mean_r, m2_r, cnt_r)
+        mean_w, m2_w, cnt_w = _welford_merge_pair(
+            b, mean_w, m2_w, cnt_w, mean_r, m2_r, cnt_r
+        )
 
     num_warps = block_size // wave_size
     if num_warps == 1:

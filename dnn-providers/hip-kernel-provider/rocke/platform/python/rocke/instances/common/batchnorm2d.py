@@ -160,12 +160,17 @@ class BatchNorm2DSpec:
     become real runtime kernargs (read and used, not ``noqa: F841``-dead)
     and the per-sample sweep becomes a genuine runtime-trip-count loop
     (``scf.for``) rather than a Python-unrolled ``for n in range(N)``, so
-    one compiled binary serves any runtime ``N/H/W`` (``C`` only ever
-    mattered for addressing and grid sizing, both already runtime-safe).
-    Requires ``channels_per_block == 1`` and ``n_groups == 1`` -- the
-    masked/multi-group-tail machinery those levers would need to stay
-    shape-generic is a follow-up, not implemented here (see
-    :func:`is_valid_spec`). See :func:`_build_batchnorm2d_dynamic`."""
+    one compiled binary serves any runtime ``N/H/W``. ``channels_per_block``
+    and ``n_groups`` need no kernel-body change in dynamic mode either (``C``
+    only ever mattered for addressing/grid sizing, and the ``og``-loop's
+    trip count is already runtime-safe) -- a dynamic candidate with
+    ``channels_per_block > 1`` or ``n_groups > 1`` is legal to build, but
+    "CPB divides C" / "N divides n_groups" move from this spec's build-time
+    :func:`is_valid_spec` check to a dispatch-time admission check against
+    the REAL runtime shape instead (see
+    :mod:`rocke.dispatch.families.batchnorm`), since a dynamic spec's own
+    ``n``/``c`` are compile-time capacity placeholders, not the real shape.
+    See :func:`_build_batchnorm2d_dynamic`."""
     fast_reduce: bool = False
     """Default-off lever, training-only: replace the flat ``block_size``-wide
     LDS Welford tree (:func:`welford_block_reduce_stable`, 9 barriers / 3 LDS
@@ -214,16 +219,20 @@ class BatchNorm2DSpec:
 def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one BatchNorm2D config on ``arch``.
 
-    Two distinct divisibility facts matter here, unlike the single-row
+    One divisibility fact still matters here, unlike the single-row
     ``layernorm2d``/``rmsnorm2d`` family:
 
-    * ``H*W`` (one sample's per-channel pixel count -- the length of ONE
-      ``sweep_row_chunks`` call) must be divisible by ``block_size * vec``,
-      since that is the sweep ``sweep_row_chunks`` itself requires.
     * ``elems_per_thread = (N*H*W) // block_size`` (the AGGREGATE per-thread
       count across all ``N`` sweeps) is what the VGPR cache-budget cap
       (:data:`rocke.helpers.reduction.REGISTER_TILE_MAX_ELEMS_PER_THREAD`)
       bounds -- past it the kernel streams two-pass instead of caching.
+
+    ``H*W`` (one sample's per-channel pixel count) need NOT be divisible by
+    ``block_size * vec`` (or, for ``n_groups > 1``, by ``hw_threads * vec``):
+    a masked scalar tail (``build_batchnorm2d``'s ``tail_chunks`` /
+    ``tail_chunks_ng`` blocks) covers the remainder, which is what makes
+    common CNN feature-map shapes (56x56, 24x24, 14x14, ...) admissible at
+    all despite not being power-of-two-friendly.
 
     Training mode additionally needs the three f32 Welford LDS buffers;
     inference mode does no reduction at all, so it skips that budget check
@@ -239,8 +248,25 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
         return False, "n, c, h, w must all be positive"
 
+    # Every address this kernel computes (row/flat index math) is i32. Past
+    # 2^31-1 total elements the index wraps and the kernel reads/writes the
+    # wrong rows; refuse the shape here rather than silently corrupting data.
+    # In dynamic mode n/h/w are compile-time capacity placeholders, not the
+    # real shape (see the channels_per_block note below), so this static
+    # bound does not apply -- the dispatcher is responsible for never
+    # admitting a dynamic candidate against a runtime shape that overflows
+    # i32 addressing either.
+    if not spec.dynamic and spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
+        return False, (
+            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
+            "i32 addressing would wrap"
+        )
+
     if spec.save_mean_invstd and not spec.training:
-        return False, "save_mean_invstd requires training=True (inference has no batch mean/var to save)"
+        return (
+            False,
+            "save_mean_invstd requires training=True (inference has no batch mean/var to save)",
+        )
 
     if spec.channels_per_block <= 0:
         return False, "channels_per_block must be positive"
@@ -274,9 +300,17 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
 
     if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
         return False, f"wave_size {spec.wave_size} must be a positive power of two"
+    if spec.wave_size != target.wave_size:
+        return False, (
+            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
+            f"size {target.wave_size}"
+        )
 
     if spec.fast_reduce and not spec.training:
-        return False, "fast_reduce requires training=True (inference has no reduction to speed up)"
+        return (
+            False,
+            "fast_reduce requires training=True (inference has no reduction to speed up)",
+        )
     if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
         return False, (
             f"fast_reduce requires block_size {spec.block_size} divisible by "
@@ -338,6 +372,66 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             )
 
     return True, ""
+
+
+def _safe_mean_p(b: IRBuilder, sum_p, count_val) -> object:
+    """NaN-safe per-thread mean: divide by ``max(count_val, 1)`` instead of
+    ``count_val`` directly, so a thread whose real count is 0 (every tail
+    lane masked out) gets a harmless ``mean_p = sum_p/1 = 0`` instead of a
+    literal ``0/0 = NaN`` that would poison the block merge below even at
+    weight 0 (its delta term is ``NaN * 0 = NaN``, not 0)."""
+    count_safe = b.fmax(count_val, b.const_f32(1.0))
+    return b.fdiv(sum_p, count_safe)
+
+
+def _update_running_stats(
+    b: IRBuilder,
+    tid,
+    RunningMean,
+    RunningVar,
+    channel,
+    momentumv,
+    mean,
+    var,
+    channel_count,
+    *,
+    save_mean_invstd: bool,
+    Mean=None,
+    InvStd=None,
+    eps=None,
+    dtype: str = "f16",
+) -> None:
+    """Apply one channel's RunningMean/RunningVar EMA update (guarded to lane
+    0 of the CTA), plus the optional Mean/InvStd save.
+
+    ``channel_count`` MUST be the true number of elements this channel's
+    batch statistics were computed over (``N*H*W`` static, or the runtime
+    ``N*H*W`` in the dynamic build) -- never a per-thread reduction count --
+    since the unbiased (Bessel-corrected) RunningVar update divides by
+    ``channel_count - 1``, matching PyTorch/MIOpen training semantics. ``var``
+    itself stays the biased Welford variance used for normalization (the
+    caller's own ``inv_std`` computation is unaffected).
+    """
+    with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
+        old_mean = b.global_load_f32(RunningMean, channel)
+        old_var = b.global_load_f32(RunningVar, channel)
+        one_minus_mom = b.fsub(b.const_f32(1.0), momentumv)
+        new_running_mean = b.fadd(
+            b.fmul(one_minus_mom, old_mean), b.fmul(momentumv, mean)
+        )
+        count_minus_1 = b.fmax(
+            b.fsub(channel_count, b.const_f32(1.0)), b.const_f32(1.0)
+        )
+        var_unbiased = b.fmul(var, b.fdiv(channel_count, count_minus_1))
+        new_running_var = b.fadd(
+            b.fmul(one_minus_mom, old_var), b.fmul(momentumv, var_unbiased)
+        )
+        b.global_store(RunningMean, channel, new_running_mean)
+        b.global_store(RunningVar, channel, new_running_var)
+        if save_mean_invstd:
+            inv_std_save = b.rsqrt(b.fadd(var, eps))
+            store_scalar_from_f32(b, Mean, channel, mean, dtype=dtype)
+            store_scalar_from_f32(b, InvStd, channel, inv_std_save, dtype=dtype)
 
 
 def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
@@ -433,9 +527,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
     if spec.training:
         lds_mean = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_mean").base
         lds_m2 = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_m2").base
-        lds_count = make_lds_view(
-            b, dtype=F32, shape=(BS,), name_hint="lds_count"
-        ).base
+        lds_count = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_count").base
 
     CPB = spec.channels_per_block
     NG = spec.n_groups
@@ -470,14 +562,32 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
             # sum-of-squares over all N*H*W elements this channel owns --
             # exactly what welford_block_reduce_stable below expects, with
             # count = spec.elems_per_thread (N*H*W/block_size).
+            # Shift every accumulated value by one representative sample of
+            # this channel (x0) before summing/squaring: M2 computed as
+            # ``sumsq - mean*sum`` cancels catastrophically when the raw
+            # data sits far from zero (e.g. mean~1000, sd~0.5), since both
+            # terms are then huge and nearly equal. Centering first keeps
+            # the accumulated values near zero, where that same formula is
+            # accurate; shifting does not change M2/variance (only the mean
+            # of the shifted data), so ``x0`` is added back to the Welford
+            # result's mean once, right after the block reduce below.
+            x0 = (
+                load_scalar_as_f32(
+                    b, X, b.mul(channel, b.const_i32(HW)), dtype=spec.dtype
+                )
+                if spec.training
+                else None
+            )
+
             sum_p = b.const_f32(0.0)
             sumsq_p = b.const_f32(0.0)
             tail_count_p = b.const_f32(0.0) if tail_chunks else None
 
             def pass1_body(_n_off, x_scalars):
                 nonlocal sum_p, sumsq_p
-                sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                x_shifted = [b.fsub(xi, x0) for xi in x_scalars]
+                sq_scalars = [b.fmul(xi, xi) for xi in x_shifted]
+                sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, x_shifted))
                 sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
 
             row_values: List = []
@@ -514,14 +624,13 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     # mask is applied to its *value*, so an out-of-range lane
                     # still issues an in-bounds load, just a discarded one.
                     for tc in range(tail_chunks):
-                        idx_col = b.add(
-                            b.const_i32(main_elems_per_row + tc * BS), tid
-                        )
+                        idx_col = b.add(b.const_i32(main_elems_per_row + tc * BS), tid)
                         valid = b.cmp_lt(idx_col, b.const_i32(HW))
                         idx_safe = b.smin(idx_col, b.const_i32(HW - 1))
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_shifted_raw = b.fsub(x_raw, x0)
+                        x_masked = b.select(valid, x_shifted_raw, b.const_f32(0.0))
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -532,19 +641,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     count_val = b.fadd(
                         b.const_f32(float(N * ept_row_main)), tail_count_p
                     )
-                    # A thread whose tail lanes are all masked out (possible
-                    # when HW < BS) gets a real count_val of 0 -- sum_p is
-                    # correctly 0 for it too, but sum_p/count_val would be a
-                    # literal 0/0 = NaN that poisons the block merge below
-                    # even at weight 0 (its delta term is NaN * 0 = NaN, not
-                    # 0). Dividing by max(count_val, 1) instead keeps every
-                    # real (count>=1) thread's mean_p untouched and gives a
-                    # 0-count thread a harmless, finite mean_p=0/1=0 -- the
-                    # merge still uses the REAL (possibly-zero) count_val as
-                    # that thread's weight, so it contributes nothing either
-                    # way.
-                    count_safe = b.fmax(count_val, b.const_f32(1.0))
-                    mean_p = b.fdiv(sum_p, count_safe)
+                    mean_p = _safe_mean_p(b, sum_p, count_val)
                 else:
                     # Byte-identical to the pre-tail-support emission: two
                     # independent ``b.const_f32(count_p)`` calls (one folded
@@ -585,32 +682,33 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         block_size=BS,
                     )
 
-                with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-                    old_mean = b.global_load_f32(RunningMean, channel)
-                    old_var = b.global_load_f32(RunningVar, channel)
-                    one_minus_mom = b.fsub(b.const_f32(1.0), momentum)
-                    new_running_mean = b.fadd(
-                        b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
-                    )
-                    # RunningVar tracks the unbiased (Bessel-corrected)
-                    # variance, matching PyTorch/MIOpen training semantics;
-                    # `var` itself stays the biased Welford variance used
-                    # for normalization (inv_std below).
-                    count_minus_1 = b.fmax(
-                        b.fsub(welford_count, b.const_f32(1.0)), b.const_f32(1.0)
-                    )
-                    var_unbiased = b.fmul(var, b.fdiv(welford_count, count_minus_1))
-                    new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
-                    )
-                    b.global_store(RunningMean, channel, new_running_mean)
-                    b.global_store(RunningVar, channel, new_running_var)
-                    if spec.save_mean_invstd:
-                        inv_std_save = b.rsqrt(b.fadd(var, eps))
-                        store_scalar_from_f32(b, Mean, channel, mean, dtype=spec.dtype)
-                        store_scalar_from_f32(
-                            b, InvStd, channel, inv_std_save, dtype=spec.dtype
-                        )
+                # Undo the x0 shift: the Welford reduction above ran on
+                # shifted data, so its mean is the shifted mean -- add x0
+                # back once, here, before mean is used for the running-stat
+                # update and pass 2's normalize (var is shift-invariant).
+                mean = b.fadd(mean, x0)
+
+                # channel_count is the TRUE element count this channel's
+                # batch statistics were computed over (N*H*W) -- NOT
+                # welford_count, which is a per-thread reduction count (see
+                # _update_running_stats).
+                channel_count = b.const_f32(float(N * HW))
+                _update_running_stats(
+                    b,
+                    tid,
+                    RunningMean,
+                    RunningVar,
+                    channel,
+                    momentum,
+                    mean,
+                    var,
+                    channel_count,
+                    save_mean_invstd=spec.save_mean_invstd,
+                    Mean=Mean if spec.save_mean_invstd else None,
+                    InvStd=InvStd if spec.save_mean_invstd else None,
+                    eps=eps,
+                    dtype=spec.dtype,
+                )
             else:
                 # Inference: no reduction, no LDS, no sync -- just read the
                 # running stats this channel was given.
@@ -735,14 +833,25 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         )
                     )
 
+                # See NG==1's matching comment above build_batchnorm2d's
+                # pass1_body: shift every accumulated value by one
+                # representative sample of this channel (x0) so the
+                # ``sumsq - mean*sum`` M2 formula doesn't cancel
+                # catastrophically on large-offset data; added back once,
+                # right after the block reduce below.
+                x0 = load_scalar_as_f32(
+                    b, X, b.mul(channel, b.const_i32(HW)), dtype=spec.dtype
+                )
+
                 sum_p = b.const_f32(0.0)
                 sumsq_p = b.const_f32(0.0)
                 tail_count_p = b.const_f32(0.0) if tail_chunks_ng else None
 
                 def pass1_body_ng(_n_off, x_scalars):
                     nonlocal sum_p, sumsq_p
-                    sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                    x_shifted = [b.fsub(xi, x0) for xi in x_scalars]
+                    sq_scalars = [b.fmul(xi, xi) for xi in x_shifted]
+                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, x_shifted))
                     sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
 
                 for row_n, x_tile_n in zip(og_rows, og_x_tiles):
@@ -770,7 +879,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.const_i32(HW - 1))
                         flat = b.add(b.mul(row_n, b.const_i32(HW)), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_shifted_raw = b.fsub(x_raw, x0)
+                        x_masked = b.select(valid, x_shifted_raw, b.const_f32(0.0))
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -780,21 +890,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     count_val = b.fadd(
                         b.const_f32(float((N // NG) * ept_row_ng)), tail_count_p
                     )
-                    # A thread whose tid_within_row falls entirely outside
-                    # every og's valid HW range (possible when hw_threads
-                    # alone exceeds HW, e.g. 7x7=49 < hw_threads=64) gets a
-                    # real count_val of 0 -- sum_p is correctly 0 for it too
-                    # (every tail contribution was masked to 0), but
-                    # sum_p/count_val would be a literal 0/0 = NaN, and NaN
-                    # poisons the block merge below even at weight 0 (its
-                    # delta term is NaN * 0 = NaN, not 0). Dividing by
-                    # max(count_val, 1) instead keeps every real (count>=1)
-                    # thread's mean_p untouched and gives a 0-count thread a
-                    # harmless, finite mean_p=0/1=0 -- the merge still uses
-                    # the REAL (possibly-zero) count_val as that thread's
-                    # weight, so it contributes nothing either way.
-                    count_safe = b.fmax(count_val, b.const_f32(1.0))
-                    mean_p = b.fdiv(sum_p, count_safe)
+                    mean_p = _safe_mean_p(b, sum_p, count_val)
                     m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
                 else:
                     # No-tail formula: byte-identical to the original
@@ -837,32 +933,33 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                         block_size=BS,
                     )
 
-                with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-                    old_mean = b.global_load_f32(RunningMean, channel)
-                    old_var = b.global_load_f32(RunningVar, channel)
-                    one_minus_mom = b.fsub(b.const_f32(1.0), momentum)
-                    new_running_mean = b.fadd(
-                        b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
-                    )
-                    # RunningVar tracks the unbiased (Bessel-corrected)
-                    # variance, matching PyTorch/MIOpen training semantics;
-                    # `var` itself stays the biased Welford variance used
-                    # for normalization (inv_std below).
-                    count_minus_1 = b.fmax(
-                        b.fsub(count_val, b.const_f32(1.0)), b.const_f32(1.0)
-                    )
-                    var_unbiased = b.fmul(var, b.fdiv(count_val, count_minus_1))
-                    new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
-                    )
-                    b.global_store(RunningMean, channel, new_running_mean)
-                    b.global_store(RunningVar, channel, new_running_var)
-                    if spec.save_mean_invstd:
-                        inv_std_save = b.rsqrt(b.fadd(var, eps))
-                        store_scalar_from_f32(b, Mean, channel, mean, dtype=spec.dtype)
-                        store_scalar_from_f32(
-                            b, InvStd, channel, inv_std_save, dtype=spec.dtype
-                        )
+                # Undo the x0 shift (see the matching comment above
+                # pass1_body_ng): add it back to the shifted Welford mean
+                # before it's used for the running-stat update and pass 2's
+                # normalize. ``channel_count`` is the TRUE element count
+                # this channel's batch statistics were computed over
+                # (N*H*W, the same total NG==1 uses -- splitting N across
+                # NG sub-groups doesn't change how many elements one
+                # channel owns) -- NOT count_val, which is a per-thread
+                # reduction count.
+                mean = b.fadd(mean, x0)
+                channel_count = b.const_f32(float(N * HW))
+                _update_running_stats(
+                    b,
+                    tid,
+                    RunningMean,
+                    RunningVar,
+                    channel,
+                    momentum,
+                    mean,
+                    var,
+                    channel_count,
+                    save_mean_invstd=spec.save_mean_invstd,
+                    Mean=Mean if spec.save_mean_invstd else None,
+                    InvStd=InvStd if spec.save_mean_invstd else None,
+                    eps=eps,
+                    dtype=spec.dtype,
+                )
 
                 inv_std = b.rsqrt(b.fadd(var, eps))
                 gamma_v = load_scalar_as_f32(b, Gamma, channel, dtype=spec.dtype)
@@ -1062,9 +1159,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     if spec.training:
         lds_mean = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_mean").base
         lds_m2 = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_m2").base
-        lds_count = make_lds_view(
-            b, dtype=F32, shape=(BS,), name_hint="lds_count"
-        ).base
+        lds_count = make_lds_view(b, dtype=F32, shape=(BS,), name_hint="lds_count").base
 
     # CPB channels, one fully resolved at a time, same shape as
     # build_batchnorm2d's own CPB loop (including the "every lane done
@@ -1081,11 +1176,20 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
 
         if NG == 1:
             if spec.training:
+                # See build_batchnorm2d's matching comment: shift every
+                # accumulated value by one representative sample of this
+                # channel (x0, loaded at runtime here) before summing/
+                # squaring, so the ``sumsq - mean*sum`` M2 formula doesn't
+                # cancel catastrophically on large-offset data; added back
+                # once, right after the block reduce below.
+                x0 = load_scalar_as_f32(b, X, b.mul(channel, HW), dtype=spec.dtype)
+
                 # --- Pass 1: runtime N-loop of runtime-trip-count row sweeps -
                 def pass1_body(_n_off, x_scalars, iter_vars):
                     sum_p, sumsq_p = iter_vars
-                    sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                    x_shifted = [b.fsub(xi, x0) for xi in x_scalars]
+                    sq_scalars = [b.fmul(xi, xi) for xi in x_shifted]
+                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, x_shifted))
                     sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
                     return [sum_p, sumsq_p]
 
@@ -1112,7 +1216,8 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
                         flat = b.add(b.mul(row_n, HW), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_shifted_raw = b.fsub(x_raw, x0)
+                        x_masked = b.select(valid, x_shifted_raw, b.const_f32(0.0))
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1153,8 +1258,7 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 # 0-count thread a harmless, finite mean_p=0/1=0 -- the merge
                 # still uses the REAL (possibly-zero) count_val as that
                 # thread's weight, so it contributes nothing either way.
-                count_safe = b.fmax(count_val, b.const_f32(1.0))
-                mean_p = b.fdiv(sum_p, count_safe)
+                mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
                 if spec.fast_reduce:
@@ -1172,35 +1276,39 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     )
                 else:
                     mean, var = welford_block_reduce_stable(
-                        b, mean_p, m2_p, count_val, lds_mean, lds_m2, lds_count, tid, block_size=BS
+                        b,
+                        mean_p,
+                        m2_p,
+                        count_val,
+                        lds_mean,
+                        lds_m2,
+                        lds_count,
+                        tid,
+                        block_size=BS,
                     )
 
-                with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-                    old_mean = b.global_load_f32(RunningMean, channel)
-                    old_var = b.global_load_f32(RunningVar, channel)
-                    one_minus_mom = b.fsub(b.const_f32(1.0), momentum)
-                    new_running_mean = b.fadd(
-                        b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
-                    )
-                    # RunningVar tracks the unbiased (Bessel-corrected)
-                    # variance, matching PyTorch/MIOpen training semantics;
-                    # `var` itself stays the biased Welford variance used
-                    # for normalization (inv_std below).
-                    count_minus_1 = b.fmax(
-                        b.fsub(count_val, b.const_f32(1.0)), b.const_f32(1.0)
-                    )
-                    var_unbiased = b.fmul(var, b.fdiv(count_val, count_minus_1))
-                    new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
-                    )
-                    b.global_store(RunningMean, channel, new_running_mean)
-                    b.global_store(RunningVar, channel, new_running_var)
-                    if spec.save_mean_invstd:
-                        inv_std_save = b.rsqrt(b.fadd(var, eps))
-                        store_scalar_from_f32(b, Mean, channel, mean, dtype=spec.dtype)
-                        store_scalar_from_f32(
-                            b, InvStd, channel, inv_std_save, dtype=spec.dtype
-                        )
+                # Undo the x0 shift (see this branch's pass1_body comment);
+                # channel_count is the TRUE runtime element count this
+                # channel's batch statistics were computed over (p_n*H*W)
+                # -- NOT count_val, which is a per-thread reduction count.
+                mean = b.fadd(mean, x0)
+                channel_count = b.sitofp_f32(b.mul(p_n, HW))
+                _update_running_stats(
+                    b,
+                    tid,
+                    RunningMean,
+                    RunningVar,
+                    channel,
+                    momentum,
+                    mean,
+                    var,
+                    channel_count,
+                    save_mean_invstd=spec.save_mean_invstd,
+                    Mean=Mean if spec.save_mean_invstd else None,
+                    InvStd=InvStd if spec.save_mean_invstd else None,
+                    eps=eps,
+                    dtype=spec.dtype,
+                )
             else:
                 mean = b.global_load_f32(RunningMean, channel)
                 var = b.global_load_f32(RunningVar, channel)
@@ -1267,11 +1375,16 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
             n_outer_trip = b.div(p_n, b.const_i32(NG))
 
             if spec.training:
+                # See the NG==1 branch's matching comment: shift every
+                # accumulated value by one representative sample of this
+                # channel (x0, loaded at runtime) before summing/squaring.
+                x0 = load_scalar_as_f32(b, X, b.mul(channel, HW), dtype=spec.dtype)
 
                 def pass1_body_ng(_n_off, x_scalars, iter_vars):
                     sum_p, sumsq_p = iter_vars
-                    sq_scalars = [b.fmul(xi, xi) for xi in x_scalars]
-                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, list(x_scalars)))
+                    x_shifted = [b.fsub(xi, x0) for xi in x_scalars]
+                    sq_scalars = [b.fmul(xi, xi) for xi in x_shifted]
+                    sum_p = b.fadd(sum_p, tree_reduce(b, b.fadd, x_shifted))
                     sumsq_p = b.fadd(sumsq_p, tree_reduce(b, b.fadd, sq_scalars))
                     return [sum_p, sumsq_p]
 
@@ -1302,7 +1415,8 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                         idx_safe = b.smin(idx_col, b.sub(HW, b.const_i32(1)))
                         flat = b.add(b.mul(row_n, HW), idx_safe)
                         x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                        x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                        x_shifted_raw = b.fsub(x_raw, x0)
+                        x_masked = b.select(valid, x_shifted_raw, b.const_f32(0.0))
                         valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                         sum_p = b.fadd(sum_p, x_masked)
                         sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1336,9 +1450,8 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     n_outer_trip, b.mul(trip_count_ng, b.const_i32(VEC))
                 )
                 count_val = b.fadd(b.sitofp_f32(main_per_thread_total_ng), tail_count_p)
-                count_safe = b.fmax(count_val, b.const_f32(1.0))
 
-                mean_p = b.fdiv(sum_p, count_safe)
+                mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
                 if spec.fast_reduce:
@@ -1356,35 +1469,40 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     )
                 else:
                     mean, var = welford_block_reduce_stable(
-                        b, mean_p, m2_p, count_val, lds_mean, lds_m2, lds_count, tid, block_size=BS
+                        b,
+                        mean_p,
+                        m2_p,
+                        count_val,
+                        lds_mean,
+                        lds_m2,
+                        lds_count,
+                        tid,
+                        block_size=BS,
                     )
 
-                with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-                    old_mean = b.global_load_f32(RunningMean, channel)
-                    old_var = b.global_load_f32(RunningVar, channel)
-                    one_minus_mom = b.fsub(b.const_f32(1.0), momentum)
-                    new_running_mean = b.fadd(
-                        b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
-                    )
-                    # RunningVar tracks the unbiased (Bessel-corrected)
-                    # variance, matching PyTorch/MIOpen training semantics;
-                    # `var` itself stays the biased Welford variance used
-                    # for normalization (inv_std below).
-                    count_minus_1 = b.fmax(
-                        b.fsub(count_val, b.const_f32(1.0)), b.const_f32(1.0)
-                    )
-                    var_unbiased = b.fmul(var, b.fdiv(count_val, count_minus_1))
-                    new_running_var = b.fadd(
-                        b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
-                    )
-                    b.global_store(RunningMean, channel, new_running_mean)
-                    b.global_store(RunningVar, channel, new_running_var)
-                    if spec.save_mean_invstd:
-                        inv_std_save = b.rsqrt(b.fadd(var, eps))
-                        store_scalar_from_f32(b, Mean, channel, mean, dtype=spec.dtype)
-                        store_scalar_from_f32(
-                            b, InvStd, channel, inv_std_save, dtype=spec.dtype
-                        )
+                # Undo the x0 shift; channel_count is the TRUE runtime
+                # element count this channel's batch statistics were
+                # computed over (p_n*H*W, the same total the NG==1 dynamic
+                # branch uses) -- NOT count_val, which is a per-thread
+                # reduction count.
+                mean = b.fadd(mean, x0)
+                channel_count = b.sitofp_f32(b.mul(p_n, HW))
+                _update_running_stats(
+                    b,
+                    tid,
+                    RunningMean,
+                    RunningVar,
+                    channel,
+                    momentum,
+                    mean,
+                    var,
+                    channel_count,
+                    save_mean_invstd=spec.save_mean_invstd,
+                    Mean=Mean if spec.save_mean_invstd else None,
+                    InvStd=InvStd if spec.save_mean_invstd else None,
+                    eps=eps,
+                    dtype=spec.dtype,
+                )
             else:
                 mean = b.global_load_f32(RunningMean, channel)
                 var = b.global_load_f32(RunningVar, channel)
@@ -1394,7 +1512,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
             beta_v = load_scalar_as_f32(b, Beta, channel, dtype=spec.dtype)
             scale = b.fmul(inv_std, gamma_v)
 
-            def pass2_body_ng(n_off, x_tile_n, _mean=mean, _scale=scale, _beta_v=beta_v):
+            def pass2_body_ng(
+                n_off, x_tile_n, _mean=mean, _scale=scale, _beta_v=beta_v
+            ):
                 x_scalars = x_tile_n.load_vec_as_f32(b, b.const_i32(0), n_off, n=VEC)
                 return [
                     b.fadd(b.fmul(b.fsub(x_scalars[i], _mean), _scale), _beta_v)
@@ -1423,7 +1543,9 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     vec=VEC,
                     main_elems_per_row=main_elems2_ng,
                     trip_count=trip_count2_ng,
-                    body=lambda n_off, _x_tile_n=x_tile_n: pass2_body_ng(n_off, _x_tile_n),
+                    body=lambda n_off, _x_tile_n=x_tile_n: pass2_body_ng(
+                        n_off, _x_tile_n
+                    ),
                     iv_name="hw1_ng",
                 )
                 for tc in range(VEC):
@@ -1590,6 +1712,13 @@ def is_valid_split_spec(
 
     if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
         return False, "n, c, h, w must all be positive"
+    # Same i32-addressing bound as BatchNorm2DSpec.is_valid_spec (see its
+    # matching comment).
+    if spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
+        return False, (
+            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
+            "i32 addressing would wrap"
+        )
     if spec.split_hw <= 1:
         return False, "split_hw must be > 1 (use the single-kernel path otherwise)"
     if spec.channels_per_block <= 0:
@@ -1603,6 +1732,13 @@ def is_valid_split_spec(
         return False, (
             f"split_hw {spec.split_hw} > block_size {spec.block_size}: the "
             "combine kernel gives each thread at most one workspace slot"
+        )
+    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
+        return False, f"wave_size {spec.wave_size} must be a positive power of two"
+    if spec.wave_size != target.wave_size:
+        return False, (
+            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
+            f"size {target.wave_size}"
         )
     if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
         return False, (
@@ -1715,6 +1851,15 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
             if cb > 0:
                 b.sync()
 
+        # Shift every accumulated value by one representative sample of this
+        # channel (x0) before summing/squaring -- same catastrophic-
+        # cancellation fix as build_batchnorm2d's pass 1 (see its matching
+        # comment); x0 is independent of split_id, so every split for a
+        # channel shifts by the same value and the per-split means this
+        # kernel writes to the workspace are directly comparable (added
+        # back below, before the store).
+        x0 = load_scalar_as_f32(b, X, b.mul(channel, c_hw), dtype=spec.dtype)
+
         sum_p = b.const_f32(0.0)
         sumsq_p = b.const_f32(0.0)
         count_p = b.const_f32(0.0)
@@ -1735,7 +1880,8 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
                     idx_safe = b.smin(idx_local, b.const_i32(HW - 1))
                     flat = b.add(row_base, idx_safe)
                     x_raw = load_scalar_as_f32(b, X, flat, dtype=spec.dtype)
-                    x_masked = b.select(valid, x_raw, b.const_f32(0.0))
+                    x_shifted_raw = b.fsub(x_raw, x0)
+                    x_masked = b.select(valid, x_shifted_raw, b.const_f32(0.0))
                     valid_f = b.select(valid, b.const_f32(1.0), b.const_f32(0.0))
                     sum_p = b.fadd(sum_p, x_masked)
                     sumsq_p = b.fadd(sumsq_p, b.fmul(x_masked, x_masked))
@@ -1786,8 +1932,11 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
             # M2_total/count_total), not M2 itself -- re-derive
             # M2_total = var * total_count so the combine kernel's merge
             # input matches build_batchnorm2d's pass-1 shape exactly,
-            # (mean, M2, count), not (mean, variance, count).
+            # (mean, M2, count), not (mean, variance, count). var is
+            # shift-invariant so it needs no correction; mean does, since
+            # the reduction above ran on x0-shifted data.
             m2_out = b.fmul(var, total_count)
+            mean = b.fadd(mean, x0)
             b.global_store(Workspace, slot, mean)
             b.global_store(Workspace, b.add(slot, b.const_i32(1)), m2_out)
             b.global_store(Workspace, b.add(slot, b.const_i32(2)), total_count)
@@ -1917,29 +2066,23 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
                 block_size=BS,
             )
 
-        with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-            old_mean = b.global_load_f32(RunningMean, channel)
-            old_var = b.global_load_f32(RunningVar, channel)
-            one_minus_mom = b.fsub(b.const_f32(1.0), momentum)
-            new_running_mean = b.fadd(
-                b.fmul(one_minus_mom, old_mean), b.fmul(momentum, mean)
-            )
-            # RunningVar tracks the unbiased (Bessel-corrected) variance,
-            # matching PyTorch/MIOpen training semantics; `var` itself stays
-            # the biased Welford variance used for normalization (inv_std
-            # below). The merged element count for this channel is the full
-            # compile-time-known N*HW (the split-kernel merge only returns
-            # (mean, var), not the merged count).
-            full_count = b.const_f32(float(N * HW))
-            count_minus_1 = b.fmax(
-                b.fsub(full_count, b.const_f32(1.0)), b.const_f32(1.0)
-            )
-            var_unbiased = b.fmul(var, b.fdiv(full_count, count_minus_1))
-            new_running_var = b.fadd(
-                b.fmul(one_minus_mom, old_var), b.fmul(momentum, var_unbiased)
-            )
-            b.global_store(RunningMean, channel, new_running_mean)
-            b.global_store(RunningVar, channel, new_running_var)
+        # The merged element count for this channel is the full
+        # compile-time-known N*HW (the split-kernel merge only returns
+        # (mean, var), not the merged count); this kernel does not support
+        # save_mean_invstd (see this function's docstring).
+        full_count = b.const_f32(float(N * HW))
+        _update_running_stats(
+            b,
+            tid,
+            RunningMean,
+            RunningVar,
+            channel,
+            momentum,
+            mean,
+            var,
+            full_count,
+            save_mean_invstd=False,
+        )
 
         inv_std = b.rsqrt(b.fadd(var, eps))
         gamma_v = load_scalar_as_f32(b, Gamma, channel, dtype=spec.dtype)

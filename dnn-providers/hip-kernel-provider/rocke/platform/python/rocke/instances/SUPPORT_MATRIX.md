@@ -272,7 +272,7 @@ parity runs on the matching device and is not implied by the ✅ here.
   lane-mask-32 shuffle that is invalid on wave32 hardware and silently
   corrupts the result.
 - **`batchnorm2d`** is a new family (own dispatch family, NCHW layout, one CTA
-  per channel — see `platform/dsl_docs/instances/batchnorm2d.md`). Its Python/C++
+  per channel — see `platform/dsl_docs/instances/small_ops.md`). Its Python/C++
   byte-identity parity (`batchnorm2d_emit.py`/`.c`) is GREEN at all 4 LLVM
   flavors, its dispatch tests pass, and its GPU-numeric differential cases
   (`differential/numeric.py::BATCHNORM_CONFIGS`, both training and inference,
@@ -287,8 +287,8 @@ parity runs on the matching device and is not implied by the ✅ here.
     across channels within one CTA). Measured on gfx950 against the two
     known-weak shapes (`n16c256h16w16`, `n16c256h32w32`, both train/infer):
     **every `channels_per_block>1` value measured slower than `=1`**,
-    monotonically so (e.g. `cpb=32` ran ~12x slower, `cpb=2` ~1.3-1.7x
-    slower) — shrinking the grid does not help here, so the dispatcher never
+    monotonically so (larger `channels_per_block` measured slower than
+    smaller) — shrinking the grid does not help here, so the dispatcher never
     auto-selects it (lowest priority, reachable only by pinning `spec_id`).
     The weak shapes' actual bottleneck is still open; this lever is real,
     correct infrastructure that did not pan out for the cases it targeted.

@@ -106,10 +106,20 @@ class LayerNorm2DSpec:
         return self.n_per_block // self.block_size
 
     def kernel_name(self) -> str:
+        # ``dynamic=True`` compiles one binary that serves any runtime row
+        # width up to ``n_per_block``'s capacity (see the class docstring),
+        # so unlike the static path's exact row width, that capacity is not
+        # part of what the binary IS -- two builds that differ only in a
+        # capacity neither changes the body nor is ever read back out of the
+        # name would otherwise collide under many different names for the
+        # same compiled kernel (or worse, dedup logic keyed on the name
+        # would treat them as different kernels they are not). Leave the
+        # shape token out for dynamic builds; ``dyn`` in the flags already
+        # marks the kernel as capacity-based.
         return kernel_name_join(
             self.name,
             self.dtype,
-            f"N{self.n_per_block}",
+            *(() if self.dynamic else (f"N{self.n_per_block}",)),
             f"b{self.block_size}",
             f"v{self.vec}",
             flags={"smv": self.save_mean_invstd, "dyn": self.dynamic},
@@ -148,7 +158,13 @@ def is_valid_spec(spec: LayerNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
         # it carries no VGPR cap, and ``n_per_block`` is a capacity, not
         # the real row width, so its exact-divisibility check doesn't
         # apply: the actual runtime ``cols`` is masked-tail-safe for any
-        # value, not just one that divides ``block_size*vec``.
+        # value, not just one that divides ``block_size*vec``. It must
+        # still be positive, though -- it is not divisibility-checked below
+        # (unlike the non-dynamic branch's ``validate_io(n_per_block=...)``
+        # call), so a nonsensical capacity like a negative value would
+        # otherwise sail through unrejected.
+        if spec.n_per_block <= 0:
+            return False, "n_per_block must be positive"
         ok, why = validate_io(
             IOSpecRule(dtype=spec.dtype, block_size=spec.block_size, vec=spec.vec)
         )

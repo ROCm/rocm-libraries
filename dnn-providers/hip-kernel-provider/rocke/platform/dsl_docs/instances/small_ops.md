@@ -459,11 +459,17 @@ Beta are per-channel scalars (constant for the whole CTA in both modes), so
 they're loaded once per kernel invocation rather than once per swept chunk
 (contrast LayerNorm2D's per-column Gamma/Beta, which vary along the row).
 
-No new reduction or sweep helper was needed: there is no cross-CTA reduction
-primitive in this codebase (every existing block reduction is intra-CTA), so
-"one CTA owns all of a channel's data" sidesteps ever needing one — the
-per-sample sweep is just the existing row-sweep helper, called once per `n`
-into shared accumulators.
+No new reduction or sweep helper was needed for this single-kernel path: at
+the time it was designed, there was no cross-CTA reduction primitive in this
+codebase (every existing block reduction was intra-CTA), so "one CTA owns
+all of a channel's data" sidestepped ever needing one — the per-sample sweep
+is just the existing row-sweep helper, called once per `n` into shared
+accumulators. A genuine cross-CTA reduction now exists as a separate,
+opt-in, standalone two-kernel path (`BatchNorm2DSplitSpec` /
+`build_batchnorm2d_reduce_partial` / `build_batchnorm2d_combine_apply`, see
+below) for shapes where the single-kernel grid leaves too much of the device
+idle; it is not wired into the default dispatcher and callers that want it
+build and launch both kernels directly.
 
 **`channels_per_block` (default-off grid lever).** `BatchNorm2DSpec.channels_per_block`
 (default `1`, byte-identical emission when `1`) groups `channels_per_block`
@@ -529,7 +535,7 @@ default/auto-selected priority, `>1` reachable by pinning `spec_id`, e.g.
 `batchnorm_b256_v4_ng4`). Byte-identity- and GPU-numeric-verified. Staged
 GPU measurement on gfx950 found no win on the shape it was built to target
 (`n16c256h16w16`, inference) — every candidate lands at the measurement
-floor — but a real ~1.27x win once `N` is large enough to give each thread
+floor — but a real, measurable win once `N` is large enough to give each thread
 sub-group multiple outer-loop iterations to amortize over (`n64c256h16w16`).
 See `platform/python/rocke/instances/SUPPORT_MATRIX.md` for the full table.
 

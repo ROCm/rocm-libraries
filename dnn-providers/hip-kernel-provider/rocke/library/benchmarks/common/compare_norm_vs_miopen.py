@@ -14,11 +14,12 @@ For each representative case it:
      with ``--timing staged`` (the protocol ``batched_timing``'s docstring
      calls "what a number compared against hipDNN or MIOpen has to be") and
      takes its best (lowest-time) swept candidate.
-  2. Shells out to ``MIOpenDriver {layernorm,bnorm}fp16`` with
-     ``MIOPEN_FIND_MODE=1 MIOPEN_FIND_ENFORCE=4`` set (find-mode, forced
-     database re-search -- *not* ``-S 0``, which would pick a fixed solver
-     and skip find() entirely) and parses MIOpenDriver's own reported GPU
-     kernel time.
+  2. Calls :func:`~benchmarks.common.norm_bench_common.run_miopen_find` --
+     the same MIOpenDriver find-mode invocation (``MIOPEN_FIND_MODE=1
+     MIOPEN_FIND_ENFORCE=4``, i.e. a forced database re-search, not
+     ``-S 0``'s fixed solver) ``norm_shard_worker.py`` uses for every case
+     a parsed MIOpenDriver file describes, so the two never build divergent
+     (and possibly wrong) argvs for the same op.
   3. Prints a comparison table: case, rocke time, MIOpen find-mode time,
      speedup.
 
@@ -43,17 +44,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from benchmarks.common.norm_bench_common import run_miopen_find
+from benchmarks.common.parse_norm_miopen import ParsedCase
+
 _HERE = Path(__file__).resolve().parent
-_MIOPEN_DRIVER = "/opt/rocm-7.1.1/bin/MIOpenDriver"
-_MIOPEN_ENV_EXTRA = {"MIOPEN_FIND_MODE": "1", "MIOPEN_FIND_ENFORCE": "4"}
 
 _ROCKE_BEST_RE = re.compile(r"^Best:\s+\S+\s+\(([0-9.]+)\s*ms\)", re.MULTILINE)
-_MIOPEN_LN_RE = re.compile(
-    r"GPU Kernel Time Forward LayerNorm Elapsed:\s*([0-9.]+)\s*ms"
-)
-_MIOPEN_BN_RE = re.compile(
-    r"GPU Kernel Min Time Forward Batch Normalization Elapsed:\s*([0-9.]+)\s*ms"
-)
 
 
 @dataclass(frozen=True)
@@ -70,15 +66,19 @@ class CaseResult:
         return None
 
 
-def _run(cmd: list[str], *, env_extra: dict[str, str] | None = None, timeout: int = 120) -> str:
-    import os
-
-    env = dict(os.environ)
-    if env_extra:
-        env.update(env_extra)
-    proc = subprocess.run(
-        cmd, env=env, capture_output=True, text=True, timeout=timeout
-    )
+def _run_rocke(case: ParsedCase, *, arch: str, timeout: int = 120) -> str:
+    cmd = [
+        sys.executable,
+        str(case.script(_HERE)),
+        *case.argv(arch=arch),
+        "--timing",
+        "staged",
+        "--warmup",
+        "5",
+        "--iters",
+        "15",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     return proc.stdout + "\n" + proc.stderr
 
 
@@ -87,60 +87,22 @@ def _rocke_best_ms(stdout: str) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
-def run_layernorm_case(rows: int, cols: int, *, dtype: str, arch: str) -> CaseResult:
-    label = f"layernorm rows={rows} cols={cols} {dtype}"
-    rocke_cmd = [
-        sys.executable, str(_HERE / "benchmark_layernorm2d_aot.py"),
-        "--rows", str(rows), "--cols", str(cols), "--kind", "layernorm",
-        "--dtype", dtype, "--arch", arch, "--timing", "staged",
-        "--warmup", "5", "--iters", "15",
-    ]
-    out = _run(rocke_cmd)
+def run_case(case: ParsedCase, *, arch: str, timeout: int = 120) -> CaseResult:
+    dims = case.dims_dict
+    if case.family == "bnorm":
+        label = f"batchnorm n={dims['n']} c={dims['c']} h={dims['h']} w={dims['w']} {case.mode} {case.dtype}"
+    else:
+        label = f"layernorm rows={dims['rows']} cols={dims['cols']} {case.dtype}"
+
+    out = _run_rocke(case, arch=arch, timeout=timeout)
     rocke_ms = _rocke_best_ms(out)
     note = "" if rocke_ms is not None else f"rocke: no Best line ({out[-400:]!r})"
 
-    miopen_cmd = [
-        _MIOPEN_DRIVER, "layernormfp16", "-F", "1",
-        "-X", f"{rows}x{cols}", "-o", "1", "-t", "1", "-w", "1", "-V", "0", "-i", "20",
-    ]
-    mout = _run(miopen_cmd, env_extra=_MIOPEN_ENV_EXTRA)
-    m = _MIOPEN_LN_RE.search(mout)
-    miopen_ms = float(m.group(1)) if m else None
+    miopen_ms = run_miopen_find(case, timeout=timeout)
     if miopen_ms is None:
-        note = (note + "; " if note else "") + f"miopen: no match ({mout[-400:]!r})"
-
-    return CaseResult(label, rocke_ms, miopen_ms, note)
-
-
-def run_batchnorm_case(
-    n: int, c: int, h: int, w: int, *, training: bool, dtype: str, arch: str
-) -> CaseResult:
-    mode = "training" if training else "inference"
-    label = f"batchnorm n={n} c={c} h={h} w={w} {mode} {dtype}"
-    rocke_cmd = [
-        sys.executable, str(_HERE / "benchmark_batchnorm2d_aot.py"),
-        "--n", str(n), "--c", str(c), "--h", str(h), "--w", str(w),
-        "--training" if training else "--inference",
-        "--dtype", dtype, "--arch", arch, "--timing", "staged",
-        "--warmup", "5", "--iters", "15",
-    ]
-    out = _run(rocke_cmd, timeout=180)
-    rocke_ms = _rocke_best_ms(out)
-    note = "" if rocke_ms is not None else f"rocke: no Best line ({out[-400:]!r})"
-
-    forw = "1" if training else "2"
-    save = "1" if training else "0"
-    miopen_cmd = [
-        _MIOPEN_DRIVER, "bnormfp16", "-F", forw,
-        "-n", str(n), "-c", str(c), "-H", str(h), "-W", str(w),
-        "-m", "1", "-r", "1", "-s", save,
-        "-t", "1", "-w", "1", "-V", "0", "-i", "20",
-    ]
-    mout = _run(miopen_cmd, env_extra=_MIOPEN_ENV_EXTRA)
-    m = _MIOPEN_BN_RE.search(mout)
-    miopen_ms = float(m.group(1)) if m else None
-    if miopen_ms is None:
-        note = (note + "; " if note else "") + f"miopen: no match ({mout[-400:]!r})"
+        note = (
+            note + "; " if note else ""
+        ) + "miopen: no MIOpenDriver on PATH or no match"
 
     return CaseResult(label, rocke_ms, miopen_ms, note)
 
@@ -174,23 +136,50 @@ BATCHNORM_CASES = [
 ]
 
 
+def _layernorm_case(rows: int, cols: int, *, dtype: str) -> ParsedCase:
+    dims = tuple(sorted({"rows": rows, "cols": cols}.items()))
+    return ParsedCase(family="lnorm", dims=dims, dtype=dtype, mode="forward")
+
+
+def _batchnorm_case(
+    n: int, c: int, h: int, w: int, *, training: bool, dtype: str
+) -> ParsedCase:
+    dims = tuple(sorted({"n": n, "c": c, "h": h, "w": w}.items()))
+    return ParsedCase(
+        family="bnorm",
+        dims=dims,
+        dtype=dtype,
+        mode="training" if training else "inference",
+    )
+
+
 def main() -> int:
     dtype, arch = "fp16", "gfx950"
     results: list[CaseResult] = []
 
     for rows, cols in LAYERNORM_CASES:
         print(f"running layernorm rows={rows} cols={cols} ...", file=sys.stderr)
-        results.append(run_layernorm_case(rows, cols, dtype=dtype, arch=arch))
+        results.append(
+            run_case(_layernorm_case(rows, cols, dtype=dtype), arch=arch, timeout=120)
+        )
 
     for n, c, h, w in BATCHNORM_CASES:
         for training in (True, False):
-            print(f"running batchnorm n={n} c={c} h={h} w={w} training={training} ...",
-                  file=sys.stderr)
+            print(
+                f"running batchnorm n={n} c={c} h={h} w={w} training={training} ...",
+                file=sys.stderr,
+            )
             results.append(
-                run_batchnorm_case(n, c, h, w, training=training, dtype=dtype, arch=arch)
+                run_case(
+                    _batchnorm_case(n, c, h, w, training=training, dtype=dtype),
+                    arch=arch,
+                    timeout=180,
+                )
             )
 
-    print(f"\n{'case':<45} {'rocke (staged)':>16} {'miopen (find)':>16} {'speedup':>10}")
+    print(
+        f"\n{'case':<45} {'rocke (staged)':>16} {'miopen (find)':>16} {'speedup':>10}"
+    )
     print("-" * 90)
     for r in results:
         rocke_s = f"{r.rocke_ms:.4f} ms" if r.rocke_ms is not None else "FAIL"
