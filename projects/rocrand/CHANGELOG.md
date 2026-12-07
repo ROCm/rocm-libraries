@@ -30,6 +30,10 @@ Documentation for rocRAND is available at
 
 * Fixed the MTGP32 `rocrand_normal` unit test in `test_rocrand_kernel_mtgp32.cpp`, which tested the `double` functions instead of the `float` ones, and tightened its tolerances.
 
+### Resolved Issues
+
+* Fixed test failures in test_rocrand_config_dispatch on gfx906 targets and also SPIR-V builds.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
 ### Changed

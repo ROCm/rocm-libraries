@@ -236,7 +236,7 @@ TEST(rocrand_config_dispatch_tests, default_config_provider)
     ASSERT_EQ(least_common_grid_size, 512 * 2 * 7);
 
     unsigned int* d_least_common_grid_size{};
-    HIP_CHECK(hipMalloc(&d_least_common_grid_size, sizeof(*d_least_common_grid_size)));
+    HIP_CHECK(hipMallocHelper(&d_least_common_grid_size, sizeof(*d_least_common_grid_size)));
     hipLaunchKernelGGL(HIP_KERNEL_NAME(least_common_grid_size_kernel<config_provider>),
                        1,
                        1,
