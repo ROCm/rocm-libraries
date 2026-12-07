@@ -78,6 +78,64 @@ def _problem(
 # --------------------------------------------------------------------------- CPU
 
 
+#: Module-level WIP switches of conv_direct_fwd_flex_mfma.py and the value the
+#: C++ port (library/cpp/instances/common/conv_direct_fwd_flex_mfma.cpp) hard
+#: codes -- it has no switch of its own, so it only ever matches the Python
+#: engine when these stay at exactly this value. ``K3_PROBE`` and
+#: ``CS4_PROBE`` are timing probes that produce wrong results at any nonzero
+#: value; every other one picks between emission paths the C++ port commits
+#: to one of.  A flip here breaks byte-identity (``tools/check_byte_identity.py
+#: --only direct_fwd_flex_mfma``) without the C++ side ever noticing, since it
+#: has nothing to disagree with -- see cgmillette review N8.
+_FLEX_WIP_SWITCHES = {
+    "ROT": 97,
+    "EPI_CONC": True,
+    "EPI_COAL": True,
+    "CS4_UNROLL": 1,
+    "CS4_PF2": 1,
+    "CS4_PRO": 1,
+    "CS4_PREOPS": 1,
+    "CS4_HLOC": 0,
+    "CS4_HITEM": 1,
+    "CS4_SBASE": 1,
+    "CS4_SLIM": 1,
+    "CS4_PROBE": 0,
+    "CS4_WT_BITS": 1,
+    "CS2_WT_HOIST": 1,
+    "CS4_WT_HOIST": 1,
+    "EPI_IMM": 1,
+    "K2_DMIX": 3,
+    "K3_PROBE": 0,
+    "P1_DIV": 1,
+    "P1_VEC": 1,
+    "P1_WALK": 4,
+    "P3_TAPS": 1,
+    "P2_WFIRST": 0,
+    "P2_G1PRE": 1,
+    "P2_ZF": 0,
+    "P2_STEPS": 1,
+    "P2_LB": 1,
+    "T1_DB": 1,
+    "T5_EARLY": 1,
+    "T3_ZF": 1,
+    "T1_K1": 1,
+    "S1_G1DMA": 6,
+}
+
+
+def test_wip_switches_are_pinned_to_the_c_ports_only_value():
+    """Every module-level WIP switch stays at the one value the C++ port
+    hardcodes (see ``_FLEX_WIP_SWITCHES``); flipping any of them silently
+    breaks byte-identity instead of failing a build. Not a substitute for
+    removing the dead branches the other values gate (cgmillette N8) -- a
+    pin that catches the regression until that cleanup lands."""
+    import kernels.common.conv_direct_fwd_flex_mfma as flex
+
+    for name, want in _FLEX_WIP_SWITCHES.items():
+        got = getattr(flex, name)
+        assert (got, type(got)) == (want, type(want)), name
+
+
 def test_arch_gate_is_capability_based():
     """The arch gate reads ArchTarget capabilities (wave64, 16-byte LDS DMA,
     mfma_f32_16x16x32), not an arch name; of the known arches only gfx950 has
