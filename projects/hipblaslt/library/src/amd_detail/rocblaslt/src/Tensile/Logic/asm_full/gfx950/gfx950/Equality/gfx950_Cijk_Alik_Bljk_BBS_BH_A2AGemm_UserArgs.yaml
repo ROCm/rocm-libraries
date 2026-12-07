@@ -222,9 +222,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StinkyTofuRegisterAllocation: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
@@ -468,7 +468,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   SubGroup0: 8
@@ -738,7 +738,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   SubGroup0: 8
@@ -1008,7 +1008,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   SubGroup0: 8
@@ -1278,7 +1278,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   SubGroup0: 8
@@ -1549,7 +1549,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   SubGroup0: 8
@@ -1820,7 +1820,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
   StaggerU: 0
-  StaggerUStride: 128
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   SubGroup0: 8
