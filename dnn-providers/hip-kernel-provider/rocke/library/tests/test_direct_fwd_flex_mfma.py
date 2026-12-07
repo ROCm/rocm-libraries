@@ -213,6 +213,18 @@ def test_reasons():
     wave64 = "fwd_flex_mfma is a wave64 MFMA kernel"
     assert fwd_flex_mfma_reason(ok, arch="gfx1250") == wave64
     assert fwd_flex_mfma_reason(replace(ok, wave_size=32)) == wave64
+    # cs 2: the tap count must be a multiple of 3 (a tap's stage is fixed)
+    cs2 = replace(ok, cs=2, bx=128, bk=256)
+    assert fwd_flex_mfma_reason(cs2) is None
+    assert "tap count must be a multiple of 3" in fwd_flex_mfma_reason(
+        replace(cs2, problem=replace(cs2.problem, KH=2, KW=2))
+    )
+    # grp: cs 1 and split_c 1, no ds, flat, k_tail or xt8 (ds itself needs
+    # p.groups == 1, so flat is the reachable conflict to pin here)
+    grouped = _grouped_problem()
+    assert "grp: cs 1 and split_c 1" in fwd_flex_mfma_reason(
+        FwdFlexMfmaSpec(problem=grouped, bk=64, grp=True, flat=True)
+    )
     # tap count limit: KH * KW > 32 (at bk 128: at bk 256 the stages with
     # the 36-tap offset table pass the LDS first)
     bigfilter = replace(
