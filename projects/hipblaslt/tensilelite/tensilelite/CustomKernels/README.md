@@ -209,6 +209,15 @@ Pass `--check` instead to report without writing; it exits non-zero when
 provenance is still present, which suits a pre-commit or continuous-integration
 gate.
 
+## rocRoller `unroll` and `occupancy`
+
+A rocRoller kernel's `custom.config` declares `unroll`, the K-loop unroll it was
+generated with. The rocRoller-off selector matches that field to rocRoller's
+ranked tile and does not serve a kernel that omits it. Non-rocRoller kernels
+must not declare `unroll`. A rocRoller Stream-K kernel on gfx950 may also
+declare `occupancy`, the workgroups it keeps resident on one CU. The selector
+reads occupancy only for that grid; any other kernel leaves it unset.
+
 ## Validation
 
 Two ways to validate:
@@ -237,3 +246,12 @@ Two ways to validate:
 | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Tensile-generated    | `InternalSupportParams.KernArgsVersion`                                                                              |
 | External (`Source:`) | All of: `Source.Origin`, `Features` (mapping), `InternalSupportParams.KernArgsVersion`, `Version`, `ProblemType`, `MatrixInstruction`, `CustomKernel` with `args` / `macrotile` / `threads` / `grid` |
+
+## Occupancy
+
+A custom kernel skips code generation, so nothing derives its `CUOccupancy`,
+which Origami uses to rank the kernels of a Prediction library. A logic entry
+that uses a custom kernel can declare it: a positive `CUOccupancy` there is
+kept on any architecture. Without one, gfx9 kernels get it computed from the
+resources their `.s` declares, and other kernels keep `-1`, which the host
+treats as 1. Every logic entry of a kernel must declare the same value.

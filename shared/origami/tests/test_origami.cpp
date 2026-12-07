@@ -27,6 +27,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <algorithm>
 #include <limits>
 #include "common.hpp"
 
@@ -429,7 +430,17 @@ TEST_CASE("Origami: select_workgroup_mapping keeps the XCC remap off gfx1250", "
 TEST_CASE("origami: negative_occupancy", "[origami]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - test negative occupancy") {
-      auto hardware              = make_hardware(gpu_arch);
+      // gfx1250 with its architecture constants: make_hardware(1250) reuses the gfx950
+      // placeholders, whose bandwidths make the gfx1250 model charge both tiles alike whatever
+      // their M.
+      auto hardware              = gpu_arch == 1250 ? origami::hardware_t::get_hardware_for_arch(
+                                             origami::hardware_t::architecture_t::gfx1250,
+                                             256,
+                                             327680,
+                                             512 * 1024,
+                                             4 << 20,
+                                             2400000)
+                                                    : make_hardware(gpu_arch);
       origami::problem_t problem = {
           .size            = {32, 800000, 16},
           .batch           = 1,
@@ -691,20 +702,19 @@ TEST_CASE("Origami: rank_configs unit test", "[origami]") {
       // If M == N, prefer tiles with larger MT_M
       require_tie_prefers(results_m_equals_n, identical_ai_configs[0].mt.m);
 
-      // Test 5: Test with different heuristics_variance values
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0", 1);
-      // Read back and parse
+      // Test 5: Test with different heuristics_variance values.
+      // Restore the previous env (Catch2 randomizes test order; leaving 1.0 set
+      // makes later rank_configs treat ~2% latency gaps as AI ties).
+      ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
       double env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 0.0);  // Return ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to 0.0
 
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "-1.0", 1);
-      // Read back and parse
+      variance_env.set("-1.0");
       env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 0.0);  // Return default value (tie-break disabled) when
                                 // ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to -1.0
 
-      portable_setenv("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "1.0", 1);
-      // Read back and parse
+      variance_env.set("1.0");
       env_val = origami::runtime_options::read_heuristics_variance_from_env();
       REQUIRE(env_val == 1.0);  // Return ANALYTICAL_GEMM_HEURISTICS_VARIANCE is set to 1.0
 
@@ -849,6 +859,58 @@ TEST_CASE("Origami: rank_configs non-temporal availability", "[origami][cache-hi
       REQUIRE(saw_other_tile);
       REQUIRE(saw_nt_a);
     }
+  }
+}
+
+// gfx950 bf16, M=64 N=4096 K=4096, B not transposed. Every tile hits the
+// small-M short circuit (non-temporal on B), and none is non-temporal.
+// Rejecting all three reports DBL_MAX and rank_configs falls back to input
+// order, so the latency ranking disappears. Availability stays false here,
+// and the order must match compute_total_latency.
+TEST_CASE("Origami: rank_configs keeps latency order with no non-temporal kernel",
+          "[origami][cache-hints]") {
+  ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
+  const double rejected = std::numeric_limits<double>::max();
+
+  auto hardware = make_hardware(950);
+  auto problem  = make_problem(64, 4096, 4096, origami::transpose_t::T, origami::transpose_t::N);
+  std::vector<origami::config_t> configs;
+  configs.push_back(make_config(64, 64, 64));
+  configs.push_back(make_config(128, 128, 64));
+  configs.push_back(make_config(256, 256, 64));
+  origami::memoize_non_temporal_availability(configs);
+
+  for (const auto& config : configs) {
+    REQUIRE(config.cache_hints_b == 0);
+    REQUIRE_FALSE(config.non_temporal_a_available);
+    REQUIRE_FALSE(config.non_temporal_b_available);
+  }
+
+  struct ranked_tile {
+    double latency;
+    size_t mt_m;
+    size_t mt_n;
+  };
+  std::vector<ranked_tile> expected;
+  expected.reserve(configs.size());
+  for (const auto& config : configs) {
+    const double latency = origami::gemm::compute_total_latency(problem, hardware, config);
+    REQUIRE(latency < rejected);
+    expected.push_back({latency, config.mt.m, config.mt.n});
+  }
+  std::stable_sort(expected.begin(), expected.end(), [](const ranked_tile& a, const ranked_tile& b) {
+    return a.latency < b.latency;
+  });
+  REQUIRE(expected.front().latency < expected.back().latency);
+
+  auto results = origami::rank_configs(problem, hardware, configs);
+  REQUIRE(results.size() == expected.size());
+  for (size_t i = 0; i < results.size(); ++i) {
+    REQUIRE(results[i].latency == expected[i].latency);
+    REQUIRE(results[i].latency < rejected);
+    REQUIRE(results[i].config.mt.m == expected[i].mt_m);
+    REQUIRE(results[i].config.mt.n == expected[i].mt_n);
+    REQUIRE(results[i].config.cache_hints_b == 0);
   }
 }
 
@@ -1852,6 +1914,11 @@ TEST_CASE("Origami: num_cus changes selected config", "[origami]") {
   // Verified to hold on every architecture in test_architectures.
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - CU budget flips ranked winner") {
+      // This assertion is about timestep scaling, not AI tie-breaking. Pin
+      // variance to 0 so a leaked ANALYTICAL_GEMM_HEURISTICS_VARIANCE cannot
+      // re-sort 256x128 vs 192x192 (~2% full-CU latency gap) by intensity.
+      ScopedEnvVar variance_env("ANALYTICAL_GEMM_HEURISTICS_VARIANCE", "0.0");
+
       auto       hardware = make_hardware(gpu_arch);
       const auto mi = hardware.get_recommended_matrix_instruction(origami::data_type_t::BFloat16);
 
@@ -1968,6 +2035,36 @@ TEST_CASE("gfx950 pci_chip_id id75a0 vs id75a8", "[hardware]") {
   REQUIRE(hw_v2.pci_chip_id.value() == 0x75a8);
 }
 
+TEST_CASE("gfx1170 architecture constants are measured values", "[hardware]") {
+  using origami::hardware_t;
+  const auto c      = hardware_t::get_arch_constants(hardware_t::architecture_t::gfx1170);
+  const auto c1201  = hardware_t::get_arch_constants(hardware_t::architecture_t::gfx1201);
+
+  // gfx1170: measured L2 and DRAM read bandwidth, per-WG bandwidth ramp, no MALL, 32 KiB L1.
+  REQUIRE(c.mem1_perf_ratio == 1.5696);
+  REQUIRE(c.mem2_perf_ratio == hardware_t::NO_MALL_AVAILABLE);
+  REQUIRE(c.mem3_perf_ratio == 0.140156);
+  REQUIRE(c.parallel_mi_cu == 2);
+  REQUIRE(c.mem_bw_per_wg_coefficients == std::make_tuple(0.0, 0.26025, 0.0));
+  REQUIRE(c.mem_clock_ratio == 1.5);
+  REQUIRE(c.simds_per_cu == 2);
+  REQUIRE(c.l1_capacity == 32 * 1024);
+  REQUIRE(c.mem1_perf_ratio != c1201.mem1_perf_ratio);
+  REQUIRE(c.mem3_perf_ratio != c1201.mem3_perf_ratio);
+
+  // The hardware object scales the gfx1170 bandwidths by the clock.
+  const auto hw = hardware_t::get_hardware_for_arch(hardware_t::architecture_t::gfx1170,
+                                                    8,                 // N_CU
+                                                    64 * 1024,         // lds_capacity
+                                                    512 * 1024,        // rf_capacity
+                                                    1 * 1024 * 1024,   // L2_capacity
+                                                    3'193'000);        // compute_clock_khz
+  REQUIRE(hw.NUM_XCD == 1);
+  REQUIRE(hw.parallel_mi_cu == 2);
+  REQUIRE(hw.l1_capacity == 32 * 1024);
+  REQUIRE(hw.mem1_perf_ratio * hw.compute_clock_ghz == Catch::Approx(1569.6));
+}
+
 TEST_CASE("gfx1250 WGP count selects the 6-XCD part", "[hardware]") {
   using origami::hardware_t;
   const auto arch = hardware_t::architecture_t::gfx1250;
@@ -1998,4 +2095,19 @@ TEST_CASE("gfx1250 WGP count selects the 6-XCD part", "[hardware]") {
   REQUIRE(p8.NUM_XCD == 8);
   REQUIRE(p8.mem1_perf_ratio * p8.compute_clock_ghz == Catch::Approx(41930.0));
   REQUIRE(p8.mem3_perf_ratio * p8.compute_clock_ghz == Catch::Approx(17130.0));
+}
+
+TEST_CASE("Origami: prediction_result_t score defaults to NaN", "[origami]") {
+  origami::prediction_result_t result{1.5, origami::config_t{}};
+  REQUIRE(result.latency == 1.5);
+  REQUIRE(std::isnan(result.score));
+
+  // The analytical model fills in latency only.
+  const auto hardware = make_hardware(950);
+  const auto problem  = make_problem(2048, 2048, 2048);
+  std::vector<origami::config_t> configs = {make_config(256, 256, 64), make_config(128, 128, 32)};
+  for (const auto& r : origami::rank_configs(problem, hardware, configs)) {
+    REQUIRE(std::isfinite(r.latency));
+    REQUIRE(std::isnan(r.score));
+  }
 }

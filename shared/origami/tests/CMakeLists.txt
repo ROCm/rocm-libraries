@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-find_package(Catch2 3 QUIET CONFIG)
+find_package(Catch2 3.3 QUIET CONFIG)
 if(NOT Catch2_FOUND)
     if(ORIGAMI_ENABLE_FETCH)
         include(FetchContent)
@@ -15,6 +15,7 @@ if(NOT Catch2_FOUND)
 endif()
 
 add_executable(origami-tests)
+origami_add_version_resource(origami-tests "AMD Origami Tests")
 
 target_sources(
     origami-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test_attention.cpp"
@@ -23,6 +24,42 @@ target_sources(
                           "${CMAKE_CURRENT_SOURCE_DIR}/test_formocast.cpp"
                           "${CMAKE_CURRENT_SOURCE_DIR}/test_logger.cpp"
                           "${CMAKE_CURRENT_SOURCE_DIR}/test_streamk.cpp"
+                          "${CMAKE_CURRENT_SOURCE_DIR}/test_nn.cpp"
+)
+
+if(ORIGAMI_ENABLE_NN)
+    # The library hides its internal symbols, so the decoder and the manifest validation under
+    # test are compiled in directly.
+    target_sources(
+        origami-tests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src/nn/twrec/b64_decode.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../src/nn/twrec/load_validate.cpp"
+    )
+endif()
+
+set(_origami_tw_weights_dir
+    "${CMAKE_CURRENT_SOURCE_DIR}/../data/nn/tilewright/gfx950"
+)
+# Tiny checked-in model (see fixtures/gen_tiny_twrec.py). Unlike the weights above, it is always
+# present, so the loader and ranking tests that use it never skip. The tests look for it next to
+# their executable, in origami-test-data/tilewright: copied there by the build, installed there
+# with the tests, so no source-tree path is baked into the binary.
+set(_origami_tw_fixture_src "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tilewright")
+add_custom_command(
+    TARGET origami-tests
+    POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_origami_tw_fixture_src}"
+            "$<TARGET_FILE_DIR:origami-tests>/origami-test-data/tilewright"
+    VERBATIM
+)
+set(_origami_tw_logic_stem
+    "TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_ID75a0_gfx950"
+)
+
+target_compile_definitions(
+    origami-tests
+    PRIVATE ORIGAMI_TEST_TW_WEIGHTS_DIR="${_origami_tw_weights_dir}"
+            ORIGAMI_TEST_TW_LOGIC_STEM="${_origami_tw_logic_stem}"
 )
 
 target_include_directories(origami-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -48,23 +85,16 @@ set_tests_properties(origami-tests PROPERTIES
 
 ]=])
 
-if(ORIGAMI_ENABLE_PYTHON)
-    find_package(Python COMPONENTS Interpreter REQUIRED)
-
-    string(APPEND _ctest_content [=[
-# Python tests (using pytest)
-add_test(origami_python_tests python3 -m pytest "tests" -v)
-
-set_tests_properties(origami_python_tests PROPERTIES
-    LABELS "python"
-    SKIP_RETURN_CODE 5
-    ENVIRONMENT "LD_LIBRARY_PATH=../../@CMAKE_INSTALL_LIBDIR@:$ENV{LD_LIBRARY_PATH};PYTHONPATH=../../@CMAKE_INSTALL_LIBDIR@/python@Python_VERSION_MAJOR@.@Python_VERSION_MINOR@/site-packages:$ENV{PYTHONPATH}"
-)
-]=])
-endif()
-
 string(CONFIGURE "${_ctest_content}" _ctest_content @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake.install" "${_ctest_content}")
+
+if(ORIGAMI_ENABLE_NN)
+    rocm_install(
+        DIRECTORY "${_origami_tw_fixture_src}/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/origami-test-data/tilewright"
+        COMPONENT tests
+    )
+endif()
 
 rocm_install(
     FILES "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake.install"

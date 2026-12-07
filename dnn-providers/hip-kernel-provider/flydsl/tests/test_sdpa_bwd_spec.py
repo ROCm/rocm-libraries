@@ -30,6 +30,8 @@ from generators._sdpa_bwd_spec import (  # noqa: E402
     to_spec,
 )
 
+pytestmark = pytest.mark.quick
+
 SWEEP_HASHES = {
     "dkdv,fp32,32,plain,bk,0,0,tail,0,1;block_q=32": "ccc139e916be",
     "dq,fp32,32,bias,bk,0,0,tail,0,1;block_m=32;block_n=16": "f2a3c5f87675",
@@ -204,12 +206,12 @@ def test_a_gfx11_key_round_trips_with_the_arch_before_the_knobs(
 
 
 def test_every_pinned_gfx11_spec_keeps_its_hash() -> None:
-    """The S1 catalogue's hashes are the evidence keys of the gfx11 objects: the grammar must reproduce all 504."""
+    """The S1 catalogue's hashes are the evidence keys of the gfx11 objects: the grammar must reproduce all 528."""
     with (Path(__file__).parent / "data" / "sdpa_bwd_gfx11_reference.csv").open(
         newline="", encoding="utf-8"
     ) as fh:
         rows = list(csv.DictReader(fh))
-    assert len(rows) == 504
+    assert len(rows) == 528
     for row in rows:
         spec = Spec.parse(row["spec"])
         assert (spec.key(), spec.hash()) == (row["spec"], row["hash"])
