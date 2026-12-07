@@ -161,18 +161,6 @@ def prepare(arch: str) -> None:
             )
 
 
-def set_dump_dir(dump_dir: Path) -> None:
-    """Point the IR dump at `dump_dir` for the next compile.
-
-    One directory per instance. ``hsaco_from_dump`` refuses a directory holding
-    more than one compiled kernel rather than picking one, so reusing a dump dir
-    across instances fails loudly instead of silently packaging the first object
-    under every instance's name.
-    """
-    dump_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["FLYDSL_DUMP_DIR"] = str(dump_dir)
-
-
 def provenance(arch: str) -> dict:
     """The toolchain record embedded in manifests and SOURCE.md.
 
