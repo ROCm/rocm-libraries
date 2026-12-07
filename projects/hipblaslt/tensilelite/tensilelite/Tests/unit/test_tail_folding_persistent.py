@@ -208,3 +208,77 @@ def test_fold_streamk_unit_model(DU):
         for per in {1, 2, 3, max(1, ipt // 2), ipt, ipt + 1}:
             units = [(s, s + per) for s in range(0, ipt + per, per)]   # the last unit may start at or past ipt
             _simulate_units(K, DU, units)
+
+
+_SCC_WRITE = re.compile(r"s_(cmp|cmpk|bitcmp[01])_\w+|s_(and|or|xor|andn2|orn2|nand|nor|xnor|and_not1|or_not1|add|addc|sub|subb|lshl|lshr|"
+                        r"ashr|min|max|abs|bfe|not|absdiff|lshl\d_add)_[iub]\d+")
+_CMP_COUNT = re.compile(r"s_cmp_(eq|lg|le|lt|ge|gt)_[ui]32 s\[sgprLoopCounterL\], (0x[0-9a-fA-F]+|\d+)$")
+_CMP_OPS = {"eq": lambda a, b: a == b, "lg": lambda a, b: a != b, "le": lambda a, b: a <= b, "lt": lambda a, b: a < b,
+            "ge": lambda a, b: a >= b, "gt": lambda a, b: a > b}
+
+
+def _empty_unit_loads(asm):
+    """TDM loads reachable with loop count 0 (an empty StreamK unit), from the count clamp up to the next unit's loop count
+    or descriptor re-init. SCC is known only from compares of LoopCounterL with a constant; any other SCC writer makes
+    both branch directions reachable; other conditional branches take both directions."""
+    lines = [l.strip() if l.strip().endswith(SK_CLAMP) else l.split("//", 1)[0].strip() for l in asm.split("\n")]
+    labels = {l[:-1]: i for i, l in enumerate(lines) if re.match(r"^label_\w+:$", l)}
+    start = next(i for i, l in enumerate(lines) if l.endswith(SK_CLAMP))
+    loads, seen, work = set(), set(), [(start + 1, None)]
+    while work:
+        i, scc = work.pop()
+        while i < len(lines) and (i, scc) not in seen:
+            seen.add((i, scc))
+            line = lines[i]
+            if line.startswith("tensor_load_to_lds"):
+                loads.add(i)
+            if re.match(r"s_\w+ s\[sgprLoopCounterL\],", line) and not line.startswith("s_cmp"):
+                break   # the next unit's loop count
+            if re.match(r"s_(mov_b32|lshl_b32) \S+, s\[sgprStreamKLocalStart\]", line):
+                break   # the next unit's descriptor re-init
+            if line.startswith(("s_endpgm", "s_setpc_b64")):
+                break
+            m = _CMP_COUNT.match(line)
+            if m:
+                scc = int(_CMP_OPS[m.group(1)](0, int(m.group(2), 0)))
+            elif _SCC_WRITE.match(line):
+                scc = None
+            m = re.match(r"s_cbranch_scc([01]) (label_\w+)", line)
+            if m:
+                if scc is None:
+                    work.append((labels[m.group(2)], scc))
+                elif scc == int(m.group(1)):
+                    i = labels[m.group(2)]
+                    continue
+                i += 1
+                continue
+            m = re.match(r"s_cbranch_\w+ (label_\w+)", line)
+            if m:
+                work.append((labels[m.group(1)], scc))
+            m = re.match(r"s_branch (label_\w+)", line)
+            if m:
+                i = labels[m.group(1)]
+                continue
+            i += 1
+    return sorted(loads)
+
+
+_EMPTY_UNIT_CASES = {
+    "sk_static": lambda: _persistent("sk_static"),
+    "sk_dwq": lambda: _persistent("sk_dwq"),
+    "sk_hybrid": lambda: _persistent("sk_hybrid"),
+    "sk_cluster_gl2": lambda: _persistent("sk_static", [("PrefetchGL2", 1)], cluster=(2, 2)),
+    "sk_pap": lambda: _persistent("sk_static", [("PrefetchAcrossPersistent", 1), ("StaggerU", 0)]),
+}
+
+
+@pytest.mark.parametrize("case", list(_EMPTY_UNIT_CASES))
+def test_fold_empty_streamk_unit_issues_no_tdm_load(tmp_path, case):
+    # An empty StreamK unit (StreamKLocalStart * DU >= K) leaves the K-contiguous K dim negative, its borrow in the next
+    # field (_tailFoldApplySplitStart does not clamp). That is safe only while no TDM load runs at loop count 0 before
+    # the next unit re-initializes the descriptor: walk the code from the count clamp with the count at 0.
+    asm = _emit_one(tmp_path, _EMPTY_UNIT_CASES[case](), "tfp_empty_%s.yaml" % case)
+    assert _empty_unit_loads(asm) == []
+    # the walk does find a load the zero-iteration skip would have guarded
+    unguarded = "\n".join(l for l in asm.split("\n") if "b/c numIter==0" not in l)
+    assert _empty_unit_loads(unguarded)
