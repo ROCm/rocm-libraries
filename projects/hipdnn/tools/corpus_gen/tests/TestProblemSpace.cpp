@@ -57,36 +57,8 @@ OperationMetadata twoDimsAndADtype()
 
 const ProblemOracle ACCEPT_EVERYTHING = [](const ProblemPoint&) { return true; };
 
-using test::SDPA_BWD_COMBINATIONS;
+using test::expectEveryValueAtHalfItsDueShare;
 using test::SDPA_FWD_COMBINATIONS;
-
-/// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
-/// @p liveCombinations, the combinations that can hold a problem. A stride through the product
-/// ties some digits of the index together and starves a value its constraints tie to one value
-/// of another axis.
-void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
-                                       const std::vector<ProblemPoint>& sampled,
-                                       const std::string& axis,
-                                       const std::string& context)
-{
-    std::map<std::string, double> live;
-    for(const auto& combination : liveCombinations)
-    {
-        live[std::get<std::string>(combination.at(axis))] += 1.0;
-    }
-    std::map<std::string, double> held;
-    for(const auto& combination : sampled)
-    {
-        held[std::get<std::string>(combination.at(axis))] += 1.0;
-    }
-    for(const auto& [value, count] : live)
-    {
-        const auto due = count / static_cast<double>(liveCombinations.size())
-                         * static_cast<double>(sampled.size());
-        EXPECT_GE(held[value], due / 2.0) << context << " " << axis << "=" << value << ": "
-                                          << held[value] << " of " << due << " due";
-    }
-}
 
 } // namespace
 
@@ -1327,76 +1299,6 @@ TEST(TestProblemSpace, AnchorScalingSharesTheTargetOverTheLiveCombinationsOfAnUn
     expectTheTargetSharedOverTheLiveCombinations(anchorScaledOverAnEmptyLayout(false));
 }
 
-TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIsDropped)
-{
-    // Past maxCombinations the product is sampled, which the manifest reports as skipped
-    // combinations. Neither direction fits under it, with the optional forms crossed with every
-    // facet, so what each must keep is every declared value of every categorical parameter, and
-    // every value pair of the weighted facets and the form: a model trained on the corpus has
-    // seen each one (RFC 0019 section 5.2), and `--form-floor` finds a form among them. The
-    // sample is drawn from the combinations that can hold a problem.
-    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
-    {
-        const auto metadata = test::shippedOperation(operation);
-
-        size_t total = 0;
-        const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-        EXPECT_EQ(all.size(), total) << operation;
-        // is_causal 2 x alignment 2 x dtype (the forward's 7, the backward's 3) x value_head_dim
-        // 2 x layout 5 x scale 3 x window 4, then the forward's 10 forms and generate_stats 2,
-        // the backward's 11 forms.
-        EXPECT_EQ(total, operation == "sdpa_fwd" ? SDPA_FWD_COMBINATIONS : SDPA_BWD_COMBINATIONS)
-            << operation;
-
-        size_t sampledTotal = 0;
-        const auto sampled = detail::categoricalCombinations(
-            metadata.parameters,
-            ExplorationRequest{}.maxCombinations,
-            ExplorationRequest{}.seed,
-            sampledTotal,
-            [&metadata](const ProblemPoint& combination) {
-                return !detail::excludedByCategoricals(metadata, combination);
-            });
-        EXPECT_EQ(sampledTotal, total) << operation;
-        EXPECT_EQ(sampled.size(), ExplorationRequest{}.maxCombinations) << operation;
-        for(const auto& combination : sampled)
-        {
-            EXPECT_FALSE(detail::excludedByCategoricals(metadata, combination))
-                << detail::describe(combination);
-        }
-        // No triple of the weighted facets is left out.
-        std::set<std::string> triples;
-        for(const auto& combination : sampled)
-        {
-            triples.insert(std::get<std::string>(combination.at("layout")) + "/"
-                           + std::get<std::string>(combination.at("scale")) + "/"
-                           + std::get<std::string>(combination.at("window")));
-        }
-        EXPECT_EQ(triples.size(), 60U) << operation;
-        // Every form holds at least half its share of the combinations that can hold a problem.
-        // A stride through the product ties some digits together: sdpa_fwd's 23040 at a stride
-        // of 14239 held 1 scale_unset combination where 56 were due, scale_unset's one scale
-        // being a value of the digit the stride had tied to its own.
-        std::vector<ProblemPoint> live;
-        std::copy_if(
-            all.begin(), all.end(), std::back_inserter(live), [&](const ProblemPoint& combination) {
-                return !detail::excludedByCategoricals(metadata, combination);
-            });
-        expectEveryValueAtHalfItsDueShare(live, sampled, "form", operation);
-        for(const auto& parameter : metadata.parameters)
-        {
-            for(const auto& value : parameter.enumerable())
-            {
-                EXPECT_TRUE(std::any_of(
-                    sampled.begin(),
-                    sampled.end(),
-                    [&](const ProblemPoint& point) { return point.at(parameter.name) == value; }))
-                    << operation << " dropped " << parameter.name;
-            }
-        }
-    }
-}
-
 TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
 {
     // The shape a stride through the product starves: form d0 admits one value of the axis a,
@@ -1457,59 +1359,6 @@ TEST(TestProblemSpace, TheScatteredOrderIsABijectionOfTheProductUnderEverySeed)
                 EXPECT_FALSE(visited[index]) << total << " seed " << seed << ": " << index;
                 visited[index] = true;
             }
-        }
-    }
-}
-
-TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
-{
-    // Past the bound a seed reproduces its own sample and another seed samples other
-    // combinations, so a corpus regenerated under a new seed reaches combinations the first did
-    // not. Keyed by its round number alone, the walk gave every seed the same 1024 of the
-    // forward's 38872 combinations that can hold a problem. Each seed's sample keeps every
-    // form at half its due share or more, as the default seed's does.
-    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
-    {
-        const auto metadata = test::shippedOperation(operation);
-        const auto live = [&metadata](const ProblemPoint& combination) {
-            return !detail::excludedByCategoricals(metadata, combination);
-        };
-        size_t total = 0;
-        const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-        std::vector<ProblemPoint> liveCombinations;
-        std::copy_if(all.begin(), all.end(), std::back_inserter(liveCombinations), live);
-
-        const auto sample = [&](uint64_t seed) {
-            size_t sampledTotal = 0;
-            const auto sampled
-                = detail::categoricalCombinations(metadata.parameters,
-                                                  ExplorationRequest{}.maxCombinations,
-                                                  seed,
-                                                  sampledTotal,
-                                                  live);
-            std::set<std::string> described;
-            for(const auto& combination : sampled)
-            {
-                described.insert(detail::describe(combination));
-            }
-            expectEveryValueAtHalfItsDueShare(
-                liveCombinations, sampled, "form", operation + " seed " + std::to_string(seed));
-            return described;
-        };
-
-        const auto first = sample(1);
-        EXPECT_EQ(sample(1), first) << operation << ": a seed reproduces its sample";
-        for(const uint64_t seed : {uint64_t{2}, uint64_t{3}})
-        {
-            const auto other = sample(seed);
-            std::vector<std::string> shared;
-            std::set_intersection(
-                first.begin(), first.end(), other.begin(), other.end(), std::back_inserter(shared));
-            // Two independent samples of 1024 from 11790 or more (the backward's live
-            // combinations; the forward has 38872) share about 100 at most.
-            EXPECT_LT(shared.size(), first.size() / 4)
-                << operation << " seeds 1 and " << seed << " share " << shared.size() << " of "
-                << first.size() << " combinations";
         }
     }
 }

@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -131,6 +132,34 @@ inline ExplorationRequest focusedSearchRequest(uint64_t seed)
     request.pointsPerCombination = 20;
     request.seed = seed;
     return request;
+}
+
+/// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
+/// @p liveCombinations, the combinations that can hold a problem. A stride through the product
+/// ties some digits of the index together and starves a value its constraints tie to one value
+/// of another axis.
+inline void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
+                                              const std::vector<ProblemPoint>& sampled,
+                                              const std::string& axis,
+                                              const std::string& context)
+{
+    std::map<std::string, double> live;
+    for(const auto& combination : liveCombinations)
+    {
+        live[std::get<std::string>(combination.at(axis))] += 1.0;
+    }
+    std::map<std::string, double> held;
+    for(const auto& combination : sampled)
+    {
+        held[std::get<std::string>(combination.at(axis))] += 1.0;
+    }
+    for(const auto& [value, count] : live)
+    {
+        const auto due = count / static_cast<double>(liveCombinations.size())
+                         * static_cast<double>(sampled.size());
+        EXPECT_GE(held[value], due / 2.0) << context << " " << axis << "=" << value << ": "
+                                          << held[value] << " of " << due << " due";
+    }
 }
 
 } // namespace hipdnn_corpus_gen::test
