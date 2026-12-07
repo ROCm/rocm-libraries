@@ -196,7 +196,7 @@ ledger.py seed "$EVIDENCE" <N> --lane 'DEPS=N/A (no manifest or source changes)'
 each lane of `owners.tsv` and each concern lane in `--lanes` (changed files in scope with their
 `numstat` rows, areas and Orient paths; BUILD, DEPS, IMPACT, APPL, TIER and EXEC scope to their trigger files, and DESIGN to the non-documentation files; each prints
 `<LANE>: no changed file in scope, N/A` when none; `DRIFT` adds `drift.txt` and prints
-`DRIFT: N/A (<reason>)` when its trigger is `no` (give that reason to `seed` with `--lane`); every other concern lane takes all changed
+`DRIFT: N/A (<reason>)` when its trigger is `no` (give that reason to `seed` with `--lane`); `TESTQ` also lists its capture-harness files under **Capture harness**; every other concern lane takes all changed
 files, so name only lanes whose trigger holds; `--parent` is the stack parent). In round 2 on,
 write `range-diff.txt` and `affected.txt` first so the packets list them.
 
