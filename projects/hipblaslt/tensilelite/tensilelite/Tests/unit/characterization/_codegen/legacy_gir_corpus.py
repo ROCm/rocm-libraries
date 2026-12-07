@@ -82,6 +82,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
     Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
+    Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
 )
 
 
