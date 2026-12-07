@@ -1831,9 +1831,7 @@ def _build_implicit_gemm_conv_impl(
     # and the strides are i64 under this ABI. B is unaffected: its footprint
     # is bounded by the filter size, never by N.
     if spec.addr64:
-        _a_elem_bytes = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}.get(
-            spec.data.dtype_a, 2
-        )
+        _a_elem_bytes = element_bytes(spec.data.dtype_a)
         a_buf_rsrc = make_tile_buffer_resource(
             b,
             A,
@@ -1852,9 +1850,7 @@ def _build_implicit_gemm_conv_impl(
         b, Bp, num_bytes=b.trunc(B_bytes, I32) if spec.addr64 else B_bytes
     )
     if spec.addr64:
-        _d_elem_bytes = {"fp16": 2, "f16": 2, "bf16": 2, "fp32": 4}.get(
-            spec.data.dtype_d, 2
-        )
+        _d_elem_bytes = element_bytes(spec.data.dtype_d)
         d_buf_rsrc = make_tile_buffer_resource(
             b,
             D,
