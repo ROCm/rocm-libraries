@@ -211,6 +211,14 @@ fitted on it models the wrong engine behaviour without any number looking wrong.
 `(benchmark, device)` identity) the model was fitted on — for every role whose corpus has a
 `benchmark` column, so a later standalone `evaluate` proves its holdout from content.
 
+Each row's binding records `feature_semantics_revision`, the revision of the build that
+published its features (a build before revision 2 records none). `train` never refuses rows
+on it: the model records the evaluator's revision, `train_manifest.json` counts the rows per
+revision under `rows_feature_semantics_revisions` (`unrecorded` for a binding that records
+none), and a warning names the rows not at the evaluator's revision. Whether such rows are
+fit to train on is the caller's decision: they are when the features the model reads did not
+change between the revisions (`restamp_semantics.py`'s `REVISION_CHANGES`).
+
 ### `promote` arguments
 
 | Argument | Required | Description |
@@ -873,13 +881,19 @@ such a feature through its `features_signature` or its label: a `tflops` label i
 
 The proof is `unread` when the model reads none of them; it needs no rows. Otherwise it is
 `measured-identity`: a published feature is a function of the graph alone, so two corpora of
-the model's graphs (any collection or dataset rows, each with a `features` map or flattened
-columns), collected by a build at each revision, must publish every changed feature the model
-reads identically (relative 1e-12, absent on both sides counting as equal) on at least
-`--min-graphs` shared graphs. An engine whose graphs never hold what the revision changed (an
+the model's graphs (any collection or dataset rows, each with a `features` map, as an object
+or JSON text, or flattened columns), collected by a build at each revision, must publish
+every changed feature the model reads identically (relative 1e-12, absent on both sides
+counting as equal). Only a shared graph that publishes at least one of them, on either side,
+is evidence: at least `--min-graphs` (at least 1) such graphs are needed, and each changed
+feature the model reads must be published on one of them, so rows that publish nothing the
+model reads prove nothing. An engine whose graphs never hold what the revision changed (an
 RMSNorm or a dense SDPA forward engine under revision 2) passes; one whose values moved is
 refused, naming a graph, and must be retrained. A revision step `REVISION_CHANGES` does not
 describe is refused rather than assumed harmless, and a model is never re-stamped backwards.
+The identity summary records the revisions each corpus's bindings name (`revisions`), and a
+warning names rows not collected at the revision the proof assumes; it does not refuse on
+them.
 
 #### `--force --reason`
 
@@ -914,7 +928,10 @@ ignore: `{member: "selector_revision", from, to, proof, changes[, parity]}` and
 records `proof: "forced"`, its `reason` and `unproven` (what was not proven) beside them; a
 forced semantics axis that measured nothing lists the changed features the model reads as
 `reads` instead of `compared`.
-Without `--write` it only judges. `--report` writes the verdict as
+Without `--write` it only judges. A `train_manifest.json` beside the model that records this
+model (`uhd_id`) and its provenance takes the new `trained_against` too (and `uhd_sha256`
+when it hashed the model as it was), so `promote` still accepts the pair.
+`--report` writes the verdict as
 `uhd_gen.restamp_report/3` (the selector axis's fields at the top level, the semantics axis
 under `semantics`, and `forced`, `reason`, `unproven`, `breaks`, `problems`), and the exit
 status is 1 on a refusal. The runtime rule is unchanged: the loaded model must match the
@@ -1307,7 +1324,9 @@ KMD or UMD to be trained against, and one that names them is refused. It must in
 its prediction binding, which names the selection logic the measurements were taken under.
 The binding's `provider_build` (the loaded plugin's name, version and API version) is a
 diagnostic, never a compatibility key: measurements from two builds reporting one selector
-revision are repeats of each other. A model recording a different revision, or none, is
+revision are repeats of each other. So is its `feature_semantics_revision`, the revision the
+published features were computed at, which collected rows record and `train` counts. A model
+recording a different selector revision, or none, is
 refused -- the engine stays applicable and reports UNAVAILABLE naming both revisions.
 Start a fresh consumer process after installing a model: a compiled model is cached
 for the lifetime of the engine that owns it.

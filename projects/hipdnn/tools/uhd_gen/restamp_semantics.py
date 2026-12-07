@@ -32,6 +32,7 @@ from pathlib import Path
 
 from .corpus_io import read_corpus_frame
 from .features import signature_references
+from .immediate import feature_semantics_note, recorded_feature_semantics
 from .provenance import FEATURE_SEMANTICS_REVISION, validate_provenance
 from .restamp import RestampError
 
@@ -124,9 +125,11 @@ def _published(record: dict, names: list[str]) -> dict:
     return values
 
 
-def graph_features(path: Path, names: list[str], which: str) -> dict:
-    """{graph: {name: value or None}} over a corpus. A published feature is a function of the
-    graph, so the rows of one graph (engines, devices, kernels) must agree."""
+def graph_features(path: Path, names: list[str], which: str) -> tuple[dict, dict]:
+    """{graph: {name: value or None}} over a corpus, and how many of its rows each feature
+    semantics revision collected (`recorded_feature_semantics`). A published feature is a
+    function of the graph, so the rows of one graph (engines, devices, kernels) must agree.
+    """
     frame = read_corpus_frame(Path(path))
     column = next((name for name in _GRAPH_COLUMNS if name in frame.columns), None)
     if column is None or frame.empty:
@@ -142,7 +145,7 @@ def graph_features(path: Path, names: list[str], which: str) -> dict:
                 f"the {which} rows publish different features for graph {graph}; they "
                 "were not collected by one build"
             )
-    return graphs
+    return graphs, recorded_feature_semantics(frame)
 
 
 def _same(before, after) -> bool:
@@ -158,9 +161,15 @@ def _same(before, after) -> bool:
 def measure_identity(
     rows_before: Path, rows_after: Path, names: list[str], min_graphs: int
 ) -> tuple[dict, list[str]]:
-    """The identity summary of `names` over the graphs both corpora hold, and what fails it."""
-    before = graph_features(rows_before, names, "before")
-    after = graph_features(rows_after, names, "after")
+    """The identity summary of `names` over the graphs both corpora hold, and what fails it.
+
+    A value absent on both sides is equal (a graph that holds no SDPA backward publishes no
+    SDPA backward FLOPs at either revision), but only a graph publishing at least one of
+    `names` on one side is evidence, and each of `names` must be published on one of them:
+    rows that publish nothing the model reads prove nothing about it.
+    """
+    before, revisions_before = graph_features(rows_before, names, "before")
+    after, revisions_after = graph_features(rows_after, names, "after")
     matched = sorted(before.keys() & after.keys())
     moved = [
         (graph, name, before[graph][name], after[graph][name])
@@ -168,18 +177,35 @@ def measure_identity(
         for name in names
         if not _same(before[graph][name], after[graph][name])
     ]
+
+    def published(graph, name):
+        return before[graph][name] is not None or after[graph][name] is not None
+
+    evidence = [
+        graph for graph in matched if any(published(graph, name) for name in names)
+    ]
+    unpublished = [
+        name for name in names if not any(published(graph, name) for graph in evidence)
+    ]
     summary = {
-        "graphs": len(matched),
+        "graphs": len(evidence),
+        "unpublished": len(matched) - len(evidence),
         "unmatched": len(before.keys() ^ after.keys()),
         "moved": len(moved),
         "relative_tolerance": RELATIVE_TOLERANCE,
         "min_graphs": min_graphs,
+        "revisions": {"before": revisions_before, "after": revisions_after},
     }
     problems = []
-    if len(matched) < min_graphs:
+    if len(evidence) < min_graphs:
         problems.append(
-            f"only {len(matched)} graphs are in both corpora; identity needs at least "
-            f"{min_graphs}"
+            f"only {len(evidence)} graphs in both corpora publish a changed feature the "
+            f"model reads; identity needs at least {min_graphs}"
+        )
+    if unpublished:
+        problems.append(
+            f"no graph in both corpora publishes {', '.join(unpublished)}, so nothing was "
+            "compared for it; pass rows that publish it, or retrain"
         )
     if moved:
         graph, name, old, new = moved[0]
@@ -244,6 +270,14 @@ def judge(
         return report
     summary, problems = measure_identity(rows_before, rows_after, changed, min_graphs)
     report["identity"] = summary
+    # The rows' own revisions are recorded, not judged: say when they are not the ones the
+    # proof assumes, so a reviewer can tell.
+    for which, revision in (("before", recorded), ("after", target)):
+        note = feature_semantics_note(
+            summary["revisions"][which], revision, f"--rows-{which}"
+        )
+        if note:
+            logger.warning("%s", note)
     if problems:
         report["problems"] += problems
     else:

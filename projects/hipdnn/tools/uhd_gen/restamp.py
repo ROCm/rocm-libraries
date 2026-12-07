@@ -43,6 +43,7 @@ One rule set per kind of selector:
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import logging
@@ -58,6 +59,7 @@ from .provenance import (
     FEATURE_SEMANTICS_REVISION,
     ProvenanceError,
     compare_provenance,
+    validate_provenance,
 )
 from .ranking_metrics import is_valid_metric_value, ranking_metric
 
@@ -1021,6 +1023,36 @@ def _write_model(path: Path, text: str, document: dict) -> None:
     temporary.replace(path)
 
 
+def _restamped_manifest(
+    model_path: Path, text: str, before: dict, model: dict
+) -> tuple[Path, str, dict] | None:
+    """The training manifest beside `model_path` recording the re-stamped `trained_against`,
+    as (path, text, document), or None when there is none or it is not this model's.
+
+    `promote` refuses a model whose manifest records other provenance than the model, so a
+    model re-stamped where `train` wrote it takes its manifest along. `uhd_sha256` follows
+    when it hashed the model as it was."""
+    path = model_path.with_name("train_manifest.json")
+    if not path.is_file():
+        return None
+    manifest_text = path.read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("uhd_id") != model.get("id")
+        or "trained_against" not in manifest
+        or validate_provenance(manifest["trained_against"])
+        != validate_provenance(before)
+    ):
+        return None
+    manifest["trained_against"] = copy.deepcopy(model["trained_against"])
+    if manifest.get("uhd_sha256") == hashlib.sha256(text.encode("utf-8")).hexdigest():
+        manifest["uhd_sha256"] = hashlib.sha256(
+            _rewritten(text, model).encode("utf-8")
+        ).hexdigest()
+    return path, manifest_text, manifest
+
+
 # --------------------------------------------------------------------------------------
 # The command
 # --------------------------------------------------------------------------------------
@@ -1067,6 +1099,7 @@ def restamp(
         "breaks": [],
         "problems": [],
         "advice": [],
+        "manifest": None,
     }
     try:
         _restamp(
@@ -1121,6 +1154,8 @@ def _restamp(
         raise RestampError(
             "--force needs --reason: say why the model is re-stamped without proof"
         )
+    if thresholds["min_graphs"] < 1:
+        raise RestampError("--min-graphs must be at least 1: a proof needs a graph")
     if (selector_before is None) != (selector_after is None):
         raise RestampError(
             "pass both --selector-before and --selector-after, or neither"
@@ -1187,6 +1222,7 @@ def _restamp(
 
     if not write:
         return
+    before = copy.deepcopy(model["trained_against"])
     trained = model["trained_against"]
     history = trained.setdefault(RECORD_MEMBER, [])
     if not isinstance(history, list):
@@ -1194,8 +1230,13 @@ def _restamp(
     for axis in axes:
         history.append(axis.entry)
         trained[axis.member] = axis.entry["to"]
+    # Read before the model is written: an unreadable manifest leaves both as they were.
+    manifest = _restamped_manifest(model_path, text, before, model)
     _write_model(model_path, text, model)
     report["written"] = True
+    if manifest is not None:
+        _write_model(*manifest)
+        report["manifest"] = str(manifest[0])
 
 
 def _judge_selector(

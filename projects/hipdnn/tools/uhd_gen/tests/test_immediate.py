@@ -20,6 +20,7 @@ from uhd_gen.immediate import (
     normalize_row,
     prediction_scorer,
     training_binding,
+    validate_binding,
     validate_model,
     validate_signature,
 )
@@ -741,6 +742,66 @@ def test_time_l1_training_declares_the_metric_its_label_and_direction(
         manifest["score_metric"],
         manifest["timing_statistic"],
     ) == ("avgTimeMs", "time", "avgTimeMs")
+
+
+def test_rows_record_their_feature_semantics_revision_and_never_refuse_on_it(
+    tmp_path, evaluator, caplog
+):
+    """A binding records the revision its features were computed at; train keeps rows of
+    any revision, counts them in its manifest and warns about the others."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+    from uhd_gen.features import evaluator_feature_semantics_revision
+
+    current = evaluator_feature_semantics_revision(evaluator)
+    rows = []
+    for index in range(24):
+        row = measurement(graph=f"graph-{index}")
+        row["features"]["graph.flops"] = float(2e9 * (index + 1))
+        row["avgTimeMs"] = 1.0 + index / 10
+        # Half from an older build, which records no revision.
+        if index % 2:
+            row["binding"]["feature_semantics_revision"] = current
+        rows.append(row)
+    corpus = tmp_path / "immediate.json"
+    corpus.write_text(json.dumps(rows), encoding="utf-8")
+    model_dir = tmp_path / "trained"
+    code = main(
+        [
+            "train",
+            "--role",
+            ROLE,
+            "--input",
+            str(corpus),
+            "--features",
+            "graph.flops",
+            "--num-boost-round",
+            "4",
+            "--early-stopping",
+            "2",
+            "--output-dir",
+            str(model_dir),
+        ]
+    )
+    assert code == 0
+    manifest = json.loads(
+        (model_dir / "train_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["rows_feature_semantics_revisions"] == {
+        str(current): 12,
+        "unrecorded": 12,
+    }
+    uhd = json.loads((model_dir / "heuristic.uhd.json").read_text(encoding="utf-8"))
+    assert uhd["trained_against"]["feature_semantics_revision"] == current
+    assert "12 at unrecorded of 24 row(s)" in caplog.text
+
+
+@pytest.mark.parametrize("revision", [0, "2", True, 1.5])
+def test_a_binding_revision_must_be_a_whole_number(revision):
+    binding = {**measurement()["binding"], "feature_semantics_revision": revision}
+    with pytest.raises(ValueError, match="feature_semantics_revision"):
+        validate_binding(binding)
 
 
 def test_a_prediction_the_runtime_would_refuse_is_a_decline_not_a_broken_artifact(

@@ -3,6 +3,7 @@
 """A feature semantics revision is re-stamped only on proof the model's inputs did not move."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -209,10 +210,12 @@ def test_too_few_shared_graphs_refuse(tmp_path):
     assert not report["passed"]
     assert report["semantics"]["identity"] == {
         "graphs": 29,
+        "unpublished": 0,
         "unmatched": 1,
         "moved": 0,
         "relative_tolerance": 1e-12,
         "min_graphs": 30,
+        "revisions": {"before": {"unrecorded": 60}, "after": {"unrecorded": 58}},
     }
 
 
@@ -227,6 +230,164 @@ def test_rows_disagreeing_within_one_corpus_cannot_be_judged(tmp_path):
     assert (
         not report["passed"] and "not collected by one build" in report["problems"][0]
     )
+
+
+# Every feature revision 2 changed (FeatureSemantics.hpp), as a model reads it, and features
+# it did not change.
+@pytest.mark.parametrize(
+    "feature, changed",
+    [
+        ("graph.flops", True),
+        ("graph.nodes[3].flops", True),
+        ("graph.flops_by_type.SdpaBackwardAttributes", True),
+        ("graph.flops_by_type.ResampleBwdAttributes", True),
+        ("graph.logical_bytes", True),
+        ("graph.arithmetic_intensity", True),
+        ("graph.flops_by_type.SdpaAttributes", False),
+        ("graph.nodes[3].x.dims[1]", False),
+    ],
+)
+def test_each_feature_revision_two_changed_needs_proof(tmp_path, feature, changed):
+    report = restamp(_model(tmp_path, [f"${feature}"]), write=False)
+    assert report["semantics"]["reads"] == ([feature] if changed else [])
+    assert report["passed"] is not changed
+
+
+def test_rows_publishing_features_as_json_text_are_compared(tmp_path):
+    # uhd_gen's own collections store the `features` map as JSON text.
+    path = _model(tmp_path, ["$graph.flops"])
+
+    def text_rows(name, features):
+        rows = [
+            {"benchmark": f"g{i}", "features": json.dumps(features(i))}
+            for i in range(30)
+        ]
+        return _write(tmp_path / f"{name}.json", rows)
+
+    before = text_rows("before", _forward)
+    assert restamp(
+        path, rows_before=before, rows_after=text_rows("same", _forward), write=False
+    )["passed"]
+    moved = restamp(
+        path, rows_before=before, rows_after=text_rows("moved", _moved), write=False
+    )
+    assert not moved["passed"] and moved["semantics"]["identity"]["moved"] == 1
+
+
+def test_a_value_empty_on_both_sides_of_a_flattened_corpus_is_equal(tmp_path):
+    # An empty CSV cell reads as NaN: absent, like a graph that publishes no such value.
+    path = _model(tmp_path, ["$graph.flops", "$graph.logical_bytes"])
+    lines = ["benchmark,graph.flops,graph.logical_bytes"] + [
+        f"g{i},{1e9 * (i + 1)},{'' if i == 3 else 1e6 * (i + 1)}" for i in range(30)
+    ]
+    rows = tmp_path / "rows.csv"
+    rows.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report = restamp(path, rows_before=rows, rows_after=rows, write=False)
+    assert report["passed"] and report["semantics"]["identity"]["graphs"] == 30
+
+
+@pytest.mark.parametrize(
+    "features, problem",
+    [
+        # Rows that publish nothing the model reads.
+        (lambda i: {"rmsnorm.rows": i}, "only 0 graphs"),
+        # The read features on one graph only.
+        (lambda i: _forward(i) if i == 0 else {"rmsnorm.rows": i}, "only 1 graphs"),
+        # One read feature published nowhere.
+        (lambda i: {"graph.flops": 1e9 * (i + 1)}, "publishes graph.logical_bytes"),
+    ],
+    ids=["nothing", "one_graph", "one_feature"],
+)
+def test_identity_needs_graphs_that_publish_what_the_model_reads(
+    tmp_path, features, problem
+):
+    path = _model(tmp_path, ["$graph.flops", "$graph.logical_bytes"])
+    rows = _rows(tmp_path, "rows", features)
+    report = restamp(path, rows_before=rows, rows_after=rows, write=True)
+    assert not report["passed"] and not report["written"]
+    assert any(problem in item for item in report["problems"])
+
+
+def test_identity_needs_at_least_one_graph(tmp_path):
+    path = _model(tmp_path, ["$graph.flops"])
+    rows = _rows(tmp_path, "rows", _forward)
+    report = restamp(
+        path,
+        rows_before=rows,
+        rows_after=rows,
+        thresholds={"min_graphs": 0},
+        write=True,
+    )
+    assert not report["passed"] and "at least 1" in report["problems"][0]
+
+
+def test_identity_records_the_revision_each_corpus_was_collected_at(tmp_path, caplog):
+    # Recorded, not judged: rows claiming the wrong revision are named in a warning.
+    path = _model(tmp_path, ["$graph.flops"])
+
+    def collected(name, revision):
+        binding = {} if revision is None else {"feature_semantics_revision": revision}
+        rows = [
+            {
+                "benchmark": f"g{i}",
+                "binding": json.dumps(binding),
+                "features": _forward(i),
+            }
+            for i in range(30)
+        ]
+        return _write(tmp_path / f"{name}.json", rows)
+
+    report = restamp(
+        path,
+        rows_before=collected("before", None),
+        rows_after=collected("after", 1),
+        write=False,
+    )
+    assert report["passed"]
+    assert report["semantics"]["identity"]["revisions"] == {
+        "before": {"unrecorded": 30},
+        "after": {"1": 30},
+    }
+    assert "--rows-after: 30 at 1 of 30 row(s)" in caplog.text
+    assert "--rows-before" not in caplog.text
+
+
+def test_a_restamp_takes_the_training_manifest_beside_the_model_along(tmp_path):
+    # promote refuses a model whose manifest records other provenance than the model.
+    path = _model(tmp_path, ["$rmsnorm.rows"])
+    text = path.read_text(encoding="utf-8")
+    model = json.loads(text)
+    manifest_path = _write(
+        tmp_path / "train_manifest.json",
+        {
+            "uhd_id": model["id"],
+            "trained_against": model["trained_against"],
+            "uhd_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        },
+    )
+    report = restamp(path, write=True)
+    assert report["passed"] and report["manifest"] == str(manifest_path)
+    restamped = path.read_text(encoding="utf-8")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["trained_against"] == json.loads(restamped)["trained_against"]
+    assert (
+        manifest["uhd_sha256"] == hashlib.sha256(restamped.encode("utf-8")).hexdigest()
+    )
+
+
+def test_a_manifest_of_another_model_is_left_alone(tmp_path):
+    path = _model(tmp_path, ["$rmsnorm.rows"])
+    manifest = {
+        "uhd_id": "00000000-0000-4000-8000-000000000000",
+        "trained_against": json.loads(path.read_text(encoding="utf-8"))[
+            "trained_against"
+        ],
+    }
+    manifest_path = _write(tmp_path / "train_manifest.json", manifest)
+    original = manifest_path.read_text(encoding="utf-8")
+    report = restamp(path, write=True)
+    assert report["passed"] and report["written"] and report["manifest"] is None
+    assert manifest_path.read_text(encoding="utf-8") == original
 
 
 def test_current_newer_and_unknown_revisions(tmp_path):

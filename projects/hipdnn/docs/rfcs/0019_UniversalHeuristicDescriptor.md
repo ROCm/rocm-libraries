@@ -1822,6 +1822,11 @@ feature-semantics revision covers that half of the contract.
   integer ≥ 1, beside either provenance form ([Section 8.1](#81-descriptor-versions-and-uhd-coupling)).
   It never satisfies `trained_against` on its own. **Absent means 1**, the revision the field was
   introduced at, so a model trained before the field existed reads as revision 1.
+- **The rows record it too.** An engine's prediction binding carries the revision its published
+  features were computed at (`feature_semantics_revision`, outside `trained_against`), so every
+  collected row records it. It is recorded, never a compatibility key: tools report rows of another
+  revision (training counts them in its manifest and warns) and leave the decision to the caller,
+  since rows collected before a bump remain valid for every feature the bump did not change.
 - **The revisions.** 1: the work model as first published. 2: the SDPA backward counts each product
   on its own head dimension, max-pool backward counts `dy.numel`, and `$graph.logical_bytes` counts a
   paged KV cache at its declared keys (rules 5 and 6).

@@ -1385,7 +1385,13 @@ def _fit_mlp(
 
 def _run_train(args: argparse.Namespace) -> int:
     from .provenance import minimum_uhd_version, record_feature_semantics
-    from .immediate import ROLE, check_signature_evaluates, validate_signature
+    from .immediate import (
+        ROLE,
+        check_signature_evaluates,
+        feature_semantics_note,
+        recorded_feature_semantics,
+        validate_signature,
+    )
 
     immediate = args.role == ROLE
     binding = None
@@ -1508,10 +1514,16 @@ def _run_train(args: argparse.Namespace) -> int:
             )
         # The loader refuses a model recording another feature-semantics revision
         # (FeatureSemantics.hpp), so record this evaluator's before fitting.
-        trained_against = record_feature_semantics(
-            trained_against,
-            evaluator_feature_semantics_revision(args.feature_evaluator),
+        current_semantics = evaluator_feature_semantics_revision(args.feature_evaluator)
+        trained_against = record_feature_semantics(trained_against, current_semantics)
+        # The rows' own revisions are recorded, never refused: the caller decides whether
+        # rows collected at another revision are fit to train on.
+        rows_semantics = recorded_feature_semantics(df)
+        note = feature_semantics_note(
+            rows_semantics, current_semantics, str(input_path)
         )
+        if note:
+            logger.warning("%s", note)
         names = [feature_name(entry, index) for index, entry in enumerate(signature)]
         signature, names, matrix, categorical_encoding, pruned_hash, dropped = (
             _drop_constant_features(
@@ -1658,6 +1670,9 @@ def _run_train(args: argparse.Namespace) -> int:
         "features_signature": signature,
         "features_hash": features_hash,
         "trained_against": trained_against,
+        # How many rows each feature semantics revision collected (`unrecorded`: the
+        # binding records none); the model records the evaluator's revision regardless.
+        "rows_feature_semantics_revisions": rows_semantics,
         "device_coverage": coverage,
         "dropped_constant_features": dropped,
         # RFC 0019.13 §10.5: content hashes of the UHD document and model artifact;

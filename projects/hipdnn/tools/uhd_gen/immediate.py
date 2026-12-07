@@ -21,6 +21,7 @@ from .correctness import (
 from .features import UnseenCategoryError, evaluate_feature_maps, signature_references
 from .corpus_io import read_corpus_frame
 from .provenance import (
+    FEATURE_SEMANTICS_REVISION,
     compare_provenance,
     hard_provenance,
     shared_provenance,
@@ -147,18 +148,70 @@ def validate_binding(value) -> dict:
             f"({', '.join(RANKING_METRICS)}); got {binding.get('metric')!r}"
         )
     binding["trained_against"] = validate_provenance(binding.get("trained_against"))
+    # The revision the published features were computed at: recorded, never a key.
+    revision = binding.get(FEATURE_SEMANTICS_REVISION)
+    if revision is not None and (
+        isinstance(revision, bool) or not isinstance(revision, int) or revision < 1
+    ):
+        raise ValueError(
+            f"binding.{FEATURE_SEMANTICS_REVISION} must be a whole number of at least 1"
+        )
     return binding
 
 
+def recorded_feature_semantics(frame: pd.DataFrame) -> dict[str, int]:
+    """How many rows of `frame` were collected at each feature semantics revision, as their
+    binding records it; `unrecorded` counts rows whose binding records none (a build before
+    revision 2 records none, so those rows are revision 1) or that carry no binding.
+
+    Recorded, never refused: a consumer decides what rows of another revision mean for it.
+    """
+    if "binding" not in frame.columns:
+        return {"unrecorded": len(frame)} if len(frame) else {}
+    counts: dict[str, int] = {}
+    for value, count in frame["binding"].value_counts(dropna=False).items():
+        binding = json.loads(value) if isinstance(value, str) else value
+        revision = (
+            binding.get(FEATURE_SEMANTICS_REVISION)
+            if isinstance(binding, dict)
+            else None
+        )
+        key = "unrecorded" if revision is None else str(revision)
+        counts[key] = counts.get(key, 0) + int(count)
+    return dict(sorted(counts.items()))
+
+
+def feature_semantics_note(
+    counts: dict[str, int], current: int, what: str
+) -> str | None:
+    """A warning when rows `counts` (`recorded_feature_semantics`) were not all collected at
+    `current`, or None. Unrecorded rows are taken as revision 1."""
+    other = {
+        key: count
+        for key, count in counts.items()
+        if key != str(current) and not (key == "unrecorded" and current == 1)
+    }
+    if not other:
+        return None
+    seen = ", ".join(f"{count} at {key}" for key, count in other.items())
+    return (
+        f"{what}: {seen} of {sum(counts.values())} row(s) were not collected at feature "
+        f"semantics revision {current}; features those revisions changed may differ"
+    )
+
+
 def binding_identity(binding: dict, *, include_uhd_id: bool = True) -> dict:
-    """`binding` without `provider_build` (the loaded plugin's name and version) and without
+    """`binding` without `provider_build` (the loaded plugin's name and version), without
+    `feature_semantics_revision` (recorded, see `recorded_feature_semantics`) and without
     `trained_against.codegen_revision` (the digest of its code objects): the runtime reports
-    both, and neither is a model compatibility key.
+    them, and none is a model compatibility key.
 
     Two measurements whose identities match were taken under one contract, whichever build
     answered. `include_uhd_id=False` also drops the model id an opaque engine declares.
     """
-    ignored = ("provider_build",) if include_uhd_id else ("provider_build", "uhd_id")
+    ignored = ("provider_build", FEATURE_SEMANTICS_REVISION)
+    if not include_uhd_id:
+        ignored += ("uhd_id",)
     identity = {key: value for key, value in binding.items() if key not in ignored}
     if "trained_against" in identity:
         identity["trained_against"] = hard_provenance(identity["trained_against"])

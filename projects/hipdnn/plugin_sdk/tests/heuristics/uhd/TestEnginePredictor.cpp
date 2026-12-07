@@ -17,6 +17,7 @@
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/mlp_model_generated.h>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/EnginePredictor.hpp>
 #include <hipdnn_test_sdk/utilities/FileUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/GbdtModelTestBuilder.hpp>
@@ -331,6 +332,11 @@ TEST_F(TestEnginePredictor, EngineWithNoResolvedRoleDescribesItsBindingAndDeclin
     EXPECT_EQ(binding.at("selector_revision"), "selector-1");
     EXPECT_FALSE(binding.contains("uhd_id"));
     EXPECT_EQ(binding.at("trained_against").at("selector_revision"), "selector-1");
+    // The features' revision rides on the binding, so collected rows record it, and stays out
+    // of trained_against: the model's own revision comes from the evaluator that trains it.
+    EXPECT_EQ(binding.at("feature_semantics_revision"),
+              hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
+    EXPECT_FALSE(binding.at("trained_against").contains("feature_semantics_revision"));
     EXPECT_EQ(nlohmann::json::parse(description.features_json).at("graph.work"), std::log1p(42.0));
 }
 
