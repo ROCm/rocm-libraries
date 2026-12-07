@@ -563,7 +563,13 @@ def planner_xt_swizzle(
     """The swizzle the planner gives an XT image no ``lds_swizzle`` entry
     names: :func:`choose_xt_swizzle` over the image's default writer and the
     reading atom (``"xor"`` on the gfx942 start points; RDNA, without a
-    predictor profile, ``"pad8"``)."""
+    predictor profile, ``"pad8"``). The recorded choice
+    (``_attention_bwd_xt_swizzles.XT_SWIZZLES``) when the image has one."""
+    from kernels.common._attention_bwd_xt_swizzles import XT_SWIZZLES
+
+    recorded = XT_SWIZZLES.get((rows, cols, threads, arch, elem_bytes, atom_k))
+    if recorded is not None:
+        return recorded
     writer = default_xt_writer(cols, rows, threads, elem_bytes=elem_bytes)
     best, _table = choose_xt_swizzle(
         rows, cols, writer, arch, elem_bytes=elem_bytes, atom_k=atom_k

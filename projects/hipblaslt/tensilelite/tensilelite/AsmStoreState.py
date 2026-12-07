@@ -104,7 +104,7 @@ class StoreState:
                 self.numElementsPerBatchLimitedBySgprs = 9999 # no limit
 
             if self.numElementsPerBatchLimitedBySgprs<=0:
-                kernelWriter.states.overflowedResources = 2
+                kernelWriter.setOverflowedResources(kernel, 2)
                 self.numElementsPerBatchLimitedBySgprs = 1 # dummy value
                   #assert self.numElementsPerBatchLimitedBySgprs > 0, "numElementsPerBatchLimitedBySgprs=0 for %s"%self.kernelName
 
@@ -477,13 +477,6 @@ class StoreState:
                     strideD1 = (kernel["SubGroup1"] * kernel["VectorWidthB"])
                 coordOffset1 = d1 * strideD1 + vc1
 
-            if kernel.get("WaveTileContiguousA") and kernel["SourceSwap"]:
-                # A rectangular WMMA has two 16-column output blocks.
-                tile, block = divmod(d1, matrixInstBN)
-                vb = kernel["VectorWidthB"]
-                coordOffset1 = (kernel["MatrixInstN"] * kernel["MIWaveGroup"][1] * vb * (tile // vb)
-                                + tile % vb + vb * (block * matrixInstN + vc1))
-
             newCoord1 = (self.firstBatch and elementIdx==0) or (coordOffset1 != self.lastCoordOffset1)
             self.elementCoord1.append(coordOffset1)
 
@@ -503,15 +496,13 @@ class StoreState:
 
                 coordOffset0  = eIdx0 * (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
                 coordOffset0 += bIdx0 * matrixInstM
-                # Subtile kernels: each wave owns a contiguous block of rows, so successive
+                # Contiguous wave tiles own a block of rows, so successive
                 # wave tiles step by MIBShape0 (not MIBShape0 * MIWaveGroup[0]).
-                wtStep = matrixInstM * matrixInstBM if kernel.get("UseSubtileImpl") else matrixInstM * matrixInstBM * kernel["MIWaveGroup"][0]
+                wtStep = matrixInstM * matrixInstBM if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousA") else matrixInstM * matrixInstBM * kernel["MIWaveGroup"][0]
                 coordOffset0 += wtIdex * wtStep
                 coordOffset0  = coordOffset0 * vectorWidth + vc0
             else: # mac instruction
                 coordOffset0 = d0 * kernel["SubGroup0"]*kernel["VectorWidthA"] + vc0
-            if kernel.get("WaveTileContiguousA"):
-                coordOffset0 = 16 * d0 + vc0
             self.elementCoord0.append(coordOffset0)
 
         return self.elementCoord0, self.elementCoord1

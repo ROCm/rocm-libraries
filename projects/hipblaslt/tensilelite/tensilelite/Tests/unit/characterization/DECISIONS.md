@@ -719,3 +719,12 @@ fields expose one new parser default; no existing saved value was re-recorded.
 
 Replace the four arbitrary-input snapshots with Solution-derived padding
 assertions and codegen checks in `test_LdsPadding.py`; production is unchanged.
+
+## D52 — Do not snapshot counts of recorded lists
+
+**ADR:** [`adr/0040-do-not-snapshot-counts-of-recorded-lists.md`](adr/0040-do-not-snapshot-counts-of-recorded-lists.md)
+
+**Decision:** Drop counts stored beside complete recorded lists in the
+SolutionClass, ProblemType, and Contractions snapshots; identical count edits
+from independent parameter additions merged silently into a broken golden
+(#16807). Test-only; production is unchanged.

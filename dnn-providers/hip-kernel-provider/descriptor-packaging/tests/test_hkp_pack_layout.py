@@ -35,6 +35,7 @@ from hkp_pack.pipeline import (
     _agreement_inputs,
     compile_intermediate,
     offered_engines,
+    offered_engines_by_arch,
     shipped_engines,
 )
 from hkp_pack.provenance_sidecar import PACKED_MARKER
@@ -2630,3 +2631,26 @@ def test_offered_engines_ignores_the_build_arches_but_honours_the_filters(
     assert offered_engines(load_flat_input(root, GENERIC_TARGETS, log=_silent)) == [
         "test_fixture:solo"
     ]
+
+
+@pytest.mark.quick
+def test_offered_engines_by_arch_is_each_shards_answer_for_every_named_arch(
+    tmp_path, rocke_fixture
+):
+    """A test binary built once for every target reads this table, so each entry must be
+    what a build packing that arch would ship, whatever arches this build packs, and the
+    filters still apply."""
+    root = tmp_path / "root"
+    shutil.copytree(rocke_fixture, root)
+    flat = load_flat_input(root, GENERIC_TARGETS, log=_silent)
+    by_arch = offered_engines_by_arch(flat)
+    members = {m for g in GENERIC_TARGETS.names() for m in GENERIC_TARGETS.members(g)}
+    assert ROCKE_ARCH in by_arch and members <= by_arch.keys()
+    for arch in by_arch:
+        assert by_arch[arch] == shipped_engines(flat, [arch])[arch], arch
+    assert by_arch[ROCKE_ARCH] == ["test_fixture:attention"]
+
+    disabled = load_flat_input(
+        root, GENERIC_TARGETS, log=_silent, disabled_kinds=("rocke",)
+    )
+    assert not any(offered_engines_by_arch(disabled).values())

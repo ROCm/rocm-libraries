@@ -299,16 +299,18 @@ void packData(std::vector<uint8_t> const& dataBytes, uint8_t* packedData)
  * re-arranges the data to let the data use the correct scale.
  * Note, the passed-in dataBytes will be changed due to the rearrangement.
  *
- * @return float values of generated MX type data aligned with scale
+ * @return float values of generated MX type data aligned with scale, or an
+ *         empty vector when returnReference is false (the data is still re-arranged)
  */
 template <typename DT>
 std::vector<float> getAlignedFloat(std::vector<uint8_t>&              dataBytes,
                                    std::vector<uint8_t> const&        scaleBytes,
                                    std::array<DGen::index_t, 2> const sizes,
                                    int                                elementsPerMXBlock,
-                                   bool                               isMatrixA)
+                                   bool                               isMatrixA,
+                                   bool                               returnReference)
 {
-    std::vector<float>   refFloat(sizes[0] * sizes[1], 0.0);
+    std::vector<float>   refFloat(returnReference ? sizes[0] * sizes[1] : 0, 0.0);
     std::vector<uint8_t> alignedDataBytes(dataBytes.size());
 
     if(isMatrixA) // non-transpose
@@ -333,8 +335,11 @@ std::vector<float> getAlignedFloat(std::vector<uint8_t>&              dataBytes,
                                                  + offsetInBlock;
 
             alignedDataBytes[mk] = dataBytes[data_id];
-            refFloat[mk]         = DGen::toFloat<DT>(
-                scaleBytes.data(), dataBytes.data(), scale_id, static_cast<DGen::index_t>(data_id));
+            if(returnReference)
+                refFloat[mk] = DGen::toFloat<DT>(scaleBytes.data(),
+                                                 dataBytes.data(),
+                                                 scale_id,
+                                                 static_cast<DGen::index_t>(data_id));
         }
         std::swap(dataBytes, alignedDataBytes);
     }
@@ -360,8 +365,11 @@ std::vector<float> getAlignedFloat(std::vector<uint8_t>&              dataBytes,
                                                  + offsetInBlock;
 
             alignedDataBytes[kn] = dataBytes[data_id];
-            refFloat[kn]         = DGen::toFloat<DT>(
-                scaleBytes.data(), dataBytes.data(), scale_id, static_cast<DGen::index_t>(data_id));
+            if(returnReference)
+                refFloat[kn] = DGen::toFloat<DT>(scaleBytes.data(),
+                                                 dataBytes.data(),
+                                                 scale_id,
+                                                 static_cast<DGen::index_t>(data_id));
         }
         std::swap(dataBytes, alignedDataBytes);
     }
@@ -474,6 +482,54 @@ void restrideMXData(std::vector<uint8_t> const& unpackedDense,
     }
 }
 
+std::vector<uint8_t> swizzleScaleGFX950(std::vector<uint8_t> const& scaleBytes,
+                                       size_t                     rows,
+                                       size_t                     cols,
+                                       bool                       kIsRows,
+                                       size_t                     mxBlock)
+{
+    size_t const kExtent = kIsRows ? rows : cols;
+
+    // When K runs along the columns the generator blocks along the contiguous MN
+    // dimension instead, so a partial trailing K block has no representation: the
+    // scales it emits describe MN blocks, not K blocks. The grid check below only
+    // catches that when the counts fail to factor, which depends on MN. At M = 64,
+    // K = 33 the 66 scales divide by kBlocks = 2 and pass it, leaving the reference
+    // to index a 64 by 2 grid into 66 entries. Reject the shape itself.
+    if(!kIsRows && mxBlock > 0 && kExtent % mxBlock != 0)
+        throw std::runtime_error(
+            "GFX950 scales with K along the columns require K to be a multiple of "
+            + std::to_string(mxBlock) + ", got " + std::to_string(kExtent));
+
+    size_t const kBlocks  = mxBlock > 0 ? (kExtent + mxBlock - 1) / mxBlock : 0;
+    size_t const mnExtent = (kBlocks > 0 && scaleBytes.size() % kBlocks == 0)
+                                ? scaleBytes.size() / kBlocks
+                                : (kIsRows ? cols : rows);
+
+    // Check the grid before the transpose indexes mnExtent * kBlocks entries.
+    if(mnExtent * kBlocks != scaleBytes.size())
+        throw std::runtime_error("GFX950 scales do not form an MN by K block grid: "
+                                 + std::to_string(mnExtent) + " x " + std::to_string(kBlocks)
+                                 + " covers " + std::to_string(mnExtent * kBlocks) + " of "
+                                 + std::to_string(scaleBytes.size()) + " scales");
+
+    // The swizzle reads its input as [MN][K block]. A K-contiguous operand's
+    // natural scales are already in that order; a free-dim contiguous one's
+    // are [K block][MN] and must be transposed first.
+    std::vector<uint8_t> mnMajorScaleBytes;
+    if(!kIsRows)
+    {
+        mnMajorScaleBytes.resize(scaleBytes.size());
+        for(size_t kb = 0; kb < kBlocks; ++kb)
+            for(size_t mn = 0; mn < mnExtent; ++mn)
+                mnMajorScaleBytes[mn * kBlocks + kb] = scaleBytes[kb * mnExtent + mn];
+    }
+    std::vector<uint8_t> const& swizzleInput = kIsRows ? scaleBytes : mnMajorScaleBytes;
+
+    return DGen::preSwizzleScalesGFX950(
+        swizzleInput, {/*numScaleRows=*/mnExtent, /*numScaleCols=*/kBlocks});
+}
+
 template <typename T, typename DT>
 std::vector<float> generateData(T                           dgen,
                                 void*                       data,
@@ -486,7 +542,8 @@ std::vector<float> generateData(T                           dgen,
                                 bool                        isTranspose,
                                 bool                        isMatrixA,
                                 MXScaleLayout               scaleLayout,
-                                bool                        integerExact = false)
+                                bool                        integerExact,
+                                bool                        returnReference)
 {
     using namespace DGen;
 
@@ -538,63 +595,13 @@ std::vector<float> generateData(T                           dgen,
     switch(scaleLayout)
     {
     case MXScaleLayout::GFX950:
-    {
-        bool const   kIsRows = (isMatrixA && isTranspose) || (!isMatrixA && !isTranspose);
-        size_t const kExtent = static_cast<size_t>(kIsRows ? sizes[0] : sizes[1]);
-        size_t const kBlocks
-            = (elementsPerMXBlock > 0)
-                  ? (kExtent + static_cast<size_t>(elementsPerMXBlock) - 1)
-                        / static_cast<size_t>(elementsPerMXBlock)
-                  : 0;
-
-        // When K runs along the columns the generator blocks along the contiguous MN
-        // dimension instead, so a partial trailing K block has no representation: the
-        // scales it emits describe MN blocks, not K blocks. The grid check below only
-        // catches that when the counts fail to factor, which depends on MN. At M = 64,
-        // K = 33 the 66 scales divide by kBlocks = 2 and pass it, leaving the reference
-        // to index a 64 by 2 grid into 66 entries. Reject the shape itself.
-        if(!kIsRows && elementsPerMXBlock > 0
-           && kExtent % static_cast<size_t>(elementsPerMXBlock) != 0)
-            throw std::runtime_error(
-                "GFX950 scales with K along the columns require K to be a multiple of "
-                + std::to_string(elementsPerMXBlock) + ", got " + std::to_string(kExtent));
-
-        // Number of scale rows in scaleBytes. The generator emits one scale per
-        // (MN, K block) pair, so scaleBytes.size() == mnExtent * kBlocks and the
-        // row count divides straight back out.
-        size_t const mnExtent
-            = (kBlocks > 0 && scaleBytes.size() % kBlocks == 0)
-                  ? scaleBytes.size() / kBlocks
-                  : static_cast<size_t>(kIsRows ? sizes[1] : sizes[0]);
-
-        // The grid has to describe the whole buffer. The swizzle checks this too, but
-        // the transpose below indexes mnExtent * kBlocks entries and would run off both
-        // vectors first. A free-dim contiguous operand whose K is not a multiple of the
-        // block size lands here: the generator blocks along the contiguous dimension, so
-        // its scale count does not factor into the K blocks the swizzle expects.
-        if(mnExtent * kBlocks != scaleBytes.size())
-            throw std::runtime_error("GFX950 scales do not form an MN by K block grid: "
-                                     + std::to_string(mnExtent) + " x " + std::to_string(kBlocks)
-                                     + " covers " + std::to_string(mnExtent * kBlocks) + " of "
-                                     + std::to_string(scaleBytes.size()) + " scales");
-
-        // The swizzle reads its input as [MN][K block]. A K-contiguous operand's
-        // natural scales are already in that order; a free-dim contiguous one's
-        // are [K block][MN] and must be transposed first.
-        std::vector<uint8_t> mnMajorScaleBytes;
-        if(!kIsRows)
-        {
-            mnMajorScaleBytes.resize(scaleBytes.size());
-            for(size_t kb = 0; kb < kBlocks; ++kb)
-                for(size_t mn = 0; mn < mnExtent; ++mn)
-                    mnMajorScaleBytes[mn * kBlocks + kb] = scaleBytes[kb * mnExtent + mn];
-        }
-        std::vector<uint8_t> const& swizzleInput = kIsRows ? scaleBytes : mnMajorScaleBytes;
-
-        swizzledScaleBytes = DGen::preSwizzleScalesGFX950(
-            swizzleInput, {/*numScaleRows=*/mnExtent, /*numScaleCols=*/kBlocks});
+        swizzledScaleBytes = swizzleScaleGFX950(
+            scaleBytes,
+            sizes[0],
+            sizes[1],
+            isMatrixA == isTranspose,
+            elementsPerMXBlock > 0 ? static_cast<size_t>(elementsPerMXBlock) : 0);
         break;
-    }
     case MXScaleLayout::GFX1250:
         if(elementsPerMXBlock > 0)
         {
@@ -647,6 +654,8 @@ std::vector<float> generateData(T                           dgen,
                                 sizes[1],
                                 strides[1]);
 
+        if(!returnReference)
+            return {};
         if(!integerExact)
             return restrideReference(
                 dgen.getReferenceFloat(), sizes[0], sizes[1], strides[1]);
@@ -676,9 +685,15 @@ std::vector<float> generateData(T                           dgen,
     if constexpr(std::is_same_v<DT, DGen::ocp_e5m2_mxfp8>
                  || std::is_same_v<DT, DGen::ocp_e4m3_mxfp8>)
     {
-        auto ret = getAlignedFloat<DT>(
-            dataBytes, scaleBytes, {sizes[0], sizes[1]}, elementsPerMXBlock, isMatrixA);
+        auto ret = getAlignedFloat<DT>(dataBytes,
+                                       scaleBytes,
+                                       {sizes[0], sizes[1]},
+                                       elementsPerMXBlock,
+                                       isMatrixA,
+                                       returnReference);
         restrideMXData<DT>(dataBytes, data, sizes[0], sizes[1], strides[1]);
+        if(!returnReference)
+            return {};
         return restrideReference(std::move(ret), sizes[0], sizes[1], strides[1]);
     }
     else if constexpr(std::is_same_v<DT, DGen::ocp_e3m2_mxfp6>
@@ -686,10 +701,16 @@ std::vector<float> generateData(T                           dgen,
     {
         size_t const elementCount = static_cast<size_t>(sizes[0]) * static_cast<size_t>(sizes[1]);
         auto         unpackedDataBytes = unpackData<DT>(dataBytes, elementCount);
-        auto ret               = getAlignedFloat<DT>(
-            unpackedDataBytes, scaleBytes, {sizes[0], sizes[1]}, elementsPerMXBlock, isMatrixA);
+        auto         ret               = getAlignedFloat<DT>(unpackedDataBytes,
+                                                             scaleBytes,
+                                                             {sizes[0], sizes[1]},
+                                                             elementsPerMXBlock,
+                                                             isMatrixA,
+                                                             returnReference);
         // GPU expects the data are packed in the caller's padded leading dimension.
         restrideMXData<DT>(unpackedDataBytes, data, sizes[0], sizes[1], strides[1]);
+        if(!returnReference)
+            return {};
         return restrideReference(std::move(ret), sizes[0], sizes[1], strides[1]);
     }
     else if constexpr(std::is_same_v<DT, DGen::ocp_e2m1_mxfp4>
@@ -698,10 +719,16 @@ std::vector<float> generateData(T                           dgen,
     {
         size_t const elementCount = static_cast<size_t>(sizes[0]) * static_cast<size_t>(sizes[1]);
         auto         unpackedDataBytes = unpackData<DT>(dataBytes, elementCount);
-        auto ret               = getAlignedFloat<DT>(
-            unpackedDataBytes, scaleBytes, {sizes[0], sizes[1]}, elementsPerMXBlock, isMatrixA);
+        auto         ret               = getAlignedFloat<DT>(unpackedDataBytes,
+                                                             scaleBytes,
+                                                             {sizes[0], sizes[1]},
+                                                             elementsPerMXBlock,
+                                                             isMatrixA,
+                                                             returnReference);
         // GPU expects the data are packed in the caller's padded leading dimension.
         restrideMXData<DT>(unpackedDataBytes, data, sizes[0], sizes[1], strides[1]);
+        if(!returnReference)
+            return {};
         return restrideReference(std::move(ret), sizes[0], sizes[1], strides[1]);
     }
     else
@@ -715,7 +742,8 @@ std::vector<float> generateData(T                           dgen,
  *
  * Generates packed data and scale bytes on the host, optionally applies
  * arch-specific scale swizzle (GFX950 / GFX1250), and returns the
- * dequantized reference float vector callers validate against.
+ * dequantized reference float vector callers validate against (empty when
+ * returnReference is false, for callers that do not use it).
  */
 std::vector<float> generateMXInput(hipDataType            dataType,
                                    hipDataType            scaleType,
@@ -733,7 +761,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                    float                  min_val,
                                    float                  max_val,
                                    std::string_view const scaleInitMethod,
-                                   uint32_t               seedIndex)
+                                   uint32_t               seedIndex,
+                                   bool                   returnReference)
 {
     using namespace DGen;
 
@@ -771,7 +800,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                   isTranspose,
                                                                   isMatrixA,
                                                                   scaleLayout,
-                                                                  initMethod == "integer_exact");
+                                                                  initMethod == "integer_exact",
+                                                                  returnReference);
     }
     else if(dataType == HIP_R_8F_E4M3)
     {
@@ -787,7 +817,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                   isTranspose,
                                                                   isMatrixA,
                                                                   scaleLayout,
-                                                                  initMethod == "integer_exact");
+                                                                  initMethod == "integer_exact",
+                                                                  returnReference);
     }
     else if(static_cast<hipDataType>(dataType) == HIP_R_6F_E2M3)
     {
@@ -803,7 +834,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                   isTranspose,
                                                                   isMatrixA,
                                                                   scaleLayout,
-                                                                  initMethod == "integer_exact");
+                                                                  initMethod == "integer_exact",
+                                                                  returnReference);
     }
     else if(static_cast<hipDataType>(dataType) == HIP_R_6F_E3M2)
     {
@@ -819,7 +851,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                   isTranspose,
                                                                   isMatrixA,
                                                                   scaleLayout,
-                                                                  initMethod == "integer_exact");
+                                                                  initMethod == "integer_exact",
+                                                                  returnReference);
     }
     else if(static_cast<hipDataType>(dataType) == HIP_R_4F_E2M1)
     {
@@ -838,7 +871,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                            isMatrixA,
                                                                            scaleLayout,
                                                                            initMethod
-                                                                               == "integer_exact");
+                                                                               == "integer_exact",
+                                                                           returnReference);
         }
         else if(scaleType == static_cast<hipDataType>(HIP_R_8F_E5M3_EXT))
         {
@@ -855,7 +889,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                            isMatrixA,
                                                                            scaleLayout,
                                                                            initMethod
-                                                                               == "integer_exact");
+                                                                               == "integer_exact",
+                                                                           returnReference);
         }
         else
         {
@@ -871,8 +906,8 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                                                       isTranspose,
                                                                       isMatrixA,
                                                                       scaleLayout,
-                                                                      initMethod
-                                                                          == "integer_exact");
+                                                                      initMethod == "integer_exact",
+                                                                      returnReference);
         }
     }
     else

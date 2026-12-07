@@ -30,6 +30,7 @@ from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataf
 from geko.bench.utils import update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
+from geko.library.uid_uniqueness import require_solution_id_gen
 from geko.schemas import GemmConfig, RunState
 from geko.utils import parse_devices
 
@@ -525,9 +526,13 @@ def run_optimize(
             (tracked in a persistent .failcount file); 0 disables
             retirement. Forwarded to optim.run.
 
+    ``merge_solutions`` makes SolutionUIDs unique in the merged library; the
+    ``3_LibraryLogic`` files under ``optimizations/`` are not edited.
+
     Raises:
         FileNotFoundError: hipBLASLt, workdir, optimizations/, or state file missing.
         ValueError: configure not completed, no GEMM configs, or none completed after run.
+        ImportError: If ``tensilelite`` is not installed. Checked before optim.run.
     """
     hipblaslt_path = Path(hipblaslt_path)
     if not hipblaslt_path.is_dir():
@@ -545,6 +550,8 @@ def run_optimize(
     input_dir = workdir / "optimizations"
     if not input_dir.is_dir():
         raise FileNotFoundError(f"Optimizations directory not found: {input_dir}")
+
+    require_solution_id_gen()
 
     _set_log_level(verbose)
     if devices is None:

@@ -19,6 +19,7 @@ import functools
 import itertools
 import json
 import random
+import re
 from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
@@ -36,6 +37,7 @@ from builders.common.convolution_forward import (
     KERNEL_FAMILY_DIRECT_DEPTHWISE,
     Gfx950ConvFwdAotSpec,
     Gfx950ConvFwdSpec,
+    _AotServesQuery,
     aot_direct_fields_from_knobs,
     aot_direct_instance_fields,
     build_gfx950_conv_fwd_aot,
@@ -56,6 +58,7 @@ from kernels.common.conv_direct_nongrouped import _OOB_BASE
 from rocke.core.arch import ArchTarget
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import LLVM_FLAVORS
+from rocke.tests.bool_flags import bool_flag_refusal
 from rocke.tests.host_cpus import available_cpus
 
 _SEED = 2026
@@ -734,6 +737,33 @@ def test_runtime_candidates_admit_each_instance_at_its_own_llvm_flavor(sweep_job
     )
     assert all(gfx950_conv_fwd_aot_serves(s, problem)[0] for s in specs)
     assert gfx950_conv_fwd_aot_runtime_candidates(problem, specs) == specs
+
+
+@pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
+def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
+    forward_sweep, direct_jobs, dtype
+):
+    """Over the whole packaged catalog, every instance of one LLVM flavor makes the
+    same dispatcher request of a problem. A catalog scan
+    (gfx950_conv_fwd_aot_runtime_candidates) asks the dispatcher once per flavor and
+    judges every instance against that request, so an instance whose request read
+    any other field would be judged against another instance's request."""
+    specs = [_spec(job.identity) for job in forward_sweep(dtype)]
+    specs += [
+        _direct_spec(job.identity)
+        for job_dtype, job in direct_jobs
+        if job_dtype == dtype
+    ]
+    assert specs
+    for values in _SELECTION_GRID:
+        problem = _selection_problem(values, dtype)
+        scan = _AotServesQuery(problem)
+        per_flavor: dict[str, ConvGroupedRequest] = {}
+        for spec in specs:
+            request = spec.request(problem)
+            first = per_flavor.setdefault(spec.identity().llvm_flavor, request)
+            assert request == first, (values, spec.instance_id)
+            assert scan.request(spec) == request, (values, spec.instance_id)
 
 
 def test_a_problem_outside_the_contract_is_served_by_no_instance(sweep_jobs):
@@ -1515,7 +1545,8 @@ def test_direct_knobs_round_trip_rockes_spelling():
     assert aot_direct_fields_from_knobs(
         "tiled", {"block_w": 4, "block_h": 1, "block_waves": 1, "unroll_rows": True}
     ) == {"block_w": 4, "block_h": 1, "block_waves": 1, "unroll_rows": 1}
-    with pytest.raises(ValueError, match="bool"):
+    message = bool_flag_refusal("unroll_rows", 1, what="aot_direct_fields_from_knobs")
+    with pytest.raises(ValueError, match=re.escape(message)):
         aot_direct_fields_from_knobs(
             "tiled", {"block_w": 4, "block_h": 1, "block_waves": 1, "unroll_rows": 1}
         )

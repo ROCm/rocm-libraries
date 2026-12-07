@@ -793,7 +793,29 @@ def test_list_only_lists_both_row_load_orders_on_single_wave_fused_tiles(capsys)
     """``row_loads``: a single-wave fuse_conv tile lists each knob set at each
     waves_per_eu value in auto's order and in the other one ("late" with
     conv_once at WTK 4 / 8 and no waves_per_eu floor, where auto loads first;
-    "first" everywhere else). Every other tile, and the plain mode, list one."""
+    "first" everywhere else) where is_valid_spec admits it: loaded first, one
+    wave's state may not fit its registers. Every other tile, and the plain
+    mode, list one."""
+    from dispatch.gdn import GdnDecodeRequest
+
+    def admitted(spec_id, knobs, order):
+        request = GdnDecodeRequest(
+            batch=1,
+            arch="gfx950",
+            num_k_heads=8,
+            num_v_heads=8,
+            gate_kind="kda",
+            state_dtype="f32",
+            fuse_conv=True,
+            fuse_out_norm=True,
+            spec_id=spec_id,
+            tuning_knobs={**knobs, "row_loads": order},
+        )
+        try:
+            dispatch_gdn_decode(request)
+        except PinRefused:
+            return False
+        return True
 
     def listed(*argv):
         assert (
@@ -824,7 +846,9 @@ def test_list_only_lists_both_row_load_orders_on_single_wave_fused_tiles(capsys)
             and k.get("waves_per_eu", 0) == 0
             and spec_id in ("kda_nw1_wtk4_bpv1", "kda_nw1_wtk8_bpv1")
         )
-        assert got == {"auto", "late" if hoists else "first"}, (spec_id, knobs)
+        other = "late" if hoists else "first"
+        want = {"auto", other} if admitted(spec_id, k, other) else {"auto"}
+        assert got == want, (spec_id, knobs)
     assert orders["kda_nw1_wtk8_bpv1"] == {"auto", "first", "late"}
     assert orders["kda_nw1_wtk16_bpv1"] == {"auto", "first"}
     assert orders["kda_nw4_wtk8_bpv1"] == {"auto"}

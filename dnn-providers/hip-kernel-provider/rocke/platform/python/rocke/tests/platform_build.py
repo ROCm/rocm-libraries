@@ -20,11 +20,22 @@ from ..assets import platform_root
 from .host_cpus import available_cpus
 
 __all__ = [
+    "BUILD_PROGRAMS",
     "build_platform_targets",
     "cmake_cache_entries",
     "configure_platform",
     "generator_arguments",
+    "missing_build_programs",
 ]
+
+# The programs a configure, build and CTest run of the platform start
+# themselves; CMake finds the C++ compiler.
+BUILD_PROGRAMS = ("cmake", "ctest")
+
+
+def missing_build_programs() -> list[str]:
+    """The programs of :data:`BUILD_PROGRAMS` that are not on PATH."""
+    return [program for program in BUILD_PROGRAMS if shutil.which(program) is None]
 
 
 def generator_arguments(build_root: Path) -> list[str]:
@@ -79,9 +90,11 @@ def build_platform_targets(
     build_root: Path, targets: Sequence[str], *, config: str = "Release"
 ) -> None:
     """Build ``targets`` of the configured tree ``build_root`` with this
-    process's share of the CPUs. The build's output is shown: the compiler
-    reports errors there. Raises ``subprocess.CalledProcessError`` when the
-    build fails."""
+    process's share of the CPUs; with no ``targets``, the tree's default
+    target, which builds every program the configure defines. The build's
+    output is shown: the compiler reports errors there. Raises
+    ``subprocess.CalledProcessError`` when the build fails."""
+    target_arguments = ["--target", *targets] if targets else []
     subprocess.run(
         [
             "cmake",
@@ -89,8 +102,7 @@ def build_platform_targets(
             str(build_root),
             "--config",
             config,
-            "--target",
-            *targets,
+            *target_arguments,
             "--parallel",
             str(available_cpus()),
         ],

@@ -170,9 +170,16 @@ def test_the_callers_collector_setting_survives_a_raise(caller_enabled):
         gc.enable()
 
 
+# How many ``s_sleep 127`` the busy kernel runs. Each lasts about 64 * 127
+# clocks, so even at 3 GHz the kernel runs for about 0.17 ms, many ticks of the
+# GPU event timer. A kernel that does nothing can finish inside one tick, and
+# its timed launch then reads 0.
+_BUSY_KERNEL_SLEEPS = 64
+
+
 def _busy_launch():
-    """A launch of a one-instruction kernel on the current GPU, or skip when
-    there is no GPU or no kernel can be built."""
+    """A launch of a kernel that sleeps for a measurable time on the current
+    GPU, or skip when there is no GPU or no kernel can be built."""
     import struct
 
     from rocke.runtime.hip_module import Runtime
@@ -184,7 +191,17 @@ def _busy_launch():
         pytest.skip(f"comgr unavailable: {e}")
     ir = (
         'target triple = "amdgcn-amd-amdhsa"\n'
-        "define amdgpu_kernel void @nop(ptr addrspace(1) %p) {\n"
+        "declare void @llvm.amdgcn.s.sleep(i32)\n"
+        "define amdgpu_kernel void @busy(ptr addrspace(1) %p) {\n"
+        "entry:\n"
+        "  br label %sleep\n"
+        "sleep:\n"
+        "  %slept = phi i32 [ 0, %entry ], [ %next, %sleep ]\n"
+        "  call void @llvm.amdgcn.s.sleep(i32 127)\n"
+        "  %next = add i32 %slept, 1\n"
+        f"  %done = icmp eq i32 %next, {_BUSY_KERNEL_SLEEPS}\n"
+        "  br i1 %done, label %exit, label %sleep\n"
+        "exit:\n"
         "  ret void\n"
         "}\n"
     )
@@ -193,16 +210,19 @@ def _busy_launch():
     except Exception as e:  # noqa: BLE001  # pragma: no cover - environment dependent
         pytest.skip(f"cannot build a kernel here: {e}")
     rt = Runtime()
-    fn = rt.load_module(hsaco).get_function("nop")
+    fn = rt.load_module(hsaco).get_function("busy")
     return rt, rt.prepare_launch(fn, (1, 1, 1), (64, 1, 1), struct.pack("<Q", 0))
 
 
 @pytest.mark.gpu
 def test_real_gate_times_every_call():
+    """Each call gets its own reading, and each reading covers the kernel: the
+    kernel runs far longer than one timer tick, so a reading of 0 means the
+    event pair did not bracket the launch."""
     _rt, run = _busy_launch()
     out = time_launches_staged(run, warmup=2, iters=5)
     assert len(out) == 5
-    assert all(ms > 0 for ms in out)
+    assert all(ms > 0 for ms in out), out
 
 
 @pytest.mark.gpu

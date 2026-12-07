@@ -34,7 +34,6 @@ GlobalParameters:
   EnqueuesPerSync: 0
   PrintWinnersOnly: False
   Architecture: gfx1250
-  CpuThreads: 1
   KeepBuildTmp: True
   PrintLevel: 2
   CodeObjectVersion: "4"
@@ -74,6 +73,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -125,6 +125,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -176,6 +177,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -227,6 +229,7 @@ BenchmarkProblems:
         - TDMSplit: [False]
         - LDSSegmentInterleave: [1]
         - LDSSegmentBRotate: [0, 1]
+        - TileProcessingStrategy: [None, DataParallel, StreamK]
         - PrefetchGlobalRead: [1, 2]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]

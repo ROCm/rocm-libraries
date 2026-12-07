@@ -144,6 +144,9 @@ def _world(tmp_path: Path, ids: list[str]) -> dict:
 
 
 def _collect(world: dict, output: Path, batch: int, *extra: str) -> int:
+    # uhd_gen's command line imports its training stack.
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     if world["calls"].exists():
@@ -484,6 +487,8 @@ def test_each_device_of_a_batch_measures_on_its_own_gpu(tmp_path, monkeypatch):
 
 
 def test_a_catalog_sweep_is_not_batched(tmp_path, caplog):
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     world = _world(tmp_path, ["g0"])

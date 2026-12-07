@@ -1,4 +1,4 @@
-# Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (C) 2025 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -503,7 +503,27 @@ sbrr_kernels = [
     NS(length=12288, workgroup_size=512, threads_per_transform=512, factors=(8, 8, 4, 6, 8), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
     NS(length=16384, workgroup_size=512, threads_per_transform=512, factors=(8, 16, 4, 8, 4), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
     NS(length=16807, workgroup_size=384, threads_per_transform=343, factors=(7, 7, 7, 7, 7), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
-    NS(length=18816, workgroup_size=512, threads_per_transform=448, factors=(8, 8, 7, 7, 6), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
+    NS(length=18816, workgroup_size=448, threads_per_transform=448, factors=(8, 8, 7, 7, 6), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
     NS(length=19200, workgroup_size=512, threads_per_transform=480, factors=(8, 10, 8, 5, 6), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
     NS(length=20480, workgroup_size=512, threads_per_transform=512, factors=(4, 4, 16, 10, 8), precision=['sp', 'hp'], lds_size_bytes=lds_config.SIZE_160KiB.value, runtime_compile=True),
+
+    # configs for 320KiB LDS
+    NS(length=10752, workgroup_size=512, threads_per_transform=512, factors=(4, 16, 8, 7, 3), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=11200, workgroup_size=512, threads_per_transform=448, factors=(4, 7, 5, 16, 5), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=12288, workgroup_size=512, threads_per_transform=512, factors=(8, 8, 4, 6, 8), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=16384, workgroup_size=512, threads_per_transform=512, factors=(8, 16, 4, 8, 4), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=16807, workgroup_size=384, threads_per_transform=343, factors=(7, 7, 7, 7, 7), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=18816, workgroup_size=448, threads_per_transform=448, factors=(8, 8, 7, 7, 6), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=19200, workgroup_size=512, threads_per_transform=480, factors=(8, 10, 8, 5, 6), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=20480, workgroup_size=512, threads_per_transform=512, factors=(4, 4, 16, 10, 8), precision=['dp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=21504, workgroup_size=512, threads_per_transform=512, factors=(8, 4, 16, 6, 7), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=21952, workgroup_size=512, threads_per_transform=448, factors=(7, 8, 8, 7, 7), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=23232, workgroup_size=512, threads_per_transform=484, factors=(4, 11, 4, 11, 4, 3), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=24000, workgroup_size=512, threads_per_transform=320, factors=(8, 5, 8, 5, 5, 3), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=24576, workgroup_size=512, threads_per_transform=512, factors=(8, 8, 8, 6, 8), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=28672, workgroup_size=512, threads_per_transform=512, factors=(8, 4, 16, 8, 7), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=32768, workgroup_size=512, threads_per_transform=512, factors=(8, 4, 16, 8, 8), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=36864, workgroup_size=512, threads_per_transform=512, factors=(16, 8, 4, 8, 9), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
+    NS(length=40000, workgroup_size=512, threads_per_transform=500, factors=(10, 10, 8, 10, 5), precision=['sp'], lds_size_bytes=lds_config.SIZE_320KiB.value, runtime_compile=True),
 ]
+

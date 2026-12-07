@@ -49,6 +49,7 @@ if sys.path and sys.path[0] != _LIB_ROOT:
 from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode_bases  # noqa: E402
 from dispatch.gdn.axes import AUTO_DEFAULTS  # noqa: E402
 from dispatch.gdn.gfx950 import spec_id_for  # noqa: E402
+from dispatch.gdn.rules import is_dispatchable_spec  # noqa: E402
 from kernels.gfx950.gdn_decode import (  # noqa: E402
     GdnDecodeSpec,
     build_gdn_decode,
@@ -102,6 +103,10 @@ _TILE_KNOBS = dict(
     interleave_cols=True,
     waves_per_eu=4,
 )
+# One wave's state, loaded ahead of the math, does not fit the registers of a
+# waves_per_eu=4 wave (is_valid_spec refuses it), so single-wave cases leave the
+# floor off; waves_per_eu changes no load.
+_ONE_WAVE_TILE_KNOBS = dict(_TILE_KNOBS, waves_per_eu=0)
 
 
 def _specs():
@@ -155,12 +160,12 @@ def _specs():
                     out[case] = spec
                     # the fused knobs with every lane loading its own norm
                     # gate, then with the once-per-row LDS products
-                    lane = dc.replace(spec, conv_once=conv, out_lds=norm, **_TILE_KNOBS)
+                    knobs = _TILE_KNOBS if nw > 1 else _ONE_WAVE_TILE_KNOBS
+                    lane = dc.replace(spec, conv_once=conv, out_lds=norm, **knobs)
                     out[f"{case}_knobs"] = lane
                     if conv and norm:
                         out[f"{case}_knobs_ngo"] = dc.replace(lane, norm_gate_once=True)
     # single-wave fuse_conv where auto_late_row_inputs lets it load first
-    one_wave_knobs = dict(_TILE_KNOBS, waves_per_eu=0)
     for gate in ("gdn", "kda"):
         for state_dtype in ("bf16", "f16", "f32"):
             for norm in (False, True):
@@ -180,7 +185,7 @@ def _specs():
                     )
                     case = f"fused_{gate}_st{state_dtype}_cv{'_rn' if norm else ''}_w1k{wtk}_co"
                     out[case] = spec
-                    knobs = dc.replace(spec, out_lds=norm, **one_wave_knobs)
+                    knobs = dc.replace(spec, out_lds=norm, **_ONE_WAVE_TILE_KNOBS)
                     out[f"{case}_knobs"] = knobs
                     if norm:
                         out[f"{case}_knobs_ngo"] = dc.replace(
@@ -241,7 +246,10 @@ def test_exempt_tile_loads_some_inputs_first_and_rows_late(case):
 # auto_late_row_inputs at the single-wave fuse_conv tile and its neighbours:
 # (overrides of _ONE_WAVE, keeps the late order). Single-wave conv_once loads
 # first only at DK = DV = 128, WTK 4 or 8 and no waves_per_eu floor; every
-# other single-wave fuse_conv spec keeps the exception.
+# other single-wave fuse_conv spec keeps the exception. At WTK 1, at DK = DV =
+# 256 and under a waves_per_eu=4 floor one wave fits its state only one row at
+# a time, so those cases stream the rows, and is_valid_spec refuses them with
+# the rows loaded first (_FIRST_REFUSED).
 _ONE_WAVE = dict(
     num_k_heads=16,
     num_v_heads=16,
@@ -259,18 +267,19 @@ _PREDICATE_CASES = {
     "co_wtk4": (dict(warp_threads_k=4), False),
     "co_wtk8_gdn_bf16": (dict(gate_kind="gdn", state_dtype="bf16"), False),
     "co_wtk4_conv_only": (dict(warp_threads_k=4, fuse_out_norm=False), False),
-    "co_wtk1": (dict(warp_threads_k=1), True),
+    "co_wtk1": (dict(warp_threads_k=1, stream_rows=True), True),
     "co_wtk2": (dict(warp_threads_k=2), True),
     "co_wtk16": (dict(warp_threads_k=16), True),
     "co_wtk8_wpe1": (dict(waves_per_eu=1), True),
-    "co_wtk8_wpe4": (dict(waves_per_eu=4), True),
+    "co_wtk8_wpe4": (dict(waves_per_eu=4, stream_rows=True), True),
     "co_wtk8_d64": (dict(head_k_dim=64, head_v_dim=64), True),
-    "co_wtk8_d256": (dict(head_k_dim=256, head_v_dim=256), True),
+    "co_wtk8_d256": (dict(head_k_dim=256, head_v_dim=256, stream_rows=True), True),
     "no_co_wtk8": (dict(conv_once=False), True),
     "no_co_wtk4": (dict(conv_once=False, warp_threads_k=4), True),
     "two_waves_no_co": (dict(conv_once=False, num_warps=2), False),
     "norm_only": (dict(conv_once=False, fuse_conv=False), False),
 }
+_FIRST_REFUSED = frozenset({"co_wtk1", "co_wtk8_wpe4", "co_wtk8_d256"})
 
 
 @pytest.mark.parametrize("case", sorted(_PREDICATE_CASES))
@@ -289,7 +298,11 @@ def test_late_row_inputs_predicate_and_load_order(case):
 def test_row_loads_forces_the_order_on_one_wave_with_fuse_conv(case, order):
     overrides, auto_late = _PREDICATE_CASES[case]
     spec = dc.replace(GdnDecodeSpec(), **dict(_ONE_WAVE, **overrides), row_loads=order)
-    assert is_valid_spec(spec, arch=_ARCH)[0], is_valid_spec(spec, arch=_ARCH)[1]
+    ok, why = is_dispatchable_spec(spec, arch=_ARCH)
+    if order == "first" and case in _FIRST_REFUSED:
+        assert not ok and why.startswith("register demand"), why
+        return
+    assert ok, why
     # Every case is one wave with fuse_conv except two_waves_no_co and
     # norm_only, where the knob changes nothing and the order is auto's (first).
     applies = spec.fuse_conv and spec.num_warps == 1

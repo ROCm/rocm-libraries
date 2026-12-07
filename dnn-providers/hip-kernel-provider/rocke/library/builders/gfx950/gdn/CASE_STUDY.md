@@ -208,7 +208,8 @@ from multiprocessing import Pool
 from pathlib import Path
 
 from dispatch.gdn.gfx950 import CONFIGURED_TILES
-from kernels.gfx950.gdn_decode import GdnDecodeSpec, build_gdn_decode, is_valid_spec
+from dispatch.gdn.rules import is_dispatchable_spec
+from kernels.gfx950.gdn_decode import GdnDecodeSpec, build_gdn_decode
 from rocke.analysis.isa import analyze_hsaco
 from rocke.helpers.compile import compile_kernel
 
@@ -249,7 +250,7 @@ def measure(kw):
 
 
 if __name__ == "__main__":
-    legal = [kw for kw in specs() if is_valid_spec(GdnDecodeSpec(**kw))[0]]
+    legal = [kw for kw in specs() if is_dispatchable_spec(GdnDecodeSpec(**kw))[0]]
     with Pool(len(os.sched_getaffinity(0))) as pool:
         for row in pool.imap(measure, legal):
             print(*row, sep="\t", flush=True)
@@ -325,11 +326,11 @@ from itertools import product
 from multiprocessing import Pool
 from pathlib import Path
 
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     auto_late_row_inputs,
     build_gdn_decode,
-    is_valid_spec,
 )
 from rocke.analysis.isa import analyze_hsaco
 from rocke.helpers.compile import compile_kernel
@@ -356,7 +357,7 @@ def families():
             fuse_out_norm=rn, out_lds=lds, norm_gate_once=lds, conv_once=co,
             stream_rows=sr, waves_per_eu=wpe,
         )
-        if is_valid_spec(spec, arch=ARCH)[0]:
+        if is_dispatchable_spec(spec, arch=ARCH)[0]:
             yield spec
 
 

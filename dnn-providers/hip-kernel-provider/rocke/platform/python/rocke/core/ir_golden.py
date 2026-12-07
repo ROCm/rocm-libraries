@@ -355,6 +355,7 @@ def run_golden_cases(
     cases: Iterable[Mapping[str, Any]],
     flavor: str,
     *,
+    expected_failures: tuple[type[Exception], ...],
     lower: _LowerCase = lower_golden_case,
     shards: set[str] | None = None,
     ir_dir: Path | None = None,
@@ -365,13 +366,28 @@ def run_golden_cases(
     ``owns_case`` accepts) at ``flavor``.
 
     Returns one flavor's golden sub-document: ``cases`` maps each case id to
-    its record, and a case that raises is recorded under
-    ``expected_failures`` with its exception type and message. With
-    ``ir_dir``, each lowered module is also written there as
-    ``ir_name(case_id)``.
+    its record, and a case that raises one of ``expected_failures`` (the
+    refusals the golden pins, such as a spec the arch rejects) is recorded
+    under ``expected_failures`` with its exception type and message. Any other
+    exception propagates, at a check and at a bless alike: a build broken by a
+    ``TypeError`` is a failure, never a golden record. With ``ir_dir``, each
+    lowered module is also written there as ``ir_name(case_id)``.
     """
     if ir_dir is not None and ir_name is None:
         raise ValueError("run_golden_cases: ir_dir needs ir_name")
+    if not isinstance(expected_failures, tuple) or not all(
+        isinstance(kind, type) and issubclass(kind, Exception)
+        for kind in expected_failures
+    ):
+        raise TypeError(
+            f"run_golden_cases failed - expected_failures={expected_failures!r}, "
+            "expected a tuple of exception types"
+        )
+    if not expected_failures:
+        raise ValueError(
+            "run_golden_cases failed - expected_failures=(), expected at least one "
+            "exception type: the refusals the golden pins"
+        )
     results: dict[str, Any] = {}
     failures: dict[str, Any] = {}
     if ir_dir:
@@ -387,7 +403,7 @@ def run_golden_cases(
             results[cid] = rec
             if ir_dir:
                 (ir_dir / ir_name(cid)).write_text(llvm)
-        except Exception as e:  # noqa: BLE001 -- recorded as an expected failure
+        except expected_failures as e:
             failures[cid] = {"type": type(e).__name__, "message": str(e)}
     return {"cases": results, "expected_failures": failures}
 

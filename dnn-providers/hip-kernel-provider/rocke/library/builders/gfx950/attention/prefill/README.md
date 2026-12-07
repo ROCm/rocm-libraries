@@ -101,7 +101,7 @@ order.
 > `bt_hkv_minor` / `qb_major`, which measured ahead of the pair decodes on
 > their shapes.
 
-Absolute gfx950 TFLOPS swing **±25–30% with auto-clock**, so only **same-session
+Absolute gfx950 TFLOPS swing **widely with auto-clock**, so only **same-session
 ratios are load-bearing**; the table below is one representative session, with each
 number pinned to its exact config (grid / decode / V-pad / lazy):
 

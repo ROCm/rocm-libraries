@@ -5,7 +5,7 @@ family: float
 bits: [6, 4]
 variants:
   - {arch: gfx950, encoding: "OCP MX fp6 e2m3, fp6 e3m2, fp4 e2m1 (f8f6f4 MFMA operands)"}
-status: on develop; decode only, no f32 to fp6 or fp4 conversion
+status: implemented; decode only, no f32 to fp6 or fp4 conversion
 related: [platform/python/rocke/helpers/i4_dequant.py, platform/python/rocke/helpers/mx_scale.py]
 ---
 
@@ -36,7 +36,7 @@ accumulation.
 
 - **Decode (host-checked tables)**: rocKE has no fp4 decoder.
   The 6-bit table `_FP6_CODEBOOK`
-  ([helpers/i4_dequant.py:163-181](../../python/rocke/helpers/i4_dequant.py))
+  ([helpers/i4_dequant.py](../../python/rocke/helpers/i4_dequant.py))
   is **e3m2** (bf6) and correct for every
   code, signed zeros and unflushed subnormals included; there is no e2m3
   table. The entry point `unpack_fp6_bytes_to_quad_f32` has width and naming

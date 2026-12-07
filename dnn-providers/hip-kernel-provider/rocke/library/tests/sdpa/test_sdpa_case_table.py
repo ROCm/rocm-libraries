@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from rocke.tests.lanes import TICKET, import_or_skip_until
+from rocke.numeric.storage import decode, encode
 
 from tests.sdpa import cases as C
 from tests.sdpa import helpers as H
@@ -296,22 +296,32 @@ def test_window_left_w_keeps_w_plus_one_keys():
     assert not c.fully_masked_rows
 
 
-def test_to_torch_roundtrip_if_torch_available():
-    torch = import_or_skip_until("torch", TICKET)
+def test_launch_arrays_view_the_case_buffers():
+    """The launch arrays, made as host numpy arrays (the device helper,
+    ``to_device_arrays``, makes them as device arrays the same way): Q, K and V
+    view the uploaded buffers through their descriptors and hold the case's
+    values, O is the output descriptor's shape and LSE exists exactly when the
+    case emits it."""
     for cid in (
         "layout_packed_qkv_mha_d128",
         "layout_strided_bshd_fp16_causal_tl",
         "ragged_eq_tl",
     ):
         inp = H.materialize(C.get_case(cid))
-        t = H.to_torch(inp, device="cpu")
+        arrays = H.launch_arrays(
+            inp,
+            upload=lambda host, dtype: (
+                host.copy() if dtype is None else decode(encode(host, dtype), dtype)
+            ),
+            zeros=lambda shape, dtype: np.zeros(shape, np.float32),
+            view=lambda buffer, desc: H.strided_view(
+                "launch array", buffer, desc.offset, desc.dims, desc.strides
+            ),
+        )
         for n in "qkv":
-            assert np.array_equal(
-                t[n].float().numpy().astype(np.float64), getattr(inp, n)
-            )
-        assert t["o"].shape == tuple(inp.descs["o"].dims)
-        assert (t["lse"] is not None) == inp.case.emit_lse
-    del torch
+            assert np.array_equal(arrays[n].astype(np.float64), getattr(inp, n))
+        assert arrays["o"].shape == tuple(inp.descs["o"].dims)
+        assert (arrays["lse"] is not None) == inp.case.emit_lse
 
 
 def test_counts_documented_shape():

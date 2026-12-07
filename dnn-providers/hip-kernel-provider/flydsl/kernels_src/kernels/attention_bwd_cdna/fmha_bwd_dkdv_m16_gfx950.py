@@ -94,6 +94,7 @@ from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (
     _ds_read_tr16_b64_imm,
     exp2_wait_state,
     mfma_operand_wait_state,
+    store_run_exact,
 )
 from kernels.attention_bwd_cdna.fmha_mfma16_gfx950 import (
     MFMA16_M,
@@ -695,26 +696,29 @@ class M16StoreHelper(dualwave.DualwaveKernelContext):
         )
 
     def store_accs(self, accs, which, hdim):
+        """Store one output's chunks. Element-exact on a padded head.
+
+        A run wholly inside `hdim` is one 8-byte store, a run straddling it
+        writes only its live columns, a run at or past it writes nothing
+        (`store_run_exact`); no column past `hdim` is written on any row, the
+        last included. An unpadded head writes every run as one 8-byte store.
+        """
         rsrc = self.dk_rsrc if which == "dk" else self.dv_rsrc
         stride_seq = self.stride_dk_seq_v if which == "dk" else self.stride_dv_seq_v
         oob_off = self.dk_oob_off if which == "dk" else self.dv_oob_off
         base = self.kv_row * stride_seq
         lane_d = (self.lane // fx.Index(MFMA16_M)) * fx.Index(ACC16)
-        cols = MaskedAxis(fx.Index(hdim)) if const_expr(self.PADDED_HEAD) else None
         for c in range_constexpr(len(accs)):
             col = fx.Index(c * MFMA16_M) + lane_d
             vals = [Vec(accs[c])[i] for i in range_constexpr(ACC16)]
             packed = self._pack_out(vals)
             off = base + col
             if const_expr(self.PADDED_HEAD):
-                # Four columns, all-or-nothing. A run starting at or past the
-                # real extent is pushed out of the descriptor and dropped; the
-                # 8xD input contract makes a run that starts inside it end
-                # inside the caller's own pad.
-                off = fx.Index(cols.valid(col).select(fx.Index(off), oob_off))
-            buffer_ops.buffer_store(
-                packed.ir_value(), rsrc, as_mlir_value(fx.Int32(off))
-            )
+                store_run_exact(packed, rsrc, off, col, hdim, oob_off, ACC16)
+            else:
+                buffer_ops.buffer_store(
+                    packed.ir_value(), rsrc, as_mlir_value(fx.Int32(off))
+                )
 
 
 class M16TileBody(dualwave.DualwaveKernelContext):

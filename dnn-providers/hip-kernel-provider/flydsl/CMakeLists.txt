@@ -109,6 +109,15 @@ foreach(_op IN LISTS _flydsl_ops)
     list(REMOVE_DUPLICATES "_flydsl_content_archs_${_op}")
     set("HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_${_op}" "${_flydsl_content_archs_${_op}}"
         CACHE INTERNAL "Architectures FlyDSL has ${_op} objects for, independent of GPU_TARGETS")
+    # The pulled subset of the content set above: archs whose objects this op actually has on
+    # disk (a .dvc pointer alone does not reach FLYDSL_AVAILABLE_ARCHS, see the loop that fills
+    # it). Host/test gates that must agree across every shard of a multi-arch build read this,
+    # not HIPKERNELPROVIDER_FLYDSL_ARCHS_${_op} below: that one is further filtered by
+    # GPU_TARGETS and by whether this configuration packs a product at all, so it is
+    # shard-specific and wrong for anything compiled once and shared by every shard.
+    list(REMOVE_DUPLICATES "_flydsl_op_archs_${_op}")
+    set("HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_${_op}" "${_flydsl_op_archs_${_op}}" CACHE INTERNAL
+        "Architectures whose pulled FlyDSL objects exist for ${_op}, independent of GPU_TARGETS")
 endforeach()
 
 # The shipped objects are compiled from Apache-2.0 and MIT sources, whose licenses ask
@@ -226,17 +235,29 @@ if(_flydsl_product_root)
 
     # The two checks above stop the build on drift, so a check that stopped checking
     # would pass silently. These tests copy the content tree and one packed shard, break
-    # one thing at a time, and require each check to refuse it. Host-only and a couple of
-    # seconds, so they run in the quick tier (HKP_PACK_test_categories_external.yaml).
+    # one thing at a time, and require each check to refuse it. The pytest suite is two
+    # entries over disjoint marker sets, as hkp-pack's is
+    # (HKP_PACK_test_categories_external.yaml): `quick` holds only the basic device-free
+    # tests (no DVC content, no staged shard, no compile, each a couple of seconds at
+    # most), `not quick` holds the rest, including the content-backed ones.
     if(HIPKERNELPROVIDER_ENABLE_TESTS)
         list(GET _flydsl_archs 0 _flydsl_shard_arch)
+        add_test(NAME hip-kernel-provider-flydsl-drift-guards-quick
+                 COMMAND "${Python3_EXECUTABLE}" -m pytest "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+                         -m quick -v -p no:cacheprovider)
         add_test(NAME hip-kernel-provider-flydsl-drift-guards
                  COMMAND "${Python3_EXECUTABLE}" -m pytest "${CMAKE_CURRENT_SOURCE_DIR}/tests"
-                         -v -p no:cacheprovider)
-        # The quick tier's labels, set here too so they survive a tree where YAML
-        # categorization is off, as the census entries' do.
+                         -m "not quick" -v -p no:cacheprovider)
+        # Both entries carry the quick tier's labels, set here too so they survive a tree
+        # where YAML categorization is off, as the census entries' do.
+        set_tests_properties(hip-kernel-provider-flydsl-drift-guards-quick
+                             hip-kernel-provider-flydsl-drift-guards PROPERTIES
+            LABELS "unit_test;hip-kernel-provider;host")
+        # The quick entry needs no content and no shard, so its environment is only the
+        # bytecode guard.
+        set_tests_properties(hip-kernel-provider-flydsl-drift-guards-quick PROPERTIES
+            ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
         set_tests_properties(hip-kernel-provider-flydsl-drift-guards PROPERTIES
-            LABELS "unit_test;hip-kernel-provider;host"
             ENVIRONMENT
                 "FLYDSL_PRODUCT_OUT_ROOT=${_flydsl_product_root};FLYDSL_SHARD_ARCH=${_flydsl_shard_arch};HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON=${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON};PYTHONDONTWRITEBYTECODE=1")
         # test_installed_models.py checks the generator against uhd_gen promote itself, which

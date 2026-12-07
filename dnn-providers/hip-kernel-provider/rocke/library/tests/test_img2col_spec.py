@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Both engines refuse the same img2col problems: a grouped problem and a 3-D
 problem in their spec checks, each with the same reason in both (img2col
-covers single-group 2-D convolution only), and a problem field set to None."""
+covers single-group 2-D convolution only, an implementation shortcut marked
+NOT_YET_IMPLEMENTED), and a problem field set to None."""
 
 from __future__ import annotations
 
@@ -19,7 +20,10 @@ _GROUPED = Img2ColSpec(
     block_tile_k=128,
     vec_k=4,
 )
-_REASON = "groups 2 unsupported (img2col covers single-group convolution only)"
+_REASON = (
+    "NOT_YET_IMPLEMENTED: groups 2 unsupported (img2col covers single-group "
+    "convolution only)"
+)
 _THREE_D = Img2ColSpec(
     problem=ConvProblem(
         N=1, Hi=8, Wi=8, C=16, K=16, Y=3, X=3, Di=4, Z=3, sD=1, pD=0, dD=1
@@ -29,7 +33,7 @@ _THREE_D = Img2ColSpec(
     vec_k=1,
 )
 _THREE_D_REASON = (
-    "img2col failed - is_3d=True, expected a 2-D problem "
+    "NOT_YET_IMPLEMENTED: img2col failed - is_3d=True, expected a 2-D problem "
     "(img2col covers 2-D convolution only)"
 )
 

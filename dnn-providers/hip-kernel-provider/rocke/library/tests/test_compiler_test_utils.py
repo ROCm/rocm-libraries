@@ -11,12 +11,17 @@ compiler whose LLVM major the table records as refusing the option
 ``ROCKE_REQUIRE_COMPILER_TOOLS=1`` requires the tools, and that no other error
 is turned into a skip. They also pin that ``compile_or_skip``, the compile
 helper of the attention backward tests, applies the same policy to a real
-``compile_kernel`` call, and that ``compiled_resources``, the GDN/KDA one,
-applies it where no ``llvm-objdump`` can read the code object.
+``compile_kernel`` call, that ``compiled_resources``, the GDN/KDA one,
+applies it where no ``llvm-objdump`` can read the code object, and that
+``require_hipcc``, the gate of the hipcc-route cases, applies it where no
+``hipcc`` is on PATH.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import os
+import re
 import unittest
 
 import pytest
@@ -26,10 +31,10 @@ from rocke.runtime import comgr
 from rocke.runtime.comgr import CompilerInfo
 from rocke.runtime.compiler_options import measured_answers, require_accepted
 from rocke.tests.comgr import compile_kernel_or_skip
-from rocke.tests.compiler_tools import REQUIRE_COMPILER_TOOLS_ENV
+from rocke.tests.compiler_tools import REQUIRE_COMPILER_TOOLS_ENV, require_hipcc
 from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
-from . import _attention_bwd_resources, _parallel_compile
+from . import _parallel_compile
 from ._attention_bwd_resources import compile_or_skip
 from ._compiler_test_utils import (
     skip_where_compiler_refuses_option,
@@ -122,11 +127,6 @@ def _vgpr_form_kernel() -> KernelDef:
 
 
 @pytest.mark.parametrize(
-    "toolchain_gap",
-    [None, "flavor llvm20"],
-    ids=["gate-toolchain", "other-toolchain"],
-)
-@pytest.mark.parametrize(
     ("required", "outcome", "reason"),
     [
         ("0", unittest.SkipTest, f"^{TOOLS_SKIP}"),
@@ -134,18 +134,13 @@ def _vgpr_form_kernel() -> KernelDef:
     ],
     ids=["skips", "fails-where-tools-are-required"],
 )
-def test_compile_or_skip_applies_the_policy(
-    monkeypatch, toolchain_gap, required, outcome, reason
-):
+def test_compile_or_skip_applies_the_policy(monkeypatch, required, outcome, reason):
     # The loaded compiler's identity, as the option check sees it, is replaced
     # by one the table records as refusing OPTION, so compile_kernel refuses
-    # before COMGR on any host. compile_or_skip's own rule depends on whether
-    # the host is the resource gate's toolchain, so both answers are pinned.
+    # before COMGR on any host.
     refusing = _compiler(_refusing_major())
     monkeypatch.setattr(comgr, "loaded_compiler_info", lambda: refusing)
-    monkeypatch.setattr(
-        _attention_bwd_resources, "gate_toolchain_gap", lambda arch: toolchain_gap
-    )
+    monkeypatch.setattr("rocke.tests.comgr.require_comgr_target", lambda arch: None)
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
     try:
         with pytest.raises(outcome, match=reason):
@@ -153,9 +148,23 @@ def test_compile_or_skip_applies_the_policy(
             # without needing the C++ engine.
             compile_or_skip(_vgpr_form_kernel(), arch="gfx942", backend="python")
     except pytest.skip.Exception as skipped:
-        # Its own toolchain-gap skip would hide the refusal here, and pytest
-        # would report this test as skipped rather than failed.
+        # Any other skip would hide the refusal here, and pytest would report
+        # this test as skipped rather than failed.
         pytest.fail(f"compile_or_skip skipped outside the shared policy: {skipped}")
+
+
+def test_compile_or_skip_raises_other_compile_errors(monkeypatch):
+    """A compile error that is not a compiler-option refusal is the kernel's,
+    on any compiler: it propagates."""
+    import rocke.helpers.compile as hc
+
+    def broken(*a, **kw):
+        raise RuntimeError("comgr: link failed")
+
+    monkeypatch.setattr("rocke.tests.comgr.require_comgr_target", lambda arch: None)
+    monkeypatch.setattr(hc, "compile_kernel", broken)
+    with pytest.raises(RuntimeError, match="link failed"):
+        compile_or_skip(_vgpr_form_kernel(), arch="gfx942", backend="python")
 
 
 # The ValueError rocke.core.arch.target raises for a processor the loaded
@@ -233,6 +242,46 @@ def test_gdn_compiled_resources_applies_the_policy(
         compiled_resources(kernel)
 
 
+HIPCC_MISSING = "hipcc is not on PATH (compile_kernel_via_hipcc runs it)"
+
+
+@pytest.mark.parametrize(
+    ("required", "outcome", "reason"),
+    [
+        (
+            "0",
+            unittest.SkipTest,
+            "^" + re.escape(skip_until_reason(BUILD_VARIANT, reason=HIPCC_MISSING)),
+        ),
+        (
+            "1",
+            AssertionError,
+            "^" + re.escape(f"{REQUIRE_COMPILER_TOOLS_ENV}=1 but {HIPCC_MISSING}"),
+        ),
+    ],
+    ids=["skips", "fails-where-tools-are-required"],
+)
+def test_require_hipcc_applies_the_policy_without_hipcc(
+    monkeypatch, tmp_path, required, outcome, reason
+):
+    # An empty PATH is a host without hipcc, as the CI test image is.
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
+    with pytest.raises(outcome, match=reason):
+        require_hipcc()
+
+
+def test_require_hipcc_returns_where_hipcc_is_on_path(monkeypatch, tmp_path):
+    # Only the presence of an executable named hipcc is checked; this one never
+    # runs. Windows finds a command by its PATHEXT extension.
+    hipcc = tmp_path / ("hipcc.bat" if os.name == "nt" else "hipcc")
+    hipcc.write_text("exit 0\n")
+    hipcc.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "1")
+    assert require_hipcc() is None
+
+
 def test_a_batch_reports_each_kernels_failure_on_that_kernel(monkeypatch):
     # One kernel lowers and compiles, one fails to lower, one fails to compile:
     # each outcome names its own kernel, and the failures raise only when their
@@ -263,3 +312,66 @@ def test_a_batch_reports_each_kernels_failure_on_that_kernel(monkeypatch):
         outcomes[1].scratch_bytes()
     with pytest.raises(comgr.ComgrError, match="refused"):
         outcomes[2].scratch_bytes()
+
+
+def test_a_batch_compiles_in_spawned_workers_and_keeps_its_order(monkeypatch):
+    # Two worker processes, started with spawn, compile the batch with the real
+    # COMGR: each result lands on its own input, and an input COMGR refuses
+    # comes back as its error, sent across the process boundary.
+    monkeypatch.setenv("ROCKE_BACKEND", "python")
+    first = KernelDef("pool_first", [], Region("entry"))
+    second = KernelDef("pool_second", [], Region("entry"))
+    compile_kernel_or_skip(first, arch="gfx950")
+    inputs = [
+        compile_module.lower_kernel_for_comgr(kernel, arch="gfx950")
+        for kernel in (first, second)
+    ]
+    refused = dataclasses.replace(inputs[0], llvm_text="this is not LLVM IR")
+    monkeypatch.setattr(_parallel_compile, "available_cpus", lambda: 2)
+    results = _parallel_compile.compile_in_workers([inputs[0], refused, inputs[1]])
+    (first_hsaco, first_error), (no_hsaco, error), (second_hsaco, second_error) = (
+        results
+    )
+    assert first_error is None and first_hsaco[:4] == b"\x7fELF"
+    assert second_error is None and second_hsaco[:4] == b"\x7fELF"
+    # Each code object is its own kernel's: its symbol is in it.
+    assert b"pool_first" in first_hsaco and b"pool_second" not in first_hsaco
+    assert b"pool_second" in second_hsaco and b"pool_first" not in second_hsaco
+    assert no_hsaco is None and isinstance(error, comgr.ComgrError), error
+
+
+class _ErrorThatDoesNotPickle(Exception):
+    """An error holding a lambda, which pickle cannot send to the parent."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.callback = lambda: None
+
+
+def test_a_compile_error_that_cannot_be_sent_back_keeps_its_type_and_text(
+    monkeypatch,
+):
+    # A worker sends each error back by pickling it; one that does not pickle
+    # comes back as a RuntimeError naming its type and message, and one that
+    # does comes back as itself. One worker, so the compile stand-in applies;
+    # the conversion is the same in this process as in a worker.
+    sent = ValueError("a picklable refusal")
+
+    def compile_or_raise(comgr_input):
+        if comgr_input.kernel_name == "unpicklable":
+            raise _ErrorThatDoesNotPickle("a refusal pickle cannot carry")
+        raise sent
+
+    monkeypatch.setattr(compile_module, "compile_comgr_input", compile_or_raise)
+    monkeypatch.setattr(_parallel_compile, "available_cpus", lambda: 1)
+    inputs = [
+        compile_module.ComgrInput(name, "", "amdgcn-amd-amdhsa--gfx950", ())
+        for name in ("unpicklable", "picklable")
+    ]
+    (no_hsaco, converted), (also_none, kept) = _parallel_compile.compile_in_workers(
+        inputs
+    )
+    assert no_hsaco is None and also_none is None
+    assert type(converted) is RuntimeError
+    assert str(converted) == "_ErrorThatDoesNotPickle: a refusal pickle cannot carry"
+    assert kept is sent

@@ -376,7 +376,7 @@ if __name__ == "__main__":
 
    Register it in `__all__` and the top-level helpers export.
 
-2. Add a pattern entry to the table walked by `compile_fn`. Each entry describes:
+2. Add a pattern entry to the table walked by `compile_graph` (and so by `compile_fn`). Each entry describes:
 
    - the FX subgraph to match;
    - the base `UniversalGemmSpec` to use;

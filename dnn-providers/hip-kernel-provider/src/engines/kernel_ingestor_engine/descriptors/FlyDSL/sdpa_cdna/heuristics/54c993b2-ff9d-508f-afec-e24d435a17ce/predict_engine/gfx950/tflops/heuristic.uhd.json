@@ -680,7 +680,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/ec6621f06654e2baa290525bea5eba20a4c261c339b61300f249f2cd99f48ac7",
+    "selector_revision": "generic-untuned-v1/892ad25e44f7bd8afc62818885c95d3676ca66396f64676357f695990a5d0744",
     "feature_semantics_revision": 1
   },
   "objective": "max",

@@ -23,9 +23,14 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 
 #include "stinkytofu/bindings/python/Module.hpp"
+#include "stinkytofu/core/Function.hpp"
+#include "stinkytofu/core/Types.hpp"
+#include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/pipeline/Backend.hpp"
+#include "stinkytofu/support/Casting.hpp"
 
 using namespace stinkytofu;
 
@@ -172,4 +177,51 @@ TEST(BackendTest, ConfiguredModuleRunsOptimization) {
     auto module = makeModule();
     Backend backend(*module);
     EXPECT_TRUE(backend.runOptimization());
+}
+
+namespace {
+
+/// The s_set_vgpr_msb the pipeline leaves before `v_mov v257, v258` and
+/// `v_fma v259, v260, v261, v262`, every operand in bank 1. Given whole words
+/// the two need a setter each; with the slots v_mov does not use don't-care,
+/// its setter takes v_fma's banks too.
+size_t settersAfterPipeline(const StinkyAsmModule::ModuleOptions& opts) {
+    StinkyAsmModule module("test", kArch, opts);
+    Function& func = module.getFunction();
+    AsmIRBuilder builder(*func.getEntryBlock(), GfxArchID::Gfx1250);
+    StinkyInstruction* mov = builder.create(getMCIDByUOp(GFX::v_mov_b32, GfxArchID::Gfx1250));
+    mov->addDestReg(StinkyRegister("v", 257, 1));
+    mov->addSrcReg(StinkyRegister("v", 258, 1));
+    StinkyInstruction* fma = builder.create(getMCIDByUOp(GFX::v_fma_f32, GfxArchID::Gfx1250));
+    fma->addDestReg(StinkyRegister("v", 259, 1));
+    for (int src = 260; src <= 262; ++src) fma->addSrcReg(StinkyRegister("v", src, 1));
+
+    Backend backend(module);
+    EXPECT_TRUE(backend.runOptimization());
+    size_t setters = 0;
+    for (const BasicBlock& bb : func) {
+        for (const IRBase& ir : bb) {
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            if (inst != nullptr && inst->getUnifiedOpcode() == GFX::s_set_vgpr_msb) ++setters;
+        }
+    }
+    return setters;
+}
+
+}  // namespace
+
+TEST(BackendTest, UnusedBankSlotsAreDontCareByDefault) {
+    // The capabilities a caller builds without module options agree with them.
+    EXPECT_EQ(AsmCapsConfig{}.vgprMsbUnusedSlotsDontCare,
+              StinkyAsmModule::ModuleOptions{}.VgprMsbUnusedSlotsDontCare);
+
+    StinkyAsmModule::ModuleOptions opts{};
+    opts.OptLevel = 0;
+    // Pinned, so the host's comgr does not decide whether there are setters.
+    opts.VgprMsbMode = static_cast<int>(VgprMsbMode::Msb8);
+    EXPECT_TRUE(opts.VgprMsbUnusedSlotsDontCare);
+    EXPECT_EQ(settersAfterPipeline(opts), 1u);
+
+    opts.VgprMsbUnusedSlotsDontCare = false;
+    EXPECT_EQ(settersAfterPipeline(opts), 2u);
 }

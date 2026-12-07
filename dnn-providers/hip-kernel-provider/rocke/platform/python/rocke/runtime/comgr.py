@@ -82,9 +82,11 @@ class ComgrOutOfMemory(ComgrProcessDied):
 
 
 # Address-space cap of the process compiling one module (``fresh_process=True``;
-# POSIX only). The kernels compiled this way (iglp_opt(1) kernels) compile far
-# below it; it stops a compiler that allocates without bound early instead of
-# letting it take the host's memory.
+# POSIX only). It counts reserved address space, not memory in use; the
+# kernels compiled this way (iglp_opt(1) kernels) still compile far below it,
+# the shipped fp8 fused-MoE kernel under a quarter of it
+# (test_comgr_fresh_process.py). It stops a compiler that allocates without
+# bound early instead of letting it take the host's memory.
 FRESH_PROCESS_MEMORY_CAP_BYTES = 4 * 1024**3
 
 

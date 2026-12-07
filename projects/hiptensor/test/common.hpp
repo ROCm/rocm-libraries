@@ -26,6 +26,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <random>
 #include <stdexcept>
@@ -116,6 +119,43 @@ namespace hiptensor
                     std::string("Failed to silence hiptensor logger: could not open ")
                     + nullDevice);
             }
+        }
+
+        // Whether the environment makes the Composable Kernel (CK) backend serve plans, as
+        // hiptensorCreatePlan reads it: HIPTENSOR_BACKEND is unset, empty, "auto" or "ck",
+        // HIPTENSOR_BACKEND_AB, which overrides it, is unset or empty, and
+        // HIPTENSOR_BACKEND_FALLBACK holds no invalid value. hiptensorCreatePlan then returns
+        // HIPTENSOR_STATUS_NOT_SUPPORTED for every problem with a tensor beyond the CK limits
+        // (exceedsCkTensorLimits), so tests can skip such problems before allocating their
+        // tensors. With another backend selected, or an environment hiptensorCreatePlan rejects,
+        // the problems are left to hiptensorCreatePlan.
+        inline bool isCkBackendSelected()
+        {
+            auto lowerTrimmed = [](char const* value) {
+                std::string text     = value == nullptr ? "" : value;
+                auto        notSpace = [](unsigned char c) { return !std::isspace(c); };
+                text.erase(text.begin(), std::find_if(text.begin(), text.end(), notSpace));
+                text.erase(std::find_if(text.rbegin(), text.rend(), notSpace).base(), text.end());
+                std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                return text;
+            };
+
+            if(!lowerTrimmed(std::getenv("HIPTENSOR_BACKEND_AB")).empty())
+            {
+                return false;
+            }
+
+            auto const fallback = lowerTrimmed(std::getenv("HIPTENSOR_BACKEND_FALLBACK"));
+            if(!fallback.empty() && fallback != "1" && fallback != "on" && fallback != "true"
+               && fallback != "0" && fallback != "off" && fallback != "false")
+            {
+                return false;
+            }
+
+            auto const backend = lowerTrimmed(std::getenv("HIPTENSOR_BACKEND"));
+            return backend.empty() || backend == "auto" || backend == "ck";
         }
 
     } // namespace test

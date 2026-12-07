@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <vector>
@@ -77,11 +78,11 @@ TEST_F(TestGraphDescriptor, SerializeDeserializeGraph)
                             static_cast<const void*>(&handle));
     descriptor.finalize();
 
-    auto output = descriptor.getSerializedGraph();
+    const auto output = descriptor.getSerializedGraph();
     flatbuffers::Verifier verifier(static_cast<const uint8_t*>(output.ptr), output.size);
     ASSERT_TRUE(verifier.VerifyBuffer<hipdnn_flatbuffers_sdk::data_objects::Graph>());
 
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(output.ptr));
     ASSERT_NE(graph, nullptr);
     verifyGraph(*graph);
@@ -153,6 +154,27 @@ TEST_F(TestGraphDescriptor, WillCorrectlySetGraph)
                                             static_cast<const void*>(&handle)));
 
     ASSERT_NO_THROW(descriptor.finalize());
+}
+
+TEST_F(TestGraphDescriptor, SetOperationsRejectsNegativeCountAndKeepsOperations)
+{
+    auto builder = createValidGraph();
+    auto serializedGraph = builder.Release();
+
+    GraphDescriptor descriptor;
+    ASSERT_NO_THROW(descriptor.deserializeGraph(serializedGraph.data(), serializedGraph.size()));
+
+    std::array<hipdnnBackendDescriptor_t, 1> ops = {nullptr};
+    ASSERT_THROW_HIPDNN_STATUS(descriptor.setAttribute(HIPDNN_ATTR_OPERATIONGRAPH_OPS,
+                                                       HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                       -1,
+                                                       static_cast<const void*>(ops.data())),
+                               HIPDNN_STATUS_BAD_PARAM);
+
+    int64_t opsCount = 0;
+    ASSERT_NO_THROW(descriptor.getAttribute(
+        HIPDNN_ATTR_OPERATIONGRAPH_OPS, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 0, &opsCount, nullptr));
+    EXPECT_EQ(opsCount, 1);
 }
 
 TEST_F(TestGraphDescriptor, WillCorrectlySetGraphReverseOrder)
@@ -254,7 +276,7 @@ TEST_F(TestGraphDescriptor, EmptyGraphDeserializesButFailsToFinalize)
 
     // Serialization still works (not gated by finalize)
     descriptor.buildSerializedGraph();
-    auto data = descriptor.getSerializedGraph();
+    const auto data = descriptor.getSerializedGraph();
     flatbuffers::Verifier verifier(static_cast<const uint8_t*>(data.ptr), data.size);
     ASSERT_TRUE(verifier.VerifyBuffer<hipdnn_flatbuffers_sdk::data_objects::Graph>());
 }
@@ -289,11 +311,11 @@ TEST_F(TestGraphDescriptor, JsonRoundTripViaDescriptorApi)
 
     // Build the serialized buffer and get JSON
     descriptor1.buildSerializedGraph();
-    auto jsonStr = descriptor1.getSerializedJsonGraph();
+    const auto jsonStr = descriptor1.getSerializedJsonGraph();
     ASSERT_FALSE(jsonStr.empty());
 
     // Verify JSON is valid
-    auto parsed = nlohmann::json::parse(jsonStr);
+    const auto parsed = nlohmann::json::parse(jsonStr);
     EXPECT_TRUE(parsed.contains("name"));
     EXPECT_TRUE(parsed.contains("compute_data_type"));
     EXPECT_TRUE(parsed.contains("nodes"));
@@ -306,12 +328,12 @@ TEST_F(TestGraphDescriptor, JsonRoundTripViaDescriptorApi)
 
     // Both descriptors should produce equivalent serialized graphs
     descriptor2.buildSerializedGraph();
-    auto binary1 = descriptor1.getSerializedGraph();
-    auto binary2 = descriptor2.getSerializedGraph();
+    const auto binary1 = descriptor1.getSerializedGraph();
+    const auto binary2 = descriptor2.getSerializedGraph();
 
-    auto graph1 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph1 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(binary1.ptr));
-    auto graph2 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph2 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(binary2.ptr));
 
     EXPECT_EQ(*graph1, *graph2);
@@ -321,9 +343,9 @@ TEST_F(TestGraphDescriptor, JsonRoundTripPreservesMinimumApiVersionAndRuntimePas
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-    auto builder = createValidGraph();
+    const auto builder = createValidGraph();
     const auto* graph = GetGraph(builder.GetBufferPointer());
-    auto graphT = std::unique_ptr<GraphT>(graph->UnPack());
+    const auto graphT = std::unique_ptr<GraphT>(graph->UnPack());
     ASSERT_NE(graphT, nullptr);
     ASSERT_FALSE(graphT->tensors.empty());
 
@@ -449,7 +471,7 @@ TEST_F(TestGraphDescriptor, JsonMissingOverrideShapeFieldDefaultsFalse)
 TEST_F(TestGraphDescriptor, JsonSerializeNullDescriptor)
 {
     size_t size = 0;
-    auto status = hipdnnBackendGetSerializedJsonGraph_ext(nullptr, 0, &size, nullptr);
+    const auto status = hipdnnBackendGetSerializedJsonGraph_ext(nullptr, 0, &size, nullptr);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
@@ -523,27 +545,27 @@ TEST_F(TestGraphDescriptor, JsonSerializeOversizedBuffer)
     EXPECT_EQ(returnedSize, requiredSize);
 
     // Verify the JSON content is valid
-    auto parsed = nlohmann::json::parse(buffer.data());
+    const auto parsed = nlohmann::json::parse(buffer.data());
     EXPECT_TRUE(parsed.contains("name"));
 }
 
 TEST_F(TestGraphDescriptor, JsonDeserializeNullInput)
 {
     hipdnnBackendDescriptor_t desc = nullptr;
-    auto status = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, nullptr, 1);
+    const auto status = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, nullptr, 1);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
 TEST_F(TestGraphDescriptor, JsonDeserializeNullDescriptor)
 {
-    auto status = hipdnnBackendCreateAndDeserializeJsonGraph_ext(nullptr, "{}", 2);
+    const auto status = hipdnnBackendCreateAndDeserializeJsonGraph_ext(nullptr, "{}", 2);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
 TEST_F(TestGraphDescriptor, JsonDeserializeEmptySize)
 {
     hipdnnBackendDescriptor_t desc = nullptr;
-    auto status = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, "{}", 0);
+    const auto status = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, "{}", 0);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
 }
 
@@ -551,7 +573,7 @@ TEST_F(TestGraphDescriptor, JsonDeserializeNonGraphJson)
 {
     hipdnnBackendDescriptor_t desc = nullptr;
     const std::string json = R"({"foo": "bar", "baz": 42})";
-    auto status
+    const auto status
         = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, json.c_str(), json.size() + 1);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
     EXPECT_EQ(desc, nullptr);
@@ -592,19 +614,19 @@ TEST_F(TestGraphDescriptor, JsonRoundTripViaApi)
     const ScopedBackendDescriptor scopedDesc2(rawDesc2);
 
     // Verify the round-tripped graph matches by extracting binary from both
-    auto graphDesc1 = scopedDesc1.get()->asDescriptor<GraphDescriptor>();
-    auto graphDesc2 = scopedDesc2.get()->asDescriptor<GraphDescriptor>();
+    const auto graphDesc1 = scopedDesc1.get()->asDescriptor<GraphDescriptor>();
+    const auto graphDesc2 = scopedDesc2.get()->asDescriptor<GraphDescriptor>();
 
     // desc1 buffer was populated by the GetSerializedJsonGraph call above.
     // desc2 needs explicit buildSerializedGraph() since it was only deserialized.
     graphDesc2->buildSerializedGraph();
 
-    auto binary1 = graphDesc1->getSerializedGraph();
-    auto binary2 = graphDesc2->getSerializedGraph();
+    const auto binary1 = graphDesc1->getSerializedGraph();
+    const auto binary2 = graphDesc2->getSerializedGraph();
 
-    auto graph1 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph1 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(binary1.ptr));
-    auto graph2 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph2 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(binary2.ptr));
 
     EXPECT_EQ(*graph1, *graph2);
@@ -617,7 +639,7 @@ TEST_F(TestGraphDescriptor, DeserializeInvalidatesSerializedBuffer)
     const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
         emptyTensorsA;
     const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> emptyNodesA;
-    auto graphA = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphA = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builderA,
         "graphA",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -647,7 +669,7 @@ TEST_F(TestGraphDescriptor, DeserializeInvalidatesSerializedBuffer)
     const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
         emptyTensorsB;
     const std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> emptyNodesB;
-    auto graphB = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
+    const auto graphB = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
         builderB,
         "graphB",
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
@@ -700,7 +722,7 @@ TEST_F(TestGraphDescriptor, DeserializeFailsAfterFinalizeAndPreservesIdentity)
 TEST_F(TestGraphDescriptor, BinarySerializeNullDescriptor)
 {
     size_t size = 0;
-    auto status = hipdnnBackendGetSerializedBinaryGraph_ext(nullptr, 0, &size, nullptr);
+    const auto status = hipdnnBackendGetSerializedBinaryGraph_ext(nullptr, 0, &size, nullptr);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
 }
 
@@ -770,7 +792,7 @@ TEST_F(TestGraphDescriptor, MalformedJsonViaCApiReturnsBadParam)
 {
     hipdnnBackendDescriptor_t desc = nullptr;
     const std::string badJson = "{ not valid json !!!";
-    auto status
+    const auto status
         = hipdnnBackendCreateAndDeserializeJsonGraph_ext(&desc, badJson.c_str(), badJson.size());
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
 }
@@ -779,8 +801,27 @@ TEST_F(TestGraphDescriptor, BinaryDeserializeCorruptedData)
 {
     const std::vector<uint8_t> garbageData = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04};
     hipdnnBackendDescriptor_t rawDesc = nullptr;
-    auto status = hipdnnBackendCreateAndDeserializeGraph_ext(
+    const auto status = hipdnnBackendCreateAndDeserializeGraph_ext(
         &rawDesc, garbageData.data(), garbageData.size());
+    EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(rawDesc, nullptr);
+}
+
+TEST_F(TestGraphDescriptor, BinaryDeserializeRejectsConvBwdStrideInconsistentWithDims)
+{
+    // dy [4,4,4,4], w [4,4,1,1], dx [4,4,4,4], no padding: any width stride above 3
+    // implies a dy width of 1, so dy width 4 is inconsistent.
+    const auto base = hipdnn_test_sdk::utilities::createValidConvBwdGraph();
+    const auto graphT = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(base.GetBufferPointer());
+    ASSERT_NE(graphT, nullptr);
+    graphT->nodes.at(0)->attributes.AsConvolutionBwdAttributes()->stride[1] = 1048577;
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graphT.get()));
+
+    hipdnnBackendDescriptor_t rawDesc = nullptr;
+    const auto status = hipdnnBackendCreateAndDeserializeGraph_ext(
+        &rawDesc, builder.GetBufferPointer(), builder.GetSize());
+    const ScopedBackendDescriptor desc(rawDesc);
     EXPECT_EQ(status, HIPDNN_STATUS_BAD_PARAM);
     EXPECT_EQ(rawDesc, nullptr);
 }
@@ -881,19 +922,19 @@ TEST_F(TestGraphDescriptor, BinaryRoundTripViaApi)
     const ScopedBackendDescriptor scopedDesc2(rawDesc2);
 
     // Verify the round-tripped graph matches
-    auto graphDesc1 = scopedDesc1.get()->asDescriptor<GraphDescriptor>();
-    auto graphDesc2 = scopedDesc2.get()->asDescriptor<GraphDescriptor>();
+    const auto graphDesc1 = scopedDesc1.get()->asDescriptor<GraphDescriptor>();
+    const auto graphDesc2 = scopedDesc2.get()->asDescriptor<GraphDescriptor>();
 
     // desc1 buffer was populated by the GetSerializedBinaryGraph call above.
     // desc2 needs explicit buildSerializedGraph() since it was only deserialized.
     graphDesc2->buildSerializedGraph();
 
-    auto binary1 = graphDesc1->getSerializedGraph();
-    auto binary2 = graphDesc2->getSerializedGraph();
+    const auto binary1 = graphDesc1->getSerializedGraph();
+    const auto binary2 = graphDesc2->getSerializedGraph();
 
-    auto graph1 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph1 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(binary1.ptr));
-    auto graph2 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
+    const auto graph2 = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(
         static_cast<const uint8_t*>(binary2.ptr));
 
     EXPECT_EQ(*graph1, *graph2);
@@ -996,7 +1037,7 @@ TEST_F(TestGraphDescriptor, PreservesOpaqueSerializedGraphId)
 {
     auto builder = createValidGraph();
     auto serialized = builder.Release();
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serialized.data());
+    const auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serialized.data());
     std::array<uint8_t, 16> opaqueId{};
     opaqueId[6] = 0x30;
     opaqueId[8] = 0x40;
@@ -1117,7 +1158,7 @@ TEST_F(TestGraphDescriptor, IsOverrideShapeEnabledTrueSurvivesSerializationRound
                                           static_cast<const void*>(&handle)));
     ASSERT_NO_THROW(original.finalize());
 
-    auto serialized = original.getSerializedGraph();
+    const auto serialized = original.getSerializedGraph();
 
     GraphDescriptor revived;
     revived.deserializeGraph(static_cast<const uint8_t*>(serialized.ptr), serialized.size);
@@ -1202,7 +1243,7 @@ TEST_F(TestGraphDescriptor, HasRaggedTensorsSurvivesSerializationRoundTrip)
                                           static_cast<const void*>(&handle)));
     ASSERT_NO_THROW(original.finalize());
 
-    auto serialized = original.getSerializedGraph();
+    const auto serialized = original.getSerializedGraph();
 
     GraphDescriptor revived;
     revived.deserializeGraph(static_cast<const uint8_t*>(serialized.ptr), serialized.size);
@@ -1370,6 +1411,130 @@ TEST_F(TestGraphDescriptor, HasCuSeqLenSurvivesJsonRoundTrip)
     EXPECT_TRUE(fromJson.hasCuSeqLen());
 }
 
+namespace
+{
+struct SdpaBwdFloorCase
+{
+    const char* name;
+    uint32_t expectedMinor;
+    bool withSink = false;
+    bool withDsink = false;
+    bool withRngDump = false;
+    bool deterministic = false;
+    bool withTotals = false;
+};
+
+class TestGraphDescriptorSdpaBwdFloor : public ::testing::TestWithParam<SdpaBwdFloorCase>
+{
+protected:
+    static flatbuffers::FlatBufferBuilder makeGraph()
+    {
+        using namespace hipdnn_flatbuffers_sdk::data_objects;
+        using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
+        using hipdnn_test_sdk::utilities::mutateGraph;
+
+        const auto& testCase = GetParam();
+        const std::vector<int64_t> dims{2, 8, 16, 64};
+        const std::vector<int64_t> strides{8192, 64, 512, 1}; // Token-major.
+        const flatbuffers::Optional<int64_t> total
+            = testCase.withTotals ? flatbuffers::Optional<int64_t>{dims[0] * dims[2]}
+                                  : flatbuffers::nullopt;
+        auto builder = createValidSdpaBwdGraph(dims,
+                                               strides,
+                                               dims,
+                                               strides,
+                                               dims,
+                                               strides,
+                                               dims,
+                                               strides,
+                                               DataType::HALF,
+                                               /*withScale=*/false,
+                                               /*alibiMask=*/false,
+                                               /*paddingMask=*/false,
+                                               /*causalMask=*/false,
+                                               /*overrideShapeEnabled=*/false,
+                                               testCase.withSink,
+                                               testCase.withDsink,
+                                               testCase.withRngDump,
+                                               testCase.deterministic,
+                                               total,
+                                               total);
+        if(!testCase.withTotals)
+        {
+            return builder;
+        }
+
+        return mutateGraph(builder, [&dims](GraphT& graph) {
+            // Q/K/V, O, and their gradients have the same packed token layout and can
+            // share the same element offsets. Stats stays dense.
+            auto offsets = std::make_unique<TensorAttributesT>();
+            offsets->uid = graph.tensors.back()->uid + 1;
+            offsets->name = "ragged_offsets";
+            offsets->data_type = DataType::INT32;
+            offsets->dims = {dims[0] + 1, 1, 1, 1};
+            offsets->strides = {1, 1, 1, 1};
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor->dims == dims)
+                {
+                    tensor->ragged_offset_tensor_uid = offsets->uid;
+                }
+            }
+            graph.tensors.push_back(std::move(offsets));
+        });
+    }
+
+    static void expectRebuiltStamp(GraphDescriptor& descriptor)
+    {
+        ASSERT_NO_THROW(descriptor.buildSerializedGraph());
+        const auto serialized = descriptor.getSerializedGraph();
+        const auto* graph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(
+            static_cast<const uint8_t*>(serialized.ptr));
+        const auto* stamp = graph->min_required_engine_api_version();
+        ASSERT_NE(stamp, nullptr);
+        EXPECT_EQ(stamp->major(), 1u);
+        EXPECT_EQ(stamp->minor(), GetParam().expectedMinor);
+        EXPECT_EQ(stamp->patch(), 0u);
+    }
+};
+} // namespace
+
+TEST_P(TestGraphDescriptorSdpaBwdFloor, RecomputesStampFromUnstampedBinary)
+{
+    auto builder = makeGraph();
+    const auto serialized = builder.Release();
+    const auto* graph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(serialized.data());
+    ASSERT_EQ(graph->min_required_engine_api_version(), nullptr);
+
+    GraphDescriptor descriptor;
+    ASSERT_NO_THROW(descriptor.deserializeGraph(serialized.data(), serialized.size()));
+    expectRebuiltStamp(descriptor);
+}
+
+TEST_P(TestGraphDescriptorSdpaBwdFloor, RecomputesStampFromUnstampedJson)
+{
+    const auto builder = makeGraph();
+    const nlohmann::json json
+        = *hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer());
+    ASSERT_FALSE(json.contains("min_required_engine_api_version"));
+    const auto input = json.dump();
+
+    GraphDescriptor descriptor;
+    ASSERT_NO_THROW(GraphDescriptor::createFromJsonGraph(descriptor, input.c_str(), input.size()));
+    expectRebuiltStamp(descriptor);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SdpaBwdFeatures,
+    TestGraphDescriptorSdpaBwdFloor,
+    ::testing::Values(SdpaBwdFloorCase{"Default", 0},
+                      SdpaBwdFloorCase{"SinkOnly", 0, true},
+                      SdpaBwdFloorCase{"Dsink", 7, true, true},
+                      SdpaBwdFloorCase{"RngDump", 7, false, false, true},
+                      SdpaBwdFloorCase{"Deterministic", 7, false, false, false, true},
+                      SdpaBwdFloorCase{"PackedTotals", 3, false, false, false, false, true}),
+    [](const ::testing::TestParamInfo<SdpaBwdFloorCase>& info) { return info.param.name; });
+
 // The ragged-offset aux must be re-emitted into the tensor list when the graph
 // is rebuilt from its operations, carrying its dims/strides/dtype, with X still
 // resolving to it.
@@ -1389,7 +1554,7 @@ TEST_F(TestGraphDescriptor, RaggedOffsetAuxEmittedIntoTensorsOnReserialize)
     descriptor.buildSerializedGraph();
 
     const auto serialized = descriptor.getSerializedGraph();
-    auto graph = UnPackGraph(static_cast<const uint8_t*>(serialized.ptr));
+    const auto graph = UnPackGraph(static_cast<const uint8_t*>(serialized.ptr));
     ASSERT_NE(graph, nullptr);
 
     std::unordered_map<int64_t, const TensorAttributesT*> tensorMap;
@@ -1439,7 +1604,7 @@ TEST_F(TestGraphDescriptor, RaggedOffsetAuxEmittedIntoTensorsOnJsonRoundTrip)
     fromJson.buildSerializedGraph();
 
     const auto serialized = fromJson.getSerializedGraph();
-    auto graph = UnPackGraph(static_cast<const uint8_t*>(serialized.ptr));
+    const auto graph = UnPackGraph(static_cast<const uint8_t*>(serialized.ptr));
     ASSERT_NE(graph, nullptr);
 
     std::unordered_map<int64_t, const TensorAttributesT*> tensorMap;

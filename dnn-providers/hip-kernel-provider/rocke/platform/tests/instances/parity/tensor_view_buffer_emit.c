@@ -10,6 +10,7 @@
  * matches the Python emitter exactly. C argument evaluation order is
  * unspecified, and since each call consumes a value id, a different order
  * emits the same IR under different SSA names. */
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.helpers.sweep.h" /* rocke_tile_window_*_f32 peers */
 #include "rocke/helper_rocke.helpers.tensor_view.h"
 #include "rocke/ir.h"
@@ -203,6 +204,7 @@ static bool build_tensor_view_buffer(rocke_ir_builder_t* b, const case_t* c)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     int num_configs = NUM_CASES * NUM_ARCHES;
     if(argc < 2)
     {

@@ -56,6 +56,7 @@ add_executable(
     utilities/TestFlatbufferGraphMutators.cpp
     utilities/TestFlatbufferGraphTestUtils.cpp
     utilities/TestFlatbufferTensorAttributesUtils.cpp
+    utilities/TestHipErrorHandler.cpp
     utilities/TestLoadGraphAndTensors.cpp
     utilities/TestLoggingUtils.cpp
     utilities/TestLogRecorder.cpp

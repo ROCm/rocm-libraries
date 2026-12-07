@@ -79,9 +79,10 @@
  * expectObjectCase() launches one object through its dispatch handler alone, with no graph or
  * kernel matcher in front of it, so an object the engine declines is launched all the same.
  *
- * A case can launch its graph several times (`repeatLaunches`): each launch starts from
- * NaN-poisoned gradients, dBias and workspace, and every output must equal the first launch's
- * bit for bit.
+ * A case can launch its graph several times (`repeatLaunches`): every launch (the first included)
+ * starts from poisoned gradients, dBias and workspace (the poison byte alternates 0xFF, NaN, and
+ * 0x7B, a finite value, per launch), and every logical gradient element (a padded row's pitch gap
+ * is not compared) must equal the first launch's bit for bit.
  *
  * Tolerances are relative to the largest reference element of each gradient, or of each row of
  * it with `perRowTolerance`: a kernel that is wrong, rather than rounded, misses by a good
@@ -265,10 +266,11 @@ struct BwdCase
     /// Also require every element of dQ, dK and dV past a padded batch's valid lengths to be
     /// exactly zero (the tail-zero kernel's write set), and the case to have such elements.
     bool tailRowsZero = false;
-    /// How many times the graph is launched. Every launch after the first starts from NaN-poisoned
-    /// outputs and workspace and must leave every output bit-for-bit as the first launch did; the
-    /// reference comparison is made on the first launch, so the later ones are within tolerance
-    /// too.
+    /// How many times the graph is launched. Every launch (the first included) starts from poisoned
+    /// outputs and workspace (the poison byte alternates 0xFF, NaN, and 0x7B, a finite value, per
+    /// launch) and must leave every logical gradient element (a padded row's pitch gap is not
+    /// compared) bit-for-bit as the first launch did; the reference comparison is made on the first
+    /// launch, so the later ones are within tolerance too.
     int repeatLaunches = 1;
     /// The bound of each gradient element is the tolerance times the largest reference element of
     /// its ROW (the innermost axis) instead of of the whole tensor, so an error in an ordinary row
@@ -276,6 +278,10 @@ struct BwdCase
     bool perRowTolerance = false;
     /// The workspace size the plan must report, when set.
     std::optional<size_t> expectedWorkspaceBytes;
+    /// The graph has a sink and a dSink, both [1, Hq, 1, 1] in the dtype of Q (16-bit only): O and
+    /// the log-sum-exp carry the sink, and dSink is compared with the reference. The split
+    /// engine serves it through the prep sink twin and the dsink_reduce kernel.
+    bool dsink = false;
 
     bool padded() const
     {
@@ -682,6 +688,14 @@ inline SdpaBwdSpec specOf(const BwdCase& c)
             }
         });
     }
+    if(c.dsink)
+    {
+        const auto sinkType = c.dtype;
+        spec = spec.withEdit([=](SdpaBwdGraph& g) {
+            addSink(g, sinkType);
+            addDsink(g, sinkType);
+        });
+    }
     if(c.dropout > 0.0F)
     {
         const auto probability = c.dropout;
@@ -752,6 +766,8 @@ struct Inputs
     std::vector<double> v;
     std::vector<double> dO;
     std::vector<double> bias;
+    /// One value per query head; empty without a sink.
+    std::vector<double> sink;
 };
 
 inline size_t
@@ -862,12 +878,16 @@ inline Forward forwardOf(const BwdCase& c, const Inputs& in)
                         maximum = std::max(maximum, scores[static_cast<size_t>(j)]);
                     }
                 }
+                const double sinkValue = c.dsink ? in.sink[static_cast<size_t>(h)]
+                                                 : -std::numeric_limits<double>::infinity();
+                maximum = std::max(maximum, sinkValue);
                 if(maximum == -std::numeric_limits<double>::infinity())
                 {
-                    // No key reaches the row: O = 0 and LSE = -inf.
+                    // No key reaches the row, and there is no sink: O = 0 and LSE = -inf.
                     continue;
                 }
-                double sum = 0.0;
+                // The sink is one more column of the softmax, with no value row.
+                double sum = c.dsink ? std::exp(sinkValue - maximum) : 0.0;
                 for(int64_t j = 0; j < c.seqKv; ++j)
                 {
                     if(visible(c, b, row, j))
@@ -905,6 +925,8 @@ struct Gradients
     std::vector<double> dk;
     std::vector<double> dv;
     std::vector<double> dbias;
+    /// One value per query head; empty without a sink.
+    std::vector<double> dsink;
 };
 
 /// Whether the reference of a graph in @p dtype on the device named @p gcnArchName flushes fp16
@@ -948,6 +970,7 @@ inline Gradients backwardOf(const BwdCase& c,
     grads.dk.assign(in.k.size(), 0.0);
     grads.dv.assign(in.v.size(), 0.0);
     grads.dbias.assign(in.bias.size(), 0.0);
+    grads.dsink.assign(c.dsink ? static_cast<size_t>(c.heads) : 0U, 0.0);
     const double dropScale = dropoutScale(c);
     for(int64_t b = 0; b < c.batch; ++b)
     {
@@ -969,6 +992,12 @@ inline Gradients backwardOf(const BwdCase& c,
                 {
                     const auto index = at(b, h, row, e, c.heads, c.seqQ, dv);
                     delta += in.dO[index] * o[index];
+                }
+                if(c.dsink)
+                {
+                    // The sink column has no value row: dS_sink = -P_sink * rowsum(dO * O).
+                    grads.dsink[static_cast<size_t>(h)]
+                        -= std::exp(in.sink[static_cast<size_t>(h)] - rowLse) * delta;
                 }
                 for(int64_t j = 0; j < c.seqKv; ++j)
                 {
@@ -1065,6 +1094,24 @@ inline std::vector<double> biasValues(const BwdCase& c, double lowest)
 // Device data
 // ---------------------------------------------------------------------------
 
+/// Copies @p bytes from host @p source to device @p destination; a failed copy fails the test.
+inline void uploadBytes(void* destination, const void* source, size_t bytes)
+{
+    ASSERT_EQ(hipSuccess, hipMemcpy(destination, source, bytes, hipMemcpyHostToDevice));
+}
+
+/// Copies @p bytes from device @p source to host @p destination; a failed copy fails the test.
+inline void downloadBytes(void* destination, const void* source, size_t bytes)
+{
+    EXPECT_EQ(hipSuccess, hipMemcpy(destination, source, bytes, hipMemcpyDeviceToHost));
+}
+
+/// Sets @p bytes of device memory at @p destination to @p byte; a failure fails the test.
+inline void fillBytes(void* destination, unsigned char byte, size_t bytes)
+{
+    ASSERT_EQ(hipSuccess, hipMemset(destination, byte, bytes));
+}
+
 /// Device memory freed on every exit, including a failed ASSERT part-way through a case.
 class DeviceBuffer
 {
@@ -1094,21 +1141,20 @@ public:
     void upload(const std::vector<T>& values)
     {
         ASSERT_EQ(values.size() * sizeof(T), _bytes);
-        ASSERT_EQ(hipSuccess, hipMemcpy(_ptr, values.data(), _bytes, hipMemcpyHostToDevice));
+        uploadBytes(_ptr, values.data(), _bytes);
     }
 
-    /// All-ones bytes: NaN in f16, bf16 and f32, so an element no kernel wrote fails the
-    /// comparison instead of reading as a zero.
-    void poison()
+    /// Every byte set to @p byte.
+    void poison(unsigned char byte = 0xFF)
     {
-        ASSERT_EQ(hipSuccess, hipMemset(_ptr, 0xFF, _bytes));
+        fillBytes(_ptr, byte, _bytes);
     }
 
     template <typename T>
     std::vector<T> download() const
     {
         std::vector<T> values(_bytes / sizeof(T));
-        EXPECT_EQ(hipSuccess, hipMemcpy(values.data(), _ptr, _bytes, hipMemcpyDeviceToHost));
+        downloadBytes(values.data(), _ptr, _bytes);
         return values;
     }
 
@@ -1665,18 +1711,34 @@ KnobConfig::Settings pinnedKnobs(Manager& manager,
     return {};
 }
 
-/// Checks that the plan built for @p pin's engine launches the pinned object in its slot.
-inline void expectPlanLaunches(const Context& context, const ObjectPin& pin)
+/// The object the plan's @p slot stage launches, or nullptr (with a gtest failure) if missing.
+inline const hipdnn_plugin_sdk::ingestor::KernelDefinition* stageKernelOf(const Context& context,
+                                                                          const std::string& slot)
 {
     const auto* program = dynamic_cast<const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>*>(
         &context.plan());
-    ASSERT_NE(program, nullptr) << "the plan is not a slot program";
-    const auto stage
-        = std::find_if(program->stages().begin(),
-                       program->stages().end(),
-                       [&](const auto& candidate) { return candidate.slot == pin.slot; });
-    ASSERT_NE(stage, program->stages().end()) << "the plan has no " << pin.slot << " stage";
-    const auto& launched = stage->plan->kernel();
+    if(program == nullptr)
+    {
+        ADD_FAILURE() << "the plan is not a slot program";
+        return nullptr;
+    }
+    for(const auto& stage : program->stages())
+    {
+        if(stage.slot == slot)
+        {
+            return &stage.plan->kernel();
+        }
+    }
+    ADD_FAILURE() << "the plan has no " << slot << " stage";
+    return nullptr;
+}
+
+/// Checks that the plan built for @p pin's engine launches the pinned object in its slot.
+inline void expectPlanLaunches(const Context& context, const ObjectPin& pin)
+{
+    const auto* launchedPtr = stageKernelOf(context, pin.slot);
+    ASSERT_NE(launchedPtr, nullptr);
+    const auto& launched = *launchedPtr;
     EXPECT_EQ(launched.name, pin.kernelName)
         << "the plan launches another " << pin.slot << " object than the pinned one";
     for(const auto& source : pin.sources)
@@ -1693,19 +1755,12 @@ inline void expectPlanLaunches(const Context& context, const ObjectPin& pin)
     }
 }
 
-/// Executes @p plan, the plan of the graph of @p c, on deterministic inputs and checks every
-/// gradient against the reference; with @p c's repeatLaunches above 1 it then launches again on
-/// poisoned outputs and workspace and checks every output is bit-for-bit the first launch's.
+/// The deterministic inputs of @p c, rounded to the graph's dtype @p T (the bias to @p B): Q, K,
+/// V and dO from fixed seeds, or the constant zero-score data, the bias, and a padded graph's
+/// dO zeroed past its lengths.
 template <typename T, typename B = T>
-void expectPlanMatchesReference(const BwdCase& c,
-                                const hipdnn_plugin_sdk::IPlan<Handle>& plan,
-                                const Handle& handle)
+Inputs makeBwdInputs(const BwdCase& c)
 {
-    ASSERT_TRUE(c.heads % c.kvHeads == 0 && c.heads % c.valueHeadCount() == 0)
-        << "the query heads are not a multiple of K's or of V's";
-    ASSERT_GE(c.repeatLaunches, 1);
-
-    // Inputs, and the forward results the backward consumes, rounded to the graph's dtype.
     const int64_t dqk = c.headDim;
     const int64_t dv = c.valueDim();
     Inputs in;
@@ -1728,6 +1783,16 @@ void expectPlanMatchesReference(const BwdCase& c,
     {
         in.bias = biasInputsOf<B>(c);
     }
+    if(c.dsink)
+    {
+        // [0, 4] in steps of 1/16: exact in f16 and bf16, and a real share of every softmax row.
+        auto raw = fillValues(static_cast<size_t>(c.heads), 6U);
+        for(auto& value : raw)
+        {
+            value = 2.0 + 2.0 * value;
+        }
+        in.sink = widened(roundedTo<T>(raw));
+    }
     // A padded graph's rows past its lengths carry no data: the gradient's input is zero
     // there, as a packed batch's padding is.
     if(c.padded())
@@ -1738,6 +1803,73 @@ void expectPlanMatchesReference(const BwdCase& c,
             in.dO[i] = scope[i] ? in.dO[i] : 0.0;
         }
     }
+    return in;
+}
+
+/// The log-sum-exp @p lse (dense, in (batch, head, row) order) laid out through @p view's own
+/// strides, in a zero-filled buffer of @p elements; rows past a packed batch's length stay zero.
+inline std::vector<float>
+    statsHostOf(const TensorView& view, const std::vector<float>& lse, size_t elements)
+{
+    std::vector<float> statsHost(elements, 0.0F);
+    size_t next = 0;
+    for(int64_t b = 0; b < view.dims[0]; ++b)
+    {
+        for(int64_t h = 0; h < view.dims[1]; ++h)
+        {
+            for(int64_t s = 0; s < view.dims[2]; ++s)
+            {
+                const auto value = lse[next++];
+                if(s < view.rowsOf(b))
+                {
+                    statsHost[static_cast<size_t>(view.startOf(b) + h * view.strides[1]
+                                                  + s * view.strides[2])]
+                        = value;
+                }
+            }
+        }
+    }
+    return statsHost;
+}
+
+/// The nine device buffers every backward graph binds, in the order Q, K, V, O, dO, stats, dQ,
+/// dK, dV, each at its view's element offset (elements of @p T) into its group's buffer in
+/// @p device.
+template <typename T, typename Memory>
+std::vector<hipdnnPluginDeviceBuffer_t>
+    bufferListOf(const BwdViews& views, const std::vector<std::unique_ptr<Memory>>& device)
+{
+    const auto pointerOf = [&](const TensorView& view) {
+        return static_cast<char*>(device[view.group]->get())
+               + static_cast<size_t>(view.offset) * sizeof(T);
+    };
+    return {{uid::Q, pointerOf(views.q)},
+            {uid::K, pointerOf(views.k)},
+            {uid::V, pointerOf(views.v)},
+            {uid::O, pointerOf(views.o)},
+            {uid::DO, pointerOf(views.dO)},
+            {uid::STATS, device[views.stats.group]->get()},
+            {uid::DQ, pointerOf(views.dq)},
+            {uid::DK, pointerOf(views.dk)},
+            {uid::DV, pointerOf(views.dv)}};
+}
+
+/// Executes @p plan, the plan of the graph of @p c, on deterministic inputs and checks every
+/// gradient against the reference; with @p c's repeatLaunches above 1 it then launches again on
+/// poisoned outputs and workspace and checks every output is bit-for-bit the first launch's.
+template <typename T, typename B = T>
+void expectPlanMatchesReference(const BwdCase& c,
+                                const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                                const Handle& handle)
+{
+    ASSERT_TRUE(c.heads % c.kvHeads == 0 && c.heads % c.valueHeadCount() == 0)
+        << "the query heads are not a multiple of K's or of V's";
+    ASSERT_GE(c.repeatLaunches, 1);
+
+    // Inputs, and the forward results the backward consumes, rounded to the graph's dtype.
+    const int64_t dqk = c.headDim;
+    const int64_t dv = c.valueDim();
+    auto in = makeBwdInputs<T, B>(c);
     const auto forward = forwardOf(c, in);
     const auto oRounded = widened(roundedTo<T>(forward.o));
     if(c.nanBiasAt.has_value())
@@ -1836,28 +1968,7 @@ void expectPlanMatchesReference(const BwdCase& c,
                            : std::numeric_limits<float>::infinity());
     }
     scatter(hostData[views.dO.group], in.dO, views.dO);
-    std::vector<float> statsHost(elements[views.stats.group], 0.0F);
-    {
-        // The log-sum-exp through its own strides.
-        const auto& view = views.stats;
-        size_t next = 0;
-        for(int64_t b = 0; b < view.dims[0]; ++b)
-        {
-            for(int64_t h = 0; h < view.dims[1]; ++h)
-            {
-                for(int64_t s = 0; s < view.dims[2]; ++s)
-                {
-                    const auto lse = forward.lse[next++];
-                    if(s < view.rowsOf(b))
-                    {
-                        statsHost[static_cast<size_t>(view.startOf(b) + h * view.strides[1]
-                                                      + s * view.strides[2])]
-                            = lse;
-                    }
-                }
-            }
-        }
-    }
+    const auto statsHost = statsHostOf(views.stats, forward.lse, elements[views.stats.group]);
 
     std::vector<std::unique_ptr<DeviceBuffer>> device(GROUP_COUNT);
     for(size_t group = 0; group < GROUP_COUNT; ++group)
@@ -1881,19 +1992,7 @@ void expectPlanMatchesReference(const BwdCase& c,
     device[views.o.group]->upload(hostData[views.o.group]);
     device[views.dO.group]->upload(hostData[views.dO.group]);
     device[views.stats.group]->upload(statsHost);
-    const auto pointerOf = [&](const TensorView& view) {
-        return static_cast<char*>(device[view.group]->get())
-               + static_cast<size_t>(view.offset) * sizeof(T);
-    };
-    std::vector<hipdnnPluginDeviceBuffer_t> buffers{{uid::Q, pointerOf(views.q)},
-                                                    {uid::K, pointerOf(views.k)},
-                                                    {uid::V, pointerOf(views.v)},
-                                                    {uid::O, pointerOf(views.o)},
-                                                    {uid::DO, pointerOf(views.dO)},
-                                                    {uid::STATS, device[views.stats.group]->get()},
-                                                    {uid::DQ, pointerOf(views.dq)},
-                                                    {uid::DK, pointerOf(views.dk)},
-                                                    {uid::DV, pointerOf(views.dv)}};
+    std::vector<hipdnnPluginDeviceBuffer_t> buffers = bufferListOf<T>(views, device);
 
     const auto biasView = biasViewOf(c);
     std::vector<B> biasHost;
@@ -1910,6 +2009,23 @@ void expectPlanMatchesReference(const BwdCase& c,
             dbias = std::make_unique<DeviceBuffer>(biasHost.size() * sizeof(B));
             buffers.push_back({uid::DBIAS, dbias->get()});
         }
+    }
+    // The sink and dSink are 16-byte aligned (hipMalloc) and at least one vector long.
+    std::unique_ptr<DeviceBuffer> sink;
+    std::unique_ptr<DeviceBuffer> dsink;
+    const auto sinkElements = static_cast<size_t>((c.heads + 7) / 8 * 8);
+    if(c.dsink)
+    {
+        std::vector<T> sinkHost(sinkElements, T(0.0F));
+        for(size_t h = 0; h < in.sink.size(); ++h)
+        {
+            sinkHost[h] = T(static_cast<float>(in.sink[h]));
+        }
+        sink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
+        sink->upload(sinkHost);
+        dsink = std::make_unique<DeviceBuffer>(sinkElements * sizeof(T));
+        buffers.push_back({uid::SINK, sink->get()});
+        buffers.push_back({uid::DSINK, dsink->get()});
     }
     DeviceBuffer lengthsQ(c.lengthsQ.size() * sizeof(int32_t));
     DeviceBuffer lengthsKv(c.lengthsKv.size() * sizeof(int32_t));
@@ -1969,18 +2085,26 @@ void expectPlanMatchesReference(const BwdCase& c,
             << "the workspace size the plan reports";
     }
     const GuardedWorkspace workspace(workspaceBytes);
-    // Every launch starts from poisoned gradients, dBias and workspace, so a kernel that leaves
-    // an element unwritten, or reads workspace it did not write, fails the case.
-    const auto launchOnPoison = [&]() -> bool {
+    // Every launch starts from poisoned gradients, dBias, dSink and workspace, so a kernel that leaves
+    // an element unwritten, or reads workspace it did not write, fails the case. The poison byte
+    // alternates per launch (poisonByteOfLaunch), so a kernel that reads stale memory sees two
+    // patterns.
+    const auto launchOnPoison = [&](int launchIndex) -> bool {
+        const unsigned char poisonByte = poisonByteOfLaunch(launchIndex);
         for(const auto* view : {&views.dq, &views.dk, &views.dv})
         {
-            device[view->group]->poison();
+            device[view->group]->poison(poisonByte);
         }
         if(dbias)
         {
-            dbias->poison();
+            dbias->poison(poisonByte);
         }
-        if(workspaceBytes > 0 && hipMemset(workspace.get(), 0xFF, workspaceBytes) != hipSuccess)
+        if(dsink)
+        {
+            dsink->poison(poisonByte);
+        }
+        if(workspaceBytes > 0
+           && hipMemset(workspace.get(), poisonByte, workspaceBytes) != hipSuccess)
         {
             ADD_FAILURE() << "could not poison the workspace";
             return false;
@@ -2004,7 +2128,7 @@ void expectPlanMatchesReference(const BwdCase& c,
             << "the launch wrote past the " << workspaceBytes << "-byte workspace it reported";
         return true;
     };
-    ASSERT_TRUE(launchOnPoison());
+    ASSERT_TRUE(launchOnPoison(0));
 
     const double tolerance = toleranceOf(c.dtype);
     const auto rowOf
@@ -2139,44 +2263,43 @@ void expectPlanMatchesReference(const BwdCase& c,
 
     if(c.repeatLaunches > 1)
     {
-        // The buffers the gradients live in, each once, as the first launch left them.
-        std::vector<size_t> groups{views.dq.group};
-        for(const auto* view : {&views.dk, &views.dv})
+        // The logical elements of each gradient, as the first launch left them. Bytes no view
+        // addresses (a padded row's gap) keep each launch's poison byte, so they are not
+        // compared; the tail suites check that the kernels leave them untouched. The widening
+        // to double is exact, so a bitwise match of the gathered values is one of the outputs.
+        const std::array<const TensorView*, 3> gradients{&views.dq, &views.dk, &views.dv};
+        const std::array<const char*, 3> names{"dQ", "dK", "dV"};
+        const auto gathered = [&](const TensorView& view) {
+            return gather(device[view.group]->template download<T>(), view);
+        };
+        std::vector<std::vector<double>> first;
+        first.reserve(gradients.size());
+        for(const auto* view : gradients)
         {
-            if(std::find(groups.begin(), groups.end(), view->group) == groups.end())
-            {
-                groups.push_back(view->group);
-            }
+            first.push_back(gathered(*view));
         }
-        std::vector<std::vector<T>> first;
-        first.reserve(groups.size());
-        for(const auto group : groups)
-        {
-            first.push_back(device[group]->template download<T>());
-        }
-        std::vector<B> firstDbias;
+        std::vector<double> firstDbias;
         if(dbias)
         {
-            firstDbias = dbias->template download<B>();
+            firstDbias = gather(dbias->template download<B>(), biasView);
         }
         int unstable = 0;
         std::string firstMismatch;
         for(int launchIndex = 1; launchIndex < c.repeatLaunches; ++launchIndex)
         {
-            ASSERT_TRUE(launchOnPoison());
+            ASSERT_TRUE(launchOnPoison(launchIndex));
             std::string mismatch;
-            for(size_t i = 0; i < groups.size() && mismatch.empty(); ++i)
+            for(size_t i = 0; i < gradients.size() && mismatch.empty(); ++i)
             {
-                if(const auto at
-                   = firstBitwiseMismatch(first[i], device[groups[i]]->template download<T>()))
+                if(const auto at = firstBitwiseMismatch(first[i], gathered(*gradients[i])))
                 {
-                    mismatch = "gradient buffer " + std::to_string(groups[i]) + " element "
-                               + std::to_string(*at);
+                    mismatch = std::string(names[i]) + " element " + std::to_string(*at);
                 }
             }
             if(dbias && mismatch.empty())
             {
-                if(const auto at = firstBitwiseMismatch(firstDbias, dbias->template download<B>()))
+                if(const auto at = firstBitwiseMismatch(
+                       firstDbias, gather(dbias->template download<B>(), biasView)))
                 {
                     mismatch = "dBias element " + std::to_string(*at);
                 }
@@ -2189,6 +2312,16 @@ void expectPlanMatchesReference(const BwdCase& c,
         EXPECT_EQ(unstable, 0) << unstable << " of " << c.repeatLaunches - 1
                                << " repeat launches differ bitwise from the first, the first at "
                                << firstMismatch;
+    }
+    if(c.dsink)
+    {
+        auto dsinkGot = widened(dsink->template download<T>());
+        dsinkGot.resize(expected.dsink.size());
+        expectGradient("dSink",
+                       dsinkGot,
+                       expected.dsink,
+                       std::vector<bool>(expected.dsink.size(), true),
+                       tolerance);
     }
 }
 

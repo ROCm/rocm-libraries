@@ -57,8 +57,9 @@ std::string lower(const rocke_kernel_def_t* kernel, const std::string& name)
 {
     char* text = NULL;
     char err[ROCKE_ERR_MSG_CAP] = {0};
+    /* An explicit flavor: a host test must not need an installed COMGR to choose one. */
     const rocke_status_t status = rocke_lower_kernel_to_llvm_ex(
-        kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx942", &text, err, sizeof err);
+        kernel, ROCKE_LLVM_FLAVOR_LLVM20, "gfx942", &text, err, sizeof err);
     check(status == ROCKE_OK, name + ": lowering failed: " + err);
     std::string lowered = text ? text : "";
     free(text);

@@ -71,10 +71,6 @@ struct hip_object_wrapper_t
     {
         return obj;
     }
-    operator T&()
-    {
-        return obj;
-    }
 
     operator bool() const
     {

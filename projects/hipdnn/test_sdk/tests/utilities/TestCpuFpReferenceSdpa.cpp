@@ -1538,7 +1538,7 @@ static void checkGradient(Tensor<float>& input,
 {
     Tensor<float> numericalGrad(shape);
     numericalGradient(input, numericalGrad, eps, fwdLoss);
-    auto result = compareGradients(analyticalGrad, numericalGrad, relTol, absTol);
+    const auto result = compareGradients(analyticalGrad, numericalGrad, relTol, absTol);
     EXPECT_EQ(result.failCount, 0) << label << " grad check failed: maxRelErr=" << result.maxRelErr
                                    << ", maxAbsErr=" << result.maxAbsErr;
 }
@@ -1573,7 +1573,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, MHA)
     Tensor<float> dV({BATCH, HEADS, SEQ_KV, HEAD_DIM_V});
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o);
         return computeDotProductLoss(dO, o);
     };
@@ -1613,7 +1613,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQA)
     Tensor<float> dV({BATCH, HEADS_KV, SEQ_KV, HEAD_DIM_V});
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o);
         return computeDotProductLoss(dO, o);
     };
@@ -1655,7 +1655,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, CausalMask)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
         return computeDotProductLoss(dO, o);
@@ -1697,7 +1697,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, CustomScale)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setScale(customScale));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setScale(customScale));
         return computeDotProductLoss(dO, o);
     };
@@ -1743,7 +1743,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, AdditiveMask)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&mask));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&mask));
         return computeDotProductLoss(dO, o);
     };
@@ -1810,7 +1810,7 @@ TEST_P(TestCpuFpReferenceSdpaGradCheckDBias, MatchesFiniteDifferences)
         SdpaBwdOptions<float>{}.setScale(SCALE).setMask(&mask).setDBias(&dBias).setBand(
             -1, 0, false));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2152,7 +2152,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, ExplicitMaskDropout)
                                      .setBand(-1, 0, false)
                                      .setDropout(&keepMask, dropoutScale, KEEP));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         fwd();
         return computeDotProductLoss(dO, o);
     };
@@ -2160,6 +2160,164 @@ TEST(TestCpuFpReferenceSdpaGradCheck, ExplicitMaskDropout)
     checkGradient(k, dK, {BATCH, HEADS_KV, SEQ_KV, HEAD_DIM}, fwdLoss, "dK (dropout)");
     checkGradient(v, dV, {BATCH, HEADS_KV, SEQ_KV, HEAD_DIM}, fwdLoss, "dV (dropout)");
     checkGradient(bias, dBias, {SEQ_Q, SEQ_KV}, fwdLoss, "dBias (dropout)");
+}
+
+namespace
+{
+struct SinkGradCase
+{
+    int64_t headsKv;
+    int64_t leftBound;
+    int64_t rightBound;
+    bool topLeft;
+    // Keep probability of an explicit random keep mask (scale 1 / keep, scale_inv keep), if any.
+    std::optional<float> keep;
+};
+
+// Compares the backward's dQ, dK, dV and dSink with central finite differences of the
+// forward-with-sink loss sum(dO * O). With dropout it also pins that dSink uses the raw
+// D = rowsum(dO * O): D scaled by the dropout scale_inv gives a different, wrong dSink.
+void expectSinkGradientsMatchFiniteDifferences(const SinkGradCase& c)
+{
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t HEADS_Q = 4;
+    constexpr int64_t SEQ_Q = 5;
+    constexpr int64_t SEQ_KV = 5;
+    constexpr int64_t HEAD_DIM = 4;
+    constexpr float SCALE = 0.7F;
+    const auto headsKv = c.headsKv;
+
+    Tensor<float> q({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> k({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> v({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> o({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> dO({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> lse({BATCH, HEADS_Q, SEQ_Q, 1});
+    Tensor<float> sink({1, HEADS_Q, 1, 1});
+    Tensor<float> keepMask({1, HEADS_Q, SEQ_Q, SEQ_KV});
+    q.fillWithRandomValues(-0.5F, 0.5F, 9800);
+    k.fillWithRandomValues(-0.5F, 0.5F, 9801);
+    v.fillWithRandomValues(-0.5F, 0.5F, 9802);
+    sink.fillWithRandomValues(0.2F, 1.2F, 9803);
+    if(c.keep.has_value())
+    {
+        Tensor<float> uniform({1, HEADS_Q, SEQ_Q, SEQ_KV});
+        uniform.fillWithRandomValues(0.0F, 1.0F, 9804);
+        for(size_t i = 0; i < keepMask.elementCount(); ++i)
+        {
+            keepMask.memory().hostData()[i]
+                = uniform.memory().hostData()[i] < c.keep.value() ? 1.0F : 0.0F;
+        }
+    }
+    const auto dropoutScale
+        = c.keep.has_value() ? std::optional<float>(1.0F / c.keep.value()) : std::nullopt;
+    const auto dropoutScaleInv = c.keep;
+    Tensor<float>* keepMaskPtr = c.keep.has_value() ? &keepMask : nullptr;
+
+    const auto fwd = [&]() {
+        CpuFpReferenceSdpa::forward(q,
+                                    k,
+                                    v,
+                                    o,
+                                    SdpaFwdOptions<float>{}
+                                        .setScale(SCALE)
+                                        .setBand(c.leftBound, c.rightBound, c.topLeft)
+                                        .setSink(&sink)
+                                        .setDropout(keepMaskPtr, dropoutScale)
+                                        .setLse(&lse));
+    };
+    fwd();
+    // dO = 2 * O (fixed from here on) so D = dO . O, and with it dSink, is clearly nonzero.
+    for(int64_t b = 0; b < BATCH; ++b)
+    {
+        for(int64_t h = 0; h < HEADS_Q; ++h)
+        {
+            for(int64_t sq = 0; sq < SEQ_Q; ++sq)
+            {
+                for(int64_t d = 0; d < HEAD_DIM; ++d)
+                {
+                    dO.setHostValue(2.0F * o.getHostValue(b, h, sq, d), b, h, sq, d);
+                }
+            }
+        }
+    }
+
+    Tensor<float> dQ({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> dK({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> dV({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> dSink({1, HEADS_Q, 1, 1});
+    CpuFpReferenceSdpa::backward(q,
+                                 k,
+                                 v,
+                                 o,
+                                 dO,
+                                 dQ,
+                                 dK,
+                                 dV,
+                                 SdpaBwdOptions<float>{}
+                                     .setScale(SCALE)
+                                     .setLse(&lse)
+                                     .setBand(c.leftBound, c.rightBound, c.topLeft)
+                                     .setDropout(keepMaskPtr, dropoutScale, dropoutScaleInv)
+                                     .setSink(&sink, &dSink));
+
+    const auto fwdLoss = [&]() -> double {
+        fwd();
+        return computeDotProductLoss(dO, o);
+    };
+    checkGradient(sink, dSink, {1, HEADS_Q, 1, 1}, fwdLoss, "dSink");
+    checkGradient(q, dQ, {BATCH, HEADS_Q, SEQ_Q, HEAD_DIM}, fwdLoss, "dQ (sink)");
+    checkGradient(k, dK, {BATCH, headsKv, SEQ_KV, HEAD_DIM}, fwdLoss, "dK (sink)");
+    checkGradient(v, dV, {BATCH, headsKv, SEQ_KV, HEAD_DIM}, fwdLoss, "dV (sink)");
+
+    if(c.keep.has_value())
+    {
+        // fwdLoss reran the forward on perturbed inputs; restore o and lse before reading them.
+        fwd();
+        for(int64_t h = 0; h < HEADS_Q; ++h)
+        {
+            double raw = 0.0;
+            for(int64_t b = 0; b < BATCH; ++b)
+            {
+                for(int64_t sq = 0; sq < SEQ_Q; ++sq)
+                {
+                    double dRow = 0.0;
+                    for(int64_t d = 0; d < HEAD_DIM; ++d)
+                    {
+                        dRow += static_cast<double>(dO.getHostValue(b, h, sq, d))
+                                * static_cast<double>(o.getHostValue(b, h, sq, d));
+                    }
+                    raw -= std::exp(static_cast<double>(sink.getHostValue(0, h, 0, 0))
+                                    - static_cast<double>(lse.getHostValue(b, h, sq, 0)))
+                           * dRow;
+                }
+            }
+            const auto actual = static_cast<double>(dSink.getHostValue(0, h, 0, 0));
+            EXPECT_NEAR(actual, raw, 1e-5) << "head " << h;
+            // Scaling D by scale_inv would move dSink by (1 - keep) * raw.
+            EXPECT_GT(std::abs(actual - raw * static_cast<double>(c.keep.value())), 1e-3)
+                << "head " << h;
+        }
+    }
+}
+} // namespace
+
+TEST(TestCpuFpReferenceSdpaGradCheck, SinkDSink)
+{
+    expectSinkGradientsMatchFiniteDifferences({4, -1, -1, true, std::nullopt});
+}
+
+// The sink is never dropped: with an explicit keep mask dSink still equals the gradient of the
+// forward loss, and it is built from the raw D.
+TEST(TestCpuFpReferenceSdpaGradCheck, SinkDSinkWithExplicitMaskDropout)
+{
+    expectSinkGradientsMatchFiniteDifferences({2, -1, 0, false, 0.6F});
+}
+
+// GQA (4 query heads on 2 KV heads) with a diagonal band: dSink is indexed by query head.
+TEST(TestCpuFpReferenceSdpaGradCheck, SinkWithBandAndGqa)
+{
+    expectSinkGradientsMatchFiniteDifferences({2, 2, 1, true, std::nullopt});
 }
 
 // Dropout does not renormalize: O = scale * sum_j P_j * mask_j * V_j, and the LSE is the
@@ -2345,7 +2503,7 @@ TEST_P(TestCpuFpReferenceSdpaScoreModGradCheck, MatchesFiniteDifferences)
                                      .setSoftcap(c.softcap)
                                      .setAlibi(c.alibi));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         fwd();
         return computeDotProductLoss(dO, o);
     };
@@ -2397,7 +2555,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQACausalMask)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
         return computeDotProductLoss(dO, o);
@@ -2728,7 +2886,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, BottomRightCausalMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2791,7 +2949,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskSymmetricTopLeft)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2854,7 +3012,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskAsymmetricBottomRight)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2917,7 +3075,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskLargerSq)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2981,7 +3139,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQABottomRightCausalMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -3045,7 +3203,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQAWindowMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -3521,7 +3679,7 @@ TEST(TestCpuFpReferenceSdpaFp8, RejectsMismatchedRank4DescaleShape)
     v.fillWithValue(safeTestTypeCast<fp8_e4m3>(0.5f));
 
     const TensorBase<float>* noMask = nullptr;
-    auto runWith = [&](const TensorBase<float>* descaleQ) {
+    const auto runWith = [&](const TensorBase<float>* descaleQ) {
         CpuFpReferenceSdpa::forward<fp8_e4m3, fp8_e4m3, fp8_e4m3, bfloat16, float>(
             q,
             k,

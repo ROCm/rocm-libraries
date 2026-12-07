@@ -19,6 +19,22 @@ results; `init` derives it itself). `$TARGET` is the PR's base branch (a stacked
 `develop`), `develop` for `branch:<name>` unless told otherwise (`--target`), or the left side
 of a range.
 
+For a PR with an existing ledger (including one copied from `prior:`), import previously
+posted inline comments for this PR before `init`. Use `posted:<file>` if supplied; otherwise,
+use each existing `$EVIDENCE/r*/comments/*/posted.tsv` (skip when there are no matches).
+For each file, run:
+
+```bash
+ledger.py link "$EVIDENCE" <N> --from <posted.tsv>
+```
+
+`<N>` is the round importing the links. Confirm the file is for this PR; for a single
+manually posted comment use `ledger.py link "$EVIDENCE" <N> <comment URL> <ID>[,<ID>...]`
+(see [report.md](report.md) *posted.tsv*). Stop on an import error and correct the input
+before continuing. Linking records URLs and final IDs only, requires no GitHub call and
+is safe to repeat. It does not refresh thread state or change findings. With no mappings
+and on branch or range reviews, skip this step.
+
 ```bash
 python3 <skill dir>/scripts/pin.py init --evidence <evidence dir> --scratch <scratch dir> \
   --round <N> --owner-repo <owner>/<repo> [--clone <dir>] \
@@ -160,6 +176,7 @@ its trigger holds, else mark it `N/A`; when unsure, run it.
 | `DOCS` | [docs](lanes/docs.md) | Accuracy and concision of docs and comments, including edited public headers | A documentation or source file changes |
 | `DRIFT` | [drift](lanes/drift.md) | The change merged onto the target's current tip: conflicts, broken target-side contracts, tests on the merge | `drift.txt` says `Trigger: yes` |
 | `SIBLING` | [sibling](lanes/sibling.md) | Whether the change reached every counterpart that shares its contract (fwd/bwd/wrw, 2D/3D, backends, data types, test twins) | A solver, kernel, primitive or test file with counterparts changes |
+| `APPL` | [applicability](lanes/applicability.md) | Problems a solver, fusion plan or find path accepts but cannot serve: unread or loose gates, sibling drift, bypass paths, library delegation, decline tests | Solver, convolution, CK, fusion, or Find/Immediate dispatch code changes (including `src/mlo_dir_conv.cpp` and `src/convolution_api.cpp`); see `APPL_PREFIXES` in [partition.py](scripts/partition.py) for the exact scope |
 | `ARCH` | [arch](lanes/arch.md) | Architecture gates, lists and data for gfx targets, and whether a test executed on each targeted arch | An arch or device-name gate, a `GPU_TARGETS` or arch list, a kernel or database named by arch, or a new arch changes |
 | `SEMANTICS` | [semantics](lanes/semantics.md) | What the changed entry points do for a user, read without the diff or any other lane's report: values converted or rounded, results that depend on an internal threshold, documentation against code | A non-documentation file under `projects/miopen/src/`, `include/` or `driver/` changes |
 | `PERF` | [perf](lanes/perf.md) | Performance evidence against risk; files approval requests, never runs GPU work | Solver selection, applicability, kernels, perf-config spaces, heuristics, find modes, find or perf data, workspace reporting or per-call host work changes |
@@ -180,7 +197,7 @@ ledger.py seed "$EVIDENCE" <N> --lane 'DEPS=N/A (no manifest or source changes)'
 
 `packets` writes `packets/<LANE>.md` ([lanes/common.md](lanes/common.md) *Context packet*) for
 each lane of `owners.tsv` and each concern lane in `--lanes` (changed files in scope with their
-`numstat` rows, areas and Orient paths; BUILD and DEPS scope to their trigger files and print
+`numstat` rows, areas and Orient paths; BUILD, DEPS and APPL scope to their trigger files and print
 `<LANE>: no changed file in scope, N/A` when none; `DRIFT` adds `drift.txt` and prints
 `DRIFT: N/A (<reason>)` when its trigger is `no` (give that reason to `seed` with `--lane`); every other concern lane takes all changed
 files, so name only lanes whose trigger holds; `--parent` is the stack parent). In round 2 on,
@@ -226,9 +243,10 @@ Cores:     <CPU cores for builds and tests>
 GPU:       <local gfx architecture> | none
 Mutation:  <host-provided recipe or wrapper command for mutating a built tree> | none
 Scope:     <user's scope notes, e.g. areas being deprecated; "do not file findings in <area>"> | none
+Hazard knowledge: <directory of applicability hazard notes, distinct from $KNOWLEDGE> | none
 ```
 
-`Agents:`, `Cores:`, `GPU:`, `Mutation:` and `Scope:` are inputs from the user or the host; the skill assumes no values. Dispatch each lane, scout, verifier and the
+`Agents:`, `Cores:`, `GPU:`, `Mutation:`, `Scope:` and `Hazard knowledge:` are inputs from the user or the host; the skill assumes no values. Dispatch each lane, scout, verifier and the
 writer as its own fresh agent with shell and write access; fill this template as its first
 message. Agents see only their dispatch: each begins by reading `dispatch-context.md`.
 
@@ -239,7 +257,7 @@ split `Cores:` between them while they overlap, `RUN` taking the larger share.
 
 ```markdown
 Role:      <LANE> | FACTS | SCOUT<k> | SYNTH | VER-<batch> | WRITER; round <N>; follow-up f<k> if any
-Context:   read $EVIDENCE/r<N>/dispatch-context.md first (Env, Approved, Builds, Agents, Cores, GPU, Mutation, Scope)
+Context:   read $EVIDENCE/r<N>/dispatch-context.md first (Env, Approved, Builds, Agents, Cores, GPU, Mutation, Scope, Hazard knowledge)
 Read:      lanes, verifiers: $SKILL/lanes/common.md, findings.md, policy.md, then <brief path>.
            Scouts, SYNTH: lanes/common.md, lanes/orient.md. WRITER: report.md *REPORT.md*, policy.md
 Inputs:    under $EVIDENCE/r<N>/: PIN.md; facts.md; pr/body.md or intent.md; CONTEXT.md and the area
@@ -269,7 +287,7 @@ waits; the answer resumes the round (*Iterate*, same head).
 A follow-up dispatch (approved request, decision, Handoff) carries the lane's report path and
 the item only, and writes `lanes/<LANE>-f<k>.md`, numbering IDs after the lane's last `p<n>`.
 
-`AUTH`, `TESTQ` and `DRIFT` run in the first fan-out without waiting for `RUN`. When `RUN` returns, dispatch
+`AUTH`, `TESTQ`, `DRIFT` and `APPL` run in the first fan-out without waiting for `RUN`. When `RUN` returns, dispatch
 `AUTH-f1` with the `AUTH` and `RUN` report paths: it reconciles the claims and the
 **Consumers** list against `RUN`'s executed counts ([lanes/author-testing.md](lanes/author-testing.md)).
 When `TESTQ` wrote `M1: UNVERIFIED`, also dispatch `TESTQ-f1` with the `TESTQ` and `RUN` report paths: it settles M1 from
@@ -345,18 +363,43 @@ List each human decision under **Decisions needed**. Set `Closure:` from `ledger
 "$EVIDENCE" <N>`, which implements [SKILL.md](SKILL.md) *Completion*: it prints per-tier counts
 and `Closure: OPEN; waiting: ...` or `Closure: CLOSED`. Every Open questions row and every
 Decisions row with an empty Decision cell keeps `Closure: OPEN`; move an answered question
-from Open questions into Decisions. Run `comments.py draft "$EVIDENCE" <N>` for `COMMENTS.md`
+from Open questions into Decisions.
+
+**Local draft (default).** Run `comments.py draft "$EVIDENCE" <N>` for `COMMENTS.md`
 (needs `ID-MAP.md`): an `OPEN` or `UNVERIFIED` `BLOCKING` or `IMPORTANT` finding whose first
 `Where` is `path:line` inside a changed hunk becomes an inline entry, every other one a
 `## General` item; an `UNVERIFIED` one is marked `(UNVERIFIED: <verifier's Reason>)`. An `OPEN`
 `SUGGESTION` or `FUTURE WORK` finding is its own `## General` item, below a `**<tier>: <kind>**`
-line. Review and edit the
-drafts. Re-dispatch `LEAK` for
-its output sweep ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the user sees either file; redact each hit it reports in the output and in the published `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again. Evidence subdirectories are local-only and not swept.
+line. Review and edit the local draft. Re-dispatch `LEAK` for its output sweep
+([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the
+user sees the report or draft. Redact each hit it reports in the output and in the published
+`$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again.
+Evidence subdirectories are local-only and not swept.
 `comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read; a later edit makes it stale.
 
 **Gate:** every statement in `REPORT.md` traces to a ledger row or a lane report, its
 `Closure:` line equals the `ledger.py counts` line, and `comments.py check-sweep` exits 0.
+
+### Optional PR comment handoff
+
+After this gate, if the user wants separate curation and fact-checking, hand off to
+[miopen-deep-review-comments](../miopen-deep-review-comments/SKILL.md) with
+`<PR URL> findings:ledger:<evidence dir>:<N>`. Pass the same `terms:` file if set and
+optionally `checkout:<dir>` holding the pinned SHAs. If the PR head has moved since this
+round, start a new round before handing it off. Use the latest round number: the sibling
+reads the current ledger with `comments.py universe`, which rejects older rounds.
+It does not use the local `COMMENTS.md` as posting text.
+Let the sibling handle presentation and posting instead of posting the local draft.
+The handoff is not approval to post: the user must approve the exact final inline
+bodies and any review body in the sibling workflow. There is no handoff for branch or
+range reviews.
+
+Once the sibling posts, its `posted.tsv` is the input for the next intake, or the user
+can ask to link it immediately with `ledger.py link`. If `out:` places it outside the
+default `$EVIDENCE/r<N>/comments/c<k>/`, use `posted:<file>` at intake. Linking does not
+close, reopen or otherwise change a finding.
+An immediate link that rewrites `LEDGER.md` makes the previous LEAK sweep stale.
+Re-run the output sweep and `comments.py check-sweep` before treating the round as clean.
 
 ## Iterate
 
@@ -377,13 +420,14 @@ Findings whose `Where` is in `affected.txt`, and every `process` finding, are af
 each lane the delta touches, every lane `FAILED` earlier (closing its `ORCH` finding when it
 completes), and always `AUTH` and `LEAK`: a new head brings new commits, PR text and CI runs.
 Re-run `DRIFT` whenever the round's `drift.txt` says `Trigger: yes`: the target moves between rounds.
+Re-run `APPL` whenever the round's delta changes a file under its trigger prefixes (an `APPL` lane that was `N/A` runs when a later head adds one).
 Re-verify every affected `OPEN` or `UNVERIFIED` finding. A lane not re-run carries forward
 (Coverage and Lanes rows copied, marked `carried from r<M>`).
 
 **Continuing a published review.** Earlier rounds may exist only as a published record that
 someone else ran (`prior:<dir>`): a review folder holding `LEDGER.md` and `r<k>/` rounds,
 without `PIN.md` or `files.txt`. Before *Pin and intake*, copy its `LEDGER*.md` and every
-`r<k>/` into an empty `$EVIDENCE`, and leave the copies unchanged. `round:` then defaults to
+`r<k>/` into an empty `$EVIDENCE` and leave the source unchanged. `round:` then defaults to
 the next round. Take the previous head and base from the record's round table or the newest
 `REPORT.md` header. Run `ledger.py counts "$EVIDENCE" <k>` on the newest round. For each
 Open questions row the PR has since answered, ask the user and move the answer into Decisions,
@@ -393,6 +437,8 @@ redactions; the scripts accept them.
 On the same head, after a decision, approval, new evidence or to re-run a `FAILED` lane, reopen the round at *Merge and
 verify*: record the decision, run the follow-ups, re-verify what it affects and repeat
 *Synthesize*, updating the round's files in place.
+For a PR, apply *Pin and intake*'s posted URL import to any new mappings before reopening
+the round, without re-running `init`.
 
 Close a finding only when its proof ([findings.md](findings.md) *Proof per kind*) no longer
 holds at the new head; author rationale alone closes it only as a human `ACCEPTED-RISK`. Record

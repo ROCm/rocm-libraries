@@ -295,13 +295,12 @@ TEST(TestFlydslSdpaBwdPacks, EveryKernelDeclaresTheMergedSignature)
 
 // The ingestor declines a graph whose schema floor is above the engine's `sdk_version` before
 // the matcher runs. The matcher serves ragged tensors, non-default alignment and ragged offset
-// multipliers, so the engine declares the schema that introduced the last of them: an SDK that
-// raises the multiplier floor again fails here until the matcher has been reviewed for it.
+// multipliers, so the engine must declare at least the schema that introduced multipliers.
 TEST(TestFlydslSdpaBwdPacks, DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor)
 {
     const auto& set = loadedSet(ENGINE_NAME);
     const auto& floor = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-        false, false, false, false, true, false);
+        false, false, false, false, true, false, false);
     EXPECT_FALSE(set.engine.sdkVersion < floor) << set.engine.sdkVersion.str();
 }
 
@@ -334,6 +333,16 @@ TEST(TestFlydslSdpaBwdPacks, ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMat
 TEST(TestFlydslSdpaBwdPacks, RefusesPlanSerialization)
 {
     expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+}
+
+// The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
+// run-to-run deterministic. An absent key states nothing, so a lost key fails here.
+TEST(TestFlydslSdpaBwdPacks, DeclaresItsNumericalNotes)
+{
+    const auto& set = loadedSet(ENGINE_NAME);
+
+    ASSERT_TRUE(set.engine.numericalNotes.has_value());
+    EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
 } // namespace

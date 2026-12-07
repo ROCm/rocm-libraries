@@ -16,8 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 import rocke
-from rocke.core.lower_llvm import LLVM_FLAVORS
-from rocke.tests.lanes import TICKET, skip_until_reason
 from rocke.tests.run_records import fixture_session_environment
 from rocke.tests.subprocess_launcher import (
     rocke_python_command,
@@ -32,7 +30,6 @@ from ._attention_bwd_counted_cases import (
     require_explicit_gate_entrypoint,
     selected_isa_arch,
 )
-from ._attention_bwd_resources import GATE_FLAVOR
 from ._child_pytest import pin_child_rootdir
 from ._explicit_gate_policy import (
     configured_selection_is_partial,
@@ -356,70 +353,38 @@ def test_gate_warning_options_are_not_selection_filters(warning_arg, tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_required_compiler_gate_cannot_inherit_optional_policy(monkeypatch):
-    monkeypatch.setenv("ROCKE_COUNTED_ISA_OPTIONAL", "1")
+def test_compiler_gate_environment_drops_inherited_gate_settings(monkeypatch):
     monkeypatch.setenv("ROCKE_BWD_ISA_ARCH", "gfx942")
     monkeypatch.setenv("ROCKE_BWD_NO_COMGR_PIN", "1")
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k manifest")
     monkeypatch.setenv("ROCKE_EXPLICIT_GATE_PREFLIGHT", "1")
     monkeypatch.setenv("ROCKE_TEST_SHARD", "0/2")
-    required = _gate_environment("counted-compiler", require_compiler=True)
-    optional = _gate_environment("counted-compiler", require_compiler=False)
-    partial = _gate_environment(
-        "counted-compiler", require_compiler=True, gate_arch="gfx950"
-    )
-    assert "ROCKE_COUNTED_ISA_OPTIONAL" not in required
-    assert optional["ROCKE_COUNTED_ISA_OPTIONAL"] == "1"
-    assert "ROCKE_BWD_NO_COMGR_PIN" not in required
-    assert "ROCKE_BWD_NO_COMGR_PIN" not in optional
-    assert "ROCKE_BWD_ISA_ARCH" not in required
-    assert "ROCKE_BWD_ISA_ARCH" not in optional
-    assert "PYTEST_ADDOPTS" not in required
-    assert "PYTEST_ADDOPTS" not in optional
-    assert "PYTEST_PLUGINS" not in required
-    assert "PYTEST_PLUGINS" not in optional
-    assert required["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
-    assert optional["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
-    assert "ROCKE_EXPLICIT_GATE_PREFLIGHT" not in required
-    assert "ROCKE_EXPLICIT_GATE_PREFLIGHT" not in optional
-    assert "ROCKE_TEST_SHARD" not in required
-    assert "ROCKE_TEST_SHARD" not in optional
+    whole = _gate_environment("counted-compiler")
+    partial = _gate_environment("counted-compiler", gate_arch="gfx950")
+    assert "ROCKE_BWD_NO_COMGR_PIN" not in whole
+    assert "ROCKE_BWD_ISA_ARCH" not in whole
+    assert "PYTEST_ADDOPTS" not in whole
+    assert "PYTEST_PLUGINS" not in whole
+    assert whole["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+    assert "ROCKE_EXPLICIT_GATE_PREFLIGHT" not in whole
+    assert "ROCKE_TEST_SHARD" not in whole
     assert partial["ROCKE_TEST_SHARD"] == "0/2"
     assert partial["ROCKE_BWD_ISA_ARCH"] == "gfx950"
 
 
-def test_compiler_preflight_accepts_reference_toolchain():
+@pytest.mark.parametrize(
+    "active,comgr",
+    [("llvm22", "LLVM 22.0.0 via COMGR"), ("llvm24", "LLVM 24.0.0 via COMGR")],
+)
+def test_compiler_preflight_accepts_any_loaded_compiler(active, comgr):
+    """The gate judges the loaded compiler: any flavor with the gate arches
+    passes the preflight."""
     assert (
         gate_config._preflight_outcome(
-            "llvm22",
-            "llvm22",
-            "comgr3.0/rocm7.2",
-            frozenset(("gfx942", "gfx950")),
-            ("gfx942", "gfx950"),
+            active, comgr, frozenset(("gfx942", "gfx950")), ("gfx942", "gfx950")
         )
         is None
     )
-
-
-@pytest.mark.parametrize(
-    "requested,active,comgr,match",
-    [
-        ("llvm24", "llvm24", "comgr3.5/rocm10.3", "requires LLVM flavor llvm22"),
-        ("llvm22", "llvm23", "comgr3.0/rocm7.2", "loaded compiler of LLVM flavor"),
-        ("llvm22", "llvm22", "comgr3.5/rocm10.3", "requires ROCm 7.2 comgr"),
-        ("llvm22", "llvm22", None, "requires ROCm 7.2"),
-    ],
-)
-def test_a_toolchain_that_is_not_the_reference_skips_the_gate(
-    requested, active, comgr, match
-):
-    """Another LLVM flavor or comgr is a fact about the host, not a defect:
-    the preflight skips the gate, saying how the toolchain differs."""
-    action, why = gate_config._preflight_outcome(
-        requested, active, comgr, frozenset(("gfx942",)), ("gfx942",)
-    )
-    assert action == gate_config._SKIP
-    assert match in why
 
 
 @pytest.mark.parametrize(
@@ -431,89 +396,13 @@ def test_a_toolchain_that_is_not_the_reference_skips_the_gate(
     ],
 )
 def test_a_broken_toolchain_fails_the_gate(active, targets, match):
-    """A toolchain query that fails, or the reference toolchain without a gate
-    arch, is broken, not merely another toolchain: the preflight fails."""
+    """A toolchain query that fails, or a loaded compiler without a gate arch,
+    is broken: the preflight fails."""
     action, why = gate_config._preflight_outcome(
-        "llvm22", active, "comgr3.0/rocm7.2", targets, ("gfx942",)
+        active, "LLVM 22.0.0 via COMGR", targets, ("gfx942",)
     )
     assert action == gate_config._STOP
     assert match in why
-
-
-@pytest.mark.parametrize(
-    "requested,active,comgr,gap",
-    [
-        ("llvm22", "llvm22", "comgr3.0/rocm7.2", None),
-        (
-            "llvm24",
-            "llvm22",
-            "comgr3.0/rocm7.2",
-            "requires LLVM flavor llvm22, got 'llvm24'",
-        ),
-        (
-            "llvm22",
-            "llvm23",
-            "comgr3.0/rocm7.2",
-            "requires a loaded compiler of LLVM flavor llvm22, got 'llvm23'",
-        ),
-        (
-            "llvm22",
-            "llvm22",
-            "comgr3.5/rocm10.3",
-            "requires ROCm 7.2 comgr, got comgr3.5/rocm10.3",
-        ),
-        ("llvm22", "llvm22", None, "requires ROCm 7.2 comgr, got None"),
-    ],
-)
-def test_the_reference_toolchain_gap_names_the_pinned_part(
-    requested, active, comgr, gap
-):
-    found = gate_config._reference_toolchain_gap(requested, active, comgr)
-    assert found == (gap if gap is None else f"resource gate {gap}")
-
-
-@pytest.mark.worker_integration
-def test_a_required_compiler_gate_skips_off_its_reference_toolchain(tmp_path):
-    """On a compiler other than the gate's reference toolchain the compiler gate
-    skips every case as waiting for AICK-3320, in required mode too, and ends
-    the session with 77 (a skip to CTest); its session attestation says so."""
-    other_flavor = next(flavor for flavor in LLVM_FLAVORS if flavor != GATE_FLAVOR)
-    pin_child_rootdir(tmp_path)
-    gate = tmp_path / _EXPECTED_GATES["counted-compiler"].name
-    gate.write_text("def test_one_row():\n    pass\n", encoding="utf-8")
-    sentinel = tmp_path / "session.json"
-    environment = fixture_session_environment()
-    environment.update(
-        {
-            "ROCKE_EXPLICIT_GATE_RUN": "1",
-            "ROCKE_EXPLICIT_GATE_PARTIAL": "0",
-            "ROCKE_EXPLICIT_GATE_SENTINEL": str(sentinel),
-            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            "ROCKE_COUNTED_ISA_OPTIONAL": "0",
-            "ROCKE_LLVM_FLAVOR": other_flavor,
-        }
-    )
-    result = subprocess.run(
-        rocke_python_command(
-            "-m", "pytest", "-q", "-rs", "-p", "tests.gates.conftest", str(gate)
-        ),
-        cwd=_GATE_DIR.parent.parent,
-        env=rocke_subprocess_env(environment),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode == 77, output
-    reason = skip_until_reason(
-        TICKET,
-        reason=f"counted ISA gate resource gate requires LLVM flavor {GATE_FLAVOR}, "
-        f"got {other_flavor!r}; the gate keeps its reference toolchain until "
-        "AICK-3320 unpins it",
-    )
-    assert "1 skipped" in output and reason in output, output
-    attestation = json.loads(sentinel.read_text(encoding="utf-8"))
-    assert attestation == {"collected": 1, "exitstatus": 77, "skipped_for": reason}
 
 
 @pytest.mark.parametrize(
@@ -585,16 +474,14 @@ def test_complete_gate_rejects_inherited_sharding(monkeypatch):
         gate_config.pytest_collection_finish(session)
 
 
-def test_compiler_preflight_has_one_gate_level_outcome(monkeypatch):
-    monkeypatch.setenv("ROCKE_COUNTED_ISA_OPTIONAL", "1")
-    with pytest.raises(pytest.exit.Exception) as optional:
+def test_a_broken_toolchain_fails_the_compiler_gate():
+    """A broken toolchain fails every run of the gate at preflight, the
+    installed entry's and the source runner's alike: no run turns it into a
+    skip."""
+    with pytest.raises(pytest.exit.Exception) as stopped:
         gate_config._stop("missing toolchain")
-    assert optional.value.returncode == 77
-
-    monkeypatch.setenv("ROCKE_COUNTED_ISA_OPTIONAL", "0")
-    with pytest.raises(pytest.exit.Exception) as required:
-        gate_config._stop("missing toolchain")
-    assert required.value.returncode == 1
+    assert stopped.value.returncode == 1
+    assert str(stopped.value) == "missing toolchain"
 
 
 def test_affordable_lane_marks_only_declared_modules(tmp_path):
@@ -1542,7 +1429,6 @@ def test_source_runner_keep_going_runs_named_stages_in_order(monkeypatch):
     assert structural[1]["ROCKE_EXPLICIT_GATE_RUN"] == "1"
     assert structural[1]["ROCKE_EXPLICIT_GATE_PARTIAL"] == "0"
     assert compiler[0][-1] == str(EXPLICIT_GATES["counted-compiler"])
-    assert compiler[1]["ROCKE_COUNTED_ISA_OPTIONAL"] == "1"
     assert "ROCKE_BWD_NO_COMGR_PIN" not in compiler[1]
 
 

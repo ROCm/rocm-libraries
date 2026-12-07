@@ -13,7 +13,7 @@
 //
 // The caller owns both exchanges. The flag regions travel through the same IPC
 // round as the recv buffers; RCCL symmetric windows or rocSHMEM would serve
-// equally, since hipblasLtSetDeviceComm only records the addresses.
+// equally, since hipblasLtExperimentalSetDeviceComm only records the addresses.
 //
 // Axis naming follows the fused-A2A contract rather than GEMM habit: M / free0
 // is the FEATURE axis, contiguous in a column-major D, and N / free1 is the
@@ -26,19 +26,25 @@
 //
 // Successive launches alternate the communicator's kChannels flag regions.
 //
-// Needs a device library holding a FusedA2A: GemmA2A solution; no such solution
-// ships in the logic tree. Run with:
+// The gfx950 device library has a GEMM+A2A solution for this problem. Run with:
 //
-//   HIP_VISIBLE_DEVICES=<kWorld peer-capable cards> \
-//   HIPBLASLT_TENSILE_LIBPATH=<devlib>/library/gfx950 \
-//   ./sample_a2a_sdma
+//   HIP_VISIBLE_DEVICES=<kWorld peer-capable cards> ./sample_a2a_sdma
 //
 // Exits 0 and prints a reason when the machine cannot host the run or the loaded
 // library carries no fused GEMM+A2A solution. A library that fails to load is an
 // error rather than a skip.
 
 #include <hip/hip_runtime.h>
-#include <hipblaslt/hipblaslt.h>
+
+// Linking roc::hipblaslt_experimental defines the switch; other builds define it here.
+#ifndef ROCM_ENABLE_EXPERIMENTAL_APIS
+#define ROCM_ENABLE_EXPERIMENTAL_APIS 1
+#endif
+#include <hipblaslt/hipblaslt-experimental.h>
+
+#if !defined(HIPBLASLT_EXPERIMENTAL_GEMM_A2A) || HIPBLASLT_EXPERIMENTAL_GEMM_A2A != 1
+#error "This sample is written for revision 1 of hipBLASLt GEMM_A2A; see the CHANGELOG"
+#endif
 
 #include <SdmaQueue.hpp>
 
@@ -196,9 +202,9 @@ namespace
 
         // Entry j addresses rank j: the queue this rank pushes over, the buffer
         // it pushes into, and the flag region it signals.
-        hipblasLtSdmaQueue_t queues[kWorld]   = {};
-        void*                recvPtrs[kWorld] = {};
-        void*                flagPtrs[kWorld] = {};
+        hipblasLtExperimentalSdmaQueue_t queues[kWorld]   = {};
+        void*                            recvPtrs[kWorld] = {};
+        void*                            flagPtrs[kWorld] = {};
 
         std::vector<uint16_t> hD;
         std::vector<uint16_t> hRecv;
@@ -207,10 +213,10 @@ namespace
     // Releases the descriptors a rank builds, on every path out of runRank.
     struct MatmulHandles
     {
-        hipblasLtFusionDescriptor_t        fused  = nullptr;
-        hipblasLtMatrixLayout_t            lay[4] = {};
-        hipblasLtMatmulDesc_t              mm     = nullptr;
-        hipblasLtMatmulPreference_t        pref   = nullptr;
+        hipblasLtExperimentalFusionDescriptor_t fused  = nullptr;
+        hipblasLtMatrixLayout_t                 lay[4] = {};
+        hipblasLtMatmulDesc_t                   mm     = nullptr;
+        hipblasLtMatmulPreference_t             pref   = nullptr;
 
         ~MatmulHandles()
         {
@@ -222,7 +228,7 @@ namespace
                 if(layout != nullptr)
                     hipblasLtMatrixLayoutDestroy(layout);
             if(fused != nullptr)
-                hipblasLtFusionDestroy(fused);
+                hipblasLtExperimentalFusionDestroy(fused);
         }
     };
 
@@ -318,25 +324,32 @@ namespace
         }
 
         CHECK_LT(hipblasLtCreate(&self.handle));
-        CHECK_LT(hipblasLtSetDeviceComm(self.handle, rank, kWorld, kChannels, self.flagPtrs));
+        CHECK_LT(hipblasLtExperimentalSetDeviceComm(
+            self.handle, rank, kWorld, kChannels, self.flagPtrs));
 
         auto& fused = handles.fused;
-        CHECK_LT(hipblasLtFusionCreate(&fused));
-        CHECK_LT(hipblasLtFusionAddEpilogue(fused, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX));
+        CHECK_LT(hipblasLtExperimentalFusionCreate(&fused));
+        CHECK_LT(hipblasLtExperimentalFusionAddEpilogue(
+            fused, HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX));
 
         // Both attributes take the per-rank array itself, sized in whole entries.
-        CHECK_LT(hipblasLtFusionSetAttribute(
-            fused, HIPBLASLT_FUSION_A2A_SDMA_QUEUES, self.queues, kWorld * sizeof(self.queues[0])));
-        CHECK_LT(hipblasLtFusionSetAttribute(fused,
-                                             HIPBLASLT_FUSION_A2A_RECV_PTRS,
-                                             self.recvPtrs,
-                                             kWorld * sizeof(self.recvPtrs[0])));
+        CHECK_LT(
+            hipblasLtExperimentalFusionSetAttribute(fused,
+                                                    HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES,
+                                                    self.queues,
+                                                    kWorld * sizeof(self.queues[0])));
+        CHECK_LT(
+            hipblasLtExperimentalFusionSetAttribute(fused,
+                                                    HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS,
+                                                    self.recvPtrs,
+                                                    kWorld * sizeof(self.recvPtrs[0])));
         const int64_t extent = kExtent;
-        CHECK_LT(hipblasLtFusionSetAttribute(
-            fused, HIPBLASLT_FUSION_A2A_EXTENT, &extent, sizeof(extent)));
-        const hipblasLtA2ACompletionMode_t mode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
-        CHECK_LT(hipblasLtFusionSetAttribute(
-            fused, HIPBLASLT_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)));
+        CHECK_LT(hipblasLtExperimentalFusionSetAttribute(
+            fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_EXTENT, &extent, sizeof(extent)));
+        const hipblasLtExperimentalA2ACompletionMode_t mode
+            = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+        CHECK_LT(hipblasLtExperimentalFusionSetAttribute(
+            fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)));
 
         auto &layA = handles.lay[0], &layB = handles.lay[1];
         auto &layC = handles.lay[2], &layD = handles.lay[3];
@@ -353,7 +366,7 @@ namespace
         CHECK_LT(
             hipblasLtMatmulDescSetAttribute(mm, HIPBLASLT_MATMUL_DESC_TRANSB, &opN, sizeof(opN)));
         CHECK_LT(hipblasLtMatmulDescSetAttribute(
-            mm, HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE, &fused, sizeof(fused)));
+            mm, HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE, &fused, sizeof(fused)));
 
         auto& pref = handles.pref;
         CHECK_LT(hipblasLtMatmulPreferenceCreate(&pref));
@@ -378,9 +391,9 @@ namespace
 
         // Successive launches alternate the communicator's flag regions.
         auto launch = [&] {
-            const uint32_t        channel = launchCount++ % kChannels;
-            const hipblasStatus_t channelStatus = hipblasLtFusionSetAttribute(
-                fused, HIPBLASLT_FUSION_COMM_CHANNEL, &channel, sizeof(channel));
+            const uint32_t        channel       = launchCount++ % kChannels;
+            const hipblasStatus_t channelStatus = hipblasLtExperimentalFusionSetAttribute(
+                fused, HIPBLASLT_EXPERIMENTAL_FUSION_COMM_CHANNEL, &channel, sizeof(channel));
             if(channelStatus != HIPBLAS_STATUS_SUCCESS)
                 return channelStatus;
 
@@ -465,7 +478,7 @@ namespace
 
         // Fine-grained: peers write it (copy engines or kernel stores) while this device polls.
         size_t bytesFlags = 0;
-        CHECK_LT(hipblasLtDeviceCommFlagBytes(kChannels, &bytesFlags));
+        CHECK_LT(hipblasLtExperimentalDeviceCommFlagBytes(kChannels, &bytesFlags));
         CHECK_HIP(hipExtMallocWithFlags(&self.dFlags, bytesFlags, hipDeviceMallocFinegrained));
         CHECK_HIP(hipMemset(self.dFlags, 0, bytesFlags));
         CHECK_HIP(hipDeviceSynchronize());
@@ -752,6 +765,15 @@ namespace
 
 int main()
 {
+    // The header says revision 1; the loaded library must have the same one. A program with a
+    // non-experimental path would fall back to it here instead of stopping. Against a library
+    // without the GEMM_A2A functions, the program fails to load or at its first call instead.
+    if(hipblasLtExperimentalGetFeatureRevision("GEMM_A2A") != 1)
+    {
+        std::printf("The loaded hipBLASLt does not have revision 1 of GEMM_A2A\n");
+        return kStatusFailed;
+    }
+
     std::vector<int>   socks(kProcesses, -1);
     std::vector<pid_t> children(kProcesses, -1);
 

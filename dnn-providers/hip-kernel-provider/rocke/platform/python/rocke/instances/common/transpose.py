@@ -150,10 +150,10 @@ Empirically, Morton ordering does **not** speed up the transpose for
 the workload sizes we benchmark today:
 
 * At small sizes (e.g. 1024x1024) the kernel is launch-overhead
-  bound -- the ~256 CTAs amortise poorly against ~3-5us launch cost.
+  bound -- the ~256 CTAs amortise poorly against the launch cost.
   Morton can't help; cache reuse isn't the bottleneck.
-* At large sizes (4096x4096+) the kernel saturates HBM at
-  ~5700 GB/s on gfx950 (close to peak). There's no spare bandwidth
+* At large sizes (4096x4096+) the kernel runs close to the HBM
+  bandwidth on gfx950. There's no spare bandwidth
   for cache tricks to claw back.
 
 In the middle band (2048x2048) row-major beats Morton by ~25%

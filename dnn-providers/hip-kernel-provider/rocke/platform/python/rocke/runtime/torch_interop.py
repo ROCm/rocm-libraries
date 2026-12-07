@@ -163,7 +163,7 @@ def torch_array_info(tensor: Any) -> ArrayInfo:
     )
 
 
-def _torch_dtype_of(element_type: str):
+def torch_dtype_of(element_type: str):
     """The ``torch.dtype`` holding rocKE element type ``element_type``."""
     for torch_name, name in _TORCH_ELEMENT_TYPE.items():
         if name == element_type:
@@ -201,7 +201,7 @@ def torch_empty(shape: Sequence[int], element_type: str, *, device: Any):
     """An uninitialized torch tensor of rocKE element type ``element_type`` on
     ``device`` (the torch side of
     :func:`rocke.runtime.device_array.device_workspace`)."""
-    return empty_workspace(shape, dtype=_torch_dtype_of(element_type), device=device)
+    return empty_workspace(shape, dtype=torch_dtype_of(element_type), device=device)
 
 
 def torch_strided_view(tensor: Any, shape: Sequence[int], strides: Sequence[int]):

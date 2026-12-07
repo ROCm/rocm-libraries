@@ -185,8 +185,9 @@ first_supported([aligned, ragged], values)          # the first launcher that ac
     block (128, 1, 1) differs from the kernel's workgroup_size 64 -- pass (64, 1, 1) or leave block unset
   ```
 
-- A block left unset becomes `(workgroup_size, 1, 1)`; a passed block must equal it. `make_kernel` and
-  `PipelineLauncher` pass their block on and need no change.
+- A block left unset becomes `(workgroup_size, 1, 1)`; a passed block must equal it. A kernel that states no
+  `workgroup_size` needs its block passed: left unset, the launch is refused (`block: no value given`) rather
+  than run with a guessed size. `make_kernel` and `PipelineLauncher` pass their block on and need no change.
 - `bind` checks once, when it packs.
 
 Doors that see only code-object bytes cannot see the contract and check nothing: the raw

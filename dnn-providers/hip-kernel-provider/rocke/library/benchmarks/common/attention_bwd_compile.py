@@ -407,7 +407,7 @@ def run_cache_for(
     """A kernel cache for ``attn_bwd_kernels`` loaded from cache entries.
 
     The keys follow ``attention_bwd_run.attn_bwd_kernels`` (kernel name, arch,
-    flavor, comgr ROCm vintage); the modules are loaded from the cached code
+    flavor, compiler commit); the modules are loaded from the cached code
     objects, so the run path never recompiles.
     """
     from kernels.common import attention_bwd_run

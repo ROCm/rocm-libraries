@@ -331,7 +331,7 @@ geometry* for it, driven entirely by the occupancy (WG/CU) the shape can sustain
   story that reversed the old d128-prefill loss vs flash; it now **wins ≈1.10x
   over torch SDPA flash** (1.36x S1024 → 0.95x at the S4096 holdout) but
   **still trails Triton's 2D kernel (~0.55-0.60x)** — see the README cohort
-  section. Only same-session ratios are load-bearing (±25-30% auto-clock).
+  section. Only same-session ratios are load-bearing (auto-clock swings widely).
 - **Single-batch d64 long prefill**: same combo but **`num_warps=4`,
   `tile_size = 128`** (8·block_size) — d64 is wide-KV-loop-bound, so it wants the
   wider tile and more warps rather than the d128 LDS lever.
@@ -585,7 +585,7 @@ Measurements, L2 counters and the orders ruled out are in the
 [dense attention thread-block mapping case study](../../../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md).
 
 **Measured (gfx950, bf16, D=128, causal, $S = 8192$, 128/8 GQA, 0 spill, err
-≈1.46e-3).** Absolute gfx950 TFLOPS swing **±25–30% with auto-clock**, so only
+≈1.46e-3).** Absolute gfx950 TFLOPS swing **widely with auto-clock**, so only
 **same-session ratios are load-bearing**; the numbers below are one representative
 session, each pinned to its config (grid / decode / V-pad / lazy):
 
@@ -663,6 +663,10 @@ dense default-vs-persistent grid.
   kernels are `kernels/gfx950/attention_tiled_2d.py`,
   `kernels/gfx950/attention_tiled_3d.py`, and `kernels/common/attention_unified.py`
   (the dispatcher and shared spec); the dense prefill kernel (§8) is
-  `kernels/gfx950/attention_dense.py`, gated by the `attention_dense` family of
-  the platform parity harness (IR-SHA, in CI via `rocke_golden_static`) plus
-  `tests/test_attention_ir_cpp_parity.py` (C++/Python byte-identity).
+  `kernels/gfx950/attention_dense.py`. Its native twin lives in
+  `library/cpp/instances/gfx950/attention_dense*.cpp`. The
+  `attention_dense_gfx950` paired emitters compare **construction** of whole
+  kernels: ordinary and persistent, including wide DMA, paging, split KV,
+  FP8 KV and shape-baked ragged cases. `test_attention_ir_cpp_parity.py`
+  separately checks **lowering** from Python-built IR; `rocke_golden_static`
+  pins representative Python output. Neither comparison measures GPU numerics.

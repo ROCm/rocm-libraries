@@ -826,23 +826,81 @@ class SupportComparisonTest(unittest.TestCase):
                     f"a.b/{self.ARCH}: ok -> {status}", comparison.failures[0]
                 )
 
+    def _doc_with_cells(self, statuses: list[str]) -> str:
+        """A column of one key per entry of ``statuses``, ``k.<index>``, each
+        recorded with that status on ``ARCH``."""
+        doc = json.loads(self._doc())
+        contract = doc["probe_contracts"]["a.b"]
+        doc["keys"] = {
+            f"k.{index}": {
+                self.ARCH: {
+                    "status": status,
+                    "verified_on": doc["toolchain"]["flavor"],
+                    "evidence": "" if status == G.STATUS_OK else "probe diagnostic",
+                }
+            }
+            for index, status in enumerate(statuses)
+        }
+        doc["probe_contracts"] = {
+            f"k.{index}": contract
+            for index, status in enumerate(statuses)
+            if status == G.STATUS_OK
+        }
+        return json.dumps(doc)
+
     def test_a_working_cell_whose_probe_timed_out_is_unvalidated_not_lost(self):
         """A probe that did not finish says the host was slow, not that the
-        toolchain lost support: the cell is reported as timed out, and no
-        failure is recorded."""
+        toolchain lost support: within the share a slow host explains, the
+        cell is reported as timed out, and no failure is recorded."""
         self.assertEqual(
             G._cell_transition(G.STATUS_OK, G.STATUS_TOOLCHAIN_TIMEOUT), "timed_out"
         )
+        working = 100
+        self.assertEqual(int(G.MAX_TIMED_OUT_WORKING_SHARE * working), 1)
         comparison = G._compare_support(
-            self._doc(), self._doc(G.STATUS_TOOLCHAIN_TIMEOUT)
+            self._doc_with_cells([G.STATUS_OK] * working),
+            self._doc_with_cells(
+                [G.STATUS_TOOLCHAIN_TIMEOUT] + [G.STATUS_OK] * (working - 1)
+            ),
         )
         self.assertEqual(comparison.failures, [])
         self.assertEqual(
             comparison.timed_out,
-            [f"a.b/{self.ARCH}: ok -> {G.STATUS_TOOLCHAIN_TIMEOUT}"],
+            [f"k.0/{self.ARCH}: ok -> {G.STATUS_TOOLCHAIN_TIMEOUT}"],
         )
         # Reported once, as timed out, not again as no-data.
         self.assertEqual(comparison.changes["unvalidated"], [])
+
+    def test_more_timeouts_than_a_slow_host_explains_fail(self):
+        """Past MAX_TIMED_OUT_WORKING_SHARE of the working cells, timeouts are
+        a hanging compiler or a host that cannot check the column, and the
+        check fails, whether two of a hundred cells timed out or every one."""
+        working = 100
+        for timed_out in (2, working):
+            with self.subTest(timed_out=timed_out):
+                comparison = G._compare_support(
+                    self._doc_with_cells([G.STATUS_OK] * working),
+                    self._doc_with_cells(
+                        [G.STATUS_TOOLCHAIN_TIMEOUT] * timed_out
+                        + [G.STATUS_OK] * (working - timed_out)
+                    ),
+                )
+                self.assertEqual(len(comparison.timed_out), timed_out)
+                self.assertEqual(len(comparison.failures), 1)
+                self.assertIn(
+                    f"too many timeouts -- the probes of {timed_out} of {working} "
+                    "working cells did not finish",
+                    comparison.failures[0],
+                )
+
+    def test_a_check_whose_only_working_cell_timed_out_fails(self):
+        """A check that compared one working cell and could not finish it has
+        validated nothing: the one timeout is past the share, so it fails."""
+        comparison = G._compare_support(
+            self._doc(), self._doc(G.STATUS_TOOLCHAIN_TIMEOUT)
+        )
+        self.assertEqual(len(comparison.failures), 1)
+        self.assertIn("the probes of 1 of 1 working cells", comparison.failures[0])
 
     def test_gains_and_measurement_improvements_pass(self):
         for before, after, category in (

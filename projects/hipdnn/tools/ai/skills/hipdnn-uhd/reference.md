@@ -38,10 +38,11 @@ The split holds out problems, not rows, by a seeded SHA-256 of the problem key.
 | `metrics.topk_recall` | `strict` (exact oracle row), `tie_aware` (within the tie band), `trivial` (problems with ≤ k candidates, a hit whatever the model does) |
 | `metrics.two_stage` | grouped models only: `group_regret` + `in_group_regret` sum to top-1 regret |
 | `metrics.per_regime`, `metrics.per_regime_status` | per-regime means, or why there are none |
+| `metrics.per_source`, `metrics.per_source_status` | the same means per graph source (`model`, `kernel`, `sweep`, from `regime.source`), or why there are none |
 | `metrics.calibration` | calibrated scores (every engine predictor, L1): rows, mean absolute error, mean absolute relative error, signed bias, RMSE, in the metric's unit |
 | `metrics.immediate_selection` | L1: regret of the engine the predictions pick against the best measured engine, over problems where more than one engine was measured; `problems_compared: 0` when only one was |
 | `per_problem`, `per_row` | with `--include-per-problem`: each problem's pick and each row's measured vs predicted value, keyed `[benchmark, device]` |
-| `metrics.references` | `oracle`, `static_order`, `random`, each with the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime` block |
+| `metrics.references` | `oracle`, `static_order`, `random`, each with the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime`/`per_source` block |
 | `ties` | `rel_tolerance` (default 1%), `sigma`, `noise_band_applied` |
 | `holdout_integrity` | `held_out`, `COMPROMISED`, or `unknown`, with `detail` |
 | `not_implemented` | §11.2 weighted aggregates, §11.3 extrapolation splits, §11.4 MUST 4 (previous UHD) and item 5 (scoring time) |

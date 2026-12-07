@@ -59,7 +59,11 @@ from rocke.core.codegen_policy import (
 )
 from rocke.core.ir import F32, I32, IRBuilder, PtrType
 from rocke.helpers.attention_band import AttnRuntimeBounds
-from rocke.helpers.spec import non_default_fields, salted_kernel_name
+from rocke.helpers.spec import (
+    non_default_fields,
+    require_annotated_bool_fields,
+    salted_kernel_name,
+)
 
 from kernels.common._attention_bwd_addr import (
     StridedTensorAddr,
@@ -193,6 +197,10 @@ class _UnifiedSpecMethods:
     """Methods of :class:`AttnBwdUnifiedSpec` (a generated dataclass)."""
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false"
+        # under this class's name (the general spec would refuse it too, as its
+        # own).
+        require_annotated_bool_fields(self)
         _check_in("head_size", self.head_size, BWD_HEAD_SIZES)
         _check_in("dtype", self.dtype, BWD_DTYPES)
         _check_in("page_mode", self.page_mode, PAGE_MODES)

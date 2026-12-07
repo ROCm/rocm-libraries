@@ -98,6 +98,10 @@ struct ordered_block_id
         *id = static_cast<id_type>(0);
     }
 
+    /// Synchronizes before the threads read the id from \p storage, but not after.
+    /// \p storage must therefore stay untouched until all threads have returned: do not
+    /// alias it (e.g. in a union) with shared memory that is written before the next
+    /// syncthreads(). Use block_id_wrapper<T, true>::get() if the storage is reused.
     ROCPRIM_DEVICE ROCPRIM_INLINE
     id_type get(unsigned int tid, storage_type& storage)
     {
@@ -300,7 +304,7 @@ hipError_t check_if_using_atomic_block_id(hipStream_t stream, bool& enable)
         target_arch arch;
         ROCPRIM_RETURN_ON_ERROR(rocprim::detail::get_device_arch(device_id, arch));
 
-        needs_hotfix = (arch == target_arch::gfx942) || (arch == target_arch::gfx950) || (arch == target_arch::gfx1250);
+        needs_hotfix = (arch == target_arch::gfx942) || (arch == target_arch::gfx950) || (arch == target_arch::gfx1250) || (arch == target_arch::gfx1251);
     }
 
     switch(data.option)

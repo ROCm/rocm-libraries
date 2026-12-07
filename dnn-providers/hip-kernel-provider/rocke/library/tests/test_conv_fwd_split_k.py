@@ -992,20 +992,32 @@ class TestSplitKSpecDict(unittest.TestCase):
     def test_a_malformed_acc_epilogue_is_rejected(self):
         # relu is a bool and the bounds real numbers: a truthy non-bool or a
         # non-numeric field is rejected, not coerced by the bridge.
+        from rocke.tests.bool_flags import bool_flag_refusal
+
         from kernels.common.conv_implicit_gemm import ConvAccumulatorEpilogue
 
-        for kw in (
-            dict(relu=1),
-            dict(relu="no"),
-            dict(relu=None),
-            dict(bias="1"),
-            dict(scale=True),
-            dict(clamp_min="0"),
-            dict(clamp_max=[1.0]),
+        for relu in (1, "no", None):
+            with self.subTest(relu=relu):
+                with self.assertRaises(ValueError) as refusal:
+                    ConvAccumulatorEpilogue(relu=relu)
+                self.assertEqual(
+                    str(refusal.exception),
+                    bool_flag_refusal("relu", relu, what="ConvAccumulatorEpilogue"),
+                )
+        for name, bad, expected in (
+            ("bias", "1", "a real number"),
+            ("scale", True, "a real number"),
+            ("clamp_min", "0", "a real number or None"),
+            ("clamp_max", [1.0], "a real number or None"),
         ):
-            with self.subTest(**kw):
-                with self.assertRaises(TypeError):
-                    ConvAccumulatorEpilogue(**kw)
+            with self.subTest(name=name, value=bad):
+                with self.assertRaises(ValueError) as refusal:
+                    ConvAccumulatorEpilogue(**{name: bad})
+                self.assertEqual(
+                    str(refusal.exception),
+                    f"ConvAccumulatorEpilogue failed - {name}={bad!r}, "
+                    f"expected {expected}",
+                )
 
     def test_acc_epilogue_fields_are_forwarded_as_typed(self):
         from kernels.common.conv_implicit_gemm import ConvAccumulatorEpilogue
@@ -1052,6 +1064,52 @@ class TestEngineAgreement(unittest.TestCase):
                 with self.subTest(epi=epi, backend=backend):
                     with self.assertRaisesRegex(Exception, "identity acc_epilogue"):
                         lower_conv_implicit_gemm(spec, arch="gfx1250", backend=backend)
+
+    def test_a_non_bool_relu_is_refused_with_the_python_text(self):
+        """The binding reads ``relu`` from the spec dict as the Python epilogue
+        does: a non-bool is a ValueError with the same text, not read as true."""
+        engine = _engine_or_skip(self)
+        from kernels.common.conv_implicit_gemm import ConvAccumulatorEpilogue
+        from kernels.conv.engine_bridge import conv_implicit_gemm_spec_to_dict
+
+        fields = conv_implicit_gemm_spec_to_dict(_spec())
+        for relu in (1, "no", None, np.bool_(True)):
+            with self.subTest(relu=relu):
+                with self.assertRaises(ValueError) as python_refusal:
+                    ConvAccumulatorEpilogue(relu=relu)
+                refused = {**fields, "acc_epilogue": {**fields["acc_epilogue"]}}
+                refused["acc_epilogue"]["relu"] = relu
+                with self.assertRaises(ValueError) as cpp_refusal:
+                    engine.conv_implicit_gemm_lower_llvm(refused, arch="gfx1250")
+                self.assertEqual(
+                    str(cpp_refusal.exception), str(python_refusal.exception)
+                )
+
+    def test_a_non_real_epilogue_field_is_refused_with_the_python_text(self):
+        """The binding reads ``bias``, ``scale`` and the clamp bounds from the spec
+        dict as the Python epilogue does: a bool, a string, None for bias or
+        scale, or any other non-real value is a ValueError with the same text,
+        not coerced (``True`` read as 1.0)."""
+        engine = _engine_or_skip(self)
+        from kernels.common.conv_implicit_gemm import ConvAccumulatorEpilogue
+        from kernels.conv.engine_bridge import conv_implicit_gemm_spec_to_dict
+
+        fields = conv_implicit_gemm_spec_to_dict(_spec())
+        for name in ("bias", "scale", "clamp_min", "clamp_max"):
+            bad_values = [True, False, "1", [1.0], np.bool_(True)]
+            if name in ("bias", "scale"):
+                bad_values.append(None)
+            for bad in bad_values:
+                with self.subTest(name=name, value=bad):
+                    with self.assertRaises(ValueError) as python_refusal:
+                        ConvAccumulatorEpilogue(**{name: bad})
+                    refused = {**fields, "acc_epilogue": {**fields["acc_epilogue"]}}
+                    refused["acc_epilogue"][name] = bad
+                    with self.assertRaises(ValueError) as cpp_refusal:
+                        engine.conv_implicit_gemm_lower_llvm(refused, arch="gfx1250")
+                    self.assertEqual(
+                        str(cpp_refusal.exception), str(python_refusal.exception)
+                    )
 
     def test_unsplit_fused_epilogue_lowers_identically(self):
         _engine_or_skip(self)

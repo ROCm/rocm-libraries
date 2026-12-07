@@ -9,7 +9,8 @@
 # (`attention_bwd_cdna`), in `prep_tensors`, which has no `v_heads_own` option (V's heads equal K's), in `row_tensor_arg`, in `ragged_args`,
 # which only this module has, and in `dropout_args`, whose threshold and scale are this module's float32 `dropout_threshold` and
 # `dropout_scale`. It has none of that copy's varlen LSE layout: no `VARLEN_LSE_LAYOUT_*`, no `lse_layout` or `lse_tokens` parameter and no
-# `lse_args`.
+# `lse_args`. The comment and error message of the D-axis pitch rule in `strides_of` also differ: here they give an input the reason of a
+# chunk read past the row and an output the reason of its store suppression, where that copy says an output is also written past it.
 
 
 """Host side of the gfx1201 attention ABI: the wire spec, and marshalling to it.
@@ -289,15 +290,18 @@ def strides_of(t, name):
         )
     # **The D-axis pitch must cover a whole 8-element chunk.**
     #
-    # Every 16-bit access on this axis is 8 columns wide and the guard is
+    # Every 16-bit *load* on this axis is 8 columns wide and the guard is
     # `col < head_dim`, so the chunk containing the last live column runs to
     # `ceil8(head_dim)`. That is a real address bound and not a "discard the
     # surplus", but only while the allocation reaches that far: at a tighter
     # pitch the chunk lands in the next row, and on the final row it leaves the
-    # tensor. The store side is the sharp one -- dQ, dK, dV and O *write* those
-    # columns, so a tight pitch corrupts the next row rather than merely
-    # reading it. Measured at head_dim 20 with a packed dQ: 4 elements past the
-    # allocation and 41% error in the last row.
+    # tensor. Output *stores* (dQ, dK, dV, O) are element-exact -- a chunk
+    # straddling `head_dim` writes only its live elements -- so an output has a
+    # different reason for the same rule: a store that is not wholly live is
+    # suppressed by redirecting it to `rows * stride_seq`, which hardware drops
+    # only while it lies at or past the end of the buffer. At a pitch under
+    # `ceil8(head_dim)` that offset falls inside the buffer, so the suppressed
+    # store lands and over-writes live data past the row.
     #
     # Checked here rather than in each interface because there were three
     # private copies of this rule and each had a different hole -- dQ's omitted
@@ -313,8 +317,10 @@ def strides_of(t, name):
             f"{name} has a D-axis pitch of {t.stride(2)} elements, under the "
             f"{_pitch_needed} that head_dim {t.shape[3]} needs. Accesses on this axis are 8 "
             f"columns wide, so the chunk holding the last column runs to ceil8({t.shape[3]})"
-            f"={_pitch_needed} and would otherwise read -- and for an output, write -- past "
-            f"the row. Allocate the last dimension padded to {_pitch_needed} and slice."
+            f"={_pitch_needed}. An input would be read past the row; an output's "
+            f"store suppression redirects a partly live chunk to `rows * stride_seq`, which "
+            f"would fall inside the buffer and over-write past the row. "
+            f"Allocate the last dimension padded to {_pitch_needed} and slice."
         )
     return t.stride(0), t.stride(1), t.stride(2)
 
