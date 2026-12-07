@@ -493,6 +493,12 @@ globalParameters["StinkyTofuCostOutputDir"] = ""
 # Changes no code, so it is global rather than part of the kernel name.
 globalParameters["StinkyTofuRegisterAllocationDump"] = False
 
+# GIR frame differential dump, for the kernels the GIR frame recorder describes. Each kernel writes
+# the frame TensileLite derived to <dir>/<kernel>.frontend.gfd, and StinkyTofu writes what it
+# derived from the contract to <dir>/<kernel>.backend.gfd; Components/GirFrame/FrameDiff.py
+# compares the two. Changes no code, so it is global rather than part of the kernel name.
+globalParameters["StinkyTofuGirFrameDumpDir"] = ""
+
 # Memory-token stream dump. Each kernel writes <dir>/<kernel>.tokens: every LDS instruction, with
 # or without a token, and every other instruction carrying one, in program order. The baseline for
 # moving token writes behind the GIR frame recorder. Changes no code.

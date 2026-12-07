@@ -72,6 +72,7 @@ from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxat
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components.GirFrame import Mode as GirFrameMode
 from .Components.GirFrame.Finalize import nameActions
+from .Components.GirFrame.LegacyDump import frameDumpPaths, writeLegacyFrameDump
 from .Components.GirFrame.Recorder import LOCAL_WRITES, WRITE, LdsStorageMap, recorderOf
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.LoopModel.Emit import (
@@ -8587,6 +8588,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - runOptimizationPipeline() optimizes the instruction body
       # - emitAssembly() outputs complete kernel: signature + optimized instructions
       t1a_start = time.perf_counter()
+      # StinkyTofu runs its GIR frame passes in the region pipeline only, which a nonzero OptLevel
+      # or wait insertion turns on; without it there is no backend half to compare.
+      girFrameDump = frameDumpPaths(kernel, self.debugConfig.splitGSU) \
+        if stinky_module_options["OptLevel"] != 0 or stinky_module_options["EnableWaitCntInsertion"] \
+        else None
+      if girFrameDump:
+        stinky_module_options["GirFrameDumpPath"] = girFrameDump[1]
       memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
       if memTokenDump:
         writeTokenDump(memTokenDump, moduleKernelBody.body)
@@ -8602,6 +8610,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         attachFrameContract(self, stModule, kernel)
       elif legacyFrame is not None:
         legacyFrame.install(stModule)
+        if girFrameDump:
+          writeLegacyFrameDump(kernel, legacyFrame, moduleKernelBody.body, girFrameDump[0])
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")
 
