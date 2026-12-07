@@ -46,20 +46,19 @@ exactly that `StaticFDBSync` param ran and opened the named SystemDB:
 | `gfx90a` | `gfx90a` | 104 | `gfx90a_104` | `gfx90a68` |
 | `gfx110X-all` | `gfx1100` | 96 | `gfx1100_0` | `gfx110060` |
 | `gfx110X-all` | `gfx1101` | 54 | `gfx1101_27` | `gfx110136` |
+| `gfx110X-all` | `gfx1102` | 32 | `gfx1102_0` | `gfx110220` |
 | `gfx120X-all` | `gfx1200` | 32 | `gfx1200_0` | `gfx120020` |
 | `gfx120X-all` | `gfx1201` | 64 | `gfx1201_32` | `gfx120140` |
 | `gfx125X-dcgpu` | `gfx1250` | 256 | `gfx1250_256` | `gfx1250100` |
 
 The CU column is the physical CU count that the SystemDB name encodes. HIP reports
 WGPs on gfx11 and gfx12, so the gfx1101 and gfx1201 params carry half of it. The
-`gfx1100_0` and `gfx1200_0` params do not identify a SystemDB at all, which is why the
-runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
+`gfx1100_0`, `gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
+why the runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
 
-Two shipped Navi SystemDBs are left out on purpose, and the runner prints
-`Not validating <arch>` for them:
+One shipped Navi SystemDB is left out on purpose, and the runner prints
+`Not validating gfx1151` for it:
 
-- `gfx1102` (`gfx110220`, in `gfx110X-all`): its find-db still has wrong workspace
-  sizes (the known issue in #14519), so `StaticFDBSync` fails on it.
 - `gfx1151` (`gfx115128`, family `gfx1151`): `StaticFDBSync` still reports wrong
   workspace sizes for `GemmWrwUniversal` and `ConvWinoFuryRxS<2-3>`. The `gfx1151`
   family therefore validates nothing and exits 0.

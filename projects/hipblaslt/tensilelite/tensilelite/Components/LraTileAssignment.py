@@ -872,7 +872,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
         dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
         contiguousA = kernel.get("_WaveTileContiguousA", False) and tc in ("A", "MXSA")
-        vectorWidth      = 1 if enableLDSTr or contiguousA else kernel["VectorWidth%s"%tc]
+        vectorWidth      = 1 if enableLDSTr else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
                 # DTV + TLU case, glvw and vw are applied to the same direction. No need to apply both.
@@ -946,7 +946,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
            strideWave = matrixInstT * num1DBlocks * strideTile * vectorWidth
 
         if contiguousA:
-            strideWave *= kernel["MIWaveTile"][tile01]
+            # Wave ownership is independent of the row width within each lane.
+            strideWave = matrixInstT * num1DBlocks * strideTile * kernel["MIWaveTile"][tile01]
 
         # When one wave's read spans a whole LDS component, the component jump lives in the wave
         # stride. A narrower VW straddles components; then LocalRead applies the jump instead, so

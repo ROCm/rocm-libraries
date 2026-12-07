@@ -76,6 +76,8 @@ Engines verified for stream capture report `SUPPORTS_GRAPH_CAPTURE`, so `select_
 
 `deselect_numeric_notes({NONDETERMINISTIC})` keeps only engines whose reported numerical notes omit `NONDETERMINISTIC`. A provider claims determinism with an explicit empty list; an engine that declares nothing is reported `NONDETERMINISTIC`, so a missing claim proves nothing. A failed note query for an engine fails the filter instead of passing it.
 
+Separately, `SdpaBackwardAttributes::set_deterministic_algorithm(true)` requests deterministic execution for the backward graph. An engine that cannot honor the request declines the graph ([SEM-029](./SdpaSemanticsRegister.md)). The numerical-note filter does not set this graph attribute.
+
 A claim is made for the engine ID and the finalized graph, never per plan, configuration or knob.
 
 The hip-kernel-provider SDPA and HIP MLOps engines report these claims. An SDPA claim rests on a source trace (no atomics, every split or cross-workgroup combine in a fixed order, every output byte written by one writer or by writers that store the same value), on the engine declining every output and stats tensor whose strides map two logical elements to one address, and on a device test that runs every launch structure of the engine on one device per code-object target it ships. The claim also covers the target's other devices, which run the same code objects and have no device run of their own: gfx11-generic is proven on gfx1100 (gfx1101 to gfx1103 and gfx1150 to gfx1153 not run), gfx12-generic on gfx1201 (gfx1200 not run), gfx942 on MI300X and MI325X (MI308X and MI300A not run), gfx90a on MI210 (MI250 and MI250X not run).
@@ -151,6 +153,16 @@ hipDNN knob IDs are matched to `KnobType_t` by their last dot-separated segment,
 | `deselect_workspace_greater_than` | Forwarded; reapplied after plan creation. |
 | `deselect_shared_mem_greater_than` | `0`: no-op. Non-zero: records `GRAPH_NOT_SUPPORTED` (no shared-memory metadata). |
 
+## SDPA operands
+
+One accepted range is wider than cuDNN's documented contract. It is a supported superset: every graph cuDNN accepts is accepted unchanged. The sink range admits a BFLOAT16 or HALF sink in the model data type (vLLM, HF) without a conversion; the FlyDSL forward sink objects already read a 16-bit sink (hip-kernel-provider `flydsl/COVERAGE.md`).
+
+| Operand | cuDNN | hipDNN |
+|---|---|---|
+| `sink_token`, `dsink_token` (forward and backward) | Documented and tested as FLOAT `[1, H_q, 1, 1]`; the frontend checks nothing | FLOAT, or BFLOAT16 or HALF equal to Q's data type (the graph I/O data type when Q's is unset) set on the tensor itself; any other type, an FP8 sink in an FP8 graph included, is rejected; an untyped sink or dSink takes the graph I/O type and must then be FLOAT. Dims exactly `[1, H_q, 1, 1]`; `dsink_token` must have the sink's data type ([SEM-022](./SdpaSemanticsRegister.md)) |
+
+The forward sink follows the sink rule above: FLOAT, or BFLOAT16 or HALF equal to Q's data type set on the sink itself (an FP8 Q's own type is not accepted); an untyped sink in a 16-bit graph fails `validate()` with `INVALID_VALUE`. The frontend tests `TestSdpaFwdNode.PreValidateSinkShapeAndType`, `PreValidateSinkTypeFilledFromTheGraphIsUntyped`, `GraphValidateRejectsUntypedSinkInAHalfGraph`, `GraphValidateAcceptsASinkTypedInQsDataType` and `PreValidateSinkDataTypeReferentIsQ` cover the forward sink rules.
+
 ## SDPA cumulative sequence lengths
 
 `SDPA_attributes` is hipDNN's `SdpaAttributes`, so it exposes `set_cu_seq_len_q` / `set_cu_seq_len_kv` and the getters although the shim targets v1.24.0, which has none (cuDNN added them in v1.25.0). They differ from cuDNN as follows:
@@ -205,6 +217,12 @@ The hip-kernel-provider's FlyDSL SDPA backward engines (`hipkernel:flydsl_sdpa_b
 - Their plans cannot be serialized. See [COVERAGE.md 9.3](../../../dnn-providers/hip-kernel-provider/flydsl/COVERAGE.md#93-known-issues).
 
 On gfx90a, `hipkernel:flydsl_sdpa_bwd_split` serves fp16 graphs with the gfx90a MFMA, which flushes fp16 subnormal operands (below 2^-14). Where a softmax probability or dS falls below that, it contributes 0 to dV, dK and dQ, while cuDNN computes it exactly: for example, the plain bundle case `x06_b1h1k1v1_64x65536_d128_fp16` (every probability about 1.5e-5) gives dV exactly 0 against a reference of about 4e-2. AOTriton on MI200 behaves the same. Scope: the split engine, fp16, gfx90a; bf16 and fp32 are unaffected, as are the other architectures. The in-tree device harness compares fp16 graphs on gfx90a against a flush-aware reference, and that bundle case is skipped on gfx90a by the engine's test configuration and carries no support claim there.
+
+## SDPA ragged offsets in element units
+
+The FlyDSL SDPA forward engines and the ASM SDPA forward engine decline a ragged data tensor (Q, K, V, O) whose `ragged_offset_multiplier` is not its sequence stride: cuDNN-style element-unit offsets (multiplier 1) are declined, and no hipDNN SDPA forward engine serves them today. Their kernels take the offset table as a token table (AITER's `seqstart`, AOTriton's `cu_seqlens`): they address sequence b at `offset[b] * sequence stride`, so only a multiplier equal to the sequence stride gives them the addresses hipDNN defines (`isPackedThrough` in `FlydslSdpaVarlen.hpp`, `checkAiterRaggedAddressing` in `SdpaFwdPlanBuilder.cpp`). Sequence lengths come from the offsets only where no length tensor is bound. The FlyDSL engines read sequence b as `seq_len[b]` tokens from `offset[b]` when both length tensors are bound (`servablePackedVarlenWithLengths`), and with `seq_len_kv` alone they take the query lengths from Q's table and the key lengths from `seq_len_kv`; the ASM forward engine with `cu_seq_len_q`/`cu_seq_len_kv` reads the lengths from those tensors. Element-unit offsets would need a conversion to tokens on the device before launch, which these engines do not have. A tensor with a multiplier other than 1 and no ragged offset tensor is also declined (divergence, approved on 2026-12-01 because these kernels would otherwise read element offsets as token counts and address the wrong rows).
+
+The FlyDSL SDPA backward engines serve a ragged data tensor (Q, K, V, O, dO, dQ, dK, dV) with any `ragged_offset_multiplier` of 1 or more: element units (multiplier 1) are served as cuDNN does, while a multiplier greater than 1 is a hipDNN extension (cuDNN defines the multiplier for unified forward only). They require the sequence stride of such a tensor to be positive and a multiple of the vector width (8 elements for 16-bit, 4 for fp32; `checkTensorLayout` in `FlydslSdpaBwdCommon.hpp`), and rely on the caller's aligned sequence starts: `offset[b] * multiplier` elements must keep the tensor's declared alignment (16 bytes by default). The offset values are device data, so neither the matcher nor execute validates them, and a violation is undefined (wrong results without an error, or a fault; precondition documented in `cudnn-frontend` develop, `docs/operations/Attention.md`, after v1.33.0). A ragged stats tensor is exempt from the stride rule: the prep kernel reads stats as scalars.
 
 ## hipDNN extensions
 

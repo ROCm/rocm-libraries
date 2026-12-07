@@ -3,16 +3,24 @@
 
 """Tail folding of the K tail into the TDM unroll loop (gfx1250), fixed at codegen.
 
-Every kernel whose structure allows it (any input type but packed sub-byte F4/F6, TDM A/B, PGR 1 or 2, ...) folds: the unroll loop runs
+Every kernel whose structure allows it (any input type, TDM A/B, PGR 1 or 2, ...) folds: the unroll loop runs
 ceil(K/DU) iterations, the TDM K dim (shrunk at every address step) zero-fills the partial last k-tile, and
 no tail loop is emitted. Any other kernel keeps the develop tail loop. With GSU the folded k-tile count is
 distributed; each split's K dim starts at its own first k-tile (GSUC 0: interleaved, GSUC 1: contiguous).
-The K dim step is the wave's TDM address increment shifted into the field, so a kernel whose step cannot be
-derived that way (swizzled / mirrored K, non-unit K stride, A/B element sizes that differ, ...) keeps the tail loop.
-A TDM iterate-mode tensor folds too: its load walks whole rows (dim1) and keeps K in dim0. RAP still rejects it.
+A K-contiguous tensor's K dim step is its TDM address increment shifted into the field, so a kernel whose step cannot
+be derived that way (swizzled / mirrored K, non-unit K stride, ...) keeps the tail loop. A tensor with K in dim1
+(NN / NT / TT) counts rows and steps (GSUC ? 1 : GSU) * DU, clamped at zero. Members of one descriptor set that step
+differently (NN / TT, A/B element sizes that differ) update on their own waves; one wave and every-wave pairs
+(TDMFuse 1-3) update each tensor's own set. A TDM iterate-mode tensor folds too: its load walks whole rows (dim1)
+and keeps K in dim0. RAP still rejects it.
+MX kernels (F4/F6/F8 data with E8M0 scales on A, B or both) fold: the data K dim counts bytes and steps by the
+address increment, the scale K dim counts MatrixInstK groups and steps (GSUC ? 1 : GSU) * DU/MatrixInstK, clamped
+at zero.
 """
 
 import re
+import shutil
+import subprocess
 
 import pytest
 import yaml
@@ -91,6 +99,19 @@ def _emit_one(tmp_path, config, name):
     return assembly
 
 
+def _assemble(tmp_path, asm, name="tf_asm"):
+    # the gfx1250 assembler accepts the kernel (SGPR pair alignment, operand types); skipped without amdclang++
+    cxx = shutil.which("amdclang++") or "/opt/rocm/bin/amdclang++"
+    if not shutil.which(cxx):
+        pytest.skip("amdclang++ unavailable")
+    src = tmp_path / (name + ".s")
+    src.write_text(asm)
+    res = subprocess.run([cxx, "-x", "assembler", "--target=amdgcn-amd-amdhsa", "-mcode-object-version=4", "-c", "-Xclangas",
+                          "-target-feature", "-Xclangas", "+real-true16", "-mcpu=gfx1250", "-mno-wavefrontsize64", str(src),
+                          "-o", str(tmp_path / (name + ".o"))], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr[:2000]
+
+
 def _kernel_name(assembly):
     return re.search(r"^\.amdhsa_kernel (\S+)", assembly, re.M).group(1)
 
@@ -106,21 +127,28 @@ def _instructions(asm):
     return [l.strip() for l in asm.split("\n") if l.strip() and not l.strip().startswith(("//", ".", "label_")) and not l.strip().endswith(":")]
 
 
-_SCC_SAFE = re.compile(r"s_(wait\w*|nop|delay_alu|mov_b32|mov_b64|setprio|barrier\w*|sleep|set_vgpr_msb|add_u64|sub_u64)\b")  # s_add_u64 = s_add_nc_u64: SCC unchanged
+_SCC_SAFE = re.compile(r"s_(wait\w*|nop|delay_alu|mov_b32|mov_b64|setprio|barrier\w*|sleep|set_vgpr_msb|add_u64|sub_u64|mul_i32|mul_hi_u32)\b")  # s_add_u64 = s_add_nc_u64, s_mul*: SCC unchanged
 
 
 def _check_borrow_pairs(asm):
     # the scheduler may interleave other work between a K dim low-half subtract and its borrow, but no SALU
-    # that writes SCC (VALU / DS / VMEM / TDM and waits leave it alone)
-    ins = _instructions(asm)
-    lows = [i for i, l in enumerate(ins) if re.match(r"s_sub_u32 .*// TailFolding: K dim -= .*\(low half\)", l)]
+    # that writes SCC (VALU / DS / VMEM / TDM and waits leave it alone); an s_branch (the InitCIterWmma clone
+    # jumping into the loop body) keeps SCC, so the borrow may follow its target label
+    lines = [l.strip() for l in asm.split("\n") if l.strip() and not l.strip().startswith(("//", "."))]
+    labels = {l.split(":")[0]: i for i, l in enumerate(lines) if re.match(r"label_\w+:", l)}
+    lows = [i for i, l in enumerate(lines) if re.match(r"s_sub_u32 .*// TailFolding: K dim -= .*\(low half\)", l)]
     assert lows
     for i in lows:
         j = i + 1
-        while not ins[j].startswith("s_subb_u32"):
-            assert not ins[j].startswith("s_") or _SCC_SAFE.match(ins[j]), (ins[i], ins[j])
+        while not lines[j].startswith("s_subb_u32"):
+            branch = re.match(r"s_branch (label_\w+)", lines[j])
+            if branch:
+                j = labels[branch.group(1)] + 1
+                continue
+            assert re.match(r"label_\w+:", lines[j]) or not lines[j].startswith("s_") or _SCC_SAFE.match(lines[j]), \
+                (lines[i], lines[j])
             j += 1
-        assert re.match(r"s_subb_u32 .*// TailFolding: K dim -= .*\(high half\)", ins[j]), (ins[i], ins[j])
+        assert re.match(r"s_subb_u32 .*// TailFolding: K dim -= .*\(high half\)", lines[j]), (lines[i], lines[j])
 
 
 @pytest.mark.parametrize("hplr", [0, 2], ids=["noloadloop", "halfplr"])
@@ -189,28 +217,35 @@ def _record_fold(monkeypatch):
     return seen
 
 
-def test_fold_subbyte_keeps_tail_loop(tmp_path, monkeypatch):
-    # Packed sub-byte inputs (F6 here): the TDM K dim does not step in elements, so Solution does not
-    # fold them and codegen emits the tail loop; never a reject.
-    seen = _record_fold(monkeypatch)
+def test_fold_subbyte_single_wave(tmp_path):
+    # Packed sub-byte inputs (F6 here) fold on one wave too: each tensor has a descriptor set of its own, whose K dim
+    # steps by that tensor's own increment.
     results = _emit(tmp_path, _f6_config(), "tf_f6.yaml", limit=64)
-    assert results and seen and not any(seen)
-    for _, assembly, error in results:
-        assert error == 0
-        assert CEIL not in assembly and "label_TailLoopBeginL" in assembly
+    def waves(a):
+        x, y, z = map(int, re.search(r"_WG(\d+)_(\d+)_(\d+)", _kernel_name(a)).groups())
+        return x * y * z // 32
+    single = [a for _, a, e in results if e == 0 and waves(a) == 1]
+    multi = [a for _, a, e in results if e == 0 and waves(a) > 1]
+    assert all(e == 0 for _, _, e in results) and single and multi
+    assert all(CEIL in a and "label_TailLoopBeginL" not in a for a in single + multi)
+    for a in single:
+        for tc in "AB":
+            assert re.search(r"^s_sub_u32 s\[sgprtdm%sGroup1\+1\], .*// TailFolding: K dim -= %s step \(low half\)" % (tc, tc), a, re.M)
+        _check_borrow_pairs(a)
+        _assemble(tmp_path, a)
 
 
 def test_fold_gate_gap_is_an_error(tmp_path, monkeypatch, capsys):
     # A kernel Solution folds although the writer cannot derive its K dim step (simulated here) is an
     # internal error.
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
-    monkeypatch.setattr(KernelWriterAssembly, "tailFoldStepShift", lambda self, kernel: None)
+    monkeypatch.setattr(KernelWriterAssembly, "tailFoldTensorShift", lambda self, kernel, tc: None)
     seen = _record_fold(monkeypatch)
     results = _emit(tmp_path, _config(), "tf_gap.yaml")
     out = capsys.readouterr().out
     assert any(seen)
     assert len(results) == 1 and results[0][2] != 0
-    assert "the K dim step cannot be derived from the TDM increment" in out
+    assert "a K dim step cannot be derived" in out
 
 
 @pytest.mark.parametrize("extra", [[("PrefetchGlobalRead", 0)],
@@ -576,6 +611,12 @@ _SGPR_CASES = {
     "bias_sav_act_gl2_amaxd": lambda: _store_kernarg_config(1, 1),
     "iterate": lambda: _config(_ITER, **_ITER_MI),
     "iterate_stagger_gsu": lambda: _config(_ITER + [("ClusterDim", [1, 1]), ("GlobalSplitU", 3), ("GlobalSplitUAlgorithm", "MultipleBuffer")], **_ITER_MI),
+    "dim1_nn_gsu": lambda: _dim1_config("NN", 4, "gsu"),
+    "dim1_tt_stagger_gsu": lambda: _dim1_config("TT", 2, "stagger_gsu"),
+    "dim1_nt_one_wave_stagger_gsu": lambda: _dim1_config("NT", 1, "stagger_gsu"),
+    "every_wave_pair_stagger_gsu": lambda: _config([("TDMFuse", 1), ("ClusterDim", [1, 1]), ("StaggerU", 32), ("GlobalSplitU", -1),
+                                                    ("GlobalSplitUAlgorithm", "MultipleBuffer")], mi=(16, 16, 32, 1, 1, 1, 1, 2, 1), wg=(32, 2, 1)),
+    "mixed_bytes": lambda: _mixed_bytes_config(),
 }
 
 
@@ -588,7 +629,7 @@ def test_fold_sgprs_match_tail_loop_kernel(tmp_path, monkeypatch, case):
     assert CEIL in fold and "label_TailLoopBeginL" not in fold
     import sys
     import tensilelite.SolutionStructs.Solution  # noqa: F401  (the package re-exports the class under the same name)
-    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tdmSeparateABDescriptors", lambda state: True)   # fold unsupported -> develop code
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)   # tail loop -> develop code
     dev = _emit_one(tmp_path, config, "tf_sgpr_dev.yaml")
     assert CEIL not in dev and "label_TailLoopBeginL" in dev
     assert _next_free_sgpr(fold) == _next_free_sgpr(dev)
@@ -624,7 +665,7 @@ def test_fold_vgprs_match_tail_loop_kernel(tmp_path, monkeypatch, case):
     assert CEIL in fold and "label_TailLoopBeginL" not in fold
     import sys
     import tensilelite.SolutionStructs.Solution  # noqa: F401
-    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tdmSeparateABDescriptors", lambda state: True)   # fold unsupported -> develop code
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)   # tail loop -> develop code
     dev = _emit_one(tmp_path, config, "tf_vgpr_dev.yaml")
     assert CEIL not in dev and "label_TailLoopBeginL" in dev
     assert _next_free_vgpr(fold) == _next_free_vgpr(dev)
@@ -635,12 +676,10 @@ def _excluded(kind):
     problem = config["BenchmarkProblems"][0][0]
     if kind == "mirror_k":
         problem["MirrorDimsA"] = [3]                       # 3 = the unroll (K) index of a batched GEMM
-    elif kind == "mixed_bytes":
-        problem.update(DataTypeA="f8", DataTypeB="b")
     return config
 
 
-@pytest.mark.parametrize("kind", ["mirror_k", "mixed_bytes"])
+@pytest.mark.parametrize("kind", ["mirror_k"])
 def test_fold_step_not_derivable_keeps_tail_loop(tmp_path, monkeypatch, kind):
     # Solution does not fold a kernel whose K dim step cannot be derived from its TDM address increment: it
     # keeps the tail loop (never a reject). (Swizzled tensors also need
@@ -652,6 +691,93 @@ def test_fold_step_not_derivable_keeps_tail_loop(tmp_path, monkeypatch, kind):
     for _, assembly, error in results:
         assert error == 0
         assert CEIL not in assembly and "TailFolding:" not in assembly and "label_TailLoopBeginL" in assembly
+
+
+def _mixed_bytes_config():
+    config = _config()
+    config["BenchmarkProblems"][0][0].update(DataTypeA="f8", DataTypeB="b")
+    return config
+
+
+def test_fold_mixed_element_sizes(tmp_path):
+    # f8 x bf16: A's K dim counts bytes (increment << 16), B's elements (increment << 15). The paired set's two
+    # updates each run on their own waves.
+    asm = _emit_one(tmp_path, _mixed_bytes_config(), "tf_mixed_bytes.yaml")
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    for tc, shift in (("A", 16), ("B", 15)):
+        steps = re.findall(r"^s_lshl_b32 s\d+, \S+, (0x\w+) +// TailFolding: %s K dim step = address increment << \d+ \(low half\)" % tc, asm, re.M)
+        assert steps and all(int(sh, 16) == shift for sh in steps)
+        assert asm.count("// TailFolding: no %s step on the waves not carrying it" % tc) == 2 * len(steps)
+    _check_borrow_pairs(asm)
+    _assemble(tmp_path, asm)
+
+
+_DIM1_AUTO = [("TransposeLDS", -1), ("LdsPadA", -1), ("LdsPadB", -1), ("LdsBlockSizePerPadA", -1), ("LdsBlockSizePerPadB", -1),
+              ("VectorWidthA", -1), ("VectorWidthB", -1), ("GlobalReadVectorWidthA", -1), ("GlobalReadVectorWidthB", -1),
+              ("LocalReadVectorWidth", -1), ("LDSTrInst", True)]
+_DIM1_WAVES = {1: ((16, 16, 32, 1, 1, 1, 1, 1, 1), (32, 1, 1)), 2: ((16, 16, 32, 1, 1, 1, 1, 2, 1), (32, 2, 1)),
+               4: ((16, 16, 32, 1, 1, 2, 2, 2, 2), (32, 4, 1))}
+_DIM1_MODES = {"cluster": [], "gsu": [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer")],
+               "stagger_gsu": [("ClusterDim", [1, 1]), ("StaggerU", 32), ("StaggerUStride", 256),
+                               ("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer")]}
+
+
+def _dim1_config(transpose, waves, mode):
+    mi, wg = _DIM1_WAVES[waves]
+    config = _config(_DIM1_AUTO + _DIM1_MODES[mode], mi=mi, wg=wg)
+    config["BenchmarkProblems"][0][0].update(TransposeA=transpose[0] == "T", TransposeB=transpose[1] == "T")
+    return config
+
+
+@pytest.mark.parametrize("mode", list(_DIM1_MODES))
+@pytest.mark.parametrize("waves", [1, 2, 4])
+@pytest.mark.parametrize("transpose", ["NN", "NT", "TT"])
+def test_fold_k_in_dim1(tmp_path, transpose, waves, mode):
+    # A tensor with K in dim1 (not K-contiguous) counts K rows: each step takes (GSUC ? 1 : GSU) * DU rows off its
+    # dim1 field (dwords 2-3), clamped at zero, and the split / stagger starts likewise. On more than one wave a
+    # paired set whose members keep K in different fields (NN, TT) updates each member on its own waves only.
+    asm = _emit_one(tmp_path, _dim1_config(transpose, waves, mode), "tf_dim1_%s_%u_%s.yaml" % (transpose, waves, mode))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    rows = re.findall(r"^s_or_b64 s\[sgprtdm([AB])Group1\+2:\S+, .*// TailFolding: scale K dim = (\S.*) result", asm, re.M)
+    assert rows and all(int(n, 16) == 7 for n in re.findall(r"^s_lshl_b32 s\d+, \S+, (0x\w+) +// TailFolding: \* DU\(128\) K rows", asm, re.M))
+    whats = [w for _, w in rows]
+    assert whats.count("step") > 0
+    if mode != "cluster":
+        assert whats.count("split start") == (2 if transpose == "NT" and waves == 1 else 1)
+    if mode == "stagger_gsu":
+        assert whats.count("stagger start") == (2 if transpose == "NT" else 1)
+        # on the wrapIter the rows go back to the split's first k-tile: K bounds them (0xFFFF would cut K > 65535)
+        assert re.search(r"^s_cselect_b32 s\d+, s\[sgprSizesSum\+0\], s\d+ +// TailFolding: wrapIter -> full k-tiles only, K dim = K rows",
+                         asm, re.M)
+        assert "scale K dim = 0xFFFF" not in asm
+    mixed = transpose != "NT" and waves > 1
+    gated = asm.count("// TailFolding: K dim step only on the waves carrying")
+    assert (gated > 0) == mixed
+    if mixed:
+        # in the loop body (the InitCIterWmma clone holds a prefix of one iteration) every step updates both members
+        k_contig = "B" if transpose == "NN" else "A"
+        body = asm.split("\nlabel_LoopBeginL:")[1].split("\nlabel_LoopEndL:")[0]
+        assert body.count("// TailFolding: no %s step on the waves not carrying it" % k_contig) \
+            == 2 * body.count("// TailFolding: K dim step only on the waves carrying") > 0
+    if any(re.search(r"\bTailFolding: K dim -= ", l) for l in asm.split("\n")):
+        _check_borrow_pairs(asm)
+    _assemble(tmp_path, asm)
+
+
+@pytest.mark.parametrize("fuse", [1, 2, 3])
+def test_fold_every_wave_pair(tmp_path, fuse):
+    # TDMFuse 1-3 without MX give A and B a set each, both riding every wave: each set's K dim steps by its own
+    # increment (and its own WrapU on the wrapIter), with no wave gate.
+    extra = [("TDMFuse", fuse), ("ClusterDim", [1, 1]), ("StaggerU", 32), ("StaggerUStride", 256),
+             ("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer")]
+    asm = _emit_one(tmp_path, _config(extra, mi=(16, 16, 32, 1, 1, 1, 1, 2, 1), wg=(32, 2, 1)), "tf_every_wave_%u.yaml" % fuse)
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    for tc in "AB":
+        assert re.search(r"^s_sub_u32 s\[sgprtdm%sGroup1\+1\], .*// TailFolding: K dim -= %s step \(low half\)" % (tc, tc), asm, re.M)
+        assert re.search(r"// TailFolding: %s K dim step = \(wrapIter \? WrapU : inc\)" % tc, asm)
+    assert "waves not carrying it" not in asm and "waves carrying" not in asm
+    _check_borrow_pairs(asm)
+    _assemble(tmp_path, asm)
 
 
 def _single_loop_optnll_config():
@@ -689,3 +815,293 @@ def test_fold_single_loop_escape_keeps_its_sync(tmp_path, no_comment):
     j = next(n for n in range(i, len(ins)) if ins[n].startswith("s_branch label_toPGR1"))
     escape = [l.split("//")[0].strip() for l in ins[i + 1:j]]
     assert "s_wait_tensorcnt 0" in escape and escape[-2:] == ["s_barrier_signal -1", "s_barrier_wait -1"], escape
+
+
+# ---- MX (F4 / F6 data with E8M0 scales) ----
+
+def _mx_config(dtype="F4", side="AB", extra=(), mi=(16, 16, 128, 1, 1, 2, 2, 2, 2), du=256):
+    # MX TN, TDM + SIA4 + PGR2 + PLR1, MT64x64 on 4 waves (scale K-split at DU 256), no cluster (StaggerU code),
+    # as Tests/common/gemm/gfx12/mxf4_gfx1250.yaml / mxf6_tdm_gfx1250.yaml.
+    pad = 0 if dtype == "F6" else -1
+    fork = {"MatrixInstruction": [list(mi)], "DepthU": [du], "TDMInst": [3], "LocalReadVectorWidth": [32], "ScheduleIterAlg": [4],
+            "PrefetchGlobalRead": [2], "PrefetchLocalRead": [1], "VectorWidthA": [1], "VectorWidthB": [-1 if dtype == "F4" else 1],
+            "GlobalReadVectorWidthA": [32], "GlobalReadVectorWidthB": [32], "LdsBlockSizePerPadA": [pad], "LdsBlockSizePerPadB": [pad],
+            "LdsPadA": [pad], "LdsPadB": [pad], "TransposeLDS": [1], "1LDSBuffer": [0], "SourceSwap": [True], "WavefrontSize": [32],
+            "UseSgprForGRO": [0], "ForceDisableShadowInit": [True], "ClusterDim": [[1, 1]]}
+    fork.update({k: [v] for k, v in extra})
+    problem = {"OperationType": "GEMM", "DataType": dtype, "DestDataType": "s", "ComputeDataType": "s", "HighPrecisionAccumulate": True,
+               "TransposeA": True, "TransposeB": False, "UseBeta": True, "Batched": True, "SupportUserArgs": True}
+    for tc in side:
+        problem.update({"MXBlock%s" % tc: 32, "DataTypeMXS%s" % tc: "E8"})
+    return {
+        "GlobalParameters": {"Architecture": "gfx1250", "PrintLevel": 0},
+        "BenchmarkProblems": [[problem, {
+            "InitialSolutionParameters": None,
+            "BenchmarkCommonParameters": [{"KernelLanguage": ["Assembly"]}],
+            "ForkParameters": [{k: v} for k, v in fork.items()],
+            "BenchmarkFinalParameters": [{"ProblemSizes": [{"Exact": [512, 512, 1, 1056]}]}],
+        }]],
+    }
+
+
+_SCALE_STEP = "// TailFolding: scale K dim = step result"
+_SCALE_FIELD = re.compile(r"^s_or_b64 s\[(sgprtdmMXS[AB]Group1\+2):sgprtdmMXS[AB]Group1\+2\+1\], .*// TailFolding: scale K dim = (\S.*) result", re.M)
+
+
+def _scale_steps(asm):
+    # address steps of the scale descriptors: their own increment (lone scale) or the parity-selected one
+    return len(re.findall(r"^s_add(_u32|c_u32|_u64) s\[sgprtdmMXS[AB]Group0\+2(\+1)?(:\S+)?\], .*// TDM (increment lo|addr \+= inc)", asm, re.M))
+
+
+def _check_scc_producers(asm, producer, consumer):
+    # the scheduler may interleave other work between an SCC producer and the s_cselect reading it, but no SALU
+    # that writes SCC; the first s_cselect after the producer is its reader
+    ins = _instructions(asm)
+    starts = [i for i, l in enumerate(ins) if producer in l]
+    assert starts, producer
+    for i in starts:
+        j = i + 1
+        while not ins[j].startswith("s_cselect"):
+            assert not ins[j].startswith("s_") or _SCC_SAFE.match(ins[j]), (ins[i], ins[j])
+            j += 1
+        assert any(c in ins[j] for c in consumer), (ins[i], ins[j])
+
+
+_MX_DIM1_AUTO = [("TransposeLDS", -1), ("LdsPadA", -1), ("LdsPadB", -1), ("LdsBlockSizePerPadA", -1), ("LdsBlockSizePerPadB", -1),
+                 ("LDSTrInst", True), ("VectorWidthA", -1), ("VectorWidthB", -1), ("GlobalReadVectorWidthA", -1),
+                 ("GlobalReadVectorWidthB", -1), ("LocalReadVectorWidth", -1)]
+
+
+@pytest.mark.parametrize("fuse", [0, 1, 2, 3])
+@pytest.mark.parametrize("side,transpose", [("A", "TT"), ("B", "NN")])
+@pytest.mark.parametrize("dtype", ["F4", "F6", "F8"])
+def test_fold_mx_k_in_dim1(tmp_path, dtype, side, transpose, fuse):
+    # MX with the scale on the K-contiguous tensor and the other data tensor's K in dim1 (scale A + TT, scale B + NN;
+    # a scale on a dim1 data tensor is rejected on gfx1250: its M-major scale read needs VectorWidth >= 4, LDS
+    # transpose clamps it to 1). The dim1 data tensor steps its K rows, the scale its K groups -- never from the
+    # data increment (tailFoldScaleStepFromInc reads tdmABIncs, which is the rows tensor's on its waves) -- and the
+    # StaggerU wrap resets the rows to K.
+    extra = _MX_DIM1_AUTO + [("TDMFuse", fuse), ("StaggerU", 32), ("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer")]
+    config = _mx_config("F4" if dtype == "F8" else dtype, side, extra=extra)
+    problem = config["BenchmarkProblems"][0][0]
+    problem.update(TransposeA=transpose[0] == "T", TransposeB=transpose[1] == "T")
+    if dtype == "F8":
+        problem["DataType"] = "F8"
+    asm = _emit_one(tmp_path, config, "tf_mx_dim1_%s_%s_%u.yaml" % (dtype, side, fuse))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    assert "scale step = data increment" not in asm
+    assert re.search(r"// TailFolding: \* DU\(256\) K rows", asm) and re.search(r"// TailFolding: \* DU/MatrixInstK\(2\) scale K groups", asm)
+    assert "TailFolding: wrapIter -> full k-tiles only, K dim = K rows" in asm
+    assert "TailFolding: wrapIter -> full k-tiles only, scale K dim = 0xFFFF" in asm
+    _check_borrow_pairs(asm)
+    _assemble(tmp_path, asm)
+
+
+@pytest.mark.parametrize("side", ["AB", "A", "B"])
+@pytest.mark.parametrize("dtype", ["F4", "F6"])
+def test_fold_mx(tmp_path, dtype, side):
+    # MXFP4 / MXFP6 with scales on A, B or both fold: ceil(K/DU) before the first TDM issue, no tail loop. The data
+    # K dim (dim0, bytes) steps by the address increment << 16; each scale set's K dim (dim1, Group1 dwords 2-3,
+    # MatrixInstK groups) is updated at every scale address step, StaggerU wrap included, and clamped at zero.
+    asm = _emit_one(tmp_path, _mx_config(dtype, side), "tf_mx_%s_%s.yaml" % (dtype, side))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    assert asm.index(CEIL) < asm.index("tensor_load_to_lds")
+    assert re.findall(r"^s_lshl_b64 .*// TailFolding: K dim step = \(wrapIter \? WrapU : inc\) << 16", asm, re.M)
+    steps = re.findall(r"^s_or_b64 .*// TailFolding: scale K dim = step result", asm, re.M)
+    assert len(steps) == _scale_steps(asm) > 0
+    # dim1 of the scale set (MXSB's Group1 is an alias of MXSA's when both scales share the TDMFuse=0 scale set)
+    # (one scale set: whichever of MXSA/MXSB owns it, the other name is an alias of its Group1)
+    assert {f for f, _ in _SCALE_FIELD.findall(asm)} <= {"sgprtdmMXSAGroup1+2", "sgprtdmMXSBGroup1+2"}
+    if len({f for f, _ in _SCALE_FIELD.findall(asm)}) > 1:
+        assert re.search(r"^\.set sgprtdmMXSBGroup1, sgprtdmMXSAGroup1", asm, re.M)
+    whats = [w for _, w in _SCALE_FIELD.findall(asm)]
+    # one stagger start per live scale, one per address step
+    assert whats.count("stagger start") == len(side) and whats.count("step") == len(steps)
+    # the wrap sets the K dim to 0xffff groups at every (staggered) scale address step
+    assert len(re.findall(r"^s_cselect_b32 s\d+, 0xffff, s\d+ +// TailFolding: wrapIter", asm, re.M)) == len(steps)
+    assert len(re.findall(r"^s_max_i32 s\d+, s\d+, 0 +// TailFolding: scale K dim >= 0", asm, re.M)) == len(whats)
+    _check_borrow_pairs(asm)
+    _check_scc_producers(asm, "// TailFolding: GSUC?", ("// TailFolding: k-tiles per step = GSUC ? 1 : GSU",))
+    _check_scc_producers(asm, "// Is this the wrapIter?", ("select WrapU or normal inc (lo)", "// TailFolding: wrapIter -> full k-tiles only"))
+
+
+@pytest.mark.parametrize("dtype,du,unit", [
+    ("F4", 256, r"^s_lshl_b64 s\[\d+:\d+\], s\[\d+:\d+\], 0x17 +// TailFolding: split start = start k-tile \* 128, in the K dim field"),
+    ("F6", 256, r"^s_mul_i32 s\d+, s\d+, 192 +// TailFolding: start k-tile \* 192, the K dim units per k-tile"),
+    ("F4", 128, r"^s_lshl_b64 s\[\d+:\d+\], s\[\d+:\d+\], 0x16 +// TailFolding: split start = start k-tile \* 64, in the K dim field")])
+def test_fold_mx_gsu_split_start(tmp_path, dtype, du, unit):
+    # GSU (cluster, no StaggerU): each split's data K dim starts S * (DU/2 bytes for F4, DU*3/4 for F6) short, its
+    # scale K dim S * DU/MatrixInstK groups short (clamped at zero); the scale step is (GSUC ? 1 : GSU) * DU/MatrixInstK.
+    extra = [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer"), ("ClusterDim", [2, 2])]
+    asm = _emit_one(tmp_path, _mx_config(dtype, "AB", extra, du=du), "tf_mx_gsu_%s_%u.yaml" % (dtype, du))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm and "wrapIter" not in asm
+    assert len(re.findall(unit, asm, re.M)) == 1                              # A and B: one paired set, one split start
+    # the data and scale split starts are applied once after the paired inits, from one GSU offset, and skip on
+    # r = K & (DU-1) == 0 (not the scale's DU/MXBlock)
+    assert len(re.findall(r"^s_and_b32 s\d+, s\[sgprSizesSum\+0\], %u +// TailFolding: r = K & \(DU-1\)" % (du - 1), asm, re.M)) == 1
+    assert len(re.findall(r"^label_TDM_GSUC_TF:", asm, re.M)) == 1
+    assert "split start = start k-tile * DU, in the K dim field" not in asm   # the element step of 1+-byte types
+    whats = [w for _, w in _SCALE_FIELD.findall(asm)]
+    assert whats.count("split start") == 1 and whats.count("step") == _scale_steps(asm) > 0
+    g = du // 128
+    shift = re.findall(r"^s_lshl_b32 s\d+, s\d+, (0x\w+) +// TailFolding: \* DU/MatrixInstK\((\d+)\) scale K groups", asm, re.M)
+    if g > 1:
+        assert shift and all(int(sh, 16) == g.bit_length() - 1 and int(n) == g for sh, n in shift)
+    else:
+        assert not shift
+    _check_borrow_pairs(asm)
+
+
+def test_fold_mx_lone_scale_gl2(tmp_path):
+    # A lone scale (MX on A only) rides every wave by its own increment: its K dim is updated at each of its steps.
+    # GL2 prefetch: the scale's K index (its perp index) is clamped to the last MatrixInstK group from the split start.
+    extra = [("GlobalSplitU", 2), ("GlobalSplitUAlgorithm", "MultipleBuffer"), ("ClusterDim", [2, 2]), ("PrefetchGL2", 2)]
+    asm = _emit_one(tmp_path, _mx_config("F4", "A", extra), "tf_mx_lone.yaml")
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    assert "sgprtdmMXSAMXSBIncs" not in asm
+    assert _scale_steps(asm) == len(re.findall(r"// TailFolding: scale K dim = step result", asm)) > 0
+    assert "// TailFolding: last scale K group = (K-1) / MatrixInstK(128)" in asm
+    assert "// TailFolding: split start = start k-tile * DU / MatrixInstK" in asm
+    assert re.search(r"^v_cmp_gt_u32 vcc_lo, v\[vgprGL2PrefetchAddrMXSA_0\], s\d+ +// TailFolding: past K\?", asm, re.M)
+    # the clamp's SGPRs are not the scale's perp stride (Size * mxUnit), which the address math reads after it
+    m = re.search(r"^s_mul_i32 (s\d+), s\[sgprSize[IJ]\], \d+ +// MX perp stride", asm, re.M)
+    sec = asm[m.end():asm.index("// perp *= stride", m.end())]
+    written = set(re.findall(r"^s_\w+ (s\d+), .*// TailFolding: ", sec, re.M))
+    assert written and m.group(1) not in written
+    assert re.search(r"^v_mul_hi_u32 v\[vgprGL2PrefetchAddrMXSA_0\+1\], v\[vgprGL2PrefetchAddrMXSA_0\], %s +// perp \*= stride" % m.group(1),
+                     asm, re.M)
+
+
+@pytest.mark.parametrize("side", ["AB", "A", "B"])
+@pytest.mark.parametrize("fuse", [1, 2, 3])
+def test_fold_mx_mixed_sets(tmp_path, fuse, side):
+    # TDMFuse 1-3 seat a scale on a data tensor's descriptor set. Each wave carries one member, so at every address
+    # step of such a set the data waves shrink dim0 (dwords 1-2) by their increment and the scale waves dim1
+    # (dwords 2-3) by the scale step; each half's step is zero on the other half's waves.
+    asm = _emit_one(tmp_path, _mx_config("F4", side, [("TDMFuse", fuse)]), "tf_mx_fuse%u_%s.yaml" % (fuse, side))
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    data_gates = re.findall(r"^s_cselect_b32 s\d+, \S+, \S+ +// TailFolding: no (A|B) step on the waves not carrying it", asm, re.M)
+    scale_gates = re.findall(r"^s_cselect_b32 s\d+, \S+, \S+ +// TailFolding: no scale step on the waves carrying (A|B)", asm, re.M)
+    steps = re.findall(r"^s_or_b64 .*// TailFolding: scale K dim = step result", asm, re.M)
+    assert scale_gates and len(scale_gates) == len(steps) and len(data_gates) == 2 * len(scale_gates)
+    # every staggered mixed step lets the wrap reach the scale waves only
+    assert asm.count("// TailFolding: the wrap applies on the scale waves only") == len(steps)
+    _check_borrow_pairs(asm)
+
+
+def test_fold_mx_stashed_scale(tmp_path):
+    # TDMFuse=2 with both scales on two waves: MXSB is stashed on wave 1 behind MXSA and issues through MXSA's
+    # Group1, whose K dim (shared by both scales) MXSA's update shrinks; the stash gets no K dim update of its own.
+    asm = _emit_one(tmp_path, _mx_config("F4", "AB", [("TDMFuse", 2)], mi=(16, 16, 128, 1, 1, 2, 4, 2, 1)), "tf_mx_stash.yaml")
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm
+    assert "sgprtdmMXSBGroup0" in asm and "sgprtdmMXSBGroup1" not in asm        # the stash has no Group1 of its own
+    fields = re.findall(r"^s_or_b64 s\[(sgprtdm\w+Group1)\+2:\S+, .*// TailFolding: scale K dim = (\S.*) result", asm, re.M)
+    # MXSB (stashed) never updates a K dim; MXSA's split / stagger start and the per-step updates of the shared set do
+    assert fields and all(f in ("sgprtdmAGroup1", "sgprtdmMXSAGroup1") for f, _ in fields)
+    assert sum(1 for _, w in fields if w == "stagger start") == 1
+
+
+_MX_REG_CASES = {
+    "f4_ab_stagger": lambda: _mx_config("F4", "AB", [("GlobalSplitU", 3), ("GlobalSplitUAlgorithm", "MultipleBuffer")]),
+    "f4_ab_gsu_cluster_gl2": lambda: _mx_config("F4", "AB", [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer"),
+                                                             ("ClusterDim", [2, 2]), ("PrefetchGL2", 2)]),
+    "f4_a": lambda: _mx_config("F4", "A"),
+    "f6_ab_pgr1": lambda: _mx_config("F6", "AB", [("PrefetchGlobalRead", 1)]),
+    "f4_b_du128": lambda: _mx_config("F4", "B", du=128),
+    "f4_ab_fuse2_stagger": lambda: _mx_config("F4", "AB", [("TDMFuse", 2), ("GlobalSplitU", 3), ("GlobalSplitUAlgorithm", "MultipleBuffer")]),
+    "f4_a_fuse1": lambda: _mx_config("F4", "A", [("TDMFuse", 1)]),
+}
+
+
+@pytest.mark.parametrize("case", list(_MX_REG_CASES))
+def test_fold_mx_registers_not_above_tail_loop_kernel(tmp_path, monkeypatch, case):
+    # The scale K dim updates use short-lived temporaries only: the SGPR and VGPR peaks of a folding MX kernel are
+    # not above those of the same kernel with the tail loop.
+    config = _MX_REG_CASES[case]()
+    fold = _emit_one(tmp_path, config, "tf_mx_reg_fold.yaml")
+    assert CEIL in fold and "label_TailLoopBeginL" not in fold
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    solution = sys.modules["tensilelite.SolutionStructs.Solution"]
+    monkeypatch.setattr(solution, "tailFoldable", lambda state: False)   # tail loop -> develop code
+    dev = _emit_one(tmp_path, config, "tf_mx_reg_dev.yaml")
+    assert CEIL not in dev and "label_TailLoopBeginL" in dev
+    assert _next_free_sgpr(fold) <= _next_free_sgpr(dev)
+    assert _next_free_vgpr(fold) <= _next_free_vgpr(dev)
+
+
+def _simulate_scale(K, DU, MIK, G, gsuc, stagger, nc):
+    """Scale K dim model for every K-split wave c (it reads DU/MIK/nc groups starting c*DU/nc elements into each k-tile):
+    init ceil((K - c*DU/nc)/MIK) clamped at 0, minus the split start (r != 0) and the stagger start, then at every issue
+    minus one step, clamped at 0; the wrap sets it to 0xFFFF. Returns the covered K groups."""
+    r = K % DU
+    g = DU // MIK
+    per = g // nc
+    covered = set()
+    for idx, (start, count) in enumerate(_split_model(K, DU, G, gsuc)):
+        tile_step = 1 if (gsuc or G == 1) else G
+        s = stagger % count if count else 0
+        for c in range(nc):
+            off = c * DU // nc
+            kd = max(-(-(K - off) // MIK), 0)
+            if r:
+                kd = max(kd - start * g, 0)
+            kd = max(kd - s * tile_step * g, 0)
+            for j in range(count):
+                pos = (s + j) % count
+                t = start + pos * tile_step
+                valid = max(-(-(K - t * DU - off) // MIK), 0)
+                if pos >= s:                                       # before the wrap
+                    if r:
+                        assert kd == valid, (K, DU, G, gsuc, stagger, nc, idx, c, j)
+                    else:
+                        assert kd >= min(valid, per)
+                else:                                              # after the wrap: full k-tiles only
+                    assert valid >= per and kd >= per
+                base = (t * DU + off) // MIK
+                covered |= set(range(base, base + min(kd, per)))
+                kd = 0xFFFF if (pos == count - 1) else max(kd - tile_step * g, 0)
+    return covered
+
+
+@pytest.mark.parametrize("nc", [1, 2])
+@pytest.mark.parametrize("DU", [128, 256, 512])
+@pytest.mark.parametrize("G", [1, 2, 3])
+@pytest.mark.parametrize("gsuc", [0, 1], ids=["gsuc0", "gsuc1"])
+def test_fold_mx_scale_k_dim_model(DU, G, gsuc, nc):
+    # every scale K group 0..ceil(K/MIK)-1 is loaded exactly where the tail loop would load it, and none past it
+    MIK = 128
+    if DU // MIK < nc:
+        pytest.skip("M-split: one K group per k-tile")
+    for K in list(range(32, 5 * DU + 33, 32)) + [131104]:
+        for stagger in (0, 1, 2, 5):
+            covered = _simulate_scale(K, DU, MIK, G, gsuc, stagger, nc)
+            assert covered == set(range(-(-K // MIK))), (K, DU, G, gsuc, stagger, nc)
+
+
+@pytest.mark.parametrize("dtype", ["F4", "F6"])
+def test_fold_subbyte_no_mx(tmp_path, dtype):
+    # Non-MX F4 / F6 fold through the same byte K dim as their MX kind: a step of DU/2 or DU*3/4 bytes is the
+    # address increment << 16, and the GSU split start is in bytes (F4 << 16 + log2(DU/2), F6 * DU*3/4).
+    extra = [("GlobalSplitU", -1), ("GlobalSplitUAlgorithm", "MultipleBuffer"), ("ClusterDim", [2, 2])]
+    asm = _emit_one(tmp_path, _mx_config(dtype, "", extra), "tf_nomx_%s.yaml" % dtype)
+    assert CEIL in asm and "label_TailLoopBeginL" not in asm and "scale K dim" not in asm
+    lo = re.findall(r"^s_lshl_b32 s\d+, s\[sgprtdmABIncs\], 0x10 +// TailFolding: K dim step = address increment << 16 \(low half\)", asm, re.M)
+    assert len(lo) == _steps(asm) > 0
+    unit = r"0x17 +// TailFolding: split start = start k-tile \* 128" if dtype == "F4" else r"192 +// TailFolding: start k-tile \* 192"
+    assert len(re.findall(unit, asm)) == 1                                    # A and B share one descriptor set: one split start
+    _check_borrow_pairs(asm)
+
+
+@pytest.mark.parametrize("dtype,lite", [("F4", True), ("F6", False)])
+def test_fold_mx_scale_step_from_data_increment(tmp_path, dtype, lite):
+    # TDMFuse=0 with one power-of-2 bpe: a scale step is the wave's data increment >> log2(MatrixInstK * bpe)
+    # (F4: 128 * 0.5 = 64 -> >> 6), one SALU without the per-step GSU decode; F6 (bpe 0.75) keeps the decode.
+    asm = _emit_one(tmp_path, _mx_config(dtype, "AB"), "tf_mx_lite_%s.yaml" % dtype)
+    lites = re.findall(r"^s_lshr_b32 s\d+, s\[sgprtdmABIncs\], (0x\w+) +// TailFolding: scale step = data increment", asm, re.M)
+    steps = re.findall(r"// TailFolding: scale K dim = step result", asm)
+    if lite:
+        assert lites and set(lites) == {"0x6"} and len(lites) == len(steps)
+        assert "TailFolding: k-tiles per step = GSUC ? 1 : GSU" not in asm.split("label_LoopBeginL:")[1]
+    else:
+        assert not lites and "TailFolding: k-tiles per step = GSUC ? 1 : GSU" in asm

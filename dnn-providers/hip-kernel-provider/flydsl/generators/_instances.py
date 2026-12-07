@@ -2705,6 +2705,12 @@ SDPA_BWD_GFX11_LADDER = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
 SDPA_BWD_GFX12_TARGET = "gfx12-generic"
 SDPA_BWD_GFX12_LADDER = SDPA_BWD_GFX11_LADDER + (320, 384, 448, 512)
 SDPA_BWD_GFX12_FP32_LADDER = SDPA_BWD_GFX11_LADDER + (512,)
+# The small-Sq rows of gfx11-generic: tile-16 rows that pin the 16-row query tile (``block_q`` of dK/dV, ``block_m`` of dQ). A row's priority
+# is the formula of its tile and ``store_db`` plus the boost: 32 exceeds the whole span of the formula over tile 16 (2 values), so such a
+# row outranks every other tile-16 row of its (op, dtype, class, dropout), and the 0/1 order of the ``store_db`` twins is the formula's.
+SDPA_BWD_GFX11_SMALL_SQ_BLOCK = 16
+SDPA_BWD_GFX11_SMALL_SQ_KNOB = {"dkdv": "block_q", "dq": "block_m"}
+SDPA_BWD_GFX11_SMALL_SQ_BOOST = 32
 # The standalone dBias reduce kernel of a dB-storing `bias` dQ row, by dtype.
 SDPA_BWD_GFX11_REDUCE_SYMBOL = {
     "bf16": "fmha_bwd_dbias_reduce_gfx11_kernel_0",
@@ -4253,7 +4259,7 @@ SDPA_BWD_TABLES = {
         ("fp32", 96, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, 32, -1, -1, -1, -1),
         ("fp32", 96, "plain", "bk", 1, 1, "tail", 0, 1, -1, -1, -1, 16, -1, -1, -1, -1),
     ),
-    "dq": (  # 962 rows
+    "dq": (  # 955 rows
         ("bf16", 128, "bias", "bk", 0, 0, "tail", 96, 1, -1, -1, -1, -1, -1, -1, "auto"),
         ("bf16", 128, "bias", "bk", 0, 0, "tail", 96, 1, -1, -1, -1, -1, -1, -1, "direct", 1),
         ("bf16", 128, "bias", "bk", 0, 0, "tail", 96, 1, 4, 128, -1, -1, -1, -1, "auto"),
@@ -5066,7 +5072,6 @@ SDPA_BWD_TABLES = {
         ("fp32", 224, "bias", "bk", 0, 0, "tail", 192, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 224, "bias", "bk", 0, 1, "g1", 192, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 224, "bias", "bk", 0, 1, "g1", 192, 1, -1, 32, 16, -1, -1, -1, "auto"),
-        ("fp32", 224, "bias", "bk", 0, 1, "tail", 192, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 224, "bias", "bk", 1, 0, "tail", 192, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 224, "bias", "bk", 1, 0, "tail", 192, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 224, "bias", "bk", 1, 1, "g1", 192, 1, -1, 16, 16, -1, -1, -1, "auto"),
@@ -5091,8 +5096,6 @@ SDPA_BWD_TABLES = {
         ("fp32", 256, "bias", "bk", 0, 0, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "bias", "bk", 0, 1, "g1", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "bias", "bk", 0, 1, "g1", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
-        ("fp32", 256, "bias", "bk", 0, 1, "tail", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
-        ("fp32", 256, "bias", "bk", 0, 1, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "bias", "bk", 1, 0, "tail", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "bias", "bk", 1, 0, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "bias", "bk", 1, 1, "g1", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
@@ -5101,7 +5104,6 @@ SDPA_BWD_TABLES = {
         ("fp32", 256, "causal", "bk", 0, 0, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "causal", "bk", 0, 1, "g1", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "causal", "bk", 0, 1, "g1", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
-        ("fp32", 256, "causal", "bk", 0, 1, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "causal", "bk", 1, 0, "tail", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "causal", "bk", 1, 0, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "causal", "bk", 1, 1, "g1", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
@@ -5110,7 +5112,6 @@ SDPA_BWD_TABLES = {
         ("fp32", 256, "plain", "bk", 0, 0, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "plain", "bk", 0, 1, "g1", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "plain", "bk", 0, 1, "g1", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
-        ("fp32", 256, "plain", "bk", 0, 1, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "plain", "bk", 1, 0, "tail", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "plain", "bk", 1, 0, "tail", 224, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 256, "plain", "bk", 1, 1, "g1", 224, 1, -1, 16, 16, -1, -1, -1, "auto"),
@@ -5147,12 +5148,10 @@ SDPA_BWD_TABLES = {
         ("fp32", 512, "bias", "bk", 1, 0, "tail", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "bias", "bk", 1, 1, "g1", 256, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "bias", "bk", 1, 1, "g1", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
-        ("fp32", 512, "bias", "bk", 1, 1, "tail", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 0, 0, "tail", 256, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 0, 0, "tail", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 0, 1, "g1", 256, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 0, 1, "g1", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
-        ("fp32", 512, "causal", "bk", 0, 1, "tail", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 1, 0, "tail", 256, 1, -1, 16, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 1, 0, "tail", 256, 1, -1, 32, 16, -1, -1, -1, "auto"),
         ("fp32", 512, "causal", "bk", 1, 1, "g1", 256, 1, -1, 16, 16, -1, -1, -1, "auto"),
@@ -5596,7 +5595,7 @@ SDPA_BWD_GFX11_TABLES = {
         ("fp32", 80, "plain", "bk", 0, 1, "tail", 0, 1),
         ("fp32", 96, "plain", "bk", 0, 1, "tail", 0, 1),
     ),
-    "dkdv": (  # 238 rows
+    "dkdv": (  # 250 rows
         ("bf16", 128, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 128, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1, 1),
         ("bf16", 128, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
@@ -5613,11 +5612,17 @@ SDPA_BWD_GFX11_TABLES = {
         ("bf16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1, -1, "dk"),
         ("bf16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1, -1, "dv"),
+        ("bf16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
+        ("bf16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
+        ("bf16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
+        ("bf16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
+        ("bf16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
+        ("bf16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 160, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
         ("bf16", 160, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, 1, -1),
@@ -5700,11 +5705,17 @@ SDPA_BWD_GFX11_TABLES = {
         ("f16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1, -1, "dk"),
         ("f16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1, -1, "dv"),
         ("f16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
+        ("f16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
+        ("f16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
+        ("f16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
+        ("f16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
+        ("f16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
+        ("f16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 160, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 160, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("f16", 160, "causal", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
@@ -5836,7 +5847,7 @@ SDPA_BWD_GFX11_TABLES = {
         ("fp32", 96, "plain", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
         ("fp32", 96, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", "auto", -1, -1, -1),
     ),
-    "dq": (  # 230 rows
+    "dq": (  # 242 rows
         ("bf16", 128, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 128, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1, 1),
         ("bf16", 128, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, 0, "auto", -1, "auto", -1, -1, 1, 1),
@@ -5851,11 +5862,17 @@ SDPA_BWD_GFX11_TABLES = {
         ("bf16", 128, "plain", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1, -1, "dq"),
         ("bf16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1, -1, "dq"),
+        ("bf16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
+        ("bf16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
+        ("bf16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
+        ("bf16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
+        ("bf16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
+        ("bf16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 160, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
         ("bf16", 160, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, 1),
@@ -5934,11 +5951,17 @@ SDPA_BWD_GFX11_TABLES = {
         ("f16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 128, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1, -1, "dq"),
         ("f16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
+        ("f16", 16, "bias", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
+        ("f16", 16, "bias", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
+        ("f16", 16, "causal", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
+        ("f16", 16, "causal", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
+        ("f16", 16, "plain", "bk", 0, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
+        ("f16", 16, "plain", "bk", 1, 1, "g1", 0, 1, -1, 16, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 160, "bias", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 160, "bias", "bk", 1, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
         ("f16", 160, "causal", "bk", 0, 1, "g1", 0, 1, -1, -1, -1, -1, -1, "auto", -1, "auto", -1, -1, -1),
@@ -7818,6 +7841,9 @@ def _sdpa_bwd_rdna_row(kind: str, arch: str, row: tuple) -> Instance:
     A gfx11-generic row's priority is ``PRIORITY_SPECIALIZED + 1 + 2 * ((256 - tile) // 16) + stores_no_db``: the smaller
     rung of the arch's ladder outranks the larger, so the default plan takes the smallest rung that covers the problem, and
     within a rung a bias dQ row that stores no dB (``store_db`` 0) outranks its dB-storing twin (131 down to 101 on the gfx11 rungs).
+    A small-Sq row (a gfx11 tile-16 row whose query tile knob, ``block_q`` for dK/dV and ``block_m`` for dQ, is
+    ``SDPA_BWD_GFX11_SMALL_SQ_BLOCK``) ranks ``SDPA_BWD_GFX11_SMALL_SQ_BOOST`` above the formula for its tile and ``store_db``, so it
+    outranks every other tile-16 row and keeps the ``store_db`` 0/1 order of its twins.
     A gfx12-generic row's is ``PRIORITY_SPECIALIZED + 1 + 4 * ((256 - tile) // 16) + 2 * (padded == 0) + stores_no_db``: the
     exact twin (``padded`` 0) of a rung outranks its padded row and a padded row outranks the next rung's exact one (101 to 162 on
     the rungs 16 to 256, 85, 69, 53 and 37 on the wide rungs 320, 384, 448 and 512), so a bias graph without dB takes the exact
@@ -7901,7 +7927,16 @@ def _sdpa_bwd_rdna_row(kind: str, arch: str, row: tuple) -> Instance:
             if arch == SDPA_BWD_GFX12_TARGET
             else 2 * ((256 - tile) // 16)
         )
-        + (bias and knobs.get("store_db") == 0),
+        + (bias and knobs.get("store_db") == 0)
+        + (
+            SDPA_BWD_GFX11_SMALL_SQ_BOOST
+            if arch == SDPA_BWD_GFX11_TARGET
+            and tile == SDPA_BWD_GFX11_LADDER[0]
+            and kind in SDPA_BWD_GFX11_SMALL_SQ_KNOB
+            and knobs[SDPA_BWD_GFX11_SMALL_SQ_KNOB[kind]]
+            == SDPA_BWD_GFX11_SMALL_SQ_BLOCK
+            else 0
+        ),
         knobs=knobs,
     )
 

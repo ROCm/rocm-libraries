@@ -104,11 +104,7 @@ cd hipBLASLt; cd build/release
 | `DynamicWorkQueue` | `on` or `1` | Force dynamic work-queue assignment. |
 | `Auto` | `auto` or `2` | Always use the Origami heuristic to select static or dynamic assignment. |
 
-SM-count and assignment-policy options apply to `--api_method c`, `mix`, and `cpp`,
-with heuristic, explicit-index, or all-algorithm selection. The `mix` and `cpp` methods
-also forward both options for grouped GEMMs. The separate `grouped_gemm_c` method currently
-forwards only the SM-count request.
-Omitting both policy options leaves the scheduling mode unset.
+Omitting both options leaves `HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT` unset.
 Matching old and new options are accepted; conflicting values are rejected.
 These options do not select the kernel family or change the public C API names.
 For debugging, `TENSILE_PERSISTENT_HYBRID_FORCE_MODE` overrides the policy: `-1` respects it,
