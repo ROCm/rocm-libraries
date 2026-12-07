@@ -55,7 +55,11 @@ Each packaged kernel is a shape-generic AOT instance. The problem reaches it as
 kernel arguments, so one instance serves every problem its build-time
 capabilities admit. Families (the `kernel_family` knob):
 
-- `dyn`: one block per channel group, any `N`, `H`, `W`.
+- `dyn`: one block per channel group, any `N`, `H`, `W`. The training forward also has
+  register-cached single-pass kernels (`reg_chunks` > 0): each thread keeps its chunks of the
+  channel in registers, so `X` is read once and the statistics need one reduction round. They
+  serve a channel that fits the register cache. The `ragged` ones also serve an `H*W` that is
+  not a multiple of the vector width (the last chunk of a row is loaded end-aligned).
 - `flat`: element-wise inference.
 - `split`: cross-block reduction, a `reduce` launch then an `apply` launch, with
   f32 partials in the workspace.
@@ -66,7 +70,8 @@ capabilities admit. Families (the `kernel_family` knob):
   workspace. The engine checks at run time that the grid fits the device's
   co-resident block capacity, using the occupancy of the loaded code object.
 - `bwd`: single-launch backward. This includes a fused variant that computes the
-  statistics itself and a register-cached variant that reads `X` once.
+  statistics itself and a register-cached variant that reads `X` once (a `ragged` fused
+  variant serves an `H*W` that is not a multiple of the vector width).
 
 A plan runs one to four launches: an optional statistics pre-pass (backward
 without saved statistics), then the instance's own one or two launches.
@@ -116,8 +121,8 @@ The catalog is rocKE's registered instance list per operation
 (`rocke/library/dispatch/batchnorm_instances/gfx950_batchnorm_<op>.json`), turned
 into per-dtype lists in `projects/hipdnn/tools/IngestorGenerator/configs/` by
 `tools/enumerate_bn_aot_instances.py`. Instances per engine (fp16 / bf16 / fp32,
-including helpers and geometry ranks): inference 39 / 39 / 23, forward training
-147 / 147 / 41, backward 262 / 262 / 73.
+including helpers and geometry ranks): inference 51 / 51 / 29, forward training
+227 / 227 / 64, backward 272 / 272 / 75.
 
 Regenerate in this order after a catalog or adapter change:
 `enumerate_bn_aot_instances.py`, then `make_bn_aot_config.py`, `generate.py` and

@@ -15,7 +15,7 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::batchnorm_aot::order_model
 {
 
-inline constexpr size_t FEATURE_COUNT = 46;
+inline constexpr size_t FEATURE_COUNT = 47;
 
 // infer: 24 trees, 580 nodes
 inline constexpr double INFER_BASE = 0.2114732288651149;

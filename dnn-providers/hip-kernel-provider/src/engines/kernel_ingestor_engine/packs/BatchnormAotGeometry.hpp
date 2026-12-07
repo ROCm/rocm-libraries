@@ -164,11 +164,14 @@ struct Instance
     /// the plan a kernel always ran. Only a split, NHWC (not fused) or read-once primary has
     /// more than one; helpers are rank 0. The compiled code is the same at every rank.
     int64_t geomRank = 0;
-    /// Backward family only: the register-cached single-pass kernel (each thread holds this
-    /// many vector chunks of the CTA's channel; 0 = the loop kernel), and the fused kernel that
-    /// computes the channel's statistics itself (no saved statistics, one launch).
+    /// Backward and one-block training families: the register-cached single-pass kernel (each
+    /// thread holds this many vector chunks of the CTA's channel; 0 = the loop kernel), and
+    /// (backward) the fused kernel that computes the channel's statistics itself (no saved
+    /// statistics, one launch). `ragged`: with regChunks, an H*W that is not a multiple of vec
+    /// is served too (end-aligned last chunk of a row).
     int64_t regChunks = 0;
     int64_t recomputeStats = 0;
+    int64_t ragged = 0;
 
     /// Every field: what tells two catalog instances of one pack apart (the adapter's spec
     /// less instance_id, which is a digest of the same fields, and the geometry rank).
@@ -196,7 +199,8 @@ struct Instance
                                slots,
                                geomRank,
                                regChunks,
-                               recomputeStats);
+                               recomputeStats,
+                               ragged);
     }
 
     bool operator==(const Instance& other) const
@@ -210,7 +214,7 @@ struct Instance
 };
 
 /// The geometry fields, in KMD order (the adapter's GEOMETRY_FIELDS).
-inline constexpr std::array<std::string_view, 16> GEOMETRY_FIELDS{"block_size",
+inline constexpr std::array<std::string_view, 17> GEOMETRY_FIELDS{"block_size",
                                                                   "vec",
                                                                   "channels_per_block",
                                                                   "n_groups",
@@ -225,11 +229,12 @@ inline constexpr std::array<std::string_view, 16> GEOMETRY_FIELDS{"block_size",
                                                                   "slots",
                                                                   "geom_rank",
                                                                   "reg_chunks",
-                                                                  "recompute_stats"};
+                                                                  "recompute_stats",
+                                                                  "ragged"};
 
 inline int64_t* geometryField(Instance& instance, size_t index)
 {
-    std::array<int64_t*, 16> fields{&instance.blockSize,
+    std::array<int64_t*, 17> fields{&instance.blockSize,
                                     &instance.vec,
                                     &instance.channelsPerBlock,
                                     &instance.nGroups,
@@ -244,7 +249,8 @@ inline int64_t* geometryField(Instance& instance, size_t index)
                                     &instance.slots,
                                     &instance.geomRank,
                                     &instance.regChunks,
-                                    &instance.recomputeStats};
+                                    &instance.recomputeStats,
+                                    &instance.ragged};
     return fields[index];
 }
 
@@ -327,12 +333,13 @@ inline uint32_t familyGeometryMask(Family family)
     constexpr uint32_t RANK = 1U << 13U;
     constexpr uint32_t CHUNKS = 1U << 14U;
     constexpr uint32_t RS = 1U << 15U;
+    constexpr uint32_t RAGGED = 1U << 16U;
     switch(family)
     {
     case Family::DYN:
-        return BLOCK | VEC | CPB | NG | FR;
+        return BLOCK | VEC | CPB | NG | FR | CHUNKS | RAGGED;
     case Family::BWD:
-        return BLOCK | VEC | CPB | NG | FR | CHUNKS | RS;
+        return BLOCK | VEC | CPB | NG | FR | CHUNKS | RS | RAGGED;
     case Family::FLAT:
         return BLOCK | VEC | UNROLL | ALIGNED;
     case Family::SPLIT:
@@ -432,9 +439,20 @@ inline std::string instanceError(const Instance& instance, Op op, const Target& 
     {
         return "fast_reduce and aligned are 0 or 1";
     }
-    if((instance.recomputeStats != 0 && instance.recomputeStats != 1) || instance.regChunks < 0)
+    if((instance.recomputeStats != 0 && instance.recomputeStats != 1)
+       || (instance.ragged != 0 && instance.ragged != 1) || instance.regChunks < 0)
     {
-        return "recompute_stats is 0 or 1 and reg_chunks is not negative";
+        return "recompute_stats and ragged are 0 or 1 and reg_chunks is not negative";
+    }
+    if(instance.ragged != 0 && instance.regChunks == 0)
+    {
+        return "ragged applies to the register-cached kernels only";
+    }
+    if(instance.regChunks != 0 && instance.family == Family::DYN
+       && (instance.mode != Mode::TRAIN || instance.channelsPerBlock != 1 || instance.nGroups != 1))
+    {
+        return "a register-cached one-block kernel is the training kernel, one channel per CTA, "
+               "one group";
     }
     if(instance.geomRank < 0 || instance.geomRank >= GEOM_RANKS)
     {
@@ -1740,12 +1758,29 @@ inline std::pair<Geometry, std::string> admit(const Instance& instance,
         }
         if(instance.regChunks != 0)
         {
-            // bwd_cached_admits: the channel fits the register cache.
-            if(hw % instance.vec != 0)
+            // train_cached_admits / bwd_cached_admits: the channel fits the register cache.
+            int64_t chunks = 0;
+            if(instance.ragged != 0)
             {
-                return {{}, "H*W not a multiple of vec"};
+                if(instance.vec == 1)
+                {
+                    return {{}, "ragged needs vec > 1"};
+                }
+                if(hw < instance.vec)
+                {
+                    return {{}, "H*W below vec"};
+                }
+                chunks = n * ceilDiv(hw, instance.vec);
             }
-            if(n * hw > instance.regChunks * instance.blockSize * instance.vec)
+            else
+            {
+                if(hw % instance.vec != 0)
+                {
+                    return {{}, "H*W not a multiple of vec"};
+                }
+                chunks = n * (hw / instance.vec);
+            }
+            if(chunks > instance.regChunks * instance.blockSize)
             {
                 return {{}, "channel does not fit the register cache"};
             }

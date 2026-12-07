@@ -108,7 +108,8 @@ inline OrderFeatures
                            (instance.family == Family::DYN || instance.family == Family::BWD)
                                ? (hw * 100) / (ceilDiv(hw, bv) * bv)
                                : int64_t{0},
-                           instance.blockSize != 0 ? m % bv : int64_t{0}})
+                           instance.blockSize != 0 ? m % bv : int64_t{0},
+                           instance.ragged})
     {
         f[i++] = v;
     }

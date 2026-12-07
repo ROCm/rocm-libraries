@@ -102,6 +102,10 @@
     {
       "name": "recompute_stats",
       "type": "int"
+    },
+    {
+      "name": "ragged",
+      "type": "int"
     }
   ]
 }
