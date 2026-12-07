@@ -5032,6 +5032,26 @@ class TestHalfDisjointLds:
         assert self._counts(waits[1][1]) == [(8, 8, 0, 0), (8, 8, 1, 1)]
         assert all(not op.has_sync and op.adjustVmcnt for _, op in waits)
 
+    @staticmethod
+    def _entry_scales(parts):
+        return {(lr.tensor, lr.tiles.tileId_start):
+                    (lr.entryScale.firstUse, lr.entryScale.lastUse)
+                for slots in parts for slot in slots for lr in slot.lrs
+                if lr.entryScale is not None}
+
+    def test_partition_zero_scales_carry_their_first_and_last_mfma(self):
+        # 8x4 tiles in 4x2 partitions, n-major: partition 0 issues A[0-3] x
+        # B[0-1] as MFMAs 0-7, and the body issues 32.
+        s = LogicalScheduler(self._cfg(8, 4, grB=1, grSA=8))
+        parts = s.build(stop_after=Pass.LR)
+        assert self._entry_scales(parts) == {
+            ("SA", 0): (0, 11), ("SA", 2): (4, 15), ("SB", 0): (0, 23)}
+
+    def test_scales_have_no_entry_reads_when_one_dimension_is_whole(self):
+        s = LogicalScheduler(self._cfg(8, 4, grB=1, grSA=8, size_n=4))
+        assert s.config.numPartitionsN == 1
+        assert self._entry_scales(s.build(stop_after=Pass.LR)) == {}
+
     def test_preloop_issues_first_half_tiles_first(self):
         s = LogicalScheduler(self._cfg(8, 8, grB=1, grSA=8))
         s.build()
@@ -8043,4 +8063,39 @@ class TestMxFollowerSlots:
     def test_an_interval_with_no_slot_is_refused(self):
         with pytest.raises(ValueError, match="no follower slot"):
             mxFollowerSlots(1)
+
+
+class TestCheckEntryScaleUses:
+    """The scheduled body is held to the logical first and last use of each entry scale."""
+
+    @staticmethod
+    def _body(scales):
+        from rocisa.code import Module
+        from rocisa.container import vgpr
+        from rocisa.enum import InstType
+        from rocisa.instruction import MXMFMAInstruction
+        body = Module("MAINLOOP_C0")
+        for n, (sa, sb) in enumerate(scales):
+            body.add(MXMFMAInstruction(
+                instType=InstType.INST_F32, accType=InstType.INST_F32,
+                variant=[16, 16, 128], acc=vgpr(200 + 4 * n, 4),
+                a=vgpr(20, 8), b=vgpr(60, 8),
+                mxsa=vgpr(sa), mxsb=vgpr(sb), comment="scaled"))
+        return body
+
+    def test_matching_ranks_pass_and_a_wrong_rank_raises(self):
+        from tensilelite.Components.Subtile.ScheduleChecks import checkEntryScaleUses
+        body = self._body([(17, 30), (17, 30), (18, 30), (18, 31)])
+        entry = lambda vgpr_, tensor, first, last: {
+            "canonicalVgpr": vgpr_, "tensor": tensor,
+            "firstC0Mfma": first, "lastC1Mfma": last}
+        entries = [entry(17, "SA", 0, 1), entry(18, "SA", 2, 3), entry(30, "SB", 0, 2)]
+        checkEntryScaleUses(body, entries, "firstC0Mfma")
+        checkEntryScaleUses(body, entries, "lastC1Mfma")
+        with pytest.raises(RuntimeError, match="v18 has firstC0Mfma=1"):
+            checkEntryScaleUses(body, [entry(18, "SA", 1, 3)], "firstC0Mfma")
+        with pytest.raises(RuntimeError, match="v30 has lastC1Mfma=3"):
+            checkEntryScaleUses(body, [entry(30, "SB", 0, 3)], "lastC1Mfma")
+        with pytest.raises(RuntimeError, match="v99"):
+            checkEntryScaleUses(body, [entry(99, "SA", 0, 0)], "firstC0Mfma")
 

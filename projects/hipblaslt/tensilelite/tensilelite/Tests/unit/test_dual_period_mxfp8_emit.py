@@ -1397,3 +1397,25 @@ def test_relaxed_drains_reach_their_pass_from_the_schedule_that_won(monkeypatch)
     assert len(seen) == 1 and seen[0]
     assert all(count > 0 for _present, count in seen[0]), seen[0]
     assert any(present for present, _count in seen[0]), seen[0]
+
+
+@pytest.mark.parametrize("mi", [_MI_8X4, (16, 16, 128, 1, 1, 6, 4, 2, 2), _MI_8X10],
+                         ids=["8x4", "6x4", "8x10"])
+def test_entry_scale_ranks_are_checked_against_both_scheduled_bodies(monkeypatch, mi):
+    """place_LRs gives each entry scale its first and last consuming MFMA from
+    the logical order. Building the kernel checks the first use against the
+    scheduled C0 and the last use against the scheduled C1, for every scale."""
+    from tensilelite.Components.Subtile import ScheduleChecks
+    real = ScheduleChecks.checkEntryScaleUses
+    seen = []
+
+    def spy(module, entries, bound):
+        seen.append((module.name, bound, len(entries)))
+        return real(module, entries, bound)
+
+    monkeypatch.setattr(ScheduleChecks, "checkEntryScaleUses", spy)
+    _emit_dual_period_kernel(mi=mi)
+    assert [(name, bound) for name, bound, _n in seen] == [
+        ("MAINLOOP_C0", "firstC0Mfma"), ("MAINLOOP_C1", "lastC1Mfma")]
+    assert all(n > 0 for _name, _bound, n in seen)
+

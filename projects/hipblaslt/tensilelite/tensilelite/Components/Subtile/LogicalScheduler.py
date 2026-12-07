@@ -806,6 +806,17 @@ class MFMAPlacement(Emittable):
 
 
 @dataclass
+class EntryScaleUse:
+    """The MFMAs that bound a C0-entry scale read, as issue ranks in one body.
+
+    Every unroll body issues its MFMAs in the same order with the same scale
+    group per MFMA, so one pair of ranks holds for each of them.
+    """
+    firstUse: int              # first MFMA that reads the scale
+    lastUse: int               # last MFMA that reads it
+
+
+@dataclass
 class LRPlacement(Emittable):
     """Local Read placement for one tensor in one subIterK slot."""
     tensor: str                # 'A', 'B', 'SA', 'SB'
@@ -815,6 +826,9 @@ class LRPlacement(Emittable):
     partition: int = 0         # which partition this LR belongs to
     targetPartition: int = 0   # partition that consumes the loaded operands
     balancedCurrentCell: bool = False  # half-disjoint balance: wrap tile read in its own first half
+    # Dual-period scale read that partition 0's MFMAs consume (see
+    # _mark_entry_scales); None for every other read.
+    entryScale: Optional[EntryScaleUse] = None
     deps: List['Dep'] = field(default_factory=list)      # populated by annotate_deps()
     preOps: List['BaseOp'] = field(default_factory=list)     # populated by remove_cross_deps()
     postOps: List['BaseOp'] = field(default_factory=list)    # populated by insert_gr_lr_inc()
@@ -1340,72 +1354,41 @@ class LogicalScheduler:
                       * cfg.numSubIterK)
         return total
 
-    @staticmethod
-    def _flatEmittedInstructions(emitted_3d):
-        """Yield concrete instructions from a populated emitted schedule."""
-        for partition in emitted_3d:
-            for em_list in partition:
-                for emitted in em_list:
-                    for inst in emitted.instructions:
-                        if isinstance(inst, Module):
-                            yield from inst.flatitems()
-                        else:
-                            yield inst
-
     def _prepareScaleShadowPlan(self):
-        """Derive the C0-entry scales that move to the preloop and C1 tail."""
+        """Collect the C0-entry scales that move to the preloop and C1 tail.
+
+        place_LRs decided which scale reads those are (LRPlacement.entryScale);
+        this pairs each with the VGPR and ds_read the emitter gave it.
+        """
         if self._scaleShadowPlan is not None:
             return self._scaleShadowPlan
 
-        cfg = self.config
-        first = self._partition_tile_range(0)
-        candidate = (
-            cfg.dualPeriodScale
-            and cfg.scaleReuse == 2
-            and cfg.pgr == 2
-            and cfg.prefetchNextPartition
-            and cfg.uniformPgrEpoch
-            and cfg.numSubIterK == 1
-            and cfg.numPartitionsM > 1
-            and cfg.numPartitionsN > 1
-            and first['A'][0] == 0
-            and first['B'][0] == 0
-            and (first['A'][1] - first['A'][0]) % cfg.lrSA.mn == 0
-            and (first['B'][1] - first['B'][0]) % cfg.lrSB.mn == 0
-            and cfg.lrSA.mn == 2
-            and cfg.lrSB.mn == 2
-            and self.unroll_factor == 2
-            # Read last: only a dual-period kernel has to name its ISA.
-            and tuple(self._kernel["ISA"]) == (9, 5, 0)
-        )
-        if not candidate:
+        from .InstructionPredicates import _registerIndex
+
+        plan = {"entry": [], "deferred": []}
+        for em in self._emitted_per_unroll[0][0][0]:
+            if em.opType != "lr" or em.source.tensor not in ("SA", "SB"):
+                continue
+            use = em.source.entryScale
+            for read in em.instructions:
+                entry = {
+                    "canonicalVgpr": _registerIndex(read.dst),
+                    "tensor": em.source.tensor,
+                    "readTemplate": copy.deepcopy(read),
+                }
+                if use is not None:
+                    entry["firstC0Mfma"] = use.firstUse
+                    entry["lastC1Mfma"] = use.lastUse
+                plan["entry" if use is not None else "deferred"].append(entry)
+        # The plan is for the two-body gfx950 loop. Read last: only a
+        # dual-period kernel has to name its ISA.
+        if not plan["entry"] or not (
+                self.unroll_factor == 2
+                and tuple(self._kernel["ISA"]) == (9, 5, 0)):
             self._scaleShadowPlan = []
             return self._scaleShadowPlan
-
-        from .InstructionScheduler import selectScaleShadowPlan
-
-        firstPartitionMfmas = (
-            (first['A'][1] - first['A'][0])
-            * (first['B'][1] - first['B'][0])
-            * cfg.numSubIterK
-        )
-        plan = selectScaleShadowPlan(
-            list(self._flatEmittedInstructions(
-                self._emitted_per_unroll[0])),
-            list(self._flatEmittedInstructions(
-                self._emitted_per_unroll[1])),
-            firstPartitionMfmas,
-            (
-                (first['A'][1] - first['A'][0]) // cfg.lrSA.mn,
-                (first['B'][1] - first['B'][0]) // cfg.lrSB.mn,
-            ),
-        )
-        expectedReads = (
-            (first['A'][1] - first['A'][0]) // cfg.lrSA.mn
-            + (first['B'][1] - first['B'][0]) // cfg.lrSB.mn
-        )
-        assert plan and len(plan["entry"]) == expectedReads, \
-            "supported scale-shadow topology did not cover C0 P0 scales"
+        plan["entry"].sort(key=lambda entry: (
+            entry["firstC0Mfma"], 0 if entry["tensor"] == "SA" else 1))
         self._scaleShadowPlan = plan
         return plan
 
@@ -1680,6 +1663,67 @@ class LogicalScheduler:
                 )
                 lr.partition = 0
                 slot0.lrs.append(lr)
+        self._mark_entry_scales(slot0.lrs)
+
+    def _entry_scales_qualify(self) -> bool:
+        """Can partition 0's scale reads leave C0 for the body ahead of it?
+
+        Needs the half-disjoint dual-period schedule with both dimensions
+        partitioned and a scale read per two MFMA tiles; partition 0 then
+        consumes whole scale groups, and each tensor keeps a group that
+        only a later partition reads.
+        """
+        cfg = self.config
+        if not (cfg.dualPeriodScale
+                and cfg.scaleReuse == 2
+                and cfg.pgr == 2
+                and cfg.prefetchNextPartition
+                and cfg.uniformPgrEpoch
+                and cfg.numSubIterK == 1
+                and cfg.numPartitionsM > 1
+                and cfg.numPartitionsN > 1
+                and cfg.lrSA.mn == 2
+                and cfg.lrSB.mn == 2):
+            return False
+        first = self._partition_tile_range(0)
+        return (first['A'][0] == 0
+                and first['B'][0] == 0
+                and (first['A'][1] - first['A'][0]) % cfg.lrSA.mn == 0
+                and (first['B'][1] - first['B'][0]) % cfg.lrSB.mn == 0)
+
+    def _mark_entry_scales(self, scale_lrs):
+        """Tag the scale reads partition 0's MFMAs consume with their uses.
+
+        The ranks come from the logical MFMA order: partitions in sequence,
+        each issuing mfmaTilePairs, with the emitter's scale group per MFMA.
+        The instruction scheduler never reorders MFMAs, so these are the
+        ranks in the emitted body as well.
+        """
+        if not self._entry_scales_qualify():
+            return
+        from .InstructionEmitter import mfmaTilePairs
+        cfg = self.config
+        uses = {}
+        rank = 0
+        for pi in range(cfg.numPartitions):
+            tiles = self._partition_tile_range(pi)
+            # Dual-period kernels are gfx950-only: no WMMA zigzag order.
+            pairs = mfmaTilePairs(list(range(*tiles['A'])), list(range(*tiles['B'])))
+            for _ in range(cfg.numSubIterK):
+                for a, b in pairs:
+                    for key in (('SA', (a // cfg.lrSA.mn) * cfg.lrSA.mn),
+                                ('SB', (b // cfg.lrSB.mn) * cfg.lrSB.mn)):
+                        uses.setdefault(key, [rank, rank])[1] = rank
+                    rank += 1
+        first = self._partition_tile_range(0)
+        for lr in scale_lrs:
+            if lr.tensor not in ('SA', 'SB'):
+                continue
+            side = TENSOR_SIDE[lr.tensor]
+            if lr.tiles.tileId_start < first[side][1]:
+                firstUse, lastUse = uses[(lr.tensor, lr.tiles.tileId_start)]
+                lr.entryScale = EntryScaleUse(firstUse=firstUse, lastUse=lastUse)
+
     def _lr_tensors_retained_across_partitions(self) -> set:
         """Tensors a later partition may read out of registers, not from LDS.
 
@@ -5924,7 +5968,7 @@ class LogicalScheduler:
             relaxWaitGrForOutstandingStores, retireScaleLoadsBeforeShadowReads,
             spillC0ScaleRefreshes,
         )
-        from .ScheduleChecks import lateScaleReadsPrecedeSecondHalf
+        from .ScheduleChecks import checkEntryScaleUses, lateScaleReadsPrecedeSecondHalf
         from .WaitAluInsertion import (
             insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu)
         from rocisa.code import Module, Label
@@ -6237,6 +6281,12 @@ class LogicalScheduler:
         def is_data_lr(lr):
             return lr.tensor in ("A", "B")
 
+        if schedule and self._scaleShadowPlan and label in ("MAINLOOP_C0", "MAINLOOP_C1"):
+            # The ranks place_LRs gave the entry scales are logical; hold the
+            # scheduled body to them.
+            checkEntryScaleUses(
+                module, self._scaleShadowPlan["entry"],
+                "firstC0Mfma" if label == "MAINLOOP_C0" else "lastC1Mfma")
         if label == "MAINLOOP_C0":
             self._mainloopC0Schedule = module
             self._mainloopC0DataReads = lr_reads(is_data_lr)

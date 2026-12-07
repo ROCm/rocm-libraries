@@ -78,6 +78,23 @@ def _zigzag_order(rows, cols):
                 result.append((r, c))
     return result
 
+def mfmaTilePairs(aTiles, bTiles, zigzag=False):
+    """(A tile, B tile) of each MFMA one partition issues, in issue order.
+
+    ``zigzag`` (WMMA source cache) traverses the AxB tile grid in snake
+    order so every consecutive pair shares exactly one operand (A or B),
+    guaranteeing a VGPR source-cache hit at every step.  It always sweeps
+    along the longer tile dimension for maximum reuse.
+    """
+    if zigzag and len(aTiles) > 1 and len(bTiles) > 1:
+        if len(aTiles) >= len(bTiles):
+            return [(aTiles[c], bTiles[r])
+                    for r, c in _zigzag_order(len(bTiles), len(aTiles))]
+        return [(aTiles[r], bTiles[c])
+                for r, c in _zigzag_order(len(aTiles), len(bTiles))]
+    return [(a, b) for a in aTiles for b in bTiles]
+
+
 class InstructionEmitter:
     """Emits GPU instructions for each opType in the LogicalScheduler output.
 
@@ -202,20 +219,7 @@ class InstructionEmitter:
             pm, pn = cfg.partition_coords(pi)
             a_tiles = list(range(cfg._prefixM[pm], cfg._prefixM[pm + 1]))
             b_tiles = list(range(cfg._prefixN[pn], cfg._prefixN[pn + 1]))
-
-            if has_wmma_source_cache and len(a_tiles) > 1 and len(b_tiles) > 1:
-                if len(a_tiles) >= len(b_tiles):
-                    ab_pairs = [
-                        (a_tiles[c], b_tiles[r])
-                        for r, c in _zigzag_order(len(b_tiles), len(a_tiles))
-                    ]
-                else:
-                    ab_pairs = [
-                        (a_tiles[r], b_tiles[c])
-                        for r, c in _zigzag_order(len(a_tiles), len(b_tiles))
-                    ]
-            else:
-                ab_pairs = [(a, b) for a in a_tiles for b in b_tiles]
+            ab_pairs = mfmaTilePairs(a_tiles, b_tiles, has_wmma_source_cache)
 
             if epoch == target_epoch:
                 tile_end = tile_id + gran.mn
@@ -252,17 +256,7 @@ class InstructionEmitter:
         bTiles = placement.tileB.tileId_list
 
         hasWmmaSourceCache = self.writer.states.asmCaps.get("HasWMMA_V3", False)
-        if hasWmmaSourceCache and len(aTiles) > 1 and len(bTiles) > 1:
-            # Zigzag ordering: traverse the AxB tile grid in snake order so
-            # every consecutive WMMA pair shares exactly one operand (A or B),
-            # guaranteeing a VGPR source-cache hit at every step.
-            # Always sweep along the longer tile dimension for maximum reuse.
-            if len(aTiles) >= len(bTiles):
-                abPairs = [(aTiles[c], bTiles[r]) for r, c in _zigzag_order(len(bTiles), len(aTiles))]
-            else:
-                abPairs = [(aTiles[r], bTiles[c]) for r, c in _zigzag_order(len(aTiles), len(bTiles))]
-        else:
-            abPairs = [(a, b) for a in aTiles for b in bTiles]
+        abPairs = mfmaTilePairs(aTiles, bTiles, hasWmmaSourceCache)
 
         for a, b in abPairs:
             groupA = (a // self.config.lrA.mn) * self.config.lrA.mn
