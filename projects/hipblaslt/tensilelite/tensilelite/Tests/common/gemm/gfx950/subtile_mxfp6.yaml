@@ -49,9 +49,12 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 2, 2,  1, 1]   # MT32x32   wg1x1
+          - [16, 16, 128, 1,  1, 2, 2,  2, 2]   # MT64x64   wg2x2
           - [16, 16, 128, 1,  1, 4, 4,  2, 2]   # MT128x128 wg2x2
-        - PrefetchGlobalRead: [0]
-        - PrefetchLocalRead: [0]
+          - [16, 16, 128, 1,  1, 2, 8,  4, 1]   # MT128x128 wg4x1
+        - PrefetchGlobalRead: [0, 2]
+        - PrefetchLocalRead: [0, 1]
         - DepthU: [256]
         - ScheduleIterAlg: [3]
         - DirectToLds: [1]
@@ -64,7 +67,9 @@ BenchmarkProblems:
         - ProblemSizes:
           - Exact: [128, 128, 1, 256]   # one tile, one K window
           - Exact: [128, 128, 1, 512]   # two K iterations
-          - Exact: [256, 256, 1, 1024]  # 2x2 workgroups
+          - Exact: [256, 256, 1, 1024]  # several workgroups
+          - Exact: [96, 96, 1, 256]     # M,N inside one macro tile
+          - Exact: [200, 136, 1, 512]   # M,N edges
 
 LibraryLogic:
     ScheduleName: "gfx950"
