@@ -119,6 +119,20 @@ def decide(env, changed_files, rules):
             return Decision(
                 False, False, f"Skipping: label '{label}' does not affect this workflow"
             )
+    # A labelled draft already ran on its label and on each push, and marking it ready
+    # doesn't change the code, so skip the second ~30 min run of the same head on the
+    # 4-GPU host. A draft run that was cancelled by hand needs a manual re-run.
+    if (
+        env.get("ACTION") == "ready_for_review"
+        and label_set is not None
+        and DRAFT_RUN_LABEL in label_set
+    ):
+        return Decision(
+            False,
+            False,
+            f"Skipping: PR #{pr} already ran this head as a labelled draft "
+            "(re-run that job if it was cancelled)",
+        )
     if draft and (label_set is None or DRAFT_RUN_LABEL not in label_set):
         return Decision(
             False,
