@@ -5321,6 +5321,10 @@ class Solution(collections.abc.Mapping):
     else:
       depthuList = [state["DepthU"]]
     index = [0]
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state[_rotateKey] == -1 and not (
+          tuple(state["ISA"]) == (12, 5, 0) and state["LDSSegmentInterleave"] == 1):
+        state[_rotateKey] = 0
     backupValues = []
     for key, value in state.items():
       if isinstance(value, int) and value < 0:
@@ -5847,6 +5851,17 @@ class Solution(collections.abc.Mapping):
 
   ########################################
   @staticmethod
+  def _rotateAutoCandidates(inputs):
+    rotateA, rotateB = inputs["LDSSegmentARotate"], inputs["LDSSegmentBRotate"]
+    if rotateA != -1 and rotateB != -1:
+      return None
+    candidates = [(a, b)
+                  for a in ((1, 0) if rotateA == -1 else (rotateA,))
+                  for b in ((1, 0) if rotateB == -1 else (rotateB,))
+                  if not (a == 1 and b == 0)]
+    return sorted(candidates, key=lambda ab: -(ab[0] + ab[1]))
+
+  @staticmethod
   def _selectLdsLayoutForDepthU(
       baseline, inputs, isa, bufferLoad, packedC0, packedC1,
       printRejectionReason, isaInfoMap, rocmVersion
@@ -5874,6 +5889,21 @@ class Solution(collections.abc.Mapping):
         # Restore the inputs that the inner loop would reuse for its next DU.
         candidate.update(retryInputs)
       return info, output.getvalue()
+
+    rotateCandidates = Solution._rotateAutoCandidates(inputs) if requested == 1 else None
+    if rotateCandidates:
+      for rotateA, rotateB in rotateCandidates:
+        candidate = copy.deepcopy(inputs)
+        candidate["DepthU"] = depthU
+        candidate["LDSSegmentARotate"] = rotateA
+        candidate["LDSSegmentBRotate"] = rotateB
+        _, candidateOutput = derive(candidate)
+        if candidate["Valid"]:
+          break
+      if candidate["Valid"]:
+        print2("LDSSegmentRotate=-1: selected LDSSegmentARotate=%d LDSSegmentBRotate=%d"
+               % (rotateA, rotateB))
+      return candidate, candidateOutput
 
     trial = copy.deepcopy(inputs)
     trial["DepthU"] = depthU
