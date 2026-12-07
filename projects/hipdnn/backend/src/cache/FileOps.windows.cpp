@@ -155,6 +155,29 @@ FileError createClassified(const std::filesystem::path& target, Create create) n
     return error == ERROR_SUCCESS ? FileError::OK : classifyError(error);
 }
 
+/// Classifies a failed delete of @p file. Access denied on a name that is pending deletion, or
+/// whose directory is gone, means another deleter got there first (a concurrent clear()), so the
+/// entry counts as gone. On the DeleteFileW fallback a read-only attribute also denies access;
+/// that is a failed delete, not a read-only medium. Only a denial on a present, ordinary file
+/// latches the store read-only (C6).
+FileError classifyDeleteError(const std::filesystem::path& file, DWORD error) noexcept
+{
+    if(error != ERROR_ACCESS_DENIED)
+    {
+        return classifyError(error);
+    }
+    if(nameState(file) != NameState::PRESENT || nameState(file.parent_path()) != NameState::PRESENT)
+    {
+        return FileError::NOT_FOUND;
+    }
+    const DWORD attributes = GetFileAttributesW(file.c_str());
+    if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0)
+    {
+        return FileError::BUSY;
+    }
+    return FileError::READ_ONLY;
+}
+
 /// True if SetFileInformationByHandle rejected the information class itself, which older
 /// Windows versions and some file systems (FAT, exFAT, some SMB servers) do.
 bool isUnsupportedInfoClass(DWORD error) noexcept
@@ -433,7 +456,7 @@ FileError removeFile(const std::filesystem::path& file) noexcept
     HANDLE handle = openForDelete(file);
     if(handle == INVALID_HANDLE_VALUE)
     {
-        return lastError();
+        return classifyDeleteError(file, GetLastError());
     }
     DispositionInfoEx info{DISPOSITION_FLAG_DELETE | DISPOSITION_FLAG_POSIX_SEMANTICS
                            | DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE};
@@ -450,9 +473,9 @@ FileError removeFile(const std::filesystem::path& file) noexcept
     }
     if(!isUnsupportedInfoClass(error))
     {
-        return classifyError(error);
+        return classifyDeleteError(file, error);
     }
-    return DeleteFileW(file.c_str()) ? FileError::OK : lastError();
+    return DeleteFileW(file.c_str()) ? FileError::OK : classifyDeleteError(file, GetLastError());
 }
 
 FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept

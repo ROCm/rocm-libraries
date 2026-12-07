@@ -999,10 +999,25 @@ StoreStatus FileCacheStore::clear()
         bool denied = false;
         for(const bool pinned : {false, true})
         {
+            const auto directory = classDirectory(pinned);
             std::error_code ec;
-            fs::remove_all(classDirectory(pinned), ec);
-            denied = denied || isWriteDenied(ec);
+            fs::remove_all(directory, ec);
             complete = complete && (!ec || isVanished(ec));
+            if(isWriteDenied(ec))
+            {
+                // A denied removal can be transient (Windows denies access to names another
+                // process is deleting), so latch read-only only if a create in the directory is
+                // refused too; the file layer tells those cases apart (C6).
+                FileHandle probe;
+                const auto probePath = directory / ("clear-probe" + tempSuffix());
+                const auto created = file_ops::createExclusive(probePath, probe);
+                if(created == FileError::OK)
+                {
+                    probe.close();
+                    file_ops::removeFile(probePath);
+                }
+                denied = denied || created == FileError::READ_ONLY;
+            }
         }
         if(denied)
         {

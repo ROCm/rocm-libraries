@@ -1203,6 +1203,25 @@ TEST_F(TestFileCacheStore, ACreateThroughAPendingDeleteDoesNotTurnStoreReadOnly)
     }
 }
 
+TEST_F(TestFileCacheStore, RemovalsThroughAPendingDeleteDoNotTurnStoreReadOnly)
+{
+    // Another deleter got there first: removing, evicting or clearing a name pending deletion
+    // is access denied on Windows, and must count as gone, not as a read-only medium.
+    FileCacheStore store(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "key");
+    ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
+    {
+        const auto held = holdDeletePending(store.entryPath(address));
+        ASSERT_TRUE(held.valid());
+        EXPECT_EQ(store.remove(address), StoreStatus::MISS);
+        PruneResult result;
+        EXPECT_NE(store.prune(PruneTarget{0, 0, 0, 0}, result), StoreStatus::READ_ONLY);
+        EXPECT_NE(store.clear(), StoreStatus::READ_ONLY);
+        EXPECT_TRUE(store.capabilities().writable);
+    }
+    EXPECT_EQ(store.put(address, bytesOf("w"), PutMode::REPLACE), StoreStatus::OK);
+}
+
 TEST_F(TestFileCacheStore, WriteDeniedRootTurnsStoreReadOnly)
 {
     FileCacheStore store(options());
