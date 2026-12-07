@@ -17,8 +17,9 @@ from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
 from rocisa.instruction import DSLoadB128, SBranch, SCBranchSCC0, SCBranchSCC1, SMovB32, \
     TensorLoadToLds
 
-from tensilelite.GirContract import GIR_SINGLE_TILE_GUARD, finalizeGirContract, girFrameSupports, \
-    girTagBranch, girTagLdsRead, girTagTensorLoads, girTdmLoadTiles
+from tensilelite.GirContract import GIR_SINGLE_TILE_GUARD, finalizeGirContract, girFrameApplies, \
+    girFrameSupports, girNamesStorage, girTagBranch, girTagLdsRead, girTagTensorLoads, \
+    girTdmLoadTiles
 
 
 class _Contract:
@@ -138,6 +139,29 @@ def test_guard_ties_the_prologue_skip_to_the_single_tile_branch():
     ]
 
 
+def test_an_edge_leaving_the_contract_region_carries_no_phase():
+    # The tail loop and epilogue lie outside the module handed to the contract, so a branch
+    # into them names a label with no declared block.
+    w = _writer()
+    mod = Module("kernel")
+    mod.add(_load(w, 0))
+    mod.add(_branch(w, SCBranchSCC1, "label_TailLoopBegin"))
+    mod.add(_read(w, 0))
+
+    contract = finalizeGirContract(mod, 3, w.girEdges)
+
+    assert contract.incomings == []
+    assert contract.requires == []
+
+
+def test_only_declared_accesses_name_storage():
+    w = _writer()
+    untagged = DSLoadB128(dst=vgpr(4, 4), src=vgpr(11), ds=DSModifiers(offset=0), comment="")
+    assert girNamesStorage(_read(w, 0))
+    assert not girNamesStorage(_branch(w, SBranch, "label_X"))
+    assert not girNamesStorage(untagged)
+
+
 def test_tagged_accesses_drop_their_memory_token():
     w = _writer()
     mod = Module("kernel")
@@ -176,6 +200,19 @@ def test_wave_shared_load_writes_both_tiles():
     assert all(a["cross_agent"] for a in accesses)
 
 
+def test_only_the_tdm_loads_of_an_issue_module_are_declared():
+    # An issue module also carries descriptor setup, which touches no LDS.
+    w = _writer()
+    mod = Module("issue")
+    setup = SMovB32(sgpr(0), 0, "")
+    load = TensorLoadToLds(sgpr(0, 4), sgpr(4, 8), None, None, comment="")
+    mod.add(setup)
+    mod.add(load)
+    girTagTensorLoads(w, mod, ("A",), [0])
+    assert setup.getGirActionData() is None
+    assert [a["operand"] for a in load.getGirActionData()["accesses"]] == [0]
+
+
 def test_mx_scale_reads_are_declared_on_their_own_operands():
     w = _writer()
     operands = [_read(w, 1, tc).getGirActionData()["accesses"][0]["operand"]
@@ -205,6 +242,8 @@ def _tdmKernel(numWaves=4, fuse=0, mxA=32, mxB=32, **extra):
     # One wave or the subtile path: a load per tensor.
     (_tdmKernel(numWaves=1), {"A": ("A",), "MXSA": ("MXSA",), "MXSB": ("MXSB",)}),
     (_tdmKernel(UseSubtileImpl=True), {"A": ("A",), "MXSA": ("MXSA",)}),
+    # A tensor no descriptor set carries keeps a load of its own.
+    (_tdmKernel(), {"Metadata": ("Metadata",)}),
 ])
 def test_a_tdm_load_writes_every_tile_its_descriptor_set_moves(kernel, expected):
     assert {tc: girTdmLoadTiles(kernel, tc) for tc in expected} == expected
@@ -214,6 +253,7 @@ def test_a_tdm_load_writes_every_tile_its_descriptor_set_moves(kernel, expected)
 def test_nothing_is_declared_outside_the_contract(states):
     w = _writer(**states)
     mod = Module("kernel")
+    mod.add(_load(w, 0))
     mod.add(_read(w, 0))
     mod.add(_branch(w, SBranch, "label_X"))
 
@@ -265,3 +305,11 @@ def test_other_kernels_fall_back_to_two_buffers(overrides):
 
 def test_decoupled_prefetch_falls_back_to_two_buffers():
     assert not girFrameSupports(_supported(), decoupled=True)
+
+
+def test_the_contract_applies_to_supported_kernels_on_three_buffers():
+    kernel = _supported(TDMPlusLdsBuf=1)
+    assert girFrameApplies(kernel, numLdsBlk=3, dcpTokenGate=False)
+    assert not girFrameApplies(dict(kernel, TDMPlusLdsBuf=0), numLdsBlk=3, dcpTokenGate=False)
+    assert not girFrameApplies(kernel, numLdsBlk=2, dcpTokenGate=False)
+    assert not girFrameApplies(dict(kernel, HalfPLR=True), numLdsBlk=3, dcpTokenGate=False)

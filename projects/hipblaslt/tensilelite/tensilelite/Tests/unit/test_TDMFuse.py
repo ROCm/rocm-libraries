@@ -250,6 +250,16 @@ def test_solution_accepts_stagger(_gp_gfx1250, gfx1250_iim, assembler, capsys, f
     assert "requires StaggerU=0" not in out
 
 
+@pytest.mark.parametrize("scheduleIterAlg, kept", [(4, 1), (0, 0)])
+def test_solution_keeps_three_lds_buffers_only_under_the_frame_contract(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, scheduleIterAlg, kept):
+    # The contract needs StinkyTofu's O3 pipeline (SIA4); elsewhere the kernel keeps 2 buffers.
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMPlusLdsBuf=1,
+                       ScheduleIterAlg=scheduleIterAlg)
+    assert sol.get("Valid") is True, out
+    assert (sol["TDMPlusLdsBuf"], sol["NumLdsBlk"]) == (kept, 2 + kept)
+
+
 @pytest.mark.parametrize(
     "fuse, overrides, clause",
     [
