@@ -1645,7 +1645,7 @@ builder `build_direct_conv_nchw_fwd` (C++ twin
 other family in this document, but **not yet wired into runtime dispatch**:
 it is absent from `library/dispatch/grouped_convolution.py` and its instance
 JSONs, so `algorithm="auto"` never reaches it. Reach it explicitly, through
-`build_direct_conv_nchw_fwd` directly or the AOT sweep
+`build_direct_conv_nchw_fwd` directly or the AOT sweep with `layout="NCHW"`
 (`kernels/conv/direct_variants.py` / `kernels/conv/direct_aot_jobs.py`,
 variant `direct_nchw_fwd`).
 
@@ -1673,11 +1673,17 @@ Constraints (`DirectNchwFwdSpec.validate`, checked by
 bf16 storage only, dilation 1, stride 1 or 2, `W` a multiple of 8 (whole
 aligned runs along `w`), `col_split` only at stride 2, and the usual tile /
 atom / LDS-capacity checks. The AOT grid is
-`DIRECT_CAPABILITIES["direct_nchw_fwd"]` (3x3 and 5x5, stride 1 and 2,
+`DIRECT_NCHW_CAPABILITIES["direct_nchw_fwd"]` (3x3 and 5x5, stride 1 and 2,
 "same" padding, `cpg = kpg = 0`) times a small lever grid over `lds_pad`,
-`waves_per_eu`, `pin_prefetch` and (at stride 2) `col_split`
-(`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`); the activation
-layout a variant reads is `kernels.conv.direct_variants.variant_layout`. The
+`waves_per_eu`, `pin_prefetch` and (at stride 2) `col_split`, with `ck = 16`
+on the 5x5 stride-2 row, whose input window outgrows the LDS at the default
+`ck = 32` (`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`).
+`DIRECT_NCHW_CAPABILITIES` is its own table, walked only by
+`enumerate_direct_jobs(..., layout="NCHW")`: the NHWC table
+`DIRECT_CAPABILITIES` and its readers (the NHWC launch planner
+`direct_plans`, the packaged-identity checks) never see these rows. The
+activation layout a variant reads is
+`kernels.conv.direct_variants.variant_layout`. The
 C++ twin covers every knob; the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_fwd_emit.{c,py}`, the GPU numeric test
 `library/tests/test_conv_direct_nchw_fwd.py`.
@@ -1690,7 +1696,7 @@ builder `build_direct_conv_nchw_dgrad` (C++ twin
 every other family in this document, but **not yet wired into runtime
 dispatch**: it is absent from `library/dispatch/grouped_convolution.py` and
 its instance JSONs, so `algorithm="auto"` never reaches it. Reach it
-explicitly, through `build_direct_conv_nchw_dgrad` directly or the AOT sweep
+explicitly, through `build_direct_conv_nchw_dgrad` directly or the AOT sweep with `layout="NCHW"`
 (`kernels/conv/direct_variants.py` / `kernels/conv/direct_aot_jobs.py`,
 variant `direct_nchw_dgrad`).
 
@@ -1720,9 +1726,10 @@ filter, stride, padding and every knob (`tile_i`, `tile_j`, `tile_c`, `ck`,
 against the target): `groups == 1`, fp16 / bf16 storage only, dilation 1,
 stride 1 or 2, `Wo` a multiple of 8 (whole aligned `dY` runs), and the usual
 tile / atom / LDS-capacity checks. The AOT grid is
-`DIRECT_CAPABILITIES["direct_nchw_dgrad"]` (3x3 and 5x5, stride 1 and 2,
-"same" padding, `cpg = kpg = 0`) times a small lever grid over `lds_pad` and
-every `stage_group` value (`kernels/conv/direct_aot_jobs.py`, variant
+`DIRECT_NCHW_CAPABILITIES["direct_nchw_dgrad"]` (3x3 and 5x5, stride 1 and
+2, "same" padding, `cpg = kpg = 0`; the separate native-NCHW table, see the
+forward family) times a small lever grid over `lds_pad` and every
+`stage_group` value (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_dgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
 knob; the byte-identity gate is
@@ -1733,13 +1740,13 @@ test `library/tests/test_conv_direct_nchw_dgrad.py`.
 
 `library/kernels/common/conv_direct_nchw_wgrad.py`, spec `DirectNchwWgradSpec`,
 builder `build_direct_conv_nchw_wgrad` (C++ twin
-`instance_conv_direct_nchw_wgrad.h`). AOT-buildable and C++-mirrored like
-every other family in this document, but **not yet wired into runtime
+`instance_conv_direct_nchw_wgrad.h`). C++-mirrored like every other family
+in this document, but **neither AOT-cached nor wired into runtime
 dispatch**: it is absent from `library/dispatch/grouped_convolution.py` and
-its instance JSONs, so `algorithm="auto"` never reaches it. Reach it
-explicitly, through `build_direct_conv_nchw_wgrad` directly or the AOT sweep
-(`kernels/conv/direct_variants.py` / `kernels/conv/direct_aot_jobs.py`,
-variant `direct_nchw_wgrad`).
+its instance JSONs, so `algorithm="auto"` never reaches it, and it has no
+AOT capability row because its binary bakes every extent (see below). Reach
+it explicitly, through `build_direct_conv_nchw_wgrad` (JIT, one binary per
+shape).
 
 A dense (`groups == 1`) backward-weight pass that consumes `X` in NCHW and
 `dY` in NKHW and produces `dW` in KCYX directly -- no host transpose of
@@ -1778,11 +1785,11 @@ bf16 storage only, dilation 1, stride 1 or 2, `W` and `Wo` multiples of 8,
 epilogue needs `y_groups == 1`, `kmap == "2row"` needs `tile_w % 16 == 0` and
 an even `tile_h`, `lds_buffers == 2` needs `prefetch`, `atomic=False` needs
 the `"lds"` epilogue, and the usual accumulator / thread / LDS-capacity
-checks. The AOT grid is `DIRECT_CAPABILITIES["direct_nchw_wgrad"]` (3x3 and
-5x5, stride 1 and 2, "same" padding, `cpg = kpg = 0`) times a small lever
-grid over `lds_pad`, `stage_group` and one-at-a-time variations of the rest
-of the knob space (`kernels/conv/direct_aot_jobs.py`, variant
-`direct_nchw_wgrad`); the activation layout a variant reads is
+checks. Because `N`, `H`, `W`, `C` and `K` are all baked into the addressing
+and the reduction bounds, a capability key (filter, stride, padding,
+channels) cannot tell two shapes' binaries apart, so the family has no row in
+`DIRECT_NCHW_CAPABILITIES` until those extents become kernargs. The
+activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
 knob; the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_wgrad_emit.{c,py}`, the GPU numeric
