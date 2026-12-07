@@ -875,7 +875,12 @@ python -m uhd_gen feature-search --input train.csv --target tflops \
 The **baseline** is the recipe the run would use without the search: `generate`'s proposal
 (dimension-to-tile pairs from `--dim-tile` included), or for `feature-search` every published
 column past the exclusion rules plus the presence flags (`--baseline recipe.json` names another).
-The search never removes a baseline feature.
+The search never removes a baseline feature, and scores the baseline as `train` reads it: every
+optional feature a valid graph may leave unbound through its default (for `generate`, as the
+run's metric decides; `feature-search` guards them all), so rows that leave one unbound are
+scored, not refused. Under `generate`, `omitted_proposals` lists the proposal's omissions (with
+`--dim-tile`, a grid divided by a `$device.cu_count` that does not vary included) and the
+exclusions of columns only the search reads, such as `optional_categorical`.
 
 The **candidates** it may add are `jsonexpr` expressions over the published columns every row
 binds and the optional features (see "Optional features are read through a default") some rows
@@ -910,7 +915,10 @@ regret within each problem (a graph on a device, the row ranked first by the pre
 mean absolute relative error of the predicted metric. Every model fits the log of the target,
 and losses are averaged per graph, so a graph measured on two boards counts once. The training
 graphs are dealt into 5 folds by `--seed`; fold 4 is the **gate** and takes no part in the
-selection:
+selection. A gain has a standard error only over at least two graphs the loss scores (for a
+catalog ranker, a graph with a problem of two rows), so with fewer in the selection folds or
+in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
+the decision says which, and the report records `scored_graphs`:
 
 1. One LightGBM fit (`train`'s parameters, `--num-boost-round` rounds) on folds 0-3 with the
    baseline and every candidate ranks the candidates by gain; those with none are dropped. For a
@@ -935,11 +943,12 @@ and the same rows and seed give the same recipe. Folds hold whole graphs: by def
 its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
 The output directory (`feature_search/` beside the model for `generate`, whose
-`generation_manifest.json` records a summary under `feature_search`: the decision, the
-selected prefix, the gate and the features added) holds `recipe.json`, a features-signature
-array; `feature_search_report.json`, with the candidate counts per template, the exclusions,
-the gain ranking, every ladder step's cross-validated loss, gain and standard error, the gate's
-losses, gain and standard error, and the decision; and a Markdown summary.
+`generation_manifest.json` records a summary under `feature_search`: the report's `schema`
+(`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
+added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
+candidate counts per template, the exclusions, the gain ranking, every ladder step's
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error, and
+the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as
