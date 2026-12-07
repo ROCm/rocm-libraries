@@ -20,6 +20,7 @@ from tensilelite.SolutionIdGen import (
     claim_solution_uid,
     decode_solution_id,
     decode_solution_uid,
+    draw_unused_solution_id,
     encode_solution_uid,
     ensure_solution_uid,
     generate_solution_id,
@@ -132,6 +133,36 @@ def test_read_solution_uid_generates_when_missing() -> None:
     """Missing SolutionUID should trigger ephemeral UID generation."""
     generated = read_solution_uid({})
     assert generated > 0
+
+
+def test_draw_unused_solution_id_skips_taken_and_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A draw that is zero or already taken is discarded and drawn again.
+
+    Args:
+        monkeypatch: Replaces the generator with a fixed sequence.
+
+    Raises:
+        AssertionError: If a taken or zero ID is returned.
+    """
+    draws = iter([0, 7, 8])
+    monkeypatch.setattr("tensilelite.SolutionIdGen.generate_solution_id", lambda: next(draws))
+    assert draw_unused_solution_id({7}) == 8
+
+
+def test_draw_unused_solution_id_raises_after_100_collisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every draw colliding means the random source is broken, so it raises.
+
+    Args:
+        monkeypatch: Makes the generator return a taken ID every time.
+
+    Raises:
+        AssertionError: If no RuntimeError is raised.
+    """
+    monkeypatch.setattr("tensilelite.SolutionIdGen.generate_solution_id", lambda: 7)
+    with pytest.raises(RuntimeError, match="could not draw a unique SolutionUID"):
+        draw_unused_solution_id({7})
 
 
 def test_ensure_solution_uid_assigns_solution_uid() -> None:

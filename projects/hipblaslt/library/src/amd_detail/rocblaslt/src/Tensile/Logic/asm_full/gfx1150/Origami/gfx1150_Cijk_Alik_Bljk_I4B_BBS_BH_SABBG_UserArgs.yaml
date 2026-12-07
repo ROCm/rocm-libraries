@@ -273,6 +273,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0uZr0uDgpGvX
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1150
@@ -505,6 +506,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 1
+  SolutionUID: 0uZr0uDgIITP
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT64x32x128_MI16x16x1_SKW_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT64x32x128_MI16x16x1_SKW_gfx1150
@@ -736,6 +738,7 @@ Solutions:
   tailLoopOptB: false
   PrefetchLocalRead: 0
 - SolutionIndex: 2
+  SolutionUID: 0uZr0uDhdU78
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT96x192x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT96x192x64_MI16x16x1_SK_gfx1150
@@ -968,6 +971,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 3
+  SolutionUID: 0uZr0uDhFY5c
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x16x128_MI16x16x1_SKW_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x16x128_MI16x16x1_SKW_gfx1150
@@ -1199,6 +1203,7 @@ Solutions:
   tailLoopOptB: false
   PrefetchGlobalRead: 2
 - SolutionIndex: 4
+  SolutionUID: 0uZr0uDhSxBV
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT160x64x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT160x64x128_MI16x16x1_SK_gfx1150
@@ -1429,6 +1434,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 5
+  SolutionUID: 0uZr0uDhMlyi
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT64x48x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT64x48x128_MI16x16x1_SK_gfx1150
@@ -1659,6 +1665,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 6
+  SolutionUID: 0uZr0uDhdUSB
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1150
@@ -1891,6 +1898,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 7
+  SolutionUID: 0uZr0uDiGnUh
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1150
@@ -2123,6 +2131,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 8
+  SolutionUID: 0uZr0uDiVSoO
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT32x128x64_MI16x16x1_SK_gfx1150
@@ -2355,6 +2364,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 9
+  SolutionUID: 0uZr0uDj6Rq9
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1150
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBG_UserArgs_MT48x128x64_MI16x16x1_SK_gfx1150
@@ -2586,6 +2596,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 10
+  SolutionUID: 0uZr0uDj2J97
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -2815,6 +2826,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 11
+  SolutionUID: 0uZr0uDj5nEK
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3043,6 +3055,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 12
+  SolutionUID: 0uZr0uDjXTOo
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3272,6 +3285,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 13
+  SolutionUID: 0uZr0uDkCP9d
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3500,6 +3514,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 14
+  SolutionUID: 0uZr0uDjRZmK
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3729,6 +3744,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 15
+  SolutionUID: 0uZr0uDk6Pnv
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3958,6 +3974,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 16
+  SolutionUID: 0uZr0uDkblX6
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -4186,6 +4203,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 17
+  SolutionUID: 0uZr0uDlJaAp
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -4414,6 +4432,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 18
+  SolutionUID: 0uZr0uDlWpDh
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 128
@@ -4829,6 +4848,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 19
+  SolutionUID: 0uZr0uDlEMtj
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
@@ -5050,6 +5070,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 20
+  SolutionUID: 0uZr0uDl3Olg
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
@@ -5271,6 +5292,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 21
+  SolutionUID: 0uZr0uDlDqVz
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
@@ -5492,6 +5514,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 22
+  SolutionUID: 0uZr0uDlMwQ3
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
@@ -5713,6 +5736,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 23
+  SolutionUID: 0uZr0uDldubm
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
@@ -5934,6 +5958,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 24
+  SolutionUID: 0uZr0uDkjJLa
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
@@ -6155,6 +6180,7 @@ Solutions:
   MXLoadInst: BufferLoad
   LdsBlockSizePerPadB: 0
   SolutionIndex: 25
+  SolutionUID: 0uZr0uDm4JcR
   LocalReadVectorWidthA: 2
   enableTDMMetadata: false
   enableGLTrB: false
