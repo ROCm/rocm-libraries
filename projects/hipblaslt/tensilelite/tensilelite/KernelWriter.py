@@ -120,6 +120,20 @@ def clusterBarrierSplitWaveLoop(kernel):
               and kernel.get("InitCIterWmma", 0) != 1)
 
 
+def applyStinkyTofuOverrides(options, *overrideSets):
+  """Apply the StinkyTofu module option overrides to options, later sets winning.
+
+  A PrefetchLeadCycles > 0 replaces PrefetchLeadWmmas, so a set that gives PrefetchLeadWmmas
+  without PrefetchLeadCycles also clears PrefetchLeadCycles: the explicit lead in WMMAs then
+  takes effect instead of the lead KernelWriter computed in cycles.
+  """
+  for overrides in overrideSets:
+    options.update(overrides)
+    if "PrefetchLeadWmmas" in overrides and "PrefetchLeadCycles" not in overrides:
+      options["PrefetchLeadCycles"] = 0
+  return options
+
+
 def duplicateLabels(module):
   """Names of the labels module defines more than once, in first-seen order."""
   seen, duplicates = set(), []
@@ -7684,6 +7698,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("LocalSplitU: local write and read")
       lsuComponent = Component.LSU.find(self)
       module.add(lsuComponent.writeReadReduction(self, kernel))
+      if kernel.get("_BiasSumAfterLSU", False):
+        module.add(self.storeBiasSum(kernel, tensorParametersA, tensorParametersB))
 
       # LocalSplitU: global write indices
       module.addComment1("LocalSplitU: global write indices")
@@ -7881,12 +7897,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       stinky_module_options["PrefetchLeadWmmas"] = \
         4 if not kernel["HalfPLR"] else \
         25 if kernel["ProblemType"]["DataTypeA"].numBytes() < 1 else 30
+      # With HalfPLR the lead comes from the time the prefetch group's GL2 chunks need to drain
+      # (GL2PrefetchLoad.leadCycles; stinkytofu turns the cycles into WMMAs of the loop). 0 keeps
+      # the constant lead above; an override of PrefetchLeadWmmas alone also sets it to 0.
+      stinky_module_options["PrefetchLeadCycles"] = \
+        self.gl2PrefetchLeadCycles(kernel, tensorParametersA, tensorParametersB) \
+        if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
-      # Tuning overrides from GlobalParameters win over the values above.
-      stinky_module_options.update(globalParameters.get("StinkyTofuModuleOptions") or {})
-
-      stinky_module_options.update(kernel.get("_StinkyTofuParameters") or {})
+      # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
+      applyStinkyTofuOverrides(stinky_module_options,
+                               globalParameters.get("StinkyTofuModuleOptions") or {},
+                               kernel.get("_StinkyTofuParameters") or {})
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only
@@ -12894,14 +12916,27 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if isPersistentDataParallel(kernel):
       _reg("uint32", "ItersPerTile")
       _reg("uint32", "PersistentGrid")
+    elif hasDynamicAssignment(kernel):
+      _reg("uint32", "ItersPerTile")
+      _reg("uint32", "TotalItems")
+      _reg("uint32", "SKTiles")
+      _reg("uint32", "SKSplit")
+      _reg("uint32", "SKItersPerWI")
+      _reg("uint32", "SKGrid")
+    elif hasHybridAssignment(kernel):
+      _reg("uint32", "ItersPerTile")
+      _reg("uint32", "HybridMagicNumberItersPerTileOrTotalItems")
+      _reg("uint32", "HybridMagicShiftItersPerTileOrSKTiles")
+      _reg("uint32", "HybridSKItersPerWGOrSKSplit")
+      _reg("uint32", "HybridSKGridOrSKItersPerWI")
+      _reg("uint32", "HybridSKTilesAndSplitOrSKGrid")
     elif isStreamK(kernel):
       _reg("uint32", "ItersPerTile")
       _reg("uint32", "MagicNumberItersPerTile")
       _reg("uint32", "MagicShiftItersPerTile")
       _reg("uint32", "SKItersPerWG")
-      if isPersistent(kernel):
-        _reg("uint32", "SKGrid")
-        _reg("uint32", "SKTilesAndSplit")
+      _reg("uint32", "SKGrid")
+      _reg("uint32", "SKTilesAndSplit")
 
     if isPersistentDataParallel(kernel):
       # DataParallel uses KernArgsVersion=3, including its permanent beta slot.
@@ -13244,6 +13279,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def gl2PrefetchIssueLoad(self, kernel, tPA, tPB) -> Module:
     return ""
+
+  @abc.abstractmethod
+  def gl2PrefetchLeadCycles(self, kernel, tPA, tPB) -> int:
+    return 0
   
   @abc.abstractmethod
   def gl2PrefetchClearIncrement(self, kernel, tPA, tPB) -> Module:
