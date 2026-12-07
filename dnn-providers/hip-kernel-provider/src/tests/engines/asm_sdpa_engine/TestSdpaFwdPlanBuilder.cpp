@@ -139,6 +139,7 @@ CachedModule
 
 // Swaps the loader and empties the builder's module cache on entry and exit, so no
 // module cached before answers the lookup and no stub outlives the test in the cache.
+// Also forgets the last recorded request, so no earlier run's fields are read as this one's.
 class ScopedSdpaModuleLoader
 {
 public:
@@ -146,6 +147,7 @@ public:
         : _previous(std::exchange(sdpaModuleLoaderForTesting(), loader))
     {
         SdpaFwdPlanBuilder::moduleCache().clear();
+        lastSdpaLoadRequest() = {};
     }
     ~ScopedSdpaModuleLoader()
     {

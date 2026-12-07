@@ -347,21 +347,24 @@ void expectIntactArchiveServes(const std::filesystem::path& root)
 }
 
 /// getKernel throws HipdnnPluginException(INTERNAL_ERROR) whose message names @p archive.
-void expectGetKernelNamesArchive(const std::filesystem::path& root,
-                                 const std::string& tocKey,
-                                 const std::filesystem::path& archive)
+/// Returns the message, or "" when nothing was thrown, so a caller can check which call failed.
+std::string expectGetKernelNamesArchive(const std::filesystem::path& root,
+                                        const std::string& tocKey,
+                                        const std::filesystem::path& archive)
 {
     AsmKpackArchive damaged(root);
     try
     {
         damaged.getKernel(tocKey, "gfx942");
-        FAIL() << "getKernel returned for '" << tocKey << "' from " << archive;
+        ADD_FAILURE() << "getKernel returned for '" << tocKey << "' from " << archive;
     }
     catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
     {
         EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
         EXPECT_NE(std::string(e.what()).find(archive.string()), std::string::npos) << e.what();
+        return e.what();
     }
+    return {};
 }
 
 TEST(TestAsmKpackLoading, AsmKpackArchiveNamesATruncatedArchive)
@@ -410,7 +413,13 @@ TEST(TestAsmKpackLoading, AsmKpackArchiveNamesTheArchiveForAMissingTocKey)
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
     const auto copy = stageGfx942Archive(scratch.path());
 
-    expectGetKernelNamesArchive(scratch.path(), "fmha_v3_fwd/MI300/no_such_object.co", copy);
+    const std::string missingTocKey = "fmha_v3_fwd/MI300/no_such_object.co";
+    const auto message = expectGetKernelNamesArchive(scratch.path(), missingTocKey, copy);
+
+    // kpack_open also throws naming the archive, so pin the failure to getKernel's own throw.
+    EXPECT_NE(message.find("kpack_get_kernel failed for tocKey='" + missingTocKey + "'"),
+              std::string::npos)
+        << message;
 }
 
 // =============================================================================
