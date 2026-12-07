@@ -1242,7 +1242,10 @@ TEST_F(TestFileCacheStore, WriteDeniedRootTurnsStoreReadOnly)
     // Read-only from then on, even after the medium becomes writable again (C6).
     denial.restore();
     EXPECT_EQ(store.put(fresh, bytesOf("v"), PutMode::REPLACE), StoreStatus::READ_ONLY);
-    EXPECT_FALSE(fs::exists(_root / "rotating"));
+    // Nothing is written after the latch. (How deep the denied write got before it was refused
+    // depends on how the account's rights combine with the access list, so an empty shard
+    // directory may exist; the entry may not.)
+    EXPECT_FALSE(fs::exists(store.entryPath(fresh)));
 }
 
 TEST_F(TestFileCacheStore, AReadOnlyAttributeDoesNotPinAnEntry)
@@ -1499,7 +1502,15 @@ TEST_F(TestFileCacheStore, ConcurrentWritersLeaveWholeValues)
     EXPECT_EQ(badReads, 0u);
     for(const int code : writers.exitCodes())
     {
+#if defined(_WIN32)
+        // A rename onto a name another writer is renaming onto at that moment can be refused,
+        // which the store reports as a failed write; one of the writers wins either way. A
+        // writer whose every write failed (3), or that broke (2), is still an error.
+        EXPECT_TRUE(code == 0 || code == 1) << code;
+#else
+        // POSIX rename replaces atomically, so no write fails.
         EXPECT_EQ(code, 0);
+#endif
     }
     EXPECT_EQ(reader.get(address, out), StoreStatus::OK);
     EXPECT_TRUE(helper::isWrittenValue(out));

@@ -56,7 +56,12 @@ int run(int argc, Char** argv)
                 ++failures;
             }
         }
-        return failures == 0 ? 0 : 1;
+        // 0: every write stored; 1: some failed; 3: all failed.
+        if(failures == 0)
+        {
+            return 0;
+        }
+        return failures == writes ? 3 : 1;
     }
     catch(const std::exception&)
     {
