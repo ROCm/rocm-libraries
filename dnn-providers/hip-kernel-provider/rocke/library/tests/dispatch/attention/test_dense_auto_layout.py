@@ -255,11 +255,55 @@ def test_packed_refuses_fp8_kv_where_the_dense_layout_serves_it():
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-def test_packed_seqused_q_and_single_row_requests_stay_refused(arch):
+def test_packed_seqused_q_request_stays_refused(arch):
     with pytest.raises(ValueError, match="seqused_q"):
         dispatch_attention(_packed(arch, seqused_q=True))
-    with pytest.raises(ValueError, match="single query row"):
-        dispatch_attention(_packed(arch, seqlen_q=1, seqlen_k=1, mask_type=0))
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_packed_single_row_is_refused_by_the_candidates_not_decoded(arch):
+    # Decode routing is for layout='dense' only; a packed row is refused as a
+    # wiring gap, by the candidate's own precheck (pinned and unpinned alike).
+    request = _packed(arch, seqlen_q=1, seqlen_k=1, mask_type=0)
+    with pytest.raises(ValueError, match="no dense candidate admits") as unpinned:
+        dispatch_attention(request)
+    assert "NOT_YET_IMPLEMENTED" in str(unpinned.value)
+    assert "one query row" in str(unpinned.value)
+    for candidate in _dense_candidates(arch):
+        pin = dataclasses.replace(
+            request, algorithm=candidate.algorithm, spec_id=candidate.spec_id
+        )
+        admitted, why = candidate.admits(pin)
+        assert not admitted, candidate.name
+        assert "NOT_YET_IMPLEMENTED" in why and "one query row" in why, (
+            candidate.name,
+            why,
+        )
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_only_dense_candidates_declare_ragged_on_the_dense_arches(arch):
+    # The dense refusals run in dispatch_attention only after the registry finds
+    # no candidate; a non-dense candidate declaring layout_ragged here would
+    # serve what they refuse, so this fails when one is added, to revisit them.
+    ragged = {
+        candidate.name
+        for candidate in ATTENTION_REGISTRY.candidates()
+        if arch in candidate.capability.arches
+        and "layout_ragged" in candidate.capability.supports_features
+    }
+    assert ragged == {c.name for c in _dense_candidates(arch)}
+
+
+@pytest.mark.parametrize("single_row", [False, True])
+def test_other_arches_keep_their_packed_route(single_row):
+    # Arches with no dense kernel are not touched by the dense scan.
+    overrides = {"seqlen_q": 1, "seqlen_k": 1, "mask_type": 0} if single_row else {}
+    result = dispatch_attention(_packed("gfx1151", **overrides, num_cus=0))
+    expected = (
+        "attention_rdna_wmma_decode" if single_row else "attention_rdna_wmma_prefill"
+    )
+    assert result.candidate.name == expected
 
 
 class _Packed:

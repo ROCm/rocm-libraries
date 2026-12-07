@@ -122,7 +122,13 @@ request's own terms, on a pinned request and on an unpinned one (the unpinned
 `NOT_YET_IMPLEMENTED` because they are gaps in this binding's wiring, not
 kernel limits (gfx950's dense kernel has a varlen body and gfx942's has none
 yet, and the request wires neither; wiring them belongs with the dense varlen
-work); and `seqused_q` and single-row (decode) requests.
+work); a single query row, also `NOT_YET_IMPLEMENTED` (the strided decode
+kernel reads K/V as a strided view, which the packed row view would be, but the
+binding does not route a packed row to it; decode routing above is for
+`layout="dense"` only); and `seqused_q`. The unpinned `dispatch_attention`
+raises the dense reasons only after the registry has found no candidate for the
+request either, so a non-dense candidate that serves a ragged request is never
+shadowed.
 
 The dense kernels take the Q/K/V/O strides at launch: twelve trailing `i32`
 kernel arguments (a batch, head and token element stride per tensor; the
