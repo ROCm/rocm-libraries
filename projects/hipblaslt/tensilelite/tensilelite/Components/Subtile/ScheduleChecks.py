@@ -11,6 +11,33 @@ from .InstructionPredicates import (
 )
 
 
+def checkEntryScaleUses(module, entries, bound):
+    """Raise unless a scheduled body's MFMAs read each C0-entry scale where
+    the logical schedule said they would.
+
+    ``entries`` are the scale shadow plan's entry scales. ``bound`` names the
+    rank to check: "firstC0Mfma", the first MFMA of this body that reads the
+    scale, or "lastC1Mfma", the last one. The refresh of each scale is placed
+    between those two MFMAs, so a rank that is off moves it past a reader.
+    """
+    first, last = {}, {}
+    mfmas = [inst for inst in module.flatitems() if _isMfma(inst)]
+    for rank, mfma in enumerate(mfmas):
+        for register in (getattr(mfma, "mxsa", None), getattr(mfma, "mxsb", None)):
+            index = _registerIndex(register)
+            if index is not None:
+                first.setdefault(index, rank)
+                last[index] = rank
+    scheduled = first if bound == "firstC0Mfma" else last
+    for entry in entries:
+        register = entry["canonicalVgpr"]
+        if scheduled.get(register) != entry[bound]:
+            raise RuntimeError(
+                f"{module.name}: {entry['tensor']} entry scale v{register} has "
+                f"{bound}={entry[bound]} in the logical schedule but MFMA "
+                f"{scheduled.get(register)} in the scheduled body")
+
+
 def lateScaleReadsPrecedeSecondHalf(module, registers, firstHalfMfmas):
     """Whether every scale read of ``registers`` issues before the barrier
     that opens the second half.

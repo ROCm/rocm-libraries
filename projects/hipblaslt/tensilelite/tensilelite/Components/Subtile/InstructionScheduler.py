@@ -7,17 +7,16 @@ Interleaves non-MFMA instructions between MFMAs using a slot-based placer
 with pluggable scheduling rules.
 """
 
-import copy
 import math
 from typing import List, Tuple, Optional
 from rocisa.code import Module, TextBlock
 from rocisa.instruction import (
-    SWaitCnt, MFMAInstruction, MXMFMAInstruction, LocalReadInstruction, SMemLoadInstruction,
+    SWaitCnt, MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction,
 )
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _dsReadDstAddr, _incrementsLgkm, _isBarrier, _isBufferLoad, _isDsRead,
     _isDtlLoad, _isFullLgkmDrain, _isM0Update, _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr,
-    _mayReorder, _operandsVisible, _readsScc, _registerIndex, _vgprIndices, _writesScc,
+    _mayReorder, _operandsVisible, _readsScc, _vgprIndices, _writesScc,
 )
 
 
@@ -366,98 +365,6 @@ _MXFP8_DATA_DS_READ_OVERFLOW = 3
 _MXFP8_MAX_DTL_RUN = 5
 
 
-def selectScaleShadowPlan(
-        c0Instructions, c1Instructions, firstPartitionMfmas,
-        expectedScaleReads):
-    """Select the canonical scales needed before C0 partition zero can issue.
-
-    The count is whatever this macrotile consumes inside partition zero.  It
-    is not a fixed two-ScaleA plus two-ScaleB split.  Those values are seeded
-    in the preloop and refreshed directly in the prior C1 tail.  Every other
-    scale read stays in C0 and overlaps compute that already has its operands.
-    """
-    c0Reads = {}
-    tensorByRegister = {}
-    scaleTensors = _scaleOperandTensors(c0Instructions)
-    for inst in c0Instructions:
-        if not isinstance(inst, LocalReadInstruction):
-            continue
-        destination = _registerIndex(getattr(inst, "dst", None))
-        tensor = scaleTensors.get(destination)
-        if tensor is None:
-            continue
-        c0Reads.setdefault(destination, copy.deepcopy(inst))
-        tensorByRegister[destination] = tensor
-
-    c0FirstUse = {}
-    c1LastUse = {}
-    c0Rank = 0
-    for inst in c0Instructions:
-        if not isinstance(inst, MXMFMAInstruction):
-            continue
-        for register in (inst.mxsa, inst.mxsb):
-            index = _registerIndex(register)
-            if index is not None:
-                c0FirstUse.setdefault(index, c0Rank)
-        c0Rank += 1
-
-    c1Rank = 0
-    for inst in c1Instructions:
-        if not isinstance(inst, MXMFMAInstruction):
-            continue
-        for register in (inst.mxsa, inst.mxsb):
-            index = _registerIndex(register)
-            if index is not None:
-                c1LastUse[index] = c1Rank
-        c1Rank += 1
-
-    selected = [
-        register for register in c0Reads
-        if c0FirstUse.get(register, firstPartitionMfmas) < firstPartitionMfmas
-        and register in c1LastUse
-    ]
-    selected.sort(
-        key=lambda register: (
-            0 if tensorByRegister[register] == "SA" else 1,
-            c0FirstUse[register],
-            register))
-    expectedSA, expectedSB = expectedScaleReads
-    if len(selected) != expectedSA + expectedSB:
-        return []
-    if [tensorByRegister[register] for register in selected].count("SA") != expectedSA:
-        return []
-    if [tensorByRegister[register] for register in selected].count("SB") != expectedSB:
-        return []
-
-    entries = [
-        {
-            "canonicalVgpr": register,
-            "tensor": tensorByRegister[register],
-            "readTemplate": c0Reads[register],
-            "firstC0Mfma": c0FirstUse[register],
-            "lastC1Mfma": c1LastUse[register],
-        }
-        for register in c0Reads
-        if register in c0FirstUse and register in c1LastUse
-    ]
-    entries.sort(
-        key=lambda entry: (
-            entry["firstC0Mfma"],
-            0 if entry["tensor"] == "SA" else 1,
-            entry["canonicalVgpr"]))
-    selectedSet = set(selected)
-    return {
-        "entry": [
-            entry for entry in entries
-            if entry["canonicalVgpr"] in selectedSet
-        ],
-        "deferred": [
-            entry for entry in entries
-            if entry["canonicalVgpr"] not in selectedSet
-        ],
-    }
-
-
 # Gap tiers for a C0-entry scale refresh, tried in order: (may share a
 # gap with m0 or a direct-to-LDS load, may sit fewer than
 # _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT MFMAs ahead of the next
@@ -541,18 +448,6 @@ def placeScaleShadowReads(
         placed.append((target, entry))
         reserved[target] += 1
     return placed, unplaced
-
-
-def _scaleOperandTensors(instructions):
-    """VGPR index -> 'SA' or 'SB' for each scale operand of the scaled MFMAs."""
-    tensors = {}
-    for inst in instructions:
-        if isinstance(inst, MXMFMAInstruction):
-            for tensor, register in (("SA", inst.mxsa), ("SB", inst.mxsb)):
-                index = _registerIndex(register)
-                if index is not None:
-                    tensors[index] = tensor
-    return tensors
 
 
 class _SchedulingRules:
