@@ -567,12 +567,22 @@ typedef enum
     HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT = 1309,
 
     /** @brief Ragged-offset aux tensor descriptor for this tensor
-     * (hipdnnBackendDescriptor_t of a HIPDNN_BACKEND_TENSOR_DESCRIPTOR, optional) */
+     * (hipdnnBackendDescriptor_t of a HIPDNN_BACKEND_TENSOR_DESCRIPTOR, optional).
+     * Batch `b` starts at `offset[b] * HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER`
+     * elements. The caller must provide aligned sequence starts: that start must keep the
+     * tensor's HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT (16 bytes by default). The offset values
+     * are device data, so neither finalize nor execute validates them; a violation is
+     * undefined: wrong results without an error, or a fault. */
     HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC = 1310,
 
     /** @brief Multiplier applied to the stored ragged offset to recover the element
      * offset (`element_offset = stored_offset * multiplier`, int64, default 1). A value
-     * of `H*D` lets a token-unit offset tensor be bound directly as the ragged offset. */
+     * of `H*D` lets a token-unit offset tensor be bound directly as the ragged offset; 1
+     * reads the offsets in elements, as cuDNN does. Must be >= 1, and a multiplier other
+     * than 1 requires HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC to be set (enforced by
+     * frontend validation; backend finalize does not validate these). The
+     * aligned-sequence-start precondition of HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC holds
+     * for every multiplier. */
     HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER = 1311,
 
     /** @} */
@@ -1173,6 +1183,16 @@ typedef enum
 
     /** @brief Compute data type for custom op */
     HIPDNN_ATTR_CUSTOM_OP_COMP_TYPE_EXT = 3004,
+
+    /**
+     * @brief Logical FLOPs the custom op declares (int64_t, optional, positive)
+     *
+     * Lets UHD heuristics count the work of an opaque op (RFC 0019 section 6.8). Unset, the
+     * node's work is unknown and the graph publishes no `graph.flops`. Introduced in
+     * hipdnn_backend 0.5.0; develop builds that reported 0.5.0 before it answer
+     * HIPDNN_STATUS_NOT_SUPPORTED, which the frontend treats as undeclared.
+     */
+    HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT = 3005,
 
     /** @} */
 

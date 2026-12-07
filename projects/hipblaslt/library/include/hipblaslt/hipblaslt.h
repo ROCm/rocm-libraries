@@ -42,7 +42,6 @@
 #pragma once
 
 #include "hipblaslt/hipblaslt-export.h"
-#include "hipblaslt/hipblaslt-opt-in-features.h"
 #include "hipblaslt/hipblaslt-version.h"
 #ifndef LEGACY_HIPBLAS_DIRECT
 #include <hipblas-common/hipblas-common.h>
@@ -95,10 +94,14 @@
 #define ROCBLASLT_COMPUTE_TYPE_INVALID ((rocblaslt_compute_type)255)
 #endif
 
+// C has no expression form of static_assert. Leaving these removed names
+// undefined in C still makes any use fail to compile.
+#ifdef __cplusplus
 #define HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER_VEC_EXT \
     static_assert(false, "HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER_VEC_EXT is deprecated and not supported. Please set HIPBLASLT_MATMUL_DESC_A_SCALE_MODE as HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F instead.")
 #define HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER_VEC_EXT \
     static_assert(false, "HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER_VEC_EXT is deprecated and not supported. Please set HIPBLASLT_MATMUL_DESC_B_SCALE_MODE as HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F instead.")
+#endif
 
 /*! \ingroup types_module
  *  \brief Attributes of a ``hipblasLtEmulationDesc_t`` descriptor.
@@ -161,129 +164,6 @@ typedef enum {
   HIPBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT = 131204, /**<Output GEMM results after applying bias but before applying clamp transform.*/
 } hipblasLtEpilogue_t;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-/*! \ingroup types_module
- *  \brief Stages that can be selected on a fused epilogue descriptor.
- *
- *  \details
- *  Unlike the flat ``hipblasLtEpilogue_t`` enum, these values name epilogue stages that are
- *  accumulated into a ``hipblasLtFusionDescriptor_t`` via ``hipblasLtFusionAddEpilogue``
- *  and attached to a matmul descriptor through ``HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE``.
- *
- *  The fused epilogue API offers several families, each with its own composition rule. Values
- *  ``0``-``6`` are reserved for the chainable family (residual add, RMSNorm, partial RMSNorm
- *  stats, RMSNorm scale-apply, AMax, requant) and for the gated linear units, which compose
- *  by their own rules. All-to-all is the collective family: a single stage that does not
- *  compose with any other, so adding a companion stage is rejected at ``Add`` time.
- *
- *  Epilogue stages stay below ``64``; values from ``64`` belong to
- *  ``hipblasLtFuseablePrologue_t``.
- */
-typedef enum {
-  HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX = 7, /**<Collective family: redistribute a leading run of D's free-0 (feature) positions across the ranks of the registered device communicator, from the GEMM's own store path. Single stage; not chainable. The ``PREFIX`` suffix names the dispatch criterion - the exported region is the positional run ``[0, AM)`` given by ``HIPBLASLT_FUSION_A2A_EXTENT``.*/
-} hipblasLtFuseableEpilogue_t;
-
-/*! \ingroup types_module
- *  \brief Stages that can be selected on a fused prologue.
- *
- *  \details
- *  A prologue stage acts on an operand before the main loop. Its stages are accumulated into a
- *  ``hipblasLtFusionDescriptor_t`` via ``hipblasLtFusionAddPrologue`` and attached to a
- *  matmul descriptor through ``HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE``; the descriptor type, its
- *  attributes, and ``hipblasLtFusionSetAttribute`` are shared with the fused epilogue. A
- *  descriptor holds the stages of one side only. All-to-all is a single stage that does not
- *  compose with any other.
- *
- *  Prologue stages start at ``64``, disjoint from ``hipblasLtFuseableEpilogue_t``.
- */
-typedef enum {
-  HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX = 64, /**<Collective: before the main loop, gather a leading run ``[0, AK)`` of B's K positions from the ranks of the registered device communicator, so that rank ``r`` multiplies A by the K run assembled from block ``r`` of every rank's B; see ``HIPBLASLT_FUSION_A2A_PEER_B_PTRS`` for the layout. ``AK`` is K in this release. Single stage; not chainable.*/
-} hipblasLtFuseablePrologue_t;
-
-/*! \ingroup types_module
- *  \brief Attributes settable on a fusion descriptor.
- *
- *  \details
- *  Values ``0``-``11`` are reserved for the chainable family's attributes.
- */
-typedef enum {
-  HIPBLASLT_FUSION_A2A_SDMA_QUEUES = 12, /**<Required by a solution using the SDMA transport. Host array of ``world`` ``hipblasLtSdmaQueue_t`` entries; entry ``j`` is this device's copy-engine queue targeting rank ``j``, with ``j == rank`` the loopback queue. On gfx942 and gfx950 every other queue must be on an even xGMI SDMA engine in 2..14. On a prologue the entry ``j == rank`` is not used and may be all null, and without this attribute ``hipblasLtMatmulAlgoGetHeuristic`` returns no algorithm. The library copies the entries and never interprets the addresses, so the caller's array need not outlive the call - but the queues themselves must outlive the launch group. Data type: ``const hipblasLtSdmaQueue_t*``.*/
-  HIPBLASLT_FUSION_A2A_RECV_PTRS = 13, /**<Required on an epilogue; not used on a prologue. Host array of ``world`` pointers in rank order; entry ``j`` is the address, in this process, of rank ``j``'s receive buffer. The buffer holds ``world * N * (AM / world)`` elements of D's type, laid out ``[source, token, feature]`` with feature contiguous and the unpadded ``N`` as the source stride. Data type: ``void* const*``.*/
-  HIPBLASLT_FUSION_A2A_EXTENT = 14, /**<Required on an epilogue; optional on a prologue. ``AM``, the number of leading free-0 (feature) positions of D that are redistributed; the per-rank shard is ``AM / world``. Must be positive and divide by ``world``. This participates in solution selection, so it has the same standing as M, N, and K: setting it after ``hipblasLtMatmulAlgoGetHeuristic`` invalidates the returned algo. On a prologue it is ``AK``, the number of leading K positions gathered, defaulting to K; it must equal K in this release. Data type: ``int64_t``.*/
-  HIPBLASLT_FUSION_A2A_COMPLETION_MODE = 15, /**<Optional. How receive completion is established. ``HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL`` is the only accepted value in this release, and the default. Data type: ``hipblasLtA2ACompletionMode_t``.*/
-  HIPBLASLT_FUSION_COMM_CHANNEL = 16, /**<Optional, default ``0``. Which of the communicator's ``nChannels`` flag channels this operation uses. Concurrent operations need distinct channels and disjoint queue sets; those on different streams additionally need separate handles, since a ``hipblasLtHandle_t`` is not safe for concurrent use across multiple HIP streams. Reuse requires every rank's previous operation on the channel to have retired, which a stream sync does not establish; recv buffers carry the same requirement. Epilogue and prologue operations share the channels, so the reuse rule applies across both. Every rank of one launch group must pass the same channel, which the library cannot verify. Data type: ``uint32_t``.*/
-  HIPBLASLT_FUSION_A2A_PEER_B_PTRS = 17, /**<Required on a prologue. Host array of ``world`` pointers in rank order; entry ``j`` is the address, in this process, of rank ``j``'s B. The entry ``j == rank`` is not used and may be null; this rank's B is the one passed to ``hipblasLtMatmul``, and it must be the allocation every peer holds as its entry ``rank``, which the library does not check. Each rank's B holds ``world * N * (K / world)`` elements of B's type laid out ``[destination, token, k]`` with k contiguous; block ``d`` is the part rank ``d`` consumes. The B layout passed to the matmul is nominal (``K x N``, column-major, ``ldb == K``) and does not describe this memory. This is the layout of an epilogue's receive buffer with ``AM == K``, so B can be allocated and IPC-mapped the same way. Every rank's B must be written and visible to its peers before any rank launches, which the library does not establish: for example, each rank synchronizes the stream that writes its B and then joins a host barrier. Once this rank's stream is synchronized after the call, its B may be overwritten. Data type: ``void* const*``.*/
-  HIPBLASLT_FUSION_A2A_GATHER_BUFFER = 18, /**<Required on a prologue. Device buffer of at least ``N * K`` elements of B's type that receives the blocks gathered from the other ranks. Its base must be 128-byte aligned and it must not overlap A, B, C, or D. Its contents after the call are undefined. Data type: ``void*``.*/
-} hipblasLtFusionAttribute_t;
-
-/*! \ingroup types_module
- *  \brief How a fused all-to-all establishes receive completion.
- */
-typedef enum {
-  HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL = 3, /**<The kernel does not retire until this rank's receive buffer is fully populated and this rank's engines have finished reading \p D, so ordinary stream semantics cover the collective: once this rank's stream is synchronized the receive buffer is safe to read and \p D is safe to overwrite. On a prologue, the kernel does not retire until every peer's engines have finished reading this rank's \p B, so once this rank's stream is synchronized \p B is safe to overwrite; every rank of the launch group must launch the call.*/
-
-  /* Value 0 is reserved for a deferred mode, in which the kernel retires before
-     inbound data lands. It ships together with the primitive a caller would wait
-     on, not before it. */
-} hipblasLtA2ACompletionMode_t;
-
-/*! \ingroup types_module
- *  \brief One caller-created copy-engine (SDMA) queue, as four addresses.
- *
- *  \details
- *  Creating a copy-engine queue means allocating its ring and creating the queue against a
- *  topology node and engine, all of which goes through the kernel-mode thunk. Leaving that to
- *  the caller is what keeps the thunk out of hipBLASLt's build: the caller reads these four
- *  values out of the queue it created, and the library stores them and hands them to the kernel
- *  without interpreting any of them.
- */
-typedef struct {
-  void* queueBuf; /**<Copy-engine ring base.*/
-  void* rptr;     /**<Hardware read pointer.*/
-  void* wptr;     /**<Hardware write pointer.*/
-  void* doorbell; /**<Doorbell.*/
-} hipblasLtSdmaQueue_t;
-
-/*! \ingroup types_module
- *  \brief Opaque handle representing a fused epilogue or prologue.
- *
- *  \details
- *  Use the following functions to manipulate this handle:
- *
- *  \ref hipblasLtFusionCreate(): To create one instance of the handle.
- *
- *  \ref hipblasLtFusionAddEpilogue(): To select a fused epilogue stage.
- *
- *  \ref hipblasLtFusionAddPrologue(): To select a fused prologue stage.
- *
- *  \ref hipblasLtFusionSetAttribute(): To configure that stage's parameters.
- *
- *  \ref hipblasLtFusionDestroy(): To destroy a previously created handle and release
- *  the resources.
- *
- *  The side the descriptor is attached to, ``HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE`` or
- *  ``HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE``, must match the side its stages were added to.
- *
- *  Every rank of one launch group passes the same matmul problem, algo, and descriptor
- *  attributes; only the per-rank array entries differ. The library cannot verify this.
- */
-typedef struct hipblasLtFusionDescriptor* hipblasLtFusionDescriptor_t;
-
-/*! \ingroup types_module
- *  \brief Largest world size a device communicator supports.
- *
- *  \details
- *  An implementation limit rather than an API one: the kernel's per-peer state is a fixed-size
- *  array and the drain wait's lane mask also bounds it.
- */
-#define HIPBLASLT_DEVICE_COMM_MAX_WORLD 8
-
-/*! \ingroup types_module
- *  \brief Alignment, in bytes, every flag region passed to ``hipblasLtSetDeviceComm`` must have.
- */
-#define HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT 64
-#endif
-
 /*! \ingroup types_module
  *  \brief Opaque descriptor for per-matmul FP64/FP32 emulation settings.
  *
@@ -317,11 +197,26 @@ typedef enum {
 
 /*! \ingroup types_module
  *  \brief Specifies the attributes that define the details of the matrix.
+ *
+ *  \details
+ *  Size limit: the rows, columns, leading dimension, and batch stride are set as 64-bit
+ *  values, but the GPU kernels receive them as 32-bit unsigned integers. The library refuses
+ *  a matmul when M, N, K, the leading dimension of A, B, C, or D, or (for a batch count above
+ *  1) the batch stride of A, B, C, or D is 2^32 (4294967296) elements or more. With a batch
+ *  count of 1 the batch stride is not used, so it is not checked. For a refused problem,
+ *  ``hipblasLtMatmulAlgoGetHeuristic`` returns ``HIPBLAS_STATUS_SUCCESS`` with
+ *  ``returnAlgoCount`` set to 0, and ``hipblasLtMatmul`` returns
+ *  ``HIPBLAS_STATUS_INTERNAL_ERROR``. With error logging on (``HIPBLASLT_LOG_LEVEL=1`` or
+ *  higher), the log says that sizes, leading dimensions and batch strides of 2^32 elements or
+ *  more are not supported. The ``hipblaslt_ext`` ``Gemm`` and ``GroupedGemm`` ``setProblem``
+ *  functions return ``HIPBLAS_STATUS_INTERNAL_ERROR`` for the same problems. Grouped layouts
+ *  (``HIPBLASLT_BATCH_MODE_GROUPED``) have the same 32-bit limit, but the library does not
+ *  check all of it; see ``hipblasLtGroupedMatrixLayoutCreate``.
  */
 
 typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT = 0,         /**<Number of batches of this matrix. Default value is 1. Data type: ``int32_t``. */
-  HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET = 1, /**<Stride (in elements) to the next matrix for the strided batch operation. Default value is 0. Data type: ``int64_t``. */
+  HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET = 1, /**<Stride (in elements) to the next matrix for the strided batch operation. With a batch count above 1, a stride of 2^32 elements or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``. Default value is 0. Data type: ``int64_t``. */
   /** Data type. See ``hipDataType``.
    *
    * ``uint32_t``
@@ -345,7 +240,8 @@ typedef enum {
 
   /** Number of rows.
    *
-   * Typically only values that can be expressed as ``int32_t`` are supported.
+   * Typically only values that can be expressed as ``int32_t`` are supported. A matmul
+   * with 2^32 rows or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``uint64_t``
    */
@@ -353,7 +249,8 @@ typedef enum {
 
   /** Number of columns.
    *
-   * Typically only values that can be expressed as ``int32_t`` are supported.
+   * Typically only values that can be expressed as ``int32_t`` are supported. A matmul
+   * with 2^32 columns or more is refused; see ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``uint64_t``
    */
@@ -366,6 +263,8 @@ typedef enum {
    *
    * Currently only non-negative values are supported. The value must be large enough so that matrix memory locations are not
    * overlapping (that is, greater or equal to ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` in the case of ``HIPBLASLT_ORDER_COL``).
+   * A matmul with a leading dimension of 2^32 elements or more is refused; see
+   * ``hipblasLtMatrixLayoutAttribute_t``.
    *
    * ``int64_t``
    */
@@ -394,21 +293,24 @@ typedef enum {
   HIPBLASLT_MATRIX_LAYOUT_OFFSET = 8,
 
   /** Grouped layouts only: device array of ``groupCount`` row counts, or NULL to use
-   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group.
+   * ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` for every group. Each value must be less than 2^32;
+   * see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY = 9,
 
   /** Grouped layouts only: device array of ``groupCount`` column counts, or NULL to
-   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group.
+   * use ``HIPBLASLT_MATRIX_LAYOUT_COLS`` for every group. Each value must be less than
+   * 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
   HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY = 10,
 
   /** Grouped layouts only: device array of ``groupCount`` leading dimensions, or
-   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group.
+   * NULL to use ``HIPBLASLT_MATRIX_LAYOUT_LD`` for every group. Each value must be less
+   * than 2^32; see ``hipblasLtGroupedMatrixLayoutCreate``.
    *
    * ``void*``
    */
@@ -520,8 +422,8 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER = 8,            /**<Equivalent to ``HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER`` for matrix D. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER = 9, /**<Not supported: no kernel applies a scale to the AUX output. Setting a non-NULL pointer returns ``HIPBLAS_STATUS_NOT_SUPPORTED``; setting NULL succeeds. Default value: NULL. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER = 10,      /**<Epilogue auxiliary buffer pointer in the device memory. Data type: ``void*`` / ``const void*``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. Data type: ``int64_t``. */
-  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD = 11,           /**<The leading dimension of the epilogue auxiliary buffer pointer in the device memory. When the epilogue uses the auxiliary buffer, the kernels receive this value as a 32-bit unsigned integer, so it must be less than 2^32 elements. The library does not check this, and a larger value is undefined behavior. Data type: ``int64_t``. */
+  HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE = 12, /**<The batch stride of the epilogue auxiliary buffer pointer in the device memory. With a batch count above 1 it must be less than 2^32 elements, for the same reason as ``HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD``, and the library does not check it either. Data type: ``int64_t``. */
   HIPBLASLT_MATMUL_DESC_POINTER_MODE = 13,              /**<Specifies that alpha and beta are passed by reference, whether they are scalars on the host or on the device, or device vectors. Default value is: ``HIPBLASLT_POINTER_MODE_HOST`` (on the host). Data type: ``int32_t`` based on ``hipblasLtPointerMode_t``. */
   HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER = 14,           /**<Device pointer to the memory location that on completion will be set to the maximum of the absolute values in the output matrix. Data type: ``void*`` / ``const void*``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE = 22,    /**<Type of the auxiliary vector in the device memory. Default value is: ``HIPBLASLT_DATATYPE_INVALID`` (using D matrix type). Data type: ``int32_t`` based on ``hipDataType``. */
@@ -536,16 +438,11 @@ typedef enum {
   HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT,              /**<First extra argument for the activation function. Data type: ``float``. */
   HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT,              /**<Second extra argument for the activation function. Data type: ``float``. */
   HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT = 104,      /**<Select the hipBLASLt StreamK tile scheduling mode for kernels compiled with TileProcessingStrategy=StreamK and WorkAssignment=Hybrid. Provided as an ``_EXT`` attribute. Accepts values from ``hipblasLtStreamKTileSchedulingMode_t``: ``0`` (``OFF``, default) uses the SK3 static sub-path; when ``HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET`` is set to a positive value the library heuristic still runs per launch to pick SK4 when appropriate; ``1`` (``ON``) always requests the SK4 dynamic work-queue sub-path when the selected kernel supports it; ``2`` (``AUTO``) always lets the library's heuristic pick between static and dynamic per launch. Values outside ``{0, 1, 2}`` are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Data type: ``int32_t``. */
-  HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105, /**<Request a uniform summation order across the M and N dimensions. Provided as an ``_EXT`` attribute. When enabled, hipBLASLt guarantees that if every row of op(A) is the identical vector, every row of the output matrix D is bitwise identical, and that if every column of op(B) is the identical vector, every column of D is bitwise identical (provided C, any bias or scale vectors, any block scales of op(A) (for rows) or op(B) (for columns), and the auxiliary buffer a gradient epilogue reads are uniform along the same dimension). This is uniformity within a single run; it is **not** run-to-run determinism. ``-1`` (default) inherits the handle-level request (``hipblasLtSetUniformSummationOrder``); ``0`` disables this GEMM; ``1`` enables this GEMM. Other values are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Enabling the mode restricts kernel selection and the launch configuration, so it can reduce performance, and hipblasLtMatmul() returns ``HIPBLAS_STATUS_INVALID_VALUE`` when no uniform-safe configuration exists for the resolved launch rather than silently producing a non-uniform result. Data type: ``int32_t``. */
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-  HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE = 106,              /**<Attach a fused epilogue to this matmul. The value is a ``hipblasLtFusionDescriptor_t`` built with ``hipblasLtFusionCreate`` / ``hipblasLtFusionAddEpilogue`` / ``hipblasLtFusionSetAttribute``. The descriptor is referenced, not copied, so it must outlive every matmul call that uses this matmul descriptor. Required parameters are validated when the matmul runs: ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` reject a descriptor whose selected stages are incomplete. Set the value to NULL to detach. Data type: ``hipblasLtFusionDescriptor_t``. */
-#endif
+  HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105, /**<Request a uniform summation order across the M and N dimensions. Provided as an ``_EXT`` attribute. When enabled, hipBLASLt guarantees that if every row of op(A) is the identical vector, every row of the output matrix D is bitwise identical, and that if every column of op(B) is the identical vector, every column of D is bitwise identical (provided C, any bias or scale vectors, any block scales of op(A) (for rows) or op(B) (for columns), and the auxiliary buffer a gradient epilogue reads are uniform along the same dimension). This is uniformity within a single run; it is **not** run-to-run determinism. ``-1`` (default) inherits the handle-level request (``hipblasLtSetUniformSummationOrder``); ``0`` disables this GEMM; ``1`` enables this GEMM. Other values are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Enabling the mode restricts kernel selection and the launch configuration, so it can reduce performance, and hipblasLtMatmul() returns ``HIPBLAS_STATUS_INVALID_VALUE`` when no uniform-safe configuration exists for the resolved launch rather than silently producing a non-uniform result. In a build without rocRoller (``HIPBLASLT_ENABLE_ROCROLLER=OFF``), a rocRoller Stream-K launch whose grid does not divide the output tiles is rejected with ``HIPBLAS_STATUS_INVALID_VALUE`` while this request is on. In that build the kernel runs when the request is off, and when the grid divides the tiles. A GEMM is routed to rocRoller on devices other than gfx1250 when A or B uses ``HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0`` or ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``. Other scale modes are not treated as block scaling. These GEMMs are not routed: FP4 x FP4 and FP8 E4M3 x E4M3 whose A and B scales are both ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``; FP6 x FP6 whose A and B scales are both ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT``; and a fused all-to-all. ``HIPBLASLT_USE_ROCROLLER`` routes every remaining GEMM when its first character is ``1`` (``1``, ``10`` and ``1abc`` all route) and routes none for any other value. Unset uses the block-scaling rule above. Routing applies to hipblasLtMatmul() and, when hipBLASLt is built without rocRoller (``HIPBLASLT_ENABLE_ROCROLLER=OFF``), also to the ``hipblaslt_ext`` API; in a build with rocRoller the ``hipblaslt_ext`` API is not routed and honors this request. Data type: ``int32_t``. */
   HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT = 107, /**<Encoding of the int4 weights in matrix A. Provided as an ``_EXT`` attribute. Accepts values from ``hipblasLtInt4Encoding_t``, default ``HIPBLASLT_INT4_ENCODING_SIGNED_EXT``; others are rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Only used when A is ``HIP_R_4I`` with a w4a16 ``VEC*_16BF``/``VEC*_16F`` scale mode. Data type: ``int32_t``. */
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-  HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,              /**<Attach a fused prologue to this matmul. The value is a ``hipblasLtFusionDescriptor_t`` whose stages were added with ``hipblasLtFusionAddPrologue``. It is referenced, not copied, and validated, as for ``HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE``. A matmul runs at most one all-to-all, so ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblasLtMatmul`` reject a matmul with all-to-all stages attached through both attributes, and a descriptor attached through the attribute that does not match its stages. With an all-to-all attached through either attribute, ``HIPBLASLT_MATMUL_DESC_EPILOGUE`` must stay ``HIPBLASLT_EPILOGUE_DEFAULT`` now. Set the value to NULL to detach. Data type: ``hipblasLtFusionDescriptor_t``. */
-#endif
   HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR = 109, /**<Attach an emulation descriptor to this matmul. The value is a ``hipblasLtEmulationDesc_t`` built with ``hipblasLtEmulationDescCreate`` / ``...SetAttribute``. The descriptor is referenced, not copied, so it must outlive every matmul call that uses this matmul descriptor. Set to NULL to detach. Data type: ``hipblasLtEmulationDesc_t``. */
   HIPBLASLT_MATMUL_DESC_MAX,
+  HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED = 0x40000000, /**<Not an attribute, and rejected with ``HIPBLAS_STATUS_INVALID_VALUE``. Values from here up are reserved for experimental attributes, declared in ``hipblaslt/hipblaslt-experimental.h``; this enumerator makes them valid values of the enum in C++. */
 } hipblasLtMatmulDescAttributes_t;
 
 /*! \ingroup types_module
@@ -587,8 +484,8 @@ typedef enum {
    * Matmul returns ``HIPBLAS_STATUS_NOT_SUPPORTED`` for a row-major C or D, and for a row-major
    * A or B combined with an operation other than ``HIPBLAS_OP_N`` or
    * ``HIPBLAS_OP_T``, a block or vector scale mode, or an ``HIP_R_4I`` matrix. With a fused
-   * all-to-all epilogue, a row-major D returns ``HIPBLAS_STATUS_INVALID_VALUE`` instead, because
-   * the epilogue's own check runs first.
+   * all-to-all epilogue (experimental feature ``GEMM_A2A``), a row-major D returns
+   * ``HIPBLAS_STATUS_INVALID_VALUE`` instead, because the epilogue's own check runs first.
    *
    * Argument errors such as a null handle, descriptor, layout, or data pointer keep their usual
    * status, and so does ``HIPBLASLT_OPERATION_INVALID``. The ``hipblaslt_ext`` APIs return
@@ -911,7 +808,10 @@ hipblasStatus_t hipblasLtGetSmCountTarget(hipblasLtHandle_t handle,
  *  Enables or disables uniform summation order for subsequent GEMMs on
  *  this handle. ``0`` off, ``1`` on. The default is ``1``, except on gfx11,
  *  gfx120x, and gfx942, where it is ``0``. See
- *  ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``.
+ *  ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``. In a build without
+ *  rocRoller, a routed Stream-K kernel is rejected when this request is on
+ *  and its grid does not divide the output tiles. A kernel whose grid divides
+ *  the tiles, and a data-parallel rocRoller kernel, still run.
  *
  *  @param[in]
  *  handle                     hipBLASLt library context.
@@ -974,95 +874,6 @@ HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCheckNumericsDrain(hipblasLtHandle_t handle,
                                             uint32_t*         first_nan_call_id);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-/*! \ingroup library_module
- *  \brief Size of the flag region one rank of a device communicator needs.
- *
- *  \details
- *  Each rank owns one flag region of this size, which the caller allocates and every peer then
- *  addresses; see ``hipblasLtSetDeviceComm``. The size is a property of the kernels the library
- *  was built with, so query it rather than hard-coding it.
- *
- *  @param[in]
- *  nChannels   number of independent channels the region holds; at least ``1``.
- *  @param[out]
- *  bytes       receives the region's size in bytes.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS       \p bytes holds the size.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p nChannels is zero or \p bytes is NULL.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtDeviceCommFlagBytes(uint32_t nChannels, size_t* bytes);
-
-/*! \ingroup library_module
- *  \brief Register this handle's view of a device communicator.
- *
- *  \details
- *  A collective fused epilogue or prologue needs to know which rank it is, how many peers it has,
- *  and where each peer's flag region lives. This call records all three. The caller allocates
- *  the flag regions and makes them addressable across the group, with whatever transport it
- *  already uses for the receive buffers or peer B: RCCL symmetric windows
- *  (``ncclGetPeerDevicePointer``), rocSHMEM (``rocshmem_ptr``), or HIP IPC. The library performs
- *  no rendezvous, allocation or mapping of its own, and the same entry point serves ranks that
- *  are threads of one process and ranks that are separate processes.
- *
- *  Each rank owns one region of ``hipblasLtDeviceCommFlagBytes(nChannels)`` bytes, holding
- *  \p nChannels independent channels. A region must
- *
- *  - be resident on its owner's device, and allocated fine-grained or uncached
- *    (``hipDeviceMallocFinegrained``, ``hipDeviceMallocUncached``, or a VMM allocation of type
- *    ``hipMemAllocationTypeUncached``): peers write it (copy engines or kernel stores) while
- *    the owner's kernel polls it;
- *  - be aligned to ``HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT`` bytes;
- *  - be zero-filled, and every write to it complete, before the first collective that uses it;
- *  - not be written by the caller while a collective that uses it is in flight on any rank.
- *    The kernel sets each flag back to zero when a collective completes, so another handle
- *    can register the same region later. If a collective does not complete, stop all ranks
- *    and zero-fill the region again before a handle registers it; and
- *  - outlive every handle that registered it, and every collective launched on those handles.
- *
- *  Every rank must register with the same \p world and \p nChannels, and \p peerFlags must
- *  name the same regions on every rank, each as addressed from that rank's process. The
- *  library checks only that this rank's own entry is device memory on the handle's device; it
- *  cannot verify the rest. A mismatch does not return an error: a peer can write past the end
- *  of a smaller region and corrupt memory on the GPU that owns it.
- *
- *  Registration may be made at most once per handle, which makes \p world immutable: \p world
- *  participates in solution selection, so changing communicators means destroying the handle.
- *  Registration is optional but is not a fallback - a collective stage on a handle with no
- *  communicator fails at ``hipblasLtMatmul`` rather than degrading to an unfused GEMM.
- *
- *  @param[in]
- *  handle      hipBLASLt library context. Must not already carry a communicator.
- *  @param[in]
- *  rank        this rank's index; must be less than \p world.
- *  @param[in]
- *  world       number of ranks in the group; ``1`` to ``HIPBLASLT_DEVICE_COMM_MAX_WORLD``.
- *  @param[in]
- *  nChannels   number of independent channels in each region, one per concurrent operation.
- *              Must be at least ``1``. See ``HIPBLASLT_FUSION_COMM_CHANNEL``.
- *  @param[in]
- *  peerFlags   host array of \p world pointers in rank order; entry ``j`` is the address, from
- *              this rank's device, of rank ``j``'s flag region, and entry \p rank is this rank's
- *              own. Peer entries must already be accessible from this rank's device, through
- *              peer access, an IPC mapping, or a VMM access descriptor. The library copies the
- *              entries, so the array need not outlive the call.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS         the communicator is registered on this handle.
- *  \retval HIPBLAS_STATUS_NOT_INITIALIZED \p handle is null / uninitialized.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE   \p rank is not less than \p world, \p world is outside
- *                                         its range, \p nChannels is zero, \p peerFlags or one of
- *                                         its entries is NULL or misaligned, or this handle
- *                                         already carries a communicator.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtSetDeviceComm(hipblasLtHandle_t handle,
-                                       uint32_t          rank,
-                                       uint32_t          world,
-                                       uint32_t          nChannels,
-                                       void* const*      peerFlags);
-#endif
-
 /*! \ingroup library_module
  *  \brief Create a matrix layout descriptor.
  *
@@ -1085,6 +896,9 @@ hipblasStatus_t hipblasLtSetDeviceComm(hipblasLtHandle_t handle,
  * number of elements to jump to reach the next column. Therefore, ld >= m (number of
  * rows).
  *
+ *  This function accepts any \p rows, \p cols, and \p ld, but a matmul refuses values of
+ *  2^32 or more; see \ref hipblasLtMatrixLayoutAttribute_t.
+ *
  *  \retval HIPBLAS_STATUS_SUCCESS If the descriptor was created successfully.
  *  \retval HIPBLAS_STATUS_ALLOC_FAILED If the memory could not be allocated.
  */
@@ -1100,6 +914,14 @@ hipblasStatus_t hipblasLtMatrixLayoutCreate(
  *  ``groupCount`` groups has its own shape, read on the device when ``hipblasLtMatmul`` runs.
  *  In grouped mode, the matrix arguments of ``hipblasLtMatmul`` are device arrays of
  *  ``groupCount`` pointers.
+ *
+ *  The kernels receive each group's M, N, K, and leading dimensions as 32-bit unsigned
+ *  integers, so every value must be less than 2^32. The library does not check the values
+ *  it reads from the device arrays or the leading dimension, and a larger value is undefined
+ *  behavior. Arrays of the default
+ *  ``HIPBLASLT_INTEGER_WIDTH_32`` cannot hold such a value; the limit matters for
+ *  ``HIPBLASLT_INTEGER_WIDTH_64`` arrays and for the ``HIPBLASLT_MATRIX_LAYOUT_ROWS``,
+ *  ``_COLS``, and ``_LD`` values used when an array is NULL.
  *
  *  @param[out]
  *  matLayout Pointer to the grouped layout descriptor.
@@ -1313,123 +1135,6 @@ hipblasStatus_t hipblasLtMatmulDescGetAttribute(hipblasLtMatmulDesc_t           
                                                 size_t                          sizeInBytes,
                                                 size_t*                         sizeWritten);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-/*! \ingroup library_module
- *  \brief Create a fusion descriptor.
- *
- *  \details
- *  Creates an empty fusion descriptor. Select a stage with ``hipblasLtFusionAddEpilogue`` or
- *  ``hipblasLtFusionAddPrologue``, configure it with ``hipblasLtFusionSetAttribute``, and attach
- *  it to a matmul descriptor through ``HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE`` or
- *  ``HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE`` respectively.
- *
- *  @param[out]
- *  desc  receives the created descriptor.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS       the descriptor was created.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null.
- *  \retval HIPBLAS_STATUS_ALLOC_FAILED  the descriptor could not be allocated.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtFusionCreate(hipblasLtFusionDescriptor_t* desc);
-
-/*! \ingroup library_module
- *  \brief Select a fused epilogue stage on a descriptor.
- *
- *  \details
- *  Appends \p epilogue to the descriptor's stages. Every stage belongs to a family, derived from
- *  \p epilogue rather than declared by the caller, and each family defines which of its stages
- *  may be combined and in what order. A stage that does not compose with those already present
- *  is rejected here rather than at launch. See \ref hipblasLtFuseableEpilogue_t for the
- *  per-family rules.
- *
- *  @param[in]
- *  desc      the descriptor to add to.
- *  @param[in]
- *  epilogue  the stage to select.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS       the stage was added.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p epilogue is unrecognized, \p epilogue
- *                                       is already present, it does not compose with the
- *                                       stages already on the descriptor, or the descriptor
- *                                       holds prologue stages.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtFusionAddEpilogue(hipblasLtFusionDescriptor_t desc,
-                                           hipblasLtFuseableEpilogue_t epilogue);
-
-/*! \ingroup library_module
- *  \brief Select a fused prologue stage on a descriptor.
- *
- *  \details
- *  Appends \p prologue to the descriptor's stages, as ``hipblasLtFusionAddEpilogue`` does for an
- *  epilogue stage. A descriptor carrying prologue stages is attached through
- *  ``HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE``. See \ref hipblasLtFuseablePrologue_t for the
- *  per-family rules.
- *
- *  @param[in]
- *  desc      the descriptor to add to.
- *  @param[in]
- *  prologue  the stage to select.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS       the stage was added.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc is null, \p prologue is unrecognized, \p prologue
- *                                       is already present, it does not compose with the stages
- *                                       already on the descriptor, or the descriptor holds
- *                                       epilogue stages.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtFusionAddPrologue(hipblasLtFusionDescriptor_t desc,
-                                           hipblasLtFuseablePrologue_t prologue);
-
-/*! \ingroup library_module
- *  \brief Set a parameter of a fused stage.
- *
- *  \details
- *  Stage parameters travel with the stage that consumes them, so they are set here rather than on
- *  the matmul descriptor. Which attributes apply, and which of them are required, follows from
- *  the stages added to \p desc; see \ref hipblasLtFusionAttribute_t. An array-valued
- *  attribute takes the address of a host array together with the size of all of its elements,
- *  and the library copies the entries, so the caller's array need not outlive the call.
- *
- *  @param[in]
- *  desc         the descriptor to configure.
- *  @param[in]
- *  attr         which parameter to set.
- *  @param[in]
- *  buf          the value to set. Must not be null.
- *  @param[in]
- *  sizeInBytes  size of \p buf. Must be at least the attribute's element size, and for an
- *               array-valued attribute an exact multiple of it.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS       the value was stored.
- *  \retval HIPBLAS_STATUS_INVALID_VALUE \p desc or \p buf is null, \p attr is unrecognized,
- *                                       \p sizeInBytes does not match the attribute, or the
- *                                       value is outside the attribute's accepted range.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtFusionSetAttribute(hipblasLtFusionDescriptor_t desc,
-                                            hipblasLtFusionAttribute_t  attr,
-                                            const void*                 buf,
-                                            size_t                      sizeInBytes);
-
-/*! \ingroup library_module
- *  \brief Destroy a fusion descriptor.
- *
- *  \details
- *  Releases the descriptor. Any matmul descriptor still referencing it must not be used
- *  afterwards. Destroying the descriptor does not touch the memory its attributes named, which
- *  stays the caller's to free.
- *
- *  @param[in]
- *  desc  the descriptor to destroy. Passing NULL is not an error.
- *
- *  \retval HIPBLAS_STATUS_SUCCESS the descriptor was destroyed.
- */
-HIPBLASLT_EXPORT
-hipblasStatus_t hipblasLtFusionDestroy(hipblasLtFusionDescriptor_t desc);
-#endif
-
 /*! \ingroup library_module
  *  \brief Create a preference descriptor.
  *
@@ -1540,7 +1245,10 @@ hipblasStatus_t hipblasLtMatmulPreferenceGetAttribute(hipblasLtMatmulPreference_
  * operation hipblasLtMatmul() with the given input matrices A, B, and
  * C, and the output matrix D. The output is placed in ``heuristicResultsArray``
  * in order of increasing estimated compute time. Note that the wall duration
- * increases if the ``requestedAlgoCount`` increases.
+ * increases if the ``requestedAlgoCount`` increases. For a problem (other than a grouped
+ * one) with a size or leading dimension, or, for a batch count above 1, a batch stride, of
+ * 2^32 elements or more, it returns ``HIPBLAS_STATUS_SUCCESS`` with \p returnAlgoCount set
+ * to 0; see \ref hipblasLtMatrixLayoutAttribute_t.
  *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the
@@ -1644,6 +1352,9 @@ hipblasStatus_t
  * HIPBLAS_STATUS_INVALID_VALUE     If the parameters are unexpectedly NULL, in
  * conflict, or in an impossible configuration. For example, when
  * workspaceSizeInBytes is less than the workspace required by the configured algorithm.
+ *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension, or, for a batch
+ * count above 1, a batch stride, of a non-grouped problem is 2^32 elements or more (see
+ * \ref hipblasLtMatrixLayoutAttribute_t), or if another internal step fails.
  *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
  * initialized.
  */
