@@ -18,9 +18,9 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 
 ## rocjitsu quick category
 
-`test_categories.yaml` owns the `rocjitsu-quick` selection. It shares the FFM
-positive-pattern baseline, adds the current hardware quick tier, and declares
-static exclusions and representative cases. It does not change hardware tiers.
+`test_categories.yaml` owns the `rocjitsu-quick` selection. It starts from the
+current hardware quick tier, which includes the FFM positive patterns, and
+declares its own exclusions and representative cases. It does not change hardware tiers.
 
 The category excludes expensive fusion/forward/loss/FindDb/BN parameter stress
 while retaining smaller cases and applicable directions, datatypes and layouts.
@@ -51,10 +51,12 @@ come from the build under test.
 The component is omitted when `compiler-runtime`, `math-libs`, `ml-libs` or
 `emulation` is excluded from the build. Reused stages still provide artifacts.
 
-The companion runs `--smoke`, which requires the CPU inliner and three CK FP16
-grouped-convolution directions to pass on gfx1250. Select it directly with
-`test:miopen-rocjitsu` after rollout. Without `--smoke`, the installed runner runs
-the broader category on demand. The `miopen-dbsync` job is separate.
+The companion's quick-tier component runs `--smoke`: the CPU inliner and three
+CK FP16 grouped-convolution directions must pass on gfx1250. Once the build
+includes the installed runner, select it with `test:miopen-rocjitsu` instead of
+`test:miopen`. There is no separate standard or higher-tier numerical CI job;
+the broader category remains available on demand without `--smoke`.
+`miopen-dbsync` is separate and does not run on quick.
 
 ### Adding and testing an architecture
 
@@ -106,8 +108,8 @@ worker and a five-minute job limit. Writable DBs and caches
 are isolated outside the artifact prefix. `addkernels` ships beside `miopen_gtest`
 for CPU inliner checks.
 
-Reports live under `rocjitsu-work/ARCH/reports/`: `selection.json`,
-`gtest-filter.txt`, per-phase logs/XML, and `miopen_gtest_rocjitsu-quick.xml`.
+Reports live under `rocjitsu-work/ARCH/reports/` (`reports-smoke/` for smoke):
+`selection.json`, `gtest-filter.txt`, per-phase logs/XML, and the merged verdict.
 The runner passes phase filters through native GoogleTest flag files to avoid Linux
 argument-size limits. Reports remain local with console/step summaries; richer
 generic S3 report publishing is separate infrastructure work, not a new GitHub

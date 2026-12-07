@@ -249,6 +249,28 @@ class RuntimeContractTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 1)
                     self.assertFalse(report.exists())
                     self.assertTrue(unrelated.exists())
+        # A smoke request with a missing/null list must not run the broad suite.
+        for smoke_policy in ({}, {"smoke_cases": None}):
+            with self.subTest(smoke_policy=smoke_policy):
+                installed_policy = {**self.policy, **smoke_policy}
+                if not smoke_policy:
+                    del installed_policy["smoke_cases"]
+                policy.write_text(json.dumps(installed_policy))
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(runner / "run_rocjitsu.py"),
+                        "--arch",
+                        "gfx1250",
+                        "--smoke",
+                    ],
+                    cwd=self.directory,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("missing smoke_cases", result.stderr)
 
     def test_wrong_or_missing_exported_category_cannot_fall_back(self):
         path = self.directory / "policy.json"

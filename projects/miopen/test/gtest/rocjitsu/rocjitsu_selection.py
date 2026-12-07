@@ -241,13 +241,6 @@ def export_policy(source_yaml, destination_json):
 
     with open(source_yaml, encoding="utf-8") as source:
         category = dict(yaml.safe_load(source)["test_categories"]["rocjitsu-quick"])
-    for key in ("test_patterns", "exclude", "exclude_windows", "exclude_linux"):
-        if key in category:
-            category[key] = [
-                item
-                for entry in category[key] or []
-                for item in (entry if isinstance(entry, list) else [entry])
-            ]
     category["category"] = "rocjitsu-quick"
     validate_targets(category.get("targets"))
     # Missing adaptive policy is a configuration error, not a runtime fallback.

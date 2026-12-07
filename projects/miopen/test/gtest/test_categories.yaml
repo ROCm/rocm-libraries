@@ -199,7 +199,7 @@ test_categories:
 
   ffm-quick:
     description: "FFM Quick Tests - Quick tests for NPI PRs"
-    test_patterns: &ffm_positive_patterns
+    test_patterns:
         # --- Batch normalization (fwd train / infer / bwd, 2D + 3D, per-act + spatial) ---
       - "Quick/GPU_BnPeract_FP32*"
       - "Quick/GPU_BnPeract_FP16*"
@@ -359,7 +359,6 @@ test_categories:
       - "Quick/GPU_UnitTestConvSolverImplicitGemmGroupBwdXdlops_FP16.ConvHipImplicitGemmGroupBwdXdlops/0"
       - "Quick/GPU_UnitTestConvSolverImplicitGemmGroupWrwXdlops_FP16.ConvHipImplicitGemmGroupWrwXdlops/0"
     test_patterns:
-      - *ffm_positive_patterns
       - "Quick*/*"
     exclude:
       - "*/GPU_MIOpenDriver*"

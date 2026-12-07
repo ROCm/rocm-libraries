@@ -473,6 +473,8 @@ def main():
             Path("rocjitsu-work") / startup_arch / reports_dir / f"{REPORT_NAME}.xml"
         ).unlink(missing_ok=True)
     policy = load_policy(Path(__file__).with_name("rocjitsu_policy.json"))
+    if args.smoke and policy.get("smoke_cases") is None:
+        raise ValueError("Installed rocjitsu policy is missing smoke_cases")
     try:
         args.arch = resolve_arch(
             args.arch,
