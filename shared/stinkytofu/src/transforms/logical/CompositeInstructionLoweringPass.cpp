@@ -91,7 +91,28 @@ class CompositeInstructionLoweringPassImpl : public Pass {
                     std::vector<LogicalInstruction*> expanded =
                         expandInstruction(logicalInst, arch);
 
-                    if (!expanded.empty() && expanded[0] != logicalInst) {
+                    if (expanded.empty()) {
+                        // Third expansion state: the composite lowered to *zero*
+                        // instructions (an arch-specific hazard pseudo whose wait-state
+                        // collapses to nothing on this arch, e.g. SNopTransOpWait on a
+                        // HasSchedMode arch). Delete the composite outright.
+                        //
+                        // There is no expansion to hand a group endpoint to, so retarget
+                        // it onto a surviving neighbour -- forward for a `first`, backward
+                        // for a `last` -- exactly like the normal BasicBlock::eraseIR erase
+                        // path (removeIR/safeErase below bypass that observer).
+                        if (Function* parent = bb.getParent(); parent && parent->eraseObserver())
+                            parent->eraseObserver()(logicalInst, logicalInst->getNext(),
+                                                    logicalInst->getPrev());
+
+                        auto toRemove = it;
+                        ++it;  // Move to next before removing
+                        bb.removeIR(&(*toRemove));
+
+                        logicalInst->safeErase();
+                        continue;
+                    }
+                    if (expanded[0] != logicalInst) {
                         // Insert expanded instructions before the composite
                         for (auto* expandedInst : expanded) {
                             bb.insertIR(it, static_cast<IRBase*>(expandedInst));
@@ -291,6 +312,26 @@ class CompositeInstructionLoweringPassImpl : public Pass {
         // dual-wired.
         // ================================================================
         else if (irInst->getOpcode() == logical::SNopCrosslaneWait) {
+            // Intentionally emit nothing: empty result -> composite deleted.
+        }
+        // ================================================================
+        // SNopTransOpWait: the transcendental-op wait s_nop (composite).
+        // Logicalir-side extension point mirroring the rocisa composite
+        // rocisa::SNopTransOpWait::setupInstructions().
+        //
+        // The logical path only ever runs on gfx1250 (HasSchedMode: the
+        // delay-alu TRANS32_DEP scoreboard covers the transcendental ->
+        // consumer hazard), so the wait collapses to *zero* instructions.
+        // Returning an empty expansion drives the empty=delete path above,
+        // which removes the composite. gfx9 (gfx942/gfx950) keeps the
+        // "s_nop 0 // 1 wait states" but has no StinkyTofu and is not
+        // expected to run the logical path, so no arch check is done -- the
+        // rocisa composite's setupInstructions() owns the gfx9 wait-state.
+        // This is the deliberate "empty expansion = delete" seam: if a
+        // future TransOpWait arch ever runs the logical path without
+        // HasSchedMode, push the SNop here to mirror the rocisa composite.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::SNopTransOpWait) {
             // Intentionally emit nothing: empty result -> composite deleted.
         } else {
             // Unknown composite - keep as-is
