@@ -439,9 +439,9 @@ namespace
         hipDataType abType = HIP_R_32F;
         // HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET; 0 leaves the attribute unset.
         int32_t smCountTarget = 0;
-        // When true, request HIPBLASLT_EPILOGUE_BIAS with a constant f32 bias
-        // vector of length m. Needed to select the gfx942 GridBased Bias exact
-        // size that reaches the newly admitted Stream-K split (report 09).
+        // When true, request HIPBLASLT_EPILOGUE_BIAS with a constant bias vector
+        // of length m and type biasType. Needed to select the gfx942 GridBased
+        // Bias exact size that reaches the newly admitted Stream-K split (report 09).
         bool useBias = false;
         // HIPBLAS_OP_T stores A as k x m (lda = k), the layout the gfx950
         // skinny custom kernels take.
@@ -1433,6 +1433,36 @@ namespace
             }
         }
 
+        // For a case written to test one kernel: on a 256-CU gfx950, the part the
+        // skinny logic rows were measured on, the default pick with the mode on
+        // must be that kernel, so a logic change that routes the shape elsewhere
+        // fails instead of leaving the kernel untested. Other devices and CU
+        // counts are not checked.
+        void expectGfx950Pick(const Problem& problem, const char* kernelPrefix)
+        {
+            if(gpuArchName().rfind("gfx950", 0) != 0)
+                return;
+            ASSERT_NE(currentCUCount(), 0)
+                << "TensileLite cannot describe this gfx950, so the test cannot tell whether "
+                   "the skinny-kernel logic applies";
+            if(currentCUCount() != 256)
+                return;
+
+            RowUniformityHarness harness(problem);
+            prepare(harness, /*requireOrderSensitiveFill=*/false);
+            if(IsSkipped() || HasFailure())
+                return;
+
+            hipblasLtMatmulHeuristicResult_t pick{};
+            ASSERT_TRUE(harness.defaultPick(/*uniformMode=*/true, pick))
+                << "No heuristic pick for this problem";
+            const std::string name = harness.solutionName(pick);
+            RecordProperty("gfx950_pick", name);
+            ASSERT_EQ(name.rfind(kernelPrefix, 0), 0u)
+                << "The default pick is " << name << ", not " << kernelPrefix
+                << ", so this case no longer tests that kernel";
+        }
+
         // Whether the launch of candidate split its tiles; adds a failure saying
         // how it did not.
         bool launchSplit(const hipblasLtMatmulHeuristicResult_t&    candidate,
@@ -1628,6 +1658,7 @@ namespace
         Problem problem{12290, 4, 10248, HIP_R_16BF, 0, true, HIPBLAS_OP_T, HIP_R_16BF};
         problem.biasType = HIP_R_16BF;
         problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitK_vllm_bf16_tn_n4_y3u2"));
         checkDefaultPicksUniform(problem);
     }
 
@@ -1637,6 +1668,7 @@ namespace
         Problem problem{4097, 5, 16400, HIP_R_16F, 0, true, HIPBLAS_OP_T, HIP_R_16F};
         problem.biasType = HIP_R_16F;
         problem.alpha    = 0.7f;
+        ASSERT_NO_FATAL_FAILURE(expectGfx950Pick(problem, "wvSplitK_vllm_f16_tn_n5_y3u2"));
         checkDefaultPicksUniform(problem);
     }
 

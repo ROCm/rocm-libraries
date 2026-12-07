@@ -146,7 +146,9 @@ Tests:
 # scale-alpha vector must fall through to other kernels. The bias tests add
 # shapes that reach every kernel with a bias epilogue, for each type, and the
 # chunked staging past the LDS stage with a bias (3 x 28672, and 5 x 16400 with
-# the last YTILE = 3 row tile partial for FP16).
+# the last YTILE = 3 row tile partial for FP16). Alpha 2 checks that the bias is
+# added after alpha and unscaled; unit_check compares bitwise with the CPU
+# reference, so alpha has to keep alpha * dot exact.
 - name: matmul_skinny_bf16_tn_bias
   category: pre_checkin
   function:
@@ -168,7 +170,7 @@ Tests:
     - { M: 1031, N: 5, K: 8200, lda: 8200, ldb: 8200, ldc: 1031, ldd: 1031 }
     - { M: 2048, N: 3, K: 28672, lda: 28672, ldb: 28680, ldc: 2048, ldd: 2048 }
     - { M: 4097, N: 5, K: 16400, lda: 16400, ldb: 16400, ldc: 4097, ldd: 4097 }
-  alpha: 1
+  alpha: [1, 2]
   beta: [0, 2]
   batch_mode: [0, 1]
   batch_count: 1
@@ -199,7 +201,7 @@ Tests:
   transA: T
   transB: N
   matrix_size: *skinny_tn_bias_sizes
-  alpha: 1
+  alpha: [1, 2]
   beta: [0, 2]
   batch_mode: [0, 1]
   batch_count: 1
