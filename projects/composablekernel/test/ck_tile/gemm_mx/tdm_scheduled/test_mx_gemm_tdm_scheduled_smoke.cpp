@@ -33,7 +33,7 @@ TEST(MxGemmTdmScheduledSmoke, EightBit)
         256, 256, 1024);
 }
 
-// FP6 without a cluster, bf16 out, 2x2 tiles and a partial last tile of every K step: the SM
+// FP6 without a cluster, bf16 out, 2x2 tiles and a partial last tile of every K step: the small
 // tuning (PrefetchLdsRead, GL2 distance 2, its prefetch of the partial tile clamped at the row's
 // end) and the MAB tuning (no PrefetchLdsRead, no GL2 prefetch).
 TEST(MxGemmTdmScheduledSmoke, Fp6PrefetchLdsRead)

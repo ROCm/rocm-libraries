@@ -78,9 +78,9 @@ void check_layout(index_t M, index_t N, index_t K, const index_t (&want)[12])
 }
 
 // The LDS layouts of the tuned FP4 instances, FP8 variants of 256x16 and 128x128 tiles, a BF8
-// variant of 256x16, the FP6 SM and MAB instances, and three-buffer layouts (FP6 SM, FP6 128x16,
-// FP4 256x128), each valid for its problem. An operand is two components (one per wave pair) of
-// tile / 2 rows of GetKBytes(tile_k) bytes, padded 16 B per pad block; a scale region is
+// variant of 256x16, the FP6 small and MAB instances, and three-buffer layouts (FP6 small, FP6
+// 128x16, FP4 256x128), each valid for its problem. An operand is two components (one per wave
+// pair) of tile / 2 rows of GetKBytes(tile_k) bytes, padded 16 B per pad block; a scale region is
 // 2 x rows x K steps x 4 B. The scale regions, and B's two components when not interleaved, are
 // rounded up to the region alignment (512 B for FP4 and FP6, 256 B for 8-bit). Buffer i starts i
 // buffer strides in; the stride is the power of two above the buffer when the last buffer still
@@ -143,24 +143,25 @@ TEST(MxGemmTdmScheduledHost, LdsLayoutOfTheTunedInstances)
             2048, 2048, 65536, {0, 65536, 16640, 65536, 98816, 99840, 131072, 231936, 0, 0, 0, 0});
     }
     {
-        // FP6 SM: rows of 384 B. A's lanes read rows 2 apart and B's 4: 16 B after every 768 B
+        // FP6 small: rows of 384 B. A's lanes read rows 2 apart and B's 4: 16 B after every 768 B
         // (2 rows) and 1536 B (4 rows), both in iterate mode, so A takes 16 x 784 B (12544) and B
         // 16 x 1552 B (24832). Not interleaved: B twice (49664), the B scales (2048 B) and the
         // A scales (1024 B), A at 52736. Buffer 77824, stride 131072: LDS 131072 + 77824.
         SCOPED_TRACE("fp6 64x128x512");
-        using Sm = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
-        check_layout<ProblemOf<pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16>, Sm>(
+        using Small = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
+        check_layout<ProblemOf<pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16>, Small>(
             256,
             2048,
             2048,
             {0, 24832, 52736, 12544, 49664, 51712, 131072, 208896, 2, 784, 4, 1552});
     }
     {
-        // FP6 SM with 3 buffers: the same buffer, whose 77824 B are its stride (two 128 KiB
+        // FP6 small with 3 buffers: the same buffer, whose 77824 B are its stride (two 128 KiB
         // strides and the buffer exceed the LDS): LDS 2 x 77824 + 77824.
         SCOPED_TRACE("fp6 64x128x512, 3 buffers");
-        using Sm3 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
-        check_layout<ProblemOf<pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16>, Sm3>(
+        using Small3 =
+            ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
+        check_layout<ProblemOf<pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16>, Small3>(
             256,
             2048,
             2048,
@@ -338,26 +339,27 @@ TEST(MxGemmTdmScheduledHost, PolicyDerivesTheScheduleFromProblemAndParameters)
               "mx_gemm_tdm_scheduled_mxfp4_t128x16x512_c1x4_fp16_wg4x1_pf0_lp0_hplrnone_mma16");
     EXPECT_EQ(Pf0Lp0::GetTuningName<Problem128x16x512>(), "_c1x4_pf0_lp0_hplrnone");
 
-    // FP6 SM: 2 scale reads and 3 reads for each of 2 A and 4 B fragments.
-    using Fp6Sm  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
-    using SmTune = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
-    EXPECT_EQ(SmTune::Validate<Fp6Sm>(), nullptr);
-    EXPECT_EQ(SmTune::GetReadsPerStep<Fp6Sm>(), 20);
-    EXPECT_EQ((PipelineOf<Fp6Sm, SmTune>::GetKernelName()),
+    // FP6 small: 2 scale reads and 3 reads for each of 2 A and 4 B fragments.
+    using Fp6Small  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
+    using SmallTune = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
+    EXPECT_EQ(SmallTune::Validate<Fp6Small>(), nullptr);
+    EXPECT_EQ(SmallTune::GetReadsPerStep<Fp6Small>(), 20);
+    EXPECT_EQ((PipelineOf<Fp6Small, SmallTune>::GetKernelName()),
               "mx_gemm_tdm_scheduled_mxfp6_t64x128x512_c4x4_bf16_pf2_hplrnone_lsi0_mma16");
     // With 3 LDS buffers: lb3 in the name, three buffers of 77824 B.
-    using SmTune3 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
-    EXPECT_EQ(SmTune3::Validate<Fp6Sm>(), nullptr);
-    static_assert(SmTune3::GetSmemSize<Fp6Sm>() == 233472);
-    EXPECT_EQ((PipelineOf<Fp6Sm, SmTune3>::GetKernelName()),
+    using SmallTune3 =
+        ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
+    EXPECT_EQ(SmallTune3::Validate<Fp6Small>(), nullptr);
+    static_assert(SmallTune3::GetSmemSize<Fp6Small>() == 233472);
+    EXPECT_EQ((PipelineOf<Fp6Small, SmallTune3>::GetKernelName()),
               "mx_gemm_tdm_scheduled_mxfp6_t64x128x512_c4x4_bf16_pf2_hplrnone_lsi0_lb3_mma16");
-    // With GroupLdsReads: rg in the name; the reads per K step and the LDS size are SmTune3's.
-    using SmTune3Rg =
+    // With GroupLdsReads: rg in the name; the reads per K step and the LDS size are SmallTune3's.
+    using SmallTune3Rg =
         ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>;
-    EXPECT_EQ(SmTune3Rg::Validate<Fp6Sm>(), nullptr);
-    EXPECT_EQ(SmTune3Rg::GetReadsPerStep<Fp6Sm>(), 20);
-    EXPECT_EQ(SmTune3Rg::GetSmemSize<Fp6Sm>(), SmTune3::GetSmemSize<Fp6Sm>());
-    EXPECT_EQ((PipelineOf<Fp6Sm, SmTune3Rg>::GetKernelName()),
+    EXPECT_EQ(SmallTune3Rg::Validate<Fp6Small>(), nullptr);
+    EXPECT_EQ(SmallTune3Rg::GetReadsPerStep<Fp6Small>(), 20);
+    EXPECT_EQ(SmallTune3Rg::GetSmemSize<Fp6Small>(), SmallTune3::GetSmemSize<Fp6Small>());
+    EXPECT_EQ((PipelineOf<Fp6Small, SmallTune3Rg>::GetKernelName()),
               "mx_gemm_tdm_scheduled_mxfp6_t64x128x512_c4x4_bf16_pf2_hplrnone_lsi0_lb3_rg_mma16");
 
     // FP6 MAB: 2 scale reads and 3 reads for each of 4 A fragments and 1 B fragment.
@@ -420,55 +422,57 @@ void check_read_groups(index_t rm,
     EXPECT_EQ(std::min(reads, Policy::kDscntMax), Policy::template GetReadsPerStep<P>());
 }
 
-// GroupLdsReads at the FP6 SM tile (2 x 4 repeats; chunks of 2 WMMAs; groups of 2 scale reads plus
-// A0 and B0, A1 and B1, B2, B3), FP6 128x64x128 (4 x 2: groups 2 and 3 read A alone), the FP6 MED
-// tile (4 x 4), FP8 256x16x256 4x1 (4 x 1, FP8's 4 reads per fragment), two groups (2 x 2, both
-// after chunk 0), one group (1 x 1) and 16 groups (FP8 256x256x128 4x1 with 2 LDS buffers, 4 x 16:
-// 85 reads, above the clamp; FP6 read-ahead takes repeats of at most 8); and the L order of the SM
-// and 128x64 tiles and of the MED tile's last part.
+// GroupLdsReads at the FP6 small tile (2 x 4 repeats; chunks of 2 WMMAs; groups of 2 scale reads
+// plus A0 and B0, A1 and B1, B2, B3), FP6 128x64x128 (4 x 2: groups 2 and 3 read A alone), the FP6
+// medium tile (4 x 4), FP8 256x16x256 4x1 (4 x 1, FP8's 4 reads per fragment), two groups (2 x 2,
+// both after chunk 0), one group (1 x 1) and 16 groups (FP8 256x256x128 4x1 with 2 LDS buffers, 4 x
+// 16: 85 reads, above the clamp; FP6 read-ahead takes repeats of at most 8); and the L order of the
+// small and 128x64 tiles and of the medium tile's last part.
 TEST(MxGemmTdmScheduledHost, GroupedReadsOrderChunksAndGroups)
 {
     using Rg = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>;
-    using Fp6Sm   = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
-    using Fp6Tall = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 64, 128, 2, 2, 16, 1, 1>;
-    using Fp6Med  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 128, 512, 2, 2, 16, 2, 4>;
+    using Fp6Small = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>;
+    using Fp6Tall  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 64, 128, 2, 2, 16, 1, 1>;
+    using Fp6Medium =
+        ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 128, 128, 512, 2, 2, 16, 2, 4>;
     using Fp8Tall = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 16, 256, 4, 1, 16, 1, 1>;
     using Fp6Pair = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 64, 512, 2, 2, 16, 1, 1>;
-    using Fp6Small = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 32, 32, 512, 2, 2, 16, 1, 1>;
-    using Fp8Wide  = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 256, 128, 4, 1, 16, 1, 1>;
+    using Fp6One  = ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 32, 32, 512, 2, 2, 16, 1, 1>;
+    using Fp8Wide = ProblemOf<ck_tile::fp8_t, ck_tile::fp8_t, 256, 256, 128, 4, 1, 16, 1, 1>;
     // 128 B FP8 rows divide a GL2 line, so 2 LDS buffers.
     using Rg2 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 2, true>;
-    check_read_groups<Fp6Sm, Rg>(2, 4, {0, 1, 2, 2}, {8, 6, 3, 3});
+    check_read_groups<Fp6Small, Rg>(2, 4, {0, 1, 2, 2}, {8, 6, 3, 3});
     check_read_groups<Fp6Tall, Rg>(4, 2, {0, 1, 2, 2}, {8, 6, 3, 3});
-    check_read_groups<Fp6Med, Rg>(4, 4, {0, 1, 2, 2}, {8, 6, 6, 6});
+    check_read_groups<Fp6Medium, Rg>(4, 4, {0, 1, 2, 2}, {8, 6, 6, 6});
     check_read_groups<Fp8Tall, Rg>(4, 1, {0, 1, 2, 2}, {10, 4, 4, 4});
     check_read_groups<Fp6Pair, Rg>(2, 2, {0, 0}, {8, 6});
-    check_read_groups<Fp6Small, Rg>(1, 1, {0}, {8});
+    check_read_groups<Fp6One, Rg>(1, 1, {0}, {8});
     check_read_groups<Fp8Wide, Rg2>(4,
                                     16,
                                     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 14},
                                     {13, 8, 8, 8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4});
-    // Part 2 of the SM tile is B2 with A rows 0 and 1; of 128x64, A row 2 with B0 and B1.
-    const index_t want_sm[8][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}};
+    // Part 2 of the small tile is B2 with A rows 0 and 1; of 128x64, A row 2 with B0 and B1.
+    const index_t want_small[8][2] = {
+        {0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, 2}, {1, 2}, {0, 3}, {1, 3}};
     const index_t want_tall[8][2] = {
         {0, 0}, {1, 0}, {1, 1}, {0, 1}, {2, 0}, {2, 1}, {3, 0}, {3, 1}};
     for(index_t i = 0; i < 8; ++i)
     {
-        const auto sm   = Rg::GetLOrderWmma<Fp6Sm>(i);
-        const auto tall = Rg::GetLOrderWmma<Fp6Tall>(i);
-        EXPECT_EQ(sm.m, want_sm[i][0]) << i;
-        EXPECT_EQ(sm.n, want_sm[i][1]) << i;
+        const auto small_tile = Rg::GetLOrderWmma<Fp6Small>(i);
+        const auto tall       = Rg::GetLOrderWmma<Fp6Tall>(i);
+        EXPECT_EQ(small_tile.m, want_small[i][0]) << i;
+        EXPECT_EQ(small_tile.n, want_small[i][1]) << i;
         EXPECT_EQ(tall.m, want_tall[i][0]) << i;
         EXPECT_EQ(tall.n, want_tall[i][1]) << i;
     }
-    // Part 3 of the MED tile (4 x 4), WMMAs 9 to 15, has no row or fragment left out: A row 3
+    // Part 3 of the medium tile (4 x 4), WMMAs 9 to 15, has no row or fragment left out: A row 3
     // with B fragments 0 to 3, then B fragment 3 with A rows 0 to 2.
-    const index_t want_med[7][2] = {{3, 0}, {3, 1}, {3, 2}, {3, 3}, {0, 3}, {1, 3}, {2, 3}};
+    const index_t want_medium[7][2] = {{3, 0}, {3, 1}, {3, 2}, {3, 3}, {0, 3}, {1, 3}, {2, 3}};
     for(index_t i = 0; i < 7; ++i)
     {
-        const auto med = Rg::GetLOrderWmma<Fp6Med>(9 + i);
-        EXPECT_EQ(med.m, want_med[i][0]) << i;
-        EXPECT_EQ(med.n, want_med[i][1]) << i;
+        const auto medium_tile = Rg::GetLOrderWmma<Fp6Medium>(9 + i);
+        EXPECT_EQ(medium_tile.m, want_medium[i][0]) << i;
+        EXPECT_EQ(medium_tile.n, want_medium[i][1]) << i;
     }
 }
 
@@ -846,9 +850,10 @@ TEST(MxGemmTdmScheduledHost, TailHandlerPicksTheVariantOfTheTileCount)
 TEST(MxGemmTdmScheduledHost, TailHandlerPicksTheVariantOfTheTileCountModuloThree)
 {
     using ck_tile::TailNumber;
-    using Sm3 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
+    using Small3 = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3>;
     using Full =
-        PipelineOf<ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>, Sm3>;
+        PipelineOf<ProblemOf<ck_tile::pk_fp6x16_t, ck_tile::bf16_t, 64, 128, 512, 2, 2, 16>,
+                   Small3>;
     using One   = Full::WithTailNum<TailNumber::One>;
     using Two   = Full::WithTailNum<TailNumber::Two>;
     using Three = Full::WithTailNum<TailNumber::Three>;
@@ -886,21 +891,6 @@ TEST(MxGemmTdmScheduledHost, TailHandlerPicksTheVariantOfTheTileCountModuloThree
     }
 }
 
-/// The code of a GetUnsupportedReason result: "ok" for nullptr, the reason whose message it is,
-/// else the message (a shape path the traits lack).
-const char* reason_code_of(const char* why)
-{
-    if(why == nullptr)
-        return "ok";
-    for(int r = 0; r <= static_cast<int>(MxTdmScheduledReason::LdsCapacity); ++r)
-    {
-        const auto reason = static_cast<MxTdmScheduledReason>(r);
-        if(std::string(why) == ck_tile::mx_tdm_scheduled_reason_message(reason))
-            return ck_tile::mx_tdm_scheduled_reason_code(reason);
-    }
-    return why;
-}
-
 template <typename P, typename Policy>
 void check_instance(const char* name, const char* want)
 {
@@ -911,8 +901,14 @@ void check_instance(const char* name, const char* want)
 template <typename P, typename Policy>
 void check_problem(const char* name, index_t M, index_t N, index_t K, const char* want)
 {
-    EXPECT_STREQ(reason_code_of(PipelineOf<P, Policy>::GetUnsupportedReason(M, N, K)), want)
-        << name;
+    const MxTdmScheduledReason reason = PipelineOf<P, Policy>::GetUnsupportedReasonCode(M, N, K);
+    EXPECT_STREQ(ck_tile::mx_tdm_scheduled_reason_code(reason), want) << name;
+    // GetUnsupportedReason is the message of the same reason, nullptr when the instance runs it.
+    const char* message = PipelineOf<P, Policy>::GetUnsupportedReason(M, N, K);
+    if(reason == MxTdmScheduledReason::Ok)
+        EXPECT_EQ(message, nullptr) << name;
+    else
+        EXPECT_STREQ(message, ck_tile::mx_tdm_scheduled_reason_message(reason)) << name;
 }
 
 // The rows of parity_cases.py, which dispatcher/tests/test_mx_gemm_tdm_scheduled.py checks

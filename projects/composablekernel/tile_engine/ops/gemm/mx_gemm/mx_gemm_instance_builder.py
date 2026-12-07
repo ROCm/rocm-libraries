@@ -167,6 +167,26 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
                 )
         return self._apply_sampling(expanded)
 
+    def populate_problem_check(self, pipeline):
+        """IsSupported(m, n, k) for TDM V1/V2: MxGemmKernel's TDM checks of a problem with 32-value
+        E8M0 scales packed by 4 (they take K tails of row-major A and column-major B), which the
+        dispatcher's bridge calls instead of its own K rules."""
+        if pipeline not in ("comp_tdm", "comp_tdm_v2"):
+            return ""
+        return """
+
+    // Whether the kernel runs an M x N x K problem: MxGemmKernel's TDM checks with 32-value E8M0
+    // scales packed by 4 and the default strides; they take K tails of row-major A and
+    // column-major B.
+    static bool IsSupported(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
+    {
+        constexpr bool a_row = std::is_same_v<ALayout, ck_tile::tensor_layout::gemm::RowMajor>;
+        constexpr bool b_row = std::is_same_v<BLayout, ck_tile::tensor_layout::gemm::RowMajor>;
+        return ck_tile::
+            IsMxTdmShapeSupported<ADataType, BDataType, ALayout, BLayout, TileK, 32, 4, true>(
+                m, n, k, a_row ? k : m, b_row ? n : k);
+    }"""
+
     def _generate_kernel_instance(
         self, tile_config, trait_combo, validate=False, tuning=None
     ):
@@ -279,6 +299,13 @@ struct SelectedKernel {{
         ck_tile::GemmTile2DNMajorPartitioner<typename P::BlockGemmShape>,
         P,
         ck_tile::MxTdmStoreEpilogue<P>>;
+
+    // Whether the kernel runs an M x N x K problem: the pipeline's checks of the problem's shape
+    // and of the instance's traits (every tile count: the TailHandler picks the variant).
+    static bool IsSupported(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
+    {{
+        return Pipeline::GetUnsupportedReasonCode(m, n, k) == ck_tile::MxTdmScheduledReason::Ok;
+    }}
 
     // The pipeline's TailHandler picks the kernel of the loop's tile count on the host.
     static float launch(const MxGemmHostArgs& args, const ck_tile::stream_config& stream)

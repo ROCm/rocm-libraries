@@ -250,8 +250,8 @@ the product of the values those kernels use, so they build some neighbours of th
 
 A problem with a K tail that no kernel of the config takes runs with `--pad-k kernel` (K padded
 with zeros to the smallest K the kernel runs), or with a config that lists its `tail_steps`.
-The comp and mem configs hold example 56's `maf_fp6`, `med_fp6`, `mab_fp6`,
-`mab_fp6_t128_lb3` and `mab_fp6_wide`, and the small config its `sm_fp6` and `sm_fp6_rg` with
+The comp and mem configs hold example 56's `maf_fp6`, `medium_fp6`, `mab_fp6`,
+`mab_fp6_t128_lb3` and `mab_fp6_wide`, and the small config its `small_fp6` and `small_fp6_rg` with
 `edge_m`; with `--c-dtype bf16` they write the example's BF16 E. `--init random` gives them
 example 56's FP6 timing data, random E2M3 codes with the exponent's top bit clear and E8M0
 scales between 2^-3 and 2^3, written straight into the packed rows; `grid` inputs and

@@ -96,27 +96,23 @@ float launch(const ck_tile::stream_config& s, const typename K::KernelArgs& karg
     }
 }
 
-/// A tuning: the cluster (CX N tiles by CY M tiles), then the policy's first six knobs, with the
-/// policy's defaults: GL2 prefetch distance, PrefetchLdsRead, SplitBLdsRead, InterleaveLdsRegions,
-/// LdsBuffers, GroupLdsReads. The seventh, RegisterScales, keeps the policy's default (off).
-template <index_t CX,
-          index_t CY,
-          index_t Gl2        = 4,
-          bool LdsPrefetch   = true,
-          bool SplitB        = true,
-          bool Interleave    = true,
-          index_t LdsBuffers = 2,
-          bool GroupReads    = false>
+/// A tuning: the cluster (CX N tiles by CY M tiles) and the policy, which defaults to read-ahead
+/// with B read in two halves and GL2 prefetch distance 4 (the policy's own defaults).
+template <index_t CX, index_t CY, typename TuningPolicy = ck_tile::MxTdmScheduledSplitBReadPolicy<>>
 struct Tu
 {
     using Cluster = ck_tile::sequence<CY, CX, 1>;
-    using Policy  = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<Gl2,
-                                                                        LdsPrefetch,
-                                                                        SplitB,
-                                                                        Interleave,
-                                                                        LdsBuffers,
-                                                                        GroupReads>;
+    using Policy  = TuningPolicy;
 };
+
+/// Read-ahead with B read whole: GL2 prefetch distance, InterleaveLdsRegions, LdsBuffers,
+/// GroupLdsReads.
+template <index_t Gl2 = 4, bool Interleave = true, index_t LdsBuffers = 2, bool GroupReads = false>
+using ReadAhead = ck_tile::MxTdmScheduledReadAheadPolicy<Gl2, Interleave, LdsBuffers, GroupReads>;
+
+/// Direct reads: GL2 prefetch distance, InterleaveLdsRegions, LdsBuffers.
+template <index_t Gl2 = 4, bool Interleave = true, index_t LdsBuffers = 2>
+using DirectReads = ck_tile::MxTdmScheduledDirectReadsPolicy<Gl2, Interleave, LdsBuffers>;
 
 // Whole M and N tiles, no K tail.
 using Whole = ck_tile::MxTdmScheduledGemmTraits<false, false, false, false, false, 0>;
@@ -668,7 +664,7 @@ int run(const Options& o)
         P::GetBlockLoopTailNum(full_tiles));
 }
 
-/// The named instances: the tuned instances of the maf, medium, mab and sm problems and variants
+/// The named instances: the tuned instances of the maf, medium, mab and small problems and variants
 /// of each knob.
 const std::map<std::string, std::pair<const char*, std::function<int(const Options&)>>>& instances()
 {
@@ -700,7 +696,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<4, 4, 4, true, false>,
+                           Tu<4, 4, ReadAhead<4>>,
                            Whole>>}},
             {"mab",
              {"mxfp4 t128x16x512 wave 4x1, 16x16 atom, c1x4, no PrefetchLdsRead (MAB)",
@@ -713,7 +709,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            4,
                            1,
                            16,
-                           Tu<1, 4, 0, false, false>,
+                           Tu<1, 4, DirectReads<0>>,
                            Whole>>}},
             {"mab256",
              {"mab with a t256x16x512 tile (MAB winner)",
@@ -726,7 +722,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            4,
                            1,
                            16,
-                           Tu<1, 4, 0, false, false>,
+                           Tu<1, 4, DirectReads<0>>,
                            Whole>>}},
             {"any",
              {"mxfp4 t256x256x512 c1x1 for any M, N and tile count (no K tail)",
@@ -737,9 +733,9 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
             {"fp8_bf8_bf16",
              {"fp8 x bf8, bf16 out, t128x128x256 c2x2",
               run<Pipeline<fp8_t, bf8_t, bf16_t, 128, 128, 256, 2, 2, 16, Tu<2, 2>, Whole>>}},
-            {"sm_fp6",
+            {"small_fp6",
              {"mxfp6 t64x128x512 16x16 atom, c4x4, GL2 prefetch 2, 3 LDS buffers, no "
-              "SplitBLdsRead or InterleaveLdsRegions, bf16 out (SM)",
+              "SplitBLdsRead or InterleaveLdsRegions, bf16 out (small problems)",
               run<Pipeline<pk_fp6x16_t,
                            pk_fp6x16_t,
                            bf16_t,
@@ -749,10 +745,10 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<4, 4, 2, true, false, false, 3>,
+                           Tu<4, 4, ReadAhead<2, false, 3>>,
                            Whole>>}},
-            {"sm_fp6_lb2",
-             {"sm_fp6 with 2 LDS buffers",
+            {"small_fp6_lb2",
+             {"small_fp6 with 2 LDS buffers",
               run<Pipeline<pk_fp6x16_t,
                            pk_fp6x16_t,
                            bf16_t,
@@ -762,10 +758,10 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<4, 4, 2, true, false, false>,
+                           Tu<4, 4, ReadAhead<2, false>>,
                            Whole>>}},
-            {"sm_fp6_rg",
-             {"sm_fp6 with GroupLdsReads",
+            {"small_fp6_rg",
+             {"small_fp6 with GroupLdsReads",
               run<Pipeline<pk_fp6x16_t,
                            pk_fp6x16_t,
                            bf16_t,
@@ -775,7 +771,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<4, 4, 2, true, false, false, 3, true>,
+                           Tu<4, 4, ReadAhead<2, false, 3, true>>,
                            Whole>>}},
             {"mab_fp6",
              {"mxfp6 t256x16x512 wave 4x1, 16x16 atom, c1x2, no GL2 prefetch or "
@@ -789,7 +785,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            4,
                            1,
                            16,
-                           Tu<1, 2, 0, false, false>,
+                           Tu<1, 2, DirectReads<0>>,
                            Whole>>}},
             {"mab_fp6_wide",
              {"mab_fp6 for A past 2^31 bytes (WideA)",
@@ -802,7 +798,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            4,
                            1,
                            16,
-                           Tu<1, 2, 0, false, false>,
+                           Tu<1, 2, DirectReads<0>>,
                            WholeWideA>>}},
             {"mab_fp6_t128_lb3",
              {"mab_fp6 with a t128x16x512 tile, 3 LDS buffers, no InterleaveLdsRegions",
@@ -815,7 +811,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            4,
                            1,
                            16,
-                           Tu<1, 2, 0, false, false, false, 3>,
+                           Tu<1, 2, DirectReads<0, false, 3>>,
                            Whole>>}},
             {"maf_fp6",
              {"mxfp6 t128x128x512 16x16 atom, c4x4, no SplitBLdsRead, bf16 out (MAF)",
@@ -828,11 +824,11 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<4, 4, 4, true, false>,
+                           Tu<4, 4, ReadAhead<4>>,
                            Whole>>}},
-            {"med_fp6",
+            {"medium_fp6",
              {"mxfp6 t128x128x512 16x16 atom, c2x4, 3 LDS buffers, no SplitBLdsRead or "
-              "InterleaveLdsRegions, bf16 out (MED)",
+              "InterleaveLdsRegions, bf16 out (medium problems)",
               run<Pipeline<pk_fp6x16_t,
                            pk_fp6x16_t,
                            bf16_t,
@@ -842,10 +838,10 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<2, 4, 4, true, false, false, 3>,
+                           Tu<2, 4, ReadAhead<4, false, 3>>,
                            Whole>>}},
-            {"med_fp6_rg",
-             {"med_fp6 with GroupLdsReads",
+            {"medium_fp6_rg",
+             {"medium_fp6 with GroupLdsReads",
               run<Pipeline<pk_fp6x16_t,
                            pk_fp6x16_t,
                            bf16_t,
@@ -855,7 +851,7 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            2,
                            2,
                            16,
-                           Tu<2, 4, 4, true, false, false, 3, true>,
+                           Tu<2, 4, ReadAhead<4, false, 3, true>>,
                            Whole>>}},
         };
     return m;

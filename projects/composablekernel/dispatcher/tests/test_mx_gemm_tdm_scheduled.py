@@ -251,10 +251,10 @@ class TestTuning(unittest.TestCase):
             sched.instance_name_suffix(specrg, {**trg, "edge": False}),
             "_c2x2_hplrnone_lsi0_rg_noedge",
         )
-        # With 3 buffers (the FP6 SM instance of test_mx_gemm_tdm_scheduled_host.cpp): the buffer
+        # With 3 buffers (the FP6 small instance of test_mx_gemm_tdm_scheduled_host.cpp): the buffer
         # count reaches the fifth argument, and _rg follows _lb3 and precedes _mma16, as
         # GetTuningName spells it.
-        trg3 = {**parity_cases.FP6_SM, "lds_buffers": 3, "group_lds_reads": True}
+        trg3 = {**parity_cases.FP6_SMALL, "lds_buffers": 3, "group_lds_reads": True}
         self.assertEqual(
             sched.cpp_policy_type(trg3),
             "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>",
@@ -371,6 +371,11 @@ class TestParity(unittest.TestCase):
         for row in parity_cases.PARITY_CASES:
             with self.subTest(row=row["name"]):
                 self.assertEqual(parity_cases.python_reason(row), row["reason"])
+                if row["mnk"] != (0, 0, 0):
+                    # The C++ half instantiates the row's pipeline, whose static_assert rejects
+                    # an instance that does not build: a problem row needs a valid instance.
+                    spec = parity_cases.row_spec(row)
+                    self.assertEqual(sched.validate_instance(spec, row["tuning"]), "ok")
 
     def test_render_inc(self):
         # CMake generates the C++ half at build time: one check per row.
@@ -385,7 +390,6 @@ class TestParity(unittest.TestCase):
         unreachable = set(parity_cases.HOST_UNREACHABLE)
         self.assertFalse(rows & unreachable)
         self.assertEqual(rows | unreachable, set(sched.REASONS))
-        self.assertFalse(parity_cases.PYTHON_ONLY & set(sched.REASONS))
 
     def test_schedule_tunings_span_the_tile_knobs(self):
         # The scan below reaches a reason only through schedule_tunings(): it starts with the
@@ -578,7 +582,7 @@ class TestLdsLayout(unittest.TestCase):
             (
                 "fp6 64x128x512",
                 parity_cases.T64X128X512,
-                parity_cases.FP6_SM,
+                parity_cases.FP6_SMALL,
                 "fp6",
                 (256, 2048, 2048),
                 (0, 24832, 52736, 12544, 49664, 51712, 131072, 208896, 2, 784, 4, 1552),
@@ -588,7 +592,7 @@ class TestLdsLayout(unittest.TestCase):
             (
                 "fp6 64x128x512, 3 buffers",
                 parity_cases.T64X128X512,
-                {**parity_cases.FP6_SM, "lds_buffers": 3},
+                {**parity_cases.FP6_SMALL, "lds_buffers": 3},
                 "fp6",
                 (256, 2048, 2048),
                 (0, 24832, 52736, 12544, 49664, 51712, 77824, 233472, 2, 784, 4, 1552),
@@ -1370,13 +1374,13 @@ class TestFp6(unittest.TestCase):
         # Example 56's FP6 instances are kernels of these configs: their policy and traits, with a
         # bf16 C. The small config builds every kernel with edge_m.
         expect = {
-            "sm_fp6": (
+            "small_fp6": (
                 "small",
                 "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_noedgen",
                 "<2, true, false, false, 3>",
                 "<true, false, false, false, false, 0>",
             ),
-            "sm_fp6_rg": (
+            "small_fp6_rg": (
                 "small",
                 "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_rg_noedgen",
                 "<2, true, false, false, 3, true>",
@@ -1400,7 +1404,7 @@ class TestFp6(unittest.TestCase):
                 "<0, false, false, true>",
                 "<false, false, true, false, false, 0>",
             ),
-            "med_fp6": (
+            "medium_fp6": (
                 "comp",
                 "128x128x512_2x2x1_16x16x128_cbf16_c2x4_hplrnone_lsi0_lb3_noedge",
                 "<4, true, false, false, 3>",
@@ -1478,6 +1482,33 @@ class TestFp6(unittest.TestCase):
         self.assertEqual((sa.shape, sb.shape), ((32, 3), (16, 3)))
         self.assertTrue(np.array_equal(mx.dequantize_fp6_packed(a, 80), a_deq))
         self.assertTrue(np.array_equal(mx.dequantize_fp6_packed(b, 80), b_deq.T))
+
+
+class TestProblemCheck(unittest.TestCase):
+    """The kernels that decide on the host which problems they run publish
+    SelectedKernel::IsSupported, which the bridge's kernel_takes calls instead of its own K
+    rules."""
+
+    def test_kernels_publish_is_supported(self):
+        tdm = {"tile_config": {**TILE, "warp_tile_m": 16}}
+        for cfg, call in (
+            (_cfg(), "Pipeline::GetUnsupportedReasonCode(m, n, k)"),
+            (_cfg(pipeline="comp_tdm", **tdm), "IsMxTdmShapeSupported<"),
+            (_cfg(pipeline="comp_tdm_v2", **tdm), "IsMxTdmShapeSupported<"),
+        ):
+            with self.subTest(pipeline=cfg["pipeline"]):
+                with tempfile.TemporaryDirectory() as out:
+                    header = codegen.generate_kernel(Path(out), cfg).read_text()
+                self.assertIn("static bool IsSupported(ck_tile::index_t m", header)
+                self.assertIn(call, header)
+        # The other MX pipelines leave K to the bridge, and the other ops' kernels have no check.
+        module = codegen._load_mx_builder_module()
+        mx_builder = module.MxGemmKernelBuilder
+        builder = mx_builder.__new__(mx_builder)
+        self.assertEqual(builder.populate_problem_check("comp_async"), "")
+        self.assertEqual(
+            module.GemmKernelBuilder.populate_problem_check(builder, "comp_tdm"), ""
+        )
 
 
 class TestCompileFlags(unittest.TestCase):

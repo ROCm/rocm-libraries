@@ -131,22 +131,19 @@ CK_TILE_HOST void set_element_code(uint8_t* row, long_index_t k, uint8_t code)
     }
 }
 
-/// Bytes of an A or B row of K elements of T; FP4 and FP6 rows are rounded up to a whole byte.
+/// Bytes of an A or B row of K elements of T, rounded up to a whole byte, at sizeof(T) * 8 /
+/// PackedSize bits per value. Where K * bits is a whole number of bytes (every K the pipeline
+/// takes) it is the policy's mx_tdm_scheduled::k_bytes.
 template <typename T>
 CK_TILE_HOST long_index_t row_bytes(long_index_t K)
 {
-    if constexpr(std::is_same_v<T, pk_fp4_t>)
-        return (K + 1) / 2;
-    else if constexpr(std::is_same_v<T, pk_fp6x16_t>)
-        return (3 * K + 3) / 4;
-    else
-    {
-        // Protects the K bytes: only FP8 and BF8 hold one K value per byte. Any other T (a BF6
-        // pack, a 16-bit type) would size its rows wrong without an error.
-        static_assert(std::is_same_v<T, fp8_t> || std::is_same_v<T, bf8_t>,
-                      "row_bytes: A and B are fp4, fp6, fp8 or bf8");
-        return K;
-    }
+    constexpr long_index_t packed = numeric_traits<remove_cvref_t<T>>::PackedSize;
+    // Protects the bit count: sizeof(T) must hold PackedSize values of a whole number of bits,
+    // else the row is sized at a truncated bits per value.
+    static_assert(static_cast<long_index_t>(sizeof(T)) * 8 % packed == 0,
+                  "row_bytes: sizeof(T) * 8 must be a multiple of PackedSize");
+    constexpr long_index_t bits = static_cast<long_index_t>(sizeof(T)) * 8 / packed;
+    return (K * bits + 7) / 8;
 }
 
 CK_TILE_HOST uint32_t float_bits(float x)

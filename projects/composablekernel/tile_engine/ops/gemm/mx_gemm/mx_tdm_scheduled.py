@@ -5,8 +5,8 @@
 
 The Python side of MxGemmPipelineAgBgCrCompTDMScheduledPolicy's compile-time rules (in
 include/ck_tile/ops/gemm/pipeline/mx_gemm_pipeline_ag_bg_cr_comp_tdm_scheduled_policy.hpp) and
-the pipeline's shape rules (MxGemmPipelineAgBgCrCompTDMScheduled::GetUnsupportedReason); the two
-must agree.
+the pipeline's problem rules (MxGemmPipelineAgBgCrCompTDMScheduled::GetUnsupportedReasonCode:
+validate()'s shape rules, then trait_reason()'s shape traits); the two must agree.
 
 The tuning knobs (TUNING_DEFAULTS) are the policy's template parameters and the cluster, which
 tile_engine's ``tuning_config`` section and the dispatcher's config carry; the rest comes from the
@@ -92,7 +92,9 @@ SHAPE_SHORTHANDS: Dict[str, Tuple[str, ...]] = {
     "wide": ("wide_a", "wide_b", "wide_d"),
 }
 
-# The short reason codes, in validate()'s order (MxTdmScheduledReason).
+# The short reason codes (MxTdmScheduledReason): validate()'s, in its order, then
+# validate_instance()'s tail_steps, then trait_reason()'s, then tail_num, which no Python check
+# returns (the TailNumber variant, which a tuning does not choose).
 REASONS = (
     "ok",
     "shape_positive",
@@ -124,6 +126,14 @@ REASONS = (
     "interleave_baseline_split",
     "interleave_capacity",
     "lds_capacity",
+    "tail_steps",
+    "edge_m",
+    "edge_n",
+    "wide_a",
+    "wide_b",
+    "wide_d",
+    "k_tail",
+    "tail_num",
 )
 
 
@@ -941,6 +951,20 @@ def validate_instance(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:
     return "ok"
 
 
+def trait_reason(spec: MxTdmScheduledSpec, tuning: Optional[Dict]) -> str:
+    """ "ok" if the instance of a tuning has the shape traits spec's M x N x K problem needs, else
+    the first it lacks, in the order of the pipeline's GetUnsupportedReasonCode (its last check,
+    tail_num, is the TailNumber variant, which a tuning does not choose). The pipeline checks the
+    traits only on a problem its shape rules take: call it when spec.validate() is "ok"."""
+    t = normalize_tuning(tuning)
+    for trait in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d"):
+        if getattr(spec, trait) and not t[trait]:
+            return trait
+    if spec.tail_steps != t["tail_steps"]:
+        return "k_tail"
+    return "ok"
+
+
 def cpp_cluster_sequence(tuning: Optional[Dict]) -> str:
     """The ClusterTileGemmShape cluster of a tuning: (M tiles, N tiles, 1) = (y, x, 1)."""
     cx, cy, _ = normalize_tuning(tuning)["cluster_dim"]
@@ -996,5 +1020,6 @@ __all__ = [
     "normalize_tuning",
     "schedule_tunings",
     "spec_from_tile",
+    "trait_reason",
     "validate_instance",
 ]
