@@ -26,20 +26,28 @@
 
 #include <miopen/miopen.h>
 
+#include <cstring>
+#include <type_traits>
+
 #include <miopen/errors.hpp>
 #include <miopen/handle.hpp>
 
 miopenStatus_t miopenSetTuningPolicy(miopenHandle_t handle, miopenTuningPolicy_t newValue)
 {
-    MIOPEN_LOG_FUNCTION(handle, newValue);
+    using Underlying = std::underlying_type_t<miopenTuningPolicy_t>;
+    Underlying raw_value;
+    std::memcpy(&raw_value, &newValue, sizeof(raw_value));
+
+    MIOPEN_LOG_FUNCTION(handle, raw_value);
     return miopen::try_([&] {
-        if(newValue < miopenTuningPolicyNone || newValue > miopenTuningPolicyDbClean)
+        if(raw_value < static_cast<Underlying>(miopenTuningPolicyNone) ||
+           raw_value > static_cast<Underlying>(miopenTuningPolicyDbClean))
             MIOPEN_THROW(miopenStatusBadParm,
                          "miopenSetTuningPolicy called with invalid value of " +
-                             std::to_string(newValue));
+                             std::to_string(raw_value));
 
         auto& handle_deref = miopen::deref(handle);
-        handle_deref.SetTuningPolicy(newValue);
+        handle_deref.SetTuningPolicy(static_cast<miopenTuningPolicy_t>(raw_value));
     });
 }
 
