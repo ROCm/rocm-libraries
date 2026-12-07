@@ -154,6 +154,7 @@ __all__ = [
     "auto_late_row_inputs",
     "late_row_inputs",
     "row_loads_overrides",
+    "state_saddr_applies",
     "register_demand",
     "register_budget",
     "register_error",
@@ -357,6 +358,12 @@ def row_loads_applies(spec: "GdnDecodeSpec") -> bool:
     warp-tiled kernel loads them first, and the reference path has no rows to
     order."""
     return not spec.simple and spec.fuse_conv and spec.num_warps == 1
+
+
+def state_saddr_applies(spec: "GdnDecodeSpec") -> bool:
+    """``state_saddr``: warp-tiled kernels (uniform SGPR state head/row base
+    plus one zero-extended 32-bit per-lane byte offset)."""
+    return not spec.simple
 
 
 def auto_late_row_inputs(spec: "GdnDecodeSpec") -> bool:
@@ -814,6 +821,10 @@ class GdnDecodeSpec:
     # force one order. A forced order equal to auto's is auto's kernel, and
     # elsewhere the field changes no code.
     row_loads: RowLoads = "auto"
+    # Warp-tiled only (state_saddr_applies): split state load/store addresses
+    # into a uniform SGPR head/row base plus one zero-extended 32-bit per-lane
+    # byte offset, avoiding long-lived 64-bit VGPR row offsets. Bit-identical.
+    state_saddr: bool = False
     name: str = "rocke_gdn_decode"
 
     @property
@@ -859,6 +870,10 @@ class GdnDecodeSpec:
     @property
     def interleave_cols_on(self) -> bool:
         return self.interleave_cols and interleave_cols_applies(self)
+
+    @property
+    def state_saddr_on(self) -> bool:
+        return self.state_saddr and state_saddr_applies(self)
 
     def kernel_name(self) -> str:
         # Every field that changes emitted code MUST appear here: this name is the
@@ -922,6 +937,7 @@ class GdnDecodeSpec:
                 "co": self.conv_once,
                 "ngo": self.norm_gate_once,
                 "olds": self.out_lds,
+                "sa": self.state_saddr_on,
                 # A forced order adds its token only where it is not auto's.
                 **{
                     token: self.row_loads == order and row_loads_overrides(self)
@@ -952,6 +968,7 @@ def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
         "conv_once",
         "norm_gate_once",
         "out_lds",
+        "state_saddr",
     ):
         if (_reason := bool_flag_reason(_field, getattr(spec, _field))) is not None:
             return _reason
@@ -1417,6 +1434,8 @@ class _Lane:
     k_offs: list
     v_rows: list
     s_rows: list
+    s_uni_bytes: Optional[Value] = None
+    s_lane_bytes: Optional[Value] = None
 
     def wsum(self, v):
         """xor-butterfly sum over the WTK-lane group (broadcast in-group)."""
@@ -1584,7 +1603,19 @@ def _active_lane(
             b.add(tile_v_start, b.add(gv_start, b.const_i32(vi * t.WGROUP_V)))
             for vi in range(t.WTV_ITERS)
         ]
-        s_rows = [_state_row(b, hv_i, v_row, spec) for v_row in v_rows]
+        if spec.state_saddr_on:
+            eb = _ELEM_BYTES[spec.state_dtype]
+            uni = b.mul(hv_i, b.const_i32(t.DV * t.DK))
+            if t.BPV > 1:
+                uni = b.add(uni, b.mul(tile_v_start, b.const_i32(t.DK)))
+            s_uni_bytes = b.zext(b.mul(uni, b.const_i32(eb)), I64)
+            lane_elems = b.add(b.mul(gv_start, b.const_i32(t.DK)), warp_k_start)
+            s_lane_bytes = b.zext(b.mul(lane_elems, b.const_i32(eb)), I64)
+            s_rows = []
+        else:
+            s_uni_bytes = None
+            s_lane_bytes = None
+            s_rows = [_state_row(b, hv_i, v_row, spec) for v_row in v_rows]
         yield _Lane(
             b=b,
             spec=spec,
@@ -1601,6 +1632,8 @@ def _active_lane(
             k_offs=k_offs,
             v_rows=v_rows,
             s_rows=s_rows,
+            s_uni_bytes=s_uni_bytes,
+            s_lane_bytes=s_lane_bytes,
         )
 
 
@@ -1864,15 +1897,30 @@ class _StateIn:
     s_raw: Optional[dict]
 
 
+def _state_saddr_ptr(ln: _Lane, head_ptr, vi: int, ki: int, p: int):
+    """Uniform SGPR head+row/chunk base plus one unsigned 32-bit per-lane byte
+    offset (zero-extended i64), enabling AMDGPU saddr addressing without
+    long-lived 64-bit VGPR row offsets."""
+    t = ln.t
+    eb = _ELEM_BYTES[ln.spec.state_dtype]
+    c = (vi * t.WGROUP_V * t.DK + ki * t.WARP_TILE_K + p * t.WTK * t.K_RUN) * eb
+    row_ptr = ln.b.global_ptr_add(head_ptr, ln.b.const_i64(c)) if c else head_ptr
+    return ln.b.global_ptr_add(row_ptr, ln.s_lane_bytes)
+
+
 def _state_chunk(ln: _Lane, state_r, vi, ki):
     """This lane's chunk ``ki`` of state row ``vi``, loaded as f32 one K run
     at a time with the state load hint."""
     vals = []
-    for koff in ln.k_offs[ki]:
+    for p, koff in enumerate(ln.k_offs[ki]):
+        if ln.spec.state_saddr_on:
+            ptr, idx = _state_saddr_ptr(ln, state_r, vi, ki, p), ln.b.const_i32(0)
+        else:
+            ptr, idx = state_r, ln.b.add(ln.s_rows[vi], koff)
         vals += _load_state_f32(
             ln.b,
-            state_r,
-            ln.b.add(ln.s_rows[vi], koff),
+            ptr,
+            idx,
             state_dtype=ln.spec.state_dtype,
             n=ln.t.K_RUN,
             hint=ln.spec.state_load_hint,
@@ -1885,6 +1933,8 @@ def _load_state(ln: _Lane) -> _StateIn:
     decay instead (:func:`_decay_row`)."""
     t = ln.t
     state_r = _slot_ptr(ln.b, ln.a.STATE, ln.read_pool, t.S_SLOT)
+    if ln.spec.state_saddr_on:
+        state_r = ln.b.global_ptr_add(state_r, ln.s_uni_bytes)
     if t.LATE_ROW_INPUTS:
         return _StateIn(state_r, None)
     s_raw = {
@@ -2216,6 +2266,8 @@ def _recurrence(ln: _Lane, st: _StateIn, decay, beta, qn, kn, rv, v, conv):
     stream = spec.stream_rows_on
     sv = [] if stream else [_decay_row(ln, st, decay, vi) for vi in range(t.WTV_ITERS)]
     state_w = _slot_ptr(b, ln.a.STATE, ln.write_pool, t.S_SLOT)
+    if spec.state_saddr_on:
+        state_w = b.global_ptr_add(state_w, ln.s_uni_bytes)
     outs = []  # per-row outputs the fused norm needs
     late = t.LATE_ROW_INPUTS and not spec.conv_once
     if late:
@@ -2245,11 +2297,17 @@ def _recurrence(ln: _Lane, st: _StateIn, decay, beta, qn, kn, rv, v, conv):
                 run = slice(p * t.K_RUN, (p + 1) * t.K_RUN)
                 new = [b.fma(k, v_new, s) for k, s in zip(kc[run], sc[run])]
                 vec = _pack_state(b, new, state_dtype=spec.state_dtype)
-                off = b.add(ln.s_rows[vi], ln.k_offs[ki][p])
+                if spec.state_saddr_on:
+                    sptr, soff = (
+                        _state_saddr_ptr(ln, state_w, vi, ki, p),
+                        b.const_i32(0),
+                    )
+                else:
+                    sptr, soff = state_w, b.add(ln.s_rows[vi], ln.k_offs[ki][p])
                 _store_state(
                     b,
-                    state_w,
-                    off,
+                    sptr,
+                    soff,
                     vec,
                     state_dtype=spec.state_dtype,
                     n=t.K_RUN,

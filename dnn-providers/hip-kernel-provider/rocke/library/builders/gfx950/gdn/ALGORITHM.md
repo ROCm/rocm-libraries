@@ -520,7 +520,7 @@ Each registered tile is a tuned candidate on the shared `rocke.dispatch.tuning` 
 `dispatch/gdn/axes.py`, scope and legality in `dispatch/gdn/rules.py`), so every
 (tile × knob) configuration of the listed axes is registered, listed by
 `dispatch_gdn_decode_all`, and pinnable by `spec_id` plus `tuning_id`
-(`<spec_id>_wpe<N>@<config_key>`) and/or `tuning_knobs`. Nine knob axes are listed whole;
+(`<spec_id>_wpe<N>@<config_key>`) and/or `tuning_knobs`. Ten knob axes are listed whole;
 `row_loads`, read only on a single-wave `fuse_conv` tile (`row_loads_applies`), lists one forced
 order per knob set and `waves_per_eu` value: the one `auto` does not choose there. A forced
 order equal to auto's is auto's kernel, so it is dropped like an out-of-scope knob and never listed
@@ -540,9 +540,10 @@ lists (knob sets) × 2 × 2: at each `waves_per_eu` value, each knob set in `aut
 the other one (`"first"`, except `"late"` for the `conv_once` knob sets where
 [`auto_late_row_inputs`](#43-dataflow-and-pipeline) (§4.3) loads first, at `waves_per_eu = 0`).
 KDA fused (both flags) with an `f32` state at
-`DK = DV = 128`, for example: `(1, 8, 1)` and `(1, 16, 1)` have 384 knob sets and list 1536
-configurations each (768 before `row_loads`); `(1, 4, 1)` and `(1, 2, 1)` list 768 (384) and
-`(1, 1, 1)` 384 (192). The whole case grows from 9,888 to 12,384 configurations per shape.
+`DK = DV = 128`, for example: `(1, 8, 1)` and `(1, 16, 1)` list 1,920
+configurations each, `(1, 4, 1)` lists 960, and `(1, 2, 1)` lists 768 (after
+`register_error` prunes over-budget single-wave `waves_per_eu = 4` configurations;
+17,376 configurations across 18 tiles for the whole case).
 
 Every legal `waves_per_eu` is pinnable at either level, and a non-`int` one (`True`, `None`,
 `4.0`) is refused rather than read as `1`, unset or `4`. A pin resolves to exactly that
@@ -552,7 +553,7 @@ that restates auto's order) is dropped rather than refused, and the result's exp
 (`dropped tuning_knobs that change no code here [...]`); a value outside its knob's axis is refused. So `tuning_knobs` alone (`tuning_id`
 `auto`) carry a configuration across shapes. A stored `tuning_id` does not: it names the knob set
 that was canonical where it was recorded, and where scope drops one of those knobs the pin is
-refused, naming the dropped knobs. Adding `row_loads` changed every `config_key`, since the key
+refused, naming the dropped knobs. Adding `state_saddr` (like `row_loads` before it) changed every `config_key`, since the key
 fingerprints every knob default, and the field is part of every result's `spec_hash`,
 `compile_key` and `selection_key`, `auto`'s included (kernel name and IR are unchanged, so `auto`
 selects the same kernels, but a cached build under the old key is rebuilt once): a `tuning_id`
@@ -561,7 +562,7 @@ tile's base configuration: every knob at its default (flags off, hints `default`
 `0`).
 
 Not every listed configuration has run on a device. For one request the space is large (GDN,
-plain, bf16 state, D128: 54 tiles and 2,384 configurations at `production`). The fp32-checked
+plain, bf16 state, D128: 54 tiles and 4,400 configurations at `production`). The fp32-checked
 device suites cover each knob alone on every configured tile, every applicable knob together on
 two fused tiles, `waves_per_eu` `0` and `4`, and sampled pinned configurations per mode. Other knob
 combinations and `waves_per_eu` `1`–`3` and `5`–`8` are pinnable but not device-verified. The
@@ -769,7 +770,7 @@ product. Tile selection for the fused modes is dispatch's (§4.6), not this emit
 
 ### 4.10 Performance knobs
 
-Eleven spec fields change how the warp-tiled kernel computes, not what it computes (the two state
+Twelve spec fields change how the warp-tiled kernel computes, not what it computes (the two state
 hints and `waves_per_eu` also apply on the reference path). Each one's default is the code the
 kernel emitted before the knob existed, so with every knob at its default the kernel name and the
 emitted IR are byte-identical to the knob-free emitter (the golden IR test pins this). The
@@ -788,18 +789,19 @@ configuration. `auto` runs one knob stack per case (§4.6).
 | `out_lds` | off, on | `fuse_out_norm` (required) | each row's pre-norm f32 output goes to LDS ahead of the norm's cross-wave barrier (a one-wave tile adds an LDS barrier); after it the first `DV / OUT_W` lanes each normalize `OUT_W` consecutive rows (`OUT_W` = 2, 4 or 8 as `DV` exceeds 2 and 4 wave widths; in more than one round when `DV / OUT_W` exceeds the workgroup size) and store them with one packed store, instead of one 2 B store per row from its k-lane-0 owner |
 | `waves_per_eu` | `0`, `1`–`8` | always, both emitters | `amdgpu-waves-per-eu` = `"N,8"`: the compiler must fit at least `N` waves per SIMD, which caps registers per lane; `0` emits no attribute. The ceiling 8 is the hardware limit: a gfx950 SIMD holds at most 8 waves |
 | `row_loads` | `auto`, `first`, `late` | single wave with `fuse_conv`, forcing the order `auto` does not choose | where each row's late inputs load (§4.3, "One exception"): each row's `v` conv inputs, each state chunk, and the per-lane `out_gate` / `norm_weight`. `auto` keeps `auto_late_row_inputs`' rule; `first` loads them with the other inputs ahead of the math, `late` where each is first used |
+| `state_saddr` | off, on | warp-tiled | splits recurrent-state global loads and stores into a wave-uniform SGPR head/tile base plus compile-time constant row/chunk byte strides and one zero-extended 32-bit per-lane byte offset, enabling AMDGPU `saddr` addressing without long-lived 64-bit per-row VGPR offsets |
 
 **Inert knobs and names.** The kernel name is the compile and launcher cache key (the comment in
 `GdnDecodeSpec.kernel_name` states the rule), so a knob adds its name token only where it changes
-code. For the four tile-dependent knobs that is what `dpp_reduce_applies`, `xcd_remap_applies`,
-`stream_rows_applies` and `interleave_cols_applies` decide: on a tile where the predicate is False
+code. For the five tile-dependent knobs that is what `dpp_reduce_applies`, `xcd_remap_applies`,
+`stream_rows_applies`, `interleave_cols_applies` and `state_saddr_applies` decide: on a tile where the predicate is False
 the knob is legal, emits the knob-off kernel, and keeps the knob-off name. `row_loads` is legal on
 every spec too; `row_loads_applies` (one wave, `fuse_conv`) says where the order is a choice, and
 `row_loads_overrides` where a forced order is not the one `auto` already picks for that spec (its
 knobs and `waves_per_eu` included). Only there does it change code and add its token; a forced
 order equal to auto's is auto's kernel under auto's name. The three fused-only knobs need no
 predicate, because the validator rejects them wherever they would be inert. The tokens are
-`lhnt` / `shnt` (streaming hints), `wpe<N>`, `dppr`, `xcd`, `sr`, `ic`, `co`, `ngo`, `olds` and
+`lhnt` / `shnt` (streaming hints), `wpe<N>`, `dppr`, `xcd`, `sr`, `ic`, `co`, `ngo`, `olds`, `sa` and
 `rlf` / `rll` (`row_loads` `first` / `late`).
 
 **`row_loads` and spills.** The validator refuses a value outside `auto` / `first` / `late`
@@ -821,7 +823,7 @@ with `row_loads="late"`, its
 state chunks (and, for the per-lane norm, `out_gate` / `norm_weight`) still load where they are
 first used.
 
-**Numerics.** `dpp_reduce`, `xcd_remap`, `stream_rows`, `out_lds`, the hints, `waves_per_eu` and
+**Numerics.** `dpp_reduce`, `xcd_remap`, `stream_rows`, `out_lds`, `state_saddr`, the hints, `waves_per_eu` and
 `row_loads` run the same floating-point operations on the same values (for `dpp_reduce`, the
 xor-7 / xor-15 partner holds the same quad or half-row sum as the xor-4 / xor-8 partner;
 `row_loads` moves loads and, without `conv_once`, the `v` conv + SiLU that consumes them (§4.3),
@@ -1056,7 +1058,7 @@ Both kernels are validated against **independent oracles**, not against each oth
   for bit with the auto order (with an f16 state and the per-lane norm the written state within one
   f16 ulp, §4.10). At `DK = DV = 256` the single-wave `fuse_conv` kernels the validator admits
   (`auto` with `stream_rows`, `WTK` 8, 16 and 32, norm off and on) run against the reference. All
-  eleven knobs also run at once on the fused `(1,16,1)` and `(4,16,1)` tiles. With f16 I/O and a bf16 or `f32` state,
+  twelve knobs also run at once on the fused `(1,16,1)` and `(4,16,1)` tiles. With f16 I/O and a bf16 or `f32` state,
   each knob runs on the default tile, the reference path and the fused `(4,16,1)` tile in every
   fusion mode it accepts (`row_loads` aside); an f16 state runs the same specs. The knobs that keep the
   floating-point order are also compared with the knob-off kernel: bit for bit with bf16 output,

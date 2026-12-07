@@ -3,7 +3,7 @@
 
 """Performance knobs of the gfx950 GDN/KDA decode emitter, without a GPU.
 
-Covers the ``spec -> IR`` contract of the eleven knobs (ALGORITHM.md §4.10):
+Covers the ``spec -> IR`` contract of the twelve knobs (ALGORITHM.md §4.10):
 
 * the validator rejects every non-bool flag, every unknown hint, every
   out-of-range ``waves_per_eu`` and every unknown ``row_loads``, and each
@@ -42,6 +42,7 @@ from kernels.gfx950.gdn_decode import (
     late_row_inputs,
     row_loads_applies,
     row_loads_overrides,
+    state_saddr_applies,
     stream_rows_applies,
     xcd_remap_applies,
 )
@@ -56,6 +57,7 @@ BOOL_KNOBS = (
     "conv_once",
     "norm_gate_once",
     "out_lds",
+    "state_saddr",
 )
 # One workgroup per head, Hk == Hv: the tile every fused mode accepts.
 _FUSED = dict(
@@ -279,6 +281,20 @@ _TILE_CASES = [
         stream_rows_applies,
         True,
     ),
+    ("state_saddr", _spec(), state_saddr_applies, True),
+    ("state_saddr", _spec(simple=True), state_saddr_applies, False),
+    (
+        "state_saddr",
+        _spec(**_FUSED, gate_kind="kda", state_dtype="f32", fuse_conv=True),
+        state_saddr_applies,
+        True,
+    ),
+    (
+        "state_saddr",
+        _spec(state_dtype="f32", interleave_cols=True),
+        state_saddr_applies,
+        True,
+    ),
 ]
 
 
@@ -340,8 +356,9 @@ def _knob_variants():
         "w1_co_rll": _spec(
             **_ONE_WAVE, fuse_out_norm=True, conv_once=True, row_loads="late"
         ),
+        "sa": dc.replace(plain, state_saddr=True),
     }
-    tile = ("dpp_reduce", "xcd_remap", "stream_rows")
+    tile = ("dpp_reduce", "xcd_remap", "stream_rows", "state_saddr")
     for r in range(2, len(tile) + 1):
         for combo in itertools.combinations(tile, r):
             out["+".join(combo)] = dc.replace(plain, **{k: True for k in combo})
@@ -477,3 +494,77 @@ def test_row_loads_name_and_ir_follow_its_predicate(case, order):
     assert (forced.kernel_name() == auto.kernel_name()) is (not changes)
     token = {"first": "_rlf", "late": "_rll"}[order]
     assert forced.kernel_name().endswith(token) is changes
+
+
+# ---------------------------------------------------------------- state_saddr
+
+
+def test_state_saddr_defaults_off_and_is_inert_on_simple():
+    base = _spec()
+    assert base.state_saddr is False
+    assert base.state_saddr_on is False
+    assert "_sa" not in base.kernel_name()
+
+    simple_off = _spec(simple=True)
+    simple_on = _spec(simple=True, state_saddr=True)
+    assert not state_saddr_applies(simple_on)
+    assert not simple_on.state_saddr_on
+    assert simple_on.kernel_name() == simple_off.kernel_name()
+    assert _lower(simple_on) == _lower(simple_off)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(),
+        dict(state_dtype="f32", interleave_cols=True),
+        dict(
+            **_FUSED,
+            gate_kind="kda",
+            state_dtype="f32",
+            fuse_conv=True,
+            fuse_out_norm=True,
+            conv_once=True,
+            out_lds=True,
+            stream_rows=True,
+        ),
+    ],
+    ids=["plain_bf16_bpv8", "plain_f32_interleaved", "fused_kda_f32_bpv1"],
+)
+def test_state_saddr_codegen_splits_uniform_base_and_zext_lane_offset(overrides):
+    # Use streaming state hints so every state load and store is uniquely
+    # tagged with !nontemporal and countable in lowered LLVM IR.
+    off = _spec(state_load_hint="streaming", state_store_hint="streaming", **overrides)
+    on = dc.replace(off, state_saddr=True)
+    assert on.state_saddr_on
+    assert "_sa" in on.kernel_name()
+    assert on.kernel_name() != off.kernel_name()
+
+    ir_off = _lower(off)
+    ir_on = _lower(on)
+    assert _lower_modulo_name(on) != _lower_modulo_name(off)
+    # Every state load and store is preserved one-for-one.
+    assert _nontemporal(ir_on, "load") == _nontemporal(ir_off, "load") > 0
+    assert _nontemporal(ir_on, "store") == _nontemporal(ir_off, "store") > 0
+    # state_saddr zero-extends the 32-bit uniform head/tile offset and per-lane
+    # byte offset to i64 and advances %state via byte-offset GEPs (with element
+    # index 0 at the access) instead of per-row element indices.
+    assert ir_on.count("zext i32 ") == ir_off.count("zext i32 ") + 2
+    assert ir_on.count("getelementptr inbounds i8, ptr addrspace(1)") > ir_off.count(
+        "getelementptr inbounds i8, ptr addrspace(1)"
+    )
+    elem_ty = "float" if on.state_dtype == "f32" else "bfloat"
+    zero_idx_pat = f"getelementptr inbounds {elem_ty}, ptr addrspace(1) %gptr_"
+    assert sum(
+        1
+        for line in ir_on.splitlines()
+        if zero_idx_pat in line and line.endswith(", i32 0")
+    ) == _nontemporal(ir_on, "load") + _nontemporal(ir_on, "store")
+    assert (
+        sum(
+            1
+            for line in ir_off.splitlines()
+            if zero_idx_pat in line and line.endswith(", i32 0")
+        )
+        == 0
+    )

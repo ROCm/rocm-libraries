@@ -87,9 +87,9 @@ def knob_requirements(axes: Tuple[KnobAxis, ...]) -> Mapping[str, str]:
 
 
 @lru_cache(maxsize=None)
-def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
-    """``{knob: type}`` for every knob whose non-``None`` choices on ``axes``
-    share one type."""
+def _knob_types_typed(
+    axes: Tuple[KnobAxis, ...], _choice_types: Tuple
+) -> Mapping[str, type]:
     seen: dict[str, set] = {}
     for axis in axes:
         for choice in axis.choices:
@@ -97,6 +97,19 @@ def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
                 if value is not None:
                     seen.setdefault(name, set()).add(type(value))
     return {name: next(iter(ts)) for name, ts in seen.items() if len(ts) == 1}
+
+
+def knob_types(axes: Tuple[KnobAxis, ...]) -> Mapping[str, type]:
+    """``{knob: type}`` for every knob whose non-``None`` choices on ``axes``
+    share one type."""
+    choice_types = tuple(
+        tuple(
+            tuple((name, type(value)) for name, value in choice)
+            for choice in axis.choices
+        )
+        for axis in axes
+    )
+    return _knob_types_typed(axes, choice_types)
 
 
 def axis_knob_names(axes: Tuple[KnobAxis, ...]) -> frozenset:
