@@ -116,6 +116,12 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
                 bool(s.causal) and int(s.sliding_window) == 0
             ),
             "kv_segments": kv_split_admits,
+            "scalar_dma_offset": lambda s: (
+                not s.wide_lds_dma and not s.paged and s.kv_storage_dtype != "fp8e4m3"
+            ),
+            "scalar_mask_key": lambda s: (
+                bool(s.causal) or int(s.sliding_window) > 0 or bool(s.ragged)
+            ),
         },
         policy_knobs=(
             "exp_per_pv_step",

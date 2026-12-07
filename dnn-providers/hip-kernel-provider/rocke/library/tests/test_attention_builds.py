@@ -3559,6 +3559,12 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
         return Gfx950AttentionDenseSpec(**base, **over)
 
     @staticmethod
+    def _build(spec):
+        from kernels.gfx950.attention_dense import build_attention_dense
+
+        return build_attention_dense(spec, arch="gfx950")
+
+    @staticmethod
     def _lower(spec) -> str:
         from rocke.core.lower_llvm import lower_kernel_to_llvm
         from kernels.gfx950.attention_dense import build_attention_dense
@@ -3673,6 +3679,8 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             ("grid", self._GRID, dict(causal_diag_split=False), None),
             ("grid", self._GRID, dict(o_store_width=2), None),
             ("grid", self._GRID, dict(o_store_width=1), None),
+            ("grid", self._GRID, dict(scalar_dma_offset=True), None),
+            ("grid", self._GRID, dict(scalar_mask_key=True), None),
             (
                 "persistent",
                 dict(self._GRID, persistent=True, num_persistent=16),
@@ -3683,6 +3691,18 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 "persistent",
                 dict(self._GRID, persistent=True, num_persistent=16),
                 dict(causal_diag_split=False),
+                None,
+            ),
+            (
+                "persistent",
+                dict(self._GRID, persistent=True, num_persistent=16),
+                dict(scalar_dma_offset=True),
+                None,
+            ),
+            (
+                "persistent",
+                dict(self._GRID, persistent=True, num_persistent=16),
+                dict(scalar_mask_key=True),
                 None,
             ),
             ("wide", self._WIDE, dict(pv_loop_order="d_major"), None),
@@ -3740,6 +3760,114 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             self._spec(self._GRID, lds_k_row_pad=12)
         with self.assertRaisesRegex(ValueError, "wide_lds_dma"):
             self._spec(self._WIDE, lds_k_row_pad=16)
+
+    def test_scalar_knobs_default_off_and_reject_non_bool(self):
+        from rocke.core.ir_serialize import serialize
+
+        for base in (
+            self._GRID,
+            dict(self._GRID, persistent=True, num_persistent=16),
+            self._WIDE,
+        ):
+            default = self._spec(base)
+            self.assertFalse(default.scalar_dma_offset)
+            self.assertFalse(default.scalar_mask_key)
+            explicit_off = self._spec(
+                base, scalar_dma_offset=False, scalar_mask_key=False
+            )
+            self.assertEqual(default.kernel_name(), explicit_off.kernel_name())
+            self.assertEqual(
+                serialize(self._build(default)),
+                serialize(self._build(explicit_off)),
+            )
+            self.assertEqual(self._lower(default), self._lower(explicit_off))
+        for name in ("scalar_dma_offset", "scalar_mask_key"):
+            for bad in (1, 0, "true", "false", None):
+                with self.subTest(**{name: bad}):
+                    with self.assertRaises(ValueError):
+                        self._spec(self._GRID, **{name: bad})
+
+    def test_scalar_dma_offset_reaches_grid_and_persistent_d64_d128(self):
+        from rocke.core.verify import verify
+
+        for persistent in (False, True):
+            for head_size in (64, 128):
+                base = dict(self._GRID, head_size=head_size)
+                if persistent:
+                    base.update(persistent=True, num_persistent=16)
+                with self.subTest(persistent=persistent, head_size=head_size):
+                    off = self._spec(base)
+                    on = self._spec(base, scalar_dma_offset=True)
+                    on_kernel = self._build(on)
+                    self.assertEqual(verify(on_kernel), [])
+                    off_ir = self._lower(off)
+                    on_ir = self._lower(on)
+                    self.assertNotEqual(on_ir, off_ir)
+                    self.assertIn("llvm.amdgcn.readfirstlane", on_ir)
+                    # Default-off passes constant i32 0 as soffset to every async DMA;
+                    # scalar_dma_offset moves the wave-uniform row offset into soffset.
+                    self.assertIn("raw.ptr.buffer.load.lds", on_ir)
+                    off_zero = off_ir.count("i32 0, i32 0, i32 0)")
+                    on_zero = on_ir.count("i32 0, i32 0, i32 0)")
+                    self.assertGreater(off_zero, on_zero)
+
+        # Paged K/V stays on the voffset path even when scalar_dma_offset=True.
+        paged_base = dict(self._GRID, paged=True, block_size=16, num_kv_blocks=64)
+        paged_off = self._spec(paged_base)
+        paged_on = self._spec(paged_base, scalar_dma_offset=True)
+        self.assertEqual(
+            self._lower(paged_on).replace(
+                paged_on.kernel_name(), paged_off.kernel_name()
+            ),
+            self._lower(paged_off),
+        )
+
+    def test_scalar_mask_key_covers_causal_window_and_ragged_kbound(self):
+        from rocke.core.verify import verify
+
+        cases = (
+            ("grid_window_right", dict(self._GRID, sliding_window=128, right_bound=64)),
+            (
+                "grid_ragged_kbound",
+                dict(
+                    self._GRID,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                ),
+            ),
+            (
+                "persist_window",
+                dict(
+                    self._GRID,
+                    persistent=True,
+                    num_persistent=16,
+                    sliding_window=128,
+                ),
+            ),
+            (
+                "persist_ragged_kbound",
+                dict(
+                    self._GRID,
+                    persistent=True,
+                    num_persistent=16,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                ),
+            ),
+        )
+        for label, base in cases:
+            with self.subTest(case=label):
+                off = self._spec(base)
+                on = self._spec(base, scalar_mask_key=True)
+                on_kernel = self._build(on)
+                self.assertEqual(verify(on_kernel), [])
+                off_ir = self._lower(off)
+                on_ir = self._lower(on)
+                self.assertNotEqual(on_ir, off_ir)
 
 
 # ---------------------------------------------------------------------

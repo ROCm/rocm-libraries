@@ -290,6 +290,16 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # below 4: narrower fp16 stores change which f32->f16 conversion the backend
     # selects for some elements, moving them by one ulp, so fp16 is fixed at 4.
     o_store_width: int = field(default=4, kw_only=True)
+    # Move the wave-uniform K/V DMA row offset into soffset of
+    # raw.ptr.buffer.load.lds (via readfirstlane on wave), leaving one
+    # loop-invariant lane voffset VGPR across all DMA passes while keeping
+    # the buffer descriptor unchanged (gfx950 raw MUBUF includes soffset in
+    # hardware bounds checking). Default-off.
+    scalar_dma_offset: bool = field(default=False, kw_only=True)
+    # Keep the per-element MFMA row offset on the wave-uniform key side in
+    # do_mask / do_kbound_mask, folding only the per-lane half offset once
+    # into the query threshold. Default-off.
+    scalar_mask_key: bool = field(default=False, kw_only=True)
 
     def resolved_exp_per_pv_step(self) -> int:
         if self.exp_per_pv_step is not None:
@@ -606,6 +616,8 @@ _CODEGEN_KNOB_DEFAULTS = MappingProxyType(
             "pv_loop_order",
             "causal_diag_split",
             "o_store_width",
+            "scalar_dma_offset",
+            "scalar_mask_key",
         )
     }
 )
@@ -892,6 +904,8 @@ def build_attention_dense(
     PV_FENCE_MASK = int(spec.pv_sched_fence_mask)
     PV_PRIORITY = int(spec.pv_priority)
     IGLP = spec.resolved_iglp_mode()
+    SCALAR_DMA_OFFSET = bool(spec.scalar_dma_offset)
+    SCALAR_MASK_KEY = bool(spec.scalar_mask_key)
     gqa = Hq // Hkv
     stride_q_tok = Hq * D
     stride_k_tok = Hkv * D
@@ -1256,46 +1270,100 @@ def build_attention_dense(
                 spec.block_size,
             )
         if ROWS_PER_INSTR == 1:
-            for r in range(ROWS_PER_WAVE):
-                row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
-                row_lds_off = b.add(
-                    buf_off, b.zext(b.mul(row, b.const_i32(group_bytes)), I64)
+            if SCALAR_DMA_OFFSET and not spec.paged:
+                _wave_s = b.to_sgpr_u32(wave)
+                voff_bytes = b.mul(b.mul(lane, b.const_i32(2)), b.const_i32(2))
+                wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                soff_base = b.add(
+                    b.mul(k_base, b.const_i32(2)),
+                    b.mul(b.add(tile_key0, wave_row0), stride_bytes),
                 )
-                row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                gkey = b.add(tile_key0, row)
-                gcol = b.mul(lane, b.const_i32(2))
-                if spec.paged:
-                    kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
-                else:
-                    kv_row = gkey
-                voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
-                b.async_buffer_load_lds_addr(
-                    rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
-                )
+                for r in range(ROWS_PER_WAVE):
+                    row = b.add(wave_row0, b.const_i32(r))
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(row, b.const_i32(group_bytes)), I64)
+                    )
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                    soff_bytes = (
+                        soff_base
+                        if r == 0
+                        else b.add(soff_base, b.mul(b.const_i32(r), stride_bytes))
+                    )
+                    b.async_buffer_load_lds_addr(
+                        rsrc, row_base, voff_bytes, soff_bytes, 1
+                    )
+            else:
+                for r in range(ROWS_PER_WAVE):
+                    row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(row, b.const_i32(group_bytes)), I64)
+                    )
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                    gkey = b.add(tile_key0, row)
+                    gcol = b.mul(lane, b.const_i32(2))
+                    if spec.paged:
+                        kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
+                    else:
+                        kv_row = gkey
+                    voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
+                    b.async_buffer_load_lds_addr(
+                        rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                    )
         else:
             lanes_per_row = D // 2
             sub_row = b.div(lane, b.const_i32(lanes_per_row))
             col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
             groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
-            for it in range(groups_per_wave):
-                row0 = b.add(
-                    b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
-                    b.const_i32(it * ROWS_PER_INSTR),
+            if SCALAR_DMA_OFFSET and not spec.paged:
+                _wave_s = b.to_sgpr_u32(wave)
+                voff_bytes = b.mul(
+                    b.add(b.mul(sub_row, _stride_k()), col), b.const_i32(2)
                 )
-                grp = b.add(b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it))
-                row_lds_off = b.add(
-                    buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                wave_grp0 = b.mul(_wave_s, b.const_i32(groups_per_wave))
+                stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                grp_stride_bytes = b.mul(stride_bytes, b.const_i32(ROWS_PER_INSTR))
+                soff_base = b.add(
+                    b.mul(k_base, b.const_i32(2)),
+                    b.mul(b.add(tile_key0, wave_row0), stride_bytes),
                 )
-                row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                gkey = b.add(b.add(tile_key0, row0), sub_row)
-                if spec.paged:
-                    # A group's rows are a subset of the wave's rows, so they stay
-                    # in the wave's page.
-                    gkey = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
-                voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
-                b.async_buffer_load_lds_addr(
-                    rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
-                )
+                for it in range(groups_per_wave):
+                    grp = b.add(wave_grp0, b.const_i32(it))
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                    )
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                    soff_bytes = (
+                        soff_base
+                        if it == 0
+                        else b.add(soff_base, b.mul(b.const_i32(it), grp_stride_bytes))
+                    )
+                    b.async_buffer_load_lds_addr(
+                        rsrc, row_base, voff_bytes, soff_bytes, 1
+                    )
+            else:
+                for it in range(groups_per_wave):
+                    row0 = b.add(
+                        b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
+                        b.const_i32(it * ROWS_PER_INSTR),
+                    )
+                    grp = b.add(
+                        b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it)
+                    )
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                    )
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                    gkey = b.add(b.add(tile_key0, row0), sub_row)
+                    if spec.paged:
+                        # A group's rows are a subset of the wave's rows, so they stay
+                        # in the wave's page.
+                        gkey = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
+                    voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
+                    b.async_buffer_load_lds_addr(
+                        rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                    )
 
     def async_load_k(lds_base, buf_val, tile_key0):
         _async_load(
@@ -1401,6 +1469,32 @@ def build_attention_dense(
         query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
         if DIAG_OFF:
             query_tok = b.add(query_tok, b.const_i32(DIAG_OFF))
+        if SCALAR_MASK_KEY:
+            lane_row_off = _mfma_32x32_c_row(b, lane, 0)
+            win_lo = (
+                b.sub(b.sub(query_tok, b.const_i32(W)), lane_row_off) if lower else None
+            )
+            up_tok = (
+                b.sub(
+                    b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok,
+                    lane_row_off,
+                )
+                if (upper and causal)
+                else None
+            )
+            for nsub in range(N_SUB):
+                for i in range(16):
+                    elem_off = (i // 4) * 8 + (i % 4)
+                    ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                    if upper and causal:
+                        s_reg[nsub][i] = b.select(
+                            b.cmp_le(ktok_s, up_tok), s_reg[nsub][i], neg_inf
+                        )
+                    if lower:
+                        s_reg[nsub][i] = b.select(
+                            b.cmp_gt(ktok_s, win_lo), s_reg[nsub][i], neg_inf
+                        )
+            return
         # lower bound key: q - W + 1  (keep iff ktok > q - W)
         win_lo = b.sub(query_tok, b.const_i32(W)) if lower else None
         # upper bound key: q + RIGHT (the window anchor above stays unshifted)
@@ -1425,6 +1519,16 @@ def build_attention_dense(
         > every real query position, so causal already drops them. seqlen_kv
         is compile-time -> the bound folds to an immediate."""
         tile_key0 = b.mul(tile_idx, b.const_i32(BN))
+        if SCALAR_MASK_KEY:
+            skv_thresh = b.sub(b.const_i32(Skv), _mfma_32x32_c_row(b, lane, 0))
+            for nsub in range(N_SUB):
+                for i in range(16):
+                    elem_off = (i // 4) * 8 + (i % 4)
+                    ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                    s_reg[nsub][i] = b.select(
+                        b.cmp_lt(ktok_s, skv_thresh), s_reg[nsub][i], neg_inf
+                    )
+            return
         for nsub in range(N_SUB):
             sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
             for i in range(16):
@@ -2020,6 +2124,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     PV_FENCE_MASK = int(spec.pv_sched_fence_mask)
     PV_PRIORITY = int(spec.pv_priority)
     IGLP = spec.resolved_iglp_mode()
+    SCALAR_DMA_OFFSET = bool(spec.scalar_dma_offset)
+    SCALAR_MASK_KEY = bool(spec.scalar_mask_key)
     LAZY_THRESHOLD = float(spec.lazy_rescale_threshold)
     gqa = Hq // Hkv
     stride_q_tok = Hq * D
@@ -2311,68 +2417,136 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             V's stride is the plain unpadded ROWS_PER_INSTR*D pitch)."""
             buf_off = b.mul(b.zext(buf_val, I64), b.const_i64(bytes_per_buf))
             if ROWS_PER_INSTR == 1:
-                row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
-                row_lds_off = b.add(
-                    buf_off, b.zext(b.mul(row0, b.const_i32(group_bytes)), I64)
-                )
-                gcol = b.mul(lane, b.const_i32(2))
-                if RT:
-                    # Runtime stride: the per-row step is no longer an immediate, and
-                    # LLVM would hoist each row's loop-invariant lane offset out of the
-                    # KV loop as its own VGPR, spilling the D128 causal body. So the
-                    # lane part (one VGPR) is kept apart from the wave-uniform row part,
-                    # which goes through readfirstlane to stay opaque to reassociation.
-                    # Exact: k_base (from the work index) and tile_key0 (from the KV
-                    # loop index) are uniform; row0 stays in the lane part.
-                    lane_off = b.add(b.mul(row0, _stride_k()), gcol)
-                    row_u = b.to_sgpr_u32(b.add(k_base, b.mul(tile_key0, _stride_k())))
-                    for r in range(ROWS_PER_WAVE):
-                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                        voff = b.add(lane_off, row_u)
-                        b.async_buffer_load_lds_addr(
-                            rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
-                        )
-                        if r + 1 < ROWS_PER_WAVE:
-                            row_lds_off = b.add(row_lds_off, b.const_i64(group_bytes))
-                            row_u = b.to_sgpr_u32(b.add(row_u, _stride_k()))
-                else:
-                    voff = b.add(
-                        b.add(
-                            k_base,
-                            b.mul(b.add(tile_key0, row0), _stride_k()),
-                        ),
-                        gcol,
+                if SCALAR_DMA_OFFSET:
+                    _wave_s = b.to_sgpr_u32(wave)
+                    voff_bytes = b.mul(b.mul(lane, b.const_i32(2)), b.const_i32(2))
+                    wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                    stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                    soff_base = b.add(
+                        b.mul(k_base, b.const_i32(2)),
+                        b.mul(b.add(tile_key0, wave_row0), stride_bytes),
                     )
                     for r in range(ROWS_PER_WAVE):
-                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                        b.async_buffer_load_lds_addr(
-                            rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                        row = b.add(wave_row0, b.const_i32(r))
+                        row_lds_off = b.add(
+                            buf_off, b.zext(b.mul(row, b.const_i32(group_bytes)), I64)
                         )
-                        if r + 1 < ROWS_PER_WAVE:
-                            row_lds_off = b.add(row_lds_off, b.const_i64(group_bytes))
-                            voff = b.add(voff, _stride_k())
+                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                        soff_bytes = (
+                            soff_base
+                            if r == 0
+                            else b.add(soff_base, b.mul(b.const_i32(r), stride_bytes))
+                        )
+                        b.async_buffer_load_lds_addr(
+                            rsrc, row_base, voff_bytes, soff_bytes, 1
+                        )
+                else:
+                    row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(row0, b.const_i32(group_bytes)), I64)
+                    )
+                    gcol = b.mul(lane, b.const_i32(2))
+                    if RT:
+                        # Runtime stride: the per-row step is no longer an immediate, and
+                        # LLVM would hoist each row's loop-invariant lane offset out of the
+                        # KV loop as its own VGPR, spilling the D128 causal body. So the
+                        # lane part (one VGPR) is kept apart from the wave-uniform row part,
+                        # which goes through readfirstlane to stay opaque to reassociation.
+                        # Exact: k_base (from the work index) and tile_key0 (from the KV
+                        # loop index) are uniform; row0 stays in the lane part.
+                        lane_off = b.add(b.mul(row0, _stride_k()), gcol)
+                        row_u = b.to_sgpr_u32(
+                            b.add(k_base, b.mul(tile_key0, _stride_k()))
+                        )
+                        for r in range(ROWS_PER_WAVE):
+                            row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                            voff = b.add(lane_off, row_u)
+                            b.async_buffer_load_lds_addr(
+                                rsrc,
+                                row_base,
+                                b.mul(voff, b.const_i32(2)),
+                                zero_soff,
+                                1,
+                            )
+                            if r + 1 < ROWS_PER_WAVE:
+                                row_lds_off = b.add(
+                                    row_lds_off, b.const_i64(group_bytes)
+                                )
+                                row_u = b.to_sgpr_u32(b.add(row_u, _stride_k()))
+                    else:
+                        voff = b.add(
+                            b.add(
+                                k_base,
+                                b.mul(b.add(tile_key0, row0), _stride_k()),
+                            ),
+                            gcol,
+                        )
+                        for r in range(ROWS_PER_WAVE):
+                            row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                            b.async_buffer_load_lds_addr(
+                                rsrc,
+                                row_base,
+                                b.mul(voff, b.const_i32(2)),
+                                zero_soff,
+                                1,
+                            )
+                            if r + 1 < ROWS_PER_WAVE:
+                                row_lds_off = b.add(
+                                    row_lds_off, b.const_i64(group_bytes)
+                                )
+                                voff = b.add(voff, _stride_k())
             else:
                 lanes_per_row = D // 2
                 sub_row = b.div(lane, b.const_i32(lanes_per_row))
                 col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
                 groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
-                for it in range(groups_per_wave):
-                    row0 = b.add(
-                        b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
-                        b.const_i32(it * ROWS_PER_INSTR),
+                if SCALAR_DMA_OFFSET:
+                    _wave_s = b.to_sgpr_u32(wave)
+                    voff_bytes = b.mul(
+                        b.add(b.mul(sub_row, _stride_k()), col), b.const_i32(2)
                     )
-                    grp = b.add(
-                        b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it)
+                    wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                    wave_grp0 = b.mul(_wave_s, b.const_i32(groups_per_wave))
+                    stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                    grp_stride_bytes = b.mul(stride_bytes, b.const_i32(ROWS_PER_INSTR))
+                    soff_base = b.add(
+                        b.mul(k_base, b.const_i32(2)),
+                        b.mul(b.add(tile_key0, wave_row0), stride_bytes),
                     )
-                    row_lds_off = b.add(
-                        buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
-                    )
-                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                    gkey = b.add(b.add(tile_key0, row0), sub_row)
-                    voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
-                    b.async_buffer_load_lds_addr(
-                        rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
-                    )
+                    for it in range(groups_per_wave):
+                        grp = b.add(wave_grp0, b.const_i32(it))
+                        row_lds_off = b.add(
+                            buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                        )
+                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                        soff_bytes = (
+                            soff_base
+                            if it == 0
+                            else b.add(
+                                soff_base, b.mul(b.const_i32(it), grp_stride_bytes)
+                            )
+                        )
+                        b.async_buffer_load_lds_addr(
+                            rsrc, row_base, voff_bytes, soff_bytes, 1
+                        )
+                else:
+                    for it in range(groups_per_wave):
+                        row0 = b.add(
+                            b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
+                            b.const_i32(it * ROWS_PER_INSTR),
+                        )
+                        grp = b.add(
+                            b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it)
+                        )
+                        row_lds_off = b.add(
+                            buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                        )
+                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                        gkey = b.add(b.add(tile_key0, row0), sub_row)
+                        voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
+                        b.async_buffer_load_lds_addr(
+                            rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                        )
 
         def _wide_src(row, tile_key0, n_in_wave, line_id, d_bucket):
             """Element offset of a wide-DMA lane's first K/V element. On the runtime
@@ -2544,6 +2718,34 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 return
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
             query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            if SCALAR_MASK_KEY:
+                lane_row_off = _mfma_32x32_c_row(b, lane, 0)
+                win_lo = (
+                    b.sub(b.sub(query_tok, b.const_i32(SW)), lane_row_off)
+                    if lower
+                    else None
+                )
+                up_tok = (
+                    b.sub(
+                        b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok,
+                        lane_row_off,
+                    )
+                    if (upper and causal)
+                    else None
+                )
+                for nsub in range(N_SUB):
+                    for i in range(16):
+                        elem_off = (i // 4) * 8 + (i % 4)
+                        ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                        if upper and causal:
+                            s_reg[nsub][i] = b.select(
+                                b.cmp_le(ktok_s, up_tok), s_reg[nsub][i], neg_inf
+                            )
+                        if lower:
+                            s_reg[nsub][i] = b.select(
+                                b.cmp_gt(ktok_s, win_lo), s_reg[nsub][i], neg_inf
+                            )
+                return
             win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
             up_tok = b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok
             for nsub in range(N_SUB):
@@ -2564,6 +2766,16 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             partial last KV tile. Causal drops them for free unless
             seqlen_q > seqlen_kv (top-left)."""
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
+            if SCALAR_MASK_KEY:
+                skv_thresh = b.sub(b.const_i32(Skv), _mfma_32x32_c_row(b, lane, 0))
+                for nsub in range(N_SUB):
+                    for i in range(16):
+                        elem_off = (i // 4) * 8 + (i % 4)
+                        ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                        s_reg[nsub][i] = b.select(
+                            b.cmp_lt(ktok_s, skv_thresh), s_reg[nsub][i], neg_inf
+                        )
+                return
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):

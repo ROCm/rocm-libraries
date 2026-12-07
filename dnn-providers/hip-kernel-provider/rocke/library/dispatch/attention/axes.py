@@ -281,6 +281,8 @@ _GFX950_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("causal_diag_split", True, (False,)),
     _values("o_store_width", 4, (1, 2, 4)),
     _values("kv_segments", 1, _DENSE_KV_SEGMENTS),
+    _flag("scalar_dma_offset"),
+    _flag("scalar_mask_key"),
 )
 
 # On gfx942's tuned dense candidate persistent is a knob here as well as the tile

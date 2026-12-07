@@ -193,7 +193,7 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     return true;
 }
 
-/* The largest typed, valid hash input is bounded: 14 fixed knob names, int32
+/* The largest typed, valid hash input is bounded: 16 fixed knob names, int32
  * decimals, one double, and the two legal short loop-order strings. */
 struct KnobRepr
 {
@@ -275,6 +275,10 @@ rocke_status_t codegen_token(const rocke_gfx950_attention_dense_spec_t* s, char 
                  &Spec::has_pv_sched_group_template,
                  &Spec::pv_sched_group_template,
                  add_bool);
+    if(s->scalar_dma_offset != defaults.scalar_dma_offset)
+        add_bool("scalar_dma_offset", s->scalar_dma_offset);
+    if(s->scalar_mask_key != defaults.scalar_mask_key)
+        add_bool("scalar_mask_key", s->scalar_mask_key);
     if(s->use_exp2_fast != defaults.use_exp2_fast)
         add_bool("use_exp2_fast", s->use_exp2_fast);
     if(!ok || repr.used + 1 >= sizeof(repr.text))

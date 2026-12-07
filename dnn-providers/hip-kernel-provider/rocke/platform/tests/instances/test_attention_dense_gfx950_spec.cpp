@@ -129,7 +129,9 @@ const Field fields[] = {B(batch, Integer),
                         O(iglp_mode, OptInt),
                         F(pv_loop_order, String),
                         F(causal_diag_split, Boolean),
-                        F(o_store_width, Integer)};
+                        F(o_store_width, Integer),
+                        F(scalar_dma_offset, Boolean),
+                        F(scalar_mask_key, Boolean)};
 #undef B
 #undef F
 #undef O

@@ -136,6 +136,36 @@ _CONFIGS = (
     # BN256 fills all eight score subtiles and all sixteen P packs in each body.
     dict(head_size=64, block_m=256, block_n=256),  # 81: ordinary
     dict(head_size=64, block_m=256, block_n=256, **_PERSIST),  # 82: persistent
+    # Opt-in scalar offset/mask knobs: grid & persistent, D128 & D64, window & ragged.
+    dict(scalar_dma_offset=True),  # 83: grid D128 scalar DMA soffset
+    dict(head_size=64, scalar_dma_offset=True),  # 84: grid D64 scalar DMA soffset
+    dict(scalar_dma_offset=True, **_PERSIST),  # 85: persistent D128 scalar DMA soffset
+    dict(
+        head_size=64, scalar_dma_offset=True, **_PERSIST
+    ),  # 86: persistent D64 scalar DMA soffset
+    dict(scalar_mask_key=True),  # 87: grid causal scalar mask key
+    dict(
+        sliding_window=256, right_bound=64, scalar_mask_key=True
+    ),  # 88: grid window+right
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_mask_key=True,
+    ),  # 89: grid ragged kbound scalar mask key
+    dict(
+        sliding_window=256, scalar_mask_key=True, **_PERSIST
+    ),  # 90: persistent window mask
+    dict(
+        seqlen_q=500,
+        seqlen_kv=500,
+        ragged=True,
+        causal=False,
+        scalar_mask_key=True,
+        **_PERSIST,
+    ),  # 91: persistent ragged kbound scalar mask key
+    dict(scalar_dma_offset=True, scalar_mask_key=True),  # 92: both knobs combined
 )
 
 

@@ -1254,6 +1254,8 @@ def _gfx950_cases():
         "pv_sched_fence_mask": (0, 2047),
         "pv_sched_group_ds_read": (1, 3),
         "o_store_width": (1, 2),
+        "scalar_dma_offset": (True,),
+        "scalar_mask_key": (True,),
     }.items():
         cases.extend({key: v} for v in values)
     for dtype in ("bf16", "fp16"):
