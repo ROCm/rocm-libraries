@@ -62,6 +62,7 @@ modules, not re-exported by the door, so no author imports it.
 | `TensorDesc` (in `tiling/descriptors.py`) | Holds a tensor's lengths, strides and dtype; the sole owner of strides and of every validity length. | (tiling layer) |
 | `TransformGraph` | A frozen value that maps named input coordinates to named output coordinates through typed steps, holding no tensor. | door |
 | `make_transform_graph` + `inputs` / `outputs` + one builder per kind | Assemble and check a `TransformGraph` from declarations written in read -> write order. | door |
+| `chain_graphs` | Join two graphs: the outputs of the first feed the inputs of the second, in order. The result is one graph the emitters read. | door |
 | `TransformGraph.evaluate` / `.resolve` / `.edge` | Compute the outputs (or every named coordinate) for integer inputs, in pure Python; inspect one coordinate. | door |
 | `Node`, `Edge`, `TransformType`, `InputsDecl`, `OutputsDecl`, `EmbedParams` ... `BroadcastParams` | The values the builders return and a graph is read back with. | door |
 | `emit_accesses` | The entry: emit, over one shared table, each access's split address and its validity (per element, or for a whole vector with its valid span), every failing side included. | door |
@@ -216,6 +217,9 @@ def freeze(into: str, value: int) -> Node
 def xor(reads: tuple[str, str], into: tuple[str, str]) -> Node
 def broadcast(reads: tuple[str, ...]) -> Node
 def make_transform_graph(inputs: InputsDecl, *steps_then_outputs: Node | OutputsDecl) -> TransformGraph
+def chain_graphs(first: TransformGraph, second: TransformGraph) -> TransformGraph
+    # refused: output/input counts differ; `second` writes a name `first` uses; a domain of
+    # `second` that `first` does not guarantee
 TransformGraph.evaluate(coords: tuple[int, ...]) -> tuple[int, ...]   # outputs, in outputs(...) order
 TransformGraph.resolve(coords: tuple[int, ...]) -> dict[str, int]     # every named coordinate
 TransformGraph.edge(name: str) -> Edge                                # Edge(name, domain, source)

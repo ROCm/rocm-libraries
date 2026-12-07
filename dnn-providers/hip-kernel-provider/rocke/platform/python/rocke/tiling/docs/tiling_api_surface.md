@@ -1,12 +1,18 @@
 # rocKE Tiling Primitives -- API Surface, Options & Composability
 
 **Status:** reflects the BUILT M1 + wave-tile subtiling + clipping surface (95/95 tests, bit-exact on gfx90a).
+**Scope (2026-12):** this doc covers the OPERAND LAYER -- the names the package root `rocke.tiling`
+re-exports. The ATOM LAYER (copy atoms, movers, `MmaAtom`, `SyncLedger`, the pipelines, the C movers)
+is not re-exported at the root. Its interface is `tiling_atoms_api.md`. The layers and the choice
+between the two authoring styles are in `tiling_architecture.md`.
 **Companion to:** `tiling_api_contract.md` (the WHY: promotion gate, audience tiers, glass-box mandate,
 the clipping/N-D rules). This doc is the **how-to-use** catalog: every API surface, its
 **default (MMA-driven) mode**, and its **manual override**, with runnable examples that exercise the
 extents of the API. (One-home rule: the *why* lives in the contract, the *how* lives here.)
 
-> **Location:** `platform/python/rocke/tiling/` (package `rocke.tiling`).
+> **Location:** `platform/python/rocke/tiling/` (package `rocke.tiling`). The old path
+> `rocke.helpers.tiling` is an alias of the same modules. The demo and control kernels live in
+> `rocke/helpers/tiling/kernels/`; the atom kernels live in `rocke/kernels/gemm/`.
 > **Compliance:** the sibling `reference_docs/` holds internal artifacts -- scrub NPI /
 > product / perf data before any Confluence publication. ASCII-only for clean conversion.
 
@@ -193,6 +199,16 @@ The descriptor's dtype is the logical format; the verbs move its storage units a
 pointer's element type. Pass a TF32 tensor as `PtrType(TF32)` (core's convention) and a packed
 sub-byte tensor (fp4, fp6, i4) as `PtrType(I8)`, its bytes packed low bit first; its descriptor is
 still in elements.
+
+### Override: the same bytes as another element type -- `TensorDesc.reinterpret(dtype)`
+```python
+a8_td  = make_tensor_desc((M_LEN, K_LEN), (lda, 1), FP8E4M3)
+a16_td = a8_td.reinterpret(F16)          # (M_LEN, K_LEN // 2), strides (lda // 2, 1)
+```
+The view addresses the same bytes. The last axis must be contiguous (stride 1). Each scaled length
+and stride must stay a whole number, so an odd K cannot become f16 pairs. Use it to run movement code
+(a copy through LDS, a swizzle) on one element type for every dtype of the same width. The atom
+kernel `atom_dma_f8` moves its f8 data as the same f16 view.
 
 ### LDS buffers: a flat allocation, described by its descriptor
 
@@ -459,16 +475,21 @@ buffer-descriptor `num_records` path for wide vectorized tail loads.
   (`_swizzle_vw`) — so a policy can only relocate whole blocks of its own granularity, never widen past what
   the layout is contiguous for. Store and read MUST use the same policy (a bijection → bit-exact).
 
-Provided policies (`kernels/tiling_gemm_interleaved_demo.py`, built by `_bank_swizzle(width_elems)`):
+Provided policies (`rocke/helpers/tiling/kernels/tiling_gemm_interleaved_demo.py`, built by `_bank_swizzle(width_elems)`):
 `b32_swizzle` (b32-granular), `b64_swizzle` (b64-granular); alias `full_perm_swizzle = b32_swizzle`. These
 de-alias the K-aliased interleaved coop store; narrower granularity → fewer bank conflicts but more
 instructions.
 
 ```python
-from ...kernels.tiling_gemm_interleaved_demo import b32_swizzle
+from rocke.helpers.tiling.kernels.tiling_gemm_interleaved_demo import b32_swizzle
 store_fragment(b, lds_a, win, fa, tid, lds_swizzle=b32_swizzle)          # store with the policy...
 fa = load_fragment(b, lds_a, win, a_desc, tid, lds_swizzle=b32_swizzle)  # ...SAME policy on read (bijection)
 ```
+
+`XorSwizzle(row_bytes, shift, left).lds_swizzle(elem_bytes)` (`rocke.tiling.swizzle`) gives the XOR
+chunk swizzles of the atom kernels as a policy of this protocol (`vw_elems` = one 16-byte chunk).
+`swizzle.conflict_free_swizzles` lists the conflict-free members of that family for a target
+(`tiling_atoms_api.md` sec 3).
 
 **Whether / which policy to apply is a decision, not a default** — a bank-conflict vs bandwidth vs
 instruction-issue tradeoff. The model, the width ladder, and the binding-stage decision live in
@@ -495,7 +516,10 @@ Two levers control how the compiler schedules the steady-state K-loop. Both are 
   **required** — a per-kernel choice, not derivable from the dtype. The cadence *structure* stays
   local to each kernel; only the counts are shared. Mutually exclusive with `iglp_opt`.
 
-The demos (`tiling_gemm_{interwave,pipelined,interleaved}_demo.py`) show real, non-trivial cadences.
+`build_general_gemm` and `build_dma_gemm` in `rocke/helpers/tiling/kernels/tiling_gemm_general.py` show real,
+non-trivial cadences.
+The atom kernels do not use `sched_group_barrier`: a pipeline class places each operation between
+scheduling fences (`tiling_atoms_api.md` sec 8).
 
 ---
 
@@ -709,6 +733,9 @@ see the C-oracle in `TileMmaPlan`). That is the composability claim, made concre
 ---
 
 ## 11. Customising -- your own atom, layout, or style
+
+(Here "atom" is the MMA instruction shape. For the atom LAYER -- copy atoms, movers, pipelines --
+see `tiling_atoms_api.md` sec 11, "How to add an atom".)
 
 - **Pin the atom** with `Tiling(atom_shape=...)` -- a shape tuple, or `None` for a single-MMA wave
   -- or pin the exact instruction by name with `TileMma(atom_override=...)` (escape hatch).

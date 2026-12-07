@@ -6,8 +6,10 @@ API, you do not need this -- start with `tiling_api_surface.md` (its sec 2 is a 
 **Status:** Steps 1-4 have LANDED -- the primitives named below are shipped and re-exported at the package
 root: `TileMmaPlan`/`TileMmaDriver`, the `LayoutStyle` seam (`canonical`/`interleaved`),
 `cooperative_load_desc`, `TileDesc.swap_dims`/`.reorder_registers`, `lds_tile_desc`, `check_gemm_shapes`, and
-the transform observers. Only `TilePipeline` (Step 7) is still `(planned)`. This doc is where each BELONGS,
-and the gate every new one passes.
+the transform observers. The planned single `TilePipeline` (Step 7) became the ATOM LAYER: copy atoms,
+movers, `MmaAtom`, `SyncLedger`, five pipeline classes and the C movers, in their own modules (sec 9).
+This doc is where each BELONGS, and the gate every new one passes. The layers are in
+`tiling_architecture.md`; the atom interface is in `tiling_atoms_api.md`.
 
 **This is the WHY.** The how-to-use catalog is `tiling_api_surface.md`; domain theory lives in
 `mma_is_machinery.md`, `tiling_interleaving_design.md`, `label_flow_and_transforms.md`, `lds_banks.md`.
@@ -34,8 +36,8 @@ Every `api_proposals/` file **names the gate question it satisfies and the rule 
 signature that makes an error unrepresentable over a docstring that forbids it.
 
 **Fail-fast ordering (cardinal):** guards whose *absence yields a wrong answer* run before guards that
-merely raise for another reason. (The reference is `kernels/gemm_tiled_f16/gemm_tiled_f16.py`'s shape
-guard ahead of the budget guard.)
+merely raise for another reason. (The reference is `rocke/kernels/gemm/atom_k64.py`: the shape guards
+run in the builder body, the `@checked_budget` LDS guard runs on the built kernel after them.)
 
 ---
 
@@ -44,7 +46,7 @@ guard ahead of the budget guard.)
 The `__init__.__all__` is grouped by these tiers, front door first. Do not re-introduce the old role- or
 catalog-based groupings; a newcomer meets one map.
 
-- **FRONT DOOR** -- what you reach for by default: `TileMma`, `TilePipeline` (planned), the everyday
+- **FRONT DOOR** -- what you reach for by default: `TileMma`, the everyday
   factories (`make_tensor_desc`/`make_window`/`make_tile_desc`/`make_fragment`), the IR verbs
   (`load_fragment`/`store_fragment`/`fill_fragment`/`transform_fragment`), and `check_gemm_shapes`.
 - **TOOLBOX** -- the finer primitives the front door is *built from*, callable directly when you need
@@ -55,6 +57,9 @@ catalog-based groupings; a newcomer meets one map.
   `mma_accumulator_flow_consistent`, `mma_pair_compatible`, `reorder_between`, `derive_c_distribution`).
 - **MACHINERY** -- internal, NOT authoring API, NOT re-exported: the recorder, the transform *solver*
   core (`_classify_maps`, `as_forward_map`), `RegisterMapper`, the `warp_encoding` calculators.
+- **ATOM LAYER** -- public, NOT re-exported at the root: each name is imported from its module
+  (`rocke.tiling.copy`, `.pipeline`, `.sync`, ...). The tiers above order the root `__all__`; the atom
+  modules have their own `__all__` and their own snapshot test (sec 9).
 
 Clean means **legible layering, not fewer names**: the primitives stay on the surface (the mandate below
 forbids hiding them); only machinery is kept out.
@@ -214,6 +219,33 @@ One line per rule; the rules themselves are in `tensor_transforms_api.md` (secti
 
 ---
 
+## 9. The atom layer -- rules for a new atom
+
+The atom layer follows sections 1 to 7. These rules are specific to it:
+
+- **R8: import only `rocke.core` and `rocke.tiling`** (and the CPU-only `rocke.analysis.lds`).
+  `platform/tests/core/test_tiling_layering.py` fails on a new import from another package.
+- **Declare the facts.** An atom states its width and its counter. A `supported(target)` method
+  returns `Support(ok, reason)` for each architecture fact it needs.
+- **No architecture branch in a kernel.** A `select_*` function holds the target test. The exposure
+  metric E4 (`rocke.analysis.exposure`) counts the branches in a kernel file.
+- **Device facts are arguments.** A builder takes `DeviceProfile` from the dispatcher. No default.
+- **Thunks, not IR, cross the pipeline seam.** Movers and MMA streams return thunks; a pipeline
+  places them. A pipeline emits only fences, barriers, waits and priority changes itself.
+- **Waits come from `SyncLedger`.** No wait literal in a kernel file (metric E2). One ledger per wave
+  program. A loop body is checked for a steady state.
+- **Author tier and tuning tier.** The defaults of a `*Placement` class are the author tier. A tuning
+  value comes from a module-level UPPER_CASE table or a caller argument, never from a literal in the
+  kernel body.
+- **One owner of LDS index math.** `LdsTile` makes every swizzled index; a mover or reader asks it.
+- **Equal cost against the control.** An atom that replaces hand-written code keeps the hot-loop
+  instruction list equal up to register renaming, with equal resources.
+- **Changes are visible.** `tests/helpers/tiling/test_atom_api_frozen.py` fails on each change of an
+  atom signature. Accept a change by updating the snapshot and adding a row to the change list in
+  `tiling_atoms_api.md` sec 12.
+
+---
+
 ## Where the domain theory lives (point, never restate)
 
 | topic | owner |
@@ -224,3 +256,5 @@ One line per rule; the rules themselves are in `tensor_transforms_api.md` (secti
 | stage classes, edge kinds, bridge gating | `label_flow_and_transforms.md` |
 | banks, served groups, swizzle/pad, binding stage | `lds_banks.md` |
 | coordinate graphs, split addresses, derived bound checks | `tensor_transforms_api.md` |
+| layers, dependency rules, data flow, pipeline family | `tiling_architecture.md` |
+| atom layer interface, API change list | `tiling_atoms_api.md` |
