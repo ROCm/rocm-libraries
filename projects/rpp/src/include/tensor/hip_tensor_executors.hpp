@@ -241,6 +241,7 @@ RppStatus hip_exec_blend_single_image(T* srcPtr1, T* srcPtr2, RpptDescPtr srcDes
 
 // -------------------- color_cast --------------------
 
+// T is Rpp8u, half, Rpp32f or Rpp8s.
 template <typename T>
 RppStatus hip_exec_color_cast_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                      RpptDescPtr dstDescPtr, RpptRGB* rgbTensor,

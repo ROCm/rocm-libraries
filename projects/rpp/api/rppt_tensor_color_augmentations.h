@@ -299,34 +299,51 @@ RppStatus rppt_color_jitter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                             RppBackend executionBackend);
 
-/*! \brief Color Cast augmentation on HIP/HOST backend for a NCHW/NHWC layout tensor
- * \details The color cast augmentation does an alpha-blending operation between srcPtr and constant
- * R/G/B values taken as input, on a batch of RGB(3 channel) / greyscale(1 channel) images with an
- * NHWC/NCHW tensor layout.<br>
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input
- * \image html color_augmentations_color_cast_img150x150.png Sample Output
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- * backend) \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4,
- * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 1/3) \param [out] dstPtr
- * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
- * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
- * rgbTensor R/G/B values for color casting calculation (2D tensor in pinned / HIP memory (for HIP
- * backend) or HOST memory (for HOST backend), of size sizeof(RpptRGB) * batchSize with 0 <=
- * rgbTensor[n].<R/G/B> <= 255 for each image in batch) \param [in] alphaTensor alpha values for
- * color casting calculation (1D tensor in pinned / HIP memory (for HIP backend) or HOST memory (for
- * HOST backend), of size sizeof(Rpp32f) * batchSize with alphaTensor[i] >= 0 for each image in
- * batch) \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for
- * HOST backend), for each image in source tensor (2D tensor of size batchSize * 4, in either format
- * - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI
- * type used (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle
- * created with <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for execution
- * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
- * enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR* Unsuccessful
- * completion.
+// clang-format off
+/*! @brief Color cast: blends every pixel of a batch of 3-channel images toward a per-image RGB color.
+ *
+ * @f[ \mathrm{dst}_c = \mathrm{clamp}((\mathrm{src}_c - \mathrm{rgb}_c) \cdot \alpha + \mathrm{rgb}_c), \quad c \in \{R, G, B\} @f]
+ *
+ * @details @p rgbTensor is in 0-255 units for every dtype; it is scaled by 1/255 for F16/F32.
+ * Channel 0 is R, so alpha = 1 leaves the image unchanged and alpha = 0 fills it with the color.
+ * Value ranges: U8 0 to 255, F16/F32 0 to 1, I8 -128 to 127; dst has the same range as src.
+ *
+ * @image html img150x150.png Sample Input
+ * @image html color_augmentations_color_cast_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                 | src vs dst                 |
+ * |----------|------------------------|----------------------------|
+ * | dtypes   | U8, F16, F32, I8       | equal                      |
+ * | layouts  | NCHW, NHWC             | may differ (PKD3 <-> PLN3) |
+ * | channels | 3                      | equal                      |
+ * | batch    | 1 <= n <= handle batch | equal                      |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] rgbTensor per-image cast color, size n, @f$0 \le R, G, B \le 255@f$; pinned or HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] alphaTensor per-image alpha, size n, @f$\alpha \ge 0@f$; pinned or HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not supported.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported.
+ * @retval RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE dst dtype is supported but differs from src.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_color_cast(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                           RpptDescPtr dstDescPtr, RpptRGB* rgbTensor, Rpp32f* alphaTensor,
                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,

@@ -51,9 +51,6 @@ struct ColorCastParams {
     }
 };
 
-// I8 is kept sub-LSB because RPP truncates the I8 result instead of rounding.
-constexpr Tolerance kColorCastTolerance = kRoundingTolerance.with_i8(0.5);
-
 template <typename T>
 void run_color_cast(const TestConfig& cfg, const ColorCastParams& op) {
     RpptDesc srcDesc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
@@ -92,7 +89,7 @@ void run_color_cast(const TestConfig& cfg, const ColorCastParams& op) {
     dst.read(actual.data(), bytes);
 
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH,
-                               kColorCastTolerance(cfg.dtype)));
+                               kRoundingTolerance(cfg.dtype)));
 }
 
 }  // namespace
