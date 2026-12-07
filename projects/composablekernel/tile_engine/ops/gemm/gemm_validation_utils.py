@@ -1052,10 +1052,10 @@ def is_trait_combination_valid(
                 # TDM: intrawave only, one of the pipeline's own epilogues (a TDM
                 # epilogue; CShuffle for comp_tdm_v3, see tdm_pipeline_epilogues) or
                 # cshuffle for GEMM_TDM_CSHUFFLE_PIPELINES (see tdm_epilogue_allowed),
-                # no persistent kernel (the TDM epilogues have no split-K / persistent
-                # write path), no padding, which would only duplicate the unpadded
-                # kernel (see TDM_PAD_REJECT_REASON), and only the ops listed in
-                # GFX1250_PIPELINE_ONLY_OPS for comp_tdm_v3 / comp_tdm_ra.
+                # the persistent kernel on gemm_universal only, no padding, which would
+                # only duplicate the unpadded kernel (see TDM_PAD_REJECT_REASON), and
+                # only the ops listed in GFX1250_PIPELINE_ONLY_OPS for comp_tdm_v3 /
+                # comp_tdm_ra.
                 if tdm_pad_reject_reason(pipeline, epilogue, pad_m, pad_n, pad_k):
                     logging.debug(f"{pipeline}: {TDM_PAD_REJECT_REASON}")
                     return False
@@ -1067,7 +1067,15 @@ def is_trait_combination_valid(
                 return (
                     scheduler == "intrawave"
                     and tdm_epilogue_allowed(pipeline, epilogue, kernel_name_prefix)
-                    and persistent_or_preshuffle_quant not in (True, "true")
+                    # The persistent kernel only loops over tiles; each tile still
+                    # runs the whole pipeline and epilogue, and the epilogues retire
+                    # their own TDM ops before the next tile reuses LDS. Only
+                    # gemm_universal (UniversalGemmKernel) is wired for it. An empty
+                    # prefix (op unknown) is not checked, like the other op rules.
+                    and not (
+                        _is_true(persistent_or_preshuffle_quant)
+                        and kernel_name_prefix not in ("gemm_universal", "")
+                    )
                 )
             if epilogue in TDM_EPILOGUES:
                 return False

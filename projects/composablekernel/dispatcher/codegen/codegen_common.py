@@ -1966,7 +1966,8 @@ def gfx1250_pipeline_reject_reason(
     ``streamk`` marks the Stream-K variant: only STREAMK_GFX1250_PIPELINES are
     accepted, with a row-major C and warp_k=1, and the epilogue rules are
     streamk_trait_reject_reason's (they depend on the reduction strategy); Stream-K
-    has no persistence restriction.
+    has no persistence restriction. Otherwise ``persistent`` is accepted only for
+    the standard variant (``variant_name`` "standard", or "" when not given).
     An empty ``layout`` skips the comp_async layout and tdmstaged row-major C
     rules, and empty dtypes skip the 8-bit warp_tile_k and warp_tile_m/n rules.
     ``warp_tile_m``/``warp_tile_n`` of 0 (unknown) skip the 8-bit
@@ -2012,8 +2013,16 @@ def gfx1250_pipeline_reject_reason(
         staged_reason = tdm_staged_layout_reject_reason(epilogue, layout)
         if staged_reason:
             return staged_reason
-        if not streamk and persistent:
-            return f"pipeline={pipeline} does not support the persistent kernel"
+        # The persistent kernel only loops over tiles: each tile still runs the
+        # whole pipeline and epilogue, and the epilogues retire their own TDM ops
+        # before the next tile reuses LDS. Standard GEMM (UniversalGemmKernel) takes
+        # it with any TDM pipeline and epilogue; the other variants are not wired
+        # for it. An empty variant_name (not given) counts as standard.
+        if persistent and not streamk and variant_name not in ("standard", ""):
+            return (
+                f"pipeline={pipeline} supports the persistent kernel only for standard "
+                f"(gemm_universal) GEMM, not {variant_name}"
+            )
         if streamk and layout[2:3] not in ("", "r"):
             return STREAMK_TDM_C_LAYOUT_REJECT_REASON
         if streamk and warp_k not in (None, 1):
