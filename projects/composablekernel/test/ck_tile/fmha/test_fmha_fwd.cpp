@@ -507,16 +507,18 @@ TEST_P(BatchXCDRemap, DataTypeConfig)
     CHECK_RESULT(result);
 }
 
-// d128 runs qr_tdm_pingpong below 640 rows with at least 2 (batch, head) pairs per
-// multiprocessor (GFX125_QR_TDM_PINGPONG_RANGE in fmha_fwd.py), so each case sizes its
-// grid to reach it on this device: the batch in batch mode; in group mode, where this
-// runner passes the packed total length as max_seqlen_q (kept below 640), the head
-// count for a given number of sequences (12 by default). The unpadded instance serves
+// d128 runs qr_tdm_pingpong below 640 rows in batch mode (below 128 rows in group mode,
+// or below 640 when qr_tdm_sched does not apply) with at least 2 (batch, head) pairs
+// per multiprocessor (GFX125_QR_TDM_PINGPONG_RANGE in fmha_fwd.py), so each case sizes
+// its grid to reach it on this device: the batch in batch mode; in group mode, where
+// this runner passes the packed total length as max_seqlen_q, the head count for a
+// given number of sequences (2 by default, keeping 2 x 50 below 128 and 2 x 192 below
+// 640). The unpadded instance serves
 // any seqlen_k except with an elementwise bias; causal masks take its causal kernel
 // ("_mc_", without LSE, bias or sink). ALiBi without a mask makes every K tile raise the
 // row maxima of the steep heads past the rebase threshold, so those cases take the
 // finite-to-finite rescale of o_acc and l on every trip, with and without LSE.
-std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 12)
+std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 2)
 {
     int device = 0;
     hipDeviceProp_t props{};
@@ -620,6 +622,7 @@ INSTANTIATE_TEST_SUITE_P(
            std::tuple{mode_enum::batch, 4, 232, 232, "t:50,64", "n", true, "_mask_", false},
            std::tuple{mode_enum::batch, 8, 100, 100, "2", "n", false, "_mc_", false},
            std::tuple{mode_enum::group, 4, 50, 100, "2", "n", true, "", false},
+           std::tuple{mode_enum::group, 4, 192, 192, "2", "e", true, "_bias_", false},
            std::tuple{mode_enum::batch, 4, 64, 64, "0", "n", true, "_npad_", true},
            std::tuple{mode_enum::batch, 8, 64, 192, "0", "a", true, "_alibi_", true},
            std::tuple{mode_enum::group, 4, 50, 100, "2", "n", true, "", true}));
@@ -1039,6 +1042,81 @@ TEST_P(General, DataTypeConfig)
                                                1,    // num_splits
                                                COMMON_ARGS);
     CHECK_RESULT(result);
+}
+
+// Max logits next to the LSE (fmha_fwd_args::max_logits_ptr). The long rows span several K
+// tiles; s_k=0 leaves rows with no visible key (-inf).
+class MaxLogits : public TestWithParam<std::tuple<std::tuple<int, int>,
+                                                  mode_enum,
+                                                  std::tuple<int, int, int, int, int, std::string>>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         MaxLogits,
+                         Combine(HDimValues,
+                                 ModeValues,
+                                 Values(std::tuple{2, 2, 1, 1000, 1037, "0"},
+                                        std::tuple{2, 2, 1, 1000, 1037, "1"},
+                                        std::tuple{2, 2, 1, 1000, 1037, "2"},
+                                        std::tuple{2, 4, -1, 16, 1024, "0"},
+                                        std::tuple{2, 4, -1, 1024, 1024, "t:128,0"},
+                                        std::tuple{1, 2, 1, 33, 0, "2"},
+                                        std::tuple{2, 4, -1, 16, 0, "0"},
+                                        std::tuple{2, 16, -1, 1024, 1024, "1"},
+                                        std::tuple{2, 16, -1, 16, 1024, "2"})));
+
+TEST_P(MaxLogits, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
+    {
+        auto [hdims, mode, dims_mask]                              = GetParam();
+        auto [hdim_q, hdim_v]                                      = hdims;
+        auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str] = dims_mask;
+
+        std::string selected_kernel;
+        auto result = fmha_fwd_run<DataTypeConfig>(mode,
+                                                   batch,
+                                                   nhead,
+                                                   nhead_k,
+                                                   {adjust_seqlen(seqlen_q)},
+                                                   {adjust_seqlen(seqlen_k)},
+                                                   hdim_q,
+                                                   hdim_v,
+                                                   0,     // seqlen_knew
+                                                   {-1},  // seqlen_qpads
+                                                   {-1},  // seqlen_kpads
+                                                   {},    // q_eff_lens_per_batch
+                                                   {},    // kv_eff_lens_per_batch
+                                                   0,     // rotary_dim
+                                                   true,  // i_perm
+                                                   true,  // o_perm
+                                                   0,     // scale_s
+                                                   0,     // logits_soft_cap
+                                                   true,  // is_v_rowmajor
+                                                   true,  // lse
+                                                   0,     // page_block_size
+                                                   false, // use_cache_batch_idx
+                                                   "n",   // bias_str
+                                                   0.0f,  // p_drop
+                                                   0,     // drop_seed
+                                                   0,     // drop_offset
+                                                   false, // drop_prefs
+                                                   mask_str,
+                                                   qscale_str,
+                                                   true, // is_rotary_interleaved
+                                                   1,    // num_splits
+                                                   COMMON_ARGS,
+                                                   std::nullopt,
+                                                   &selected_kernel,
+                                                   true); // store_max_logits
+        CHECK_RESULT(result);
+        EXPECT_NE(selected_kernel.find("_maxl"), std::string::npos) << selected_kernel;
+    }
+    else
+    {
+        GTEST_SKIP() << "max logits: fp16/bf16 only";
+    }
 }
 
 // Every other suite pins the scale to TestConfigs<T>::qscale_str, leaving the rest untested.
@@ -3700,6 +3778,71 @@ TEST_P(PagedSplitKV, DataTypeConfig)
                                                num_splits, // num_splits
                                                COMMON_ARGS);
     CHECK_SPLITKV_RESULT(result);
+}
+
+// Paged split-kv over both K/V layouts. `PagedSplitKV` above keeps i_perm
+// fixed; this suite adds that axis. Pages stay at 128 and above, like
+// `PagedKV`: smaller pages need the cross-page merge that only the gfx1100
+// tile carries, and test_fmha_fwd_splitkv_gfx1100.cpp covers those.
+class PagedSplitKVLayout
+    : public TestWithParam<std::tuple<std::tuple<int, int>,
+                                      bool,
+                                      mode_enum,
+                                      int,
+                                      std::tuple<int, int, int, int, int, std::string>>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(PagedSplitKVLayout);
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         PagedSplitKVLayout,
+                         Combine(SplitKVHDimValues,
+                                 Bool(), // layouts of k and v controlled by i_perm
+                                 ModeValues,
+                                 Values(128, 256), // page_block_size
+                                 Values(std::tuple{2, 3, 1, 200, 1024, "0"},
+                                        std::tuple{2, 2, -1, 128, 2000, "t:128,128"})));
+
+TEST_P(PagedSplitKVLayout, DataTypeConfig)
+{
+    auto [hdims, i_perm, mode, page_block_size, dims_mask]     = GetParam();
+    auto [hdim_q, hdim_v]                                      = hdims;
+    auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str] = dims_mask;
+
+    auto result = fmha_fwd_run<DataTypeConfig>(mode,
+                                               batch,
+                                               nhead,
+                                               nhead_k,
+                                               {adjust_seqlen(seqlen_q)},
+                                               {adjust_seqlen(seqlen_k)},
+                                               hdim_q,
+                                               hdim_v,
+                                               0,                 // seqlen_knew
+                                               {-1},              // seqlen_qpads
+                                               {-1},              // seqlen_kpads
+                                               {},                // q_eff_lens_per_batch
+                                               {},                // kv_eff_lens_per_batch
+                                               0,                 // rotary_dim
+                                               i_perm,            // i_perm
+                                               false,             // o_perm
+                                               0,                 // scale_s
+                                               0,                 // logits_soft_cap
+                                               def_is_v_rowmajor, // is_v_rowmajor
+                                               def_lse,           // lse
+                                               page_block_size,   // page_block_size
+                                               false,             // use_cache_batch_idx
+                                               "n",               // bias_str
+                                               0.0f,              // p_drop
+                                               0,                 // drop_seed
+                                               0,                 // drop_offset
+                                               false,             // drop_prefs
+                                               mask_str,          // mask_str
+                                               qscale_str,
+                                               true, // is_rotary_interleaved
+                                               3,    // num_splits
+                                               COMMON_ARGS);
+    CHECK_RESULT(result);
 }
 
 // gfx125 merges the q heads of a GQA group when seqlen_q is 1. With b:127,0 the four splits share

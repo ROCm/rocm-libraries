@@ -26,16 +26,17 @@
 
 #pragma once
 
-#include <hipblaslt/hipblaslt.h>
-#include <hipblaslt/hipblaslt-ext-op.h>
-#include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
-#include "hipblaslt_test.hpp"
+#include "client_process.hpp"
 #include "flops.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include "hipblaslt_init.hpp"
 #include "hipblaslt_math.hpp"
 #include "hipblaslt_random.hpp"
+#include "hipblaslt_test.hpp"
 #include "hipblaslt_vector.hpp"
+#include <hipblaslt/hipblaslt-ext-op.h>
+#include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
+#include <hipblaslt/hipblaslt.h>
 #ifdef CODE_COVERAGE
 #include "check_numerics_matrix.hpp"
 #include "hipblaslt_internal.hpp"
@@ -1306,11 +1307,56 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
                                               &sizeWritten),
         HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A sizeInBytes smaller than the attribute's type is INVALID_VALUE for set and get.
+    // The buffer is a full uint64_t so the calls stay in bounds even without the check.
+    uint64_t wide = 1024;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceSetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t)),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(
+                              pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t), &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1, &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+
     // Test with correct size (should be SUCCESS)
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data, sizeof(uint64_t), &sizeWritten),
         HIPBLAS_STATUS_SUCCESS);
+    // The rejected set above left the default (0) in place.
+    EXPECT_EQ(data, 0u);
+
+    // sizeWritten may be NULL when sizeInBytes is non-zero. Each attribute still returns its value.
+    auto get_with_null_size_written = [&](hipblasLtMatmulPreferenceAttributes_t attr, auto value) {
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceSetAttribute(pref, attr, &value, sizeof(value)),
+            HIPBLAS_STATUS_SUCCESS);
+        decltype(value) out = 0;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceGetAttribute(pref, attr, &out, sizeof(out), nullptr),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(out, value) << "attribute " << attr;
+    };
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SEARCH_MODE, uint32_t{1});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, uint64_t{1} << 20);
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET, int32_t{40});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS, int64_t{11});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, int64_t{12});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, int64_t{13});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT, int64_t{14});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT, int64_t{15});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT,
+                               int64_t{16});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT,
+                               int64_t{17});
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
@@ -4359,22 +4405,20 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
 // public drain API, and the happy-path NaN detection round-trip.
 inline void testing_aux_check_numerics_func(const Arguments& arg)
 {
-    // setenv/unsetenv are not thread-safe; serialize the body so concurrent
-    // RUN_TEST_ON_THREADS_STREAMS threads can't interleave env mutations with
-    // hipblasLtCreate() reads of those vars.
+    // One worker must finish creating its handle before another changes the process environment.
     static std::mutex           env_mutex;
     std::lock_guard<std::mutex> env_lock(env_mutex);
 
     auto reset_env = []() {
-        unsetenv("HIPBLASLT_CHECK_NUMERICS");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL");
     };
     auto with_env = [](std::initializer_list<std::pair<const char*, const char*>> env,
                        auto                                                       inspect) {
         for(auto& kv : env)
-            setenv(kv.first, kv.second, 1);
+            hipblaslt_clients::setEnv(kv.first, kv.second, 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         inspect((rocblaslt_handle)h);
@@ -4403,7 +4447,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // HIPBLASLT_CHECK_NUMERICS string/numeric forms.
     auto check_mode = [&](const char* val, hipblaslt_check_numerics_mode expected) {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", val, 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", val, 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         ASSERT_TRUE(((rocblaslt_handle)h)->check_numerics == expected);
@@ -4447,7 +4491,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
 
     // Happy path: enable scanning, write NaN, scan_D, drain returns call_id 1.
     reset_env();
-    setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+    hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
     {
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
@@ -4489,7 +4533,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     auto scan_one_with_nan
         = [&reset_env](hipDataType dt, const void* host_buf, size_t elem_size, uint32_t expected_drain) {
               reset_env();
-              setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+              hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
               hipblasLtHandle_t h = nullptr;
               EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
               rocblaslt_handle  rh = (rocblaslt_handle)h;
@@ -4559,7 +4603,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // and must return success without touching the flag.
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle  rh = (rocblaslt_handle)h;
@@ -4587,8 +4631,8 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // the device flag).
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
@@ -4630,8 +4674,8 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // so drain returns 3.
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY", "3", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY", "3", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
@@ -4665,9 +4709,9 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // in-window call).
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM", "3", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL", "4", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM", "3", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL", "4", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;

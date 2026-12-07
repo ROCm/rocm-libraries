@@ -157,6 +157,38 @@ TEST(TestMxScaleLayout, RejectsEmptyScale)
         hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+// HIP rejects a launch of 2^32 or more threads, and the two scales' relayouts run as one
+// grid of 256-thread workgroups, so at most 16,777,215 workgroups fit. With N = 16 and
+// K = 128, B's scale needs one workgroup and A's needs ceil(M / 64).
+TEST(TestMxScaleLayout, RelayoutLaunchStaysWithinTheHipThreadLimit)
+{
+    constexpr int64_t K_BLOCKS = 4;
+    constexpr int64_t N = 16;
+    constexpr int64_t LAST_FITTING_M = int64_t{64} * 16'777'214;
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        EXPECT_NO_THROW(checkMxRelayoutLaunch(format, LAST_FITTING_M, K_BLOCKS, N, K_BLOCKS))
+            << toString(format);
+        EXPECT_THROW(checkMxRelayoutLaunch(format, LAST_FITTING_M + 1, K_BLOCKS, N, K_BLOCKS),
+                     hipdnn_plugin_sdk::HipdnnPluginException)
+            << toString(format);
+        // An extent past 2^32 must not wrap into a small grid.
+        EXPECT_THROW(checkMxRelayoutLaunch(format, int64_t{1} << 40, K_BLOCKS, N, K_BLOCKS),
+                     hipdnn_plugin_sdk::HipdnnPluginException)
+            << toString(format);
+        // The constructor is public, so it enforces the bound itself, before it compiles
+        // anything, instead of wrapping its 32-bit extents.
+        EXPECT_THROW(
+            MxScalePrep(
+                MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, int64_t{1} << 40, K_BLOCKS),
+            hipdnn_plugin_sdk::HipdnnPluginException)
+            << toString(format);
+    }
+    // Natural scales launch no kernel.
+    EXPECT_NO_THROW(
+        checkMxRelayoutLaunch(MxScaleFormat::NATURAL, int64_t{1} << 40, K_BLOCKS, N, K_BLOCKS));
+}
+
 // ===========================================================================
 // Execution (GPU) — byte-exact against the host references above
 // ===========================================================================
@@ -189,7 +221,9 @@ class TestGpuMxScaleKernel : public MxScaleLayoutGpuFixture<::testing::Test>
 };
 
 // hipBLASLt has no function for the swizzled layouts, so the provider's relayout
-// kernel writes them, one launch per scale, padding included.
+// kernel writes them, one launch per scale, padding included. A 48 x 5 scale takes 512
+// bytes in both formats: gfx950 pads it to 64 x 8, gfx1250 to 48 x 8 (384 bytes),
+// rounded up to WORKSPACE_ALIGNMENT.
 TEST_F(TestGpuMxScaleKernel, SwizzledFormatsUseTheRelayoutKernel)
 {
     for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
@@ -199,7 +233,7 @@ TEST_F(TestGpuMxScaleKernel, SwizzledFormatsUseTheRelayoutKernel)
             const MxScalePrep prep(order, MxOrder::K_CONTIGUOUS, format, 48, 5);
             EXPECT_EQ(prep.method(), MxScalePrep::Method::RELAYOUT_KERNEL) << toString(format);
             EXPECT_EQ(prep.describe(), "relayout kernel");
-            EXPECT_GE(prep.workspaceSize(), mxScaleBytes(format, 48, 5)) << toString(format);
+            EXPECT_EQ(prep.workspaceSize(), 512u) << toString(format);
         }
     }
 }
@@ -222,7 +256,7 @@ TEST_F(TestGpuMxScaleKernel, SwizzlesIntoAnUnalignedWorkspace)
                                   ? swizzleGfx950Host(natural, MN, KB)
                                   : swizzleGfx1250Host(natural, MN, KB);
         const MxScalePrep prep(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, MN, KB);
-        auto workspace = deviceAlloc(prep.workspaceSize() + 4);
+        const auto workspace = deviceAlloc(prep.workspaceSize() + 4);
         ASSERT_EQ(hipMemset(workspace.get(), 0xA5, prep.workspaceSize() + 4), hipSuccess);
         void* unaligned = static_cast<char*>(workspace.get()) + 1;
 
@@ -288,7 +322,7 @@ TEST_P(TestGpuMxScaleLayout, MatchesHostReference)
 
     const auto deviceSource = upload(source);
     // Fill the workspace with garbage so missing padding writes are caught.
-    auto workspace = deviceAlloc(prep.workspaceSize());
+    const auto workspace = deviceAlloc(prep.workspaceSize());
     ASSERT_EQ(
         hipMemset(workspace.get(), 0xA5, prep.workspaceSize() == 0 ? 1 : prep.workspaceSize()),
         hipSuccess);

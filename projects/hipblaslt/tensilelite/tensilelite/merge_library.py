@@ -43,6 +43,7 @@ from .SolutionStructs.Problem import ProblemType, isFusedA2A, problemTypeToEnum,
 from .Common import ParallelMap2
 from .Common.GlobalParameters import defaultSolution
 from .Common import assignParameterWithDefault
+from .SolutionIdGen import claim_solution_uid
 from .CustomYamlLoader import load_yaml_stream
 from .ExecutionPolicy import normalize_execution_policy_with_defaults
 
@@ -118,7 +119,27 @@ def fixSizeInconsistencies(sizes, fileType, problemType=None):
     return newSizes, len(newSizes)
 
 
-def addKernel(solutionPool, solDict, solution):
+def addKernel(solutionPool, solDict, solution, seen: set[str] | None = None):
+    """Add a solution, or reuse one with the same ``SolutionNameMin``.
+
+    A reused name keeps the solution already in the pool, including its UID.
+    A new solution is copied in. When ``seen`` is provided, that copy's UID is
+    made unique within the merged file that ``seen`` belongs to.
+
+    Args:
+        solutionPool: Solutions accumulated for the merged file.
+        solDict: ``SolutionNameMin`` to the pooled solution.
+        solution: Incoming solution.
+        seen: Canonical UIDs already reserved in this merged file. Omitted by
+            callers that do not assign UIDs.
+
+    Returns:
+        Updated pool, name map, and the solution index to record.
+
+    Raises:
+        RuntimeError: If a unique SolutionUID cannot be drawn.
+        ValueError: If UID generation overflows the 40-bit timestamp.
+    """
     if solution["SolutionNameMin"] in solDict:
         index = solDict[solution["SolutionNameMin"]]["SolutionIndex"]
         debug("...Reuse previously existed solution", end="")
@@ -126,6 +147,8 @@ def addKernel(solutionPool, solDict, solution):
         index = len(solutionPool)
         _solution = deepcopy(solution)
         _solution["SolutionIndex"] = index
+        if seen is not None:
+            claim_solution_uid(_solution, seen)
         solutionPool.append(_solution)
         solDict[solution["SolutionNameMin"]] = _solution
         debug("...A new solution has been added", end="")
@@ -431,6 +454,12 @@ def mergeLogic(oriData: dict[str, Any], incData: dict[str, Any], forceMerge, noE
 
     solutionPool = deepcopy(oriSolutions)
     solDict = {sol["SolutionNameMin"]: sol for sol in oriSolutions}
+    # Claim every copied base solution into the output. A unique non-zero UID
+    # is kept. A missing, zero, malformed, or duplicate base UID is replaced
+    # here and is not written back to the input file.
+    seenUids: set[str] = set()
+    for pooled in solutionPool:
+        claim_solution_uid(pooled, seenUids)
     solutionMap = deepcopy(oriExactLogic)
 
     origDict = {tuple(origSize): [i, origEff] for i, [origSize, [origIndex, origEff]] in enumerate(oriExactLogic)}
@@ -445,14 +474,14 @@ def mergeLogic(oriData: dict[str, Any], incData: dict[str, Any], forceMerge, noE
                 elif forceMerge:
                     verbose("[!]", incSize, "already exists but does not improve in performance.", end="")
                 verbose("Efficiency:", origEff, "->", incEff, "(force_merge=True)" if forceMerge else "")
-                solutionPool, solDict, index = addKernel(solutionPool, solDict, incSolution)
+                solutionPool, solDict, index = addKernel(solutionPool, solDict, incSolution, seenUids)
                 solutionMap[j][1] = [index, storeEff]
             else:
                 verbose("[X]", incSize, "already exists but does not improve in performance.", end="")
                 verbose("Efficiency:", origEff, "->", incEff)
         except KeyError:
             verbose("[-]", incSize, "has been added to solution table, Efficiency: N/A ->", incEff)
-            solutionPool, solDict, index = addKernel(solutionPool, solDict, incSolution)
+            solutionPool, solDict, index = addKernel(solutionPool, solDict, incSolution, seenUids)
             solutionMap.append([incSize, [index, storeEff]])
 
     verbose(numOrigRemoved, "unused solutions removed from base logic file")
@@ -470,6 +499,51 @@ def mergeLogic(oriData: dict[str, Any], incData: dict[str, Any], forceMerge, noE
     return [mergedData, numSizesAdded, numSolutionsAdded, numSolutionsRemoved]
 
 
+def copyClaimingSolutionUids(srcFile: str, outputFile: str, data: list | dict) -> int:
+    """Copy a logic file that has no base file, claiming its SolutionUIDs.
+
+    Each solution is claimed against the others in the same file. A unique
+    non-zero UID is kept; a missing, zero, malformed, or duplicate UID is
+    replaced. When nothing changes, the file is copied byte for byte.
+    Otherwise it is written the way merged files are written: a legacy
+    list-format file comes out in dict format, ``normalizeDictLibraryLayout``
+    drops any ``Library`` block, and ``writeLogicYAML`` writes the
+    LibraryLogic layout.
+
+    Args:
+        srcFile: Incremental logic YAML with no matching base file.
+        outputFile: Destination path.
+        data: Contents of ``srcFile`` as loaded; updated in place.
+
+    Returns:
+        Number of solutions whose UID was assigned or replaced.
+
+    Raises:
+        RuntimeError: If a unique SolutionUID cannot be drawn.
+        SystemExit: When ``parseLibraryLogicList`` rejects a list-format file.
+    """
+    if isinstance(data, list):
+        data = convertToDict(data, srcFile)
+    solutions = data.get("Solutions") if isinstance(data, dict) else None
+    if not solutions:
+        shutil.copyfile(srcFile, outputFile)
+        return 0
+
+    seen: set[str] = set()
+    numClaimed = 0
+    for solution in solutions:
+        before = solution.get("SolutionUID")
+        if claim_solution_uid(solution, seen) != before:
+            numClaimed += 1
+    if numClaimed == 0:
+        shutil.copyfile(srcFile, outputFile)
+        return 0
+
+    normalizeDictLibraryLayout(data)
+    writeLogicYAML(outputFile, data)
+    return numClaimed
+
+
 def avoidRegressions(originalDir, incrementalDir, outputPath, forceMerge, noEff=False):
     originalFiles = allFiles(originalDir)
     incrementalFiles = allFiles(incrementalDir)
@@ -482,10 +556,12 @@ def avoidRegressions(originalDir, incrementalDir, outputPath, forceMerge, noEff=
             incrementalFilesTemp.append(file)
         else:
             outputFile = os.path.join(outputPath, os.path.split(file)[-1])
-            shutil.copyfile(file, outputFile)
-            msg("Copied", file, "to", outputFile)
             companionSrc = file + ".csv.xz"
             if os.path.isfile(companionSrc):
+                # The YAML is paired with its .csv.xz, so both are copied
+                # unchanged; the logic-corpus lane checks their UIDs.
+                shutil.copyfile(file, outputFile)
+                msg("Copied", file, "to", outputFile)
                 shutil.copyfile(companionSrc, outputFile + ".csv.xz")
                 msg("Copied", companionSrc, "to", outputFile + ".csv.xz")
             else:
@@ -495,6 +571,9 @@ def avoidRegressions(originalDir, incrementalDir, outputPath, forceMerge, noEff=
                         f"[Error] {file}: MeshBased logic requires a companion "
                         f".csv.xz but {companionSrc} was not found."
                     )
+                numClaimed = copyClaimingSolutionUids(file, outputFile, data)
+                msg("Copied", file, "to", outputFile,
+                    "(%d SolutionUID(s) assigned)" % numClaimed if numClaimed else "")
 
     incrementalFiles = incrementalFilesTemp
 
@@ -552,7 +631,6 @@ def avoidRegressions(originalDir, incrementalDir, outputPath, forceMerge, noEff=
         if mergedData.get("DefaultSolution"):
             removeDefaultInitParams(mergedData)
         normalizeDictLibraryLayout(mergedData)
-
         writeLogicYAML(os.path.join(outputPath, basename), mergedData)
         msg("File written to", os.path.join(outputPath, basename))
         msg("------------------------------")

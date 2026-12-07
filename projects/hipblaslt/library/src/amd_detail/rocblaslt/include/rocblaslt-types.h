@@ -30,10 +30,8 @@
 
 #pragma once
 
-#include <hip/hip_bfloat16.h>
-#ifdef __cplusplus
 #include <array>
-#endif
+#include <hip/hip_bfloat16.h>
 #ifndef LEGACY_HIPBLAS_DIRECT
 #include <hipblas-common/hipblas-common.h>
 #else
@@ -47,17 +45,14 @@
 
 #include <hipblaslt/hipblaslt-ext.hpp>
 
+// The library compiles in every experimental feature, so it enables the switch.
+#ifndef ROCM_ENABLE_EXPERIMENTAL_APIS
+#define ROCM_ENABLE_EXPERIMENTAL_APIS 1
+#endif
+#include <hipblaslt/hipblaslt-experimental.h>
+
 #define ROCBLASLT_KERNEL __global__
 #define ROCBLASLT_DEVICE_ILF __device__
-
-/*! \ingroup types_module
- *  \brief Specifies whether int32 or int64 is used.
- */
-#if defined(rocblaslt_ILP64)
-typedef int64_t rocblaslt_int;
-#else
-typedef int32_t rocblaslt_int;
-#endif
 
 /* Forward declaration of hipStream_t */
 typedef struct ihipStream_t* hipStream_t;
@@ -119,9 +114,7 @@ typedef struct _rocblaslt_matmul_preference* rocblaslt_matmul_preference;
  */
 // typedef struct _rocblaslt_matmul_heuristic_result
 // rocblaslt_matmul_heuristic_result;
-#ifdef __cplusplus
 extern "C" {
-#endif
 
 /*! \brief Single precision floating point type */
 typedef float rocblaslt_float;
@@ -448,15 +441,11 @@ typedef enum rocblaslt_matmul_desc_attributes_
     ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT,
     ROCBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT = 104,
     ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105,
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = 106,
-#endif
-    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT = 107,
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,
-#endif
-    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR           = 109,
+    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT         = 107,
+    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR        = 109,
     ROCBLASLT_MATMUL_DESC_MAX,
+    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE,
+    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE,
 } rocblaslt_matmul_desc_attributes;
 
 /*! \ingroup types_module
@@ -499,17 +488,10 @@ typedef struct __attribute__((packed, aligned(8))) _rocblaslt_matmul_algo
  *******************************************************************************/
 typedef struct _rocblaslt_matmul_algo
 {
-#ifdef __cplusplus
     uint8_t data[8]             = {0}; // must match hipblasLtMatmulAlgo_t layout
     bool    fallback            = false; //
     uint8_t data_pad[7]         = {0}; // has uint8_t data[16]
     size_t  max_workspace_bytes = 0;
-#else
-    uint8_t data[8];
-    bool    fallback;
-    uint8_t data_pad[7];
-    size_t  max_workspace_bytes;
-#endif
 } rocblaslt_matmul_algo;
 
 static_assert(sizeof(rocblaslt_matmul_algo) == sizeof(hipblasLtMatmulAlgo_t),
@@ -541,9 +523,7 @@ typedef struct _rocblaslt_matrix_transform_desc
     hipblasOperation_t     opA{HIPBLAS_OP_N};
     hipblasOperation_t     opB{HIPBLAS_OP_N};
 } rocblaslt_matrix_transform_desc;
-#ifdef __cplusplus
 }
-#endif
 
 namespace rocblaslt
 {
@@ -609,6 +589,10 @@ struct RocblasltContractionProblem
     // This owned buffer is used to hold such overridden alpha values.
     // NOTE: sized to 16 bytes to hold any supported scalar type representation.
     std::array<int8_t, 16> alpha_owned = {0};
+    // Same for beta. A stored problem must not keep the caller's scalar pointer:
+    // scaleAlphaVec points alpha at a stack temporary, and a later heuristic
+    // reads both scalars again.
+    std::array<int8_t, 16> beta_owned = {0};
 
     hipDataType        a_type;
     const void*        A;
@@ -720,18 +704,29 @@ struct RocblasltContractionProblem
     // sm_count_target came from the adaptive estimator rather than the user.
     bool adaptive_sm_count = false;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // The five below are set post-construction, not through the constructor.
     // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
-    const struct hipblasLtFusionDescriptor*        fused_epilogue      = nullptr;
-    const struct hipblasLtFusionDescriptor*        fused_prologue      = nullptr;
-    uint32_t                                       fused_a2a_world     = 0;
-    uint32_t                                       fused_a2a_rank      = 0;
-    void* const*                                   fused_a2a_peer_flag = nullptr;
-#endif
+    const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue      = nullptr;
+    const struct hipblasLtExperimentalFusionDescriptor* fused_prologue      = nullptr;
+    uint32_t                                            fused_a2a_world     = 0;
+    uint32_t                                            fused_a2a_rank      = 0;
+    void* const*                                        fused_a2a_peer_flag = nullptr;
+
+    // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
+    static hipDataType defaultBiasType(hipDataType            a_type,
+                                       hipDataType            b_type,
+                                       hipDataType            d_type,
+                                       rocblaslt_compute_type compute_type);
+    // Bytes of a scaleAlphaVec or outer-vector scaleA/scaleB element: the Tensile compute type,
+    // which widens an f16 compute type to f32.
+    static size_t scaleVectorElementBytes(rocblaslt_compute_type compute_type);
 
     // gemm_ex
     // gemm_strided_batched_ex
+    // Value-initializing this builds a problem the host unit tests can fill
+    // without calling the out-of-line constructor.
+    RocblasltContractionProblem() = default;
+
     RocblasltContractionProblem(hipblasOperation_t     trans_a,
                                 hipblasOperation_t     trans_b,
                                 int64_t                m,
@@ -801,8 +796,7 @@ struct RocblasltContractionProblem
                                 int32_t                uniform_summation_order = 0);
 };
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-// Fields of hipblasLtFusionDescriptor, flattened for this layer.
+// Fields of hipblasLtExperimentalFusionDescriptor, flattened for this layer.
 struct RocblasltFusionInfo
 {
     enum class Mode
@@ -812,24 +806,25 @@ struct RocblasltFusionInfo
         A2AGemm,
     };
 
-    Mode                         mode              = Mode::Disabled;
-    const hipblasLtSdmaQueue_t*  a2aSdmaQueues     = nullptr;
-    void* const*                 a2aRecvPtrs       = nullptr;
-    void* const*                 a2aPeerBPtrs      = nullptr;
-    size_t                       a2aPeerBCount     = 0;
-    void*                        a2aGatherBuffer   = nullptr;
-    int64_t                      a2aExtent         = 0;
-    hipblasLtA2ACompletionMode_t a2aCompletionMode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
-    uint32_t                     commChannel       = 0;
+    Mode                                     mode            = Mode::Disabled;
+    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues   = nullptr;
+    void* const*                             a2aRecvPtrs     = nullptr;
+    void* const*                             a2aPeerBPtrs    = nullptr;
+    size_t                                   a2aPeerBCount   = 0;
+    void*                                    a2aGatherBuffer = nullptr;
+    int64_t                                  a2aExtent       = 0;
+    hipblasLtExperimentalA2ACompletionMode_t a2aCompletionMode
+        = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+    uint32_t commChannel = 0;
     // A descriptor carries stages of the side it is not attached to, or both
     // sides carry an all-to-all.
     bool misattached = false;
 };
 
 // Returns false when both descriptors are nullptr.
-bool rocblaslt_resolve_fusion(const struct hipblasLtFusionDescriptor* epilogue,
-                              const struct hipblasLtFusionDescriptor* prologue,
-                              RocblasltFusionInfo&                    out);
+bool rocblaslt_resolve_fusion(const struct hipblasLtExperimentalFusionDescriptor* epilogue,
+                              const struct hipblasLtExperimentalFusionDescriptor* prologue,
+                              RocblasltFusionInfo&                                out);
 
 // Returns false unless prob requests a fused all-to-all.
 inline bool rocblaslt_resolve_fused_a2a(const RocblasltContractionProblem& prob,
@@ -844,7 +839,6 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
                                                     rocblaslt_matmul_desc   matmulDesc,
                                                     rocblaslt_matrix_layout matB,
                                                     rocblaslt_matrix_layout matD);
-#endif
 
 namespace rocblaslt
 {

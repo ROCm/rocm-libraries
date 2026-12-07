@@ -42,6 +42,42 @@
 
 namespace TensileLite
 {
+
+    std::map<int, std::string> LoadLibraryMapping(std::string const& filename)
+    {
+        return MessagePackLoadLibraryMapping(filename);
+    }
+
+    std::map<uint64_t, int> LoadUidMapping(std::string const& filename)
+    {
+        return MessagePackLoadUidMapping(filename);
+    }
+
+    template <typename MyProblem, typename MySolution>
+    std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
+        LoadLibraryFilePreload(std::string const&                  filename,
+                               const std::vector<LazyLoadingInit>& preloaded)
+    {
+        return MessagePackLoadLibraryFile<MyProblem, MySolution>(filename, preloaded);
+    }
+
+    template <typename MyProblem, typename MySolution>
+    std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
+        LoadLibraryData(std::vector<uint8_t> const& data)
+    {
+        return MessagePackLoadLibraryData<MyProblem, MySolution>(data);
+    }
+
+    template TENSILELITEHOST_EXPORT
+        std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>>
+        LoadLibraryFilePreload<ContractionProblemGemm, ContractionSolution>(
+            std::string const& filename, const std::vector<LazyLoadingInit>& preloaded);
+
+    template TENSILELITEHOST_EXPORT
+        std::shared_ptr<SolutionLibrary<ContractionProblemGemm, ContractionSolution>>
+        LoadLibraryData<ContractionProblemGemm, ContractionSolution>(
+            std::vector<uint8_t> const& data);
+
     namespace Serialization
     {
         void objectToMap(const msgpack::object&                            object,
@@ -64,7 +100,7 @@ namespace TensileLite
                 }
                 case msgpack::type::object_type::POSITIVE_INTEGER:
                 {
-                    auto iKey = element.key.as<uint32_t>();
+                    auto iKey = element.key.as<uint64_t>();
                     key       = std::to_string(iKey);
                     break;
                 }
@@ -345,6 +381,14 @@ namespace TensileLite
             filename,
             "library mapping",
             [](msgpack::object const& object, std::string& value) { object.convert(value); });
+    }
+
+    std::map<uint64_t, int> MessagePackLoadUidMapping(std::string const& filename)
+    {
+        return messagePackLoadStringKeyMapping<uint64_t, int>(
+            filename, "UID mapping", [](msgpack::object const& object, int& value) {
+                object.convert(value);
+            });
     }
 
     template <typename MyProblem, typename MySolution>

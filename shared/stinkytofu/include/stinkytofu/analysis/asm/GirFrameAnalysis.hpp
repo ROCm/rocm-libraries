@@ -316,4 +316,22 @@ STINKYTOFU_EXPORT GirPlanFenceCoverage buildGirPlanFenceCoverage(
     const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
     const std::function<bool(const StinkyInstruction&)>& alsoFences = {});
 
+/// One logical WAR path's local realizations around a split fence. Classification belongs to GIR
+/// analysis; the Asm DAG only filters these lists to its current region and applies the edges.
+struct GirFenceWindowPath {
+    std::vector<StinkyInstruction*> precedingExactReads;
+    std::vector<StinkyInstruction*> readsBeforeSignal;
+    std::vector<StinkyInstruction*> readsAfterWait;
+};
+
+/// Alternate-frame WAR paths that a split fence must not cross, keyed by the signal that owns the
+/// pair. Built on incoming program order alongside GirPlanFenceCoverage.
+struct STINKYTOFU_EXPORT GirFenceWindowConstraints {
+    std::map<StinkyInstruction*, std::vector<GirFenceWindowPath>> byAnchor;
+};
+
+STINKYTOFU_EXPORT GirFenceWindowConstraints buildGirFenceWindowConstraints(
+    const GirFrameAnalysis::Result& frames, const GirFrameHazardAnalysis::Result& hazards,
+    const GirPlanFenceCoverage& coverage);
+
 }  // namespace stinkytofu
