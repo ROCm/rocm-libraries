@@ -636,8 +636,34 @@ struct radix_key_codec
             // Might have undefined behavior, kill negative zeros
             if constexpr(KillNegativeZeros)
             {
-                // TODO: Compilation fails with -D__HIP_NO_HALF_OPERATORS__=1. Blocked by same issue in imports.
-                bit_key = bit_key == bit_key_type{-0.0} ? bit_key_type{+0.0} : bit_key;
+#if __HIP_NO_HALF_OPERATORS__ || __HIP_NO_HALF_CONVERSIONS__
+                // There are cases where downstream users compile with '__HIP_NO_HALF_OPERATORS__' or
+                // '__HIP_NO_HALF_CONVERSIONS__' set. This means that comparing or assigning
+                // '__half' does not work and we must fall back to a bit masking method.
+                //
+                // Ideally we would use C++20 concepts to check if operator== is valid for this type.
+                // Alternatively we could use some utility provided by libhipcxx. That way, we can
+                // catch other weird cases.
+                constexpr bool can_use_operators = !std::is_same<Key, __half>::value;
+#else
+                constexpr bool can_use_operators = true;
+#endif
+                if constexpr(can_use_operators)
+                {
+                    bit_key = bit_key == static_cast<Key>(-0.0) ? static_cast<Key>(+0.0) : bit_key;
+                }
+                else
+                {
+                    // Convert -0.0 to +0.0 without using any '__half' operators:
+                    // if the bit pattern is just the sign bit, the value is -0.0.
+                    // input           : bits     : result
+                    // 0...0000 : +0.0 : 0...0000 : 0...0000 : +0.0
+                    // 1...0000 : -0.0 : 1...0000 : 0...0000 : +0.0
+                    // 1...1111 : -x.y : 1...1111 : 1...1111 : -x.y
+                    const auto bits = traits::radix_key_codec::bit_cast<bit_key_type>(bit_key);
+                    bit_key         = traits::radix_key_codec::bit_cast<Key>(
+                        bits == sign_bit ? bit_key_type{0} : bits);
+                }
             }
             // Cast to integral type, so we can flip the two’s complement
             const auto bits = traits::radix_key_codec::bit_cast<bit_key_type>(bit_key);
