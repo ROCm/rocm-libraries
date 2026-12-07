@@ -1172,6 +1172,9 @@ PENDING: tuple[PendingTest, ...] = (
         "without it, and no CI build makes it (a provider build does not set "
         "ROCKE_BUILD_PYBIND)",
         _LIBRARY,
+        "library/tests/test_attention_routing_cpp_parity.py",
+        "library/tests/test_attention_selector_cpp_parity.py",
+        "library/tests/test_attention_spec_cpp_parity.py",
         "library/tests/test_selector_cpp_parity.py",
     ),
     *_waiting(
@@ -1202,6 +1205,9 @@ PENDING: tuple[PendingTest, ...] = (
         "rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build them",
         _LIBRARY,
+        "library/tests/test_attention_4warp_gqa_cpp_parity.py",
+        "library/tests/test_attention_additive_bias_routes.py",
+        "library/tests/test_attention_binding_spec_fields.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
         "library/tests/test_attention_tiled_3d_running_max.py",
         "library/tests/test_attention_tiled_3d_wave_page_id_load.py",
@@ -1280,6 +1286,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build them",
         _PLATFORM,
         "platform/tests/core/test_f64_mma.py",
+        "platform/tests/helpers/test_attention_arch_caps.py",
         "platform/tests/instances/test_block_scale_gemm_scales.py",
         "platform/tests/instances/test_gemm_tdm_padding.py",
         "platform/tests/instances/test_gemm_tdm_traits_cpp_engine.py",

@@ -142,8 +142,6 @@ def _check_cases():
 
 def test_cpp_twin_matches_python():
     engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
-    if not hasattr(engine, "attention_arch_caps"):
-        pytest.skip("rocke_engine predates the attention capability table")
     for arch in ARCHES:
         py = dataclasses.asdict(C.attn_arch_caps(arch))
         assert engine.attention_arch_caps(arch) == py, arch
