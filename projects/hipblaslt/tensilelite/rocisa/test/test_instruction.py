@@ -463,6 +463,8 @@ def test_instruction_vmax_f16_true16():
     ])
     assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
     ri = rocisa.rocIsa.getInstance()
+    prev = ri.getKernel()
+    prev_isa, prev_wavefront = tuple(prev.isa), prev.wavefrontSize
     ri.init(isa, assembler, False)
     ri.setKernel(isa, 32)
     assert ri.getArchCaps()["NoSDWA"], "expected NoSDWA cap for gfx11"
@@ -493,9 +495,12 @@ def test_instruction_vmax_f16_true16():
             s2,
         ), f"merge clamp not in true16 form: {s2!r}"
     finally:
-        legacy = (9, 4, 2)
-        ri.init(legacy, assembler, False)
-        ri.setKernel(legacy, 64)
+        # Restore whatever ISA was active before, not a fixed one: later modules
+        # (e.g. test_container.py on gfx90a) depend on the ISA they configured.
+        restore_isa, restore_wavefront = (
+            (prev_isa, prev_wavefront) if prev_isa != (0, 0, 0) else ((9, 4, 2), 64))
+        ri.init(restore_isa, assembler, False)
+        ri.setKernel(restore_isa, restore_wavefront)
 
 
 if __name__ == "__main__":
