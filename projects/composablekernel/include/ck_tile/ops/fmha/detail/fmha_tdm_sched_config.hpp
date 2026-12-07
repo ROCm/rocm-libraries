@@ -157,13 +157,16 @@ struct FmhaTdmSchedGeometry
 
     // LDS reads per stage and lane: each wave reads the whole B operand of its stage (K for QK,
     // V for PV) with one 16-byte access per event (ds_load_b128 / ds_load_tr16_b128).
-    static constexpr index_t kLdsReadBytes    = 16;
+    static constexpr index_t kLdsReadBytes = 16;
+    // 8-bit K reads one 8-byte lane run (ds_load_b64); 8-bit V uses ds_load_tr8_b64.
+    static constexpr index_t kKLdsReadBytes   = sizeof(K) == 1 ? 8 : kLdsReadBytes;
+    static constexpr index_t kVLdsReadBytes   = sizeof(V) == 1 ? 8 : kLdsReadBytes;
     static constexpr index_t kQkBPerLane      = QkWmma::kBK0PerLane * QkWmma::kBK1PerLane;
     static constexpr index_t kPvBPerLane      = PvWmma::kBK0PerLane * PvWmma::kBK1PerLane;
     static constexpr index_t kKSuLaneBytes    = kQkSuNIter * kQkKIter * kQkBPerLane * sizeof(K);
     static constexpr index_t kVStageLaneBytes = kPvNIter * kPvStageKIter * kPvBPerLane * sizeof(V);
-    static constexpr index_t kKSuLoadCount    = kKSuLaneBytes / kLdsReadBytes;
-    static constexpr index_t kVStageLoadCount = kVStageLaneBytes / kLdsReadBytes;
+    static constexpr index_t kKSuLoadCount    = kKSuLaneBytes / kKLdsReadBytes;
+    static constexpr index_t kVStageLoadCount = kVStageLaneBytes / kVLdsReadBytes;
 
     static_assert(kWaves > 0 && kM % (kWaves * kQkWmmaM) == 0 && kM % (kWaves * kPvWmmaM) == 0,
                   "query rows must split evenly into waves and WMMA row tiles");
@@ -173,8 +176,8 @@ struct FmhaTdmSchedGeometry
     static_assert(kN % kPvStageK == 0 && kPvStageK % kPvWmmaK == 0,
                   "PV stages must tile the KV tile with whole WMMA K steps");
     static_assert(kDv % kPvWmmaN == 0, "V head dim must be whole WMMA column tiles");
-    static_assert(kKSuLaneBytes % kLdsReadBytes == 0 && kVStageLaneBytes % kLdsReadBytes == 0,
-                  "per-lane stage operands must be whole 16-byte LDS reads");
+    static_assert(kKSuLaneBytes % kKLdsReadBytes == 0 && kVStageLaneBytes % kVLdsReadBytes == 0,
+                  "per-lane stage operands must be whole LDS reads");
 
     using PRepackLayout = FmhaTdmSchedPRepackLayout<QkWmma, PvWmma>;
 };
@@ -241,13 +244,17 @@ struct FmhaTdmSchedSupportedGeometry
                       std::is_same_v<typename Geometry::VDataType, Q> &&
                       std::is_same_v<typename Geometry::PDataType, Q>,
                   "qr_tdm_sched requires homogeneous native BF16 or FP16 Q/K/V/P");
-    static_assert(Geometry::kM == 128 &&
-                      ((Geometry::kHeadDimQK == 64 && Geometry::kDv == 64 && Geometry::kN == 64) ||
-                       (Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
-                        Geometry::kN == 128) ||
-                       (Geometry::kHeadDimQK == 192 && Geometry::kDv == 128 &&
-                        (Geometry::kN == 64 || Geometry::kN == 128))),
-                  "qr_tdm_sched supports D64/V64 N64, D128/V128 N128, or D192/V128 N64/N128");
+    static_assert((Geometry::kM == 128 &&
+                   ((Geometry::kHeadDimQK == 64 && Geometry::kDv == 64 &&
+                     (Geometry::kN == 64 || Geometry::kN == 128)) ||
+                    (Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 && Geometry::kN == 128) ||
+                    (Geometry::kHeadDimQK == 192 && Geometry::kDv == 128 &&
+                     (Geometry::kN == 64 || Geometry::kN == 128)))) ||
+                      (Geometry::kM == 64 && Geometry::kN == 128 &&
+                       ((Geometry::kHeadDimQK == 64 && Geometry::kDv == 64) ||
+                        (Geometry::kHeadDimQK == 128 && Geometry::kDv == 128))),
+                  "qr_tdm_sched supports M128 D64/V64 N64/N128, D128/V128 N128, D192/V128 "
+                  "N64/N128, or M64 D64/V64 N128, D128/V128 N128");
     static_assert(Geometry::kWaves == 4 && Geometry::kWaveSize == 32,
                   "qr_tdm_sched requires four wave32 waves");
     static_assert(Geometry::kQkWmmaK == 32 && Geometry::kPvWmmaK == 32,

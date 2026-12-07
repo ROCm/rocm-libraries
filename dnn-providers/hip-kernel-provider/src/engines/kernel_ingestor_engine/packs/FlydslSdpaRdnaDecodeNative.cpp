@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,12 +33,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaCommon.hpp"
@@ -165,16 +166,47 @@ std::optional<size_t> decodeWorkspaceBytes(const SdpaProblem& problem, int64_t s
     return static_cast<size_t>(*elements) * sizeof(float);
 }
 
-/// Whether a decode object's 32-bit bias offsets reach every row of its tile: they span the
-/// GQA group's heads as well as the query positions and keys of one (batch, head) slice.
-bool decodeBiasFits(const SdpaProblem& problem, const BiasStrides& strides)
+/// The element span a decode object's 32-bit bias offsets reach: the GQA group's heads plus the
+/// query positions and keys (with the tile overread) of one (batch, head) slice. nullopt past
+/// int64.
+std::optional<int64_t> decodeBiasSpan(const SdpaProblem& problem, const BiasStrides& strides)
 {
     const auto lastHead = checkedProduct({problem.numHeads / problem.numKvHeads - 1, strides[1]});
     const auto lastQuery = checkedProduct({problem.seqLenQ - 1, strides[2]});
     const auto lastKey = checkedProduct({problem.seqLenKv - 1 + KV_TILE_OVERREAD, strides[3]});
-    return lastHead.has_value() && lastQuery.has_value() && lastKey.has_value()
-           && *lastHead <= BIAS_SLICE_ELEMENT_LIMIT - *lastKey
-           && *lastQuery <= BIAS_SLICE_ELEMENT_LIMIT - *lastKey - *lastHead;
+    if(!lastHead.has_value() || !lastQuery.has_value() || !lastKey.has_value()
+       || *lastHead > std::numeric_limits<int64_t>::max() - *lastKey
+       || *lastQuery > std::numeric_limits<int64_t>::max() - *lastKey - *lastHead)
+    {
+        return std::nullopt;
+    }
+    return *lastHead + *lastQuery + *lastKey;
+}
+
+/// Whether a decode object's 32-bit bias offsets reach every row of its tile: they span the
+/// GQA group's heads as well as the query positions and keys of one (batch, head) slice.
+bool decodeBiasFits(const SdpaProblem& problem,
+                    const BiasStrides& strides,
+                    data_objects::DataType biasType)
+{
+    const auto span = decodeBiasSpan(problem, strides);
+    return span.has_value() && *span <= biasSliceElementLimit(biasType);
+}
+
+/// Why decodeBiasFits() failed, for the decline log: the GQA group's span against the bias
+/// type's element limit.
+std::string describeDecodeBiasDecline(const data_objects::TensorAttributes& bias,
+                                      const SdpaProblem& problem,
+                                      const BiasStrides& strides)
+{
+    const auto span = decodeBiasSpan(problem, strides);
+    return sdpa_graph::describeOperand("bias", bias) + ": one GQA group ("
+           + std::to_string(problem.numHeads / problem.numKvHeads)
+           + " query heads per KV head) spans "
+           + (span.has_value() ? std::to_string(*span) + " elements"
+                               : std::string("more than 2^63 elements"))
+           + ", past the 32-bit buffer limit of "
+           + std::to_string(biasSliceElementLimit(bias.data_type())) + " elements";
 }
 
 /// One past the last element @p tensor's dims and strides reach, or nullopt past int64.
@@ -233,25 +265,80 @@ bool decodeMergeReaches(const MatchContext& context,
     return true;
 }
 
+/// The main kernel's x extent, one workgroup per (batch, KV head, split, output-column tile),
+/// or nullopt past int32 workgroups or 32 bits of work-items.
+std::optional<int64_t> decodeMainGrid(const SdpaProblem& problem, int64_t splits, int64_t dvSplit)
+{
+    const auto grid = checkedProduct({problem.batch, problem.numKvHeads, splits, dvSplit});
+    if(!grid.has_value() || *grid > INT32_LIMIT || !launchAxisFits(*grid, DECODE_WAVES * WAVE_SIZE))
+    {
+        return std::nullopt;
+    }
+    return grid;
+}
+
+/// The merge kernel's x extent, one workgroup per (batch, query head, query position), or
+/// nullopt past int32 workgroups or 32 bits of work-items.
+std::optional<int64_t> decodeMergeGrid(const SdpaProblem& problem)
+{
+    const auto grid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
+    if(!grid.has_value() || *grid > INT32_LIMIT || !launchAxisFits(*grid, DECODE_MERGE_THREADS))
+    {
+        return std::nullopt;
+    }
+    return grid;
+}
+
 /// Whether a decode object can compute the graph: one V head goes with each K head (the
 /// rows of a tile share one KV head), and its rows fit -- any number of 16-row tiles the
 /// grid's second dimension holds for a row-tiled object, one tile's for an object built
 /// for one.
 bool decodeServes(const SdpaProblem& problem, bool rowTiled)
 {
-    if(problem.numKvHeads != problem.numVHeads)
-    {
-        return false;
-    }
-    // The merge kernel runs one workgroup per (batch, query head, query position): a grid
-    // past int32 would be refused at launch, so it is declined here instead.
-    const auto mergeGrid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
-    if(!mergeGrid.has_value() || *mergeGrid > INT32_LIMIT)
+    if(problem.numKvHeads != problem.numVHeads || !decodeMergeGrid(problem).has_value())
     {
         return false;
     }
     return rowTiled ? decodeRowTiles(problem, rowTiled) <= DECODE_MAX_ROW_TILES
                     : (problem.numHeads / problem.numKvHeads) * problem.seqLenQ <= DECODE_ROWS;
+}
+
+/// Graph-scoped applicability of the decode engine: the family's graph match, and a bias whose
+/// GQA group's offsets fit 32 bits. That fit depends on the graph alone, so a graph failing it
+/// declines here, once, with the reason; the kernel match keeps the same check.
+std::optional<BoundTokens> flydslSdpaRdnaDecodeGraphMatches(const MatchContext& context)
+{
+    auto matched = flydslSdpaRdnaGraphMatches(context);
+    if(!matched.has_value())
+    {
+        return matched;
+    }
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr || !attributes->attn_mask_tensor_uid().has_value())
+    {
+        return matched;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    const auto* bias = findTensor(context, *attributes->attn_mask_tensor_uid());
+    if(q == nullptr || k == nullptr || bias == nullptr)
+    {
+        return matched;
+    }
+    const auto problem = problemFor(*q, *k);
+    const auto strides = servableBiasStrides(*bias,
+                                             problem.batch,
+                                             problem.numHeads,
+                                             problem.seqLenQ,
+                                             problem.seqLenKv,
+                                             problem.dataType);
+    if(strides.has_value() && !decodeBiasFits(problem, *strides, bias->data_type()))
+    {
+        const sdpa_graph::DeclinedBy declined{"flydsl_sdpa_rdna", "bias"};
+        HIPDNN_PLUGIN_LOG_INFO(declined << describeDecodeBiasDecline(*bias, problem, *strides));
+        return std::nullopt;
+    }
+    return matched;
 }
 
 /**
@@ -270,6 +357,13 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
     {
         return false;
     }
+    // Packed (THD) sequences: the main kernel and its merge index every operand by batch
+    // (the prefill objects serve them, RDNA kernel modification 29).
+    const auto raggedOffsetQ = tryGetBoundInt(bound, RAGGED_OFFSET_Q_TOKEN);
+    if(!raggedOffsetQ.has_value() || *raggedOffsetQ != NO_SEQ_LEN)
+    {
+        return false;
+    }
     const auto dvSplit = decodeColumnSplit(kernel);
     const auto headDimMax = integerMetadata(kernel, HEAD_DIM_MAX_FIELD);
     if(!dvSplit.has_value() || !headDimMax.has_value() || *headDimMax % *dvSplit != 0
@@ -281,7 +375,8 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
     const auto splits = decodeSplits(problem,
                                      decodeRowTiles(problem, decodeRowTiled(kernel)),
                                      context.deviceProperties.multiProcessorCount);
-    if(!decodeMergeReaches(context, bound, problem, splits))
+    if(!decodeMainGrid(problem, splits, *dvSplit).has_value()
+       || !decodeMergeReaches(context, bound, problem, splits))
     {
         return false;
     }
@@ -296,7 +391,7 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
                                                                          problem.seqLenQ,
                                                                          problem.seqLenKv,
                                                                          problem.dataType);
-        if(!strides.has_value() || !decodeBiasFits(problem, *strides))
+        if(!strides.has_value() || !decodeBiasFits(problem, *strides, biasTensor->data_type()))
         {
             return false;
         }
@@ -322,10 +417,13 @@ double flydslSdpaRdnaDecodeScore(const MatchContext& /*context*/,
  *
  * Q, K, V, O, LSE and the split workspace's O and (max, sum) pairs (pointers);
  * seq_len_q, seq_len_kv, num_heads, kv_group, right_bound, left_bound,
- * align_bottom_right, lse_on, num_splits (i32); scale (f32); the (batch, sequence, head) strides of Q, K, V, O and LSE (i64);
+ * align_bottom_right, flags (bit 0 the LSE output, bit 1 per-batch lengths), num_splits
+ * (i32); scale (f32); the (batch, sequence, head) strides of Q, K, V, O and LSE (i64);
  * the bias (pointer) and its (batch, head, query, key) strides (i64), read only by a
  * has_bias object; the head_dim (i32), read only by a generic object; the sink (pointer)
- * and its head stride (i64), read only by a has_sink object.
+ * and its head stride (i64), read only by a has_sink object; the per-batch query and key
+ * length pointers (null for a dense graph) and the packed-sequence offset pointers (always
+ * null for now).
  */
 const std::vector<KernelArgument>& flydslSdpaRdnaDecodeSignature()
 {
@@ -339,17 +437,19 @@ const std::vector<KernelArgument>& flydslSdpaRdnaDecodeSignature()
         s_i32,     s_i32,     s_i32,     s_i32,     s_i32,     s_i32,     s_i32,     s_i32,
         s_f32,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,
-        s_pointer, s_i64,     s_i64,     s_i64,     s_i64,     s_i32,     s_pointer, s_i64};
+        s_pointer, s_i64,     s_i64,     s_i64,     s_i64,     s_i32,     s_pointer, s_i64,
+        s_pointer, s_pointer, s_pointer, s_pointer};
     return s_signature;
 }
 
 /**
  * @brief The decode object's merge kernel's argument list.
  *
- * O, LSE and the split workspace's O and (max, sum) pairs (pointers); seq_len_q, num_heads, lse_on,
+ * O, LSE and the split workspace's O and (max, sum) pairs (pointers); seq_len_q, num_heads, flags,
  * num_splits (i32); the (batch, sequence, head) strides of O and LSE (i64); the
  * head_dim (i32), the width of a generic object's workspace and O rows; the sink (pointer)
- * and its head stride (i64), read only by a has_sink object.
+ * and its head stride (i64), read only by a has_sink object; the per-batch query lengths
+ * (pointer, null for a dense graph).
  */
 const std::vector<KernelArgument>& flydslSdpaRdnaMergeSignature()
 {
@@ -373,7 +473,8 @@ const std::vector<KernelArgument>& flydslSdpaRdnaMergeSignature()
                                                          s_i64,
                                                          s_i32,
                                                          s_pointer,
-                                                         s_i64};
+                                                         s_i64,
+                                                         s_pointer};
     return s_signature;
 }
 
@@ -389,7 +490,9 @@ public:
                                  std::optional<hipdnn_plugin_sdk::ScalarOperand> scaleOperand,
                                  std::array<OperandStrides, 5> strides,
                                  BiasStrides biasStrides,
-                                 int64_t splits)
+                                 int64_t splits,
+                                 bool rawScores,
+                                 bool zeroBias)
         : _code(std::move(code))
         , _mergeCode(std::move(mergeCode))
         , _binding(binding)
@@ -398,6 +501,8 @@ public:
         , _strides(strides)
         , _biasStrides(biasStrides)
         , _splits(splits)
+        , _rawScores(rawScores)
+        , _zeroBias(zeroBias)
     {
     }
 
@@ -444,6 +549,19 @@ public:
         return _biasStrides;
     }
 
+    /// Whether the object keeps its running max over unscaled scores (no bias): it takes a
+    /// runtime scale only when rawScoresServe accepts it.
+    bool rawScores() const
+    {
+        return _rawScores;
+    }
+
+    /// Whether the object reads the zero bias from the workspace (readsZeroBias).
+    bool zeroBias() const
+    {
+        return _zeroBias;
+    }
+
 private:
     IngestorKernelCode _code;
     IngestorKernelCode _mergeCode;
@@ -453,6 +571,8 @@ private:
     std::array<OperandStrides, 5> _strides;
     BiasStrides _biasStrides;
     int64_t _splits = 1;
+    bool _rawScores;
+    bool _zeroBias;
 };
 
 /**
@@ -474,7 +594,8 @@ public:
     {
     }
 
-    /// A launch with more than one KV split needs a partial O and LSE per split.
+    /// A launch with more than one KV split needs a partial O and LSE per split; a bias object
+    /// run for a graph without a bias reads the zero bias after them (readsZeroBias).
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& bound,
                           const KernelDefinition& kernel) const override
@@ -493,7 +614,11 @@ public:
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM, "flydsl_sdpa_rdna_decode: workspace overflows");
         }
-        return *bytes;
+        if(!readsZeroBias(binding, kernel))
+        {
+            return *bytes;
+        }
+        return zeroBiasOffset(*bytes) + zeroBiasBytes(problem.seqLenKv);
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -541,10 +666,10 @@ public:
         const int64_t splits
             = decodeSplits(problem, rowTiles, context.deviceProperties.multiProcessorCount);
         const auto mergeSymbol = stringMetadata(kernel, MERGE_SYMBOL_FIELD);
-        const auto mainGrid = checkedProduct({problem.batch, problem.numKvHeads, splits, *dvSplit});
-        const auto mergeGrid = checkedProduct({problem.batch, problem.numHeads, problem.seqLenQ});
+        const auto mainGrid = decodeMainGrid(problem, splits, *dvSplit);
+        const auto mergeGrid = decodeMergeGrid(problem);
         if(!mergeSymbol.has_value() || mergeSymbol->empty() || !mainGrid.has_value()
-           || *mainGrid > INT32_LIMIT || !mergeGrid.has_value() || *mergeGrid > INT32_LIMIT)
+           || !mergeGrid.has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -592,6 +717,11 @@ public:
             }
             biasStrides = *strides;
         }
+        const bool zeroBias = readsZeroBias(binding, kernel);
+        if(zeroBias)
+        {
+            biasStrides = ZERO_BIAS_STRIDES;
+        }
 
         return std::make_unique<PreparedFlydslSdpaRdnaDecode>(
             std::move(code),
@@ -607,7 +737,9 @@ public:
                                               ? OperandStrides{}
                                               : stridesOf(requireTensor(context, binding.stats))},
             biasStrides,
-            splits);
+            splits,
+            integerMetadata(kernel, HAS_BIAS_FIELD) != 1,
+            zeroBias);
     }
 
     void launch(const Handle& handle,
@@ -619,8 +751,11 @@ public:
         const auto& preparedSdpa = dynamic_cast<const PreparedFlydslSdpaRdnaDecode&>(prepared);
         const auto& binding = preparedSdpa.binding();
         const auto& problem = preparedSdpa.problem();
-        const float scale
-            = launchScale(binding, preparedSdpa.scaleOperand(), deviceBuffers, numDeviceBuffers);
+        const float scale = launchScale(binding,
+                                        preparedSdpa.scaleOperand(),
+                                        deviceBuffers,
+                                        numDeviceBuffers,
+                                        preparedSdpa.rawScores());
 
         const auto q
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.q, deviceBuffers, numDeviceBuffers);
@@ -631,11 +766,22 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
         // Each optional buffer is read only by the objects kernel_match pairs with a bound
-        // one: the LSE when lse_on is set, the bias by has_bias, the sink by has_sink.
+        // one: the LSE when flags bit 0 is set, the bias by has_bias, the sink by has_sink.
         void* stats = optionalBuffer(binding.stats, deviceBuffers, numDeviceBuffers);
         void* bias = optionalBuffer(binding.bias, deviceBuffers, numDeviceBuffers);
+        if(preparedSdpa.zeroBias())
+        {
+            // After the split partials (workspaceBytes).
+            bias = stageZeroBias(
+                workspace,
+                zeroBiasOffset(decodeWorkspaceBytes(problem, preparedSdpa.splits()).value_or(0)),
+                problem.seqLenKv,
+                handle.getStream(),
+                "flydsl_sdpa_rdna_decode");
+        }
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
-        const int64_t sinkStride = binding.sinkStride;
+        // The head stride, with bit 32 set for a FLOAT sink (kernel modification 31).
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
@@ -651,7 +797,11 @@ public:
                                                                     * problem.headDimV)
                                                     * sizeof(float))
                          : nullptr;
-        const auto lseOn = static_cast<int32_t>(binding.stats == NO_STATS ? 0 : 1);
+        const auto flags = rdnaLaunchFlags(binding);
+        // Each batch's lengths under padding; null (the launch's lengths) for a dense graph.
+        void* seqLenQ = optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers);
+        void* seqLenKv = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
+        void* none = nullptr;
         // Changing these argument lists means changing flydslSdpaRdnaDecodeSignature() and
         // flydslSdpaRdnaMergeSignature() with them.
         preparedSdpa.kernelForStream(handle.getStream())
@@ -670,7 +820,7 @@ public:
                     static_cast<int32_t>(binding.rightBound),
                     static_cast<int32_t>(binding.leftBound),
                     static_cast<int32_t>(binding.alignBottomRight),
-                    lseOn,
+                    flags,
                     static_cast<int32_t>(splits),
                     scale,
                     s[0].batch,
@@ -695,7 +845,11 @@ public:
                     b[3],
                     static_cast<int32_t>(problem.headDim),
                     sink,
-                    sinkStride);
+                    sinkStride,
+                    seqLenQ,
+                    seqLenKv,
+                    none, // row_off_q: packed sequences, not served
+                    none);
         if(splits > 1)
         {
             preparedSdpa.mergeForStream(handle.getStream())
@@ -706,7 +860,7 @@ public:
                         wsMaxSum,
                         static_cast<int32_t>(problem.seqLenQ),
                         static_cast<int32_t>(problem.numHeads),
-                        lseOn,
+                        flags,
                         static_cast<int32_t>(splits),
                         s[3].batch,
                         s[3].sequence,
@@ -716,7 +870,8 @@ public:
                         s[4].head,
                         static_cast<int32_t>(problem.headDim),
                         sink,
-                        sinkStride);
+                        sinkStride,
+                        seqLenQ);
         }
     }
 
@@ -747,7 +902,7 @@ namespace
 /// to it, but a provider's Container is created and destroyed per handle.
 const FlydslSdpaRdnaDecodeDispatchHandler& flydslSdpaRdnaDecodeDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(
         flydslSdpaRdnaDecodeKpackModuleCache());
     static const FlydslSdpaRdnaDecodeDispatchHandler s_dispatchHandler(s_kernelCompiler,
@@ -759,8 +914,7 @@ const FlydslSdpaRdnaDecodeDispatchHandler& flydslSdpaRdnaDecodeDispatchHandler()
 
 void registerFlydslSdpaRdnaDecodeSymbols(SymbolScope<Handle>& scope)
 {
-    // The graph matcher is the prefill engine's too: both serve the same graphs.
-    scope.add(std::string(GRAPH_MATCHER_SYMBOL), &flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatches);
+    scope.add(std::string(GRAPH_MATCHER_SYMBOL), &flydslSdpaRdnaDecodeGraphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &flydslSdpaRdnaDecodeKernelMatches);
     scope.add(std::string(SCORE_SYMBOL), &flydslSdpaRdnaDecodeScore);
     scope.add(std::string(DISPATCH_SYMBOL), &flydslSdpaRdnaDecodeDispatchHandler());

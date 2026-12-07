@@ -6,12 +6,13 @@
 import dataclasses
 
 import pytest
-
 from dispatch.attention import (
     AttentionRequest,
     dispatch_attention,
     dispatch_attention_all,
 )
+from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.host_arrays import HostArray
 
 _ARCHES = ("gfx942", "gfx950")
 # One explicit split-KV geometry per arch (tuning candidates; gfx942's are opt-in).
@@ -78,8 +79,11 @@ def test_unpinned_lse_spec_has_its_own_identity(arch):
 def test_attention_spec_rejects_non_boolean_emit_lse(bad):
     """AttentionSpec is public: a truthy non-bool must not become an LSE identity."""
     spec = dispatch_attention(_decode_request("gfx950")).spec
-    with pytest.raises(ValueError, match="emit_lse must be a bool"):
+    with pytest.raises(ValueError) as refusal:
         dataclasses.replace(spec, emit_lse=bad)
+    assert str(refusal.value) == bool_flag_refusal(
+        "emit_lse", bad, what="AttentionSpec"
+    )
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
@@ -99,12 +103,13 @@ def test_pinned_split_kv_spec_follows_the_request(arch):
 # develop's own values (gfx950's split-KV config_key moved with the
 # additive-bias field); emit_lse must leave them exactly as develop computes them.
 # Both split-KV config_keys moved again once decode kept K/V cacheable when it
-# fits the last-level cache: this shape's 64 MiB of K/V now records
-# kv_cache_policy="all", not "stream".
+# fits the last-level cache (this shape's 64 MiB of K/V now records
+# kv_cache_policy="all", not "stream"), and both pins with the attention ABI's
+# move to v2 when the head counts and window became kernargs.
 _PRE_LSE_UNPINNED_SPEC_HASH = "65416b2a8b9ffa90"
 _PRE_LSE_PIN = {
-    "gfx942": ("splitkv_seg16_t1xb_wpenone@4bcc4e4cecb32443", "7fed9a709925a807"),
-    "gfx950": ("splitkv_seg16_t1xb_wpenone@2e6392907c305942", "2aa486d787146a27"),
+    "gfx942": ("splitkv_seg16_t1xb_wpenone@97be63b645f95797", "7fed9a709925a807"),
+    "gfx950": ("splitkv_seg16_t1xb_wpenone@08f6c1555f9431c2", "2aa486d787146a27"),
 }
 
 
@@ -126,14 +131,15 @@ def test_pre_lse_cache_entries_still_resolve_with_lse_off(arch):
 # What a long-lived cache stored for ``_prefill_request`` before the 2D specs
 # had emit_lse: unpinned spec_hash, narrow pin + hash. Develop's own values
 # (gfx950's pin moved with the additive-bias field, then with use_qblock_reverse).
+# The pinned tuning_ids moved with the attention ABI v2; the spec hashes did not.
 _PRE_LSE_2D_UNPINNED_SPEC_HASH = "c7dd16a4a52afb9d"
 _PRE_LSE_2D_PIN = {
     "gfx942": (
-        "narrow_nw1_mw16_t1xb_llvm_wpenone@98141a2e646271d9",
+        "narrow_nw1_mw16_t1xb_llvm_wpenone@23742b663ef81a19",
         "738d09721910c8ad",
     ),
     "gfx950": (
-        "narrow_nw1_mw16_t1xb_llvm_wpenone@7a7cfcc8a5d56e43",
+        "narrow_nw1_mw16_t1xb_llvm_wpenone@71b379b26143236e",
         "c97e33ec12b3b1a4",
     ),
 }
@@ -262,7 +268,7 @@ def test_binding_forwards_the_lse_buffer_on_2d(arch, monkeypatch):
     problem = _tuning_problem(request)
     lse = object()
     tensors = {**_paged_tensors(problem), "lse": lse}
-    tensors["cu_seqlens_q"] = _FakeTensor((2,), "torch.int32", [0, problem.total_q])
+    tensors["cu_seqlens_q"] = _array((2,), "i32", [0, problem.total_q])
     dispatch_attention(request).bind_torch(tensors).launch()
     assert seen["lse"] is lse and seen["backend"] == "tiled"
 
@@ -282,30 +288,9 @@ def test_lse_on_gfx1250_split_kv_is_refused():
         dispatch_attention(_decode_request("gfx1250", emit_lse=True))
 
 
-class _FakeTensor:
-    """Metadata-only stand-in the real binding validator accepts (no torch)."""
-
-    def __init__(self, shape, dtype, values=None):
-        self.shape, self.dtype, self.device = tuple(shape), dtype, "cuda:0"
-        self._values = values
-
-    def is_contiguous(self):
-        return True
-
-    def stride(self, dim):
-        stride = 1
-        for extent in self.shape[dim + 1 :]:
-            stride *= extent
-        return stride
-
-    def detach(self):
-        return self
-
-    def cpu(self):
-        return self
-
-    def tolist(self):
-        return self._values
+def _array(shape, dtype, values=None):
+    """A host-only device-array stand-in the real binding validator accepts."""
+    return HostArray(shape, dtype, values=values)
 
 
 def _paged_tensors(problem):
@@ -314,15 +299,15 @@ def _paged_tensors(problem):
     act = (problem.total_q, problem.num_query_heads, problem.head_size)
     kv = (seqs * pages, problem.block_size, problem.num_kv_heads, problem.head_size)
     return {
-        "q": _FakeTensor(act, "torch.bfloat16"),
-        "out": _FakeTensor(act, "torch.bfloat16"),
-        "k": _FakeTensor(kv, "torch.bfloat16"),
-        "v": _FakeTensor(kv, "torch.bfloat16"),
-        "cu_seqlens_q": _FakeTensor((seqs + 1,), "torch.int32", list(range(seqs + 1))),
-        "seqused_k": _FakeTensor((seqs,), "torch.int32", [problem.max_seqlen_k] * seqs),
-        "block_table": _FakeTensor(
+        "q": _array(act, "bf16"),
+        "out": _array(act, "bf16"),
+        "k": _array(kv, "bf16"),
+        "v": _array(kv, "bf16"),
+        "cu_seqlens_q": _array((seqs + 1,), "i32", list(range(seqs + 1))),
+        "seqused_k": _array((seqs,), "i32", [problem.max_seqlen_k] * seqs),
+        "block_table": _array(
             (seqs, pages),
-            "torch.int32",
+            "i32",
             [list(range(s * pages, (s + 1) * pages)) for s in range(seqs)],
         ),
     }

@@ -24,6 +24,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
+#include <vector>
 
 #include "rocke/arena.h"
 #include "rocke/error.hpp"
@@ -208,6 +210,100 @@ rocke_region_t* rocke_b_current_region(rocke_ir_builder_t* b)
 
 /* ------------------------------------------------------------- naming */
 
+/* Value names: the twin of the "Value names" note in core/ir.py. The builder
+ * names every value it makes "%<hint>_<n>", so the counter is always the digits
+ * after the last '_' and two builder names are equal only when their hints and
+ * counters are both equal. Author-chosen names (kernel parameters, loop
+ * induction variables, loop-carried values) must not end in '_' and digits, or
+ * one could spell a builder name. The HIP lowering prints value names
+ * unchanged, as C++ identifiers, so they must also be identifiers and must not
+ * be C++ keywords. Other names the HIP output already uses (its type names,
+ * builtins, names C++ reserves) are not refused here. The rule binds the names
+ * given to the builder; the IR text parsers read the names they are given. */
+
+static bool is_ascii_digit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static bool is_identifier(const char* name)
+{
+    if(name[0] == '\0' || is_ascii_digit(name[0]))
+    {
+        return false;
+    }
+    for(const char* c = name; *c != '\0'; ++c)
+    {
+        if(!(*c == '_' || is_ascii_digit(*c) || (*c >= 'a' && *c <= 'z')
+             || (*c >= 'A' && *c <= 'Z')))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The C++20 keywords and alternative operator tokens: CMake generates this
+ * table from python/rocke/core/cxx_keywords.py, the list the Python engine
+ * refuses (tools/gen_cxx_keywords_cpp.py). */
+static const char* const kCxxKeywords[] = {
+#include "rocke/cxx_keywords.inc"
+};
+
+static bool is_cxx_keyword(const char* name)
+{
+    for(const char* keyword : kCxxKeywords)
+    {
+        if(strcmp(name, keyword) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ends_in_counter(const char* name)
+{
+    size_t end = strlen(name);
+    size_t stem = end;
+    while(stem > 0 && is_ascii_digit(name[stem - 1]))
+    {
+        --stem;
+    }
+    return stem < end && stem > 0 && name[stem - 1] == '_';
+}
+
+void rocke_i_refuse_declared_name(rocke_ir_builder_t* b, const char* what, const char* name)
+{
+    if(!is_identifier(name))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "%s name '%s' is not an identifier: use letters, digits and '_', not "
+                        "starting with a digit",
+                        what,
+                        name);
+    }
+    if(is_cxx_keyword(name))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "%s name '%s' is a C++ keyword, and the HIP lowering prints value names "
+                        "as C++ identifiers; choose another name",
+                        what,
+                        name);
+    }
+    if(ends_in_counter(name))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "%s name '%s' ends in '_' and digits, the form the builder gives the "
+                        "values it names; choose a name that does not end in '_<digits>'",
+                        what,
+                        name);
+    }
+}
+
 const char* rocke_b_fresh(rocke_ir_builder_t* b, const char* prefix)
 {
     char* out;
@@ -215,8 +311,20 @@ const char* rocke_b_fresh(rocke_ir_builder_t* b, const char* prefix)
     {
         return NULL;
     }
+    if(prefix == NULL)
+    {
+        prefix = "v";
+    }
+    if(prefix[0] == '\0' || is_ascii_digit(prefix[0]))
+    {
+        return (const char*)rocke_i_set_err(
+            b,
+            ROCKE_ERR_VALUE,
+            "value name hint '%s' must be non-empty and must not start with a digit",
+            prefix);
+    }
     b->counter += 1;
-    out = rocke_arena_printf(&b->arena, "%%%s%d", prefix ? prefix : "v", b->counter);
+    out = rocke_arena_printf(&b->arena, "%%%s_%d", prefix, b->counter);
     if(!out)
     {
         return (const char*)rocke_i_set_err(b, ROCKE_ERR_OOM, "fresh: OOM");
@@ -570,8 +678,14 @@ rocke_value_t* rocke_i_binop(rocke_ir_builder_t* b,
 #endif
         return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "binop: NULL operand");
     }
+    const char* op_name = rocke_opcode_name(opcode);
+    if(rocke_i_is_integer_element_op(opcode))
+    {
+        rocke_i_refuse_non_integer(op_name, a->type);
+    }
     operands[0] = a;
     operands[1] = bb;
+    rocke_i_refuse_operand_types(b, op_name, operands, 2);
     return rocke_i_op1(b, opcode, operands, 2, a->type, NULL, result_name_hint);
 }
 
@@ -658,16 +772,30 @@ bool rocke_i_is_packed_only(const rocke_type_t* t)
            && (elem->scalar == ROCKE_SCALAR_I4 || elem->scalar == ROCKE_SCALAR_U4);
 }
 
+const char* rocke_i_packed_only_value_error(const char* op_name,
+                                            const rocke_type_t* t,
+                                            char* buf,
+                                            size_t cap)
+{
+    if(!rocke_i_is_packed_only(t))
+    {
+        return NULL;
+    }
+    snprintf(buf,
+             cap,
+             "%s: %s values travel packed in 32-bit words and have no scalar or vector form -- "
+             "keep them in i32 storage and unpack explicitly",
+             op_name,
+             packed_only_candidate(t)->name);
+    return buf;
+}
+
 void rocke_i_refuse_packed_only_value(const char* op_name, const rocke_type_t* t)
 {
-    if(rocke_i_is_packed_only(t))
+    char err[ROCKE_ERR_MSG_CAP];
+    if(rocke_i_packed_only_value_error(op_name, t, err, sizeof err) != NULL)
     {
-        const rocke_type_t* elem = packed_only_candidate(t);
-        throw ckc::TypeError(
-            ckc::format_error("%s: %s values travel packed in 32-bit words and have no scalar or "
-                              "vector form -- keep them in i32 storage and unpack explicitly",
-                              op_name,
-                              elem->name));
+        throw ckc::TypeError(err);
     }
 }
 
@@ -857,6 +985,96 @@ static int rocke_kernel_params_add(rocke_ir_builder_t* b, rocke_param_t* p)
     return 0;
 }
 
+/* Python IRBuilder.param's facts: store each stated bound (an int, or a
+ * relation as canonical JSON) in p->attrs, then refuse a declaration that
+ * breaks a rule, with the first of rocke_param_fact_errors's messages. */
+static void rocke_i_first_fact_error(void* ctx, const char* message)
+{
+    std::string* first = (std::string*)ctx;
+    if(first->empty())
+    {
+        *first = message;
+    }
+}
+
+static bool
+    rocke_i_param_set_facts(rocke_ir_builder_t* b, rocke_param_t* p, const rocke_int_facts_t* facts)
+{
+    for(const auto& bound_word : ROCKE_INT_BOUND_WORDS)
+    {
+        const char* word = bound_word.word;
+        const rocke_int_bound_t* bound = &(facts->*bound_word.bound);
+        if(bound->value_bound != NULL)
+        {
+            /* Python IRBuilder._leaf_name: a Value bound is a parameter of this
+             * kernel, stored as its relation; the host evaluates nothing else. */
+            const rocke_value_t* bound_value = bound->value_bound;
+            const char* shown
+                = bound_value->name[0] == '%' ? bound_value->name + 1 : bound_value->name;
+            const char* leaf = NULL;
+            for(int i = 0; i < b->num_param_lookup; i++)
+            {
+                if(b->param_values[i] == bound_value)
+                {
+                    leaf = b->param_names[i];
+                }
+            }
+            if(leaf == NULL)
+            {
+                rocke_i_set_err(b,
+                                ROCKE_ERR_VALUE,
+                                "param %s: %s=%s uses %s, which %s",
+                                p->name,
+                                word,
+                                shown,
+                                shown,
+                                bound_value->op == NULL
+                                    ? "is a parameter of another kernel -- the host can only "
+                                      "evaluate this kernel's parameters and ints"
+                                    : "is computed in the kernel -- the host can only "
+                                      "evaluate kernel parameters and ints");
+                return false;
+            }
+            std::string json = "{\"param\":\"";
+            json += leaf;
+            json += "\"}";
+            const char* canonical = rocke_relation_canonical(json.c_str(), &b->arena, NULL, NULL);
+            rocke_attr_set_str(b, &p->attrs, word, canonical ? canonical : json.c_str());
+        }
+        else if(bound->relation != NULL)
+        {
+            /* Stored canonical, as the Python builder stores it; a string that
+             * holds no relation is kept as given and refused below. */
+            const char* canonical
+                = rocke_relation_canonical(bound->relation, &b->arena, NULL, NULL);
+            rocke_attr_set_str(b, &p->attrs, word, canonical ? canonical : bound->relation);
+        }
+        else if(bound->set)
+        {
+            rocke_attr_set_int(b, &p->attrs, word, bound->value);
+        }
+    }
+    if(facts->multiple_of_set)
+    {
+        rocke_attr_set_int(b, &p->attrs, "multiple_of", facts->multiple_of);
+    }
+    const rocke_kernel_def_t* k = b->kernel;
+    std::vector<const rocke_param_t*> params(k->params, k->params + k->num_params);
+    params.push_back(p);
+    std::string first;
+    rocke_param_fact_errors(params.data(),
+                            (int)params.size(),
+                            (int)params.size() - 1,
+                            rocke_i_first_fact_error,
+                            &first);
+    if(!first.empty())
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", first.c_str());
+        return false;
+    }
+    return true;
+}
+
 rocke_value_t* rocke_b_param(rocke_ir_builder_t* b,
                              const char* name,
                              const rocke_type_t* t,
@@ -875,6 +1093,8 @@ rocke_value_t* rocke_b_param(rocke_ir_builder_t* b,
     {
         return (rocke_value_t*)rocke_i_set_err(b, ROCKE_ERR_VALUE, "param: NULL name");
     }
+
+    rocke_i_refuse_declared_name(b, "kernel parameter", name);
 
     /* duplicate kernel parameter check (Python ValueError) */
     for(i = 0; i < b->num_param_lookup; i++)
@@ -937,6 +1157,22 @@ rocke_value_t* rocke_b_param(rocke_ir_builder_t* b,
         if(opts->addr_space != NULL)
         {
             rocke_attr_set_str(b, &p->attrs, "addr_space", opts->addr_space);
+        }
+        if(opts->nocapture_set)
+        {
+            rocke_attr_set_bool(b, &p->attrs, "nocapture", opts->nocapture);
+        }
+        if(opts->nonnull_set)
+        {
+            rocke_attr_set_bool(b, &p->attrs, "nonnull", opts->nonnull);
+        }
+        if(opts->dereferenceable_set)
+        {
+            rocke_attr_set_int(b, &p->attrs, "dereferenceable", opts->dereferenceable);
+        }
+        if(!rocke_i_param_set_facts(b, p, &opts->facts))
+        {
+            return NULL;
         }
     }
 

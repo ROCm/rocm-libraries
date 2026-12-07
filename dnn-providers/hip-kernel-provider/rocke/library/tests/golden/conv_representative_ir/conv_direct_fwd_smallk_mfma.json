@@ -1,0 +1,123 @@
+{
+  "aliases": {},
+  "fingerprint": "22fd174ef6d8129acef8e9a6c40d5b231efa7188226a1ac7daf989c2c241bfd7",
+  "flavors": {
+    "llvm20": {
+      "cases": {
+        "conv_direct_fwd_smallk_mfma/gfx950/bf16_k4": {
+          "arch": "gfx950",
+          "bytes": 40253,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k4_w4_oh8_ow8_bf16",
+          "sha256": "9a2bd51ffaac8928a0817c4dbdeb57e1352e876fcc50740c381adab062d814d1",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_1x7_pw3_k1": {
+          "arch": "gfx950",
+          "bytes": 19080,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f1x7_s1_p0_pw3_k1_w4_oh1_ow128",
+          "sha256": "4b4c5456e406a873e423e41c1a402af0355b588064d2c7a6d6f3f19f01abf178",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_k3_w8": {
+          "arch": "gfx950",
+          "bytes": 47475,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k3_w8_oh16_ow32",
+          "sha256": "f249b9844ad9e2469ab3bb2dbecf4e8df29ce1337d529699a1bf7164204f356b",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm22": {
+      "cases": {
+        "conv_direct_fwd_smallk_mfma/gfx950/bf16_k4": {
+          "arch": "gfx950",
+          "bytes": 40349,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k4_w4_oh8_ow8_bf16",
+          "sha256": "2814777dcd8a9dccef5e5830cb2708569c6957cec1c9d7f6d8e905b4d3ab31d3",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_1x7_pw3_k1": {
+          "arch": "gfx950",
+          "bytes": 19172,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f1x7_s1_p0_pw3_k1_w4_oh1_ow128",
+          "sha256": "549ab41437e8d0bd702be42a402c269ba4b3e8f71e41672ede26c6a2fbb65be8",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_k3_w8": {
+          "arch": "gfx950",
+          "bytes": 47571,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k3_w8_oh16_ow32",
+          "sha256": "86f0759d17e10999f60b452ba281e517d2b0bcd7b4470d89b3c0e4abdcaeada3",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm23": {
+      "cases": {
+        "conv_direct_fwd_smallk_mfma/gfx950/bf16_k4": {
+          "arch": "gfx950",
+          "bytes": 40413,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k4_w4_oh8_ow8_bf16",
+          "sha256": "815ddb33843faa2a886c4551445322b91cd2031822faf11e8878deee9352d05e",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_1x7_pw3_k1": {
+          "arch": "gfx950",
+          "bytes": 19236,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f1x7_s1_p0_pw3_k1_w4_oh1_ow128",
+          "sha256": "187be466e9d3b1de41a02eb978082c7ef2b49b3e25179701d6b09d7e5afc3d1b",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_k3_w8": {
+          "arch": "gfx950",
+          "bytes": 47635,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k3_w8_oh16_ow32",
+          "sha256": "dedcca7d36e25e03f4f81a33c20cc2a5136639c33e5042f99265651001ef2426",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm24": {
+      "cases": {
+        "conv_direct_fwd_smallk_mfma/gfx950/bf16_k4": {
+          "arch": "gfx950",
+          "bytes": 40413,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k4_w4_oh8_ow8_bf16",
+          "sha256": "815ddb33843faa2a886c4551445322b91cd2031822faf11e8878deee9352d05e",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_1x7_pw3_k1": {
+          "arch": "gfx950",
+          "bytes": 19236,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f1x7_s1_p0_pw3_k1_w4_oh1_ow128",
+          "sha256": "187be466e9d3b1de41a02eb978082c7ef2b49b3e25179701d6b09d7e5afc3d1b",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallk_mfma/gfx950/fp16_k3_w8": {
+          "arch": "gfx950",
+          "bytes": 47635,
+          "family": "conv_direct_fwd_smallk_mfma",
+          "kernel_name": "fwd_smallk_mfma_f3x3_s1_p1_k3_w8_oh16_ow32",
+          "sha256": "dedcca7d36e25e03f4f81a33c20cc2a5136639c33e5042f99265651001ef2426",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    }
+  },
+  "schema": "ck.dsl.ir_golden_sha256/v2"
+}

@@ -24,6 +24,76 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/tiled_attention_2d_reentrancy.c
                rocke_tiled_attention_2d_reentrancy)
 endif()
 
+# The C++ gfx950 tiled-2D builder reads fp8 K from LDS as fp8 and scales it by
+# k_scale on every QK path (host only, no GPU). Its pytest twin compares the
+# engines only where the rocke_engine binding is built, which CI does not do.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/tiled_attention_2d_gfx950_fp8_k_read.cpp")
+  add_executable(rocke_tiled_attention_2d_gfx950_fp8_k_read
+                 instances/tiled_attention_2d_gfx950_fp8_k_read.cpp)
+  target_link_libraries(rocke_tiled_attention_2d_gfx950_fp8_k_read PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_tiled_attention_2d_gfx950_fp8_k_read PRIVATE m)
+  endif()
+  add_test(NAME rocke_tiled_attention_2d_gfx950_fp8_k_read
+           COMMAND rocke_tiled_attention_2d_gfx950_fp8_k_read)
+  set_tests_properties(rocke_tiled_attention_2d_gfx950_fp8_k_read
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_tiled_attention_2d_gfx950_fp8_k_read)
+  set_target_properties(rocke_tiled_attention_2d_gfx950_fp8_k_read
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_tiled_attention_2d_gfx950_fp8_k_read
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_tiled_attention_2d_gfx950_fp8_k_read)
+endif()
+
+# The C tiled-attention entries refuse bad head counts, and fastKV register-P
+# on gfx942, with the Python reason text (host only, no GPU).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/tiled_attention_entry_guards.cpp")
+  add_executable(rocke_tiled_attention_entry_guards
+                 instances/tiled_attention_entry_guards.cpp)
+  target_link_libraries(rocke_tiled_attention_entry_guards PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_tiled_attention_entry_guards PRIVATE m)
+  endif()
+  add_test(NAME rocke_tiled_attention_entry_guards
+           COMMAND rocke_tiled_attention_entry_guards)
+  set_tests_properties(rocke_tiled_attention_entry_guards
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_tiled_attention_entry_guards)
+  set_target_properties(rocke_tiled_attention_entry_guards
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_tiled_attention_entry_guards
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_tiled_attention_entry_guards)
+endif()
+
+# The gfx942 tiled 2D builder's direct-from-HBM K and V knobs: the spec
+# refusals and the kernel-name token. The byte-identity gate only compares
+# specs both engines accept, so a refusal (or a knob dropped silently) is
+# invisible to it.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/gfx942_attention_tiled_2d_hbm_knobs.cpp")
+  add_executable(rocke_gfx942_attention_tiled_2d_hbm_knobs
+                 instances/gfx942_attention_tiled_2d_hbm_knobs.cpp)
+  target_link_libraries(rocke_gfx942_attention_tiled_2d_hbm_knobs PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_gfx942_attention_tiled_2d_hbm_knobs PRIVATE m)
+  endif()
+  add_test(NAME rocke_gfx942_attention_tiled_2d_hbm_knobs
+           COMMAND rocke_gfx942_attention_tiled_2d_hbm_knobs)
+  set_tests_properties(rocke_gfx942_attention_tiled_2d_hbm_knobs
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name
+                                rocke_gfx942_attention_tiled_2d_hbm_knobs)
+  set_target_properties(rocke_gfx942_attention_tiled_2d_hbm_knobs
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_gfx942_attention_tiled_2d_hbm_knobs
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_gfx942_attention_tiled_2d_hbm_knobs)
+endif()
+
 # The three scalar-attention _lower_to_llvm wrappers take no target, so they
 # lower for a fixed one while the lowerer itself rejects a NULL arch. Nothing
 # else calls them, so this is the only thing that notices when they stop
@@ -73,24 +143,66 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/moe_fused_mega_spec_guards.cpp"
                rocke_moe_fused_mega_spec_guards)
 endif()
 
-# Depthwise dgrad entries the byte-identity gate cannot see: the lowering's
-# failure path when the kernel name overflows, the pad_w < -1 refusals and
-# the per-axis padding in the tiled dgrad kernel name.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/conv_direct_dw_dgrad_host.cpp")
-  add_executable(rocke_conv_direct_dw_dgrad_host instances/conv_direct_dw_dgrad_host.cpp)
-  target_link_libraries(rocke_conv_direct_dw_dgrad_host PRIVATE rocke_core)
+# Universal GEMM gfx1250 rules (fp8/bf8 storage, the Tensor Data Mover, the TDM
+# K-loop traits, the cshuffle LDS budget) with their reason strings. The pybind
+# test that compares them with Python skips in CI, where the binding is not built.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/gemm_universal_spec_guards.cpp")
+  add_executable(rocke_gemm_universal_spec_guards
+                 instances/gemm_universal_spec_guards.cpp)
+  target_link_libraries(rocke_gemm_universal_spec_guards PRIVATE rocke_core)
   if(UNIX)
-    target_link_libraries(rocke_conv_direct_dw_dgrad_host PRIVATE m)
+    target_link_libraries(rocke_gemm_universal_spec_guards PRIVATE m)
   endif()
-  add_test(NAME rocke_conv_direct_dw_dgrad_host COMMAND rocke_conv_direct_dw_dgrad_host)
-  set_tests_properties(rocke_conv_direct_dw_dgrad_host PROPERTIES LABELS "ckc;unit;host")
-  rocke_cxx_test_installed_name(_rocke_installed_name rocke_conv_direct_dw_dgrad_host)
-  set_target_properties(rocke_conv_direct_dw_dgrad_host
+  add_test(NAME rocke_gemm_universal_spec_guards
+           COMMAND rocke_gemm_universal_spec_guards)
+  set_tests_properties(rocke_gemm_universal_spec_guards
+                       PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_gemm_universal_spec_guards)
+  set_target_properties(rocke_gemm_universal_spec_guards
                         PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
-  install(TARGETS rocke_conv_direct_dw_dgrad_host
+  install(TARGETS rocke_gemm_universal_spec_guards
           RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
-               rocke_conv_direct_dw_dgrad_host)
+               rocke_gemm_universal_spec_guards)
+endif()
+
+# Two spec refusals of the C++ engine with their reason strings (pooling bf16,
+# a multi-D GEMM whose D dtype is not the C dtype), which the byte-identity
+# gate cannot see because neither engine builds those specs.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/spec_refusal_guards.cpp")
+  add_executable(rocke_spec_refusal_guards instances/spec_refusal_guards.cpp)
+  target_link_libraries(rocke_spec_refusal_guards PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_spec_refusal_guards PRIVATE m)
+  endif()
+  add_test(NAME rocke_spec_refusal_guards COMMAND rocke_spec_refusal_guards)
+  set_tests_properties(rocke_spec_refusal_guards PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_spec_refusal_guards)
+  set_target_properties(rocke_spec_refusal_guards
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_spec_refusal_guards
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_spec_refusal_guards)
+endif()
+
+# The MX GEMM's C grid for an unset workgroup tile, which no Python caller
+# reaches.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/mx_gemm_host.cpp")
+  add_executable(rocke_mx_gemm_host instances/mx_gemm_host.cpp)
+  target_link_libraries(rocke_mx_gemm_host PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_mx_gemm_host PRIVATE m)
+  endif()
+  add_test(NAME rocke_mx_gemm_host COMMAND rocke_mx_gemm_host)
+  set_tests_properties(rocke_mx_gemm_host PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_mx_gemm_host)
+  set_target_properties(rocke_mx_gemm_host
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_mx_gemm_host
+          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_mx_gemm_host)
 endif()
 
 # Host-side stream-K partition math: the launch grid it sizes is invisible to
@@ -113,25 +225,58 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/streamk_iter_partition.cpp")
                rocke_streamk_iter_partition)
 endif()
 
-# Stream-K wgrad host helpers and validator gates (auto CTA pool per arch,
-# grid, workspace layout, reject reasons): also invisible to the byte-identity
-# gate, and the Python-vs-C pytest needs the pybind module CI does not build,
-# so the C port is pinned to Python reference vectors here.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/wgrad_streamk_host.cpp")
-  add_executable(rocke_wgrad_streamk_host instances/wgrad_streamk_host.cpp)
-  target_link_libraries(rocke_wgrad_streamk_host PRIVATE rocke_core)
-  if(UNIX)
-    target_link_libraries(rocke_wgrad_streamk_host PRIVATE m)
+# Shared dense attention spec (validator, preflight, kernel name): the reject
+# reasons never reach the emitted IR, so the byte-identity gate cannot see a
+# divergence in them. Both engines are pinned to one vectors file. It is the C
+# ABI's contract, so platform owns it (tests/golden/); the library test
+# test_attention_dense_spec_vectors.py regenerates it and checks the Python
+# against it (library -> platform, the allowed direction). The file is embedded
+# into this binary at configure time so the installed test needs no data path.
+function(rocke_add_embedded_vectors_test name source json)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    return()
   endif()
-  add_test(NAME rocke_wgrad_streamk_host COMMAND rocke_wgrad_streamk_host)
-  set_tests_properties(rocke_wgrad_streamk_host PROPERTIES LABELS "ckc;unit;host")
-  rocke_cxx_test_installed_name(_rocke_installed_name rocke_wgrad_streamk_host)
-  set_target_properties(rocke_wgrad_streamk_host
-                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
-  install(TARGETS rocke_wgrad_streamk_host
-          RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
-  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
-               rocke_wgrad_streamk_host)
+  set(vectors "${CMAKE_CURRENT_SOURCE_DIR}/${json}")
+  get_filename_component(stem "${json}" NAME_WE)
+  set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  set(inc "${generated}/${stem}.inc")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vectors}")
+  file(READ "${vectors}" hex HEX)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+  string(REGEX REPLACE "(0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,)"
+                       "\\1\n" bytes "${bytes}")
+  # Only replace the included file when the bytes actually change.
+  file(WRITE "${inc}.tmp" "${bytes}\n")
+  configure_file("${inc}.tmp" "${inc}" COPYONLY)
+
+  add_executable(${name} "${source}")
+  target_include_directories(${name} PRIVATE "${generated}")
+  target_link_libraries(${name} PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(${name} PRIVATE m)
+  endif()
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(installed_name ${name})
+  set_target_properties(${name} PROPERTIES OUTPUT_NAME "${installed_name}")
+  install(TARGETS ${name} RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS ${name})
+endfunction()
+
+rocke_add_embedded_vectors_test(rocke_attention_dense_spec
+  instances/test_attention_dense_spec.cpp golden/attention_dense_spec_vectors.json)
+rocke_add_embedded_vectors_test(rocke_attention_dense_gfx950_spec
+  instances/test_attention_dense_gfx950_spec.cpp golden/attention_dense_gfx950_spec_vectors.json)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_sha256.cpp")
+  add_executable(rocke_sha256 instances/test_sha256.cpp)
+  target_link_libraries(rocke_sha256 PRIVATE rocke_core)
+  add_test(NAME rocke_sha256 COMMAND rocke_sha256)
+  set_tests_properties(rocke_sha256 PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_sha256)
+  set_target_properties(rocke_sha256 PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_sha256 RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS rocke_sha256)
 endif()
 
 # RDNA split-KV WMMA decode host helpers (split count, pack groups, row

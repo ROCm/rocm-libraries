@@ -70,7 +70,12 @@ from rocke.core.codegen_policy import (
 )
 from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
 from rocke.helpers.attention_band import AttnRuntimeBounds
-from rocke.helpers.spec import non_default_fields, salted_kernel_name
+from rocke.helpers.grid import xcd_remap_plane
+from rocke.helpers.spec import (
+    non_default_fields,
+    require_annotated_bool_fields,
+    salted_kernel_name,
+)
 
 from kernels.common._attention_bwd_addr import (
     PackedRows,
@@ -91,7 +96,6 @@ from kernels.common._attention_bwd_frag import LdsView, ir_type
 from kernels.common._attention_bwd_gemm import lane_and_wave
 from kernels.common._attention_bwd_refusals import spec_digest
 from kernels.common._attention_bwd_sched import DQ_SCHEDS
-from kernels.common._attention_bwd_worklist import xcd_remap_id
 from kernels.common.attention_bwd import (
     BWD_BARRIER_FENCE,
     BWD_DTYPES,
@@ -421,6 +425,8 @@ class AttnBwdDqSpec:
     name: str = "rocke_attn_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         _check_in("head_size", self.head_size, BWD_HEAD_SIZES)
         _check_in("dtype", self.dtype, BWD_DTYPES)
         _check_in("seq_mode", self.seq_mode, SEQ_MODES)
@@ -447,11 +453,6 @@ class AttnBwdDqSpec:
             v = getattr(self, fname)
             if v is not None:
                 _check_in(fname, v, allowed)
-        for fname in ("stats_prescale", "edge_tiles", "kv_prefetch", "xcd_remap"):
-            if not isinstance(getattr(self, fname), bool):
-                raise ValueError(
-                    f"{fname} must be a bool, got {getattr(self, fname)!r}"
-                )
         if self.agpr_alloc is not None:
             a = self.agpr_alloc
             a = a if isinstance(a, str) else tuple(a)
@@ -876,11 +877,9 @@ def _emit_dq(spec: AttnBwdDqSpec, arch: str, *, sentinel: bool = True):
         gx = b.div(b.add(a["S_q_max"], b.sub(rph, one)), rph)
         gx1 = b.select(b.cmp_gt(gx, zero), gx, one)
         gy = b.div(a["h_q"], G) if group else a["h_q"]
-        plane = xcd_remap_id(
-            b, b.add(x, b.mul(gx1, y)), num_wgs=b.mul(gx1, gy), n=a["xcd_n"],
-            chunk=a["xcd_chunk"],
-        )  # fmt: skip
-        x, y = b.mod(plane, gx1), b.div(plane, gx1)
+        x, y = xcd_remap_plane(
+            b, x, y, gx=gx1, gy=gy, num_xcds=a["xcd_n"], chunk=a["xcd_chunk"]
+        )
     seq_q, seq_kv = _decode_sequences(b, s, a, z)
     gk = b.div(a["h_q"], a["h_k"])
     gv = b.div(a["h_q"], a["h_v"])
@@ -980,7 +979,7 @@ def _emit_dq(spec: AttnBwdDqSpec, arch: str, *, sentinel: bool = True):
         )
     dq = step.zero_dq(b)  # after the range: the accumulators start here
     fm, fn = geom.g4t.frags_m, geom.g4t.frags_n
-    for (s0, _e, edge), trip, name in zip(ranges, trips, ("k", "ki_", "ke_")):
+    for (s0, _e, edge), trip, name in zip(ranges, trips, ("k", "ki", "ke")):
         flat = [v for row in dq for v in row]
         loop = b.scf_for_iter(
             zero, trip, one,

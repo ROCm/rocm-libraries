@@ -42,6 +42,7 @@
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
 using namespace hipdnn_test_sdk::utilities;
@@ -52,38 +53,10 @@ using namespace hipdnn_sdk_test_utils;
 namespace
 {
 
-// Re-serializes a graph with its first non-virtual tensor marked ragged. The
-// applicability check keys on ragged_offset_tensor_uid being set, so we point
-// it at another existing tensor uid to keep the value plausible.
-flatbuffers::DetachedBuffer makeGraphWithRaggedTensor(const std::vector<uint8_t>& serializedGraph)
-{
-    const Graph* graph = GetGraph(serializedGraph.data());
-    auto graphT = std::unique_ptr<GraphT>(graph->UnPack());
-
-    TensorAttributesT* target = nullptr;
-    for(auto& tensor : graphT->tensors)
-    {
-        if(!tensor->virtual_)
-        {
-            target = tensor.get();
-            break;
-        }
-    }
-    EXPECT_NE(target, nullptr) << "Test graph has no non-virtual tensor to mark ragged";
-    if(target != nullptr)
-    {
-        target->ragged_offset_tensor_uid = graphT->tensors.back()->uid;
-    }
-
-    flatbuffers::FlatBufferBuilder builder;
-    builder.Finish(CreateGraph(builder, graphT.get()));
-    return builder.Release();
-}
-
 // Validates and serializes a frontend graph.
 std::vector<uint8_t> serialize(const std::shared_ptr<hipdnn_frontend::graph::Graph>& graph)
 {
-    auto result = graph->validate();
+    const auto result = graph->validate();
     EXPECT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
 
     auto [serializedGraph, serErr] = graph->to_binary();
@@ -102,8 +75,8 @@ void expectRaggedTensorRejected(const std::vector<uint8_t>& serializedGraph)
         executor.isApplicable(const_cast<uint8_t*>(serializedGraph.data()), serializedGraph.size()))
         << "Baseline (non-ragged) graph should be applicable";
 
-    auto raggedGraph = makeGraphWithRaggedTensor(serializedGraph);
-    EXPECT_FALSE(executor.isApplicable(raggedGraph.data(), raggedGraph.size()))
+    const auto raggedGraph = makeGraphWithRaggedTensor(serializedGraph.data());
+    EXPECT_FALSE(executor.isApplicable(raggedGraph.GetBufferPointer(), raggedGraph.GetSize()))
         << "Graph containing a ragged tensor must be rejected";
 }
 
@@ -135,13 +108,13 @@ TEST(TestCpuReferenceRaggedRejection, ConvolutionWrw)
 
 TEST(TestCpuReferenceRaggedRejection, BatchnormFwdInference)
 {
-    auto graph = buildBatchnormFwdInferenceGraph(DataType::FLOAT,
-                                                 DataType::FLOAT,
-                                                 DataType::FLOAT,
-                                                 DataType::FLOAT,
-                                                 {1, 3, 14, 14},
-                                                 TensorLayout::NCHW,
-                                                 true);
+    const auto graph = buildBatchnormFwdInferenceGraph(DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       DataType::FLOAT,
+                                                       {1, 3, 14, 14},
+                                                       TensorLayout::NCHW,
+                                                       true);
     expectRaggedTensorRejected(serialize(graph));
 }
 
@@ -203,26 +176,26 @@ TEST(TestCpuReferenceRaggedRejection, Pointwise)
 
 TEST(TestCpuReferenceRaggedRejection, Layernorm)
 {
-    auto graph = buildLayernormFpropGraph(DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          DataType::FLOAT,
-                                          {1, 3, 14, 14},
-                                          2, // normalize over last 2 dims
-                                          TensorLayout::NCHW);
+    const auto graph = buildLayernormFpropGraph(DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                {1, 3, 14, 14},
+                                                2, // normalize over last 2 dims
+                                                TensorLayout::NCHW);
     expectRaggedTensorRejected(serialize(graph));
 }
 
 TEST(TestCpuReferenceRaggedRejection, RMSNormFwd)
 {
-    auto graph = buildRMSNormFwdGraph(
+    const auto graph = buildRMSNormFwdGraph(
         DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, {1, 3, 14, 14}, TensorLayout::NCHW);
     expectRaggedTensorRejected(serialize(graph));
 }
 
 TEST(TestCpuReferenceRaggedRejection, RMSNormBwd)
 {
-    auto graph = buildRMSNormBwdGraph(
+    const auto graph = buildRMSNormBwdGraph(
         DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, {1, 3, 14, 14}, TensorLayout::NCHW);
     expectRaggedTensorRejected(serialize(graph));
 }

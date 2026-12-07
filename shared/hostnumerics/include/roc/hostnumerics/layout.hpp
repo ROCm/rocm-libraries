@@ -8,9 +8,9 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <roc/hostnumerics/expected.hpp>
+#include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/shape.hpp>
 #include <span>
 #include <stdexcept>
@@ -26,14 +26,13 @@ enum class LayoutError {
     OffsetMultiplyOverflow,
     OffsetAddOverflow,
     OrderRankMismatch,
-    InvalidOrder,
     CoordinateRankMismatch,
     CoordinateOutOfRange,
 };
 
 // Rank failures carry the supplied and expected ranks in value and limit.
-// Other failures identify an axis, or an invalid order entry's position, in
-// dimension. Coordinate, extent and order failures also carry value and limit.
+// Other failures identify an axis in dimension. Coordinate and extent failures
+// also carry value and limit.
 struct LayoutFailure {
     LayoutError error;
     size_t dimension = 0;
@@ -45,10 +44,6 @@ struct LayoutFailure {
             case LayoutError::OrderRankMismatch:
                 return "Tensor layout order rank " + std::to_string(value) +
                        " does not match shape rank " + std::to_string(limit) + ".";
-            case LayoutError::InvalidOrder:
-                return "Tensor layout order must contain each dimension once; axis " +
-                       std::to_string(value) + " at position " + std::to_string(dimension) +
-                       " is repeated or outside [0, " + std::to_string(limit) + ").";
             case LayoutError::ExtentOutOfRange:
                 return "Tensor extent " + std::to_string(value) + " in dimension " +
                        std::to_string(dimension) + " exceeds ptrdiff_t.";
@@ -75,6 +70,14 @@ struct LayoutFailure {
 };
 
 }  // namespace detail
+
+// Inclusive range of element offsets reachable through a Layout.
+struct ElementOffsetBounds {
+    ptrdiff_t lowest;
+    ptrdiff_t highest;
+
+    bool operator==(const ElementOffsetBounds&) const noexcept = default;
+};
 
 // Maps logical coordinates to element offsets using a shape, strides and a
 // starting offset. Offsets count elements. Strides may be negative or zero, so
@@ -125,19 +128,11 @@ class Layout {
     // extent, depending on order. Validation failures are returned; allocation
     // can still throw.
     static detail::Expected<Layout, detail::LayoutFailure> getContiguousLayout(
-        const Shape& shape, std::span<const size_t> order) {
+        const Shape& shape, const Permutation& order) {
         using namespace detail;
         if (order.size() != shape.rank())
             return Unexpected(
                 LayoutFailure{LayoutError::OrderRankMismatch, 0, order.size(), shape.rank()});
-        std::vector<bool> seen(shape.rank(), false);
-        for (size_t position = 0; position < order.size(); ++position) {
-            const size_t axis = order[position];
-            if (axis >= shape.rank() || seen[axis])
-                return Unexpected(
-                    LayoutFailure{LayoutError::InvalidOrder, position, axis, shape.rank()});
-            seen[axis] = true;
-        }
 
         const auto dimensions = shape.dimensions();
         std::vector<ptrdiff_t> strides(shape.rank());
@@ -159,46 +154,26 @@ class Layout {
         return Layout(shape, std::move(strides), 0);
     }
 
-    static detail::Expected<Layout, detail::LayoutFailure> getContiguousLayout(
-        const Shape& shape, std::initializer_list<size_t> order) {
-        return getContiguousLayout(shape, std::span<const size_t>(order.begin(), order.size()));
+    static detail::Expected<Layout, detail::LayoutFailure> getContiguousLayoutLastDimensionFastest(
+        const Shape& shape) {
+        return getContiguousLayout(shape, Permutation::identity(shape.rank()));
     }
 
-    static detail::Expected<Layout, detail::LayoutFailure> getContiguousLayout(const Shape& shape) {
-        std::vector<size_t> order(shape.rank());
-        std::iota(order.begin(), order.end(), size_t{0});
-        return getContiguousLayout(shape, order);
-    }
-
-    // Throwing forms of getContiguousLayout. The default order is C order, an
-    // alias of contiguousLastDimensionFastest; the explicit names make the
-    // first/last-fastest pair available without an order argument.
-    static Layout contiguous(const Shape& shape, std::span<const size_t> order) {
+    // Throwing forms of getContiguousLayout.
+    static Layout contiguous(const Shape& shape, const Permutation& order) {
         auto result = getContiguousLayout(shape, order);
-        if (!result) throw std::runtime_error(result.error().message());
-        return std::move(*result);
-    }
-
-    static Layout contiguous(const Shape& shape, std::initializer_list<size_t> order) {
-        return contiguous(shape, std::span<const size_t>(order.begin(), order.size()));
-    }
-
-    static Layout contiguous(const Shape& shape) {
-        auto result = getContiguousLayout(shape);
         if (!result) throw std::runtime_error(result.error().message());
         return std::move(*result);
     }
 
     // For a matrix this is row-major/C-order: the last dimension has unit stride.
     static Layout contiguousLastDimensionFastest(const Shape& shape) {
-        return contiguous(shape);
+        return contiguous(shape, Permutation::identity(shape.rank()));
     }
 
     // For a matrix this is column-major/Fortran-order: the first dimension has unit stride.
     static Layout contiguousFirstDimensionFastest(const Shape& shape) {
-        std::vector<size_t> order(shape.rank());
-        std::iota(order.rbegin(), order.rend(), size_t{0});
-        return contiguous(shape, order);
+        return contiguous(shape, Permutation::reverse(shape.rank()));
     }
 
     // Returned references/views remain valid while this Layout is alive and unmodified.
@@ -251,14 +226,15 @@ class Layout {
 
     // Inclusive minimum and maximum reachable element offsets, for validating
     // storage once before an internal loop. Scalars return {offset, offset}; an
-    // empty shape returns {0, -1}. Every intermediate product and sum must fit
-    // ptrdiff_t. This query does not allocate or inspect a storage buffer.
-    detail::Expected<std::pair<ptrdiff_t, ptrdiff_t>, detail::LayoutFailure> getElementBounds()
+    // empty shape addresses no element and returns std::nullopt. Every
+    // intermediate product and sum must fit ptrdiff_t. This query does not
+    // allocate or inspect a storage buffer.
+    detail::Expected<std::optional<ElementOffsetBounds>, detail::LayoutFailure> getElementBounds()
         const noexcept {
         using namespace detail;
         const auto dimensions = m_shape.dimensions();
         if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
-            return std::pair<ptrdiff_t, ptrdiff_t>{0, -1};
+            return std::optional<ElementOffsetBounds>{};
         ptrdiff_t lower = m_offset;
         ptrdiff_t upper = lower;
         for (size_t axis = 0; axis < dimensions.size(); ++axis) {
@@ -268,7 +244,7 @@ class Layout {
             if (!sum) return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, axis});
             (*delta < 0 ? lower : upper) = *sum;
         }
-        return std::pair{lower, upper};
+        return std::optional<ElementOffsetBounds>{ElementOffsetBounds{lower, upper}};
     }
 
     bool operator==(const Layout&) const noexcept = default;

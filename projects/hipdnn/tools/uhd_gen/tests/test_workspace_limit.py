@@ -13,6 +13,8 @@ import pytest
 # uhd_gen's command line imports its training stack.
 pytest.importorskip("numpy")
 pytest.importorskip("pandas")
+pytest.importorskip("flatbuffers")
+pytest.importorskip("lightgbm")
 from uhd_gen.__main__ import main  # noqa: E402
 
 

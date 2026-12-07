@@ -20,7 +20,8 @@ if(NOT nanobind_FOUND)
 endif()
 
 nanobind_add_module(hostnumerics-python NB_STATIC
-    src/bindings.cpp src/shape_bindings.cpp src/layout_bindings.cpp)
+    src/bindings.cpp src/permutation_bindings.cpp src/shape_bindings.cpp src/layout_bindings.cpp
+    src/index_range_bindings.cpp)
 target_link_libraries(hostnumerics-python PRIVATE roc::hostnumerics)
 set_target_properties(hostnumerics-python
     PROPERTIES
@@ -40,6 +41,13 @@ if(HOSTNUMERICS_BUILD_TESTING)
     )
     set_tests_properties(hostnumerics-python-tests
         PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+    )
+
+    add_executable(hostnumerics-tensor-numpy-probe ../tests/tensor_numpy_probe.cpp)
+    target_link_libraries(hostnumerics-tensor-numpy-probe PRIVATE roc::hostnumerics-core)
+    add_test(NAME hostnumerics-tensor-numpy
+        COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/tensor_numpy_test.py"
+                "$<TARGET_FILE:hostnumerics-tensor-numpy-probe>"
     )
 endif()
 

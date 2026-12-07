@@ -83,6 +83,7 @@ import re
 from functools import cache
 
 import pytest
+from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as lower
 
 from kernels.common._attention_bwd_body import (
@@ -101,11 +102,12 @@ from kernels.common.attention_bwd import (
     validate_attn_bwd_spec,
 )
 
+from ._attention_bwd_lds_model import lds_hazards, traced_spec
 from ._attention_bwd_test_utils import distinct_configs, kernel_signature
 from .sdpa.bwd_kernel_cases import config_knobs
 
 ARCHS = ("gfx942", "gfx950", "gfx1151", "gfx1201")
-FLAVORS = ("llvm20", "llvm22", "llvm23")
+FLAVORS = LLVM_FLAVORS
 DTYPES = ("fp16", "bf16")
 HEADS = (32, 64, 128)
 INPUTS = {"Q", "K", "V", "dO", "WS_LSE2", "WS_DSUM", "SEQ_Q", "SEQ_KV", "OFF_Q",
@@ -873,16 +875,6 @@ def test_ragged_offsets_read_once_and_decoded_in_64_bits(arch):
 # ---------------------------------------------------------------------------
 
 
-_LDS_PREFIXES = ("tile.smem_", "tile.ds_read")
-# CTA-wide barriers that drain LDS: the full one and the LDS-only one (no VMEM
-# drain); both order LDS accesses across waves, which is all this model checks.
-_BARRIERS = ("tile.sync", "tile.sync_lds_only")
-
-
-def _is_lds(op) -> bool:
-    return op.name.startswith(_LDS_PREFIXES) and op.name != "tile.smem_alloc"
-
-
 @cache
 def traced_kernel(arch, cfg, d, dt, var="none"):
     """Build the kernel and tag every LDS access with its view's span.
@@ -893,119 +885,6 @@ def traced_kernel(arch, cfg, d, dt, var="none"):
     reads exactly the cells it wrote: no cross-wave hazard by construction).
     """
     return traced_spec(spec_of(arch, cfg, d, dt, var), arch)
-
-
-def traced_spec(spec, arch, *, structural: bool = False):
-    """:func:`traced_kernel` of any spec. Every LDS op a view method emits is
-    tagged (a vector split at a padded row pitch emits several).
-
-    ``structural``: build without the main kernel's recorded resource
-    refusals (``main_kernel_refusals=False``), for a test of the emission
-    structure of a spec the production compiler refuses on resources; every
-    static rule still applies."""
-    from kernels.common import _attention_bwd_body as body
-    from kernels.common.attention_bwd import _emit_main
-    from kernels.common._attention_bwd_frag import LdsView
-
-    tags, state = {}, {"private": False}
-    orig = {n: getattr(LdsView, n) for n in ("load", "store", "tr16_load")}
-    orig_acc = {n: getattr(body.BwdTileStep, n) for n in ("_load_lds_acc", "_store_lds_acc")}  # fmt: skip
-
-    def tagged(name):
-        def f(self, b, *args, **kw):
-            ops = b._region_stack[-1].ops
-            n0 = len(ops)
-            out = orig[name](self, b, *args, **kw)
-            new = [op for op in ops[n0:] if _is_lds(op)]
-            assert new, [op.name for op in ops[n0:]]
-            hi = self.base + self.rows * self.pitch * self.scale
-            for op in new:
-                tags[id(op)] = (self.base, hi, name == "store", state["private"])
-            return out
-
-        return f
-
-    def private(name):
-        def f(self, *args, **kw):
-            state["private"] = True
-            try:
-                return orig_acc[name](self, *args, **kw)
-            finally:
-                state["private"] = False
-
-        return f
-
-    try:
-        for n in orig:
-            setattr(LdsView, n, tagged(n))
-        for n in orig_acc:
-            setattr(body.BwdTileStep, n, private(n))
-        if structural:
-            kernel = _emit_main(spec, arch, main_kernel_refusals=False)
-        else:
-            kernel = build_attn_bwd_main(spec, arch=arch)
-    finally:
-        for n, f in orig.items():
-            setattr(LdsView, n, f)
-        for n, f in orig_acc.items():
-            setattr(body.BwdTileStep, n, f)
-    return kernel, tags
-
-
-def _events(ops, tags, *, trips, in_branch=False):
-    """Program-order events: ``("sync", None)`` or ``("lds", op)``.
-
-    Every loop body is laid out ``trips`` times (0: the zero-trip path, 2:
-    the wrap from one iteration into the next). Branch bodies are always
-    included; a barrier inside a branch is not counted (not every wave
-    reaches it).
-    """
-    out = []
-    for op in ops:
-        if op.name in _BARRIERS:
-            if not in_branch:
-                out.append(("sync", op))
-        elif _is_lds(op):
-            assert id(op) in tags, "an LDS access outside the LdsView methods"
-            out.append(("lds", op))
-        elif op.name == "scf.for":
-            for _ in range(trips):
-                out += _events(
-                    op.regions[0].ops, tags, trips=trips, in_branch=in_branch
-                )
-        else:
-            for r in op.regions:
-                out += _events(r.ops, tags, trips=trips, in_branch=True)
-    return out
-
-
-def lds_hazards(kernel, tags):
-    """Pairs of LDS accesses that can race across waves.
-
-    Two accesses race when they overlap, no CTA-wide barrier lies between
-    them on some path (zero-trip, or two iterations of each loop), they are
-    not both the lane-private accumulator update, and they are a read and a
-    write, or writes through two different (aliasing) views. Writes through
-    one view are not a race: each thread owns the same cells of a view at
-    every write site (copy chunks by ``tid``, C tiles by lane).
-    """
-    found = []
-    for trips in (0, 2):
-        ev = _events(kernel.body.ops, tags, trips=trips)
-        open_ = []  # accesses since the last barrier
-        for kind, op in ev:
-            if kind == "sync":
-                open_ = []
-                continue
-            lo, hi, st, priv = tags[id(op)]
-            for prev in open_:
-                plo, phi, pst, ppriv = tags[id(prev)]
-                if not (lo < phi and plo < hi) or (priv and ppriv):
-                    continue
-                if (st != pst) or (st and (lo, hi) != (plo, phi)):
-                    found.append((prev.name, plo, op.name, lo, trips))
-            open_.append(op)
-    return found
 
 
 @pytest.mark.parametrize("row", INSTANCES + KNOB_INSTANCES + WIDE_INSTANCES, ids=_ids)
@@ -1498,31 +1377,13 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(arch, var):
         pytest.skip("the 16x16x32 G1 / G3 atom is gfx950-only")
     pytest.importorskip("rocke.runtime.comgr")
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
         compile_or_skip,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    # torch's bundled comgr, the production one, pinned by path (torch is not
-    # imported); unpinned, a node's system comgr loads (the gate refuses it)
-    pin_production_comgr()
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    # A verdict counts on the production flavor and comgr only (the predicate
-    # of ResourceGateResult.valid): decided before compiling, so another
-    # toolchain does not compile and disassemble every instance only to skip
-    # (a disassembler time-out under load failed that discarded work).
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)  # before any kernel is built
     facts = attn_bwd_arch_facts(arch)
     failures = []
     if var.startswith("+"):  # a staging knob over the variants it is tested on
@@ -1544,15 +1405,9 @@ def test_zero_scratch_no_spills_and_lds_equal_to_the_plan(arch, var):
             spec=r,
             ir_text=art.llvm_text,
         )
-        if not res.valid:
-            pytest.skip(
-                f"resource gate is valid on llvm22 with the production comgr only "
-                f"(flavor {res.flavor}, comgr {res.comgr})"
-            )
-        if res.failures:
-            failures.append((row, res.failures))
-        if res.warnings:
-            failures.append((row, res.warnings, res.resources.sgpr))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((row, bad))
         plan_bytes = lds_plan(r, arch).total_bytes
         if res.resources.lds_bytes > plan_bytes:
             failures.append((row, f"LDS {res.resources.lds_bytes} > plan {plan_bytes}"))
@@ -2218,24 +2073,12 @@ def test_new_levers_pass_the_resource_gate(arch, spec):
     from rocke.helpers.compile import compile_kernel
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     r = validate_attn_bwd_spec(spec, arch)
     art = compile_kernel(
         build_attn_bwd_main(spec, arch=arch), arch=arch, capture_ir_text=False,
@@ -2245,10 +2088,8 @@ def test_new_levers_pass_the_resource_gate(arch, spec):
     res = evaluate_resource_gate(
         art.hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, spec=r
     )
-    assert res.valid
     print(f"[gate-new] {arch} {r.kernel_name()} {res.record()}")
-    assert not res.failures, res.record()
-    assert not res.warnings, res.record()
+    assert not gate_findings(res, __file__), res.record()
     assert res.resources.lds_bytes <= lds_plan(r, arch).total_bytes
     if r.s_in_agpr:
         geom = BwdTileGeometry.from_spec(r, arch)

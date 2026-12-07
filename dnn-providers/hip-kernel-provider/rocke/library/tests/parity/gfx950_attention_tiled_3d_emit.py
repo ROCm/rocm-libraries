@@ -17,8 +17,9 @@
 # Each kernel is lowered with _native_lower(kernel, arch="gfx950") and
 # the two .ll texts are concatenated (segment first, then reduce) to stdout so
 # they can be byte-compared with the C emitter gfx950_attention_tiled_3d_emit.c.
-# prove_parity_binding keeps a copy of _CONFIGS (with emit_lse set for the
-# _REDUCE_LSE configs) in platform/cpp/bindings/attention_tiled_parity_configs.py;
+# prove_parity_binding keeps a copy of _CONFIGS (reduce_emit_lse for the
+# reduce-only _REDUCE_LSE configs, emit_lse where the segment writes LSE too) in
+# platform/cpp/bindings/attention_tiled_parity_configs.py;
 # update it in step.
 import sys
 
@@ -34,6 +35,7 @@ try:
 except ImportError:  # pragma: no cover - older reference tree
     from rocke import lower_kernel_to_llvm as _native_lower
 from rocke.core.ir_serialize import serialize
+from _emit_common import hip_case
 from rocke.core.verify import verify
 
 
@@ -326,10 +328,28 @@ _CONFIGS = {
         has_softcap=False,
         kv_storage_dtype=None,
     ),
+    20: dict(
+        # Segment AND reduce with emit_lse (see _REDUCE_LSE): the real catalog
+        # pairing, where the segment's own kernel name also gains the trailing
+        # "lse". Same fields as config 1.
+        head_size=128,
+        block_size=32,
+        num_query_heads=16,
+        num_kv_heads=16,
+        dtype="bf16",
+        num_segments=16,
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        kv_storage_dtype=None,
+        emit_lse=True,
+    ),
 }
 
-# Configs whose REDUCE kernel is built with emit_lse=True (segment unchanged).
-_REDUCE_LSE = frozenset({18, 19})
+# Configs whose REDUCE kernel is built with emit_lse=True. 18 and 19 leave the
+# segment unchanged (reduce-only emit_lse); 20's cfg dict also carries
+# emit_lse=True into the segment spec, pairing both kernels as production does.
+_REDUCE_LSE = frozenset({18, 19, 20})
 
 
 def _emit(idx: int) -> str:
@@ -364,7 +384,7 @@ def main() -> int:
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
     if mode == "ll":
         sys.stdout.write(_emit(idx))
-    elif mode == "ir":
+    elif mode in ("ir", "hip-case"):
         cfg = _CONFIGS[idx] if idx in _CONFIGS else None
         if cfg is None:
             raise SystemExit(f"unknown config index {idx}")
@@ -379,8 +399,11 @@ def main() -> int:
             emit_lse=idx in _REDUCE_LSE,
         )
         red_kernel = build_unified_attention_reduce_tiled(red_spec, arch="gfx950")
-        sys.stdout.write(serialize(seg_kernel))
-        sys.stdout.write(serialize(red_kernel))
+        for kernel in (seg_kernel, red_kernel):
+            if mode == "ir":
+                sys.stdout.write(serialize(kernel))
+            else:
+                sys.stdout.write(hip_case(kernel, "gfx950"))
     elif mode == "verify":
         cfg = _CONFIGS[idx] if idx in _CONFIGS else None
         if cfg is None:

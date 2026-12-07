@@ -33,7 +33,7 @@ target datalayout = (clang-emitted gfx950 string; see _DATALAYOUT in core/lower_
 
 `_DATALAYOUT` was copied verbatim from `clang -target amdgcn-amd-amdhsa -mcpu=gfx950 -emit-llvm -S`. The datalayout/triple are now served per target by an ISA backend (`core/isa/backend.py::backend_for(arch)`), keyed off the chosen gfx; the supported CDNA and RDNA targets share this clang-verified layout/triple on the ROCm releases targeted, but other ISA details (buffer-resource word3, `s_waitcnt` encoding, MFMA vs WMMA matrix ops) diverge per backend. If you bump the ROCm version or move to a different target, regenerate the datalayout. Mismatched datalayouts produce subtle codegen drift; the comgr stage rarely flags them.
 
-The default `compile_kernel` ISA is `amdgcn-amd-amdhsa--gfx950`, and gfx950 (MI355X) is the default-target / byte-identical baseline. The lowerer also supports gfx942 (CDNA, wave64) and the RDNA targets gfx1151 (RDNA3/3.5) and gfx1201 (RDNA4) — wave32 WMMA, including attention. The CDNA targets use MFMA atoms where the chosen shape exists (16x16x16, 32x32x8, 4x4x4); the K-packed atoms (16x16x32, 32x32x16) are gfx950-only. RDNA targets use WMMA atoms (`core/isa/backend.py`) instead of MFMA.
+The default `compile_kernel` ISA is `amdgcn-amd-amdhsa--gfx950`, and gfx950 is the default-target / byte-identical baseline. The lowerer also supports gfx942 (CDNA, wave64) and the RDNA targets gfx1151 (RDNA3/3.5) and gfx1201 (RDNA4) — wave32 WMMA, including attention. The CDNA targets use MFMA atoms where the chosen shape exists (16x16x16, 32x32x8, 4x4x4); the K-packed atoms (16x16x32, 32x32x16) are gfx950-only. RDNA targets use WMMA atoms (`core/isa/backend.py`) instead of MFMA.
 
 ## LLVM Intrinsic Flavor
 
@@ -47,6 +47,8 @@ The profiles capture these differences:
 - LLVM24 casts LDS named-barrier pointers to addrspace(15), matching that compiler's intrinsic declarations; LLVM23 keeps addrspace(3).
 
 The compiler resolver never infers structural compatibility from a lane name. Emission decisions consult the selected profile rather than exact `llvm23` comparisons. Python and C++ must emit byte-identical IR for the same kernel, target, and lane.
+
+A lane's declaration table is resolved in one place, `_decls_for_flavor` (`core/lower_llvm.py`): the base table `_INTRINSIC_DECLS` (the LLVM 20 shapes), then the own overrides of every declaration ABI generation up to and including the one the lane's profile selects, oldest first in `_LlvmDeclarationAbi` order. Each override table holds only the entries whose text changed at that generation, so the LLVM23 generation reaches the LLVM22 overrides through inheritance and `_INTRINSIC_DECLS_LLVM23_OVERRIDES` holds only its own changes (none today; the C++ engine then has no LLVM23 array), while `_INTRINSIC_DECLS_LLVM24_OVERRIDES` holds only the four named-barrier declarations. Last come the declarations of the MMA instructions described as data (`MATRIX_CALLS`, `core/isa/matrix_calls.py`), each derived for the lane from its operand forms and added only under a key the table does not already hold. The C++ engine resolves the same chain (`rocke_ll_decl_text` / `rocke_ll_decl_at` / `rocke_ll_matrix_decl_key_at` in `cpp/core/lower_llvm/data.cpp`, walking `rocke_ll_declaration_abi_t`).
 
 Detection (`core/lower_llvm.py::_detect_llvm_flavor`):
 
