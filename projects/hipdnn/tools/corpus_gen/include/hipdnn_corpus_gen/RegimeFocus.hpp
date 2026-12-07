@@ -655,8 +655,35 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
         }
     }
 
+    const auto total = [&lanes]() {
+        int64_t sum = 0;
+        for(const auto& lane : lanes)
+        {
+            sum += static_cast<int64_t>(lane.fresh.size());
+        }
+        return sum;
+    };
+
+    // Told after each lane search and, while one runs, whenever a report falls due.
+    detail::ProgressReporter reporter(request);
+    const auto report = [&]() {
+        // Named as the quota it fills is keyed.
+        reporter.tell(SearchProgress{"focus "
+                                         + (focus.formAxis.empty()
+                                                ? focus.label
+                                                : formQuotaKey(focus.formAxis, focus.label)),
+                                     total(),
+                                     wanted,
+                                     "problems",
+                                     outcome.queries});
+    };
+
     const auto run = [&](Lane& lane) {
         const ShapeOracle oracle = [&](const Shape& shape) {
+            if(reporter.due())
+            {
+                report();
+            }
             const auto known = lane.memo.find(shape);
             if(known != lane.memo.end())
             {
@@ -702,16 +729,8 @@ inline RegimeSearchResult exploreRegime(const OperationMetadata& metadata,
             }
             lane.fresh.push_back(std::move(point));
         }
+        report();
         return found.stats.distinct;
-    };
-
-    const auto total = [&lanes]() {
-        int64_t sum = 0;
-        for(const auto& lane : lanes)
-        {
-            sum += static_cast<int64_t>(lane.fresh.size());
-        }
-        return sum;
     };
 
     // Probe a lane at the first pass's probe budget, as the main search does: a combination the

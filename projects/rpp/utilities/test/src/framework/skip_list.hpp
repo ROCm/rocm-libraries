@@ -175,7 +175,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/CropMirrorNormalizeTest.Correctness/HIP_*_1x45x13_*",
     "Image_Geometric/FisheyeTest.Correctness/HOST_*_PartialRoi_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_PartialRoi_*_h1_*",
-    "Image_Geometric/FlipTest.Correctness/HOST_U8toU8_*_1x45x13_h1_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_FullRoi_1x45x13_h1_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_FullRoi_2x36x55_h1_*",
     "Image_Geometric/FlipTest.Correctness/HIP_*_FullRoi_1x45x13_h1_v1",
