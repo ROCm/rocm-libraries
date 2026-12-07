@@ -242,6 +242,28 @@ def _issuedCounts(inst):
     return int(_mayIncrementLgkm(inst)), int(vm)
 
 
+def _lgkmInFlightAfter(bound, inst):
+    """Upper bound on the lgkm ops in flight once inst has issued.
+
+    ``bound`` is the bound ahead of inst, None when unknown. A wait for N
+    leaves at most N in flight, whatever was known before; each op adds
+    what it can (_issuedCounts); a label, a branch or raw text leaves the
+    count unknown. The passes that drop a local-read wait for retiring
+    nothing all decide from this one bound.
+    """
+    if _isWaitCnt(inst):
+        count = _lgkmCount(inst)
+        if count is None:
+            return bound
+        return count if bound is None else min(bound, count)
+    if _isControlFlow(inst):
+        return None
+    issued = _issuedCounts(inst)[0]
+    if issued is None or bound is None:
+        return None
+    return bound + issued
+
+
 def _operandsVisible(inst) -> bool:
     """Whether dst and srcs name every operand, so no hidden VCC or SGPR."""
     sources = getattr(inst, "srcs", None)
