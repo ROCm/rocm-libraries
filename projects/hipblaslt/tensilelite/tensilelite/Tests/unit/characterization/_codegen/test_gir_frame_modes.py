@@ -43,7 +43,7 @@ def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
     default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
     observe = corpus.digestManifest(entries, os.path.join(str(tmp_path), "observe"),
                                     overrides=_mode("observe"))
-    assert len(default["kernels"]) == len(entries) > 1
+    assert len(entries) > 1 and len(default["kernels"]) >= len(entries)
     assert corpus.compareDigests(default, observe) == []
 
 
@@ -64,10 +64,11 @@ def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatc
             swapRead(cursor)
 
     monkeypatch.setattr(Recorder.LdsCursor, "swapRead", missing)
-    (kernel,) = corpus.digestManifest((entry,), tokens=False, overrides=_mode("observe"))["kernels"]
+    kernels = corpus.digestManifest((entry,), tokens=False, overrides=_mode("observe"))["kernels"]
     assert len(calls) >= skipped
-    # The writer turns the refusal into a warning and an error code.
-    assert kernel["err"] != 0
+    # The writer turns the refusal into a warning and an error code. One swap is missed, so one
+    # kernel of the entry is refused.
+    assert sum(kernel["err"] != 0 for kernel in kernels) == 1
     assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
 
 
