@@ -21120,8 +21120,8 @@ class KernelWriterAssembly(KernelWriter):
       return False
     if isPersistent(kernel) or self.states.postLoopStoreInNll or self.states.numStoreSgprToLoad2:
       return False
-    noGSUBranch = (kernel["GlobalSplitU"] == 0 and (not self.states.tileProcessing.requiresWorkspaceReductionStorePath
-                                                    or isPersistentDataParallel(kernel)))
+    # persistent kernels returned above, so (unlike globalWriteElements) no isPersistentDataParallel term
+    noGSUBranch = kernel["GlobalSplitU"] == 0 and not self.states.tileProcessing.requiresWorkspaceReductionStorePath
     gsuLimit = 1 if noGSUBranch or self.debugConfig.splitGSU else 2
     if not self.pureGemmEpilogueTerms(kernel, gsuLimit, kernel["GlobalSplitU"]):
       return False

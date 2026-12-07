@@ -12,6 +12,7 @@ kernel is unchanged, even when the solution claims the capability.
 """
 
 import difflib
+import pathlib
 import re
 import sys
 
@@ -194,3 +195,64 @@ def test_other_kernels_identical(tmp_path, monkeypatch, case):
     off = _emit(tmp_path, config, "pgab_off.yaml")
     assert BIT_CMP not in forced and PRO_AND not in forced
     assert _code(forced) == _code(off)
+
+
+# ---- PureGemmCall client sweep: the tox yaml runs the same fused kernels as a pure call (bit 1),
+# an epilogue call (bit 0) and a pure call with beta 1 (bit 0). ----
+
+def _pure_call_benchmark(final_args):
+    from tensilelite.BenchmarkStructs import BenchmarkProcess
+
+    return BenchmarkProcess(
+        {"OperationType": "GEMM", "DataType": "s", "UseBias": 1, "BiasDataTypeList": ["s"], "UseScaleAlphaVec": 1},
+        {"BenchmarkFinalParameters": [{"ProblemSizes": [{"Exact": [64, 64, 64]}]}, {"BiasTypeArgs": ["s"]}] + final_args},
+        False, gfxName="gfx1250")
+
+
+@pytest.mark.parametrize("modes", [None, ["Pure"], ["Epilogue", "Pure", "PureBetaOne"]])
+def test_pure_call_modes_are_runtime_arguments(modes):
+    process = _pure_call_benchmark([] if modes is None else [{"PureGemmCall": modes}])
+    assert [step.pureGemmCallModes for step in process] == [modes]
+
+
+@pytest.mark.parametrize("modes", [[], ["Pure", "Pure"], ["Fused"], "Pure"])
+def test_invalid_pure_call_modes_are_rejected(modes, capsys):
+    with pytest.raises(SystemExit):
+        _pure_call_benchmark([{"PureGemmCall": modes}])
+    assert "PureGemmCall must be a non-empty list of distinct modes" in capsys.readouterr().out
+
+
+def test_pure_call_config_overrides(tmp_path):
+    from tensilelite.ClientWriter import _pureGemmCallConfig
+
+    ini = tmp_path / "ClientParameters.ini"
+    original = ("problem-size=64,64,1,64\nuse-bias=1\nuse-scaleAlphaVec=1\nactivation-type=Hipblaslt_all\n"
+                "activation-enum-args=Relu\ninit-beta=One\n" f"results-file={tmp_path / 'results.csv'}\n")
+    ini.write_text(original)
+    expect = {"Epilogue": ("1", "1", "Relu", "One"), "Pure": ("0", "0", "None", "Zero"), "PureBetaOne": ("0", "0", "None", "One")}
+    for index, (mode, (bias, sav, act, beta)) in enumerate(expect.items()):
+        values = dict(l.split("=", 1) for l in open(_pureGemmCallConfig(str(ini), mode, index == 0)).read().splitlines())
+        assert (values["use-bias"], values["use-scaleAlphaVec"], values["activation-enum-args"], values["init-beta"]) == (bias, sav, act, beta)
+        assert values["activation-type"] == "Hipblaslt_all" and values["problem-size"] == "64,64,1,64"
+        results = "results.csv" if index == 0 else f"results_PureGemmCall{mode}.csv"
+        assert values["results-file"] == str(tmp_path / results)
+    assert ini.read_text() == original
+
+
+def test_tox_yaml_runs_all_pure_call_modes():
+    from tensilelite.BenchmarkStructs import BenchmarkProcess
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "common/gemm/gfx12/pure_gemm_arg_bit_gfx1250.yaml"
+    config = yaml.safe_load(path.read_text())
+    (problem, benchmark), = config["BenchmarkProblems"]
+    step, = BenchmarkProcess(problem, benchmark, False, gfxName="gfx1250")
+    assert step.pureGemmCallModes == ["Epilogue", "Pure", "PureBetaOne"]
+    assert problem["UseBias"] and problem["UseScaleAlphaVec"] and problem["Activation"]
+
+
+def test_host_and_kernel_use_the_same_bit():
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+
+    header = pathlib.Path(__file__).resolve().parents[3] / "include/Tensile/ContractionSolution.hpp"
+    m = re.search(r"PureGemmArgBit\s*=\s*1u\s*<<\s*(\d+)\s*;", header.read_text())
+    assert m and int(m.group(1)) == KernelWriterAssembly.PureGemmArgBit

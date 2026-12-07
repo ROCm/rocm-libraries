@@ -3317,7 +3317,8 @@ namespace TensileLite
                     // Encode argType (high 2 bits) so the kernel can distinguish
                     // single/strided-batched (0) from general-batched POINTER_ARRAY (3).
                     // Matches the legacy generateSingleCall encoding used by the
-                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py).
+                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py), except
+                    // the pure-gemm bit 29: custom kernels never have SupportPureGemmArgBit.
                     uint32_t argType = (problem.batchMode()
                                         == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
                                            ? 3u

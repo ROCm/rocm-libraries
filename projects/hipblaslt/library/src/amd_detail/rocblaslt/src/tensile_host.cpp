@@ -8013,8 +8013,9 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                     {
                         int gemmCount = 0;
                         memcpy(&gemmCount, arg, sizeof(int));
-                        // Device user args: the per-gemm epilogue is unknown on the host, so
-                        // also clear the pure-gemm bit (ContractionSolution::PureGemmArgBit).
+                        // Device user args: the per-gemm epilogue is unknown on the host. These
+                        // calls come from the grouped path, which never sets the pure-gemm bit
+                        // (ContractionSolution::PureGemmArgBit); clearing it is only defensive.
                         gemmCount = gemmCount & 0x1FFFFFFF;
                         gemmCount = gemmCount | (2 << 30);
                         memcpy(arg, &gemmCount, sizeof(int));
