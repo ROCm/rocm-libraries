@@ -3887,3 +3887,53 @@ TEST_CASE("GEMM: gfx1150 charges a per-round cost per wave of a tile", "[gemm][t
   REQUIRE(fixed(hw1150, 768, 2560, 256, 128, 4, 2, true) == 0.0);
   REQUIRE(fixed(make_hardware(950), 768, 2560, 256, 128, 4, 2) == 0.0);
 }
+
+TEST_CASE("GEMM: gfx115X L2 hit rates cover the whole grid", "[gemm][l2_reuse]") {
+  using arch_t = origami::hardware_t::architecture_t;
+  using Catch::Approx;
+  const auto hw1150 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2900000);
+  const auto hw1151 = origami::hardware_t::get_hardware_for_arch(
+      arch_t::gfx1151, 16, 65536, 512 * 1024, 2 << 20, 2900000);
+  auto rates = [&](const origami::hardware_t& hw, size_t m, size_t n, size_t k, size_t mt_m, size_t mt_n,
+                   int wgm, bool w4 = false, size_t batch = 1) {
+    auto problem  = make_problem(m, n, k);
+    problem.batch = batch;
+    if (w4) {
+      problem.a_dtype  = origami::data_type_t::Int4;
+      problem.mi_dtype = origami::data_type_t::BFloat16;
+    }
+    auto config = make_config(mt_m, mt_n, 64, 16, 16, 16, false, wgm, 1, 0, 0, 0);
+    origami::tensile_params_t t;
+    t.wave_group_m   = 4;
+    t.wave_group_n   = 2;
+    t.wavefront_size = 32;
+    config.backend   = t;
+    origami::gemm::context_t ctx(problem, hw, config);
+    REQUIRE(ctx.wgm.wgm == wgm);
+    const auto r = origami::gemm::estimate_cache_hit_rates(problem, hw, config, ctx);
+    return std::make_pair(std::get<0>(r), std::get<1>(r));
+  };
+  // 4096 x 640 in 16 x 5 MT256x128 tiles, WGM 4: timesteps 0-3 each load 4 A and 4 B tiles for
+  // their 16 workgroups, the last one (the 1-column WGM group) 16 A tiles and 1 B tile.
+  for (const auto* hw : {&hw1150, &hw1151}) {
+    const auto [a, b] = rates(*hw, 4096, 640, 1024, 256, 128, 4);
+    REQUIRE(a == Approx(1.0 - 32.0 / 80.0));
+    REQUIRE(b == Approx(1.0 - 17.0 / 80.0));
+  }
+  // Not W4A16: its first timestep stands for the grid.
+  REQUIRE(rates(hw1150, 4096, 640, 1024, 256, 128, 4, true).first == Approx(0.75));
+  // A 768 x 768 A (1.2 MB) fits in L2 next to a timestep's B tiles, so each of its 3 tiles misses
+  // once over the 3 x 80 grid; at K = 2048 (3.1 MB) it does not: 3 A tiles per timestep of 16.
+  REQUIRE(hw1150.L2_capacity == size_t{2} << 20);
+  REQUIRE(rates(hw1150, 768, 2560, 768, 256, 32, 1).first == Approx(1.0 - 3.0 / 240.0));
+  REQUIRE(rates(hw1150, 768, 2560, 2048, 256, 32, 1).first == Approx(1.0 - 3.0 / 16.0));
+  // Four batches of that A (4.7 MB) do not fit.
+  REQUIRE(rates(hw1150, 768, 2560, 768, 256, 32, 1, false, 4).first < 1.0 - 3.0 / 240.0);
+  // Grids longer than the 256 sampled timesteps (320 here) stay in [0, 1].
+  const auto [la, lb] = rates(hw1150, 262144, 640, 1024, 256, 128, 4);
+  REQUIRE(la >= 0.0);
+  REQUIRE(la <= 1.0);
+  REQUIRE(lb >= 0.0);
+  REQUIRE(lb <= 1.0);
+}

@@ -1653,6 +1653,93 @@ static std::tuple<double, double> aggregate_cache_hit_rates_for_debug(double H_m
   return {H_mem_l2, H_mem_mall};
 }
 
+// gfx115X (one L2, not W4A16): per-operand L2 hit rate over the whole grid rather than its first
+// timestep, and the share of loads in timesteps that stream their tile from DRAM.  Within a
+// timestep, a load of a tile that another workgroup of the same timestep also loads is a hit;
+// this is averaged over every timestep (the last one, or a last WGM group that is narrower than
+// the others, shares less).  An operand that fits in L2 next to one timestep of the other's
+// tiles also stays there between timesteps: then only its first touch of each tile misses.
+// Nontemporal operands bypass L2: no hits, every load streamed.
+struct l2_reuse_t {
+  double hit_a      = 0.0;
+  double hit_b      = 0.0;
+  double streamed_a = 1.0;  // share of A tile loads in a timestep that streams the tile from DRAM
+  double streamed_b = 1.0;
+};
+
+static std::optional<l2_reuse_t> gfx115x_l2_reuse(const problem_t& problem,
+                                                  const hardware_t& hardware,
+                                                  const config_t& config,
+                                                  const context_t& context) {
+  if (!is_gfx115X(hardware) || is_w4a16(problem, hardware) || hardware.NUM_XCD != 1) return std::nullopt;
+  const dim4_t grid = {context.splitting_factor, context.grid_m, context.grid_n, problem.batch};
+  const size_t total = grid.total();
+  const size_t n_cu  = context.n_cu;
+  if (n_cu == 0 || total == 0 || grid.m == 0 || grid.n == 0) return std::nullopt;
+
+  // Requested and unique tiles per timestep, as estimate_cache_hit_rates counts them for the
+  // first one.  Long grids are sampled at 256 evenly spaced timesteps, each standing for `stride`
+  // timesteps, plus the last one for itself.
+  const size_t steps  = math::safe_ceil_div(total, n_cu);
+  const size_t stride = math::safe_ceil_div(steps, size_t{256});
+  double requested = 0.0, unique_a = 0.0, unique_b = 0.0;
+  dim4_t first{};
+  auto sample = [&](size_t t, double weight) {
+    const dim4_t u     = count_unique_tiles_timestep(grid, context.wgm, n_cu, t);
+    const size_t count = std::min(n_cu, total - t * n_cu);
+    const size_t kb    = std::max<size_t>(u.k * u.b, 1);
+    if (t == 0) first = u;
+    requested += weight * static_cast<double>(std::min(math::safe_ceil_div(count, kb), u.m * u.n));
+    unique_a += weight * static_cast<double>(u.m);
+    unique_b += weight * static_cast<double>(u.n);
+  };
+  for (size_t t = 0; t < steps; t += stride)
+    sample(t, 1.0);
+  if ((steps - 1) % stride != 0) sample(steps - 1, 1.0 / static_cast<double>(stride));
+  if (requested <= 0.0) return std::nullopt;
+  l2_reuse_t r;
+  r.hit_a = std::max(1.0 - unique_a / requested, 0.0);
+  r.hit_b = std::max(1.0 - unique_b / requested, 0.0);
+
+  // Across timesteps: the whole operand plus one timestep of the other operand's tiles fit in L2.
+  // A timestep loads its unique tiles in each of the K splits and batches it spans.
+  const double k_split  = static_cast<double>(context.k_per_split);
+  const double slices   = static_cast<double>(std::max<size_t>(first.k * first.b, 1));
+  const double a_matrix = static_cast<double>(problem.size.m) * problem.size.k * context.a_bytes * problem.batch;
+  const double b_matrix = static_cast<double>(problem.size.n) * problem.size.k * context.b_bytes * problem.batch;
+  const double a_step   = static_cast<double>(std::min(first.m * config.mt.m, problem.size.m)) * k_split *
+                        context.a_bytes * slices;
+  const double b_step   = static_cast<double>(std::min(first.n * config.mt.n, problem.size.n)) * k_split *
+                        context.b_bytes * slices;
+  const double l2_cap   = static_cast<double>(hardware.L2_capacity);
+  if (steps > 1) {
+    // Each tile of a resident operand misses once over the grid: grid.m (grid.n) tiles per K split and batch.
+    const double tiles_a = static_cast<double>(grid.m * grid.k * grid.b);
+    const double tiles_b = static_cast<double>(grid.n * grid.k * grid.b);
+    // A tile streamed in a timestep serves that timestep's other loads of it too, so of the loads
+    // (1 - hit) / (1 - hit within timesteps) are in timesteps that stream their tile.
+    if (a_matrix + b_step <= l2_cap) {
+      const double hit = std::max(1.0 - tiles_a / static_cast<double>(total), r.hit_a);
+      r.streamed_a     = r.hit_a < 1.0 ? (1.0 - hit) / (1.0 - r.hit_a) : 0.0;
+      r.hit_a          = hit;
+    }
+    if (b_matrix + a_step <= l2_cap) {
+      const double hit = std::max(1.0 - tiles_b / static_cast<double>(total), r.hit_b);
+      r.streamed_b     = r.hit_b < 1.0 ? (1.0 - hit) / (1.0 - r.hit_b) : 0.0;
+      r.hit_b          = hit;
+    }
+  }
+  if (config.cache_hints_a > 3) {
+    r.hit_a      = 0.0;
+    r.streamed_a = 1.0;
+  }
+  if (config.cache_hints_b > 3) {
+    r.hit_b      = 0.0;
+    r.streamed_b = 1.0;
+  }
+  return r;
+}
+
 // Estimate per-operand cache hit rates for L2 and MALL.
 cache_hit_rates_t estimate_cache_hit_rates(const problem_t& problem,
                                            const hardware_t& hardware,
@@ -1763,6 +1850,11 @@ cache_hit_rates_t estimate_cache_hit_rates(const problem_t& problem,
       spatial_reuse_a *= align_factor;
       spatial_reuse_b *= align_factor;
     }
+  }
+
+  if (const auto reuse = gfx115x_l2_reuse(problem, hardware, config, context)) {
+    spatial_reuse_a = a_temporal ? reuse->hit_a : 0.0;
+    spatial_reuse_b = b_temporal ? reuse->hit_b : 0.0;
   }
 
   // L2 capacity / residency:
