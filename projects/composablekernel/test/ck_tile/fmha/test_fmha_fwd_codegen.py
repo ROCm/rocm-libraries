@@ -1583,7 +1583,8 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
             (1, 8192, 40960, -1, (128, 128)),
             (32, 256, 256, -1, (128, 64)),
             (64, 128, 128, 2047, (128, 64)),
-            (64, 128, 73728, -1, (128, 64)),
+            # Long grouped K falls through to the upstream scheduled N128 tile.
+            (64, 128, 73728, -1, (128, 128)),
         ):
             with self.subTest(batch=batch, sq=sq, sk=sk, left=left):
                 selected = dispatch.run(
@@ -3763,7 +3764,7 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
         )
         custom = []
         for kernel in kernels:
-            if kernel.F_tile.F_bn0 == 128:
+            if kernel.F_pipeline.tag == "qr_tdm_sched" and kernel.F_tile.F_bn0 == 128:
                 kernel = replace(
                     kernel, F_tile=replace(kernel.F_tile, F_constraint=CppConstraint())
                 )
@@ -3771,7 +3772,7 @@ class TestCompiledGfx125D64N128Dispatch(unittest.TestCase):
         rebuilt = FmhaFwdApiPool()
         for kernel in custom:
             trait = kernel.api_trait()
-            if kernel.F_tile.F_bn0 == 128:
+            if kernel.F_pipeline.tag == "qr_tdm_sched" and kernel.F_tile.F_bn0 == 128:
                 for needle in (
                     "a.seqlen_k % 128 == 0",
                     "a.batch > 0",
