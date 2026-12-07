@@ -94,8 +94,8 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .GirContract import girTagTensorLoads, girTagBranch, GIR_SINGLE_TILE_GUARD
-from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmABShareOneLoad, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
+from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
+from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
                                 tdmSeparateABDescriptors, tdmWaveSeparated, \
@@ -17186,8 +17186,7 @@ class KernelWriterAssembly(KernelWriter):
       if self.tdmIssuesOwnLoad(kernel, "A") and not rapTdmDead:
         loadA = comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
                                tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadA, ("A", "B") if tdmABShareOneLoad(kernel) else ("A",),
-                          comp.mem_token)
+        girTagTensorLoads(self, loadA, girTdmLoadTiles(kernel, "A"), comp.mem_token)
         imod.middle.add(loadA)
       self._addTdmStashedIssuesAfter(imod.middle, kernel, "A", comp)
       # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
@@ -17280,8 +17279,10 @@ class KernelWriterAssembly(KernelWriter):
         if not rapTdmDead:
           imod.middle.add(self.rapNullResidentTdmDescriptor(kernel, "tdmMXSAGroup0+0"))
         if self.tdmIssuesOwnLoad(kernel, "MXSA") and not rapTdmDead:
-          imod.middle.add(comp.issueLoad("tdmMXSAGroup0", "tdmMXSAGroup1", None, None,
-                                         tensor=self.tdmLoadModifiers(kernel, tc)))
+          loadMXSA = comp.issueLoad("tdmMXSAGroup0", "tdmMXSAGroup1", None, None,
+                                    tensor=self.tdmLoadModifiers(kernel, tc))
+          girTagTensorLoads(self, loadMXSA, girTdmLoadTiles(kernel, "MXSA"), comp.mem_token)
+          imod.middle.add(loadMXSA)
       return imod
 
     if tc == "Metadata" and kernel["enableTDMMetadata"]:
@@ -17308,7 +17309,7 @@ class KernelWriterAssembly(KernelWriter):
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
         loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
                                tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadB, ("B",), comp.mem_token)
+        girTagTensorLoads(self, loadB, girTdmLoadTiles(kernel, "B"), comp.mem_token)
         imod.middle.add(loadB)
         self._addTdmStashedIssuesAfter(imod.middle, kernel, "B", comp)
         return imod
@@ -17345,7 +17346,7 @@ class KernelWriterAssembly(KernelWriter):
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
         loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
                                tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadB, ("B",), comp.mem_token)
+        girTagTensorLoads(self, loadB, girTdmLoadTiles(kernel, "B"), comp.mem_token)
         imod.middle.add(loadB)
         # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
         # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
@@ -17424,8 +17425,10 @@ class KernelWriterAssembly(KernelWriter):
               imod.middle.add(self.papTdmSetTailLdsBank(kernel, ldsAddrSgprName, tailBankSgpr))
           else:
             imod.middle.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
-        imod.middle.add(comp.issueLoad("tdmMXSBGroup0", "tdmMXSBGroup1", None, None,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadMXSB = comp.issueLoad("tdmMXSBGroup0", "tdmMXSBGroup1", None, None,
+                                  tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadMXSB, girTdmLoadTiles(kernel, "MXSB"), comp.mem_token)
+        imod.middle.add(loadMXSB)
       return imod
 
     # sizeK % LOCAL_DEPTHU
@@ -29053,7 +29056,9 @@ class KernelWriterAssembly(KernelWriter):
             mod.add(self.papTdmSetTailLdsBank(kernel, ldsAddrSgprName, tmpSgprRes.idx))
         else:
           mod.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
-      mod.add(self._tdmStashedIssue(kernel, tP, comp))
+      issue = self._tdmStashedIssue(kernel, tP, comp)
+      girTagTensorLoads(self, issue, girTdmLoadTiles(kernel, tc), comp.mem_token)
+      mod.add(issue)
     return mod
 
   def _tdmStashedIssue(self, kernel, tP, comp) -> Module:
