@@ -332,14 +332,14 @@ __device__ static void bdsqr_permute_swap(const I n,
 }
 
 /********************* Device kernels **************************/
-/** The work array is organized as follows:
+/** Each batch instance of the work array is organized as follows:
     work[0] is the estimate of the smallest singular value.
     work[1] is the convergence threshold.
     work[2] is the current number of split blocks.
     work[3] is the number of new split blocks to spawn.
     Remaining elements contain the cosines and sines for Givens rotations as 2-tuples.
 
-    The splits array is organized as follows:
+    Each batch instance of the splits array is organized as follows:
     Each split block is represented by a 4-tuple, which encodes 5 data points.
     tuple[0] != 0 indicates that the QR step was applied to the block.
     sgn(tuple[0]) indicates if the block is t2b (positive sign) or b2t (negative sign).
@@ -443,6 +443,7 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
     // update output
     if(found)
     {
+        // if indicates bad input, mark the batch instance as completed
         for(rocblas_int i = 0; i < n - 1; i++)
         {
             D[i] = nan("");
@@ -451,15 +452,24 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
         D[n - 1] = nan("");
 
         info[bid] = n;
-        completed[bid + 2] = 2; // 2 indicates bad input
+        completed[bid + 2] = 2;     // bad input 
         atomicAdd(completed, 1);
     }
     else
     {
-        rocblas_int num_splits = ii; // number of split blocks
+        // if the batch instance is valid, count the number of split blocks
+        rocblas_int num_splits = ii; 
         work[2] = num_splits;
         work[3] = 0;
         info[bid] = 0;
+
+        if(num_splits == 0)
+        {
+            // If zero splits blocks were detected, then nothing to do.
+            // The batch instance is already diagonal; mark it as completed
+            completed[bid + 2] = 1;     // completed
+            atomicAdd(completed, 1);
+        }
 
         // store largest number of split blocks in completed[1]
         rocblas_int temp_splits = 0;

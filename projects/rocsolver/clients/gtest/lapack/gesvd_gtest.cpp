@@ -64,6 +64,7 @@ const vector<vector<int>> size_range = {
     // normal (valid) samples
     {1, 1, 0, 0},
     {3, 3, 0, 0},
+    {4, 4, 0, 0},
     {5, 5, 0, 0},
     {15, 15, 0, 1},
     {20, 20, 0, 0},

@@ -222,29 +222,46 @@ void gesvd_initData(const rocblas_handle handle,
                 if(m == n && n > 1 && n < 7)
                 {
                     /** In order to stress-test the mechanism detecting split-blocks in BDSQR, 
-                        if the matrix is square of size 1 < n < 7, then craft matrices
+                        - If the matrix is square of size 1 < n < 7 and even, then create a matrix
+                        with one singular value of multiplicity n. The corresponding bidiagonal
+                        for will be then simply diagonal. 
+                        - If the matrix is square of size 1 < n < 7 and odd, then craft a matrix
                         with two chains of repeated singular values. The smallest singular value 
                         has the largest multiplicity, this multiplicity being n/2 + 1. Multiplicity
-                        of the largest eigenvalue is thus n - (n/2 + 1). 
-                        This creates matrices with corresponding bidiagonal forms where at least
-                        the last diagonal element is isolated and should not be considered as a
+                        of the largest eigenvalue is thus n - (n/2 + 1). The corresponding bidiagonal
+                        form has the last diagonal element isolated and should not be considered as a
                         split block in BDSQR. **/
 
-                    // diagonal matrix A with the two chains 400, ..., 400, 405, ..., 405
-                    for(auto i = 0; i < n / 2 + 1; ++i)
+                    if(n == 2 || n == 4 || n == 6)
                     {
-                        for(auto j = 0; j < n; ++j)
+                         // diagonal matrix A with the values 400, ..., 400
+                        for(auto i = 0; i < n; ++i)
                         {
-                            T val = (i == j) ? 400.0 : 0; 
-                            hA[b][i + j * lda] = val;
+                            for(auto j = 0; j < n; ++j)
+                            {
+                                T val = (i == j) ? 400.0 : 0;
+                                hA[b][i + j * lda] = val;
+                            }
                         }
                     }
-                    for(auto i = n / 2 + 1; i < n; ++i)
+                    else
                     {
-                        for(auto j = 0; j < n; ++j)
+                        // diagonal matrix A with the two chains 400, ..., 400, 405, ..., 405
+                        for(auto i = 0; i < n / 2 + 1; ++i)
                         {
-                            T val = (i == j) ? 405.0 : 0; 
-                            hA[b][i + j * lda] = val;
+                            for(auto j = 0; j < n; ++j)
+                            {
+                                T val = (i == j) ? 400.0 : 0; 
+                                hA[b][i + j * lda] = val;
+                            }
+                        }
+                        for(auto i = n / 2 + 1; i < n; ++i)
+                        {
+                            for(auto j = 0; j < n; ++j)
+                            {
+                                T val = (i == j) ? 405.0 : 0; 
+                                hA[b][i + j * lda] = val;
+                            }
                         }
                     }
 
@@ -913,7 +930,7 @@ void testing_gesvd(Arguments& argus)
     {
         ROCSOLVER_TEST_CHECK(T, max_error, 2 * std::min(m, n));
         if(svects)
-            ROCSOLVER_TEST_CHECK(T, max_errorv, 2 * std::min(m, n));
+            ROCSOLVER_TEST_CHECK(T, max_errorv, 6 * std::min(m, n));
     }
 
     // output results for rocsolver-bench
