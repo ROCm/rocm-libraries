@@ -387,7 +387,8 @@ void for_each_row(int height, Rpp32u intraThreads, const Fn& fn) {
 }
 
 // Calls fn(b, roi, intraThreads) for every image b of the batch, in parallel across images. roi is
-// image b's ROI in XYWH, resolved without touching the caller's buffer; intraThreads is what
+// image b's ROI in XYWH (the full src image when roiTensor is null), resolved without touching the
+// caller's buffer; intraThreads is what
 // for_each_row should use for it.
 template <typename Fn>
 RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDesc,
@@ -399,8 +400,8 @@ RppStatus for_each_image(Handle& handle, RpptDescPtr srcDesc, RpptDescPtr dstDes
     omp_set_dynamic(0);
 #pragma omp parallel for if (n > 1) num_threads(handle.GetNumThreads())
     for (int b = 0; b < n; b++) {
-        RpptROI roi;
-        compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
+        RpptROI roi = roiDefault;
+        if (roiTensor) compute_roi_validation_host(&roiTensor[b], &roi, &roiDefault, roiType);
         fn(b, roi, get_intra_image_threads(handle, n, roi.xywhROI.roiHeight));
     }
     return RPP_SUCCESS;

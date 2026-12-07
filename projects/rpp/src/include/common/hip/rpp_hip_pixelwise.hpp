@@ -30,16 +30,16 @@ SOFTWARE.
 namespace rpp {
 
 // One thread handles 8 consecutive RGB pixels of one row (id_x) of one image (id_z). Strides are
-// {n, c, h}; c is unused for a packed side.
+// {n, c, h}; c is unused for a packed side. A null roi means the full src extent.
 template <typename T, bool SrcPkd3, bool DstPkd3, typename MakeOp>
-__global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, const RpptROI* roi,
-                                     RpptRoiType roiType, MakeOp makeOp) {
+__global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, int2 full,
+                                     const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const int2 size = roi_size(roi, id_z, roiType);
+    const int2 size = roi ? roi_size(roi, id_z, roiType) : full;
     if (id_y >= size.y || id_x >= size.x) return;
-    const int2 o = roi_origin(roi, id_z);
+    const int2 o = roi ? roi_origin(roi, id_z) : make_int2(0, 0);
 
     const uint srcIdx =
         id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + (id_x + o.x) * (SrcPkd3 ? 3 : 1);
@@ -65,9 +65,9 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
         rpp_hip_pack_float24_pln3_and_store24_pln3(dst + dstIdx, dstNCH.y, &v);
 }
 
-// Applies makeOp(i)(r, g, b) to every pixel of image i's ROI, for every image of the batch; the
-// result is written at the dst origin. 3-channel images only, any NCHW/NHWC pair. The op takes
-// its three channels by reference as float4, in T's working range.
+// Applies makeOp(i)(r, g, b) to every pixel of image i's ROI (the whole image when roi is null),
+// for every image of the batch; the result is written at the dst origin. 3-channel images only, any
+// NCHW/NHWC pair. The op takes its three channels by reference as float4, in T's working range.
 template <typename T, typename MakeOp>
 RppStatus pixelwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, RpptROIPtr roi,
                         RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
@@ -81,22 +81,23 @@ RppStatus pixelwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc
         make_uint3(srcDesc->strides.nStride, srcDesc->strides.cStride, srcDesc->strides.hStride);
     const uint3 dstNCH =
         make_uint3(dstDesc->strides.nStride, dstDesc->strides.cStride, dstDesc->strides.hStride);
+    const int2 full = make_int2(srcDesc->w, srcDesc->h);
     hipStream_t stream = handle.GetStream();
     const bool srcPkd3 = srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->layout == RpptLayout::NHWC;
 
     if (srcPkd3 && dstPkd3)
         pixelwise_hip_kernel<T, true, true>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
     else if (srcPkd3)
         pixelwise_hip_kernel<T, true, false>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
     else if (dstPkd3)
         pixelwise_hip_kernel<T, false, true>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
     else
         pixelwise_hip_kernel<T, false, false>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }

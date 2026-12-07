@@ -76,9 +76,10 @@ struct HostPixelRow {
     }
 };
 
-// Applies makeOp(i)(r, g, b) to every pixel of image i's ROI, for every image of the batch; the
-// result is written at the dst origin. 3-channel images only, any NCHW/NHWC pair. The op takes
-// its three channels by reference, as float (scalar tail) and vfloat8, in T's working range.
+// Applies makeOp(i)(r, g, b) to every pixel of image i's ROI (the whole image when roiTensor is
+// null), for every image of the batch; the result is written at the dst origin. 3-channel images
+// only, any NCHW/NHWC pair. The op takes its three channels by reference, as float (scalar tail)
+// and vfloat8, in T's working range.
 template <typename T, typename MakeOp>
 RppStatus pixelwise_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                          RpptROIPtr roiTensor, RpptRoiType roiType, Handle& handle,
