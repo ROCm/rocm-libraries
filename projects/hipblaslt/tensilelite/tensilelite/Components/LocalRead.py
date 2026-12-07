@@ -32,7 +32,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
@@ -739,10 +739,15 @@ class LocalReadMFMA(LocalRead):
         tileSpanInfo = self.getMxsTileSpanInfo(kernel, tc, tile01, writer.states.asmCaps)
         mxsTileSpan = tileSpanInfo is not None
         rotateSplit = tc == "MXSB" and mxsbRotateSplit(kernel)
-        rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
+        rotateGroups = mxsRotateGroups(kernel, tc)
+        if tc == "MXSA" and kernel.get("LDSSegmentARotate"):
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups, \
+                "LDSSegmentARotate: MXSA needs the TileSpan layout"
+            assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
+                "LDSSegmentARotate: MXSA with more than one TileSpan group needs unpadded 1D scales"
         if tc == "MXSB" and kernel.get("LDSSegmentBRotate") and not rotateSplit:
             # LRA rotates MXSB by flipping the half-wave select; group g holds vectors g and g + G.
-            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and (kernel["MIWaveGroup"][1] > 1 or rotateGroups == 1), \
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups, \
                 "LDSSegmentBRotate: MXSB needs the TileSpan wave-split layout"
             assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
                 "LDSSegmentBRotate: MXSB with more than one TileSpan group needs unpadded 1D scales"
