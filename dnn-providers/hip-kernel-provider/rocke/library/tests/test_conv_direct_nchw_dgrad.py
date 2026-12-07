@@ -167,7 +167,7 @@ def _spec(p, **kw):
     return DirectNchwDgradSpec(problem=p, **base)
 
 
-class TestDgradNchwProtoHost(unittest.TestCase):
+class TestDgradNchwHost(unittest.TestCase):
     def test_phase_taps(self):
         # 3x3 pad 1: stride 1 is one phase with offsets +1/0/-1; stride 2 is
         # tap 1 on even rows and taps 0 (+1) / 2 (0) on odd rows.
@@ -202,7 +202,7 @@ class TestDgradNchwProtoHost(unittest.TestCase):
 
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
-class TestDgradNchwProtoGpu(unittest.TestCase):
+class TestDgradNchwGpu(unittest.TestCase):
     """On silicon: dX against torch's native-NCHW ``conv2d_input``."""
 
     def _check(self, p, **kw):

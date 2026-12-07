@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Research spike: native-NCHW forward conv vs. transpose + NHWC conv + transpose.
+"""Native-NCHW forward conv vs. transpose + NHWC conv + transpose.
 
 One apples-to-apples forward measurement. An NCHW caller's pipeline is
 
@@ -58,17 +58,18 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from benchmarks.common.benchmark_dgrad_nchw_proto_vs_transpose import (
+from benchmarks.common.batched_timing import add_timing_arg
+from benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose import (
     _NATIVE_GRID as _DGRAD_GRID,
 )
-from benchmarks.common.benchmark_dgrad_nchw_proto_vs_transpose import (
+from benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose import (
     Cand,
     _fenced,
     _launcher,
     _screen,
     _verify_and_time,
 )
-from benchmarks.common.benchmark_nchw_proto_vs_transpose import (
+from benchmarks.common.nchw_transpose_common import (
     _TRANSPOSE_TILE,
     Shape,
     _bind_transpose,
@@ -124,7 +125,7 @@ def _problem(s: Shape, **kw) -> DirectConvProblem:
 
 
 def _dgrad_problem(s: Shape) -> DirectConvProblem:
-    """Stride-1 forward ``s`` as the dgrad prototype's problem (dX = Y)."""
+    """Stride-1 forward ``s`` as the native dgrad kernel's problem (dX = Y)."""
     p = _problem(s)
     return _problem(s, H=p.Ho, W=p.Wo, cpg=s.K, kpg=s.C, PAD=s.KH - 1 - s.PAD, stride=1)
 
@@ -723,9 +724,9 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=0)
     ap.add_argument(
         "--cache-dir",
-        default=str(Path(tempfile.gettempdir()) / "rocke_fwd_nchw_spike"),
+        default=str(Path(tempfile.gettempdir()) / "rocke_fwd_nchw_bench"),
     )
-    ap.add_argument("--timing", choices=("staged", "block"), default="staged")
+    add_timing_arg(ap)
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--iters", type=int, default=20)
     ap.add_argument("--screen-iters", type=int, default=3)

@@ -1,16 +1,14 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Research spike: direct-style native-NCHW wgrad vs. every other NCHW option.
+"""Native-NCHW direct wgrad vs. every transpose-based NCHW option.
 
-Sibling of :mod:`benchmarks.common.benchmark_wgrad_nchw_proto_vs_transpose`
-(whose shape grid, transposes, repack, NHWC sweep and tuning helpers it
-reuses). Arms, all re-measured in the same process:
+The shape grid, transposes, repack, NHWC sweep and tuning helpers live in
+:mod:`benchmarks.common.wgrad_nchw_transpose_common`. Arms, all re-measured in
+the same process:
 
 * ``dnat`` -- :mod:`kernels.common.conv_direct_nchw_wgrad` (the
   direct-style NCHW family: one X window per spatial tile in LDS, shared by
   every tap), reading NCHW ``X`` / NKHW ``dY`` and writing KCYX ``dW``;
-* ``inat`` -- :mod:`kernels.common.conv_wgrad_nchw_proto` (the
-  implicit-GEMM-style NCHW prototype);
 * ``igemm`` pipeline -- transpose ``X`` and ``dY`` to NHWC, the production
   NHWC implicit-GEMM wgrad (single-stage and two-stage legs), repack ``dW``
   KYXC -> KCYX;
@@ -22,9 +20,9 @@ reuses). Arms, all re-measured in the same process:
   algorithm, and ``conv_direct_wgrad_gather`` only serves ``KW * C <= 96``
   (stem layers), so the direct pipeline exists for the stride-1 shapes only.
 
-Fair tuning: each arm's knob space is swept (the NHWC igemm and the igemm NCHW
-prototype exactly as in the sibling script; the direct prototype over its
-spec grid, thinned by ``--dnat-sample``; the tiled kernel over the AOT
+Fair tuning: each arm's knob space is swept (the NHWC igemm over the
+production sweep's knob space; the native direct kernel over its spec grid,
+thinned by ``--dnat-sample``; the tiled kernel over the AOT
 cache's knob rows plus a wider wave / pipeline / segment / grid grid), the
 fastest ``--finalists`` of each arm are verified on device against an fp32
 CPU ``torch.nn.grad.conv2d_weight`` reference and re-timed, the best verified
@@ -48,8 +46,8 @@ import tempfile
 from dataclasses import dataclass, replace
 from typing import List, Optional
 
-from benchmarks.common import benchmark_wgrad_nchw_proto_vs_transpose as base
-from benchmarks.common.benchmark_wgrad_nchw_proto_vs_transpose import (
+from benchmarks.common import wgrad_nchw_transpose_common as base
+from benchmarks.common.wgrad_nchw_transpose_common import (
     Cand,
     Shape,
     _Art,
@@ -429,11 +427,6 @@ def build_phase(shape: Shape, arch: str, args) -> None:
     dn_built = _build_ir_parallel(
         [(s, arch) for s in dn], me._build_dnat_one, args.jobs
     )
-    nat = base.native_specs(shape, arch)
-    print(f"  inat: {len(nat)} specs", flush=True)
-    nat_built = _build_ir_parallel(
-        [(s, arch) for s in nat], base._build_native_one, args.jobs
-    )
     p = shape.nhwc_problem()
     single, two = base.nhwc_combos(shape, arch, args)
     print(
@@ -460,7 +453,6 @@ def build_phase(shape: Shape, arch: str, args) -> None:
     )
     data = {
         "dnat": dn_built,
-        "native": [(s, _Art(a.kernel_name, a.hsaco)) for s, a in nat_built],
         "single": [(c, s, k, _Art(a.kernel_name, a.hsaco)) for c, s, k, a in s_built],
         "two": [
             (c, s, k, _Art(a1.kernel_name, a1.hsaco), _Art(a2.kernel_name, a2.hsaco))
@@ -472,8 +464,7 @@ def build_phase(shape: Shape, arch: str, args) -> None:
     }
     _dump_atomic(data, _shape_cache(args, shape))
     print(
-        f"  built dnat={len(dn_built)} inat={len(nat_built)} igemm single={len(s_built)} "
-        f"two={len(t_built)}",
+        f"  built dnat={len(dn_built)} igemm single={len(s_built)} two={len(t_built)}",
         flush=True,
     )
 
@@ -575,13 +566,12 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
     dw_nb = shape.K * shape.C * taps * 2
     stream = resolve_stream(0)
     rt = Runtime()
-    names = ("X", "dY", "Xt", "dYt", "dWd", "dWn", "dWk", "dWr", "dW32")
+    names = ("X", "dY", "Xt", "dYt", "dWd", "dWk", "dWr", "dW32")
     sizes = (
         X.nbytes,
         dY.nbytes,
         X.nbytes,
         dY.nbytes,
-        dw_nb,
         dw_nb,
         dw_nb,
         dw_nb,
@@ -609,7 +599,7 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             print("  [FAIL] transposes", flush=True)
             return None
 
-        # ---- arm: direct NCHW prototype --------------------------------
+        # ---- arm: native-NCHW direct wgrad -----------------------------
         dn: List[Cand] = []
         for spec, art in data["dnat"]:
             la = base._try_launcher(art, direct_nchw_wgrad_signature(spec))
@@ -644,20 +634,6 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
                     )
                 )
         best_d = _tune(dn, rt, shape, ref, args, "dnat")
-
-        # ---- arm: implicit-GEMM NCHW prototype -------------------------
-        nat = base.native_cands(
-            data["native"],
-            rt,
-            stream,
-            dev["dY"],
-            dev["X"],
-            dev["dWn"],
-            dY.nbytes,
-            X.nbytes,
-            dw_nb,
-        )
-        best_n = _tune(nat, rt, shape, ref, args, "inat")
 
         # ---- arm: NHWC igemm (on transposed data) ----------------------
         nh, ws_dev = base.nhwc_cands(
@@ -727,7 +703,7 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
                 dw_bytes=dw_nb,
             )
             cast = _launcher(cart, wgrad_reduce_signature(cs)).bind(cv, config=cc)
-        if best_d is None or best_n is None or best_h is None:
+        if best_d is None or best_h is None:
             return None
 
         # ---- measured run ------------------------------------------------
@@ -762,7 +738,7 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             synchronize_and_release(0)
             rt.memcpy_d2h(_u8(out), dev["dWr"], dw_nb)
             rel[name] = _rel_err(out, ref)
-        for name, c in (("dnat", best_d), ("inat", best_n)):
+        for name, c in (("dnat", best_d),):
             rt.memset(c.out_dev, 0xFF, dw_nb)
             c.fn()
             synchronize_and_release(0)
@@ -775,7 +751,6 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             return None
         stages = {
             "dnat": best_d.fn,
-            "inat": best_n.fn,
             "xT": run_x,
             "dyT": run_dy,
             "igemm": best_h.fn,
@@ -796,7 +771,7 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             flush=True,
         )
         t = {k: min(vs) for k, vs in reps.items()}
-        desc = {"dnat": best_d.desc, "inat": best_n.desc, "igemm": best_h.desc}
+        desc = {"dnat": best_d.desc, "igemm": best_h.desc}
         if best_t is not None:
             desc["tiled"] = best_t.desc
         synchronize_and_release(0)
@@ -804,7 +779,6 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             os.makedirs(args.isa_dir, exist_ok=True)
             for tag, c in (
                 ("dnat", best_d),
-                ("inat", best_n),
                 ("igemm", best_h),
                 ("tiled", best_t),
             ):
@@ -828,20 +802,20 @@ def print_rows(rows: List[Row]) -> None:
         "Every wgrad stage includes its memset."
     )
     hdr = (
-        f"{'shape':<26}{'dnat':>8}{'inat':>8}{'xT':>7}{'dyT':>7}{'igemm':>8}{'tiled':>8}"
+        f"{'shape':<26}{'dnat':>8}{'xT':>7}{'dyT':>7}{'igemm':>8}{'tiled':>8}"
         f"{'cast':>7}{'repack':>7}{'e2e_i':>8}{'e2e_d':>8}"
-        f"{'i/d e2e':>9}{'d/dn e2e':>9}{'inat/dn':>9}{'dn/igemm':>9}{'dn/tiled':>9}"
+        f"{'i/d e2e':>9}{'d/dn e2e':>9}{'dn/igemm':>9}{'dn/tiled':>9}"
     )
     print(hdr)
     for r in rows:
         t = r.t
         g = lambda k: t.get(k, float("nan"))  # noqa: E731
         print(
-            f"{r.label:<26}{g('dnat'):>8.1f}{g('inat'):>8.1f}{g('xT'):>7.1f}{g('dyT'):>7.1f}"
+            f"{r.label:<26}{g('dnat'):>8.1f}{g('xT'):>7.1f}{g('dyT'):>7.1f}"
             f"{g('igemm'):>8.1f}{g('tiled'):>8.1f}{g('cast'):>7.1f}{g('repack'):>7.1f}"
             f"{g('e2e_i'):>8.1f}{g('e2e_d'):>8.1f}"
             f"{g('e2e_i') / g('dnat'):>8.2f}x{g('e2e_d') / g('dnat'):>8.2f}x"
-            f"{g('inat') / g('dnat'):>8.2f}x{g('dnat') / g('igemm'):>8.2f}x{g('dnat') / g('tiled'):>8.2f}x"
+            f"{g('dnat') / g('igemm'):>8.2f}x{g('dnat') / g('tiled'):>8.2f}x"
         )
     print("-" * 150)
     for r in rows:
@@ -944,7 +918,7 @@ def main() -> int:
         "--sample", type=float, default=0.03, help="NHWC igemm grid fraction"
     )
     parser.add_argument(
-        "--dnat-sample", type=float, default=0.25, help="direct proto grid fraction"
+        "--dnat-sample", type=float, default=0.25, help="native direct grid fraction"
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--exact-tiles", type=int, default=200)
