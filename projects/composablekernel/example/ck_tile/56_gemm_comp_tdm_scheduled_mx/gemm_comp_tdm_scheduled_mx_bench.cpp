@@ -98,7 +98,7 @@ float launch(const ck_tile::stream_config& s, const typename K::KernelArgs& karg
 
 /// A tuning: the cluster (CX N tiles by CY M tiles) and the policy, which defaults to read-ahead
 /// with B read in two halves and GL2 prefetch distance 4 (the policy's own defaults).
-template <index_t CX, index_t CY, typename TuningPolicy = ck_tile::MxTdmScheduledSplitBReadPolicy<>>
+template <index_t CX, index_t CY, class TuningPolicy = ck_tile::MxTdmScheduledSplitBReadPolicy<>>
 struct Tu
 {
     using Cluster = ck_tile::sequence<CY, CX, 1>;
@@ -136,15 +136,7 @@ struct Options
     uint32_t seed;
 };
 
-/// The sparse check inputs (see test_mx_gemm_tdm_scheduled_util.hpp) or random finite ones: FP4
-/// any code, FP6 codes with the exponent MSB clear (magnitude at most 1.875), 8-bit codes below 2
-/// in magnitude, E8M0 2^-3..2^3. The sparse scales carry an alpha of 2^-6 as 2^-3 on each
-/// operand, which keeps E in FP8 range. With `trig` FP4 A and B are instead the E2M1 code, rounded
-/// to nearest even, of sin (A) or cos (B) of the element's linear index, K fastest.
-struct Host
-{
-    std::vector<uint8_t> a, b, as, bs;
-};
+using Host = sched::HostInputs;
 
 uint8_t e2m1_rne(float x)
 {
@@ -168,48 +160,35 @@ uint8_t e2m1_rne(float x)
     return static_cast<uint8_t>((std::signbit(x) ? 8 : 0) | code);
 }
 
+/**
+ * The sparse check inputs (mx_tdm_scheduled::make_sparse_inputs) or random finite ones: FP4 any
+ * code, FP6 codes with the exponent MSB clear (magnitude at most 1.875), 8-bit codes below 2 in
+ * magnitude, E8M0 2^-3..2^3. With `trig` FP4 A and B are instead the E2M1 code, rounded to nearest
+ * even, of sin (A) or cos (B) of the element's linear index, K fastest.
+ */
 template <typename A, typename B>
 Host make_inputs(
     index_t M, index_t N, long_index_t K, index_t tile_k, bool sparse, bool trig, uint32_t seed)
 {
+    if(sparse)
+        return sched::make_sparse_inputs<A, B>(M, N, K, tile_k, sched::kSparseScaleShift, seed);
     std::mt19937 rng(seed);
-    std::set<long_index_t> steps;
-    const long_index_t n_steps = (K + 127) / 128, per_tile = tile_k / 128;
-    const long_index_t last = (n_steps - 1) / per_tile * per_tile;
-    for(long_index_t x : {long_index_t{0}, n_steps - 1, per_tile - 1, per_tile, last - 1, last})
-        if(x >= 0 && x < n_steps)
-            steps.insert(x);
-    while(static_cast<long_index_t>(steps.size()) < std::min<long_index_t>(12, n_steps))
-        steps.insert(static_cast<long_index_t>(rng() % n_steps));
     auto code = [&](auto type) -> uint8_t {
         using T = decltype(type);
         if(std::is_same_v<T, pk_fp4_t>)
             return static_cast<uint8_t>(rng() % 16);
         if(std::is_same_v<T, pk_fp6x16_t>)
-        {
-            if(!sparse)
-                return static_cast<uint8_t>(rng() & 0x2F);
-            // Sparse: exponent field 0 to 2, the 48 codes of magnitude below 4. The two draws are
-            // separate statements, so their order does not depend on the compiler.
-            const uint32_t sign      = rng() % 2;
-            const uint32_t magnitude = rng() % 24;
-            return static_cast<uint8_t>((sign << 5) | magnitude);
-        }
-        if(!sparse)
-            return static_cast<uint8_t>(rng() & 0xBF);
-        const int bits = std::is_same_v<T, fp8_t> ? 3 : 2, bias = std::is_same_v<T, fp8_t> ? 7 : 15;
-        return static_cast<uint8_t>(((rng() % 2) << 7) | ((bias - rng() % 2) << bits) |
-                                    (rng() % (1u << bits)));
+            return static_cast<uint8_t>(rng() & 0x2F);
+        return static_cast<uint8_t>(rng() & 0xBF);
     };
     auto operand = [&](auto type, index_t rows, bool use_cos) {
         using T               = decltype(type);
-        constexpr bool fp4_t  = std::is_same_v<T, pk_fp4_t>;
         const long_index_t rb = sched::row_bytes<T>(K);
-        const bool trig_fp4   = trig && !sparse && fp4_t;
+        const bool trig_fp4   = trig && std::is_same_v<T, pk_fp4_t>;
         std::vector<uint8_t> data(static_cast<std::size_t>(rows) * rb, 0);
-        // Random FP6 rows: every bit is part of a code (K % 4 == 0); each code's exponent MSB, bits
+        // FP6 rows where every bit is part of a code (K % 4 == 0): each code's exponent MSB, bits
         // 4, 10, 16 and 22 of every 3 bytes, is cleared.
-        if(std::is_same_v<T, pk_fp6x16_t> && !sparse && K % 4 == 0)
+        if(std::is_same_v<T, pk_fp6x16_t> && K % 4 == 0)
         {
             static constexpr uint8_t kMask[3] = {0xEF, 0xFB, 0xBE};
             for(std::size_t i = 0; i < data.size(); ++i)
@@ -219,21 +198,15 @@ Host make_inputs(
         for(index_t r = 0; r < rows; ++r)
         {
             uint8_t* row = data.data() + r * rb;
-            auto put     = [&](long_index_t k) {
+            for(long_index_t k = 0; k < K; ++k)
+            {
                 const double index = static_cast<double>(r * K + k);
                 const uint8_t x =
                     trig_fp4
-                            ? e2m1_rne(static_cast<float>(use_cos ? std::cos(index) : std::sin(index)))
-                            : code(type);
+                        ? e2m1_rne(static_cast<float>(use_cos ? std::cos(index) : std::sin(index)))
+                        : code(type);
                 sched::set_element_code<T>(row, k, x);
-            };
-            if(sparse)
-                for(long_index_t st : steps)
-                    for(long_index_t k = st * 128; k < std::min(K, (st + 1) * 128); ++k)
-                        put(k);
-            else
-                for(long_index_t k = 0; k < K; ++k)
-                    put(k);
+            }
         }
         return data;
     };
@@ -241,16 +214,14 @@ Host make_inputs(
     h.a                       = operand(A{}, M, false);
     h.b                       = operand(B{}, N, true);
     const long_index_t groups = (K + 31) / 32;
-    const bool fp4            = std::is_same_v<A, pk_fp4_t>;
     auto scales               = [&](index_t rows) {
         std::vector<uint8_t> natural(static_cast<std::size_t>(rows) * groups);
         for(auto& x : natural)
-            x = static_cast<uint8_t>(!sparse ? 124 + rng() % 7
-                                             : (fp4 ? 122 + rng() % 4 : 123 + rng() % 2));
+            x = static_cast<uint8_t>(124 + rng() % 7);
         return ck_tile::mx_scale_to_kmajor(natural.data(), rows, K, groups);
     };
-    h.as = scales(M);
-    h.bs = scales(N);
+    h.a_scale = scales(M);
+    h.b_scale = scales(N);
     return h;
 }
 
@@ -273,8 +244,8 @@ bool check_every_element(
                                                       sched::row_bytes<A>(K),
                                                       h.b.data(),
                                                       sched::row_bytes<B>(K),
-                                                      h.as.data(),
-                                                      h.bs.data(),
+                                                      h.a_scale.data(),
+                                                      h.b_scale.data(),
                                                       want.data(),
                                                       N,
                                                       M,
@@ -366,8 +337,8 @@ void print_corners(const Host& h, const ck_tile::DeviceMem& e, index_t M, index_
             std::printf("\n");
         }
     };
-    operand("A", A{}, h.a, h.as, rows_m, M);
-    operand("B (row n is column n of B)", B{}, h.b, h.bs, rows_n, N);
+    operand("A", A{}, h.a, h.a_scale, rows_m, M);
+    operand("B (row n is column n of B)", B{}, h.b, h.b_scale, rows_n, N);
     const index_t ob = sched::out_bytes<O>();
     std::vector<uint8_t> got(static_cast<std::size_t>(M) * N * ob);
     e.FromDevice(got.data());
@@ -379,8 +350,8 @@ void print_corners(const Host& h, const ck_tile::DeviceMem& e, index_t M, index_
                                                       sched::row_bytes<A>(K),
                                                       h.b.data(),
                                                       sched::row_bytes<B>(K),
-                                                      h.as.data(),
-                                                      h.bs.data(),
+                                                      h.a_scale.data(),
+                                                      h.b_scale.data(),
                                                       want.data(),
                                                       N,
                                                       M,
@@ -492,11 +463,12 @@ int run_kernel(const Options& o)
         make_inputs<A, B>(o.M, o.N, o.K, P::kTileK, o.mode == "verify", o.data == "trig", o.seed);
 
     const std::size_t e_bytes = static_cast<std::size_t>(o.M) * o.N * sched::out_bytes<O>();
-    ck_tile::DeviceMem a(h.a.size()), b(h.b.size()), as(h.as.size()), bs(h.bs.size()), e(e_bytes);
+    ck_tile::DeviceMem a(h.a.size()), b(h.b.size()), as(h.a_scale.size()), bs(h.b_scale.size()),
+        e(e_bytes);
     a.ToDevice(h.a.data());
     b.ToDevice(h.b.data());
-    as.ToDevice(h.as.data());
-    bs.ToDevice(h.bs.data());
+    as.ToDevice(h.a_scale.data());
+    bs.ToDevice(h.b_scale.data());
     e.SetZero();
     const ck_tile::MxGemmHostArgs<> host_args{{a.GetDeviceBuffer()},
                                               {as.GetDeviceBuffer()},
@@ -519,7 +491,7 @@ int run_kernel(const Options& o)
         const double flops = 2.0 * o.M * o.N * static_cast<double>(o.K);
         // The bytes a launch moves: A, B, both K-major scales and E (no C is read).
         const std::size_t copy_bytes =
-            h.a.size() + h.b.size() + h.as.size() + h.bs.size() + e_bytes;
+            h.a.size() + h.b.size() + h.a_scale.size() + h.b_scale.size() + e_bytes;
         const auto report = [&](float ms) {
             std::printf("%.3f us, %.1f TFLOPS, %.3f TB/s",
                         ms * 1e3,
@@ -555,8 +527,8 @@ int run_kernel(const Options& o)
             };
             void* ca  = buffer(h.a.size(), h.a.data());
             void* cb  = buffer(h.b.size(), h.b.data());
-            void* cas = buffer(h.as.size(), h.as.data());
-            void* cbs = buffer(h.bs.size(), h.bs.data());
+            void* cas = buffer(h.a_scale.size(), h.a_scale.data());
+            void* cbs = buffer(h.b_scale.size(), h.b_scale.data());
             void* ce  = buffer(e_bytes, nullptr);
             outs.push_back(extra.back().get());
             kargs.push_back(K::MakeKernelArgs(ck_tile::MxGemmHostArgs<>{
@@ -620,8 +592,8 @@ int run_kernel(const Options& o)
                                                       sched::row_bytes<A>(o.K),
                                                       h.b.data(),
                                                       sched::row_bytes<B>(o.K),
-                                                      h.as.data(),
-                                                      h.bs.data(),
+                                                      h.a_scale.data(),
+                                                      h.b_scale.data(),
                                                       want.data(),
                                                       o.N,
                                                       o.M,

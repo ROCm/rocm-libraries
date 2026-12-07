@@ -5,6 +5,10 @@
 // bit on sampled rows: the first and last tile of rows and random ones. Needs a gfx1250 device with
 // about 8 GB free.
 
+#include <algorithm>
+#include <random>
+#include <set>
+
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
 namespace {
@@ -71,7 +75,7 @@ TEST(MxGemmTdmScheduledLargeCases, WideA)
                      4,
                      1,
                      16,
-                     Tu<1, 4, 0, false, false>,
+                     Tu<1, 4, DirectReads<0>>,
                      ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, false, 0>>;
     check_sampled<K>(65536, 16, 81920);
 }
@@ -91,7 +95,7 @@ TEST(MxGemmTdmScheduledLargeCases, Fp6WideA)
                      4,
                      1,
                      16,
-                     Tu<1, 2, 0, false, false>,
+                     Tu<1, 2, DirectReads<0>>,
                      ck_tile::MxTdmScheduledGemmTraits<false, false, true, false, false, 0>>;
     check_sampled<K>(65536, 16, 65536);
 }
