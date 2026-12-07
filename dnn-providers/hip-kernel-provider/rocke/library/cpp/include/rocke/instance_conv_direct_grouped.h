@@ -739,8 +739,16 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
  *      wave_size: int = 64
  *      fwd: bool = False         # rotated filter: the forward pass (mfma only);
  *                                # a forward problem may be grouped, cpg = kpg
- *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH
+ *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH,
+ *                                # or 2 / 4 (block-diagonal 8-channel chunks)
  *      out_stride: int = 1       # fwd: 2 keeps every 2nd row/col of the grid
+ *      dense: bool = False       # WIP: dense channel form (grouped, cpg % 32 == 0)
+ *      lds_swz: bool = False     # swizzled LDS staging (wave64 MFMA)
+ *      xcd_tiles: bool = False   # XCD-contiguous tile order (gfx950)
+ *
+ *  WIP: the dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
+ *  a multiple of 8), and runs stride 2 over the zero-upsampled dY (wave64
+ *  MFMA, an even block_h).
  *
  *  AOT: with fwd=False, takes the direct dgrad kernarg block (N, H, W, Ho, Wo,
  *  groups and the dY/dX strides are runtime); with fwd=True, the rotated
@@ -756,12 +764,15 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
 #define ROCKE_DW_DGRAD_WIN_MAX_TENSOR_BYTES ((1 << 30) - 1)
 #define ROCKE_DW_DGRAD_MFMA_CH 8
 #define ROCKE_DW_DGRAD_MFMA_MAX_UNROLL 512
-#define ROCKE_DW_DGRAD_MFMA_MAX_WAVES 8
+#define ROCKE_DW_DGRAD_MFMA_MAX_WAVES 16
 #define ROCKE_DW_DGRAD_MFMA_MAX_FRAG_VGPRS 224
 #define ROCKE_DW_DGRAD_MFMA_MAX_PREFETCH_ROWS 4
 #define ROCKE_DW_DGRAD_MFMA_LDS_BUDGET (64 * 1024)
 /* Widest group (cpg = kpg) the grouped forward form contracts per wave. */
 #define ROCKE_DW_WIN_MAX_GROUP_CH 64
+/* The dense channel form (dense): 16 channels per wave, 32-channel K. */
+#define ROCKE_DW_WIN_DENSE_CH 16
+#define ROCKE_DW_WIN_DENSE_K 32
 
 typedef struct rocke_direct_depthwise_dgrad_win_spec
 {
@@ -778,6 +789,9 @@ typedef struct rocke_direct_depthwise_dgrad_win_spec
     int wave_size; /* default 64 */
     bool fwd; /* default false */
     int out_stride; /* default 1; 2 with fwd */
+    bool dense; /* default false; WIP: wave64 grouped form, cpg % 32 == 0 */
+    bool lds_swz; /* default false; swizzled LDS staging (wave64 MFMA) */
+    bool xcd_tiles; /* default false; XCD-contiguous tile order (gfx950) */
 } rocke_direct_depthwise_dgrad_win_spec_t;
 
 rocke_direct_depthwise_dgrad_win_spec_t rocke_direct_depthwise_dgrad_win_spec_default(void);

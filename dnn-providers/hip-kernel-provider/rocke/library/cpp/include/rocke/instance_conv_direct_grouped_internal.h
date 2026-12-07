@@ -1208,7 +1208,7 @@ rocke_kernel_def_t* rocke_dconv_dwcol_col_loop(rocke_dconv_dwcol_ctx_t* ctx);
  *    _dw_mfma_lds_bytes(...)                rocke_dw_mfma_lds_bytes
  *    DW_DGRAD_MFMA_W_FOLDS                  rocke_dw_mfma_w_fold_ok
  *    _dw_win_byte_strides(b, params, ...)   rocke_dw_win_byte_strides
- *    _dw_win_tile(b, p_Hi, rows)            rocke_dw_win_tile
+ *    _dw_win_tile(b, p_Hi, rows, bz)        rocke_dw_win_tile
  *    _buf_load_vN(b, dtype, ...)            rocke_dconv_buf_load_vN
  *    _buf_store_vN(b, dtype, ...)           rocke_dconv_buf_store_vN
  *    _trunc_f32(b, dtype, val)              rocke_dconv_trunc_f32
@@ -1247,12 +1247,14 @@ void rocke_dw_win_byte_strides(rocke_ir_builder_t* b,
                                rocke_value_t* out[6]);
 
 /* (image_tile, h0) of this block: block z is image_tile * h_tiles + h_tile
- * with h_tiles = ceil(p_Hi / rows). */
+ * with h_tiles = ceil(p_Hi / rows). bz: the block z to decode (NULL: the
+ * block's own, read here). */
 void rocke_dw_win_tile(rocke_ir_builder_t* b,
                        rocke_value_t* p_Hi,
                        int rows,
                        rocke_value_t** n_tile,
-                       rocke_value_t** h0);
+                       rocke_value_t** h0,
+                       rocke_value_t* bz = NULL);
 
 rocke_value_t* rocke_dconv_buf_load_half(rocke_ir_builder_t* b,
                                          bool bf16,
