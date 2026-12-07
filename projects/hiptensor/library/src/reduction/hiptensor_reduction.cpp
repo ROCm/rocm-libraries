@@ -31,6 +31,8 @@
 
 #include <hiptensor/hiptensor.h>
 
+#include "backends/ck/ck_backend.hpp"
+#include "backends/common/registry.hpp"
 #include "handle.hpp"
 #include "hip_device.hpp"
 #include "logger.hpp"
@@ -167,12 +169,54 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                   uint64_t                workspaceSize,
                                   hipStream_t             stream)
 {
+    hiptensor::backend::LaunchConfig cfg;
+    cfg.stream = stream;
+
+    // Plans run on the backend selected when they were created.
+    if(handle == nullptr || plan == nullptr || plan->mBackend == nullptr)
+    {
+        return hiptensor::ckbackend::reduce(
+            handle, plan, alpha, A, beta, C, D, workspace, workspaceSize, cfg);
+    }
+
+    hiptensor::backend::Scalars scalars;
+    scalars.alpha = alpha;
+    scalars.beta  = beta;
+
+    hiptensor::backend::Buffers buffers;
+    buffers.A   = A;
+    buffers.C   = C;
+    buffers.out = D;
+
+    return hiptensor::backend::executePlan("hiptensorReduce",
+                                           hiptensor::backend::OpKind::Reduction,
+                                           handle,
+                                           plan,
+                                           scalars,
+                                           buffers,
+                                           workspace,
+                                           workspaceSize,
+                                           cfg);
+}
+
+hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            handle,
+                                               hiptensorPlan_t              plan,
+                                               void const*                  alpha,
+                                               void const*                  A,
+                                               void const*                  beta,
+                                               void const*                  C,
+                                               void*                        D,
+                                               void*                        workspace,
+                                               uint64_t                     workspaceSize,
+                                               backend::LaunchConfig const& cfg)
+{
+    hipStream_t const stream = cfg.stream;
+
     using hiptensor::Logger;
     auto& logger = Logger::instance();
 
     using hiptensor::PlancacheAutotuneMgr;
     auto& autotuneMgr = PlancacheAutotuneMgr::instance();
-    autotuneMgr->startAutotune(hiptensor::AutotuneOps::Autotune_Redution);
 
     hiptensorOperationDescriptor_t    opDes       = plan->mOpDesc;
     const hiptensorTensorDescriptor_t descA       = opDes->mDescA;
@@ -237,9 +281,10 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
     {
         // Composable Kernels (CK) does not handle reductions where the input and
         // output tensors maintain the same rank. For those scenarios, employ
-        // elementwise binary operations.
-        plan->mOpDesc->mOpAC = HIPTENSOR_OP_ADD;
-        return hiptensorElementwiseBinaryExecute(handle, plan, alpha, A, beta, C, D, stream);
+        // elementwise binary operations. hiptensorCreatePlan already set the
+        // plan's operation to HIPTENSOR_OP_ADD, so that executions sharing the
+        // plan only read it.
+        return elementwiseBinary(handle, plan, alpha, A, beta, C, D, cfg);
     }
 
     auto& instances = hiptensor::ReductionSolutionInstances::instance();
@@ -266,12 +311,13 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
         internalTypeCompute = HIPTENSOR_COMPUTE_DESC_32F;
     }
 
-    autotuneMgr->setAutotune<hiptensor::ReductionSolution>(
+    auto trial = autotuneMgr->setAutotune<hiptensor::ReductionSolution>(
         hiptensor::AutotuneOps::Autotune_Redution, handle, plan);
 
     std::vector<hiptensor::ReductionSolution*> solutions;
-    if(plan->mPref->mSolution != nullptr)
-        solutions.push_back((hiptensor::ReductionSolution*)plan->mPref->mSolution);
+    // Use the trial's solution: another thread sharing this plan may update the plan's.
+    if(auto* planSolution = trial.solution())
+        solutions.push_back(planSolution);
     else
     {
         // Query reduction solutions for the correct reduction operation and type
@@ -310,29 +356,6 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
         betaValue = hiptensor::readVal<double>(beta, typeCompute);
     }
 
-    if(C && C != D)
-    {
-        // CK API can only process $D = alpha * reduce(A) + beta * D$
-        // Need to copy C to D if C != D
-        auto hipStatus = hipMemcpy(D,
-                                   C,
-                                   hiptensor::elementsFromLengths(descC->mLengths)
-                                       * hiptensor::hiptensorDataTypeSize(descC->mType),
-                                   hipMemcpyDeviceToDevice);
-        if(hipStatus != hipSuccess)
-        {
-            hiptensor::clearHipError();
-            auto errorCode = HIPTENSOR_STATUS_HIP_ERROR;
-            snprintf(msg,
-                     sizeof(msg),
-                     "Copy of C to D failed: %s (%s)",
-                     hipGetErrorString(hipStatus),
-                     hiptensorGetErrorString(errorCode));
-            logger->logError("hiptensorReduce", msg);
-            return errorCode;
-        }
-    }
-
     // CK requires all the modes of the reduced tensors (C/D) to be sorted according to the
     // non-reduced tensor mode (modeA).
     //
@@ -353,27 +376,57 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
     hiptensorTensorDescriptor sortedDescC    = *descC;
     std::vector<int>          sortingIndices = {};
 
-    CHECK_HIPTENSOR_ERROR(hiptensor::getSortingIndices(
-        modeA, descA->mLengths.size(), modeC, sortedDescC.mLengths.size(), sortingIndices));
-    CHECK_HIPTENSOR_ERROR(hiptensor::applySortingIndices(sortingIndices, sortedDescC.mLengths));
-    CHECK_HIPTENSOR_ERROR(hiptensor::applySortingIndices(sortingIndices, sortedDescC.mStrides));
+    auto sortStatus = hiptensor::getSortingIndices(
+        modeA, descA->mLengths.size(), modeC, sortedDescC.mLengths.size(), sortingIndices);
+    if(sortStatus == HIPTENSOR_STATUS_SUCCESS)
+    {
+        sortStatus = hiptensor::applySortingIndices(sortingIndices, sortedDescC.mLengths);
+    }
+    if(sortStatus == HIPTENSOR_STATUS_SUCCESS)
+    {
+        sortStatus = hiptensor::applySortingIndices(sortingIndices, sortedDescC.mStrides);
+    }
+    if(sortStatus != HIPTENSOR_STATUS_SUCCESS)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Invalid Argument Error : Failed to sort the modes of C and D by the modes of "
+                 "A (%s)",
+                 hiptensorGetErrorString(sortStatus));
+        logger->logError("hiptensorReduce", msg);
+        return sortStatus;
+    }
+
+    if(C && C != D)
+    {
+        // CK API can only process $D = alpha * reduce(A) + beta * D$
+        // Need to copy C to D if C != D, on the caller's stream so that the kernel reads it
+        auto hipStatus = hipMemcpyAsync(D,
+                                        C,
+                                        hiptensor::elementsFromLengths(descC->mLengths)
+                                            * hiptensor::hiptensorDataTypeSize(descC->mType),
+                                        hipMemcpyDeviceToDevice,
+                                        stream);
+        if(hipStatus != hipSuccess)
+        {
+            hiptensor::clearHipError();
+            auto errorCode = HIPTENSOR_STATUS_HIP_ERROR;
+            snprintf(msg,
+                     sizeof(msg),
+                     "Copy of C to D failed: %s (%s)",
+                     hipGetErrorString(hipStatus),
+                     hiptensorGetErrorString(errorCode));
+            logger->logError("hiptensorReduce", msg);
+            return errorCode;
+        }
+    }
 
     for(auto pSolution : solutions)
     {
-        using hiptensor::HiptensorOptions;
-        auto& options = HiptensorOptions::instance();
-
         // Perform reduction with timing if LOG_LEVEL_PERF_TRACE
-        auto streamConfig =
-            (logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE) ?
-            StreamConfig{
-                stream, // stream id
-                true, // time_kernel
-                0, // log_level
-                options->coldRuns(), // cold_niters
-                options->hotRuns(), // nrepeat
-            }:
-        StreamConfig{stream, false};
+        auto streamConfig = toStreamConfig(
+            (logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE) ? timedLaunch(cfg) : cfg);
+        hiptensor::ReductionMetrics problemMetrics;
         auto [isSupported, time] = (*pSolution)(descA->mLengths,
                                                 descA->mStrides,
                                                 {modeA, modeA + descA->mLengths.size()},
@@ -387,7 +440,8 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                                 A,
                                                 D,
                                                 opReduce,
-                                                streamConfig);
+                                                streamConfig,
+                                                &problemMetrics);
         if(isSupported)
         {
             if(time < 0)
@@ -396,10 +450,8 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
             }
             if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
             {
-
-                int  n     = pSolution->problemDim();
-                auto flops = std::size_t(2) * n;
-                auto bytes = pSolution->problemBytes();
+                auto flops = std::size_t(2) * problemMetrics.mElements;
+                auto bytes = problemMetrics.mBytes;
 
                 hiptensor::PerfMetrics metrics = {
                     pSolution->uid(), // id
@@ -421,9 +473,8 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                 logger->logPerformanceTrace("hiptensorReduce", msg);
             }
 
-            plan->mPref->mSolution = pSolution;
-            autotuneMgr->saveAutotune<hiptensor::ReductionSolution>(
-                hiptensor::AutotuneOps::Autotune_Redution, time, handle, plan);
+            plan->mPref->mSolution.store(pSolution);
+            trial.save(pSolution, time);
 
             return HIPTENSOR_STATUS_SUCCESS;
         }

@@ -364,9 +364,10 @@ an exported constant; their census uses the literal `engine.name`.
 
 Review descriptor diffs with `--diff-algorithm=histogram` (or `patience`). Kernel entries
 are near-identical blocks, and Git's default (Myers) algorithm can pair the wrong ones:
-inserting 52 entries between existing ones in the 840-entry gfx950 KDP reads as 5249
-insertions and 2493 deletions by default, and as 2756 insertions and 0 deletions under
-histogram or patience. To make that the default for KDPs in your clone only:
+inserting 52 entries between existing ones in an 840-entry KDP (the gfx950 dense catalog
+before its head-count collapse) reads as 5249 insertions and 2493 deletions by default,
+and as 2756 insertions and 0 deletions under histogram or patience. To make that the
+default for KDPs in your clone only:
 
 ```bash
 git config diff.kdp.algorithm histogram
@@ -422,7 +423,11 @@ rankers are per slot. Without `engine.heuristics` every output is unchanged.
 
 The descriptor directory mirrors the authored root, so the emitted tree copies across
 verbatim. `direct_load` emits under `test_descriptors/<set>/<slug>/`, `<set>` being the
-`authored_subpath` the config must name; `packaged` emits under
+`authored_subpath` the config must name. A `direct_load` bundle the plugin ships instead
+names `authored_subpath: descriptors/<producer>/<bundle>` and emits there verbatim: the
+packer passes its `embedded_source` descriptors into the production shard unchanged, and
+its kernel sources must be embedded in `hip_kernel_provider_impl` under keys equal to each
+`source_file` (`hkp_verify_embedded_sources` checks both). `packaged` emits under
 `descriptors/<producer>/<bundle>/`, defaulting the subpath to `<kernel_source_kind>/<slug>`.
 `<slug>` is the engine slug, the snake_case of the engine's local name; it names the files.
 The folder is the `authored_subpath` and may differ from it:
@@ -432,7 +437,8 @@ The folder is the `authored_subpath` and may differ from it:
 ```
 <output-dir>/
   <descriptor-dir>/                 # test_descriptors/<set>/<slug>/ (direct_load)
-                                    # descriptors/<producer>/<bundle>/ (packaged)
+                                    # descriptors/<producer>/<bundle>/ (packaged, or
+                                    # direct_load shipped by the plugin)
     <slug>.kmd.json                 # KMD -- the engine's per-kernel metadata schema
     <slug>.ued.json                 # UED -- the engine descriptor
     <slug>.udd.json                 # UDD -- dispatch symbol (a slotted engine: one
@@ -629,7 +635,7 @@ namespace, declares it in `IngestorPacks.hpp` and names it in the spliced row.
 ## The generate -> validate round trip
 
 `hipdnn_validate_descriptors` requires a build configured with
-`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **OFF**) and the validator target built; a
+`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **ON**) and the validator target built; a
 missing binary means an unbuilt target, disabled capability or wrong build/install path.
 Feed it runtime descriptors -- authored direct-load output or packed per-architecture
 output, never unlowered rocKE authoring input.
@@ -836,7 +842,7 @@ There is no packaging `--profile`, CMake `PROFILES` or external root manifest.
 |---|---|
 | `configs/scale_add.yaml` | Single-pack engine, like the shipped `conv_fwd`: one pack, one operation, its `graph_match` both admits the node type and validates shape |
 | `configs/binary_ops.yaml` | Multi-pack engine, like the shipped `pointwise`: one pack per operation sharing one KMD/UED/UHD/UDD, each naming its own operation-scoped UMD via `discriminator` |
-| `configs/gfx950_attention_dense.yaml` | The authored selection for the shipped `hipkernel:Gfx950AttentionDense` descriptors: 840 rocKE kernels in the `variants` form, a builder lowered by `hkp_pack` at build time |
+| `configs/gfx950_attention_dense.yaml` | The authored selection for the shipped `hipkernel:Gfx950AttentionDense` descriptors: 52 rocKE kernels in the `variants` form, a builder lowered by `hkp_pack` at build time |
 | `configs/gfx950_attention_dense.engine.yaml` | That engine's manifest: the registry space the selection is drawn from, its `reduction:` classification, ground-truth graph template and `launch_surface:` audit |
 | `configs/gfx950_conv_fwd_aot_seed.yaml` | Sharded multi-pack engine: one pack per dtype and no `discriminator`, so no operation-scoped UMD. It is also an engine that names another engine's native symbols (`native_symbols_from`): the test-only seed of `hipkernel:Gfx950ConvFwdAot`, written by `tools/make_conv_aot_config.py` |
 | `configs/gfx950_attention_unified_2d.yaml` | The authored selection for the shipped `hipkernel:Gfx950AttentionUnified2D` descriptors: rocKE prefill kernels per head/dtype/mask cell, served through a host-derived identity paged-KV block table. Kernel and geometry counts: the bundle README, `rocKE/gfx950_attention_unified_2d/README.md` |
@@ -925,6 +931,19 @@ engine:
                                   # rejected here though the scoped-name regex takes it.
   sdk_version: "1.0.0"            # optional, three components, default "1.0.0"
   behavior_notes: [runtime_compilation]   # optional, closed vocabulary
+  numerical_notes: [nondeterministic]     # optional, closed vocabulary of the ten lowercase
+                                  # cuDNN numerical-note names (tensor_core,
+                                  # down_convert_inputs, reduced_precision_reduction, fft,
+                                  # nondeterministic, winograd, winograd_tile_4x4,
+                                  # winograd_tile_6x6, winograd_tile_13x13,
+                                  # strict_nan_prop); an unknown, repeated or wrong-case
+                                  # name is a config error. Absent emits no key (the engine
+                                  # states nothing); an explicit [] is emitted as
+                                  # "numerical_notes": [] (a claim that no note applies);
+                                  # an explicit null is a config error. Any list without
+                                  # nondeterministic is also a determinism claim to
+                                  # hipDNN's consumers, so list nondeterministic with any
+                                  # other note unless a test proves bitwise reproducibility.
   slug: conv_fwd                  # optional; the descriptor directory, file stem and native
                                   # symbol namespace. Derived by default by splitting the
                                   # local name before every capital, which turns a name ending
@@ -975,7 +994,10 @@ kernel_source_kind: embedded_source   # direct-load example; packaged sources us
 authored_subpath: unit            # REQUIRED for direct_load, naming one of the four
                                     # authored sets: shared | unit | integration |
                                     # archive_fixture. Each is a separate pack target
-                                    # reaching a different binary. Optional for
+                                    # reaching a different binary. A direct_load
+                                    # bundle the plugin ships states
+                                    # descriptors/<producer>/<bundle> instead (relative,
+                                    # under descriptors/). Optional for
                                     # packaged, defaulting to <kernel_source_kind>/<slug>;
                                     # must be RELATIVE and stay under descriptors/.
 workspace_policy: none | fixed | derived
@@ -1049,7 +1071,7 @@ enumerate:
   space: slice | full             # full: every sweep spec sharing the cell's feature fields
   free_fields: [block_m, block_n] # slice only: fields that may differ from select_spec
   spec_fields: [dtype, head_size] # slice only: spec fields the KDP carries
-  max_kernels: 840                # slice only: more is an error
+  max_kernels: 52                 # slice only: more is an error
   # The two keys below serve a rule-driven candidate (attention_dense is not one); see
   # configs/gfx942_attention_unified_3d.engine.yaml and the text below.
   # selector_fields: [batch, seqlen_k, kv_block_size]  # optional: cell fields that only steer select_spec

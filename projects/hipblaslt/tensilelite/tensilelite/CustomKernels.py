@@ -27,6 +27,7 @@ from .Common.ValidParameters import checkParametersAreValid, validParameters, ne
 
 from .ExecutionPolicy import isPersistent, isPersistentDataParallel
 
+import functools
 import re
 import yaml
 
@@ -43,65 +44,83 @@ except ImportError:
 # Mapping from amdgpu_metadata arg .name -> CustomArgSemantic string
 # ---------------------------------------------------------------------------
 _METADATA_NAME_TO_SEMANTIC = {
-    "Gemm info":              "GemmInfo",
-    "kernel info":            "InternalArgs",
-    "kernel info0":           "InternalArgs",
-    "kernel info1":           "InternalArgs1",
-    "internalArgs":           "InternalArgs",
-    "numWG":                  "NumWorkGroups",
-    "D":                      "AddressD",
-    "C":                      "AddressC",
-    "A":                      "AddressA",
-    "B":                      "AddressB",
-    "MetaData":               "AddressMetadata",
-    "AddressDbg":             "DebugBuffer",
-    "AddressWS":              "AddressWorkspace",
-    "AddressFlags":           "AddressFlags",
-    "alpha":                  "Alpha",
-    "beta":                   "Beta",
-    "betapad":                "Beta",
-    "cuCount":                "ComputeUnits",
-    "ComputeUnits":           "ComputeUnits",
-    "AddressScaleA":          "AddressScaleA",
-    "AddressScaleB":          "AddressScaleB",
-    "AddressScaleZeroA":      "AddressScaleZeroA",
-    "groupSize":              "ScaleBlockSizeA",
-    "AddressScaleC":          "AddressScaleC",
-    "AddressScaleD":          "AddressScaleD",
-    "AddressMXScaleA":        "AddressMXScaleA",
-    "AddressMXScaleB":        "AddressMXScaleB",
-    "MXSA":                   "AddressMXScaleA",
-    "MXSB":                   "AddressMXScaleB",
-    "AddressScaleAlphaVec":   "AddressScaleAlphaVec",
-    "bias":                   "AddressBias",
-    "biasType":               "BiasType",
-    "StrideBias":             "StrideBias",
-    "gate":                   "AddressGateResidual",
-    "gateType":               "GateResidualType",
-    "factorDim":              "FactorDim",
-    "E":                      "AddressE",
-    "activationType":         "ActivationTypeArg",
-    "AddrAmaxOut":            "AddressAmaxOut",
-    "AmaxWS":                 "AmaxWS",
-    "AmaxSync":               "AmaxSync",
-    "dstD":                   "AddressTD",
-    "Synchronizer":           "Synchronizer",
-    "GSUSync":                "GSUSync",
-    "ItersPerTile":           "ItersPerTile",
-    "PersistentGrid":         "PersistentGrid",
-    "MagicNumberItersPerTile": "MagicNumberItersPerTile",
-    "MagicShiftItersPerTile": "MagicShiftItersPerTile",
-    "TotalIters":             "TotalIters",
-    "SKItersPerWG":           "SKItersPerWG",
-    "skGrid":                 "SKGrid",
-    "skTiles":                "SKTilesAndSplit",
-    "ESMRuntimeSupported":    "ESMRuntimeSupported",
-    "batchOffsetD":           "BatchOffsetD",
-    "batchOffsetC":           "BatchOffsetC",
-    "batchOffsetA":           "BatchOffsetA",
-    "batchOffsetB":           "BatchOffsetB",
-    "RNDSeed":                "RNDSeed",
+    "Gemm info":                                 "GemmInfo",
+    "kernel info":                               "InternalArgs",
+    "kernel info0":                              "InternalArgs",
+    "kernel info1":                              "InternalArgs1",
+    "internalArgs":                              "InternalArgs",
+    "numWG":                                     "NumWorkGroups",
+    "D":                                         "AddressD",
+    "C":                                         "AddressC",
+    "A":                                         "AddressA",
+    "B":                                         "AddressB",
+    "MetaData":                                  "AddressMetadata",
+    "AddressDbg":                                "DebugBuffer",
+    "AddressWS":                                 "AddressWorkspace",
+    "AddressFlags":                              "AddressFlags",
+    "alpha":                                     "Alpha",
+    "beta":                                      "Beta",
+    "betapad":                                   "Beta",
+    "cuCount":                                   "ComputeUnits",
+    "ComputeUnits":                              "ComputeUnits",
+    "AddressScaleA":                             "AddressScaleA",
+    "AddressScaleB":                             "AddressScaleB",
+    "AddressScaleZeroA":                         "AddressScaleZeroA",
+    "groupSize":                                 "ScaleBlockSizeA",
+    "AddressScaleC":                             "AddressScaleC",
+    "AddressScaleD":                             "AddressScaleD",
+    "AddressMXScaleA":                           "AddressMXScaleA",
+    "AddressMXScaleB":                           "AddressMXScaleB",
+    "MXSA":                                      "AddressMXScaleA",
+    "MXSB":                                      "AddressMXScaleB",
+    "AddressScaleAlphaVec":                      "AddressScaleAlphaVec",
+    "bias":                                      "AddressBias",
+    "biasType":                                  "BiasType",
+    "StrideBias":                                "StrideBias",
+    "gate":                                      "AddressGateResidual",
+    "gateType":                                  "GateResidualType",
+    "factorDim":                                 "FactorDim",
+    "E":                                         "AddressE",
+    "activationType":                            "ActivationTypeArg",
+    "AddrAmaxOut":                               "AddressAmaxOut",
+    "AmaxWS":                                    "AmaxWS",
+    "AmaxSync":                                  "AmaxSync",
+    "dstD":                                      "AddressTD",
+    "Synchronizer":                              "Synchronizer",
+    "GSUSync":                                   "GSUSync",
+    "ItersPerTile":                              "ItersPerTile",
+    "PersistentGrid":                            "PersistentGrid",
+    "MagicNumberItersPerTile":                   "MagicNumberItersPerTile",
+    "MagicShiftItersPerTile":                    "MagicShiftItersPerTile",
+    "TotalIters":                                "TotalIters",
+    "SKItersPerWG":                              "SKItersPerWG",
+    "skGrid":                                    "SKGrid",
+    "SKGrid":                                    "SKGrid",
+    "skTiles":                                   "SKTilesAndSplit",
+    "ESMRuntimeSupported":                       "ESMRuntimeSupported",
+    "TotalItems":                                "TotalItems",
+    "SKTiles":                                   "SKTiles",
+    "SKSplit":                                   "SKSplit",
+    "SKItersPerWI":                              "SKItersPerWI",
+    "HybridMagicNumberItersPerTileOrTotalItems": "HybridMagicNumberItersPerTileOrTotalItems",
+    "HybridMagicShiftItersPerTileOrSKTiles":     "HybridMagicShiftItersPerTileOrSKTiles",
+    "HybridSKItersPerWGOrSKSplit":               "HybridSKItersPerWGOrSKSplit",
+    "HybridSKGridOrSKItersPerWI":                "HybridSKGridOrSKItersPerWI",
+    "HybridSKTilesAndSplitOrSKGrid":             "HybridSKTilesAndSplitOrSKGrid",
+    "batchOffsetD":                              "BatchOffsetD",
+    "batchOffsetC":                              "BatchOffsetC",
+    "batchOffsetA":                              "BatchOffsetA",
+    "batchOffsetB":                              "BatchOffsetB",
+    "RNDSeed":                                   "RNDSeed",
 }
+
+# rocRoller Stream-K hoists its work decomposition into kernargs whose names
+# carry no numeric suffix, so they are safe to match by name here. Its four
+# libdivide constants DO carry an unstable suffix and are classified by
+# expression instead, in RocRollerStreamK.custom_arg_for_metadata.
+from .RocRollerStreamK import STABLE_NAME_TO_SEMANTIC as _ROCROLLER_SK_NAMES
+
+_METADATA_NAME_TO_SEMANTIC.update(_ROCROLLER_SK_NAMES)
 
 _ACTIVATION_ARG_INDEX = {
     "activationAlpha": 0,
@@ -117,10 +136,12 @@ _ACTIVATION_ARG_INDEX = {
 # solution; InternalSupportParams threads through to the kernel writer) and
 # would otherwise be popped because they're not tunable parameters.
 #
-# Provenance-only keys (Source, Version, Features) are deliberately NOT in this
-# set: getCustomKernelConfig drops them so they don't pollute the solution
-# dict, while validateCustomKernelMetadata still sees them via its independent
-# readCustomKernelConfig call.
+# Source, Version and Features are deliberately NOT in this set:
+# getCustomKernelConfig drops them so they don't pollute the solution dict, while
+# validateCustomKernelMetadata (its own readCustomKernelConfig call) and LibraryIO
+# (the raw config it passes to getCustomKernelConfig) still see them. Features SupportsBias, SupportsActivation and
+# SupportsScaleAlpha set to false make LibraryIO restrict that solution's
+# ProblemType so it rejects bias, activation and scale-alpha-vector problems.
 _PASSTHROUGH_KEYS = {"ProblemType", "InternalSupportParams", "KernelLanguage", "CustomKernelName"}
 
 def isCustomKernelConfig(config):
@@ -130,6 +151,71 @@ def isCustomKernelConfig(config):
     if isinstance(ck, dict) and ck.get("name"):
         return not ck.get("generated", False)
     return bool(config.get("CustomKernelName", ""))
+
+
+def _readCaptureTraits(name, directory):
+    """(origin, hasMXScales) from a kernel's ``custom.config``; (None, False)
+    when it cannot be read."""
+    try:
+        config = readCustomKernelConfig(name, directory)
+    except (RuntimeError, OSError):
+        return None, False
+    source = config.get("Source")
+    origin = source.get("Origin") if isinstance(source, dict) else None
+    problemType = config.get("ProblemType")
+    if not isinstance(problemType, dict):
+        problemType = {}
+    hasMXScales = bool(problemType.get("MXBlockA", 0) or problemType.get("MXBlockB", 0))
+    return origin, hasMXScales
+
+
+# Each lookup walks the bundled tree and reads a whole kernel, and library
+# builds ask once per solution. Only the bundled tree is cached: it does not
+# change while the process runs, whereas a caller's directory may.
+@functools.lru_cache(maxsize=None)
+def _bundledKernelNames():
+    return frozenset(custom_kernel_names())
+
+
+@functools.lru_cache(maxsize=None)
+def _bundledCaptureTraits(name):
+    if name not in _bundledKernelNames():
+        return None, False
+    return _readCaptureTraits(name, None)
+
+
+def _captureTraits(name, directory):
+    if not name or not isinstance(name, str):
+        return None, False
+    if directory is None:
+        return _bundledCaptureTraits(name)
+    return _readCaptureTraits(name, directory)
+
+
+def customKernelOrigin(name, directory=None):
+    """The ``Source.Origin`` a captured kernel's ``custom.config`` declares.
+
+    ``None`` for a Tensile-generated kernel, which has no ``Source`` block, and
+    for a kernel whose metadata cannot be read. ``getCustomKernelConfig`` drops
+    ``Source`` from the solution state, so a caller holding only the state asks
+    here.
+    """
+    return _captureTraits(name, directory)[0]
+
+
+def isRocRollerMXCapture(name, directory=None):
+    """Whether a kernel is a rocRoller MX capture: its ``custom.config``
+    declares ``Source.Origin: rocroller`` and MX scales (``MXBlockA`` or
+    ``MXBlockB``).
+
+    This is the family the rocRoller tile, batch and buffer-addressing
+    predicates were measured on and are emitted for. Every checked-in
+    ``RR_GEMM_`` kernel is one and no other kernel is, which is what lets the
+    C++ selectors key the same family on that prefix.
+    """
+    origin, hasMXScales = _captureTraits(name, directory)
+    return origin == "rocroller" and hasMXScales
+
 
 def supportsUserSgprKernargPreload(rocmVersion):
     """Return whether a ROCm version passes TensileLite's preload gate.
@@ -373,6 +459,21 @@ def _metadataArgToCustomArg(metaArg, kernelName=None):
 
     # rocRoller suffixes (Subtract_21, MagicMultiple_26, WGM_18) are not
     # stable. The expression tree selects the launch semantic.
+    # Stream-K's MagicMultiple_/MagicShifts_ constants carry the same kind of
+    # unstable numeric suffix, and the same constant changes suffix between
+    # tiles, so they are classified by the divisor their expression reads.
+    #
+    # This runs before the workgroup-mapping hook because the two overlap on
+    # MagicMultiple over the N tile count. The Stream-K classifier is the
+    # strict one -- it only claims the unsigned form -- so putting it first
+    # resolves the overlap without it ever taking a workgroup-mapping
+    # argument. A kernel never carries both: rocRoller forces
+    # workgroupMappingDim = -1 for every Stream-K kernel.
+    from .RocRollerStreamK import custom_arg_for_metadata as sk_custom_arg_for_metadata
+    skArg = sk_custom_arg_for_metadata(metaArg)
+    if skArg is not None:
+        return skArg
+
     from .RocRollerWgm import custom_arg_for_metadata
     wgmArg = custom_arg_for_metadata(metaArg)
     if wgmArg is not None:
@@ -390,6 +491,34 @@ _HEADER_SEMANTIC_ORDER = {
     "GemmInfo": 0, "InternalArgs": 1, "InternalArgs1": 2, "NumWorkGroups": 3,
 }
 
+# The StreamK words each WorkAssignment family packs. SKGrid is the launch grid in
+# every family, so it belongs to none of them.
+_STREAMK_FAMILY_SEMANTICS = {
+    "StaticGrid": {"TotalIters", "MagicNumberItersPerTile", "MagicShiftItersPerTile",
+                   "SKItersPerWG", "SKTilesAndSplit"},
+    "DynamicWorkQueue": {"TotalItems", "SKTiles", "SKSplit", "SKItersPerWI"},
+    "Hybrid": {"HybridMagicNumberItersPerTileOrTotalItems",
+               "HybridMagicShiftItersPerTileOrSKTiles", "HybridSKItersPerWGOrSKSplit",
+               "HybridSKGridOrSKItersPerWI", "HybridSKTilesAndSplitOrSKGrid"},
+}
+
+
+def _validateStreamKFamily(kernelConfig, args):
+    """Reject a descriptor whose StreamK words belong to another WorkAssignment family.
+    """
+    workAssignment = kernelConfig.get("WorkAssignment")
+    if workAssignment not in _STREAMK_FAMILY_SEMANTICS:
+        return
+    expected = _STREAMK_FAMILY_SEMANTICS[workAssignment]
+    streamKWords = set().union(*_STREAMK_FAMILY_SEMANTICS.values())
+    for arg in args:
+        semantic = arg.get("semantic")
+        if semantic in streamKWords and semantic not in expected:
+            raise ValueError(
+                f"Custom kernel StreamK argument '{semantic}' is not a "
+                f"WorkAssignment {workAssignment} argument")
+
+
 def validateCustomPersistentArgs(kernelConfig):
     """Validate the scheduling payload of a versioned persistent descriptor."""
     version = kernelConfig.get("InternalSupportParams", {}).get("PersistentLoopArgsVersion", 0)
@@ -406,6 +535,7 @@ def validateCustomPersistentArgs(kernelConfig):
             raise ValueError(f"Persistent argument layout version {version} requires a custom-kernel argument descriptor")
         return
     args = descriptor.get("args", [])
+    _validateStreamKFamily(kernelConfig, args)
     persistentGridArgIndices = [i for i, arg in enumerate(args) if arg.get("semantic") == "PersistentGrid"]
     if version == 0:
         if persistentGridArgIndices:
@@ -414,7 +544,9 @@ def validateCustomPersistentArgs(kernelConfig):
     if version == 2:
         expected = ["ItersPerTile", "MagicNumberItersPerTile", "MagicShiftItersPerTile",
                     "SKItersPerWG", "SKGrid", "SKTilesAndSplit"]
-        forbidden = {"PersistentGrid", "TotalIters", "AddressSynchronizer", "Synchronizer", "GSUSync"}
+        forbidden = ({"PersistentGrid", "TotalIters", "AddressSynchronizer", "Synchronizer", "GSUSync"}
+                     | _STREAMK_FAMILY_SEMANTICS["DynamicWorkQueue"]
+                     | _STREAMK_FAMILY_SEMANTICS["Hybrid"])
         scheduling = [(i, arg) for i, arg in enumerate(args)
                       if arg.get("semantic") in set(expected) | forbidden]
         if ([arg.get("semantic") for _, arg in scheduling] != expected
@@ -433,9 +565,11 @@ def validateCustomPersistentArgs(kernelConfig):
         if descriptor.get("workspaceType", "None") not in ("None", "StreamKWithReduction"):
             raise ValueError("StreamK version-2 requires tree partial workspace")
         return
-    legacy = {"MagicNumberItersPerTile", "MagicShiftItersPerTile", "TotalIters",
-              "SKItersPerWG", "SKGrid", "SKTilesAndSplit", "AddressWorkspace", "AddressFlags",
-              "AddressSynchronizer", "Synchronizer", "GSUSync"}
+    legacy = ({"MagicNumberItersPerTile", "MagicShiftItersPerTile", "TotalIters",
+               "SKItersPerWG", "SKGrid", "SKTilesAndSplit", "AddressWorkspace", "AddressFlags",
+               "AddressSynchronizer", "Synchronizer", "GSUSync"}
+              | _STREAMK_FAMILY_SEMANTICS["DynamicWorkQueue"]
+              | _STREAMK_FAMILY_SEMANTICS["Hybrid"])
     scheduling = [(i, arg) for i, arg in enumerate(args)
                   if arg.get("semantic") in legacy | {"ItersPerTile", "PersistentGrid"}]
     if (len(scheduling) != 2
@@ -462,7 +596,88 @@ def _hasRocRollerWgmArgs(args):
     return any(arg.get("semantic") in roles for arg in args)
 
 
-def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig):
+# gfx950 occupancy model. Four SIMDs per CU, a 512-entry unified VGPR+AGPR
+# file per SIMD allocated in blocks of eight, at most eight waves resident
+# per SIMD, and 160 KiB of LDS per CU. maxBlocksPerMultiProcessor is 32,
+# equal to 8 waves/SIMD x 4 SIMDs for a single-wave workgroup, so it does
+# not add a separate clamp. gfx942 has 64 KiB of LDS per CU; this table is
+# gfx950-only.
+_AMDGCN_TARGET = re.compile(r'\.amdgcn_target\s+"amdgcn-amd-amdhsa--([A-Za-z0-9]+)')
+
+
+def architecture_from_assembly(text):
+    """ISA named by an ``.amdgcn_target`` directive, or None when it is absent."""
+    if not text:
+        return None
+    match = _AMDGCN_TARGET.search(text)
+    return match.group(1) if match else None
+
+
+def recordedRocRollerOccupancy(kernelMeta, architecture):
+    """Workgroups per CU, or 0 when the architecture is not gfx950.
+
+    The gfx950 model is the only one recorded. Any other architecture,
+    including a missing tag, records 0, which serialization omits.
+    """
+    if architecture != "gfx950":
+        return 0
+    return rocRollerOccupancy(kernelMeta)
+
+
+_CU_SIMDS = 4
+_VGPRS_PER_SIMD = 512
+_VGPR_ALLOC_GRANULE = 8
+_MAX_WAVES_PER_SIMD = 8
+_LDS_BYTES_PER_CU = 160 * 1024
+
+
+def rocRollerOccupancy(kernelMeta):
+    """Workgroups resident per CU, from a kernel's static resource usage.
+
+    This mirrors hipModuleOccupancyMaxActiveBlocksPerMultiprocessor, which is
+    what the rocRoller JIT path queries on the loaded kernel
+    (rocroller/gemm.cpp:633-638) and feeds to origami's Stream-K grid
+    selection. Recording it at capture time is what lets the rocRoller-off
+    path reach the same grid without loading the code object.
+
+    Returns 0 when the metadata does not carry enough to decide, which
+    callers must read as "unknown" rather than as "zero workgroups".
+    """
+    if not isinstance(kernelMeta, dict):
+        return 0
+    waveSize = kernelMeta.get(".wavefront_size", 64)
+    flat = kernelMeta.get(".max_flat_workgroup_size", 0)
+    if not waveSize or not flat:
+        return 0
+
+    wavesPerGroup = -(-int(flat) // int(waveSize))
+    if wavesPerGroup <= 0:
+        return 0
+
+    # .agpr_count is not added. On gfx90a and later LLVM reports .vgpr_count
+    # as NumVGPRsForWavesPerEU, the unified arch-plus-acc allocation.
+    # .agpr_count is a subset of that count. A missing count is unknown,
+    # not zero registers.
+    if ".vgpr_count" not in kernelMeta:
+        return 0
+    vgprs = int(kernelMeta[".vgpr_count"])
+    granule = _VGPR_ALLOC_GRANULE
+    allocated = max(-(-vgprs // granule) * granule, granule)
+    wavesPerSimd = min(_VGPRS_PER_SIMD // allocated, _MAX_WAVES_PER_SIMD)
+    if wavesPerSimd <= 0:
+        return 0
+    byWaves = (wavesPerSimd * _CU_SIMDS) // wavesPerGroup
+
+    lds = int(kernelMeta.get(".group_segment_fixed_size", 0))
+    # More LDS than a CU has means the kernel cannot launch.
+    if lds > _LDS_BYTES_PER_CU:
+        return 0
+    byLds = _LDS_BYTES_PER_CU // lds if lds > 0 else byWaves
+
+    return max(1, min(byWaves, byLds))
+
+
+def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig, architecture=None):
     """Build a CustomKernel dict from the amdgpu_metadata and custom.config sections."""
     if not isinstance(fullYaml, dict):
         raise RuntimeError(f"Custom kernel '{kernelName}' has no parseable .amdgpu_metadata YAML")
@@ -482,6 +697,21 @@ def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig):
         )
 
     metadataArgs = kernelMeta[".args"]
+    from .RocRollerWgm import check_stride_layout
+    strideNames = []
+    for metaArg in metadataArgs:
+        if isinstance(metaArg, dict):
+            if metaArg.get(".name"):
+                strideNames.append(metaArg[".name"])
+            expr = metaArg.get(".expression")
+            if isinstance(expr, dict) and expr.get("name"):
+                strideNames.append(expr["name"])
+    problemType = kernelConfig.get("ProblemType") or {}
+    check_stride_layout(
+        strideNames,
+        kernelName,
+        [("its ProblemType", problemType.get("TransposeA"), problemType.get("TransposeB"))],
+    )
     args = [_metadataArgToCustomArg(a, kernelName) for a in metadataArgs]
     if args and args[-1]["semantic"] == "ScaleBlockSizeA":
         last = metadataArgs[-1]
@@ -500,6 +730,10 @@ def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig):
         headerArgs.sort(key=lambda a: _HEADER_SEMANTIC_ORDER[a["semantic"]])
         args = headerArgs + dataArgs
 
+    from .RocRollerStreamK import is_streamk_metadata as _isRocRollerStreamK
+
+    isRocRollerSK = _isRocRollerStreamK(args)
+
     mi = kernelConfig.get("MatrixInstruction", kernelConfig.get("MIBlock", [0,0,0,0]))
     if len(mi) >= 9 and "MIWaveTile" not in kernelConfig:
         wt = [mi[5], mi[6]]
@@ -516,13 +750,34 @@ def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig):
         if m:
             macrotile = [int(m.group(1)), int(m.group(2)), int(m.group(3))]
 
+    # The tile is load-bearing for Stream-K -- it is the divisor in every
+    # hoisted kernarg and it sizes the partial-tile workspace -- so a zero here
+    # must not survive.
+    if isRocRollerSK and (
+        macrotile[0] <= 0 or macrotile[1] <= 0 or macrotile[2] <= 0
+    ):
+        raise RuntimeError(
+            f"Custom kernel '{kernelName}' is a rocRoller Stream-K kernel but "
+            f"its macrotile resolved to {macrotile}. Stream-K divides by the "
+            f"macrotile to derive every hoisted kernarg, so it cannot be "
+            f"inferred later; declare a CustomKernel block with its macrotile, "
+            f"or MatrixInstruction/MIWaveTile/DepthU, in custom.config."
+        )
+
     threads = [kernelMeta.get(".max_flat_workgroup_size", 256), 1, 1]
 
     hasNumWGArg = any(a.get("semantic") == "NumWorkGroups" for a in args)
 
     # DataParallel assigns whole tiles to persistent workgroups. Ordinary GEMM
     # uses strategy None and reaches the tile-grid branches below.
-    if isPersistentDataParallel(kernelConfig) or isp.get("PersistentLoopArgsVersion", 0) in (1, 2):
+    if isRocRollerSK:
+        # rocRoller decomposes the work itself from the hoisted kernargs and
+        # reads only workgroup X, so the launch is a flat grid of exactly the
+        # numWGs the kernargs were computed for. It must not go through
+        # StreamKNoBatch, whose grid comes from Tensile's own Stream-K
+        # decomposition -- a different partitioning from rocRoller's.
+        grid = ["RocRollerStreamK", "One", "One"]
+    elif isPersistentDataParallel(kernelConfig) or isp.get("PersistentLoopArgsVersion", 0) in (1, 2):
         grid = ["PersistentGrid", "One", "One"]
     elif isPersistent(kernelConfig):
         # sk.grid already counts every batch's tiles, so the launch must not
@@ -544,22 +799,63 @@ def _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig):
         # take their GSU slices along gridDim.y.
         grid = ["TilesX", "TilesYGSU", "Batch"]
 
-    # Workspace is left unset here and derived in
-    # Solution._assignCustomKernelParameters, which sees the logic file's
-    # ProblemType rather than the advisory copy in custom.config.
+    # A rocRoller Stream-K kernel stores partial tiles unconditionally, and
+    # the auto-derivation only fires for a PartialsBuffer GlobalSplitU
+    # algorithm, which a handwritten custom kernel does not have.
+    workspaceType = "None"
+    workspaceSizePerElemC = 0
+    if isRocRollerSK:
+        workspaceType = "RocRollerStreamK"
+        # rocRoller accumulates in F32 and sizes the partial tile from that.
+        # The hipBLASLt rocRoller path rejects any other accumulator, so a
+        # logic-file compute type of half or double must not change the width.
+        workspaceSizePerElemC = 4
+
     return {
         "name": kernelName,
         "args": args,
         "macrotile": macrotile,
         "threads": threads,
         "grid": grid,
-        "workspaceType": "None",
-        "workspaceSizePerElemC": 0,
+        # Only the rocRoller Stream-K grid reads it; other kernels keep 0 so
+        # their library entries are unchanged.
+        "occupancy": recordedRocRollerOccupancy(kernelMeta, architecture) if isRocRollerSK else 0,
+        "workspaceType": workspaceType,
+        "workspaceSizePerElemC": workspaceSizePerElemC,
         "workspaceSizePerElemBias": 0,
     }
 
+def markRocRollerDataParallelUniform(kernelName, customKernel):
+    """A data-parallel rocRoller kernel keeps each output tile's K loop whole."""
+    if not isinstance(customKernel, dict) or not str(kernelName).startswith("RR_GEMM_"):
+        return
+    grid = customKernel.get("grid") or []
+    if "RocRollerStreamK" in grid:
+        return
+    for arg in customKernel.get("args") or []:
+        if str(arg.get("semantic", "")).startswith("RR_SK"):
+            return
+    customKernel["uniformSummationOrder"] = True
+
+
+def _transpose_pair(problemType):
+    if problemType is None:
+        return None, None
+    if isinstance(problemType, dict):
+        return problemType.get("TransposeA"), problemType.get("TransposeB")
+    try:
+        return problemType["TransposeA"], problemType["TransposeB"]
+    except (KeyError, TypeError):
+        return None, None
+
+
 def getCustomKernelConfig(
-    kernelName: str, internalSupportParams: dict, directory: str = None
+    kernelName: str,
+    internalSupportParams: dict,
+    directory: str = None,
+    kernelConfig: dict = None,
+    *,
+    problemType=None,
 ) -> dict:
     """
     Retrieves and validates the configuration for a custom kernel.
@@ -569,6 +865,8 @@ def getCustomKernelConfig(
         internalSupportParams: A dictionary of internal support parameters to be merged with the kernel configuration.
         directory: Optional directory where custom kernel files are located.
             Defaults to bundled package resources.
+        kernelConfig: The custom.config already read with readCustomKernelConfig; it is modified in place.
+            Read from the kernel when None.
 
     Returns:
         dict: The validated configuration dictionary for the custom kernel.
@@ -576,7 +874,8 @@ def getCustomKernelConfig(
     Raises:
         RuntimeError: If the custom kernel configuration is missing required fields or if there is an error reading the configuration.
     """
-    kernelConfig = readCustomKernelConfig(kernelName, directory)
+    if kernelConfig is None:
+        kernelConfig = readCustomKernelConfig(kernelName, directory)
     if "InternalSupportParams" not in kernelConfig:
         raise RuntimeError(f"Custom kernel {kernelName} config must have 'InternalSupportParams'")
 
@@ -585,14 +884,19 @@ def getCustomKernelConfig(
 
     # A handwritten kernel skips the derivation that resolves "Auto", and the
     # runtime picks which scale modes it serves from this field.
-    problemType = kernelConfig.get("ProblemType", {})
-    if (problemType.get("MXBlockA", 0) or problemType.get("MXBlockB", 0)) and kernelConfig.get(
+    configProblemType = kernelConfig.get("ProblemType", {})
+    if (configProblemType.get("MXBlockA", 0) or configProblemType.get("MXBlockB", 0)) and kernelConfig.get(
             "MXScaleFormat") not in ("NoSwizzle", "HostPreSwizzle", "InMemorySwizzle",
                                      "HostPreSwizzle128x4"):
         raise RuntimeError(
             f"Custom kernel {kernelName} has MX scales, so its config must set 'MXScaleFormat' to "
             "the scale layout it reads: NoSwizzle, HostPreSwizzle, InMemorySwizzle or "
             "HostPreSwizzle128x4")
+
+    if _declaresUnrollOutsideRocRoller(kernelConfig):
+        raise RuntimeError(
+            f"Custom kernel {kernelName} declares CustomKernel.unroll, which only a rocRoller "
+            "kernel (Source.Origin: rocroller) may declare")
 
     kernelIsp = kernelConfig["InternalSupportParams"]
     # Missing metadata describes a prebuilt legacy payload, even when the
@@ -638,14 +942,40 @@ def getCustomKernelConfig(
         # Only a kernel without an explicit CustomKernel block needs
         # amdhsa.kernels; the rocRoller kernels embed about 1 MB of it, so it is
         # parsed here and not for every kernel.
+        contents = getCustomKernelContents(kernelName, directory)
         fullYaml = _readEmbeddedYaml(kernelName, directory)
-        kernelConfig["CustomKernel"] = _buildCustomKernelFromMetadata(kernelName, fullYaml, kernelConfig)
+        kernelConfig["CustomKernel"] = _buildCustomKernelFromMetadata(
+            kernelName,
+            fullYaml,
+            kernelConfig,
+            architecture=architecture_from_assembly(contents),
+        )
 
     kernelConfig["CustomKernel"]["name"] = kernelName
     kernelConfig["CustomKernel"].setdefault("workspaceType", "None")
     kernelConfig["CustomKernel"].setdefault("workspaceSizePerElemC", 0)
     kernelConfig["CustomKernel"].setdefault("workspaceSizePerElemBias", 0)
+    # 0 means "not recorded". An explicitly written CustomKernel block keeps
+    # whatever it declares; only rocRoller Stream-K reads this.
+    kernelConfig["CustomKernel"].setdefault("occupancy", 0)
     kernelConfig["CustomKernelName"] = kernelName
+
+    from .RocRollerWgm import check_stride_layout, stride_names_in_text
+    if kernelName.startswith("RR_GEMM_"):
+        configProblem = kernelConfig.get("ProblemType") or {}
+        constraints = [
+            ("its ProblemType", configProblem.get("TransposeA"), configProblem.get("TransposeB")),
+        ]
+        logic_a, logic_b = _transpose_pair(problemType)
+        if logic_a is not None or logic_b is not None:
+            constraints.append(("the logic file", logic_a, logic_b))
+        check_stride_layout(
+            stride_names_in_text(getCustomKernelContents(kernelName, directory)),
+            kernelName,
+            constraints,
+        )
+
+    markRocRollerDataParallelUniform(kernelName, kernelConfig.get("CustomKernel"))
 
     validateCustomPersistentArgs(kernelConfig)
 
@@ -681,6 +1011,40 @@ def _missingMetadataMessage(kind, name, filepath, missing):
         f"{hint}"
     )
 
+def _isPositiveInt(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+def _declaresUnrollOutsideRocRoller(config):
+    """CustomKernel.unroll is how hipBLASLt's rocRoller-off selector tells a
+    rocRoller kernel it may serve from any other custom kernel, so no other
+    origin may declare it."""
+    custom_kernel = config.get("CustomKernel")
+    if not isinstance(custom_kernel, dict) or "unroll" not in custom_kernel:
+        return False
+    source = config.get("Source")
+    return not isinstance(source, dict) or source.get("Origin") != "rocroller"
+
+def _rocRollerFieldsMissing(config, custom_kernel):
+    """The fields hipBLASLt's rocRoller-off selector reads off a rocRoller MX
+    kernel. It matches a kernel to rocRoller's pick on CustomKernel.unroll, and
+    a Stream-K kernel's grid needs CustomKernel.occupancy."""
+    source = config.get("Source")
+    problem_type = config.get("ProblemType")
+    if not isinstance(source, dict) or source.get("Origin") != "rocroller":
+        return []
+    if not isinstance(problem_type, dict) or not (
+        problem_type.get("MXBlockA") or problem_type.get("MXBlockB")
+    ):
+        return []
+    missing = []
+    if not _isPositiveInt(custom_kernel.get("unroll")):
+        missing.append("CustomKernel.unroll (a positive integer)")
+    if custom_kernel.get("workspaceType") == "RocRollerStreamK" and not _isPositiveInt(
+        custom_kernel.get("occupancy")
+    ):
+        missing.append("CustomKernel.occupancy (a positive integer)")
+    return missing
+
 def validateCustomKernelMetadata(name, directory=None):
     """Validates that a kernel has an embedded custom.config with required fields.
 
@@ -693,7 +1057,9 @@ def validateCustomKernelMetadata(name, directory=None):
     External kernels (Source.Origin present) carry their full TensileLite-side
     interface and provenance in custom.config: Source, Features, Version,
     InternalSupportParams.KernArgsVersion, ProblemType, MatrixInstruction, and
-    a CustomKernel block with args/macrotile/threads/grid.
+    a CustomKernel block with args/macrotile/threads/grid. A rocRoller MX
+    kernel also declares CustomKernel.unroll, and a rocRoller Stream-K kernel
+    CustomKernel.occupancy. No other kernel may declare CustomKernel.unroll.
 
     Whether failures are reported as errors or warnings is the caller's
     decision (see ValidateMetadata.validate_all and
@@ -744,6 +1110,9 @@ def validateCustomKernelMetadata(name, directory=None):
             missing.extend(f"CustomKernel.{field}" for field in ck_missing)
             if not isinstance(custom_kernel.get("uniformSummationOrder", False), bool):
                 missing.append("CustomKernel.uniformSummationOrder (true or false)")
+            missing.extend(_rocRollerFieldsMissing(config, custom_kernel))
+            if _declaresUnrollOutsideRocRoller(config):
+                missing.append("CustomKernel.unroll (rocRoller kernels only; remove it)")
 
     if missing:
         kind = "External" if is_external else "TensileLite"

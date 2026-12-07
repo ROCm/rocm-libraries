@@ -24,9 +24,11 @@ import itertools
 import json
 import math
 import random
+import re
 from pathlib import Path
 
 import pytest
+from rocke.tests.bool_flags import bool_flag_refusal
 from tests.sdpa.bwd_cases import backward_cases, select_bwd
 from tests.sdpa.bwd_kernel_cases import (
     SUPPLEMENTARY_CASES,
@@ -1171,7 +1173,10 @@ def test_worklist_refusals():
         with pytest.raises(ValueError, match="lb_order|mirror"):
             attn_bwd_plan(_thd_req(), "gfx942", policy=_wl_policy(lb_order=order))
     bad = dataclasses.replace(FULL, tuning=lambda *a: {"use_worklist": "yes"})
-    with pytest.raises(ValueError, match="bool"):
+    message = bool_flag_refusal(
+        "use_worklist", "yes", what="attention backward runtime knobs"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         attn_bwd_plan(_thd_req(), "gfx942", policy=bad)
     # B * ceil(S_kv / kN0) items past i32 word indexing (kN0 = 16 on gfx1151;
     # rows by storage token keep the workspace rows in range)
@@ -1793,7 +1798,6 @@ def test_request_normalized_is_plain_json_and_order_independent():
 def test_request_hash_is_stable_across_processes():
     import os
     import subprocess
-    import sys
 
     from rocke.dispatch.core import stable_json_hash
 
@@ -1804,9 +1808,17 @@ def test_request_hash_is_stable_across_processes():
         "    strides={'v': (1, 2, 3, 1), 'q': (4, 5, 6, 1)}, scale=0.25)\n"
         "print(stable_json_hash(r.normalized()))\n"
     )
-    env = dict(os.environ, PYTHONHASHSEED="12345")
+    from rocke.tests.subprocess_launcher import (
+        rocke_python_command,
+        rocke_subprocess_env,
+    )
+
+    env = rocke_subprocess_env(
+        dict(os.environ, PYTHONHASHSEED="12345"),
+        python_paths=(Path(__file__).resolve().parents[1],),
+    )
     out = subprocess.run(
-        [sys.executable, "-c", code],
+        rocke_python_command("-c", code),
         capture_output=True,
         text=True,
         env=env,
@@ -2066,17 +2078,25 @@ def test_untakeable_tuned_knobs_are_declined_not_raised():
 )
 @pytest.mark.parametrize("bad", [1, 0, "yes", None])
 def test_request_flags_must_be_bools(field_name, bad):
-    with pytest.raises(TypeError, match=f"{field_name} must be a bool"):
+    message = bool_flag_refusal(field_name, bad, what="AttnBwdRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(**{field_name: bad})
 
 
 def test_request_extents_must_be_ints():
     import numpy as np
 
-    for name, bad in (("s_q", 128.0), ("b", True), ("h_k", "8"), ("num_cus", 1.5)):
-        with pytest.raises(TypeError, match=f"{name} must be"):
+    for name, bad, expected in (
+        ("s_q", 128.0, "an int"),
+        ("b", True, "an int"),
+        ("h_k", "8", "an int"),
+        ("num_cus", 1.5, "None or an int"),
+    ):
+        message = f"AttnBwdRequest failed - {name}={bad!r}, expected {expected}"
+        with pytest.raises(ValueError, match=re.escape(message)):
             _req(**{name: bad})
-    with pytest.raises(TypeError, match="block_table_injective must be a bool"):
+    message = bool_flag_refusal("block_table_injective", 1, what="AttnBwdRequest")
+    with pytest.raises(ValueError, match=re.escape(message)):
         _req(block_table_injective=1)
     # numpy integers are integers; None stays legal for the optional hints
     assert attn_bwd_support(_req(s_q=np.int64(128), num_cus=None), "gfx942").ok

@@ -27,6 +27,10 @@ jobs:
       tensilelite-coverage: ${{ steps.configure.outputs.tensilelite_coverage }}
       logic-corpus: ${{ steps.configure.outputs.hipblaslt_logic_corpus }}
       hipblaslt-rocjitsu-scripts: ${{ steps.configure.outputs.hipblaslt_rocjitsu_scripts }}
+      diff-base: ${{ steps.configure.outputs.diff_base }}
+      hipblaslt-jit: ${{ steps.configure.outputs.hipblaslt_jit }}
+      hipblaslt-python: ${{ steps.configure.outputs.hipblaslt_python }}
+      hipblaslt-python-all-lanes: ${{ steps.configure.outputs.hipblaslt_python_all_lanes }}
       docker-image: ${{ steps.env.outputs.docker-image }}
       linux-runner: ${{ steps.env.outputs.linux-runner }}
       windows-runner: ${{ steps.env.outputs.windows-runner }}
@@ -39,13 +43,20 @@ jobs:
             .github/scripts/ci_utils.py
             .github/scripts/component_ci.py
             .github/scripts/tests/test_component_ci_paths.py
+            .github/workflows
+          # A pull request's base tip is HEAD^. A push's previous tip can be
+          # older, so component_ci.py fetches it.
           fetch-depth: 2
-      - name: Check literal component CI paths
+      - name: Test component CI path selection
         run: python .github/scripts/tests/test_component_ci_paths.py
       - uses: ./.github/actions/ci-env
         id: env
       - name: Detect changed components
         id: configure
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+          PUSH_DELETED: ${{ github.event.deleted }}
         run: python .github/scripts/component_ci.py
 
   stinkytofu:
@@ -98,6 +109,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.logic-corpus == 'true'
     uses: ./.github/workflows/component-ci-logic-corpus.yml
+    with:
+      diff_base: ${{ needs.changes.outputs.diff-base }}
 
   hipblaslt-rocjitsu-scripts:
     name: "hipBLASLt rocjitsu scripts"
@@ -105,10 +118,33 @@ jobs:
     if: needs.changes.outputs.hipblaslt-rocjitsu-scripts == 'true'
     uses: ./.github/workflows/component-ci-hipblaslt-rocjitsu-scripts.yml
 
+  hipblaslt-jit:
+    name: "hipBLASLt JIT"
+    needs: changes
+    if: needs.changes.outputs.hipblaslt-jit == 'true'
+    uses: ./.github/workflows/component-ci-hipblaslt-jit.yml
+
+  hipblaslt-python:
+    name: "hipBLASLt Python bindings"
+    needs: changes
+    if: needs.changes.outputs.hipblaslt-python == 'true'
+    permissions:
+      contents: read
+      # The lane plan reads the PR's labels (ci:run-gfx950) when it runs.
+      pull-requests: read
+    uses: ./.github/workflows/component-ci-hipblaslt-python.yml
+    with:
+      docker_image: ${{ needs.changes.outputs.docker-image }}
+      windows_runner: ${{ needs.changes.outputs.windows-runner }}
+      all_lanes: ${{ needs.changes.outputs.hipblaslt-python-all-lanes }}
+
   component-ci-summary:
     name: "Component CI Summary"
     if: always()
+    # changes is listed so that a Configure CI failure fails the summary instead
+    # of leaving only skipped components, and so needs.changes resolves below.
     needs:
+      - changes
       - stinkytofu
       - rocisa
       - geko
@@ -116,6 +152,9 @@ jobs:
       - tensilelite-coverage
       - logic-corpus
       - hipblaslt-rocjitsu-scripts
+      - hipblaslt-jit
+      # hipblaslt-python joins once its Linux lanes have 20 green runs; until then they're
+      # informational, and a failure shows on the lane, not the summary.
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout TheRock repository
