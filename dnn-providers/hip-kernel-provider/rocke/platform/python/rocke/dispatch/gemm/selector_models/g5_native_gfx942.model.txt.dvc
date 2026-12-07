@@ -1,0 +1,5 @@
+outs:
+- md5: b0abb3f58c9652adb868c9e097caaaa8
+  size: 1516374
+  hash: md5
+  path: g5_native_gfx942.model.txt

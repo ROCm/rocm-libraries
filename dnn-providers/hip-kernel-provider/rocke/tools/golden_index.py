@@ -297,6 +297,26 @@ GOLDENS: tuple[Golden, ...] = (
         "mla_prefill_gfx942_ir_sha256.json",
         "test_mla_prefill_gfx942_golden.py",
     ),
+    # Read by the platform test and by the C++ test rocke_gemm_dispatch_parity.
+    Golden(
+        name="gemm_dispatch_parity_vectors",
+        files=("platform/tests/golden/gemm_dispatch_parity_vectors.json",),
+        checked_by=(
+            "platform/tests/dispatch/dispatch_tests/gemm/test_gemm_dispatch_cpp_parity.py",
+            "platform/tests/instances/test_gemm_dispatch_parity.cpp",
+        ),
+        record=(
+            RecordStep(
+                cwd="platform",
+                argv=(
+                    "tests/dispatch/dispatch_tests/gemm/test_gemm_dispatch_cpp_parity.py",
+                    "--regenerate",
+                ),
+                pythonpath=("python",),
+            ),
+        ),
+        fingerprint=DOCUMENT,
+    ),
     # Read by the library test and by the C++ test rocke_attention_dense_spec.
     Golden(
         name="attention_dense_spec_vectors",

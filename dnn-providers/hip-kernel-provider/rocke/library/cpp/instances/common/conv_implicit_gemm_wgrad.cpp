@@ -35,6 +35,7 @@
 #include <cstdio> /* snprintf */
 #include <cstring> /* strcmp, memset, memcpy */
 
+#include "rocke/arch_num_cus.h" /* rocke_arch_num_cus: Python num_cus */
 #include "rocke/error_boundary.hpp"
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_* */
 #include "rocke/helper_rocke.helpers.spec.h"
@@ -167,34 +168,6 @@ bool rocke_wgrad_conv_spec_is_deterministic(const rocke_implicit_gemm_conv_wgrad
     return s->split_k <= 1;
 }
 
-/* Per-arch CU counts. Mirrors the static table rocke.helpers.split_k
- * ARCH_NUM_CUS / DEFAULT_NUM_CUS that Python wgrad_streamk_default_pool
- * reads; test_conv_wgrad_streamk.py checks the two agree key by key. The
- * other gfx11 processors are left out on purpose, as in Python: the repo has
- * no CU count for them, so they take the default. */
-static int wgrad_arch_num_cus(const char* arch)
-{
-    static const struct
-    {
-        const char* gfx;
-        int num_cus;
-    } table[] = {
-        {"gfx942", 304}, /* the 304-CU part: 8 XCDs * 38 CUs */
-        {"gfx950", 256}, /* 8 XCDs * 32 CUs */
-        {"gfx1151", 64}, /* RDNA gfx1151 (WMMA) */
-        {"gfx1201", 64}, /* RDNA4 */
-        {"gfx1200", 32}, /* RDNA4 */
-        {"gfx12-generic", 64}, /* one binary for gfx1200/gfx1201: the larger part */
-        {"gfx1100", 96}, /* RDNA3 */
-        {"gfx11-generic", 96}, /* one binary for gfx1100-gfx1153: the largest part */
-    };
-    if(arch != NULL)
-        for(const auto& e : table)
-            if(strcmp(arch, e.gfx) == 0)
-                return e.num_cus;
-    return 256; /* DEFAULT_NUM_CUS */
-}
-
 /* Python _STREAMK_CTAS_PER_CU: CTAs per CU in the default pool of the
  * reductions that never wait (atomic, workspace). */
 #define ROCKE_WGRAD_STREAMK_CTAS_PER_CU 4
@@ -202,7 +175,7 @@ static int wgrad_arch_num_cus(const char* arch)
 /* Python wgrad_streamk_default_pool. */
 int rocke_wgrad_conv_streamk_default_pool(const char* reduction, const char* arch)
 {
-    const int num_cus = wgrad_arch_num_cus(arch ? arch : "gfx950");
+    const int num_cus = rocke_arch_num_cus(arch ? arch : "gfx950");
     const char* red = reduction ? reduction : "linear";
     if(strcmp(red, "linear") == 0 || strcmp(red, "tree") == 0)
         return num_cus;

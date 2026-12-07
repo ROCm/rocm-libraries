@@ -55,7 +55,7 @@ GFX950_TARGET_CTAS = NUM_XCDS_GFX950 * GFX950_CU_PER_XCD  # 256
 # gfx1153, gfx1154) are left out on purpose: the repo's arch data has no CU
 # count for them, so they take DEFAULT_NUM_CUS until a count is sourced.
 # base_arch_from_target_id keeps their own names (it does not map them to
-# gfx11-generic). The C++ mirror is wgrad_arch_num_cus.
+# gfx11-generic). The C++ mirror is rocke_arch_num_cus (cpp/helpers/arch_num_cus.cpp).
 ARCH_NUM_CUS: Mapping[str, int] = MappingProxyType(
     {
         "gfx942": 304,  # the 304-CU part: 8 XCDs * 38 CUs

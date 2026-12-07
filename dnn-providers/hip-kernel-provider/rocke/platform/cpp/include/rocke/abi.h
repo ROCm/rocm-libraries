@@ -160,8 +160,15 @@ extern "C" {
  *     own entries in rocke/instance_fused_moe_e2e.h
  *     (rocke_build_fused_moe_forward, rocke_fused_moe_forward_free and
  *     rocke_fused_moe_forward_lower_to_llvm) stay. rocke_topk_softmax_spec_t lost
- *     cross_wave_argmax, which no lowering read, so its size changes. */
-#define ROCKE_ABI_VERSION 23
+ *     cross_wave_argmax, which no lowering read, so its size changes.
+ * 24: rocke_gemm_trait_spec_t and rocke_gemm_universal_spec_t gained fields
+ *     (the trait levers of the hipTensor GEMM bodies, the MN-operand knobs,
+ *     the prologue / GETT hook pointers, the hb_sched slot-schedule levers,
+ *     the MFMA issue order, rve_pad, dtl_tight_ragged_only, the
+ *     register-staged prefetch body levers (vgpr_prefetch and its vp_*
+ *     main-loop levers), split_k_aligned, split_k_serial and lds_swizzle_l),
+ *     which changes their sizeof and layout. */
+#define ROCKE_ABI_VERSION 24
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

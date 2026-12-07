@@ -84,6 +84,58 @@ flowchart LR
 
 Provider flags (`ROCKE_C_JIT`, `ROCKE_KERNEL_LIB_PATH`, `HIPDNN_PLUGIN_PATH`, `ROCKE_ALLOW_ENGINE_MISMATCH`) are in [`../reference/env_flags.md`](../reference/env_flags.md); build details in `BUILD.md`.
 
+## Python-only universal-GEMM levers
+
+Some universal-GEMM `TraitSpec` levers are implemented by the Python builder only
+(`rocke/core/backend.py` `_PYTHON_ONLY_GEMM_LEVERS`): the SIA-style slot schedule
+(`sia_*`), the DTL issue-economy and instruction-economy levers `dtl_rsrc_word3`,
+`dtl_base_fold` and `dtl_clamp_k`, the K start staggers (`stagger_u*`, `k_stagger*`,
+`k_stagger_rc`), the hand-ordered loop (`asm_loop*`, `fr0_loop_order`), the
+wave-specialized ping-pong (`pingpong`, `pp_*`), `ilv_early_free` / `ilv_ef_spread` /
+`ilv_split_wait`, `sk_xcd_local` and the levers of the VGPR-staged MN-contiguous operand
+loader (`mn_vec`, `vp_mn_*`). The ring, AGPR / interleave, persistent / stream-K and
+early-release levers, the row-interleave LDS layout (`lds_row_interleave`, `rilv_pad`),
+its slot schedule (`hb_*`: `hb_sched` and its slot, skew and delay levers), its vector
+epilogue (`rilv_vec_epilogue`, `rve_store_nt`, `rve_pad`), the main-loop unroll and DTL
+address levers (`kloop_unroll`, `dtl_addr_spread`, `das_anchor`, `das_late`), the MFMA
+issue orders (`mfma_serpentine`, `mfma_order`), the DTL origin and bounds levers
+(`dtl_soff0`, `wide_addr`, `dtl_tight_ragged_only`) and the MN-contiguous operands of the
+DTL ring (layouts `RRR` / `CRR` / `CCR`, `mn_pad`, `mn_chunk`, `mn_ld_any`;
+`cpp/instances/common/gemm_mn_operand.cpp`) are mirrored in the C++ builder (the
+`gemm_hb` parity family covers the slot-schedule bodies).
+
+- A kernel built with a Python-only lever is ordinary IR: it lowers through either
+  engine via the IR seam (`cpp` / `both` backends, and the provider's Fast,
+  JIT-from-`.ll` and IR-artifact modes), and the byte-identity gate covers that IR.
+- The C++ *builder* (the C-JIT mode and the per-family `rocke_engine` builders) cannot
+  build it: the spec converters (`universal_gemm_spec_to_dict` and the GEMM-wrapper
+  converters) raise `NotImplementedError` instead of silently building another kernel.
+- A gfx950 GEMM dispatcher body (`dispatch/gemm/common.py`) that combines a mirrored
+  layout with a Python-only lever is not available to a Python-free C-JIT deployment;
+  serve it as prebuilt HSACO or shipped IR. The emulated-f32 bodies of `dispatch/gemm/cf32.py`
+  (`cf32_body`) are mirrored as a table (`cpp/instances/common/gemm_cf32.cpp`).
+
+## Python-only side channels and families
+
+Some fused kernels are built by attaching a Python object to a spec (a side channel,
+not a `TraitSpec` field) or by a Python-only family. Without the attachment the
+universal-GEMM / attention emission is byte-identical. The C++ engine mirrors
+`spec._prologue` (`rocke_gemm_universal_spec_t._prologue`,
+`cpp/instances/common/gemm_prologue.cpp`; the `gemm_cf32` and `gemm_prologue_unary`
+parity families) except its `stage="vgpr"` and `epi`, which the converters refuse, and
+the `spec._gett` hook interface (`rocke_gemm_gett_hooks`, `rocke/instance_gemm_gett_hooks.h`;
+the Python builder calls the same methods on whatever object is attached). It has no
+mirror for the others, so the C++ builder and the C-JIT
+mode cannot build those kernels; their IR lowers through either engine like any other (see
+above).
+
+| Side channel / family | Attached by | What it changes |
+|---|---|---|
+| `spec._prologue` | `instances/common/gemm_prologue.py` `attach_prologue` | operand prologue between the LDS read and the MFMA: f32 operands through the 16-bit DTL ring (`cvt`, and the bf16 `x3` / `x6` / `x4` / `x9` split recipes), unary opA / opB, the interleaved complex-f32 B embedding (`cplx_b`, 4M in one kernel), f32 output |
+| `spec._batch2` | set on a batched universal-GEMM spec | a second batch mode (`stride_a2/b2/c2`, `L2`; grid z = the two modes) |
+| `spec._mono` | none yet (the hook only; byte-identical when unset) | the row-interleave vector epilogue replaced by a rich epilogue (bias / activation / multi-D / fp8 output / fused reductions); or, for the persistent contraction monokernel, operand-pack producer tasks before the persistent tile loop (`pre_tasks`), a dependency wait before each tile (`wait_tile`), a permuted alpha / beta epilogue and a row-max reduction (`post_tile`); producer tasks that write A / B drop their readonly / noalias (`writes_operands`) |
+| `spec._gett` | none yet (the hook only; byte-identical when unset) | native GETT: per-mode strided operand loads, K-outer LDS stages, `ds_read_b64_tr_b16` fragments, permuted alpha / beta epilogue; on the GEMM dispatcher's MN-layout (CRR) bodies only the operand addressing and the epilogue (16-byte `v_permlane32_swap` stores), on its RCR bodies only the epilogue (the vector epilogue's hook) |
+
 ## Rule of thumb
 
 - **Authoring / iterating** → Python front end, `backend=python` is easiest to debug; `both` to check the C++ engine agrees.

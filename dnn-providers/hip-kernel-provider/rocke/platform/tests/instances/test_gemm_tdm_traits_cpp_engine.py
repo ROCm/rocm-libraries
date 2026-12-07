@@ -83,6 +83,7 @@ class TestGemmTdmTraitsSpecDict(unittest.TestCase):
         import dataclasses
 
         from rocke.core.backend import (
+            _PYTHON_ONLY_GEMM_LEVER_NAMES,
             _gemm_subspec_to_dict,
             universal_gemm_spec_to_dict,
         )
@@ -102,6 +103,9 @@ class TestGemmTdmTraitsSpecDict(unittest.TestCase):
         ):
             d = to_dict(spec)
             for f in dataclasses.fields(TraitSpec):
+                # the Python-engine-only levers are refused when set, never sent
+                if f.name in _PYTHON_ONLY_GEMM_LEVER_NAMES:
+                    continue
                 with self.subTest(label, field=f.name):
                     self.assertIn(f.name, d)
                     self.assertEqual(d[f.name], getattr(spec.trait, f.name))

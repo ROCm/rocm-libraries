@@ -28,7 +28,9 @@ def _warp_tile_32x32(arch: str) -> tuple[int, int, int]:
 
 class TestGemmSupportPredicates(unittest.TestCase):
     def _cdna_query(self, arch: str) -> GemmSupportQuery:
-        result = dispatch_gemm_fp16(GemmRequest(M=128, N=128, K=32, arch=arch))
+        result = dispatch_gemm_fp16(
+            GemmRequest(M=128, N=128, K=32, arch=arch, algorithm="universal_gemm")
+        )
         return support_query_from_universal_spec(result.spec, arch=arch)
 
     def test_valid_query_is_supported(self):
@@ -78,6 +80,15 @@ class TestGemmSupportPredicates(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn("LDS budget", why)
 
+    def test_rejects_unknown_layout(self):
+        for arch in COVERED_ARCHES:
+            with self.subTest(arch=arch):
+                ok, why = gemm_config_supported(
+                    replace(self._cdna_query(arch), layout="RXR")
+                )
+                self.assertFalse(ok)
+                self.assertIn("unsupported GEMM layout", why)
+
     def test_rejects_wmma_pipeline_and_epilogue_restrictions(self):
         rdna = dispatch_gemm_fp16(GemmRequest(M=64, N=32, K=16, arch="gfx1151"))
         q = support_query_from_universal_spec(rdna.spec, arch="gfx1151")
@@ -91,20 +102,31 @@ class TestGemmSupportPredicates(unittest.TestCase):
     def test_request_shape_support_respects_padding_flags(self):
         for arch in COVERED_ARCHES:
             with self.subTest(arch=arch):
-                result = dispatch_gemm_fp16(GemmRequest(M=128, N=128, K=32, arch=arch))
-                ok, why = request_shape_supported(
-                    GemmRequest(M=130, N=128, K=32, arch=arch), result.spec
+                result = dispatch_gemm_fp16(
+                    GemmRequest(
+                        M=128, N=128, K=32, arch=arch, algorithm="universal_gemm"
+                    )
                 )
+                req = GemmRequest(M=130, N=128, K=32, arch=arch)
+                ok, why = request_shape_supported(req, result.spec)
                 self.assertFalse(ok)
                 self.assertIn("M=130", why)
 
+                # pad_m alone is not enough on the global-load body: the ragged
+                # tile's loads of rows >= M read past A; pad_row_clamp or the
+                # guarded loader (kc_row_guard) bounds them
                 padded = replace(
                     result.spec, trait=replace(result.spec.trait, pad_m=True)
                 )
-                ok, why = request_shape_supported(
-                    GemmRequest(M=130, N=128, K=32, arch=arch), padded
-                )
-                self.assertTrue(ok, why)
+                ok, why = request_shape_supported(req, padded)
+                self.assertFalse(ok)
+                self.assertIn("pad_row_clamp", why)
+                for lever in ("pad_row_clamp", "kc_row_guard"):
+                    bounded = replace(
+                        padded, trait=replace(padded.trait, **{lever: True})
+                    )
+                    ok, why = request_shape_supported(req, bounded)
+                    self.assertTrue(ok, f"{lever}: {why}")
 
 
 if __name__ == "__main__":

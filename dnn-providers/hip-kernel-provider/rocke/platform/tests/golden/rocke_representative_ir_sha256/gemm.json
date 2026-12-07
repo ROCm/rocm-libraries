@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "9a3fd1c41c4e3059f07ac4db2bf84cb5c7b0c240d79bae8feefd630c93d05bc5",
+  "fingerprint": "87d868611bc1551e2f9e0c7b95105ea081b97adf087302dd8b8b9a521379bfdb",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -158,10 +158,10 @@
         },
         "gemm/gfx942/f64_t64x64x16/dtl_prefetch_swizzle": {
           "arch": "gfx942",
-          "bytes": 75174,
+          "bytes": 75262,
           "family": "gemm",
-          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref",
-          "sha256": "f8f5cc1edb0bf423dee2354609309357b0348768527200c153194d04c99d27f2",
+          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref_swz",
+          "sha256": "73845431b1e8a121b021116523e9fed14cf5522436ec2b7d25142bd34ff075c6",
           "status": "ok"
         },
         "gemm/gfx942/t128x128x16": {
@@ -396,10 +396,10 @@
         },
         "gemm/gfx942/f64_t64x64x16/dtl_prefetch_swizzle": {
           "arch": "gfx942",
-          "bytes": 75270,
+          "bytes": 75358,
           "family": "gemm",
-          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref",
-          "sha256": "c463b566ac20e1e05fc41f8f55c34390d36ec68d3e2d37fe4cdd27da7be57655",
+          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref_swz",
+          "sha256": "6256eb0bd35275aa627f8c74d0c9308696fd764b727079f2842a0b9ddd12f524",
           "status": "ok"
         },
         "gemm/gfx942/t128x128x16": {
@@ -698,10 +698,10 @@
         },
         "gemm/gfx942/f64_t64x64x16/dtl_prefetch_swizzle": {
           "arch": "gfx942",
-          "bytes": 75334,
+          "bytes": 75422,
           "family": "gemm",
-          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref",
-          "sha256": "fc7b149f1b6f8a987b044f5f7261c5adb79e050d0818a51191ec5781e9dc9ff7",
+          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref_swz",
+          "sha256": "5a70f9c0914cf5348ad7968898a09669f98c294015044f1bcf9f353105a03b2c",
           "status": "ok"
         },
         "gemm/gfx942/t128x128x16": {
@@ -967,10 +967,10 @@
         },
         "gemm/gfx942/f64_t64x64x16/dtl_prefetch_swizzle": {
           "arch": "gfx942",
-          "bytes": 75334,
+          "bytes": 75422,
           "family": "gemm",
-          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref",
-          "sha256": "fc7b149f1b6f8a987b044f5f7261c5adb79e050d0818a51191ec5781e9dc9ff7",
+          "kernel_name": "irhash_gemm_942_f64_dtl_fp64_t64x64x16_w2x2x1_wt16x16x4_compv4_intrawave_default_pad_dtl_pref_swz",
+          "sha256": "5a70f9c0914cf5348ad7968898a09669f98c294015044f1bcf9f353105a03b2c",
           "status": "ok"
         },
         "gemm/gfx942/t128x128x16": {

@@ -42,12 +42,14 @@
 extern "C" {
 #include "rocke/arch_domain.h"
 #include "rocke/arena.h"
+#include "rocke/compile_options.h"
 #include "rocke/instance_batched_gemm.h"
 #include "rocke/instance_block_scale_gemm.h"
 #include "rocke/instance_f64_mma_probe.h"
 #include "rocke/instance_flatmm.h"
 #include "rocke/instance_gemm_multi_abd.h"
 #include "rocke/instance_gemm_multi_d.h"
+#include "rocke/instance_gemm_prologue.h"
 #include "rocke/instance_gemm_universal.h"
 #include "rocke/instance_gfx950_block_scaled_gemm.h"
 #include "rocke/instance_grouped_gemm.h"
@@ -128,6 +130,12 @@ using rocke_bind::serialize_kernel;
 using rocke_bind::take_lowered;
 using rocke_bind::verify_kernel;
 
+/* The reason buffer of the is_valid_spec wrappers. A validator writes its full
+ * refusal text (bounded by the capacity it is given, not by ROCKE_ERR_MSG_CAP);
+ * the differential tests compare it verbatim with the Python reason, and some
+ * reasons (the wide_addr rules) are longer than ROCKE_ERR_MSG_CAP. */
+constexpr size_t k_spec_reason_cap = 1024;
+
 /* --------------------------------------------------------------------------
  * String-lifetime helper.
  *
@@ -141,6 +149,8 @@ struct SpecHolder
     rocke_gemm_universal_spec_t spec;
     /* keeps pointed-to strings alive; a deque, so no element ever moves */
     std::deque<std::string> storage;
+    /* the fused operand prologue spec._prologue points at (stable address) */
+    std::shared_ptr<rocke_gemm_prologue_t> prologue;
 
     const char* keep(const std::string& s)
     {
@@ -267,6 +277,95 @@ void fill_universal_spec(rocke_gemm_universal_spec_t* spec,
         }
         spec->trait.cshuffle_no_alias
             = dict_bool(tr, "cshuffle_no_alias", spec->trait.cshuffle_no_alias);
+        if(tr.contains("ab_double_buffer") && !tr["ab_double_buffer"].is_none())
+        {
+            spec->trait.ab_double_buffer_set = true;
+            spec->trait.ab_double_buffer = tr["ab_double_buffer"].cast<bool>();
+        }
+        spec->trait.interwave_setprio
+            = dict_bool(tr, "interwave_setprio", spec->trait.interwave_setprio);
+        spec->trait.dtl_stages = dict_int(tr, "dtl_stages", spec->trait.dtl_stages);
+        spec->trait.dtl_issue_spread
+            = dict_bool(tr, "dtl_issue_spread", spec->trait.dtl_issue_spread);
+        spec->trait.dtl_frag_prefetch
+            = dict_bool(tr, "dtl_frag_prefetch", spec->trait.dtl_frag_prefetch);
+        spec->trait.dtl_stream_barrier
+            = dict_bool(tr, "dtl_stream_barrier", spec->trait.dtl_stream_barrier);
+        spec->trait.mfma_swap_ab = dict_bool(tr, "mfma_swap_ab", spec->trait.mfma_swap_ab);
+        if(tr.contains("iglp_opt") && !tr["iglp_opt"].is_none())
+        {
+            spec->trait.iglp_opt_set = true;
+            spec->trait.iglp_opt = tr["iglp_opt"].cast<int>();
+        }
+        spec->trait.persistent_ctas = dict_int(tr, "persistent_ctas", spec->trait.persistent_ctas);
+        spec->trait.acc_agpr = dict_bool(tr, "acc_agpr", spec->trait.acc_agpr);
+        spec->trait.mfma_interleave = dict_bool(tr, "mfma_interleave", spec->trait.mfma_interleave);
+        spec->trait.acc_agpr_pin = dict_bool(tr, "acc_agpr_pin", spec->trait.acc_agpr_pin);
+        spec->trait.ilv_dtl_every = dict_int(tr, "ilv_dtl_every", spec->trait.ilv_dtl_every);
+        spec->trait.ilv_barrier_after
+            = dict_int(tr, "ilv_barrier_after", spec->trait.ilv_barrier_after);
+        spec->trait.ilv_merge = dict_bool(tr, "ilv_merge", spec->trait.ilv_merge);
+        spec->trait.lds_swizzle_r = dict_int(tr, "lds_swizzle_r", spec->trait.lds_swizzle_r);
+        spec->trait.dtl_hoist = dict_bool(tr, "dtl_hoist", spec->trait.dtl_hoist);
+        spec->trait.streamk = dict_bool(tr, "streamk", spec->trait.streamk);
+        spec->trait.dtl_tight_rsrc = dict_bool(tr, "dtl_tight_rsrc", spec->trait.dtl_tight_rsrc);
+        spec->trait.pad_fast_tile = dict_bool(tr, "pad_fast_tile", spec->trait.pad_fast_tile);
+        spec->trait.ilv_early_release
+            = dict_int(tr, "ilv_early_release", spec->trait.ilv_early_release);
+        spec->trait.ilv_release_at = dict_int(tr, "ilv_release_at", spec->trait.ilv_release_at);
+        spec->trait.ilv_acquire_at = dict_int(tr, "ilv_acquire_at", spec->trait.ilv_acquire_at);
+        spec->trait.acc_out_vgpr = dict_bool(tr, "acc_out_vgpr", spec->trait.acc_out_vgpr);
+        spec->trait.ilv_read_span = dict_int(tr, "ilv_read_span", spec->trait.ilv_read_span);
+        spec->trait.ilv_dtl_span = dict_int(tr, "ilv_dtl_span", spec->trait.ilv_dtl_span);
+        spec->trait.lds_row_interleave
+            = dict_bool(tr, "lds_row_interleave", spec->trait.lds_row_interleave);
+        spec->trait.rilv_pad = dict_int(tr, "rilv_pad", spec->trait.rilv_pad);
+        spec->trait.rilv_vec_epilogue
+            = dict_bool(tr, "rilv_vec_epilogue", spec->trait.rilv_vec_epilogue);
+        spec->trait.rve_store_nt = dict_bool(tr, "rve_store_nt", spec->trait.rve_store_nt);
+        spec->trait.dtl_soff0 = dict_bool(tr, "dtl_soff0", spec->trait.dtl_soff0);
+        spec->trait.wide_addr = dict_bool(tr, "wide_addr", spec->trait.wide_addr);
+        if(tr.contains("mn_pad"))
+        {
+            spec->trait.mn_pad_set = true;
+            spec->trait.mn_pad = dict_int(tr, "mn_pad", spec->trait.mn_pad);
+        }
+        spec->trait.mn_chunk = dict_int(tr, "mn_chunk", spec->trait.mn_chunk);
+        spec->trait.mn_ld_any = dict_bool(tr, "mn_ld_any", spec->trait.mn_ld_any);
+        spec->trait.hb_sched = dict_bool(tr, "hb_sched", spec->trait.hb_sched);
+        spec->trait.hb_rel_slot = dict_int(tr, "hb_rel_slot", spec->trait.hb_rel_slot);
+        spec->trait.hb_acq_slot = dict_int(tr, "hb_acq_slot", spec->trait.hb_acq_slot);
+        spec->trait.hb_read_every = dict_int(tr, "hb_read_every", spec->trait.hb_read_every);
+        spec->trait.hb_dtl_every = dict_int(tr, "hb_dtl_every", spec->trait.hb_dtl_every);
+        spec->trait.hb_acq_b_slot = dict_int(tr, "hb_acq_b_slot", spec->trait.hb_acq_b_slot);
+        spec->trait.hb_split_rel = dict_bool(tr, "hb_split_rel", spec->trait.hb_split_rel);
+        spec->trait.hb_rel_gap = dict_int(tr, "hb_rel_gap", spec->trait.hb_rel_gap);
+        spec->trait.kloop_unroll = dict_int(tr, "kloop_unroll", spec->trait.kloop_unroll);
+        spec->trait.dtl_addr_spread = dict_bool(tr, "dtl_addr_spread", spec->trait.dtl_addr_spread);
+        spec->trait.hb_dtl_delay = dict_int(tr, "hb_dtl_delay", spec->trait.hb_dtl_delay);
+        spec->trait.hb_skew = dict_int(tr, "hb_skew", spec->trait.hb_skew);
+        spec->trait.hb_skew_dtl = dict_int(tr, "hb_skew_dtl", spec->trait.hb_skew_dtl);
+        spec->trait.hb_tile_lgkm0 = dict_int(tr, "hb_tile_lgkm0", spec->trait.hb_tile_lgkm0);
+        spec->trait.das_anchor = dict_bool(tr, "das_anchor", spec->trait.das_anchor);
+        spec->trait.das_late = dict_bool(tr, "das_late", spec->trait.das_late);
+        spec->trait.mfma_serpentine = dict_bool(tr, "mfma_serpentine", spec->trait.mfma_serpentine);
+        spec->trait.mfma_order = dict_int(tr, "mfma_order", spec->trait.mfma_order);
+        spec->trait.rve_pad = dict_int(tr, "rve_pad", spec->trait.rve_pad);
+        spec->trait.dtl_tight_ragged_only
+            = dict_bool(tr, "dtl_tight_ragged_only", spec->trait.dtl_tight_ragged_only);
+        spec->trait.vgpr_prefetch = dict_int(tr, "vgpr_prefetch", spec->trait.vgpr_prefetch);
+        spec->trait.vgpr_prefetch_depth
+            = dict_int(tr, "vgpr_prefetch_depth", spec->trait.vgpr_prefetch_depth);
+        spec->trait.vp_unroll = dict_int(tr, "vp_unroll", spec->trait.vp_unroll);
+        spec->trait.vp_late_reads = dict_int(tr, "vp_late_reads", spec->trait.vp_late_reads);
+        spec->trait.vp_release_atoms
+            = dict_int(tr, "vp_release_atoms", spec->trait.vp_release_atoms);
+        spec->trait.vp_tail_pack = dict_int(tr, "vp_tail_pack", spec->trait.vp_tail_pack);
+        spec->trait.vp_pair_reads = dict_int(tr, "vp_pair_reads", spec->trait.vp_pair_reads);
+        spec->trait.vp_mfma_first = dict_int(tr, "vp_mfma_first", spec->trait.vp_mfma_first);
+        spec->trait.split_k_serial = dict_int(tr, "split_k_serial", spec->trait.split_k_serial);
+        spec->trait.split_k_aligned = dict_bool(tr, "split_k_aligned", spec->trait.split_k_aligned);
+        spec->trait.lds_swizzle_l = dict_int(tr, "lds_swizzle_l", spec->trait.lds_swizzle_l);
     }
 
     /* ---- data ---- */
@@ -296,6 +395,45 @@ SpecHolder build_spec(const py::dict& root)
     SpecHolder h;
     h.spec = rocke_gemm_universal_spec_default();
     fill_universal_spec(&h.spec, h.storage, root);
+
+    /* ---- fused operand prologue (Python spec._prologue) ---- */
+    if(root.contains("prologue") && py::isinstance<py::dict>(root["prologue"]))
+    {
+        py::dict pd = root["prologue"].cast<py::dict>();
+        h.prologue = std::make_shared<rocke_gemm_prologue_t>(rocke_gemm_prologue_default());
+        rocke_gemm_prologue_t* p = h.prologue.get();
+        std::string s;
+        if(dict_str(pd, "src", s))
+            p->src = h.keep(s);
+        if(dict_str(pd, "recipe", s))
+            p->recipe = h.keep(s);
+        if(dict_str(pd, "unary_a", s))
+            p->unary_a = h.keep(s);
+        if(dict_str(pd, "unary_b", s))
+            p->unary_b = h.keep(s);
+        if(dict_str(pd, "unary_impl", s))
+            p->unary_impl = h.keep(s);
+        if(dict_str(pd, "order", s))
+            p->order = h.keep(s);
+        if(dict_str(pd, "split_at", s))
+            p->split_at = h.keep(s);
+        if(dict_str(pd, "stage", s))
+            p->stage = h.keep(s);
+        if(dict_str(pd, "epi", s))
+            p->epi = h.keep(s);
+        if(dict_str(pd, "split_mode", s))
+            p->split_mode = h.keep(s);
+        p->out_f32 = dict_bool(pd, "out_f32", p->out_f32);
+        p->cap = dict_bool(pd, "cap", p->cap);
+        p->pin_v = dict_bool(pd, "pin_v", p->pin_v);
+        p->fast_exp = dict_bool(pd, "fast_exp", p->fast_exp);
+        p->psub = dict_bool(pd, "psub", p->psub);
+        p->cplx_b = dict_bool(pd, "cplx_b", p->cplx_b);
+        p->conj_a = dict_bool(pd, "conj_a", p->conj_a);
+        p->conj_b = dict_bool(pd, "conj_b", p->conj_b);
+        p->agpr_out = dict_bool(pd, "agpr_out", p->agpr_out);
+        h.spec._prologue = p;
+    }
     rocke_gemm_universal_spec_finalize(&h.spec);
     return h;
 }
@@ -391,7 +529,7 @@ py::tuple gemm_is_valid(const py::dict& spec_dict, const std::string& arch)
 {
     require_arch(arch);
     SpecHolder h = build_spec(spec_dict);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_gemm_universal_is_valid_spec(&h.spec, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -475,7 +613,7 @@ py::tuple batched_gemm_is_valid(const py::dict& d, const std::string& arch)
     require_arch(arch);
     std::deque<std::string> store;
     rocke_batched_gemm_spec_t s = bg_build_spec(d, store);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_batched_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -543,7 +681,7 @@ py::tuple grouped_gemm_is_valid(const py::dict& d, const std::string& arch)
     require_arch(arch);
     std::deque<std::string> store;
     rocke_grouped_gemm_spec_t s = gg_build_spec(d, store);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_grouped_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -901,7 +1039,7 @@ py::tuple mfma_gemm_is_valid(const py::dict& d, const std::string& arch)
     require_arch(arch);
     std::deque<std::string> store;
     rocke_mfma_gemm_spec_t s = mfma_build_spec(d, store);
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     bool ok = rocke_mfma_gemm_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     return py::make_tuple(ok, std::string(reason));
@@ -2835,7 +2973,7 @@ rocke_kernel_def_t* w1151dec_build(rocke_ir_builder_t* b,
     const bool merge = dict_str(d, "kind", kind) && kind == "merge";
     char kname[512];
     kname[0] = '\0';
-    char reason[ROCKE_ERR_MSG_CAP];
+    char reason[k_spec_reason_cap];
     reason[0] = '\0';
     if(merge)
         rocke_wmma_fmha_decode_merge_kernel_name(&s, kname, sizeof kname);
@@ -3057,6 +3195,42 @@ std::string lower_serialized_ir(const std::string& ir_text,
  * launch bounds from the kernel). Lets a test compare the C++ HIP lowering of a
  * Python-built kernel, and its refusals, with
  * rocke.core.lower_hip.lower_kernel_to_hip. */
+/* comgr_options_for_ir(ir_text, flavor): the COMGR codegen options of a
+ * serialized kernel (rocke_comgr_options_for_kernel), the C++ twin of
+ * helpers/compile.py _comgr_options_for_kernel(kernel, flavor). */
+std::vector<std::string> comgr_options_for_ir(const std::string& ir_text, const std::string& flavor)
+{
+    const rocke_llvm_flavor_t fl = rocke_llvm_flavor_from_name(flavor.c_str());
+    if(!rocke_llvm_flavor_is_known(fl))
+    {
+        throw std::runtime_error(std::string("rocke_engine.comgr_options_for_ir: unknown LLVM "
+                                             "flavor '")
+                                 + flavor + "' (expected one of " + rocke_engine_flavor_list()
+                                 + ")");
+    }
+    if(ir_text.empty())
+        throw std::runtime_error("rocke_engine.comgr_options_for_ir: empty IR text");
+    rocke_ir_builder_t b = {};
+    if(rocke_ir_builder_init(&b, "comgr_options_for_ir") != ROCKE_OK)
+        throw std::runtime_error("rocke_engine.comgr_options_for_ir: builder init failed");
+    std::unique_ptr<rocke_ir_builder_t, decltype(&rocke_ir_builder_free)> builder(
+        &b, rocke_ir_builder_free);
+    rocke_kernel_def_t* kernel = nullptr;
+    if(rocke_ir_parse(ir_text.c_str(), &b, &kernel) != ROCKE_OK || kernel == nullptr)
+    {
+        const char* why = rocke_ir_builder_error(&b);
+        throw std::runtime_error(std::string("rocke_engine.comgr_options_for_ir: ")
+                                 + (why != nullptr ? why : "could not parse the IR"));
+    }
+    const char* opts[64];
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    const int n = rocke_comgr_options_for_kernel(kernel, fl, opts, 64, err, sizeof err);
+    if(n < 0)
+        throw std::runtime_error(std::string("rocke_engine.comgr_options_for_ir: ") + err);
+    return std::vector<std::string>(opts, opts + n);
+}
+
 std::string lower_serialized_ir_hip(const std::string& ir_text, const std::string& arch)
 {
     require_serialized_ir_arch(arch, "lower_serialized_ir_hip");
@@ -3149,6 +3323,13 @@ PYBIND11_MODULE(rocke_engine, m)
           "(.ll) text via the C++ engine. Family-agnostic; byte-identical to "
           "the Python lowerer for the same serialized IR. flavor='' resolves "
           "the LLVM flavor automatically; a name from llvm_flavors() pins it.");
+
+    m.def("comgr_options_for_ir",
+          &comgr_options_for_ir,
+          py::arg("ir_text"),
+          py::arg("flavor"),
+          "The COMGR codegen options of a serialized ck.dsl.ir/v1 kernel at an LLVM "
+          "flavor (the C++ twin of helpers.compile._comgr_options_for_kernel).");
 
     m.def("lower_serialized_ir_hip",
           &lower_serialized_ir_hip,
