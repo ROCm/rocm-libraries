@@ -231,6 +231,29 @@ Why separate: the file is under `projects/hipdnn/docs/`, so editing it widens Th
 
 Every run of this PR's bundles, with its baseline, claims, failures and observations.
 
+### Code coverage, develop vs branch (gfx1030 local, 2026-12-07)
+
+- Build `build-cov`: the same configuration as `build/` plus `-fprofile-instr-generate -fcoverage-mapping` (host code only; the device kernels are compiled at run time and are not instrumented). The providers' own `*_ENABLE_COVERAGE` options cannot all be on in one superbuild (each defines a `coverage` target).
+- Same binaries for both variants; only the bundle root (`HIPDNN_TEST_GOLDEN_DATA_DIR`) and the engine TOML differ. Develop = merge-base `023e6534122`. Filter: our four directories, all four levels.
+- Runs: develop 462 cases (MIOpen 252 passed, hip kernel 422); branch 1,323 (MIOpen 1,006, hip kernel 1,213); 0 failures. Scripts: `scratch/almiopen-2903/cov/run_cov.sh`, `func_cov.py`.
+- Inference scope = functions of `MiopenBatchnormFwdInferencePlan.cpp`, `MiopenBatchnormPlanBuilder.cpp`, `MiopenBatchnormApplicabilityChecks.cpp` (MIOpen) and `BatchnormFwdInferenceKernel.cpp`, `BatchnormApplicabilityChecks.cpp`, `BatchnormCommon.hpp`, `BatchnormKernelCompileOptions.hpp` (hip kernel), minus training, backward, VarianceExt and training-only helpers.
+
+| Engine | Lines, develop | Lines, branch | Branches, develop | Branches, branch |
+|---|---|---|---|---|
+| MIOpen, inference scope | 489 / 735 = 66.5% | 533 / 735 = 72.5% | 107 / 298 = 35.9% | 121 / 298 = 40.6% |
+| hip kernel, inference scope | 447 / 592 = 75.5% | 484 / 592 = 81.8% | 80 / 128 = 62.5% | 86 / 128 = 67.2% |
+| MIOpen, whole files (incl. training/backward) | 41.1% | 46.7% | — | — |
+| hip kernel, whole files (incl. training/backward) | 23.6% | 25.5% | — | — |
+
+- Functions the branch reaches further: MIOpen `validateFixedDataType`, `validatePackedTensors`, `validateDimensionCount`, `validateConsistentShapes` (now 100%), `validateConsistentLayouts`, `validateConsistentDimensions`, `isGraphApplicable`; hip kernel `checkTensorShapesSupported`, `checkTensorDataTypesSupported`, `checkInferenceTensorConfigSupported` (now 100%), `checkInferenceActivationTensors`. These are the probe rejection paths (dtype splits, non-packed, rank, shape, alignment, residual, per-activation statistics).
+- The execute paths (`BatchnormFwdInferencePlan::execute`, `buildBatchnormFwdInferenceKernel`) were already 100% on develop.
+
+### Claim coverage per family, develop vs branch (sidecars, 2026-12-07)
+
+- Develop claims sit on 462 cases, the branch's on 1,323. Reach = cases the engine runs on a large GPU: develop MIOpen 252, hip kernel 422; branch MIOpen 1,010, hip kernel 1,215.
+- Linux, branch vs develop: gfx942 / gfx950 / gfx90a MIOpen 752 (74.5% of reach; comprehensive and full shard-1 cells verified but unclaimed: shard 1 aborted in conv X3 before its claim summary) vs 252; hip kernel 1,198–1,215 (98.6–100%) vs 420–422. gfx1101 MIOpen 1,010 and hip kernel 1,215 (100%). gfx1151 hip kernel 1,215 (100%), MIOpen 171 (16.9%: both full-run shards aborted). gfx1200 + gfx1201 MIOpen 1,005 (99.5%), hip kernel 1,060 (87.2%). gfx1030 1,006 / 1,213 (local).
+- **Lost relative to develop:** develop claims Windows (gfx1030 MIOpen, gfx1101 hip kernel, gfx1151 both engines), Linux gfx1100 hip kernel and Linux gfx1150 both engines; the branch has none there (captured ids retired; no CI run reached those targets). An unclaimed case still runs and is verified; only the claim guard is missing.
+
 ### Round 1 standard-level run (dispatched 2026-12-06)
 
 - Commit `c287e0e5eb5` (round-1 case set plus the 2,018 cells harvested from run 47647378401), fresh build so the new sidecars are enforced.
