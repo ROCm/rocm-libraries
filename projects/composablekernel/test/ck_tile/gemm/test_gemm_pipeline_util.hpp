@@ -666,9 +666,9 @@ class TestCkTileGemmPipeline : public ::testing::Test
         {
             CK_TILE_SKIP_UNLESS_GFX125();
         }
-        // TDM pipelines use cluster launch (multicast), not supported on gfx1250 A0 (revision 0)
-        if constexpr(PipelineType == GemmPipelineType::CompTDMV1 ||
-                     PipelineType == GemmPipelineType::CompTDMV2)
+        // Cluster launch (TDM multicast) is not supported on gfx1250 A0 (revision 0). Only the
+        // ClusterEnable rows use it; the other TDM rows run there.
+        if constexpr(ClusterLaunch)
         {
             if(ck_tile::get_device_revision() == 0)
             {

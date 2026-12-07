@@ -152,6 +152,17 @@ struct V3Config
     // cluster launch): each A and B tile is loaded once by TDM and multicast to the two
     // workgroups that share it. 1: no cluster.
     static constexpr ck_tile::index_t Cluster = Cluster_;
+    // Persistent kernel: a fixed grid loops over the tiles (see V3Persistent).
+    static constexpr bool Persistent = false;
+};
+
+// The persistent kernel of a configuration. run_v3_gemm launches it on at most two
+// workgroups, so every multi-tile run loops over tiles and reuses LDS across them.
+template <typename Config>
+struct V3Persistent : Config
+{
+    static_assert(Config::Cluster == 1, "the persistent tile loop does not keep clusters together");
+    static constexpr bool Persistent = true;
 };
 
 // bf16 instance: warp tile 16x16x32 and the given K tile and A/B layouts.
@@ -209,7 +220,10 @@ struct V3KernelOf
                                                          true, // DoubleSmemBuffer
                                                          typename Config::ALayout,
                                                          typename Config::BLayout,
-                                                         CLayout>;
+                                                         CLayout,
+                                                         false, // TransposeC
+                                                         false, // UseStructuredSparsity
+                                                         Config::Persistent>;
     using Problem =
         ck_tile::UniversalGemmPipelineProblem<ADataType,
                                               BDataType,
@@ -269,6 +283,7 @@ float run_v3_gemm(const ck_tile::GemmHostArgs& args, ck_tile::index_t batch_coun
     };
     if constexpr(Batched)
     {
+        static_assert(!Config::Persistent, "BatchedGemmKernel has no persistent tile loop");
         using Kernel = typename V3KernelOf<Config>::batched;
         const ck_tile::BatchedGemmHostArgs batched_args{args.a_ptr,
                                                         args.b_ptr,
@@ -290,6 +305,15 @@ float run_v3_gemm(const ck_tile::GemmHostArgs& args, ck_tile::index_t batch_coun
     else
     {
         using Kernel = V3Kernel<Config>;
+        static_assert(Kernel::UniversalGemmKernel::PersistentKernel == Config::Persistent,
+                      "pipeline and launch disagree on persistent mode");
+        if constexpr(Config::Persistent)
+        {
+            // At most two workgroups, so multi-tile and split-K runs loop over work items.
+            dim3 grids = Kernel::MaxOccupancyGridSize(ck_tile::stream_config{nullptr, false});
+            grids.x    = std::min(grids.x, 2u);
+            return launch(Kernel{}, args, grids);
+        }
         return launch(Kernel{}, args, Kernel::GridSize(args.M, args.N, args.k_batch));
     }
 }
@@ -655,6 +679,23 @@ using V3Bf16AfterArriveConfigs =
     ::testing::Types<V3Bf16Config<256, 256, 64, 4, 4, RM, CM, false, 0, true, AfterArrive>,
                      V3Bf16Config<128, 128, 64, 2, 2, RM, CM, false, 0, true, AfterArrive>,
                      V3Bf16Config<256, 256, 64, 4, 4, CM, RM, false, 0, true, AfterArrive>>;
+
+// The persistent kernel (V3Persistent: at most two workgroups loop over the tiles) with the
+// CShuffle epilogue, as gemm_universal generates it: fp8 on both wave maps (rcr, the only 8-bit
+// layout), bf16 in all four A/B layouts, and every policy variant. The policies change what a
+// tile leaves behind for the next one: barrier arrivals, the waves that issued TDM fills and
+// those that wait for them.
+using V3PersistentConfigs = ::testing::Types<
+    V3Persistent<V3Config<256, 256, 4, 4, DefaultPolicy>>,
+    V3Persistent<V3Config<128, 128, 2, 2, DefaultPolicy>>,
+    V3Persistent<V3Bf16Config<256, 256, 64, 4, 4, RM, CM>>,
+    V3Persistent<V3Bf16Config<128, 128, 64, 2, 2, RM, RM>>,
+    V3Persistent<V3Bf16Config<256, 256, 64, 4, 4, CM, RM>>,
+    V3Persistent<V3Bf16Config<128, 128, 64, 2, 2, CM, CM>>,
+    V3Persistent<V3Config<256, 256, 4, 4, comp_tdm_v3_test::JointBarrierPolicy>>,
+    V3Persistent<V3Config<256, 256, 4, 4, comp_tdm_v3_test::SplitFixedIssuerPolicy>>,
+    V3Persistent<V3Config<256, 256, 4, 4, comp_tdm_v3_test::TensorWaitIssuersOnlyPolicy>>,
+    V3Persistent<V3Config<256, 256, 4, 4, comp_tdm_v3_test::RefillAfterArrivePolicy>>>;
 
 // fp8 x fp8 -> bf16 (RCR, warp tile 32x32x128, K tile 256) with the default policy and with
 // early refill, unpadded CShuffle as the fp8 instances ship: M and K need no padding, an unaligned

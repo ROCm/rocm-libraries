@@ -338,7 +338,15 @@ using KernelTypesCompTDMWmma = ::testing::Types<
     std::tuple<    Col,     Row,     Row,       F8,        F8,          F32,       F16,        I64,         I64,          I128,       I16,        I16, Intrawave,        CompTDMV1>,
     // Staged TdmEpilogue
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I256,        I256,         I32,        I16,        I16, Intrawave,        CompTDMV1, NonPersistent, ClusterDisable, TdmWarps, TdmStage1x2>,
-    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMV2, NonPersistent, ClusterDisable, TdmWarps, TdmStage1x1>
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMV2, NonPersistent, ClusterDisable, TdmWarps, TdmStage1x1>,
+    // Persistent: the fixture launches two workgroups, so the multi-tile cases loop over the
+    // tiles and reuse LDS behind the TDM store of the previous tile. Full-tile and staged
+    // TdmEpilogue, no cluster (the persistent tile loop does not keep clusters together).
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMV1, Persistent>,
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMV2, Persistent>,
+    std::tuple<    Col,     Row,     Row,       F8,        F8,          F32,       F16,        I64,         I64,          I128,       I16,        I16, Intrawave,        CompTDMV1, Persistent>,
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I256,        I256,         I32,        I16,        I16, Intrawave,        CompTDMV1, Persistent, ClusterDisable, TdmWarps, TdmStage1x2>,
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMV2, Persistent, ClusterDisable, TdmWarps, TdmStage1x1>
 >;
 
 using KernelTypesCompAsyncWmma = ::testing::Types<
@@ -382,7 +390,10 @@ using KernelTypesCompTDMRunAheadWmma = ::testing::Types<
     std::tuple<    Row,     Col,     Row,       F8,        F8,          F32,       F16,        I64,         I64,          I128,       I16,        I16, Intrawave,        CompTDMRunAhead>,
     std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMRunAhead>,
     std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMRunAhead>,
-    std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I256,        I256,         I64,        I16,        I16, Intrawave,        CompTDMRunAhead>
+    std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I256,        I256,         I64,        I16,        I16, Intrawave,        CompTDMRunAhead>,
+    // Staged TdmEpilogue, non-persistent and persistent.
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMRunAhead, NonPersistent, ClusterDisable, TdmWarps, TdmStage1x2>,
+    std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMRunAhead, Persistent, ClusterDisable, TdmWarps, TdmStage1x2>
 >;
 
 using Waves1x1 = ck_tile::sequence<1, 1, 1>;
@@ -395,20 +406,26 @@ using KernelTypesCompTDMRunAheadPolicyWmma = ::testing::Types<
     // The smallest ring: two slots, every retire drains, a slot is reused every other step;
     // persistent, so the ring restarts at slot 0 on each of a workgroup's tiles.
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<2, 1>, Persistent>,
-    // RunAhead 1 with idle slots: the retire count is always 0.
+    // The benchmarked winner's ring, persistent: the ring restarts on each tile.
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<3, 2>, Persistent>,
+    // RunAhead 1 with idle slots: the retire count is always 0. Non-persistent and persistent.
     std::tuple<    Col,     Row,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<4, 1>>,
+    std::tuple<    Col,     Row,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<4, 1>, Persistent>,
     // One wave streams A and B (FillsPerStep == 2): retire waits on 2 * n tensor ops.
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAhead, NonPersistent, ClusterDisable, Waves1x1>
 >;
 
-// The producer/consumer pipeline with a CShuffleEpilogue, the pairing that can split K.
-// Non-persistent only: the persistent work loop over num_tiles * k_batch is not covered yet.
+// The producer/consumer pipeline with a CShuffleEpilogue, the pairing that can split K. The
+// persistent rows run the persistent work loop over num_tiles * k_batch: with k_batch 2 and 4
+// the two workgroups atomically add the K splits of every tile into C.
 using KernelTypesCompTDMProducerConsumerCShuffleWmma = ::testing::Types<
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle>,
     std::tuple<    Col,     Row,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle>,
     std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle>,
     std::tuple<    Row,     Row,     Row,       BF16,      BF16,        F32,       BF16,       I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle>,
-    std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle>
+    std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle>,
+    std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle, Persistent>,
+    std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I128,        I128,         I64,        I16,        I16, Intrawave,        CompTDMProducerConsumerCShuffle, Persistent>
 >;
 
 // clang-format on
