@@ -24,8 +24,10 @@ test_categories:
     labels:
       - "standard"
 
+  # full shares this set. Every test, as the math-ci precheckin job runs them,
+  # takes 7-11 hours there and would need its own many-shard job in TheRock.
   comprehensive:
-    description: "Nightly - rocfft-test --test_prob 0.1"
+    description: "Nightly and full - rocfft-test --test_prob 0.1"
     test_patterns:
       - "*"
     exclude:
@@ -35,19 +37,6 @@ test_categories:
       - "0.1"
     labels:
       - "comprehensive"
-
-  # Same arguments as the math-ci precheckin job: every test (the default
-  # --test_prob is 1) plus 10 random ones.
-  full:
-    description: "Full - rocfft-test --nrand 10"
-    test_patterns:
-      - "*"
-    exclude:
-      - "*multi_gpu*"
-    extra_args:
-      - "--nrand"
-      - "10"
-    labels:
       - "full"
 
   # Multi-GPU only subset. These tests are excluded from the single-GPU
@@ -84,6 +73,5 @@ execution_settings:
     quick: 600           # 10 min
     standard: 10800      # 3 hours, keep it conservative until oversubscription concerns in CI are addressed
     comprehensive: 21600 # 6 hours
-    full: 43200          # 12 hours
     ffm-quick: 7200      # 2 hours
     multigpu_tests: 3600 # 1 hour
