@@ -1,6 +1,6 @@
 hash,spec,function_sha256
-bb2f7c351824,"dbias_reduce,bf16,32,plain,bk,0,0,tail,0,1",e069fd001969cc1a53f9c4d0cba1bc81ad8ae6e5ee93e19bc697cdcffbc24f65
-29b55e149a74,"dbias_reduce,f16,32,plain,bk,0,0,tail,0,1",99ebd6e01d6188daedb63238750fd389dd5a0ef71050e9a4af1bad4514c1293d
+bb2f7c351824,"dbias_reduce,bf16,32,plain,bk,0,0,tail,0,1",4ff245961fe01360bf0101f84ad57f50b69a81aa8dc80fa683b0816165da5d27
+29b55e149a74,"dbias_reduce,f16,32,plain,bk,0,0,tail,0,1",b915bcef5959f932523999f4ad54f4bed2d45299fca27838d10f09c9e9a573ff
 9dcde734178d,"dbias_reduce,fp32,32,plain,bk,0,0,tail,0,1",340c46d114cfb2445dd0c8538767ae46fc82a57282681b39799eb205284b63df
 f57a85c9d540,"dq,bf16,128,bias,bk,0,0,tail,96,1",af7497d4ddb1a9ba4b8ab24f6b908e658ea58042a269aa0c255eb5a53edfdbae
 405161fd70bd,"dq,bf16,128,bias,bk,0,0,tail,96,1;bias_stage=direct;bias_f32=1",f872e9fcaf303d5eeef0890da8156e0c777b68f2a41967de8d48c7fb6b88c14d

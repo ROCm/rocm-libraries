@@ -1,6 +1,6 @@
 hash,spec,sha256,vgpr,agpr,vgpr_total,sgpr,sgpr_spill,vgpr_spill,scratch_bytes,lds_bytes,occupancy,rmir_scan
-bb2f7c351824,"dbias_reduce,bf16,32,plain,bk,0,0,tail,0,1",8eabfd22b0a2d732999a7eb29feec74e9764f36b4af3941f8de7daed846d0a1c,81,0,84,44,0,0,0,0,5,clean
-29b55e149a74,"dbias_reduce,f16,32,plain,bk,0,0,tail,0,1",8468bbe31fd373631c03fcfd5cac3f1603fb079b4bf38d72ea3b29690df66223,81,0,84,44,0,0,0,0,5,clean
+bb2f7c351824,"dbias_reduce,bf16,32,plain,bk,0,0,tail,0,1",8eabfd22b0a2d732999a7eb29feec74e9764f36b4af3941f8de7daed846d0a1c,85,0,88,44,0,0,0,0,5,clean
+29b55e149a74,"dbias_reduce,f16,32,plain,bk,0,0,tail,0,1",8468bbe31fd373631c03fcfd5cac3f1603fb079b4bf38d72ea3b29690df66223,85,0,88,44,0,0,0,0,5,clean
 9dcde734178d,"dbias_reduce,fp32,32,plain,bk,0,0,tail,0,1",44f87240b6d62ca09c558ba6c35c94f6740cc25a8a6be0559d33614e26207870,66,0,68,48,0,0,0,0,7,clean
 e5ea1c0bd060,"dkdv,bf16,128,bias,bk,0,0,tail,0,1",2530e2afabc7c9a57d1eff966a8cb46c6dab89457b21139049c2aa372eedf77f,195,0,196,106,7,0,0,69632,2,clean
 2ac3852321c6,"dkdv,bf16,128,bias,bk,0,0,tail,0,1;bias_f32=1",040dafb3b6ba86738ee4e7d5002b03e7794bc3df4ca5cddc9f3032d3feeae37d,191,0,192,106,7,0,0,69632,2,clean
