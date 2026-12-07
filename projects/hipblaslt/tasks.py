@@ -272,7 +272,7 @@ def _install_msgpack_from_source(c, build_dir: Path, cxx: str, cc: str):
             c.run("git clone -b cpp-3.1.0 https://github.com/msgpack/msgpack-c.git --depth 1")
         with c.cd(str(msgpack_dir)):
             c.run("git fetch --unshallow")
-            c.run(f"CXX={cxx} CC={cc} cmake -DMSGPACK_BUILD_TESTS=OFF -DMSGPACK_BUILD_EXAMPLES=OFF .")
+            c.run(f"CXX={cxx} CC={cc} cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DMSGPACK_BUILD_TESTS=OFF -DMSGPACK_BUILD_EXAMPLES=OFF .")
             c.run("make")
             _elevate(c, "make install")
 
@@ -453,6 +453,10 @@ def _resolve_fortran_compiler(explicit, rocm: Path):
         "build_dir": "Override the build directory.",
         "rocm_path": "Override the ROCm installation path.",
         "clean": "Remove the build directory before configuring (default: incremental).",
+        "python": (
+            "Also build the opt-in Python bindings (python/) against this hipBLASLt, and "
+            "pip-install them into the Python environment that is running invoke."
+        ),
         "fortran_compiler": (
             "Fortran compiler for --clients (path or name: flang, gfortran, "
             "/opt/rocm/llvm/bin/flang). Default: FC, else CMAKE_Fortran_COMPILER, "
@@ -500,6 +504,7 @@ def build(
     fortran_compiler=None,
     gemm_a2a_fusion=False,
     emit_occupancy_probe=False,
+    python=False,
 ):
     _supported_distros()
 
@@ -553,6 +558,10 @@ def build(
 
     if gprof and not static:
         print("--gprof requires --static.")
+        sys.exit(2)
+
+    if python and static:
+        print("--python needs a shared libhipblaslt, so it can't be combined with --static.")
         sys.exit(2)
 
     # PATH setup — use os.pathsep (';' on Windows, ':' on Linux)
@@ -806,6 +815,18 @@ def build(
         elif distro in ("sles", "opensuse-leap"):
             _elevate(c, f"zypper -n --no-gpg-checks install {build_subdir}/hipblaslt-*.rpm {build_subdir}/tensilelite-host-*.rpm {build_subdir}/origami-static-*.rpm")
 
+    # ---------------------------------------------------------------------------
+    # Optional: Python bindings (opt-in; never part of the default build)
+    # ---------------------------------------------------------------------------
+    if python:
+        hipblaslt_root = rocm_s if relocatable else (ROOT_PATH / "hipblaslt-install").as_posix()
+        # pip runs its own CMake configure, so hand it this build's compilers: on Windows the
+        # bindings need clang (hipBLASLt's headers don't compile with MSVC) and Ninja.
+        env = {"ROCM_PATH": rocm_s, "hipblaslt_ROOT": hipblaslt_root, "CXX": compiler, "CC": ccompiler}
+        if sys.platform == "win32":
+            env["CMAKE_GENERATOR"] = "Ninja"
+        c.run(f'"{sys.executable}" -m pip install "{(ROOT_PATH / "python").as_posix()}"', env=env)
+
 
 # ---------------------------------------------------------------------------
 # Dependency installation (split out for clarity)
@@ -934,5 +955,4 @@ def _install_system_deps(
             f"{fortran_opt}"
             f" {ROOT_PATH}/deps"
         )
-        c.run(f"make -j{os.cpu_count()}")
-        c.run("make install")
+        c.run(f"cmake --build . --target install-deps --parallel {os.cpu_count()}")

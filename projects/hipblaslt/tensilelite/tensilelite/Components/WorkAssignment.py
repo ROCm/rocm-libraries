@@ -10,9 +10,10 @@ from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, S
 import abc
 from ..Component import Component
 from ..Common import log2, clusterEnabled, persistentSpatialCluster
+from ..Common.DebugInstrMask import keepInstrComment
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
-from ..ExecutionPolicy import hasDynamicAssignment, hasHybridAssignment, isStreamKSpatialCluster
+from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
 
 @dataclass(frozen=True)
 class QueuePartition:
@@ -80,14 +81,16 @@ def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLa
     # release before the next LDS0 write. WG barriers stay untokened.
     mailboxToken = _mailboxLds0Token(writer)
     storeInst = DSStoreB32(dstAddr=vgpr(vLocalAddress), src=vgpr(vWaveWorkItemIdx),
-                           ds=DSModifiers(offset=0))
+                           ds=DSModifiers(offset=0),
+                           comment=keepInstrComment(writer))
     storeInst.setMemToken(mailboxToken)
     module.add(storeInst)
     module.add(SWaitCnt(dscnt=0))
     module.add(skipLabel)
     module.add(SBarrier(comment="mailbox publish: wave 0 store visible"))
     loadInst = DSLoadB32(dst=vgpr(vWaveWorkItemIdx), src=vgpr(vLocalAddress),
-                         ds=DSModifiers(offset=0))
+                         ds=DSModifiers(offset=0),
+                         comment=keepInstrComment(writer))
     loadInst.setMemToken(_mailboxLds0Token(writer))
     module.add(loadInst)
     module.add(SWaitCnt(dscnt=0))
@@ -149,6 +152,21 @@ class WorkAssignment(Component):
         self._clusterElectArriveSignal(writer, module, labelBase='PersistentMC_SkipSignal', electTag='PersistentMulticastElect')
         return module
 
+    def persistentClusterPrefetchHandoff(self, writer, kernel):
+        """Release PAP's destination bank across all multicast peers.
+
+        A local barrier cannot keep a peer's multicast load out of this
+        workgroup's LDS, so every wave drains its reads and the cluster
+        completes one arrive/wait phase before the first prefetch is issued.
+        """
+        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'cluster B-multicast requires the HasClusterBarrier asm capability'
+        module = Module('Persistent cluster PAP handoff')
+        module.add(SWaitCnt(dscnt=0, comment='PAP: finish reads of the next-tile LDS bank'))
+        module.add(SBarrier(comment='PAP: all waves release the multicast destination bank'))
+        self._clusterElectArriveSignal(writer, module, labelBase='PersistentMC_SkipPapSignal',
+                                       electTag='PersistentMulticastPapElect', wait=True)
+        return module
+
     def persistentTileHandoff(self, writer, kernel):
         """Emit both phases when the caller unconditionally re-enters."""
         always, beforeReentry = self.splitPersistentTileHandoff(writer, kernel)
@@ -167,19 +185,22 @@ class WorkAssignment(Component):
         always = Module("Persistent tile completion")
         beforeReentry = Module("Persistent tile handoff")
         debug = kernel.get("DebugPersistentKernelLoopForever", False)
-        tdm = ((kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False))
-               and kernel["NumThreads"] > kernel["WavefrontSize"])
+        # The next tile's prologue writes LDS (local writes, DirectToLds or TDM
+        # loads) that slower waves may still read in this tile's epilogue, e.g.
+        # bias or scaleAlphaVec staging, so every multi-wave kernel needs the fence.
+        multiWave = kernel["NumThreads"] > kernel["WavefrontSize"]
+        tdm = multiWave and (kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False))
         epilogue = (kernel.get("_PersistentVectorEpilogueLds", False)
                     and not kernel["PrefetchAcrossPersistent"])
         cluster = persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)
         # Hybrid calls the concrete assignment's closeLoop. Debug bypasses the queue.
         queue = self.kernel["WorkAssignment"] == "DynamicWorkQueue" and not debug
-        if not (tdm or epilogue or cluster or queue):
+        if not (multiWave or epilogue or cluster or queue):
             return always, beforeReentry
 
         # Preserve the epilogue's exit fence; it also covers re-entry.
         fence = always if epilogue else beforeReentry
-        if tdm or epilogue or cluster:
+        if multiWave or epilogue or cluster:
             # DS-only: disjoint PAP tensor loads need not complete at this boundary.
             fence.add(SWaitCnt(dscnt=0, comment="finish LDS reads before next persistent tile"))
         barrier = SBarrier(comment="hand epilogue LDS back to persistent compute" if epilogue
@@ -203,6 +224,15 @@ class WorkAssignment(Component):
             if debug:
                 beforeReentry.add(skipArrive)
         return always, beforeReentry
+
+    def persistentPrimedEntryClusterWait(self, writer, kernel):
+        """Pair the tile-close arrive on a primed tile, whose first-load wait is skipped."""
+        module = Module('Persistent primed entry cluster wait')
+        if not (persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)):
+            return module
+        assert writer.states.asmCaps.get('HasClusterBarrier', False), 'cluster B-multicast requires the HasClusterBarrier asm capability'
+        module.add(SBarrier(True, True, True, comment='cluster_barrier wait: peers finished the previous tile (pairs tile-close arrive)'))
+        return module
 
     def persistentMulticastZeroIterClusterWait(self, writer, kernel):
         module = Module('Persistent multicast zero-iteration cluster wait')
@@ -408,7 +438,7 @@ class WorkAssignment(Component):
         rank). Single-queue arches (including current gfx12 targets) always
         select queue 0 regardless of rank. The writer prologue uses this same
         predicate."""
-        return ((hasDynamicAssignment(kernel) or hasHybridAssignment(kernel))
+        return (hasDynamicPath(kernel)
                 and writer.states.archCaps["NumXCD"] > 1
                 and not writer.states.archCaps["WorkGroupIdFromTTM"]
                 and (kernel["WorkGroupMappingXCC"] == -1
