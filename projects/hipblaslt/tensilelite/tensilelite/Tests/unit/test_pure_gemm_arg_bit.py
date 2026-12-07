@@ -254,5 +254,7 @@ def test_host_and_kernel_use_the_same_bit():
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
     header = pathlib.Path(__file__).resolve().parents[3] / "include/Tensile/ContractionSolution.hpp"
+    if not header.is_file():
+        pytest.skip("C++ headers are not part of this installation")
     m = re.search(r"PureGemmArgBit\s*=\s*1u\s*<<\s*(\d+)\s*;", header.read_text())
     assert m and int(m.group(1)) == KernelWriterAssembly.PureGemmArgBit
