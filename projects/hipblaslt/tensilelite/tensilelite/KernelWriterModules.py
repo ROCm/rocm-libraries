@@ -21,7 +21,7 @@
 ################################################################################
 
 from rocisa.code import Label, Module
-from rocisa.container import vgpr, sgpr, accvgpr, Holder, MemTokenData
+from rocisa.container import vgpr, sgpr, accvgpr, Holder
 from .ir import SBarrier, SBranch, SMovB32, SMovB64, SWaitCnt, SWaitTensorcnt,\
   VAccvgprReadB32, VAccvgprWriteB32, VFmaF32, VFmaF64, VLShiftLeftB64, VMovB32, \
   VMovRelsD2B32, VMulF32, VMulF64, VMulLOU32, VMulPKF16
@@ -135,7 +135,7 @@ def wait(states, kernel, tPA, tPB, skipGlobalRead, skipLocalWrite, \
 ##############################################################################
 # SyncThreads
 ##############################################################################
-def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False, memoryToken=None):
+def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False):
     imod = Module("syncThreads")
     # The cluster handshake is anchored on workgroup barriers, so a one-wave
     # cluster kernel still needs them.
@@ -149,10 +149,7 @@ def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False, 
         elif archCaps["Waitcnt0Disabled"]:
             imod.add(SWaitCnt(dscnt=0, vlcnt=0, vscnt=0, comment="force waitcnt0"))
 
-        _barrier = SBarrier(comment=comment)
-        if memoryToken is not None:
-            _barrier.setMemToken(MemTokenData(memoryToken))
-        imod.add(_barrier)
+        imod.add(SBarrier(comment=comment))
     else:
         imod.addComment("Skip barrier: NumThreads=%s"%(kernel["NumThreads"]) + \
                 comment)

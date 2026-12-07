@@ -21,7 +21,7 @@
 ################################################################################
 
 from rocisa.code import Module
-from rocisa.container import DSModifiers, EXEC, MemTokenData, sgpr, vgpr
+from rocisa.container import DSModifiers, EXEC, sgpr, vgpr
 from rocisa.instruction import \
     DSStoreB8, DSStoreB16, DSStoreB32, DSStoreB64, DSStoreB128, \
     DSLoadU16, DSLoadB32, DSLoadB64, DSLoadB128, DSOrB32, SMovB32, SMovB64, SSchedulingFence, SWaitCnt, VMovB32
@@ -31,7 +31,7 @@ _BPL_TO_DS_LOAD  = {2: DSLoadU16, 4: DSLoadB32, 8: DSLoadB64, 16: DSLoadB128}
 # The byte widths dsStore takes: one DS store each, and 32 as two 16-byte stores.
 DS_STORE_WIDTHS = frozenset(_BPS_TO_DS_STORE) | {32}
 
-def dsStore(bps, dstAddr, src, ds, comment="", memToken=None):
+def dsStore(bps, dstAddr, src, ds, comment=""):
     """Select and return a DSStore instruction by byte width (1/2/4/8/16/32).
 
     bps=32 (BF16 storeRemap with gwvw=16, fp32 with gwvw=8) has no native
@@ -48,7 +48,8 @@ def dsStore(bps, dstAddr, src, ds, comment="", memToken=None):
     its own comment and mem token) and that has not been validated against
     generated kernels.
     Callers do `module.add(dsStore(...))`, which accepts either a single
-    Instruction or a multi-instruction Module.
+    Instruction or a multi-instruction Module; the GIR frame recorder's
+    `ldsAccess` tags either with its memory token.
     """
     bps_int = int(bps)
     if bps_int == 32:
@@ -62,19 +63,13 @@ def dsStore(bps, dstAddr, src, ds, comment="", memToken=None):
                              comment=(comment + " (B256 lo)").strip())
         instHi = DSStoreB128(dstAddr=dstAddr, src=srcHi, ds=dsHi,
                              comment=(comment + " (B256 hi)").strip())
-        if memToken is not None:
-            instLo.setMemToken(memToken)
-            instHi.setMemToken(memToken)
         mod = Module("dsStore_b256_split")
         mod.add(instLo)
         mod.add(instHi)
         return mod
     cls = _BPS_TO_DS_STORE.get(bps_int)
     assert cls, f"dsStore: unsupported bps={bps}"
-    inst = cls(dstAddr=dstAddr, src=src, ds=ds, comment=comment)
-    if memToken is not None:
-        inst.setMemToken(memToken)
-    return inst
+    return cls(dstAddr=dstAddr, src=src, ds=ds, comment=comment)
 
 
 def _halfWidthVgpr(src, shift):
@@ -101,14 +96,11 @@ def _halfWidthVgpr(src, shift):
     # Numeric register: regIdx is the true (logical) index, no MSB artifact.
     return vgpr(int(src.regIdx) + shift, 4)
 
-def dsLoad(bpl, dst, src, ds, comment="", memToken=None):
+def dsLoad(bpl, dst, src, ds, comment=""):
     """Select and return a DSLoad instruction by byte width (2/4/8/16)."""
     cls = _BPL_TO_DS_LOAD.get(int(bpl))
     assert cls, f"dsLoad: unsupported bpl={bpl}"
-    inst = cls(dst=dst, src=src, ds=ds, comment=comment)
-    if memToken is not None:
-        inst.setMemToken(memToken)
-    return inst
+    return cls(dst=dst, src=src, ds=ds, comment=comment)
 
 def _vgprOffset(base, n):
     """Compute base+n for vgpr offset, handling both str and int base."""
@@ -122,14 +114,14 @@ def stinkyTofuSchedules(kernel):
     without that pipeline even with a StinkyTofu optimization level set."""
     return kernel.get("_StinkyTofuOptLevel") is not None and not kernel.get("UseSubtileImpl", False)
 
-def ldsNoopAtomic(addrVgpr, zeroVgpr, saveExec, wavefrontSize, ldsAddr, memTokens, comment, fences):
+def ldsNoopAtomic(addrVgpr, zeroVgpr, saveExec, wavefrontSize, ldsAddr, comment, fences):
     """The LDS no-op atomic: exactly six lanes OR 0 into one LDS dword.
 
     On ISA 12.5 (isLdsNoopAtomicIsa) s_wait_dscnt 0 alone does not order a DS store with a later tensor access of the
     same LDS bytes; this sequence followed by s_wait_dscnt 0 does, so the caller puts that wait before the tensor
-    access. OR 0 leaves the dword as it is, so any dword of the kernel's LDS serves. memTokens names the LDS of that
-    access, so the scheduler keeps the access after the OR. saveExec holds exec across the six lanes. For dword 0 one
-    register can serve as both address and data (addrVgpr == zeroVgpr).
+    access. OR 0 leaves the dword as it is, so any dword of the kernel's LDS serves. The caller names the LDS of that
+    access on the OR through the GIR frame recorder, so the scheduler keeps the access after the OR. saveExec holds
+    exec across the six lanes. For dword 0 one register can serve as both address and data (addrVgpr == zeroVgpr).
 
     StinkyTofu does not order exec writes against DS instructions, so where it schedules the kernel (fences, see
     stinkyTofuSchedules) scheduling fences keep every other DS store out of the six-lane window and the OR inside it.
@@ -148,9 +140,7 @@ def ldsNoopAtomic(addrVgpr, zeroVgpr, saveExec, wavefrontSize, ldsAddr, memToken
         module.add(VMovB32(dst=vgpr(zeroVgpr), src=0, comment="OR 0 leaves the dword as it is"))
     module.add(mov(EXEC(), hex(0x3f), "exactly six lanes"))
     fence("the OR after the six-lane exec")
-    dsOr = DSOrB32(dstAddr=vgpr(addrVgpr), src=vgpr(zeroVgpr), comment="LDS no-op atomic after the DS stores")
-    dsOr.setMemToken(MemTokenData(sorted(memTokens)))
-    module.add(dsOr)
+    module.add(DSOrB32(dstAddr=vgpr(addrVgpr), src=vgpr(zeroVgpr), comment="LDS no-op atomic after the DS stores"))
     fence("the OR before exec is restored")
     module.add(mov(EXEC(), sgpr(saveExec, execSgprs), "restore exec"))
     fence("nothing ahead of the exec restore")
@@ -184,11 +174,12 @@ def tensorLoadNoopAtomic(writer, kernel, comment, wait=True):
     on every path, including a tile that ends without a TDM store. The OR goes to LDS dword 0 and names every LDS memory
     token of the kernel, since the tensor loads that follow can write any LDS buffer. s_wait_dscnt 0 completes it: its
     own, or with wait=False the caller's next one."""
+    from .Components.GirFrame.Recorder import WRITE, recorderOf
     module = Module("TensorLoadNoopAtomic")
     addr = writer.vgprPool.checkOut(1, "TensorLoadNoopAtomic")
     with writer.allocTmpSgpr(kernel["WavefrontSize"] // 32, tag="TensorLoadNoopAtomic exec") as saveExec:
-        module.add(ldsNoopAtomic(addr, addr, saveExec.idx, kernel["WavefrontSize"], 0, ldsMemTokens(writer.states),
-                                 comment, stinkyTofuSchedules(kernel)))
+        noop = ldsNoopAtomic(addr, addr, saveExec.idx, kernel["WavefrontSize"], 0, comment, stinkyTofuSchedules(kernel))
+        module.add(recorderOf(writer).ldsAccess(noop, None, WRITE, sorted(ldsMemTokens(writer.states))))
     writer.vgprPool.checkIn(addr)
     if wait:
         module.add(SWaitCnt(dscnt=0, comment="no-op atomic done before tensor loads write LDS"))

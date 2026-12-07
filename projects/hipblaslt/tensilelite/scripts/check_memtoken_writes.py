@@ -2,12 +2,11 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-"""Warn about new memory-token writes in TensileLite, and inventory the existing ones.
+"""Fail on a memory-token write outside the GIR frame recorder, and inventory the token code.
 
-Memory tokens are being replaced by the GIR frame contract: every token write moves behind the
-GIR frame recorder and is then deleted. A write added elsewhere in the meantime is one more to
-move, so this hook names each one a change adds. It only warns and always exits 0; pre-commit
-shows its output because the hook is verbose.
+Memory tokens are being replaced by the GIR frame contract. Every token write goes through the
+GIR frame recorder (``Components/GirFrame/Recorder.py``), so that one file is where the tokens are
+replaced; this hook fails (exit 1) on a write in any other file of the package it is given.
 
 A token write is a call of a method named ``setMemToken``, a construction of ``MemTokenData``, a
 token passed as a ``memToken``/``memoryToken``/``mem_token`` keyword argument, or a write to token
@@ -15,13 +14,12 @@ state: an attribute named ``memToken*``, ``mem_token``, ``*TokenIdx*``, ``dcpTok
 ``lockLdsReadTokenSwap``, assigned directly, through a subscript, or by ``setattr`` with a name
 that mentions one.
 
-Only lines that the change adds or modifies are checked, with the diff chosen like
-``check_no_absolute_imports.py`` does: ``PRE_COMMIT_FROM_REF...PRE_COMMIT_TO_REF`` when both are
-set, with file contents read from ``TO``; otherwise ``HEAD`` against the working tree. Test code
+Each file is checked whole. When ``PRE_COMMIT_FROM_REF`` and ``PRE_COMMIT_TO_REF`` are both set
+its contents are read from ``TO``, otherwise from the working tree. Test code
 (``<package root>/Tests``) is never checked.
 
 ``--inventory`` instead counts, per file of the package, the token writes, the reads of token
-state, and the calls that move the LDS token cursor; ``--detail`` lists every one.
+state, and the calls into the recorder's LDS token cursor; ``--detail`` lists every one.
 """
 
 from __future__ import annotations
@@ -38,12 +36,15 @@ from pathlib import Path, PurePosixPath
 PACKAGE_ROOTS = ("projects/hipblaslt/tensilelite/tensilelite",)
 EXCLUDED_SUBDIRECTORIES = ("Tests",)
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "tensilelite"
+#: The files, relative to a package root, that may write tokens.
+ALLOWED = frozenset({"Components/GirFrame/Recorder.py"})
 
 TOKEN_STATE = re.compile(r"^(memToken\w*|mem_token|\w*TokenIdx\w*|dcpTokenGate|lockLdsReadTokenSwap)$")
 TOKEN_STATE_TEXT = re.compile(r"memToken|mem_token|TokenIdx|dcpTokenGate|lockLdsReadTokenSwap")
 TOKEN_ARGUMENTS = frozenset({"memToken", "memoryToken", "mem_token"})
-CURSOR_CALLS = frozenset({"_nextLdsToken", "_ldsTokenBackEdgeMap", "resetLdsTokensForTailLoop",
-                          "_dcpAdvanceTokens"})
+#: The `LdsCursor` methods, called through a recorder's `cursor`.
+CURSOR_METHODS = frozenset({"next", "swap", "toggleWrite", "lockRead", "resetForTailLoop",
+                            "backEdgeMap", "tailBarrierTokens"})
 
 SET_MEM_TOKEN = "setMemToken"
 MEM_TOKEN_DATA = "MemTokenData"
@@ -56,39 +57,19 @@ KINDS = WRITE_KINDS + (STATE_READ, CURSOR)
 
 Event = collections.namedtuple("Event", "line col kind name")
 
-HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
-
-def _in_scope(path: str) -> bool:
+def package_relative(path: str) -> str | None:
+    """`path` relative to its package root, or None when the hook does not check it."""
     if not path.endswith(".py"):
-        return False
+        return None
     for root in PACKAGE_ROOTS:
         if not path.startswith(root + "/"):
             continue
         relative = path[len(root) + 1 :]
-        return relative.split("/", 1)[0] not in EXCLUDED_SUBDIRECTORIES
-    return False
-
-
-def parse_added_lines(diff_text: str) -> dict[str, set[int]]:
-    """Map each changed path to the new-side line numbers a ``-U0`` diff adds."""
-    added: dict[str, set[int]] = {}
-    current: set[int] | None = None
-    for line in diff_text.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:]
-            if target == "/dev/null":
-                current = None
-            else:
-                path = target[2:] if target.startswith("b/") else target
-                current = added.setdefault(path, set())
-            continue
-        match = HUNK_RE.match(line)
-        if match and current is not None:
-            start = int(match.group(1))
-            count = 1 if match.group(2) is None else int(match.group(2))
-            current.update(range(start, start + count))
-    return added
+        if relative.split("/", 1)[0] in EXCLUDED_SUBDIRECTORIES:
+            return None
+        return relative
+    return None
 
 
 def _call_name(func: ast.expr) -> str | None:
@@ -97,6 +78,11 @@ def _call_name(func: ast.expr) -> str | None:
     if isinstance(func, ast.Name):
         return func.id
     return None
+
+
+def _is_cursor_call(func: ast.expr) -> bool:
+    return isinstance(func, ast.Attribute) and func.attr in CURSOR_METHODS \
+        and isinstance(func.value, ast.Attribute) and func.value.attr == "cursor"
 
 
 def _string_text(node: ast.AST) -> str:
@@ -133,7 +119,7 @@ def token_events(source: str, path: str) -> list[Event]:
                 events.append(Event(node.lineno, node.col_offset, SET_MEM_TOKEN, name))
             elif name == MEM_TOKEN_DATA:
                 events.append(Event(node.lineno, node.col_offset, MEM_TOKEN_DATA, name))
-            elif name in CURSOR_CALLS:
+            elif _is_cursor_call(node.func):
                 events.append(Event(node.lineno, node.col_offset, CURSOR, name))
             elif name in ("setattr", "getattr") and len(node.args) >= 2 \
                     and TOKEN_STATE_TEXT.search(_string_text(node.args[1])):
@@ -147,67 +133,49 @@ def token_events(source: str, path: str) -> list[Event]:
     return sorted(set(events))
 
 
-def _git(args: list[str]) -> str:
-    return subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    ).stdout
-
-
-def diff_added_lines(from_ref: str | None, to_ref: str | None) -> dict[str, set[int]]:
-    # The whole package roots, not just the files pre-commit passes in: rename detection needs
-    # the deleted old path in the diff.
-    diff_args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames"]
-    if from_ref and to_ref:
-        diff_args.append(f"{from_ref}...{to_ref}")
-    else:
-        diff_args.append("HEAD")
-    return parse_added_lines(_git([*diff_args, "--", *PACKAGE_ROOTS]))
-
-
-def read_source(path: str, to_ref: str | None) -> str:
+def read_source(path: str, to_ref: str | None) -> str | None:
+    """The contents of `path`, or None when it does not exist there."""
     if to_ref:
-        return _git(["show", f"{to_ref}:{path}"])
-    return Path(path).read_text(encoding="utf-8")
+        result = subprocess.run(["git", "-c", "core.quotepath=off", "show", f"{to_ref}:{path}"],
+                                capture_output=True, text=True, encoding="utf-8")
+        return result.stdout if result.returncode == 0 else None
+    file = Path(path)
+    return file.read_text(encoding="utf-8") if file.is_file() else None
 
 
-def check_diff(filenames: list[str]) -> int:
-    candidates = {PurePosixPath(f).as_posix() for f in filenames}
-    candidates = {f for f in candidates if _in_scope(f)}
-    if not candidates:
-        return 0
-
+def check_files(filenames: list[str]) -> int:
     from_ref = os.environ.get("PRE_COMMIT_FROM_REF")
     to_ref = os.environ.get("PRE_COMMIT_TO_REF")
     if not (from_ref and to_ref):
-        from_ref = to_ref = None
-    added = diff_added_lines(from_ref, to_ref)
+        to_ref = None
 
     found = 0
-    for path in sorted(candidates & added.keys()):
-        if not added[path]:
+    for path in sorted({PurePosixPath(f).as_posix() for f in filenames}):
+        relative = package_relative(path)
+        if relative is None or relative in ALLOWED:
             continue
         source = read_source(path, to_ref)
+        if source is None:
+            continue
         try:
             events = token_events(source, path)
         except SyntaxError as exc:
-            print(f"{path}:{exc.lineno or 0}: cannot parse, so its token writes were not checked: "
+            found += 1
+            print(f"{path}:{exc.lineno or 0}: cannot parse, so its token writes cannot be checked: "
                   f"{exc.msg}")
             continue
         lines = source.splitlines()
         for event in events:
-            if event.kind in WRITE_KINDS and event.line in added[path]:
+            if event.kind in WRITE_KINDS:
                 found += 1
-                print(f"{path}:{event.line}:{event.col + 1}: adds a memory-token write "
-                      f"({event.kind}: {event.name})")
+                print(f"{path}:{event.line}:{event.col + 1}: writes a memory token outside the GIR "
+                      f"frame recorder ({event.kind}: {event.name})")
                 print(f"    {lines[event.line - 1].strip()}")
     if found:
-        print(f"\nwarning: {found} new memory-token write(s). Memory tokens are being replaced by "
-              "the GIR frame contract,\nand every token write has to move behind the GIR frame "
-              "recorder before it is deleted.\nThis check does not fail the commit.")
+        print(f"\nerror: {found} memory-token write(s) outside {', '.join(sorted(ALLOWED))}.\n"
+              "Tag the access through the GIR frame recorder (recorderOf(writer)) instead, which "
+              "names the LDS storage it touches.")
+        return 1
     return 0
 
 
@@ -252,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.inventory:
         print(render_inventory(inventory(), args.detail), end="")
         return 0
-    return check_diff(args.filenames)
+    return check_files(args.filenames)
 
 
 if __name__ == "__main__":

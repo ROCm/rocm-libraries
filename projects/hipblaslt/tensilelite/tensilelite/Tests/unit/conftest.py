@@ -21,6 +21,10 @@ _UNIT_DIR = os.path.dirname(__file__)
 if _UNIT_DIR not in sys.path:
     sys.path.insert(0, _UNIT_DIR)
 
+# The unit tests, and the subprocesses they start, run with the GIR frame recorder's storage
+# check on (Components/GirFrame/Recorder.py).
+os.environ.setdefault("TENSILELITE_GIR_FRAME_CHECK", "1")
+
 from streamk5_test_helpers import gfx950_rocisa, mock_streamk_writer  # noqa: F401
 from tensilelite.Common.GlobalParameters import defaultSolution
 from rocisa_test_state import preserve_rocisa_kernel_state
