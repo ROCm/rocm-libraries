@@ -973,7 +973,7 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedWorkgroupBarrierStaysWithEstimatorWithou
         << scheduleOrder(*bb);
 }
 
-// DsNextTripConsumers (TensileLite CrossTilePLR): the ds_loads behind a barrier write registers no
+// DsNextTripConsumers (TensileLite PLRwhenLoopIters1): the ds_loads behind a barrier write registers no
 // WMMA of the region reads (they feed the next loop copy). Off, the barrier has no before threshold and
 // drains behind every WMMA; on, it is planned like a stage read by the next region's first WMMA, so
 // WMMAs remain after it to spread the loads over.

@@ -134,6 +134,31 @@ def applyStinkyTofuOverrides(options, *overrideSets):
   return options
 
 
+# StinkyTofu module options a PLRwhenLoopIters1 kernel needs, and why.
+PLR_LI1_STINKYTOFU_OPTIONS = {
+  # The second loop copy's tensor load is read by the first copy of the next trip, a
+  # dependency that crosses the back edge: without it no barrier/wait guards the refill.
+  "EnableLoopCarriedTokenDeps": True,
+  # Its next-k-tile reads feed the next copy, not a WMMA of their own region.
+  "DsNextTripConsumers": True,
+}
+
+
+def plrLI1StinkyTofuOptions(options, *overrideSets):
+  """Force the PLRwhenLoopIters1 StinkyTofu options into options (after the overrides).
+
+  An override set that turns one of them off is rejected rather than ignored: the
+  kernel would race on LDS across the loop's back edge.
+  """
+  for overrides in overrideSets:
+    for name, value in PLR_LI1_STINKYTOFU_OPTIONS.items():
+      if name in overrides and bool(overrides[name]) != value:
+        raise RuntimeError("PLRwhenLoopIters1 needs StinkyTofu option %s=%s; an override sets %r"
+                           % (name, value, overrides[name]))
+  options.update(PLR_LI1_STINKYTOFU_OPTIONS)
+  return options
+
+
 def duplicateLabels(module):
   """Names of the labels module defines more than once, in first-seen order."""
   seen, duplicates = set(), []
@@ -290,6 +315,8 @@ class StateValues:
   plrLI1: bool                           = False
   # Which operand VGPR set iteration 0 of the section being emitted computes from.
   plrLI1Phase: int                       = 0
+  # Label of the second loop copy where an odd loop count enters (unique per kernel).
+  plrLI1OddEntryLabel: str               = ""
   numVgprBuffer: int                     = 0
   # ReuseAcrossPersistent: which resident k-tile the section being emitted owns.
   # Lives in states (not on the writer) so it is covered by the emitter-state
@@ -7958,16 +7985,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
-      if self.states.plrLI1:
-        # The second loop copy's tensor load is read by the first copy of the next
-        # trip, a dependency that crosses the back edge.
-        stinky_module_options["EnableLoopCarriedTokenDeps"] = True
-        # Its next-k-tile reads feed the next copy, not a WMMA of their own region.
-        stinky_module_options["DsNextTripConsumers"] = True
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
-      applyStinkyTofuOverrides(stinky_module_options,
-                               globalParameters.get("StinkyTofuModuleOptions") or {},
-                               kernel.get("_StinkyTofuParameters") or {})
+      stinkyOverrides = (globalParameters.get("StinkyTofuModuleOptions") or {},
+                         kernel.get("_StinkyTofuParameters") or {})
+      applyStinkyTofuOverrides(stinky_module_options, *stinkyOverrides)
+      if self.states.plrLI1:
+        # Set after the overrides: the loop is only correct with them (plrLI1StinkyTofuOptions).
+        plrLI1StinkyTofuOptions(stinky_module_options, *stinkyOverrides)
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only
@@ -12404,7 +12428,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # PLRwhenLoopIters1 (plrLI1Enabled)
   ##############################################################################
   def plrLI1OddEntryLabelName(self):
-    return "PLRwhenLoopIters1_OddEntry"
+    if not self.states.plrLI1OddEntryLabel:
+      self.states.plrLI1OddEntryLabel = self.labels.getUniqueNamePrefix("PLRwhenLoopIters1_OddEntry")
+    return self.states.plrLI1OddEntryLabel
 
   def plrLI1PrologueReads(self, kernel, tPA, tPB, pack, packPre):
     """Read k-tile 0 into VGPR set (loop count & 1) and point the read offsets at the

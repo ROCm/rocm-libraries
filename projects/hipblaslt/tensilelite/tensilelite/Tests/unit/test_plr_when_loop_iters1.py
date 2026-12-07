@@ -3,16 +3,23 @@
 """_PLRwhenLoopIters1: PrefetchLocalRead >= 1 at LoopIters == 1 (DepthU == MatrixInstK) reads the next
 k-tile in the current iteration instead of degenerating to effective PLR0."""
 
+import re
 import sys
 
 import pytest
 
-from test_tail_folding import CEIL, _config, _emit_one, _mx_config, _next_free_vgpr
+from test_tail_folding import CEIL, _config, _emit, _emit_one, _mx_config, _next_free_vgpr
 import tensilelite.SolutionStructs.Solution  # noqa: F401  (registers the module for _disable)
 
 pytestmark = pytest.mark.unit
 
-ODD_ENTRY = "label_PLRwhenLoopIters1_OddEntry:"
+ODD_ENTRY = re.compile(r"label_PLRwhenLoopIters1_OddEntry_\d+")
+
+
+def _odd_entry(asm):
+    """The odd-count entry label of the second loop copy as defined ("label_...:"), or None."""
+    m = re.search(ODD_ENTRY.pattern + ":", asm or "")
+    return m.group(0) if m else None
 
 
 def _cfg(du=32, extra=()):
@@ -39,10 +46,11 @@ def _disable(monkeypatch):
 
 def test_loop_reads_next_k_tile(tmp_path):
     asm = _emit_one(tmp_path, _cfg(), "ctp.yaml")
-    assert ODD_ENTRY in asm
+    odd = _odd_entry(asm)
+    assert odd
     # copy 0 computes set 0 and reads the next k-tile into set 1; copy 1 the other way round
-    for begin, end, use, fill in (("label_LoopBeginL:", ODD_ENTRY, "X0", "X1"),
-                                  (ODD_ENTRY, "label_LoopEndL:", "X1", "X0")):
+    for begin, end, use, fill in (("label_LoopBeginL:", odd, "X0", "X1"),
+                                  (odd, "label_LoopEndL:", "X1", "X0")):
         ins = _ins(_section(asm, begin, end))
         wmma = [i for i, l in enumerate(ins) if l.startswith("v_wmma")]
         ds = [i for i, l in enumerate(ins) if l.startswith("ds_load")]
@@ -74,7 +82,7 @@ def test_prologue_parity_and_init_c(tmp_path):
     # zeroes C with v_mov, since it skips the first copy's WMMA initC clone
     assert asm.count("s_bitcmp1_b32 s[sgprLoopCounterL], 0") == 3
     entry = _ins(_section(asm, "label_openLoopL:", "label_LoopBeginL:"))
-    i = entry.index("s_branch label_PLRwhenLoopIters1_OddEntry")
+    i = entry.index("s_branch " + _odd_entry(asm)[:-1])
     assert any(l.startswith("s_barrier_wait") for l in entry[i - 3:i])
     assert "label_doInitCVmov" in asm
 
@@ -84,7 +92,7 @@ def test_vgprs_unchanged(tmp_path, monkeypatch):
     on = _emit_one(tmp_path, _cfg(), "ctp_vgpr_on.yaml")
     _disable(monkeypatch)
     off = _emit_one(tmp_path, _cfg(), "ctp_vgpr_off.yaml")
-    assert ODD_ENTRY in on and ODD_ENTRY not in off
+    assert _odd_entry(on) and not _odd_entry(off)
     assert _next_free_vgpr(on) == _next_free_vgpr(off)
 
 
@@ -115,7 +123,7 @@ def test_odd_entry_keeps_its_drain_barrier(tmp_path, no_comment):
         opts.outputNoComment = previous
         ri.setOutputOptions(opts)
     ins = _ins(asm)
-    j = ins.index("s_branch label_PLRwhenLoopIters1_OddEntry")
+    j = ins.index("s_branch " + _odd_entry(asm)[:-1])
     assert ins[j - 1] == "s_barrier_wait -1" and ins[j - 2] == "s_barrier_signal -1", ins[j - 6:j + 1]
 
 
@@ -125,10 +133,11 @@ def test_single_wave(tmp_path):
                    ("ClusterDim", [1, 1]), ("LocalReadVectorWidth", -1), ("VectorWidthA", 1), ("VectorWidthB", 1),
                    ("StoreVectorWidth", 1), ("ClusterLocalRead", 0)])
     asm = _emit_one(tmp_path, cfg, "ctp_w1.yaml")
-    assert ODD_ENTRY in asm
+    odd = _odd_entry(asm)
+    assert odd
     # one wave now folds the K tail too: every k-tile copy shrinks the K dims it loads
     assert CEIL in asm and "label_TailLoopBeginL" not in asm
-    copy1 = _ins(_section(asm, ODD_ENTRY, "label_LoopEndL:"))
+    copy1 = _ins(_section(asm, odd, "label_LoopEndL:"))
     first_ds = next(i for i, l in enumerate(copy1) if l.startswith("ds_load"))
     assert any(l.startswith("s_wait_tensorcnt") for l in copy1[:first_ds])
     assert all("_X0_" in l for l in copy1 if l.startswith("ds_load"))
@@ -138,8 +147,9 @@ def test_mx_with_tail_folding(tmp_path):
     # MX at DepthU == MI_K (128) folds the K tail and prefetches the next k-tile: both loop copies step the data
     # and the scale K dims, the prologue reads the scales of k-tile 0 too, and the NLL reads nothing
     asm = _emit_one(tmp_path, _mx_config(du=128, extra=[("ClusterLocalRead", 0)]), "ctp_mx.yaml")
-    assert ODD_ENTRY in asm and CEIL in asm and "label_TailLoopBeginL" not in asm
-    for begin, end in (("label_LoopBeginL:", ODD_ENTRY), (ODD_ENTRY, "label_LoopEndL:")):
+    odd = _odd_entry(asm)
+    assert odd and CEIL in asm and "label_TailLoopBeginL" not in asm
+    for begin, end in (("label_LoopBeginL:", odd), (odd, "label_LoopEndL:")):
         body = _section(asm, begin, end)
         assert "TailFolding: scale K dim" in body and "TailFolding: K dim -=" in body
         assert [l for l in _ins(body) if l.startswith("ds_load") and "MXS" in l]
@@ -160,9 +170,35 @@ def test_k_in_dim1_with_tail_folding(tmp_path, ta, tb):
     cfg = _config(over)
     cfg["BenchmarkProblems"][0][0].update(TransposeA=ta, TransposeB=tb)
     asm = _emit_one(tmp_path, cfg, "ctp_dim1_%u%u.yaml" % (ta, tb))
-    assert ODD_ENTRY in asm and CEIL in asm and "label_TailLoopBeginL" not in asm
-    for begin, end in (("label_LoopBeginL:", ODD_ENTRY), (ODD_ENTRY, "label_LoopEndL:")):
+    odd = _odd_entry(asm)
+    assert odd and CEIL in asm and "label_TailLoopBeginL" not in asm
+    for begin, end in (("label_LoopBeginL:", odd), (odd, "label_LoopEndL:")):
         body = _section(asm, begin, end)
         assert "tensor_load_to_lds" in body and "TailFolding:" in body
     nll = _ins(_section(asm, "label_toPGR1:", "label_toPGR1end_OrdNLL:"))
     assert not [l for l in nll if l.startswith("ds_load")]
+
+
+@pytest.mark.parametrize("option", ["EnableLoopCarriedTokenDeps", "DsNextTripConsumers"])
+def test_stinkytofu_overrides_cannot_turn_off_the_loop_options(option):
+    # the options are forced after the tuning overrides; an override that turns one off is rejected, not ignored
+    from tensilelite.KernelWriter import plrLI1StinkyTofuOptions
+    opts = plrLI1StinkyTofuOptions({option: False, "PrefetchLeadWmmas": 4}, {}, {"PrefetchLeadWmmas": 6})
+    assert opts[option] is True and opts["PrefetchLeadWmmas"] == 4
+    assert plrLI1StinkyTofuOptions({}, {option: True}, {})[option] is True
+    for overrides in (({option: False}, {}), ({}, {option: 0})):
+        with pytest.raises(RuntimeError, match=option):
+            plrLI1StinkyTofuOptions({}, *overrides)
+
+
+@pytest.mark.parametrize("option", ["EnableLoopCarriedTokenDeps", "DsNextTripConsumers"])
+def test_kernel_override_off_fails_the_kernel(tmp_path, option):
+    # a StinkyTofuParameters override that turns the option off fails the LI1 kernel instead of emitting a
+    # loop with no sync across its back edge; a kernel without the feature, or an override to True, is unaffected
+    results = _emit(tmp_path, _cfg(32, [("StinkyTofuParameters", {option: False})]), "ctp_override_%s.yaml" % option)
+    assert len(results) == 1
+    _, assembly, error = results[0]
+    assert error != 0 and not _odd_entry(assembly)
+    asm = _emit_one(tmp_path, _cfg(64, [("StinkyTofuParameters", {option: False})]), "ctp_override_du64_%s.yaml" % option)
+    assert "PLRwhenLoopIters1" not in asm
+    assert _odd_entry(_emit_one(tmp_path, _cfg(32, [("StinkyTofuParameters", {option: True})]), "ctp_override_on_%s.yaml" % option))
