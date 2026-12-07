@@ -306,7 +306,8 @@ def test_bias_head_counts_share_one_kernel(block_m, sliding_window):
 
 @pytest.mark.parametrize("value", [1, 0, "true", None])
 def test_use_additive_bias_must_be_a_bool(value):
-    with pytest.raises(ValueError, match="must be a bool"):
+    message = bool_flag_refusal("use_additive_bias", value, what=type(_BASE).__name__)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         replace(_BASE, use_additive_bias=value)
 
 
@@ -602,32 +603,34 @@ def test_runner_refuses_a_bias_for_a_plain_spec():
 
 
 # id -> (cu_seqlens_q, cu_seqlens_kv, message regex). Spec maxima Sq = Skv = 512,
-# block_m 256, block_n 64; 1024 packed query and 1280 packed key tokens.
+# block_m 256, block_n 64; 1024 packed query and 1280 packed key tokens. The
+# refusals are the shared offsets check's
+# (``kernels.common._attention_dense_varlen.validate_varlen_offsets``).
 _BAD_OFFSETS = {
     "kv-past-the-maximum": (
         [0, 512, 1024],
         [0, 256, 1280],
-        r"cu_seqlens_kv lengths must be monotone, tile-aligned, and within spec",
+        r"cu_seqlens_kv lengths\[1\]=1024, expected at most seqlen_kv=512",
     ),
     "q-past-the-maximum": (
         [0, 256, 1024],
         [0, 640, 1280],
-        r"cu_seqlens_q lengths must be monotone, tile-aligned, and within spec",
+        r"cu_seqlens_q lengths\[1\]=768, expected at most seqlen_q=512",
     ),
     "q-not-tile-aligned": (
         [0, 500, 1024],
         [0, 640, 1280],
-        r"cu_seqlens_q lengths must be monotone, tile-aligned, and within spec",
+        r"cu_seqlens_q lengths\[0\]=500, expected a multiple of block_m=256",
     ),
     "q-wrong-entry-count": (
         [0, 512, 768, 1024],
         [0, 640, 1280],
-        r"cu_seqlens_q must be int32 \[batch\+1\]",
+        r"cu_seqlens_q\.shape=\(4,\), expected \(batch\+1,\)=\(3,\)",
     ),
     "kv-short-of-the-packed-tensor": (
         [0, 512, 1024],
         [0, 256, 512],
-        r"cu_seqlens_kv endpoints must span its packed tensor",
+        r"cu_seqlens_kv\[2\]=512, expected the packed tensor's token count 1280",
     ),
 }
 
@@ -679,7 +682,10 @@ def test_runner_refuses_varlen_offsets_off_q_device(name):
     host_offsets = {"cu_seqlens_q": [0, 512, 1024], "cu_seqlens_kv": [0, 640, 1280]}
     offsets = {key: _offsets(values) for key, values in host_offsets.items()}
     offsets[name] = _offsets(host_offsets[name], device=_OTHER_DEVICE)
-    with pytest.raises(ValueError, match=rf"{name} must be on the same device as q"):
+    with pytest.raises(
+        ValueError,
+        match=rf"{name}\.device={_OTHER_DEVICE}, expected q's device {_DEVICE}$",
+    ):
         _run_varlen_bias(offsets["cu_seqlens_q"], offsets["cu_seqlens_kv"])
 
 

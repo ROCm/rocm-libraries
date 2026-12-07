@@ -843,6 +843,18 @@ def _fake_operands():
     return dict(q=q, k=q, v=q, out=q, scale=0.125)
 
 
+def _spec_operands(spec):
+    """Host-only q/k/v/out of the shapes ``spec`` sizes the kernel for, so a launch
+    passes every host check and reaches the launcher."""
+    q_shape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
+    kv_shape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
+    q = HostArray(q_shape, spec.dtype, device=_DEVICE)
+    k = HostArray(kv_shape, spec.dtype, device=_DEVICE)
+    v = HostArray(kv_shape, spec.dtype, device=_DEVICE)
+    out = HostArray(q_shape, spec.dtype, device=_DEVICE)
+    return dict(q=q, k=k, v=v, out=out, scale=0.125)
+
+
 # id -> (bias or None, error, message regex)
 _MALFORMED = {
     "missing": (
@@ -975,7 +987,7 @@ def test_the_runner_launches_the_bias_pointer_and_strides_in_abi_order(
     key = attention_dense_cache_key(spec, arch="gfx942")
     monkeypatch.setitem(dense._DENSE_LAUNCHER_CACHE, key, launcher)
     bias = _fake_bias(shape, strides, storage_elems=2**31 - 1)
-    operands = _fake_operands()
+    operands = _spec_operands(spec)
     returned = run_attention_dense_torch(spec=spec, additive_bias=bias, **operands)
     assert returned is operands["out"]
     ((vals, config),) = launches
