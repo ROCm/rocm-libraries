@@ -61,7 +61,8 @@ def kernel_header(name: str, gfx_arch: str, vgpr: int, sgpr: int, lds: int, xnac
     header += f'.p2align 6\n'
     header += f'.amdhsa_kernel {name}\n'
     header += f'  .amdhsa_user_sgpr_kernarg_segment_ptr 1\n'
-    if (gfx_arch in ("gfx90a", "gfx942")):
+    # Targets with a unified VGPR/AccVGPR file require .amdhsa_accum_offset; all others reject it.
+    if _global_ti.getArchCaps()["ArchAccUnifiedRegs"]:
         header += f'  .amdhsa_accum_offset {vgpr} // accvgpr offset\n'
     header += f'  .amdhsa_next_free_vgpr {vgpr} // vgprs\n'
     header += f'  .amdhsa_next_free_sgpr {sgpr} // sgprs\n'
