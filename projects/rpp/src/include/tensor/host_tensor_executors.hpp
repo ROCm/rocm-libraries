@@ -320,33 +320,13 @@ RppStatus saturation_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
 
 // -------------------- color_jitter --------------------
 
-RppStatus color_jitter_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32f* brightnessTensor,
-                                         Rpp32f* contrastTensor, Rpp32f* hueTensor,
-                                         Rpp32f* saturationTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
-
-RppStatus color_jitter_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* brightnessTensor,
-                                           Rpp32f* contrastTensor, Rpp32f* hueTensor,
-                                           Rpp32f* saturationTensor, RpptROIPtr roiTensorPtrSrc,
-                                           RpptRoiType roiType, RppLayoutParams layoutParams,
-                                           rpp::Handle& handle);
-
-RppStatus color_jitter_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* brightnessTensor,
-                                           Rpp32f* contrastTensor, Rpp32f* hueTensor,
-                                           Rpp32f* saturationTensor, RpptROIPtr roiTensorPtrSrc,
-                                           RpptRoiType roiType, RppLayoutParams layoutParams,
-                                           rpp::Handle& handle);
-
-RppStatus color_jitter_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32f* brightnessTensor,
-                                         Rpp32f* contrastTensor, Rpp32f* hueTensor,
-                                         Rpp32f* saturationTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle);
+// T is Rpp8u, Rpp16f, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus color_jitter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                   RpptDescPtr dstDescPtr, Rpp32f* brightnessTensor,
+                                   Rpp32f* contrastTensor, Rpp32f* hueTensor,
+                                   Rpp32f* saturationTensor, RpptROIPtr roiTensorPtrSrc,
+                                   RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- contrast --------------------
 

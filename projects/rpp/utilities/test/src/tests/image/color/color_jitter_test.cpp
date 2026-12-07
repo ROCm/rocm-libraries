@@ -25,7 +25,6 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
-#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -42,7 +41,7 @@ using namespace rpptest;
 
 namespace {
 
-// Neutral setting is brightness 0, contrast 0 (the kernel scales by contrast + 1), hue 0 and
+// Neutral setting is brightness 0, contrast 0 (the op scales by contrast + 1), hue 0 and
 // saturation 1; the header's documented ranges belong to color_twist (see color_jitter_ref.hpp).
 struct ColorJitterParams {
     float brightness, contrast, hue, saturation;
@@ -51,10 +50,6 @@ struct ColorJitterParams {
                "_s" + num_token(saturation);
     }
 };
-
-// One matrix-vector product per pixel: integers are bit-exact, floats allow only the store
-// rounding (F16 one half-precision ulp near 1.0).
-constexpr Tolerance kColorJitterTolerance = tolerance(0.0, 1e-6, 5e-4);
 
 template <typename T>
 void run_color_jitter(const TestConfig& cfg, const ColorJitterParams& op) {
@@ -100,16 +95,7 @@ void run_color_jitter(const TestConfig& cfg, const ColorJitterParams& op) {
     dst.read(actual.data(), bytes);
 
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH,
-                               kColorJitterTolerance(cfg.dtype)));
-}
-
-// rppt_color_jitter is documented as HOST-only and the HIP path returns RPP_ERROR_NOT_IMPLEMENTED,
-// so the backend axis is pinned to HOST.
-std::vector<TestConfig> host_configs(std::vector<TestConfig> configs) {
-    configs.erase(std::remove_if(configs.begin(), configs.end(),
-                                 [](const TestConfig& c) { return c.backend != RPP_HOST_BACKEND; }),
-                  configs.end());
-    return configs;
+                               kRoundingTolerance(cfg.dtype)));
 }
 
 }  // namespace
@@ -124,17 +110,16 @@ TEST_P(ColorJitterTest, Correctness) {
         p.cfg.dtype, [&](auto tag) { run_color_jitter<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// One parameter set per axis so a failure names the axis that broke. PLN1 is included because the
-// op accepts 1-channel input (returns RPP_SUCCESS without writing anything).
+// One parameter set per axis so a failure names the axis that broke.
 INSTANTIATE_TEST_SUITE_P(
     Image_Color, ColorJitterTest,
     ::testing::ValuesIn(with_params<ColorJitterParams>(
-        host_configs(concat_configs({
+        concat_configs({
             make_configs(presets::kDefaultDTypes, presets::kLayoutsFullConv,
                          {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
             make_configs(presets::kDefaultDTypes, presets::kLayoutsFull, {Roi::Full, Roi::Partial},
                          {presets::kDefaultSize, presets::kSubVectorSize}),
-        })),
+        }),
         {ColorJitterParams{0.0f, 0.0f, 0.0f, 1.0f},      // neutral
          ColorJitterParams{0.0f, 0.0f, 0.0f, 0.0f},      // desaturate to grey
          ColorJitterParams{0.0f, 0.0f, 90.0f, 1.0f},     // hue rotation

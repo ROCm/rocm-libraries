@@ -274,6 +274,16 @@ RppStatus hip_exec_saturation_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rpp::Handle& handle);
 
+// -------------------- color_jitter --------------------
+
+// T is Rpp8u, half, Rpp32f or Rpp8s.
+template <typename T>
+RppStatus hip_exec_color_jitter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                       RpptDescPtr dstDescPtr, Rpp32f* brightnessTensor,
+                                       Rpp32f* contrastTensor, Rpp32f* hueTensor,
+                                       Rpp32f* saturationTensor, RpptROIPtr roiTensorPtrSrc,
+                                       RpptRoiType roiType, rpp::Handle& handle);
+
 // -------------------- color_twist --------------------
 
 // T is Rpp8u, half, Rpp32f or Rpp8s.

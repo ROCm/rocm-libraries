@@ -40,7 +40,7 @@ namespace rpptest {
 Reference model: color_jitter
 
 RPP op
-  rppt_color_jitter   (Image / Color augmentation; HOST only)
+  rppt_color_jitter   (Image / Color augmentation)
 
 Description
   A colour transform matrix (CTM) applying hue rotation, saturation, contrast
@@ -53,8 +53,7 @@ Expression
   hueSat = L + sch*(I - L) + ssh*B
   dst    = (contrast + 1) * (hueSat . rgb) + brightness
 
-  The (contrast + 1) scale follows the kernel, so the neutral contrast is 0
-  even though the header documents 0 < contrast <= 255.
+  The (contrast + 1) scale makes the neutral contrast 0.
 
 Per-type form
   Computed in normalized [0,1] intensity space with a single quantization at
@@ -64,18 +63,6 @@ Per-type form
     I8    clamp[-128,127]( round(x*255) - 128 )
     F16   clamp[0,1]
     F32   clamp[0,1]
-
-Notes
-  The header's description is copied from rppt_color_twist, a different
-  algorithm, so this model follows src/modules/tensor/cpu/kernel/color_jitter.cpp
-  except for three kernel defects it deliberately does not reproduce:
-
-  1. The kernel applies the hue/saturation matrix transposed, so saturation 0
-     does not desaturate to the luma grey.
-  2. The kernel's saturation basis uses Haeberli's rounded table instead of
-     (I - L), so even the neutral setting is off by 1e-3.
-  3. The kernel writes the brightness translation into a row the product
-     ignores, so brightness has no effect. This model applies it.
 */
 
 namespace color_jitter_detail {

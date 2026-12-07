@@ -58,12 +58,6 @@ inline constexpr const char* kSkipList[] = {
     // ---- known kernel defects ---------------------------------------------------
     "Audio_Arithmetic/ToDecibelsTest.Correctness/HIP_*_ref0_2d",
     "Audio_Spectrogram/SpectrogramTest.Correctness/HIP_*_NFT_*",
-    "Image_Color/ColorJitterTest.Correctness/HOST_*_PLN1_*",
-    "Image_Color/ColorJitterTest.Correctness/HOST_*_b0p25_c0_h0_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_I8toI8_*_b0_c0_h90_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_I8toI8_*_b0_c0p25_h0_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_U8toU8_*_b0_c0_h90_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_U8toU8_*_b0_c0p25_h0_s1",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_PartialRoi_*",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_PartialRoi_*",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3toPLN3_PartialRoi_*",
