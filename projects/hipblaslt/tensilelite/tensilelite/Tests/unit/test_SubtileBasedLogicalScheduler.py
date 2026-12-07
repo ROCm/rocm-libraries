@@ -6984,6 +6984,58 @@ class TestHalfDisjointCell:
                 gaps[-1].append(getattr(inst, "comment", ""))
         return gaps[0], gaps[1:]
 
+    def _cell(self, mfmaCount, moduleBase=0):
+        """One cell as the emitter hands it over: a data read and the MFMAs."""
+        from tensilelite.Components.Subtile.LogicalScheduler import MFMAPlacement
+        source, insts = self._data_read(4)
+        mfma = MFMAPlacement(subIterK=0, tileA=MFMATileRange(0, 1, 0, 1),
+                             tileB=MFMATileRange(0, 1, 0, 1))
+        return [
+            EmittedModule(moduleId=moduleBase, instructions=list(insts), source=source),
+            EmittedModule(moduleId=moduleBase + 1, instructions=self._mfmas(mfmaCount),
+                          source=mfma)]
+
+    @staticmethod
+    def _comments(module):
+        return [inst.comment for inst in module.flatitems()]
+
+    def test_a_cell_with_one_mfma_has_no_gap_to_fill(self):
+        """One MFMA leaves no interval: it issues first, the rest follows."""
+        scheduled = self._schedule([self._opener() + [self._data_read(4)]], self._mfmas(1))
+        assert self._comments(scheduled) == [
+            "M0", "vmcnt", "drain", "barrier", "B MT=n tile=4 K=0 read=0"]
+
+    def test_entry_point_needs_the_slot_count_for_a_half_disjoint_cell(self):
+        from tensilelite.Components.Subtile.InstructionScheduler import instructionSchedule
+        with pytest.raises(ValueError, match="followerSlots"):
+            instructionSchedule(self._cell(4), halfDisjoint=True, partitionPrefetch=True)
+        scheduled = instructionSchedule(
+            self._cell(4), halfDisjoint=True, partitionPrefetch=True,
+            followerSlots=MX_FOLLOWER_SLOTS)
+        comments = self._comments(scheduled)
+        assert [c for c in comments if c.startswith("M")] == ["M0", "M1", "M2", "M3"]
+        assert "B MT=n tile=4 K=0 read=0" in comments
+
+    def test_entry_point_with_one_mfma_emits_it_ahead_of_the_paths(self):
+        from tensilelite.Components.Subtile.InstructionScheduler import instructionSchedule
+        assert self._comments(instructionSchedule(self._cell(1))) == [
+            "M0", "B MT=n tile=4 K=0 read=0"]
+
+    def test_a_half_with_a_one_mfma_cell_is_scheduled_cell_by_cell(self):
+        """The joint schedule needs an interval in every cell; without one
+        the half falls back to its cells scheduled alone, in order."""
+        from rocisa.code import TextBlock
+        from tensilelite.Components.Subtile.InstructionScheduler import instructionScheduleHalf
+        marker = TextBlock("/* cell 1 */\n")
+        half = instructionScheduleHalf(
+            [self._cell(1), self._cell(4, moduleBase=2)], cellComments=[marker],
+            followerSlots=MX_FOLLOWER_SLOTS)
+        items = list(half.flatitems())
+        mfmas = [i for i, inst in enumerate(items)
+                 if getattr(inst, "comment", "").startswith("M")]
+        assert len(mfmas) == 5
+        assert mfmas[0] < items.index(marker) < mfmas[1]
+
     def test_late_scale_read_follows_the_barrier_and_its_floor(self):
         from rocisa.container import DSModifiers, vgpr
         from rocisa.instruction import DSLoadB32, VXorB32

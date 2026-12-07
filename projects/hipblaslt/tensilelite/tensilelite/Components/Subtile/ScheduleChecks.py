@@ -387,4 +387,3 @@ def checkLocalReadsRetireBeforeMfmas(bodies):
                 inFlight.append(None)
                 scalar = True
     return checked
-
