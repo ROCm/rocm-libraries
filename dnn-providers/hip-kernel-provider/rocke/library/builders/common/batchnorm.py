@@ -227,12 +227,16 @@ class BatchnormAotSpec:
     #: ``GEOM_RANKS`` ranks (:func:`geom_rank_count`); the compiled code is the same, the
     #: instances differ in the plan the engine runs it with.
     geom_rank: int = 0
-    #: Backward family only. ``reg_chunks`` > 0: the register-cached single-pass kernel (each
-    #: thread holds that many vector chunks of the CTA's channel). ``recompute_stats`` 1: the
-    #: fused kernel that computes the channel's statistics itself (serves the backward without
-    #: saved statistics in one launch; it has no ``Mean`` / ``InvStd`` arguments).
+    #: Backward and one-block training families. ``reg_chunks`` > 0: the register-cached
+    #: single-pass kernel (each thread holds that many vector chunks of the CTA's channel; a
+    #: training kernel of the ``dyn`` family or a ``bwd`` kernel). ``recompute_stats`` 1 (bwd):
+    #: the fused kernel that computes the channel's statistics itself (serves the backward
+    #: without saved statistics in one launch; it has no ``Mean`` / ``InvStd`` arguments).
+    #: ``ragged`` 1 (with ``reg_chunks``): the kernel also serves an ``H*W`` that is not a
+    #: multiple of ``vec`` (end-aligned last chunk of a row).
     reg_chunks: int = 0
     recompute_stats: int = 0
+    ragged: int = 0
 
     # -- identity -----------------------------------------------------------
 
@@ -325,7 +329,15 @@ SPEC_ORDER = tuple(f.name for f in fields(BatchnormAotSpec))
 GEOMETRY_FIELDS = SPEC_ORDER[SPEC_ORDER.index("instance_id") + 1 :]
 #: Which geometry fields each family states (the others stay 0).
 FAMILY_GEOMETRY = {
-    "dyn": ("block_size", "vec", "channels_per_block", "n_groups", "fast_reduce"),
+    "dyn": (
+        "block_size",
+        "vec",
+        "channels_per_block",
+        "n_groups",
+        "fast_reduce",
+        "reg_chunks",
+        "ragged",
+    ),
     "flat": ("block_size", "vec", "unroll", "aligned"),
     "split": ("block_size", "vec", "fast_reduce", "geom_rank"),
     "nhwc": ("block_size", "tx", "vec", "unroll", "geom_rank"),
@@ -339,6 +351,7 @@ FAMILY_GEOMETRY = {
         "fast_reduce",
         "reg_chunks",
         "recompute_stats",
+        "ragged",
     ),
 }
 
@@ -411,6 +424,8 @@ def _rocke_spec(spec: BatchnormAotSpec):
             fast_reduce=bool(spec.fast_reduce),
             wave_size=wave,
             dynamic=True,
+            reg_chunks=spec.reg_chunks,
+            ragged=bool(spec.ragged),
         )
     if fam == "flat":
         return _bn.BatchNorm2DFlatInferSpec(
@@ -481,6 +496,7 @@ def _rocke_spec(spec: BatchnormAotSpec):
             wave_size=wave,
             reg_chunks=spec.reg_chunks,
             recompute_stats=bool(spec.recompute_stats),
+            ragged=bool(spec.ragged),
         )
     raise ValueError(f"unknown kernel_family {fam!r}")
 
@@ -517,9 +533,11 @@ def instance_id_for(spec: BatchnormAotSpec) -> str:
 
 @functools.lru_cache(maxsize=None)
 def _dyn_candidates() -> dict:
-    """spec_id -> dispatcher candidate of the one-block, flat and single-backward kernels
-    (the backward ones: loop, fused-statistics and register-cached forms)."""
+    """spec_id -> dispatcher candidate of the one-block (with the register-cached training
+    ones), flat and single-backward kernels (the backward ones: loop, fused-statistics and
+    register-cached forms)."""
     out = {c.spec_id: c for c in _dsp.dynamic_batchnorm_candidates()}
+    out.update({c.spec_id: c for c in _dsp.dynamic_batchnorm_train_cached_candidates()})
     for cands in _single_bwd_candidate_sets():
         out.update({c.spec_id: c for c in cands})
     return out
@@ -527,12 +545,15 @@ def _dyn_candidates() -> dict:
 
 def _single_bwd_candidate_sets() -> tuple:
     """The dispatcher's single-launch backward candidates: the loop kernels, the fused
-    no-saved-statistics loop kernels and both register-cached forms."""
+    no-saved-statistics loop kernels, both register-cached forms and their ragged forms (only
+    the fused one ships kernels)."""
     return (
         _dsp.dynamic_batchnorm_bwd_candidates(),
         _dsp.dynamic_batchnorm_bwd_recompute_candidates(),
         _dsp.dynamic_batchnorm_bwd_cached_candidates(False),
         _dsp.dynamic_batchnorm_bwd_cached_candidates(True),
+        _dsp.dynamic_batchnorm_bwd_ragged_candidates(True),
+        _dsp.dynamic_batchnorm_bwd_ragged_candidates(False),
     )
 
 
@@ -542,13 +563,14 @@ def _candidate(spec: BatchnormAotSpec):
     fr = "_fr" if spec.fast_reduce else ""
     cpb = f"_cpb{spec.channels_per_block}" if spec.channels_per_block != 1 else ""
     ng = f"_ng{spec.n_groups}" if spec.n_groups != 1 else ""
+    k = f"_k{spec.reg_chunks}" if spec.reg_chunks else ""
+    rg = "_rg" if spec.ragged else ""
     if fam == "dyn":
-        sid = f"batchnorm_dyn_b{spec.block_size}_v{spec.vec}{cpb}{ng}{fr}"
+        sid = f"batchnorm_dyn_b{spec.block_size}_v{spec.vec}{cpb}{ng}{k}{rg}{fr}"
         return _dyn_candidates().get(sid)
     if fam == "bwd":
         stem = "batchnorm_bwd_rs_dyn" if spec.recompute_stats else "batchnorm_bwd_dyn"
-        k = f"_k{spec.reg_chunks}" if spec.reg_chunks else ""
-        sid = f"{stem}_b{spec.block_size}_v{spec.vec}{cpb}{ng}{k}{fr}"
+        sid = f"{stem}_b{spec.block_size}_v{spec.vec}{cpb}{ng}{k}{rg}{fr}"
         return _dyn_candidates().get(sid)
     if fam == "flat":
         al = "_al" if spec.aligned else ""
@@ -635,8 +657,15 @@ def supports_batchnorm_aot(
             return False, f"{spec.kernel_family} kernels do not take {name}"
     if spec.fast_reduce not in (0, 1) or spec.aligned not in (0, 1):
         return False, "fast_reduce and aligned are 0 or 1"
-    if spec.recompute_stats not in (0, 1) or spec.reg_chunks < 0:
-        return False, "recompute_stats is 0 or 1 and reg_chunks is not negative"
+    if (
+        spec.recompute_stats not in (0, 1)
+        or spec.ragged not in (0, 1)
+        or spec.reg_chunks < 0
+    ):
+        return (
+            False,
+            "recompute_stats and ragged are 0 or 1 and reg_chunks is not negative",
+        )
     if not 0 <= spec.geom_rank < geom_rank_count(spec):
         return False, "geom_rank is outside the geometry ranks the kernel is offered at"
     if (
@@ -1857,7 +1886,7 @@ batchnorm_bwd_aot_plan, batchnorm_bwd_aot_serves = _typed("bwd")
 
 _DYN_ID = re.compile(
     r"batchnorm_(?P<bwd>bwd_)?(?P<rs>rs_)?dyn_b(?P<bs>\d+)_v(?P<v>\d+)"
-    r"(?:_cpb(?P<cpb>\d+))?(?:_ng(?P<ng>\d+))?(?:_k(?P<k>\d+))?(?P<fr>_fr)?$"
+    r"(?:_cpb(?P<cpb>\d+))?(?:_ng(?P<ng>\d+))?(?:_k(?P<k>\d+))?(?P<rg>_rg)?(?P<fr>_fr)?$"
 )
 _FLAT_ID = re.compile(
     r"batchnorm_flat_b(?P<bs>\d+)_v(?P<v>\d+)_u(?P<u>\d+)(?P<al>_al)?$"
@@ -1890,6 +1919,18 @@ def _geometry_variants():
                 aligned=int(bool(m["al"])),
             )
             yield "flat", ("infer",), (ROLE_MAIN,), geom
+    for cand in _dsp.dynamic_batchnorm_train_cached_candidates():
+        m = _DYN_ID.fullmatch(cand.spec_id)
+        geom = dict(
+            block_size=int(m["bs"]),
+            vec=int(m["v"]),
+            channels_per_block=1,
+            n_groups=1,
+            fast_reduce=int(bool(m["fr"])),
+            reg_chunks=int(m["k"]),
+            ragged=int(bool(m["rg"])),
+        )
+        yield "dyn", ("train",), (ROLE_MAIN,), geom
     for cand in (c for cands in _single_bwd_candidate_sets() for c in cands):
         m = _DYN_ID.fullmatch(cand.spec_id)
         geom = dict(
@@ -1901,6 +1942,8 @@ def _geometry_variants():
         )
         if m["k"]:
             geom["reg_chunks"] = int(m["k"])
+        if m["rg"]:
+            geom["ragged"] = 1
         if m["rs"]:
             geom["recompute_stats"] = 1
         yield "bwd", ("bwd",), (ROLE_MAIN,), geom
@@ -1958,6 +2001,8 @@ def enumerate_specs(op: str, arch: str = "gfx950") -> list[BatchnormAotSpec]:
     kinds.update({k: 1 for k in _HELPER_KINDS[op]})
     out: dict[str, BatchnormAotSpec] = {}
     for family, modes, roles, geom in _geometry_variants():
+        if op == "bwd" and family == "dyn" and geom.get("reg_chunks"):
+            continue  # a register-cached training kernel is no statistics twin
         f32_only = geom.pop("_f32_only", False)
         for mode in modes:
             for role in roles:

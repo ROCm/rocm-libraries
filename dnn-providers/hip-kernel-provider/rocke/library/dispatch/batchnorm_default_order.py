@@ -90,6 +90,7 @@ FEATURES = (
         "hwModVec",
         "hwTilePct",
         "mModBlockVec",
+        "i_ragged",
     )
 )
 
@@ -166,6 +167,7 @@ def order_features(spec, problem, plan) -> list[int]:
                 else 0
             ),
             m % bv if block else 0,
+            int(spec.ragged),
         ]
     )
 
