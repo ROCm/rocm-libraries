@@ -79,3 +79,18 @@ add_subdirectory(28_hipblaslt_gemm_check_numerics)
 add_subdirectory(29_hipblaslt_gemm_w4a16)
 add_subdirectory(30_hipblaslt_a2a_sdma)
 add_subdirectory(31_hipblaslt_gemm_partitioned_ext)
+
+# Record every sample executable. The top-level install rule reads this list,
+# so a new sample is installed without a second hand-written list. A sample
+# that is not configured (for example 30_hipblaslt_a2a_sdma with its option
+# OFF) adds no target.
+get_property(_sample_dirs DIRECTORY PROPERTY SUBDIRECTORIES)
+foreach(_sample_dir IN LISTS _sample_dirs)
+    get_property(_sample_dir_targets DIRECTORY "${_sample_dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_sample_target IN LISTS _sample_dir_targets)
+        get_target_property(_sample_target_type ${_sample_target} TYPE)
+        if(_sample_target_type STREQUAL "EXECUTABLE")
+            set_property(GLOBAL APPEND PROPERTY HIPBLASLT_SAMPLE_TARGETS ${_sample_target})
+        endif()
+    endforeach()
+endforeach()

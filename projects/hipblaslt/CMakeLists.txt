@@ -1041,49 +1041,10 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
 endif()
 
 if(HIPBLASLT_ENABLE_CLIENT AND HIPBLASLT_ENABLE_SAMPLES)
+    # clients/samples/CMakeLists.txt fills this list with every sample executable.
+    get_property(_hipblaslt_sample_targets GLOBAL PROPERTY HIPBLASLT_SAMPLE_TARGETS)
     install(
-        TARGETS
-            sample_hipblaslt_gemm
-            sample_hipblaslt_gemm_ext
-            sample_hipblaslt_gemm_batched
-            sample_hipblaslt_gemm_batched_ext
-            sample_hipblaslt_gemm_tuning_splitk_ext
-            sample_hipblaslt_gemm_bias
-            sample_hipblaslt_gemm_bias_ext
-            sample_hipblaslt_gemm_get_all_algos
-            sample_hipblaslt_gemm_get_all_algos_ext
-            sample_hipblaslt_gemm_get_algo_by_index_ext
-            sample_hipblaslt_gemm_alphavec_ext
-            sample_hipblaslt_gemm_gelu_aux_bias
-            sample_hipblaslt_gemm_gelu_aux_bias_ext
-            sample_hipblaslt_gemm_amax
-            sample_hipblaslt_gemm_amax_ext
-            sample_hipblaslt_gemm_amax_with_scale
-            sample_hipblaslt_gemm_amax_with_scale_ext
-            sample_hipblaslt_gemm_bgradb
-            sample_hipblaslt_gemm_ext_bgradb
-            sample_hipblaslt_gemm_dgelu_bgrad
-            sample_hipblaslt_gemm_dgelu_bgrad_ext
-            sample_hipblaslt_gemm_drelu_bgrad
-            sample_hipblaslt_gemm_drelu_bgrad_ext
-            sample_hipblaslt_gemm_is_tuned_ext
-            sample_hipblaslt_gemm_tuning_wgm_ext
-            sample_hipblaslt_gemm_with_scale_a_b
-            sample_hipblaslt_gemm_with_scale_a_b_ext
-            sample_hipblaslt_groupedgemm_ext
-            sample_hipblaslt_groupedgemm_fixed_mk_ext
-            sample_hipblaslt_groupedgemm_get_all_algos_ext
-            sample_hipblaslt_gemm_mix_precision
-            sample_hipblaslt_gemm_mix_precision_ext
-            sample_hipblaslt_gemm_mix_precision_with_amax_ext
-            sample_hipblaslt_gemm_attr_tciA_tciB
-            sample_hipblaslt_ext_op_layernorm
-            sample_hipblaslt_ext_op_amax
-            sample_hipblaslt_gemm_with_TF32
-            sample_hipblaslt_gemm_swizzle_a
-            sample_hipblaslt_gemm_bias_swizzle_a_ext
-            sample_hipblaslt_weight_swizzle_padding
-            sample_hipblaslt_gemm_swish_bias
+        TARGETS ${_hipblaslt_sample_targets}
         RUNTIME
         COMPONENT samples
         DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/hipblaslt-samples"
@@ -1093,7 +1054,8 @@ if(HIPBLASLT_ENABLE_CLIENT AND HIPBLASLT_ENABLE_SAMPLES)
         DESTINATION ${CMAKE_INSTALL_DATADIR}/hipblaslt/samples
         COMPONENT samples
         FILES_MATCHING
-        PATTERN "*.cpp|*.h"
+        PATTERN "*.cpp"
+        PATTERN "*.h"
         PATTERN "CMakeLists.txt" EXCLUDE
     )
     rocm_package_setup_client_component(samples)
