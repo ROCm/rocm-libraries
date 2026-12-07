@@ -645,7 +645,8 @@ int main(int argc, char* argv[])
 
     app.add_option("--repro-db",
                    repro_db_path,
-                   "Database file full path name for bitwise reproducibility tests");
+                   "Database file full path name for bitwise reproducibility tests. Tests "
+                   "comparing results to the database are only generated if this is set.");
     app.add_option("--precompile",
                    precompile_file,
                    "Precompile kernels to a file for all test cases before running tests")
