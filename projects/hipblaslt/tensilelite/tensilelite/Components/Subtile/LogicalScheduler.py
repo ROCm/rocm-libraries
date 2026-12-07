@@ -826,6 +826,9 @@ class LRPlacement(Emittable):
     partition: int = 0         # which partition this LR belongs to
     targetPartition: int = 0   # partition that consumes the loaded operands
     balancedCurrentCell: bool = False  # half-disjoint balance: wrap tile read in its own first half
+    # A balanced current-cell read: rank, in the body's MFMA order, of the
+    # first MFMA that reads its tiles (_balance_half_disjoint_reads).
+    consumerMfmaRank: Optional[int] = None
     # Dual-period scale read that partition 0's MFMAs consume (see
     # _place_scale_LRs_epoch); None for every other read.
     entryScale: Optional[EntryScaleUse] = None
@@ -1501,10 +1504,18 @@ class LogicalScheduler:
         ts, te = moved
         k = wrapA.tiles
         wrapA.tiles = MFMATileRange(k.subIterK_start, k.subIterK_end, k.tileId_start, ts)
+        # Partition 0 runs first, so a rank in its MFMA order is the rank in
+        # the body; the instruction scheduler never reorders MFMAs.
+        from .InstructionEmitter import mfmaTilePairs
+        consumer = next(
+            rank for rank, (a, _b) in enumerate(mfmaTilePairs(
+                list(range(*ranges[0]['A'])), list(range(*ranges[0]['B']))))
+            if ts <= a < te)
         balanced = LRPlacement(
             tensor='A', mtIteration=0,
             tiles=MFMATileRange(k.subIterK_start, k.subIterK_end, ts, te),
-            subIterK_slot=0, partition=0, targetPartition=0, balancedCurrentCell=True)
+            subIterK_slot=0, partition=0, targetPartition=0, balancedCurrentCell=True,
+            consumerMfmaRank=consumer)
         partitions[0][0].lrs.insert(0, balanced)
 
     def _plan_half_disjoint_loads(self, partitions):
@@ -6327,9 +6338,14 @@ class LogicalScheduler:
             # planHalfDisjointBalance only pays off once the reads leave the
             # partition-0 prefix; kept there they are slower than no balance.
             # An exit body that refuses keeps the prefix, as it had before.
+            consumer_rank = next(
+                (em.source.consumerMfmaRank
+                 for partition_emitted in emitted_3d for em_list in partition_emitted
+                 for em in em_list
+                 if em.opType == "lr" and em.source.balancedCurrentCell), None)
             if (balanced_reads and not deferBalancedCurrentCellWait(
                     module, balanced_reads, minGapDsReadToWait,
-                    followerSlots=followerSlots)
+                    consumerMfmaRank=consumer_rank, followerSlots=followerSlots)
                     and label.startswith("MAINLOOP")):
                 raise RuntimeError(
                     f"{label}: the balanced current-cell reads could not leave "

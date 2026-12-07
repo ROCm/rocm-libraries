@@ -5302,6 +5302,14 @@ class TestHalfDisjointBalance:
         assert first == [("A", t) for t in range(3)] + [("B", t) for t in range(6)]
         assert len(s._halfLoadHalf) - len(first) == 9
 
+    def test_8x10_balanced_read_names_its_first_consumer(self):
+        """Partition 0 runs A tiles 0-3 against B tiles 0-5, A outermost, so
+        A tile 3 first feeds MFMA 3 * 6 = 18 of the body."""
+        s = LogicalScheduler(TestHalfDisjointLds._cfg(8, 10, grB=1, grSA=8, size_n=6))
+        parts = s.build(stop_after=Pass.LR)
+        ranks = [lr.consumerMfmaRank for slots in parts for slot in slots for lr in slot.lrs]
+        assert [rank for rank in ranks if rank is not None] == [18]
+
     def test_even_tile_counts_stay_unbalanced(self):
         s = LogicalScheduler(TestHalfDisjointLds._cfg(8, 8, grB=1, grSA=8))
         parts = s.build(stop_after=Pass.LR)
@@ -5368,7 +5376,7 @@ class TestDeferBalancedCurrentCellWait:
         from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body()
         assert deferBalancedCurrentCellWait(
-            module, balanced, followerSlots=MX_FOLLOWER_SLOTS)
+            module, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
         assert _labels(module) == [
             "head drain", "M0", "top vmcnt", "top barrier", "M1", "next 2", "M2",
             "A tile 3 low", "next 3", "M3",
@@ -5378,11 +5386,22 @@ class TestDeferBalancedCurrentCellWait:
                 if getattr(x, "comment", "") == "Wait for balanced current-cell LR"]
         assert wait[0].dscnt == 1
 
+    def test_a_consumer_the_scheduled_body_disagrees_with_raises(self):
+        """The logical schedule names the MFMA that first reads the balanced
+        tiles (M8 here); a body where another MFMA does is not deferred."""
+        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
+        module, balanced = self._body()
+        before = _labels(module)
+        with pytest.raises(RuntimeError, match="feed MFMA 8 .* not MFMA 7"):
+            deferBalancedCurrentCellWait(
+                module, balanced, consumerMfmaRank=7, followerSlots=MX_FOLLOWER_SLOTS)
+        assert _labels(module) == before
+
     def test_drain_stays_for_other_prefix_reads(self):
         from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
         module, balanced = self._body(other_prefix_read=True)
         assert deferBalancedCurrentCellWait(
-            module, balanced, followerSlots=MX_FOLLOWER_SLOTS)
+            module, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
         labels = _labels(module)
         assert labels[:6] == ["head drain", "top vmcnt", "top barrier", "B current",
                               "prefix drain", "M0"]
@@ -5406,7 +5425,7 @@ class TestDeferBalancedCurrentCellWait:
             rebuilt.add(inst)
         before = _labels(rebuilt)
         assert not deferBalancedCurrentCellWait(
-            rebuilt, balanced, followerSlots=MX_FOLLOWER_SLOTS)
+            rebuilt, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
         assert _labels(rebuilt) == before
 
     def test_unlisted_reads_are_a_no_op(self):
@@ -5419,7 +5438,7 @@ class TestDeferBalancedCurrentCellWait:
             module.add(inst)
         before = _labels(module)
         assert not deferBalancedCurrentCellWait(
-            module, [], followerSlots=MX_FOLLOWER_SLOTS)
+            module, [], consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
         assert _labels(module) == before
 
     def test_reads_stay_ahead_of_an_address_write(self):
@@ -5436,7 +5455,7 @@ class TestDeferBalancedCurrentCellWait:
         for inst in items:
             rebuilt.add(inst)
         assert deferBalancedCurrentCellWait(
-            rebuilt, balanced, followerSlots=MX_FOLLOWER_SLOTS)
+            rebuilt, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
         labels = _labels(rebuilt)
         assert labels.index("A tile 3 low") < labels.index("swap A")
 
@@ -5453,7 +5472,7 @@ class TestDeferBalancedCurrentCellWait:
         for inst in items:
             rebuilt.add(inst)
         assert deferBalancedCurrentCellWait(
-            rebuilt, balanced, followerSlots=MX_FOLLOWER_SLOTS)
+            rebuilt, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
         waits = [x for x in rebuilt.flatitems()
                  if getattr(x, "comment", "") == "Wait for balanced current-cell LR"]
         return _labels(rebuilt), waits

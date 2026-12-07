@@ -922,7 +922,8 @@ def _gapOpenForRead(gap, followerSlots) -> bool:
 
 def deferBalancedCurrentCellWait(
         module, balancedReads,
-        minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT, *, followerSlots) -> bool:
+        minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT, *,
+        consumerMfmaRank, followerSlots) -> bool:
     """Spread balanced current-cell reads behind the first MFMA and drain them at their consumer.
 
     balancedReads are the ds_reads emitted for LRPlacements with balancedCurrentCell set,
@@ -940,6 +941,10 @@ def deferBalancedCurrentCellWait(
     retires them. Returns False, leaving the module alone, when the body does not have that shape,
     or when the barrier would move behind a buffer_load or m0 write that then issues
     ahead of it.
+
+    consumerMfmaRank is the rank, in the body's MFMA order, of the first MFMA that reads
+    the balanced tiles; the logical schedule decides it (_balance_half_disjoint_reads).
+    Raises when the scheduled body disagrees: a different MFMA reads them first.
     """
     items = list(module.flatitems())
     first = next((k for k, inst in enumerate(items) if _isMfma(inst)), None)
@@ -984,9 +989,14 @@ def deferBalancedCurrentCellWait(
     mfmas = [k for k in range(first, len(rest)) if _isMfma(rest[k])]
     dests = [span for inst in readInsts
              for role, span in _instructionRegisterSpans(inst) if role == "dst"]
-    consumer = next((n for n, k in enumerate(mfmas) if _readsSpans(rest[k], dests)), None)
-    if consumer is None:
+    consumer = consumerMfmaRank
+    scheduled = next((n for n, k in enumerate(mfmas) if _readsSpans(rest[k], dests)), None)
+    if scheduled is None:
         return False
+    if scheduled != consumer:
+        raise RuntimeError(
+            f"{module.name}: the balanced current-cell reads feed MFMA {scheduled} "
+            f"of the scheduled body, not MFMA {consumer} as the logical schedule has it")
     limit = mfmas[consumer]
     for read in readInsts:
         limit = min(limit, next((k for k in range(bodyStart, limit)
