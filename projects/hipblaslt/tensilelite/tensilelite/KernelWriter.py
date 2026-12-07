@@ -72,7 +72,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
-from .Components.GirFrame.Finalize import nameActions
+from .Components.GirFrame.Finalize import handOver, nameActions
 from .Components.GirFrame.Attach import attachGirFrame, frameDumpPaths
 from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, ActionLog, LdsStorageMap,
                                             LdsTokenState, recorderOf)
@@ -216,6 +216,38 @@ def applyStinkyTofuOverrides(options, *overrideSets):
     if "PrefetchLeadWmmas" in overrides and "PrefetchLeadCycles" not in overrides:
       options["PrefetchLeadCycles"] = 0
   return options
+
+
+def stripGirFencedBarriers(rootModule):
+  """Remove the workgroup barriers GIR fences in place of in a legacy kernel GIR owns, and return
+  how many: those between its first and last action. A barrier before the first one orders LDS
+  accesses the frame contract does not describe; one after the last action (the tail loop, the
+  epilogue), a cluster-scope barrier and a scaffold-owned sync stay as well."""
+  actions = [index for index, item in enumerate(rootModule.flatitems())
+             if isinstance(item, Instruction) and item.getGirActionData() is not None]
+  first = actions[0] if actions else -1
+  last = actions[-1] if actions else -1
+  position = 0
+  removed = 0
+
+  def strip(module, owned):
+    nonlocal position, removed
+    keptItems = []
+    for item in module.items():
+      if isinstance(item, Module):
+        strip(item, owned or str(item.name) == SCAFFOLD_OWNED_SYNC)
+        keptItems.append(item)
+        continue
+      index, position = position, position + 1
+      if isinstance(item, SBarrier) and not owned and not item.clusterScope \
+         and first < index < last:
+        removed += 1
+        continue
+      keptItems.append(item)
+    module.setItems(keptItems)
+
+  strip(rootModule, False)
+  return removed
 
 
 def duplicateLabels(module):
@@ -8015,6 +8047,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # frame recorder describes a kernel it records.
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
+    if GirFrameMode.ownsLegacyLds(kernel):
+      removedCount = stripGirFencedBarriers(module)
+      print2(f"[postMainLoopBarrierCheckAndReset] GIR owns the LDS ordering: stripped "
+             f"{removedCount} barrier(s) between its first and last action")
 
     if self.states.actualSummationLoops>1 and self.states.staggerUCode:
       module.addComment1("remove stagger offsets")
@@ -8960,6 +8996,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # Conversion copies the GIR action data onto StinkyTofu's instructions, so a recorded
       # kernel's actions are named first.
       legacyFrame = nameActions(self, moduleKernelBody.body) if self.states.girRecording else None
+      if legacyFrame is not None and girFrameMode == GirFrameMode.OWN:
+        handOver(moduleKernelBody.body, self.states.kernelName)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
@@ -13531,8 +13569,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   def _usesMainLoopTokenBarrierPlanner(self, kernel):
     # the loop model hands fence placement to GIR, so postMainLoopBarrierCheckAndReset strips
-    # and never re-inserts: the token planner this names does not run.
-    if kernel.get("UseLoopModel", False):
+    # and never re-inserts: the token planner this names does not run. A legacy kernel GIR owns
+    # keeps the planner's barriers outside GIR's actions only, so the main loop is GIR's too.
+    if kernel.get("UseLoopModel", False) or GirFrameMode.ownsLegacyLds(kernel):
       return False
     scheduleIterAlg = kernel.get("_ScheduleIterAlg", self.states.scheduleIterAlg)
     stOptLevel = kernel.get("_StinkyTofuOptLevel", 0)
