@@ -9,7 +9,7 @@
 # stdout so it can be byte-compared with the C emitter
 # conv_direct_fwd_pp_mfma_emit.c.
 #
-# The problem is N=2, 20x24, C=72, K=96, "same" padding. Config index map
+# The problem is N=2, 20x24, C=72, K=96, "same" padding unless noted. Config index map
 # (gfx950 unless noted):
 #   0  bf16, 3x3, block_k 64
 #   1  fp16, 3x3, block_k 64
@@ -24,6 +24,9 @@
 #  10  rejected by both engines: gfx942 (no 16-byte LDS DMA)
 #  11  rejected by both engines: stride 2
 #  12  rejected by both engines: C = 12 (not a multiple of 8)
+#  13  bf16, 3x3, block_k 128, valid padding (PAD 0: Ho 18, Wo 22)
+#  14  fp16, 5x5, block_k 64, valid padding (PAD 0: Ho 16, Wo 20)
+#  15  rejected by both engines: 5x5 at PAD 1 (neither 'same' nor 'valid')
 from dataclasses import replace
 
 from _emit_common import run_emit
@@ -31,7 +34,7 @@ from kernels.common.conv_direct_fwd_pp_mfma import FwdPpMfmaSpec, build_fwd_pp_m
 from kernels.common.conv_direct_grouped import DirectConvProblem
 
 
-def _p(*, KH=3, dtype="bf16", cpg=72):
+def _p(*, KH=3, dtype="bf16", cpg=72, PAD=None):
     return DirectConvProblem(
         N=2,
         H=20,
@@ -41,7 +44,7 @@ def _p(*, KH=3, dtype="bf16", cpg=72):
         kpg=96,
         KH=KH,
         KW=KH,
-        PAD=(KH - 1) // 2,
+        PAD=(KH - 1) // 2 if PAD is None else PAD,
         stride=1,
         dtype=dtype,
     )
@@ -63,6 +66,9 @@ def _spec(idx: int):
         10: (S(problem=_p()), "gfx942"),
         11: (S(problem=replace(_p(), stride=2)), "gfx950"),
         12: (S(problem=_p(cpg=12)), "gfx950"),
+        13: (S(problem=_p(PAD=0)), "gfx950"),
+        14: (S(problem=_p(KH=5, dtype="fp16", PAD=0), block_k=64), "gfx950"),
+        15: (S(problem=_p(KH=5, PAD=1)), "gfx950"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

@@ -1165,6 +1165,72 @@ static void test_problem_dims_refused(void)
     check_problem_dims("fwd_smallk_wmma", sk, rocke_fwd_smallk_wmma_is_valid_spec);
 }
 
+/* DirectDepthwiseSpatialSpec.block_h is bounded to 0..1024 (the row tile's
+ * walk is a build-time i32), and the launch's grid z, N * ceil(Ho / block_h),
+ * to 65535 -- in is_valid_spec and validate() alike, with Python's text
+ * (test_conv_direct_grouped_backend_parity.TestDepthwiseSpatialBlockH). */
+static void test_depthwise_spatial_block_h_bounds(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_spatial_spec_t base = rocke_direct_depthwise_spatial_spec_default();
+    base.problem.N = 2;
+    base.problem.H = 37; /* Ho = 37: block_h 16 leaves a partial last row tile */
+    base.problem.W = 16;
+    base.problem.groups = 8;
+    base.problem.cpg = 1;
+    base.problem.kpg = 1;
+    base.problem.KH = 3;
+    base.problem.KW = 3;
+    base.problem.PAD = 1;
+    base.problem.stride = 1;
+
+    const struct
+    {
+        int N;
+        int block_h;
+        const char* want; /* NULL: valid */
+    } cases[] = {
+        {2, 16, NULL},
+        {2, 1024, NULL},
+        {2, -1, "block_h must be >= 0 (got -1)"},
+        {2, 1025, "block_h must be <= 1024 (got 1025)"},
+        {4096, 2, "grid z N * ceil(Ho / block_h) = 77824 exceeds 65535"},
+        {65536, 0, "grid z N * ceil(Ho / block_h) = 65536 exceeds 65535"},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_depthwise_spatial_spec_t spec = base;
+        spec.problem.N = c.N;
+        spec.block_h = c.block_h;
+        reason[0] = '\0';
+        const bool ok
+            = rocke_direct_depthwise_spatial_is_valid_spec(&spec, "gfx942", reason, sizeof(reason));
+        if(c.want == NULL)
+        {
+            CHECK(ok, "spatial N=%d block_h=%d refused: %s", c.N, c.block_h, reason);
+            continue;
+        }
+        CHECK(!ok, "spatial N=%d block_h=%d accepted", c.N, c.block_h);
+        CHECK(strcmp(reason, c.want) == 0,
+              "spatial N=%d block_h=%d reason: %s",
+              c.N,
+              c.block_h,
+              reason);
+        if(c.block_h < 0 || c.block_h > 1024)
+        {
+            reason[0] = '\0';
+            CHECK(rocke_direct_depthwise_spatial_validate(&spec, reason, sizeof(reason))
+                      == ROCKE_ERR_VALUE,
+                  "spatial validate() accepted block_h=%d",
+                  c.block_h);
+            CHECK(strcmp(reason, c.want) == 0,
+                  "spatial validate() block_h=%d reason: %s",
+                  c.block_h,
+                  reason);
+        }
+    }
+}
+
 int main(void)
 {
     test_problem_dims_refused();
@@ -1190,6 +1256,7 @@ int main(void)
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
+    test_depthwise_spatial_block_h_bounds();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

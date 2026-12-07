@@ -27,7 +27,11 @@ from kernels.common.conv_direct_fwd_flex_mfma import (
     build_fwd_flex_mfma,
     fwd_flex_mfma_reason,
 )
-from kernels.conv.direct_aot_jobs import FWD_FLEX_LAYERS, FWD_FLEX_KNOBS
+from kernels.conv.direct_aot_jobs import (
+    FWD_FLEX_GRP_KNOBS,
+    FWD_FLEX_KNOBS,
+    FWD_FLEX_LAYERS,
+)
 from kernels.common.conv_direct_grouped import DirectConvProblem
 
 _VARIANT = "direct_fwd_flex_mfma"
@@ -214,6 +218,20 @@ def test_multi_round_cases_overflow_the_persistent_grid():
         assert fwd_flex_mfma_reason(spec) is None
         assert spec.items() == items and spec.grid() == (PERSIST, 1, 1)
         assert items % PERSIST
+
+
+def test_grouped_items():
+    """The grouped WIP (grp) runs each group's K tiles in turn: items count
+    groups * ceil(kpg / bk) K tiles, which exceeds ceil(total_k / bk) when
+    kpg % bk != 0; the C++ host count is pinned to the same numbers
+    (conv_direct_fwd_flex_mfma_host, test_items_count_k_tiles_per_group)."""
+    p = replace(_problem(stride=1, H=19, W=21), groups=3, cpg=64, kpg=200)
+    spec = FwdFlexMfmaSpec(problem=p, bk=128, split_c=1, grp=True)
+    assert fwd_flex_mfma_reason(spec) is None
+    # NX = 2 * 19 * 21 = 798: 4 pixel tiles; 3 groups x ceil(200 / 128) = 6
+    assert spec.items() == 4 * 3 * 2
+    dense = FwdFlexMfmaSpec(problem=replace(p, groups=1, kpg=600), bk=128, split_c=1)
+    assert dense.items() == 4 * 5
 
 
 def test_grid_and_items():
@@ -437,7 +455,7 @@ def test_binding_rejects_bad_input():
         lambda: eng.conv_direct_fwd_flex_mfma_describe(sd, "gfx950"),
         lambda: eng.conv_direct_fwd_flex_mfma_lower_llvm(sd, arch="gfx950"),
     ):
-        with pytest.raises(ValueError, match="dtype must be a string, not None"):
+        with pytest.raises(ValueError, match="dtype must be .* not None"):
             fn()
     spec = FwdFlexMfmaSpec(problem=replace(_problem(), dtype=None))
     assert fwd_flex_mfma_reason(spec) == "fp16/bf16 only"
@@ -483,6 +501,7 @@ def _ref_conv(x, w, p):
         stride=p.stride,
         padding=(p.PAD, p.PAD_W),
         dilation=(p.dil_h, p.dil_w),
+        groups=p.groups,
     ).permute(0, 2, 3, 1)
 
 
@@ -633,3 +652,54 @@ def test_forward_matches_torch(
     tol = 2e-2 if dtype == "bf16" else 5e-3
     rel = float((y.float() - ref).abs().max() / ref.abs().max().clamp(min=1))
     assert rel < tol, rel
+
+
+def _grp_knobs(bk, bx, c_tail, wt):
+    kn = dict(bk=bk, split_c=1, grp=True)
+    if bx != 256:
+        kn["bx"] = bx
+    if c_tail:
+        kn["c_tail"] = True
+    if wt:
+        kn["wt"] = True
+    return kn
+
+
+#: (groups, cpg, kpg) of the grouped GPU test: kpg % bk != 0 at every bk, so
+#: each group's last K tile is partial; c_tail knob sets take the C % 64 != 0
+#: shape, the rest the C % 64 == 0 ones.
+_GRP_SHAPES = ((2, 64, 72), (3, 128, 200), (2, 96, 72))
+_GRP_CASES = [
+    (knobs, shape)
+    for knobs in FWD_FLEX_GRP_KNOBS
+    for shape in _GRP_SHAPES
+    if knobs[2] == (shape[1] % 64 != 0)
+]
+
+
+@_GPU
+@pytest.mark.parametrize("knobs,shape", _GRP_CASES, ids=str)
+def test_grouped_forward_matches_torch(knobs, shape):
+    """The grouped WIP (each shipped grp knob set) against the fp32 grouped
+    reference with kpg % bk != 0: a group's K tile past kpg must neither
+    store into the next group's channels nor leave its own unwritten."""
+    if _gpu_arch() != "gfx950":
+        pytest.skip("needs a gfx950 GPU")
+    import torch
+
+    groups, cpg, kpg = shape
+    p = replace(
+        _problem(stride=1, H=19, W=21, dtype="fp16"), groups=groups, cpg=cpg, kpg=kpg
+    )
+    spec = FwdFlexMfmaSpec(problem=p, **_grp_knobs(*knobs))
+    assert fwd_flex_mfma_reason(spec) is None
+    torch.manual_seed(0)
+    td = torch.float16
+    x = torch.empty(p.N, p.H, p.W, p.total_c, dtype=td, device="cuda").uniform_(-1, 1)
+    w = torch.empty(p.total_k, 3, 3, p.cpg, dtype=td, device="cuda").uniform_(-1, 1)
+    y = torch.full((p.N, p.Ho, p.Wo, p.total_k), float("nan"), dtype=td, device="cuda")
+    _launch_flex(spec, x, w, y)
+    ref = _ref_conv(x, w, p)
+    assert not torch.isnan(y).any()
+    rel = float((y.float() - ref).abs().max() / ref.abs().max().clamp(min=1))
+    assert rel < 5e-3, rel

@@ -291,6 +291,25 @@ _SPATIAL_SHAPES: List[_Shape] = [
     ),
 ]
 
+#: Bytes past D the spatial runner fills with 0xFF and reads back unchanged.
+_DW_SPATIAL_GUARD_BYTES = 4096
+
+#: (shape, block_h) of the row-tiled spatial kernel: every Ho here leaves a
+#: partial last row tile (or a lone tile taller than Ho), and N >= 2, so the
+#: last image's tail rows -- the ones next to the guard -- are checked too.
+_SPATIAL_ROW_TILE_CASES: List[Tuple[_Shape, int]] = [
+    (_Shape("sp_dw_bh16_N3H37W20_g8", N=3, H=37, W=20, groups=8, cpg=1), 16),
+    (_Shape("sp_dw_bh4_N2H29W17_g3_s2", N=2, H=29, W=17, groups=3, cpg=1, stride=2), 4),
+    (
+        _Shape(
+            "sp_dw_k7s2_bh3_N2H13W11_g9",
+            N=2, H=13, W=11, groups=9, cpg=1, KH=7, KW=7, PAD=3, stride=2,
+        ),
+        3,
+    ),
+    (_Shape("sp_dw_bh32_N2H10W10_g16", N=2, H=10, W=10, groups=16, cpg=1), 32),
+]  # fmt: skip
+
 
 # Shapes for DirectDepthwiseColSpec (cpg=kpg=1).  Geometry sweep, fp16 only --
 # the dtype axis is swept separately by _COL_DTYPE_SHAPES so a dtype failure
@@ -656,6 +675,7 @@ def _run_depthwise_one(
     spatial: bool = False,
     tiled: "dict | None" = None,
     wave_size: "int | None" = None,
+    spatial_block_h: int = 0,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one depthwise forward kernel.
 
@@ -663,7 +683,13 @@ def _run_depthwise_one(
     ``DirectDepthwiseSpatialSpec`` (lanes split over channels and output
     columns, groups <= wave_size) with ``spatial``, and the output-stationary
     ``DirectDepthwiseTiledSpec`` with the knobs ``tiled``. cpg = kpg = 1.
-    ``wave_size`` defaults to the target's.
+    ``wave_size`` defaults to the target's. ``spatial_block_h`` is the
+    spatial spec's row tile (0: one block per image); the spatial kernel's
+    output starts NaN-poisoned (0xFFFF is a NaN in fp16 and bf16), so a row
+    it skips fails the comparison. A row tile's store past Ho lands in the
+    next image's rows (also a comparison failure); past the last image the
+    buffer range drops it, and a guard after D, which must come back
+    untouched, catches any store that is not range-checked.
 
     Returns ``(passed, reason)``.  ``reason`` starts with ``"skip "`` when a
     spatial shape is architecturally unsupported.
@@ -721,7 +747,10 @@ def _run_depthwise_one(
         build = build_direct_depthwise_tiled
     elif spatial:
         spec = DirectDepthwiseSpatialSpec(
-            problem=p, name=f"test_direct_sp_dw_{shape.id}", wave_size=wave_size
+            problem=p,
+            name=f"test_direct_sp_dw_{shape.id}",
+            wave_size=wave_size,
+            block_h=spatial_block_h,
         )
         ok, reason = is_valid_depthwise_spatial_spec(spec, arch=arch)
         if not ok:
@@ -759,10 +788,11 @@ def _run_depthwise_one(
     rt = Runtime()
     A_dev = rt.alloc(A_t.nbytes)
     B_dev = rt.alloc(B_t.nbytes)
-    D_dev = rt.alloc(D_t.nbytes)
+    guard = _DW_SPATIAL_GUARD_BYTES if spatial else 0
+    D_dev = rt.alloc(D_t.nbytes + guard)
     rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
     rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
-    rt.memset(D_dev, 0, D_t.nbytes)
+    rt.memset(D_dev, 0xFF if spatial else 0, D_t.nbytes + guard)
 
     sig = conv_direct_args_signature(dtype)
     _direct_args = ConvArgs.from_problem(p)
@@ -792,11 +822,17 @@ def _run_depthwise_one(
 
     D_cpu = torch.empty_like(D_t)
     rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
+    guard_cpu = torch.empty(guard, dtype=torch.uint8)
+    if guard:
+        rt.memcpy_d2h(_u8(guard_cpu), int(D_dev) + D_t.nbytes, guard)
     rt.free(A_dev)
     rt.free(B_dev)
     rt.free(D_dev)
     synchronize_and_release(0)
 
+    if guard and not bool((guard_cpu == 0xFF).all()):
+        n_bad = int((guard_cpu != 0xFF).sum())
+        return False, f"{n_bad} guard byte(s) past D overwritten"
     out_f32 = D_cpu.float()
     ref_f32 = ref.float().cpu()
     abs_diff = (out_f32 - ref_f32).abs()
@@ -1117,6 +1153,15 @@ class TestDirectConvCorrectness(unittest.TestCase):
         for s in _SPATIAL_SHAPES:
             with self.subTest(shape=s.id):
                 self._run_depthwise_spatial(s)
+
+    def test_depthwise_spatial_row_tiles(self):
+        for s, block_h in _SPATIAL_ROW_TILE_CASES:
+            with self.subTest(shape=s.id):
+                passed, reason = _run_depthwise_one(
+                    GPU_ARCH, s, spatial=True, spatial_block_h=block_h
+                )
+                self.assertFalse(reason.startswith("skip"), reason)
+                self.assertTrue(passed, f"FAIL {s.id} on {GPU_ARCH}: {reason}")
 
     def test_depthwise_tiled(self):
         for s, knobs in _TILED_CASES:
@@ -1732,6 +1777,18 @@ class TestDirectConvBf16Correctness(unittest.TestCase):
                 )
                 if reason.startswith("skip"):
                     self.skipTest(reason)
+                self.assertTrue(
+                    passed,
+                    f"FAIL bf16 depthwise spatial {s.id} on {GPU_ARCH}: {reason}",
+                )
+
+    def test_bf16_depthwise_spatial_row_tiles(self):
+        for s, block_h in _SPATIAL_ROW_TILE_CASES:
+            with self.subTest(shape=s.id):
+                passed, reason = _run_depthwise_one(
+                    GPU_ARCH, s, dtype="bf16", spatial=True, spatial_block_h=block_h
+                )
+                self.assertFalse(reason.startswith("skip"), reason)
                 self.assertTrue(
                     passed,
                     f"FAIL bf16 depthwise spatial {s.id} on {GPU_ARCH}: {reason}",
