@@ -25,6 +25,7 @@
 #include <unordered_set>
 
 #include "TestHelpers.hpp"
+#include "transforms/asm/dag/RegionDAG.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
@@ -49,6 +50,13 @@ std::vector<StinkyInstruction*> collectInstructions(BasicBlock& bb) {
         if (ir.getType() == IRBase::IRType::StinkyTofu)
             insts.push_back(cast<StinkyInstruction>(&ir));
     return insts;
+}
+
+/// True if instruction \p a must precede \p b in any valid schedule according to
+/// the register-dependency DAG \p d.  Instructions inside an EXEC_GROUP map to
+/// their containing group's node, so the check is also valid for children.
+static bool mustPrecede(dag::RegionDAG& d, StinkyInstruction* a, StinkyInstruction* b) {
+    return dag::hasPath(d.graph, d.instToId.at(a), d.instToId.at(b));
 }
 
 }  // namespace
@@ -201,32 +209,37 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_HandlesNesting) {
 }
 
 // A direct exec-mask replacement (narrow → narrow without an intervening exec=-1)
-// must group the first span and leave the second ungrouped when it has no reset.
+// must group BOTH spans: the first (narrow1+valu1) ends when narrow2 replaces the
+// mask; the second (narrow2+valu2) is then grouped as a trailing continuation span
+// because the outer loop knows it immediately follows a replacement.
 // This is the scenario from issue #17255.
 TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_DirectMaskReplacementGroupsFirstSpan) {
-    StinkyInstruction* narrow1 = createExecNarrow(10);  // exec_lo = lane 1
+    StinkyInstruction* narrow1 = createExecNarrow(10);
     StinkyInstruction* valu1 = createVAddInBlock(bb, arch, 0, 1, 2);
-    StinkyInstruction* narrow2 = createExecNarrow(11);  // exec_lo = lane 0, replaces narrow1
+    StinkyInstruction* narrow2 = createExecNarrow(11);  // replaces narrow1 directly
     StinkyInstruction* valu2 = createVAddInBlock(bb, arch, 3, 4, 5);
-    // No exec=-1 in the block; narrow2's span has no matching reset and stays ungrouped.
+    // No exec=-1 in the block; narrow2's span has no reset but must still be grouped
+    // because it is the continuation of a replacement sequence.
 
     AsmIRBuilder builder(*bb, arch);
     collapseExecMaskedRegions(*bb, builder, /*wavefrontSize=*/32);
 
-    // narrow1+valu1 collapse into one group; narrow2 and valu2 stay flat.
-    ASSERT_EQ(countStinkyInstructions(*bb), 3);
+    // Both spans are now groups: group1={narrow1,valu1}, group2={narrow2,valu2}.
+    ASSERT_EQ(countStinkyInstructions(*bb), 2);
     std::vector<StinkyInstruction*> insts = collectInstructions(*bb);
 
-    StinkyInstruction* group = insts[0];
-    EXPECT_EQ(group->getUnifiedOpcode(), GFX::EXEC_GROUP);
-    auto* gd = group->getModifier<ExecGroupData>();
-    ASSERT_NE(gd, nullptr);
-    EXPECT_EQ(gd->children, (std::vector<StinkyInstruction*>{narrow1, valu1}));
+    StinkyInstruction* group1 = insts[0];
+    StinkyInstruction* group2 = insts[1];
+    EXPECT_EQ(group1->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    EXPECT_EQ(group2->getUnifiedOpcode(), GFX::EXEC_GROUP);
 
-    EXPECT_EQ(insts[1], narrow2);
-    EXPECT_EQ(insts[2], valu2);
-    EXPECT_NE(insts[1]->getUnifiedOpcode(), GFX::EXEC_GROUP);
-    EXPECT_NE(insts[2]->getUnifiedOpcode(), GFX::EXEC_GROUP);
+    auto* gd1 = group1->getModifier<ExecGroupData>();
+    ASSERT_NE(gd1, nullptr);
+    EXPECT_EQ(gd1->children, (std::vector<StinkyInstruction*>{narrow1, valu1}));
+
+    auto* gd2 = group2->getModifier<ExecGroupData>();
+    ASSERT_NE(gd2, nullptr);
+    EXPECT_EQ(gd2->children, (std::vector<StinkyInstruction*>{narrow2, valu2}));
 
     expandExecMaskedGroups(*bb);
     std::vector<StinkyInstruction*> expanded = collectInstructions(*bb);
@@ -235,6 +248,49 @@ TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_DirectMaskReplacementGrou
     EXPECT_EQ(expanded[1], valu1);
     EXPECT_EQ(expanded[2], narrow2);
     EXPECT_EQ(expanded[3], valu2);
+}
+
+// An independent VALU that precedes the opening narrow write of a replacement span
+// must not be reordered past the group boundary: the group ends with exec still set
+// to the first narrow mask, so the VALU would run under the wrong mask.
+// collapseExecMaskedRegions adds the preceding instructions' dest-regs to the
+// group's srcRegs, which makes buildRegisterDependencyDAG emit the ordering edges.
+TEST_F(ExecMaskGroupingTest, UnrelatedValuCannotSinkIntoNarrowGap) {
+    StinkyInstruction* x = createVAddInBlock(bb, arch, 40, 41, 42);  // independent
+    createExecNarrow(10);
+    createVAddInBlock(bb, arch, 0, 1, 2);
+    createExecNarrow(11);
+    createVAddInBlock(bb, arch, 3, 4, 5);
+    StinkyInstruction* reset = createExecReset();
+
+    AsmIRBuilder builder(*bb, arch);
+    collapseExecMaskedRegions(*bb, builder, 32);
+    std::vector<StinkyInstruction*> insts = collectInstructions(*bb);
+    auto d = dag::buildRegisterDependencyDAG(insts);
+    // Every group that ends on a narrow write (not a full-mask reset) must be
+    // preceded by x in the DAG.
+    for (StinkyInstruction* g : insts) {
+        if (g == x || g->getUnifiedOpcode() != GFX::EXEC_GROUP) continue;
+        if (g->getModifier<ExecGroupData>()->children.back() == reset) continue;
+        EXPECT_TRUE(mustPrecede(d, x, g));
+    }
+}
+
+// A trailing span (narrow write followed by VALUs with no exec=-1 in the block)
+// that is the second half of a replacement sequence must be grouped so that its
+// guarded VALU cannot be hoisted above the opening narrow write.
+TEST_F(ExecMaskGroupingTest, TrailingSpanValuStaysBelowItsMask) {
+    createExecNarrow(10);
+    createVAddInBlock(bb, arch, 0, 1, 2);
+    StinkyInstruction* narrow2 = createExecNarrow(11);
+    StinkyInstruction* valu2   = createVAddInBlock(bb, arch, 3, 4, 5);
+
+    AsmIRBuilder builder(*bb, arch);
+    collapseExecMaskedRegions(*bb, builder, 32);
+    auto d = dag::buildRegisterDependencyDAG(collectInstructions(*bb));
+    // narrow2 and valu2 are inside the same group; instToId maps both to their
+    // parent group's node, so hasPath returns true (self-path).
+    EXPECT_TRUE(mustPrecede(d, narrow2, valu2));
 }
 
 TEST_F(ExecMaskGroupingTest, CollapseExecMaskedRegions_LeavesUnmatchedNarrowUngrouped) {
