@@ -44,6 +44,7 @@ from kernels.common.conv_direct_grouped import (
     _io_type,
     _mfma,
     _trunc_f32,
+    direct_lds_dma_mfma_caps_reason,
     emit_direct_params,
     problem_dims_reason,
 )
@@ -144,15 +145,17 @@ class FwdTap1dMfmaSpec:
 def fwd_tap1d_mfma_reason(spec: FwdTap1dMfmaSpec, arch: str = "gfx950") -> "str | None":
     p = spec.problem
     target = ArchTarget.from_gfx(arch)
-    if target.wave_size != 64 or spec.wave_size != 64:
-        return "fwd_tap1d_mfma is a wave64 MFMA kernel"
-    if target.async_lds_max_dwords < 4:
-        return f"fwd_tap1d_mfma needs the 16-byte LDS DMA (absent on {arch})"
     if p.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
-    ab = "bf16" if p.dtype == "bf16" else "f16"
-    if not target.mma.has_shape(a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=16, n=16, k=32):
-        return f"missing mfma_f32_16x16x32_{ab} on {arch}"
+    why = direct_lds_dma_mfma_caps_reason(
+        target,
+        arch,
+        family="fwd_tap1d_mfma",
+        bf16=p.dtype == "bf16",
+        wave_size=spec.wave_size,
+    )
+    if why is not None:
+        return why
     why = problem_dims_reason(p)
     if why is not None:
         return why

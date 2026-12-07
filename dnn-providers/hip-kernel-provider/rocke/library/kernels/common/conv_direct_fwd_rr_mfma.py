@@ -64,6 +64,7 @@ from kernels.common.conv_direct_grouped import (
     _buf_store_vN,
     _io_type,
     _mfma,
+    direct_lds_dma_mfma_caps_reason,
     emit_direct_params,
     problem_dims_reason,
 )
@@ -73,7 +74,6 @@ __all__ = [
     "FwdRrWfmtSpec",
     "build_fwd_rr_mfma",
     "build_fwd_rr_wfmt",
-    "fwd_rr_format_weights_reference",
     "fwd_rr_mfma_reason",
     "fwd_rr_weight_bytes",
 ]
@@ -229,17 +229,19 @@ class FwdRrMfmaSpec:
 def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None":
     p = spec.problem
     target = ArchTarget.from_gfx(arch)
-    if target.wave_size != 64 or spec.wave_size != 64:
-        return "fwd_rr_mfma is a wave64 MFMA kernel"
-    if target.async_lds_max_dwords < 4:
-        return f"fwd_rr_mfma needs the 16-byte LDS DMA (absent on {arch})"
-    if not target.fits_lds(2 * _BUF_B):
-        return f"LDS {2 * _BUF_B} B > {target.lds_capacity_bytes}"
     if p.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
-    ab = "bf16" if p.dtype == "bf16" else "f16"
-    if not target.mma.has_shape(a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=16, n=16, k=32):
-        return f"missing mfma_f32_16x16x32_{ab} on {arch}"
+    why = direct_lds_dma_mfma_caps_reason(
+        target,
+        arch,
+        family="fwd_rr_mfma",
+        bf16=p.dtype == "bf16",
+        wave_size=spec.wave_size,
+    )
+    if why is not None:
+        return why
+    if not target.fits_lds(2 * _BUF_B):
+        return f"LDS {2 * _BUF_B} B > {target.lds_capacity_bytes}"
     why = problem_dims_reason(p)
     if why is not None:
         return why
@@ -303,56 +305,6 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
 # ---------------------------------------------------------------------------
 # Weight format
 # ---------------------------------------------------------------------------
-
-
-def _wfmt_source(
-    o: int, C: int, kw16: int = 4, fw: int = 3, nwk: int = 2
-) -> Tuple[int, int, int, int]:
-    """KRSC source ``(k, r, s, c)`` of formatted 8-element granule ``o``.
-
-    Layout: ``[K/tk][C/64][step 6][wave_k 2][r 3][k16 kw16][lane 64]`` granules
-    (``tk = 32 * kw16``)
-    of 8 elements, step = s * 2 + half; lane ``l`` holds channels
-    ``half * 32 + (l / 16) * 8 ..`` of output channel ``_chan(l % 16)``.
-    """
-    lane = o % 64
-    o //= 64
-    k4 = o % kw16
-    o //= kw16
-    r = o % 3
-    o //= 3
-    wk = o % nwk
-    o //= nwk
-    st = o % (2 * fw)
-    o //= 2 * fw
-    nch = C // _CK
-    ch = o % nch
-    kb = o // nch
-    s, half = divmod(st, 2)
-    k = kb * 16 * nwk * kw16 + wk * 16 * kw16 + k4 * 16 + _chan(lane % 16)
-    c = ch * _CK + half * 32 + (lane // 16) * 8
-    return k, r, s, c
-
-
-def fwd_rr_format_weights_reference(w, C: int, kw16: int = 4, fw: int = 3, nwk: int = 2):
-    """Host reference of the weight format: ``w`` is a KRSC array (numpy or
-    torch, any device); returns the formatted flat array."""
-    K = w.shape[0]
-    flat = w.reshape(K, 3, fw, C)
-    out = []
-    for o in range(K * 3 * fw * C // 8):
-        k, r, s, c = _wfmt_source(o, C, kw16, fw, nwk)
-        out.append(flat[k, r, s, c : c + 8])
-    try:
-        import torch
-
-        if isinstance(w, torch.Tensor):
-            return torch.cat(out)
-    except ImportError:
-        pass
-    import numpy as np
-
-    return np.concatenate(out)
 
 
 @dataclass(frozen=True)

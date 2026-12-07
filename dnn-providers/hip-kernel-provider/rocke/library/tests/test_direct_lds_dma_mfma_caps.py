@@ -31,6 +31,15 @@ from kernels.common.conv_direct_fwd_flex_mfma import (
     fwd_flex_mfma_reason,
 )
 from kernels.common.conv_direct_fwd_pp_mfma import FwdPpMfmaSpec, fwd_pp_mfma_reason
+from kernels.common.conv_direct_fwd_rowstream_mfma import (
+    FwdRowstreamMfmaSpec,
+    fwd_rowstream_mfma_reason,
+)
+from kernels.common.conv_direct_fwd_rr_mfma import FwdRrMfmaSpec, fwd_rr_mfma_reason
+from kernels.common.conv_direct_fwd_tap1d_mfma import (
+    FwdTap1dMfmaSpec,
+    fwd_tap1d_mfma_reason,
+)
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
     direct_lds_dma_mfma_caps_reason,
@@ -143,6 +152,37 @@ def _callers():
             N=2, H=16, W=32, groups=1, cpg=3, kpg=24, stride=2, dtype="bf16"
         )
     )
+    rr = FwdRrMfmaSpec(problem=_p(C=128, K=128))
+    rowstream = FwdRowstreamMfmaSpec(
+        problem=DirectConvProblem(
+            N=2,
+            H=37,
+            W=41,
+            groups=1,
+            cpg=64,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="bf16",
+        )
+    )
+    tap1d = FwdTap1dMfmaSpec(
+        problem=DirectConvProblem(
+            N=2,
+            H=37,
+            W=41,
+            groups=1,
+            cpg=128,
+            kpg=128,
+            KH=1,
+            KW=3,
+            PAD=0,
+            stride=1,
+            dtype="bf16",
+        )
+    )
 
     def ok_or_why(valid):
         return lambda a: (lambda ok, why: None if ok else why)(*valid(a))
@@ -151,6 +191,19 @@ def _callers():
         ("fwd_pp", lambda a: fwd_pp_mfma_reason(fwd, a), "fwd_pp_mfma", False),
         ("dgrad_pp", lambda a: dgrad_pp_mfma_reason(dgrad, a), "dgrad_pp_mfma", True),
         ("fwd_flex", lambda a: fwd_flex_mfma_reason(flex, a), "fwd_flex_mfma", False),
+        ("fwd_rr", lambda a: fwd_rr_mfma_reason(rr, a), "fwd_rr_mfma", False),
+        (
+            "fwd_rowstream",
+            lambda a: fwd_rowstream_mfma_reason(rowstream, a),
+            "fwd_rowstream_mfma",
+            False,
+        ),
+        (
+            "fwd_tap1d",
+            lambda a: fwd_tap1d_mfma_reason(tap1d, a),
+            "fwd_tap1d_mfma",
+            False,
+        ),
         (
             "wgrad_tiled",
             ok_or_why(lambda a: is_valid_wgrad_tiled_spec(wgrad, a)),
