@@ -665,6 +665,38 @@ rocke_library_pytest_entry(rocke_library_attention_cache_key_sweep_pytest
   LABELS ckc python attention host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
+# Attention backward tuned tables (no GPU): every shipped general entry of every
+# arch plans on every representative request of its key, the routed plan takes
+# the entry, the registry ranks the tuned family first, and the tables pass the
+# import-time check; every RDNA entry ships its manifest finalist's knobs, the
+# RDNA entry rule (benchmarks/common/attention_bwd_rdna_entry_rule.py) picks
+# what it states, every fixed-length tuned key gets a device numeric case, and
+# the bench's class arches are the declared arches. Named file by file (the
+# rest of tests/dispatch/attention_bwd includes slow registry sweeps); about a
+# minute, so a standard-tier entry.
+rocke_library_pytest_entry(rocke_library_attention_bwd_tables_pytest
+  TESTS dispatch/attention_bwd/test_tuned_tables.py
+        dispatch/attention_bwd/test_gfx950_tuning.py
+        dispatch/attention_bwd/test_registry.py
+        dispatch/attention_bwd/test_tuned_table_import_check.py
+        test_attention_bwd_rdna_entry_rule.py
+        test_attention_bwd_key_cases.py
+        test_attention_bwd_bench.py
+  ARGUMENTS -v -rs --timeout=120
+  LABELS ckc python attention dispatch host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# Attention backward RDNA routing differential (no GPU): the routed policy with
+# the shipped RDNA tables against the same policy with them emptied (develop's
+# state), over the dispatcher's exhaustive request domain -- CDNA unchanged,
+# RDNA changed only at shipped tuned keys. Each RDNA case plans every request
+# twice (tens of seconds), so it gets its own standard-tier entry.
+rocke_library_pytest_entry(rocke_library_attention_bwd_rdna_differential_pytest
+  TESTS dispatch/attention_bwd/test_rdna_routing_differential.py
+  ARGUMENTS -v -rs --timeout=600
+  LABELS ckc python attention dispatch host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
 # Exhaustive counted-sync gates are intentionally outside normal pytest
 # discovery. The structural gate is host-only; the compiler gate additionally
 # requires the reference COMGR/LLVM toolchain and llvm-objdump. They share a

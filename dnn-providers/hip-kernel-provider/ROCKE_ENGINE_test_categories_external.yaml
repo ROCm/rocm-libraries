@@ -209,6 +209,10 @@ test_categories:
       - "rocke_gfx942_kda_chunkwise_safety"
       - "rocke_gfx950_kda_chunkwise_safety"
       - "rocke_gfx950_gdn_decode_safety"
+      # Attention backward tuned tables and the RDNA routing differential:
+      # host-only, but each runs about a minute, so standard tier.
+      - "rocke_library_attention_bwd_tables_pytest"
+      - "rocke_library_attention_bwd_rdna_differential_pytest"
     labels:
       - "standard"
       - "comprehensive"
