@@ -4,7 +4,6 @@
 KernelWriterConversion stores D with tensor_store_from_lds on the architectures with TDM and names the kernel with
 TDM_STORE_INST_SUFFIX, which ContractionSolution::outputConversionKernelName appends for the same solutions."""
 
-import os
 import re
 from types import SimpleNamespace
 
@@ -17,7 +16,6 @@ from tensilelite.SolutionStructs.Problem import ProblemType
 
 pytestmark = pytest.mark.unit
 
-_TENSILE_ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 _KERNEL = re.compile(r'__global__ void (\w+)\(')
 _TDM_BLOCK = re.compile(r"#if [^\n]*// TDMStoreInst: store D with tensor_store_from_lds\n.*?#else // TDMStoreInst\n",
                         re.S)
@@ -145,13 +143,7 @@ def test_size_mapping_carries_tdm_store_inst(gp_gfx1250, gfx1250_iim, assembler)
     assert SizeMapping.FromOriginalState(sol._state).tdmStoreInst is tdm
 
 
-def test_the_runtime_appends_the_same_suffix():
-  """The runtime builds the name of the PostGSU kernel it launches, so it appends the suffix for the same solutions."""
-  path = os.path.join(_TENSILE_ROOT, "..", "src", "ContractionSolution.cpp")
-  if not os.path.exists(path):
-    pytest.skip("the runtime sources are not beside the package")
-  with open(path) as handle:
-    src = handle.read()
-  body = src[src.index("ContractionSolution::outputConversionKernelName("):]
-  body = body[:body.index("return name;")]
-  assert re.search(r'if\(sizeMapping\.tdmStoreInst\)\s*\{\s*name \+= "%s";' % TDM_STORE_INST_SUFFIX, body)
+def test_the_suffix_is_the_literal_the_runtime_appends():
+  """ContractionSolution::outputConversionKernelName appends the literal _TDMStoreInst to the name of the PostGSU kernel
+  it launches, and the HelperKernelInvocation gtest pins that side, so the generated kernel must carry the same text."""
+  assert TDM_STORE_INST_SUFFIX == "_TDMStoreInst"

@@ -74,3 +74,27 @@ TEST(HelperKernelInvocation, UserArgsConversionLaunchesInOneDimension)
     EXPECT_EQ(kernel->numWorkItems.z, 1u);
     kernel->~KernelInvocation();
 }
+
+// The PostGSU kernel of a solution with TDMStoreInst on is the one KernelWriterConversion names with the
+// _TDMStoreInst suffix, its last token: the name with the switch on is the name with it off plus the suffix,
+// with and without the gate residual, whose _GateR comes before it.
+TEST(HelperKernelInvocation, OutputConversionNameEndsWithTheTDMStoreInstSuffix)
+{
+    for(bool gate : {false, true})
+    {
+        ContractionSolution solution;
+        solution.problemType.useGateResidual               = gate;
+        solution.problemType.gateResidualDataTypeWhiteList = {rocisa::DataType::Float};
+        auto              problem                          = helperProblem();
+        ContractionInputs inputs;
+
+        solution.sizeMapping.tdmStoreInst = false;
+        auto const off = solution.outputConversionKernelName(problem, inputs, 4, 2);
+        solution.sizeMapping.tdmStoreInst = true;
+        auto const on = solution.outputConversionKernelName(problem, inputs, 4, 2);
+
+        EXPECT_EQ(off.find("_TDMStoreInst"), std::string::npos) << off;
+        EXPECT_EQ(on, off + "_TDMStoreInst") << "gate residual " << gate;
+        EXPECT_NE(off.find(gate ? "_VW4_GateR" : "_VW4"), std::string::npos) << off;
+    }
+}
