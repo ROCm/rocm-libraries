@@ -33,7 +33,7 @@ from rocisa.code import Module, TextBlock
 from rocisa.container import VCC, EXEC, vgpr, sgpr, HolderContainer, RegisterContainer, Holder, \
     SDWAModifiers, VOP3PModifiers
 from rocisa.enum import InstType, HighBitSel, SelectBit, UnusedBit
-from rocisa.instruction import Instruction, SMovB32, SNop, SMovMask, VAddF16, VAddF32, \
+from rocisa.instruction import Instruction, SMovB32, SNop, SNopTransOpWait, SMovMask, VAddF16, VAddF32, \
     VAddPKF16, VAndB32, VCmpGEF16, VCmpGEF32, VCmpGEF64, VCmpGEI32, VCmpGTF16, VCmpGTF32, \
     VCmpGTF64, VCmpGTI32, VCmpXClassF32, VCmpXLtF32, VCndMaskB16, VCndMaskB32, VExpF16, VExpF32, VFmaF16, \
     VFmaF32, VFmaPKF16, VMaxF16, VMaxF32, VMaxF64, VMaxI32, VMaxPKF16, VMed3I32, VMinF16, VMinF32, \
@@ -315,16 +315,6 @@ ActivationMagicNumbers = {"FloatGeluK0": 0x3f4c422a, \
 class floatUnion(ctypes.Union):
     _fields_ = [('u', ctypes.c_uint), ('f', ctypes.c_float)]
 
-def _needsExplicitTransOpWait() -> bool:
-    # The explicit transcendental s_nop ("1 wait states") emitted after v_exp/v_rcp is
-    # only needed on archs that LACK the delay-alu scoreboard (HasSchedMode). On
-    # HasSchedMode archs (gfx12+, incl. gfx1250) the transcendental->consumer dependency
-    # is expressed via s_delay_alu TRANS32_DEP (inserted by rocIsaPass / StinkyTofu
-    # InsertDelayAluPass), so the explicit s_nop is redundant double-coverage. Capability
-    # gated (no version literal): gfx942/gfx950 keep it (HasSchedMode=false), gfx1250 drops it.
-    caps = rocIsa.getInstance().getArchCaps()
-    return caps["TransOpWait"] and not caps["HasSchedMode"]
-
 class ActivationModule:
     ################################################################################
     ################################################################################
@@ -540,8 +530,7 @@ class ActivationModule:
     def addTransF16Halfwise(self, module, InstCls, vgprIdx, comment):
         for i in range(0, 2):
             self.addTransF16Half(module, InstCls, vgprIdx, i, comment)
-            if _needsExplicitTransOpWait():
-                module.add(SNop(waitState=0, comment="1 wait states"))
+            module.add(SNopTransOpWait(comment="1 wait states"))
 
     def addCmpF16Half(self, module, CmpCls, src0, src1, i, comment):
         # f16 compare into VCC over half `i`; src0 is the VGPR, src1 a scalar/immediate.
@@ -650,13 +639,15 @@ class ActivationModule:
                 # Scalar path: f16 in the low half, tag .l on true16 (no-op on legacy).
                 module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), src0=sgpr(Holder(idx=sgprMagic)), src1=t16(self.vgprPrefix(vgprIn), HighBitSel.LOW), comment="exp step 1"))
                 module.add(VExpF16(dst=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), src=t16(self.vgprPrefix(vgprOut), HighBitSel.LOW), comment="exp step 2"))
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                # Sink the TransOpWait hazard into the composite: gfx9 keeps the s_nop,
+                # gfx1250 drops it (delay-alu TRANS32_DEP covers it; the logical
+                # CompositeInstructionLoweringPass empty-expansion deletes the composite).
+                module.add(SNopTransOpWait(comment="1 wait states"))
         elif cDataType.isSingle():
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=math.log(math.e,2), src1=self.vgprPrefix(vgprIn), comment="exp step 1"))
             module.add(VExpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="exp step 2" ))
-            if _needsExplicitTransOpWait():
-                module.add(SNop(waitState=0, comment="1 wait states"))
+            # Sink the TransOpWait hazard into the composite (see getExpModule f16 above).
+            module.add(SNopTransOpWait(comment="1 wait states"))
         else:
             raise RuntimeError("Unsupported data type %s."%cDataType.toDevice("HIP"))
         return module
@@ -789,8 +780,7 @@ class ActivationModule:
                                      vop3=VOP3PModifiers(op_sel_hi=[0,1,1]), comment="1 + exp(-x)"))
                 for i in range(0, 2):
                     self.addTransF16Half(module, VRcpF16, vgprOut, i, "1 / (1 + exp(-x))")
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopTransOpWait(comment="1 wait states"))
             else:
                 # Scalar path: f16 value lives in the low half. t16(LOW) tags .l on
                 # true16 targets and is a no-op on non-true16 targets (legacy output
@@ -800,15 +790,13 @@ class ActivationModule:
                 module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
                 module.add(VAddF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=1.0, src1=t16(self.vgprPrefix(vgprOut), low), comment="1 + exp(-x)"))
                 module.add(VRcpF16(dst=t16(self.vgprPrefix(vgprOut), low), src=t16(self.vgprPrefix(vgprOut), low), comment="1 / (1 + exp(-x))"))
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states"))
+                module.add(SNopTransOpWait(comment="1 wait states"))
         elif cDataType.isSingle():
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=-1.0, src1=self.vgprPrefix(vgprIn), comment=" x = -x"))
             module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
             module.add(VAddF32(dst=self.vgprPrefix(vgprOut), src0=1.0, src1=self.vgprPrefix(vgprOut), comment="1 + exp(-x)" ))
             module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="1 / (1 + exp(-x))" ))
-            if _needsExplicitTransOpWait():
-                module.add(SNop(waitState=0, comment="1 wait states"))
+            module.add(SNopTransOpWait(comment="1 wait states"))
         else:
             raise RuntimeError("Unsupported data type %s."%cDataType.toDevice("HIP"))
         return module
@@ -843,8 +831,7 @@ class ActivationModule:
                 module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
                 module.add(VAddF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=1.0, src1=t16(self.vgprPrefix(vgprOut), low), comment="e^2x + 1"))
                 module.add(VRcpF16(dst=t16(self.vgprPrefix(vgprOut), low), src=t16(self.vgprPrefix(vgprOut), low), comment="1 / (1 + exp(-x))"))
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
                 module.add(VFmaF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=-2.0, src1=t16(self.vgprPrefix(vgprOut), low), src2=1.0, comment="tanh(x) = (1 / (e^2x + 1)) * (-2) + 1"))
                 if activationBeta:
                     module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=sgpr(activationBeta), src1=t16(self.vgprPrefix(vgprOut), low), comment="beta * tanh(x)"))
@@ -857,8 +844,7 @@ class ActivationModule:
             module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
             module.add(VAddF32(dst=self.vgprPrefix(vgprOut), src0=1.0, src1=self.vgprPrefix(vgprOut), comment="e^2x + 1"))
             module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="1 / (e^2x + 1)"))
-            if _needsExplicitTransOpWait():
-                module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+            module.add(SNopTransOpWait(comment="1 wait states"))
             module.add(VFmaF32(dst=self.vgprPrefix(vgprOut), src0=-2.0, src1=self.vgprPrefix(vgprOut), src2=1.0, comment="(-2) * (1 / (e^2x + 1)) + 1"))
             if activationBeta:
                 module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=sgpr(activationBeta), src1=self.vgprPrefix(vgprOut), comment="beta * tanh(x)"))
@@ -897,8 +883,7 @@ class ActivationModule:
                 module.add(VAddF32(dst=self.vgprPrefix(vgprOut), src0=vgpr(Holder(idx=vgprTemp3)), src1=vgpr(Holder(idx=vgprTemp1)), comment="out = e^xx + e^-xx"))
                 module.add(VSubF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=vgpr(Holder(idx=vgprTemp3)), src1=vgpr(Holder(idx=vgprTemp1)), comment="tmp1 = e^xx - e^-xx"))
                 module.add(VRcpF32(dst=vgpr(Holder(idx=vgprTemp3)), src=self.vgprPrefix(vgprOut), comment="tmp3 = 1/out"))
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp3)), src0=vgpr(Holder(idx=vgprTemp1)), src1=vgpr(Holder(idx=vgprTemp3)), comment="tmp3 = tmp1 * tmp3"))
                 if self.enableGuard:
                     module.add(SMovB32(dst=sgpr(Holder(idx=sgprTemp)), src=hex(0x200), comment="move magic number to sgpr"))
@@ -910,8 +895,7 @@ class ActivationModule:
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=0.5, src1=vgpr(Holder(idx=vgprTemp3)), comment="tmp1 = 0.5 * tmp1"))
                 module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=self.vgprPrefix(vgprOut), src1=self.vgprPrefix(vgprOut), comment="out = out * out"))
                 module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=self.vgprPrefix(vgprOut), comment="out = 1/out"))
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
             else:
                 module.add(self.getTanhModule(cDataType, Holder(idx=vgprTemp1), vgprOut, "", ""))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=-1.0, src1=vgpr(Holder(idx=vgprTemp1)), comment="tmp1 = -tmp1"))
@@ -920,8 +904,7 @@ class ActivationModule:
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp1)), src0=0.5, src1=self.vgprPrefix(vgprOut), comment="tmp1 = 0.5 * tmp1"))
                 module.add(VMulF32(dst=vgpr(Holder(idx=vgprTemp3)), src0=vgpr(Holder(idx=vgprTemp3)), src1=vgpr(Holder(idx=vgprTemp3)), comment="out = out * out"))
                 module.add(VRcpF32(dst=self.vgprPrefix(vgprOut), src=vgpr(Holder(idx=vgprTemp3)), comment="out = 1/out"))
-                if _needsExplicitTransOpWait():
-                    module.add(SNop(waitState=0, comment="1 wait states")) #workaround for emulator
+                module.add(SNopTransOpWait(comment="1 wait states"))
             coef = floatUnion(f=4)
             module.add(VMulF32(dst=self.vgprPrefix(vgprOut), src0=hex(coef.u), src1=self.vgprPrefix(vgprOut), comment="out = 4 * out"))
             module.add(VFmaF32(dst=self.vgprPrefix(vgprOut), src0=self.vgprPrefix(vgprOut), src1=vgpr(Holder(idx=vgprTemp2)), src2=vgpr(Holder(idx=vgprTemp1)), comment="out = out * tmp2 + tmp1"))

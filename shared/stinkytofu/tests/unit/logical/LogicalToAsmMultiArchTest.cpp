@@ -210,6 +210,11 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             // path in CompositeInstructionLoweringPass (defensive seam -- gfx1250 never
             // builds site 3 in practice).
             return SNopCrosslaneWait();
+        case logical::SNopTransOpWait:
+            // Composite: expands to *nothing* on gfx1250 (HasSchedMode -> delay-alu
+            // TRANS32_DEP covers the hazard), exercising the empty-expansion = delete
+            // path in CompositeInstructionLoweringPass.
+            return SNopTransOpWait();
         case logical::SCmpEQI32:
             return SCmpEQI32(sgpr(0), sgpr(1));
         case logical::SCmpEQU32:

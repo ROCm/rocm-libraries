@@ -1070,4 +1070,56 @@ namespace rocisa
             return std::make_shared<SNopCrosslaneWait>(*this);
         }
     };
+
+    // Payload-free transcendental-op wait pseudo. A transcendental (v_exp/v_rcp/...)
+    // on gfx9 needs a following "s_nop 0 // 1 wait states" before its result is read;
+    // gfx1250 (HasSchedMode) drops it because the delay-alu TRANS32_DEP scoreboard
+    // covers the hazard. Sinking the wait here lets the writer emit one arch-neutral
+    // composite instead of an `if archCaps` branch. Mirror of SNopCrosslaneWait, with
+    // the TransOpWait cap predicate. gfx9 -> [s_nop]; gfx1250 -> [] (which the logical
+    // CompositeInstructionLoweringPass deletes).
+    struct SNopTransOpWait : public CompositeInstruction
+    {
+        SNopTransOpWait(const std::string& comment = "")
+            : CompositeInstruction(InstType::INST_NOTYPE, nullptr, {}, comment)
+        {
+            setInst("s_nop_transop_wait");
+        }
+
+        SNopTransOpWait(const SNopTransOpWait& other)
+            : CompositeInstruction(other)
+        {
+        }
+
+        std::vector<InstructionInput> getParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getDstParams() const override
+        {
+            return {};
+        }
+
+        std::vector<InstructionInput> getSrcParams() const override
+        {
+            return {};
+        }
+
+        std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
+        {
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(capOrDefault(getArchCaps(), "TransOpWait")
+               && !capOrDefault(getArchCaps(), "HasSchedMode"))
+            {
+                instructions.push_back(std::make_shared<SNop>(0, "1 wait states"));
+            }
+            return instructions;
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<SNopTransOpWait>(*this);
+        }
+    };
 } // namespace rocisa

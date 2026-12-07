@@ -542,8 +542,7 @@ class SoftmaxKernelGenerator:
         mod.add(ri.VMulF32(vgpr(data_reg_idx), 1.0 / log(2), vgpr(data_reg_idx)))
         mod.add(ri.VExpF32(vgpr(data_reg_idx), vgpr(data_reg_idx)))
 
-        if (_global_ti.getArchCaps()["TransOpWait"] and not _global_ti.getArchCaps()["HasSchedMode"]):
-            mod.add(ri.SNop(waitState=0, comment="1 wait states"))
+        mod.add(ri.SNopTransOpWait(comment="1 wait states"))
 
         return mod
 
@@ -557,8 +556,7 @@ class SoftmaxKernelGenerator:
 
         mod.add(ri.VRcpF32(vgpr(sum_reg_idx), vgpr(sum_reg_idx)))
 
-        if (_global_ti.getArchCaps()["TransOpWait"] and not _global_ti.getArchCaps()["HasSchedMode"]):
-            mod.add(ri.SNop(waitState=0, comment="1 wait states"))
+        mod.add(ri.SNopTransOpWait(comment="1 wait states"))
 
         mod.add(ri.VMulF32(vgpr(data_reg_idx), vgpr(data_reg_idx), vgpr(sum_reg_idx)))
         return mod
