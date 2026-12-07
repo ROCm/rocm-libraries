@@ -340,14 +340,19 @@ def checkLoopMapping(generations, incomings, accessed, blockOf, loopOf, loop, ke
 
 def referencePredecessors(blocks, back):
     """`{block index: predecessor index}`: the block each block's reference path comes from, of
-    its predecessors that do not reach it by a back edge the one latest in program order.
+    its predecessors that control reaches and that do not reach it by a back edge the one latest
+    in program order.
 
     The reference path is the program-order path to a block. It runs every loop once, and past a
     branch whose arms rejoin it comes down the arm written last; an arm that never reaches the
     block, such as the optimized no-load loop that leaves through the global write, is not on
-    it."""
+    it, and neither is code control never reaches, such as the tile-mapping code the cluster PAP
+    handoff branches over, which falls through into the label the branch jumps to."""
+    live = reachable(blocks)
     out = {}
     for block in blocks:
+        if block.index not in live:
+            continue
         for successor in block.successors:
             if (block.index, successor.index) not in back:
                 out[successor.index] = max(out.get(successor.index, -1), block.index)

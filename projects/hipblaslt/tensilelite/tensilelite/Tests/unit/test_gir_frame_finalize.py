@@ -236,6 +236,23 @@ def test_an_arm_that_leaves_the_region_is_not_on_the_reference_path_to_a_later_b
         == [[{"gen": 0, "gdelta": 0, "absolute": -1}]] * 2
 
 
+def test_code_control_never_reaches_is_not_on_the_reference_path_to_the_label_it_falls_into():
+    """The cluster PAP handoff branches over tile-mapping code, which falls through into the label
+    the branch jumps to. The read after that label comes from the loop's last trip."""
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+    after = rec.read(1)
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.swap(read),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", SBranch(labelName="label_Join", comment=""),
+                           SNop(0, "never run"), Label("Join", ""),
+                           _module("noLoadLoopBody", after, rec.swap(read))))
+    Finalize.nameActions(_writer(rec.records), body)
+    assert _named(after)[2] == [{"gen": 0, "gdelta": 0, "absolute": -1}]
+
+
 def _loopBody(rec, *items):
     return _module("body", _module("setupNewTile", rec.fill(0)), _module("loopBody", *items))
 
