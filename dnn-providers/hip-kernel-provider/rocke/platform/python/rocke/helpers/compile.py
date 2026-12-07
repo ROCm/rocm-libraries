@@ -136,9 +136,23 @@ _CODE_OBJECT_BACKEND_REQUEST = "_rocke_code_object_backend"
 #   direct object).
 DIRECT_LEVERS_ATTR = "direct_levers"
 DIRECT_SCOPES_ATTR = "direct_scopes"
+# ``DIRECT_HOIST_ATTR``: the kernel's own if/else constant hoist of the lifting (``ROCKE_DIRECT_LIFT_IFELSE_HOIST``
+# for one kernel); not IR (stripped before serialization).
+DIRECT_HOIST_ATTR = "direct_lift_hoist"
 SCOPE_OP_ATTR = "rocke.scope"
 DIRECT_DEFAULT_LEVERS = ("acqfence", "bufoffany")
 _DIRECT_DEFAULTS_ENV = "ROCKE_DIRECT_DEFAULT_LEVERS"
+
+
+def set_family_direct_levers(kernel, levers, hoist: bool = False) -> None:
+    """A kernel family's own direct-compiler levers (``attrs["direct_levers"]``, plus the lifting's if/else hoist
+    when ``hoist``), set only when ``ROCKE_DIRECT_FAMILY_LEVERS=1`` (default off: the kernel is unchanged). The
+    levers only matter to the direct backend; the LLVM lowering ignores them."""
+    if os.environ.get("ROCKE_DIRECT_FAMILY_LEVERS", "0") != "1":
+        return
+    kernel.attrs[DIRECT_LEVERS_ATTR] = list(levers)
+    if hoist:
+        kernel.attrs[DIRECT_HOIST_ATTR] = True
 
 
 def request_code_object_backend(kernel: KernelDef, backend: str) -> KernelDef:
@@ -388,7 +402,7 @@ def direct_source(kernel: KernelDef) -> KernelDef:
         return Region(label=region.label, ops=ops)
 
     body = region_of(kernel.body)
-    attrs = {k: v for k, v in kernel.attrs.items() if k not in (DIRECT_SCOPES_ATTR, DIRECT_LEVERS_ATTR)}
+    attrs = {k: v for k, v in kernel.attrs.items() if k not in (DIRECT_SCOPES_ATTR, DIRECT_LEVERS_ATTR, DIRECT_HOIST_ATTR)}
     if body is kernel.body and len(attrs) == len(kernel.attrs):
         return kernel
     return dataclasses.replace(kernel, body=body, attrs=attrs, params=list(kernel.params))
@@ -419,7 +433,7 @@ def _compile_kernel_direct(
     # Inline-asm idioms the direct compiler lowers as IR ops, on a copy
     # (`kernel` itself keeps its asm for a COMGR fallback).
     if lift_enabled():
-        source = lift(source)
+        source = lift(source, hoist=bool(kernel.attrs.get(DIRECT_HOIST_ATTR)))
     serialized = serialize(source)
     t2 = time.perf_counter()
     saved = os.environ.get("ROCKE_DIRECT_LEVERS")

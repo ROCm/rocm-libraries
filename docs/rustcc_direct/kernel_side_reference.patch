@@ -1,0 +1,2041 @@
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/_conv_implicit_gemm_common.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/_conv_implicit_gemm_common.py
+index c7c594a3e75..4299c59bc52 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/_conv_implicit_gemm_common.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/_conv_implicit_gemm_common.py
+@@ -1385,6 +1385,9 @@ def emit_prefetch_global_regs_kloop(
+     k_off_capture: List,
+     accs: Sequence[Value],
+     emit_mfma_phase: Callable,
++    A_smem2: Optional[Value] = None,
++    B_smem2: Optional[Value] = None,
++    pgr_db_drain: bool = False,
+ ) -> List[Value]:
+     """The register-prefetch form of the single-buffer synchronous K loop.
+ 
+@@ -1409,6 +1412,22 @@ def emit_prefetch_global_regs_kloop(
+         b_st = b_loader.load_global(b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc)
+         return a_st, b_st
+ 
++    if A_smem2 is not None and B_smem2 is not None:
++        return _emit_pgr_db_kloop(
++            b,
++            k_lo=k_lo,
++            k_hi=k_hi,
++            c_block_k=c_block_k,
++            bufs=((A_smem, B_smem), (A_smem2, B_smem2)),
++            a_loader=a_loader,
++            b_loader=b_loader,
++            load_regs=_load_regs,
++            k_off_capture=k_off_capture,
++            accs=accs,
++            emit_mfma_phase=emit_mfma_phase,
++            drain=pgr_db_drain,
++        )
++
+     _a0, _b0 = _load_regs(k_lo)
+     _n_acc = len(accs)
+     _n_a = len(_a0)
+@@ -1438,6 +1457,128 @@ def emit_prefetch_global_regs_kloop(
+     return list(for_op.results)[:_n_acc]
+ 
+ 
++def pgr_db_enabled(spec) -> bool:
++    """``spec.pgr_db`` 1/2 (label tag ``pgrdb1``/``pgrdb2``, in the identity
++    hash; default 0 = off): the register-prefetch K loop double-buffers its
++    LDS tile (see :func:`_emit_pgr_db_kloop`). The builders allocate the
++    second A/B tile only when this is set and the doubled pool still fits;
++    at 0 the emitted code is unchanged."""
++    return getattr(spec, "pgr_db", 0) in (1, 2)
++
++
++def _emit_pgr_db_kloop(
++    b: IRBuilder,
++    *,
++    k_lo: Value,
++    k_hi: Value,
++    c_block_k: Value,
++    bufs,
++    a_loader,
++    b_loader,
++    load_regs: Callable,
++    k_off_capture: List,
++    accs: Sequence[Value],
++    emit_mfma_phase: Callable,
++    drain: bool = False,
++) -> List[Value]:
++    """LDS double-buffered register-prefetch K loop (``pgr_db`` 1; 2 adds an
++    ``lgkmcnt(0)`` right after each tile's LDS stores).
++
++    Tile t sits published in buffer t%2 while the registers carry tile t+1.
++    Each tile step stores the carried tile t+1 into the other buffer, issues
++    tile t+2's global reads, runs tile t's MFMAs, then one LDS-only barrier:
++    it publishes buffer (t+1)%2 and drains tile t's ds_reads before step t+1
++    overwrites buffer t%2. One barrier per tile instead of two, and no
++    barrier between the store and the MFMAs.
++
++    The trip count is runtime, so the body is unrolled twice (each phase
++    names a build-time buffer) over tile pairs while two tiles remain; an odd
++    last tile runs in a 0/1-trip tail loop on buffer 0. Reads past ``k_hi``
++    are never stored to a buffer that is read; the second-ahead read of the
++    pair's last phase is clamped to ``k_lo`` once it passes ``k_hi``.
++    """
++    (A0, B0), (A1, B1) = bufs
++    _drain = drain
++    _n_acc = len(accs)
++
++    def _store(regs, A_dst, B_dst, carried):
++        a_st, b_st = regs
++        _av = carried[: len(a_st)]
++        _bv = carried[len(a_st) :]
++        a_loader.store_lds(
++            b, smem_dst=A_dst, staged=[(r, c, v) for (r, c, _), v in zip(a_st, _av)]
++        )
++        b_loader.store_lds(
++            b, smem_dst=B_dst, staged=[(r, c, v) for (r, c, _), v in zip(b_st, _bv)]
++        )
++
++    c_2bk = b.add(c_block_k, c_block_k)
++    # Prologue: tile k_lo into buffer 0 (published), tile k_lo+bk in registers.
++    _r0 = load_regs(k_lo)
++    _a0, _b0 = _r0
++    _store(_r0, A0, B0, [v for _, _, v in _a0] + [v for _, _, v in _b0])
++    _r1 = load_regs(b.add(k_lo, c_block_k))
++    _a1, _b1 = _r1
++    b.sync_lds_only()
++    _n_a = len(_a1)
++
++    # Pairs run while k + bk < k_hi (two tiles left); an empty or one-tile
++    # range gives zero pairs.
++    k_pairs_end = b.select(
++        b.cmp_lt(b.add(k_lo, c_block_k), k_hi), b.sub(k_hi, c_block_k), k_lo
++    )
++    _iter = (
++        list(accs)
++        + [("pgrdbk", k_lo)]
++        + [(f"pgrdba{i}", v) for i, (_, _, v) in enumerate(_a1)]
++        + [(f"pgrdbb{i}", v) for i, (_, _, v) in enumerate(_b1)]
++    )
++    for_op = b.scf_for_iter(
++        k_lo, k_pairs_end, c_2bk, _iter, iv_name="k_pgrdb", elide_trailing_barrier=False
++    )
++    with for_op as (k0, iter_vars):
++        carried = list(iter_vars[_n_acc + 1 :])
++        k1 = b.add(k0, c_block_k)
++        k2 = b.add(k0, c_2bk)
++        # Phase A: store tile k+bk -> buffer 1, read tile k+2bk, MFMA tile k.
++        _store(_r0, A1, B1, carried)
++        if _drain:
++            b.s_waitcnt(lgkmcnt=0)
++        _ra = load_regs(k2)
++        k_off_capture[0] = k0
++        acc_a = emit_mfma_phase(A0, B0, list(iter_vars[:_n_acc]))
++        b.sync_lds_only()
++        # Phase B: store tile k+2bk -> buffer 0, read tile k+3bk, MFMA k+bk.
++        _store(_r0, A0, B0, [v for _, _, v in _ra[0]] + [v for _, _, v in _ra[1]])
++        if _drain:
++            b.s_waitcnt(lgkmcnt=0)
++        k3 = b.add(k1, c_2bk)
++        _rb = load_regs(b.select(b.cmp_lt(k3, k_hi), k3, k_lo))
++        k_off_capture[0] = k1
++        acc_b = emit_mfma_phase(A1, B1, acc_a)
++        b.sync_lds_only()
++        b.scf_yield(
++            *acc_b, k2, *[v for _, _, v in _rb[0]], *[v for _, _, v in _rb[1]]
++        )
++    res = list(for_op.results)
++    k_tail = res[_n_acc]
++    # Odd tile count: the last tile is published in buffer 0.
++    tail_op = b.scf_for_iter(
++        k_tail,
++        k_hi,
++        c_block_k,
++        [(f"pgrdbt{i}", v) for i, v in enumerate(res[:_n_acc])],
++        iv_name="k_pgrdbt",
++        elide_trailing_barrier=False,
++    )
++    with tail_op as (kt, t_vars):
++        k_off_capture[0] = kt
++        acc_t = emit_mfma_phase(A0, B0, list(t_vars))
++        b.sync_lds_only()
++        b.scf_yield(*acc_t)
++    return list(tail_op.results)
++
++
+ # -----------------------------------------------------------------------
+ # Dynamic (AOT) descriptor builders — shared by all conv directions
+ # -----------------------------------------------------------------------
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_fwd_flex_mfma.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_fwd_flex_mfma.py
+index 348ea5d9ef2..b7f6d2c4691 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_fwd_flex_mfma.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_fwd_flex_mfma.py
+@@ -49,12 +49,15 @@ dilation, tile and split are baked. Limits: C % 64 == 0, K % 8 == 0, at most
+ 
+ from __future__ import annotations
+ 
++import os
+ from dataclasses import dataclass
+ from typing import Dict, List, Tuple
+ 
+ from rocke.core.arch import ArchTarget
+ from rocke.core.ir import BF16, F16, I8, I32, I64, IRBuilder, KernelDef, Value
+ from rocke.core.ir import VectorType
++from rocke.helpers.abl import abl as _abl, abl_fill as _abl_fill, abl_mfma_stub as _abl_stub, abl_never as _abl_never
++from rocke.helpers.compile import set_family_direct_levers
+ from rocke.helpers.spec import ceil_div
+ 
+ from kernels.common.conv_direct_grouped import (
+@@ -69,6 +72,24 @@ from kernels.common.conv_direct_grouped import (
+     problem_dims_reason,
+ )
+ 
++def _drop(n):
++    """ROCKE_ABL=nolds3 / nolds2 (bench only): every 3rd / 2nd LDS fragment read of a step is dropped."""
++    return _abl("nolds%d" % n)
++
++
++def _mm(b, dtype, shape, a, bv, c):
++    """_mfma, or (ROCKE_ABL=nomfma, bench only) two VALU adds that read one dword of each operand."""
++    if _abl("nomfma"):
++        return _abl_stub(b, a, bv, c)
++    return _mfma(b, dtype, shape, a, bv, c)
++
++
++def _family_levers(kernel: KernelDef, spec: "FwdFlexMfmaSpec") -> None:
++    """The direct levers that help this family (PLAN_compiler_edge2 F4): ``ldsalign1k`` only on the dgrad variants."""
++    levers = ["onetrip", "dmaprov", "dmaprovadd"] + (["ldsalign1k"] if spec.wt or spec.ds else [])
++    set_family_direct_levers(kernel, levers, hoist=True)
++
++
+ __all__ = ["FwdFlexMfmaSpec", "build_fwd_flex_mfma", "fwd_flex_mfma_reason"]
+ 
+ _WAVE = 64
+@@ -270,6 +291,8 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
+     inline asm the waitcnt pass does not track it: the kernels' explicit
+     waits are the only ones (the pass's own waits before fragment reads of
+     the other stage cost a DMA round trip per step)."""
++    if _abl("noglobal"):  # ROCKE_ABL=noglobal (bench only): no DMA issued
++        return
+     b.inline_asm(
+         "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+         "v,s,s,s,~{m0},~{memory}",
+@@ -280,6 +303,8 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
+ def _dma_lds_at(b: IRBuilder, rsrc: Value, base: Value, imm: int, voff: Value, soff: Value) -> None:
+     """:func:`_dma_lds` into LDS at the wave-uniform ``base`` (an SGPR) plus
+     the constant ``imm``: one SGPR per stage instead of one per instruction."""
++    if _abl("noglobal"):  # ROCKE_ABL=noglobal (bench only): no DMA issued
++        return
+     b.inline_asm(
+         f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+         "v,s,s,s,~{m0},~{scc},~{memory}",
+@@ -744,6 +769,11 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+     b.kernel.attrs["max_workgroup_size"] = spec.threads_per_block
+     b.kernel.attrs["lds_alias_scopes"] = True
+     b.kernel.attrs["waves_per_eu"] = 2
++    _family_levers(b.kernel, spec)
++    if SW and os.environ.get("ROCKE_FLEX_DMA_EXPLICIT") == "1":
++        # sw: both stages share one allocation, so an LDS read cannot tell the stage a DMA writes; the schedule's own
++        # counted vmcnt waits order the DMAs (measurement, default off)
++        b.kernel.attrs["lds_dma_explicit"] = True
+     DS = spec.ds
+     params = emit_direct_params(b, direction="dgrad" if DS else "fwd", io_type=io_type)
+ 
+@@ -796,6 +826,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+             sl = b.mul(b.xor(b.add(ci(h * 4), h_q), md(h_r16, 8)), ci(8))
+             xrow = b.add(b.add(b.mul(g, ci(BX // 2)), b.mul(wx, ci(XT * 16))), h_r16)
+             krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
++            if _abl("flexnoconf"):
++                # ROCKE_ABL=flexnoconf (bench only): lane l reads the 16 B at
++                # l * 16 of the fragment's own 16-row block (rows 8 h.. of it):
++                # real in-tile data, contiguous, bank-conflict free
++                xrow, krow = b.sub(xrow, h_r16), b.sub(krow, h_r16)
++                sl = b.add(b.mul(lane, ci(8)), ci(h * 8 * _CK))
+             h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
+             h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
+         h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
+@@ -1448,6 +1484,15 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+             bl = []
+             for xt in range(XT):
+                 tick()
++                if _abl("nolds") or (_drop(3) and nrd[0] % 3 == 0) or (_drop(2) and nrd[0] % 2 == 0):  # ROCKE_ABL=nolds (bench only): no LDS fragment reads
++                    bl.append(_abl_fill(b, io_type, 8))
++                    continue
++                if _abl("flexreuse") and xt % 3 == 2:  # ROCKE_ABL=flexreuse (bench only): see the A reads
++                    bl.append(bl[-1])
++                    continue
++                if _abl("reuse3") and bl and nrd[0] % 3 == 0:  # ROCKE_ABL=reuse3 (bench only): see the A reads
++                    bl.append(bl[-1])
++                    continue
+                 bl.append(
+                     b.smem_load_vN(
+                         in_s[st], c0, b.add(xin[h], ci(xt * 16 * _CK)), dtype=io_type, n=8
+@@ -1464,11 +1509,34 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+                     if wo_ is not None:
+                         # (the stage offset, 2^15, is above the XORed bits)
+                         tl = b.add(tl, wo_)
+-                a[h] = [wt_frag(st, h, kt, tl) for kt in range(KT)]
++                a[h] = []
++                for kt in range(KT):
++                    if _abl("flexreuse") and kt % 3 == 2:
++                        a[h].append(a[h][-1])
++                        continue
++                    a[h].append(
++                        _abl_fill(b, io_type, 8) if _abl("nolds") else wt_frag(st, h, kt, tl)
++                    )
+                 continue
+             al = []
+             for kt in range(KT):
+                 tick()
++                if _abl("nolds") or (_drop(3) and nrd[0] % 3 == 0) or (_drop(2) and nrd[0] % 2 == 0):
++                    al.append(_abl_fill(b, io_type, 8))
++                    continue
++                if _abl("flexreuse") and kt % 3 == 2:
++                    # ROCKE_ABL=flexreuse (bench only): every 3rd fragment of an
++                    # operand list re-uses the previous one (real data, ~1/4
++                    # fewer LDS fragment reads; wrong results)
++                    al.append(al[-1])
++                    continue
++                if _abl("reuse3") and al and nrd[0] % 3 == 0:
++                    # ROCKE_ABL=reuse3 (bench only): the reads nolds3 drops
++                    # (every 3rd of a step) re-use the previous fragment of
++                    # the same operand list instead of a constant (real data
++                    # in the MFMAs, 1/3 fewer LDS fragment reads; wrong results)
++                    al.append(al[-1])
++                    continue
+                 al.append(
+                     b.smem_load_vN(
+                         w_s[st], c0, b.add(kw[h], ci(kt * 16 * _CK)), dtype=io_type, n=8
+@@ -1505,6 +1573,12 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+                 ),
+                 b.lor(bits(0, 1, 4), bits(1, 1, 3)),
+             )
++            if _abl("flexnoconf"):
++                # ROCKE_ABL=flexnoconf (bench only): 64 lanes x 8 B contiguous
++                # (the group XORs permute 32 B blocks inside each 256 B, so
++                # every half-wave still covers one 256 B run): real in-tile
++                # data, bank-conflict free
++                lp = b.shl(ln, ci(3))
+             return b.add(b.xor(lp, wt_wv), wt_hv)
+ 
+         wt_l = wt_lane(lane)
+@@ -1536,7 +1610,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+                     i = xt * KT + kt
+                     # None: an item's first step (C = 0, no zeroed registers)
+                     c_in = zero if accs[i] is None else accs[i]
+-                    accs[i] = _mfma(b, dtype, "16x16x32", a[h][kt], bb[h][xt], c_in)
++                    accs[i] = _mm(b, dtype, "16x16x32", a[h][kt], bb[h][xt], c_in)
+                     j += 1
+         return accs
+ 
+@@ -1564,7 +1638,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+             gk = b.mul(gi, K)  # the group's first output channel
+         ln = opaque_lane()
+         l16, q = md(ln, 16), dv(ln, 16)
+-        coal = EPI_COAL
++        coal = EPI_COAL and os.environ.get("ROCKE_FLEX_EPI_NOCOAL") != "1"  # NOCOAL: measurement, default off
+         if coal:
+             # lane 4 p + j stores pixel p's j-th 16 bytes of the store's 64
+             # (bf16: channels 8 j.., held by lane 16 j + p; fp32 slab:
+@@ -1577,6 +1651,8 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+             src = b.mul(b.add(b.mul(sq, ci(16)), l16), ci(4))
+ 
+         def permute(words):
++            if _abl("epinoperm"):  # ROCKE_ABL=epinoperm (bench only): no ds_bpermute, same store addresses
++                return words
+             out = []
+             for u, v in (words[:2], words[2:]):
+                 pr = b.ds_bpermute_b64(src, b.vec_bitcast(b.vec_pack([u, v], I32), I64))
+@@ -1609,6 +1685,22 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+ 
+         zfl = [None]
+ 
++        def so(off: Value) -> Value:
++            """ROCKE_ABL=epioob (bench only): the store's offset runtime out of range (no write traffic)."""
++            return b.select(_abl_never(b, K), off, oob) if _abl("epioob") else off
++
++        if SP == 1 and _abl("noepi"):
++            # ROCKE_ABL=noepi (bench only): every accumulator summed (VALU adds,
++            # all values stay live), one store to a runtime out-of-range offset
++            from rocke.core.ir import F32
++
++            s = [b.vec_extract(accs[0], j) for j in range(4)]
++            for v in accs[1:]:
++                s = [b.fadd(s[j], b.vec_extract(v, j)) for j in range(4)]
++            val = b.vec_bitcast(b.vec_pack(s, F32), half8)
++            _buf_store_vN(b, dtype, d_rsrc, b.select(_abl_never(b, K), c0, oob), c0, val, 4)
++            return
++        EPI_BATCH = int(os.environ.get("ROCKE_FLEX_EPI_BATCH", "0") or 0)  # measurement, default off
+         if SP == 1:
+             kq = b.add(b.mul(dv(q, 2), ci(16)), b.mul(md(q, 2), ci(8)))  # = 8 q
+             packed = {}
+@@ -1648,11 +1740,31 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+                         )
+                         dp = b.add(b.mul(ci(da), p_Wo), ci(db))
+                         zb.append(b.select(zok, b.add(b0, b.mul(b.mul(dp, K), c2)), oob))
++                pre = {}
++                if coal and EPI_BATCH and not spec.k_tail:
++                    # ROCKE_FLEX_EPI_BATCH: the row's permutes issued together
++                    # ahead of its stores (1: ds_bpermute_b32 per word, 2: the
++                    # paired form), so their LDS round trips overlap
++                    for cc in range(KT // 2):
++                        if EPI_BATCH == 1:
++                            pre[cc] = [b.ds_bpermute(src, w) for w in packed[xt, cc]]
++                        else:
++                            pre[cc] = permute(packed[xt, cc])
++                    b.sched_barrier(0)
+                 for cc in range(KT // 2):
+                     words = packed[xt, cc]
+-                    if coal:
++                    if cc in pre:
++                        words = pre[cc]
++                    elif coal:
+                         words = permute(words)
+                     val = b.vec_bitcast(b.vec_pack(words, I32), half8)
++                    if _abl("epilin"):
++                        # ROCKE_ABL=epilin (bench only): the same bytes, each store
++                        # one contiguous 1 KiB run (tile, wave, store order)
++                        ns = XT * (KT // 2)
++                        gi = b.add(b.mul(b.add(b.mul(t, ci(8)), wave), ci(ns)), ci(xt * (KT // 2) + cc))
++                        _buf_store_vN(b, dtype, d_rsrc, b.add(b.mul(gi, ci(1024)), b.mul(ln, ci(16))), c0, val, 4)
++                        continue
+                     k = b.add(b.add(kbase, ci(cc * 32)), kq)
+                     if zb:
+                         kok = b.cmp_lt(kq, b.sub(klim, ci(cc * 32)))
+@@ -1674,7 +1786,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+                         if K3_PROBE & 1:
+                             kok = b.cmp_lt(kq, c0)
+                         off = b.add(b.select(kok, b0, oob), ci(cc * 64))
+-                        _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
++                        _buf_store_vN(b, dtype, d_rsrc, so(off), c0, val, 4)
+                         continue
+                     ok = b.land(xok, b.cmp_lt(k, K))
+                     if K3_PROBE & 1:
+@@ -1683,7 +1795,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
+                     if GRP:
+                         po = b.add(po, gk)
+                     off = b.select(ok, b.mul(b.add(po, k), c2), oob)
+-                    _buf_store_vN(b, dtype, d_rsrc, off, c0, val, 4)
++                    _buf_store_vN(b, dtype, d_rsrc, so(off), c0, val, 4)
+         else:
+             pc = b.mod(t, ci(SP))
+             slab = b.mul(b.mul(NX, K), ci(4))
+@@ -2200,6 +2312,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+     b.kernel.attrs["max_workgroup_size"] = spec.threads_per_block
+     b.kernel.attrs["lds_alias_scopes"] = True
+     b.kernel.attrs["waves_per_eu"] = 2
++    _family_levers(b.kernel, spec)
+     params = emit_direct_params(b, io_type=io_type)
+ 
+     def ci(v: int) -> Value:
+@@ -2548,7 +2661,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+                         issue(ops[j // every])
+                         b.sched_barrier(0)
+                     i = xt * KT + kt
+-                    accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
++                    accs[i] = _mm(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+                     j += 1
+             b.sched_barrier(0)
+             b.s_waitcnt(vmcnt=NDMA)
+@@ -2728,7 +2841,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+             for xt in range(_XT):
+                 for kt in range(KT):
+                     i = xt * KT + kt
+-                    accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
++                    accs[i] = _mm(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+             b.sched_barrier(0)
+             b.s_waitcnt(vmcnt=0)
+             bar(0)
+@@ -2922,7 +3035,7 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+             for xt in range(_XT):
+                 for kt in range(KT):
+                     i = xt * KT + kt
+-                    accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
++                    accs[i] = _mm(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+             b.sched_barrier(0)
+             b.s_waitcnt(vmcnt=0)
+             bar(0)
+@@ -3123,6 +3236,7 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+     b.kernel.attrs["max_workgroup_size"] = spec.threads_per_block
+     b.kernel.attrs["lds_alias_scopes"] = True
+     b.kernel.attrs["waves_per_eu"] = 2
++    _family_levers(b.kernel, spec)
+     params = emit_direct_params(b, io_type=io_type)
+ 
+     def ci(v: int) -> Value:
+@@ -3385,7 +3499,7 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
+         for xt in range(_XT):
+             for kt in range(KT):
+                 i = xt * KT + kt
+-                accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
++                accs[i] = _mm(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
+         b.sched_barrier(0)
+         # this step's copies land before any wave's next memory phase
+         b.s_waitcnt(vmcnt=0)
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_wgrad_tiled.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_wgrad_tiled.py
+index 889878008cf..1b89da386e3 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_wgrad_tiled.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_direct_wgrad_tiled.py
+@@ -43,6 +43,8 @@ from functools import lru_cache
+ from typing import List, Optional, Tuple
+ 
+ from rocke.core.ir import I64, IRBuilder, KernelDef, Value
++from rocke.helpers.abl import abl as _abl, abl_mfma_stub as _abl_stub, abl_never as _abl_never
++from rocke.helpers.compile import set_family_direct_levers
+ from rocke.helpers.spec import ceil_div
+ 
+ from kernels.common.conv_direct_grouped import (
+@@ -540,6 +542,7 @@ def build_direct_wgrad_tiled(
+     b.kernel.attrs["lds_alias_scopes"] = True
+     # Two waves per SIMD: the register budget the 32x32 tile is sized for.
+     b.kernel.attrs["waves_per_eu"] = (2, 8)
++    set_family_direct_levers(b.kernel, ["onetrip"])  # PLAN_compiler_edge2 F4: the only lever that touches this family
+     params = emit_direct_params(
+         b, direction="wgrad", io_type=io_type, d16=spec.dw16, d16_atomic=spec.pk16
+     )
+@@ -551,6 +554,11 @@ def build_direct_wgrad_tiled(
+     oob = ci((1 << 31) - 1)
+ 
+     p_N = params["p_N"]
++
++    def _bb():
++        # ROCKE_ABL=nobar drops the row-loop barriers (bench only).
++        if not _abl("nobar"):
++            b.s_barrier_bare()
+     p_H = params["p_Hi"]
+     p_W = params["p_Wi"]
+     p_Ho = params["p_Ho"]
+@@ -746,16 +754,30 @@ def build_direct_wgrad_tiled(
+         )
+         dy_row = b.mul(ho, sdy_h)
+         x_row = b.mul(hi, sx_h)
++        _ni = _abl("noindex")
++        if _ni:
++            # ROCKE_ABL=noindex (bench only): address = lane offset + t * row
++            # stride; no row / lane bounds tests, no select.
++            dy_row = b.mul(t, b.mul(sdy_h, c_two))
++            x_row = b.mul(t, b.mul(sx_h, c_two))
+         loads = []
+         for i, (off, ok) in enumerate(dy_offs):
+-            voff = b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c_two), oob)
++            voff = (
++                b.add(b.mul(off, c_two), dy_row)
++                if _ni
++                else b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c_two), oob)
++            )
+             lds = b.smem_ptr_add(
+                 dy_addr[buf] if QG == 1 else b.smem_ptr_add(dy_addr[buf], qg_dy_bytes),
+                 b.zext(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE * 16)), I64),
+             )
+             loads.append((a_rsrc, lds, voff))
+         for i, (off, ok) in enumerate(x_offs):
+-            voff = b.select(b.land(ok, x_ok), b.mul(b.add(off, x_row), c_two), oob)
++            voff = (
++                b.add(b.mul(off, c_two), x_row)
++                if _ni
++                else b.select(b.land(ok, x_ok), b.mul(b.add(off, x_row), c_two), oob)
++            )
+             lds = b.smem_ptr_add(
+                 x_addr[buf] if QG == 1 else b.smem_ptr_add(x_addr[buf], qg_x_bytes),
+                 b.zext(b.mul(b.add(b.mul(wave, ci(IC)), ci(i)), ci(_WAVE * 16)), I64),
+@@ -765,6 +787,8 @@ def build_direct_wgrad_tiled(
+             # Every address in its own register before the first DMA.
+             b.sched_barrier(0)
+         for rsrc, lds, voff in loads:
++            if _abl("noglobal"):
++                continue  # ROCKE_ABL=noglobal (bench only): no DMA issued
+             b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
+ 
+     # ---- fragment read addresses (element index into a buffer) -------------
+@@ -862,14 +886,14 @@ def build_direct_wgrad_tiled(
+     def mid_barrier():
+         """The ping-pong barrier between a group's reads and its MFMAs."""
+         wait_rows(False)
+-        b.s_barrier_bare()
++        _bb()
+         if spec.pingpong_halves or PPS:
+             b.sched_barrier(0)
+ 
+     def step(buf: int, t: Value, ring, accs, compute: bool, issue):
+         """One row: wait, barrier, DMA row t + D, read, MFMA."""
+         wait_rows(True)
+-        b.s_barrier_bare()
++        _bb()
+         if PPS:
+             # The row's setup stays after the barrier (not in the MFMA tail).
+             b.sched_barrier(0)
+@@ -910,9 +934,12 @@ def build_direct_wgrad_tiled(
+                 for mi in range(WK16):
+                     for ni in range(WC16):
+                         i = acc_index(r, s, mi, ni)
+-                        accs[i] = _mfma(
+-                            b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
+-                        )
++                        if _abl("nomfma"):
++                            accs[i] = _abl_stub(b, dyf[mi], xf[s][ni], accs[i])
++                        else:
++                            accs[i] = _mfma(
++                                b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
++                            )
+         if spec.pingpong:
+             if spec.pingpong_halves or PPS:
+                 b.sched_barrier(0)
+@@ -947,7 +974,7 @@ def build_direct_wgrad_tiled(
+             # Group 1 starts the segment one barrier late, holding row 0.
+             b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
+             with b.scf_if(b.cmp_eq(pp_grp, c1)):
+-                b.s_barrier_bare()
++                _bb()
+ 
+         ring = [[zero_frag] * WK16 for _ in range(KH)]
+         for t in range(T_PRO):
+@@ -1010,11 +1037,11 @@ def build_direct_wgrad_tiled(
+             accs_out = tail(0, ring_t, accs_out)
+         # Drain the dummy tail DMAs before the next segment reuses the buffers.
+         b.s_waitcnt(vmcnt=0, lgkmcnt=0)
+-        b.s_barrier_bare()
++        _bb()
+         if spec.pingpong_halves:
+             # Group 0 catches up: both groups leave the segment aligned.
+             with b.scf_if(b.cmp_eq(pp_grp, c0)):
+-                b.s_barrier_bare()
++                _bb()
+         return accs_out
+ 
+     def seg_origin(seg):
+@@ -1041,7 +1068,7 @@ def build_direct_wgrad_tiled(
+         # Group 1 starts one barrier late: from here on its every barrier
+         # pairs with group 0's next one, half a row ahead of it.
+         with b.scf_if(b.cmp_eq(pp_grp, c1)):
+-            b.s_barrier_bare()
++            _bb()
+     zero_accs = [(f"acc{i}", zero_acc) for i in range(n_acc)]
+     if QG == 1:
+         seg_loop = b.scf_for_iter(
+@@ -1075,7 +1102,7 @@ def build_direct_wgrad_tiled(
+     accs = list(seg_loop.results)
+     if pp_groups:
+         with b.scf_if(b.cmp_eq(pp_grp, c0)):
+-            b.s_barrier_bare()
++            _bb()
+ 
+     # ---- epilogue: atomic add into dW[total_k, KH, KW, cpg] -----------------
+     D_ptr = params["D"]
+@@ -1099,6 +1126,8 @@ def build_direct_wgrad_tiled(
+     def _emit(ptr, off, val, ok):
+         """``_put`` under ``ok``; pk16: even lanes add (own, odd neighbour's)
+         as one packed pair (c even, cpg % 8 == 0: the pair shares ``ok``)."""
++        if _abl("nostore"):
++            ok = b.land(ok, _abl_never(b, p_N))  # bench only: no store issues
+         if not spec.pk16:
+             with b.scf_if(ok):
+                 _put(ptr, off, val)
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_fwd_small_mfma.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_fwd_small_mfma.py
+index 661bc8aa3d0..fa069bcc914 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_fwd_small_mfma.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_fwd_small_mfma.py
+@@ -48,16 +48,19 @@ stride, padding, the small channel count and the tile geometry are baked.
+ 
+ from __future__ import annotations
+ 
++import os
+ from dataclasses import dataclass
+ 
+ from rocke.core.arch import ArchTarget
+ from rocke.core.ir import IRBuilder, KernelDef, Value
++from rocke.helpers.abl import abl as _abl, abl_fill as _abl_fill, abl_mfma_stub as _abl_stub, abl_never as _abl_never
+ from rocke.helpers.spec import ceil_div
+ 
+ from kernels.common.conv_direct_grouped import (
+     DirectConvProblem,
+     _io_type,
+     _mfma,
++    _store_from_f32,
+     _trunc_f32,
+     emit_direct_params,
+     one_padding_reason,
+@@ -290,6 +293,12 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+     T = spec.tiles_per_block
+ 
+     b = IRBuilder(spec.kernel_name())
++
++    def _bar():
++        # ROCKE_ABL=nobar drops the LDS barriers (bench only).
++        if not _abl("nobar"):
++            b.sync_lds_only()
++
+     b.kernel.attrs["max_workgroup_size"] = THREADS
+     params = emit_direct_params(b, direction="fwd", io_type=io_type)
+     A, Bp, D = params["A"], params["B"], params["D"]
+@@ -388,6 +397,13 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+         A, b.land(b.add_nuw(params["A_bytes"], b.const_i32(3)), b.const_i32(-4))
+     )
+     c_sent = b.const_i32(_OOB_OFFSET)
++    # Measurement lever (default off): epilogue as buffer stores with an OOB
++    # offset instead of an exec-guarded global store per accumulator.
++    d_rsrc = (
++        b.buffer_rsrc(D, params["D_bytes"])
++        if os.environ.get("ROCKE_SMALLC_BSTORE", "0") == "1"
++        else None
++    )
+ 
+     def _geom(tile: Value) -> dict:
+         tw = b.mod(tile, n_wt)
+@@ -420,12 +436,19 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+             land = b.land(gs, b.const_i32(7))  # gs mod 8, also for gs < 0
+             g0 = b.add(b.sub(gs, land), b.mul(v, c8))
+             ok = b.land(row_ok, b.cmp_ge(g0, c0))
+-            voff = b.select(ok, b.mul(g0, b.const_i32(2)), c_sent)
+-            vec = (
+-                b.buffer_load_vN_bf16(a_rsrc, voff, c0, 4)
+-                if p.dtype == "bf16"
+-                else b.buffer_load_vN_f16(a_rsrc, voff, c0, 4)
++            voff = (
++                b.mul(g0, b.const_i32(2))  # ROCKE_ABL=noindex: no bounds select
++                if _abl("noindex")
++                else b.select(ok, b.mul(g0, b.const_i32(2)), c_sent)
+             )
++            if _abl("noglobal"):
++                vec = _abl_fill(b, io_type, 8)
++            else:
++                vec = (
++                    b.buffer_load_vN_bf16(a_rsrc, voff, c0, 4)
++                    if p.dtype == "bf16"
++                    else b.buffer_load_vN_f16(a_rsrc, voff, c0, 4)
++                )
+             out.append((vec, b.sub(b.mul(v, c8), land), row, in_win))
+         return out
+ 
+@@ -439,6 +462,12 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+             with b.scf_if(in_win):
+                 for i in range(8):
+                     e = b.add(e0, b.const_i32(i))
++                    if _abl("noindex"):
++                        # bench only: no per-element image masking / clamps
++                        b.smem_store_vN(
++                            lds, [c0, b.add(lds_row, e)], b.vec_extract(vec, i), n=1
++                        )
++                        continue
+                     e_pos = b.smax(e, c0)
+                     col = b.add(w_start, b.div(e_pos, c_C))
+                     valid = b.land(
+@@ -452,7 +481,7 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+     def _tile(tile: Value) -> None:
+         g = _geom(tile)
+         _commit_window(g, _load_window(g))
+-        b.sync_lds_only()
++        _bar()
+         _compute_store(g)
+ 
+     def _compute_store(g: dict) -> None:
+@@ -470,9 +499,12 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+                 bf = b.vec_pack(elems, io_type)
+                 for m in range(TM):
+                     idx = m * TN + tn
+-                    accs[idx] = _mfma(
+-                        b, p.dtype, "16x16x32", a_frags[m][t], bf, accs[idx]
+-                    )
++                    if _abl("nomfma"):
++                        accs[idx] = _abl_stub(b, a_frags[m][t], bf, accs[idx])
++                    else:
++                        accs[idx] = _mfma(
++                            b, p.dtype, "16x16x32", a_frags[m][t], bf, accs[idx]
++                        )
+ 
+         # ---- epilogue: 4 consecutive output channels per lane, 8-byte writes.
+         for tn in range(TN):
+@@ -497,7 +529,16 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+                         b.mul(lgrp, c4),
+                     ),
+                 )
+-                with b.scf_if(b.land(px_ok, b.cmp_lt(k, c_K))):
++                st_ok = b.land(px_ok, b.cmp_lt(k, c_K))
++                if _abl("nostore"):
++                    st_ok = b.land(st_ok, _abl_never(b, c_K))  # bench only
++                if d_rsrc is not None:
++                    # Unguarded buffer store: a masked lane's offset is the
++                    # OOB sentinel, which the buffer bounds drop.
++                    voff = b.select(st_ok, b.mul(b.add(px_off, k), b.const_i32(2)), c_sent)
++                    _store_from_f32(b, p.dtype, d_rsrc, voff, c0, accs[m * TN + tn], 4)
++                    continue
++                with b.scf_if(st_ok):
+                     b.global_store_vN(
+                         D,
+                         b.add(px_off, k),
+@@ -515,9 +556,9 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+         loads = _load_window(geoms[0])
+         for t in range(T):
+             if t:
+-                b.sync_lds_only()
++                _bar()
+             _commit_window(geoms[t], loads)
+-            b.sync_lds_only()
++            _bar()
+             if t + 1 < T:
+                 loads = _load_window(geoms[t + 1])
+             with b.scf_if(b.cmp_lt(tiles[t], n_tiles)):
+@@ -527,7 +568,7 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
+         tile = b.add(first, b.const_i32(t)) if t else first
+         if t:
+             # The previous tile's gathers before the restage.
+-            b.sync_lds_only()
++            _bar()
+         with b.scf_if(b.cmp_lt(tile, n_tiles)):
+             _tile(tile)
+     return b.kernel
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm.py
+index fe9a2d4b334..0b8a7b18e71 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm.py
+@@ -108,6 +108,7 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
+     emit_param_block,
+     emit_direct_epilogue_wmma,
+     emit_prefetch_global_regs_kloop,
++    pgr_db_enabled,
+     emit_wavelet_kloop_dynamic,
+     make_a_descriptor,
+     make_a_descriptor_dynamic,
+@@ -479,6 +480,11 @@ class ImplicitGemmConvSpec:
+     # Default False: strictly additive, so every existing config emits
+     # byte-identical IR and keeps its kernel name.
+     prefetch_global_regs: bool = False
++    # LDS double-buffered register-prefetch K loop (experimental; 1, or 2 =
++    # also lgkmcnt(0) after the LDS stores). Only honoured with
++    # prefetch_global_regs when the doubled pool fits. Default 0: strictly
++    # additive (byte-identical IR, same kernel name).
++    pgr_db: int = 0
+     # Patch embedding (stride >= filter, no padding or dilation, ungrouped),
+     # launched width-folded so the filter is one column (X == 1, see
+     # ``conv_implicit_gemm_dgrad.fold_width``): the GEMM's K is (y, c) with
+@@ -593,6 +599,7 @@ class ImplicitGemmConvSpec:
+                 "unroll": self.unroll_k,
+                 # A different K-loop body; only tagged when set.
+                 "pgr": self.prefetch_global_regs,
++                f"pgrdb{self.pgr_db}": bool(self.pgr_db),
+                 "patch": self.patch,
+                 "dtl": self.dtl,
+                 # Gm changes the emitted body, so it must reach the symbol:
+@@ -1810,7 +1817,23 @@ def _build_implicit_gemm_conv_impl(
+     # buffer-alternating K-loop, so allocating a second tile for it produced a
+     # dead allocation that the LDS pool then stripped anyway.
+     double_buffer = spec.async_dma or spec.unroll_k or spec.dtl
+-    if double_buffer:
++    # ROCKE_PGR_DB=1 (experimental): the pgr K loop double-buffers its LDS
++    # tile when the doubled A/B pool still fits.
++    _pgr_db = False
++    if spec.prefetch_global_regs and not double_buffer and pgr_db_enabled(spec):
++        from rocke.core.arch import ArchTarget
++
++        _tot, _ab, _cl, _ = implicit_gemm_lds_bytes(spec)
++        _na = spec.cshuffle_no_alias or spec.pipeline == "wavelet"
++        _pgr_db = ArchTarget.from_gfx(arch).fits_lds(
++            (2 * _ab + _cl) if _na else max(2 * _ab, _cl)
++        )
++    if spec.pgr_db and not _pgr_db:
++        raise ValueError(
++            "pgr_db needs prefetch_global_regs, no other double-buffered loop "
++            "and a doubled A/B LDS pool that fits"
++        )
++    if double_buffer or _pgr_db:
+         A_smem2 = b.smem_alloc(
+             ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem2"
+         )
+@@ -2825,6 +2848,11 @@ def _build_implicit_gemm_conv_impl(
+             k_off_capture=k_off_capture,
+             accs=accs,
+             emit_mfma_phase=emit_mfma_phase,
++            **(
++                {"A_smem2": A_smem2, "B_smem2": B_smem2, "pgr_db_drain": spec.pgr_db == 2}
++                if _pgr_db
++                else {}
++            ),
+         )
+     elif spec.dtl:
+         # Two LDS stages, unrolled 2x so each phase names its stage: wait for
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_dgrad.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_dgrad.py
+index c7d2c73e42e..f99235581f9 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_dgrad.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_dgrad.py
+@@ -49,6 +49,8 @@ parameter carrying the tilde-decomposition record(s).
+ 
+ from __future__ import annotations
+ 
++import os as _os
++
+ from dataclasses import dataclass, field, replace as dc_replace
+ from math import gcd as _gcd
+ from typing import Dict, List, Optional, Sequence, Tuple
+@@ -62,6 +64,7 @@ from rocke.core.ir import (
+     Type,
+     Value,
+ )
++from rocke.helpers.abl import abl as _abl, abl_mfma_stub as _abl_stub, abl_never as _abl_never
+ from rocke.helpers.atoms import MfmaAtom, mfma_atom
+ from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
+ from rocke.helpers.geometry import WarpGrid
+@@ -931,7 +934,7 @@ class DgradConvSpec:
+         """
+         if self.pipeline == "wavelet":
+             return self.block_size + self.num_load_waves * self.wave_size
+-        return self.block_size
++        return self.block_size * dgrad_ksplit_groups(self)
+ 
+     @property
+     def k_atoms_per_tile_k(self) -> int:
+@@ -2070,11 +2073,26 @@ def _emit_binary_search(
+     decomposition. ``max_sub_gemms`` only bounds the trip-count computation.
+     """
+     import math
++    import os as _os
+ 
+     c0 = b.const_i32(0)
+     c1 = b.const_i32(1)
+     c_record_stride = b.const_i32(_RECORD_FIELDS)
+ 
++    # ROCKE_DGRAD_LINSEARCH=N (measurement, default off): the problem has at
++    # most N sub-GEMMs (stride-2 3x3: 4), so read block_start of records
++    # 1..N-1 with independent loads and count those <= flat_block_id, instead
++    # of a chain of dependent loads. Wrong for a problem with more than N
++    # records or fewer (the loads would leave the table), like the other
++    # ROCKE_* measurement levers.
++    _lin = int(_os.environ.get("ROCKE_DGRAD_LINSEARCH", "0"))
++    if _lin >= 2:
++        idx = c0
++        for j in range(1, _lin):
++            bs = b.global_load_i32(sub_gemm_buf, b.const_i32(j * _RECORD_FIELDS))
++            idx = b.add(idx, b.select(b.cmp_le(bs, flat_block_id), c1, c0))
++        return idx
++
+     # ceil(log2(n)) = the number of powers of two 2**t (t >= 0) below n.
+     n_iters = c0
+     for t in range(int(math.ceil(math.log2(max(max_sub_gemms, 2))))):
+@@ -2127,6 +2145,34 @@ def _emit_load_record_field(
+     return b.global_load_i32(sub_gemm_buf, offset)
+ 
+ 
++def dgrad_ksplit_groups(spec: "DgradConvSpec") -> int:
++    """K-groups of waves per workgroup (measurement lever, default off).
++
++    ``ROCKE_DGRAD_KSPLIT=G`` (G >= 2): the uniform_k_decode register-prefetch
++    loop runs on G copies of the warp grid in one workgroup, each with its own
++    LDS tiles and 1/G of the K tiles; the fp32 partials are summed through
++    LDS and every group runs the epilogue on the same sum, only group 0's
++    buffer resource has a non-zero size. The workgroup is G x block_size
++    threads (launch_block_size), so the env must also be set where the
++    kernel is launched. Unset, < 2 or an ineligible spec: 1 (unchanged).
++    """
++    g = int(_os.environ.get("ROCKE_DGRAD_KSPLIT", "0") or 0)
++    if g < 2:
++        return 1
++    if (
++        not spec.uniform_k_decode
++        or not spec.prefetch_global_regs
++        or spec.pipeline == "wavelet"
++        or spec.split_k > 1
++        or spec.dtl
++        or spec.dy_halo
++        or spec.data.is_tf32
++        or spec.wave_size != 64
++    ):
++        return 1
++    return g
++
++
+ def _build_tilde_dgrad(
+     spec: DgradConvSpec,
+     arch: str,
+@@ -2383,6 +2429,26 @@ def _build_tilde_dgrad(
+         warp_n=spec.warp_n,
+         wave_size=spec.wave_size,
+     ).bind(b, block_m_axis="y", block_n_axis="x")
++    # ROCKE_DGRAD_KSPLIT (dgrad_ksplit_groups): G copies of the warp grid;
++    # every per-thread value below is group-local, ks_g is the group.
++    _KS = dgrad_ksplit_groups(spec)
++    ks_g: Optional[Value] = None
++    if _KS > 1:
++        if op.family != "mma":
++            raise ValueError("ROCKE_DGRAD_KSPLIT is MFMA only")
++        b.kernel.attrs["max_workgroup_size"] = spec.block_size * _KS
++        _c_bs = b.const_i32(spec.block_size)
++        ks_g = b.readfirstlane(b.div(grid.tid, _c_bs))
++        _tid_l = b.sub(grid.tid, b.mul(ks_g, _c_bs))
++        _wid_l = b.div(_tid_l, b.const_i32(spec.wave_size))
++        _c_wn = b.const_i32(spec.warp_n)
++        grid = dc_replace(
++            grid,
++            tid=_tid_l,
++            warp_id=_wid_l,
++            warp_m_idx=b.div(_wid_l, _c_wn),
++            warp_n_idx=b.mod(_wid_l, _c_wn),
++        )
+     tid = grid.tid
+     lane = grid.lane
+     warp_id = grid.warp_id
+@@ -2474,15 +2540,25 @@ def _build_tilde_dgrad(
+     # dy_halo_lds_rows for its shape.
+     A_smem = b.smem_alloc(
+         ir_dtype_a,
+-        lds_layout.storage_shape(spec.dy_halo_lds_rows if spec.dy_halo else block_m),
++        lds_layout.storage_shape(
++            spec.dy_halo_lds_rows if spec.dy_halo else block_m * _KS
++        ),
+         name_hint="A_smem",
+     )
+     if spec.lds_k_outer:
+         # K-outer: rows are K, columns are the free axis N. See _KOUTER_PAD for
+         # why the stride must not be a multiple of the 32-dword bank period.
+-        b_shape = (block_k, block_n + spec.kouter_b_pad)
++        b_shape = (block_k * _KS, block_n + spec.kouter_b_pad)
+     else:
+-        b_shape = lds_layout.storage_shape(block_n)
++        b_shape = lds_layout.storage_shape(block_n * _KS)
++    # KSPLIT: group g's tiles are rows [g*rows, (g+1)*rows) of A_smem / B_smem.
++    _ks_a_off: Optional[Value] = None
++    _ks_b_off: Optional[Value] = None
++    if _KS > 1:
++        _ks_a_off = b.mul(ks_g, b.const_i32(block_m))
++        _ks_b_off = b.mul(
++            ks_g, b.const_i32(block_k if spec.lds_k_outer else block_n)
++        )
+     B_smem = b.smem_alloc(ir_dtype_b, b_shape, name_hint="B_smem")
+     # dy_halo=2: the second B buffer of the per-tap double buffer.
+     B_smem2 = (
+@@ -2951,6 +3027,8 @@ def _build_tilde_dgrad(
+                 )
+                 if a_row_map is not None:
+                     a_row = a_row_map(a_row)
++                if _ks_a_off is not None:
++                    a_row = b.add(a_row, _ks_a_off)
+                 a_rows.append(
+                     _load_mma_operand(
+                         b,
+@@ -2967,11 +3045,14 @@ def _build_tilde_dgrad(
+             b_cols = []
+             for ni in range(mfmas_n):
+                 if spec.lds_k_outer:
++                    _kb = b.const_i32(kk * spec.warp_tile_k)
++                    if _ks_b_off is not None:
++                        _kb = b.add(_kb, _ks_b_off)
+                     b_cols.append(
+                         (_tr_frag_dtl if spec.dtl else _tr_frag)(
+                             B_src,
+                             b.add(warp_n_off, b.const_i32(ni * spec.warp_tile_n)),
+-                            b.const_i32(kk * spec.warp_tile_k),
++                            _kb,
+                             spec.warp_tile_n,
+                             b_per_lane,
+                         )
+@@ -2981,6 +3062,8 @@ def _build_tilde_dgrad(
+                     warp_n_off,
+                     b.add(b.const_i32(ni * spec.warp_tile_n), n_in_atom),
+                 )
++                if _ks_b_off is not None:
++                    b_row = b.add(b_row, _ks_b_off)
+                 b_cols.append(
+                     _load_mma_operand(
+                         b,
+@@ -2995,7 +3078,10 @@ def _build_tilde_dgrad(
+             flat = 0
+             for mi in range(mfmas_m):
+                 for ni in range(mfmas_n):
+-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
++                    if _abl("nomfma"):
++                        acc = _abl_stub(b, a_rows[mi], b_cols[ni], new_accs[flat])
++                    else:
++                        acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
+                     new_accs[flat] = acc
+                     flat += 1
+             schedule.emit_after_mfma_step(
+@@ -3185,6 +3271,26 @@ def _build_tilde_dgrad(
+         uk_hi = b.select(
+             uk_ok, k_hi, b.select(uk_single, b.add(k_lo, uk_n_full), k_lo)
+         )
++        # KSPLIT: group ks_g takes tiles [ks_g*n_t_g, (ks_g+1)*n_t_g) of the
++        # n_t_all uniform-loop tiles; every group runs n_t_g iterations (the
++        # barriers are workgroup-wide) and the reads of tiles past its share
++        # go to the buffer OOB guard (zeros).
++        ks_n_t: Optional[Value] = None
++        ks_n_ok: Optional[Value] = None
++        if _KS > 1:
++            _cbk1 = b.const_i32(block_k - 1)
++            ks_n_all = b.div(b.add(b.sub(uk_hi, k_lo), _cbk1), c_block_k)
++            ks_n_t = b.div(b.add(ks_n_all, b.const_i32(_KS - 1)), b.const_i32(_KS))
++            _first = b.mul(ks_g, ks_n_t)
++            _rem = b.sub(ks_n_all, _first)
++            ks_n_ok = b.select(
++                b.cmp_lt(_rem, c0), c0, b.select(b.cmp_lt(_rem, ks_n_t), _rem, ks_n_t)
++            )
++            _klo_g = b.add(k_lo, b.mul(_first, c_block_k))
++            q_lo = b.div(_klo_g, c_kd)
++            uk_k0 = b.mod(_klo_g, c_kd)
++            uk_x0 = b.mod(q_lo, c_xs)
++            uk_y0 = b.div(q_lo, c_xs)
+ 
+         uk_cap: List[Optional[Tuple[Value, ...]]] = [None]
+ 
+@@ -3252,6 +3358,11 @@ def _build_tilde_dgrad(
+             return nk, nx, ny
+ 
+         uk_iter = list(accs) + [("uk_k", uk_k0), ("uk_x", uk_x0), ("uk_y", uk_y0)]
++
++        def _bar_lds():
++            if not _abl("nobar"):
++                b.sync_lds_only()
++
+         if spec.prefetch_global_regs:
+             # Register-prefetch form: the tile carried in VGPRs is written to
+             # LDS and published, then the next tile's reads are issued and stay
+@@ -3263,33 +3374,203 @@ def _build_tilde_dgrad(
+                 b_st = b_sync_loader.load_global(b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc)
+                 return a_st, b_st
+ 
+-            a0, b0 = load_tile(uk_k0, uk_x0, uk_y0)
++            _pgr_d = int(_os.environ.get("ROCKE_DGRAD_PGR_DEPTH", "1"))
++            _guard = _pgr_d >= 2 and _os.environ.get("ROCKE_DGRAD_PGR_GUARD", "0") == "1"
++            # KSPLIT always takes the guarded D-tile loop (D = 1 allowed).
++            _ks_on = ks_n_t is not None
++            _guard = _guard or _ks_on
++            if _guard:
++                if _ks_on:
++                    n_t = ks_n_t
++                else:
++                    n_t = b.div(b.add(b.sub(uk_hi, k_lo), b.sub(c_block_k, c1)), c_block_k)
++                uk_cap[0] = tile_uniforms(uk_k0, uk_x0, uk_y0)
++                _ok0 = b.cmp_lt(c0, ks_n_ok if _ks_on else n_t)
++
++                def _dy0(b_, row, col):
++                    off, v = dy_uk(b_, row, col)
++                    return off, b_.land(v, _ok0)
++
++                def _w0(b_, row, col):
++                    off, v = w_uk_fn(b_, row, col)
++                    return off, b_.land(v, _ok0)
++
++                a0 = a_sync_loader.load_global(b, tid=tid, descriptor=_dy0, rsrc=dy_rsrc)
++                b0 = b_sync_loader.load_global(b, tid=tid, descriptor=_w0, rsrc=w_rsrc)
++            else:
++                a0, b0 = load_tile(uk_k0, uk_x0, uk_y0)
+             n_a = len(a0)
+-            pgr_iter = (
+-                uk_iter
+-                + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(a0)]
+-                + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(b0)]
+-            )
+-            for_pg = b.scf_for_iter(k_lo, uk_hi, c_block_k, pgr_iter, iv_name="k0")
+-            with for_pg as (_k0, iter_vars):
+-                ko, xd, yd = iter_vars[n_acc : n_acc + 3]
+-                av = iter_vars[n_acc + 3 : n_acc + 3 + n_a]
+-                bv = iter_vars[n_acc + 3 + n_a :]
+-                a_sync_loader.store_lds(
+-                    b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(a0, av)]
+-                )
+-                b_sync_loader.store_lds(
+-                    b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(b0, bv)]
++            if _pgr_d >= 2 or _ks_on:
++                # Measurement lever (default off, rustcc gaps 2e): D tiles in
++                # flight. The loop body is unrolled xD with one register set per
++                # copy (modulo variable expansion), so each copy loads tile
++                # t + D into the registers its own LDS store just freed and the
++                # back edge carries no copy of an in-flight load. The last
++                # n_t % D tiles are stored by 0/1-trip tail loops.
++                # ROCKE_DGRAD_PGR_GUARD=1 sends the prefetch reads of tiles
++                # past the end to the buffer OOB guard (no memory traffic);
++                # otherwise they read real (unused) data.
++                n_b = len(b0)
++                c_d = b.const_i32(_pgr_d)
++                if _ks_on:
++                    n_t = ks_n_t
++                else:
++                    n_t = b.div(b.add(b.sub(uk_hi, k_lo), b.sub(c_block_k, c1)), c_block_k)
++                n_g = b.div(n_t, c_d)
++
++                def load_tile_g(coord, tile_idx):
++                    if not _guard:
++                        return load_tile(*coord)
++                    ok = b.cmp_lt(tile_idx, ks_n_ok if _ks_on else n_t)
++
++                    def dy_g(b_, row, col):
++                        off, v = dy_uk(b_, row, col)
++                        return off, b_.land(v, ok)
++
++                    def w_g(b_, row, col):
++                        off, v = w_uk_fn(b_, row, col)
++                        return off, b_.land(v, ok)
++
++                    uk_cap[0] = tile_uniforms(*coord)
++                    a_st = a_sync_loader.load_global(b, tid=tid, descriptor=dy_g, rsrc=dy_rsrc)
++                    b_st = b_sync_loader.load_global(b, tid=tid, descriptor=w_g, rsrc=w_rsrc)
++                    return a_st, b_st
++
++                sets = [([v for _, _, v in a0], [v for _, _, v in b0])]
++                coord = next_tile(uk_k0, uk_x0, uk_y0)
++                for j in range(1, _pgr_d):
++                    aj, bj = load_tile_g(coord, b.const_i32(j))
++                    sets.append(([v for _, _, v in aj], [v for _, _, v in bj]))
++                    coord = next_tile(*coord)
++
++                def _ksr(r, off):
++                    if off is None:
++                        return r
++                    return b.add(r if isinstance(r, Value) else b.const_i32(r), off)
++
++                def _store(regs_a, regs_b):
++                    a_sync_loader.store_lds(
++                        b,
++                        smem_dst=A_smem,
++                        staged=[(_ksr(r, _ks_a_off), c, v) for (r, c, _), v in zip(a0, regs_a)],
++                    )
++                    b_sync_loader.store_lds(
++                        b,
++                        smem_dst=B_smem,
++                        staged=[(_ksr(r, _ks_b_off), c, v) for (r, c, _), v in zip(b0, regs_b)],
++                    )
++                    b.sync_lds_only()
++
++                pd_iter = list(accs) + [("uk_k", coord[0]), ("uk_x", coord[1]), ("uk_y", coord[2])]
++                for j, (ra, rb) in enumerate(sets):
++                    pd_iter += [(f"pg{j}a{i}", v) for i, v in enumerate(ra)]
++                    pd_iter += [(f"pg{j}b{i}", v) for i, v in enumerate(rb)]
++                n_s = n_a + n_b
++                for_pd = b.scf_for_iter(c0, n_g, c1, pd_iter, iv_name="kp")
++                with for_pd as (kp, iv):
++                    acc = list(iv[:n_acc])
++                    cn = tuple(iv[n_acc : n_acc + 3])
++                    o = n_acc + 3
++                    t_base = b.mul(b.add(kp, c1), c_d)
++                    out_sets = []
++                    for j in range(_pgr_d):
++                        s = iv[o + j * n_s : o + (j + 1) * n_s]
++                        _store(s[:n_a], s[n_a:])
++                        an, bn = load_tile_g(cn, b.add(t_base, b.const_i32(j)))
++                        acc = emit_mfma_phase(A_smem, B_smem, acc)
++                        b.sync_lds_only()
++                        out_sets += [v for _, _, v in an] + [v for _, _, v in bn]
++                        cn = next_tile(*cn)
++                    b.scf_yield(*acc, *cn, *out_sets)
++                pdr = list(for_pd.results)
++                acc_r = pdr[:n_acc]
++                t_lo = b.mul(n_g, c_d)
++                for j in range(_pgr_d - 1):
++                    s = pdr[n_acc + 3 + j * n_s : n_acc + 3 + (j + 1) * n_s]
++                    tl_iter = [(f"tl{j}_{name}", v) for (name, _), v in zip(accs, acc_r)]
++                    # 0/1 trips: runs iff t_lo + j < n_t (n_t - t_lo < D).
++                    for_tl = b.scf_for_iter(
++                        b.add(t_lo, b.const_i32(j)), n_t, c_d, tl_iter, iv_name=f"kt{j}"
++                    )
++                    with for_tl as (_kt, ivt):
++                        _store(s[:n_a], s[n_a:])
++                        out = emit_mfma_phase(A_smem, B_smem, list(ivt))
++                        b.sync_lds_only()
++                        b.scf_yield(*out)
++                    acc_r = list(for_tl.results)
++                uk_accs = acc_r
++            elif _abl("noindex"):
++                # Bench-only ROCKE_ABL=noindex: the carried byte offsets advance
++                # by the tile 0 -> 1 delta (once, outside the loop); no per-tile
++                # uniform / divmod / bounds math.
++                _as = a_sync_loader.plan_slots(b, tid=tid)
++                _bs = b_sync_loader.plan_slots(b, tid=tid)
++
++                def _offs(coord):
++                    uk_cap[0] = tile_uniforms(*coord)
++                    return a_sync_loader.slot_offsets(
++                        b, slots=_as, descriptor=dy_uk
++                    ) + b_sync_loader.slot_offsets(b, slots=_bs, descriptor=w_uk_fn)
++
++                _c1 = next_tile(uk_k0, uk_x0, uk_y0)
++                _o0 = _offs((uk_k0, uk_x0, uk_y0))
++                _o1 = _offs(_c1)
++                _dl = [b.sub(x, y) for x, y in zip(_o1, _o0)]
++                _na = len(_as)
++                ni_iter = (
++                    list(accs)
++                    + [(f"nio{i}", v) for i, v in enumerate(_o1)]
++                    + [(f"nia{i}", v) for i, (_, _, v) in enumerate(a0)]
++                    + [(f"nib{i}", v) for i, (_, _, v) in enumerate(b0)]
+                 )
+-                b.sync_lds_only()
+-                nk, nx, ny = next_tile(ko, xd, yd)
+-                an, bn = load_tile(nk, nx, ny)
+-                new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
+-                b.sync_lds_only()
+-                b.scf_yield(
+-                    *new_accs, nk, nx, ny, *[v for _, _, v in an], *[v for _, _, v in bn]
++                _no = len(_o1)
++                for_ni = b.scf_for_iter(k_lo, uk_hi, c_block_k, ni_iter, iv_name="k0")
++                with for_ni as (_k0, iv):
++                    cur = list(iv[n_acc : n_acc + _no])
++                    av = iv[n_acc + _no : n_acc + _no + n_a]
++                    bv = iv[n_acc + _no + n_a :]
++                    a_sync_loader.store_lds(
++                        b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(a0, av)]
++                    )
++                    b_sync_loader.store_lds(
++                        b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(b0, bv)]
++                    )
++                    _bar_lds()
++                    an = a_sync_loader.issue_slots(b, rsrc=dy_rsrc, slots=_as, offsets=cur[:_na])
++                    bn = b_sync_loader.issue_slots(b, rsrc=w_rsrc, slots=_bs, offsets=cur[_na:])
++                    nxt = [b.add(o, d) for o, d in zip(cur, _dl)]
++                    new_accs = emit_mfma_phase(A_smem, B_smem, list(iv[:n_acc]))
++                    _bar_lds()
++                    b.scf_yield(
++                        *new_accs, *nxt, *[v for _, _, v in an], *[v for _, _, v in bn]
++                    )
++                uk_accs = list(for_ni.results)[:n_acc]
++            else:
++                pgr_iter = (
++                    uk_iter
++                    + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(a0)]
++                    + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(b0)]
+                 )
+-            uk_accs = list(for_pg.results)[:n_acc]
++                for_pg = b.scf_for_iter(k_lo, uk_hi, c_block_k, pgr_iter, iv_name="k0")
++                with for_pg as (_k0, iter_vars):
++                    ko, xd, yd = iter_vars[n_acc : n_acc + 3]
++                    av = iter_vars[n_acc + 3 : n_acc + 3 + n_a]
++                    bv = iter_vars[n_acc + 3 + n_a :]
++                    a_sync_loader.store_lds(
++                        b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(a0, av)]
++                    )
++                    b_sync_loader.store_lds(
++                        b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(b0, bv)]
++                    )
++                    _bar_lds()
++                    nk, nx, ny = next_tile(ko, xd, yd)
++                    an, bn = load_tile(nk, nx, ny)
++                    new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
++                    _bar_lds()
++                    b.scf_yield(
++                        *new_accs, nk, nx, ny, *[v for _, _, v in an], *[v for _, _, v in bn]
++                    )
++                uk_accs = list(for_pg.results)[:n_acc]
+         else:
+             for_uk = b.scf_for_iter(k_lo, uk_hi, c_block_k, uk_iter, iv_name="k0")
+             with for_uk as (_k0, iter_vars):
+@@ -3324,8 +3605,39 @@ def _build_tilde_dgrad(
+             new_accs = emit_mfma_phase(A_smem, B_smem, iter_vars)
+             b.sync()
+             b.scf_yield(*new_accs)
++        if _KS > 1:
++            # KSPLIT: the plain loop (K tail / non-uniform problems) loads the
++            # same tile in every group (group 0's LDS rows, identical values);
++            # only group 0 keeps its result.
++            _g0 = b.cmp_eq(ks_g, c0)
++            return [b.select(_g0, f, u) for f, u in zip(for_fb.results, uk_accs)]
+         return list(for_fb.results)
+ 
++    def _emit_ksplit_reduce(parts: List[Value]) -> List[Value]:
++        """KSPLIT: sum the G groups' fp32 accumulators through LDS. Every group
++        reads all G partials in group order, so all hold the same bits."""
++        from rocke.core.ir import F32
++
++        n_frag = len(parts)
++        flen = op.dst.frag_len
++        thr = spec.block_size
++        red = b.smem_alloc(F32, (_KS * n_frag * thr, flen), name_hint="ks_red")
++
++        def _row(gv: Value, j: int) -> Value:
++            return b.add(b.mul(b.add(b.mul(gv, b.const_i32(n_frag)), b.const_i32(j)), b.const_i32(thr)), tid)
++
++        for j, v in enumerate(parts):
++            b.smem_store_vN(red, [_row(ks_g, j), c0], v, flen)
++        b.sync_lds_only()
++        out = []
++        for j in range(n_frag):
++            s = None
++            for gg in range(_KS):
++                v = b.smem_load_vN(red, _row(b.const_i32(gg), j), c0, dtype=F32, n=flen)
++                s = v if s is None else b.fadd(s, v)
++            out.append(s)
++        return out
++
+     def _emit_tap_outer_loops() -> list[Value]:
+         """The ``tap_outer_k`` K loops. Returns the final accumulators.
+ 
+@@ -3785,6 +4097,13 @@ def _build_tilde_dgrad(
+         final_accs = _emit_tap_outer_loops()
+     elif spec.uniform_k_decode:
+         final_accs = _emit_uniform_k_decode_loops()
++        if _KS > 1:
++            final_accs = _emit_ksplit_reduce(list(final_accs))
++            # Every group runs the epilogue on the same sum; only group 0's
++            # dX resource has a size, the other groups' stores are dropped.
++            dx_rsrc = make_buffer_resource(
++                b, dX, num_bytes=b.select(b.cmp_eq(ks_g, c0), dX_bytes, c0)
++            ).rsrc
+     else:
+         for_op = b.scf_for_iter(k_lo, k_hi, c_block_k, accs, iv_name="k0")
+         with for_op as (k0, iter_vars):
+@@ -3802,7 +4121,13 @@ def _build_tilde_dgrad(
+     # Within each leaf: wmma vs mfma selects the accumulator-layout helper,
+     # and epilogue="cshuffle" vs "default" selects LDS-staged vs scalar stores.
+     final_accs = _apply_accumulator_epilogue(b, spec.acc_epilogue, final_accs)
+-    _dispatch_dgrad_epilogue(final_accs)
++    if _abl("nostore"):
++        # Bench-only ROCKE_ABL=nostore: the epilogue stores sit behind a
++        # runtime-false predicate (the accumulators stay live).
++        with b.scf_if(_abl_never(b, c_K)):
++            _dispatch_dgrad_epilogue(final_accs)
++    else:
++        _dispatch_dgrad_epilogue(final_accs)
+ 
+     return b.kernel
+ 
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_wgrad.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_wgrad.py
+index 50ee842911b..970287f4003 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_wgrad.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/common/conv_implicit_gemm_wgrad.py
+@@ -96,6 +96,7 @@ from rocke.core.ir import (
+     Type,
+     Value,
+ )
++from rocke.helpers.abl import abl as _abl, abl_mfma_stub as _abl_stub, abl_never as _abl_never
+ from rocke.helpers.atoms import MfmaAtom, mfma_atom
+ from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
+ from rocke.helpers.geometry import WarpGrid
+@@ -130,6 +131,7 @@ from kernels.common._conv_implicit_gemm_common import (
+     PGR_MAX_STAGED_CHUNKS,
+     emit_param_block,
+     emit_prefetch_global_regs_kloop,
++    pgr_db_enabled,
+     make_a_descriptor,
+     make_a_descriptor_dynamic,
+     make_b_descriptor_dynamic,
+@@ -587,6 +589,11 @@ class WgradConvSpec:
+     # Default False: strictly additive, so every existing config emits
+     # byte-identical IR and keeps its kernel name.
+     prefetch_global_regs: bool = False
++    # LDS double-buffered register-prefetch K loop (experimental; 1, or 2 =
++    # also lgkmcnt(0) after the LDS stores). Only honoured with
++    # prefetch_global_regs when the doubled pool fits. Default 0: strictly
++    # additive (byte-identical IR, same kernel name).
++    pgr_db: int = 0
+ 
+     chiplet_swizzle: bool = False
+     chiplet_wgm: int = 8
+@@ -813,6 +820,7 @@ class WgradConvSpec:
+                 "rpf": self.register_prefetch,
+                 # A different K-loop body; only tagged when set.
+                 "pgr": self.prefetch_global_regs,
++                f"pgrdb{self.pgr_db}": bool(self.pgr_db),
+                 # Stream-K changes the grid decode, the K ranges and the
+                 # epilogue, and the launch mode and the reduction both change
+                 # the emitted body. The CTA pool does not: like the split-K
+@@ -1536,6 +1544,26 @@ def wgrad_wmma_split_k_available(arch: str) -> bool:
+     return ArchTarget.from_gfx(arch).memory.has_global_float_atomic_add
+ 
+ 
++def _pair_swz(b, row, col):
++    """Bench-only (ROCKE_ABL=ldsswz): physical LDS column of logical ``[row, col]``
++    of an unpadded K-outer tile (16-bit elements): the 32-byte pair index (col bits
++    4-6, within each 128-element = 256 B bank period) is XORed with
++    ``(row & 3) | ((row >> 1) & 4)``. The 8 rows a half-wave of
++    ``ds_read_b64_tr_b16`` touches (row bits 0-1 and 3) then land on 8 distinct
++    pairs = all 64 banks, and a row's 16-byte store chunks stay a bijection."""
++    sel = b.lor(
++        b.land(row, b.const_i32(3)),
++        b.land(b.lshr(row, b.const_i32(1)), b.const_i32(4)),
++    )
++    return b.xor(col, b.shl(sel, b.const_i32(4)))
++
++
++@dataclass(frozen=True)
++class _PairSwzLoader(CoalescedTileLoader):
++    def _swizzle(self, b, row, col):
++        return _pair_swz(b, row, col)
++
++
+ def _kouter_pad(spec: "WgradConvSpec") -> int:
+     """Row pad (elements) of the K-outer LDS tile.
+ 
+@@ -2755,6 +2783,10 @@ def build_implicit_gemm_conv_wgrad(
+         # row pad, so the async path must use a pad of 0. The transpose read is
+         # insensitive to the row stride, so dropping the pad costs nothing here.
+         _KOUTER_PAD = _kouter_pad(spec)
++        if _abl("ldsswz") and spec.wave_size == 64 and not spec.async_dma:
++            # Bench-only ROCKE_ABL=ldsswz: unpadded tile + 32-byte-pair XOR
++            # swizzle (see _PairSwzLoader / _tr_frag) instead of the 8-element pad.
++            _KOUTER_PAD = 0
+         a_kouter_stride = block_m + _KOUTER_PAD
+         b_kouter_stride = block_n + _KOUTER_PAD
+         _a_shape = (block_k, a_kouter_stride)
+@@ -2770,7 +2802,27 @@ def build_implicit_gemm_conv_wgrad(
+     # buffer-alternating K-loop, so allocating a second tile for it produced a
+     # dead allocation that the LDS pool then stripped anyway.
+     double_buffer = spec.async_dma or spec.unroll_k
+-    if double_buffer:
++    # ROCKE_PGR_DB=1 (experimental): the pgr K loop double-buffers its LDS
++    # tile when the doubled A/B pool still fits (C aliases the pool).
++    _pgr_db = False
++    if spec.prefetch_global_regs and not double_buffer and pgr_db_enabled(spec):
++        from rocke.core.arch import ArchTarget
++
++        _ab = (_a_shape[0] * _a_shape[1] + _b_shape[0] * _b_shape[1]) * (
++            4 if spec.data.dtype_a == "fp32" else 2
++        )
++        _cl = (
++            spec.tile_m * spec.tile_n * (4 if spec.data.dtype_d == "fp32" else 2)
++            if spec.epilogue == "cshuffle"
++            else 0
++        )
++        _pgr_db = ArchTarget.from_gfx(arch).fits_lds(max(2 * _ab, _cl))
++    if spec.pgr_db and not _pgr_db:
++        raise ValueError(
++            "pgr_db needs prefetch_global_regs, no other double-buffered loop "
++            "and a doubled A/B LDS pool that fits"
++        )
++    if double_buffer or _pgr_db:
+         A_smem2 = b.smem_alloc(ir_dtype_a, _a_shape, name_hint="A_smem2")
+         B_smem2 = b.smem_alloc(ir_dtype_b, _b_shape, name_hint="B_smem2")
+     else:
+@@ -2991,7 +3043,13 @@ def build_implicit_gemm_conv_wgrad(
+             a_axis, b_axis = axis_a, axis_b
+             a_vec, b_vec = load_vec_a, load_vec_b
+ 
+-        a_sync_loader = CoalescedTileLoader(
++        _SyncLoader = CoalescedTileLoader
++        _swz_kw = {}
++        if _abl("ldsswz") and spec.lds_k_outer and spec.wave_size == 64:
++            _SyncLoader = _PairSwzLoader
++            _swz_kw = {"col_xor": (0, 7, 4, 3)}  # shape check only; _swizzle overridden
++        a_sync_loader = _SyncLoader(
++            **_swz_kw,
+             tile_rows=a_tile_rows,
+             tile_cols=a_tile_cols,
+             block_size=threads,
+@@ -2999,7 +3057,8 @@ def build_implicit_gemm_conv_wgrad(
+             elem_dtype=ir_dtype_a,
+             vector_axis=a_axis,
+         )
+-        b_sync_loader = CoalescedTileLoader(
++        b_sync_loader = _SyncLoader(
++            **_swz_kw,
+             tile_rows=b_tile_rows,
+             tile_cols=b_tile_cols,
+             block_size=threads,
+@@ -3191,6 +3250,64 @@ def build_implicit_gemm_conv_wgrad(
+         operand -- so it lives in one place, mirroring ``rocke_conv_tr_frag`` in
+         the C++ engine.
+         """
++        if _abl("ldsnoconf") and spec.wave_size == 64:
++            # Bench-only ROCKE_ABL=ldsnoconf: every transpose read of a wave
++            # hits one uniform row and 64 lanes x 8 B contiguous (512 B =
++            # distinct banks, 2 per bank, the ideal), instead of the 4 rows x 4
++            # lanes x 2 row-groups of the real map. The uniform row term only
++            # moves all lanes together (the static k/mn parts keep the reads distinct
++            # so nothing is CSE'd). Results are NOT valid.
++            # rows stay inside the 64-row tile (real data, no zero/garbage
++            # operands that would change MFMA power): k_base/2 + 2*mn_idx + r.
++            _row = b.add(
++                b.div(k_base, b.const_i32(2)),
++                b.mul(
++                    b.div(b.mod(mn_base, b.const_i32(128)), b.const_i32(16)),
++                    b.const_i32(2),
++                ),
++            )
++            _col = b.mul(_tr_reader.lane, b.const_i32(4))
++            _parts = [
++                b.ds_read_tr16_b64(
++                    smem,
++                    b.add(_row, b.const_i32(r)),
++                    _col,
++                    dtype=_smem_dtype if _smem_dtype is not None else F16,
++                )
++                for r in range(n // 4)
++            ]
++            _out = _parts[0]
++            for _pt in _parts[1:]:
++                _out = b.vec_concat(_out, _pt)
++            return _out
++        if _abl("ldsswz") and spec.wave_size == 64 and not spec.async_dma:
++            c_mn = b.const_i32(mn_atom)
++            _col = b.add(
++                mn_base,
++                b.add(
++                    b.mul(b.div(b.mod(_tr_reader.lane, c_mn), b.const_i32(16)), b.const_i32(16)),
++                    _tr_reader.lane_mod4,
++                ),
++            )
++            _row0 = b.add(
++                k_base,
++                b.add(b.mul(b.div(_tr_reader.lane, c_mn), b.const_i32(n)), _tr_reader.grp16),
++            )
++            _parts = []
++            for r in range(n // 4):
++                _row = b.add(_row0, b.const_i32(4 * r))
++                _parts.append(
++                    b.ds_read_tr16_b64(
++                        smem,
++                        _row,
++                        _pair_swz(b, _row, _col),
++                        dtype=_smem_dtype if _smem_dtype is not None else F16,
++                    )
++                )
++            _out = _parts[0]
++            for _pt in _parts[1:]:
++                _out = b.vec_concat(_out, _pt)
++            return _out
+         return _tr_reader.fragment(
+             b,
+             smem,
+@@ -3284,7 +3401,10 @@ def build_implicit_gemm_conv_wgrad(
+             flat = 0
+             for mi in range(mfmas_m):
+                 for ni in range(mfmas_n):
+-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
++                    if _abl("nomfma"):
++                        acc = _abl_stub(b, a_rows[mi], b_cols[ni], new_accs[flat])
++                    else:
++                        acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
+                     new_accs[flat] = acc
+                     flat += 1
+ 
+@@ -3651,6 +3771,11 @@ def build_implicit_gemm_conv_wgrad(
+             k_off_capture=k_off_capture,
+             accs=accs,
+             emit_mfma_phase=emit_mfma_phase,
++            **(
++                {"A_smem2": A_smem2, "B_smem2": B_smem2, "pgr_db_drain": spec.pgr_db == 2}
++                if _pgr_db
++                else {}
++            ),
+         )
+     elif spec.prefetch_addr:
+         # Same loop as below, with the global byte offsets of the current tile
+@@ -3681,6 +3806,18 @@ def build_implicit_gemm_conv_wgrad(
+ 
+         _offs0 = _tile_offsets(k_lo)
+         _n_acc = len(accs)
++        # Bench-only ROCKE_ABL=noindex: carry the tile 0 -> 1 offset delta
++        # instead of re-deriving every tile's offsets (loop-invariant, once).
++        _abl_delta = (
++            [b.sub(o1, o0) for o1, o0 in zip(_tile_offsets(b.add(k_lo, c_block_k)), _offs0)]
++            if _abl("noindex")
++            else None
++        )
++
++        def _bar():
++            if not _abl("nobar"):
++                b.sync()
++
+         _n_a = len(_a_slots)
+         if spec.register_prefetch:
+             # validate()/is_valid_wgrad_spec() reject register_prefetch=True
+@@ -3707,12 +3844,15 @@ def build_implicit_gemm_conv_wgrad(
+                 _b_staged = b_sync_loader.issue_slots(
+                     b, rsrc=x_rsrc, slots=_b_slots, offsets=_cur[_n_a:]
+                 )
+-                _next = _tile_offsets(b.add(k0, b.const_i32(2 * block_k)))
++                if _abl("noindex"):
++                    _next = [b.add(o, d) for o, d in zip(_cur, _abl_delta)]
++                else:
++                    _next = _tile_offsets(b.add(k0, b.const_i32(2 * block_k)))
+                 new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:_n_acc]))
+-                b.sync()
++                _bar()
+                 a_sync_loader.store_lds(b, smem_dst=A_smem, staged=_a_staged)
+                 b_sync_loader.store_lds(b, smem_dst=B_smem, staged=_b_staged)
+-                b.sync()
++                _bar()
+                 b.scf_yield(*new_accs, *_next)
+             final_accs = list(for_op.results)[:_n_acc]
+         else:
+@@ -3726,12 +3866,15 @@ def build_implicit_gemm_conv_wgrad(
+                 _b_staged = b_sync_loader.issue_slots(
+                     b, rsrc=x_rsrc, slots=_b_slots, offsets=_cur[_n_a:]
+                 )
+-                _next = _tile_offsets(b.add(k0, c_block_k))
++                if _abl("noindex"):
++                    _next = [b.add(o, d) for o, d in zip(_cur, _abl_delta)]
++                else:
++                    _next = _tile_offsets(b.add(k0, c_block_k))
+                 a_sync_loader.store_lds(b, smem_dst=A_smem, staged=_a_staged)
+                 b_sync_loader.store_lds(b, smem_dst=B_smem, staged=_b_staged)
+-                b.sync()
++                _bar()
+                 new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:_n_acc]))
+-                b.sync()
++                _bar()
+                 b.scf_yield(*new_accs, *_next)
+             final_accs = list(for_op.results)[:_n_acc]
+     elif _wmma_async:
+@@ -3822,6 +3965,13 @@ def build_implicit_gemm_conv_wgrad(
+     # ---- epilogue ----
+     final_accs = _apply_accumulator_epilogue(b, spec.acc_epilogue, final_accs)
+ 
++    # Bench-only ROCKE_ABL=nostore: every epilogue store sits behind a
++    # runtime-false predicate; the accumulators stay live.
++    _abl_ns = _abl("nostore")
++    if _abl_ns:
++        _abl_ns_ctx = b.scf_if(_abl_never(b, p_N))
++        _abl_ns_ctx.__enter__()
++
+     if _is_two_stage:
+         # Two-stage: f32 atomic-add into the scratch accumulator.
+         # ws_ptr is defined above only when _is_two_stage=True.
+@@ -3914,6 +4064,9 @@ def build_implicit_gemm_conv_wgrad(
+             b, spec, final_accs, grid, dw_rsrc, params, group=group_v
+         )
+ 
++    if _abl_ns:
++        _abl_ns_ctx.__exit__(None, None, None)
++
+     return b.kernel
+ 
+ 
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/aot_jobs.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/aot_jobs.py
+index 84cbcfe193d..a7406b10fe0 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/aot_jobs.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/aot_jobs.py
+@@ -135,6 +135,7 @@ K-outer one, since that layout takes its stride from the builder.
+ from __future__ import annotations
+ 
+ import itertools
++import os
+ from dataclasses import dataclass
+ from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+ 
+@@ -2046,6 +2047,14 @@ CACHE_DGRAD_PATCH_DTL_GEOMETRIES: frozenset = frozenset(
+ CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
+ 
+ 
++#: Measurement lever (default off): split-K degrees of the uniform_k_decode
++#: dgrad twins, from ``ROCKE_DGRAD_SK_UKD`` (e.g. ``2,4,8``).
++def _sk_ukd_degrees() -> Tuple[int, ...]:
++    return tuple(
++        int(x) for x in os.environ.get("ROCKE_DGRAD_SK_UKD", "").split(",") if x.strip()
++    )
++
++
+ def _dgrad_jobs(
+     arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
+ ) -> Iterator[BuildJob]:
+@@ -2063,6 +2072,7 @@ def _dgrad_jobs(
+             and g[:2] + (128,) + g[3:7] in CACHE_DGRAD_TK128_GEOMETRIES
+         ]
+         kw = {**kw, "geometries": base + extra}
++    _SK_UKD_DEGREES = _sk_ukd_degrees()
+     for job in _dgrad_jobs_base(
+         arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
+     ):
+@@ -2101,6 +2111,46 @@ def _dgrad_jobs(
+                 ),
+                 spec_kwargs=cfg,
+             )
++        # Measurement lever (default off; rustcc gaps step 3 R4): split-K twins
++        # of the uniform_k_decode loop (ROCKE_DGRAD_SK_UKD="2,4,8"), plain and
++        # register-prefetch, for the small-M deep-K tiles the split-K grid
++        # serves. The K slice is the loop's own k_lo..k_hi; the epilogue is the
++        # cshuffle atomic one (dX width 2), so dX is zero-filled per launch.
++        if (
++            _SK_UKD_DEGREES
++            and arch in CACHE_DGRAD_PGR_ARCHS
++            and kw_.get("uniform_k_decode")
++            and not kw_.get("patch")
++            and not kw_.get("tap_outer_k")
++            and not kw_.get("dy_halo")
++            and not kw_.get("async_dma")
++            and not kw_.get("unroll_k")
++            and kw_.get("pipeline") != "wavelet"
++            and kw_.get("epilogue") == "cshuffle"
++            and kw_.get("split_k", 1) == 1
++            and kw_.get("prefetch_global_regs", False) is False
++            and job.identity.stride_h == 0
++            and (kw_.get("vector_size_a"), kw_.get("vector_size_b")) == (8, 8)
++            and kw_["tile_m"] <= 64
++            and kw_["tile_n"] <= 128
++        ):
++            for _sk, _pg in itertools.product(_SK_UKD_DEGREES, (False, True)):
++                cfg = {
++                    **kw_,
++                    "split_k": _sk,
++                    "vector_size_c": 2,
++                    "prefetch_global_regs": _pg,
++                }
++                yield replace(
++                    job,
++                    identity=replace(
++                        job.identity,
++                        split_k=_sk,
++                        vector_size_c=2,
++                        prefetch_global_regs=_pg,
++                    ),
++                    spec_kwargs=cfg,
++                )
+         if (
+             arch in CACHE_DGRAD_PGR_ARCHS
+             and kw_.get("uniform_k_decode")
+@@ -2502,6 +2552,21 @@ def job_for_identity(identity: KernelIdentity) -> BuildJob:
+         identity.epilogue,
+         atom,
+     )
++    if identity.pgr_db:
++        # The LDS double-buffered pgr loop (experimental) is never generated by
++        # the grid: it is the pgr job of the same identity with pgr_db set.
++        from dataclasses import replace as _replace
++
++        if identity.direction not in ("fwd", "wgrad") or not (
++            identity.prefetch_global_regs
++        ):
++            raise LookupError("pgr_db needs a fwd/wgrad prefetch_global_regs identity")
++        base = job_for_identity(_replace(identity, pgr_db=0))
++        return _replace(
++            base,
++            identity=identity,
++            spec_kwargs={**base.spec_kwargs, "pgr_db": identity.pgr_db},
++        )
+     want = identity.stable_hash()
+     streamk = (
+         {
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_identity.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_identity.py
+index 0bf2b379d2a..c2a6e49c0b9 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_identity.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_identity.py
+@@ -147,6 +147,11 @@ class KernelIdentity:
+     # the register-prefetch K loop. Left out of the hash while False, like
+     # prefetch_addr.
+     prefetch_global_regs: bool = False
++    # fwd and wgrad (ImplicitGemmConvSpec / WgradConvSpec.pgr_db): the LDS
++    # double-buffered form of the register-prefetch K loop (1, or 2 = plus
++    # lgkmcnt(0) after the stores). Experimental, never in the default grid.
++    # Left out of the hash at 0.
++    pgr_db: int = 0
+     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
+     # decode K loop. Left out of the hash while False, like prefetch_addr.
+     uniform_k_decode: bool = False
+@@ -260,6 +265,8 @@ class KernelIdentity:
+             del fields["prefetch_addr"]
+         if not fields["prefetch_global_regs"]:
+             del fields["prefetch_global_regs"]
++        if not fields["pgr_db"]:
++            del fields["pgr_db"]
+         if not fields["uniform_k_decode"]:
+             del fields["uniform_k_decode"]
+         if not fields["patch"]:
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_label.py b/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_label.py
+index 83a080c514e..7d5f95ab0c1 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_label.py
++++ b/dnn-providers/hip-kernel-provider/rocke/library/kernels/conv/kernel_label.py
+@@ -77,6 +77,7 @@ _BASELINE: Dict[str, Any] = dict(
+     group_merge=1,
+     prefetch_addr=False,
+     prefetch_global_regs=False,
++    pgr_db=0,
+     uniform_k_decode=False,
+     patch=False,
+     dtl=False,
+@@ -275,6 +276,7 @@ _TAGS: Tuple[_Tag, ...] = (
+     _num(("group_merge",), "gm"),
+     _Tag(("prefetch_addr",), "pfa"),
+     _Tag(("prefetch_global_regs",), "pgr"),
++    _num(("pgr_db",), "pgrdb"),
+     _Tag(("uniform_k_decode",), "ukd"),
+     _Tag(("patch",), "patch"),
+     _Tag(("dtl",), "dtl"),
+diff --git a/dnn-providers/hip-kernel-provider/rocke/library/tests/test_direct_lift_ifelse_hoist.py b/dnn-providers/hip-kernel-provider/rocke/library/tests/test_direct_lift_ifelse_hoist.py
+new file mode 100644
+index 00000000000..5054474c754
+--- /dev/null
++++ b/dnn-providers/hip-kernel-provider/rocke/library/tests/test_direct_lift_ifelse_hoist.py
+@@ -0,0 +1,54 @@
++# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
++# SPDX-License-Identifier: MIT
++"""``ROCKE_DIRECT_LIFT_IFELSE_HOIST``: an ``scf.if_else`` whose else branch only yields values defined outside it
++plus constants lowers as one 0/1-trip loop carrying those values (one copy of an accumulator live), not as two
++loops where the outer values stay live across the first. Default off: the lowering is unchanged."""
++
++from __future__ import annotations
++
++import pytest
++
++from rocke.core.ir import F32, I32, IRBuilder, PtrType, Region
++
++
++def _kernel(const_else: bool):
++    b = IRBuilder("ifelse_hoist")
++    C = b.param("C", PtrType(F32, "global"))
++    n = b.param("n", I32)
++    tid = b.thread_id_x()
++    acc = b.add(n, tid)
++    branch = b.scf_if_else(b.cmp_lt(tid, n), result_types=[I32, I32])
++    with branch as (then_ctx, else_ctx):
++        with then_ctx:
++            b.scf_yield(b.add(acc, b.const_i32(1)), b.const_i32(1))
++        with else_ctx:
++            b.scf_yield(acc, b.const_i32(0) if const_else else n)
++    b.global_store(C, tid, b.sitofp_f32(branch.results[0]), align=4)
++    b.ret()
++    return b.kernel
++
++
++def _fors(region: Region) -> int:
++    return sum((op.name == "scf.for") + sum(_fors(r) for r in op.regions) for op in region.ops)
++
++
++def _lifted(monkeypatch, kernel, hoist: bool):
++    import rocke.runtime.direct_lift as dl
++
++    monkeypatch.setattr(dl, "IFELSE_HOIST", hoist)
++    return dl.lift(kernel)
++
++
++@pytest.mark.parametrize("hoist", [False, True])
++def test_pass_through_branch_with_constants(monkeypatch, hoist):
++    lifted = _lifted(monkeypatch, _kernel(const_else=True), hoist)
++    names = [op.name for op in lifted.body.ops]
++    assert "scf.if_else" not in names
++    # hoisted: the else branch is a plain yield again, so one carrying loop; otherwise two loops
++    assert _fors(lifted.body) == (1 if hoist else 2)
++
++
++@pytest.mark.parametrize("hoist", [False, True])
++def test_plain_pass_through_unchanged(monkeypatch, hoist):
++    lifted = _lifted(monkeypatch, _kernel(const_else=False), hoist)
++    assert _fors(lifted.body) == 1
+diff --git a/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/abl.py b/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/abl.py
+new file mode 100644
+index 00000000000..c09a479e5ad
+--- /dev/null
++++ b/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/abl.py
+@@ -0,0 +1,85 @@
++# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
++# SPDX-License-Identifier: MIT
++
++"""Bench-only ablation switches (``ROCKE_ABL``), default off.
++
++``ROCKE_ABL`` is a comma list. Each name removes one component of a kernel
++while keeping the other traffic, so the time it saves bounds what that
++component costs. The results are NOT valid conv results; the emitted code is
++byte-identical to the normal build when the variable is unset or empty.
++
++* ``nomfma``    each MFMA becomes a few VALU adds that still consume both
++                operands (the LDS reads / fragments stay live).
++* ``noglobal``  global loads (buffer / LDS-DMA) are not issued; a constant
++                non-zero value takes their place (LDS stays written).
++* ``nostore``   the epilogue's global stores / atomics sit behind a runtime
++                false predicate (the accumulators stay live).
++* ``noindex``   per-tile address math: offsets carry the tile 0 -> 1 delta
++                (no per-tile div/mod/bounds select), where a family supports it.
++* ``nobar``     the K-loop workgroup barriers are dropped (waits stay).
++* ``ldsnoconf`` (implicit-GEMM wgrad, K-outer, wave64) the transpose reads use a
++                bank-conflict-free lane map (64 lanes x 8 B contiguous).
++* ``flexnoconf`` (fwd/dgrad flex, main builder) the A / B fragment reads use
++                a contiguous in-tile lane map (bank-conflict free, real data).
++* ``flexreuse`` (fwd/dgrad flex, main builder) every 3rd fragment of an
++                operand list re-uses the previous one (~1/4 fewer LDS reads,
++                real data in the MFMAs).
++* ``reuse3``   (fwd flex, main builder, not wt) the fragment reads ``nolds3``
++                drops (every 3rd of a step) re-use the previous fragment of the
++                same operand list (1/3 fewer LDS reads, real data in the MFMAs).
++* ``noepi``     (fwd_flex, split_c 1) the epilogue becomes a VALU sum of every
++                accumulator and one store to a runtime out-of-range offset.
++* ``epinoperm`` (fwd_flex) the epilogue's coalescing ds_bpermute is skipped
++                (same store addresses, wrong lanes).
++* ``epioob``    (fwd_flex, split_c 1) every epilogue store gets a runtime
++                out-of-range offset (instructions issued, no write traffic).
++* ``epilin``    (fwd_flex, split_c 1) every epilogue store writes one contiguous
++                1 KiB run (same byte count, ideal coalescing, wrong places).
++"""
++
++from __future__ import annotations
++
++import os
++
++NAMES = ("nomfma", "noglobal", "nostore", "noindex", "nobar", "ldsnoconf", "ldsswz", "noepi", "epinoperm", "epioob", "flexnoconf", "flexreuse", "reuse3")
++
++
++def abl(name: str) -> bool:
++    v = os.environ.get("ROCKE_ABL", "")
++    return bool(v) and name in v.split(",")
++
++
++def abl_never(b, v):
++    """A runtime-false i1 the compiler cannot fold: ``v < 0`` for a kernarg ``v``."""
++    return b.cmp_lt(v, b.const_i32(0))
++
++
++def abl_fill(b, elem, n):
++    """A constant non-zero value of ``elem`` (scalar for ``n == 1``)."""
++    return _nz(b, elem, 2 if n == 1 else n, scalar=(n == 1))
++
++
++def _nz(b, elem, n, scalar=False):
++    from rocke.core.ir import VectorType
++
++    r = b._op(
++        "arith.constant_vec",
++        result_types=[VectorType(elem, n)],
++        attrs={"fill": 0.3125, "elem": elem.name, "vec": n},
++        result_name_hint=f"abz{n}",
++    ).result
++    return b.vec_extract(r, 0) if scalar else r
++
++
++def abl_mfma_stub(b, a, bv, acc):
++    """Stand-in for ``acc + a x b``: two VALU adds that read one dword of each
++    operand (cheaper than the MFMA's issue time, so it never dominates)."""
++    from rocke.core.ir import F32, VectorType
++
++    xa = b.vec_bitcast(a, VectorType(F32, (a.type.count * 16) // 32))
++    xb = b.vec_bitcast(bv, VectorType(F32, (bv.type.count * 16) // 32))
++    n = acc.type.count
++    outs = [b.vec_extract(acc, i) for i in range(n)]
++    outs[0] = b.fadd(outs[0], b.vec_extract(xa, 0))
++    outs[1] = b.fadd(outs[1], b.vec_extract(xb, 0))
++    return b.vec_pack(outs, F32)
+diff --git a/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/loads.py b/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/loads.py
+index 6a41063d7cb..651f55a096f 100644
+--- a/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/loads.py
++++ b/dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/helpers/loads.py
+@@ -52,6 +52,7 @@ from dataclasses import dataclass
+ from typing import Callable, List, Optional, Sequence, Tuple
+ 
+ from ..core.ir import F16, I64, IRBuilder, Type, Value
++from .abl import abl as _abl, abl_fill as _abl_fill
+ 
+ 
+ # A descriptor callback maps (row, col) in the tile-local coordinate
+@@ -430,7 +431,9 @@ class CoalescedTileLoader:
+                     safe = b.select(valid, off_bytes, c_oob)
+                 else:
+                     safe = off_bytes
+-                if self.load_vec == 1:
++                if _abl("noglobal"):
++                    v = _abl_fill(b, dtype, self.load_vec)
++                elif self.load_vec == 1:
+                     v = b.buffer_load(rsrc, safe, c0, dtype)
+                 else:
+                     v = b.buffer_load_vN(rsrc, safe, c0, dtype, self.load_vec)
+@@ -542,7 +545,9 @@ class CoalescedTileLoader:
+         c0 = b.const_i32(0)
+         staged = []
+         for (row, col), off in zip(slots, offsets):
+-            if self.load_vec == 1:
++            if _abl("noglobal"):
++                v = _abl_fill(b, self.elem_dtype, self.load_vec)
++            elif self.load_vec == 1:
+                 v = b.buffer_load(rsrc, off, c0, self.elem_dtype)
+             else:
+                 v = b.buffer_load_vN(rsrc, off, c0, self.elem_dtype, self.load_vec)
+@@ -605,12 +610,20 @@ class CoalescedTileLoader:
+                 else:
+                     safe = off_bytes
+                 if self.load_vec == 1:
+-                    v = b.buffer_load(rsrc, safe, c0, dtype)
++                    v = (
++                        _abl_fill(b, dtype, 1)
++                        if _abl("noglobal")
++                        else b.buffer_load(rsrc, safe, c0, dtype)
++                    )
+                     if self.col_xor is not None:
+                         col = self._swizzle(b, row, col)
+                     b.smem_store_vN(smem_dst, [row, col], v, 1)
+                 else:
+-                    v = b.buffer_load_vN(rsrc, safe, c0, dtype, self.load_vec)
++                    v = (
++                        _abl_fill(b, dtype, self.load_vec)
++                        if _abl("noglobal")
++                        else b.buffer_load_vN(rsrc, safe, c0, dtype, self.load_vec)
++                    )
+                     self._store_tile(b, smem_dst, row, col, v)
+             else:
+                 if self.load_vec == 1:
