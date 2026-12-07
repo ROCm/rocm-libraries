@@ -2067,8 +2067,13 @@ CACHE_DGRAD_PATCH_CHIP_GEOMETRIES: frozenset = frozenset(
         (128, 256, 64, 2, 4, 16, "compv4"),
     )
 )
-#: WIP: split-K degrees of the patch dgrad (gfx950).
-CACHE_DGRAD_PATCH_SPLIT_KS = (2, 4, 8)
+#: WIP: split-K degrees of the patch dgrad (gfx950). None ship: on gfx950 a
+#: split-K patch binary returns wrong dX whenever K is not a multiple of
+#: tile_k * split_k (a K slice past K is not masked), and the identity
+#: admission does not refuse those problems
+#: (test_conv_gfx950_wip_cells_numeric.py). The kernel and its C++ port stay;
+#: only the grid stops building them.
+CACHE_DGRAD_PATCH_SPLIT_KS: Tuple[int, ...] = ()
 
 
 def _dgrad_aot_geometries(
@@ -2128,7 +2133,8 @@ def _dgrad_patch_extras(arch: str, geometry: tuple, vec_bc: int) -> Tuple[dict, 
         # the XCD-grouped tile order on the patch GEMM
         extras.append(dict(chiplet_swizzle=True))
     # split-K patch GEMMs for small M (atomic cshuffle store through the
-    # patch columns; dX width 2)
+    # patch columns; dX width 2); none while CACHE_DGRAD_PATCH_SPLIT_KS is
+    # empty
     extras += [
         dict(uniform_k_decode=False, split_k=sk, vector_size_c=2)
         for sk in CACHE_DGRAD_PATCH_SPLIT_KS
