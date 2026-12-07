@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -50,6 +51,28 @@ flatbuffers::FlatBufferBuilder
                                                                              valueType,
                                                                              valueOffset,
                                                                              isRuntimePassByValue);
+    builder.Finish(attrOffset);
+    return builder;
+}
+
+flatbuffers::FlatBufferBuilder
+    buildPointwiseAttrBuffer(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode,
+                             flatbuffers::Optional<float> reluLowerClip = flatbuffers::nullopt,
+                             flatbuffers::Optional<float> reluUpperClip = flatbuffers::nullopt,
+                             flatbuffers::Optional<float> reluLowerClipSlope = flatbuffers::nullopt)
+{
+    flatbuffers::FlatBufferBuilder builder;
+    const auto attrOffset
+        = hipdnn_flatbuffers_sdk::data_objects::CreatePointwiseAttributes(builder,
+                                                                          mode,
+                                                                          reluLowerClip,
+                                                                          reluUpperClip,
+                                                                          reluLowerClipSlope,
+                                                                          flatbuffers::nullopt,
+                                                                          0,
+                                                                          flatbuffers::nullopt,
+                                                                          flatbuffers::nullopt,
+                                                                          1);
     builder.Finish(attrOffset);
     return builder;
 }
@@ -200,4 +223,74 @@ TEST(TestMiopenPointwiseTensorChecks, ValidatePointwiseIoTensorsRejectsDimsStrid
 
     EXPECT_THROW(pointwise_applicability::validatePointwiseIoTensors({t1}, "Test"),
                  hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+TEST(TestMiopenPointwiseTensorChecks, CheckReluParamsSupportedAcceptsValidCombinations)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes;
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+
+    struct Case
+    {
+        PointwiseMode mode;
+        flatbuffers::Optional<float> lowerClip;
+        flatbuffers::Optional<float> upperClip;
+        flatbuffers::Optional<float> slope;
+    };
+
+    const std::vector<Case> cases = {
+        {PointwiseMode::RELU_FWD, flatbuffers::nullopt, flatbuffers::nullopt, flatbuffers::nullopt},
+        {PointwiseMode::RELU_BWD, 0.0f, flatbuffers::nullopt, flatbuffers::nullopt},
+        {PointwiseMode::RELU_BWD, flatbuffers::nullopt, 6.0f, flatbuffers::nullopt},
+        {PointwiseMode::RELU_BWD, flatbuffers::nullopt, 6.0f, 0.0f},
+        {PointwiseMode::RELU_BWD, -1.0f, 6.0f, flatbuffers::nullopt},
+        {PointwiseMode::RELU_BWD, -1.0f, 6.0f, 0.0f},
+        {PointwiseMode::RELU_BWD, 0.5f, flatbuffers::nullopt, flatbuffers::nullopt},
+        {PointwiseMode::RELU_BWD, 0.5f, flatbuffers::nullopt, 0.0f},
+        {PointwiseMode::RELU_BWD, flatbuffers::nullopt, flatbuffers::nullopt, 0.125f},
+        {PointwiseMode::RELU_BWD, 0.0f, flatbuffers::nullopt, 0.125f},
+    };
+
+    for(const auto& c : cases)
+    {
+        const auto buf = buildPointwiseAttrBuffer(c.mode, c.lowerClip, c.upperClip, c.slope);
+        const auto* attrs = flatbuffers::GetRoot<PointwiseAttributes>(buf.GetBufferPointer());
+        EXPECT_NO_THROW(pointwise_applicability::checkReluParamsSupported(*attrs, "TestOp"));
+    }
+}
+
+TEST(TestMiopenPointwiseTensorChecks, CheckReluParamsSupportedRejectsUnsupportedCombinations)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes;
+    using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+
+    struct Case
+    {
+        flatbuffers::Optional<float> lowerClip;
+        flatbuffers::Optional<float> upperClip;
+        flatbuffers::Optional<float> slope;
+    };
+
+    const std::vector<Case> cases = {
+        {-1.0f, 6.0f, 0.1f},
+        {flatbuffers::nullopt, 6.0f, 0.1f},
+        {0.5f, flatbuffers::nullopt, 0.1f},
+    };
+
+    for(const auto& c : cases)
+    {
+        const auto buf
+            = buildPointwiseAttrBuffer(PointwiseMode::RELU_BWD, c.lowerClip, c.upperClip, c.slope);
+        const auto* attrs = flatbuffers::GetRoot<PointwiseAttributes>(buf.GetBufferPointer());
+        try
+        {
+            pointwise_applicability::checkReluParamsSupported(*attrs, "TestOp");
+            FAIL() << "Expected HipdnnPluginException";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& ex)
+        {
+            EXPECT_EQ(ex.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+            EXPECT_NE(std::string(ex.what()).find("TestOp:"), std::string::npos);
+        }
+    }
 }

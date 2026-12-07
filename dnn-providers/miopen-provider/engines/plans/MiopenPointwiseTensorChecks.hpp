@@ -13,7 +13,8 @@ namespace miopen_plugin::pointwise_applicability
 {
 
 // Validates the MIOpen constraints shared by the pointwise op family (unary activation via
-// miopenActivationForward and binary pointwise via miopenOpTensor): both only support fp32/fp16,
+// miopenActivationForward, activation backward via miopenActivationBackward, and binary
+// pointwise via miopenOpTensor): all three only support fp32/fp16,
 // with all IO tensors sharing one dtype. This is NOT a general-purpose validator for the whole
 // provider -- batchnorm and convolution also support BFLOAT16 and must not call this.
 //

@@ -52,11 +52,12 @@ constexpr std::array WORKSPACE_CASES{
     WorkspaceCase{PointwiseMode::TANH_BWD, DataType::FLOAT, 480, "TanhFp32"},
     WorkspaceCase{PointwiseMode::TANH_BWD, DataType::HALF, 240, "TanhFp16"}};
 
-class TestMiopenActivationBackwardPlanBuilder : public ::testing::TestWithParam<WorkspaceCase>
+class TestGpuMiopenActivationBackwardPlanBuilderModes
+    : public ::testing::TestWithParam<WorkspaceCase>
 {
 };
 
-TEST_P(TestMiopenActivationBackwardPlanBuilder, WorkspaceByMode)
+TEST_P(TestGpuMiopenActivationBackwardPlanBuilderModes, WorkspaceByMode)
 {
     SKIP_IF_NO_DEVICES();
     const HipdnnMiopenHandle handle;
@@ -120,7 +121,7 @@ TEST(TestGpuMiopenActivationBackwardPlanBuilder, InitializeExecutionSettingsLeav
 }
 
 INSTANTIATE_TEST_SUITE_P(AllCases,
-                         TestMiopenActivationBackwardPlanBuilder,
+                         TestGpuMiopenActivationBackwardPlanBuilderModes,
                          ::testing::ValuesIn(WORKSPACE_CASES),
                          [](const ::testing::TestParamInfo<WorkspaceCase>& info) {
                              return std::string(info.param.name);
