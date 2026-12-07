@@ -4,7 +4,7 @@
 #
 # tests/parity/batchnorm2d_split_emit.py -- Python reference emitter for the
 # cross-CTA spatial-split batchnorm2d parity STRESS harness. Selects one of N
-# configs by argv[1] (the config index) and prints _native_lower(arch='gfx950')
+# configs by argv[1] (the config index) and prints _native_lower(arch=<the config's arch>)
 # to stdout so it can be byte-compared with the C emitter
 # batchnorm2d_split_emit.c.
 #
@@ -14,6 +14,7 @@
 # (build_batchnorm2d_combine_apply). The config table encodes which.
 import sys
 
+from rocke.core.arch import ArchTarget
 from rocke.instances.common.batchnorm2d import (
     BatchNorm2DSplitSpec,
     build_batchnorm2d_combine_apply,
@@ -28,7 +29,10 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
 
-# (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce)
+# (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce[, arch])
+#
+# ``arch`` (default gfx950) is the target the config is built for and lowered
+# to; the spec's wave_size is that target's.
 CONFIGS = [
     # --- basic reduce / combine pair, single channel per CTA ---
     ("reduce", 1, 16, 64, 64, 4, 64, 2, "f16", 1, False),  # 0
@@ -55,13 +59,21 @@ CONFIGS = [
     # --- large-H*W / small-C motivating shape (scaled down for parity speed) ---
     ("reduce", 1, 16, 128, 128, 16, 256, 4, "f16", 1, False),  # 16
     ("combine", 1, 16, 128, 128, 16, 256, 4, "f16", 1, False),  # 17
+    # --- wave32 target: arch-bound rules checked against the build's arch ---
+    ("reduce", 1, 16, 32, 32, 4, 64, 2, "f16", 1, True, "gfx1100"),  # 18
+    ("combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, True, "gfx1100"),  # 19
 ]
+
+
+def _arch(idx: int) -> str:
+    cfg = CONFIGS[idx]
+    return cfg[11] if len(cfg) > 11 else "gfx950"
 
 
 def _spec_and_kind(idx: int):
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    kind, n, c, h, w, split_hw, bs, v, dt, cpb, fr = CONFIGS[idx]
+    kind, n, c, h, w, split_hw, bs, v, dt, cpb, fr = CONFIGS[idx][:11]
     spec = BatchNorm2DSplitSpec(
         n=n,
         c=c,
@@ -73,6 +85,7 @@ def _spec_and_kind(idx: int):
         dtype=dt,
         channels_per_block=cpb,
         fast_reduce=fr,
+        wave_size=ArchTarget.from_gfx(_arch(idx)).wave_size,
     )
     return spec, kind
 
@@ -92,13 +105,14 @@ def main() -> int:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     spec, kind = _spec_and_kind(idx)
+    arch = _arch(idx)
     kernel = (
-        build_batchnorm2d_reduce_partial(spec)
+        build_batchnorm2d_reduce_partial(spec, arch=arch)
         if kind == "reduce"
-        else build_batchnorm2d_combine_apply(spec)
+        else build_batchnorm2d_combine_apply(spec, arch=arch)
     )
     if mode == "ll":
-        text = _native_lower(kernel, arch="gfx950")
+        text = _native_lower(kernel, arch=arch)
         sys.stdout.write(text)
     elif mode == "ir":
         sys.stdout.write(serialize(kernel))

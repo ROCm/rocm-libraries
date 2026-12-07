@@ -1220,7 +1220,8 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
  * ------------------------------------------------------------------ */
 
 rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
-                                            const rocke_batchnorm2d_spec_t* spec)
+                                            const rocke_batchnorm2d_spec_t* spec,
+                                            const char* arch)
 {
     const rocke_type_t* io_ty;
     int BS;
@@ -1282,7 +1283,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
         return NULL;
     }
 
-    ok = rocke_batchnorm2d_is_valid_spec(spec, "gfx950", NULL, 0);
+    ok = rocke_batchnorm2d_is_valid_spec(spec, arch, NULL, 0);
     if(!ok)
     {
         (void)rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", "invalid batchnorm2d spec");
@@ -2066,7 +2067,8 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
 }
 
 rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
-                                                const rocke_batchnorm2d_spec_t* spec)
+                                                const rocke_batchnorm2d_spec_t* spec,
+                                                const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
         char name[256];
@@ -2082,7 +2084,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
         {
             return NULL;
         }
-        return rocke_build_batchnorm2d(b, spec);
+        return rocke_build_batchnorm2d(b, spec, arch);
     });
 }
 
@@ -2163,7 +2165,7 @@ rocke_status_t rocke_batchnorm2d_lower_to_llvm(const rocke_batchnorm2d_spec_t* s
         arch = "gfx950";
     }
 
-    kernel = rocke_build_batchnorm2d_new(&b, spec);
+    kernel = rocke_build_batchnorm2d_new(&b, spec, arch);
     if(kernel == NULL)
     {
         st = rocke_ir_builder_status(&b);
@@ -2464,9 +2466,8 @@ rocke_status_t rocke_batchnorm2d_combine_apply_grid(int c,
  * build_batchnorm2d_reduce_partial (kernel A)
  * ------------------------------------------------------------------ */
 
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_reduce_partial(rocke_ir_builder_t* b,
-                                           const rocke_batchnorm2d_split_spec_t* spec)
+rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch)
 {
     const rocke_type_t* io_ty;
     int BS, VEC, N, C, HW, hw_chunk, chunks_per_thread, CPB;
@@ -2495,7 +2496,7 @@ rocke_kernel_def_t*
     {
         return NULL;
     }
-    ok = rocke_batchnorm2d_is_valid_split_spec(spec, "gfx950", NULL, 0);
+    ok = rocke_batchnorm2d_is_valid_split_spec(spec, arch, NULL, 0);
     if(!ok)
     {
         (void)rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", "invalid batchnorm2d split spec");
@@ -2701,9 +2702,8 @@ rocke_kernel_def_t*
     return b->kernel;
 }
 
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_reduce_partial_new(rocke_ir_builder_t* b,
-                                               const rocke_batchnorm2d_split_spec_t* spec)
+rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial_new(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
         char name[256];
@@ -2719,7 +2719,7 @@ rocke_kernel_def_t*
         {
             return NULL;
         }
-        return rocke_build_batchnorm2d_reduce_partial(b, spec);
+        return rocke_build_batchnorm2d_reduce_partial(b, spec, arch);
     });
 }
 
@@ -2727,9 +2727,8 @@ rocke_kernel_def_t*
  * build_batchnorm2d_combine_apply (kernel B)
  * ------------------------------------------------------------------ */
 
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_combine_apply(rocke_ir_builder_t* b,
-                                          const rocke_batchnorm2d_split_spec_t* spec)
+rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch)
 {
     const rocke_type_t* io_ty;
     int BS, VEC, N, C, HW, CPB, split_hw;
@@ -2764,7 +2763,7 @@ rocke_kernel_def_t*
     {
         return NULL;
     }
-    ok = rocke_batchnorm2d_is_valid_split_spec(spec, "gfx950", NULL, 0);
+    ok = rocke_batchnorm2d_is_valid_split_spec(spec, arch, NULL, 0);
     if(!ok)
     {
         (void)rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", "invalid batchnorm2d split spec");
@@ -3015,9 +3014,8 @@ rocke_kernel_def_t*
     return b->kernel;
 }
 
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_combine_apply_new(rocke_ir_builder_t* b,
-                                              const rocke_batchnorm2d_split_spec_t* spec)
+rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply_new(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
         char name[256];
@@ -3033,6 +3031,6 @@ rocke_kernel_def_t*
         {
             return NULL;
         }
-        return rocke_build_batchnorm2d_combine_apply(b, spec);
+        return rocke_build_batchnorm2d_combine_apply(b, spec, arch);
     });
 }

@@ -437,5 +437,65 @@ class TestBatchNorm2DSpecRefusals(unittest.TestCase):
         self.assertTrue(ok, msg=why)
 
 
+class TestBatchNormBuildsForDispatchedArch(unittest.TestCase):
+    """The builders check the arch-bound rules (wave_size, thread and LDS
+    limits) against the arch they are given. A spec the dispatcher picks for
+    a wave32 target must therefore build for that target, through the
+    candidate's own ``build``, and not only on gfx950. The C++ engine's side
+    of the same contract is the wave32 parity configs in
+    ``tests/instances/parity/batchnorm2d_emit.{py,c}`` and
+    ``batchnorm2d_split_emit.{py,c}``."""
+
+    _WAVE32 = ("gfx1100", "gfx1151", "gfx1201")
+
+    def _build_and_lower(self, r, arch):
+        from rocke import lower_kernel_to_llvm
+
+        kernel = r.candidate.build(r.spec, arch)
+        self.assertIn("define", lower_kernel_to_llvm(kernel, arch=arch))
+
+    def test_auto_pick_builds_on_wave32_targets(self):
+        for arch in self._WAVE32:
+            for training in (True, False):
+                with self.subTest(arch=arch, training=training):
+                    r = dispatch_batchnorm(_req(2, 8, 7, 7, arch, training=training))
+                    self.assertEqual(r.spec.wave_size, 32)
+                    self._build_and_lower(r, arch)
+
+    def test_pinned_levers_build_on_wave32_targets(self):
+        for spec_id in (
+            "batchnorm_b64_v2_fr",
+            "batchnorm_b256_v2_ng2",
+            "batchnorm_dyn_b256_v4",
+        ):
+            with self.subTest(spec_id=spec_id):
+                # Opt-in (dynamic) candidates need the algorithm pin too.
+                r = dispatch_batchnorm(
+                    _req(
+                        2, 8, 14, 14, "gfx1100", spec_id=spec_id, algorithm="batchnorm"
+                    )
+                )
+                self.assertEqual(r.candidate.spec_id, spec_id)
+                self._build_and_lower(r, "gfx1100")
+
+    def test_build_refuses_a_wave32_spec_for_a_wave64_target(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        r = dispatch_batchnorm(_req(2, 8, 7, 7, "gfx1100"))
+        with self.assertRaisesRegex(ValueError, "wave_size 32"):
+            _bn.build_batchnorm2d(r.spec, arch="gfx950")
+
+    def test_split_builders_build_for_wave32_target(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSplitSpec(
+            n=1, c=16, h=32, w=32, split_hw=4, wave_size=32, fast_reduce=True
+        )
+        self.assertIsNotNone(_bn.build_batchnorm2d_reduce_partial(spec, arch="gfx1100"))
+        self.assertIsNotNone(_bn.build_batchnorm2d_combine_apply(spec, arch="gfx1100"))
+        with self.assertRaisesRegex(ValueError, "wave_size 32"):
+            _bn.build_batchnorm2d_reduce_partial(spec, arch="gfx950")
+
+
 if __name__ == "__main__":
     unittest.main()

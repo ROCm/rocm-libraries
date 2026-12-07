@@ -434,7 +434,7 @@ def _update_running_stats(
             store_scalar_from_f32(b, InvStd, channel, inv_std_save, dtype=dtype)
 
 
-def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
+def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelDef:
     """Build the IR for one BatchNorm2D forward instance.
 
     Kernel signature:
@@ -452,9 +452,15 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
 
     ``spec.dynamic=True`` builds the AOT-generic variant instead (see
     :func:`_build_batchnorm2d_dynamic`): one compiled binary serves any
-    runtime ``N/H/W`` (``channels_per_block``/``n_groups`` must both be 1).
+    runtime ``N/H/W``.
+
+    ``arch`` is the target the spec is validated against: the arch-bound
+    rules (``wave_size`` equal to the target's, ``max_threads_per_block``,
+    the LDS budget) must be checked against the arch the kernel will run on,
+    not a fixed baseline, or a wave32 spec the dispatcher picked for an RDNA
+    target would be refused here.
     """
-    ok, why = is_valid_spec(spec)
+    ok, why = is_valid_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid batchnorm2d spec: {why}")
 
@@ -1778,7 +1784,9 @@ def batchnorm2d_reduce_partial_grid(
     return (int(c) // spec.channels_per_block, int(spec.split_hw), 1)
 
 
-def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
+def build_batchnorm2d_reduce_partial(
+    spec: BatchNorm2DSplitSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     """Kernel A of the split-reduction pair.
 
     Grid ``(C // channels_per_block, split_hw, 1)``: ``block_id_x`` selects
@@ -1798,7 +1806,7 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
     new infrastructure, not yet perf-tuned the way the single-kernel path's
     fast path is.
     """
-    ok, why = is_valid_split_spec(spec)
+    ok, why = is_valid_split_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid batchnorm2d split spec: {why}")
 
@@ -1950,7 +1958,9 @@ def batchnorm2d_combine_apply_grid(
     return (int(c) // spec.channels_per_block, 1, 1)
 
 
-def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
+def build_batchnorm2d_combine_apply(
+    spec: BatchNorm2DSplitSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     """Kernel B of the split-reduction pair.
 
     Grid ``(C // channels_per_block, 1, 1)`` -- same grid as the single-
@@ -1970,7 +1980,7 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
     Does not support ``save_mean_invstd`` (out of scope for this first cut
     of the split-reduction lever).
     """
-    ok, why = is_valid_split_spec(spec)
+    ok, why = is_valid_split_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid batchnorm2d split spec: {why}")
 

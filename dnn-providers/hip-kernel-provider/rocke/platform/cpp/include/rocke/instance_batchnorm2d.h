@@ -102,17 +102,22 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
                                      char* reason,
                                      size_t reason_cap);
 
-/* build_batchnorm2d(spec). Builds the IR into the supplied (already
+/* build_batchnorm2d(spec, arch). Builds the IR into the supplied (already
  * rocke_ir_builder_init'd with spec.kernel_name()) builder `b`, exactly as the
  * Python build does, and returns the kernel (b->kernel) on success or NULL with
- * b's sticky error set. The caller owns `b`'s lifetime. */
+ * b's sticky error set. The caller owns `b`'s lifetime. The spec is validated
+ * against `arch` (NULL => "gfx950"), the target the kernel will run on, so the
+ * arch-bound rules (wave size, thread and LDS limits) see the real target. */
 rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
-                                            const rocke_batchnorm2d_spec_t* spec);
+                                            const rocke_batchnorm2d_spec_t* spec,
+                                            const char* arch);
 
-/* Convenience: init `b` with spec.kernel_name(), then build. The caller owns
- * `b` and frees it with rocke_ir_builder_free(). Returns the kernel or NULL. */
+/* Convenience: init `b` with spec.kernel_name(), then build for `arch`. The
+ * caller owns `b` and frees it with rocke_ir_builder_free(). Returns the
+ * kernel or NULL. */
 rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
-                                                const rocke_batchnorm2d_spec_t* spec);
+                                                const rocke_batchnorm2d_spec_t* spec,
+                                                const char* arch);
 
 /* batchnorm2d_grid(c, spec) -> (x, y, z). Returns
  * (c / spec->channels_per_block, 1, 1) -- one CTA per channels_per_block
@@ -196,29 +201,27 @@ rocke_status_t rocke_batchnorm2d_combine_apply_grid(int c,
                                                     const rocke_batchnorm2d_split_spec_t* spec,
                                                     int out[3]);
 
-/* build_batchnorm2d_reduce_partial(spec): kernel A of the split-reduction
+/* build_batchnorm2d_reduce_partial(spec, arch): kernel A of the split-reduction
  * pair. Builds into `b` (already rocke_ir_builder_init'd); returns b->kernel
  * or NULL with b's sticky error set. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_reduce_partial(rocke_ir_builder_t* b,
-                                           const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
-/* Convenience: init `b` with spec.kernel_name("reduce"), then build. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_reduce_partial_new(rocke_ir_builder_t* b,
-                                               const rocke_batchnorm2d_split_spec_t* spec);
+/* Convenience: init `b` with spec.kernel_name("reduce"), then build for
+ * `arch` (NULL => "gfx950"). */
+rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial_new(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
-/* build_batchnorm2d_combine_apply(spec): kernel B of the split-reduction
+/* build_batchnorm2d_combine_apply(spec, arch): kernel B of the split-reduction
  * pair. Builds into `b` (already rocke_ir_builder_init'd); returns b->kernel
  * or NULL with b's sticky error set. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_combine_apply(rocke_ir_builder_t* b,
-                                          const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
-/* Convenience: init `b` with spec.kernel_name("combine"), then build. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_combine_apply_new(rocke_ir_builder_t* b,
-                                              const rocke_batchnorm2d_split_spec_t* spec);
+/* Convenience: init `b` with spec.kernel_name("combine"), then build for
+ * `arch` (NULL => "gfx950"). */
+rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply_new(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -1652,7 +1652,7 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         return res
 
     try:
-        kern = build_batchnorm2d(spec)
+        kern = build_batchnorm2d(spec, arch=arch)
         art = compile_kernel(kern, arch=arch)
     except Exception as e:  # noqa: BLE001
         res.status = "BUILD_FAIL"
@@ -1910,9 +1910,9 @@ def run_batchnorm_split_config(
         return res
 
     try:
-        reduce_kern = build_batchnorm2d_reduce_partial(spec)
+        reduce_kern = build_batchnorm2d_reduce_partial(spec, arch=arch)
         reduce_art = compile_kernel(reduce_kern, arch=arch)
-        combine_kern = build_batchnorm2d_combine_apply(spec)
+        combine_kern = build_batchnorm2d_combine_apply(spec, arch=arch)
         combine_art = compile_kernel(combine_kern, arch=arch)
     except Exception as e:  # noqa: BLE001
         res.status = "BUILD_FAIL"

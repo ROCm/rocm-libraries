@@ -285,8 +285,10 @@ def _make_candidate(
     return candidate
 
 
-def _build(spec: _bn.BatchNorm2DSpec, _arch: str):
-    return _bn.build_batchnorm2d(spec)
+def _build(spec: _bn.BatchNorm2DSpec, arch: str):
+    # The builder validates the arch-bound rules (wave_size, thread and LDS
+    # limits) against the arch it is given, so it must be the request's.
+    return _bn.build_batchnorm2d(spec, arch=arch)
 
 
 def _grid(spec: _bn.BatchNorm2DSpec, req: OperatorRequest) -> Tuple[int, int, int]:

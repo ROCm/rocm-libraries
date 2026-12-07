@@ -6,7 +6,7 @@
  * argv[1] (the config index), builds rocke_batchnorm2d_split_spec_t
  * identically to the Python emitter batchnorm2d_split_emit.py, builds
  * whichever of the two split kernels ("reduce"/"combine") that config
- * selects, lowers via rocke_lower_kernel_to_llvm (arch gfx950, flavor AUTO)
+ * selects, lowers via rocke_lower_kernel_to_llvm (the config's arch, flavor AUTO)
  * and prints the .ll to stdout so the two outputs can be byte-compared.
  *
  * The config table MUST stay in lockstep with CONFIGS in
@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rocke/helper_rocke.core.arch.h"
 #include "rocke/instance_batchnorm2d.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -40,6 +41,9 @@ typedef struct
     const char* dtype;
     int channels_per_block;
     bool fast_reduce;
+    /* NULL => gfx950. The spec's wave_size is this target's, and the kernel
+     * is built for and lowered to it. */
+    const char* arch;
 } bn_split_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_split_emit.py (index for index). */
@@ -62,9 +66,17 @@ static const bn_split_cfg_t CONFIGS[] = {
     {"combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true},
     {"reduce", 1, 16, 128, 128, 16, 256, 4, "f16", 1, false},
     {"combine", 1, 16, 128, 128, 16, 256, 4, "f16", 1, false},
+    /* 18..19 wave32 target: arch-bound rules checked against the build's arch */
+    {"reduce", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true, "gfx1100"},
+    {"combine", 1, 16, 32, 32, 4, 64, 2, "f16", 1, true, "gfx1100"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
+
+static const char* cfg_arch(int idx)
+{
+    return CONFIGS[idx].arch != NULL ? CONFIGS[idx].arch : "gfx950";
+}
 
 static int make_spec(int idx, rocke_batchnorm2d_split_spec_t* spec, const char** out_kind)
 {
@@ -82,6 +94,12 @@ static int make_spec(int idx, rocke_batchnorm2d_split_spec_t* spec, const char**
     spec->channels_per_block = CONFIGS[idx].channels_per_block;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
     *out_kind = CONFIGS[idx].kind;
+    {
+        const rocke_archtarget_t* target = rocke_archtarget_from_gfx(cfg_arch(idx));
+        if(target == NULL)
+            return -1;
+        spec->wave_size = target->wave_size;
+    }
     return 0;
 }
 
@@ -114,10 +132,11 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    rocke_ir_builder_t b;
-    rocke_kernel_def_t* kernel = (strcmp(kind, "reduce") == 0)
-        ? rocke_build_batchnorm2d_reduce_partial_new(&b, &spec)
-        : rocke_build_batchnorm2d_combine_apply_new(&b, &spec);
+    rocke_ir_builder_t b = {0};
+    rocke_kernel_def_t* kernel
+        = (strcmp(kind, "reduce") == 0)
+              ? rocke_build_batchnorm2d_reduce_partial_new(&b, &spec, cfg_arch(idx))
+              : rocke_build_batchnorm2d_combine_apply_new(&b, &spec, cfg_arch(idx));
     if(kernel == NULL)
     {
         const char* m = rocke_ir_builder_error(&b);
@@ -130,7 +149,7 @@ int main(int argc, char** argv)
     {
         char* llvm_text = NULL;
         rocke_status_t st
-            = rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &llvm_text);
+            = rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, cfg_arch(idx), &llvm_text);
         if(st != ROCKE_OK || !llvm_text)
         {
             fprintf(stderr, "lower failed: status=%d\n", (int)st);
