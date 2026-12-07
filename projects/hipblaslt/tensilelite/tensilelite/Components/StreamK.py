@@ -2182,7 +2182,7 @@ class StreamK(TileProcessingStrategy):
             if tdmStoreLds is not None:
                 # TENSORcnt is 0 after the flush, before the release fence below publishes the partial tile.
                 from .TDMStoreInst import emitTDMStorePartialsFlush
-                module.add(emitTDMStorePartialsFlush(writer, kernel, gwvw, len(elementsEdge)))
+                module.add(emitTDMStorePartialsFlush(writer, kernel, tdmStoreLds, gwvw, len(elementsEdge)))
                 writer.vgprPool.checkIn(tdmStoreLds)
             # Set flag
             module.add(memOrder.releaseFence(writer))

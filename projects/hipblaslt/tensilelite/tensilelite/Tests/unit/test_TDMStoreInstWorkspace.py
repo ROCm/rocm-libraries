@@ -642,14 +642,33 @@ def test_streamk_workspace_stores_whose_registers_do_not_fit_keep_buffer_store(g
   assert _PARTIAL_STORE.search(asm) and "tensor_store_from_lds" in asm
 
 
-@pytest.mark.parametrize("tdmInst, fenced", [(0, True), (3, False)], ids=["no_tdm_loads", "tdm_loads"])
+@pytest.mark.parametrize("tdmInst", [0, 3], ids=["no_tdm_loads", "tdm_loads"])
+def test_every_tdm_store_follows_the_lds_noop_atomic(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst):
+  """On gfx1250 every TDM store of a StreamK kernel, the final D's, the parallel-reduction copy's and each partial
+  tile's, follows an LDS no-op atomic that comes after the last DS store ahead of it, so the staging wait before the
+  store completes the atomic as well."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=tdmInst, StreamK=3)
+  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  lastStore = lastAtomic = -1
+  stores = []
+  for index, code in enumerate(raw.split("//")[0].strip() for raw in asm.splitlines()):
+    if code.startswith("ds_store"):
+      lastStore = index
+    elif code.startswith("ds_or_b32"):
+      lastAtomic = index
+    elif code.startswith("tensor_store_from_lds"):
+      stores.append(index)
+      assert lastAtomic > lastStore, (index, lastAtomic, lastStore)
+  assert len(stores) >= 3 and _PARTIAL_STORE.search(asm) is None, stores
+
+
+@pytest.mark.parametrize("tdmInst", [0, 3], ids=["no_tdm_loads", "tdm_loads"])
 def test_streamk_parallel_reduction_copy_stores_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assembler, capsys,
-                                                                     tdmInst, fenced):
+                                                                     tdmInst):
   """StreamK 3 with TDMStoreInst: the parallel-reduction copy, MB, is one TDM block in place of its cascade, with no
   buffer_store to SrdD left in it; the partial tiles, which store through TDM as well, lie under label_GW_Partials
-  outside every block. The next tile reuses the staged LDS, so the copy's flush waits for its store, and it fences
-  the staged tile as the persistent tile handoff needs: with TDM loads the handoff ends with a barrier and the flush
-  adds none; without them a StaticGrid handoff has none, and the flush keeps its own after the wait."""
+  outside every block. The next tile reuses the staged LDS, so the copy's flush waits for its store; the tile handoff
+  of a persistent kernel of several waves ends with a barrier, with or without TDM loads, so the flush adds none."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=tdmInst, StreamK=3)
   assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
   copy = _stores(asm)[("MB", "0")]
@@ -657,9 +676,7 @@ def test_streamk_parallel_reduction_copy_stores_through_the_tdm_block(gp_gfx1250
   assert not copy["nonEdge"] and not copy["buffer"], copy
   wait = _STORE_WAIT.search(asm)
   assert wait, "the copy's flush does not wait for its store"
-  assert (_FLUSH_BARRIER in asm) == fenced
-  if fenced:
-    assert wait.start() < asm.index(_FLUSH_BARRIER)
+  assert _FLUSH_BARRIER not in asm
 
 
 _STORE_WAIT = re.compile(r"^\s*s_wait_tensorcnt\b[^\n]*//\s*wait for the TDM store\s*$", re.M)

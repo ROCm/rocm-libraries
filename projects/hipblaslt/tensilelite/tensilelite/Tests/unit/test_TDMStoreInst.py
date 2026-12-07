@@ -2859,7 +2859,7 @@ def test_ds_writes_reach_tensor_accesses_only_through_noop_atomics(gp_gfx1250, g
   """In persistent TDMStoreInst kernels with tensor loads no DS write reaches a tensor access of LDS without a no-op
   atomic and a later s_wait_dscnt 0 in between, over the kernel's control flow: within a tile, through the tile handoff
   and the persistent loop's back-edge into the next tile's tensor loads, and on the StreamK partial-tile path, which
-  ends without a TDM store. Each kernel has a tile-handoff no-op atomic besides its work-item mailboxes."""
+  ends without a TDM store of D. Each kernel has a tile-handoff no-op atomic besides its work-item mailboxes."""
   sol, raw = _emitReentry(gfx1250_iim, assembler, capsys, path)
   lines = [_code(line) for line in raw]
   assert "label_PersistentLoopStart:" in lines
@@ -2875,8 +2875,8 @@ def test_ds_writes_reach_tensor_accesses_only_through_noop_atomics(gp_gfx1250, g
 
 def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
   """Mutation controls for test_ds_writes_reach_tensor_accesses_only_through_noop_atomics: its check fails when the
-  tile-handoff no-op atomic is dropped, on the bias staging stores of a partial tile, and when the store-side no-op
-  atomic is dropped."""
+  tile-handoff no-op atomic is dropped, on the bias staging stores of a partial tile, whose TDM store, where the partial
+  tile takes one, loses its no-op atomic as well, and when the store-side no-op atomic is dropped."""
   import tensilelite.Components.TDMStoreInst as tdmStoreInst
   import tensilelite.Components.WorkAssignment as workAssignment
   from rocisa.code import Module
@@ -2886,6 +2886,7 @@ def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, ca
 
   assert not _dsWritesReachingTensorAccesses(emit())
   monkeypatch.setattr(workAssignment, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  monkeypatch.setattr(tdmStoreInst, "_partialsNoopAtomic", lambda *args, **kwargs: Module("dropped"))
   lines = emit()
   bias = set(_biasStagingStores(lines))
   assert any(bias & writes for _, writes in _dsWritesReachingTensorAccesses(lines))
