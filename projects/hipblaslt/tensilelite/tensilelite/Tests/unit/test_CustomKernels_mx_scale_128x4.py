@@ -9,18 +9,24 @@ strides, and the swizzled operands. The last tests parse the rocKE MX FP6 logic 
 """
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
-from logic_corpus import needs_logic_corpus, require_logic_file
+from logic_corpus import needs_logic_corpus, require_asm_full_root, require_logic_file
 
 import tensilelite.BenchmarkProblems as bp
 import tensilelite.LibraryIO as L
+import tensilelite.SolutionLibrary as SolutionLibrary
 from tensilelite import Contractions as C
 from tensilelite.Common.ValidParameters import validParameters
 from tensilelite.CustomKernels import getCustomKernelConfig
-from tensilelite.SolutionStructs.Problem import ProblemType
-from tensilelite.SolutionStructs.Validators.MXScaleFormat import validateHostPreSwizzle128x4
+from tensilelite.SolutionStructs.Problem import SWIZZLE_LAYOUT_IDS, ProblemType
+from tensilelite.SolutionStructs.Validators.MXScaleFormat import (
+    checkCustomKernelSwizzleLayout,
+    validateHostPreSwizzle128x4,
+    validateSwizzleLayout,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -232,6 +238,107 @@ def test_host_pre_swizzle_128x4_is_handwritten_gfx950_only(fmt, handwritten, isa
     assert state["Valid"] is valid
 
 
+def test_swizzle_layout_ids_are_append_only():
+    assert SWIZZLE_LAYOUT_IDS == {
+        "Default": 0,
+        "P48": 1,
+        "P16": 2,
+        "P48Page24": 3,
+        "P48Page24Split": 4,
+    }
+
+
+def _swizzled_problem_type(assembler, iim, **keys):
+    library = L.parseLibraryLogicFile(
+        str(_GENERATED_MX_LOGIC), assembler, False, False, False, iim, False
+    )
+    state = copy.deepcopy(library.problemType)
+    for key, value in keys.items():
+        state[key] = value
+    return state
+
+
+def _type_predicates(problemType, tag):
+    return [p.value for p in problemType.predicates(includeType=True) if p.tag == tag]
+
+
+@pytest.mark.parametrize(
+    "keys, layoutA, layoutB",
+    [
+        ({}, None, None),
+        ({"SwizzleTensorA": True}, 0, None),
+        ({"SwizzleTensorA": True, "SwizzleTensorB": True}, 0, 0),
+        ({"SwizzleTensorA": True, "SwizzleLayoutA": "P16"}, 2, None),
+        (
+            {
+                "SwizzleTensorA": True,
+                "SwizzleTensorB": True,
+                "SwizzleLayoutA": "P48Page24",
+                "SwizzleLayoutB": "P48Page24Split",
+            },
+            3,
+            4,
+        ),
+    ],
+)
+def test_every_swizzled_problem_row_names_its_layout(keys, layoutA, layoutB, assembler, gfx950_iim):
+    # An order-104 row (layout 0) must not match a problem in another layout.
+    pt = C.ProblemType.FromOriginalState(_swizzled_problem_type(assembler, gfx950_iim, **keys))
+    expectedA = [] if layoutA is None else [layoutA]
+    expectedB = [] if layoutB is None else [layoutB]
+    assert _type_predicates(pt, "SwizzleLayoutA") == expectedA
+    assert _type_predicates(pt, "SwizzleLayoutB") == expectedB
+
+
+@pytest.mark.parametrize(
+    "keys, match",
+    [
+        ({"SwizzleTensorA": True, "SwizzleLayoutA": "C0C1P48"}, "SwizzleLayoutA must be one of"),
+        ({"SwizzleLayoutA": "P48"}, "SwizzleLayoutA P48 requires SwizzleTensorA"),
+        ({"SwizzleTensorA": True, "SwizzleLayoutB": "P48"}, "SwizzleLayoutB P48 requires SwizzleTensorB"),
+    ],
+)
+def test_swizzle_layout_rejects_unknown_or_unswizzled_layouts(keys, match, assembler, gfx950_iim):
+    state = _swizzled_problem_type(assembler, gfx950_iim, **keys)
+    with pytest.raises(ValueError, match=match):
+        C.ProblemType.FromOriginalState(state)
+
+
+@pytest.mark.parametrize(
+    "keys, token",
+    [
+        ({"SwizzleTensorA": True, "SwizzleTensorB": True}, "_STA_STB_"),
+        ({"SwizzleTensorA": True, "SwizzleTensorB": True, "SwizzleLayoutA": "P48",
+          "SwizzleLayoutB": "P48"}, "_STAP48_STBP48_"),
+        ({"SwizzleTensorA": True, "SwizzleLayoutA": "P16"}, "_STAP16_"),
+    ],
+)
+def test_problem_type_name_keeps_default_layouts_unchanged(keys, token, assembler, gfx950_iim):
+    name = str(ProblemType(_swizzled_problem_type(assembler, gfx950_iim, **keys), False))
+    assert token in name
+
+
+@pytest.mark.parametrize(
+    "layoutA, layoutB, fmt, handwritten, valid",
+    [
+        ("Default", "Default", None, False, True),
+        ("P48", "P48", "HostPreSwizzle128x4", True, True),
+        ("P48Page24", "P48Page24Split", "HostPreSwizzle128x4", True, True),
+        ("P48", "P48", "HostPreSwizzle128x4", False, False),
+        ("P16", "Default", "HostPreSwizzle", True, False),
+        ("Default", "P48", None, True, False),
+    ],
+)
+def test_swizzle_layout_is_a_handwritten_128x4_kernel_only(layoutA, layoutB, fmt, handwritten, valid):
+    state = {
+        "ProblemType": {"SwizzleLayoutA": layoutA, "SwizzleLayoutB": layoutB},
+        "MXScaleFormat": fmt,
+        "Valid": True,
+    }
+    assert validateSwizzleLayout(state, handwritten, False) is valid
+    assert state["Valid"] is valid
+
+
 def test_custom_kernel_config_keeps_host_pre_swizzle_128x4(tmp_path):
     (tmp_path / "mx_kernel.s").write_text(
         ".amdgpu_metadata\n"
@@ -333,3 +440,179 @@ def test_canonical_b_logic_file_predicates(rel, fmt, chip, assembler, gfx950_iim
         assert values("StrideDEqual") == {(1, m)}
         assert solution.problemType.mxScaleFormat == 3
         assert not solution.problemType.useBeta
+
+
+def _logic_library(rel, assembler, iim, lazy, declared=None, **problemType):
+    """Parses `rel` with `problemType` keys replaced. `declared` holds the SwizzleLayoutA/B
+    that the kernels' custom.config states; by default the ones `problemType` sets, as a
+    correctly declared kernel does."""
+    data = L.read(str(require_logic_file(rel)), True)
+    data["ProblemType"].update(problemType)
+    if declared is None:
+        declared = {k: v for k, v in problemType.items() if k.startswith("SwizzleLayout")}
+    real = L.getCustomKernelConfig
+
+    def config(*args, **kwargs):
+        cfg = copy.deepcopy(real(*args, **kwargs))
+        cfg.setdefault("ProblemType", {}).update(declared)
+        return cfg
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(L, "getCustomKernelConfig", config)
+        return L.parseLibraryLogicData(data, rel, assembler, False, False, False, iim, lazy).library
+
+
+def _problem_type_rows(library):
+    """(SwizzleLayoutA, SwizzleLayoutB) -> the matching tables under that problem-type row."""
+    rows = {}
+
+    def tables(node):
+        if isinstance(node, SolutionLibrary.MatchingLibrary):
+            return [node]
+        children = [r["library"] for r in getattr(node, "rows", [])]
+        children += list(getattr(node, "mapping", {}).values())
+        return [t for child in children for t in tables(child)]
+
+    def walk(node):
+        for row in getattr(node, "rows", []):
+            preds = {p.tag: p.value for p in _flatten(row["predicate"])}
+            if "TypesEqual" in preds:
+                layouts = (preds.get("SwizzleLayoutA"), preds.get("SwizzleLayoutB"))
+                assert layouts not in rows
+                rows[layouts] = tables(row["library"])
+            else:
+                walk(row["library"])
+        for child in getattr(node, "mapping", {}).values():
+            walk(child)
+
+    walk(library.library)
+    return rows
+
+
+@needs_logic_corpus
+def test_swizzle_layout_keeps_its_own_solution_table(assembler, gfx950_iim):
+    """A P48 logic file with the order-104 file's keys merges into a separate table."""
+    rel = f"{_CHIP_DIRS['75a3']}/{_TILED_B_FILES[0][0]}"
+    p48 = {"SwizzleLayoutA": "P48", "SwizzleLayoutB": "P48"}
+    merged = _logic_library(rel, assembler, gfx950_iim, False)
+    merged.merge(_logic_library(rel, assembler, gfx950_iim, False, **p48))
+
+    rows = _problem_type_rows(merged)
+    assert set(rows) == {(0, 0), (1, 1)}
+    for layout, tables in rows.items():
+        assert len(tables) == 1
+        entries = tables[0].table
+        # Each table holds only its own file's keys, so the K = 65536 row of one
+        # layout never sorts against the other's.
+        assert len(entries) == len(_tiled_shapes())
+        assert sorted(tuple(e["key"]) for e in entries) == sorted(
+            {tuple(e["key"]) for e in rows[(0, 0)][0].table}
+        )
+        for e in entries:
+            solution = e["index"].solution
+            assert _predicates(solution, "SwizzleLayoutA") == [layout[0]]
+            assert _predicates(solution, "SwizzleLayoutB") == [layout[1]]
+
+
+@needs_logic_corpus
+def test_swizzle_layout_has_its_own_lazy_library(assembler, gfx950_iim):
+    rel = f"{_CHIP_DIRS['75a3']}/{_TILED_B_FILES[0][0]}"
+    c0c1 = _logic_library(rel, assembler, gfx950_iim, True)
+    p48 = _logic_library(
+        rel, assembler, gfx950_iim, True, SwizzleLayoutA="P48", SwizzleLayoutB="P48"
+    )
+    (c0c1Name,) = c0c1.lazyLibraries
+    (p48Name,) = p48.lazyLibraries
+    assert "_STA_STB_" in c0c1Name
+    assert p48Name == c0c1Name.replace("_STA_STB_", "_STAP48_STBP48_")
+    c0c1.merge(p48)
+    assert set(c0c1.lazyLibraries) == {c0c1Name, p48Name}
+
+
+@needs_logic_corpus
+@pytest.mark.parametrize(
+    "logicLayout, declaredLayout",
+    [("Default", "P48"), ("P48", "Default"), ("P16", "P48")],
+    ids=["logic-omits", "config-omits", "disagree"],
+)
+def test_custom_kernel_layout_must_match_its_logic_file(
+    logicLayout, declaredLayout, assembler, gfx950_iim
+):
+    """A kernel whose layout is stated in only one of custom.config and the logic file is
+    a build error. Otherwise the logic file's Default layout would put it in the order-104
+    row, at the order-104 kernel's Equality key."""
+    rel = f"{_CHIP_DIRS['75a3']}/{_TILED_B_FILES[0][0]}"
+    logic = {}
+    if logicLayout != "Default":
+        logic = {"SwizzleLayoutA": logicLayout, "SwizzleLayoutB": logicLayout}
+    declared = {"SwizzleLayoutA": declaredLayout, "SwizzleLayoutB": declaredLayout}
+    with pytest.raises(
+        ValueError,
+        match=rf"SwizzleLayoutA {declaredLayout} in custom.config but {logicLayout} in the logic file",
+    ):
+        _logic_library(rel, assembler, gfx950_iim, False, declared=declared, **logic)
+
+
+def test_custom_kernel_layout_check_passes_matching_or_absent_layouts():
+    # A logic ProblemType that omits the keys holds Default for both once parsed.
+    absent = {"SwizzleLayoutA": "Default", "SwizzleLayoutB": "Default"}
+    checkCustomKernelSwizzleLayout("k", {"ProblemType": {}}, absent)
+    checkCustomKernelSwizzleLayout("k", {}, {})
+    checkCustomKernelSwizzleLayout("k", {"ProblemType": {"SwizzleLayoutA": "Default"}}, absent)
+    checkCustomKernelSwizzleLayout(
+        "k",
+        {"ProblemType": {"SwizzleLayoutA": "P48", "SwizzleLayoutB": "P48"}},
+        {"SwizzleLayoutA": "P48", "SwizzleLayoutB": "P48"},
+    )
+    with pytest.raises(ValueError, match="SwizzleLayoutB P16 in custom.config but Default"):
+        checkCustomKernelSwizzleLayout("k", {"ProblemType": {"SwizzleLayoutB": "P16"}}, absent)
+
+
+@needs_logic_corpus
+def test_no_equality_key_mixes_custom_kernel_layouts():
+    """Every custom kernel in a swizzled Equality logic file declares the file's layouts in
+    custom.config, so one problem-type row never holds kernels of two layouts at a key.
+    Kernels predating the other layouts state no layout in either file: Default."""
+    root = require_asm_full_root()
+    files = sorted(
+        p for p in root.rglob("*.yaml")
+        if p.parent.name == "Equality" and ("_STA" in p.name or "_STB" in p.name)
+    )
+    assert files
+    declaredAt = {}
+    checked = 0
+    for path in files:
+        data = L.read(str(path), True)
+        if isinstance(data, list):
+            data = L.parseLibraryLogicList(data, str(path))
+        pt = data["ProblemType"]
+        logic = tuple(pt.get("SwizzleLayout" + x, "Default") for x in "AB")
+        rowType = json.dumps(
+            {k: v for k, v in pt.items() if not k.startswith("SwizzleLayout")},
+            sort_keys=True,
+            default=str,
+        )
+        kernels = {}
+        for s in data["Solutions"]:
+            name = s.get("CustomKernelName")
+            if not name:
+                continue
+            try:
+                cfg = getCustomKernelConfig(name, s.get("InternalSupportParams", {}))
+            except (RuntimeError, KeyError, TypeError):
+                continue
+            checkCustomKernelSwizzleLayout(name, cfg, pt, str(path))
+            declared = tuple(
+                (cfg.get("ProblemType") or {}).get("SwizzleLayout" + x, "Default") for x in "AB"
+            )
+            kernels[s["SolutionIndex"]] = (name, declared)
+        for sizes, (index, _) in data.get("ExactLogic") or []:
+            if index not in kernels:
+                continue
+            name, declared = kernels[index]
+            group = declaredAt.setdefault((str(path.parent), rowType, logic, tuple(sizes)), {})
+            group[name] = declared
+            checked += 1
+    assert checked
+    for (directory, _, logic, key), group in declaredAt.items():
+        assert set(group.values()) == {logic}, (directory, logic, key, group)

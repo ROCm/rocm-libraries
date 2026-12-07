@@ -101,6 +101,10 @@ problem:
     value: true
   - type: SwizzleTensorB
     value: true
+  - type: SwizzleLayoutA
+    value: 0
+  - type: SwizzleLayoutB
+    value: 0
   - type: FusedA2A
     value: GemmA2A
   - type: BatchSizeEqual

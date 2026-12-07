@@ -12,6 +12,7 @@
 #include <Tensile/ContractionTaskPredicates.hpp>
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/KernelLanguageTypes.hpp>
+#include <Tensile/SwizzleLayout.hpp>
 
 #include <Tensile/msgpack/MessagePack.hpp>
 #include <Tensile/msgpack/SolutionState.hpp>
@@ -930,6 +931,31 @@ namespace TensileLite
             throw std::runtime_error("FusedA2A must be Disabled, GemmA2A or A2AGemm");
         }
 
+        // Contractions.swizzleLayoutId, with the names of Problem.SWIZZLE_LAYOUT_IDS.
+        int swizzleLayoutId(Dict const& d, std::string const& operand)
+        {
+            static constexpr std::pair<char const*, SwizzleLayout> names[] = {
+                {"Default", SwizzleLayout::Default},
+                {"P48", SwizzleLayout::P48},
+                {"P16", SwizzleLayout::P16},
+                {"P48Page24", SwizzleLayout::P48Page24},
+                {"P48Page24Split", SwizzleLayout::P48Page24Split},
+            };
+            auto const key  = "SwizzleLayout" + operand;
+            auto const name = d.has(key) ? d.text(key) : std::string("Default");
+            for(auto const& [text, layout] : names)
+            {
+                if(name != text)
+                    continue;
+                if(layout != SwizzleLayout::Default && !d.truthy("SwizzleTensor" + operand, false))
+                    throw std::runtime_error(key + " " + name + " requires SwizzleTensor"
+                                             + operand);
+                return static_cast<int>(layout);
+            }
+            throw std::runtime_error(
+                key + " must be one of Default, P48, P16, P48Page24, P48Page24Split");
+        }
+
         // Contractions.ProblemType.FromOriginalState.
         ProblemType problemTypeFromState(Dict const& d)
         {
@@ -1079,6 +1105,8 @@ namespace TensileLite
 
             record.swizzleTensorA = d.truthy("SwizzleTensorA", false);
             record.swizzleTensorB = d.truthy("SwizzleTensorB", false);
+            record.swizzleLayoutA = swizzleLayoutId(d, "A");
+            record.swizzleLayoutB = swizzleLayoutId(d, "B");
             record.fusedA2A       = fusedA2AMode(d);
 
             record.mxBlockA     = d.integer("MXBlockA", 0);
@@ -1151,6 +1179,10 @@ namespace TensileLite
             rv.push_back(withValue<SupportDeviceUserArguments>(r.supportDeviceUserArguments));
             rv.push_back(withValue<SwizzleTensorA>(r.swizzleTensorA));
             rv.push_back(withValue<SwizzleTensorB>(r.swizzleTensorB));
+            if(r.swizzleTensorA)
+                rv.push_back(withValue<SwizzleLayoutA>(r.swizzleLayoutA));
+            if(r.swizzleTensorB)
+                rv.push_back(withValue<SwizzleLayoutB>(r.swizzleLayoutB));
             rv.push_back(withValue<FusedA2AEqual>(r.fusedA2A));
             if(r.fusedA2A != FusedA2A::Disabled && pt.batched)
                 rv.push_back(withIndexValue<BatchSizeEqual>(size_t(0), size_t(1)));
