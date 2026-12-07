@@ -36,7 +36,7 @@ def test_every_family_and_tile_loop_is_covered(manifest):
     assert set(Families.ROLLOUT_ORDER) <= families
     persistence = {kernel["persistence"] for kernel in digest["kernels"]}
     assert {Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STREAM_K} <= persistence
-    for family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3):
+    for family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3, Families.TDM2_EPS):
         tileLoops = {kernel["persistence"] for kernel in digest["kernels"]
                      if kernel["family"] == family}
         assert {Families.NOT_PERSISTENT, Families.STREAM_K} <= tileLoops, family
