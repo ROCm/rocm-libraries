@@ -359,3 +359,20 @@ def test_compile_dynamic_one_passes_real_representative_shape(monkeypatch, tmp_p
     # The real case's shape, not an invented placeholder.
     assert argv[argv.index("--n") + 1] == "2"
     assert argv[argv.index("--c") + 1] == "8"
+
+
+def test_sweep_space_splits_static_and_dynamic_candidates():
+    # Both registries hold static and dynamic (opt_in) candidates; a static
+    # sweep must never time a dynamic kernel and vice versa.
+    from benchmarks.common import norm_sweep_space as nss
+
+    ln = dict(rows=8, cols=4096, dtype="fp16", arch="gfx950", kind="layernorm")
+    bn = dict(n=2, c=8, h=14, w=14, dtype="fp16", arch="gfx950", training=True)
+    for static, dynamic in (
+        (nss.norm_combos(**ln), nss.norm_dynamic_combos(**ln)),
+        (nss.batchnorm_combos(**bn), nss.batchnorm_dynamic_combos(**bn)),
+    ):
+        assert static and dynamic
+        assert not any(getattr(spec, "dynamic", False) for _c, spec in static)
+        assert all(spec.dynamic for _c, spec in dynamic)
+        assert all(c.opt_in for c, _spec in dynamic)

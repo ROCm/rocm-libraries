@@ -138,10 +138,26 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     return errors
 
 
-def _make_spec(req: NormRequest, *, block_size: int, vec: int):
-    """Build the instance spec for one (kind, block_size, vec) candidate."""
+def _make_spec(req: NormRequest, *, block_size: int, vec: int, dynamic: bool = False):
+    """Build the instance spec for one (kind, block_size, vec[, dynamic])
+    candidate.
+
+    A dynamic (layernorm-only) spec reads the row width at run time, so its
+    ``n_per_block`` is a placeholder: ``block_size * vec``, the smallest legal
+    value (the dynamic kernel body never uses it as a ceiling on ``cols``;
+    see ``_build_layernorm2d_dynamic``).
+    """
     dtype = _norm_dtype(req.dtype)
     wave = ArchTarget.from_gfx(req.arch).wave_size
+    if dynamic:
+        return _ln.LayerNorm2DSpec(
+            n_per_block=block_size * vec,
+            block_size=block_size,
+            vec=vec,
+            dtype=dtype,
+            wave_size=wave,
+            dynamic=True,
+        )
     if req.kind.lower() == "rmsnorm":
         return _rms.RMSNorm2DSpec(
             n_per_block=int(req.cols),
@@ -166,9 +182,10 @@ def _is_valid(req: NormRequest, spec) -> Tuple[bool, str]:
 
 
 def _make_candidate(
-    *, kind: str, block_size: int, vec: int, priority: int
+    *, kind: str, block_size: int, vec: int, priority: int, dynamic: bool = False
 ) -> KernelCandidate:
-    spec_id = f"{kind}_b{block_size}_v{vec}"
+    dyn = "dyn_" if dynamic else ""
+    spec_id = f"{kind}_{dyn}b{block_size}_v{vec}"
     name = f"norm2d_{spec_id}"
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -181,7 +198,7 @@ def _make_candidate(
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
-        spec = _make_spec(req, block_size=block_size, vec=vec)
+        spec = _make_spec(req, block_size=block_size, vec=vec, dynamic=dynamic)
         return _is_valid(req, spec)
 
     def select(req: OperatorRequest):
@@ -189,7 +206,7 @@ def _make_candidate(
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, NormRequest)
-        return _make_spec(req, block_size=block_size, vec=vec)
+        return _make_spec(req, block_size=block_size, vec=vec, dynamic=dynamic)
 
     candidate = KernelCandidate(
         name=name,
@@ -206,6 +223,10 @@ def _make_candidate(
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
         build=_build,
+        # A dynamic candidate is opt_in: never selected under
+        # algorithm='auto' unless a caller pins both its algorithm and its
+        # spec_id, but visible to combos()/sweep_space().
+        opt_in=dynamic,
     )
     return candidate
 
@@ -247,6 +268,15 @@ def _build_registry() -> CandidateRegistry:
                 cands.append(
                     _make_candidate(kind=kind, block_size=bs, vec=v, priority=prio)
                 )
+            # Dynamic (AOT-generic) layernorm2d: the row width is a runtime
+            # kernarg, so one binary admits any ``cols``; registered opt_in.
+            # rmsnorm2d has no dynamic variant (RMSNorm2DSpec has no
+            # ``dynamic`` field).
+            cands.append(
+                _make_candidate(
+                    kind="layernorm", block_size=bs, vec=v, priority=prio, dynamic=True
+                )
+            )
     reg.extend(cands)
     return reg
 
@@ -301,122 +331,27 @@ def dispatch_norm_all(req: NormRequest) -> Tuple[DispatchResult, ...]:
 
 
 # ===================================================================== #
-# Dynamic (AOT-generic) candidates -- capability-admission scaffolding
+# Dynamic (AOT-generic) candidates
 # ===================================================================== #
 #
-# Same pattern as dispatch/families/batchnorm.py's dynamic-candidate
-# section (see its module comment for the full rationale): layernorm2d's
+# Same pattern as dispatch/families/batchnorm.py: layernorm2d's
 # ``dynamic=True`` kernels (LayerNorm2DSpec.dynamic) make the row width a
-# runtime kernarg instead of a compile-time shape, so one compiled binary
-# admits any ``cols`` -- no DimRelation needed here (unlike batchnorm's
-# channels_per_block/n_groups), since the dynamic layernorm2d kernel body
-# enforces no capacity ceiling on ``cols`` at all (see
-# _build_layernorm2d_dynamic's docstring). ``rmsnorm`` has no dynamic
-# variant yet (RMSNorm2DSpec has no ``dynamic`` field), so only
-# ``kind="layernorm"`` dynamic candidates exist.
-#
-# Deliberately NOT wired into NORM_REGISTRY / dispatch_norm:
-# dynamic_norm_candidates_for() is gated by ENABLE_DYNAMIC_NORM_DISPATCH
-# (False) and returns () unconditionally while that flag is off, so
-# production dispatch is completely unaffected.
-
-ENABLE_DYNAMIC_NORM_DISPATCH = False
-
-
-def _make_dynamic_candidate(*, block_size: int, vec: int, priority: int) -> KernelCandidate:
-    spec_id = f"layernorm_dyn_b{block_size}_v{vec}"
-    name = f"norm2d_{spec_id}"
-
-    def _placeholder_spec(req: NormRequest) -> _ln.LayerNorm2DSpec:
-        # n_per_block is a capacity placeholder: the dynamic kernel body
-        # never enforces it as a ceiling on the real runtime ``cols`` (see
-        # _build_layernorm2d_dynamic's docstring), so any positive multiple
-        # of block_size*vec here is fine -- block_size*vec itself is the
-        # smallest legal value.
-        dtype = _norm_dtype(req.dtype)
-        wave = ArchTarget.from_gfx(req.arch).wave_size
-        return _ln.LayerNorm2DSpec(
-            n_per_block=block_size * vec,
-            block_size=block_size,
-            vec=vec,
-            dtype=dtype,
-            wave_size=wave,
-            dynamic=True,
-        )
-
-    def support(req: OperatorRequest) -> Tuple[bool, str]:
-        errors = _request_errors(req)
-        if errors:
-            return False, "; ".join(errors)
-        assert isinstance(req, NormRequest)
-        if req.kind.lower() != "layernorm":
-            return False, f"candidate kind 'layernorm' != request kind {req.kind!r}"
-        ok, why = selector_matches(req, candidate)
-        if not ok:
-            return False, why
-        spec = _placeholder_spec(req)
-        return _ln.is_valid_spec(spec, arch=req.arch)
-
-    def select(req: OperatorRequest) -> _ln.LayerNorm2DSpec:
-        ok, why = candidate.admits(req)
-        if not ok:
-            raise ValueError(f"{name} does not support request: {why}")
-        assert isinstance(req, NormRequest)
-        return _placeholder_spec(req)
-
-    candidate = KernelCandidate(
-        name=name,
-        family=_FAMILY,
-        algorithm="layernorm",
-        spec_id=spec_id,
-        abi_version=NORM_ABI_VERSION,
-        priority=priority,
-        capability=Capability(arches=_NORM_ARCHES, dtypes=("f16", "bf16")),
-        _supports=support,
-        select_spec=select,
-        signature=lambda _spec: (),
-        grid=_grid,
-        block=lambda spec: (int(spec.block_size), 1, 1),
-        sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
-        build=_build,
-        opt_in=True,
-    )
-    return candidate
-
-
-def _build_dynamic_candidates() -> Tuple[KernelCandidate, ...]:
-    cands = []
-    for bs in _BLOCK_SIZES:
-        for v in _VECS:
-            prio = _candidate_priority(block_size=bs, vec=v)
-            cands.append(_make_dynamic_candidate(block_size=bs, vec=v, priority=prio))
-    return tuple(cands)
-
-
-_DYNAMIC_NORM_CANDIDATES = _build_dynamic_candidates()
+# runtime kernarg, so one compiled binary admits any ``cols``. They are
+# registered in NORM_REGISTRY itself, opt_in (see _build_registry): production
+# ``auto`` dispatch never picks one, sweeps and explicit pins see them.
 
 
 def dynamic_norm_candidates() -> Tuple[KernelCandidate, ...]:
     """Every registered dynamic (AOT-generic) layernorm2d candidate,
-    unfiltered by any request -- for introspection and direct testing of
-    the admission machinery regardless of :data:`ENABLE_DYNAMIC_NORM_DISPATCH`.
-    """
-    return _DYNAMIC_NORM_CANDIDATES
+    unfiltered by any request."""
+    return tuple(c for c in NORM_REGISTRY.candidates() if "_dyn_" in c.spec_id)
 
 
 def dynamic_norm_candidates_for(req: NormRequest) -> Tuple[KernelCandidate, ...]:
-    """Dynamic candidates admitting ``req``, gated by
-    :data:`ENABLE_DYNAMIC_NORM_DISPATCH`.
-
-    Returns ``()`` unconditionally while that flag is ``False`` (its
-    default) -- see :func:`rocke.dispatch.families.batchnorm.dynamic_batchnorm_candidates_for`
-    for the identical rationale.
-    """
-    if not ENABLE_DYNAMIC_NORM_DISPATCH:
-        return ()
+    """Dynamic candidates admitting ``req``."""
     if _request_errors(req):
         return ()
-    return tuple(c for c in _DYNAMIC_NORM_CANDIDATES if c.admits(req)[0])
+    return tuple(c for c in dynamic_norm_candidates() if c.admits(req)[0])
 
 
 def dispatch_norm(req: NormRequest, *, ranker: Ranker | None = None) -> DispatchResult:
