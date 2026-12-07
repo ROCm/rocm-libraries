@@ -382,6 +382,63 @@ def test_dynamic_forward(arch, dtype, mode, variant, out, offset):
             case.check()
 
 
+# (block_size, vec, reg_chunks, fast_reduce) of the register-cached training forward
+_CACHED_TRAIN_VARIANTS = (
+    (256, 4, 2, False),
+    (256, 8, 2, True),
+    (512, 1, 3, True),
+    (128, 2, 4, False),
+)
+_CACHED_TRAIN_SHAPES = ((4, 8, 8, 8), (2, 3, 4, 6), (16, 4, 14, 14), (3, 5, 5, 5))
+
+
+@OFFSETS
+@OUTS
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize(
+    "variant", _CACHED_TRAIN_VARIANTS, ids=lambda v: "b%d_v%d_k%d_fr%d" % v
+)
+def test_training_cached(arch, dtype, variant, out, offset):
+    """Register-cached single-pass training forward: the channel is read once, the
+    statistics come from one reduction round, ``Y`` is written from the registers."""
+    _skip_unmixable(dtype, out)
+    _skip_offset(dtype, offset)
+    bs, vec, k, fr = variant
+    spec = bn.BatchNorm2DSpec(
+        n=1, c=1, h=1, w=1, block_size=bs, vec=vec, dtype=dtype, training=True,
+        out_dtype=out or "", fast_reduce=fr, wave_size=_wave(arch), dynamic=True,
+        reg_chunks=k,
+    )  # fmt: skip
+    ok, why = bn.is_valid_spec(spec, arch)
+    if not ok:
+        pytest.skip(why)
+    launcher = _launcher(bn.build_batchnorm2d(spec), arch)
+    ran = 0
+    for shape in _CACHED_TRAIN_SHAPES:
+        if not bn.train_cached_admits(spec, *shape)[0]:
+            continue
+        ran += 1
+        for running, saved, alias in _STAT_COMBOS:
+            case = _Fwd(
+                shape, dtype, True, running=running, saved=saved, alias=alias,
+                out=out, offset=offset,
+            )  # fmt: skip
+            _launch(launcher, case.values(), bn.batchnorm2d_grid(case.c, spec), bs)
+            case.check()
+        # a null Y is a statistics-only launch: the saved statistics, no output write
+        case = _Fwd(
+            shape, dtype, True, running=False, saved=True, out=out, offset=offset
+        )
+        values = case.values()
+        values["Y"] = 0
+        _launch(launcher, values, bn.batchnorm2d_grid(case.c, spec), bs)
+        _close(case.bufs["mean"].read(), case.ref["mean"], *_STAT_TOL, "saved mean")
+        _close(
+            case.bufs["invstd"].read(), case.ref["invstd"], *_STAT_TOL, "saved invstd"
+        )
+    assert ran, "no shape of the list fits this variant"
+
+
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize(
     "geom",
