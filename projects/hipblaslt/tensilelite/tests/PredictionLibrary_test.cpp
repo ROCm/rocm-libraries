@@ -41,6 +41,7 @@
 #include <Tensile/AMDGPUPredicates.hpp>
 #include <Tensile/ContractionLibrary.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/MLPClassification.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 
 #if defined(TENSILE_MSGPACK)
@@ -123,6 +124,13 @@ namespace
         EXPECT_FALSE(yin.error()) << yin.error().message();
 #endif
     }
+}
+
+TEST(PredictionLibraryTest, DenseLayerWeightsAreReadableByConsumers)
+{
+    const std::vector<float>            weights{1.0f, -2.0f, 3.0f, 4.0f, 5.0f, -6.0f};
+    const MLPClassification::DenseLayer layer(weights, {0.5f, -0.5f});
+    EXPECT_EQ(layer.weights(), weights);
 }
 
 TEST(PredictionLibraryTest, CopiesClusterDimIntoOrigamiConfig)
@@ -336,6 +344,7 @@ TEST(PredictionLibraryTest, Gfx1250KnobsReachOrigamiConfig)
 {
     auto solution                                  = makeMappedSolution(42);
     solution->sizeMapping.TDMInst                  = 3;
+    solution->sizeMapping.TDMFuse                  = 1;
     solution->sizeMapping.PrefetchGL2              = 2;
     solution->sizeMapping.PrefetchLocalRead        = 1;
     solution->sizeMapping.HalfPLR                  = 3;
@@ -343,6 +352,8 @@ TEST(PredictionLibraryTest, Gfx1250KnobsReachOrigamiConfig)
     solution->sizeMapping.workGroupMappingXCC      = 8;
     solution->sizeMapping.workGroupMappingXCCGroup = -1;
     solution->sizeMapping.hasTemporalHint          = true;
+    solution->sizeMapping.temporalHintA            = 2;
+    solution->sizeMapping.temporalHintB            = 3;
     solution->sizeMapping.temporalHintD            = 1;
     solution->sizeMapping.NonTemporalD             = 2;
 
@@ -355,14 +366,39 @@ TEST(PredictionLibraryTest, Gfx1250KnobsReachOrigamiConfig)
     auto const& config = lib.origami_config_list[0];
     auto const& tp     = config.tensile();
     EXPECT_EQ(tp.tdm_inst, 3);
+    EXPECT_EQ(tp.tdm_fuse, 1);
     EXPECT_EQ(tp.prefetch_gl2, 2);
     EXPECT_EQ(tp.prefetch_local_read, 1);
     EXPECT_EQ(tp.half_plr, 3);
     EXPECT_TRUE(tp.multicast);
     EXPECT_EQ(tp.workgroup_mapping_xcc, 8);
     EXPECT_EQ(tp.workgroup_mapping_xcc_group, -1);
+    EXPECT_EQ(tp.temporal_hint_a, 2);
+    EXPECT_EQ(tp.temporal_hint_b, 3);
+    EXPECT_EQ(tp.temporal_hint_d, 1);
     // On TemporalHint archs NonTemporalD is a scope selector; TemporalHintD carries the hint.
     EXPECT_EQ(config.cache_hints_d, 4);
+}
+
+// Without TemporalHint the hints are unknown, so Origami sees -1 for all three.
+TEST(PredictionLibraryTest, MissingTemporalHintReachesOrigamiAsUnknown)
+{
+    auto solution                         = makeMappedSolution(42);
+    solution->sizeMapping.hasTemporalHint = false;
+    solution->sizeMapping.temporalHintA   = 2;
+    solution->sizeMapping.temporalHintB   = 3;
+    solution->sizeMapping.temporalHintD   = 1;
+
+    SolutionMap<ContractionSolution> solutions;
+    solutions.emplace(42, solution);
+
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({42}, solutions, lib);
+    ASSERT_EQ(lib.origami_config_list.size(), 1u);
+    auto const& tp = lib.origami_config_list[0].tensile();
+    EXPECT_EQ(tp.temporal_hint_a, -1);
+    EXPECT_EQ(tp.temporal_hint_b, -1);
+    EXPECT_EQ(tp.temporal_hint_d, -1);
 }
 
 // The per-tile flags are written once while the library is loaded.

@@ -622,9 +622,10 @@ INSTANTIATE_TEST_SUITE_P(InitModes,
 //   (GuardPageAll: Front, Back, Front, Back). After every call the arrays must hold the pointers
 //   of that call's tensors; the debug mode (verify-upload-skip) reads back every skipped array
 //   and throws if it is stale. NaN mode keeps its padding for the whole problem, so its later
-//   runs skip the upload. GuardPageFront has no padding, so the start pointer stays the same
-//   across problems and only the batch geometry tells them apart: the second problem has other
-//   batch strides, the last one only another batch count.
+//   runs skip the upload. Disable and GuardPageFront have no padding, so the start pointer stays
+//   the same across problems and only the batch geometry tells them apart: the second problem has
+//   other batch strides, the last one only another batch count. Disable also reuses the cached
+//   inputs from the first problem on, which must still refresh the arrays.
 // =============================================================================
 class DataInitializationBatchedPointersTest
     : public ::testing::TestWithParam<TensileLite::Client::BoundsCheckMode>
@@ -730,12 +731,15 @@ TEST_P(DataInitializationBatchedPointersTest, FollowBoundsCheckRunsAndProblems)
 INSTANTIATE_TEST_SUITE_P(
     BoundsCheckModes,
     DataInitializationBatchedPointersTest,
-    ::testing::Values(TensileLite::Client::BoundsCheckMode::NaN,
+    ::testing::Values(TensileLite::Client::BoundsCheckMode::Disable,
+                      TensileLite::Client::BoundsCheckMode::NaN,
                       TensileLite::Client::BoundsCheckMode::GuardPageFront,
                       TensileLite::Client::BoundsCheckMode::GuardPageAll),
     [](::testing::TestParamInfo<TensileLite::Client::BoundsCheckMode> const& info) {
         switch(info.param)
         {
+        case TensileLite::Client::BoundsCheckMode::Disable:
+            return "Disable";
         case TensileLite::Client::BoundsCheckMode::NaN:
             return "NaN";
         case TensileLite::Client::BoundsCheckMode::GuardPageFront:
@@ -1569,7 +1573,7 @@ TEST(NaturalMXScaleFromCanonical, CopiesPrefixWhenNotRestrided)
 }
 
 // -----------------------------------------------------------------------------
-// 4.11 detail::swizzleNaturalMXScale
+// 4.11 Natural scale swizzling
 //      Swizzling the natural scales must give exactly what generateMXInput
 //      emits when asked for the layout, for every operand orientation. The
 //      client calls generateMXInput with the data tensor's sizes: {K, MN}
@@ -1627,12 +1631,14 @@ TEST_P(SwizzleNaturalMXScaleTest, MatchesGenerateMXInputWithLayout)
     ASSERT_EQ(dataNatural, dataSwizzled);
     natural.resize(naturalBytes);
 
-    auto const swizzled
-        = dt::swizzleNaturalMXScale(natural, p.layout, rows, cols, mxBlock, kIsRows);
+    // Both gfx950 paths share the permutation covered by MXPreSwizzleTest and GPU validation.
+    auto const swizzled = p.layout == MXScaleLayout::GFX950
+                             ? swizzleScaleGFX950(natural, rows, cols, kIsRows, mxBlock)
+                             : dt::swizzleNaturalMXScaleGFX1250(natural, rows, cols, mxBlock);
     ASSERT_LT(swizzled.size(), expected.size());
     EXPECT_EQ(swizzled, std::vector<uint8_t>(expected.begin(), expected.begin() + swizzled.size()));
     EXPECT_EQ(expected[swizzled.size()], sentinel)
-        << "generateMXInput wrote more swizzled bytes than swizzleNaturalMXScale returned";
+        << "generateMXInput wrote more swizzled bytes than the permutation returned";
 }
 INSTANTIATE_TEST_SUITE_P(
     MXScaleLayouts,

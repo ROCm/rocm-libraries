@@ -1645,4 +1645,106 @@ namespace
         if(rejected == 0)
             GTEST_SKIP() << "no solution in the loaded library requires a fixed workspace";
     }
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+    // The rocRoller-off walk lives in tensile_host.cpp. Host-unit tests compile
+    // the header only, so they never mark those lines. This calls the public
+    // heuristic, which is what the coverage build executes.
+    TEST(RocRollerOffSelection, smoke_BlockScaledHeuristicEntersCheckedInWalk)
+    {
+        int device = 0;
+        if(hipGetDevice(&device) != hipSuccess)
+            GTEST_SKIP() << "no HIP device";
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+
+        hipblasLtHandle_t handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> handleOwner(handle,
+                                                                             &hipblasLtDestroy);
+
+        const hipblasOperation_t opA  = HIPBLAS_OP_T;
+        const hipblasOperation_t opB  = HIPBLAS_OP_N;
+        const uint32_t           mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        hipblasLtMatmulDesc_t    desc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>
+            descOwner(desc, &hipblasLtMatmulDescDestroy);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opB, sizeof(opB)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, &mode, sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, &mode, sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        constexpr int64_t       m = 128, n = 128, k = 128;
+        hipblasLtMatrixLayout_t la = nullptr, lb = nullptr, lcd = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&la, HIP_R_8F_E4M3, k, m, k), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lb, HIP_R_8F_E4M3, k, n, k), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lcd, HIP_R_16F, m, n, m), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownA(la, &hipblasLtMatrixLayoutDestroy);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownB(lb, &hipblasLtMatrixLayoutDestroy);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownCD(lcd, &hipblasLtMatrixLayoutDestroy);
+
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulPreferenceOpaque_t,
+                              decltype(&hipblasLtMatmulPreferenceDestroy)>
+            prefOwner(pref, &hipblasLtMatmulPreferenceDestroy);
+        constexpr size_t workspace = size_t(32) << 20;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspace,
+                                                        sizeof(workspace)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        const float                      alpha = 1.f, beta = 0.f;
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        // Bias is declined before the architecture gate, on every device.
+        void* bias = nullptr;
+        ASSERT_EQ(hipMalloc(&bias, sizeof(float) * static_cast<size_t>(m)), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> biasOwner(bias, &hipFree);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(bias)),
+                  HIPBLAS_STATUS_SUCCESS);
+        // Rank rejects bias before the architecture gate, so a routed problem
+        // comes back invalid. The Windows library stubs the ranker, gfx1250
+        // forces rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
+        // the same: the ranker is not called, and the heuristic reports no
+        // algorithm.
+        const hipblasStatus_t biasStatus = hipblasLtMatmulAlgoGetHeuristic(
+            handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count);
+        const char*       rocRollerEnv = std::getenv("HIPBLASLT_USE_ROCROLLER");
+        const std::string arch(props.gcnArchName);
+#ifdef _WIN32
+        const bool routed = false;
+#else
+        const bool routed = arch.find("gfx1250") == std::string::npos
+                            && !(rocRollerEnv != nullptr && rocRollerEnv[0] != '1');
+#endif
+        EXPECT_EQ(biasStatus,
+                  routed ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS);
+
+        void* noBias = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &noBias, sizeof(noBias)),
+                  HIPBLAS_STATUS_SUCCESS);
+        // On gfx950 this walks the checked-in kernels. Elsewhere it returns
+        // before that walk, because block-scaled rocRoller kernels are gfx950.
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+    }
+#endif
 } // namespace

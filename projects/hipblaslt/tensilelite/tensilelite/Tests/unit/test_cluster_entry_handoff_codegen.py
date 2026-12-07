@@ -71,9 +71,15 @@ def test_cluster_entry_handoff_codegen(kernels, sia, clone):
 
 @pytest.mark.parametrize("sia", [0, 4])
 @pytest.mark.parametrize("depth_u", [128, 256])
-def test_nonpersistent_cluster_entry_reuses_prefetch_join(tmp_path, sia, depth_u):
+def test_nonpersistent_cluster_entry_reuses_prefetch_join(tmp_path, monkeypatch, sia, depth_u):
     # DU128 has effective PLR0 and needs an entry join. DU256 has effective
     # PLR1: its existing prefetch join is sufficient under the nonzero-K guard.
+    # The orders below are those of the kernel with a K tail loop; this MX kernel
+    # would otherwise fold its K tail (TailFolding), which adds a workgroup barrier
+    # after the entry wait.
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
     config = yaml.safe_load(_CONFIG.read_text())
     forks = config["BenchmarkProblems"][0][1]["ForkParameters"]
     overrides = {

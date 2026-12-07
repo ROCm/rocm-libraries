@@ -277,15 +277,38 @@ void checkNodeAttrsTensors(
                 "Activation node input must be the matmul node output tensor");
         }
     }
+
+    // hipBLASLt applies the epilogue to the fp32 accumulator and rounds once to the output
+    // type, so a fused intermediate narrower than fp32 cannot be honored.
+    if(biasAttr != nullptr || activAttr != nullptr)
+    {
+        const auto checkIntermediate = [&](int64_t uid, const char* role) {
+            const auto type = hipblaslt_utils::findTensorAttributes(tensorMap, uid).dataType();
+            if(type != hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    std::string("Fused intermediate data type must be float because hipBLASLt "
+                                "computes the epilogue in FP32: ")
+                        + role);
+            }
+        };
+
+        checkIntermediate(matmulAttr.c_tensor_uid(), "matmul output");
+        if(biasAttr != nullptr && activAttr != nullptr)
+        {
+            checkIntermediate(biasAttr->out_0_tensor_uid(), "bias output");
+        }
+    }
 }
 
 void checkComputeTypes(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                        const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes* biasAttr,
                        const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes* activAttr)
 {
-    uint32_t const matmulAttrIdx = 0;
-    uint32_t const biasAttrIdx = 1;
-    uint32_t const activAttrIdx = (biasAttr != nullptr) ? 2 : 1;
+    const uint32_t matmulAttrIdx = 0;
+    const uint32_t biasAttrIdx = 1;
+    const uint32_t activAttrIdx = (biasAttr != nullptr) ? 2 : 1;
 
     if(graph.getNode(matmulAttrIdx).compute_data_type()
        != hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
@@ -454,7 +477,7 @@ bool HipblasltMatmulPlanBuilder::isApplicable(
                             opGraph.getTensorMap());
         REJECT_IF_WORKAROUND_ISSUE_9962(handle);
 
-        MatmulPlan const plan(handle, std::move(params));
+        const MatmulPlan plan(handle, std::move(params));
         return true;
     }
     catch(const std::exception& e)
@@ -478,7 +501,7 @@ size_t HipblasltMatmulPlanBuilder::getWorkspaceSize(
                         std::get<1>(nodeAttrs),
                         std::get<2>(nodeAttrs),
                         opGraph.getTensorMap());
-    MatmulPlan const plan(handle, std::move(params));
+    const MatmulPlan plan(handle, std::move(params));
     return plan.getWorkspaceSize(handle);
 }
 
