@@ -871,9 +871,11 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     if(result != HIPTENSOR_STATUS_SUCCESS)
     {
-        reason = pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
-                     ? "the ACTOR_CRITIC model found no matching kernel"
-                     : "no CK kernel admits the problem within the workspace limit";
+        reason = result == HIPTENSOR_STATUS_ALLOC_FAILED
+                     ? "allocation failed during CK contraction kernel selection"
+                     : pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                           ? "the ACTOR_CRITIC model found no matching kernel"
+                           : "no CK kernel admits the problem within the workspace limit";
         return result;
     }
 
