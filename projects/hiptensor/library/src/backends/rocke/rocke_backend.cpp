@@ -504,10 +504,12 @@ namespace hiptensor
                         if(status != HIPTENSOR_STATUS_SUCCESS)
                         {
                             // as when its allocations fail: the selector's pick is used
-                            result        = AutotuneResult{};
-                            result.winner = -1;
-                            result.note   = std::string("the measured selection failed (")
+                            std::string const loadReason = result.note;
+                            result                       = AutotuneResult{};
+                            result.winner                = -1;
+                            result.note = std::string("the measured selection failed (")
                                           + hiptensorGetErrorString(status)
+                                          + (loadReason.empty() ? "" : ": " + loadReason)
                                           + "); the selector's pick is used";
                         }
                         note = recipeNote.empty() || result.note.empty()

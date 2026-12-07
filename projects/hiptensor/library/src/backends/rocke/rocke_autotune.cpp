@@ -150,6 +150,8 @@ namespace hiptensor
                 if(auto status = loadFunctions(candidates[i].program, reason);
                    status != HIPTENSOR_STATUS_SUCCESS)
                 {
+                    result.note = reason.empty() ? "a timed candidate's kernels could not be loaded"
+                                                 : reason;
                     return status;
                 }
             }
