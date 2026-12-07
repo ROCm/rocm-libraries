@@ -207,9 +207,18 @@ inline DescriptorId idOf(uint32_t value, uint8_t tag)
     return id;
 }
 
+/// The dispatch of synthetic pack @p pack. The table-upload registry is process-wide and
+/// keyed on (archive, dispatch), and synthetic kernels have no archive, so two packs sharing
+/// a dispatch would collide there and the lookup would depend on test order.
+inline DescriptorId dispatchOf(uint8_t pack)
+{
+    return idOf(0, pack);
+}
+
 /// A kpack kernel carrying @p entry's complete metadata, as the descriptor loader delivers
 /// it (every field present, omitted ones completed from the KMD defaults), in pack @p pack,
-/// named @p namePrefix + dtype + variant + instance id.
+/// named @p namePrefix + dtype + variant + instance id. Its dispatch is @p pack's own
+/// (dispatchOf), so the process-wide helper registries never mix two tests' packs.
 inline KernelDefinition
     kernelOf(const catalog::Entry& entry, uint8_t pack, std::string_view namePrefix)
 {
@@ -217,6 +226,7 @@ inline KernelDefinition
     const auto& id = entry.text("instance_id");
     kernel.kernelId = idOf(static_cast<uint32_t>(std::hash<std::string>{}(id + entry.dtype)), pack);
     kernel.packId = idOf(0, pack);
+    kernel.dispatchId = dispatchOf(pack);
     kernel.source.kind = KernelSourceKind::KPACK;
     kernel.name
         = std::string(namePrefix) + entry.dtype + "_" + entry.text("direct_variant") + "_" + id;
@@ -242,6 +252,8 @@ inline KernelDefinition tableUploadKernelOf(const conv_dgrad_aot::Target& target
     KernelDefinition kernel;
     kernel.kernelId = idOf(0xFFFFFFFFU, pack);
     kernel.packId = idOf(1, pack);
+    // The same dispatch as kernelOf's kernels of @p pack, which look it up by dispatch.
+    kernel.dispatchId = dispatchOf(pack);
     kernel.source.kind = KernelSourceKind::KPACK;
     kernel.name = std::string(target.arch) + "_conv_dgrad_aot_table_upload";
     for(const auto* field : {"tile_m",
