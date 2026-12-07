@@ -64,4 +64,6 @@ def require_hip_compiler() -> None:
     compiles; a case that only checks a kernel compiles through COMGR instead,
     which every test environment has."""
     if shutil.which("amdclang++") is None:
-        require_tools_or_skip("amdclang++ is not on PATH (compile_kernel_via_hip runs it)")
+        require_tools_or_skip(
+            "amdclang++ is not on PATH (compile_kernel_via_hip runs it)"
+        )
