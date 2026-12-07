@@ -24,7 +24,7 @@ from rocisa.instruction import DSLoadB64, DSStoreB32, Instruction, SAndB32, SBar
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
 from tensilelite.Components.Subtile.ClusterBarrier import insertClusterBarrier
-from tensilelite.KernelWriter import KernelWriter
+from tensilelite.KernelWriter import SCAFFOLD_OWNED_SYNC, KernelWriter
 
 
 pytestmark = pytest.mark.unit
@@ -346,16 +346,17 @@ def test_the_pass_does_not_run_below_optlevel_3():
 
 
 def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
-    """The taken bypass edge owns synchronization that the linear walk cannot rebuild."""
+    """The taken bypass edge owns synchronization that the linear walk cannot rebuild; the writer
+    marks it as a scaffold-owned sync."""
     toPGR1 = Label("toPGR1", "")
     edgeBarrier = SBarrier(comment="single-loop PGR bypass sync")
-    escape = Module("pgrEscapeBarrier")
-    escape.add(edgeBarrier)
+    edgeSync = Module(SCAFFOLD_OWNED_SYNC)
+    edgeSync.add(edgeBarrier)
     authored = SBarrier(comment="ordinary writer barrier")
     root = Module("kernelBody")
     loop = Module("main loop")
     loop.add(_fill())
-    loop.add(escape)
+    loop.add(edgeSync)
     loop.add(_branchTo(toPGR1, "single-loop bypass"))
     loop.add(_fill())
     loop.add(authored)

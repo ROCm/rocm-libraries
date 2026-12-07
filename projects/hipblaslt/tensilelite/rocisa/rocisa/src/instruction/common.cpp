@@ -738,6 +738,10 @@ void common_inst(nb::module_ m_common)
              nb::arg("comment") = "",
              nb::arg("tensorcnt") = -1)
         .def_prop_ro("tensorcnt", &rocisa::SBarrier::getTensorcnt)
+        .def_prop_ro("clusterScope",
+                     [](const rocisa::SBarrier& self) {
+                         return self.getHasClusterBarrier() && self.getClusterBarrier();
+                     })
         .def("getParams", &rocisa::SBarrier::getParams)
         .def("__str__", &rocisa::SBarrier::toString)
         .def("__deepcopy__",
