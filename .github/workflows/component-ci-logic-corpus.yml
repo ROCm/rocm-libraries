@@ -27,6 +27,13 @@ name: "Component CI: hipBLASLt Logic Corpus"
 
 on:
   workflow_call:
+    inputs:
+      diff_base:
+        description: >-
+          The commit Configure CI diffed HEAD against (component_ci.py's
+          diff_base). Empty checks the whole corpus.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -46,15 +53,17 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          # HEAD is the merge commit, so HEAD^ is the base tip and the diff
-          # below is what this change did (as in component_ci.py).
+          # Enough for a pull request, whose diff base is HEAD^. A push's base
+          # can be older and is fetched below.
           fetch-depth: 2
           # The corpus under test, TensileLite itself, the check wrapper in
           # scripts/, and what the rocisa build reads outside tensilelite/ (the
           # root CMake modules, origami and stinkytofu). Parent-directory files
-          # such as tox.ini are included with them.
+          # such as tox.ini are included with them. .github/scripts lists the
+          # changed files.
           sparse-checkout: |
             .github/actions
+            .github/scripts
             cmake
             projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic
             projects/hipblaslt/scripts
@@ -83,12 +92,20 @@ jobs:
       - name: Install tox
         run: python -m pip install tox
 
-      # A manual run leaves the list unset, which checks the whole corpus.
+      # The same diff that selected this lane. With no base (a manual run, a
+      # new branch, a force push) the list stays unset, which checks the whole
+      # corpus.
       - name: List changed files
-        if: github.event_name != 'workflow_dispatch'
+        if: inputs.diff_base != ''
+        env:
+          DIFF_BASE: ${{ inputs.diff_base }}
+        # component_ci.py writes no list when it cannot fetch the base.
         run: |
-          git diff --name-only --no-renames HEAD^ HEAD > "${RUNNER_TEMP}/changed_files.txt"
-          echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
+          python "${GITHUB_WORKSPACE}/.github/scripts/component_ci.py" \
+            --diff-base="${DIFF_BASE}" --changed-files="${RUNNER_TEMP}/changed_files.txt"
+          if [ -f "${RUNNER_TEMP}/changed_files.txt" ]; then
+            echo "LOGIC_CORPUS_CHANGED_FILES=${RUNNER_TEMP}/changed_files.txt" >> "${GITHUB_ENV}"
+          fi
 
       # PATH must include the ROCm toolchain: TensileLogic and the rocisa
       # build both look up amdclang++ there.
