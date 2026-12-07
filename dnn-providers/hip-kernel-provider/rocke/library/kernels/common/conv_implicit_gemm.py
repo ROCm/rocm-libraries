@@ -75,6 +75,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
+from rocke.helpers.spec import require_bool_fields
 from rocke.helpers.tensor_view import (
     make_buffer_resource,
 )
@@ -468,6 +469,12 @@ class ImplicitGemmConvSpec:
     # plain kernel; tagged ``patch``. Default False: every existing config
     # keeps its IR and name.
     patch: bool = False
+
+    def __post_init__(self) -> None:
+        # Both flags change the emitted kernel, so a non-bool ("false", 1,
+        # numpy.bool_) is refused rather than read by truthiness. The C++
+        # binding refuses the same values with the same text (dict_spec_flag).
+        require_bool_fields(self, "prefetch_global_regs", "patch")
 
     @property
     def block_size(self) -> int:

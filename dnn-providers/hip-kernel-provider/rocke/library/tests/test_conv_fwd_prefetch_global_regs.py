@@ -69,6 +69,20 @@ _WAIT_LGKM_ONLY = "s.waitcnt(i32 49279)"
 
 
 class TestFwdPrefetchGlobalRegsGate(unittest.TestCase):
+    def test_a_non_bool_flag_is_refused(self):
+        import numpy as np
+        from rocke.tests.bool_flags import bool_flag_refusal
+
+        for name in ("prefetch_global_regs", "patch"):
+            for value in (1, 0, "false", None, np.bool_(True)):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ValueError) as refusal:
+                        _spec(**{name: value})
+                    self.assertEqual(
+                        str(refusal.exception),
+                        bool_flag_refusal(name, value, what="ImplicitGemmConvSpec"),
+                    )
+
     def test_default_is_off_and_untagged(self):
         spec = _spec()
         self.assertFalse(spec.prefetch_global_regs)
@@ -370,8 +384,7 @@ class TestAotFwdPrefetchGlobalRegsGrid(unittest.TestCase):
         n_pgr = sum(
             1
             for j in jobs
-            if j.identity.prefetch_global_regs
-            and not j.identity.lds_k_pad
+            if j.identity.prefetch_global_regs and not j.identity.lds_k_pad
             # the patch GEMMs' own register-prefetch twins
             and not j.identity.patch
         )
@@ -434,6 +447,25 @@ class TestFwdPrefetchGlobalRegsCrossEngine(unittest.TestCase):
                     _lower(spec)
                 with self.assertRaisesRegex(RuntimeError, why):
                     self._lower_cpp(spec)
+
+    def test_a_non_bool_flag_is_refused_with_the_python_text(self):
+        """Both flags change the kernel: the binding refuses a non-bool with
+        the spec's own ValueError text instead of reading it by truthiness."""
+        import numpy as np
+
+        from kernels.conv.engine_bridge import conv_implicit_gemm_spec_to_dict
+
+        fields = conv_implicit_gemm_spec_to_dict(_spec())
+        for name in ("prefetch_global_regs", "patch"):
+            for value in (1, 0, "false", None, np.bool_(True)):
+                with self.subTest(name=name, value=value):
+                    with self.assertRaises(ValueError) as py:
+                        _spec(**{name: value})
+                    with self.assertRaises(ValueError) as cc:
+                        self.eng.conv_implicit_gemm_lower_llvm(
+                            {**fields, name: value}, "gfx950"
+                        )
+                    self.assertEqual(str(cc.exception), str(py.exception))
 
 
 if __name__ == "__main__":
