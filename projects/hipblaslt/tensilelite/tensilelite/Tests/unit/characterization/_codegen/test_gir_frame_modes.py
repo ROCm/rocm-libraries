@@ -5,6 +5,7 @@ come out exactly as with the mode off. CPU-only: gfx1250 assembly is emitted, no
 GPU."""
 
 import os
+import re
 
 import pytest
 
@@ -69,3 +70,22 @@ def test_an_owned_tdm3_kernel_takes_gir_s_fences_in_place_of_the_writer_s():
     assert err == 0 and Families.classify(kernel) == Families.TDM3
     assert "GIR fence" in src
     assert "bypass sync" not in src and "auto token transition barrier" not in src
+
+
+@pytest.mark.parametrize("problem", [6, 9])
+def test_an_owned_tdm3_kernel_keeps_a_fill_in_flight_through_its_main_loop(problem):
+    # Each trip reads the buffer filled two trips before, so no wait of the loop drains the tensor
+    # counter, the scales' read of MX problem 6 included. A short trip reaches the loop's guard with
+    # the first prefetch alone, and the guard sends it to the one-trip exit, which drains: the
+    # loop's entry has both prefetches in flight and drains nothing.
+    [(_base, src, err, kernel)] = emit_kernels_from_config(
+        corpus.CORPUS_CONFIG, limit=1, arch="gfx1250", canonical=False, problem_index=problem,
+        global_overrides=_OWN_TDM3, with_kernels=True)
+    assert err == 0 and Families.classify(kernel) == Families.TDM3
+    start = src.index("\nlabel_LoopBeginL:")
+    end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+    waits = re.findall(r"s_wait_tensorcnt (\d+)", src[start:end])
+    assert waits and "0" not in waits
+    entry = src.index("\nlabel_openLoopL:")
+    assert "s_wait_tensorcnt 0" not in src[entry:src.index("s_barrier_signal", entry)]
+    assert "s_wait_tensorcnt 0" in src[src.index("\nlabel_toPGR1:"):]

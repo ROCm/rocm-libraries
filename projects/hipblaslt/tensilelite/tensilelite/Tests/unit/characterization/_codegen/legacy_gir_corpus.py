@@ -106,6 +106,7 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 7, 1, {(Families.TDM2_PAP, _SK)}),
     Entry(_COMMON + "stinky_sia4_gfx1250-strict.yaml", 1, 2, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 8, 1, {(Families.TDM2_EPS, _SK)}),
+    Entry(CORPUS_CONFIG, 9, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
 )
 
 
