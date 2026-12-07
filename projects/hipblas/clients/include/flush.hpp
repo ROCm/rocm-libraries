@@ -169,7 +169,8 @@ public:
         }
     }
 
-    device_rotating_buffer(const device_rotating_buffer&)            = delete;
+    device_rotating_buffer(const device_rotating_buffer&) = delete;
+
     device_rotating_buffer& operator=(const device_rotating_buffer&) = delete;
 
     hipError_t memcheck() const
