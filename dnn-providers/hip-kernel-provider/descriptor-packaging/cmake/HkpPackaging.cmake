@@ -1548,6 +1548,16 @@ function(hkp_rocke_layernorm_fwd_inference_available out_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# hkp_rocke_layernorm_fwd_training_available(<out>)
+#   The same predicate for hipkernel:RockeLayernormFwdTraining, its training-phase twin,
+#   under descriptors/rocKE/rocke_layernorm_fwd_training/.
+# ---------------------------------------------------------------------------
+function(hkp_rocke_layernorm_fwd_training_available out_var)
+    hkp_product_ships_engine_for_arch(_ships "hipkernel:RockeLayernormFwdTraining" gfx950)
+    set(${out_var} "${_ships}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # _hkp_resolve_rocke_args(out_args out_comgr_lib)
 #   Resolve the rocKE toolchain once and return the keyword list every pack target is
 #   wired with, plus the comgr library the ctest entries forward. Called once for all

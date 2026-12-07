@@ -1,0 +1,35 @@
+{
+  "version": "1.0",
+  "id": "c3138f8a-8734-55c8-8e11-3b49f79b12a0",
+  "name": "RockeLayernormFwdTraining variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "stats_f32",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "block_threads",
+      "type": "int"
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "default_value": 4
+    },
+    {
+      "name": "fast_reduce",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "cheap_reduce",
+      "type": "int",
+      "default_value": 0
+    }
+  ]
+}

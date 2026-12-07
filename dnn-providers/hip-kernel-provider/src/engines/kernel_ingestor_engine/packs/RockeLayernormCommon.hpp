@@ -37,8 +37,7 @@ inline const data_objects::TensorAttributes* findTensor(const MatchContext& cont
     return it == tensors.end() ? nullptr : it->second;
 }
 
-inline const data_objects::TensorAttributes& requireTensor(const MatchContext& context,
-                                                            int64_t uid)
+inline const data_objects::TensorAttributes& requireTensor(const MatchContext& context, int64_t uid)
 {
     const auto* tensor = findTensor(context, uid);
     if(tensor == nullptr)
@@ -174,7 +173,7 @@ struct RowSplit
 /// does not infer the split point from gamma's shape -- LayerNorm's graph states it, so
 /// gamma/beta are instead checked against it (affineMatchesSplit).
 inline std::optional<RowSplit> explicitNormalizedSplit(const data_objects::TensorAttributes& x,
-                                                        int64_t normalizedDimCount)
+                                                       int64_t normalizedDimCount)
 {
     const auto& xDims = *x.dims();
     const auto rank = static_cast<int64_t>(xDims.size());
@@ -221,6 +220,30 @@ inline bool affineMatchesSplit(const data_objects::TensorAttributes& x,
         }
     }
     return isPackedRowMajor(affine);
+}
+
+/// Whether @p stats (the saved mean or inverse variance) is one value per row of @p split: x's
+/// own extent on every row axis, 1 on every normalized axis -- the shape the frontend gives
+/// them (`{B,...,1,...,1}` beside `x {B,...,D0,...,Dk}`), packed so that element r is row r's.
+inline bool statsMatchSplit(const data_objects::TensorAttributes& x,
+                            const data_objects::TensorAttributes& stats,
+                            const RowSplit& split)
+{
+    const auto& xDims = *x.dims();
+    const auto& statsDims = *stats.dims();
+    if(statsDims.size() != xDims.size())
+    {
+        return false;
+    }
+    for(flatbuffers::uoffset_t axis = 0; axis < xDims.size(); ++axis)
+    {
+        const int64_t expected = axis < split.start ? xDims.Get(axis) : 1;
+        if(statsDims.Get(axis) != expected)
+        {
+            return false;
+        }
+    }
+    return isPackedRowMajor(stats);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::rocke_layernorm

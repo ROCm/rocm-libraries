@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,9 +61,12 @@ inline bool findStagedRockeLayernormKernel(const std::string& dtype,
                                            int64_t vec,
                                            int64_t fastReduce,
                                            int64_t cheapReduce,
-                                           hipdnn_plugin_sdk::ingestor::KernelDefinition& out)
+                                           hipdnn_plugin_sdk::ingestor::KernelDefinition& out,
+                                           const PackSymbols& engine
+                                           = ROCKE_LAYERNORM_FWD_INFERENCE,
+                                           std::optional<int64_t> statsF32 = std::nullopt)
 {
-    const auto* staged = findLoadedSet(ROCKE_LAYERNORM_FWD_INFERENCE.engineName);
+    const auto* staged = findLoadedSet(engine.engineName);
     if(staged == nullptr)
     {
         return false;
@@ -88,11 +92,16 @@ inline bool findStagedRockeLayernormKernel(const std::string& dtype,
                 = tryGetMetadataField<int64_t>(kernel.metadata, ROCKE_LN_FAST_REDUCE_FIELD);
             const auto* kernelCheapReduce
                 = tryGetMetadataField<int64_t>(kernel.metadata, ROCKE_LN_CHEAP_REDUCE_FIELD);
+            const auto* kernelStatsF32
+                = tryGetMetadataField<int64_t>(kernel.metadata, ROCKE_LN_STATS_F32_FIELD);
+            if(statsF32.has_value() && (kernelStatsF32 == nullptr || *kernelStatsF32 != *statsF32))
+            {
+                continue;
+            }
             if(kernelDtype == nullptr || kernelBlockThreads == nullptr || kernelVec == nullptr
                || kernelFastReduce == nullptr || kernelCheapReduce == nullptr
-               || *kernelDtype != dtype || *kernelBlockThreads != blockThreads
-               || *kernelVec != vec || *kernelFastReduce != fastReduce
-               || *kernelCheapReduce != cheapReduce)
+               || *kernelDtype != dtype || *kernelBlockThreads != blockThreads || *kernelVec != vec
+               || *kernelFastReduce != fastReduce || *kernelCheapReduce != cheapReduce)
             {
                 continue;
             }
@@ -134,9 +143,9 @@ RockeLayernormWorstError rockeLayernormWorstRelativeError(const std::vector<V>& 
     for(size_t i = 0; i < count; ++i)
     {
         const auto got = static_cast<double>(static_cast<float>(actual[i]));
-        const double error = std::isfinite(got)
-                                 ? std::abs(got - expected[i]) / std::max(std::abs(expected[i]), floor)
-                                 : std::numeric_limits<double>::infinity();
+        const double error = std::isfinite(got) ? std::abs(got - expected[i])
+                                                      / std::max(std::abs(expected[i]), floor)
+                                                : std::numeric_limits<double>::infinity();
         if(error > worst.error)
         {
             worst = RockeLayernormWorstError{error, i};

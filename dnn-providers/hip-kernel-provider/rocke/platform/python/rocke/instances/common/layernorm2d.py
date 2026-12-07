@@ -77,6 +77,7 @@ from ...helpers.tensor_view import (
 
 
 DType = Literal["f16", "bf16"]
+StatsDType = Literal["io", "f32"]
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,12 @@ class LayerNorm2DSpec:
     timing floor is dominated by the kernel's barrier count, not its
     arithmetic), so this trims the critical path between the launch's start
     and stop events rather than any FLOP count.
+
+    ``stats_dtype`` (only with ``save_mean_invstd``) is the dtype of the saved
+    ``Mean`` / ``InvStd`` outputs: ``"io"`` (the default) truncates them to the
+    I/O dtype like CK Tile's ``save_mean_var``; ``"f32"`` stores the f32 values
+    the kernel normalizes with, untruncated -- the form hipDNN's training
+    forward declares its statistics in.
     """
 
     n_per_block: int
@@ -126,6 +133,7 @@ class LayerNorm2DSpec:
     dynamic: bool = False
     fast_reduce: bool = False
     cheap_reduce: bool = False
+    stats_dtype: StatsDType = "io"
     name: str = "rocke_layernorm2d_fwd"
 
     @property
@@ -141,11 +149,21 @@ class LayerNorm2DSpec:
             f"v{self.vec}",
             flags={
                 "smv": self.save_mean_invstd,
+                "sf32": self.stats_dtype == "f32",
                 "dyn": self.dynamic,
                 "fr": self.fast_reduce,
                 "cr": self.cheap_reduce,
             },
         )
+
+
+def _store_stat(b: IRBuilder, ptr, row, value_f32, spec: LayerNorm2DSpec) -> None:
+    """Store one saved per-row statistic: f32 as computed when
+    ``spec.stats_dtype == "f32"``, else truncated to the I/O dtype."""
+    if spec.stats_dtype == "f32":
+        b.global_store(ptr, row, value_f32)
+    else:
+        store_scalar_from_f32(b, ptr, row, value_f32, dtype=spec.dtype)
 
 
 def is_valid_spec(spec: LayerNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, str]:
@@ -172,6 +190,11 @@ def is_valid_spec(spec: LayerNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
         target = ArchTarget.from_gfx(arch)
     except KeyError as e:
         return False, str(e)
+
+    if spec.stats_dtype not in ("io", "f32"):
+        return False, f"unknown stats_dtype {spec.stats_dtype!r}; one of ('io', 'f32')"
+    if spec.stats_dtype != "io" and not spec.save_mean_invstd:
+        return False, "stats_dtype only applies with save_mean_invstd"
 
     if spec.dynamic:
         # The dynamic (AOT-generic) body always streams X twice (no
@@ -218,7 +241,6 @@ def is_valid_spec(spec: LayerNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             f"fast_reduce requires block_size {spec.block_size} divisible by "
             f"wave_size {spec.wave_size}"
         )
-
 
     # Three f32 Welford reduction buffers (mean + M2 + count),
     # ``block_size`` words each.
@@ -268,9 +290,12 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
     )
     Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     if spec.save_mean_invstd:
-        Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, writeonly=True)
+        stats_ty = F32 if spec.stats_dtype == "f32" else io_ty
+        Mean = b.param(
+            "Mean", PtrType(stats_ty, "global"), noalias=True, writeonly=True
+        )
         InvStd = b.param(
-            "InvStd", PtrType(io_ty, "global"), noalias=True, writeonly=True
+            "InvStd", PtrType(stats_ty, "global"), noalias=True, writeonly=True
         )
     M = b.param("M", I32)  # noqa: F841 - ABI symmetry with CK Tile
     _ = b.param("N", I32)  # noqa: F841 - validated by caller; equals n_per_block
@@ -369,7 +394,9 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
         # tree instead of a per-step Welford merge -- opt-in, less
         # numerically stable, see LayerNorm2DSpec's docstring.
         reduce_fn = (
-            welford_block_reduce_wave_prologue if spec.fast_reduce else welford_block_reduce
+            welford_block_reduce_wave_prologue
+            if spec.fast_reduce
+            else welford_block_reduce
         )
         kwargs = {"wave_size": spec.wave_size} if spec.fast_reduce else {}
         mean, var = reduce_fn(
@@ -418,8 +445,8 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
 
     if spec.save_mean_invstd:
         with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-            store_scalar_from_f32(b, Mean, row, mean, dtype=spec.dtype)
-            store_scalar_from_f32(b, InvStd, row, inv_std, dtype=spec.dtype)
+            _store_stat(b, Mean, row, mean, spec)
+            _store_stat(b, InvStd, row, inv_std, spec)
 
     # Pass 2: normalise, scale by gamma, shift by beta, write Y. The
     # pass2 helper pulls cached f32 scalars out of the pass1 sweep
@@ -464,7 +491,9 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
     return b.kernel
 
 
-def build_rocke_layernorm_fwd_inference(spec: LayerNorm2DSpec, *, arch: str = "gfx950") -> KernelDef:
+def build_rocke_layernorm_fwd_inference(
+    spec: LayerNorm2DSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     """``(spec, *, arch)`` wrapper around :func:`build_layernorm2d` for
     ``descriptor-packaging/python/hkp_pack/rocke_compile.py``, which requires
     every KDP-referenced builder to take the spec positionally and the arch
@@ -474,6 +503,25 @@ def build_rocke_layernorm_fwd_inference(spec: LayerNorm2DSpec, *, arch: str = "g
     ``dispatch.families.norm._build``'s identical disregard of its own
     ``_arch`` parameter.
     """
+    return build_layernorm2d(spec)
+
+
+def build_rocke_layernorm_fwd_training(
+    spec: LayerNorm2DSpec, *, arch: str = "gfx950"
+) -> KernelDef:
+    """Training twin of :func:`build_rocke_layernorm_fwd_inference`: the same
+    ``(spec, *, arch)`` shape for ``hkp_pack``, but the kernel must be the
+    ``save_mean_invstd=True`` build, whose ``Mean`` / ``InvStd`` outputs
+    (``[M]`` each, in ``spec.stats_dtype``) sit between ``Y`` and ``M`` in the
+    kernarg list. A spec that does not save them would pack a kernel the
+    training engine's argument signature does not describe, so it is refused
+    here rather than at launch.
+    """
+    if not spec.save_mean_invstd:
+        raise ValueError(
+            "build_rocke_layernorm_fwd_training needs save_mean_invstd=True; "
+            "use build_rocke_layernorm_fwd_inference for the stats-free kernel"
+        )
     return build_layernorm2d(spec)
 
 
@@ -510,9 +558,12 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
     )
     Y = b.param("Y", PtrType(io_ty, "global"), noalias=True, writeonly=True, align=16)
     if spec.save_mean_invstd:
-        Mean = b.param("Mean", PtrType(io_ty, "global"), noalias=True, writeonly=True)
+        stats_ty = F32 if spec.stats_dtype == "f32" else io_ty
+        Mean = b.param(
+            "Mean", PtrType(stats_ty, "global"), noalias=True, writeonly=True
+        )
         InvStd = b.param(
-            "InvStd", PtrType(io_ty, "global"), noalias=True, writeonly=True
+            "InvStd", PtrType(stats_ty, "global"), noalias=True, writeonly=True
         )
     _ = b.param("M", I32)  # noqa: F841 - row count; already dynamic via grid size
     cols = b.param("N", I32)
@@ -581,12 +632,22 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
         # directly needs no per-thread count reduction (no lds_count, no
         # is_empty guard) at all, unlike the Welford paths below.
         pair_reduce_fn = (
-            block_lds_reduce_pair_with_wave_prologue if spec.fast_reduce else block_lds_reduce_pair
+            block_lds_reduce_pair_with_wave_prologue
+            if spec.fast_reduce
+            else block_lds_reduce_pair
         )
         pair_kwargs = {"wave_size": spec.wave_size} if spec.fast_reduce else {}
         total_sum, total_sumsq = pair_reduce_fn(
-            b, sum_p, sumsq_p, lds_mean, lds_m2, tid, block_size=BS,
-            combine_a="sum", combine_c="sum", **pair_kwargs,
+            b,
+            sum_p,
+            sumsq_p,
+            lds_mean,
+            lds_m2,
+            tid,
+            block_size=BS,
+            combine_a="sum",
+            combine_c="sum",
+            **pair_kwargs,
         )
         one_f32 = b.const_f32(1.0)
         cols_f32 = b.sitofp_f32(cols)
@@ -614,19 +675,35 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
 
         if spec.fast_reduce:
             mean, var = welford_block_reduce_stable_wave_prologue(
-                b, mean_p, m2_p, count_p, lds_mean, lds_m2, lds_count, tid,
-                block_size=BS, wave_size=spec.wave_size,
+                b,
+                mean_p,
+                m2_p,
+                count_p,
+                lds_mean,
+                lds_m2,
+                lds_count,
+                tid,
+                block_size=BS,
+                wave_size=spec.wave_size,
             )
         else:
             mean, var = welford_block_reduce_stable(
-                b, mean_p, m2_p, count_p, lds_mean, lds_m2, lds_count, tid, block_size=BS
+                b,
+                mean_p,
+                m2_p,
+                count_p,
+                lds_mean,
+                lds_m2,
+                lds_count,
+                tid,
+                block_size=BS,
             )
     inv_std = b.rsqrt(b.fadd(var, eps))
 
     if spec.save_mean_invstd:
         with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
-            store_scalar_from_f32(b, Mean, row, mean, dtype=spec.dtype)
-            store_scalar_from_f32(b, InvStd, row, inv_std, dtype=spec.dtype)
+            _store_stat(b, Mean, row, mean, spec)
+            _store_stat(b, InvStd, row, inv_std, spec)
 
     # --- Pass 2: runtime-trip-count write-back + masked (scf_if) tail ----
     def pass2_body(n_off):
@@ -680,5 +757,6 @@ def layernorm2d_signature(spec: LayerNorm2DSpec):
         .ptr("Y", spec.dtype)
     )
     if spec.save_mean_invstd:
-        sb.ptr("Mean", spec.dtype).ptr("InvStd", spec.dtype)
+        stats_dtype = "f32" if spec.stats_dtype == "f32" else spec.dtype
+        sb.ptr("Mean", stats_dtype).ptr("InvStd", stats_dtype)
     return sb.scalar("M", "i32").scalar("N", "i32").scalar("eps", "f32").build()
