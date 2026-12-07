@@ -61,7 +61,7 @@ test_categories:
       - "extended"
 
   full:
-    description: "Stress / weekly - comprehensive plus Jenkins weekly (stress on Linux + HMM, check numerics on smoke)"
+    description: "Stress / weekly - comprehensive plus Jenkins weekly (HMM; stress and check numerics on smoke, Linux only)"
     # rtest-driver enabled so patterns and exclude are not used; see ctest_full in rtest.xml
     test_patterns:
       - "*known_bug*"
