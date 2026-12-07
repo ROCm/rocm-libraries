@@ -8281,22 +8281,26 @@ class TestSplitBalancedCells:
     def test_the_cell_is_cut_at_the_consumer(self):
         cell = self._cell(rank=5)
         (first, second), = LogicalScheduler._splitBalancedCells([[cell]])
-        # The first cell keeps the opener and both reads; its MFMAs wait on
-        # nothing the cell issues.
+        # The first cell keeps the opener and the balanced read; its MFMAs
+        # wait on nothing the cell issues.
         assert self._kinds(first) == [
-            ("wait_gr", 1), ("wait_lr", 1), ("sync", 1), ("lr", 1), ("lr", 1),
+            ("wait_gr", 1), ("wait_lr", 1), ("sync", 1), ("lr", 1),
             ("wait_lr", 1), ("mfma", 5)]
+        assert first[3].source.balancedCurrentCell
         ownWait, head = first[-2:]
         assert ownWait.before is None and head.before == ownWait.moduleId
         assert ownWait.moduleId not in {em.moduleId for em in cell}
-        # The second is the balanced read's wait and the MFMAs from the
-        # consumer on.
-        assert self._kinds(second) == [("wait_lr", 1), ("mfma", 3)]
-        fence, tail = second
+        # The second is the balanced read's wait, the MFMAs from the
+        # consumer on, and the read that followed the balanced one: it
+        # feeds a later partition, so it retires at that partition's wait.
+        assert self._kinds(second) == [("wait_lr", 1), ("mfma", 3), ("lr", 1)]
+        fence, tail, later = second
         assert fence.before is None and tail.before == fence.moduleId
         assert head.instructions + tail.instructions == cell[-1].instructions
+        assert later.before is None and later.instructions == cell[4].instructions
         # The cell handed in is untouched.
         assert self._kinds(cell)[-1] == ("mfma", 8) and cell[-1].before == 5
+        assert cell[4].before == 3
 
     @pytest.mark.parametrize("rank", [None, 1, 7])
     def test_a_cell_without_two_mfmas_on_each_side_stays_whole(self, rank):
