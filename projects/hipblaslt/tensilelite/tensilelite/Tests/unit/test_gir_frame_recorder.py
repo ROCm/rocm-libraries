@@ -7,8 +7,8 @@ import copy
 import types
 
 import pytest
-from rocisa.code import Module
-from rocisa.container import DSModifiers, sgpr, vgpr
+from rocisa.code import Module, TextBlock
+from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
 from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SAddU32, SBarrier, SMovB32, SNop
 
 from tensilelite.Common.GlobalParameters import globalParameters
@@ -351,3 +351,24 @@ def test_the_check_is_off_unless_asked_for(monkeypatch):
     monkeypatch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
     with pytest.raises(Recorder.GirFrameCheckError):
         recorder.ldsAccess(_ds_read(), Recorder.EPILOGUE_LDS, Recorder.READ, [3])
+
+
+def test_the_token_strip_clears_every_instruction_of_nested_modules():
+    inner = Module("inner")
+    insts = [SNop(0, ""), SNop(1, ""), SNop(2, "")]
+    for inst in insts:
+        inst.setMemToken(MemTokenData([1]))
+    inner.add(insts[1])
+    inner.add(TextBlock("// comment\n"))
+    outer = Module("outer")
+    outer.add(insts[0])
+    outer.add(inner)
+    outer.add(insts[2])
+    assert Recorder.dropTokens(outer) == 3
+    assert [inst.getMemToken() for inst in insts] == [None] * 3
+
+
+def test_a_token_the_strip_cannot_clear_is_refused():
+    holder = types.SimpleNamespace(getMemToken=lambda: MemTokenData([0]))
+    with pytest.raises(Recorder.GirFrameCheckError, match="cannot clear"):
+        Recorder.dropTokens(types.SimpleNamespace(flatitems=lambda: [holder]))

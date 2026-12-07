@@ -191,11 +191,18 @@ def addressStreams(inst, kernel):
 
 def dropTokens(code):
     """Strip every token from `code`: under GIR frame mode Own, the GIR action data names the
-    storage instead."""
+    storage instead. Returns how many instructions it stripped; only an instruction holds a
+    token, and anything else holding one would keep it past the strip."""
+    from rocisa.instruction import Instruction
+    stripped = 0
     for item in code.flatitems():
-        setter = getattr(item, "setMemToken", None)
-        if callable(setter):
-            setter(None)
+        if isinstance(item, Instruction):
+            item.setMemToken(None)
+            stripped += 1
+        elif getattr(item, "getMemToken", None) is not None and item.getMemToken() is not None:
+            raise GirFrameCheckError("a %s holds a memory token the GIR token strip cannot clear"
+                                     % type(item).__name__)
+    return stripped
 
 
 def _instructions(item, kinds):
