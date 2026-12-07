@@ -8,12 +8,13 @@
 
 #include <gtest/gtest.h>
 
+#include "client_process.hpp"
 #include "fast_check.hpp"
 #include "hipBuffer.hpp"
 #include "hipblaslt_test.hpp"
 #include "host_memory.hpp"
+#include "scoped_env.hpp"
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -21,10 +22,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 
 namespace
 {
@@ -45,40 +42,14 @@ namespace
             GTEST_SKIP() << "could not pin " #PTR " on this host"; \
     } while(0)
 
-    // Sets HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT, or unsets it for nullptr, for one scope, and then
-    // restores the value the run started with.
-    class ScopedLimit
+    // Sets HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT, or unsets it for nullptr, for one scope.
+    class ScopedLimit : public test_env::ScopedEnv
     {
     public:
         explicit ScopedLimit(const char* value)
+            : ScopedEnv("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", value)
         {
-            if(const char* old = std::getenv(kName))
-                saved = old;
-            set(value);
         }
-        ~ScopedLimit()
-        {
-            set(saved ? saved->c_str() : nullptr);
-        }
-        ScopedLimit(const ScopedLimit&)            = delete;
-        ScopedLimit& operator=(const ScopedLimit&) = delete;
-
-    private:
-        static constexpr const char* kName = "HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT";
-
-        static void set(const char* value)
-        {
-#ifdef _WIN32
-            _putenv_s(kName, value ? value : "");
-#else
-            if(value)
-                setenv(kName, value, 1);
-            else
-                unsetenv(kName);
-#endif
-        }
-
-        std::optional<std::string> saved;
     };
 
     TEST(HostMemory_pre_checkin, large_buffer_released_after_a_test_that_does_not_reuse_it)
@@ -342,7 +313,7 @@ namespace
         {
             static int count = 0;
             dir              = std::filesystem::temp_directory_path()
-                  / ("hipblaslt_host_memory_" + std::to_string(getpid()) + "_"
+                  / ("hipblaslt_host_memory_" + std::to_string(hipblaslt_clients::processId()) + "_"
                      + std::to_string(count++));
             std::filesystem::create_directories(dir / "cgroup");
             sources.meminfo     = (dir / "meminfo").string();

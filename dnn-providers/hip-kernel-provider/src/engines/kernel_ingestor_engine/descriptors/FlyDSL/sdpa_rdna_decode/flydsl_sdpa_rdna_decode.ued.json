@@ -26,6 +26,7 @@
   },
   "metadata": "8dc88fc8-9501-5c69-b49c-1a45e312639e",
   "knobs": [
+    "head_dim",
     "block_m",
     "block_n",
     "dv_split"
