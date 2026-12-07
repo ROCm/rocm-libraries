@@ -1355,10 +1355,14 @@ class TestPaddedK(unittest.TestCase):
                 self.assertTrue(np.array_equal(full, ref))
 
     def test_library_call_runs_run_k(self):
-        # The library is called with run_k and buffers of run_k; short ones are refused first.
+        # The library is called with run_k and buffers of run_k; short ones are refused first,
+        # C by the bytes of the library's C type (bf16 here), not by its element count.
         calls = []
 
         class FakeCdll:
+            def dispatcher_get_kernel_name(self):
+                return b"mx_gemm_fp6_rcr_comp_tdm_scheduled_tdm_intrawave_64x64x128_cbf16_c1x1"
+
             def dispatcher_run_mx_gemm(self, *args):
                 calls.append(args[5:9])
                 return 0
@@ -1366,7 +1370,7 @@ class TestPaddedK(unittest.TestCase):
         lib = mx.MxGemmDispatcherLib.__new__(mx.MxGemmDispatcherLib)
         lib._lib, lib._dtype, lib._arch = FakeCdll(), "fp6", "gfx1250"
         prob = MxGemmProblem(4, 8, 24, k_multiple=16, run_k=48)
-        c = np.zeros((4, 8), np.float16)
+        c = np.zeros((4, 8), np.uint16)
         a, b = np.zeros((4, 36), np.uint8), np.zeros((8, 36), np.uint8)
         sa, sb = np.zeros((4, 2), np.uint8), np.zeros((8, 2), np.uint8)
         lib.run(a, b, c, sa, sb, prob)
@@ -1375,6 +1379,7 @@ class TestPaddedK(unittest.TestCase):
             ("scale_a", (a, b, c, sa[:, :1], sb)),
             ("A", (a[:, :18], b, c, sa, sb)),
             ("C", (a, b, c[:, :4].copy(), sa, sb)),
+            ("C", (a, b, np.zeros((4, 8), np.uint8), sa, sb)),
         ):
             with self.subTest(short=short), self.assertRaisesRegex(ValueError, short):
                 lib.run(*args, prob)

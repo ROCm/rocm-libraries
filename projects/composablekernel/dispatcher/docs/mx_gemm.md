@@ -243,7 +243,7 @@ the product of the values those kernels use, so they build some neighbours of th
   65536 x 16 x 65536 with `wide_a`): 128 x 16 x 512 and 256 x 16 x 512 tiles on 4 x 1
   waves, a 1 x 2 cluster, no GL2 prefetch, direct reads (10 kernels);
 - `comp_tdm_scheduled_fp6_small_gfx1250.json`, small problems, whose time is close to the
-  launch cost (256 x 2048 x 2048 and below): tiles from 16 x 64 x 256 to 128 x 128 x 512,
+  launch cost (256 x 2048 x 2048 and below): tiles from 16 x 64 x 128 to 128 x 128 x 512,
   clusters 1 x 1 and 4 x 4, GL2 distance 0, 2 and 4, direct reads with the scales in LDS or
   in registers, read-ahead with split B or grouped reads, `edge_m` for M below a tile, and
   `tail_steps` 0 and 3 (4,128 kernels; sample them with `--max-instances`).
@@ -467,7 +467,7 @@ CSV row.
 | `--csv` | `mx_gemm_results.csv` | Results file. |
 | `--pad-k storage\|kernel` | `storage` | The K each kernel runs: the problem's K padded with zeros to whole storage elements, or further to the smallest K the kernel runs (kernels without the problem's K tail then run it too). |
 | `--init grid\|trig\|random` | `grid` | Inputs. `grid`: random values exact in FP4, FP6 and FP8, E8M0 scales between 2^-3 and 2^2 (2^-5 and 2^0 for an FP8 C, which saturates at 448). `random` (FP6 only): example 56's FP6 timing data, random E2M3 codes with the exponent's top bit clear, scales between 2^-3 and 2^3. `trig` (FP4 only): example 56's `-data=trig`, the E2M1 code of sin (A) or cos (B) of each element's linear index, scales between 2^-3 and 2^3. Random codes switch more bits and draw more power, so `grid` times slower than `trig` on the same kernel. |
-| `--verify` | off | Compare each result with the numpy microscaled reference. A mismatch is a failure. |
+| `--verify` | off | Compare each result with the numpy microscaled reference: within `--verify-tol`, and for an FP8 C also every element within one E4M3 step of the reference. A mismatch is a failure. |
 | `--verify-tol` | `2e-2` (`0.125` for an FP8 C) | Tolerance for `max\|out - ref\| / max\|ref\|`; for an FP8 C, one E4M3 step at the largest value. |
 | `--devices` | all visible | A count (`4`) or a list of IDs (`0,2,5`; `5,` selects only GPU 5). |
 | `--workers` | 8 | Parallel kernel builds. |
@@ -565,8 +565,9 @@ configurations with the 32 × 32 × 128 warp tile, and two `comp_tdm_scheduled`
 configurations per input type: 34 configurations total. It tests
 partial tiles and one through five and eight K-loop iterations with two seeds,
 varies scales across rows and K blocks, and repeats eight-wave launches to catch
-buffer-reuse races. It checks K-tail/split-K rejection and weight-preshuffle N
-alignment. On gfx950
+buffer-reuse races. It runs a K tail below one K tile on `comp_tdm` and
+`comp_tdm_v2`, and checks that the other pipelines reject that K tail, that every
+pipeline rejects split-K, and weight-preshuffle N alignment. On gfx950
 it tests all three pipelines with FP4 and FP8 over four block-relative shapes
 and two seeds:
 

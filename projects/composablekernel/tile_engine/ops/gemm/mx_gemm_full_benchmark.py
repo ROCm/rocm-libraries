@@ -142,7 +142,8 @@ def main():
         "--verify",
         action="store_true",
         help="Check each kernel's output against the numpy microscaled "
-        "reference (global max|out-ref|/max|ref|); a mismatch counts as a failure",
+        "reference (global max|out-ref|/max|ref|; for an fp8 C, also every element "
+        "within one e4m3 step); a mismatch counts as a failure",
     )
     parser.add_argument(
         "--verify-tol",

@@ -29,8 +29,9 @@ Data types (verified against ck_tile headers / example/ck_tile/42_mx_gemm):
         bits 6k..6k+5 of its bytes, least significant first); K a multiple of 16
   K   : a whole number of A and B storage elements (k_multiple: any K for fp8, even for
         fp4, a multiple of 16 for fp6), the last e8m0 scale covering the K % 32 values
-        left. TDM V1/V2 run every such K; comp_tdm_scheduled every fp6 K and fp4/fp8 K a
-        multiple of 32; the other pipelines K a multiple of the tile K (and of 128 on
+        left. TDM V1/V2 run every such K; comp_tdm_scheduled the K its shape traits allow
+        (fp6 a multiple of 16, fp4/fp8 a multiple of 32 and at least the tile K, with the
+        instance's K tail); the other pipelines K a multiple of the tile K (and of 128 on
         gfx1250). A kernel that does not run a K returns unsupported (rc -2).
         MxGemmProblem.run_k pads K with zero A and B values (storage_k, or the
         library's run_k: the smallest K the kernel runs); C stays the K product.
@@ -708,11 +709,14 @@ class MxGemmDispatcherLib:
         sa = np.ascontiguousarray(scale_a, dtype=np.uint8)
         sb = np.ascontiguousarray(scale_b, dtype=np.uint8)
         # The library reads every buffer at prob.run_k: [M or N, run_k values] packed A and B (when
-        # the type is known), [M or N, ceil(run_k / 32)] scales and an [M, N] C.
+        # the type is known), [M or N, ceil(run_k / 32)] scales, and writes an [M, N] C of its own
+        # C type (the bytes it copies, whatever C's numpy dtype).
+        c_type = library_c_dtype(self.kernel_name())
+        c_bytes = np.dtype(_C_BUFFER_DTYPES[c_type]).itemsize
         want = {
             "scale_a": (sa.nbytes, prob.M * prob.run_scale_k),
             "scale_b": (sb.nbytes, prob.N * prob.run_scale_k),
-            "C": (C.size, prob.M * prob.N),
+            "C": (C.nbytes, prob.M * prob.N * c_bytes),
         }
         if self._dtype in _BITS_PER_VALUE:
             row = prob.run_k * _BITS_PER_VALUE[self._dtype] // 8

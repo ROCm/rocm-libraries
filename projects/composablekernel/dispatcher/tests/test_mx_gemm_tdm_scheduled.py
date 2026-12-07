@@ -1014,6 +1014,12 @@ def _cfg(**extra):
     }
 
 
+def _name(cfg):
+    """The kernel name of an MxGemmKernelConfig in this process: the codegen's kernel_name, which
+    its --list-name prints for MxGemmKernelConfig.name, without a subprocess per kernel."""
+    return codegen.kernel_name(cfg.to_codegen_config())
+
+
 def _kernel_config(**extra):
     return mx.MxGemmKernelConfig(
         datatype="fp4",
@@ -1209,7 +1215,7 @@ class TestDispatcher(unittest.TestCase):
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp4", c_datatype="bf16")
         self.assertTrue(cfgs)
         self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
-        self.assertTrue(all("_cbf16" in c.name for c in cfgs))
+        self.assertTrue(all("_cbf16" in _name(c) for c in cfgs))
 
     def test_runner_takes_the_library_c_type(self):
         self.assertEqual(mx.library_c_dtype("mx_gemm_fp4_..._16x16x128_c4x4"), "fp16")
@@ -1278,7 +1284,7 @@ class TestDispatcher(unittest.TestCase):
             with self.subTest(key=key):
                 want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
                 self.assertEqual({c.tuning[key] for c in cfgs}, want)
-        names = [c.name for c in cfgs]
+        names = [_name(c) for c in cfgs]
         self.assertEqual(len(set(names)), len(names))
         problems = json.loads(
             (_MX / "configs" / "comp_tdm_scheduled_problems.json").read_text()
@@ -1407,18 +1413,21 @@ class TestFp6(unittest.TestCase):
                 "<false, false, false, false, false, 0>",
             ),
         }
-        cfgs = {
-            name: mx.expand_mx_sweep(
-                _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
-                "gfx1250",
-                "fp6",
-                c_datatype="bf16",
-            )
+        named = {
+            name: [
+                (c, _name(c))
+                for c in mx.expand_mx_sweep(
+                    _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
+                    "gfx1250",
+                    "fp6",
+                    c_datatype="bf16",
+                )
+            ]
             for name in ("comp", "mem", "small")
         }
         for case, (config, suffix, policy, traits) in expect.items():
             with self.subTest(case=case):
-                found = [c for c in cfgs[config] if c.name.endswith("_" + suffix)]
+                found = [c for c, n in named[config] if n.endswith("_" + suffix)]
                 self.assertEqual(len(found), 1, suffix)
                 with tempfile.TemporaryDirectory() as out:
                     header = codegen.generate_kernel(

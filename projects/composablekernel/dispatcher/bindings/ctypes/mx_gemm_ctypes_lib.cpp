@@ -349,7 +349,8 @@ int dispatcher_run_mx_gemm(const void* A,
     constexpr ck_tile::index_t xdl_mn_thread = SelectedKernel::WarpTileM;
     constexpr ck_tile::index_t xdl_k_thread  = 64 / xdl_mn_thread;
 
-    // Validate before reshuffling: packed scale descriptors cannot represent K tails.
+    // Refuse, before the reshuffle, the shapes the bridge's scale layouts and B reshuffle cannot
+    // represent (bridge_refuses).
     if(bridge_refuses<SelectedKernel>(m, n, k))
         return -2;
 
