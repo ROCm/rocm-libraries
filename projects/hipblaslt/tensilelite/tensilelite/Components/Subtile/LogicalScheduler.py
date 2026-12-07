@@ -70,11 +70,13 @@ WEAVE_UNIT_BLOCK = 'block'
 PRELOOP_GR_CLUSTER_SIZE = 6
 
 def _checkout_tile(pool, numRegs, tag):
-    """Check out one VGPR tile as a single contiguous, min(numRegs, 4)-aligned block (b128-aligned when numRegs >= 4)."""
+    """Check out one VGPR tile as a single contiguous block: 4-aligned when it is whole b128s, else even-aligned (or 1 for a single VGPR)."""
     from .Kernel import RegisterTileInfo
-    # min(): full b128 tiles get 4-VGPR alignment; smaller tiles aren't padded
-    # up to 4 (which would waste registers and can break occupancy).
-    align = min(numRegs, DS_B128_VGPRS)
+    # Whole-b128 tiles get 4-VGPR alignment; smaller tiles aren't padded up to 4
+    # (which would waste registers and can break occupancy).  A tile that is not
+    # whole b128s (fp6: 6) only needs the even start every VGPR tuple does;
+    # 4-alignment would pad each to 8.
+    align = DS_B128_VGPRS if numRegs % DS_B128_VGPRS == 0 else min(numRegs, 2)
     base = pool.checkOutAligned(numRegs, align, tag=tag)
     tile = RegisterTileInfo(pool)
     for k in range(numRegs):

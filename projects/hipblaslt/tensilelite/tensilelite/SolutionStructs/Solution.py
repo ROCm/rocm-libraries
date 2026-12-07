@@ -1718,11 +1718,16 @@ class Solution(collections.abc.Mapping):
       # NN and TT mix layouts, so answering for A alone under-sizes the unit on
       # NN, where A is TLU=1 and asks for 1 while the row-major B still needs 2.
       def subIterKFor(tc):
+        dtype = state["ProblemType"][f"DataType{tc}"]
+        # The fp6 geometry (AB_B6) is one MMA tile deep in K, like fp8's.
+        oneTileK = dtype.is8bitFloat() or (dtype.is6bitFloat() and isgfx950)
         if state["ProblemType"][f"MXBlock{tc}"] and not dualPeriodMXFP8:
+          if state["MXScaleFormat"] == "HostPreSwizzle128x4" and oneTileK:
+            return 1  # a 128x4 scale local read covers one K step
           return 2  # a scale local read covers 2 scale MMA tiles in K
         if state["ProblemType"][f"TLU{tc}"]:
           return 1  # one MFMA-K per DU iteration
-        return 1 if state["ProblemType"][f"DataType{tc}"].is8bitFloat() else 2
+        return 1 if oneTileK else 2
       numSubIterK = max(subIterKFor('A'), subIterKFor('B'))
       duUnit = numSubIterK * state["MatrixInstK"] * state["LocalSplitU"]
       if state["DepthU"] == -1:

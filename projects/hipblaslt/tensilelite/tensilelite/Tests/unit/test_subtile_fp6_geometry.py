@@ -94,6 +94,28 @@ def test_128x4_allowed_for_subtile_fp6_on_gfx950(dtypeA, dtypeB, isa, valid):
     assert validateHostPreSwizzle128x4(state, False, False) == valid
 
 
+@pytest.mark.parametrize("numRegs, align", [
+    (6, 2),   # fp6 operand: an even start is all a VGPR tuple needs
+    (4, 4),   # one b128
+    (8, 4),   # fp8 operand: two b128
+    (2, 2),
+    (1, 1),   # scale dword
+])
+def test_operand_tile_alignment(numRegs, align):
+    """4-aligning a 6-VGPR fp6 tile would pad it to 8, which at MT256 costs the
+    occupancy the kernel needs."""
+    from tensilelite.Components.Subtile.LogicalScheduler import _checkout_tile
+    calls = []
+
+    class _Pool:
+        def checkOutAligned(self, size, alignment, tag=""):
+            calls.append((size, alignment))
+            return 100
+
+    _checkout_tile(_Pool(), numRegs, "t")
+    assert calls == [(numRegs, align)]
+
+
 def test_swizzled_scale_group_offset_is_unchanged():
     """Non-128x4 scales keep lrSubtileSize * (groupM * kGroups + groupK)."""
     ti = _scaleTi(128, isScale128x4=False)
