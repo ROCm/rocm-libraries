@@ -1625,9 +1625,72 @@ int testDllDirs()
             "env precedence / dedup mismatch (got %zu dirs)",
             got.size());
     }
+    // 6. Fallback roots (host-loaded HIP SDK) sit strictly between relativeDirs and defaultDirs,
+    //    deduplicate against earlier entries, and ignore empty or relative roots (never leak CWD).
+    {
+        const fs::path hostSdk = root / "host-core-sdk";
+        const fs::path hostBin = hostSdk / "bin";
+        const fs::path hostLlvmBin = hostSdk / "lib" / "llvm" / "bin";
+        const fs::path splitPlugin = root / "split-libs" / "bin" / "hipdnn_plugins" / "engines";
+        fs::create_directories(hostBin);
+        fs::create_directories(hostLlvmBin);
+        fs::create_directories(splitPlugin);
+
+        // Relocated prefix has its own relativeDirs: relativeDirs precede fallbackRoots, which
+        // precede build-time defaultDirs.
+        const auto relocGot = proc::resolveWorkerDllDirectories(
+            relocBin, {}, "../lib/llvm/bin", stageDefaults.c_str(), {hostSdk, fs::path("cwd")});
+        CHECK(eqList(relocGot,
+                     {relocBin, relocLlvmBin, hostBin, hostLlvmBin, comgrStageBin, llvmStageBin}),
+              "fallback precedence mismatch on relocated SDK (got %zu dirs)",
+              relocGot.size());
+
+        // Split-wheel layout: relativeDirs exist only for split-libs/bin (not lib/llvm/bin), so
+        // host-core-sdk resolves before build-time defaultDirs.
+        const auto splitGot = proc::resolveWorkerDllDirectories(splitPlugin,
+                                                                {},
+                                                                "../..|../../../lib/llvm/bin",
+                                                                stageDefaults.c_str(),
+                                                                {hostSdk, hostSdk});
+        CHECK(eqList(splitGot,
+                     {splitPlugin,
+                      root / "split-libs" / "bin",
+                      hostBin,
+                      hostLlvmBin,
+                      comgrStageBin,
+                      llvmStageBin}),
+              "split-wheel fallback order mismatch (got %zu dirs)",
+              splitGot.size());
+    }
+
+    // 7. sdkRootFromHipModulePath accepts <sdk>/bin/amdhip64*.dll only when <sdk>/lib/llvm/bin/LLVM-C.dll
+    //    exists, rejecting System32, app-local build-tree copies without LLVM-C.dll, and relative paths.
+    {
+        const fs::path validSdk = root / "valid-core";
+        const fs::path validBin = validSdk / "bin";
+        const fs::path validLlvmBin = validSdk / "lib" / "llvm" / "bin";
+        const fs::path sys32 = root / "System32";
+        const fs::path appLocal = root / "app-local" / "bin";
+        fs::create_directories(validBin);
+        fs::create_directories(validLlvmBin);
+        fs::create_directories(sys32);
+        fs::create_directories(appLocal);
+        {
+            std::ofstream(validLlvmBin / "LLVM-C.dll") << "stub";
+        }
+        const fs::path gotValid = proc::sdkRootFromHipModulePath(validBin / "amdhip64_7.dll");
+        CHECK(!gotValid.empty() && fs::equivalent(gotValid, validSdk, ec),
+              "sdkRootFromHipModulePath failed to accept valid SDK root");
+        CHECK(proc::sdkRootFromHipModulePath(sys32 / "amdhip64_7.dll").empty(),
+              "sdkRootFromHipModulePath must reject System32");
+        CHECK(proc::sdkRootFromHipModulePath(appLocal / "amdhip64_7.dll").empty(),
+              "sdkRootFromHipModulePath must reject bin without lib/llvm/bin/LLVM-C.dll");
+        CHECK(proc::sdkRootFromHipModulePath(fs::path("bin") / "amdhip64_7.dll").empty(),
+              "sdkRootFromHipModulePath must reject relative paths");
+    }
 
 #if defined(_WIN32)
-    // 6. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
+    // 8. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
     {
         const auto live = proc::workerDllDirectories("../lib/llvm/bin");
         CHECK(!live.empty(), "workerDllDirectories() returned empty on Windows");

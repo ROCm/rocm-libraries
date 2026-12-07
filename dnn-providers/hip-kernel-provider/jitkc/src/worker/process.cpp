@@ -250,11 +250,36 @@ void adjustWorkerEnvironment(std::vector<std::string>& env)
 #endif
 }
 
+std::filesystem::path sdkRootFromHipModulePath(const std::filesystem::path& hipDllPath)
+{
+    if(hipDllPath.empty() || !hipDllPath.is_absolute())
+    {
+        return {};
+    }
+    const std::filesystem::path binDir = hipDllPath.parent_path();
+    if(upper(binDir.filename().string()) != "BIN")
+    {
+        return {};
+    }
+    const std::filesystem::path sdkRoot = binDir.parent_path();
+    if(sdkRoot.empty())
+    {
+        return {};
+    }
+    std::error_code ec;
+    if(!std::filesystem::is_regular_file(sdkRoot / "lib" / "llvm" / "bin" / "LLVM-C.dll", ec) || ec)
+    {
+        return {};
+    }
+    return sdkRoot.lexically_normal();
+}
+
 std::vector<std::filesystem::path>
     resolveWorkerDllDirectories(const std::filesystem::path& selfDir,
                                 const std::vector<std::filesystem::path>& envRoots,
                                 const char* relativeDirs,
-                                const char* defaultDirs)
+                                const char* defaultDirs,
+                                const std::vector<std::filesystem::path>& fallbackRoots)
 {
     std::vector<std::filesystem::path> dirs;
     const auto add = [&](const std::filesystem::path& p) {
@@ -272,6 +297,28 @@ std::vector<std::filesystem::path>
             }
         }
         dirs.push_back(norm);
+    };
+    const auto addSdkRoot = [&](const std::filesystem::path& r, bool allowRelative) {
+        if(r.empty())
+        {
+            return;
+        }
+        std::filesystem::path root = r;
+        if(!root.is_absolute())
+        {
+            if(!allowRelative)
+            {
+                return;
+            }
+            std::error_code ec;
+            root = std::filesystem::absolute(root, ec);
+            if(ec || root.empty())
+            {
+                return;
+            }
+        }
+        add(root / "bin");
+        add(root / "lib" / "llvm" / "bin");
     };
     const auto forEachPipe = [](const char* raw, const auto& fn) {
         if(raw == nullptr)
@@ -299,18 +346,7 @@ std::vector<std::filesystem::path>
     // 2. Explicit SDK roots from the environment (JITKC_ROCM_PATH, ROCM_PATH, HIP_PATH).
     for(const auto& r : envRoots)
     {
-        if(r.empty())
-        {
-            continue;
-        }
-        std::error_code ec;
-        const std::filesystem::path root = r.is_absolute() ? r : std::filesystem::absolute(r, ec);
-        if(ec || root.empty())
-        {
-            continue;
-        }
-        add(root / "bin");
-        add(root / "lib" / "llvm" / "bin");
+        addSdkRoot(r, /*allowRelative=*/true);
     }
     // 3. Executable-relative SDK directories for relocated installs (Windows equivalent of $ORIGIN).
     if(!selfDir.empty() && selfDir.is_absolute())
@@ -323,7 +359,13 @@ std::vector<std::filesystem::path>
             }
         });
     }
-    // 4. Build-time SDK DLL directories (may live in separate stage trees, e.g. TheRock -DROCM_PATH=).
+    // 4. Host-loaded HIP SDK roots for split installs (e.g. Windows Python wheels where the worker
+    //    ships in _rocm_sdk_libraries while comgr and LLVM-C.dll ship in sibling _rocm_sdk_core).
+    for(const auto& r : fallbackRoots)
+    {
+        addSdkRoot(r, /*allowRelative=*/false);
+    }
+    // 5. Build-time SDK DLL directories (may live in separate stage trees, e.g. TheRock -DROCM_PATH=).
     forEachPipe(defaultDirs, [&](const std::string& entry) {
         const std::filesystem::path d = pathFromUtf8(entry);
         if(d.is_absolute())
@@ -1261,6 +1303,48 @@ std::string envUtf8(const wchar_t* name)
 
 HANDLE gChannel = nullptr; // worker side
 
+// If this host process already loaded the ROCm HIP runtime DLL (never calls LoadLibrary), return
+// its SDK root so split-wheel installs can locate comgr and LLVM-C.dll without ROCM_PATH.
+std::filesystem::path hostHipSdkRoot()
+{
+    static constexpr std::array<const wchar_t*, 3> kHipDlls
+        = {L"amdhip64_7.dll", L"amdhip64_6.dll", L"amdhip64.dll"};
+    for(const wchar_t* dll : kHipDlls)
+    {
+        const HMODULE mod = GetModuleHandleW(dll);
+        if(mod == nullptr)
+        {
+            continue;
+        }
+        std::wstring buf(MAX_PATH, L'\0');
+        for(;;)
+        {
+            const DWORD n = GetModuleFileNameW(mod, buf.data(), static_cast<DWORD>(buf.size()));
+            if(n == 0)
+            {
+                buf.clear();
+                break;
+            }
+            if(n < buf.size())
+            {
+                buf.resize(n);
+                break;
+            }
+            buf.resize(buf.size() * 2);
+        }
+        if(!buf.empty())
+        {
+            if(const std::filesystem::path root
+               = sdkRootFromHipModulePath(std::filesystem::path(buf));
+               !root.empty())
+            {
+                return root;
+            }
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 std::vector<std::string> workerEnvironment()
@@ -1274,7 +1358,21 @@ std::vector<std::string> workerEnvironment()
         }
         FreeEnvironmentStringsW(block);
     }
-    return buildWorkerEnvironment(host);
+    std::vector<std::string> env = buildWorkerEnvironment(host);
+    const bool hasHostRoot = std::ranges::any_of(
+        env, [](const std::string& e) { return sameEnvName(envName(e), "JITKC_HOST_ROCM_PATH"); });
+    if(!hasHostRoot)
+    {
+        if(const std::filesystem::path sdk = hostHipSdkRoot(); !sdk.empty())
+        {
+            const std::wstring w = sdk.wstring();
+            setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", toUtf8(w.data(), w.size()).c_str());
+            std::ranges::sort(env, [](const std::string& a, const std::string& b) {
+                return upper(envName(a)) < upper(envName(b));
+            });
+        }
+    }
+    return env;
 }
 
 std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err)
@@ -1580,12 +1678,17 @@ std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs
             envRoots.emplace_back(toWide(r));
         }
     }
+    std::vector<std::filesystem::path> fallbackRoots;
+    if(const std::string r = envUtf8(L"JITKC_HOST_ROCM_PATH"); !r.empty())
+    {
+        fallbackRoots.emplace_back(toWide(r));
+    }
 #ifdef JITKC_DEFAULT_DLL_DIRS
     const char* const defaultDirs = JITKC_DEFAULT_DLL_DIRS;
 #else
     const char* const defaultDirs = "";
 #endif
-    return resolveWorkerDllDirectories(selfDir, envRoots, relativeDirs, defaultDirs);
+    return resolveWorkerDllDirectories(selfDir, envRoots, relativeDirs, defaultDirs, fallbackRoots);
 }
 
 namespace
@@ -1689,6 +1792,7 @@ std::string loadWorkerLibraries(const char* names, const char* relativeDirs)
                 .append(
                     "); put it beside this executable or set JITKC_ROCM_PATH / ROCM_PATH to the "
                     "SDK root");
+            return msg;
         }
     }
     return {};

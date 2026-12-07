@@ -115,16 +115,24 @@ bool writeChannel(const uint8_t* p, size_t n);
 //   1. selfDir (DLLs shipped beside the executable win);
 //   2. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty root in envRoots;
 //   3. each pipe-separated relative path in relativeDirs, resolved against selfDir (relocated installs);
-//   4. each pipe-separated absolute path in defaultDirs (build-time SDK DLL directories).
+//   4. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty absolute root in fallbackRoots (host-loaded
+//      HIP SDK root for split layouts such as Windows Python wheels);
+//   5. each pipe-separated absolute path in defaultDirs (build-time SDK DLL directories).
 // Every returned path is an existing, normalized, absolute directory (never CWD-relative), deduplicated.
 std::vector<std::filesystem::path>
     resolveWorkerDllDirectories(const std::filesystem::path& selfDir,
                                 const std::vector<std::filesystem::path>& envRoots,
                                 const char* relativeDirs,
-                                const char* defaultDirs);
+                                const char* defaultDirs,
+                                const std::vector<std::filesystem::path>& fallbackRoots = {});
+// Derives the ROCm SDK root from an already-loaded Windows HIP runtime DLL path (e.g.
+// <sdk>\bin\amdhip64_7.dll -> <sdk>), accepting it only when the DLL sits in a `bin` directory and
+// <sdk>\lib\llvm\bin\LLVM-C.dll exists (rejecting System32 and app-local build-staged copies).
+std::filesystem::path sdkRootFromHipModulePath(const std::filesystem::path& hipDllPath);
 // Windows: where this executable loads its DLLs from (resolveWorkerDllDirectories with this
 // executable's directory, JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH from the environment, relativeDirs,
-// and the build-time SDK DLL directories). Empty elsewhere.
+// JITKC_HOST_ROCM_PATH forwarded from the host's loaded HIP runtime, and the build-time SDK DLL
+// directories). Empty elsewhere.
 std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs = nullptr);
 // Windows: restricts this process's DLL search to the system directories plus
 // workerDllDirectories(relativeDirs) (SetDefaultDllDirectories: no PATH, no current directory), then
