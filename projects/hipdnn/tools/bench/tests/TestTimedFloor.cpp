@@ -231,5 +231,51 @@ TEST(TestTimedFloor, AFailedOrRestartingLoopIsNotExtended)
     }
 }
 
+TEST(TestTimedFloor, AnImmediateMeasurementThatHoldsTheStallIsFlooredDeviceOnly)
+{
+    int stalledCalls = 0;
+    int unstalledCalls = 0;
+    const auto [outcome, quality] = measureImmediate(100,
+                                                     3,
+                                                     0.05F,
+                                                     TimedFloor{2.0, 10000},
+                                                     SteadyTimer{0.25F, &stalledCalls},
+                                                     SteadyTimer{0.25F, &unstalledCalls});
+    EXPECT_EQ(quality, TimingQuality::DEVICE_ONLY);
+    EXPECT_EQ(stalledCalls, 8);
+    EXPECT_EQ(unstalledCalls, 0);
+    EXPECT_EQ(outcome.timings.size(), 8U);
+    EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 2.0);
+}
+
+TEST(TestTimedFloor, AStallDeclinedDuringTheFloorIsMeasuredAgainUnstalledToTheFloor)
+{
+    int stalledCalls = 0;
+    // The stall holds for the loop and one floor sample, then the device reports unstalled.
+    const auto timeDeviceOnly = [&stalledCalls](ExecutionTiming& timing) -> Error {
+        timing.elapsedMs = 0.25F;
+        timing.quality
+            = ++stalledCalls <= 4 ? TimingQuality::DEVICE_ONLY : TimingQuality::UNSTALLED;
+        return {};
+    };
+    int unstalledCalls = 0;
+    const auto timeUnstalled = [&unstalledCalls](ExecutionTiming& timing) -> Error {
+        ++unstalledCalls;
+        timing.elapsedMs = 0.25F;
+        timing.quality = TimingQuality::UNSTALLED;
+        return {};
+    };
+    const auto [outcome, quality]
+        = measureImmediate(100, 3, 0.05F, TimedFloor{2.0, 10000}, timeDeviceOnly, timeUnstalled);
+    EXPECT_EQ(quality, TimingQuality::UNSTALLED);
+    EXPECT_EQ(stalledCalls, 5);
+    // The unstalled pass is floored too: its 3 loop timings and 5 more reach 2 ms.
+    EXPECT_EQ(unstalledCalls, 8);
+    EXPECT_EQ(outcome.timings.size(), 8U);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 2.0);
+}
+
 } // namespace
 } // namespace hipdnn_bench

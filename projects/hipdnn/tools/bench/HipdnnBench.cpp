@@ -794,29 +794,12 @@ hipdnn_frontend::Error collectImmediate(hipdnnHandle_t handle,
         }
         return {};
     };
-    const auto onIteration = [](int, float, float, bool) {};
-    // The stability loop, then the --min-timed-ms floor with the same timing function, so a
-    // stall that fails during the extra samples discards the pass like one that fails in it.
-    const auto measure = [&](bool stalled, const auto& timeOnce) {
-        auto measured
-            = hipdnn_frontend::autotune::detail::runUntilStable(options.maxIterations,
-                                                                AutotuneConfig{}.windowSize,
-                                                                options.stability,
-                                                                stalled,
-                                                                timeOnce,
-                                                                onIteration);
-        hipdnn_bench::extendToTimedFloor(measured, options.timedFloor, stalled, timeOnce);
-        return measured;
-    };
-    auto quality = hipdnn_frontend::TimingQuality::DEVICE_ONLY;
-    auto outcome = measure(/*stalled=*/true, timeDeviceOnly);
-    if(outcome.restartUnstalled)
-    {
-        // The stall could not hold (a watchdog timeout, or a device without stalling): discard
-        // the pass and measure again unstalled, as the runtime does.
-        quality = hipdnn_frontend::TimingQuality::UNSTALLED;
-        outcome = measure(/*stalled=*/false, timeUnstalled);
-    }
+    const auto [outcome, quality] = hipdnn_bench::measureImmediate(options.maxIterations,
+                                                                   AutotuneConfig{}.windowSize,
+                                                                   options.stability,
+                                                                   options.timedFloor,
+                                                                   timeDeviceOnly,
+                                                                   timeUnstalled);
     output["timing_quality"]
         = quality == hipdnn_frontend::TimingQuality::DEVICE_ONLY ? "device_only" : "unstalled";
     output["iterations"] = outcome.timings.size();

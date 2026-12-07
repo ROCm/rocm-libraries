@@ -91,6 +91,41 @@ void extendToTimedFloor(hipdnn_frontend::autotune::TimedRunOutcome& outcome,
     outcome.discardedNegativeSamples += retryBudget - extraAttemptsRemaining;
 }
 
+/// One immediate measurement and the timing quality its timings have.
+struct ImmediateMeasurement
+{
+    hipdnn_frontend::autotune::TimedRunOutcome outcome;
+    hipdnn_frontend::TimingQuality quality = hipdnn_frontend::TimingQuality::DEVICE_ONLY;
+};
+
+/// Immediate collection's measurement: the stability loop, then @p floor with the same
+/// timing function, stalled with @p timeDeviceOnly. A stall that fails, in the loop or in
+/// the floor's extra samples, discards that pass, and the measurement is taken again
+/// unstalled with @p timeUnstalled, floor included, as the runtime re-measures.
+template <typename DeviceOnlyFn, typename UnstalledFn>
+ImmediateMeasurement measureImmediate(int maxIterations,
+                                      int windowSize,
+                                      float stability,
+                                      const TimedFloor& floor,
+                                      DeviceOnlyFn&& timeDeviceOnly,
+                                      UnstalledFn&& timeUnstalled)
+{
+    const auto measure = [&](bool stalled, auto& timeOnce) {
+        auto measured = hipdnn_frontend::autotune::detail::runUntilStable(
+            maxIterations, windowSize, stability, stalled, timeOnce, [](int, float, float, bool) {
+            });
+        extendToTimedFloor(measured, floor, stalled, timeOnce);
+        return measured;
+    };
+    ImmediateMeasurement result{measure(/*stalled=*/true, timeDeviceOnly)};
+    if(result.outcome.restartUnstalled)
+    {
+        result.quality = hipdnn_frontend::TimingQuality::UNSTALLED;
+        result.outcome = measure(/*stalled=*/false, timeUnstalled);
+    }
+    return result;
+}
+
 /// The floor an immediate collection line was measured under. Written only for a nonzero
 /// floor, so a collection without one reads as it did before the floor existed.
 inline void writeTimedFloorSettings(nlohmann::json& output, const TimedFloor& floor)

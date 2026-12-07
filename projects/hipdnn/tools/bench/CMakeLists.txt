@@ -46,6 +46,10 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             "min_timed_sweep|--graph,g.fb,--sweep,--min-timed-ms,5|1|apply to --collect-immediate only"
             "max_timed_iterations_sweep|--graph,g.fb,--max-timed-iterations,50|1|apply to --collect-immediate only"
             "min_timed_cap_below_loop|--graph,g.fb,--collect-immediate,--min-timed-ms,5,--max-timed-iterations,50|1|must be at least --max-iterations"
+            # A cap equal to --max-iterations (default 100) is accepted: parsing goes on to the
+            # missing engine.
+            "min_timed_cap_equal_loop|--graph,g.fb,--collect-immediate,--min-timed-ms,5,--max-timed-iterations,100|1|--engine-name (or --engine-id) are required"
+            "min_timed_predict|--graph,g.fb,--predict-engine,--min-timed-ms,5|1|apply to --collect-immediate only"
             "engine_id_unsigned|--engine-id,18446744073709551615,--help|0|Usage:"
             # A workspace limit is a query constraint, which engine-level queries do not take.
             "workspace_limit_collect|--graph,g.fb,--collect-immediate,--workspace-limit,64|1|--workspace-limit"
