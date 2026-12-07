@@ -70,7 +70,13 @@ from ._dense_bias_common import (
 )
 from ._dense_numeric_gpu import filled, upload, values
 
-pytestmark = pytest.mark.gpu
+# Each distinct kernel compiles once per process (the runner's cache), so the tests
+# that pass the same kernel-selecting parameters share a CI shard and the kernel
+# compiles once per run (rocke.tests.ctest_shard, rocke_shard_group).
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.rocke_shard_group("d", "dtype", "mask", "lse", "tile", "block_m"),
+]
 
 _ARCH = "gfx950"
 _MASK_TYPES = {"none": 0, "top_left": 1, "bottom_right": 2, "window": 3}
