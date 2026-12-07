@@ -91,7 +91,7 @@ void declare_runtime_kernargs(Builder* b,
                               V& stride_k_p);
 
 // Arch-neutral output and KV-segment helpers mirroring kernels/common/*.py and
-// _emit_o_store (identical across gfx942 and gfx950).
+// emit_o_store (identical across gfx942 and gfx950).
 void emit_o_store(Builder* b,
                   V o,
                   V q_row_byte,
