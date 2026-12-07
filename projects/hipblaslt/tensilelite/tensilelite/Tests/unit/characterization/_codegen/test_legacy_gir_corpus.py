@@ -28,9 +28,13 @@ def test_every_entry_emits_its_families_with_a_token_dump(manifest):
     assert corpus.checkManifest(digest) == []
 
 
-def test_the_manifest_holds_tdm3_with_and_without_the_tile_loop():
+def test_the_manifest_holds_every_family_with_and_without_a_tile_loop():
     pairs = {pair for entry in corpus.MANIFEST for pair in entry.expect}
-    assert {(Families.TDM3, Families.NOT_PERSISTENT), (Families.TDM3, Families.STREAM_K)} <= pairs
+    assert set(Families.ROLLOUT_ORDER) <= {family for family, _ in pairs}
+    assert {Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STREAM_K} \
+        <= {persistence for _, persistence in pairs}
+    for family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3, Families.TDM2_EPS):
+        assert {(family, Families.NOT_PERSISTENT), (family, Families.STREAM_K)} <= pairs, family
 
 
 def test_inventory_counts_what_the_dumps_hold(manifest):
