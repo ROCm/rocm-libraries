@@ -145,18 +145,10 @@ class AttentionDenseSpec:
     chiplet_num_xcds: int = field(default=8, kw_only=True)
 
     @classmethod
-    def persist_decode_registry(cls) -> dict:
-        """``persist_decode`` name -> decode object for the decodes the concrete
-        kernel type can emit, in search order; every lookup the spec and the body
-        make goes through it. The shared spec has every shared
-        :data:`PERSIST_DECODES`; each arch's spec lists its own."""
-        return PERSIST_DECODES
-
-    @classmethod
     def supported_persist_decodes(cls) -> frozenset[str]:
-        """``persist_decode`` values the spec accepts: ``auto`` plus its
-        :meth:`persist_decode_registry`. Derived; an arch overrides the registry."""
-        return frozenset({"auto", *cls.persist_decode_registry()})
+        """``persist_decode`` values the concrete kernel type can emit. The shared
+        spec accepts every known decode; each arch's spec lists its own."""
+        return frozenset({"auto", *PERSIST_DECODES})
 
     @classmethod
     def supported_nonpersist_decodes(cls) -> frozenset[str]:
@@ -269,7 +261,7 @@ class AttentionDenseSpec:
                     f"num_persistent must be positive, got {self.num_persistent}"
                 )
             if self.persist_decode != "auto":
-                why = self.persist_decode_registry()[self.persist_decode].check(self)
+                why = PERSIST_DECODES[self.persist_decode].check(self)
                 if why:
                     raise ValueError(why)
         elif self.nonpersist_decode != "auto":
@@ -497,9 +489,7 @@ class AttentionDenseSpec:
         grid (``attention_dense_cache_key``)."""
         if not (self.persistent and self.runtime_shape):
             return ()
-        return self.persist_decode_registry()[
-            self.resolved_persist_decode
-        ].fastdiv_divisors
+        return PERSIST_DECODES[self.resolved_persist_decode].fastdiv_divisors
 
     @property
     def runtime_kernarg_fields(self) -> tuple[str, ...]:
@@ -540,7 +530,7 @@ class AttentionDenseSpec:
         return ()
 
     def _persist_decode_name_part(self) -> str:
-        return self.persist_decode_registry()[self.resolved_persist_decode].tag
+        return PERSIST_DECODES[self.resolved_persist_decode].tag
 
     def kernel_name(self) -> str:
         parts = [

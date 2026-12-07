@@ -1102,10 +1102,10 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 _gfx942_request(sliding_window=512),
             )
         )
-        # qk_lookahead needs KDB, VPF, the diagonal split, lds_row_pad 0 and
-        # block_m 256 together, more than the one prerequisite a production
-        # point pairs, so like the KDB + VPF combination it is reachable only
-        # through an explicit knob pin or the full space (and its own candidate).
+        # qk_lookahead needs KDB, VPF, the diagonal split, lds_row_pad 0,
+        # block_m 256 and the xcd_local decode together, more than the one
+        # prerequisite a production point pairs; the full sweep and an
+        # explicit knob pin reach it.
         missing = _dense_swept_fields("gfx942") - changed - {"qk_lookahead"}
         self.assertFalse(missing, sorted(missing))
 

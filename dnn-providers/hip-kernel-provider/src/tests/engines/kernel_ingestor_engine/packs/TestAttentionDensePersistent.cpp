@@ -189,7 +189,7 @@ TEST(TestAttentionDensePersistent, FastDivPairDividesExactlyBelowTheDividendBoun
 /// divisor order, and lse_ptr follows them.
 TEST(TestAttentionDensePersistent, FastDivNamesFollowTheSignatureThePythonDeclares)
 {
-    ASSERT_EQ(std::size(SIGNATURE_GOLDENS), 14U);
+    ASSERT_EQ(std::size(SIGNATURE_GOLDENS), 16U);
     for(const auto& golden : SIGNATURE_GOLDENS)
     {
         std::string names = "q_ptr k_ptr v_ptr o_ptr scale batch seqlen_q seqlen_kv "

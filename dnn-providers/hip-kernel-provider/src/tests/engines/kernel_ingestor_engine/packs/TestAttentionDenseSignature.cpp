@@ -81,6 +81,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>>& persistentD
         {"hkv_major", {"batch", "gqa", "nqb"}},
         {"bt_hkv_minor", {"batch", "num_query_heads"}},
         {"hq_minor_swz", {"nqb", "num_query_heads", "gqa"}},
+        {"xcd_local", {"nqb", "num_query_heads", "gqa"}},
     };
     return s_decodes;
 }
@@ -401,7 +402,8 @@ TEST(TestGfx942AttentionDenseSignature, RefusesAnotherDecodesPairs)
     {
         for(const auto& [other, otherDivisors] : persistentDecodes())
         {
-            if(other != decode)
+            // hq_minor_swz and xcd_local pass the same pairs, so each accepts the other's.
+            if(otherDivisors != divisors)
             {
                 expectRefused(GFX942_ATTENTION_DENSE,
                               persistentAbi(other),

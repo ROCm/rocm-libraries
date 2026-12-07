@@ -208,13 +208,12 @@ from rocke.helpers.schedule import (
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
     PERSIST_DECODES,
-    Decoded,
     DecodeShape,
     PersistBtHkvMinor,
-    PersistDecode,
     PersistHkvMajor,
     PersistHqMinorSwz,
     PersistQbMajor,
+    PersistXcdLocal,
     fastdiv_kernargs,
     make_fastdiv,
 )
@@ -294,120 +293,6 @@ _PV_LOOP_ORDERS = ("d_major", "k_major")
 _O_STORE_WIDTHS = (1, 2, 4)
 # sched_barrier mask: 11 instruction-class bits (__builtin_amdgcn_sched_barrier).
 _SCHED_BARRIER_MASK_MAX = 0x7FF
-
-
-# gfx942-only persistent decode. It is not in the shared PERSIST_DECODES; the
-# gfx942 spec adds it to its own registry
-# (``Gfx942AttentionDenseSpec.persist_decode_registry``), so the shared spec,
-# gfx950 and the C++ spec port do not accept it.
-class PersistXcdLocal(PersistDecode):
-    """gfx942-only persistent decode (``persist_decode="xcd_local"``): XCD-local
-    load balance. With X = ``chiplet_num_xcds``, C = NP / X CTAs per XCD and
-    H = Hq / X Q heads per XCD, XCD ``wi % X`` owns Q heads ``H*(wi % X) .. +H-1``
-    (and so their kv heads) and walks its own stream ``wi // X``
-    (``cta_id // X + round * C``, since ``wi = cta_id + round * NP``);
-    ``wi < W`` iff ``stream < B * NQB * H``. Per batch, the stream ranks the XCD's
-    ``NQB * H`` items longest query block first, rotating the H heads, and deals
-    the ranks to its C CTAs as a snake (odd rounds reversed, a short/long slot
-    permutation, a partial final round), so per-CTA causal cost stays balanced.
-    The rank is a bijection on ``[0, NQB * H)`` for any C, so every layout that
-    passes :meth:`check` is exact; NP and X only move the balance."""
-
-    name = "xcd_local"
-    tag = "xcdlb"
-    fastdiv_divisors = ("nqb",)
-
-    def check(self, spec):
-        X = spec.chiplet_num_xcds
-        if spec.num_query_heads % X != 0 or spec.num_persistent % X != 0:
-            return (
-                f"{self.name} needs num_query_heads and num_persistent divisible "
-                f"by chiplet_num_xcds {X}, got num_query_heads "
-                f"{spec.num_query_heads}, num_persistent {spec.num_persistent}"
-            )
-        return None
-
-    def emit_decode(self, shape, wi):
-        b, spec = shape.b, shape.spec
-        c = b.const_i32
-        hq_heads = shape.static("num_query_heads")
-        hkv_heads = shape.static("num_kv_heads")
-        if hq_heads is None or hkv_heads is None:
-            raise ValueError(
-                f"{self.name} needs baked num_query_heads and num_kv_heads"
-            )
-        X = spec.chiplet_num_xcds
-        C = spec.num_persistent // X  # CTAs per XCD
-        H = hq_heads // X  # Q heads per XCD
-        G = hq_heads // hkv_heads  # Q heads per kv head
-
-        def udiv(n, d):  # n // d for a baked d > 0 (a shift for a power of two)
-            if d == 1:
-                return n
-            if d & (d - 1) == 0:
-                return b.lshr(n, c(d.bit_length() - 1))
-            return b.div(n, c(d))
-
-        owner = b.mod(wi, c(X))  # XCD: H Q heads
-        stream = b.div(wi, c(X))
-        nqb = shape.val("nqb")
-        per_bt = b.mul(nqb, c(H))  # this XCD's work per batch
-        base_jobs = b.div(per_bt, c(C))
-        n_long = b.mod(per_bt, c(C))
-        n_short = b.sub(c(C), n_long)
-        # floor(stream / (NQB*H)) == floor((stream // H) / NQB), via the nqb fastdiv.
-        bt = shape.div(udiv(stream, H), "nqb")
-        local = b.sub(stream, b.mul(bt, per_bt))
-        rnd = b.div(local, c(C))
-        slot = b.mod(local, c(C))
-        # Capacity-aware C-worker snake: short/long slot permutation and a
-        # partial final round.
-        base_pos = b.select(
-            b.cmp_lt(slot, n_long), b.add(n_short, slot), b.sub(slot, n_long)
-        )
-        even = b.cmp_eq(b.mod(rnd, c(2)), c(0))
-        full_rank = b.add(
-            b.mul(rnd, c(C)), b.select(even, base_pos, b.sub(c(C - 1), base_pos))
-        )
-        part_rank = b.add(
-            b.mul(base_jobs, c(C)),
-            b.select(even, slot, b.sub(b.sub(n_long, c(1)), slot)),
-        )
-        rank = b.select(b.cmp_lt(rnd, base_jobs), full_rank, part_rank)
-        # Longest query block first, rotating the XCD's H local Q heads.
-        qb = b.sub(b.sub(nqb, c(1)), udiv(rank, H))
-        lhq = b.mod(rank, c(H))
-        hq = b.add(b.mul(owner, c(H)), lhq)
-        # kv head = hq // G. The spec bakes the head counts on this decode
-        # (bakes_heads), so the split is a Python branch: when G divides H the
-        # XCD's kv heads are owner*(H/G) + lhq//G; otherwise the caller derives
-        # hq // gqa.
-        if H % G != 0:
-            return Decoded(qb, hq, bt)
-        if G == H:
-            hkv = owner
-        elif G == 1:
-            hkv = hq
-        else:
-            hkv = b.add(b.mul(owner, c(H // G)), udiv(lhq, G))
-        return Decoded(qb, hq, bt, hkv)
-
-
-# The decodes the gfx942 persistent body emits. It takes the shape at runtime, so
-# only decodes with a runtime-operand form (no gqa_pair*, whose NP equals the baked
-# work count), plus gfx942's own xcd_local.
-_GFX942_PERSIST_DECODES = {
-    **{
-        n: PERSIST_DECODES[n]
-        for n in (
-            PersistQbMajor.name,
-            PersistHkvMajor.name,
-            PersistBtHkvMinor.name,
-            PersistHqMinorSwz.name,
-        )
-    },
-    PersistXcdLocal.name: PersistXcdLocal(),
-}
 
 
 @dataclass(frozen=True)
@@ -655,8 +540,19 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     qk_lookahead: bool = field(default=False, kw_only=True)
 
     @classmethod
-    def persist_decode_registry(cls) -> dict:
-        return _GFX942_PERSIST_DECODES
+    def supported_persist_decodes(cls) -> frozenset[str]:
+        # The persistent body takes the shape at runtime, so only decodes with a
+        # runtime-operand form (no gqa_pair*, whose NP equals the baked work count).
+        return frozenset(
+            {
+                "auto",
+                PersistQbMajor.name,
+                PersistHkvMajor.name,
+                PersistBtHkvMinor.name,
+                PersistHqMinorSwz.name,
+                PersistXcdLocal.name,
+            }
+        )
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -764,36 +660,16 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         which drops ``sq``/``sk`` (via :meth:`_shape_name_parts`), ``hq``/``kv`` (via
         :meth:`_head_name_parts`) and ``b{batch}`` for exactly this tuple. A field
         declared here but still baked anywhere would be a cache collision serving one
-        shape's binary to another.
-
-        The ``xcd_local`` decode bakes both head counts (:attr:`bakes_heads`), so
-        they leave the tuple there."""
+        shape's binary to another."""
         if not self.runtime_shape:
             return ()
-        if self.bakes_heads:
-            return ("batch", "seqlen_q", "seqlen_kv")
         return ("batch", "seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads")
-
-    @property
-    def bakes_heads(self) -> bool:
-        """Whether the runtime-shape body bakes ``num_query_heads`` and
-        ``num_kv_heads``: on the ``xcd_local`` decode, whose per-XCD head layout
-        (Hq / chiplet_num_xcds Q heads per XCD) and kv-head split are emitted as
-        constants. Baking them puts ``hq``/``kv`` in the kernel name and cache key,
-        so a binary cannot be launched for other head counts."""
-        return (
-            self.runtime_shape
-            and self.persistent
-            and self.resolved_persist_decode == PersistXcdLocal.name
-        )
 
     def _shape_name_parts(self) -> tuple[str, ...]:
         return () if self.runtime_shape else super()._shape_name_parts()
 
     def _head_name_parts(self) -> tuple[str, ...]:
-        if self.runtime_shape and not self.bakes_heads:
-            return ()
-        return super()._head_name_parts()
+        return () if self.runtime_shape else super()._head_name_parts()
 
     def kernel_name(self) -> str:
         """The gfx942 kernel symbol: the shared name plus everything THIS body bakes.
@@ -1792,22 +1668,15 @@ def _build_attention_dense_single_buffer(
             "seqlen_q": seqlen_q_p,
             "seqlen_kv": seqlen_kv_p,
         }
-        if spec.bakes_heads:
-            # xcd_local: the head counts are constants and stay out of
-            # shape_values, so the decode sees them baked.
-            hq_p, hkv_p, gqa_p = b.const_i32(Hq), b.const_i32(Hkv), b.const_i32(gqa)
-            stride_q_p = b.const_i32(Hq * D)
-            stride_k_p = b.const_i32(Hkv * D)
-        else:
-            hq_p, hkv_p = rt["num_query_heads"], rt["num_kv_heads"]
-            # Uniform (SGPR) values, computed once: the token strides feed per-lane
-            # address math inside the KV loop, the GQA ratio one divide per CTA.
-            gqa_p = b.div(hq_p, hkv_p)
-            stride_q_p = b.mul(hq_p, b.const_i32(D))
-            stride_k_p = b.mul(hkv_p, b.const_i32(D))
-            shape_values.update(
-                {"num_query_heads": hq_p, "num_kv_heads": hkv_p, "gqa": gqa_p}
-            )
+        hq_p, hkv_p = rt["num_query_heads"], rt["num_kv_heads"]
+        # Uniform (SGPR) values, computed once: the token strides feed per-lane
+        # address math inside the KV loop, the GQA ratio one divide per CTA.
+        gqa_p = b.div(hq_p, hkv_p)
+        stride_q_p = b.mul(hq_p, b.const_i32(D))
+        stride_k_p = b.mul(hkv_p, b.const_i32(D))
+        shape_values.update(
+            {"num_query_heads": hq_p, "num_kv_heads": hkv_p, "gqa": gqa_p}
+        )
     else:
         batch_p = seqlen_q_p = seqlen_kv_p = None
         hq_p = hkv_p = gqa_p = stride_q_p = stride_k_p = None
@@ -3913,8 +3782,9 @@ def _build_attention_dense_single_buffer(
             # barrier suffices because there is no pending lgkm to sink here.
             b.s_waitcnt(vmcnt=0)
             b.s_barrier_bare()
-            decode = spec.persist_decode_registry()[spec.resolved_persist_decode]
-            d = decode.emit_decode(work_shape, wi)
+            d = PERSIST_DECODES[spec.resolved_persist_decode].emit_decode(
+                work_shape, wi
+            )
             # The kv head from the decode where it is a digit, else hq // gqa
             # through the gqa fastdiv pair: no runtime division in the loop.
             hkv_v = d.hkv if d.hkv is not None else work_shape.div(d.hq, "gqa")

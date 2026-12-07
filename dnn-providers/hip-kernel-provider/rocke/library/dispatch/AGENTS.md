@@ -203,10 +203,7 @@ pad, conflict-free V store (`use_cfvst`) and its swizzle, K LDS buffering
 (`lds_num_buffers`), V register prefetch (`v_reg_prefetch`), the persistent
 and non-persistent block orders, exp2, `iglp` / `iglp_mode`, the PV fence
 mask, `pv_priority`, `pv_loop_order`, the bf16 O store width,
-`causal_diag_split`, and `qk_lookahead`. The `persist_decode` axis takes its
-values from the gfx942 spec's own registry
-(`Gfx942AttentionDenseSpec.persist_decode_registry()`), which adds the
-gfx942-only `xcd_local` decode to the shared ones. LDS-saving and
+`causal_diag_split`, and `qk_lookahead`. LDS-saving and
 prerequisite axes lead as enablers so
 an otherwise invalid configuration can become valid before later knobs
 are considered. Only `lazy_rescale` is untunable on gfx942, because the
@@ -247,13 +244,16 @@ defaults are unchanged. Like the triple combination above, it is more than the
 one prerequisite a production point pairs, so it is reached through an
 explicit seven-knob pin on `gfx942_dense` (`qk_lookahead`, `block_m=256`,
 `lds_num_buffers=2`, `v_reg_prefetch`, `causal_diag_split`, `lds_row_pad=0`,
-`persist_decode="xcd_local"`) or through the full tuning space.
+`persist_decode="xcd_local"`). The full tuning space, which crosses every
+axis, reaches it.
 `use_exp2_fast` and `pv_loop_order` stay free under it.
 
-`xcd_local` is a gfx942-only persistent decode: XCD-local load balance with
+`xcd_local` is a persistent decode that only gfx942 accepts: XCD-local load balance with
 Hq / `chiplet_num_xcds` Q heads and `num_persistent` / `chiplet_num_xcds` CTAs per
-XCD (both must divide exactly). It is not in the shared
-`PERSIST_DECODES`, so the shared spec and gfx950 never accept it. Its IR (with
+XCD (both must divide exactly). Like the shared decodes it reads both head counts
+as kernel params, through the `nqb`, `num_query_heads` and `gqa` fast-division
+pairs. It is in the shared `PERSIST_DECODES` and the C++ spec port's decode
+table; gfx950's `supported_persist_decodes` leaves it out. Its IR (with
 and without `qk_lookahead`) is in the gfx942 golden and the C++/Python
 byte-identity check (`tests/test_attention_ir_cpp_parity.py`). The restriction is one-way: `qk_lookahead` requires `xcd_local`, and
 `xcd_local` is legal without `qk_lookahead`.

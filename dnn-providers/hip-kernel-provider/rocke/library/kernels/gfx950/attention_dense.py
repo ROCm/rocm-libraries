@@ -325,18 +325,18 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         return self.pv_loop_order
 
     @classmethod
-    def persist_decode_registry(cls) -> dict:
-        return {
-            n: PERSIST_DECODES[n]
-            for n in (
+    def supported_persist_decodes(cls) -> frozenset[str]:
+        return frozenset(
+            {
+                "auto",
                 PersistQbMajor.name,
                 PersistHkvMajor.name,
                 PersistBtHkvMinor.name,
                 PersistHqMinorSwz.name,
                 PersistGqaPair.name,
                 PersistGqaPair2Phase.name,
-            )
-        }
+            }
+        )
 
     def __post_init__(self) -> None:
         super().__post_init__()

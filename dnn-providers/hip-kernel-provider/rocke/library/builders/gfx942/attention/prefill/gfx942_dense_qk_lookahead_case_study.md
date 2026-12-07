@@ -7,10 +7,9 @@ kernel for bf16 D128 causal attention on the persistent grid:
   double-buffers V^T as well as K, pipelines the tile loop one tile deep,
   interleaves MFMA with VALU work, swizzles K in LDS instead of padding it, and
   stages Q and O through LDS. Sections 1a–1h describe each part.
-- `persist_decode="xcd_local"`, a gfx942-only persistent decode that is causal workload and L2/XCD layout aware.
+- `persist_decode="xcd_local"`, a persistent decode (accepted only on gfx942) that is causal workload and L2/XCD layout aware.
 
-Both are off by default. No shipped default, candidate or existing golden
-changes. `qk_lookahead` builds on K LDS double buffering and V register prefetch
+Both are off by default. No shipped default or candidate changes. `qk_lookahead` builds on K LDS double buffering and V register prefetch
 from the [CFVST / KDB / VPF case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md),
 and needs both on. It runs only on `xcd_local`; `xcd_local` is legal on its own.
 
@@ -184,13 +183,14 @@ fill the 64 KiB LDS.
 
 ### 1b. Software pipelining one tile deep
 
-- Pipeline step `j` enters with `S(j)` already computed. It issues `QK(j+1)`
+- Pipeline step `j` enters with the scores `s(j)` (tile `j`'s Q·Kᵀ block) already
+  computed. It issues `QK(j+1)`
   while it runs tile `j`'s softmax head: row max, the rescale factor `alpha`, the
   O rescale, and the first P packs.
-- `PV(j)` then carries the remaining P packs, the scale of `S(j+1)` and the
+- `PV(j)` then carries the remaining P packs, the scale of `s(j+1)` and the
   `K(j+2)` DMA.
-- The prologue computes `S(0)`. The epilogue runs the last tile's softmax and PV
-  from the carried `S`.
+- The prologue computes `s(0)`. The epilogue runs the last tile's softmax and PV
+  from the carried `s`.
 
 ### 1c. Fenced MFMA/VALU interleave
 
@@ -270,15 +270,21 @@ A persistent decode decides which work item (one query block of one Q head in
 one batch) each persistent CTA runs in each round. `xcd_local` takes its layout
 from the spec: X = `chiplet_num_xcds` XCDs, `num_persistent` / X CTAs per XCD and
 Hq / X Q heads per XCD, so it needs Hq and `num_persistent` divisible by X. The
-measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. It bakes
-both head counts: the kernel name carries them, and only batch and the sequence
-lengths are kernel params.
+measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. Like the
+shared decodes, it reads batch, the sequence lengths and both head counts as
+kernel params, and divides by NQB (query blocks per head, S / `block_m` rounded
+up), Hq / X and the GQA ratio through the `nqb`, `num_query_heads` and `gqa`
+fast-division pairs.
 
 **KV heads to XCDs.** The decode relies on the hardware placing CTAs on XCDs
 round-robin. It gives every CTA only work items of its own XCD. Each XCD owns
 Hq / X Q heads in every batch (4 in the measured layout): at Hkv 8 those 4 heads
-share one kv head, and at Hkv 16 they read two. Every Q head that reads a given kv head runs on the same XCD, and
-no other XCD reads that kv head.
+share one kv head, and at Hkv 16 they read two. An XCD owns a contiguous block of
+Hq / X Q heads, and the GQA ratio Hq / Hkv consecutive Q heads read one kv head.
+When the GQA ratio divides Hq / X, as in both measured layouts (ratio 4 or 2, 4
+heads per XCD), every Q head that reads a given kv head runs on the same XCD, and
+no other XCD reads that kv head. With a larger GQA ratio, a kv head's Q heads
+span GQA ratio / (Hq / X) XCDs.
 
 **Batching.** Each XCD works through the batches in order. It hands out every
 work item of one batch before any item of the next batch. A new batch can start
@@ -316,7 +322,8 @@ QKLA_KNOBS = {
 tuned = tuning_spec_with_knobs(request, "gfx942_dense", QKLA_KNOBS)
 ```
 
-The full tuning space reaches the same point. Adding the defaulted
+The production sweep, which moves one knob at a time, does not reach this point;
+the full sweep, which crosses every axis, does. Adding the defaulted
 `qk_lookahead` field rekeys every `gfx942_dense` `tuning_id`; see
 `library/dispatch/AGENTS.md`.
 
@@ -359,7 +366,10 @@ way as both rocKE arms (round to nearest, ties to even). AITER RTNA is AITER's
 default selection, what a caller gets without setting `how_v3_bf16_cvt`; its
 output rounding differs from the rocKE arms'.
 
-### Speedup of `qk_lookahead`
+### Speedup of the `qk_lookahead` configuration
+
+In this section, `qk_lookahead` names the seven-knob configuration under
+[How to reach it](#how-to-reach-it), not the `qk_lookahead` knob alone.
 
 Each cell is the median over three runs of the per-run ratio
 `median(baseline time) / median(candidate time)`, with the min–max of the three
@@ -390,6 +400,8 @@ At these measured configurations only:
 - It is faster than AITER RTNE, the equal-rounding comparison, on all 12 shapes.
 - It is faster than AITER RTNA on all 12 shapes; the smallest margin is at B=16,
   S=8192, Hkv=8 (1.010×, +1.0%).
+- The margin over AITER RTNA is largest at S=1024 (+37.3% and +41.0%) and smallest
+  at the three B=16 shapes (+1.0% to +4.2%).
 
 ### Correctness
 
@@ -401,35 +413,40 @@ of the five timed blocks: 864 of 864 checks passed over the three runs.
 The GPU tests in `tests/test_attention_dense_gfx942_numeric.py` also check
 `qk_lookahead` against FP32 SDPA at `1e-2`: cross lengths (Sq ≠ Skv), multiple
 grid-stride rounds, non-default softmax scales (`4e-2`), the free knobs
-(`use_exp2_fast=False`, `pv_loop_order="k_major"`) and runtime-shape binary reuse.
+(`use_exp2_fast=False`, `pv_loop_order="k_major"`), head layouts beyond Hq 32
+(Hq 8, 16 and 64 with Hkv 1 to 8, including GQA ratios above Hq / X and an odd
+NQB) and one binary reused across B, S, Hq and Hkv. `xcd_local` with the default
+body is checked the same way: one persistent binary serves six head layouts
+(Hq 8 to 64, MHA to MQA, work counts below NP to above 2 × NP) in fp16 and in
+bf16 with a 1024-key sliding window.
 
 ## Architecture and configuration gating
 
-Both optimizations are implemented in `library/kernels/gfx942/attention_dense.py`
-on `Gfx942AttentionDenseSpec`; `xcd_local` is `PersistXcdLocal` in the same
-file.
+QK lookahead is implemented in `library/kernels/gfx942/attention_dense.py` on
+`Gfx942AttentionDenseSpec`. `xcd_local` is `PersistXcdLocal` in the shared decode
+table (`library/kernels/common/attention_dense_decode.py`).
 
 Architecture eligibility is enforced by the existing `arch != "gfx942"` checks in
 `supports_attention_dense(spec, arch=...)` and `build_attention_dense(spec, arch=...)`.
 The support predicate returns `(False, reason)` for other architectures, and the
-builder raises `NotImplementedError`. `xcd_local` is registered only in
-`Gfx942AttentionDenseSpec.persist_decode_registry()`, so the shared spec and other
-architectures do not accept it.
+builder raises `NotImplementedError`. Of the arch specs, only
+`Gfx942AttentionDenseSpec.supported_persist_decodes()` lists `xcd_local`, so
+gfx950 rejects it.
 
 **C++ engine scope.** The `attention_dense` family has no C++ kernel builder,
 gfx942 spec or dispatch selector on any architecture. This is the recorded
 exemption in `platform/dsl_docs/development/known_gaps.md` §8, which also names
-what closes it. Neither optimization adds a C++ counterpart:
+what closes it. Neither optimization adds a C++ kernel body:
 
 - The C++ lowerer is family-agnostic. `tests/test_attention_ir_cpp_parity.py`
   lowers every `_kdb`, `_vpf`, `_xcdlocal` and `_qkla` gfx942 golden case through
   both engines with `ROCKE_CPP_STRICT=1` and requires identical IR.
 - The C++ spec port (`platform/cpp/instances/common/attention_dense_spec.cpp`)
-  mirrors only the architecture-neutral spec and its shared decode table. It
-  rejects `persist_decode="xcd_local"` with "persist_decode 'xcd_local' is not
-  implemented by the C++ port", its documented answer for an architecture's own
-  decode. Like the earlier gfx942 knobs (`lds_num_buffers`, `v_reg_prefetch`,
-  `use_cfvst`, `causal_diag_split`), `qk_lookahead` is not a field of that port.
+  mirrors the architecture-neutral spec and its shared decode table, which has
+  `xcd_local` with its name tag and check; `attention_dense_spec_vectors.json`
+  pins both engines to the same answers. Like the earlier gfx942 knobs
+  (`lds_num_buffers`, `v_reg_prefetch`, `use_cfvst`, `causal_diag_split`),
+  `qk_lookahead` is not a field of that port.
 
 The optimization-specific eligibility conditions:
 
@@ -456,8 +473,14 @@ checked against the gfx942 capacity using `attention_lds_capacity_bytes(arch)` a
 emission.
 
 In dispatch, `qk_lookahead` is the last axis of the `gfx942_dense` tuning space
-(`library/dispatch/attention/axes.py`), and `xcd_local` is one of its
-`persist_decode` values. There is no candidate for either. The default
+(`library/dispatch/attention/axes.py`), and `xcd_local` is on the
+`persist_decode` axis. The hipDNN kernel ingestor launches `xcd_local` like the
+other runtime decodes (`AttentionDensePersistent.hpp`). Its full catalog
+enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels),
+and the native score's persistent-decode ranks grow from five to six; the shipped
+selection is unchanged. No catalog kernel sets `qk_lookahead`: the production
+sweep the catalog is drawn from does not reach it. There is no candidate for
+either. The default
 configuration keeps `qk_lookahead=False` and `persist_decode="auto"`, so both
 remain opt-in and do not change the default kernel.
 
@@ -488,10 +511,18 @@ Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
 sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
 The recorded hashes are of an earlier text of the kernel and spec sources. In
-that text the `xcd_local` kernel read the head counts as kernel params; the
-current kernel bakes them, so its name carries `hq32_kv8` or `hq32_kv16` and its
-ABI drops both head-count params. The kernel identity table below gives the
-measured kernel's name.
+that text the `xcd_local` layout was fixed at 8 XCDs, 304 CTAs and Hq 32, and the
+kv head came from a select on Hkv. The current text derives the layout from the
+spec and divides by NQB, Hq / X and the GQA ratio through fast-division kernel
+params;
+the kernel name is unchanged. A same-run comparison of the two texts (gfx942,
+`qk_lookahead` at Hq 32, Hkv 8: B 1 at S 1024, 2048, 4096 and 16384, and B 16 at
+S 8192; 30 interleaved rounds of 50 launches, median per kernel) measured the
+current kernel from -0.5% to +0.1% against the measured one. Both kernels were
+checked against an FP32 PyTorch SDPA causal GQA reference from the same bf16
+inputs and had the same maximum absolute error at every shape (8.06e-3 to
+1.02e-2). The current text also passes the gfx942 dense numeric suite
+(`library/tests/test_attention_dense_gfx942_numeric.py`, 353 passed on gfx942).
 
 ### Benchmark environment and provenance
 

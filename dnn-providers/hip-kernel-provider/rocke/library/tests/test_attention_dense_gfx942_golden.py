@@ -20,7 +20,7 @@ K-double-buffer (``lds_num_buffers=2``) and V-register-prefetch
 (``v_reg_prefetch=True``) knobs are pinned individually and together on supported
 persistent grids (including LSE); no shipped default reaches the new pipeline paths.
 The opt-in ``qk_lookahead`` body is pinned on the gfx942-only ``xcd_local`` decode (the
-only one it runs on) at both kv head counts that decode serves, and ``xcd_local`` is
+only one it runs on) at Hkv 8 and 16, and ``xcd_local`` is
 also pinned on the default body.
 
 Both D64 K-LDS layouts are pinned so drift on either is caught:

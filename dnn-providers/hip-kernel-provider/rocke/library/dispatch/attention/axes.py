@@ -307,7 +307,7 @@ _GFX942_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _num_persistent_axis(_GFX942_NUM_PERSISTENT_POLICIES),
     _decode_axis(
         "persist_decode",
-        Gfx942AttentionDenseSpec.persist_decode_registry(),
+        PERSIST_DECODES,
         Gfx942AttentionDenseSpec.supported_persist_decodes(),
     ),
     _flag("interleave"),
