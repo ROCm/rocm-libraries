@@ -71,6 +71,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     DGRAD_WAVES,
     DIRECT_CAPABILITIES,
     DIRECT_COMPILE_DTYPES,
+    direct_capabilities,
     DIRECT_DIRECTIONS,
     DIRECT_DTYPE,
     DIRECT_DTYPES,
@@ -173,16 +174,16 @@ def enumerate_direct_jobs(
     jobs: int = 1,
     log=None,
     log_every_s: float = 5.0,
-    layout: Optional[str] = None,
+    layout: str = "NHWC",
 ) -> List[BuildJob]:
     """Every direct kernel worth caching for ``arch``, pre-validated.
 
     ``directions`` takes the benchmark's names, ``fwd``, ``dgrad`` and
     ``wgrad``. The MFMA dgrad entries pull in their weight-transform helpers.
-    ``layout`` is ``None`` (no filtering -- today's whole table, unchanged) or
-    ``"NCHW"`` / ``"NHWC"`` to enumerate only the variants
-    :func:`kernels.conv.direct_variants.variant_layout` names that way (e.g.
-    the native-NCHW families alongside the default NHWC ones).
+    ``layout`` picks the capability table
+    (:func:`kernels.conv.direct_aot_jobs.direct_capabilities`): ``"NHWC"``, the
+    default, is :data:`DIRECT_CAPABILITIES`; ``"NCHW"`` is the separate
+    native-NCHW table, which no NHWC reader walks.
 
     The grid is walked one (variant, capability) cell at a time; with
     ``jobs > 1`` the cells run in a process pool. Cells are merged in order,
@@ -197,15 +198,13 @@ def enumerate_direct_jobs(
             )
     if dtype not in DIRECT_DTYPES:
         raise ValueError(f"direct conv builds {DIRECT_DTYPES}, not {dtype!r}")
-    if layout is not None and layout not in ("NCHW", "NHWC"):
-        raise ValueError(f"layout must be None, 'NCHW' or 'NHWC' (got {layout!r})")
+    table = direct_capabilities(layout)
     wave_size = target.wave_size
     jobs = max(1, int(jobs))
     payloads = [
         (arch, wave_size, variant, direction, caps, dtype)
-        for variant, (direction, caps_list) in DIRECT_CAPABILITIES.items()
+        for variant, (direction, caps_list) in table.items()
         if direction in directions
-        and (layout is None or variant_layout(variant) == layout)
         for caps in caps_list
     ]
 
@@ -802,6 +801,10 @@ def direct_plans(
     ):
         # A binary only serves the operand dtype it was built for.
         if identity.dtype_a != getattr(problem, "dtype", DIRECT_DTYPE):
+            continue
+        # The plans below are NHWC launches; a native-NCHW binary (only cached
+        # by an explicit layout="NCHW" sweep) has no NHWC launch geometry.
+        if variant_layout(identity.algorithm) != "NHWC":
             continue
         # The non-grouped family only exists for one group; offering it to a
         # grouped problem would bury the grouped kernels' reasons in noise.

@@ -41,6 +41,8 @@ __all__ = [
     "DIRECT_NCHW_FWD",
     "DIRECT_NCHW_DGRAD",
     "DIRECT_NCHW_WGRAD",
+    "DIRECT_LAYOUTS",
+    "DIRECT_NCHW_VARIANTS",
     "DIRECT_GROUPED_HALO",
     "DIRECT_HALO_VARIANTS",
     "DIRECT_MFMA_DGRAD",
@@ -62,6 +64,7 @@ __all__ = [
     "make_direct_spec",
     "select_direct_kernel_builder",
     "validate_direct_spec",
+    "check_direct_layout",
     "variant_layout",
 ]
 
@@ -153,6 +156,11 @@ DIRECT_NCHW_DGRAD = "direct_nchw_dgrad"
 # transpose); stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet
 # dispatch-wired.
 DIRECT_NCHW_WGRAD = "direct_nchw_wgrad"
+# Every variant whose binary reads and writes NCHW activations; every other
+# variant is NHWC (variant_layout).
+DIRECT_NCHW_VARIANTS = (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD)
+# The activation layouts a direct conv variant can have.
+DIRECT_LAYOUTS = ("NHWC", "NCHW")
 # Grouped forward through the non-grouped kernel's LDS-halo pipeline (runtime
 # groups/channels, small cpg merged into one MFMA problem).
 DIRECT_GROUPED_HALO = "direct_grouped_halo"
@@ -268,14 +276,20 @@ def direct_spec_takes_target_wave(variant: str, knobs: dict) -> bool:
     return variant == "direct_depthwise_dgrad_win" and bool(knobs.get("mfma"))
 
 
+def check_direct_layout(layout) -> str:
+    """``layout`` if it is one of :data:`DIRECT_LAYOUTS`, else ``ValueError``.
+
+    The shared guard of every ``layout=`` argument of the AOT sweep, so a typo
+    (``"nchw"``, say) fails loudly instead of selecting nothing."""
+    if not isinstance(layout, str) or layout not in DIRECT_LAYOUTS:
+        raise ValueError(f"layout must be one of {DIRECT_LAYOUTS}, not {layout!r}")
+    return layout
+
+
 def variant_layout(variant: str) -> str:
-    """Activation layout ``variant``'s binary reads/writes: ``"NCHW"`` for the
-    native-NCHW families (prefix ``"direct_nchw_"``, e.g. :data:`DIRECT_NCHW_FWD`,
-    :data:`DIRECT_NCHW_DGRAD` and :data:`DIRECT_NCHW_WGRAD`), ``"NHWC"`` for
-    every other (today's whole) table. The
-    foundation of the AOT sweep's
-    ``layout`` filter (:func:`kernels.conv.direct_aot_jobs.direct_jobs`)."""
-    return "NCHW" if variant.startswith("direct_nchw_") else "NHWC"
+    """Activation layout ``variant``'s binary reads and writes: ``"NCHW"`` for
+    :data:`DIRECT_NCHW_VARIANTS`, ``"NHWC"`` for every other variant."""
+    return "NCHW" if variant in DIRECT_NCHW_VARIANTS else "NHWC"
 
 
 def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):

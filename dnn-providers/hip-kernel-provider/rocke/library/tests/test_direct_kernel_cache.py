@@ -2431,3 +2431,102 @@ def test_per_axis_pad_variants_drive_both_gates():
         assert one_padding == (variant not in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
         checked += 1
     assert checked > len(dv.PER_AXIS_PAD_VARIANTS)
+
+
+# ---------------------------------------------------------------------------
+# The native-NCHW table: its own capability table, walked only on request.
+# ---------------------------------------------------------------------------
+
+
+def test_native_nchw_rows_stay_out_of_the_nhwc_table():
+    from kernels.conv.direct_aot_jobs import (
+        DIRECT_CAPABILITIES,
+        DIRECT_NCHW_CAPABILITIES,
+        direct_capabilities,
+    )
+    from kernels.conv.direct_variants import (
+        DIRECT_NCHW_VARIANTS,
+        DIRECT_NCHW_WGRAD,
+        variant_layout,
+    )
+
+    assert not set(DIRECT_CAPABILITIES) & set(DIRECT_NCHW_VARIANTS)
+    assert set(DIRECT_NCHW_CAPABILITIES) <= set(DIRECT_NCHW_VARIANTS)
+    # The wgrad binary bakes N/H/W/C/K, which no capability key carries.
+    assert DIRECT_NCHW_WGRAD not in DIRECT_NCHW_CAPABILITIES
+    assert direct_capabilities() is DIRECT_CAPABILITIES
+    assert direct_capabilities("NHWC") is DIRECT_CAPABILITIES
+    assert direct_capabilities("NCHW") is DIRECT_NCHW_CAPABILITIES
+    assert {variant_layout(v) for v in DIRECT_CAPABILITIES} == {"NHWC"}
+    assert {variant_layout(v) for v in DIRECT_NCHW_VARIANTS} == {"NCHW"}
+
+
+@pytest.mark.parametrize("bad", ["nchw", "NHCW", "", None, 1])
+def test_a_bad_layout_is_refused_not_counted_as_nothing(bad):
+    from kernels.conv.direct_aot_jobs import count_direct_jobs, direct_capabilities
+    from kernels.conv.direct_variants import check_direct_layout
+
+    with pytest.raises(ValueError, match="layout"):
+        check_direct_layout(bad)
+    with pytest.raises(ValueError, match="layout"):
+        direct_capabilities(bad)
+    with pytest.raises(ValueError, match="layout"):
+        count_direct_jobs(("fwd", "dgrad", "wgrad"), _ARCH, layout=bad)
+    with pytest.raises(ValueError, match="layout"):
+        dks.enumerate_direct_jobs(
+            arch=_ARCH,
+            target=ArchTarget.from_gfx(_ARCH),
+            directions=("fwd",),
+            layout=bad,
+        )
+
+
+def test_the_default_layout_is_the_nhwc_table():
+    from kernels.conv.direct_aot_jobs import count_direct_jobs
+
+    dirs = ("fwd", "dgrad", "wgrad")
+    assert count_direct_jobs(dirs, _ARCH) == count_direct_jobs(
+        dirs, _ARCH, layout="NHWC"
+    )
+    assert count_direct_jobs(dirs, _ARCH, layout="NCHW") > 0
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_every_native_nchw_row_is_built_on_gfx950(dtype):
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+
+    jobs = dks.enumerate_direct_jobs(
+        arch=_ARCH,
+        target=ArchTarget.from_gfx(_ARCH),
+        directions=("fwd", "dgrad", "wgrad"),
+        dtype=dtype,
+        layout="NCHW",
+    )
+    built = {
+        (j.identity.algorithm, j.identity.filter_h, j.identity.stride_h)
+        for j in jobs
+    }
+    assert {j.identity.algorithm for j in jobs} == set(DIRECT_NCHW_CAPABILITIES)
+    for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
+        for c in caps_list:
+            assert (variant, c.KH, c.stride) in built, (variant, c)
+
+
+def test_the_nhwc_planner_skips_native_nchw_binaries(monkeypatch):
+    """A native-NCHW binary in the cache (an explicit layout="NCHW" sweep put
+    it there) has no NHWC launch geometry: direct_plans must not offer it."""
+    from types import SimpleNamespace
+
+    from kernels.conv.direct_variants import DIRECT_NCHW_FWD
+
+    identity = SimpleNamespace(algorithm=DIRECT_NCHW_FWD, dtype_a="fp16")
+    cache = SimpleNamespace(compatible=lambda *a, **k: [(identity, "x.hsaco", {})])
+
+    def no_plan(*a, **k):
+        raise AssertionError("a native-NCHW identity reached plan_for")
+
+    monkeypatch.setattr(dks, "plan_for", no_plan)
+    problem = DirectConvProblem(
+        N=1, H=16, W=16, groups=1, cpg=64, kpg=64, KH=3, KW=3, PAD=1, stride=1
+    )
+    assert dks.direct_plans(cache, problem, "fwd", _ARCH) == ([], [])
