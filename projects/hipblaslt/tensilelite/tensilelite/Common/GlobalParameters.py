@@ -498,6 +498,11 @@ globalParameters["StinkyTofuRegisterAllocationDump"] = False
 # moving token writes behind the GIR frame recorder. Changes no code.
 globalParameters["StinkyTofuMemTokenDumpDir"] = ""
 
+# GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
+# and is off for the rest. "off" or "observe" forces that mode on every kernel; Observe imports,
+# dumps and checks the contract without letting it change the code.
+globalParameters["StinkyTofuGirFrameMode"] = ""
+
 globalParameters["DisableSTWaitCnt"] = True
 
 # Internal plumbing for the --cpu-only CLI switch (see run.py addCommonArguments).

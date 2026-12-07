@@ -71,6 +71,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
+from .Components.GirFrame import Mode as GirFrameMode
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
@@ -8480,6 +8481,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                 or dcpThickGateFromTokenPasses(kernel)
                                 or bool(kernel.get("UseLoopModel", False))
                                 or not globalParameters.get("DisableSTWaitCnt", True))
+      girFrameMode = GirFrameMode.girFrameMode(kernel)
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
                                # rocisa native tree -> logical IR -> ToStinkyAsmPass.
@@ -8498,14 +8500,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                "PrintAfterPass": str(globalParameters.get("StinkyTofuPrintAfterPass") or ""),
                                "DebugPass": str(globalParameters.get("StinkyTofuDebugPass") or ""),
                                "PassOrderSnapshotJson": str(globalParameters.get("StinkyTofuPassOrderSnapshotJson") or ""),
-                               # The legacy ST tensor arm stays disabled under ULM so exactly one
-                               # implementation owns tagged tensorcnt.
+                               # The legacy ST tensor arm stays disabled while GIR owns the kernel
+                               # so exactly one implementation owns tagged tensorcnt.
                                "EnableWaitCntInsertion": enableWaitCntInsertion,
-                               "DisableTensorcntInsertion": bool(kernel.get("UseLoopModel", False)),
+                               "DisableTensorcntInsertion": girFrameMode == GirFrameMode.OWN,
                                # Fences, memory tokens and numeric waits are all StinkyTofu's under
-                               # ULM, derived after scheduling from the frame contract GIR exports.
-                               "EnableGirFramePipeline": bool(kernel.get("UseLoopModel", False)),
-                               "EnableGirFrameWaitCntInsertion": bool(kernel.get("UseLoopModel", False)),
+                               # Own, derived after scheduling from the frame contract GIR exports.
+                               "GirFrameMode": girFrameMode,
+                               "EnableGirFrameWaitCntInsertion": girFrameMode == GirFrameMode.OWN,
                                "RegisterAllocation": self.stinkyTofuRegisterAllocationMode(kernel),
                                # The rest of StinkyTofuRegisterAllocation, in its shortest
                                # spelling; the mode above is the one that holds.
@@ -8625,7 +8627,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)
-      if stinky_module_options["EnableGirFramePipeline"]:
+      # Only GIR authors a contract, so a kernel without the loop model has none to attach.
+      if stinky_module_options["GirFrameMode"] != GirFrameMode.OFF and kernel.get("UseLoopModel"):
         attachFrameContract(self, stModule, kernel)
       t1a_end = time.perf_counter()
       print2(f"StinkyTofu (1a) toStinkyTofuModule: {t1a_end - t1a_start:.4f}s")

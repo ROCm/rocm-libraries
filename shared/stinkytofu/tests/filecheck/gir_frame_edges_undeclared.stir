@@ -1,0 +1,29 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFrameEdgeCheckPass 2>&1
+# XFAIL
+#
+# The contract declares the edge into the loop but not the loop's back edge, so the trip around
+# the loop is a branch GIR has no edge for. Unchecked, its frame would stay unchanged across the
+# back edge and every slot on it would be wrong; the check aborts and names the transition.
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+gen 0  ring=2 entry=0
+incoming dst=1 src=0 gen=0 value=0
+incoming dst=1 src=1 gen=0 value=1 relative=1
+edge src=0 dst=1 back=0
+}
+
+# CHECK: GirFrameEdgeCheck: function gir_frame_edges_undeclared has physical anchor transitions the contract does not declare: 1->1 (back edge)
+
+st.func @gir_frame_edges_undeclared() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  v[0:1] = "st.ds_load_b64"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 1, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 2, anchor = 1, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+}

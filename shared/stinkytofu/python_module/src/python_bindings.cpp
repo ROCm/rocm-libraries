@@ -102,7 +102,7 @@ NB_MODULE(_stinkytofu, m) {
         .def(
             "setGirFrameContract",
             [](StinkyAsmModule& self, const GirFrameContract& contract) {
-                self.setGirFrameContract(std::make_shared<const GirFrameContract>(contract));
+                self.setGirFrameContract(declareGirFrameContract(contract));
             },
             nb::arg("contract"), "Hand over the GIR frame contract as a struct")
         .def("numFunctions", &StinkyAsmModule::numFunctions,
@@ -222,7 +222,14 @@ NB_MODULE(_stinkytofu, m) {
                 c.requires_.push_back(GirFrameRequiresSpec{dst, src, gen, values});
                 c.loaded = true;
             },
-            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"));
+            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"))
+        .def(
+            "addEdge",
+            [](GirFrameContract& c, uint64_t src, uint64_t dst, bool back) {
+                c.cfgEdges.push_back(GirFrameEdgeSpec{src, dst, back});
+                c.loaded = true;
+            },
+            nb::arg("src"), nb::arg("dst"), nb::arg("back"));
 
     // ------------------------------------------------------------------------
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
