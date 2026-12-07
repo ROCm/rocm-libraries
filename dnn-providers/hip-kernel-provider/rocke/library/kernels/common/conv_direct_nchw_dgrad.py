@@ -50,7 +50,7 @@ per ``ck``-deep chunk of the reduction channels ``k``:
   picks how: each staging thread loads ``G`` channels' runs and writes
   ``G``-channel vectors per position (``G=8``: an 8x8 register transpose and
   ``ds_write_b128``; ``G=1``: the per-element ``ds_write_b16`` scatter the
-  forward prototype's ``pos_c`` layout uses).
+  non-grouped NCHW forward's ``pos_c`` layout used).
 * **W staging**: weights repacked once at plan time to ``[C][KH][KW][K]``
   (``k`` contiguous). Each MFMA fragment is one contiguous vector load into
   the forward kernel's fragment-slot LDS layout.
@@ -85,19 +85,14 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     emit_direct_params,
 )
-
-_DTYPES = ("fp16", "bf16")
-_OOB_BASE = 0x7F000000
-_I32_MAX = (1 << 31) - 1
-_ALIGN = 8  # elements in 16 bytes of a 16-bit dtype
-
-# Atom name -> (tile, K, frag) -- same table as the forward prototype.
-_ATOMS = {
-    "32x32x16": (32, 16, 8),
-    "32x32x8": (32, 8, 4),
-    "16x16x32": (16, 32, 8),
-    "16x16x16": (16, 16, 4),
-}
+from kernels.common.conv_direct_nchw_common import (
+    ALIGN as _ALIGN,
+    OOB_BASE as _OOB_BASE,
+    NchwMfmaTiling,
+    check_nchw_problem,
+    is_valid_nchw_mfma_spec,
+    max_operand_bytes,
+)
 
 
 def phase_taps(n_taps: int, pad: int, stride: int) -> List[List[Tuple[int, int]]]:
@@ -124,8 +119,8 @@ def repack_weights_cyxk(W_kcyx):
 
 
 @dataclass(frozen=True)
-class DirectNchwDgradSpec:
-    """One native-NCHW dgrad prototype configuration.
+class DirectNchwDgradSpec(NchwMfmaTiling):
+    """One native-NCHW dgrad kernel configuration.
 
     ``problem`` is the *forward* problem (``H``/``W`` are ``dX``'s extents,
     ``Ho``/``Wo`` are ``dY``'s; ``cpg`` = C, ``kpg`` = K). Tile sizes are in
@@ -155,10 +150,6 @@ class DirectNchwDgradSpec:
     # ---- derived ----------------------------------------------------------
 
     @property
-    def S(self) -> int:
-        return self.problem.stride
-
-    @property
     def taps_h(self):
         return phase_taps(self.problem.KH, self.problem.PAD, self.S)
 
@@ -181,44 +172,8 @@ class DirectNchwDgradSpec:
         return self._span(self.taps_w)
 
     @property
-    def atom_tile(self) -> int:
-        return _ATOMS[self.atom][0]
-
-    @property
-    def atom_k(self) -> int:
-        return _ATOMS[self.atom][1]
-
-    @property
-    def frag(self) -> int:
-        return _ATOMS[self.atom][2]
-
-    @property
-    def acc_per_lane(self) -> int:
-        return self.atom_tile * self.atom_tile // self.wave_size
-
-    @property
-    def n_col_blocks(self) -> int:
-        return self.tile_j // self.atom_tile
-
-    @property
     def m_tiles_total(self) -> int:
         return self.tile_c // self.atom_tile
-
-    @property
-    def m_tiles_per_wave(self) -> int:
-        return self.m_tiles_total // self.waves_m
-
-    @property
-    def rows_per_wave(self) -> int:
-        return self.tile_i // self.waves_n
-
-    @property
-    def k_atoms(self) -> int:
-        return self.ck // self.atom_k
-
-    @property
-    def threads_per_block(self) -> int:
-        return self.waves_m * self.waves_n * self.wave_size
 
     @property
     def lds_h(self) -> int:
@@ -237,17 +192,6 @@ class DirectNchwDgradSpec:
     @property
     def halo_r(self) -> int:
         return max(0, self.d_w[1])
-
-    @staticmethod
-    def _halo_vec(h: int) -> int:
-        v = 2  # at least one dword
-        while v < h:
-            v *= 2
-        return v
-
-    @property
-    def c_stride(self) -> int:
-        return self.ck + self.lds_pad
 
     @property
     def lds_x_elems(self) -> int:
@@ -310,31 +254,8 @@ class DirectNchwDgradSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
-            raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
-        if p.groups != 1:
-            raise ValueError("groups==1 only")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
-        if p.stride not in (1, 2):
-            raise ValueError(f"stride {p.stride} not supported (1 or 2)")
-        if self.atom not in _ATOMS:
-            raise ValueError(f"unknown atom {self.atom!r}")
-        t = self.atom_tile
-        if self.tile_j % t or self.tile_j % _ALIGN:
-            raise ValueError(f"tile_j must be a multiple of {t} and {_ALIGN}")
-        if self.tile_c % t:
-            raise ValueError(f"tile_c must be a multiple of {t}")
-        if self.m_tiles_total % self.waves_m:
-            raise ValueError("tile_c / atom not divisible by waves_m")
-        if self.tile_i % self.waves_n:
-            raise ValueError("tile_i not divisible by waves_n")
-        if self.ck % self.atom_k or self.ck % _ALIGN:
-            raise ValueError(f"ck must be a multiple of {self.atom_k} and {_ALIGN}")
-        if self.stage_group not in (1, 2, 4, 8) or self.ck % self.stage_group:
-            raise ValueError("stage_group must be 1/2/4/8 and divide ck")
-        if self.lds_pad < 0 or self.lds_pad % _ALIGN:
-            raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
+        check_nchw_problem(p)
+        self.check_tiling("tile_c", self.tile_c)
         if p.kpg % self.ck:
             raise ValueError(f"K {p.kpg} not divisible by ck {self.ck}")
         if p.Wo % _ALIGN:
@@ -350,46 +271,18 @@ class DirectNchwDgradSpec:
         if self.acc_vgprs > 256:
             raise ValueError(f"accumulators need {self.acc_vgprs} registers per lane")
         eb = 2
-        big = max(
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-            eb * p.total_c * p.total_k * p.KH * p.KW,
-            eb * p.N * p.total_c * p.H * p.W,
-        )
-        if big + eb * self.ck * p.Ho * p.Wo > _OOB_BASE:
+        if max_operand_bytes(p, eb) + eb * self.ck * p.Ho * p.Wo > _OOB_BASE:
             raise ValueError("tensors must fit below the masked-access offset")
 
 
 def is_valid_direct_nchw_dgrad_spec(spec: DirectNchwDgradSpec, arch: str = "gfx950"):
-    from rocke.core.arch import ArchTarget
-
-    try:
-        target = ArchTarget.from_gfx(arch)
-        spec.validate()
-        p = spec.problem
-        t, k = spec.atom_tile, spec.atom_k
-        ab = "bf16" if p.dtype == "bf16" else "f16"
-        if not target.mma.has_shape(
-            a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=t, n=t, k=k
-        ):
-            return False, f"missing mfma {spec.atom} {ab} on {arch}"
-        if spec.wave_size != target.wave_size:
-            return False, "wave size mismatch"
-        if spec.threads_per_block > target.max_threads_per_block:
-            return False, "too many threads for arch"
-        if not target.fits_lds(spec.lds_bytes):
-            return (
-                False,
-                f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B",
-            )
-    except (ValueError, KeyError) as e:
-        return False, str(e)
-    return True, "ok"
+    return is_valid_nchw_mfma_spec(spec, arch)
 
 
 def build_direct_conv_nchw_dgrad(
     spec: DirectNchwDgradSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one native-NCHW dgrad prototype kernel.
+    """Build the IR of one native-NCHW dgrad kernel.
 
     Kernargs: the direct-conv forward ABI (:func:`emit_direct_params`) with
     ``A`` = dY (NKHW), ``B`` = W repacked to ``[C][KH][KW][K]``, ``D`` = dX

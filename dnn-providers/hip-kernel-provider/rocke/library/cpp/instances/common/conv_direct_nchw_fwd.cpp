@@ -23,6 +23,7 @@
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
 using rocke_dwg::cdiv;
@@ -31,56 +32,15 @@ using rocke_dwg::fail_invalid;
 using rocke_dwg::problem_dtype_ok;
 using rocke_dwg::problem_is_bf16;
 using rocke_dwg::V;
+using rocke_dnchw::Atom;
+using rocke_dnchw::atom_lookup;
+using rocke_dnchw::halo_vec;
+using rocke_dnchw::kAlign;
+using rocke_dnchw::kOobBase;
 
 namespace
 {
 
-constexpr int kAlign = 8; /* elements in 16 bytes of a 16-bit dtype */
-constexpr int32_t kOobBase = 0x7F000000;
-
-struct Atom
-{
-    int tile, k, frag;
-};
-
-bool atom_lookup(const char* atom, Atom* out)
-{
-    if(atom == NULL)
-    {
-        return false;
-    }
-    if(strcmp(atom, "32x32x16") == 0)
-    {
-        *out = {32, 16, 8};
-        return true;
-    }
-    if(strcmp(atom, "32x32x8") == 0)
-    {
-        *out = {32, 8, 4};
-        return true;
-    }
-    if(strcmp(atom, "16x16x32") == 0)
-    {
-        *out = {16, 32, 8};
-        return true;
-    }
-    if(strcmp(atom, "16x16x16") == 0)
-    {
-        *out = {16, 16, 4};
-        return true;
-    }
-    return false;
-}
-
-int halo_vec(int h)
-{
-    int v = 2;
-    while(v < h)
-    {
-        v *= 2;
-    }
-    return v;
-}
 
 /* Every host-computed (compile-time) geometry constant of the spec: the C++
  * twin of DirectNchwFwdSpec's @property methods, computed once the atom is
@@ -161,25 +121,8 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
-    if(!problem_dtype_ok(p))
+    if(!rocke_dnchw::check_nchw_problem(p, reason, reason_cap))
     {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "unsupported dtype %s (16-bit storage only)", p->dtype);
-        return false;
-    }
-    if(p->groups != 1)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "groups==1 only");
-        return false;
-    }
-    if(p->dil_h != 1 || p->dil_w != 1)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "dilation is not supported");
-        return false;
-    }
-    if(p->stride != 1 && p->stride != 2)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "stride %d not supported (1 or 2)", p->stride);
         return false;
     }
     Atom a;
@@ -191,45 +134,19 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
     *atom = a;
     Derived d = derive(s, a);
     *derived = d;
-    int t = d.atom_tile;
-    if(s->tile_j % t != 0 || s->tile_j % kAlign != 0)
+    if(!rocke_dnchw::check_tiling(a,
+                                  s->tile_i,
+                                  s->tile_j,
+                                  "tile_k",
+                                  s->tile_k,
+                                  s->ck,
+                                  s->waves_m,
+                                  s->waves_n,
+                                  s->stage_group,
+                                  s->lds_pad,
+                                  reason,
+                                  reason_cap))
     {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "tile_j must be a multiple of %d and %d", t, kAlign);
-        return false;
-    }
-    if(s->tile_k % t != 0)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "tile_k must be a multiple of %d", t);
-        return false;
-    }
-    if(d.m_tiles_total % s->waves_m != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "tile_k / atom not divisible by waves_m");
-        return false;
-    }
-    if(s->tile_i % s->waves_n != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "tile_i not divisible by waves_n");
-        return false;
-    }
-    if(s->ck % d.atom_k != 0 || s->ck % kAlign != 0)
-    {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "ck must be a multiple of %d and %d", d.atom_k, kAlign);
-        return false;
-    }
-    if((s->stage_group != 1 && s->stage_group != 2 && s->stage_group != 4
-        && s->stage_group != 8)
-       || s->ck % s->stage_group != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "stage_group must be 1/2/4/8 and divide ck");
-        return false;
-    }
-    if(s->lds_pad < 0 || s->lds_pad % kAlign != 0)
-    {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "lds_pad must be a non-negative multiple of %d", kAlign);
         return false;
     }
     if(s->lds_wpad < 0)
@@ -281,22 +198,7 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
         return false;
     }
     const long long eb = 2;
-    long long total_c = rocke_direct_conv_problem_total_c(p);
-    long long total_k = rocke_direct_conv_problem_total_k(p);
-    long long Ho = rocke_direct_conv_problem_Ho(p);
-    long long Wo = rocke_direct_conv_problem_Wo(p);
-    long long big = eb * p->N * total_c * p->H * p->W;
-    long long b2 = eb * total_c * total_k * p->KH * p->KW;
-    long long b3 = eb * p->N * total_k * Ho * Wo;
-    if(b2 > big)
-    {
-        big = b2;
-    }
-    if(b3 > big)
-    {
-        big = b3;
-    }
-    if(big + eb * s->ck * p->H * p->W > kOobBase)
+    if(rocke_dnchw::max_operand_bytes(p, eb) + eb * s->ck * p->H * p->W > kOobBase)
     {
         rocke_spec_set_reason(reason, reason_cap, "tensors must fit below the masked-access offset");
         return false;
@@ -399,33 +301,16 @@ extern "C" bool rocke_direct_nchw_fwd_is_valid_spec(const rocke_direct_nchw_fwd_
     {
         return false;
     }
-    const char* ab = problem_is_bf16(&s->problem) ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(
-           &target->mma, "mma", ab, ab, "fp32", atom.tile, atom.tile, atom.k))
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "missing mfma %s %s on %s", s->atom, ab, arch);
-        return false;
-    }
-    if(s->wave_size != target->wave_size)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "wave size mismatch");
-        return false;
-    }
-    if(d.threads_per_block > rocke_arch_max_threads_per_block(target))
-    {
-        rocke_spec_set_reason(reason, reason_cap, "too many threads for arch");
-        return false;
-    }
-    if(!rocke_arch_fits_lds(target, d.lds_bytes))
-    {
-        rocke_spec_set_reasonf(reason,
-                               reason_cap,
-                               "LDS %lld B exceeds %d B",
-                               d.lds_bytes,
-                               target->lds_capacity_bytes);
-        return false;
-    }
-    return true;
+    return rocke_dnchw::mfma_arch_check(target,
+                                        arch,
+                                        s->atom,
+                                        atom,
+                                        problem_is_bf16(&s->problem),
+                                        s->wave_size,
+                                        d.threads_per_block,
+                                        d.lds_bytes,
+                                        reason,
+                                        reason_cap);
 }
 
 namespace

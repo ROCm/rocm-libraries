@@ -3,19 +3,19 @@
 
 """Native-NCHW direct-style backward-weight (wgrad) convolution (gfx950).
 
-A productionized AOT-buildable kernel family: a C++ mirror lives at
+A C++-mirrored kernel family: the C++ twin lives at
 ``library/cpp/instances/common/conv_direct_nchw_wgrad.cpp`` and is gated by
 ``tools/check_byte_identity.py`` like every other family, with a ``.py``/``.c``
 parity pair under ``library/tests/parity/``. Runtime dispatch selection is
 **deliberately not yet wired**: this family is not registered in
 ``library/dispatch/grouped_convolution.py`` or its instance JSONs, so
 ``algorithm="auto"`` never reaches it. Callers build and launch it explicitly
-(directly via :func:`build_direct_conv_nchw_wgrad`, or through the AOT sweep
-in ``kernels/conv/direct_variants.py`` / ``kernels/conv/direct_aot_jobs.py``
-with variant ``"direct_nchw_wgrad"``), not via the request-level dispatcher.
-Sibling of :mod:`kernels.common.conv_wgrad_nchw_proto` (the implicit-GEMM-style
-NCHW wgrad spike, still a research spike). Every problem extent is compiled
-in, ``groups == 1``, no dilation, fp16 / bf16, ``gfx950``.
+through :func:`build_direct_conv_nchw_wgrad` (JIT; variant
+``"direct_nchw_wgrad"`` of ``kernels/conv/direct_variants.py``), not via the
+request-level dispatcher. Every problem extent is compiled in, so the AOT
+sweep does not cache it (``kernels/conv/direct_aot_jobs.py``,
+``DIRECT_NCHW_CAPABILITIES``): a capability key cannot tell two shapes'
+binaries apart. ``groups == 1``, no dilation, fp16 / bf16, ``gfx950``.
 
 Algorithm
 ---------
@@ -55,12 +55,12 @@ MFMA feed (``v_mfma_f32_16x16x32_{f16,bf16}``, ``dY`` = A, ``X`` = B):
 Moving ``c`` innermost is a register transpose of the NCHW staging loads:
 each staging thread loads ``stage_group`` (``G``) channels' runs and writes
 ``G``-channel vectors per position (``G = 4``: ``ds_write_b64``; ``G = 8``:
-``ds_write_b128``), the ``stage_group`` lever of the NCHW dgrad spike.
+``ds_write_b128``), the ``stage_group`` lever of the native NCHW dgrad kernel.
 
 Parallelism: ``y_groups`` spreads filter rows over workgroups, ``split`` (a
 kernarg) splits the spatial-tile list, and the partials meet in a
 caller-zeroed KCYX ``dW`` through packed 16-bit atomics, the numerics of the
-implicit-GEMM NCHW spike. ``waves_t`` splits a workgroup's taps over waves
+NHWC implicit-GEMM wgrad. ``waves_t`` splits a workgroup's taps over waves
 that share the staged window. With ``xcd_remap`` (default) the grid is 1-D
 and renumbered so the workgroups of one spatial slice share an XCD's L2
 (:meth:`DirectNchwWgradSpec.launch_grid`).
@@ -87,9 +87,10 @@ from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
 
-_DTYPES = ("fp16", "bf16")
 # Masked loads are redirected past every operand's num_records (reads zero).
-_OOB_BASE = 0x7F000000
+from kernels.common.conv_direct_nchw_common import DTYPES as _DTYPES
+from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
+from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
 _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
 _RUN = 8  # 16-bit elements in one dwordx4
@@ -206,10 +207,7 @@ class DirectNchwWgradSpec:
 
     @staticmethod
     def halo_vec(h: int) -> int:
-        v = 2
-        while v < h:
-            v *= 2
-        return v
+        return _halo_vec(h)
 
     @property
     def lds_h(self) -> int:
@@ -529,7 +527,7 @@ def direct_nchw_wgrad_launch_values(
 def build_direct_conv_nchw_wgrad(
     spec: DirectNchwWgradSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one direct-style native-NCHW wgrad prototype kernel."""
+    """Build the IR of one direct-style native-NCHW wgrad kernel."""
     ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid DirectNchwWgradSpec for {arch}: {why}")

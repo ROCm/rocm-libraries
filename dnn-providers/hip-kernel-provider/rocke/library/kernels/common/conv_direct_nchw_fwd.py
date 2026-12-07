@@ -33,7 +33,7 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
   ``W % 8 == 0``), and the ``PAD``-wide left / ``KW-PAD-S``-wide right halos
   are one narrow aligned load per row. ``stage_group`` channels are moved to
   the innermost LDS axis per position (register transpose, ``G``-wide LDS
-  writes), exactly as in the dgrad prototype.
+  writes), exactly as in the native dgrad kernel.
 * **LDS layout**: ``[row][col][c]`` (``c`` contiguous, padded by ``lds_pad``;
   each row padded by ``lds_wpad`` positions). With ``col_split`` (stride 2)
   the columns are stored as two planes, even input columns then odd ones, so
@@ -42,12 +42,12 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
   16-byte units (bank-conflict free, see :func:`x_read_conflict_ways`).
 * **W staging**: weights repacked once at plan time to ``[K][KH][KW][C]``
   (KRSC, ``c`` contiguous, :func:`repack_weights_krsc`); fragment-slot LDS
-  layout as in the dgrad prototype.
+  layout as in the native dgrad kernel.
 * **MFMA**: operands swapped (the X fragment is the A operand) so the
   accumulator rows are output positions and each lane holds 4 consecutive
   ``wo`` of one ``k``; the epilogue stores them as one ``dwordx2`` along
   NKHW's contiguous axis, masked per element only on edge tiles.
-* **Levers** (as in the wgrad direct prototype): ``waves_per_eu``,
+* **Levers** (as in the native wgrad kernel): ``waves_per_eu``,
   ``pin_prefetch`` (a scheduling barrier keeps the next chunk's register
   prefetch ahead of the MFMA stream) and the LDS pads.
 
@@ -71,18 +71,14 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     emit_direct_params,
 )
-
-_DTYPES = ("fp16", "bf16")
-_OOB_BASE = 0x7F000000
-_ALIGN = 8  # elements in 16 bytes of a 16-bit dtype
-
-# Atom name -> (tile, K, frag).
-_ATOMS = {
-    "32x32x16": (32, 16, 8),
-    "32x32x8": (32, 8, 4),
-    "16x16x32": (16, 32, 8),
-    "16x16x16": (16, 16, 4),
-}
+from kernels.common.conv_direct_nchw_common import (
+    ALIGN as _ALIGN,
+    OOB_BASE as _OOB_BASE,
+    NchwMfmaTiling,
+    check_nchw_problem,
+    is_valid_nchw_mfma_spec,
+    max_operand_bytes,
+)
 
 
 def repack_weights_krsc(W_kcyx):
@@ -91,8 +87,8 @@ def repack_weights_krsc(W_kcyx):
 
 
 @dataclass(frozen=True)
-class DirectNchwFwdSpec:
-    """One native-NCHW forward prototype configuration.
+class DirectNchwFwdSpec(NchwMfmaTiling):
+    """One native-NCHW forward kernel configuration.
 
     Tile sizes are in output units: a workgroup writes ``tile_i`` rows,
     ``tile_j`` columns and ``tile_k`` channels of ``Y``.
@@ -123,48 +119,8 @@ class DirectNchwFwdSpec:
     # ---- derived ----------------------------------------------------------
 
     @property
-    def S(self) -> int:
-        return self.problem.stride
-
-    @property
-    def atom_tile(self) -> int:
-        return _ATOMS[self.atom][0]
-
-    @property
-    def atom_k(self) -> int:
-        return _ATOMS[self.atom][1]
-
-    @property
-    def frag(self) -> int:
-        return _ATOMS[self.atom][2]
-
-    @property
-    def acc_per_lane(self) -> int:
-        return self.atom_tile * self.atom_tile // self.wave_size
-
-    @property
-    def n_col_blocks(self) -> int:
-        return self.tile_j // self.atom_tile
-
-    @property
     def m_tiles_total(self) -> int:
         return self.tile_k // self.atom_tile
-
-    @property
-    def m_tiles_per_wave(self) -> int:
-        return self.m_tiles_total // self.waves_m
-
-    @property
-    def rows_per_wave(self) -> int:
-        return self.tile_i // self.waves_n
-
-    @property
-    def k_atoms(self) -> int:
-        return self.ck // self.atom_k
-
-    @property
-    def threads_per_block(self) -> int:
-        return self.waves_m * self.waves_n * self.wave_size
 
     @property
     def halo_l(self) -> int:
@@ -197,17 +153,6 @@ class DirectNchwFwdSpec:
         """Positions per LDS row (incl. ``lds_wpad``)."""
         w = 2 * self.plane_w if self.col_split else self.lds_w
         return w + self.lds_wpad
-
-    @staticmethod
-    def _halo_vec(h: int) -> int:
-        v = 2  # at least one dword
-        while v < h:
-            v *= 2
-        return v
-
-    @property
-    def c_stride(self) -> int:
-        return self.ck + self.lds_pad
 
     @property
     def lds_x_elems(self) -> int:
@@ -270,31 +215,8 @@ class DirectNchwFwdSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
-            raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
-        if p.groups != 1:
-            raise ValueError("groups==1 only")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
-        if p.stride not in (1, 2):
-            raise ValueError(f"stride {p.stride} not supported (1 or 2)")
-        if self.atom not in _ATOMS:
-            raise ValueError(f"unknown atom {self.atom!r}")
-        t = self.atom_tile
-        if self.tile_j % t or self.tile_j % _ALIGN:
-            raise ValueError(f"tile_j must be a multiple of {t} and {_ALIGN}")
-        if self.tile_k % t:
-            raise ValueError(f"tile_k must be a multiple of {t}")
-        if self.m_tiles_total % self.waves_m:
-            raise ValueError("tile_k / atom not divisible by waves_m")
-        if self.tile_i % self.waves_n:
-            raise ValueError("tile_i not divisible by waves_n")
-        if self.ck % self.atom_k or self.ck % _ALIGN:
-            raise ValueError(f"ck must be a multiple of {self.atom_k} and {_ALIGN}")
-        if self.stage_group not in (1, 2, 4, 8) or self.ck % self.stage_group:
-            raise ValueError("stage_group must be 1/2/4/8 and divide ck")
-        if self.lds_pad < 0 or self.lds_pad % _ALIGN:
-            raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
+        check_nchw_problem(p)
+        self.check_tiling("tile_k", self.tile_k)
         if self.lds_wpad < 0:
             raise ValueError("lds_wpad must be >= 0")
         if self.col_split and self.S != 2:
@@ -314,40 +236,12 @@ class DirectNchwFwdSpec:
         if self.acc_vgprs > 256:
             raise ValueError(f"accumulators need {self.acc_vgprs} registers per lane")
         eb = 2
-        big = max(
-            eb * p.N * p.total_c * p.H * p.W,
-            eb * p.total_c * p.total_k * p.KH * p.KW,
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-        )
-        if big + eb * self.ck * p.H * p.W > _OOB_BASE:
+        if max_operand_bytes(p, eb) + eb * self.ck * p.H * p.W > _OOB_BASE:
             raise ValueError("tensors must fit below the masked-access offset")
 
 
 def is_valid_direct_nchw_fwd_spec(spec: DirectNchwFwdSpec, arch: str = "gfx950"):
-    from rocke.core.arch import ArchTarget
-
-    try:
-        target = ArchTarget.from_gfx(arch)
-        spec.validate()
-        p = spec.problem
-        t, k = spec.atom_tile, spec.atom_k
-        ab = "bf16" if p.dtype == "bf16" else "f16"
-        if not target.mma.has_shape(
-            a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=t, n=t, k=k
-        ):
-            return False, f"missing mfma {spec.atom} {ab} on {arch}"
-        if spec.wave_size != target.wave_size:
-            return False, "wave size mismatch"
-        if spec.threads_per_block > target.max_threads_per_block:
-            return False, "too many threads for arch"
-        if not target.fits_lds(spec.lds_bytes):
-            return (
-                False,
-                f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B",
-            )
-    except (ValueError, KeyError) as e:
-        return False, str(e)
-    return True, "ok"
+    return is_valid_nchw_mfma_spec(spec, arch)
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +297,7 @@ def with_conflict_free_pad(spec: DirectNchwFwdSpec, pads=(0, 8, 16, 24, 32)):
 def build_direct_conv_nchw_fwd(
     spec: DirectNchwFwdSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one native-NCHW forward prototype kernel.
+    """Build the IR of one native-NCHW forward kernel.
 
     Kernargs: the direct-conv forward ABI (:func:`emit_direct_params`) with
     ``A`` = X (NCHW), ``B`` = W repacked to ``[K][KH][KW][C]``, ``D`` = Y
