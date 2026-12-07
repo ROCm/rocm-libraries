@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-"""Characterization tests for Tensile.TensileCreateLibrary.Run — deep coverage pass.
+"""Characterization tests for tensilelite.create_library.run — deep coverage pass.
 
 Target miss ranges (methodology-A):
   336-348  : writeAssembly (assembly-file writer)
@@ -47,17 +47,17 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
-from Tensile.Common import IsaInfo, IsaVersion
-from Tensile.Common.TypeValidationErrors import ConfigTypeError
-from Tensile.Toolchain.Component import Assembler
+from tensilelite.Common import IsaInfo, IsaVersion
+from tensilelite.Common.TypeValidationErrors import ConfigTypeError
+from tensilelite.Toolchain.Component import Assembler
 
 pytestmark = pytest.mark.unit
 
 # ---------------------------------------------------------------------------
 # Module under test
 # ---------------------------------------------------------------------------
-M = importlib.import_module("Tensile.TensileCreateLibrary.Run")
-SL = importlib.import_module("Tensile.SolutionLibrary")
+M = importlib.import_module("tensilelite.create_library.run")
+SL = importlib.import_module("tensilelite.SolutionLibrary")
 
 _DATA_DIR = Path(__file__).parent / "data"
 _LOGIC_YAML = _DATA_DIR / "logic_gfx942_HSS_BH_tiny.yaml"
@@ -68,8 +68,8 @@ _LOGIC_YAML = _DATA_DIR / "logic_gfx942_HSS_BH_tiny.yaml"
 # ---------------------------------------------------------------------------
 
 def _make_isa_info_map(arch: str = "gfx942"):
-    from Tensile.Common.Capabilities import makeIsaInfoMap
-    from Tensile.Common.Architectures import gfxToIsa
+    from tensilelite.Common.Capabilities import makeIsaInfoMap
+    from tensilelite.Common.Architectures import gfxToIsa
 
     clang = shutil.which("clang++") or "/opt/rocm/lib/llvm/bin/clang++"
     isa = gfxToIsa(arch)
@@ -79,7 +79,7 @@ def _make_isa_info_map(arch: str = "gfx942"):
 
 
 def _make_assembler():
-    from Tensile.Toolchain.Component import Assembler
+    from tensilelite.Toolchain.Component import Assembler
 
     clang = shutil.which("clang++") or "/opt/rocm/lib/llvm/bin/clang++"
     return Assembler(Path(clang), "4")
@@ -385,7 +385,7 @@ class TestWriteSolutionsAndKernelsTCL:
 
     def test_duplicate_kernels_excluded_from_unique(self, tmp_path):
         """Lines 553: uniqueAsmKernels excludes duplicates; return count reflects unique."""
-        from Tensile.Common.GlobalParameters import assignGlobalParameters
+        from tensilelite.Common.GlobalParameters import assignGlobalParameters
 
         # Create two fake assembly kernels with the same base name => one duplicate
         k1 = MagicMock()
@@ -397,16 +397,18 @@ class TestWriteSolutionsAndKernelsTCL:
         src_tc = MagicMock()
         kwa = MagicMock()
 
-        # Patch getKernelFileBase to return same name for both => k2 is duplicate
-        with patch.object(M, "getKernelFileBase", return_value="same_kernel"):
-            with patch.object(M, "ParallelMap2", return_value=[]):
-                with patch.object(M, "buildAssemblyCodeObjectFiles", return_value=[]):
-                    with patch.object(M, "buildSourceCodeObjectFiles"):
-                        with patch.object(M, "writeHelpers"):
-                            n, uq, results = M.writeSolutionsAndKernelsTCL(
-                                tmp_path / "output2",
-                                asm_tc, src_tc, [], [k1, k2], [], kwa, ["gfx942"],
-                            )
+        # Same compile key and artifact => compile one representative.
+        with patch.object(M, "getKernelCompileKey", return_value="same_key"):
+            with patch.object(M, "getKernelNameMin", return_value="same_kernel"):
+                with patch.object(M, "getKernelFileBase", return_value="same_kernel"):
+                    with patch.object(M, "ParallelMap2", return_value=[]):
+                        with patch.object(M, "buildAssemblyCodeObjectFiles", return_value=[]):
+                            with patch.object(M, "buildSourceCodeObjectFiles"):
+                                with patch.object(M, "writeHelpers"):
+                                    n, uq, results = M.writeSolutionsAndKernelsTCL(
+                                        tmp_path / "output2",
+                                        asm_tc, src_tc, [], [k1, k2], [], kwa, ["gfx942"],
+                                    )
         # n should be count of unique kernels, not total
         assert n == 1
         assert len(uq) == 1
@@ -440,6 +442,38 @@ class TestWriteSolutionsAndKernelsTCL:
                             asm_tc, src_tc, [], [], [], kwa, ["gfx942"],
                         )
         assert called, "writeHelpers must be called from writeSolutionsAndKernelsTCL"
+
+    @pytest.mark.parametrize("disableAsmComments", [True, False])
+    def test_disable_asm_comments_sets_output_no_comment(self, tmp_path, disableAsmComments):
+        """--disable-asm-comments must reach kernel codegen as outputNoComment=True.
+
+        Regression test for AIHPBLAS-5170: the TCL path used to pass the negation.
+        """
+        seen = []
+
+        class _Stop(Exception):
+            pass
+
+        def _spy_process(kernelWriterAssembly, data, outOptions, splitGSU, kernel, compress=False):
+            seen.append(outOptions.outputNoComment)
+            raise _Stop
+
+        def _fake_pm2(fn, items, *args, **kw):
+            return [fn(item) for item in items]
+
+        k = MagicMock()
+        k.__getitem__ = lambda self, key: "Assembly" if key == "KernelLanguage" else ""
+
+        with patch.object(M, "getKernelFileBase", return_value="kernel"):
+            with patch.object(M, "processKernelSource", side_effect=_spy_process):
+                with patch.object(M, "ParallelMap2", side_effect=_fake_pm2):
+                    with pytest.raises(_Stop):
+                        M.writeSolutionsAndKernelsTCL(
+                            tmp_path / "output",
+                            MagicMock(), MagicMock(), [], [k], [], MagicMock(), ["gfx942"],
+                            disableAsmComments=disableAsmComments,
+                        )
+        assert seen == [disableAsmComments]
 
 
 # ===========================================================================
@@ -499,17 +533,17 @@ class TestGenerateLogicDataAndSolutionsExtra:
     def test_empty_architecture_name_skipped(self, base_assembler, base_isa_map):
         """Line 808-809: architectureName=="" causes the library to be skipped.
 
-        parseLibraryLogicFile receives 8 positional args (filename, assembler, splitGSU,
-        printSolutionRejectionReason, printIndexAssignmentInfo, isaInfoMap, lazyLibraryLoading,
-        archRenames).
+        The parse wrapper receives 7 positional args (filename, assembler, splitGSU,
+        printSolutionRejectionReason, printIndexAssignmentInfo, isaInfoMap, lazyLibraryLoading).
+        It is patched rather than parseLibraryLogicFile because workers resolve that by import.
         """
-        from Tensile.SolutionLibrary import MasterSolutionLibrary as MSL
+        from tensilelite.SolutionLibrary import MasterSolutionLibrary as MSL
 
-        def _fake_parse(filename, assembler, splitGSU, psr, piai, isaInfoMap, lazy, archRenames):
+        def _fake_parse(filename, assembler, splitGSU, psr, piai, isaInfoMap, lazy):
             lib = MSL({}, None)
             return (None, "", None, None, None, lib, {})
 
-        with patch.object(M.LibraryIO, "parseLibraryLogicFile", side_effect=_fake_parse):
+        with patch.object(M, "_parseLogicFileForLibrary", side_effect=_fake_parse):
             solutions, masterLibs, mapping = self._run(base_assembler, base_isa_map)
         # No arch key should be added when architectureName==""
         assert masterLibs == {}
@@ -520,7 +554,7 @@ class TestGenerateLogicDataAndSolutionsExtra:
         base_isa_map: dict[IsaVersion, IsaInfo],
     ) -> None:
         """Aggregate type mismatches from parsed logic files raise after merging."""
-        from Tensile.SolutionLibrary import MasterSolutionLibrary as MSL
+        from tensilelite.SolutionLibrary import MasterSolutionLibrary as MSL
 
         mismatch = {
             ("UseBeta", "int", "bool"): {
@@ -546,7 +580,7 @@ class TestGenerateLogicDataAndSolutionsExtra:
         the exact library objects returned and avoid triggering MasterSolutionLibrary.merge
         with an incomplete structure (which requires a non-None library tree node).
         """
-        from Tensile.SolutionLibrary import MasterSolutionLibrary
+        from tensilelite.SolutionLibrary import MasterSolutionLibrary
 
         # Build minimal real MSL objects (empty solutions, no lazy libs).
         # renameFallbacksPerArch requires a deep-copyable object so we use real MSL.
@@ -606,7 +640,6 @@ def _make_run_arguments(logic_path, output_path):
         "DisableAsmComments": False,
         "UseCompression": False,
         "KeepBuildTmp": False,
-        "BuildGfx1250v0": False,
     }
 
 
@@ -646,7 +679,7 @@ class TestRunCLIEntryPoint:
         return d
 
     def _run_with_stubs(self, logic_dir, output_dir, extra_args=None):
-        """Invoke M.run() with all heavy collaborators monkeypatched."""
+        """Invoke M.main() with all heavy collaborators monkeypatched."""
         base_args = _make_run_arguments(logic_dir, output_dir)
         if extra_args:
             base_args.update(extra_args)
@@ -656,7 +689,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -672,7 +705,7 @@ class TestRunCLIEntryPoint:
              patch.object(M, "passPostKernelInfoToLibrary"), \
              patch.object(M.LibraryIO, "write"), \
              patch.object(M.shutil, "rmtree"):
-            M.run()
+            M.main()
 
     def test_run_completes_without_exception(self, logic_dir, output_dir):
         """Lines 881-1086: run() must complete without raising."""
@@ -696,7 +729,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -711,7 +744,7 @@ class TestRunCLIEntryPoint:
              patch.object(M, "passPostKernelInfoToLibrary"), \
              patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
              patch.object(M.shutil, "rmtree"):
-            M.run()
+            M.main()
 
         # Check the basename to avoid test-dir path components polluting the filter
         lazy_names = [n for n in written_names if "lazy" in Path(n).name.lower()]
@@ -735,7 +768,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -750,7 +783,7 @@ class TestRunCLIEntryPoint:
              patch.object(M, "passPostKernelInfoToLibrary"), \
              patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
              patch.object(M.shutil, "rmtree"):
-            M.run()
+            M.main()
 
         # non-lazy path: should NOT write a file with "lazy" in the name
         # Check the basename only to avoid test-dir paths containing "lazy"
@@ -775,7 +808,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -790,7 +823,7 @@ class TestRunCLIEntryPoint:
              patch.object(M, "passPostKernelInfoToLibrary"), \
              patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
              patch.object(M.shutil, "rmtree"):
-            M.run()
+            M.main()
 
         yaml_writes = [c for c in write_calls if c["fmt"] == "yaml"]
         assert yaml_writes, f"Expected a yaml-format write call; got {write_calls}"
@@ -804,13 +837,13 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
              patch.object(M, "makeSourceToolchain", return_value=MagicMock()):
             with pytest.raises(SystemExit):
-                M.run()
+                M.main()
 
     def test_run_semicolon_arch_is_split(self, logic_dir, output_dir):
         """Lines 899-900: semicolon-separated arch string is split correctly."""
@@ -821,7 +854,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -836,7 +869,7 @@ class TestRunCLIEntryPoint:
              patch.object(M, "passPostKernelInfoToLibrary"), \
              patch.object(M.LibraryIO, "write"), \
              patch.object(M.shutil, "rmtree"):
-            M.run()  # must not raise
+            M.main()  # must not raise
 
     def test_run_keep_build_tmp_suppresses_rmtree(self, logic_dir, output_dir):
         """Lines 1067-1073: KeepBuildTmp=True means shutil.rmtree is not called."""
@@ -853,7 +886,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -869,7 +902,7 @@ class TestRunCLIEntryPoint:
              patch.object(M.LibraryIO, "write"), \
              patch.object(M.shutil, "rmtree",
                           side_effect=lambda p, **kw: rmtree_calls.append(p)):
-            M.run()
+            M.main()
 
         # joblib's memmap reaper may rmtree its own /dev/shm scratch dirs during
         # teardown; those are unrelated to KeepBuildTmp. Only build_tmp removals
@@ -911,7 +944,7 @@ class TestRunCLIEntryPoint:
         with patch.object(M, "parseArguments", return_value=base_args), \
              patch.object(M, "setVerbosity"), \
              patch.object(M, "validateToolchain", return_value=(
-                 "/fake/hipcc", None, "/fake/bundler", None, None)), \
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
              patch.object(M, "makeIsaInfoMap", return_value=info_map), \
              patch.object(M, "assignGlobalParameters"), \
              patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
@@ -926,7 +959,225 @@ class TestRunCLIEntryPoint:
              patch.object(M, "passPostKernelInfoToLibrary"), \
              patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
              patch.object(M.shutil, "rmtree"):
-            M.run()
+            M.main()
 
         mapping_writes = [n for n in written if "Mapping" in n]
         assert mapping_writes, f"Expected Mapping file write; got: {written}"
+
+    @pytest.mark.parametrize("lazy_uid", [222, 111, 0])
+    def test_run_uid_mapping_written_per_arch(self, logic_dir, output_dir, lazy_uid) -> None:
+        """Run writes a unique per-arch UID mapping or rejects ambiguous identities.
+
+        Args:
+            logic_dir: Fixture path containing at least one logic YAML.
+            output_dir: Fixture output path used by ``run()``.
+            lazy_uid: Valid, duplicate, or zero UID in the lazy library.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If UID mapping write is not emitted or content is wrong.
+        """
+        writes: list[tuple[str, object, str | None]] = []
+
+        def _spy_write(
+            name: object,
+            data: object,
+            fmt: str | None = None,
+            *a: object,
+            **kw: object,
+        ) -> None:
+            """Capture LibraryIO.write calls for later assertions.
+
+            Args:
+                name: Output filename/path.
+                data: Serialized payload.
+                fmt: Format string expected by LibraryIO.write.
+                *a: Extra positional arguments ignored by the spy.
+                **kw: Extra keyword arguments ignored by the spy.
+
+            Returns:
+                None.
+
+            Raises:
+                None.
+            """
+            writes.append((str(name), data, fmt))
+
+        _, info_map = _make_isa_info_map("gfx942")
+        base_args = _make_run_arguments(logic_dir, output_dir)
+
+        solution_direct = SimpleNamespace(solutionUid=111, index=7, srcName="direct.yaml")
+        solution_lazy = SimpleNamespace(solutionUid=lazy_uid, index=9, srcName="lazy.yaml")
+        lazy_library = SimpleNamespace(
+            solutions={1: solution_lazy},
+            applyNaming=lambda splitGSU: None,
+        )
+        master_library = SimpleNamespace(
+            solutions={0: solution_direct},
+            lazyLibraries={"lazyA": lazy_library},
+            applyNaming=lambda splitGSU: None,
+        )
+
+        def _parallel_stub(fn: object, it: object, *a: object, **kw: object) -> list[object]:
+            """Execute ParallelMap2 work items inline for deterministic testing.
+
+            Args:
+                fn: Callable used by ``ParallelMap2``.
+                it: Iterable of item tuples consumed by ``fn``.
+                *a: Unused positional arguments from ``ParallelMap2``.
+                **kw: Unused keyword arguments from ``ParallelMap2``.
+
+            Returns:
+                List of function results.
+
+            Raises:
+                TypeError: If ``fn`` or items do not match expected tuple-call shape.
+            """
+            return [fn(*entry) for entry in it]
+
+        with patch.object(M, "parseArguments", return_value=base_args), \
+             patch.object(M, "setVerbosity"), \
+             patch.object(M, "validateToolchain", return_value=(
+                 "/fake/hipcc", None, "/fake/bundler", None)), \
+             patch.object(M, "makeIsaInfoMap", return_value=info_map), \
+             patch.object(M, "assignGlobalParameters"), \
+             patch.object(M, "makeAssemblyToolchain", return_value=MagicMock()), \
+             patch.object(M, "makeSourceToolchain", return_value=MagicMock()), \
+             patch.object(M, "generateLogicDataAndSolutions",
+                          return_value=([], {"gfx942": master_library}, {})), \
+             patch.object(M, "generateKernelObjectsFromSolutions", return_value=[]), \
+             patch.object(M, "generateKernelHelperObjects", return_value=[]), \
+             patch.object(M, "copyStaticFiles", return_value=[]), \
+             patch.object(M, "writeSolutionsAndKernelsTCL",
+                          return_value=(0, [], [])), \
+             patch.object(M, "passPostKernelInfoToLibrary"), \
+             patch.object(M, "ParallelMap2", side_effect=_parallel_stub), \
+             patch.object(M.LibraryIO, "write", side_effect=_spy_write), \
+             patch.object(M.shutil, "rmtree"):
+            if lazy_uid in (111, 0):
+                expected = {
+                    111: r"^gfx942: duplicate SolutionUID 0u1n in direct\.yaml and lazy\.yaml "
+                    r"\(library indices 7 and 9\)$",
+                    0: r"^lazy\.yaml: zero SolutionUID \(gfx942 library index 9\)$",
+                }[lazy_uid]
+                with pytest.raises(ValueError, match=expected):
+                    M.main()
+                assert not writes
+                return
+            M.main()
+
+        uid_writes = [item for item in writes if "UidMapping" in item[0]]
+        assert uid_writes, f"Expected UidMapping file write; got: {writes}"
+        uid_mapping_path, uid_mapping_payload, uid_mapping_format = uid_writes[0]
+        assert Path(uid_mapping_path).name == "TensileLiteLibrary_lazy_gfx942_UidMapping"
+        assert uid_mapping_format == "msgpack"
+        assert uid_mapping_payload == {111: 7, 222: 9}
+
+
+def _uid_solution(uid: int, index: int, src: str, stored: bool) -> SimpleNamespace:
+    """A library solution record with only the fields the UID map reads.
+
+    Args:
+        uid: SolutionUID the record holds.
+        index: Library solution index.
+        src: Logic file name.
+        stored: Whether the logic file stores the UID or the build drew it.
+
+    Returns:
+        The record.
+
+    Raises:
+        None.
+    """
+    return SimpleNamespace(solutionUid=uid, index=index, srcName=src, solutionUidStored=stored)
+
+
+def _uid_libraries(direct: list, lazy: list) -> dict:
+    """One gfx942 master library holding ``direct``, with one lazy library holding ``lazy``.
+
+    Args:
+        direct: Solutions of the master library.
+        lazy: Solutions of its lazy library.
+
+    Returns:
+        ``{"gfx942": master}`` as ``buildSolutionUidMappings`` takes it.
+
+    Raises:
+        None.
+    """
+    lazy_library = SimpleNamespace(solutions=dict(enumerate(lazy)))
+    master = SimpleNamespace(
+        solutions=dict(enumerate(direct)), lazyLibraries={"lazyA": lazy_library}
+    )
+    return {"gfx942": master}
+
+
+class TestBuildSolutionUidMappings:
+    """Only stored UIDs must be unique; a UID drawn for the build is drawn again."""
+
+    def test_drawn_uid_that_collides_with_a_stored_one_is_drawn_again(self) -> None:
+        """The stored UID keeps its index; the drawn solution takes a new UID.
+
+        Raises:
+            AssertionError: If the stored UID moves or the map and solution disagree.
+        """
+        stored = _uid_solution(111, 7, "a.yaml", True)
+        drawn = _uid_solution(111, 9, "b.yaml", False)
+        mapping = M.buildSolutionUidMappings(_uid_libraries([drawn], [stored]))["gfx942"]
+        assert stored.solutionUid == 111
+        assert drawn.solutionUid not in (0, 111)
+        assert mapping == {111: 7, drawn.solutionUid: 9}
+
+    def test_second_drawn_uid_that_collides_is_drawn_again(self) -> None:
+        """Two drawn UIDs that match keep the first and draw the second again.
+
+        Raises:
+            AssertionError: If the first UID changes or the second keeps the collision.
+        """
+        first = _uid_solution(111, 7, "a.yaml", False)
+        second = _uid_solution(111, 9, "b.yaml", False)
+        with patch.object(M, "draw_unused_solution_id", side_effect=[500]):
+            mapping = M.buildSolutionUidMappings(_uid_libraries([first], [second]))
+        assert (first.solutionUid, second.solutionUid) == (111, 500)
+        assert mapping == {"gfx942": {111: 7, 500: 9}}
+
+    def test_copies_of_a_drawn_solution_share_the_new_uid(self) -> None:
+        """Two records of one solution index draw one replacement between them.
+
+        Raises:
+            AssertionError: If the copies end with different UIDs or draw twice.
+        """
+        stored = _uid_solution(111, 7, "a.yaml", True)
+        copies = [_uid_solution(111, 9, "b.yaml", False) for _ in range(2)]
+        with patch.object(M, "draw_unused_solution_id", side_effect=[500]) as draw:
+            mapping = M.buildSolutionUidMappings(_uid_libraries([stored, copies[0]], [copies[1]]))
+        assert draw.call_count == 1
+        assert [copy.solutionUid for copy in copies] == [500, 500]
+        assert mapping == {"gfx942": {111: 7, 500: 9}}
+
+    def test_stored_duplicate_fails_even_with_a_drawn_uid_between(self) -> None:
+        """A drawn copy of the UID does not hide two stored ones.
+
+        Raises:
+            AssertionError: If the duplicate stored UID is accepted.
+        """
+        libraries = _uid_libraries(
+            [_uid_solution(111, 7, "a.yaml", True), _uid_solution(111, 8, "b.yaml", False)],
+            [_uid_solution(111, 9, "c.yaml", True)],
+        )
+        with pytest.raises(
+            ValueError,
+            match=r"^gfx942: duplicate SolutionUID 0u1n in a\.yaml and c\.yaml "
+            r"\(library indices 7 and 9\)$",
+        ):
+            M.buildSolutionUidMappings(libraries)
+
+    def test_architecture_with_no_solutions_has_no_map(self) -> None:
+        """An empty architecture is left out rather than given an empty map.
+
+        Raises:
+            AssertionError: If an empty map is returned for the architecture.
+        """
+        assert M.buildSolutionUidMappings(_uid_libraries([], [])) == {}

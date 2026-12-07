@@ -1,76 +1,66 @@
 # CI Behavior Manipulation
 
-TheRock CI is controlled by the workflows in [`.github/workflows`](../.github/workflows).
-rocm-libraries uses
-[`therock-multi-arch-ci.yml`](../.github/workflows/therock-multi-arch-ci.yml)
-as the default TheRock CI path. The classic single-arch workflow,
-[`therock-ci.yml`](../.github/workflows/therock-ci.yml), remains available as
-an explicit fallback.
+rocm-libraries runs TheRock CI through
+[`therock-multi-arch-ci.yml`](../.github/workflows/therock-multi-arch-ci.yml),
+which calls TheRock's reusable multi-arch workflows. The labels and
+`workflow_dispatch` inputs that control a run are therefore interpreted by
+TheRock, and are documented there:
 
-## Default behavior for push and pull request
+**[TheRock: CI Behavior Manipulation](https://github.com/ROCm/TheRock/blob/main/docs/development/ci_behavior_manipulation.md)**
 
-TheRock Multi-Arch CI runs by default for pull requests and pushes to
-`develop` and `release/therock-*`.
+That page is the authority for `ci:skip`, `ci:run-all-archs`, `ci:asan`,
+`ci:gfx...`, `test:<project>`, `test_filter:<level>` and the rest. Keep it as
+the single source of truth rather than restating the list here, which is how
+this page went stale before.
 
-The multi-arch workflow uses
-[`configure_external_repo_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_external_repo_ci.py)
-with [`repos-config.json`](../.github/repos-config.json) to determine file
-changes, changed projects, and tests to run.
+## rocm-libraries specifics
 
-Example: a change made to `projects/rocfft` will run the tests selected for
-that project.
+- `ci:native-linux-packages` opts a pull request into native Linux package
+  builds. This label is read by `therock-multi-arch-ci.yml` in this repo, not
+  by TheRock, and is spelled differently from TheRock's own
+  `ci:build-native-linux`.
+- Changed projects and the resulting test set are resolved by TheRock's
+  [`configure_multi_arch_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_multi_arch_ci.py)
+  against this repo's [`repos-config.json`](../.github/repos-config.json).
+  Paths listed in [`skip-ci-config.toml`](../.github/skip-ci-config.toml) do
+  not trigger a build.
+- The scheduled nightly run is
+  [TheRock Multi-Arch Nightly CI](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci-nightly.yml);
+  ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`.
+- Python package, PyTorch, JAX and native Linux package builds are off by
+  default on pull requests and pushes, and are enabled through
+  [workflow dispatch](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci.yml)
+  inputs.
 
-For CI changes or changes that otherwise require broader coverage, TheRock
-Multi-Arch CI runs all tests.
+## Coming from math-ci
 
-The classic single-arch TheRock CI workflow is skipped by default for pull
-requests and pushes.
+The math-ci (Jenkins) controls you may know have these TheRock CI
+equivalents. See the TheRock page above for what each label does.
 
-## Pull request behavior
+| math-ci | TheRock CI | Notes |
+|---|---|---|
+| `project: <name>` to test another library on a PR | Nothing to add | A PR tests the projects it changes and their direct consumers. `test:<project>` limits testing to the named projects, and `ci:no-downstream-test` skips the consumers. math-ci ran downstream libraries only after merge. |
+| `ci:extended` | `test_filter:comprehensive`, usually with `test:<project>` | Each library's test categories file sets what a level runs. For rocBLAS, `comprehensive` runs the `*nightly*` tests that `extended` ran. |
+| `ci:smoke` | `test_filter:quick` | rocFFT and hipFFT run `--smoketest` at the `quick` level. |
+| `ci:multi-gpu` | `test_filter:comprehensive` on a PR that changes rocFFT or hipFFT | Multi-GPU test jobs exist for rocFFT and hipFFT only, and run only at the `comprehensive` and `full` test levels, on gfx94X and gfx950. At those levels they run without `ci:run-multi-gpu`, and at lower levels that label does not add them. |
+| (none) | `ci:asan` | Builds and tests with ASAN (host and device code). Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. The nightly run builds `asan-debug`. |
+| (none) | `ci:host-asan` | Like `ci:asan`, but checks host code only, not GPU kernels. |
 
-Here are additional labels that manipulate CI behavior. The labels we provide
-are:
+A pull request that changes a library runs the `standard` test level, and the
+nightly run uses `comprehensive`. Not every project has a `test:<project>`
+label yet; for example, rocRAND, hipRAND, hipTensor, rocWMMA, rocALUTION and
+TensileLite do not.
 
-- `ci:skip`: skip TheRock Multi-Arch CI builds and tests.
-- `ci:run-all-archs`: run TheRock Multi-Arch CI for all known GPU families.
-- `ci:single-arch`: run the classic single-arch TheRock CI fallback workflow.
-- `ci:asan` or `ci:host-asan`: enable the TheRock Multi-Arch CI ASAN
-  workflow for the pull request.
-- `gfx...`: add a GPU family to the TheRock Multi-Arch CI run, such as
-  `gfx950`.
-- `test:<project>`: request tests for a specific project, such as
-  `test:rocprim` or `test:hipblaslt`.
-- `test_filter:<level>`: override the multi-arch test level. Valid values are
-  `quick`, `standard`, `comprehensive`, and `full`.
-- `test_runner:<kernel>`: use a custom test runner where the selected GPU
-  family supports one.
+Pull request tests run on Linux gfx94X and Windows gfx110X by default. A pull
+request that changes hipBLASLt or hipSPARSELt also tests on gfx950; this is a
+temporary trial, see `therock-multi-arch-ci.yml`. Use these labels to test
+other families:
 
-- `skip-therockci`: skip the classic single-arch TheRock CI fallback workflow.
-- `test_type:<level>`: override the classic single-arch test level. Valid
-  values are `quick`, `standard`, `comprehensive`, and `full`.
+| Label | Effect |
+|---|---|
+| `ci:gfx<family>` | Builds and tests the family. |
+| `ci:build:gfx<family>` | Builds the family without testing it. |
+| `ci:test:gfx<family>` | Tests a family that is already built. gfx950 and gfx90a are always built here, so `ci:test:gfx950` or `ci:test:gfx90a` is enough for them. |
 
-The classic single-arch labels affect only
-[`therock-ci.yml`](../.github/workflows/therock-ci.yml) when that fallback
-workflow is enabled.
-
-## Workflow dispatch behavior
-
-For `workflow_dispatch`, you are able to trigger CI from GitHub Actions:
-
-- [TheRock Multi-Arch CI](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci.yml)
-- [TheRock CI](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-ci.yml)
-
-Use workflow dispatch for one-off runs that need custom GPU families, test
-labels, package build options, or the classic single-arch fallback without
-adding a pull request label.
-
-Python package, PyTorch, JAX, and native Linux package builds are not enabled
-by default in the pull request and push multi-arch workflow. They can be
-enabled through workflow dispatch inputs when needed.
-
-## Schedule behavior
-
-The scheduled nightly TheRock workflow is
-[TheRock Multi-Arch Nightly CI](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci-nightly.yml).
-The classic single-arch nightly workflow is available for workflow dispatch
-only.
+math-ci jobs not listed here, such as `ci:weekly` and `ci:debug`, have no
+TheRock CI equivalent yet.

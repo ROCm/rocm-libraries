@@ -123,10 +123,11 @@ namespace TensileLite
 
             void report()
             {
-                if(m_errors && m_printReport)
+                if(m_errors)
                 {
-                    std::cout << "Found " << m_errors << " incorrect values in " << m_values
-                              << " total values compared." << std::endl;
+                    if(m_printReport)
+                        std::cout << "Found " << m_errors << " incorrect values in " << m_values
+                                  << " total values compared." << std::endl;
                     m_failed = true;
                 }
                 m_errors  = 0;
@@ -188,10 +189,11 @@ namespace TensileLite
 
             void report()
             {
-                if(m_errors && m_printReport)
+                if(m_errors)
                 {
-                    std::cout << "Found " << m_errors << " incorrect values in " << m_values
-                              << " total values compared." << std::endl;
+                    if(m_printReport)
+                        std::cout << "Found " << m_errors << " incorrect values in " << m_values
+                                  << " total values compared." << std::endl;
                     m_failed = true;
                 }
             }
@@ -326,7 +328,6 @@ namespace TensileLite
                         if(m_printedBefore == 0)
                         {
                             std::cout << "Value written before output buffer:" << std::endl;
-                            m_printedBefore++;
                         }
 
                         std::cout << "Index " << elemIndex << " / " << elemCount << ": found "
@@ -334,6 +335,7 @@ namespace TensileLite
                                   << DataInitialization::getValue<T, InitMode::BadOutput>()
                                   << std::endl;
 
+                        m_printedBefore++;
                         if(m_printedBefore >= m_printMax)
                             m_doPrintBefore = false;
                     }
@@ -354,7 +356,6 @@ namespace TensileLite
                         {
                             std::cout << "Value written inside output buffer, ouside tensor:"
                                       << std::endl;
-                            m_printedInside++;
                         }
 
                         std::cout << "Index " << elemIndex << " / " << elemCount << ": found "
@@ -362,6 +363,7 @@ namespace TensileLite
                                   << DataInitialization::getValue<T, InitMode::BadOutput>()
                                   << std::endl;
 
+                        m_printedInside++;
                         if(m_printedInside >= m_printMax)
                             m_doPrintInside = false;
                     }
@@ -381,7 +383,6 @@ namespace TensileLite
                         if(m_printedAfter == 0)
                         {
                             std::cout << "Value written after output buffer:" << std::endl;
-                            m_printedAfter++;
                         }
 
                         std::cout << "Index " << elemIndex << " / " << elemCount << ": found "
@@ -389,6 +390,7 @@ namespace TensileLite
                                   << DataInitialization::getValue<T, InitMode::BadOutput>()
                                   << std::endl;
 
+                        m_printedAfter++;
                         if(m_printedAfter >= m_printMax)
                             m_doPrintAfter = false;
                     }

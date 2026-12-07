@@ -47,6 +47,35 @@ namespace TensileLite
         m_names.resize(size);
     }
 
+    ContractionProblemGemm ContractionProblemGemm::GEMM_InnerProduct(rocisa::DataType inputType,
+                                                                     rocisa::DataType outputType,
+                                                                     size_t           k,
+                                                                     double           beta)
+    {
+        auto problem = GEMM_Strides(/*transA=*/false,
+                                    /*transB=*/false,
+                                    inputType,
+                                    inputType,
+                                    outputType,
+                                    outputType,
+                                    /*m=*/1,
+                                    /*n=*/1,
+                                    k,
+                                    /*batchSize=*/1,
+                                    /*lda=*/1,
+                                    /*aStride=*/k,
+                                    /*ldb=*/k,
+                                    /*bStride=*/k,
+                                    /*ldc=*/1,
+                                    /*cStride=*/1,
+                                    /*ldd=*/1,
+                                    /*dStride=*/1,
+                                    beta);
+        problem.setComputeInputTypeA(inputType);
+        problem.setComputeInputTypeB(inputType);
+        return problem;
+    }
+
     ContractionProblemGemm ContractionProblemGemm::GEMM_Strides(bool             transA,
                                                                 bool             transB,
                                                                 rocisa::DataType aType,
@@ -589,6 +618,7 @@ namespace TensileLite
         gemm.m_tensors[ContractionProblemGemm::TENSOR::MXSA]       = TensorDescriptor("mx-a");
         gemm.m_tensors[ContractionProblemGemm::TENSOR::MXSB]       = TensorDescriptor("mx-b");
         gemm.m_tensors[ContractionProblemGemm::TENSOR::GATE_RESIDUAL]   = TensorDescriptor("gate");
+        gemm.m_tensors[ContractionProblemGemm::TENSOR::A2A_BUF] = TensorDescriptor("a2aBuf");
         return gemm;
     }
 
@@ -694,57 +724,73 @@ namespace TensileLite
         normalize();
         calcArithmeticIntensity();
     }
-	
-    void ContractionProblemGemm::setMXScaleA(rocisa::DataType mxTypeA, int mxBlockA, std::vector<size_t> saStride, bool padScaleTensorFreeDim)
+
+    size_t ContractionProblemGemm::mxScaleKBlocks(size_t k, int mxBlock, bool padScaleTensorFreeDim)
+    {
+        const size_t blocks = CeilDivide(k, (size_t)mxBlock);
+        if(padScaleTensorFreeDim) // gfx950
+            return RoundUpToMultiple(blocks, (size_t)8);
+        // gfx1250 padding. A scale covers mxBlock elements along K, and the scale tensor is
+        // padded so that K-blocks tile the 128-element K step of the scaled WMMA. At
+        // mxBlock == 128 one scale already spans the whole step (dimk == 1, no padding);
+        // clamp so mxBlock > 128 cannot yield 0.
+        size_t dimk = std::max<size_t>(1, 128 / mxBlock);
+        return RoundUpToMultiple(blocks, dimk);
+    }
+
+    void ContractionProblemGemm::setMXScaleA(rocisa::DataType mxTypeA, int mxBlockA, std::vector<size_t> saStride, bool padScaleTensorFreeDim, int mxBlockFreeA)
     {
         m_mxBlockA = mxBlockA;
         m_mxTypeA = mxTypeA;
+        // Clamp rather than trust the caller: mxBlockFreeA divides the free
+        // dimension below, and every reader divides by mxBlockFreeA().
+        m_mxBlockFreeA = std::max(1, mxBlockFreeA);
 
         if (mxBlockA)
         {
             std::vector<size_t> saSizes = m_tensors[ContractionProblemGemm::TENSOR::A].sizes();
             auto boundIdx = m_boundIndices[0].a;
+            // 2D scaling tile: one scale now covers m_mxBlockFreeA elements of the
+            // free dimension as well as mxBlockA elements of K. CeilDivide rather
+            // than an exact division so a partial last tile still has a scale;
+            // kernels additionally require alignment via AssertFree0ElementMultiple.
+            if (m_mxBlockFreeA > 1)
+            {
+                auto freeIdx = m_freeIndicesA[0].i;
+                saSizes[freeIdx] = CeilDivide(saSizes[freeIdx], (size_t)m_mxBlockFreeA);
+            }
+            saSizes[boundIdx] = mxScaleKBlocks(saSizes[boundIdx], mxBlockA, padScaleTensorFreeDim);
             if (padScaleTensorFreeDim)
             {
-                saSizes[boundIdx] = RoundUpToMultiple(
-                    CeilDivide(saSizes[boundIdx], (size_t)mxBlockA), (size_t)8);
                 auto freeIdx = m_freeIndicesA[0].i;
                 saSizes[freeIdx] = RoundUpToMultiple(saSizes[freeIdx], (size_t)32);
-            }
-            else
-            {
-                // gfx1250 padding
-                size_t dimk = 128 / mxBlockA;
-                saSizes[boundIdx] = RoundUpToMultiple(
-                    CeilDivide(saSizes[boundIdx], (size_t)mxBlockA), dimk);
             }
             TensorDescriptor mxsa("mx-a", mxTypeA, saSizes.begin(), saSizes.end(), saStride.begin(), saStride.end());
             m_tensors[ContractionProblemGemm::TENSOR::MXSA] = mxsa;
         }
     }
 
-    void ContractionProblemGemm::setMXScaleB(rocisa::DataType mxTypeB, int mxBlockB, std::vector<size_t> sbStride, bool padScaleTensorFreeDim)
+    void ContractionProblemGemm::setMXScaleB(rocisa::DataType mxTypeB, int mxBlockB, std::vector<size_t> sbStride, bool padScaleTensorFreeDim, int mxBlockFreeB)
     {
         m_mxBlockB = mxBlockB;
         m_mxTypeB = mxTypeB;
+        m_mxBlockFreeB = std::max(1, mxBlockFreeB);
 
         if (mxBlockB)
         {
             std::vector<size_t> sbSizes = m_tensors[ContractionProblemGemm::TENSOR::B].sizes();
             auto boundIdx = m_boundIndices[0].b;
+            // 2D scaling tile along N. See setMXScaleA.
+            if (m_mxBlockFreeB > 1)
+            {
+                auto freeIdx = m_freeIndicesB[0].i;
+                sbSizes[freeIdx] = CeilDivide(sbSizes[freeIdx], (size_t)m_mxBlockFreeB);
+            }
+            sbSizes[boundIdx] = mxScaleKBlocks(sbSizes[boundIdx], mxBlockB, padScaleTensorFreeDim);
             if (padScaleTensorFreeDim)
             {
-                sbSizes[boundIdx] = RoundUpToMultiple(
-                    CeilDivide(sbSizes[boundIdx], (size_t)mxBlockB), (size_t)8);
                 auto freeIdx = m_freeIndicesB[0].i;
                 sbSizes[freeIdx] = RoundUpToMultiple(sbSizes[freeIdx], (size_t)32);
-            }
-            else
-            {
-                // gfx1250 padding
-                size_t dimk = 128 / mxBlockB;
-                sbSizes[boundIdx] = RoundUpToMultiple(
-                    CeilDivide(sbSizes[boundIdx], (size_t)mxBlockB), dimk);
             }
             TensorDescriptor mxsb("mx-b", mxTypeB, sbSizes.begin(), sbSizes.end(), sbStride.begin(), sbStride.end());
             m_tensors[ContractionProblemGemm::TENSOR::MXSB] = mxsb;

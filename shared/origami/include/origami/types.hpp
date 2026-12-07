@@ -30,6 +30,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <ostream>
 #include <string>
 #include <tuple>
@@ -38,6 +39,7 @@
 #include <variant>
 
 #include "origami/math.hpp"
+#include "origami/nn/types.hpp"
 #include "origami/origami_export.h"
 
 namespace origami {
@@ -438,12 +440,19 @@ struct tensile_params_t {
   /// Number of waves per workgroup
   std::size_t wave_num = 4;
 
+  /// Threads per wavefront the kernel was built for (0 = the architecture's default)
+  int wavefront_size = 0;
+
   /// Wave group dimensions [wave_group_m, wave_group_n]
   int wave_group_m = 2;
   int wave_group_n = 2;
 
   /// Prefetch global read depth
   int prefetch_global_read = 2;
+
+  /// Buffer load/store flags - use buffer instructions for global memory access
+  bool buffer_load = true;
+  bool buffer_store = true;
 
   /// Math clocks per unrolled loop iteration (0 = auto-calculate)
   int math_clocks_unrolled_loop = 0;
@@ -460,6 +469,35 @@ struct tensile_params_t {
   bool one_lds_buffer = false;
   bool source_swap = false;
 
+  /// LDS layout per operand (TensileLite UnrollMajorLDS): 1 = K contiguous,
+  /// 0 = M/N contiguous, -1 = unknown (derived from the problem's transpose using
+  /// TensileLite's default TransposeLDS).
+  int unroll_major_lds_a = -1;
+  int unroll_major_lds_b = -1;
+
+  /// Operand is read from LDS with transpose loads.
+  bool lds_transpose_read_a = false;
+  bool lds_transpose_read_b = false;
+
+  /// TensileLite TDMInst: A/B move global-to-LDS by tensor DMA (0 = per-lane loads, 3 = both).
+  int tdm_inst = 0;
+
+  /// TensileLite PrefetchGL2: tiles the GL2 prefetch runs ahead of the global-read front.
+  int prefetch_gl2 = 0;
+
+  /// TensileLite PrefetchLocalRead. -1 = unknown (the local-read exposure term is skipped).
+  int prefetch_local_read = -1;
+
+  /// TensileLite HalfPLR bitmask: 1 = A, 2 = B, 3 = both read only half ahead.
+  int half_plr = 0;
+
+  /// Cluster peers share A/B tiles by multicast (TensileLite Multicast).
+  bool multicast = false;
+
+  /// TensileLite AdaptiveGemm: edge-tile stores pick the widest vector width the remainder
+  /// allows instead of the scalar edge path.
+  int adaptive_gemm = 0;
+
   constexpr bool operator==(const tensile_params_t& o) const noexcept {
     return depth_u == o.depth_u && global_split_u == o.global_split_u &&
            global_accumulation == o.global_accumulation && local_split_u == o.local_split_u &&
@@ -467,14 +505,21 @@ struct tensile_params_t {
            direct_to_lds_a == o.direct_to_lds_a && direct_to_lds_b == o.direct_to_lds_b &&
            num_loads_coalesced_a == o.num_loads_coalesced_a &&
            num_loads_coalesced_b == o.num_loads_coalesced_b && wave_num == o.wave_num &&
-           wave_group_m == o.wave_group_m && wave_group_n == o.wave_group_n &&
-           prefetch_global_read == o.prefetch_global_read &&
+           wavefront_size == o.wavefront_size && wave_group_m == o.wave_group_m &&
+           wave_group_n == o.wave_group_n && prefetch_global_read == o.prefetch_global_read &&
+           buffer_load == o.buffer_load && buffer_store == o.buffer_store &&
            math_clocks_unrolled_loop == o.math_clocks_unrolled_loop && swizzle_a == o.swizzle_a &&
            swizzle_b == o.swizzle_b && workgroup_mapping_xcc == o.workgroup_mapping_xcc &&
            workgroup_mapping_xcc_group == o.workgroup_mapping_xcc_group &&
            global_split_u_coalesced == o.global_split_u_coalesced &&
            global_split_u_wgm_round_robin == o.global_split_u_wgm_round_robin &&
-           one_lds_buffer == o.one_lds_buffer && source_swap == o.source_swap;
+           one_lds_buffer == o.one_lds_buffer && source_swap == o.source_swap &&
+           unroll_major_lds_a == o.unroll_major_lds_a &&
+           unroll_major_lds_b == o.unroll_major_lds_b &&
+           lds_transpose_read_a == o.lds_transpose_read_a &&
+           lds_transpose_read_b == o.lds_transpose_read_b && tdm_inst == o.tdm_inst &&
+           prefetch_gl2 == o.prefetch_gl2 && prefetch_local_read == o.prefetch_local_read &&
+           half_plr == o.half_plr && multicast == o.multicast && adaptive_gemm == o.adaptive_gemm;
   }
 
   std::size_t hash() const {
@@ -489,9 +534,12 @@ struct tensile_params_t {
                               num_loads_coalesced_a,
                               num_loads_coalesced_b,
                               wave_num,
+                              wavefront_size,
                               wave_group_m,
                               wave_group_n,
                               prefetch_global_read,
+                              buffer_load,
+                              buffer_store,
                               math_clocks_unrolled_loop,
                               swizzle_a,
                               swizzle_b,
@@ -500,7 +548,17 @@ struct tensile_params_t {
                               global_split_u_coalesced,
                               global_split_u_wgm_round_robin,
                               one_lds_buffer,
-                              source_swap);
+                              source_swap,
+                              unroll_major_lds_a,
+                              unroll_major_lds_b,
+                              lds_transpose_read_a,
+                              lds_transpose_read_b,
+                              tdm_inst,
+                              prefetch_gl2,
+                              prefetch_local_read,
+                              half_plr,
+                              multicast,
+                              adaptive_gemm);
   }
 };
 
@@ -550,6 +608,12 @@ struct config_t {
   /// Whether output D is accessed with cache-flags (streaming/non-temporal).
   int cache_hints_d = 0;
 
+  /// Filled by memoize_non_temporal_availability() when the candidate list is
+  /// built. True when this macro tile has a non-temporal read of that operand
+  /// in the list. rank_configs() reads these and does not rescan.
+  bool non_temporal_a_available = false;
+  bool non_temporal_b_available = false;
+
   /// Workspace size parameters.
   std::size_t workspace_size            = 0;
   std::size_t workspace_size_per_elem_c = 0;
@@ -580,10 +644,12 @@ struct config_t {
   /// Global write vector width for matrix D (elements per store)
   std::size_t gwvw_d = 1;
 
-  /// LDS load vector width for matrix A (elements per LDS read)
+  /// TensileLite VectorWidthA: contiguous M elements a lane owns across adjacent
+  /// MFMA blocks.  Sets the LDS read width only when A is M-contiguous in LDS.
   int vector_width_a = 1;
 
-  /// LDS load vector width for matrix B (elements per LDS read)
+  /// TensileLite VectorWidthB: contiguous N elements a lane owns across adjacent
+  /// MFMA blocks.  Sets the LDS read width only when B is N-contiguous in LDS.
   int vector_width_b = 1;
 
   /// cluster dimensions
@@ -666,13 +732,21 @@ struct config_t {
 };
 
 /**
- * @brief Latency prediction result given kernel configuration.
+ * @brief Prediction result for one kernel configuration.
  *
- * Combines a configuration with its estimated latency.
+ * Exactly one of `latency` and `score` carries the ranking, depending on the model:
+ *  - analytical model: `latency` is the estimated time, lower is better, and `score` is NaN;
+ *  - NN model: `score` is the model score, higher is better, and `latency` is NaN. A score is
+ *    a unitless ranking value and may be negative, so it is not a time and must not be passed
+ *    to compute_perf_gflops. An entry the model did not score has both fields NaN and is
+ *    listed after the scored ones, in input order.
+ *
+ * rank_configs returns results best first in both cases.
  */
 struct prediction_result_t {
   double latency;
   config_t config;
+  double score = std::numeric_limits<double>::quiet_NaN();
 };
 
 /**
@@ -750,6 +824,55 @@ struct staggerU_t {
 
   /// StaggerUStrideShift size.
   std::size_t staggerUStrideShift = 0;
+};
+
+/**
+ * @brief How rank_configs chooses between analytical and ML inference.
+ *
+ * Only `from_env` reads ORIGAMI_INFERENCE_MODE. The other three values are explicit requests
+ * and are never overridden by the environment.
+ */
+enum class inference_mode_t : std::uint8_t {
+  analytical,   ///< Roofline latency model, whatever the environment says
+  nn,           ///< ML only; error if no model resolved
+  nn_fallback,  ///< ML if model available; else analytical
+  from_env,     ///< Not chosen by the caller (default): ORIGAMI_INFERENCE_MODE=nn or nn_fallback
+                ///< selects that mode; unset or any other value means analytical
+};
+
+/**
+ * @brief Which ML backend rank_configs uses when inference != analytical.
+ *
+ * This is the caller's choice for one call. nn::backend_id_t is the other side: which
+ * backend a loaded model belongs to. A new backend adds an entry to both.
+ */
+enum class nn_backend_t : std::uint8_t {
+  auto_select,  ///< Resolve from handle, library_models, session default, env
+  tilewright,   ///< Force tilewright_v1
+};
+
+/**
+ * @brief Options for origami::rank_configs.
+ */
+struct rank_options_t {
+  /// Analytical model when inference == analytical, or on nn_fallback miss.
+  model_t analytical_model = model_t::gemm;
+
+  /// Inference backend selection (analytical vs ML). The default defers to
+  /// ORIGAMI_INFERENCE_MODE and is analytical when that is unset.
+  inference_mode_t inference = inference_mode_t::from_env;
+
+  /// ML backend selection. Ignored when inference == analytical.
+  nn_backend_t nn_backend = nn_backend_t::auto_select;
+
+  /// Per-call NN model override. invalid_handle → resolve via library_models / default.
+  nn::model_handle_t nn_model = nn::invalid_handle;
+
+  /// Per-library model handles for nn_backend resolution.
+  const nn::library_models_t* library_models = nullptr;
+
+  /// Backend-specific knobs (tilewright min_scored, force_cell, etc.).
+  nn::inference_options_t nn = {};
 };
 
 /**

@@ -26,6 +26,9 @@
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ResampleFwdSignatureKey.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaBwdSignatureKey.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaFwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/SdpaRaggedFwdSignatureKey.hpp>
+#include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
+#include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
 
 namespace hipdnn_test_sdk::utilities
 {
@@ -36,9 +39,37 @@ class CpuReferenceGraphExecutor
 public:
     CpuReferenceGraphExecutor() = default;
 
+    // A ragged SDPA graph no plan accepts as is runs as its dense padded equivalent
+    // (RaggedSdpaDensify.hpp).
     bool isApplicable(void* graphBuffer, size_t size)
     {
-        auto graphWrap
+        if(isApplicableAsIs(graphBuffer, size))
+        {
+            return true;
+        }
+        auto dense = detail::densifyRaggedSdpaGraph(graphBuffer, size);
+        return dense.has_value() && isApplicableAsIs(dense->graph.data(), dense->graph.size());
+    }
+
+    void execute(void* graphBuffer,
+                 size_t size,
+                 const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        if(!isApplicableAsIs(graphBuffer, size))
+        {
+            if(auto dense = detail::densifyRaggedSdpaGraph(graphBuffer, size); dense.has_value())
+            {
+                executeRaggedAsDense(*dense, variantPack);
+                return;
+            }
+        }
+        executeAsIs(graphBuffer, size, variantPack);
+    }
+
+private:
+    bool isApplicableAsIs(void* graphBuffer, size_t size)
+    {
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -53,12 +84,88 @@ public:
         return true;
     }
 
-    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-    void execute(void* graphBuffer,
-                 size_t size,
-                 const std::unordered_map<int64_t, void*>& variantPack)
+    // Unpacks the ragged buffers into dense ones, runs the dense graph, and packs the outputs back.
+    // Each ragged tensor's lengths are the graph's own seq_len values for its role, else its
+    // offset blocks.
+    void executeRaggedAsDense(detail::DenseSdpaFromRagged& dense,
+                              const std::unordered_map<int64_t, void*>& variantPack)
     {
-        auto graphWrap
+        const auto& primaries = dense.primaries;
+        std::vector<std::vector<int64_t>> offsets;
+        std::vector<std::vector<int64_t>> lengths;
+        for(const auto& primary : primaries)
+        {
+            offsets.push_back(detail::raggedElementOffsets(
+                primary, variantPack.at(primary.offsetUid), dense.batch));
+            const auto& added
+                = primary.queryPacking ? dense.addedSeqLenQUid : dense.addedSeqLenKvUid;
+            const auto seqLenUid = primary.queryPacking ? dense.seqLenQUid : dense.seqLenKvUid;
+            const auto seqLenStride
+                = primary.queryPacking ? dense.seqLenQStride : dense.seqLenKvStride;
+            lengths.push_back(detail::raggedLengths(
+                primary,
+                offsets.back(),
+                added.has_value() ? nullptr
+                                  : static_cast<const int32_t*>(variantPack.at(seqLenUid)),
+                seqLenStride));
+        }
+        const auto [qLengths, kvLengths] = detail::raggedGroupLengths(dense, lengths);
+
+        auto densePack = variantPack;
+        std::vector<std::vector<uint8_t>> buffers(primaries.size());
+        for(size_t i = 0; i < primaries.size(); ++i)
+        {
+            buffers[i].assign(detail::raggedDenseBytes(primaries[i]), 0);
+            if(!primaries[i].output)
+            {
+                detail::copyRaggedTokens(primaries[i],
+                                         offsets[i],
+                                         lengths[i],
+                                         static_cast<uint8_t*>(variantPack.at(primaries[i].uid)),
+                                         buffers[i].data(),
+                                         true);
+            }
+            densePack[primaries[i].uid] = buffers[i].data();
+        }
+        // The seq_len tensors the rewrite added carry the offset-block lengths. The graph's own
+        // seq_len tensors are already in the variant pack.
+        const auto bindAddedSeqLen = [&](std::optional<int64_t> added,
+                                         int64_t uid,
+                                         const std::vector<int64_t>& lengthsOfGroup,
+                                         std::vector<int32_t>& storage) {
+            if(added.has_value())
+            {
+                storage.assign(lengthsOfGroup.begin(), lengthsOfGroup.end());
+                densePack[uid] = storage.data();
+            }
+        };
+        std::vector<int32_t> seqLenQ;
+        std::vector<int32_t> seqLenKv;
+        bindAddedSeqLen(dense.addedSeqLenQUid, dense.seqLenQUid, qLengths, seqLenQ);
+        bindAddedSeqLen(dense.addedSeqLenKvUid, dense.seqLenKvUid, kvLengths, seqLenKv);
+
+        executeAsIs(dense.graph.data(), dense.graph.size(), densePack);
+
+        for(size_t i = 0; i < primaries.size(); ++i)
+        {
+            if(primaries[i].output)
+            {
+                detail::copyRaggedTokens(primaries[i],
+                                         offsets[i],
+                                         lengths[i],
+                                         static_cast<uint8_t*>(variantPack.at(primaries[i].uid)),
+                                         buffers[i].data(),
+                                         false);
+            }
+        }
+    }
+
+    // NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+    void executeAsIs(void* graphBuffer,
+                     size_t size,
+                     const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -76,13 +183,12 @@ public:
             = populateVariantPackWithMissingVirtualTensors(
                 variantPack, graphWrap.getTensorMap(), virtualTensors);
 
-        for(auto& executor : planExecutors)
+        for(const auto& executor : planExecutors)
         {
             executor->execute(variantPackWithVirtualTensorsAdded);
         }
     }
 
-private:
     static std::unordered_map<int64_t, void*> populateVariantPackWithMissingVirtualTensors(
         const std::unordered_map<int64_t, void*>& variantPack,
         const std::unordered_map<int64_t,
@@ -114,7 +220,7 @@ private:
     {
         try
         {
-            auto key = buildSignatureKey(node, tensorMap, computeType);
+            const auto key = buildSignatureKey(node, tensorMap, computeType);
             const auto& builder = _planRegistry.getPlanBuilder(key);
             return builder.isApplicable(node, tensorMap);
         }
@@ -128,7 +234,7 @@ private:
         buildPlanForNode(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                          const hipdnn_flatbuffers_sdk::data_objects::Node& node)
     {
-        auto key = buildSignatureKey(node, graph.getTensorMap(), node.compute_data_type());
+        const auto key = buildSignatureKey(node, graph.getTensorMap(), node.compute_data_type());
 
         const auto& planBuilder = _planRegistry.getPlanBuilder(key);
         if(!planBuilder.isApplicable(node, graph.getTensorMap()))
@@ -190,7 +296,18 @@ private:
         case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::BlockScaleQuantizeAttributes:
             return detail::BlockScaleQuantizeSignatureKey(node, tensorMap);
         case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaAttributes:
+        {
+            // A node with any ragged primary is keyed as ragged. A partly ragged node is declined
+            // by both plans (the ragged plan needs all four primaries ragged, and the dense plan
+            // rejects any ragged tensor); isApplicable then tries the dense rewrite.
+            const auto* sdpaAttributes = node.attributes_as_SdpaAttributes();
+            if(sdpaAttributes != nullptr
+               && detail::hasRaggedSdpaPrimary(*sdpaAttributes, tensorMap))
+            {
+                return detail::SdpaRaggedFwdSignatureKey(node, tensorMap);
+            }
             return detail::SdpaFwdSignatureKey(node, tensorMap);
+        }
         case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::SdpaBackwardAttributes:
             return detail::SdpaBwdSignatureKey(node, tensorMap);
         case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ReductionAttributes:

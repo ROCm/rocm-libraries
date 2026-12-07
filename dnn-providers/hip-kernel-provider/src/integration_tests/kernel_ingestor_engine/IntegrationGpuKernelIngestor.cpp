@@ -4,17 +4,24 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
+#include <flatbuffers/flatbuffers.h>
+#include <hipdnn_backend.h>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/execution_plan_generated.h>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_frontend/Utilities.hpp>
 #include <hipdnn_frontend/attributes/ConvolutionFpropAttributes.hpp>
@@ -24,11 +31,15 @@
 #include <hipdnn_frontend/knob/KnobConstraint.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
+#include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
+#include <hipdnn_plugin_sdk/PluginDataTypeHelpers.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedTestCacheDir.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "../../engines/kernel_ingestor_engine/serialization/ingestor_plan_generated.h"
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
 
 using namespace hipdnn_frontend;
@@ -60,6 +71,92 @@ constexpr float POINTWISE_TOLERANCE_EPSILONS = 1.0f;
 /// Maximum workspace across the pack's surviving kernels for a FLOAT graph.
 constexpr int64_t EXPECTED_WORKSPACE_BYTES = 1024;
 
+// In epsilons of the fixture's element type. Each output of the convolution graph is a sum
+// of C*R*S = 2*3*3 terms.
+constexpr float CONV_FWD_TOLERANCE_EPSILONS = 2 * 3 * 3;
+
+// The fixed layout of the ingestor plan payload: the marker, then the format major and minor
+// as little-endian 16-bit values. The header is 48 bytes, and the payload body follows it.
+constexpr std::array<uint8_t, 4> INGESTOR_PLAN_MARKER = {'H', 'K', 'I', 'P'};
+constexpr size_t INGESTOR_PLAN_FORMAT_MAJOR_OFFSET = 4;
+constexpr size_t INGESTOR_PLAN_FORMAT_MINOR_OFFSET = 6;
+constexpr size_t INGESTOR_PLAN_HEADER_SIZE = 48;
+
+constexpr std::array<SaveForm, 2> SAVE_FORMS = {SaveForm::GRAPH_AND_PLAN, SaveForm::PLAN_ONLY};
+
+const char* saveFormName(SaveForm form)
+{
+    return form == SaveForm::GRAPH_AND_PLAN ? "graph and plan" : "plan only";
+}
+
+// Checks that a save or a load failed in the plugin with status, and that the message holds
+// phrase.
+void expectPluginRefusal(const Error& error, hipdnnPluginStatus_t status, const std::string& phrase)
+{
+    EXPECT_EQ(error.code, ErrorCode::HIPDNN_BACKEND_ERROR) << error.err_msg;
+    EXPECT_NE(error.err_msg.find(::toString(status)), std::string::npos)
+        << "expected " << ::toString(status) << " in: " << error.err_msg;
+    EXPECT_NE(error.err_msg.find(phrase), std::string::npos)
+        << "expected '" << phrase << "' in: " << error.err_msg;
+}
+
+uint16_t readLittleEndianU16(const std::vector<uint8_t>& bytes, size_t offset)
+{
+    return static_cast<uint16_t>(bytes.at(offset) | (bytes.at(offset + 1) << 8));
+}
+
+void writeLittleEndianU16(std::vector<uint8_t>& bytes, size_t offset, uint16_t value)
+{
+    bytes.at(offset) = static_cast<uint8_t>(value & 0xFFU);
+    bytes.at(offset + 1) = static_cast<uint8_t>(value >> 8);
+}
+
+// Finds the plugin payload in the bytes of a plan-only save. Checks that the payload is an
+// ingestor plan.
+void findIngestorPlanPayload(const std::vector<uint8_t>& saved, size_t& offset, size_t& size)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+
+    flatbuffers::Verifier verifier(saved.data(), saved.size());
+    ASSERT_TRUE(data_objects::VerifySerializedExecutionPlanBuffer(verifier));
+    const auto* payload = data_objects::GetSerializedExecutionPlan(saved.data())->plugin_payload();
+    ASSERT_NE(payload, nullptr);
+    ASSERT_GT(payload->size(), INGESTOR_PLAN_HEADER_SIZE);
+    ASSERT_TRUE(
+        std::equal(INGESTOR_PLAN_MARKER.begin(), INGESTOR_PLAN_MARKER.end(), payload->begin()))
+        << "the plugin payload is not an ingestor plan";
+
+    offset = static_cast<size_t>(payload->data() - saved.data());
+    size = payload->size();
+}
+
+// Finds the stored code object in the bytes of a plan-only save of an ingestor plan.
+void findCodeObject(const std::vector<uint8_t>& saved, size_t& offset, size_t& size)
+{
+    namespace fb = serialization::fb;
+
+    size_t payloadOffset = 0;
+    size_t payloadSize = 0;
+    ASSERT_NO_FATAL_FAILURE(findIngestorPlanPayload(saved, payloadOffset, payloadSize));
+    const size_t bodyOffset = payloadOffset + INGESTOR_PLAN_HEADER_SIZE;
+    const size_t bodySize = payloadSize - INGESTOR_PLAN_HEADER_SIZE;
+
+    // FlatBuffers reads need an aligned body, and the payload sits at any address.
+    std::vector<uint64_t> aligned((bodySize + sizeof(uint64_t) - 1) / sizeof(uint64_t));
+    std::memcpy(aligned.data(), saved.data() + bodyOffset, bodySize);
+    const auto* body = reinterpret_cast<const uint8_t*>(aligned.data());
+
+    flatbuffers::Verifier verifier(body, bodySize);
+    ASSERT_TRUE(fb::VerifyExecutionPlanBuffer(verifier));
+    const auto* codeObject = fb::GetExecutionPlan(body)->kernel_image()->code_object();
+    ASSERT_NE(codeObject, nullptr);
+    ASSERT_GT(codeObject->size(), 0U);
+
+    offset = bodyOffset + static_cast<size_t>(codeObject->data() - body);
+    size = codeObject->size();
+    ASSERT_LE(offset + size, payloadOffset + payloadSize);
+}
+
 std::shared_ptr<TensorAttributes> makeScalarTensor(int64_t uid, const std::string& name)
 {
     auto tensor = std::make_shared<TensorAttributes>();
@@ -79,12 +176,12 @@ std::shared_ptr<Graph> buildPointwiseGraph(PointwiseMode mode)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto a = makeScalarTensor(1, "A");
-    auto b = makeScalarTensor(2, "B");
+    const auto a = makeScalarTensor(1, "A");
+    const auto b = makeScalarTensor(2, "B");
 
     PointwiseAttributes attrs;
     attrs.set_name("pointwise").set_mode(mode);
-    auto c = graph->pointwise(a, b, attrs);
+    const auto c = graph->pointwise(a, b, attrs);
     c->set_uid(3).set_name("C").set_output(true).set_data_type(DataType::FLOAT);
 
     return graph;
@@ -116,14 +213,14 @@ std::shared_ptr<Graph> buildConvFwdGraph()
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto x = std::make_shared<TensorAttributes>();
+    const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(1)
         .set_name("X")
         .set_dim({1, 2, 4, 4})
         .set_stride({32, 16, 4, 1})
         .set_data_type(DataType::FLOAT);
 
-    auto w = std::make_shared<TensorAttributes>();
+    const auto w = std::make_shared<TensorAttributes>();
     w->set_uid(2)
         .set_name("W")
         .set_dim({3, 2, 3, 3})
@@ -137,7 +234,7 @@ std::shared_ptr<Graph> buildConvFwdGraph()
         .set_dilation({1, 1})
         .set_convolution_mode(ConvolutionMode::CROSS_CORRELATION);
 
-    auto y = graph->conv_fprop(x, w, attrs);
+    const auto y = graph->conv_fprop(x, w, attrs);
     y->set_uid(3).set_name("Y").set_output(true).set_data_type(DataType::FLOAT);
 
     return graph;
@@ -152,17 +249,17 @@ std::shared_ptr<Graph> buildUnsupportedGraph()
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
 
-    auto a = makeScalarTensor(1, "A");
-    auto b = makeScalarTensor(2, "B");
+    const auto a = makeScalarTensor(1, "A");
+    const auto b = makeScalarTensor(2, "B");
 
     PointwiseAttributes attrs1;
     attrs1.set_name("add_1").set_mode(PointwiseMode::ADD);
-    auto intermediate = graph->pointwise(a, b, attrs1);
+    const auto intermediate = graph->pointwise(a, b, attrs1);
     intermediate->set_uid(4).set_name("Intermediate").set_data_type(DataType::FLOAT);
 
     PointwiseAttributes attrs2;
     attrs2.set_name("add_2").set_mode(PointwiseMode::ADD);
-    auto c = graph->pointwise(intermediate, b, attrs2);
+    const auto c = graph->pointwise(intermediate, b, attrs2);
     c->set_uid(3).set_name("C").set_output(true).set_data_type(DataType::FLOAT);
 
     return graph;
@@ -227,7 +324,7 @@ protected:
                           hipdnn_test_sdk::utilities::GraphTensorBundle& bundle,
                           unsigned int seed) override
     {
-        for(auto& tensorPair : bundle.tensors)
+        for(const auto& tensorPair : bundle.tensors)
         {
             bundle.randomizeTensor(tensorPair.first,
                                    DEFAULT_MIN,
@@ -328,7 +425,7 @@ TEST(IntegrationGpuKernelIngestorDirectAbi, SelfRegistersAllEngineIds)
 
 TEST_F(IntegrationGpuKernelIngestor, AcceptsTheGraphItsDescriptorsDescribe)
 {
-    auto graph = buildPointwiseAddGraph();
+    const auto graph = buildPointwiseAddGraph();
 
     auto result = graph->build_operation_graph(_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -343,7 +440,7 @@ TEST_F(IntegrationGpuKernelIngestor, AcceptsTheGraphItsDescriptorsDescribe)
 
 TEST_F(IntegrationGpuKernelIngestor, DeclinesATwoNodeGraph)
 {
-    auto graph = buildUnsupportedGraph();
+    const auto graph = buildUnsupportedGraph();
 
     auto result = graph->build_operation_graph(_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -358,7 +455,7 @@ TEST_F(IntegrationGpuKernelIngestor, DeclinesATwoNodeGraph)
 
 TEST_F(IntegrationGpuKernelIngestor, ReportsAKnobWhoseValuesComeFromTheCatalog)
 {
-    auto graph = buildPointwiseAddGraph();
+    const auto graph = buildPointwiseAddGraph();
 
     auto result = graph->build_operation_graph(_handle);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
@@ -397,12 +494,12 @@ TEST_F(IntegrationGpuKernelIngestor, ReportsAKnobWhoseValuesComeFromTheCatalog)
 
 TEST_F(IntegrationGpuKernelIngestor, ReportsTheMaximumWorkspaceAcrossSurvivingKernels)
 {
-    auto graph = buildPointwiseAddGraph();
+    const auto graph = buildPointwiseAddGraph();
     buildAndCompile(*graph);
 
     // A max across the catalog, not one kernel's value.
     int64_t workspaceSize = 0;
-    auto result = graph->get_workspace_size(workspaceSize);
+    const auto result = graph->get_workspace_size(workspaceSize);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
     EXPECT_EQ(workspaceSize, EXPECTED_WORKSPACE_BYTES);
 }
@@ -412,7 +509,7 @@ TEST_P(IntegrationGpuKernelIngestor, ExecutesTheSelectedKernelOnDevice)
 {
     const auto& testCase = GetParam();
 
-    auto graph = buildPointwiseAddGraph();
+    const auto graph = buildPointwiseAddGraph();
     buildAndCompile(*graph);
     GraphVerificationContext context(*graph);
     registerValidatorsForOutputs(context, POINTWISE_TOLERANCE_EPSILONS);
@@ -439,9 +536,9 @@ TEST_P(IntegrationGpuKernelIngestor, ExecutesTheSelectedKernelOnDevice)
 TEST_F(IntegrationGpuKernelIngestor, ExecutesCorrectlyWithBenchmarkingEnabled)
 {
     const ScopedPluginLogCapture capture(this);
-    auto& recorder = capture.recorder();
+    const auto& recorder = capture.recorder();
 
-    auto graph = buildPointwiseAddGraph();
+    const auto graph = buildPointwiseAddGraph();
 
     std::vector<KnobSetting> knobSettings;
     knobSettings.emplace_back(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, int64_t{1});
@@ -487,13 +584,13 @@ TEST_F(IntegrationGpuKernelIngestor, ExecutesCorrectlyWithBenchmarkingEnabled)
 
 TEST_F(IntegrationGpuKernelIngestor, ExecutesTwoIndependentlyBuiltGraphsCorrectly)
 {
-    auto graphA = buildPointwiseAddGraph();
+    const auto graphA = buildPointwiseAddGraph();
     buildAndCompile(*graphA);
     GraphVerificationContext contextA(*graphA);
     registerValidatorsForOutputs(contextA, POINTWISE_TOLERANCE_EPSILONS);
     verifyBuiltGraph(contextA, 0);
 
-    auto graphB = buildPointwiseAddGraph();
+    const auto graphB = buildPointwiseAddGraph();
     buildAndCompile(*graphB);
     GraphVerificationContext contextB(*graphB);
     registerValidatorsForOutputs(contextB, POINTWISE_TOLERANCE_EPSILONS);
@@ -508,17 +605,17 @@ TEST_F(IntegrationGpuKernelIngestor, ExecutesTwoIndependentlyBuiltGraphsCorrectl
 // claims it, with nothing above the packs aware any of them exist.
 TEST_F(IntegrationGpuKernelIngestor, ResolvesEveryPointwiseOperationToTheOneEngine)
 {
-    auto addGraph = buildPointwiseAddGraph();
+    const auto addGraph = buildPointwiseAddGraph();
     ASSERT_EQ(addGraph->build_operation_graph(_handle).code, ErrorCode::OK);
     std::vector<int64_t> addEngines;
     ASSERT_EQ(addGraph->get_ranked_engine_ids(addEngines).code, ErrorCode::OK);
 
-    auto mulGraph = buildPointwiseMulGraph();
+    const auto mulGraph = buildPointwiseMulGraph();
     ASSERT_EQ(mulGraph->build_operation_graph(_handle).code, ErrorCode::OK);
     std::vector<int64_t> mulEngines;
     ASSERT_EQ(mulGraph->get_ranked_engine_ids(mulEngines).code, ErrorCode::OK);
 
-    auto subGraph = buildPointwiseSubGraph();
+    const auto subGraph = buildPointwiseSubGraph();
     ASSERT_EQ(subGraph->build_operation_graph(_handle).code, ErrorCode::OK);
     std::vector<int64_t> subEngines;
     ASSERT_EQ(subGraph->get_ranked_engine_ids(subEngines).code, ErrorCode::OK);
@@ -536,7 +633,7 @@ TEST_F(IntegrationGpuKernelIngestor, ResolvesEveryPointwiseOperationToTheOneEngi
 // against the CPU reference catches an operand swap in the third pack's binding.
 TEST_F(IntegrationGpuKernelIngestor, ExecutesASubtractGraphThroughItsOwnPack)
 {
-    auto graph = buildPointwiseSubGraph();
+    const auto graph = buildPointwiseSubGraph();
     buildAndCompile(*graph, engineId());
 
     GraphVerificationContext context(*graph);
@@ -548,14 +645,14 @@ TEST_F(IntegrationGpuKernelIngestor, ExecutesASubtractGraphThroughItsOwnPack)
 // only the CPU reference catches the engine reaching the wrong pack's kernel.
 TEST_F(IntegrationGpuKernelIngestor, ExecutesBothOperationsOfOneEngineThroughDifferentPacks)
 {
-    auto addGraph = buildPointwiseAddGraph();
+    const auto addGraph = buildPointwiseAddGraph();
     buildAndCompile(*addGraph, engineId());
     GraphVerificationContext addContext(*addGraph);
     registerValidatorsForOutputs(addContext, POINTWISE_TOLERANCE_EPSILONS);
     verifyBuiltGraph(addContext, 0);
 
     // Same engine id: the pack is chosen by the operation matcher, not by the caller.
-    auto mulGraph = buildPointwiseMulGraph();
+    const auto mulGraph = buildPointwiseMulGraph();
     buildAndCompile(*mulGraph, engineId());
     GraphVerificationContext mulContext(*mulGraph);
     registerValidatorsForOutputs(mulContext, POINTWISE_TOLERANCE_EPSILONS);
@@ -571,13 +668,13 @@ TEST_F(IntegrationGpuKernelIngestor, ExecutesBothOperationsOfOneEngineThroughDif
 // another's -- a failure mode that only exists once one descriptor set serves several.
 TEST_F(IntegrationGpuKernelIngestor, ExecutesBothPacksInOneProcessWithoutInterference)
 {
-    auto addGraph = buildPointwiseAddGraph();
+    const auto addGraph = buildPointwiseAddGraph();
     buildAndCompile(*addGraph, engineId());
     GraphVerificationContext addContext(*addGraph);
     registerValidatorsForOutputs(addContext, POINTWISE_TOLERANCE_EPSILONS);
     verifyBuiltGraph(addContext, 0);
 
-    auto subGraph = buildPointwiseSubGraph();
+    const auto subGraph = buildPointwiseSubGraph();
     buildAndCompile(*subGraph, engineId());
     GraphVerificationContext subContext(*subGraph);
     registerValidatorsForOutputs(subContext, POINTWISE_TOLERANCE_EPSILONS);
@@ -594,13 +691,13 @@ TEST_F(IntegrationGpuKernelIngestor, ExecutesBothPacksInOneProcessWithoutInterfe
 // or a wrong accumulation order in the naive kernel.
 TEST_F(IntegrationGpuKernelIngestor, ExecutesAConvForwardGraphOnDevice)
 {
-    auto graph = buildConvFwdGraph();
+    const auto graph = buildConvFwdGraph();
     buildAndCompile(*graph, convEngineId());
 
     // C*R*S = 2*3*3: every output element is an 18-term sum, and GPU and CPU accumulate
     // in different orders, so the budget is 18 epsilons rather than the elementwise one.
     GraphVerificationContext context(*graph);
-    registerValidatorsForOutputs(context, /*epsilonMultiple=*/2 * 3 * 3);
+    registerValidatorsForOutputs(context, CONV_FWD_TOLERANCE_EPSILONS);
     verifyBuiltGraph(context, 0);
 }
 
@@ -609,12 +706,12 @@ TEST_F(IntegrationGpuKernelIngestor, ExecutesAConvForwardGraphOnDevice)
 // pointwise operation lands on the one engine.
 TEST_F(IntegrationGpuKernelIngestor, ResolvesAConvGraphToTheConvEngineAndNotThePointwiseOne)
 {
-    auto convGraph = buildConvFwdGraph();
+    const auto convGraph = buildConvFwdGraph();
     ASSERT_EQ(convGraph->build_operation_graph(_handle).code, ErrorCode::OK);
     std::vector<int64_t> convEngines;
     ASSERT_EQ(convGraph->get_ranked_engine_ids(convEngines).code, ErrorCode::OK);
 
-    auto pointwiseGraph = buildPointwiseAddGraph();
+    const auto pointwiseGraph = buildPointwiseAddGraph();
     ASSERT_EQ(pointwiseGraph->build_operation_graph(_handle).code, ErrorCode::OK);
     std::vector<int64_t> pointwiseEngines;
     ASSERT_EQ(pointwiseGraph->get_ranked_engine_ids(pointwiseEngines).code, ErrorCode::OK);
@@ -628,6 +725,307 @@ TEST_F(IntegrationGpuKernelIngestor, ResolvesAConvGraphToTheConvEngineAndNotTheP
 
     EXPECT_TRUE(offers(pointwiseEngines, engineId()));
     EXPECT_FALSE(offers(pointwiseEngines, convEngineId()));
+}
+
+// ---------------------------------------------------------------------------
+// Saved plans
+// ---------------------------------------------------------------------------
+
+class IntegrationGpuKernelIngestorSaveLoad : public IntegrationGpuKernelIngestor
+{
+protected:
+    // Builds graph with pinnedEngineId, validates one run and saves the plan in form. Then
+    // it destroys graph, loads the plan with a new handle and validates two runs of the
+    // loaded plan. Every run uses the CPU reference of the original graph. Then it saves the
+    // loaded plan again in the same form, destroys the loaded graph, loads the second save
+    // with another new handle, and checks the engine, the workspace size and two runs the
+    // same way. A plan-only second save must equal the first. For a graph-and-plan save, the
+    // loaded and the reloaded graph must save plan bytes equal to the original plan's.
+    void roundTripInAFreshHandle(std::shared_ptr<Graph> graph,
+                                 int64_t pinnedEngineId,
+                                 SaveForm form,
+                                 float epsilonMultiple)
+    {
+        {
+            const ScopedPluginLogCapture capture(this);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, pinnedEngineId));
+            // The load below must log no selection. This check proves that the capture
+            // records selection lines.
+            ASSERT_TRUE(capture.recorder().hasLogContaining(detail::SELECTED_KERNEL_LOG))
+                << "Captured logs:\n"
+                << capture.recorder().getRecordedLogsAsString();
+        }
+
+        int64_t servingEngineId = 0;
+        auto result = graph->get_execution_plan_engine_id(servingEngineId);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_EQ(servingEngineId, pinnedEngineId);
+
+        std::vector<BehaviorNote> notes;
+        result = graph->get_behavior_notes_for_engine(pinnedEngineId, notes);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_NE(std::find(notes.begin(),
+                            notes.end(),
+                            BehaviorNote::SUPPORTS_EXECUTION_PLAN_SERIALIZATION),
+                  notes.end());
+
+        VerificationRun run;
+        {
+            GraphVerificationContext context(*graph);
+            ASSERT_NO_FATAL_FAILURE(registerValidatorsForOutputs(context, epsilonMultiple));
+            ASSERT_NO_FATAL_FAILURE(prepareVerification(context, /*seed=*/0, run));
+        }
+        ASSERT_NO_FATAL_FAILURE(executeAndValidate(run, *graph, _handle));
+
+        std::vector<uint8_t> saved;
+        {
+            const ScopedPluginLogCapture capture(this);
+            auto save = detail::saveInForm(*graph, form);
+            ASSERT_EQ(save.second.code, ErrorCode::OK) << save.second.err_msg;
+            saved = std::move(save.first);
+            EXPECT_FALSE(capture.recorder().hasLogContaining(
+                "does not support execution plan serialization"))
+                << "Captured logs:\n"
+                << capture.recorder().getRecordedLogsAsString();
+        }
+        if(form == SaveForm::GRAPH_AND_PLAN)
+        {
+            int contents = 0;
+            ASSERT_EQ(
+                hipdnnBackendGetSerializedBinaryContents_ext(saved.data(), saved.size(), &contents),
+                HIPDNN_STATUS_SUCCESS);
+            ASSERT_NE(contents & HIPDNN_SERIALIZED_CONTENT_EXECUTION_PLAN, 0)
+                << "the saved graph holds no execution plan";
+        }
+
+        // The plan bytes alone, as the built plan saves them. A graph-and-plan container holds
+        // exactly these bytes as its plan part, and loading a container keeps only that part.
+        std::vector<uint8_t> originalPlanBytes;
+        {
+            auto planSave = graph->to_compiled_plan_binary();
+            ASSERT_EQ(planSave.second.code, ErrorCode::OK) << planSave.second.err_msg;
+            originalPlanBytes = std::move(planSave.first);
+        }
+        const auto expectPlanBytesUnchanged = [&](const Graph& loadedGraph) {
+            const auto planSave = loadedGraph.to_compiled_plan_binary();
+            ASSERT_EQ(planSave.second.code, ErrorCode::OK) << planSave.second.err_msg;
+            EXPECT_EQ(planSave.first, originalPlanBytes)
+                << "the plan cut out of the container differs from the original plan bytes";
+        };
+
+        int64_t originalWorkspaceSize = 0;
+        result = graph->get_workspace_size(originalWorkspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        const std::weak_ptr<Graph> original = graph;
+        graph.reset();
+        ASSERT_TRUE(original.expired()) << "another owner keeps the original graph alive";
+
+        // Loads bytes in a fresh handle, checks that the load created a new provider
+        // container, kept the engine and workspace size, and logged no kernel selection,
+        // then validates two runs against the CPU reference of the original graph.
+        const auto loadCheckAndRun
+            = [&](const std::vector<uint8_t>& bytes, std::shared_ptr<Graph>& loaded) {
+                  const ScopedPluginLogCapture capture(this);
+                  ASSERT_NO_FATAL_FAILURE(detail::replaceHandleWithAFreshOne(_handle, _stream));
+
+                  loaded = std::make_shared<Graph>();
+                  auto loadResult = detail::loadInForm(*loaded, _handle, bytes, form);
+                  ASSERT_EQ(loadResult.code, ErrorCode::OK) << loadResult.err_msg;
+
+                  EXPECT_TRUE(capture.recorder().hasLogContaining(detail::CREATING_CONTAINER_LOG))
+                      << "the new handle did not get a new provider container. Captured logs:\n"
+                      << capture.recorder().getRecordedLogsAsString();
+                  detail::expectNoKernelSelectionLogged(capture.recorder());
+
+                  int64_t loadedEngineId = 0;
+                  loadResult = loaded->get_execution_plan_engine_id(loadedEngineId);
+                  ASSERT_EQ(loadResult.code, ErrorCode::OK) << loadResult.err_msg;
+                  EXPECT_EQ(loadedEngineId, pinnedEngineId);
+
+                  int64_t loadedWorkspaceSize = 0;
+                  loadResult = loaded->get_workspace_size(loadedWorkspaceSize);
+                  ASSERT_EQ(loadResult.code, ErrorCode::OK) << loadResult.err_msg;
+                  EXPECT_EQ(loadedWorkspaceSize, originalWorkspaceSize);
+
+                  ASSERT_NO_FATAL_FAILURE(executeAndValidate(run, *loaded, _handle));
+                  ASSERT_NO_FATAL_FAILURE(executeAndValidate(run, *loaded, _handle));
+              };
+
+        std::shared_ptr<Graph> loaded;
+        ASSERT_NO_FATAL_FAILURE(loadCheckAndRun(saved, loaded));
+
+        // Saving the loaded plan again must succeed. A plan-only save is exactly the bytes
+        // the plan was loaded from. A graph-and-plan save also holds the graph, which is
+        // not compared byte for byte.
+        std::vector<uint8_t> resaved;
+        {
+            auto resave = detail::saveInForm(*loaded, form);
+            ASSERT_EQ(resave.second.code, ErrorCode::OK) << resave.second.err_msg;
+            resaved = std::move(resave.first);
+        }
+        ASSERT_FALSE(resaved.empty());
+        if(form == SaveForm::PLAN_ONLY)
+        {
+            EXPECT_EQ(resaved, saved) << "the second save differs from the bytes loaded";
+        }
+        else
+        {
+            int contents = 0;
+            ASSERT_EQ(hipdnnBackendGetSerializedBinaryContents_ext(
+                          resaved.data(), resaved.size(), &contents),
+                      HIPDNN_STATUS_SUCCESS);
+            ASSERT_NE(contents & HIPDNN_SERIALIZED_CONTENT_EXECUTION_PLAN, 0)
+                << "the second save holds no execution plan";
+        }
+        if(form == SaveForm::GRAPH_AND_PLAN)
+        {
+            ASSERT_NO_FATAL_FAILURE(expectPlanBytesUnchanged(*loaded));
+        }
+
+        loaded.reset();
+        std::shared_ptr<Graph> reloaded;
+        ASSERT_NO_FATAL_FAILURE(loadCheckAndRun(resaved, reloaded));
+        if(form == SaveForm::GRAPH_AND_PLAN)
+        {
+            ASSERT_NO_FATAL_FAILURE(expectPlanBytesUnchanged(*reloaded));
+        }
+    }
+};
+
+TEST_F(IntegrationGpuKernelIngestorSaveLoad, RestoresAPointwiseGraphAndPlanInAFreshHandle)
+{
+    roundTripInAFreshHandle(buildPointwiseAddGraph(),
+                            engineId(),
+                            SaveForm::GRAPH_AND_PLAN,
+                            POINTWISE_TOLERANCE_EPSILONS);
+}
+
+TEST_F(IntegrationGpuKernelIngestorSaveLoad, RestoresAPointwisePlanOnlyInAFreshHandle)
+{
+    roundTripInAFreshHandle(
+        buildPointwiseAddGraph(), engineId(), SaveForm::PLAN_ONLY, POINTWISE_TOLERANCE_EPSILONS);
+}
+
+TEST_F(IntegrationGpuKernelIngestorSaveLoad, RestoresAConvFwdGraphAndPlanInAFreshHandle)
+{
+    roundTripInAFreshHandle(
+        buildConvFwdGraph(), convEngineId(), SaveForm::GRAPH_AND_PLAN, CONV_FWD_TOLERANCE_EPSILONS);
+}
+
+TEST_F(IntegrationGpuKernelIngestorSaveLoad, RestoresAConvFwdPlanOnlyInAFreshHandle)
+{
+    roundTripInAFreshHandle(
+        buildConvFwdGraph(), convEngineId(), SaveForm::PLAN_ONLY, CONV_FWD_TOLERANCE_EPSILONS);
+}
+
+class IntegrationGpuKernelIngestorSaveLoadRefusals : public IntegrationGpuKernelIngestor
+{
+protected:
+    // Builds the convolution graph with the ConvFwd engine and saves its plan only.
+    void saveAConvFwdPlanOnly(std::vector<uint8_t>& saved)
+    {
+        const auto graph = buildConvFwdGraph();
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, convEngineId()));
+        auto save = detail::saveInForm(*graph, SaveForm::PLAN_ONLY);
+        ASSERT_EQ(save.second.code, ErrorCode::OK) << save.second.err_msg;
+        saved = std::move(save.first);
+    }
+};
+
+TEST_F(IntegrationGpuKernelIngestorSaveLoadRefusals,
+       RefusesToSaveABenchmarkingPlanBeforeItsFirstExecute)
+{
+    const auto graph = buildPointwiseAddGraph();
+    std::vector<KnobSetting> knobSettings;
+    knobSettings.emplace_back(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, int64_t{1});
+    {
+        const ScopedPluginLogCapture capture(this);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompileWithKnobs(*graph, engineId(), knobSettings));
+        ASSERT_TRUE(capture.recorder().hasLogContaining("' will benchmark "))
+            << "the plan is not a benchmarking plan. Captured logs:\n"
+            << capture.recorder().getRecordedLogsAsString();
+        ASSERT_FALSE(capture.recorder().hasLogContaining("will benchmark 1 candidate(s)"))
+            << "the plan has one candidate only. Captured logs:\n"
+            << capture.recorder().getRecordedLogsAsString();
+    }
+
+    for(const SaveForm form : SAVE_FORMS)
+    {
+        SCOPED_TRACE(saveFormName(form));
+        const auto save = detail::saveInForm(*graph, form);
+        expectPluginRefusal(
+            save.second, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "has not chosen a kernel yet");
+    }
+
+    VerificationRun run;
+    {
+        GraphVerificationContext context(*graph);
+        ASSERT_NO_FATAL_FAILURE(
+            registerValidatorsForOutputs(context, POINTWISE_TOLERANCE_EPSILONS));
+        ASSERT_NO_FATAL_FAILURE(prepareVerification(context, /*seed=*/0, run));
+    }
+    ASSERT_NO_FATAL_FAILURE(executeAndValidate(run, *graph, _handle));
+
+    for(const SaveForm form : SAVE_FORMS)
+    {
+        SCOPED_TRACE(saveFormName(form));
+        const auto save = detail::saveInForm(*graph, form);
+        EXPECT_EQ(save.second.code, ErrorCode::OK) << save.second.err_msg;
+        EXPECT_FALSE(save.first.empty());
+    }
+}
+
+// The FlatBuffers Verifier accepts a body with one changed code-object byte, so only the
+// body digest finds that damage.
+TEST_F(IntegrationGpuKernelIngestorSaveLoadRefusals,
+       RefusesToLoadDamagedBytesOrAnotherFormatMajorVersion)
+{
+    std::vector<uint8_t> saved;
+    ASSERT_NO_FATAL_FAILURE(saveAConvFwdPlanOnly(saved));
+
+    const auto loadWithOneCodeObjectByteChanged = [this](std::vector<uint8_t> copy) {
+        SCOPED_TRACE("one code-object byte changed");
+        size_t codeOffset = 0;
+        size_t codeSize = 0;
+        ASSERT_NO_FATAL_FAILURE(findCodeObject(copy, codeOffset, codeSize));
+
+        const size_t middleOfCode = codeOffset + (codeSize / 2);
+        copy.at(middleOfCode) = static_cast<uint8_t>(copy.at(middleOfCode) ^ 0xFFU);
+
+        const auto loaded = std::make_shared<Graph>();
+        const auto result = detail::loadInForm(*loaded, _handle, copy, SaveForm::PLAN_ONLY);
+        expectPluginRefusal(
+            result, HIPDNN_PLUGIN_STATUS_INVALID_VALUE, "ingestor plan data is damaged");
+        EXPECT_NE(result.err_msg.find("body digest mismatch"), std::string::npos) << result.err_msg;
+    };
+
+    const auto loadWithAnotherFormatMajorVersion = [this](std::vector<uint8_t> copy) {
+        SCOPED_TRACE("another format major version");
+        size_t payloadOffset = 0;
+        size_t payloadSize = 0;
+        ASSERT_NO_FATAL_FAILURE(findIngestorPlanPayload(copy, payloadOffset, payloadSize));
+
+        const uint16_t major
+            = readLittleEndianU16(copy, payloadOffset + INGESTOR_PLAN_FORMAT_MAJOR_OFFSET);
+        const uint16_t minor
+            = readLittleEndianU16(copy, payloadOffset + INGESTOR_PLAN_FORMAT_MINOR_OFFSET);
+        const auto otherMajor = static_cast<uint16_t>(major + 1);
+        writeLittleEndianU16(copy, payloadOffset + INGESTOR_PLAN_FORMAT_MAJOR_OFFSET, otherMajor);
+
+        const auto loaded = std::make_shared<Graph>();
+        const auto result = detail::loadInForm(*loaded, _handle, copy, SaveForm::PLAN_ONLY);
+        expectPluginRefusal(result,
+                            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                            "payload format version " + std::to_string(otherMajor) + "."
+                                + std::to_string(minor) + " is not readable");
+        EXPECT_NE(result.err_msg.find("reads format versions " + std::to_string(major) + "."),
+                  std::string::npos)
+            << result.err_msg;
+    };
+
+    ASSERT_NO_FATAL_FAILURE(loadWithOneCodeObjectByteChanged(saved));
+    ASSERT_NO_FATAL_FAILURE(loadWithAnotherFormatMajorVersion(saved));
 }
 
 INSTANTIATE_TEST_SUITE_P(,

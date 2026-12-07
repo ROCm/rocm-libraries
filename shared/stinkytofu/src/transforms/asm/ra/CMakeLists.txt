@@ -10,11 +10,17 @@ target_sources(stinkytofu_objs PRIVATE
     AllocationVerifier.cpp
     AllocatorRegistry.cpp
     LegacyColoring.cpp
+    RegisterAllocationConfig.cpp
     RegisterAllocationPass.cpp
     RegisterBudget.cpp
     RegisterSymbolSync.cpp
+    VgprMsbPrediction.cpp
+    VgprMsbStreamModel.cpp
     allocators/LegacyIdentityAllocator.cpp
+    allocators/BankPlanner.cpp
     allocators/GreedyAllocator.cpp
+    allocators/FreedomOrderedGreedyAllocator.cpp
+    allocators/OrderedGreedyAllocators.cpp
 )
 
 add_subdirectory(target)

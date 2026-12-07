@@ -6,9 +6,9 @@ from __future__ import annotations
 """
 Library operations module.
 
-This module provides tools to manage and manipulate Tensile solution libraries including
+This module provides tools to manage and manipulate TensileLite solution libraries including
 loading, merging, and creating optimized GEMM solution libraries. It handles YAML
-manipulation, solution library operations, and integration with the Tensile framework.
+manipulation, solution library operations, and integration with the TensileLite framework.
 
 The operations module enables the final step of the optimization workflow by merging
 individual optimized solutions into hipBLASLt libraries.
@@ -20,12 +20,14 @@ Functions:
         Load all YAML libraries in a folder into a collection.
     merge_solutions(input_dir) -> LibraryCollection
         Merge optimized solutions from multiple build directories into single libraries.
-    extract_solutions(df, match_table_path) -> LibraryCollection
+    extract_solutions(df, match_table_path, hipblaslt_path=None) -> LibraryCollection
         Build library from DataFrame with GEMMs and solution indices.
+        Same-name libraries with different default solutions are merged with
+        TensileMergeLibrary when hipblaslt_path is given.
     merge(hipblaslt_path, orig_dir, inc_dir, output_dir) -> None
         Merge incremental library into original using TensileMergeLibrary.
     create(hipblaslt_path, input_dir, output_dir) -> None
-        Create a Tensile library from YAML library logic files using TensileCreateLibrary.
+        Create a TensileLite library from YAML library logic files using TensileCreateLibrary.
     from_dataframe(df, lib_dir) -> LibraryCollection
         Create filtered libraries from a DataFrame of selected solutions.
     prune_library(hipblaslt_path, base_lib) -> Library
@@ -43,17 +45,24 @@ import logging
 import copy
 import pandas as pd
 import glob
+import tempfile
 
 from pathlib import Path
 from typing import List, Tuple, Sequence
 from threading import Lock
 
 from geko.utils import run_silent_command, parse_devices
+from geko.bench.utils import ensure_scale_columns
 from geko.concurrency import parallel_for
 from geko.concurrency.runner import Runner, Worker
 from geko.library import Library, LibraryCollection
 from geko.constants import GEMM_LOG_FIELDS, INDEX_TYPE_MAP
 from geko.library import _bank
+from geko.library.uid_uniqueness import (
+    assign_fresh_solution_uids,
+    claim_unique_solution_uids,
+    require_solution_id_gen,
+)
 
 logger = logging.getLogger("GEKO")
 
@@ -134,6 +143,9 @@ def merge_solutions(
 
     Processes all 3_LibraryLogic/*.yaml files in build_* subdirectories,
     merging solutions by library type and deduplicating based on performance.
+    Input files are not edited. After same-name solutions are merged, the
+    merged libraries get unique SolutionUIDs: a unique non-zero UID is kept,
+    and a missing, zero, malformed, or repeated one is replaced.
 
     Args:
         input_dir (str | Path): Directory containing build_* subdirectories with optimized solutions.
@@ -148,7 +160,10 @@ def merge_solutions(
         LibraryCollection: LibraryCollection with all merged solutions.
 
     Raises:
-        ValueError: If no valid YAML library logic files found.
+        ValueError: If no valid YAML library logic files found or if there is a library type mismatch.
+        NotImplementedError: If there is a default solution mismatch for a library.
+        ImportError: If ``tensilelite`` is not installed.
+        RuntimeError: If a unique SolutionUID cannot be drawn.
 
     Note:
         For duplicate problem sizes, keeps the solution with highest performance.
@@ -175,11 +190,15 @@ def merge_solutions(
     libs: dict[str, Library] = {}
     for lib in sorted(parallel_for(load_library, lib_paths), key=lambda k: k.name):
         if lib.name not in libs:
-            for size in lib.sizes:
+            for size in lib.sizes or []:
                 if trim_size:
                     size[0] = size[0][:4]
             libs[lib.name] = lib
             continue
+
+        if libs[lib.name].type != lib.type:
+            raise ValueError(f"Library type mismatch for library '{lib.name}': "
+                             f"'{libs[lib.name].type}' != '{lib.type}'.")
 
         if libs[lib.name].default_solution != lib.default_solution:
             raise NotImplementedError(f"Default solution mismatch for library '{lib.name}'. "
@@ -188,7 +207,7 @@ def merge_solutions(
         base_sols = libs[lib.name].solutions
         base_sizes = libs[lib.name].sizes
         for i, sol in enumerate(lib.solutions):
-            sizes = [sz for sz in lib.sizes if sz[1][0] == i]
+            sizes = [sz for sz in lib.sizes or [] if sz[1][0] == i]
             sol = copy.deepcopy(sol)
             _sanitize_solution(sol)
             sol["SolutionIndex"] = len(base_sols)
@@ -209,12 +228,91 @@ def merge_solutions(
         if epilogues and _library_supports_epilogues(lib):
             lib.add_epilogues()
         merged.append(lib)
-        logger.info(f"Processed {len(lib.solutions)} solutions and {len(lib.sizes)} sizes for '{lib.name}'")
+        logger.info(f"Processed {len(lib.solutions)} solutions and {len(lib.sizes or [])} sizes for '{lib.name}'")
 
+    replaced = claim_unique_solution_uids(merged)
+    logger.debug(f"Replaced {replaced} missing or colliding SolutionUID values while merging")
     return merged
 
 
-def extract_solutions(df: pd.DataFrame, match_table_path: str | Path) -> LibraryCollection:
+def _merge_extracted_libraries(
+    hipblaslt_path: str | Path,
+    original: Library,
+    incremental: Library,
+) -> Library:
+    """Merge two extracted same-name libraries with TensileMergeLibrary.
+
+    Args:
+        hipblaslt_path (str | Path): Path to the hipBLASLt checkout.
+        original (Library): Accumulated extracted library.
+        incremental (Library): Next extracted library with the same filename.
+
+    Returns:
+        Library: Merged library loaded from TensileMergeLibrary output.
+
+    Raises:
+        FileNotFoundError: If TensileMergeLibrary does not produce the expected file.
+    """
+    with tempfile.TemporaryDirectory(prefix="geko-extract-merge-") as tmp:
+        tmp_path = Path(tmp)
+        original_dir = tmp_path / "original"
+        incremental_dir = tmp_path / "incremental"
+        output_dir = tmp_path / "output"
+        original.dump(original_dir)
+        incremental.dump(incremental_dir)
+        merge(
+            hipblaslt_path,
+            original_dir,
+            incremental_dir,
+            output_dir,
+            eff=False,
+            force=True,
+        )
+
+        merged_path = output_dir / original.name
+        if not merged_path.is_file():
+            raise FileNotFoundError(
+                f"TensileMergeLibrary did not produce expected library '{merged_path}'"
+            )
+        return load_library(merged_path)
+
+
+def _reindex_and_append(base: Library, incoming: Library) -> None:
+    """Append an extracted library, continuing solution indexes.
+
+    ``incoming`` has solution indexes that restart at 0. Each solution is
+    copied onto ``base`` at the next free index, and the exact-logic rows
+    that selected it are copied with that new index.
+
+    Args:
+        base (Library): Library that already holds extracted solutions.
+        incoming (Library): Library to append. Must use the same filename
+            as ``base``.
+
+    Returns:
+        None: ``base.solutions`` and ``base.sizes`` are extended in place.
+
+    Raises:
+        None.
+    """
+    for solution in incoming.solutions:
+        solution = copy.deepcopy(solution)
+        old_index = solution["SolutionIndex"]
+        solution["SolutionIndex"] = len(base.solutions)
+        base.solutions.append(solution)
+        for size in incoming.sizes:
+            if size[1][0] != old_index:
+                continue
+            size = copy.deepcopy(size)
+            size[1][0] = solution["SolutionIndex"]
+            base.sizes.append(size)
+
+
+def extract_solutions(
+    df: pd.DataFrame,
+    match_table_path: str | Path,
+    hipblaslt_path: str | Path | None = None,
+) -> LibraryCollection:
     """Extract solutions by solution index from a DataFrame.
 
     Processes all GEMMs and their corresponding 'winning' solutions,
@@ -223,12 +321,18 @@ def extract_solutions(df: pd.DataFrame, match_table_path: str | Path) -> Library
     Args:
         df (DataFrame): DataFrame containing GEMM and winning solution index pairs.
         match_table_path (str | Path): Path to MatchTable.yaml to extract the solutions.
+        hipblaslt_path (str | Path | None, optional): Path to the hipBLASLt
+            checkout. When provided, libraries with the same filename but
+            different default solutions are merged with TensileMergeLibrary.
+            Defaults to None.
 
     Returns:
-        LibraryCollection: LibraryCollection with all exctractes solutions.
+        LibraryCollection: LibraryCollection with all extracted solutions.
 
     Raises:
         ValueError: If no valid YAML library logic files found.
+        NotImplementedError: If default solutions differ and hipblaslt_path
+            was not provided.
 
     Note:
         All new libraries are exported as 'Equality'.
@@ -253,26 +357,21 @@ def extract_solutions(df: pd.DataFrame, match_table_path: str | Path) -> Library
     for lib, lib_path in zip(parallel_for(load_library, lib_paths), lib_paths):
         mapping = {}
         for _, row in df.iterrows():
-            if match_table[row["solutionIdx"]][0] != lib_path:
+            solution_idx = int(row["solutionIdx"])
+            if match_table[solution_idx][0] != lib_path:
                 continue
-            kidx = match_table[row["solutionIdx"]][1]
+            kidx = match_table[solution_idx][1]
             if kidx not in mapping:
                 mapping[kidx] = []
-            mapping[kidx].append([row["m"], row["n"], row["batch_count"], row["k"]])
+            mapping[kidx].append(
+                [int(row["m"]), int(row["n"]), int(row["batch_count"]), int(row["k"])]
+            )
 
-        if lib.name not in libs:  # First library for the given GEMM type
-            libs[lib.name] = lib
-            lib.order = [2, 3, 0, 1]
-            lib.metric = "DeviceEfficiency"
-            lib.type = "Equality"
-            new_sols = []
-            new_sizes = []
-        else:
-            if libs[lib.name].default_solution != lib.default_solution:
-                raise NotImplementedError(f"Default solution mismatch for library '{lib.name}'. "
-                                          f"Use TensileMergeLibrary instead.")
-            new_sols = libs[lib.name].solutions
-            new_sizes = libs[lib.name].sizes
+        lib.order = [2, 3, 0, 1]
+        lib.metric = "DeviceEfficiency"
+        lib.type = "Equality"
+        new_sols = []
+        new_sizes = []
 
         for kidx, sizes in mapping.items():
             sol = copy.deepcopy(lib.solutions[kidx])
@@ -287,6 +386,24 @@ def extract_solutions(df: pd.DataFrame, match_table_path: str | Path) -> Library
 
         lib.solutions = new_sols
         lib.sizes = new_sizes
+
+        if lib.name not in libs:  # First library for the given GEMM type
+            libs[lib.name] = lib
+        elif libs[lib.name].default_solution != lib.default_solution:
+            if hipblaslt_path is None:
+                raise NotImplementedError(
+                    f"Default solution mismatch for library '{lib.name}'. "
+                    f"Pass hipblaslt_path to use TensileMergeLibrary."
+                )
+            logger.info(
+                f"Default solution mismatch for library '{lib.name}'; "
+                "falling back to TensileMergeLibrary"
+            )
+            libs[lib.name] = _merge_extracted_libraries(
+                hipblaslt_path, libs[lib.name], lib
+            )
+        else:
+            _reindex_and_append(libs[lib.name], lib)
 
     return LibraryCollection(list(libs.values()))
 
@@ -303,7 +420,7 @@ def merge(
 
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation.
-        orig_dir (str | Path): Directory containing original Tensile library.
+        orig_dir (str | Path): Directory containing original TensileLite library.
         inc_dir (str | Path): Directory containing incremental/tuned library.
         output_dir (str | Path): Output directory for merged library.
         eff (bool, optional): Whether to set efficiency calculations.
@@ -327,7 +444,7 @@ def merge(
 
 
 def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str | Path, version: str = "5") -> None:
-    """Create a Tensile library from YAML library logic files using TensileCreateLibrary.
+    """Create a TensileLite library from YAML library logic files using TensileCreateLibrary.
 
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation.
@@ -348,7 +465,7 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
     if len(lib_paths) == 0:
         raise ValueError(f"No valid libraries found in '{library_dir}'")
 
-    arch = load_library(lib_paths[0]).arch
+    arch = load_library(lib_paths[0]).schedule
 
     logger.info(f"Calling TensileCreateLibrary on '{library_dir}'")
     run_silent_command(
@@ -367,13 +484,13 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
     )
 
 def normalize(library_path: str | Path, output_path: str | Path, hipblaslt_path: ( str | Path) | None = None) -> None:
-    """Normalize a Tensile library using TensileNormalizeLibrary.
+    """Normalize a TensileLite library using TensileNormalizeLibrary.
 
     Args:
         library_path (str | Path): Path to the input library.
         output_path (str | Path): Path to the output normalized library.
         hipblaslt_path (str | Path, optional): Path to hipBLASLt installation. 
-            If set, will append the path to sys.path to find Tensile.
+            If set, will append the path to sys.path to find tensilelite.
 
     Raises:
         FileNotFoundError: If library path does not exist.
@@ -390,11 +507,11 @@ def normalize(library_path: str | Path, output_path: str | Path, hipblaslt_path:
         sys.path.append(str(hipblaslt_path / "tensilelite"))
 
     try:
-        from Tensile import LibraryIO
-        from Tensile.CustomYamlLoader import load_yaml_stream
-        from Tensile.TensileMergeLibrary import convertToDict, normalizeDictLibraryLayout
+        from tensilelite import LibraryIO
+        from tensilelite.CustomYamlLoader import load_yaml_stream
+        from tensilelite.merge_library import convertToDict, normalizeDictLibraryLayout
     except ImportError as e:
-        raise ImportError(f"Failed to import Tensile. Install it or pass the correct path to hipBLASLt. Error: {e}. ")
+        raise ImportError(f"Failed to import tensilelite. Install it or pass the correct path to hipBLASLt. Error: {e}. ")
     
     data = load_yaml_stream(library_path, SafeLoader)
     if not isinstance(data, list):
@@ -420,6 +537,8 @@ def from_dataframe(
 ) -> LibraryCollection:
     """Create filtered libraries from a DataFrame of selected solutions.
 
+    Fresh SolutionUIDs come from the installed ``tensilelite`` package.
+
     Args:
         df (pd.DataFrame): DataFrame with solution selection results, must include 'lib' column.
         lib_dir (str | Path): Directory containing source library files.
@@ -429,6 +548,7 @@ def from_dataframe(
 
     Raises:
         ValueError: If DataFrame missing necessary columns or solution count mismatch.
+        ImportError: If ``tensilelite`` is not installed.
 
     Returns:
         LibraryCollection: LibraryCollection with all solutions / sizes in the DataFrame.
@@ -436,11 +556,13 @@ def from_dataframe(
     Note:
         Groups solutions by GEMM type and creates separate library files
         with only the selected solutions and their corresponding sizes.
+        Every solution receives a new ``SolutionUID``. ``TensileMergeLibrary``
+        keeps the base UID when ``SolutionNameMin`` already exists.
     """
     if "lib" not in df.columns:
         raise ValueError(f"Each GEMM must contain the lib (file) it belongs to")
 
-    df = df.rename({"m": "M", "n": "N", "k": "K"}, axis=1)
+    df = ensure_scale_columns(df.rename({"m": "M", "n": "N", "k": "K"}, axis=1))
     if not all(c in df.columns for c in GEMM_LOG_FIELDS):
         raise ValueError(f"Input DataFrame has missing fields")
 
@@ -491,6 +613,7 @@ def from_dataframe(
     if processed != n_sols:
         raise ValueError(f"Number of processed solutions mismatch: {n_sols} vs {processed}")
 
+    assign_fresh_solution_uids(libs.libs)
     return libs
 
 
@@ -501,19 +624,27 @@ def from_full_dataframe(
     type_override: str = None,
 ) -> LibraryCollection:
     """Create full libraries from a DataFrame of solutions.
+
+    Fresh SolutionUIDs come from the installed ``tensilelite`` package.
+
     Args:
         df (pd.DataFrame): DataFrame with solution selection results, must include 'lib' column.
         lib_dir (str | Path): Directory containing source library files.
         match_table_path (str | Path): Path to the MatchTable.yaml file.
         type_override (str, optional): Library type to override (e.g., "Equality").
             Defaults to None.
+
     Raises:
         ValueError: If DataFrame missing necessary columns or solution count mismatch.
+        ImportError: If ``tensilelite`` is not installed.
+
     Returns:
         LibraryCollection: LibraryCollection with all solutions / sizes in the DataFrame.
     Note:
         Groups solutions by GEMM type and creates separate library files
         with the best of tuned, reference solutions and their corresponding sizes.
+        Every solution receives a new ``SolutionUID``, including a solution
+        copied from another library such as Origami.
     """
     if "lib" not in df.columns:
         raise ValueError(f"Each GEMM must contain the lib (file) it belongs to")
@@ -521,7 +652,7 @@ def from_full_dataframe(
     if "solutionIdx_reference" not in df.columns:
         raise ValueError(f"Each GEMM must contain the solutionIdx_reference column")
 
-    df = df.rename({"m": "M", "n": "N", "k": "K"}, axis=1)
+    df = ensure_scale_columns(df.rename({"m": "M", "n": "N", "k": "K"}, axis=1))
     if not all(c in df.columns for c in GEMM_LOG_FIELDS):
         raise ValueError(f"Input DataFrame has missing fields")
 
@@ -602,6 +733,7 @@ def from_full_dataframe(
     if processed != n_sols:
         raise ValueError(f"Number of processed solutions mismatch: {n_sols} vs {processed}")
 
+    assign_fresh_solution_uids(libs.libs)
     return libs
     
 
@@ -649,10 +781,12 @@ def prune_library(
         FileNotFoundError: If hipBLASLt path or log file doesn't exist.
         TypeError: If base_lib is not of type 'Library'.
         ValueError: If base_lib does not have any sizes.
+        ImportError: If ``tensilelite`` is not installed. Checked before any benchmark.
 
     Note:
         - If clustering is not enabled, only one GPU will be used.
         - Will re-use benchmark results if they exist.
+        - Benchmarks use the adaptive "fast" timing profile with cache flushing.
     """
     hipblaslt_path = Path(hipblaslt_path)
     if not hipblaslt_path.is_dir():
@@ -668,6 +802,8 @@ def prune_library(
 
     if base_lib.sizes is None:
         raise ValueError(f"Only libraries with size-solution mappings are supported (equality or gridbased library logic)")
+
+    require_solution_id_gen()
 
     logger.info(f"Working on library '{base_lib.name}'")
 
