@@ -96,7 +96,8 @@ from .mxs_interleave_extra import extraVgprMatters
 from .Problem import ProblemType, isFusedA2A
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
-  b_rotate_reason as segBRotateReason, b_contiguous_reason as segBContiguousReason, \
+  b_rotate_reason as segBRotateReason, a_rotate_reason as segARotateReason, \
+  b_contiguous_reason as segBContiguousReason, \
   contiguous_mi_supported as segContiguousMISupported, \
   paired_buffer_reason as segPairedReason, paired_buffer_offsets as segPairedOffsets, \
   paired_buffer_layout_reason as segPairedLayoutReason, \
@@ -5885,6 +5886,7 @@ class Solution(collections.abc.Mapping):
     baseline["_WaveTileContiguousA"] = False
     baseline["_WaveTileContiguousB"] = False
     baseline["LDSSegmentBRotate"] = 0
+    baseline["LDSSegmentARotate"] = 0
     baseInfo, baseOutput = derive(baseline)
 
     # Auto considers only the original A-priority mapping, including WTCA.
@@ -5894,7 +5896,7 @@ class Solution(collections.abc.Mapping):
       return trial, trialOutput
 
     # Explicit B rotation cannot be satisfied by an interleave-off fallback.
-    if inputs["LDSSegmentBRotate"]:
+    if inputs["LDSSegmentBRotate"] or inputs.get("LDSSegmentARotate"):
       reason = "LDSSegmentBRotate requires active interleave; auto fallback is unavailable"
       reject(trial, False, reason)
       return trial, trialOutput + "\nreject: " + reason + "\n"
@@ -9223,6 +9225,11 @@ class Solution(collections.abc.Mapping):
       _bRotReason = segBRotateReason(state)
       if _bRotReason is not None:
         reject(state, printRejectionReason, "LDSSegmentBRotate: %s" % _bRotReason)
+        return
+    if state.get("LDSSegmentARotate"):
+      _aRotReason = segARotateReason(state)
+      if _aRotReason is not None:
+        reject(state, printRejectionReason, "LDSSegmentARotate: %s" % _aRotReason)
         return
     # Derivation expands the TDMSplit shorthand into TDMSplitA/B and leaves the scalar in place.
     # Either spelling is a split; the paired layout does not support one.

@@ -2091,6 +2091,10 @@ class LocalReadMFMA(LocalRead):
                             highBits = 0 if writer.states.archCaps["DSLow16NotPreserve"] else highBitsForHalf or isHigh16Bits
 
                             addrIdx = paramList[0] // 65536
+                            if tc == "A" and kernel.get("LDSSegmentARotate"):
+                                assert numOffsets == 1 and \
+                                    addrIdx == segCompByteOff // _segOff.get("readStrideBytesA", _segOff["writeStrideBytes"]), \
+                                    "LDSSegmentARotate: A read vIdx=%u uses LocalReadAddrA+%u" % (vIdx, addrIdx)
                             if tc == "B" and kernel.get("LDSSegmentBRotate"):
                                 # B-rotate swaps LocalReadAddrB+0/+1 per SIMD pair, so register h must
                                 # serve exactly component h (see segment_interleave.b_rotate_reason).

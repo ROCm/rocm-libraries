@@ -8626,6 +8626,11 @@ class KernelWriterAssembly(KernelWriter):
       # LRA update (swap, reset, inc) loops over all of them instead.
       return module
     maxOff = self.states.regCaps["maxLDSConstOffset"]
+    if tc == "A" and kernel.get("LDSSegmentARotate"):
+      assert numLra == 2 and maxOff == 65536, "LDSSegmentARotate needs 2 A local-read addresses"
+      module.add(VAddU32(dst=vgpr("LocalReadAddrA+1"), src0=sgpr("ARotateLRDelta"), src1=vgpr("LocalReadAddrA+0"), \
+                         comment="A-rotate: other component"))
+      return module
     if tc == "B" and kernel.get("LDSSegmentBRotate"):
       # +0 already carries the pair offset; +1 = +0 + per-wave delta (see lraDeclareAddresses).
       midGroup = segBRotateMidGroup(kernel)
@@ -8780,6 +8785,23 @@ class KernelWriterAssembly(KernelWriter):
                                comment="B-rotate: middle group delta = wn * (S - component columns) - pair * D"))
           module.add(VAddU32(dst=vgpr("LocalReadAddrB+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrB+0"), \
                              comment="B-rotate: pair 1 reads the other component first"))
+      if tc == "A" and kernel.get("LDSSegmentARotate"):
+        compStride = _segOff["writeStrideBytes"]
+        readStride = _segOff.get("readStrideBytesA", compStride)
+        baseDelta = compStride - readStride % self.states.regCaps["maxLDSConstOffset"]
+        with self.allocTmpSgpr(1, tag="aRotatePair") as tmpSgprInfo:
+          pairSgpr = sgpr(tmpSgprInfo.idx)
+          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="A-rotate: tId"))
+          module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
+                                     comment="A-rotate: wave id"))
+          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="A-rotate: pair = wave id & 1"))
+          module.add(SMulI32(dst=sgpr("ARotateLRDelta"), src0=pairSgpr, src1=2 * compStride, \
+                             comment="A-rotate: pair * 2S"))
+          module.add(SSubU32(dst=sgpr("ARotateLRDelta"), src0=baseDelta, \
+                             src1=sgpr("ARotateLRDelta"), comment="A-rotate: component delta minus pair*2S"))
+          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=compStride, comment="A-rotate: pair * S"))
+          module.add(VAddU32(dst=vgpr("LocalReadAddrA+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrA+0"), \
+                             comment="A-rotate: pair 1 reads the other component first"))
       if tc == "MXSB" and mxsbRotateSplit(kernel):
         # Split MXSB: vIdx half h reads +h at the in-half immediate (localReadMX). The scales
         # follow the rotated B halves: pair p needs +0 = root + p*H and +1 = +0 + H - p*2H.
@@ -13638,6 +13660,19 @@ class KernelWriterAssembly(KernelWriter):
     skip = Label(self.labels.getUniqueNamePrefix("BRotate_Unswap_End"), "")
     self._emitTdmWaveParitySCCAuto(module, kernel, "B-rotate: SIMD pair 1 (odd wave)?")
     module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: accumulators already in order"))
+    if kernel.get("LDSSegmentARotate"):
+      assert not midGroup and wt0 % 2 == 0 and wt1 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+      h0, h1 = wt0 // 2, wt1 // 2
+      for j in range(h1):
+        for i in range(h0):
+          for (i0, j0, i1, j1) in ((i, j, i + h0, j + h1), (i, j + h1, i + h0, j)):
+            a = (j0 * wt0 + i0) * accsPerTile
+            b = (j1 * wt0 + i1) * accsPerTile
+            for r in range(accsPerTile):
+              module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                  comment="A+B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i0, j0, i1, j1) if r == 0 else ""))
+      module.add(skip)
+      return module
     vwb = kernel["VectorWidthB"]
     numSwap = midGroup * vwb if midGroup else wt1 // 2
     half = (midGroup + 1) * vwb if midGroup else wt1 // 2

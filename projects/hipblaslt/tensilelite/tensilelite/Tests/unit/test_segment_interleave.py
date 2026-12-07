@@ -1601,3 +1601,61 @@ def test_brotate_rejects_full_wave_mxsb_outside_2x2():
         s = _with_mx(build(MatrixInstN=32, DepthU=128), MXBlockB=32)
         reason = b_rotate_reason(s)
         assert reason is not None and "full-wave MXSB rotation needs MIWaveGroup [2,2]" in reason, (build.__name__, reason)
+
+
+from tensilelite.SolutionStructs.segment_interleave import a_rotate_reason
+
+
+def _abrot14_state(**ovr):
+    kw = dict(LDSSegmentARotate=1, VectorWidthA=4)
+    kw.update(ovr)
+    return _brot14_state(**kw)
+
+
+def test_abrotate_14_layout_and_gate():
+    s = _abrot14_state()
+    r = evaluate(s)
+    assert r["applicable"] and r["aligned"] and r["reason"] == "rotate-ab-1x4-aligned", r["reason"]
+    o = r["offsets"]
+    assert o["rotateAB"] is True and o["ldsBaseA"] == s["LdsOffsetA"]
+    assert SEG <= o["writeStrideBytes"] < 2 * SEG
+    assert a_rotate_reason(s) is None
+    assert b_rotate_reason(s) is None
+    assert a_rotate_reason(_abrot14_state(VectorWidthA=2)) is None
+
+
+def test_abrotate_14_off_keeps_b_only_layout():
+    r = evaluate(_abrot14_state(LDSSegmentARotate=0))
+    assert r["reason"] == "brotate-1x4-aligned" and not r["offsets"].get("rotateAB")
+    assert evaluate(_abrot14_state(LDSSegmentInterleave=-1))["reason"] != "rotate-ab-1x4-aligned"
+
+
+def test_abrotate_14_rejects_layout():
+    r = evaluate(_abrot14_state(VectorWidthA=8))
+    assert not r["applicable"] and "VectorWidthA must be even" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_state(VectorWidthB=2))
+    assert not r["applicable"] and "VectorWidthB must be even" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_state(PrefetchGlobalRead=1))
+    assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
+
+
+def _arot_rejects(state, text):
+    reason = a_rotate_reason(state)
+    assert reason is not None and text in reason, reason
+
+
+def test_abrotate_rejects_unsupported():
+    _arot_rejects(_abrot14_state(LDSSegmentBRotate=0), "A-only")
+    _arot_rejects(_brot_state(LDSSegmentARotate=1), "[1,4] only")
+    _arot_rejects(_brot41_state(LDSSegmentARotate=1), "[1,4] only")
+    _arot_rejects(_brot14_state(), "A+B layout")
+    _arot_rejects(_with_mx(_abrot14_state(), MXBlockA=32, MXBlockB=32), "MX")
+    s = _abrot14_state()
+    s["ProblemType"] = {**s["ProblemType"], "SwizzleTensorA": True}
+    _arot_rejects(s, "SwizzleTensorA")
+    s = _abrot14_state()
+    o = s["LDSSegInterleaveOffsets"]
+    s["LDSSegInterleaveOffsets"] = {**o, "writeStrideBytes": 2 * SEG}
+    _arot_rejects(s, "[64K, 128K)")
+    s["LDSSegInterleaveOffsets"] = {**o, "ldsBaseA": 0, "writeStrideBytes": SEG + 4096}
+    _arot_rejects(s, "S - 64K")
