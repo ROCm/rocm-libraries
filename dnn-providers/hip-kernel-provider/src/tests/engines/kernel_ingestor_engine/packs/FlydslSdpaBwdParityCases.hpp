@@ -297,7 +297,7 @@ inline const std::vector<ParityCase>& parityCases()
                                     addSeqLens(g);
                                     for(const char* name : {"k", "v", "dk", "dv"})
                                     {
-                                        addRagged(g, name, 1);
+                                        addRagged(g, name);
                                     }
                                 }),
                                 "SH-1"));

@@ -350,36 +350,37 @@ namespace
     }
 } // namespace
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 /********************************************************************************
  * Fusion descriptor.
  *
  * Opaque to the caller. Its contents are read only here, in the C-API layer that
  * knows what the stages mean; rocBLASLt carries it as a forward-declared pointer.
  *******************************************************************************/
-struct hipblasLtFusionDescriptor
+struct hipblasLtExperimentalFusionDescriptor
 {
-    std::vector<hipblasLtFuseableEpilogue_t> epilogue_stages;
-    std::vector<hipblasLtFuseablePrologue_t> prologue_stages;
+    std::vector<hipblasLtExperimentalFuseableEpilogue_t> epilogue_stages;
+    std::vector<hipblasLtExperimentalFuseablePrologue_t> prologue_stages;
 
-    // HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX parameters. The per-rank arrays are
+    // HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX parameters. The per-rank arrays are
     // sized by the caller's SetAttribute call; that their length is the
     // communicator's world size is checked where the communicator is visible.
-    int64_t                           a2a_extent     = 0;
-    bool                              a2a_extent_set = false;
-    hipblasLtA2ACompletionMode_t      a2a_completion = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
-    uint32_t                          comm_channel   = 0;
-    std::vector<void*>                a2a_recv_ptrs;
-    std::vector<hipblasLtSdmaQueue_t> a2a_queues;
+    int64_t                                  a2a_extent     = 0;
+    bool                                     a2a_extent_set = false;
+    hipblasLtExperimentalA2ACompletionMode_t a2a_completion
+        = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+    uint32_t                                      comm_channel = 0;
+    std::vector<void*>                            a2a_recv_ptrs;
+    std::vector<hipblasLtExperimentalSdmaQueue_t> a2a_queues;
 
-    // HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX parameters.
+    // HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX parameters.
     std::vector<void*> a2a_peer_b_ptrs;
     void*              a2a_gather_buffer = nullptr;
 };
 
 namespace
 {
-    bool fused_epilogue_has_stage(const hipblasLtFusionDescriptor* d, hipblasLtFuseableEpilogue_t e)
+    bool fused_epilogue_has_stage(const hipblasLtExperimentalFusionDescriptor* d,
+                                  hipblasLtExperimentalFuseableEpilogue_t      e)
     {
         for(auto s : d->epilogue_stages)
             if(s == e)
@@ -387,7 +388,8 @@ namespace
         return false;
     }
 
-    bool fused_prologue_has_stage(const hipblasLtFusionDescriptor* d, hipblasLtFuseablePrologue_t p)
+    bool fused_prologue_has_stage(const hipblasLtExperimentalFusionDescriptor* d,
+                                  hipblasLtExperimentalFuseablePrologue_t      p)
     {
         for(auto s : d->prologue_stages)
             if(s == p)
@@ -395,21 +397,21 @@ namespace
         return false;
     }
 
-    bool fused_epilogue_stage_recognized(hipblasLtFuseableEpilogue_t stage)
+    bool fused_epilogue_stage_recognized(hipblasLtExperimentalFuseableEpilogue_t stage)
     {
         switch(stage)
         {
-        case HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX:
+        case HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX:
             return true;
         }
         return false;
     }
 
-    bool fused_prologue_stage_recognized(hipblasLtFuseablePrologue_t stage)
+    bool fused_prologue_stage_recognized(hipblasLtExperimentalFuseablePrologue_t stage)
     {
         switch(stage)
         {
-        case HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX:
+        case HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX:
             return true;
         }
         return false;
@@ -420,22 +422,23 @@ namespace
     // something the API does not define, so it should learn that at the call that
     // expresses the mistake. Legalizing a combination later turns this into
     // success, which is the compatible direction.
-    bool fused_epilogue_stage_composes(const hipblasLtFusionDescriptor* desc,
-                                       hipblasLtFuseableEpilogue_t      stage)
+    bool fused_epilogue_stage_composes(const hipblasLtExperimentalFusionDescriptor* desc,
+                                       hipblasLtExperimentalFuseableEpilogue_t      stage)
     {
         if(desc->epilogue_stages.empty())
             return true;
-        if(stage == HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX)
+        if(stage == HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX)
             return false;
-        return !fused_epilogue_has_stage(desc, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX);
+        return !fused_epilogue_has_stage(desc, HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX);
     }
 
     // Every stage present must have the parameters it cannot run without. World
     // size is not known here, so the per-rank arrays are checked for content but
     // not length; validate_fused_a2a_launch compares both against it.
-    hipblasStatus_t validate_fused_epilogue_contents(const hipblasLtFusionDescriptor* desc)
+    hipblasStatus_t
+        validate_fused_epilogue_contents(const hipblasLtExperimentalFusionDescriptor* desc)
     {
-        if(!fused_epilogue_has_stage(desc, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX))
+        if(!fused_epilogue_has_stage(desc, HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX))
             return HIPBLAS_STATUS_SUCCESS;
 
         if(!desc->a2a_extent_set || desc->a2a_recv_ptrs.empty() || desc->a2a_queues.empty())
@@ -455,7 +458,7 @@ namespace
 
         for(size_t j = 0; j < desc->a2a_queues.size(); ++j)
         {
-            const hipblasLtSdmaQueue_t& q = desc->a2a_queues[j];
+            const hipblasLtExperimentalSdmaQueue_t& q = desc->a2a_queues[j];
             if(q.queueBuf == nullptr || q.rptr == nullptr || q.wptr == nullptr
                || q.doorbell == nullptr)
             {
@@ -474,9 +477,9 @@ namespace
     // n_shard % MT0 == 0, MT1 < 2^14, MT0/MT1 in {128, 256}, data-parallel only,
     // and no split-K - are enforced by the kernel generator as solution
     // rejections, so they become "no usable algo" rather than a return code here.
-    hipblasStatus_t validate_fused_a2a_launch(rocblaslt_handle                 handle,
-                                              const hipblasLtFusionDescriptor* desc,
-                                              rocblaslt_matrix_layout          matD)
+    hipblasStatus_t validate_fused_a2a_launch(rocblaslt_handle                             handle,
+                                              const hipblasLtExperimentalFusionDescriptor* desc,
+                                              rocblaslt_matrix_layout                      matD)
     {
         if(handle == nullptr || matD == nullptr)
             return HIPBLAS_STATUS_INVALID_VALUE;
@@ -486,7 +489,9 @@ namespace
         const uint32_t world = handle->device_comm_world;
         if(world == 0)
         {
-            log_error(__func__, "all-to-all stage requires hipblasLtSetDeviceComm on this handle");
+            log_error(
+                __func__,
+                "all-to-all stage requires hipblasLtExperimentalSetDeviceComm on this handle");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -555,10 +560,11 @@ namespace
         return HIPBLAS_STATUS_SUCCESS;
     }
 
-    hipblasStatus_t validate_fused_prologue_launch(rocblaslt_handle                 handle,
-                                                   const hipblasLtFusionDescriptor* desc,
-                                                   rocblaslt_matrix_layout          matB,
-                                                   rocblaslt_matrix_layout          matD)
+    hipblasStatus_t
+        validate_fused_prologue_launch(rocblaslt_handle                             handle,
+                                       const hipblasLtExperimentalFusionDescriptor* desc,
+                                       rocblaslt_matrix_layout                      matB,
+                                       rocblaslt_matrix_layout                      matD)
     {
         if(handle == nullptr || matB == nullptr || matD == nullptr)
             return HIPBLAS_STATUS_INVALID_VALUE;
@@ -566,7 +572,9 @@ namespace
         const uint32_t world = handle->device_comm_world;
         if(world == 0)
         {
-            log_error(__func__, "all-to-all stage requires hipblasLtSetDeviceComm on this handle");
+            log_error(
+                __func__,
+                "all-to-all stage requires hipblasLtExperimentalSetDeviceComm on this handle");
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
 
@@ -605,7 +613,7 @@ namespace
             }
             for(size_t j = 0; j < desc->a2a_queues.size(); ++j)
             {
-                const hipblasLtSdmaQueue_t& q = desc->a2a_queues[j];
+                const hipblasLtExperimentalSdmaQueue_t& q = desc->a2a_queues[j];
                 if(j != handle->device_comm_rank
                    && (q.queueBuf == nullptr || q.rptr == nullptr || q.wptr == nullptr
                        || q.doorbell == nullptr))
@@ -678,17 +686,19 @@ namespace
 
 // The pointers alias the descriptor's own storage; they stay valid only as long as
 // the descriptor does.
-bool rocblaslt_resolve_fusion(const hipblasLtFusionDescriptor* epilogue,
-                              const hipblasLtFusionDescriptor* prologue,
-                              RocblasltFusionInfo&             out)
+bool rocblaslt_resolve_fusion(const hipblasLtExperimentalFusionDescriptor* epilogue,
+                              const hipblasLtExperimentalFusionDescriptor* prologue,
+                              RocblasltFusionInfo&                         out)
 {
     if(epilogue == nullptr && prologue == nullptr)
         return false;
 
-    const bool gemmA2A
-        = epilogue && fused_epilogue_has_stage(epilogue, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX);
-    const bool a2aGemm
-        = prologue && fused_prologue_has_stage(prologue, HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX);
+    const bool gemmA2A = epilogue
+                         && fused_epilogue_has_stage(
+                             epilogue, HIPBLASLT_EXPERIMENTAL_FUSEABLE_EPILOGUE_A2A_PREFIX);
+    const bool a2aGemm = prologue
+                         && fused_prologue_has_stage(
+                             prologue, HIPBLASLT_EXPERIMENTAL_FUSEABLE_PROLOGUE_A2A_PREFIX);
 
     out.misattached = (epilogue && !epilogue->prologue_stages.empty())
                       || (prologue && !prologue->epilogue_stages.empty()) || (gemmA2A && a2aGemm);
@@ -696,7 +706,8 @@ bool rocblaslt_resolve_fusion(const hipblasLtFusionDescriptor* epilogue,
                : gemmA2A ? RocblasltFusionInfo::Mode::GemmA2A
                          : RocblasltFusionInfo::Mode::Disabled;
 
-    const hipblasLtFusionDescriptor* desc = a2aGemm || epilogue == nullptr ? prologue : epilogue;
+    const hipblasLtExperimentalFusionDescriptor* desc
+        = a2aGemm || epilogue == nullptr ? prologue : epilogue;
     out.a2aSdmaQueues     = desc->a2a_queues.empty() ? nullptr : desc->a2a_queues.data();
     out.a2aRecvPtrs       = desc->a2a_recv_ptrs.empty() ? nullptr : desc->a2a_recv_ptrs.data();
     out.a2aPeerBPtrs      = desc->a2a_peer_b_ptrs.empty() ? nullptr : desc->a2a_peer_b_ptrs.data();
@@ -721,7 +732,6 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
                ? rocblaslt_status_success
                : rocblaslt_status_invalid_value;
 }
-#endif
 
 namespace
 {
@@ -1257,18 +1267,17 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-hipblasStatus_t hipblasLtFusionCreate(hipblasLtFusionDescriptor_t* desc)
+hipblasStatus_t hipblasLtExperimentalFusionCreate(hipblasLtExperimentalFusionDescriptor_t* desc)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtFusionCreate");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalFusionCreate");
     if(desc == nullptr)
     {
         rocblaslt::Debug::Instance().markerStop();
         return HIPBLAS_STATUS_INVALID_VALUE;
     }
 
-    *desc = new hipblasLtFusionDescriptor();
+    *desc = new hipblasLtExperimentalFusionDescriptor();
     rocblaslt::Debug::Instance().markerStop();
     return HIPBLAS_STATUS_SUCCESS;
 }
@@ -1277,11 +1286,12 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtFusionAddEpilogue(hipblasLtFusionDescriptor_t desc,
-                                           hipblasLtFuseableEpilogue_t epilogue)
+hipblasStatus_t
+    hipblasLtExperimentalFusionAddEpilogue(hipblasLtExperimentalFusionDescriptor_t desc,
+                                           hipblasLtExperimentalFuseableEpilogue_t epilogue)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtFusionAddEpilogue");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalFusionAddEpilogue");
     hipblasStatus_t status = HIPBLAS_STATUS_SUCCESS;
 
     if(desc == nullptr || !fused_epilogue_stage_recognized(epilogue))
@@ -1307,11 +1317,12 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtFusionAddPrologue(hipblasLtFusionDescriptor_t desc,
-                                           hipblasLtFuseablePrologue_t prologue)
+hipblasStatus_t
+    hipblasLtExperimentalFusionAddPrologue(hipblasLtExperimentalFusionDescriptor_t desc,
+                                           hipblasLtExperimentalFuseablePrologue_t prologue)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtFusionAddPrologue");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalFusionAddPrologue");
     hipblasStatus_t status = HIPBLAS_STATUS_SUCCESS;
 
     if(desc == nullptr || !fused_prologue_stage_recognized(prologue))
@@ -1336,13 +1347,14 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtFusionSetAttribute(hipblasLtFusionDescriptor_t desc,
-                                            hipblasLtFusionAttribute_t  attr,
-                                            const void*                 buf,
-                                            size_t                      sizeInBytes)
+hipblasStatus_t
+    hipblasLtExperimentalFusionSetAttribute(hipblasLtExperimentalFusionDescriptor_t desc,
+                                            hipblasLtExperimentalFusionAttribute_t  attr,
+                                            const void*                             buf,
+                                            size_t                                  sizeInBytes)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtFusionSetAttribute");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalFusionSetAttribute");
     hipblasStatus_t status = HIPBLAS_STATUS_SUCCESS;
 
     if(desc == nullptr || buf == nullptr)
@@ -1353,7 +1365,7 @@ try
 
     switch(attr)
     {
-    case HIPBLASLT_FUSION_A2A_EXTENT:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_EXTENT:
     {
         if(sizeInBytes < sizeof(int64_t))
         {
@@ -1373,17 +1385,18 @@ try
         desc->a2a_extent_set = true;
         break;
     }
-    case HIPBLASLT_FUSION_A2A_COMPLETION_MODE:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE:
     {
-        if(sizeInBytes < sizeof(hipblasLtA2ACompletionMode_t))
+        if(sizeInBytes < sizeof(hipblasLtExperimentalA2ACompletionMode_t))
         {
             log_error(__func__, "invalid all-to-all completion mode buf size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
-        hipblasLtA2ACompletionMode_t mode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
+        hipblasLtExperimentalA2ACompletionMode_t mode
+            = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
         memcpy(&mode, buf, sizeof(mode));
-        if(mode != HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL)
+        if(mode != HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL)
         {
             log_error(__func__, "unsupported all-to-all completion mode", (int)mode);
             status = HIPBLAS_STATUS_INVALID_VALUE;
@@ -1392,7 +1405,7 @@ try
         desc->a2a_completion = mode;
         break;
     }
-    case HIPBLASLT_FUSION_COMM_CHANNEL:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_COMM_CHANNEL:
     {
         if(sizeInBytes < sizeof(uint32_t))
         {
@@ -1406,10 +1419,10 @@ try
         memcpy(&desc->comm_channel, buf, sizeof(desc->comm_channel));
         break;
     }
-    case HIPBLASLT_FUSION_A2A_RECV_PTRS:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS:
     {
         if(sizeInBytes == 0 || sizeInBytes % sizeof(void*) != 0
-           || sizeInBytes / sizeof(void*) > HIPBLASLT_DEVICE_COMM_MAX_WORLD)
+           || sizeInBytes / sizeof(void*) > HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD)
         {
             log_error(__func__, "invalid all-to-all peer-recv array size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
@@ -1420,24 +1433,25 @@ try
         memcpy(desc->a2a_recv_ptrs.data(), buf, sizeInBytes);
         break;
     }
-    case HIPBLASLT_FUSION_A2A_SDMA_QUEUES:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_SDMA_QUEUES:
     {
-        if(sizeInBytes == 0 || sizeInBytes % sizeof(hipblasLtSdmaQueue_t) != 0
-           || sizeInBytes / sizeof(hipblasLtSdmaQueue_t) > HIPBLASLT_DEVICE_COMM_MAX_WORLD)
+        if(sizeInBytes == 0 || sizeInBytes % sizeof(hipblasLtExperimentalSdmaQueue_t) != 0
+           || sizeInBytes / sizeof(hipblasLtExperimentalSdmaQueue_t)
+                  > HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD)
         {
             log_error(__func__, "invalid all-to-all SDMA queue array size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
             break;
         }
-        const size_t count = sizeInBytes / sizeof(hipblasLtSdmaQueue_t);
-        desc->a2a_queues.assign(count, hipblasLtSdmaQueue_t{});
+        const size_t count = sizeInBytes / sizeof(hipblasLtExperimentalSdmaQueue_t);
+        desc->a2a_queues.assign(count, hipblasLtExperimentalSdmaQueue_t{});
         memcpy(desc->a2a_queues.data(), buf, sizeInBytes);
         break;
     }
-    case HIPBLASLT_FUSION_A2A_PEER_B_PTRS:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_PEER_B_PTRS:
     {
         if(sizeInBytes == 0 || sizeInBytes % sizeof(void*) != 0
-           || sizeInBytes / sizeof(void*) > HIPBLASLT_DEVICE_COMM_MAX_WORLD)
+           || sizeInBytes / sizeof(void*) > HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD)
         {
             log_error(__func__, "invalid all-to-all peer-B array size", sizeInBytes);
             status = HIPBLAS_STATUS_INVALID_VALUE;
@@ -1448,7 +1462,7 @@ try
         memcpy(desc->a2a_peer_b_ptrs.data(), buf, sizeInBytes);
         break;
     }
-    case HIPBLASLT_FUSION_A2A_GATHER_BUFFER:
+    case HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER:
     {
         if(sizeInBytes < sizeof(void*))
         {
@@ -1481,10 +1495,10 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtFusionDestroy(hipblasLtFusionDescriptor_t desc)
+hipblasStatus_t hipblasLtExperimentalFusionDestroy(hipblasLtExperimentalFusionDescriptor_t desc)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtFusionDestroy");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalFusionDestroy");
     delete desc;
     rocblaslt::Debug::Instance().markerStop();
     return HIPBLAS_STATUS_SUCCESS;
@@ -1494,7 +1508,7 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtDeviceCommFlagBytes(uint32_t nChannels, size_t* bytes)
+hipblasStatus_t hipblasLtExperimentalDeviceCommFlagBytes(uint32_t nChannels, size_t* bytes)
 try
 {
     if(nChannels == 0 || bytes == nullptr)
@@ -1510,14 +1524,14 @@ catch(...)
     return exception_to_hipblas_status();
 }
 
-hipblasStatus_t hipblasLtSetDeviceComm(hipblasLtHandle_t handle,
-                                       uint32_t          rank,
-                                       uint32_t          world,
-                                       uint32_t          nChannels,
-                                       void* const*      peerFlags)
+hipblasStatus_t hipblasLtExperimentalSetDeviceComm(hipblasLtHandle_t handle,
+                                                   uint32_t          rank,
+                                                   uint32_t          world,
+                                                   uint32_t          nChannels,
+                                                   void* const*      peerFlags)
 try
 {
-    rocblaslt::Debug::Instance().markerStart("hipblasLtSetDeviceComm");
+    rocblaslt::Debug::Instance().markerStart("hipblasLtExperimentalSetDeviceComm");
 
     if(handle == nullptr)
     {
@@ -1527,8 +1541,8 @@ try
 
     rocblaslt_handle h = (rocblaslt_handle)handle;
 
-    if(world < 1 || world > HIPBLASLT_DEVICE_COMM_MAX_WORLD || rank >= world || nChannels == 0
-       || peerFlags == nullptr)
+    if(world < 1 || world > HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD || rank >= world
+       || nChannels == 0 || peerFlags == nullptr)
     {
         log_error(__func__, "invalid communicator arguments; world", (int)world);
         rocblaslt::Debug::Instance().markerStop();
@@ -1547,7 +1561,9 @@ try
     for(uint32_t j = 0; j < world; ++j)
     {
         if(peerFlags[j] == nullptr
-           || reinterpret_cast<uintptr_t>(peerFlags[j]) % HIPBLASLT_DEVICE_COMM_FLAG_ALIGNMENT != 0)
+           || reinterpret_cast<uintptr_t>(peerFlags[j])
+                      % HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_FLAG_ALIGNMENT
+                  != 0)
         {
             log_error(__func__, "null or misaligned flag region for rank", (int)j);
             rocblaslt::Debug::Instance().markerStop();
@@ -1581,7 +1597,6 @@ catch(...)
 {
     return exception_to_hipblas_status();
 }
-#endif
 
 hipblasStatus_t hipblasLtMatmulPreferenceCreate(hipblasLtMatmulPreference_t* pref)
 try
@@ -1669,7 +1684,6 @@ try
 {
     rocblaslt::Debug::Instance().markerStart("hipblasLtMatmulAlgoGetHeuristic");
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Everything a communicating stage can be judged on before a solution exists
     // is judged here: an all-to-all's extent participates in tile selection, so a
     // request that cannot be served must not come back as a usable algo.
@@ -1679,7 +1693,6 @@ try
         rocblaslt::Debug::Instance().markerStop();
         return fused_status;
     }
-#endif
 
     auto               desc = (rocblaslt_matmul_desc)matmulDesc;
     auto               matA = (rocblaslt_matrix_layout)Adesc;
@@ -1791,14 +1804,12 @@ try
     rocblaslt::Debug::Instance().markerStart("hipblasLtMatmul");
     hipblasStatus_t return_status = HIPBLAS_STATUS_SUCCESS;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     return_status = validate_fusion_dispatch(handle, matmul_descr, matB, matD);
     if(return_status != HIPBLAS_STATUS_SUCCESS)
     {
         rocblaslt::Debug::Instance().markerStop();
         return return_status;
     }
-#endif
 
     auto               desc    = (rocblaslt_matmul_desc)matmul_descr;
     auto               layoutA = (rocblaslt_matrix_layout)matA;
