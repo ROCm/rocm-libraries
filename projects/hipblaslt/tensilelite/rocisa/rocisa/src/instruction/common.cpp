@@ -506,7 +506,7 @@ void common_inst(nb::module_ m_common)
              nb::arg("src0"),
              nb::arg("src1"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SLShiftLeft1AddU32& self) {
+        .def("__deepcopy__", [](const rocisa::SLShiftLeft1AddU32& self, const nb::dict&) {
             return new rocisa::SLShiftLeft1AddU32(self);
         });
 
@@ -520,7 +520,7 @@ void common_inst(nb::module_ m_common)
              nb::arg("src0"),
              nb::arg("src1"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SLShiftLeft2AddU32& self) {
+        .def("__deepcopy__", [](const rocisa::SLShiftLeft2AddU32& self, const nb::dict&) {
             return new rocisa::SLShiftLeft2AddU32(self);
         });
 
@@ -534,7 +534,7 @@ void common_inst(nb::module_ m_common)
              nb::arg("src0"),
              nb::arg("src1"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SLShiftLeft3AddU32& self) {
+        .def("__deepcopy__", [](const rocisa::SLShiftLeft3AddU32& self, const nb::dict&) {
             return new rocisa::SLShiftLeft3AddU32(self);
         });
 
@@ -548,7 +548,7 @@ void common_inst(nb::module_ m_common)
              nb::arg("src0"),
              nb::arg("src1"),
              nb::arg("comment") = "")
-        .def("__deepcopy__", [](const rocisa::SLShiftLeft4AddU32& self) {
+        .def("__deepcopy__", [](const rocisa::SLShiftLeft4AddU32& self, const nb::dict&) {
             return new rocisa::SLShiftLeft4AddU32(self);
         });
 
