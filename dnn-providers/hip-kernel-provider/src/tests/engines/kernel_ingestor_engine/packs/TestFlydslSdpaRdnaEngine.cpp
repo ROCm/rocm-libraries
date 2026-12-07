@@ -32,6 +32,7 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "core/Handle.hpp"
@@ -48,6 +49,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDumpTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaVarlen.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestFlydslSdpaRdnaEngine.cpp
@@ -244,6 +246,17 @@ INSTANTIATE_TEST_SUITE_P(
                          s.heads = 64;
                          s.kvHeads = 8;
                          s.sinkHeadStride = int64_t{1} << 24;
+                     })},
+        // A 16-bit sink in the query's dtype (the stride argument's bit 32 clear), strided
+        // across heads too.
+        AcceptedCase{"SinkInTheQueryDtype", accepted([](SdpaGraphSpec& s) {
+                         s.withSink = true;
+                         s.sinkDataType = s.dataType;
+                     })},
+        AcceptedCase{"SinkInTheQueryDtypeStridedAcrossHeads", accepted([](SdpaGraphSpec& s) {
+                         s.withSink = true;
+                         s.sinkDataType = s.dataType;
+                         s.sinkHeadStride = 3;
                      })},
         AcceptedCase{"GroupedQueryHeads", accepted([](SdpaGraphSpec& s) {
                          s.heads = 8;
@@ -1173,6 +1186,76 @@ TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectServesEveryRowCountItsGridHolds
     EXPECT_FALSE(matches(64, 1, 16384)) << "65536 row tiles: past the grid's second dimension";
 }
 
+TEST(TestFlydslSdpaRdnaKernelMatch, APrefillObjectDeclinesALaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences: one workgroup per batch. A 64-row tile is four row groups
+    // of one 32-lane wave, 128 threads, so x holds 2^25 - 1 workgroups before it passes 2^32
+    // work-items.
+    const auto prefill = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 64);
+    const auto batches = [](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    const auto matches = [&prefill](const SdpaGraphSpec& spec) {
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        return matchesKernel(FLYDSL_SDPA_RDNA, fixture.context(), prefill, bindingsFor(spec));
+    };
+    EXPECT_TRUE(matches(batches((int64_t{1} << 25) - 1)));
+    EXPECT_FALSE(matches(batches(int64_t{1} << 25)));
+}
+
+TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectDeclinesAMainLaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences make one split, so x is batch * dv_split workgroups of
+    // four 32-lane waves, 128 threads: with two column tiles it holds 2^25 - 2 workgroups
+    // before it passes 2^32 work-items.
+    const auto decode = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 16, 32, 2, 0, 64, 1);
+    const auto batches = [](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    const auto matches = [&decode](const SdpaGraphSpec& spec) {
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        return matchesKernel(FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decode, bindingsFor(spec));
+    };
+    EXPECT_TRUE(matches(batches((int64_t{1} << 24) - 1)));
+    EXPECT_FALSE(matches(batches(int64_t{1} << 24)));
+}
+
+TEST(TestFlydslSdpaRdnaKernelMatch, ADecodeObjectDeclinesAMergeLaunchPastThirtyTwoBitWorkItems)
+{
+    // 16 query heads over one KV head and one-row sequences: one split, so the main grid is
+    // the batch (128 threads, far inside 2^32 work-items) and the merge grid is batch * 16
+    // workgroups of 64 threads, which holds 2^26 - 1 before it passes 2^32 work-items: a batch
+    // of 2^22 declines and 2^22 - 1 is served.
+    const auto decode = makeFlydslSdpaRdnaKernel("bf16", 16, 0, 16, 32, 1, 0, 16, 1);
+    const auto matches = [&decode](int64_t batch) {
+        SdpaGraphSpec spec;
+        spec.batch = batch;
+        spec.heads = 16;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        spec.headDim = 16;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_RDNA_DECODE, fixture.context());
+        return bound.has_value()
+               && matchesKernel(FLYDSL_SDPA_RDNA_DECODE, fixture.context(), decode, *bound);
+    };
+    EXPECT_TRUE(matches((int64_t{1} << 22) - 1));
+    EXPECT_FALSE(matches(int64_t{1} << 22));
+}
+
 TEST(TestFlydslSdpaRdnaKernelMatch, AWideGenericDecodeTierServesMultiplesOfEightUpTo512)
 {
     // Kernel modification 30: the generic decode tier up to 512, its columns split four
@@ -1452,39 +1535,87 @@ TEST(TestFlydslSdpaRdnaKernelMatch, ServesAFloatSinkOnTheSinkObjects)
     EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(3, true), (int64_t{1} << 32) | 3);
     EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(0, true), int64_t{1} << 32);
     EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(0, false), 0);
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaBinding(bound).sinkFloat);
 }
 
-TEST(TestFlydslSdpaRdnaGraphMatch, DeclinesASixteenBitSink)
+TEST(TestFlydslSdpaRdnaKernelMatch, ServesASixteenBitSinkInTheQueryDtypeWithTheFloatBitClear)
 {
-    // hipDNN's sink is FLOAT, as cuDNN's (SEM-022): a BFLOAT16 or HALF sink, in the query's
-    // dtype or the other one, declines on the RDNA prefill, decode and aiw engines, though the
-    // kernels could read it. The FLOAT sink is the control.
+    // A sink in the query's dtype binds its head stride in 16-bit elements and runs on the
+    // same sink objects; the kernels read it in the query's dtype when bit 32 of the stride
+    // argument is clear.
+    SdpaGraphSpec sunk;
+    sunk.withSink = true;
+    sunk.sinkDataType = sunk.dataType;
+    sunk.sinkHeadStride = 3;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(sunk));
+    const auto bound = bindingsFor(sunk);
+    EXPECT_EQ(boundInt(bound, FLYDSL_SDPA_RDNA_SINK_STRIDE_TOKEN), 3);
+    const auto binding = flydsl_sdpa_rdna::flydslSdpaRdnaBinding(bound);
+    EXPECT_FALSE(binding.sinkFloat);
+    EXPECT_EQ(flydsl_sdpa::rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat), 3);
+    const auto sink
+        = makeFlydslSdpaRdnaKernel("bf16", 64, 0, 128, 32, 1, 0, 64, 0, 0, 0, std::nullopt, 1);
+    EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_RDNA, fixture.context(), sink, bound));
+    EXPECT_FALSE(matchesKernel(
+        FLYDSL_SDPA_RDNA, fixture.context(), makeFlydslSdpaRdnaKernel("bf16", 64, 0), bound));
+}
+
+TEST(TestFlydslSdpaRdnaGraphMatch, ServesASixteenBitSinkOnlyInTheQueryDtype)
+{
+    // A BFLOAT16 or HALF sink equal to the query's dtype is served wherever a FLOAT sink is on
+    // the RDNA prefill, decode and aiw engines; the 16-bit dtype the query is not declines.
     for(const auto query : {DataType::HALF, DataType::BFLOAT16})
     {
-        for(const auto sinkType : {DataType::HALF, DataType::BFLOAT16, DataType::FLOAT})
+        for(const auto sinkType : {DataType::HALF, DataType::BFLOAT16})
         {
             SdpaGraphSpec sunk;
             sunk.dataType = query;
             sunk.withSink = true;
             sunk.sinkDataType = sinkType;
+            auto floatSunk = sunk;
+            floatSunk.sinkDataType = DataType::FLOAT;
             const GraphFixture fixture(buildFlydslSdpaRdnaGraph(sunk));
+            const GraphFixture floatFixture(buildFlydslSdpaRdnaGraph(floatSunk));
             for(const auto* engine :
                 {&FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_RDNA_DECODE, &FLYDSL_SDPA_AIW})
             {
                 const bool matched = matchesGraph(*engine, fixture.context()).has_value();
-                if(sinkType != DataType::FLOAT)
+                const bool floatMatched = matchesGraph(*engine, floatFixture.context()).has_value();
+                if(sinkType != query)
                 {
                     EXPECT_FALSE(matched)
                         << engine->engineName << " query " << EnumNameDataType(query) << " sink "
                         << EnumNameDataType(sinkType);
                 }
-                else if(engine == &FLYDSL_SDPA_RDNA)
+                else
                 {
-                    EXPECT_TRUE(matched) << "the FLOAT control, query " << EnumNameDataType(query);
+                    EXPECT_EQ(matched, floatMatched)
+                        << engine->engineName << " query " << EnumNameDataType(query);
+                    if(engine == &FLYDSL_SDPA_RDNA)
+                    {
+                        EXPECT_TRUE(matched) << "query " << EnumNameDataType(query);
+                    }
                 }
             }
         }
     }
+}
+
+TEST(TestFlydslSdpaRdnaGraphMatch, BoundsASixteenBitSinksHeadOffsetsAsOneHalfPerElement)
+{
+    // The kernels read h * stride 16-bit halves in 32 bits: a 16-bit sink is one half an element,
+    // so over 64 heads 2^25 per head stays inside int32 and 2^26 does not.
+    SdpaGraphSpec sunk;
+    sunk.withSink = true;
+    sunk.sinkDataType = sunk.dataType;
+    sunk.heads = 64;
+    sunk.kvHeads = 8;
+    sunk.sinkHeadStride = int64_t{1} << 25;
+    const GraphFixture inside(buildFlydslSdpaRdnaGraph(sunk));
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, inside.context()).has_value());
+    sunk.sinkHeadStride = int64_t{1} << 26;
+    const GraphFixture past(buildFlydslSdpaRdnaGraph(sunk));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, past.context()).has_value());
 }
 
 TEST(TestFlydslSdpaRdnaKernelMatch, PairsABiasWithASinkWithTheObjectBuiltForBoth)
@@ -2189,6 +2320,9 @@ struct RdnaPackedOperands
     std::vector<int32_t> offsetsQ{0};
     std::vector<int32_t> offsetsKv{0};
     int64_t tokensQ = 1;
+    /// 0 for the token-major [T, H] LSE; else the element stride between heads of the
+    /// head-major (H, T) one, whose runs hold statsHeadStride tokens.
+    int64_t statsHeadStride = 0;
     std::optional<DeviceTensor<T>> q;
     std::optional<DeviceTensor<T>> k;
     std::optional<DeviceTensor<T>> v;
@@ -2251,12 +2385,29 @@ void stageRdnaPacked(const SdpaGraphSpec& spec,
                      false,
                      guard);
     packed.o->fillWith(T(unwritten));
-    packed.stats.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, 1},
-                         std::vector<int64_t>{tokensQ * spec.heads, 1, spec.heads, 1},
-                         0U,
-                         false,
-                         false,
-                         guard);
+    // The LSE token-major [T, H], or head-major (H, T) at the spec's head stride (a token count
+    // or more, the one the graph declares), each head's run of headStride elements.
+    if(!spec.statsSequenceMajor)
+    {
+        packed.statsHeadStride = spec.statsHeadStride.value_or(tokensQ);
+        ASSERT_GE(packed.statsHeadStride, tokensQ);
+        packed.stats.emplace(
+            std::vector<int64_t>{1, spec.heads, packed.statsHeadStride, 1},
+            std::vector<int64_t>{spec.heads * packed.statsHeadStride, packed.statsHeadStride, 1, 1},
+            0U,
+            false,
+            false,
+            guard);
+    }
+    else
+    {
+        packed.stats.emplace(std::vector<int64_t>{1, spec.heads, tokensQ, 1},
+                             std::vector<int64_t>{tokensQ * spec.heads, 1, spec.heads, 1},
+                             0U,
+                             false,
+                             false,
+                             guard);
+    }
     packed.stats->fillWith(unwritten);
     for(int64_t b = 0; b < spec.batch; ++b)
     {
@@ -2374,6 +2525,20 @@ void unpackRdnaPacked(const SdpaGraphSpec& spec,
             {
                 strayWrites += unwrittenValue(static_cast<float>(packed.o->at(0, h, t, e))) ? 0 : 1;
             }
+        }
+    }
+    // The LSE: every element of each head's run the sequences do not own, a head-major one's
+    // gap past the last token included.
+    const int64_t statsTokens
+        = packed.statsHeadStride > 0 ? packed.statsHeadStride : packed.tokensQ;
+    for(int64_t t = 0; t < statsTokens; ++t)
+    {
+        if(t < packed.tokensQ && owned[static_cast<size_t>(t)])
+        {
+            continue;
+        }
+        for(int64_t h = 0; h < spec.heads; ++h)
+        {
             strayWrites += unwrittenValue(static_cast<float>(packed.stats->at(0, h, t, 0))) ? 0 : 1;
         }
     }
@@ -2830,8 +2995,25 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     {
         sinkFloat.fillWith(*spec.sinkValue);
     }
-    const auto sinkAt = [&](int64_t h) -> double { return sinkFloat.at(0, h, 0, 0); };
-    const auto sinkDevice = [&]() -> void* { return sinkFloat.device(); };
+    // A graph whose sinkDataType is the query's binds the same logits rounded to it instead,
+    // a 16-bit sink the kernels read in the query's dtype (bit 32 of the stride clear; kernel
+    // modifications 33 and 12); the reference sees the rounded values.
+    const bool sinkInQueryType
+        = spec.sinkDataType.has_value() && *spec.sinkDataType == spec.dataType;
+    DeviceTensor<T> sinkQuery({1, spec.heads, 1, 1}, {0, 1, 0, 0}, 7U, false);
+    if(sinkInQueryType)
+    {
+        for(int64_t h = 0; h < spec.heads; ++h)
+        {
+            sinkQuery.set(0, h, 0, 0, T(static_cast<float>(sinkFloat.at(0, h, 0, 0))));
+        }
+        sinkQuery.upload();
+    }
+    const auto sinkAt = [&](int64_t h) -> double {
+        return sinkInQueryType ? sinkQuery.at(0, h, 0, 0) : sinkFloat.at(0, h, 0, 0);
+    };
+    const auto sinkDevice
+        = [&]() -> void* { return sinkInQueryType ? sinkQuery.device() : sinkFloat.device(); };
 
     float runtimeScale = spec.scale;
     std::vector<hipdnnPluginDeviceBuffer_t> buffers{
@@ -2942,6 +3124,14 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     }
     workspace.poisonForTheZeroBias(readsZeroBias);
     const Handle handle;
+    // The workspace starts as NaN in every dtype (0xFF bytes), written on the launch's own
+    // stream, so what a rebase or split reads before writing shows in the answer.
+    if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
+    {
+        ASSERT_EQ(hipSuccess,
+                  hipMemsetAsync(workspace.get(), 0xFF, workspaceBytes, handle.getStream()));
+        ASSERT_EQ(hipSuccess, hipGetLastError());
+    }
     handler.launch(
         handle, *prepared, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace.get());
     ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
@@ -3233,8 +3423,8 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                     {
                         lseError = std::abs(actualLse - expectedLse);
                     }
-                    // A keyless row's LSE is the sink itself: the f32 sink's bits exactly, so
-                    // one read as 16-bit is a full miss.
+                    // A keyless row's LSE is the sink itself, exactly (a FLOAT sink's bits, so
+                    // one read as 16-bit is a full miss; a 16-bit sink widened).
                     if(spec.withSink && !hasKeys && std::isfinite(expectedLse)
                        && static_cast<float>(actualLse) != static_cast<float>(expectedLse))
                     {
@@ -3461,7 +3651,8 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, ReadsARuntimeScaleAtExecute)
  * several splits. At zero every kept key weighs the same (O the mean of V over them, the LSE
  * the log of their count); a negative scale reverses the scores' order. The RDNA prefill and
  * decode engines run these on their bias objects with a zero bias, the aiw engine on its plain
- * ones. Small shapes: the quick tier.
+ * ones. Small shapes, in the comprehensive tier; TestGpuFlydslSdpaCdnaDispatch runs the
+ * standard-tier case on the CDNA objects.
  */
 void expectZeroAndNegativeScalesMatchTheReference(RdnaFamily family)
 {
@@ -3576,14 +3767,17 @@ void expectZeroAndNegativeScalesMatchTheReference(RdnaFamily family)
     run(spec);
 }
 
-/// The comprehensive (nightly) tier's RDNA dispatch cases: breadth sweeps whose standard-tier
-/// case is one point of the sweep, and cases whose standard-tier sibling runs the same check on
-/// another family or form (ServesZeroAndNegativeScales, HoldsAotritonsBoundAtScale1Point2,
-/// AppliesALeftOnlyWindowWithTheNonCausalObject and the frontend lane's LeftOnlyWindow cases),
-/// and the dispatch cases beside a feature's pre-merge one that take half a second or more in
-/// CI (each feature keeps one TestGpuFlydslSdpaRdnaDispatch case, and the frontend lanes keep
-/// theirs; COVERAGE.md lists the families). TestGpuFlydslSdpaObjects launches every dropout
-/// object in every tier.
+/// The comprehensive (nightly) tier's RDNA dispatch cases: the remainders of the tests whose
+/// standard-tier case keeps one point of a sweep (HoldsAotritonsBoundAtScale1Point2,
+/// DropsThroughABias, DropsTheOraclesMaskBitForBit, DropsTheDenseMaskUnderPadding,
+/// DropsPackedSequencesWithTheDenseMask, AddsASinkFarAboveTheScores and the MLA shapes), cases
+/// whose standard-tier sibling runs the same check on another family or form
+/// (ServesZeroAndNegativeScales, AppliesALeftOnlyWindowWithTheNonCausalObject and the frontend
+/// lane's LeftOnlyWindow cases), and the dispatch cases beside a feature's standard one that
+/// take half a second or more in CI (each feature keeps one TestGpuFlydslSdpaRdnaDispatch
+/// case, and the frontend lanes keep theirs; COVERAGE.md lists the families).
+/// TestGpuFlydslSdpaObjects selects one object per form (OnePerForm) in the standard tier;
+/// dropout and head_dim are not form axes, so it does not launch every dropout object.
 class TestGpuFlydslSdpaRdnaComprehensiveTier : public ::testing::TestWithParam<int>
 {
 };
@@ -3593,7 +3787,21 @@ INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          ::testing::Values(0),
                          [](const ::testing::TestParamInfo<int>&) { return std::string("Sweep"); });
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, ServesZeroAndNegativeScales)
+/// The comprehensive (nightly) tier's aiw dispatch cases: the remainders of the tests whose
+/// standard-tier case keeps one point of a sweep, and the zero-scale, float-sink and
+/// padded-bias checks, whose standard-tier case runs on the CDNA objects
+/// (TestGpuFlydslSdpaCdnaDispatch). TestGpuFlydslSdpaObjects launches one object per aiw form
+/// (OnePerForm) in the standard tier.
+class TestGpuFlydslSdpaAiwComprehensiveTier : public ::testing::TestWithParam<int>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         TestGpuFlydslSdpaAiwComprehensiveTier,
+                         ::testing::Values(0),
+                         [](const ::testing::TestParamInfo<int>&) { return std::string("Sweep"); });
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, ServesZeroAndNegativeScales)
 {
     SKIP_IF_NO_DEVICES();
     expectZeroAndNegativeScalesMatchTheReference(RdnaFamily::PREFILL);
@@ -3605,7 +3813,7 @@ TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DecodesZeroAndNegativeScalesAcros
     expectZeroAndNegativeScalesMatchTheReference(RdnaFamily::DECODE);
 }
 
-TEST(TestGpuFlydslSdpaAiwDispatch, ServesZeroAndNegativeScales)
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, ServesZeroAndNegativeScales)
 {
     SKIP_IF_NO_DEVICES();
     expectZeroAndNegativeScalesMatchTheReference(RdnaFamily::AIW);
@@ -3708,6 +3916,21 @@ TEST(TestGpuFlydslSdpaAiwDispatch, KeepsLargeBf16ScoresFinite)
     }
 }
 
+/// The points of expectAotritonBoundAtScale1Point2 a case runs: every one, the standard tier's
+/// (bf16, head_dim 64 with both masks and head_dim 256 without one), or the rest.
+enum class AotritonSlice
+{
+    EVERY,
+    STANDARD,
+    REMAINDER,
+};
+
+bool inStandardAotritonSlice(int64_t headDim, DataType dataType, SdpaMask mask)
+{
+    return dataType == DataType::BFLOAT16
+           && (headDim == 64 || (headDim == 256 && mask == SdpaMask::NONE));
+}
+
 /**
  * AOTriton's test_sm_scale_magnitude on one RDNA-family engine at the head dims it serves of
  * the test's 64, 256 and 512: B 1, H 4, BSHD, N(0, 1) inputs, scale 1.2, (289 x 289, no mask)
@@ -3715,7 +3938,7 @@ TEST(TestGpuFlydslSdpaAiwDispatch, KeepsLargeBf16ScoresFinite)
  * double reference: 0.03 in bf16, 0.01 in f16. At scale 1.2 the softmax is sharp, its max key's
  * probability 1; an exponent off at the max key moves O by a whole bf16 step.
  */
-void expectAotritonBoundAtScale1Point2(RdnaFamily family)
+void expectAotritonBoundAtScale1Point2(RdnaFamily family, AotritonSlice slice)
 {
     SdpaGraphSpec base;
     base.batch = 1;
@@ -3736,6 +3959,12 @@ void expectAotritonBoundAtScale1Point2(RdnaFamily family)
             for(const auto& [seqLenKv, mask] : {std::pair{int64_t{289}, SdpaMask::NONE},
                                                 std::pair{int64_t{400}, SdpaMask::TOP_LEFT_CAUSAL}})
             {
+                if(slice != AotritonSlice::EVERY
+                   && inStandardAotritonSlice(headDim, dataType, mask)
+                          != (slice == AotritonSlice::STANDARD))
+                {
+                    continue;
+                }
                 SCOPED_TRACE("head_dim " + std::to_string(headDim)
                              + (dataType == DataType::HALF ? " f16" : " bf16") + " 289x"
                              + std::to_string(seqLenKv)
@@ -3763,20 +3992,41 @@ void expectAotritonBoundAtScale1Point2(RdnaFamily family)
 TEST(TestGpuFlydslSdpaRdnaDispatch, HoldsAotritonsBoundAtScale1Point2)
 {
     SKIP_IF_NO_DEVICES();
-    expectAotritonBoundAtScale1Point2(RdnaFamily::PREFILL);
+    expectAotritonBoundAtScale1Point2(RdnaFamily::PREFILL, AotritonSlice::STANDARD);
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, HoldsAotritonsBoundAtScale1Point2InF16AndCausalAt256)
+{
+    SKIP_IF_NO_DEVICES();
+    expectAotritonBoundAtScale1Point2(RdnaFamily::PREFILL, AotritonSlice::REMAINDER);
 }
 
 TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DecodesWithinAotritonsBoundAtScale1Point2)
 {
     SKIP_IF_NO_DEVICES();
-    expectAotritonBoundAtScale1Point2(RdnaFamily::DECODE);
+    expectAotritonBoundAtScale1Point2(RdnaFamily::DECODE, AotritonSlice::EVERY);
 }
 
 TEST(TestGpuFlydslSdpaAiwDispatch, HoldsAotritonsBoundAtScale1Point2)
 {
     SKIP_IF_NO_DEVICES();
-    expectAotritonBoundAtScale1Point2(RdnaFamily::AIW);
+    expectAotritonBoundAtScale1Point2(RdnaFamily::AIW, AotritonSlice::STANDARD);
 }
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, HoldsAotritonsBoundAtScale1Point2InF16AndCausalAt256)
+{
+    SKIP_IF_NO_DEVICES();
+    expectAotritonBoundAtScale1Point2(RdnaFamily::AIW, AotritonSlice::REMAINDER);
+}
+
+/// The values expectUnseenValuesStayOutOfO plants at the keys no row sees: NaN, +inf and -inf,
+/// NaN alone, or the two infinities.
+enum class UnseenValues
+{
+    EVERY,
+    NAN_ONLY,
+    INFINITIES,
+};
 
 /// The shapes of expectOUnbiasedOverOneSignedValues a case runs.
 enum class OneSignedShapes
@@ -3784,6 +4034,8 @@ enum class OneSignedShapes
     EVERY,
     BF16_NO_MASK, // the pre-merge shape: a truncated P fails it, O 2.8e-3 low
     EVERY_OTHER,
+    AIW_STANDARD, // bf16 without a mask, and bf16 with dropout
+    AIW_REMAINDER, // every shape AIW_STANDARD leaves out
 };
 
 /**
@@ -3822,15 +4074,18 @@ void expectOUnbiasedOverOneSignedValues(RdnaFamily family,
         };
         const std::string dtype = dataType == DataType::HALF ? "f16" : "bf16";
         const bool bf16 = dataType == DataType::BFLOAT16;
-        if(shapes == OneSignedShapes::EVERY || (shapes == OneSignedShapes::BF16_NO_MASK) == bf16)
+        const bool aiwStandard = shapes == OneSignedShapes::AIW_STANDARD;
+        const bool preMerge = shapes == OneSignedShapes::BF16_NO_MASK || aiwStandard;
+        if(shapes == OneSignedShapes::EVERY || preMerge == bf16)
         {
             SCOPED_TRACE(dtype + ", no mask");
             run(base);
         }
-        if(shapes == OneSignedShapes::BF16_NO_MASK)
+        if(shapes == OneSignedShapes::BF16_NO_MASK || (aiwStandard && !bf16))
         {
             continue;
         }
+        if(!aiwStandard)
         {
             SCOPED_TRACE(dtype + ", bottom-right causal");
             auto spec = base;
@@ -3839,6 +4094,7 @@ void expectOUnbiasedOverOneSignedValues(RdnaFamily family,
         }
         if(family != RdnaFamily::DECODE)
         {
+            if(!aiwStandard)
             {
                 // A bias in the query's dtype (aiw's f32 mask needs a 32-byte base the
                 // harness does not declare), over 576 keys: the aiw objects read the bias's
@@ -3851,8 +4107,11 @@ void expectOUnbiasedOverOneSignedValues(RdnaFamily family,
                 run(spec);
             }
             // gfx12's 16-bit dropout is aiw's alone (the prefill engine drops f32 there).
-            if(family == RdnaFamily::AIW
-               || packedArchDeviceProperties().gcnArchName.rfind("gfx12", 0) != 0)
+            const bool dropoutRuns
+                = family == RdnaFamily::AIW
+                  || packedArchDeviceProperties().gcnArchName.rfind("gfx12", 0) != 0;
+            const bool skippedRemainder = shapes == OneSignedShapes::AIW_REMAINDER && bf16;
+            if(dropoutRuns && !skippedRemainder)
             {
                 SCOPED_TRACE(dtype + ", dropout 0.2");
                 auto spec = base;
@@ -3894,7 +4153,13 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesOUnbiasedOverOneSignedValues)
 TEST(TestGpuFlydslSdpaAiwDispatch, KeepsOUnbiasedOverOneSignedValues)
 {
     SKIP_IF_NO_DEVICES();
-    expectOUnbiasedOverOneSignedValues(RdnaFamily::AIW);
+    expectOUnbiasedOverOneSignedValues(RdnaFamily::AIW, OneSignedShapes::AIW_STANDARD);
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, KeepsOUnbiasedOverOneSignedValues)
+{
+    SKIP_IF_NO_DEVICES();
+    expectOUnbiasedOverOneSignedValues(RdnaFamily::AIW, OneSignedShapes::AIW_REMAINDER);
 }
 
 TEST(TestGpuFlydslSdpaRdnaDispatch, ABiasObjectTakesANegativeRuntimeScale)
@@ -4005,7 +4270,7 @@ TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AppliesALeftOnlyWindowAsTheCpuRef
  * workgroup sees (kernel modification 36); the aiw objects zero V there in their masked tiles
  * (aiw modification 14). The prefill engine's exact f32 objects too.
  */
-void expectUnseenValuesStayOutOfO(RdnaFamily family)
+void expectUnseenValuesStayOutOfO(RdnaFamily family, UnseenValues values = UnseenValues::EVERY)
 {
     const bool decode = family == RdnaFamily::DECODE;
     for(const auto& [name, base] : unseenValueSpecs(decode))
@@ -4021,6 +4286,11 @@ void expectUnseenValuesStayOutOfO(RdnaFamily family)
                                  std::numeric_limits<float>::infinity(),
                                  -std::numeric_limits<float>::infinity()})
         {
+            if((values == UnseenValues::NAN_ONLY && !std::isnan(value))
+               || (values == UnseenValues::INFINITIES && std::isnan(value)))
+            {
+                continue;
+            }
             SCOPED_TRACE(name + " with " + std::to_string(value) + " at the keys no row sees");
             auto spec = base;
             spec.unseenValue = value;
@@ -4040,6 +4310,7 @@ void expectUnseenValuesStayOutOfO(RdnaFamily family)
     {
         return;
     }
+    size_t f32CasesRun = 0;
     for(const auto& [name, base] : unseenValueSpecs())
     {
         if(name != "RightOnlyTopLeft" && name != "BothSidesBottomRight"
@@ -4047,11 +4318,13 @@ void expectUnseenValuesStayOutOfO(RdnaFamily family)
         {
             continue;
         }
+        ++f32CasesRun;
         SCOPED_TRACE("f32 " + name);
         auto spec = base;
         spec.dataType = DataType::FLOAT;
         expectSdpaMatchesReference<float>(spec, F32_TOLERANCE, family);
     }
+    ASSERT_EQ(f32CasesRun, size_t{3});
 }
 
 TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, KeepsValuesAtKeysNoRowSeesOutOfO)
@@ -4069,7 +4342,13 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesWithoutValuesAtKeysNoRowSees)
 TEST(TestGpuFlydslSdpaAiwDispatch, KeepsValuesAtKeysNoRowSeesOutOfO)
 {
     SKIP_IF_NO_DEVICES();
-    expectUnseenValuesStayOutOfO(RdnaFamily::AIW);
+    expectUnseenValuesStayOutOfO(RdnaFamily::AIW, UnseenValues::NAN_ONLY);
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, KeepsInfinitiesAtKeysNoRowSeesOutOfO)
+{
+    SKIP_IF_NO_DEVICES();
+    expectUnseenValuesStayOutOfO(RdnaFamily::AIW, UnseenValues::INFINITIES);
 }
 
 TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, ServesValueHeadsOfTheirOwnAsTheCpuReferenceDoes)
@@ -4196,6 +4475,19 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, ServesAValueHeadDimNarrowerThanTheQueryOne)
     spec.seqLenQ = 150;
     spec.seqLenKv = 333;
     expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
+}
+
+// The same MLA widths over a longer cache in BHSD, and on the bias objects.
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier,
+       ServesAValueHeadDimNarrowerThanTheQueryOneOverALongerCacheAndABias)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.headDim = 192;
+    spec.valueHeadDim = 128;
+    spec.heads = 4;
+    spec.kvHeads = 2;
+    spec.stats = SdpaStats::LSE;
 
     // Bottom-right causal over a longer cache, BHSD.
     spec.dataType = DataType::BFLOAT16;
@@ -4308,7 +4600,24 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesAbsorbedMlaWithOneKvHead)
     SKIP_IF_NO_DEVICES();
     // Absorbed multi-head latent attention: every query head reads one KV head whose
     // keys are 576 wide (a 512 latent and a 64 rotary part) and whose values are the
-    // 512-wide latent, over a cache long enough to split.
+    // 512-wide latent. A two-token speculative step across row tiles, in f16.
+    SdpaGraphSpec spec;
+    spec.headDim = 576;
+    spec.valueHeadDim = 512;
+    spec.kvHeads = 1;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.dataType = DataType::HALF;
+    spec.heads = 32;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 777;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE, true);
+}
+
+// The same object over a cache long enough to split, and a chunk of prefill.
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DecodesAbsorbedMlaWithOneKvHeadOverALongCache)
+{
+    SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
     spec.headDim = 576;
     spec.valueHeadDim = 512;
@@ -4320,17 +4629,8 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesAbsorbedMlaWithOneKvHead)
     spec.stats = SdpaStats::LSE;
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE, true);
 
-    // A two-token speculative step across row tiles, in f16.
-    spec.dataType = DataType::HALF;
-    spec.heads = 32;
-    spec.seqLenQ = 2;
-    spec.seqLenKv = 777;
-    expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE, true);
-
     // A chunk of prefill (16 heads x 40 positions): no prefill object exists at this width,
     // so the decode engine serves it.
-    spec.dataType = DataType::BFLOAT16;
-    spec.heads = 16;
     spec.seqLenQ = 40;
     spec.seqLenKv = 300;
     spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
@@ -4477,7 +4777,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, WeighsDecodeSplitsByKeyCountUnderALowestFini
     }
 }
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, AddsABiasThatMasksWholeRowsWithMinusInfinity)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AddsABiasThatMasksWholeRowsWithMinusInfinity)
 {
     SKIP_IF_NO_DEVICES();
     // Every third row's bias is -inf on every key, so the row reaches no key: O = 0 and
@@ -4508,7 +4808,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, AddsABiasThatMasksWholeRowsWithMinusInfinity
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE, true);
 }
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, AddsABiasThatMasksLeadingKeysWithMinusInfinity)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AddsABiasThatMasksLeadingKeysWithMinusInfinity)
 {
     SKIP_IF_NO_DEVICES();
     // A boolean key-padding mask cast to the bias: the first 40 keys of every row -inf, part
@@ -4554,10 +4854,8 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, AddsASinkFarAboveTheScores)
     spec.withSink = true;
     spec.sinkValue = 200.0F;
     spec.stats = SdpaStats::LSE;
-    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
-    spec.seqLenQ = 300;
-    spec.seqLenKv = 300;
-    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE);
+    // 300 x 300 bottom-right causal in bf16:
+    // Comprehensive/TestGpuFlydslSdpaRdnaComprehensiveTier.AddsASinkFarAboveTheScoresAtAPrefillShape.
     // Non-causal, f16.
     spec.mask = SdpaMask::NONE;
     spec.dataType = DataType::HALF;
@@ -4576,6 +4874,22 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, AddsASinkFarAboveTheScores)
     spec.seqLenQ = 4;
     spec.seqLenKv = 2085;
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE, true);
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AddsASinkFarAboveTheScoresAtAPrefillShape)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.headDim = 64;
+    spec.heads = 16;
+    spec.kvHeads = 2;
+    spec.withSink = true;
+    spec.sinkValue = 200.0F;
+    spec.stats = SdpaStats::LSE;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.seqLenQ = 300;
+    spec.seqLenKv = 300;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE);
 }
 
 TEST(TestGpuFlydslSdpaRdnaDispatch, GivesANanRowANanLse)
@@ -4782,7 +5096,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesAGenericHeadDim40Bhsd)
 
 // The up-to-160 tier: a 160-wide K/V row does not tile the block's threads, so each KV tile
 // is loaded in passes whose last one overruns the tile and stores only the rows inside it.
-TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesAGenericHeadDim152)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, ComputesAGenericHeadDim152)
 {
     SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
@@ -5064,7 +5378,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesAGenericHeadDim160)
 
 // Kernel modification 30: the generic decode tier up to 512, for head dims no RDNA
 // prefill object serves: across splits and column tiles, at a short prefill chunk too.
-TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesGenericHeadDimsPast256)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DecodesGenericHeadDimsPast256)
 {
     SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
@@ -5355,10 +5669,106 @@ TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AddsAFloatSink)
     expectFloatSinksMatchTheReference(RdnaFamily::PREFILL);
 }
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesWithAFloatSink)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DecodesWithAFloatSink)
 {
     SKIP_IF_NO_DEVICES();
     expectFloatSinksMatchTheReference(RdnaFamily::DECODE);
+}
+
+/// A BFLOAT16 or HALF sink equal to the query's dtype (kernel modifications 33 and 12: bit 32 of
+/// the stride argument clear), on @p family's sink objects, against the harness's reference and
+/// hipDNN's CPU reference: rank 1 with a bf16 query and rank 4 with an f16 query over rows no
+/// key reaches (LSE = the sink, widened exactly), a sink far above the scores, a bias with a
+/// sink, and padding. Decode runs one split and several.
+void expectSixteenBitSinksMatchTheReference(RdnaFamily family)
+{
+    using hipdnn_data_sdk::types::bfloat16;
+    using hipdnn_data_sdk::types::half;
+    const bool decode = family == RdnaFamily::DECODE;
+    const auto base = [decode]() {
+        SdpaGraphSpec spec;
+        spec.headDim = 64;
+        spec.heads = 8;
+        spec.kvHeads = 2;
+        spec.seqLenQ = decode ? 1 : 150;
+        spec.seqLenKv = decode ? 2100 : 150;
+        spec.mask = decode ? SdpaMask::BOTTOM_RIGHT_CAUSAL : SdpaMask::TOP_LEFT_CAUSAL;
+        spec.stats = SdpaStats::LSE;
+        spec.withSink = true;
+        spec.sinkDataType = spec.dataType;
+        return spec;
+    };
+    {
+        SCOPED_TRACE("bf16 query and sink, rank 1");
+        auto spec = base();
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+        if(decode)
+        {
+            spec.seqLenKv = 60;
+            expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+        }
+    }
+    {
+        SCOPED_TRACE("f16 query and sink, rank 4, rows no key reaches");
+        auto spec = base();
+        spec.sinkRank4 = true;
+        spec.dataType = DataType::HALF;
+        spec.sinkDataType = DataType::HALF;
+        spec.headDim = 128;
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        spec.seqLenQ = decode ? 4 : 80;
+        spec.seqLenKv = decode ? 2 : 48;
+        expectSdpaMatchesReference<half>(spec, F16_TOLERANCE, family);
+    }
+    {
+        SCOPED_TRACE("a sink far above the scores");
+        auto spec = base();
+        spec.sinkValue = 200.0F;
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+    }
+    {
+        SCOPED_TRACE("a bias and a sink");
+        auto spec = base();
+        spec.withBias = true;
+        spec.biasNegativeInfinityRows = true;
+        if(!decode)
+        {
+            // aiw reads the mask's rows in 8-key vectors, an f32 one 32-byte aligned.
+            spec.seqLenQ = 160;
+            spec.seqLenKv = 160;
+            spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 32;
+        }
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+    }
+    {
+        SCOPED_TRACE("padding");
+        auto spec = base();
+        spec.batch = 3;
+        if(decode)
+        {
+            spec.seqLenKv = 600;
+            setPadding(spec, {1, 1, 0}, {600, 0, 300});
+        }
+        else
+        {
+            spec.seqLenQ = 80;
+            spec.seqLenKv = 96;
+            setPadding(spec, {80, 33, 5}, {64, 96, 17});
+        }
+        expectSdpaMatchesReference<bfloat16>(spec, BF16_TOLERANCE, family);
+    }
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, AddsASixteenBitSinkInTheQueryDtype)
+{
+    SKIP_IF_NO_DEVICES();
+    expectSixteenBitSinksMatchTheReference(RdnaFamily::PREFILL);
+}
+
+TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesWithASixteenBitSinkInTheQueryDtype)
+{
+    SKIP_IF_NO_DEVICES();
+    expectSixteenBitSinksMatchTheReference(RdnaFamily::DECODE);
 }
 
 // V and the LSE in layouts of their own.
@@ -5506,6 +5916,24 @@ TEST(TestFlydslSdpaAiwKernelMatch, AdmitsTheObjectBuiltForTheGraphAndDeclinesOth
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 128, 0)));
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 64, 1)));
     EXPECT_FALSE(aiwMatches(spec, makeAiwKernel("bf16", 64, 0, 64, 0, 0, int64_t{64}, 1)));
+}
+
+TEST(TestFlydslSdpaAiwKernelMatch, DeclinesAMainLaunchPastThirtyTwoBitWorkItemsInX)
+{
+    // One batch, one K head and one-row sequences: x is Hq workgroups of 256 threads, and
+    // holds 2^24 - 1 of them before it passes 2^32 work-items.
+    const auto object = makeAiwKernel("bf16", 64, 0);
+    const auto heads = [](int64_t numHeads) {
+        SdpaGraphSpec spec;
+        spec.batch = 1;
+        spec.heads = numHeads;
+        spec.kvHeads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        return spec;
+    };
+    EXPECT_TRUE(aiwMatches(heads((int64_t{1} << 24) - 1), object));
+    EXPECT_FALSE(aiwMatches(heads(int64_t{1} << 24), object));
 }
 
 // ---------------------------------------------------------------------------
@@ -6115,7 +6543,7 @@ TEST(TestFlydslSdpaPackedKernelMatch, RunsPackedSequencesWithLengthsOnTheRdnaPre
     }
     // The aiw object serves either half alone (the controls).
     EXPECT_TRUE(aiwMatches(packedSpec(), makeAiwKernel("bf16", 64, 0)));
-    auto padded = paddedSpec();
+    const auto padded = paddedSpec();
     EXPECT_TRUE(aiwMatches(padded, makeAiwKernel("bf16", 64, 0)));
 }
 
@@ -6576,7 +7004,7 @@ TEST(TestFlydslSdpaDropoutKernelMatch, DropsThroughAKeyStridedMaskOnlyOnTheStrid
         auto strided = makeAiwDropoutKernel("bf16", 64, 0);
         strided.metadata[FLYDSL_SDPA_RDNA_HAS_BIAS_FIELD] = int64_t{1};
         strided.metadata[FLYDSL_SDPA_AIW_BIAS_F32_FIELD] = f32;
-        auto contiguous = strided;
+        const auto contiguous = strided;
         strided.metadata[FLYDSL_SDPA_AIW_BIAS_KSTRIDED_FIELD] = int64_t{1};
         EXPECT_TRUE(aiwMatches(spec, strided)) << "f32 " << f32;
         EXPECT_FALSE(aiwMatches(spec, contiguous)) << "f32 " << f32;
@@ -7126,7 +7554,7 @@ TEST(TestFlydslSdpaRngDumpKernelMatch, NeedsTheWriterInTheObjectsShard)
             EXPECT_TRUE(matchesKernel(*engine, dumping.context(), kernel, *dumpBound))
                 << kernel.name;
             auto moved = kernel;
-            moved.originDirectory = std::filesystem::path("/nonexistent") / "FlyDSL"
+            moved.originDirectory = emptyDescriptorTree() / "FlyDSL"
                                     / kernel.originDirectory.parent_path().filename()
                                     / kernel.originDirectory.filename();
             EXPECT_FALSE(matchesKernel(*engine, dumping.context(), moved, *dumpBound))
@@ -7276,6 +7704,22 @@ TEST(TestFlydslSdpaAiwDispatch, RefusesToPrepareWithoutTheMatcherSBindings)
 // On device: the staged aiw objects (gfx12 only; elsewhere every case skips) against the
 // double-precision reference, across the features its vendoring added.
 TEST(TestGpuFlydslSdpaAiwDispatch, ComputesCausalGqaWithTheLse)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.headDim = 128;
+    spec.heads = 8;
+    spec.kvHeads = 2;
+    spec.seqLenQ = 200;
+    spec.seqLenKv = 200;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+        spec, BF16_TOLERANCE, RdnaFamily::AIW);
+}
+
+// 300 x 300 and f16 BHSD at head_dim 64, beside the standard case's bf16 BSHD 200 x 200.
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, ComputesCausalGqaWithTheLseAtOtherShapes)
 {
     SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
@@ -7504,7 +7948,35 @@ TEST(TestGpuFlydslSdpaAiwDispatch, AddsASinkFarAboveTheScores)
     SKIP_IF_NO_DEVICES();
     // A sink 200 above scores of at most a few units: exp(sink - max) alone overflows f32,
     // so the sink must join the row's max. O ~ 0 and LSE = the sink, as the RDNA and CDNA
-    // kernels give (COVERAGE.md 5.7).
+    // kernels give (COVERAGE.md 5.7). The 300 x 300 bottom-right case and the f16 case at 129
+    // x 333: Comprehensive/TestGpuFlydslSdpaAiwComprehensiveTier.
+    SdpaGraphSpec spec;
+    spec.headDim = 64;
+    spec.heads = 16;
+    spec.kvHeads = 2;
+    spec.withSink = true;
+    spec.sinkValue = 200.0F;
+    spec.stats = SdpaStats::LSE;
+    // Non-causal, f16, at head_dim 128: several KV tiles with a ragged tail.
+    spec.mask = SdpaMask::NONE;
+    spec.dataType = DataType::HALF;
+    spec.headDim = 128;
+    spec.seqLenQ = 65;
+    spec.seqLenKv = 133;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE, RdnaFamily::AIW);
+    // Rows no key reaches next to rows that reach keys: LSE = the sink for both.
+    spec.dataType = DataType::BFLOAT16;
+    spec.headDim = 64;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.seqLenQ = 300;
+    spec.seqLenKv = 64;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+        spec, BF16_TOLERANCE, RdnaFamily::AIW);
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, AddsASinkFarAboveTheScoresAtPrefillShapes)
+{
+    SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
     spec.headDim = 64;
     spec.heads = 16;
@@ -7524,14 +7996,6 @@ TEST(TestGpuFlydslSdpaAiwDispatch, AddsASinkFarAboveTheScores)
     spec.seqLenQ = 129;
     spec.seqLenKv = 333;
     expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE, RdnaFamily::AIW);
-    // Rows no key reaches next to rows that reach keys: LSE = the sink for both.
-    spec.dataType = DataType::BFLOAT16;
-    spec.headDim = 64;
-    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
-    spec.seqLenQ = 300;
-    spec.seqLenKv = 64;
-    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
-        spec, BF16_TOLERANCE, RdnaFamily::AIW);
 }
 
 TEST(TestGpuFlydslSdpaAiwDispatch, AppliesBottomRightWindowsAndBands)
@@ -7594,10 +8058,16 @@ TEST(TestGpuFlydslSdpaAiwDispatch, AddsAnAttentionSink)
         spec, BF16_TOLERANCE, RdnaFamily::AIW);
 }
 
-TEST(TestGpuFlydslSdpaAiwDispatch, AddsAFloatSink)
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, AddsAFloatSink)
 {
     SKIP_IF_NO_DEVICES();
     expectFloatSinksMatchTheReference(RdnaFamily::AIW);
+}
+
+TEST(TestGpuFlydslSdpaAiwDispatch, AddsASixteenBitSinkInTheQueryDtype)
+{
+    SKIP_IF_NO_DEVICES();
+    expectSixteenBitSinksMatchTheReference(RdnaFamily::AIW);
 }
 
 /// A sink logit of -inf contributes nothing: rows with keys are plain softmax, and a row no
@@ -7627,7 +8097,7 @@ TEST(TestGpuFlydslSdpaAiwDispatch, AddsASinkOfMinusInfinityToRowsNoKeyReaches)
 TEST(TestGpuFlydslSdpaRdnaDispatch, AddsASinkOfMinusInfinityToRowsNoKeyReaches)
 {
     SKIP_IF_NO_DEVICES();
-    auto spec = sinkOfMinusInfinitySpec();
+    const auto spec = sinkOfMinusInfinitySpec();
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE);
     expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(spec, BF16_TOLERANCE, true);
 }
@@ -7661,15 +8131,36 @@ TEST(TestGpuFlydslSdpaAiwDispatch, ServesMlaAPaddedHeadDimAndVHeadsOfTheirOwn)
 
 TEST(TestGpuFlydslSdpaAiwDispatch, ServesAnyHeadDimPairOnAPaddedTier)
 {
-    // V narrower or wider than Q/K on the padded tiers, the LSE included. (200, 128) runs
-    // on the 224 tier, below the exact MLA 192/128 object; the last two on the 384 tier.
+    // V narrower and wider than Q/K on the padded tiers, the LSE included: (128, 64) and
+    // (96, 128); the other pairs and f16: Comprehensive/TestGpuFlydslSdpaAiwComprehensiveTier.
     SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
     spec.seqLenQ = 150;
     spec.seqLenKv = 170;
     spec.stats = SdpaStats::LSE;
-    const std::array<std::array<int64_t, 2>, 6> pairs{
-        {{128, 64}, {96, 128}, {200, 128}, {256, 64}, {320, 128}, {256, 384}}};
+    const std::array<std::array<int64_t, 2>, 2> pairs{{{128, 64}, {96, 128}}};
+    for(const auto& [headDim, headDimV] : pairs)
+    {
+        spec.headDim = headDim;
+        spec.valueHeadDim = headDimV;
+        spec.mask = headDim < headDimV ? SdpaMask::BOTTOM_RIGHT_CAUSAL : SdpaMask::NONE;
+        SCOPED_TRACE(std::to_string(headDim) + "/" + std::to_string(headDimV));
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::AIW);
+    }
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, ServesTheOtherHeadDimPairsOnAPaddedTier)
+{
+    // (200, 128) runs on the 224 tier, below the exact MLA 192/128 object; the last two on
+    // the 384 tier.
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.seqLenQ = 150;
+    spec.seqLenKv = 170;
+    spec.stats = SdpaStats::LSE;
+    const std::array<std::array<int64_t, 2>, 4> pairs{
+        {{200, 128}, {256, 64}, {320, 128}, {256, 384}}};
     for(const auto& [headDim, headDimV] : pairs)
     {
         spec.headDim = headDim;
@@ -7753,8 +8244,8 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DropsThroughABias)
     {
         GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
     }
-    // head_dim 64, 96 and 256: Comprehensive/TestGpuFlydslSdpaRdnaComprehensiveTier.
-    expectDropsThroughABias(128);
+    // head_dim 64, 128 and 256: Comprehensive/TestGpuFlydslSdpaRdnaComprehensiveTier.
+    expectDropsThroughABias(96);
 }
 
 TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsThroughABias)
@@ -7764,31 +8255,27 @@ TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsThroughABias)
     {
         GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
     }
-    for(const int64_t headDim : {64, 96, 256})
+    for(const int64_t headDim : {64, 128, 256})
     {
         expectDropsThroughABias(headDim);
     }
 }
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, DropsTheOraclesMaskBitForBit)
+namespace
 {
-    SKIP_IF_NO_DEVICES();
-    // The RDNA dropout twins are gfx11-generic objects; gfx12 drops on the aiw objects
-    // (COVERAGE §5.10), so a gfx12 device has nothing here to run.
-    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
-    {
-        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
-    }
-    struct Case
-    {
-        int64_t headDim;
-        SdpaMask mask;
-        float p;
-    };
-    for(const auto& c : {Case{64, SdpaMask::NONE, 0.25F},
-                         Case{96, SdpaMask::TOP_LEFT_CAUSAL, 0.1F},
-                         Case{128, SdpaMask::NONE, 0.3F},
-                         Case{256, SdpaMask::TOP_LEFT_CAUSAL, 0.5F}})
+
+struct DropBitForBitCase
+{
+    int64_t headDim;
+    SdpaMask mask;
+    float p;
+};
+
+/// The mask read off O bit for bit through each of @p cases, at the head dim of the twin that
+/// serves it.
+void expectDropsTheOraclesMaskBitForBit(std::initializer_list<DropBitForBitCase> cases)
+{
+    for(const auto& c : cases)
     {
         SdpaGraphSpec spec;
         spec.dataType = DataType::HALF;
@@ -7807,7 +8294,34 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DropsTheOraclesMaskBitForBit)
     }
 }
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, DropsWithTheUndroppedLse)
+} // namespace
+
+TEST(TestGpuFlydslSdpaRdnaDispatch, DropsTheOraclesMaskBitForBit)
+{
+    SKIP_IF_NO_DEVICES();
+    // The RDNA dropout twins are gfx11-generic objects; gfx12 drops on the aiw objects
+    // (COVERAGE §5.10), so a gfx12 device has nothing here to run.
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
+    }
+    // head_dim 128: Comprehensive/TestGpuFlydslSdpaRdnaComprehensiveTier.
+    expectDropsTheOraclesMaskBitForBit({{64, SdpaMask::NONE, 0.25F},
+                                        {96, SdpaMask::TOP_LEFT_CAUSAL, 0.1F},
+                                        {256, SdpaMask::TOP_LEFT_CAUSAL, 0.5F}});
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsTheOraclesMaskBitForBitAtHeadDim128)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
+    }
+    expectDropsTheOraclesMaskBitForBit({{128, SdpaMask::NONE, 0.3F}});
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsWithTheUndroppedLse)
 {
     SKIP_IF_NO_DEVICES();
     // The RDNA dropout twins are gfx11-generic objects; gfx12 drops on the aiw objects
@@ -7854,19 +8368,14 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DropsWithASeedAndOffsetGivenByValue)
     expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
 }
 
-// Dropout under padding on the gfx11 twins: the kernels draw the mask at the launch's
-// extents (AOTriton's max_seqlen_q/k), so a padded batch's real rows keep the dense graph's
-// bits, and its padded rows are filled O = 0, LSE = -inf, as without dropout.
-TEST(TestGpuFlydslSdpaRdnaDispatch, DropsTheDenseMaskUnderPadding)
+namespace
 {
-    SKIP_IF_NO_DEVICES();
-    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
-    {
-        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
-    }
-    // The mask read off O bit for bit (Q zero, V the identity) at each twin's width, both
-    // corners: a full batch, one with odd lengths and one with no queries.
-    for(const int64_t headDim : {64, 96, 128, 256})
+
+/// The mask read off O bit for bit (Q zero, V the identity) at each of @p headDims, both
+/// corners: a full batch, one with odd lengths and one with no queries.
+void expectDropsTheDenseMaskUnderPadding(std::initializer_list<int64_t> headDims)
+{
+    for(const int64_t headDim : headDims)
     {
         for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
         {
@@ -7889,6 +8398,32 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DropsTheDenseMaskUnderPadding)
             expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
         }
     }
+}
+
+} // namespace
+
+// Dropout under padding on the gfx11 twins: the kernels draw the mask at the launch's
+// extents (AOTriton's max_seqlen_q/k), so a padded batch's real rows keep the dense graph's
+// bits, and its padded rows are filled O = 0, LSE = -inf, as without dropout.
+TEST(TestGpuFlydslSdpaRdnaDispatch, DropsTheDenseMaskUnderPadding)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
+    }
+    // head_dim 96 and 256: Comprehensive/TestGpuFlydslSdpaRdnaComprehensiveTier.
+    expectDropsTheDenseMaskUnderPadding({64, 128});
+}
+
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsTheDenseMaskUnderPaddingAtTheOtherTwinWidths)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
+    }
+    expectDropsTheDenseMaskUnderPadding({96, 256});
 }
 
 TEST(TestGpuFlydslSdpaRdnaDispatch, DropsUnderPaddingWithTheUndroppedLse)
@@ -7943,14 +8478,31 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, WritesTheRngDumpItAppliedUnderPadding)
 namespace
 {
 
+/// The cases of packedDropoutSpecs() a test runs: every one, all but the one-signed-values
+/// cases (the standard tier's), or those alone.
+enum class PackedDropoutSelection
+{
+    ALL,
+    WITHOUT_ONE_SIGNED,
+    ONLY_ONE_SIGNED,
+};
+
 /// packedDropoutSpecs() on @p family: O and the undropped LSE against the per-sequence oracle
 /// with the oracle's mask (bit for bit read off O where Q is zero and V the identity), and the
 /// RNG dump equal to the oracle's mask at every element with hipDNN's keep-rate check, O equal
 /// to hipDNN's CPU reference run with it.
-void expectPackedSequencesDropAsDense(RdnaFamily family)
+void expectPackedSequencesDropAsDense(RdnaFamily family, PackedDropoutSelection selection)
 {
+    size_t oneSignedCases = 0;
     for(const auto& [name, spec] : packedDropoutSpecs(family != RdnaFamily::AIW))
     {
+        const bool oneSigned = name.rfind("OneSignedValues", 0) == 0;
+        oneSignedCases += oneSigned ? 1 : 0;
+        if((selection == PackedDropoutSelection::WITHOUT_ONE_SIGNED && oneSigned)
+           || (selection == PackedDropoutSelection::ONLY_ONE_SIGNED && !oneSigned))
+        {
+            continue;
+        }
         SCOPED_TRACE(name);
         if(spec.dataType == DataType::HALF)
         {
@@ -7962,6 +8514,8 @@ void expectPackedSequencesDropAsDense(RdnaFamily family)
                 spec, BF16_TOLERANCE, family);
         }
     }
+    // A renamed case would move a one-signed case between the tiers' slices unnoticed.
+    ASSERT_EQ(oneSignedCases, size_t{2}); // OneSignedValuesBf16 and OneSignedValuesF16
 }
 
 } // namespace
@@ -7977,7 +8531,19 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DropsPackedSequencesWithTheDenseMask)
         GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only (gfx12 drops 16-bit "
                         "graphs on the aiw objects; f32: DropsF32PackedSequencesWithTheDenseMask)";
     }
-    expectPackedSequencesDropAsDense(RdnaFamily::PREFILL);
+    expectPackedSequencesDropAsDense(RdnaFamily::PREFILL,
+                                     PackedDropoutSelection::WITHOUT_ONE_SIGNED);
+}
+
+// The one-signed-values cases of packedDropoutSpecs() on the same objects.
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsPackedSequencesOverOneSignedValues)
+{
+    SKIP_IF_NO_DEVICES();
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx11", 0) != 0)
+    {
+        GTEST_SKIP() << "the RDNA 16-bit dropout objects ship for gfx11 only";
+    }
+    expectPackedSequencesDropAsDense(RdnaFamily::PREFILL, PackedDropoutSelection::ONLY_ONE_SIGNED);
 }
 
 // The same packed, dropping cases in f32 (packedF32DropoutSpecs), on the exact-f32 dropout
@@ -8177,7 +8743,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DecodesPaddedBatchesWithABiasAtEveryKeyLengt
     expectPaddedBiasAtEveryKeyLength(RdnaFamily::DECODE);
 }
 
-TEST(TestGpuFlydslSdpaAiwDispatch, PadsWithABiasAtEveryKeyLength)
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, PadsWithABiasAtEveryKeyLength)
 {
     SKIP_IF_NO_DEVICES();
     expectPaddedBiasAtEveryKeyLength(RdnaFamily::AIW);
@@ -8540,7 +9106,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, PacksAGenericHeadDimWithASinkThroughOneTable
         spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
 }
 
-TEST(TestGpuFlydslSdpaRdnaDispatch, PacksSequencesWithTrailingPaddingPerBatch)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, PacksSequencesWithTrailingPaddingPerBatch)
 {
     // cuDNN's packed form with lengths: each sequence is its per-batch length's rows and keys
     // from its table entry (modification 37). The slot's rows past the length are no outputs and
@@ -8615,14 +9181,17 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, MirrorsSequsedKOnPackedKeySlots)
 // Dropout on device: the mask read off O bit for bit against the oracle (Q zero, V the
 // identity, so each O element is one key's kept-and-scaled probability), and the full
 // output and the undropped LSE against the reference with the oracle's mask.
-TEST(TestGpuFlydslSdpaAiwDispatch, DropsThroughAMask)
+namespace
 {
-    SKIP_IF_NO_DEVICES();
-    // Dropout with a mask: the mask read off O bit for bit through an additive bias (Q zero and V the
-    // identity, so each O element is one key's kept, scaled probability), with a full bias
-    // and a key-broadcast one [B, 1, 1, Skv], f32 and in the query's dtype, both causal
-    // variants; rows the bias masks whole with -inf stay O = 0 and LSE = -inf under dropout.
-    for(const int64_t headDim : {64, 128, 256})
+
+/// Dropout with a mask on the aiw objects at each of @p headDims: the mask read off O bit for
+/// bit through an additive bias (Q zero and V the identity, so each O element is one key's
+/// kept, scaled probability), with a full bias and a key-broadcast one [B, 1, 1, Skv], f32 and
+/// in the query's dtype, both causal variants; rows the bias masks whole with -inf stay O = 0
+/// and LSE = -inf under dropout.
+void expectDropsThroughAMask(std::initializer_list<int64_t> headDims)
+{
+    for(const int64_t headDim : headDims)
     {
         for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
         {
@@ -8657,18 +9226,29 @@ TEST(TestGpuFlydslSdpaAiwDispatch, DropsThroughAMask)
     }
 }
 
-TEST(TestGpuFlydslSdpaAiwDispatch, DropsTheOraclesMaskBitForBit)
+} // namespace
+
+TEST(TestGpuFlydslSdpaAiwDispatch, DropsThroughAMask)
 {
     SKIP_IF_NO_DEVICES();
-    struct Case
-    {
-        int64_t headDim;
-        SdpaMask mask;
-        float p;
-    };
-    for(const auto& c : {Case{64, SdpaMask::NONE, 0.25F},
-                         Case{128, SdpaMask::TOP_LEFT_CAUSAL, 0.1F},
-                         Case{256, SdpaMask::NONE, 0.5F}})
+    // head_dim 128 and 256: Comprehensive/TestGpuFlydslSdpaAiwComprehensiveTier.
+    expectDropsThroughAMask({64});
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsThroughAMaskAtHeadDims128And256)
+{
+    SKIP_IF_NO_DEVICES();
+    expectDropsThroughAMask({128, 256});
+}
+
+namespace
+{
+
+/// The mask read off O bit for bit on the aiw objects through each of @p cases, at the head
+/// dim of the object that serves it.
+void expectAiwDropsTheOraclesMaskBitForBit(std::initializer_list<DropBitForBitCase> cases)
+{
+    for(const auto& c : cases)
     {
         SdpaGraphSpec spec;
         spec.dataType = DataType::HALF;
@@ -8686,6 +9266,22 @@ TEST(TestGpuFlydslSdpaAiwDispatch, DropsTheOraclesMaskBitForBit)
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(
             spec, F16_TOLERANCE, RdnaFamily::AIW);
     }
+}
+
+} // namespace
+
+TEST(TestGpuFlydslSdpaAiwDispatch, DropsTheOraclesMaskBitForBit)
+{
+    SKIP_IF_NO_DEVICES();
+    // head_dim 128 and 256: Comprehensive/TestGpuFlydslSdpaAiwComprehensiveTier.
+    expectAiwDropsTheOraclesMaskBitForBit({{64, SdpaMask::NONE, 0.25F}});
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsTheOraclesMaskBitForBitAtHeadDims128And256)
+{
+    SKIP_IF_NO_DEVICES();
+    expectAiwDropsTheOraclesMaskBitForBit(
+        {{128, SdpaMask::TOP_LEFT_CAUSAL, 0.1F}, {256, SdpaMask::NONE, 0.5F}});
 }
 
 TEST(TestGpuFlydslSdpaAiwDispatch, WritesTheRngDumpItApplied)
@@ -8729,7 +9325,7 @@ TEST(TestGpuFlydslSdpaAiwDispatch, WritesTheRngDumpItApplied)
         byValue, BF16_TOLERANCE, RdnaFamily::AIW);
 }
 
-TEST(TestGpuFlydslSdpaAiwDispatch, DropsWithTheUndroppedLse)
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsWithTheUndroppedLse)
 {
     SKIP_IF_NO_DEVICES();
     SdpaGraphSpec spec;
@@ -8771,12 +9367,14 @@ TEST(TestGpuFlydslSdpaAiwDispatch, DropsWithASeedAndOffsetGivenByValue)
     expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE, RdnaFamily::AIW);
 }
 
-// Dropout under padding on the aiw objects: the mask at the launch's extents, which the
-// native passes as max_seqlen_q/k, padded rows filled by the fill kernel.
-TEST(TestGpuFlydslSdpaAiwDispatch, DropsTheDenseMaskUnderPadding)
+namespace
 {
-    SKIP_IF_NO_DEVICES();
-    for(const int64_t headDim : {64, 128, 256})
+
+/// The mask read off O bit for bit on the aiw objects (Q zero, V the identity) at each of
+/// @p headDims, both corners: a full batch, one with odd lengths and one with no queries.
+void expectAiwDropsTheDenseMaskUnderPadding(std::initializer_list<int64_t> headDims)
+{
+    for(const int64_t headDim : headDims)
     {
         for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
         {
@@ -8800,6 +9398,23 @@ TEST(TestGpuFlydslSdpaAiwDispatch, DropsTheDenseMaskUnderPadding)
                 spec, F16_TOLERANCE, RdnaFamily::AIW);
         }
     }
+}
+
+} // namespace
+
+// Dropout under padding on the aiw objects: the mask at the launch's extents, which the
+// native passes as max_seqlen_q/k, padded rows filled by the fill kernel.
+TEST(TestGpuFlydslSdpaAiwDispatch, DropsTheDenseMaskUnderPadding)
+{
+    SKIP_IF_NO_DEVICES();
+    // head_dim 256: Comprehensive/TestGpuFlydslSdpaAiwComprehensiveTier.
+    expectAiwDropsTheDenseMaskUnderPadding({64, 128});
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsTheDenseMaskUnderPaddingAtHeadDim256)
+{
+    SKIP_IF_NO_DEVICES();
+    expectAiwDropsTheDenseMaskUnderPadding({256});
 }
 
 TEST(TestGpuFlydslSdpaAiwDispatch, DropsUnderPaddingWithTheUndroppedLse)
@@ -8830,7 +9445,14 @@ TEST(TestGpuFlydslSdpaAiwDispatch, DropsUnderPaddingWithTheUndroppedLse)
 TEST(TestGpuFlydslSdpaAiwDispatch, DropsPackedSequencesWithTheDenseMask)
 {
     SKIP_IF_NO_DEVICES();
-    expectPackedSequencesDropAsDense(RdnaFamily::AIW);
+    expectPackedSequencesDropAsDense(RdnaFamily::AIW, PackedDropoutSelection::WITHOUT_ONE_SIGNED);
+}
+
+// The one-signed-values cases of packedDropoutSpecs() on the aiw dropout objects.
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsPackedSequencesOverOneSignedValues)
+{
+    SKIP_IF_NO_DEVICES();
+    expectPackedSequencesDropAsDense(RdnaFamily::AIW, PackedDropoutSelection::ONLY_ONE_SIGNED);
 }
 
 TEST(TestGpuFlydslSdpaAiwDispatch, WritesTheCrossFamilyPaddedRngDump)
@@ -9416,7 +10038,7 @@ void expectDropsAtAGenericTierWidth(int64_t headDim)
     {
         SCOPED_TRACE("head_dim " + std::to_string(headDim)
                      + (mask == SdpaMask::NONE ? "" : ", causal"));
-        auto spec = droppingWidthSpec(headDim, mask);
+        const auto spec = droppingWidthSpec(headDim, mask);
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
         for(const auto biasType : {DataType::FLOAT, DataType::HALF})
         {
@@ -9447,19 +10069,32 @@ TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsAtTheGenericTiersWidths)
     }
 }
 
-// gfx12: the aiw padded 160 and 224 tiers' dropout builds at 136-224 (160, 192, 224), without
-// a mask and with one in either dtype (an f32 mask's rows 32-byte aligned, as aiw reads them),
-// and MLA 192/128.
-TEST(TestGpuFlydslSdpaAiwDispatch, DropsAtThePaddedTiersWidths)
+namespace
 {
-    SKIP_IF_NO_DEVICES();
+
+/// The aiw padded tiers' dropout builds at @p slice's widths: head_dim 136-224 without a mask
+/// and with one in either dtype (an f32 mask's rows 32-byte aligned, as aiw reads them).
+/// STANDARD is head_dim 192 under a bottom-right mask, REMAINDER the other widths and mask.
+enum class PaddedTierSlice
+{
+    STANDARD,
+    REMAINDER,
+};
+
+void expectDropsAtThePaddedTiersWidths(PaddedTierSlice slice)
+{
     for(const int64_t headDim : {136, 160, 192, 224})
     {
         for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
         {
+            const bool standard = headDim == 192 && mask == SdpaMask::BOTTOM_RIGHT_CAUSAL;
+            if(standard != (slice == PaddedTierSlice::STANDARD))
+            {
+                continue;
+            }
             SCOPED_TRACE("head_dim " + std::to_string(headDim)
                          + (mask == SdpaMask::NONE ? "" : ", causal"));
-            auto spec = droppingWidthSpec(headDim, mask);
+            const auto spec = droppingWidthSpec(headDim, mask);
             expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(
                 spec, F16_TOLERANCE, RdnaFamily::AIW);
             for(const auto biasType : {DataType::FLOAT, DataType::HALF})
@@ -9474,10 +10109,27 @@ TEST(TestGpuFlydslSdpaAiwDispatch, DropsAtThePaddedTiersWidths)
             }
         }
     }
+}
+
+} // namespace
+
+// gfx12: the aiw padded 160 and 224 tiers' dropout builds at 136-224 (160, 192, 224); the
+// standard tier runs head_dim 192 under a bottom-right mask, and MLA 192/128. The other widths:
+// Comprehensive/TestGpuFlydslSdpaAiwComprehensiveTier.
+TEST(TestGpuFlydslSdpaAiwDispatch, DropsAtThePaddedTiersWidths)
+{
+    SKIP_IF_NO_DEVICES();
+    expectDropsAtThePaddedTiersWidths(PaddedTierSlice::STANDARD);
     // MLA 192/128 on the padded 224 tier: V's width apart from Q/K's.
     auto mla = droppingWidthSpec(192, SdpaMask::BOTTOM_RIGHT_CAUSAL);
     mla.valueHeadDim = 128;
     expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(mla, F16_TOLERANCE, RdnaFamily::AIW);
+}
+
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsAtTheOtherPaddedTierWidths)
+{
+    SKIP_IF_NO_DEVICES();
+    expectDropsAtThePaddedTiersWidths(PaddedTierSlice::REMAINDER);
 }
 
 // ---------------------------------------------------------------------------
@@ -9531,7 +10183,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesF32ExactlyOnEveryTier)
 
 // A bias (per batch and head), dropout, both, and the zero bias a zero or negative scale runs
 // on, each also against hipDNN's CPU reference where it runs one.
-TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesF32WithABiasDropoutAndAZeroScale)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, ComputesF32WithABiasDropoutAndAZeroScale)
 {
     SKIP_IF_NO_DEVICES();
     for(const int64_t headDim : {96, 200})
@@ -9613,7 +10265,7 @@ bool deviceIsGfx11()
 
 // Without a mask and with each causal corner, a bias in the query's dtype, a zero scale (the
 // zero bias), and hipDNN's CPU reference beside the harness's on the plain case.
-TEST(TestGpuFlydslSdpaRdnaDispatch, ServesHeadDimsOffEightOnPaddedCopies)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, ServesHeadDimsOffEightOnPaddedCopies)
 {
     SKIP_IF_NO_DEVICES();
     for(const int64_t headDim : ODD_HEAD_DIMS)
@@ -9655,7 +10307,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesF32AtHeadDimsOffEight)
 // gfx11: dropout at the odd widths, the keep mask bit for bit through the RNG dump, without a
 // bias and with one in the query's dtype (on gfx12 the aiw objects drop:
 // TestGpuFlydslSdpaAiwDispatch.DropsAtHeadDimsOffEight).
-TEST(TestGpuFlydslSdpaRdnaDispatch, DropsAtHeadDimsOffEight)
+TEST_P(TestGpuFlydslSdpaRdnaComprehensiveTier, DropsAtHeadDimsOffEight)
 {
     SKIP_IF_NO_DEVICES();
     if(!deviceIsGfx11())
@@ -9677,7 +10329,7 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, DropsAtHeadDimsOffEight)
     }
 }
 
-TEST(TestGpuFlydslSdpaAiwDispatch, DropsAtHeadDimsOffEight)
+TEST_P(TestGpuFlydslSdpaAiwComprehensiveTier, DropsAtHeadDimsOffEight)
 {
     SKIP_IF_NO_DEVICES();
     for(const int64_t headDim : ODD_HEAD_DIMS)
@@ -9741,6 +10393,802 @@ TEST(TestGpuFlydslSdpaRdnaDispatch, PaddedCopiesReadAndWriteOnlyTheHeadDims)
         spec.outputSequenceStride = spec.heads * headDim + 3;
         spec.nanGaps = true;
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(spec, F16_TOLERANCE);
+    }
+}
+
+// The 3317 graph over the head-dim padding copies: the workspace holds each sequence at
+// b * S, not at its origin, so origins past B * S neither write out of the workspace nor read
+// the wrong tokens. Controls: compact origins at the same head dim, and head dim 8, which runs
+// on the attention object without copies, at the same gapped origins.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    struct Case
+    {
+        const char* name;
+        int64_t headDim;
+        std::vector<int32_t> origins;
+    };
+    for(const auto& [name, headDim, origins] : {Case{"gapped origins, head dim 7", 7, {16, 0}},
+                                                Case{"compact origins, head dim 7", 7, {}},
+                                                Case{"gapped origins, head dim 8", 8, {16, 0}}})
+    {
+        SCOPED_TRACE(name);
+        auto spec = sdpaGappedOriginsSpec(headDim, origins);
+        for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+        }
+    }
+}
+
+// seq_len_kv alone (seqused_k): only K and V are rebased, Q and O keep their own table, copied
+// as its differences say. K's sequences end at token 18 past B * S = 4.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedKeyOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {});
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsKv = {16, 0};
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// A batch of 300 sequences (head dim 7, four heads over two key heads, the LSE) at gapped origins
+// past B * S, with lengths on both sides: the compact tables hold 301 entries, more than the 256
+// threads that write them.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsInABatchOf300AtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedBatchSpec(300, 4, 2, 7);
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bias decline log: the one graph match of the RDNA prefill, decode and aiw engines says
+// why it declined a bias graph at INFO. The size message appears only where the (batch,
+// head) slice's elements are what failed.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// A bf16 bias [1, 1, Sq, Skv] over the default graph at @p seqLenKv keys whose query rows are
+/// @p queryPitch elements apart.
+SdpaGraphSpec pitchedBiasSpec(int64_t queryPitch, int64_t seqLenKv = 128)
+{
+    SdpaGraphSpec spec;
+    spec.seqLenKv = seqLenKv;
+    spec.withBias = true;
+    spec.biasDataType = DataType::BFLOAT16;
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv};
+    spec.biasStrides = {queryPitch * spec.seqLenQ, queryPitch * spec.seqLenQ, queryPitch, 1};
+    return spec;
+}
+
+constexpr std::array<const PackSymbols*, 3> RDNA_FAMILY_ENGINES{
+    &FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_RDNA_DECODE, &FLYDSL_SDPA_AIW};
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheSliceElementsWhereThe32BitSizeCheckFailed)
+{
+    // 127 * 2^24 + 158 = 2130706590 elements, past the 2^30 - 1 limit; the same bias at a
+    // pitch of 128 is served, so the slice's size is the only cause.
+    const GraphFixture packed(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(128)));
+    const GraphFixture oversize(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(int64_t{1} << 24)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        ASSERT_TRUE(matchesGraph(*engine, packed.context()).has_value());
+
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, oversize.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 2130706590 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 1073741823 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForABiasThatFailsAnotherCheck)
+{
+    // A key extent that is neither 1 nor Skv: no object reads it, whatever its size.
+    auto spec = pitchedBiasSpec(128);
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv - 1};
+    spec.biasStrides = {int64_t{128} * 127, int64_t{128} * 127, 127, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "bias (uid "));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit buffer limit"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, LogsNoBiasDeclineForAServableBias)
+{
+    // 127 * 2^22 + 158 = 532676766 elements: served, so nothing is logged.
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(int64_t{1} << 22)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, ServesASliceAtTheLimitAndNamesOneAnElementPastIt)
+{
+    // 127 * 8454656 + (Skv - 1 + 31): exactly 2^30 - 1 elements at Skv 481, one more at 482.
+    const GraphFixture atLimit(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(8454656, 481)));
+    const GraphFixture pastLimit(buildFlydslSdpaRdnaGraph(pitchedBiasSpec(8454656, 482)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, atLimit.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(matchesGraph(*engine, pastLimit.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 1073741824 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesASliceWhoseReachOverflowsInt64)
+{
+    // 127 * 2^57 is past int64; the broadcast axes' strides are never read.
+    auto spec = pitchedBiasSpec(128);
+    spec.biasStrides = {1, 1, int64_t{1} << 57, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "one (batch, head) slice spans more than 2^63 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, GivesAGenericReasonForAnOversizeBiasWithoutVectorAlignment)
+{
+    // The oversize bias of NamesTheSliceElementsWhereThe32BitSizeCheckFailed, declared 8-byte
+    // aligned: the alignment check fails too, so the size is not named as the cause.
+    auto spec = pitchedBiasSpec(int64_t{1} << 24);
+    spec.alignment[FLYDSL_SDPA_RDNA_BIAS_UID] = 8;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(matchesGraph(*engine, fixture.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit buffer limit"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, SizesAKeyStridedSliceThroughItsKeyStride)
+{
+    // Query rows 1 apart and keys 2^23 apart: 127 + 158 * 2^23 = 1325400191 elements, past the
+    // limit only through the key stride; keys 2^22 apart reach 662700159 and are served.
+    const auto keyStrided = [](int64_t keyStride) {
+        auto spec = pitchedBiasSpec(128);
+        spec.biasStrides = {1, 1, 1, keyStride};
+        return spec;
+    };
+    const GraphFixture served(buildFlydslSdpaRdnaGraph(keyStrided(int64_t{1} << 22)));
+    const GraphFixture oversize(buildFlydslSdpaRdnaGraph(keyStrided(int64_t{1} << 23)));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(matchesGraph(*engine, served.context()).has_value());
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(matchesGraph(*engine, oversize.context()).has_value());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 1325400191 elements"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
+{
+    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr, 42, 1, 8, 128, 128, DataType::HALF),
+              "bias tensor (uid 42) is not in the graph");
+}
+
+} // namespace
+
+// The same key-side form through the aiw engine, which declines a rebased query side: K's
+// sequences end at token 18, past B * S = 4.
+TEST(TestGpuFlydslSdpaAiwDispatch, PacksGappedKeyOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {});
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsKv = {16, 0};
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::AIW);
+    }
+}
+
+// Two heads: the rebased Q's LSE is held in a scratch tensor at token-major strides
+// {S*H, 1, H, 1} (H = 2 here, where one head cannot tell the layouts apart) and copied out
+// through Q's own gapped table, so a real kernel writes and the copy reads those strides.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksGappedOriginsWithTwoHeadsAndTheLseAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {16, 0});
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    for(const auto mask : {SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL})
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packed (THD) operands on the RDNA family's graph matchers: the LSE in either layout, batch
+// strides no kernel reads, the bias decline's reasons, an f32 bias's smaller slice limit, the
+// decode engine's GQA-group bias span, and output uids that alias nothing.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// packedSpec() at one query row per sequence, where a packed LSE's sequence stride is the
+/// only thing that places a token.
+SdpaGraphSpec oneQueryRowPackedSpec()
+{
+    auto spec = packedSpec();
+    spec.seqLenQ = 1;
+    setPacked(spec, {1, 1}, {100, 128});
+    return spec;
+}
+
+/// The decode engine's shape: eight query heads over one key head at one query row, with a bf16
+/// or f32 bias of its own per query head, @p headStride elements apart. One (batch, head) slice
+/// reaches 158 elements, so only the GQA group's span (seven head strides more) can overflow.
+SdpaGraphSpec gqaBiasSpec(DataType biasType, int64_t headStride)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1;
+    spec.heads = 8;
+    spec.kvHeads = 1;
+    spec.seqLenQ = 1;
+    spec.seqLenKv = 128;
+    spec.withBias = true;
+    spec.biasDataType = biasType;
+    spec.biasDims = {1, 8, 1, 128};
+    spec.biasStrides = {8 * headStride, headStride, 128, 1};
+    return spec;
+}
+
+/// Whether the graph match of @p engine serves @p spec.
+bool engineServes(const PackSymbols& engine, const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    return matchesGraph(engine, fixture.context()).has_value();
+}
+
+/// Whether an output uid of @p spec's graph aliases another operand's, as flydsl_sdpa's
+/// hasAliasedOutputUid reads it.
+bool hasAliasedOutput(const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto* node = sdpa_graph::sdpaNode(fixture.context());
+    if(node == nullptr)
+    {
+        ADD_FAILURE() << "the graph is not a single SDPA node";
+        return false;
+    }
+    return flydsl_sdpa::hasAliasedOutputUid(fixture.context(), *node);
+}
+
+TEST(TestFlydslSdpaRdnaPackedLse, AcceptsTheHeadMajorLayoutThroughQsTable)
+{
+    // [H, T]: a head's tokens one run apart, the sequence stride 1; with the sequences'
+    // token count as the head stride, or a gap past it, with or without per-batch lengths.
+    for(const bool withLengths : {false, true})
+    {
+        for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{200}})
+        {
+            auto spec = packedSpec();
+            spec.statsSequenceMajor = false;
+            spec.statsHeadStride = headStride;
+            if(withLengths)
+            {
+                padThePackedSlots(spec);
+            }
+            const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                SCOPED_TRACE(engine->engineName);
+                const auto bound = matchesGraph(*engine, fixture.context());
+                ASSERT_TRUE(bound.has_value());
+                EXPECT_EQ(boundInt(*bound, FLYDSL_SDPA_RDNA_STATS_TOKEN),
+                          FLYDSL_SDPA_RDNA_STATS_UID);
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaRdnaPackedLse, DeclinesANonPositiveSequenceStrideAtOneQueryRow)
+{
+    // At one query row the sequence extent is 1, but a packed LSE steps tokens by its sequence
+    // stride, which must be positive in either layout.
+    for(const bool sequenceMajor : {true, false})
+    {
+        SCOPED_TRACE(sequenceMajor ? "token-major" : "head-major");
+        auto spec = oneQueryRowPackedSpec();
+        spec.statsSequenceMajor = sequenceMajor;
+        for(const auto* engine : RDNA_FAMILY_ENGINES)
+        {
+            EXPECT_TRUE(engineServes(*engine, spec)) << engine->engineName;
+        }
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            spec.statsSequenceStride = stride;
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                EXPECT_FALSE(engineServes(*engine, spec)) << engine->engineName << " " << stride;
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaRdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
+{
+    // A packed sequence starts at its table entry, so a batch stride of zero, a negative one
+    // or one off the vector alignment places nothing: the LSE's and every operand's.
+    using Edit = std::function<void(SdpaGraphSpec&, int64_t)>;
+    const std::vector<std::pair<const char*, Edit>> operands{
+        {"query", [](SdpaGraphSpec& s, int64_t v) { s.queryBatchStride = v; }},
+        {"key", [](SdpaGraphSpec& s, int64_t v) { s.keyBatchStride = v; }},
+        {"value", [](SdpaGraphSpec& s, int64_t v) { s.valueBatchStride = v; }},
+        {"output", [](SdpaGraphSpec& s, int64_t v) { s.outputBatchStride = v; }},
+        {"stats", [](SdpaGraphSpec& s, int64_t v) { s.statsBatchStride = v; }}};
+    for(const auto& [name, edit] : operands)
+    {
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}, int64_t{7}})
+        {
+            auto spec = packedSpec();
+            edit(spec, stride);
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                EXPECT_TRUE(engineServes(*engine, spec))
+                    << engine->engineName << " " << name << " " << stride;
+            }
+        }
+    }
+    // A dense operand's batch stride places its batches: zero or negative declines.
+    for(const auto& [name, edit] : operands)
+    {
+        SdpaGraphSpec dense;
+        dense.stats = SdpaStats::LSE;
+        for(const auto* engine : RDNA_FAMILY_ENGINES)
+        {
+            ASSERT_TRUE(engineServes(*engine, dense)) << engine->engineName;
+        }
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            auto spec = dense;
+            edit(spec, stride);
+            for(const auto* engine : RDNA_FAMILY_ENGINES)
+            {
+                EXPECT_FALSE(engineServes(*engine, spec))
+                    << engine->engineName << " " << name << " " << stride;
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaAiwKernelMatch, ReadsNoBatchStrideOfAPackedOperandButItsTokenStride)
+{
+    const auto kernel = makeAiwKernel("bf16", 64, 0);
+    // Batch strides off the 8-element vector alignment are no obstacle on a packed operand...
+    auto packed = packedSpec();
+    packed.queryBatchStride = 7;
+    packed.keyBatchStride = 1;
+    packed.valueBatchStride = 3;
+    packed.outputBatchStride = 5;
+    EXPECT_TRUE(aiwMatches(packed, kernel));
+    // ... and are one on a dense operand.
+    SdpaGraphSpec dense;
+    EXPECT_TRUE(aiwMatches(dense, kernel));
+    dense.queryBatchStride = 7;
+    EXPECT_FALSE(aiwMatches(dense, kernel));
+
+    // A packed operand's token stride steps tokens at any extent, one query row included.
+    auto oneRow = oneQueryRowPackedSpec();
+    EXPECT_TRUE(aiwMatches(oneRow, kernel));
+    oneRow.querySequenceStride = 260;
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_AIW, oneRow));
+    EXPECT_FALSE(aiwMatches(oneRow, kernel));
+    // A dense operand at one query row never steps its sequence axis.
+    SdpaGraphSpec denseOneRow;
+    denseOneRow.seqLenQ = 1;
+    denseOneRow.querySequenceStride = 260;
+    EXPECT_TRUE(aiwMatches(denseOneRow, kernel));
+}
+
+TEST(TestFlydslSdpaRdnaPackedBiasDeclineLog, NamesPackedSequencesAsTheCause)
+{
+    // The same bias is served over dense operands, so the packing is the only cause.
+    auto dense = SdpaGraphSpec{};
+    dense.withBias = true;
+    dense.biasDataType = DataType::BFLOAT16;
+    auto packed = packedSpec();
+    packed.withBias = true;
+    packed.biasDataType = DataType::BFLOAT16;
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(engineServes(*engine, dense));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(engineServes(*engine, packed));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa_rdna declined the graph [bias]"));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "packed sequences do not support an additive bias"));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaF32BiasLimit, ServesASliceAt2Pow29MinusOneElementsAndNamesOneMore)
+{
+    // 127 * 4227329 + (Skv - 1 + 31) = 2^29 - 1 elements at Skv 98, one more at 99: an f32
+    // bias's byte size must stay below 2^32, so half the 16-bit limit's elements.
+    const auto f32Spec = [](int64_t seqLenKv) {
+        auto spec = pitchedBiasSpec(4227329, seqLenKv);
+        spec.biasDataType = DataType::FLOAT;
+        return spec;
+    };
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(engineServes(*engine, f32Spec(98)));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+        EXPECT_FALSE(engineServes(*engine, f32Spec(99)));
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "one (batch, head) slice spans 536870912 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 536870911 elements"));
+
+        // The same slice in a 16-bit bias is half the bytes, and served.
+        const auto sixteenBit = pitchedBiasSpec(4227329, 99);
+        EXPECT_TRUE(engineServes(*engine, sixteenBit));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaDecodeBiasDeclineLog, NamesTheGqaGroupSpanOnceWhereItsOffsetsOverflow)
+{
+    // Seven head strides of 2^28 more than a slice: 1879048350 elements, past the 16-bit limit
+    // of 2^30 - 1, though no one slice is. The prefill and aiw engines read one slice at a time
+    // and serve it.
+    const auto spec = gqaBiasSpec(DataType::BFLOAT16, int64_t{1} << 28);
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA, spec));
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_AIW, spec));
+    {
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA, spec));
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "GQA group"));
+    }
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(engineServes(FLYDSL_SDPA_RDNA_DECODE, spec));
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa_rdna declined the graph [bias]"));
+    EXPECT_TRUE(recorder.hasLogContaining(
+        HIPDNN_SEV_INFO, "one GQA group (8 query heads per KV head) spans 1879048350 elements"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                          "past the 32-bit buffer limit of 1073741823 elements"));
+    // One log line for the graph.
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_INFO), 1U);
+
+    // At half the head stride the group spans 939524254 elements: served.
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::BFLOAT16, 1 << 27)));
+}
+
+TEST(TestFlydslSdpaRdnaDecodeBiasDeclineLog, NamesASpanThatOverflowsInt64)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(
+        engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::BFLOAT16, int64_t{1} << 61)));
+    EXPECT_TRUE(recorder.hasLogContaining(
+        HIPDNN_SEV_INFO,
+        "one GQA group (8 query heads per KV head) spans more than 2^63 elements"));
+}
+
+TEST(TestFlydslSdpaRdnaDecodeBiasDeclineLog, HoldsAnF32BiasToItsSmallerLimit)
+{
+    // Seven head strides of 2^27 is 939524254 elements: within the 16-bit limit, past an f32
+    // bias's 2^29 - 1.
+    const auto f32 = gqaBiasSpec(DataType::FLOAT, 1 << 27);
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA, f32));
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::BFLOAT16, 1 << 27)));
+    {
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(engineServes(FLYDSL_SDPA_RDNA_DECODE, f32));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "one GQA group (8 query heads per KV head) spans 939524254 elements"));
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_INFO, "past the 32-bit buffer limit of 536870911 elements"));
+    }
+    EXPECT_TRUE(engineServes(FLYDSL_SDPA_RDNA_DECODE, gqaBiasSpec(DataType::FLOAT, 1 << 26)));
+}
+
+TEST(TestFlydslSdpaRdnaOutputUids, DeclinesAnOutputBoundToAnInputsUid)
+{
+    // O named by Q's uid is one buffer the kernels read and write at once; the graph is
+    // otherwise a servable one (O has Q's shape).
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        SCOPED_TRACE(engine->engineName);
+        EXPECT_TRUE(engineServes(*engine, SdpaGraphSpec{}));
+        SdpaGraphSpec aliased;
+        aliased.outputTensorUid = FLYDSL_SDPA_RDNA_Q_UID;
+        EXPECT_FALSE(engineServes(*engine, aliased));
+    }
+}
+
+TEST(TestFlydslSdpaRdnaOutputUids, KeepsAKeyAndAValueSharingAUid)
+{
+    // Both are only read.
+    SdpaGraphSpec shared;
+    shared.valueTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_FALSE(hasAliasedOutput(shared));
+    for(const auto* engine : RDNA_FAMILY_ENGINES)
+    {
+        EXPECT_TRUE(engineServes(*engine, shared)) << engine->engineName;
+    }
+}
+
+TEST(TestFlydslSdpaRdnaOutputUids, SeesEveryOutputThatSharesAUidWithAnotherOperandOrTable)
+{
+    using Builder = hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesBuilder;
+    EXPECT_FALSE(hasAliasedOutput(SdpaGraphSpec{}));
+    EXPECT_FALSE(hasAliasedOutput(packedSpec()));
+
+    SdpaGraphSpec outputIsInput;
+    outputIsInput.outputTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsInput));
+
+    // The LSE and O under one uid.
+    SdpaGraphSpec outputIsStats;
+    outputIsStats.stats = SdpaStats::LSE;
+    outputIsStats.outputTensorUid = FLYDSL_SDPA_RDNA_STATS_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsStats));
+
+    // O under a packed graph's Q table, whose entries the kernels read.
+    auto outputIsTable = packedSpec();
+    outputIsTable.outputTensorUid = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsTable));
+
+    // The RNG dump under Q's uid, and under the LSE's.
+    SdpaGraphSpec dumpIsInput;
+    dumpIsInput.extraAttributes
+        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID); };
+    EXPECT_TRUE(hasAliasedOutput(dumpIsInput));
+    SdpaGraphSpec dumpIsStats;
+    dumpIsStats.stats = SdpaStats::LSE;
+    dumpIsStats.extraAttributes
+        = [](Builder& b) { b.add_rng_dump_tensor_uid(FLYDSL_SDPA_RDNA_STATS_UID); };
+    EXPECT_TRUE(hasAliasedOutput(dumpIsStats));
+
+    SdpaGraphSpec outputIsDump;
+    outputIsDump.rngDumpUid = FLYDSL_SDPA_RDNA_O_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsDump));
+
+    SdpaGraphSpec outputIsBias;
+    outputIsBias.withBias = true;
+    outputIsBias.outputTensorUid = FLYDSL_SDPA_RDNA_BIAS_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsBias));
+
+    SdpaGraphSpec outputIsSink;
+    outputIsSink.withSink = true;
+    outputIsSink.outputTensorUid = FLYDSL_SDPA_RDNA_SINK_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsSink));
+
+    SdpaGraphSpec outputIsSeqLenKv;
+    outputIsSeqLenKv.seqLensKv = {1};
+    outputIsSeqLenKv.outputTensorUid = FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID;
+    EXPECT_TRUE(hasAliasedOutput(outputIsSeqLenKv));
+
+    SdpaGraphSpec negativeOutputUid;
+    negativeOutputUid.outputTensorUid = -1;
+    EXPECT_FALSE(hasAliasedOutput(negativeOutputUid));
+
+    SdpaGraphSpec negativeOutputAliasesStats;
+    negativeOutputAliasesStats.outputTensorUid = -1;
+    negativeOutputAliasesStats.extraAttributes = [](Builder& b) { b.add_stats_tensor_uid(-1); };
+    EXPECT_TRUE(hasAliasedOutput(negativeOutputAliasesStats));
+}
+
+// ---------------------------------------------------------------------------
+// Device cases: a sequence with no query rows over rebased operands, B * H past one grid axis's
+// 65535 planes, and the LSE head-major (H, T) through each engine's served packed forms.
+// ---------------------------------------------------------------------------
+
+/// Two heads (where the LSE's two layouts differ) of @p spec, packed with the LSE head-major.
+SdpaGraphSpec headMajorLse(SdpaGraphSpec spec, std::optional<int64_t> headStride = std::nullopt)
+{
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.statsSequenceMajor = false;
+    spec.statsHeadStride = headStride;
+    return spec;
+}
+
+constexpr std::array<SdpaMask, 2> RDNA_PACKED_MASKS{SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL};
+
+} // namespace
+
+// Head dim 7 pads to 8 on copies, and gapped origins rebase the sequences onto compact ones:
+// the first sequence has no query rows (LEN_q = 0) and the second two. The workspace holds NaN
+// when the launch starts, so a copy that reads a token it never wrote shows in O or the LSE.
+TEST(TestGpuFlydslSdpaRdnaDispatch, PacksAnEmptyQuerySequenceOverRebasedOperandsInANanWorkspace)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = sdpaGappedOriginsSpec(7, {16, 0});
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.seqLensQ = {0, 2};
+    spec.crossCheckWithCpuReference = false;
+    spec.nanWorkspace = true;
+    for(const auto mask : RDNA_PACKED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// 1025 batches of 64 heads at head dim 7: 65600 (batch, head) planes of the padded copies, past
+// the 65535 one grid axis holds, with the LSE.
+TEST(TestGpuFlydslSdpaRdnaDispatch, ComputesMoreThan65535BatchHeadPlanesAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.batch = 1025;
+    spec.heads = 64;
+    spec.kvHeads = 64;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = 7;
+    spec.stats = SdpaStats::LSE;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+        spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+}
+
+TEST(TestGpuFlydslSdpaAiwDispatch, ComputesMoreThan65535BatchHeadPlanesAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    SdpaGraphSpec spec;
+    spec.batch = 1025;
+    spec.heads = 64;
+    spec.kvHeads = 64;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = 7;
+    spec.stats = SdpaStats::LSE;
+    expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+        spec, BF16_TOLERANCE, RdnaFamily::AIW);
+}
+
+// Head dim 64, compact packed with per-batch lengths: the LSE head-major (H, T) at the token
+// count as its head stride, and at a stride with a gap past it, no element outside a sequence's
+// rows written.
+TEST(TestGpuFlydslSdpaRdnaDispatch, WritesAHeadMajorLseOfCompactPackedSequencesWithLengths)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{9}})
+    {
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(64, {}), headStride);
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+        }
+    }
+}
+
+// Head dim 7 with Q's origins gapped past the token count: the rebased Q's LSE is held in a
+// scratch tensor and copied out head-major through Q's own table.
+TEST(TestGpuFlydslSdpaRdnaDispatch, WritesAHeadMajorLseThroughGappedQueryOriginsAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = headMajorLse(sdpaGappedOriginsSpec(7, {16, 0}));
+    for(const auto mask : RDNA_PACKED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::PREFILL);
+    }
+}
+
+// The aiw engine serves packed sequences compact, with seq_len_kv alone (seqused_k): the LSE
+// head-major, with a gap past the token count.
+TEST(TestGpuFlydslSdpaAiwDispatch, WritesAHeadMajorLseOfCompactPackedSequencesWithSeqUsedK)
+{
+    SKIP_IF_NO_DEVICES();
+    for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{9}})
+    {
+        auto spec = headMajorLse(sdpaGappedOriginsSpec(64, {}), headStride);
+        spec.omitSeqLenQ = true;
+        for(const auto mask : RDNA_PACKED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+                spec, BF16_TOLERANCE, RdnaFamily::AIW);
+        }
+    }
+}
+
+// Head dim 7 with K's and V's origins gapped (seqused_k): the key side rebases; Q, O and the
+// head-major LSE keep Q's compact table.
+TEST(TestGpuFlydslSdpaAiwDispatch, WritesAHeadMajorLseThroughGappedKeyOriginsAtAHeadDimOffEight)
+{
+    SKIP_IF_NO_DEVICES();
+    auto spec = headMajorLse(sdpaGappedOriginsSpec(7, {}));
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsKv = {16, 0};
+    for(const auto mask : RDNA_PACKED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
+            spec, BF16_TOLERANCE, RdnaFamily::AIW);
     }
 }
 

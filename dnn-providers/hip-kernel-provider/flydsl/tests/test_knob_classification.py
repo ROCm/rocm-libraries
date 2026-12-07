@@ -4,12 +4,14 @@
 """An engine exposes as knobs only performance alternatives, never feature fields.
 
 A UED's ``knobs`` are what a caller may pin and what autotune and the UHD tooling treat
-as the variant space. A field the graph fixes (``has_bias``, ``dtype``) or a tier
-bound the matcher gates on (``head_dim_max``) is no choice: offering it would have a
-caller pin, and a model rank on, a value the graph already decided.
+as the variant space. A field the graph fixes (``has_bias``, ``dtype``) is no choice: offering it
+would have a caller pin, and a model rank on, a value the graph already decided. The exception is
+a graph-determined field that alone tells apart two kernels serving one graph (``head_dim_max``
+on the generic tiers of ``sdpa_aiw`` and ``sdpa_rdna``), which ``FORWARD_ALTERNATIVE_KNOBS``
+enrols.
 ``gen_descriptors.py`` classifies every metadata field into one of three sets and
-exposes ``TUNING_FIELDS`` plus, for an SDPA backward op, the graph-determined fields its
-kernels differ in while serving the same graph (``ALTERNATIVE_KNOBS``); these tests hold
+exposes ``TUNING_FIELDS`` plus, for an SDPA op, the graph-determined fields its kernels
+differ in while serving the same graph (``ALTERNATIVE_KNOBS``, ``FORWARD_ALTERNATIVE_KNOBS``); these tests hold
 the shipped UEDs to that and require the generator to refuse a field it cannot classify. A slotted engine (the SDPA backward
 split) is descriptor-only and keeps its knobs per slot, against each slot's own KMD. They
 read only the op-level descriptors in git, so they need no ``dvc pull``. They also hold the
@@ -29,6 +31,8 @@ DESCRIPTORS = FLYDSL.parent / "src/engines/kernel_ingestor_engine/descriptors/Fl
 
 sys.path.insert(0, str(FLYDSL))
 import gen_descriptors  # noqa: E402
+
+pytestmark = pytest.mark.quick
 
 UEDS = sorted(DESCRIPTORS.glob("*/*.ued.json"))
 
@@ -89,7 +93,7 @@ def _assert_exposes_exactly_tuning_fields(ued_path: Path, root: Path) -> None:
     ued = json.loads(ued_path.read_text(encoding="utf-8"))
     for label, op, knobs, fields in _knob_owners(ued, ued_path.parent, root):
         assert knobs == gen_descriptors.knob_fields(op, fields), label
-        alternatives = gen_descriptors.ALTERNATIVE_KNOBS.get(op, frozenset())
+        alternatives = gen_descriptors.alternative_knobs(op)
         assert (
             not set(knobs) & gen_descriptors.GRAPH_DETERMINED_FIELDS - alternatives
         ), label
@@ -110,7 +114,11 @@ def _split_tree(tmp_path: Path) -> Path:
             ("sdpa_bwd_dq", {"role_order": "auto", "reduce_symbol": ""}),
         )
     ]
-    gen_descriptors._write(tmp_path, gen_descriptors.build_documents(rows, "gfx950"))
+    # Built against tmp_path, still empty: synthetic rows fingerprint their own engine id, and
+    # the shipped content files its trained models under the real one.
+    gen_descriptors._write(
+        tmp_path, gen_descriptors.build_documents(rows, "gfx950", tmp_path)
+    )
     return tmp_path
 
 
@@ -145,14 +153,35 @@ def test_a_slot_that_exposes_a_graph_determined_field_is_caught(tmp_path: Path) 
         _assert_exposes_exactly_tuning_fields(ued_path, root)
 
 
+_BASE_FEATURE_FIELDS = frozenset(
+    {"dtype", "causal", "has_dropout", "has_bias", "reduce_symbol", "sink"}
+)
+
+
 def test_the_alternative_knobs_are_graph_determined_alternatives_never_feature_fields() -> (
     None
 ):
-    features = {"dtype", "causal", "has_dropout", "has_bias", "reduce_symbol", "sink"}
     for op, fields in gen_descriptors.ALTERNATIVE_KNOBS.items():
         assert op.startswith("sdpa_bwd_"), op
         assert fields <= gen_descriptors.GRAPH_DETERMINED_FIELDS, op
+        assert not fields & _BASE_FEATURE_FIELDS, op
+
+
+def test_the_forward_alternative_knobs_are_graph_determined_alternatives_of_the_forward_engines() -> (
+    None
+):
+    features = _BASE_FEATURE_FIELDS | {"bias_f32", "bias_q", "has_sink", "v_mask"}
+    assert set(gen_descriptors.FORWARD_ALTERNATIVE_KNOBS) == {
+        "sdpa_aiw",
+        "sdpa_cdna",
+        "sdpa_cdna_dualwave",
+        "sdpa_rdna",
+        "sdpa_rdna_decode",
+    }
+    for op, fields in gen_descriptors.FORWARD_ALTERNATIVE_KNOBS.items():
+        assert fields <= gen_descriptors.GRAPH_DETERMINED_FIELDS, op
         assert not fields & features, op
+        assert not fields & gen_descriptors.TUNING_FIELDS, op
 
 
 def test_the_three_field_sets_are_disjoint() -> None:
@@ -186,7 +215,9 @@ def test_the_prep_schema_holds_vec_tail_whether_or_not_a_row_spells_it() -> None
         == list(spelled)
         == ["dtype", "head_dim", "sink", "vec_tail", "grid"]
     )
-    kmd = gen_descriptors.OpDescriptors("sdpa_bwd_prep", plain)._documents()
+    kmd = gen_descriptors.OpDescriptors(
+        "sdpa_bwd_prep", plain, ued="split-engine-id"
+    )._documents()
     (fields,) = (d["fields"] for n, d in kmd.items() if n.endswith(".kmd.json"))
     assert {f["name"]: f.get("default_value") for f in fields}["vec_tail"] == -1
 
@@ -254,3 +285,73 @@ def test_every_capture_safe_engine_is_a_shipped_ued() -> None:
 def test_the_generator_and_shipped_flydsl_engines_agree_on_graph_capture() -> None:
     flydsl_safe = {p.parent.name for p in UEDS} & CAPTURE_SAFE
     assert set(gen_descriptors.GRAPH_CAPTURE_OPS) == flydsl_safe
+
+
+ROCKE_UEDS = sorted(ROCKE_DESCRIPTORS.glob("*/*.ued.json"))
+# Engines whose UED authors `numerical_notes: []` (bit-for-bit repeatable results). An
+# absent key is not a claim and reads as NONDETERMINISTIC.
+DETERMINISTIC_ENGINES: set[str] = {
+    "sdpa_cdna_dualwave",
+    "sdpa_cdna_decode",
+    "sdpa_rdna_decode",
+    "sdpa_bwd_merged",
+    "sdpa_bwd_split",
+    "gfx950_attention_dense",
+    "gfx942_attention_dense",
+    "gfx942_attention_unified_2d",
+    "gfx942_attention_unified_3d",
+    "gfx950_attention_unified_2d",
+    "gfx950_attention_unified_3d",
+    "gfx1151_wmma_attention",
+    "gfx1151_wmma_attention_decode",
+}
+
+
+@pytest.mark.parametrize("ued_path", UEDS + ROCKE_UEDS, ids=lambda p: p.parent.name)
+def test_only_proven_engines_declare_numerical_notes(ued_path: Path) -> None:
+    ued = json.loads(ued_path.read_text(encoding="utf-8"))
+    engine = ued_path.parent.name
+    assert ("numerical_notes" in ued) == (engine in DETERMINISTIC_ENGINES)
+    if engine in DETERMINISTIC_ENGINES:
+        assert ued["numerical_notes"] == []
+
+
+def test_every_deterministic_engine_is_a_shipped_ued() -> None:
+    shipped = {p.parent.name for p in UEDS + ROCKE_UEDS}
+    assert DETERMINISTIC_ENGINES <= shipped
+
+
+def test_the_generator_and_shipped_flydsl_engines_agree_on_determinism() -> None:
+    flydsl_deterministic = {p.parent.name for p in UEDS} & DETERMINISTIC_ENGINES
+    assert set(gen_descriptors.DETERMINISTIC_OPS) == flydsl_deterministic
+
+
+def _single_pack_ued(tmp_path: Path) -> dict:
+    rows = [_entry("sdpa_rdna", "sdpa_rdna_x", {"block_m": 64, "has_bias": 0})]
+    folders = gen_descriptors.build_documents(rows, "gfx1201", tmp_path)
+    gen_descriptors._write(tmp_path, folders)
+    path = tmp_path / "sdpa_rdna" / "flydsl_sdpa_rdna.ued.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _split_ued(tmp_path: Path) -> dict:
+    path = _split_tree(tmp_path) / "sdpa_bwd_split" / "flydsl_sdpa_bwd_split.ued.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("op", "build"),
+    [("sdpa_rdna", _single_pack_ued), (gen_descriptors.SPLIT_ENGINE, _split_ued)],
+)
+def test_the_generator_authors_empty_numerical_notes_only_for_a_deterministic_op(
+    op: str,
+    build,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gen_descriptors, "DETERMINISTIC_OPS", ())
+    assert "numerical_notes" not in build(tmp_path / "absent")
+    monkeypatch.setattr(gen_descriptors, "DETERMINISTIC_OPS", (op,))
+    assert build(tmp_path / "member").get("numerical_notes") == []
+    monkeypatch.setattr(gen_descriptors, "DETERMINISTIC_OPS", ("rmsnorm",))
+    assert "numerical_notes" not in build(tmp_path / "other")

@@ -24,8 +24,10 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include <unordered_set>
 
+#include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
@@ -113,8 +115,8 @@ static const CounterPolicy& defaultCounterPolicy(CounterKind c) {
         {[](const StinkyInstruction& i) { return isSMemLoad(i); },
          [](const StinkyInstruction&) { return true; }, CounterOrder::OutOfOrder},
 
-        // CK_Tensor: tensor_load_to_lds; every consumer drains.
-        {[](const StinkyInstruction& i) { return isTensorLoad(i); },
+        // CK_Tensor: tensor_load_to_lds and tensor_store_from_lds; every consumer drains.
+        {[](const StinkyInstruction& i) { return isTensorOp(i); },
          [](const StinkyInstruction& i) { return true; }, CounterOrder::InOrder},
 
         // CK_Async: global_store_async_from_lds_*; drains via the LDS WAR
@@ -190,11 +192,74 @@ bool isTensorAnchor(const StinkyInstruction& inst) {
     return isBarrier(inst) || isDSRead(inst) || isDSWrite(inst) || isDSAtomic(inst);
 }
 
-bool hasUntaggedTensorAnchor(BasicBlock& bb) {
+/// True when the GIR frame pipeline owns this function's LDS and tensor ordering.
+///
+/// The conservative fallbacks below read a missing `MemTokenData` as "cannot prove disjoint" and
+/// drain to 0.  Under the frame contract the proof moved to the frame map, which grades the same
+/// hazards across the rotation, so the token's absence proves nothing and the drain only discards
+/// what the frame counter flow derived.
+///
+/// `girFrameWaits` is that second half and is not implied by the first: the backend imports the
+/// contract on EnableGirFramePipeline alone, while emitting waits from it also needs
+/// EnableGirFrameWaitCntInsertion. With the map imported but no waits derived from it, dropping
+/// the fallback leaves the hazard guarded by nothing.
+bool girOwnsOrdering(const StinkyInstruction& inst, bool girFrameWaits) {
+    if (!girFrameWaits) return false;
+    const BasicBlock* block = inst.getParent();
+    const Function* function = block ? block->getParentFunc() : nullptr;
+    return function != nullptr && hasGirFrameContract(*function);
+}
+
+/// A fence GirFencePlacementPass placed, found in the record it left. Placement names the WAIT
+/// half; a split signal is the same fence, so it answers for its pair -- found by walking to the
+/// next BARRIER, since the scheduler issues ordinary work between the two halves.
+bool girPlacedFence(const StinkyInstruction& inst) {
+    const BasicBlock* block = inst.getParent();
+    const Function* function = block ? block->getParentFunc() : nullptr;
+    if (!function) return false;
+    const auto* placed = function->getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey);
+    if (placed == nullptr) return false;
+    if (placed->fences.count(&inst) != 0) return true;
+    if (!isBarrierSignal(inst) || !isSplitBarrierAllWave(inst)) return false;
+    bool after = false;
+    for (const IRBase& node : *block) {
+        const auto* other = dyn_cast<const StinkyInstruction>(&node);
+        if (!other) continue;
+        if (other == &inst) {
+            after = true;
+            continue;
+        }
+        if (!after || !isBarrier(*other)) continue;
+        return isBarrierWait(*other) && isSplitBarrierAllWave(*other) &&
+               placed->fences.count(other) != 0;
+    }
+    return false;
+}
+
+bool takesNoWait(const StinkyInstruction& inst, bool girFrameWaits) {
+    return girOwnsOrdering(inst, girFrameWaits);
+}
+
+/// True when the frame counter flow will actually STATE the waits for the storage this
+/// instruction names.  A tag alone is the frontend's intent, not a derivation: `GirActionData`
+/// says the model names the storage, so the relaxations below need the same two halves
+/// `girOwnsOrdering` does -- a contract for the model to be real, and the waits to be derived
+/// from it.  A tag carried into a function with neither turns the generic drain off and puts
+/// nothing in its place.
+bool girStatesStorageWaits(const StinkyInstruction& inst, bool girFrameWaits) {
+    if (!girFrameWaits || !girNamesStorage(inst)) return false;
+    const BasicBlock* block = inst.getParent();
+    const Function* function = block ? block->getParentFunc() : nullptr;
+    return function != nullptr && hasGirFrameContract(*function);
+}
+
+bool hasUntaggedTensorAnchor(BasicBlock& bb, bool girFrameWaits) {
     for (IRBase& ir : bb) {
         auto* inst = dyn_cast<StinkyInstruction>(&ir);
         if (inst == nullptr) continue;
-        if (isTensorAnchor(*inst) && inst->getModifier<MemTokenData>() == nullptr) return true;
+        if (isTensorAnchor(*inst) && !takesNoWait(*inst, girFrameWaits) &&
+            inst->getModifier<MemTokenData>() == nullptr)
+            return true;
     }
     return false;
 }
@@ -212,6 +277,29 @@ bool hasTokenOverlap(const std::vector<int>& a, const std::vector<int>& b) {
         if (std::find(b.begin(), b.end(), t) != b.end()) return true;
     }
     return false;
+}
+
+/// SCC value that taking the edge `pred -> succ` implies, when `pred` ends in an
+/// `s_cbranch_scc0/1` and exactly one of its two successors is the branch target.
+std::optional<bool> edgeScc(const BasicBlock& pred, const BasicBlock& succ) {
+    const IRBase* terminator = pred.getTerminator();
+    const auto* branch = terminator ? dyn_cast<const StinkyInstruction>(terminator) : nullptr;
+    if (branch == nullptr) return std::nullopt;
+    const auto opcode = branch->getUnifiedOpcode();
+    if (opcode != GFX::s_cbranch_scc0 && opcode != GFX::s_cbranch_scc1) return std::nullopt;
+    const auto& succs = pred.getSuccessors();
+    const std::string target = getBranchTarget(*branch);
+    if (succs.size() != 2 || (succs[0]->getLabel() == target) == (succs[1]->getLabel() == target))
+        return std::nullopt;
+    const bool taken = succ.getLabel() == target;
+    return taken == (opcode == GFX::s_cbranch_scc1);
+}
+
+/// Advance every path's scalar branch facts over `inst`. A PHI changes no value
+/// along any one path, so it is skipped by the callers.
+void transferBranchFacts(DataflowState& state, const StinkyInstruction& inst) {
+    for (auto& queues : state.queues)
+        for (auto& q : queues) q.facts.transfer(inst);
 }
 
 // Sorted-unique union of the memory tokens of the tensor_load ops a tensorcnt wait
@@ -316,16 +404,23 @@ DataflowState WaitDataflow::mergeFromPredecessors(
     // the same PHI is summarised differently on different paths (transient
     // during fixed-point iteration), keep the strictest (min) wait per
     // counter so the consumer stays safe.
+    bool uncoveredPred[CK_Count] = {};
     for (BasicBlock* p : preds) {
         auto it = exitState.find(p);
         if (it == exitState.end()) continue;
         const auto& predState = it->second;
+        const std::optional<bool> scc = edgeScc(*p, bb);
         for (int c = 0; c < CK_Count; ++c) {
+            if (predState.queues[c].empty()) uncoveredPred[c] = true;
             for (const auto& predQ : predState.queues[c]) {
                 PerPredQueue q;
                 q.pred = p;
                 q.ops = predQ.ops;
                 q.saturatedOps = predQ.saturatedOps;
+                q.facts = predQ.facts;
+                // The paths behind this queue cannot take this edge: none of its
+                // ops can be in flight here.
+                if (scc && !q.facts.assumeScc(*scc)) continue;
                 // Dedup identical (pred, ops) queues. A back-edge otherwise
                 // re-copies the same per-pred queue on every fixed-point
                 // iteration: the predecessor's exit already contains the
@@ -335,9 +430,12 @@ DataflowState WaitDataflow::mergeFromPredecessors(
                 // the conservative s_wait_* 0 fallback). Identical queues
                 // yield identical countFrom() results, so collapsing them
                 // is loss-free and restores convergence.
+                // Queues that differ only in their facts keep the facts common
+                // to both, so facts never add queues.
                 bool dup = false;
-                for (const auto& existing : entry.queues[c]) {
-                    if (existing == q) {
+                for (auto& existing : entry.queues[c]) {
+                    if (existing.sameOps(q)) {
+                        existing.facts.merge(q.facts);
                         dup = true;
                         break;
                     }
@@ -357,6 +455,12 @@ DataflowState WaitDataflow::mergeFromPredecessors(
             }
         }
     }
+
+    // A predecessor with no queue has paths no queue stands for. Later ops join
+    // the other queues on those paths too, so their facts no longer hold.
+    for (int c = 0; c < CK_Count; ++c)
+        if (uncoveredPred[c])
+            for (auto& q : entry.queues[c]) q.facts = {};
 
     // Build PhiSummary for each PHI by walking incoming sources against the
     // matching pred's exit state.
@@ -486,6 +590,8 @@ int modifierWaitValue(const StinkyInstruction& inst, CounterKind c) {
 // split group and none to the others. The modifier is consulted only as a
 // fallback, and only for the opcode's own counter. Anything undecodable credits
 // nothing, which can cost a redundant wait but can never drop a required one.
+}  // namespace
+
 bool observedWaitDrains(const StinkyInstruction& inst, int counts[CK_Count]) {
     for (int c = 0; c < CK_Count; ++c) counts[c] = WaitCountSpec::kUnused;
     if (!isWaitCnt(inst) && !inst.is(InstFlag::IF_WaitTensorCnt)) return false;
@@ -540,8 +646,8 @@ bool observedWaitDrains(const StinkyInstruction& inst, int counts[CK_Count]) {
 
 // Apply a wait already present in the stream: it drains the queues exactly like
 // one we plan, and seeds the elision state so we do not emit a duplicate.
-void creditObservedWait(DataflowState& state, CounterEmitState emit[CK_Count], CounterKind c,
-                        int w) {
+static void creditObservedWait(DataflowState& state, CounterEmitState emit[CK_Count], CounterKind c,
+                               int w) {
     if (w < 0) return;
     // On an out-of-order counter a nonzero immediate proves nothing about any
     // particular op (see waitToDrain), so only a full drain is creditable.
@@ -549,6 +655,8 @@ void creditObservedWait(DataflowState& state, CounterEmitState emit[CK_Count], C
     trimQueues(state.queues[c], w);
     emit[c].recordEmittedWait(w);
 }
+
+namespace {
 
 // Credit every counter an existing wait drains. Returns true when `inst` IS a
 // wait, meaning the caller must skip it as both consumer and producer. Shared by
@@ -728,7 +836,7 @@ int phiCurrentQueueWait(StinkyInstruction* phi, CounterKind c, const DataflowSta
 // Compute per-counter required waits for `inst` against the live `state`.
 void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
                           const std::array<WaitDataflow::RawWaitPredicate, CK_Count>& rawNeedsWait,
-                          int required[CK_Count]) {
+                          bool girFrameWaits, int required[CK_Count]) {
     // Required wait per counter. -1 = no constraint yet.
     for (int c = 0; c < CK_Count; ++c) required[c] = WaitCountSpec::kUnused;
 
@@ -739,6 +847,16 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
         if (w < 0) return;
         if (required[c] == WaitCountSpec::kUnused || w < required[c]) required[c] = w;
     };
+
+    // A barrier may carry a fixed pipeline completion contract. In a loop
+    // whose physical LDS banks rotate, entry producers can already be drained
+    // while later trips still require this partial wait. Static token SSA and
+    // the sweep-0 tensor snapshot cannot reconstruct that requirement alone.
+    // Inferred dependencies below may strengthen the contract, never weaken it.
+    if (isBarrier(*inst)) {
+        if (const auto* tensorWait = inst->getModifier<SWaitTensorCntData>())
+            tightenRequired(CK_Tensor, tensorWait->tlcnt);
+    }
 
     // For each src dep on counter `c` that appears in some per-pred
     // queue, contribute its (countFrom - 1) wait via tightenRequired.
@@ -814,11 +932,16 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
         }
     };
 
-    if (isLdsWriterAnchor(*inst)) {
+    // A GIR-named anchor's LDS anti-dependences come from the frame counter flow, which grades
+    // them across the rotation.  The token scan answers the same question from residual tokens and
+    // only ever tightens, so leaving it on pins the anchor to the newest overlapping read -- a
+    // drain to 0 -- however finely the frame model graded it.
+    if (isLdsWriterAnchor(*inst) && !girStatesStorageWaits(*inst, girFrameWaits)) {
         const auto* tk = inst->getModifier<MemTokenData>();
         if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokens, /*barrierMode=*/false);
     }
-    if (isBarrier(*inst)) {
+    // A GIR fence's tokens name hazards the frame counter flow already grades.
+    if (isBarrier(*inst) && !girPlacedFence(*inst)) {
         const auto* tk = inst->getModifier<MemTokenData>();
         if (tk != nullptr) scanDsAntiDeps(*inst, tk->tokens, /*barrierMode=*/true);
     }
@@ -827,7 +950,8 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
     // that lacks MemTokenData cannot be proven disjoint from a tensor
     // anchor, so treat it as an extra dep. Tagged overlaps are already
     // covered by the SSA UD chain through LDS<token> pseudo-regs.
-    if (isTensorAnchor(*inst) && inst->getModifier<MemTokenData>() != nullptr) {
+    if (isTensorAnchor(*inst) && inst->getModifier<MemTokenData>() != nullptr &&
+        !girOwnsOrdering(*inst, girFrameWaits)) {
         for (const auto& q : state.queues[CK_Tensor]) {
             const int qsize = static_cast<int>(q.ops.size());
             for (int idx = 0; idx < qsize; ++idx) {
@@ -864,22 +988,55 @@ void computeRequiredWaits(StinkyInstruction* inst, DataflowState& state,
         if (tk != nullptr) scanAsyncAntiDeps(tk->tokens);
     }
 
+    // WAR-on-LDS for the tensor counter, mirroring scanAsyncAntiDeps. tensorcnt tracks
+    // tensor_store_from_lds, an LDS reader with no register dest, so the SSA UD chain cannot
+    // order a later LDS write against it; an LDS writer (tensor_load / ds_write) or a barrier
+    // reusing a buffer the store is still reading must drain tensorcnt first. tensor_load_to_lds
+    // needs no equivalent here: it WRITES LDS, so its consumers are ordinary UD-chain readers.
+    // idx indexes the whole queue, loads included -- tensor loads and stores share TENSORcnt and
+    // complete in order within a wave, so skipping a load's slot would under-drain.
+    auto scanTensorAntiDeps = [&](const std::vector<int>& anchorTokens) {
+        for (const auto& q : state.queues[CK_Tensor]) {
+            const int qsize = static_cast<int>(q.ops.size());
+            for (int idx = 0; idx < qsize; ++idx) {
+                StinkyInstruction* op = q.ops[idx];
+                if (op == inst) continue;
+                if (!isTensorStore(*op)) continue;
+                auto* opTokens = op->getModifier<MemTokenData>();
+                bool overlap =
+                    (opTokens == nullptr) || hasTokenOverlap(opTokens->tokens, anchorTokens);
+                if (!overlap) continue;
+                tightenRequired(CK_Tensor, waitToDrain(CK_Tensor, qsize - idx));
+            }
+        }
+    };
+
+    if (isLdsWriterAnchor(*inst) || isBarrier(*inst)) {
+        const auto* tk = inst->getModifier<MemTokenData>();
+        if (tk != nullptr) scanTensorAntiDeps(tk->tokens);
+    }
+
     // Conservative MemTokenData fallbacks. An untagged anchor or
     // untagged producer means we cannot prove disjointness, so we
     // force the matching counter to 0.
-    if (isTensorAnchor(*inst) && inst->getModifier<MemTokenData>() == nullptr &&
-        anyOpInFlight(CK_Tensor)) {
+    if (isTensorAnchor(*inst) && !takesNoWait(*inst, girFrameWaits) &&
+        inst->getModifier<MemTokenData>() == nullptr &&
+        !girStatesStorageWaits(*inst, girFrameWaits) && anyOpInFlight(CK_Tensor)) {
         required[CK_Tensor] = 0;
     }
-    if ((isLdsWriterAnchor(*inst) || isBarrier(*inst)) &&
-        inst->getModifier<MemTokenData>() == nullptr && anyOpInFlight(CK_Async)) {
+    // A barrier is exempt only when GIR PLACED it, which is what the token scan above already
+    // asks. A contract does not make every barrier in the function a frame fence.
+    const bool asyncAnchor = (isLdsWriterAnchor(*inst) && !takesNoWait(*inst, girFrameWaits)) ||
+                             (isBarrier(*inst) && !girPlacedFence(*inst));
+    if (asyncAnchor && inst->getModifier<MemTokenData>() == nullptr && anyOpInFlight(CK_Async)) {
         required[CK_Async] = 0;
     }
     if (isLdsWriterAnchor(*inst) && inst->getModifier<MemTokenData>() == nullptr &&
+        !girStatesStorageWaits(*inst, girFrameWaits) && !girOwnsOrdering(*inst, girFrameWaits) &&
         anyOpInFlight(CK_DS) && !isDSWrite(*inst)) {
         required[CK_DS] = 0;
     }
-    if (isBarrier(*inst) && anyOpInFlight(CK_DS)) {
+    if (isBarrier(*inst) && !girPlacedFence(*inst) && anyOpInFlight(CK_DS)) {
         bool needs = inst->getModifier<MemTokenData>() == nullptr;
         if (!needs) {
             for (const auto& q : state.queues[CK_DS]) {
@@ -937,13 +1094,14 @@ void WaitDataflow::transferBlock(BasicBlock& bb, DataflowState& state) {
         auto* inst = dyn_cast<StinkyInstruction>(&ir);
         if (inst == nullptr) continue;
         if (isPhi(*inst)) continue;  // PhiSummary already computed in merge
+        transferBranchFacts(state, *inst);
 
         // A wait already in the stream drains for us; credit it instead of
         // planning a duplicate.
         if (creditIfObservedWait(*inst, state, emit)) continue;
 
         int required[CK_Count];
-        computeRequiredWaits(inst, state, rawNeedsWait, required);
+        computeRequiredWaits(inst, state, rawNeedsWait, girFrameWaitsEnabled, required);
 
         // Decide what to emit (apply redundancy elision) and trim per-pred
         // queues accordingly.
@@ -1035,7 +1193,7 @@ bool WaitDataflow::solve() {
         // exactly the steady-state queue saturations.
         overflowSites.clear();
         for (BasicBlock* bb : rpo) {
-            const bool keepLiveTensorState = hasUntaggedTensorAnchor(*bb);
+            const bool keepLiveTensorState = hasUntaggedTensorAnchor(*bb, girFrameWaitsEnabled);
             DataflowState entry = mergeFromPredecessors(*bb);
             if (!loopCarriedTokenDepsEnabled && iter > 0) {
                 restoreTensorState(entry, result.entryState[bb], keepLiveTensorState);
@@ -1113,7 +1271,7 @@ void WaitDataflow::finalizePlan(WaitInsertionPlan& plan) const {
         newAnchors.clear();
 
         for (BasicBlock* bb : rpo) {
-            const bool keepLiveTensorState = hasUntaggedTensorAnchor(*bb);
+            const bool keepLiveTensorState = hasUntaggedTensorAnchor(*bb, girFrameWaitsEnabled);
             // Entry = merge of recomputed predecessor exits (back-edges
             // start at bottom and tighten over iterations), then apply the
             // optimizer's predecessor tail drains.
@@ -1131,11 +1289,12 @@ void WaitDataflow::finalizePlan(WaitInsertionPlan& plan) const {
                 auto* inst = dyn_cast<StinkyInstruction>(&ir);
                 if (inst == nullptr) continue;
                 if (isPhi(*inst)) continue;
+                transferBranchFacts(state, *inst);
 
                 if (creditIfObservedWait(*inst, state, emit)) continue;
 
                 int computed[CK_Count];
-                computeRequiredWaits(inst, state, rawNeedsWait, computed);
+                computeRequiredWaits(inst, state, rawNeedsWait, girFrameWaitsEnabled, computed);
 
                 // Emit the optimizer's planned wait where present (floor),
                 // else the freshly recomputed requirement.
@@ -1147,6 +1306,18 @@ void WaitDataflow::finalizePlan(WaitInsertionPlan& plan) const {
                 // and the queues here are exactly those the wait drains.
                 if (applySpec.tensorCount != WaitCountSpec::kUnused) {
                     applySpec.tensorTokens = drainedTensorTokens(state, applySpec.tensorCount);
+                    // The explicit contract also names loop-carried producers
+                    // absent from the first-trip queue. Preserve their token
+                    // provenance for downstream wave/cluster synchronization.
+                    const auto* contract = inst->getModifier<SWaitTensorCntData>();
+                    const auto* tokens = inst->getModifier<MemTokenData>();
+                    if (isBarrier(*inst) && contract != nullptr && contract->tlcnt >= 0 &&
+                        tokens != nullptr) {
+                        auto& drained = applySpec.tensorTokens;
+                        drained.insert(drained.end(), tokens->tokens.begin(), tokens->tokens.end());
+                        std::sort(drained.begin(), drained.end());
+                        drained.erase(std::unique(drained.begin(), drained.end()), drained.end());
+                    }
                 }
 
                 for (int c = 0; c < CK_Count; ++c) {

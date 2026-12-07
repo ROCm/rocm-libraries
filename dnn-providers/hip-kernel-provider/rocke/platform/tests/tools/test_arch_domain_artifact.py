@@ -11,10 +11,10 @@ table is worse than none because it is trusted.
 
 Artifact checks and the real-toolchain gate have separate responsibilities:
 
-* **Structure** is the pytest coverage in this file. It needs no LLVM, GPU, or
-  built C++ engine. It reads the committed JSON and checks it against the decl
-  table it claims to describe, catching an intrinsic key added, renamed, or
-  removed while the artifact still looks authoritative.
+* **Structure** is the source and installed pytest coverage in
+  ``test_arch_domain_support.py``. It reads every committed column, checks its
+  records, wired architecture inventory, declaration coverage and single-line
+  contract layout. These checks need no GPU or built C++ engine.
 
 * **Regeneration** is the dedicated ``rocke_arch_domain_reproducibility`` CTest.
   With a matching LLVM flavor, it re-probes the toolchain and checks monotonic
@@ -31,10 +31,11 @@ recorded as "the answer is no". Same reason the artifact distinguishes
 ``arch_absent`` (the target genuinely cannot lower it) from ``target_unsupported``,
 ``toolchain_crash`` and ``toolchain_timeout`` (no data).
 
-This file contains **source-tree** unit and structure tests and is excluded
-from the installed test tree by ``CMakeLists.txt``. Host-only comparison-policy
-controls live in ``test_arch_domain_support.py`` and run in source and installed
-pytest without a compiler sweep. The regeneration CTest has
+This file contains **source-tree** generator and compiler-probe unit tests and
+is excluded from the installed test tree by ``CMakeLists.txt``. Column-structure
+checks and host-only comparison-policy controls live in
+``test_arch_domain_support.py`` and run in source and installed pytest without a
+compiler sweep. The regeneration CTest has
 both build-tree and installed-artifact registrations; CMake stages a test-only
 copy of the generator and its discovery helpers for the latter. Keep both
 registrations and the packaged helper list in step if either path is renamed.
@@ -59,7 +60,6 @@ from importlib.resources import files as resource_files
 from pathlib import Path
 from unittest import mock
 
-from rocke.core.isa.backend import wired_arches
 from rocke.core.lower_llvm import _datalayout_for_flavor, _resolve_llvm_flavor
 from rocke.tests.arch_marks import COVERED_ARCHES
 
@@ -74,28 +74,11 @@ _DATA = Path(str(resource_files("rocke.core.arch") / "data"))
 
 # Import the generator for its constants and its decl-table merge rule, so the
 # gate cannot disagree with the tool about what "the decl table for a flavor"
-# means. `_hostcaps` rides along on the same path entry; it is shared with
-# `tools/check_byte_identity.py`, so the pool-sizing test below covers both
-# callers.
+# means.
 if str(_ROCKE / "tools") not in sys.path:
     sys.path.insert(0, str(_ROCKE / "tools"))
 import _bounded_run as B
 import gen_arch_domain as G
-from _hostcaps import available_cpus
-
-_STATUSES = {
-    G.STATUS_OK,
-    G.STATUS_NAME_ABSENT,
-    G.STATUS_ARCH_ABSENT,
-    G.STATUS_TARGET_UNSUPPORTED,
-    G.STATUS_TOOLCHAIN_CRASH,
-    G.STATUS_TOOLCHAIN_TIMEOUT,
-    G.STATUS_PROBE_ERROR,
-}
-
-# Every status except `ok` is a claim about something that went wrong, and a
-# claim with no diagnostic behind it cannot be acted on by whoever hits it.
-_NEEDS_EVIDENCE = _STATUSES - {G.STATUS_OK}
 
 
 def _columns() -> list[tuple[str, Path]]:
@@ -106,64 +89,8 @@ def _columns() -> list[tuple[str, Path]]:
     return out
 
 
-class ArchDomainArtifactStructureTest(unittest.TestCase):
-    """Checks that need no toolchain, so they run on every host."""
-
-    def test_at_least_one_column_is_committed(self):
-        self.assertTrue(_columns(), f"no arch-domain artifact under {_DATA}")
-
-    def test_columns_are_well_formed(self):
-        for flavor, path in _columns():
-            with self.subTest(flavor=flavor):
-                doc = json.loads(path.read_text())
-                self.assertEqual(G._validate_column(doc, "baseline"), [])
-                self.assertEqual(doc.get("schema"), G.SCHEMA)
-
-                # Provenance must agree with the filename: a column filed under
-                # the wrong LLVM vintage is a real measurement attributed to a
-                # toolchain that never produced it, and nothing downstream can
-                # tell.
-                tc = doc.get("toolchain", {})
-                self.assertEqual(tc.get("flavor"), flavor)
-                self.assertIsInstance(tc.get("clang"), str)
-                self.assertTrue(tc["clang"].strip(), "no compiler identity")
-                clang_flavor = G.flavor_of_clang(tc["clang"])
-                if clang_flavor is not None:
-                    self.assertEqual(clang_flavor, flavor, tc.get("clang"))
-
-                self.assertEqual(sorted(tc.get("arches", [])), sorted(wired_arches()))
-
-    def test_every_positive_key_has_a_contract(self):
-        for flavor, path in _columns():
-            doc = json.loads(path.read_text())
-            positive = {
-                key
-                for key, row in doc["keys"].items()
-                if any(cell["status"] == G.STATUS_OK for cell in row.values())
-            }
-            with self.subTest(flavor=flavor):
-                self.assertFalse(
-                    positive - set(doc["probe_contracts"]),
-                    "new positive keys must carry their historical contracts",
-                )
-
-    def test_committed_contract_records_are_canonical_and_single_line(self):
-        for flavor, path in _columns():
-            text = path.read_text()
-            doc = json.loads(text)
-            with self.subTest(flavor=flavor):
-                self.assertEqual(G._serialize_column(doc), text)
-                lines = text.splitlines()
-                start = lines.index('  "probe_contracts": {')
-                end = lines.index("  },", start)
-                records = lines[start + 1 : end]
-                self.assertEqual(len(records), len(doc["probe_contracts"]))
-                parsed = {}
-                for line in records:
-                    self.assertTrue(line.startswith('    "'))
-                    parsed.update(json.loads("{" + line.strip().rstrip(",") + "}"))
-                self.assertEqual(parsed, doc["probe_contracts"])
-                self.assertEqual(list(parsed), sorted(parsed))
+class DeclarationTableTest(unittest.TestCase):
+    """Generator declaration merging is separate from column structure."""
 
     def test_llvm24_changes_only_the_named_barrier_declarations(self):
         llvm23 = G._decl_table("llvm23")
@@ -181,188 +108,16 @@ class ArchDomainArtifactStructureTest(unittest.TestCase):
         )
         self.assertTrue(all("addrspace(15)" in llvm24[key] for key in changed))
 
-    def test_every_decl_key_is_covered_on_every_wired_arch(self):
-        """The drift this file exists to catch: a decl key the artifact has no
-        opinion on, in JSON that is still valid and still looks authoritative.
 
-        Enforced asymmetrically, for the same reason the artifact separates
-        ``arch_absent`` from ``target_unsupported``:
-
-        * a **stale** key -- in the artifact, gone from the decl table -- is
-          always a defect, caught on every column from any host.
-        * an **unmeasured** key can only be answered on a host running that
-          flavor's toolchain, so full coverage is required of this host's
-          flavor and reported as a named skip for the rest.
-        """
-        host = _resolve_llvm_flavor()
-        arches = sorted(wired_arches())
-        for flavor, path in _columns():
-            with self.subTest(flavor=flavor):
-                doc = json.loads(path.read_text())
-                expected = set(G._decl_table(flavor))
-                got = set(doc["keys"])
-                for key, row in doc["keys"].items():
-                    self.assertEqual(sorted(row), arches, key)
-                self.assertEqual(
-                    sorted(got - expected),
-                    [],
-                    f"{path.name} measures keys the decl table no longer has "
-                    "-- re-run tools/gen_arch_domain.py and commit the result",
-                )
-                missing = sorted(expected - got)
-                if not missing:
-                    continue
-                why = (
-                    f"{path.name} has no answer for {len(missing)} decl "
-                    f"key(s): {missing} -- re-run tools/gen_arch_domain.py on "
-                    f"a {flavor} toolchain and commit the result"
-                )
-                # Raised *inside* `subTest`, which records against this column
-                # without re-raising, so every later column is still checked --
-                # a stale key must not be masked by an earlier column's missing
-                # measurement.
-                if flavor == host:
-                    self.fail(why)
-                self.skipTest(why)
-
-    def test_every_cell_carries_an_actionable_answer(self):
-        for flavor, path in _columns():
-            doc = json.loads(path.read_text())
-            for key, row in doc["keys"].items():
-                for arch, cell in row.items():
-                    with self.subTest(flavor=flavor, key=key, arch=arch):
-                        status = cell.get("status")
-                        self.assertIn(status, _STATUSES)
-                        # `probe_error` means our own probe module was
-                        # malformed -- a defect in the generator rather than a
-                        # fact about the toolchain, so it must never survive
-                        # into a committed column.
-                        self.assertNotEqual(status, G.STATUS_PROBE_ERROR)
-                        self.assertEqual(cell.get("verified_on"), flavor)
-                        if status == G.STATUS_OK:
-                            self.assertIn(key, doc["probe_contracts"])
-                            contract = doc["probe_contracts"][key]
-                            self.assertEqual(
-                                contract["version"], G.PROBE_CONTRACT_VERSION
-                            )
-                            self.assertIsInstance(contract["return_type"], str)
-                            self.assertIsInstance(contract["operands"], list)
-                        if status in _NEEDS_EVIDENCE:
-                            self.assertIsInstance(cell.get("evidence"), str)
-                            self.assertTrue(cell["evidence"].strip(), "no diagnostic")
-                        if "probe_imm" in cell:
-                            self.assertEqual(status, G.STATUS_OK)
-                            self.assertIs(type(cell["probe_imm"]), int)
-
-    def test_every_column_records_how_it_was_measured(self):
-        """`clang` says which compiler answered, not which question it was asked.
-
-        One toolchain build reports ``ok`` or not for the same key depending on
-        the probe's optimisation level, because -O3 can delete the call being
-        probed -- so a column carrying only the compiler identity cannot be
-        told apart from one measured the wrong way. Asserted on the committed
-        artifact, so a host with no toolchain can still make the check.
-        """
-        for flavor, path in _columns():
-            with self.subTest(flavor=flavor):
-                tc = json.loads(path.read_text())["toolchain"]
-                self.assertIsInstance(tc.get("generator"), int)
-                self.assertGreaterEqual(tc["generator"], G.GENERATOR)
-                self.assertIn(
-                    "-O0",
-                    tc.get("probe_cflags", []),
-                    "column measured without -O0: the IR pipeline can delete "
-                    "the probed call, so its `ok` cells prove nothing",
-                )
-                self.assertGreater(tc.get("probe_timeout_s", 0), 0)
-
-
-class ArchDomainProcessorSupportTest(unittest.TestCase):
-    """Each column says, per target, whether its compiler accepts the name."""
-
-    def test_every_column_records_which_processor_names_its_compiler_accepts(self):
-        for flavor, path in _columns():
-            with self.subTest(flavor=flavor):
-                doc = json.loads(path.read_text())
-                processors = doc.get("processors", {})
-                self.assertEqual(sorted(processors), sorted(doc["toolchain"]["arches"]))
-                for arch, entry in processors.items():
-                    self.assertIsInstance(entry.get("accepted"), bool, arch)
-                    if not entry["accepted"]:
-                        self.assertIsInstance(entry.get("evidence"), str, arch)
-                        self.assertTrue(entry["evidence"].strip(), arch)
-
-    def test_a_processor_its_compiler_rejects_has_no_measured_cell(self):
-        """The two answers agree: a name the compiler rejects was never probed
-        successfully for any declaration."""
-        for flavor, path in _columns():
-            doc = json.loads(path.read_text())
-            for arch, entry in doc.get("processors", {}).items():
-                if entry["accepted"]:
-                    continue
-                for key, row in doc["keys"].items():
-                    with self.subTest(flavor=flavor, arch=arch, key=key):
-                        self.assertNotIn(
-                            row[arch]["status"], (G.STATUS_OK, G.STATUS_ARCH_ABSENT)
-                        )
-
-
-class AvailableCpusTest(unittest.TestCase):
-    """The worker cap must reflect this process's share, not the host's size.
+class WorkerCountTest(unittest.TestCase):
+    """The worker cap must reflect this process's share, not the host's size
+    (rocke.tests.host_cpus.available_cpus, whose own tests cover the quotas).
 
     `os.cpu_count()` reports the machine -- observed at 384 against an affinity
     of 2 on a scheduler-pinned host. Oversubscribing is not just slow: a
     load-dependent `probe_error` makes the artifact nondeterministic and
     `--check` flaky.
     """
-
-    def _root(self, files: dict[str, str]) -> Path:
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, root, True)
-        for rel, text in files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        return root
-
-    def test_a_cpu_quota_caps_the_worker_count(self):
-        # Asserted as "<= 1", not "== 1": affinity also feeds the minimum, so
-        # the guarantee is that a quota can only ever lower the answer.
-        for label, files in (
-            ("v2", {"cpu.max": "100000 100000"}),
-            (
-                "v1",
-                {"cpu/cpu.cfs_quota_us": "100000", "cpu/cpu.cfs_period_us": "100000"},
-            ),
-        ):
-            with self.subTest(cgroup=label):
-                self.assertLessEqual(available_cpus(self._root(files)), 1)
-
-    def test_a_fractional_quota_still_leaves_one_worker(self):
-        """Half a CPU is a *rate*, not half a process. Rounding down gives a
-        zero-worker pool, which is a hang rather than a slow sweep."""
-        root = self._root({"cpu.max": "50000 100000"})
-        self.assertEqual(available_cpus(root), 1)
-
-    def test_no_quota_does_not_lower_the_answer(self):
-        """`max` and a negative v1 quota both mean unlimited -- neither is a
-        cap of zero, which is what parsing them as numbers would produce."""
-        for label, files in (
-            ("v2-max", {"cpu.max": "max 100000"}),
-            (
-                "v1-negative",
-                {"cpu/cpu.cfs_quota_us": "-1", "cpu/cpu.cfs_period_us": "100000"},
-            ),
-            ("absent", {}),
-        ):
-            with self.subTest(cgroup=label):
-                root = self._root(files)
-                self.assertEqual(available_cpus(root), available_cpus(root / "nope"))
-
-    def test_the_answer_is_always_a_usable_worker_count(self):
-        for files in ({}, {"cpu.max": "garbage"}, {"cpu.max": "0 0"}):
-            with self.subTest(files=sorted(files)):
-                self.assertGreaterEqual(available_cpus(self._root(files)), 1)
 
     def test_no_tool_sizes_a_pool_from_the_machine(self):
         """The helper only helps the callers that ask it.
@@ -1115,52 +870,6 @@ class ProbeWitnessTest(unittest.TestCase):
                     self.assertIn("float %a0, i32 %a1)", text)
                     self.assertIn("store volatile float %r", text)
 
-    def test_recorded_witnesses_match_every_positive_special_cell(self):
-        for flavor, path in _columns():
-            doc = json.loads(path.read_text())
-            expected = {
-                (key, arch)
-                for key, witness in G._IMMARG_WITNESSES.items()
-                for arch, cell in doc["keys"].get(key, {}).items()
-                if cell["status"] == G.STATUS_OK
-            }
-            actual = {
-                (key, arch)
-                for key, row in doc["keys"].items()
-                for arch, cell in row.items()
-                if "probe_imm" in cell
-            }
-            self.assertEqual(actual, expected, flavor)
-            for key, arch in sorted(actual):
-                cell = doc["keys"][key][arch]
-                self.assertEqual(cell["probe_imm"], G._IMMARG_WITNESSES[key])
-
-    def test_global_load_lds_is_available_on_cdna_and_not_on_rdna(self):
-        """The case that motivated the sweep, pinned in both directions.
-
-        The intrinsic takes a per-lane transfer size, legal at 1/2/4 on CDNA
-        and also 16 on gfx950, and it is on a live path (builder entry point,
-        handler in both engines, production instance), so an all-`arch_absent`
-        row is a false negative. RDNA really cannot lower it, and must still
-        say so after the full sweep.
-        """
-        for flavor, path in _columns():
-            row = json.loads(path.read_text())["keys"].get("global.load.lds")
-            if row is None:
-                continue
-            for arch, cell in sorted(row.items()):
-                if cell["status"] in (
-                    G.STATUS_TARGET_UNSUPPORTED,
-                    G.STATUS_TOOLCHAIN_CRASH,
-                    G.STATUS_TOOLCHAIN_TIMEOUT,
-                ):
-                    continue  # no data, not an answer
-                expect = (
-                    G.STATUS_OK if arch.startswith("gfx9") else G.STATUS_ARCH_ABSENT
-                )
-                with self.subTest(flavor=flavor, arch=arch):
-                    self.assertEqual(cell["status"], expect)
-
 
 class RefusalTest(unittest.TestCase):
     """What the generator must refuse to write.
@@ -1909,7 +1618,7 @@ sys.exit(0)
                         mock.patch.object(
                             G,
                             "_compare_support",
-                            return_value=G._SupportComparison([], changes),
+                            return_value=G._SupportComparison([], changes, []),
                         ),
                     ):
                         rc = self._run(
@@ -1935,6 +1644,40 @@ sys.exit(0)
                     )
                     self.assertEqual(out.read_text(), before)
 
+    def test_a_probe_timeout_is_an_unvalidated_check_not_a_failure(self):
+        """With only timed-out probes of working cells, --check reports the
+        check unvalidated: the code --unvalidated-exit-code asks for (77, a
+        CTest skip), else the legacy failure exit."""
+        out, tools = self._baseline_from_other_compiler()
+        before = out.read_text()
+        empty = {kind: [] for kind in G._compare_support(before, before).changes}
+        timed_out = [f"a.b/gfx942: ok -> {G.STATUS_TOOLCHAIN_TIMEOUT}"]
+        for exit_arguments, expected in (
+            (("--unvalidated-exit-code", "77"), 77),
+            ((), 1),
+        ):
+            with self.subTest(exit_arguments=exit_arguments):
+                stdout = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, {"ROCKE_LLVM_FLAVOR": "llvm22"}),
+                    mock.patch("sys.stdout", stdout),
+                    mock.patch.object(
+                        G,
+                        "_compare_support",
+                        return_value=G._SupportComparison([], empty, timed_out),
+                    ),
+                ):
+                    rc = self._run(
+                        tools, out, "--only", "fabs.f32", "--check", *exit_arguments
+                    )
+                text = stdout.getvalue()
+                self.assertEqual(rc, expected)
+                self.assertIn("TIMED OUT: 1 probes of working cells", text)
+                self.assertIn("UNVALIDATED:", text)
+                self.assertIn(timed_out[0], text)
+                self.assertNotIn("SUPPORT OK", text)
+                self.assertEqual(out.read_text(), before)
+
     def test_failure_summary_reports_total_and_omitted_count(self):
         out, tools = self._baseline_from_other_compiler()
         before = out.read_text()
@@ -1949,7 +1692,7 @@ sys.exit(0)
                     mock.patch.object(
                         G,
                         "_compare_support",
-                        return_value=G._SupportComparison(failures, empty),
+                        return_value=G._SupportComparison(failures, empty, []),
                     ),
                 ):
                     rc = self._run(tools, out, "--only", "fabs.f32", "--check")
@@ -2017,31 +1760,39 @@ class ProbeTimeoutTest(unittest.TestCase):
     its timeout: only the driver was killed, and the orphaned child spun at
     full CPU until the host was rebooted, one per hanging probe per sweep.
 
-    The stub stands in for that driver: it starts a child that never exits,
-    records both pids, and never exits itself.
+    The stub stands in for that driver: it starts a child that never exits and
+    records both pids. By default it then never exits itself; the
+    `_EXITS_LEAVING_A_CHILD` variant exits first, leaving the child holding its
+    output streams open.
     """
 
     ARCH = "gfx942"
 
-    _HANGS_WITH_A_CHILD = """
+    _EXITS_LEAVING_A_CHILD = """
 import os, subprocess, sys, time
 {prelude}
 child = subprocess.Popen([sys.executable, "-c", "import time\\nwhile True: time.sleep(1)"])
 with open({pids!r}, "a") as f:
     f.write(f"{{os.getpid()}} {{child.pid}}\\n")
-while True:
+"""
+    _HANGS_WITH_A_CHILD = (
+        _EXITS_LEAVING_A_CHILD
+        + """while True:
     time.sleep(1)
 """
+    )
 
-    def _stub(self, name: str, prelude: str = "") -> tuple[str, Path]:
-        """A stub tool `name` that runs `prelude`, then hangs with a child."""
+    def _stub(
+        self, name: str, prelude: str = "", script: str = _HANGS_WITH_A_CHILD
+    ) -> tuple[str, Path]:
+        """A stub tool `name` that runs `prelude`, then `script` (by default it
+        hangs with a child)."""
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         pids = root / "pids"
         path = root / name
         path.write_text(
-            "#!/usr/bin/env python3\n"
-            + self._HANGS_WITH_A_CHILD.format(pids=str(pids), prelude=prelude)
+            "#!/usr/bin/env python3\n" + script.format(pids=str(pids), prelude=prelude)
         )
         path.chmod(0o755)
         self.addCleanup(self._kill_survivors, pids)
@@ -2237,6 +1988,176 @@ except KeyboardInterrupt:
         self.assertLess(seconds, 10, "waited for the probes' timeout")
         self.assertEqual(len(self._started(pids)), 4, "stubs did not start")
         self.assertEqual(self._survivors(pids), [], "outlived the interrupt")
+
+    _PROBES_UNTIL_KILLED = """
+import sys
+sys.path.insert(0, {tools!r})
+import gen_arch_domain as G
+from _bounded_run import run_bounded
+with G._probe_pool(1) as ex:
+    ex.submit(run_bounded, [{tool!r}], timeout=120).result()
+"""
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "a probe dies with its sweep only on Linux (PR_SET_PDEATHSIG)",
+    )
+    def test_killing_the_sweep_ends_its_running_probe(self):
+        """A sweep killed outright -- a CTest timeout, an outer `timeout`, a
+        SIGKILL -- gets no chance to clean up, and each probe runs in its own
+        session, out of reach of anything sent to the sweep's process group.
+        The probe must still end, compiler child included, instead of running
+        on as an orphan. The sweep is a child process probing from a worker
+        thread, as the generator does."""
+        tool, pids = self._stub("clang")
+        script = self._PROBES_UNTIL_KILLED.format(
+            tools=str(_ROCKE / "tools"), tool=tool
+        )
+        sweep = subprocess.Popen([sys.executable, "-c", script])
+        self.addCleanup(sweep.wait)
+        self.addCleanup(sweep.kill)
+        deadline = time.monotonic() + 30
+        while not pids.exists() or len(self._started(pids)) < 2:
+            self.assertIsNone(sweep.poll(), "the sweep exited before probing")
+            self.assertLess(time.monotonic(), deadline, "the probe did not start")
+            time.sleep(0.05)
+        sweep.kill()
+        sweep.wait()
+        self.assertEqual(self._survivors(pids), [], "outlived the killed sweep")
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "a probe dies with its sweep only on Linux (PR_SET_PDEATHSIG)",
+    )
+    def test_killing_the_sweep_ends_a_child_its_exited_driver_left(self):
+        """A driver can exit while a child it started still runs and holds its
+        output open, so the sweep keeps waiting. Killing the sweep then must
+        still end that child: the session leader has to outlive the driver for
+        as long as anything it started is running."""
+        tool, pids = self._stub("clang", script=self._EXITS_LEAVING_A_CHILD)
+        script = self._PROBES_UNTIL_KILLED.format(
+            tools=str(_ROCKE / "tools"), tool=tool
+        )
+        sweep = subprocess.Popen([sys.executable, "-c", script])
+        self.addCleanup(sweep.wait)
+        self.addCleanup(sweep.kill)
+        deadline = time.monotonic() + 30
+        while (
+            not pids.exists()
+            or len(self._started(pids)) < 2
+            or self._alive(self._started(pids)[0])
+        ):
+            self.assertIsNone(sweep.poll(), "the sweep exited before the child did")
+            self.assertLess(time.monotonic(), deadline, "the driver did not exit")
+            time.sleep(0.05)
+        sweep.kill()
+        sweep.wait()
+        self.assertEqual(self._survivors(pids), [], "outlived the killed sweep")
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "only Linux runs commands under a session leader",
+    )
+    def test_the_command_status_passes_through_a_descendant_that_outlives_it(self):
+        """The leader waits for every descendant left in its group before it
+        exits, and must then exit with the command's status, not a
+        descendant's."""
+        completed = B.run_bounded(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import subprocess, sys\n"
+                    "subprocess.Popen([sys.executable, '-c', "
+                    "'import time; time.sleep(0.5); raise SystemExit(5)'])\n"
+                    "print('out')\n"
+                    "sys.exit(3)"
+                ),
+            ],
+            timeout=60,
+        )
+        self.assertEqual((completed.returncode, completed.stdout), (3, "out\n"))
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "only Linux runs commands under a session leader",
+    )
+    def test_a_detached_daemon_does_not_hold_up_the_command(self):
+        """A descendant that leaves the process group with its output closed (a
+        detached daemon) is not the leader's to wait for: `run_bounded` returns
+        the command's status as soon as the command exits."""
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, True)
+        pids = scratch / "pids"
+        self.addCleanup(self._kill_survivors, pids)
+        started = time.monotonic()
+        completed = B.run_bounded(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import subprocess, sys\n"
+                    "daemon = subprocess.Popen([sys.executable, '-c', "
+                    "'import time\\nwhile True: time.sleep(1)'], "
+                    "start_new_session=True, stdin=subprocess.DEVNULL, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                    f"open({str(pids)!r}, 'w').write(str(daemon.pid))\n"
+                    "sys.exit(4)"
+                ),
+            ],
+            timeout=60,
+        )
+        self.assertEqual(completed.returncode, 4)
+        self.assertLess(time.monotonic() - started, 30, "waited for the daemon")
+        self.assertTrue(self._alive(self._started(pids)[0]), "the daemon was ended")
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "only Linux runs commands under a session leader",
+    )
+    def test_the_session_leader_passes_the_command_through(self):
+        """What makes a probe die with its sweep is a session leader between
+        `run_bounded` and the command. Callers must not see it: the probes read
+        a negative return code as a toolchain crash, and a missing tool must
+        still raise. A leader that cannot start must fail loudly instead of
+        passing for the command's result."""
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, True)
+        python = [sys.executable, "-c"]
+        finished = B.run_bounded(
+            python + ["import sys; print('out'); sys.exit('err')"], timeout=60
+        )
+        self.assertEqual(
+            (finished.returncode, finished.stdout, finished.stderr),
+            (1, "out\n", "err\n"),
+        )
+        killed = B.run_bounded(
+            python + ["import os, signal; os.kill(os.getpid(), signal.SIGTERM)"],
+            timeout=60,
+        )
+        self.assertEqual(killed.returncode, -signal.SIGTERM)
+
+        missing = str(scratch / "no-such-tool")
+        with self.assertRaises(FileNotFoundError) as caught:
+            B.run_bounded([missing], timeout=60)
+        self.assertEqual(caught.exception.filename, missing)
+        not_executable = scratch / "not-executable"
+        not_executable.write_text("")
+        with self.assertRaises(PermissionError):
+            B.run_bounded([str(not_executable)], timeout=60)
+
+        broken_python = scratch / "python"
+        broken_python.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.exit('the leader cannot start')\n"
+        )
+        broken_python.chmod(0o755)
+        with (
+            mock.patch.object(B.sys, "executable", str(broken_python)),
+            self.assertRaisesRegex(
+                RuntimeError, r"exited with status 1 .*the leader cannot start"
+            ),
+        ):
+            B.run_bounded(python + ["pass"], timeout=60)
 
 
 class ProbeTimeoutGfx950Test(ProbeTimeoutTest):

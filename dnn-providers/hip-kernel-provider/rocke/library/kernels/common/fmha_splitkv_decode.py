@@ -41,7 +41,7 @@ from rocke.helpers.io import (
     store_vec,
 )
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 from ._fmha_warp_body import WARP_SIZE
 from .fmha_arch import validate_fmha_mfma_atom
@@ -117,6 +117,10 @@ class FmhaFwdSplitKvDecodeSpec:
     # qpos_lo - SLIDING_WINDOW + 1`` and short-circuits K-tiles
     # outside the band. Requires ``common.sliding_window > 0``.
     prune_sliding_window: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     def kernel_name(self, phase: str) -> str:
         s = self.common.shape

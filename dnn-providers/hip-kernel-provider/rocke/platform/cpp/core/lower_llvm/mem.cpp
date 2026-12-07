@@ -41,6 +41,16 @@ static int64_t ll_attr_int(const rocke_op_t* op, const char* key, int64_t dflt)
     return dflt;
 }
 
+/* The `align` that scalar global load or store `op` prints: its
+ * rocke_i_align_attr, refused as the vector accesses refuse it, or
+ * `unannotated` (the op's own claim for IR without `align`) when the op carries
+ * none. Python lower_llvm.py::_scalar_global_align. */
+static int64_t ll_scalar_global_align(const rocke_op_t* op, int64_t unannotated)
+{
+    const int64_t align = rocke_i_align_attr(op);
+    return align != 0 ? align : unannotated;
+}
+
 /* str attr with default (Python op.attrs.get(key, dflt)). */
 static const char* ll_attr_str(const rocke_op_t* op, const char* key, const char* dflt)
 {
@@ -68,9 +78,9 @@ static int64_t ll_lds_natural_align(const rocke_op_t* op)
     {
     case ROCKE_OP_TILE_SMEM_STORE:
     {
-        /* One store of the whole value, which may be a vector: smem_store_vN
-         * routes n=1 here whatever the value's type. n=1 is the scalar store
-         * and records no align, so a vector stored whole promises nothing about
+        /* One store of the whole value: a scalar or a one-lane vector from
+         * smem_store_vN(n=1), or any vector in serialized IR.
+         * It records no align, so a vector stored whole promises nothing about
          * its index beyond element alignment, which is all it claims. */
         return rocke_i_type_bytes(rocke_i_elem_of(op->operands[op->num_operands - 1]->type));
     }
@@ -92,7 +102,12 @@ static int64_t ll_lds_natural_align(const rocke_op_t* op)
                                                 rocke_i_elem_of(op->results[0]->type));
     case ROCKE_OP_TILE_SMEM_STORE_VN_F32:
     case ROCKE_OP_TILE_SMEM_LOAD_VN_F32:
-        return rocke_i_vector_access_align(ll_attr_int(op, "vec", 0), rocke_f32());
+        if(op->num_operands == 0)
+        {
+            return 0;
+        }
+        return rocke_i_smem_vector_access_align(
+            op->operands[0]->type, ll_attr_int(op, "vec", 0), rocke_f32());
     case ROCKE_OP_TILE_SMEM_LOAD_V4:
         /* One scalar load per element. */
         return rocke_i_type_bytes(rocke_i_elem_of(op->results[0]->type));
@@ -160,7 +175,7 @@ static void op_memref_global_load(rocke_lower_t* L, const rocke_op_t* op)
     const rocke_value_t* idx = op->operands[1];
     const char* ptr_ty = ll_global_load_ptr_type(L, "global_load_f16", ptr);
     const char* gep = rocke_ll_fresh(L, "gep");
-    int64_t align = ll_attr_int(op, "align", 2);
+    const int64_t align = ll_scalar_global_align(op, 2);
     rocke_ll_emitf(L,
                    "  %s = getelementptr inbounds half, %s %s, i32 %s",
                    gep,
@@ -180,7 +195,7 @@ static void op_memref_global_load_typed(rocke_lower_t* L, const rocke_op_t* op)
     /* The GEP index takes the operand's own width, as in global_load_vN. */
     const char* idx_ty = rocke_ll_llvm_type(L, idx->type);
     const char* gep = rocke_ll_fresh(L, "gep");
-    int64_t align = ll_attr_int(op, "align", 1);
+    const int64_t align = ll_scalar_global_align(op, 1);
     rocke_ll_emitf(L,
                    "  %s = getelementptr inbounds %s, %s %s, %s %s",
                    gep,
@@ -200,7 +215,7 @@ static void op_memref_global_store(rocke_lower_t* L, const rocke_op_t* op)
     const rocke_value_t* val = op->operands[2];
     rocke_ll_require_global_header_ptr(L, "store_f16", ptr, "ptr");
     const char* gep = rocke_ll_fresh(L, "gep");
-    int64_t align = ll_attr_int(op, "align", 2);
+    const int64_t align = ll_scalar_global_align(op, 2);
     rocke_ll_emitf(L,
                    "  %s = getelementptr inbounds half, ptr addrspace(1) %s, i32 %s",
                    gep,
@@ -221,7 +236,7 @@ static void op_memref_global_store_typed(rocke_lower_t* L, const rocke_op_t* op)
     rocke_ll_require_global_header_ptr(L, "global_store", ptr, "ptr");
     const char* elem_ty = rocke_ll_llvm_type(L, val->type);
     const char* gep = rocke_ll_fresh(L, "gep");
-    int64_t align = ll_attr_int(op, "align", 1);
+    const int64_t align = ll_scalar_global_align(op, 1);
     rocke_ll_emitf(L,
                    "  %s = getelementptr inbounds %s, ptr addrspace(1) %s, i32 %s",
                    gep,
@@ -682,6 +697,12 @@ static void op_tile_lds_atomic_add(rocke_lower_t* L, const rocke_op_t* op)
 
 static void op_tile_smem_store_vN(rocke_lower_t* L, const rocke_op_t* op)
 {
+    char lanes_error[ROCKE_ERR_MSG_CAP];
+    if(const char* error = rocke_i_smem_store_vN_op_error(op, lanes_error, sizeof lanes_error))
+    {
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", error);
+        return;
+    }
     const rocke_value_t* smem = op->operands[0];
     const rocke_value_t* value = op->operands[op->num_operands - 1];
     int64_t vec = ll_attr_int(op, "vec", 0);
@@ -852,6 +873,14 @@ static void op_tile_smem_store_distributed(rocke_lower_t* L, const rocke_op_t* o
 
 static void op_tile_smem_store_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
 {
+    char contract_error[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t contract_status
+        = rocke_i_smem_store_vN_f32_op_error(op, contract_error, sizeof contract_error);
+    if(contract_status != ROCKE_OK)
+    {
+        rocke_ll_fail(L, contract_status, "%s", contract_error);
+        return;
+    }
     const rocke_value_t* smem = op->operands[0];
     const rocke_value_t* value = op->operands[op->num_operands - 1];
     int64_t vec = ll_attr_int(op, "vec", 0);

@@ -26,7 +26,9 @@ from kernels.conv.direct_variants import (
     DIRECT_DGRAD_SMALLC_WMMA,
     DIRECT_DGRAD_WMMA,
     DIRECT_DW_FWD_WMMA,
+    DIRECT_FWD_FLEX_MFMA,
     DIRECT_FWD_GSTREAM_WMMA,
+    DIRECT_FWD_PP_MFMA,
     DIRECT_FWD_SMALLC_WMMA,
     DIRECT_FWD_SMALLK_WMMA,
     DIRECT_FWD_TAPOUTER_WMMA,
@@ -80,8 +82,11 @@ def _problem(**kw) -> DirectConvProblem:
 # The small-channel MFMA forward kernels (gfx950) bound their windows by the
 # runtime extents and take the stems' / layers' own padding ("valid" stems,
 # 1x7 with column padding).
+# The flattened-pixel MFMA forward (gfx950) indexes its im2col by output pixel
+# and takes any padding, stride and dilation.
 _PADDING_GENERIC_FWD = {
     "direct_depthwise_col",
+    "direct_fwd_flex_mfma",
     "direct_fwd_smallc_mfma",
     "direct_fwd_smallk_mfma",
 }
@@ -107,13 +112,14 @@ def test_forward_entries_only_use_same_padding(jobs):
 
 
 def test_only_the_nongrouped_kernel_is_dilated(jobs):
-    """On gfx950 (``_ARCH``) the non-grouped kernel is the one direct variant
-    with dilated rows; the gfx1250 WMMA variants add their own."""
+    """On gfx950 (``_ARCH``) the non-grouped kernel and the flattened-pixel
+    MFMA forward are the direct variants with dilated rows; the gfx1250 WMMA
+    variants add their own."""
     dilated = [
         j.identity for j in jobs if j.identity.dilation_h * j.identity.dilation_w > 1
     ]
     assert dilated
-    assert {i.algorithm for i in dilated} == {"direct_nongrouped"}
+    assert {i.algorithm for i in dilated} == {"direct_nongrouped", DIRECT_FWD_FLEX_MFMA}
 
 
 @pytest.mark.parametrize(
@@ -310,15 +316,17 @@ def test_padding_zero_is_a_baked_value(cache):
 def test_group_count_is_runtime(cache, groups):
     """Any group count is served; only tiles that do not divide it drop out.
 
-    The LDS-halo kernels (dense, and grouped through merging) have shape rules
-    of their own -- merge degree, chunk and tile fits -- so they are left out.
+    The LDS-halo kernels (dense, and grouped through merging) and the dense
+    LDS-DMA forwards have shape rules of their own -- merge degree, chunk and
+    tile fits, groups == 1 -- so they are left out.
     """
     plans, rejected = dks.direct_plans(cache, _problem(groups=groups), "fwd", _ARCH)
     assert plans
     assert all(
         "block_groups" in why
         for ident, why in rejected
-        if ident.algorithm not in dks._HALO_VARIANTS
+        if ident.algorithm
+        not in (*dks._HALO_VARIANTS, DIRECT_FWD_PP_MFMA, DIRECT_FWD_FLEX_MFMA)
     )
 
 
@@ -1264,12 +1272,17 @@ def test_nongrouped_only_serves_one_group(cache):
     plans, rejected = dks.direct_plans(cache, _problem(groups=16), "fwd", _ARCH)
     assert not _nongrouped(plans)
     assert all(i.algorithm != "direct_nongrouped" for i, _ in rejected)
-    # At stride 2 the non-grouped kernel serves one group; so does the
-    # windowed MFMA forward, whose grouped form takes a 64-channel group.
+    # At stride 2 the non-grouped kernel serves one group; so do the windowed
+    # MFMA forward, whose grouped form takes a 64-channel group, and the
+    # flattened-pixel MFMA forward.
     plans, _ = dks.direct_plans(
         cache, _problem(groups=1, cpg=64, kpg=64, stride=2), "fwd", _ARCH
     )
-    assert plans and _variants(plans) == {"direct_nongrouped", "direct_depthwise_win"}
+    assert plans and _variants(plans) == {
+        "direct_nongrouped",
+        "direct_depthwise_win",
+        DIRECT_FWD_FLEX_MFMA,
+    }
 
 
 def test_depthwise_forward_offers_col_alongside_preload(cache):
@@ -1752,17 +1765,10 @@ def test_small_c_depthwise_wgrad_binary_bakes_its_channel_count(cache):
     )
 
 
-def _need_benchmark_direct_conv():
-    """benchmark_direct_conv imports torch at module level (its conv
-    references); the host-only CI venv that runs this file has none."""
-    pytest.importorskip("torch")
-
-
 def test_run_from_cache_variants_filter():
     """``--variants`` names cache variants (DIRECT_CAPABILITIES keys)."""
     from types import SimpleNamespace
 
-    _need_benchmark_direct_conv()
     from benchmarks.common.benchmark_direct_conv import _cache_variants
 
     assert _cache_variants(SimpleNamespace(variants=None)) == frozenset()
@@ -1781,7 +1787,6 @@ def test_run_from_cache_variants_filter_can_leave_nothing():
     index error or a missing cache build."""
     from types import SimpleNamespace
 
-    _need_benchmark_direct_conv()
     from benchmarks.common.benchmark_direct_conv import (
         _filter_variants,
         _no_plan_reason,
@@ -1810,7 +1815,6 @@ def test_run_from_cache_variants_filter_can_leave_nothing():
 def test_run_from_cache_batch_chunks_are_balanced():
     """A problem past the 2 GiB activation limit runs as the fewest balanced
     chunks, which need not divide N; each launch binds its own slice."""
-    _need_benchmark_direct_conv()
     from benchmarks.common.benchmark_direct_conv import (
         _TENSOR_LIMIT,
         _batch_chunks,
@@ -1850,7 +1854,6 @@ def test_run_from_cache_wgrad_chunks_accumulate_into_one_dw():
     plans that accumulate into dW (no fold, reduce or scratch) are offered."""
     from types import SimpleNamespace
 
-    _need_benchmark_direct_conv()
     from benchmarks.common.benchmark_direct_conv import (
         _accumulates_dw,
         _chunk_buffers,
@@ -1903,7 +1906,6 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
     import struct
     from types import SimpleNamespace
 
-    _need_benchmark_direct_conv()
     from benchmarks.common import benchmark_direct_conv as bdc
 
     monkeypatch.setattr(dks, "launch_values", lambda st, ptrs, sizes: {"A": 0})
@@ -1948,14 +1950,15 @@ def test_measure_plans_skips_a_plan_whose_kernargs_do_not_fit(monkeypatch, capsy
         sizes={},
         inputs={},
         out_name="dw",
-        Out_t=None,
+        out_like=None,
+        out_dtype="fp32",
         ref_out=None,
         flop=1.0,
         bytes_xfer=1.0,
         stop=Stop(),
-        u8=None,
         chunks=[1],
         per_chunk={pl.label: [pl] for pl in plans},
+        tol=dks.direct_verify_tol("fp16", "gfx942"),
     )
     assert (results, rc) == ([], 0)
     assert len(measured) == 1
@@ -1967,7 +1970,6 @@ def test_run_from_cache_plans_each_chunk_size():
     serve every chunk are offered, each launch with its chunk's plan."""
     from types import SimpleNamespace
 
-    _need_benchmark_direct_conv()
     from benchmarks.common.benchmark_direct_conv import _chunk_plans
 
     seen = []
@@ -2000,7 +2002,6 @@ def test_compile_all_refuses_variants_before_checking_them(capsys):
     the names are valid: --variants only filters --run-from-cache."""
     from types import SimpleNamespace
 
-    _need_benchmark_direct_conv()
     from benchmarks.common.benchmark_direct_conv import _cache_dispatch
 
     for names in ("direct_grouped_dgrad_4c", "bogus"):
