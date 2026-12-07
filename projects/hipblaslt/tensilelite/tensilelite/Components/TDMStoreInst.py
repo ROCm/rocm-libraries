@@ -267,12 +267,10 @@ def tdmStoreLdsPads(state):
   it is only the fallback while 8 bytes do not fit. An element of 8 bytes or more pads by whole elements.
 
   With SourceSwap the 16 lanes of a half-wave stage consecutive rows of one column, so no pitch puts two of them in one
-  bank, and the two half-waves stage columns 8 * VectorWidthB apart, which start in the same bank without a pad. At a
-  VectorWidthB of 1 or 2, when a lane stages at most 2 bytes (StoreVectorWidth * bpe), a pad of 4 bytes moves the second
-  half-wave onto other banks, so that the 32 lanes of a store reach different banks. At a VectorWidthB of 4 it would
-  separate the half-waves as well, but it did not change the time when timed, and at a VectorWidthB of 8 no pad of whole
-  DWORDs separates them, so above a VectorWidthB of 2 the pad is 0, as it is when a lane stages more than 2 bytes and
-  without TDMStoreInst.
+  bank, and the two half-waves stage columns 8 * VectorWidthB apart, which start in the same bank without a pad, so a
+  staging store serializes at most two ways. A pad of 4 bytes would separate the half-waves, but it lengthens every
+  column the TDM store reads and leaves the columns only 4-byte aligned, which costs more than the two-way
+  serialization saves, so with SourceSwap the pad is 0, as it is without TDMStoreInst.
 
   Every pad is a whole number of DWORDs, and a pad that would take tile_dim0 past 16 bits is left out. A pad whose
   bytes are not a multiple of the widest DS access of a staged vector, min(its bytes, 16), leaves that access below its
@@ -285,7 +283,7 @@ def tdmStoreLdsPads(state):
   units = _dataUnits(bpe)
   vwb = state["VectorWidthB"]
   if state["SourceSwap"]:
-    padBytes = [4] if vwb <= 2 and state["StoreVectorWidth"] * bpe <= 2 else []
+    padBytes = []
   else:
     oddVwb = state["EnableMatrixInstruction"] and vwb % 2 == 1 and state["MacroTile0"] * bpe % 32 == 0
     store16 = state["StoreVectorWidth"] * bpe >= 16
