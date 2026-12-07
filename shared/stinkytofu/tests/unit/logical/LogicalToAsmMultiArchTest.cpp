@@ -218,6 +218,11 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             // TRANS32_DEP covers the hazard), exercising the empty-expansion = delete
             // path in CompositeInstructionLoweringPass.
             return SNopTransOpWait();
+        case logical::SNopSdwaWait:
+            // Composite: expands to *nothing* on gfx1250 (NoSDWA -> no SDWA op, and
+            // HasSchedMode interlocks the VALU->VALU dependency), exercising the
+            // empty-expansion = delete path in CompositeInstructionLoweringPass.
+            return SNopSdwaWait();
         case logical::SCmpEQI32:
             return SCmpEQI32(sgpr(0), sgpr(1));
         case logical::SCmpEQU32:
@@ -1230,6 +1235,16 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         {logical::DSStoreB256, {{12, 5, 0}}},     {logical::TensorStoreFromLds, {{12, 5, 0}}},
     };
 
+    // Composites that intentionally lower to zero instructions on the listed
+    // architectures (empty-expansion = delete). For these, 0 StinkyTofu
+    // instructions is the correct, expected result -- not a lowering failure.
+    std::map<logical::Opcode, std::set<ArchTuple>> EXPECTED_EMPTY = {
+        // gfx1250 (HasSchedMode): these hazard s_nop composites collapse to nothing.
+        {logical::SNopCrosslaneWait, {{12, 5, 0}}},
+        {logical::SNopTransOpWait, {{12, 5, 0}}},
+        {logical::SNopSdwaWait, {{12, 5, 0}}},
+    };
+
     std::cout << "Testing " << testedOpcodes.size() << " instructions on " << archs.size()
               << " architectures...\n";
 
@@ -1284,6 +1299,23 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
                 for (IRBase& ir : block) {
                     if (ir.getType() == IRBase::IRType::StinkyTofu) stinkyInsts++;
                 }
+            }
+
+            // Some composites intentionally expand to nothing on certain archs
+            // (empty-expansion = delete); there 0 instructions is expected.
+            bool expectEmpty = false;
+            auto emptyIt = EXPECTED_EMPTY.find(opcode);
+            if (emptyIt != EXPECTED_EMPTY.end()) {
+                ArchTuple current = {arch.major, arch.minor, arch.stepping};
+                expectEmpty = emptyIt->second.find(current) != emptyIt->second.end();
+            }
+
+            if (expectEmpty) {
+                EXPECT_EQ(stinkyInsts, 0u) << arch.name << ": " << opName
+                                           << " is expected to expand to nothing but produced "
+                                           << stinkyInsts << " instructions";
+                passedTests++;
+                continue;
             }
 
             EXPECT_GT(stinkyInsts, 0)
