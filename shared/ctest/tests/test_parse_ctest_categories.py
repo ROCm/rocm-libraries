@@ -186,7 +186,6 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
         for name, text, expected in (
             ("pattern string", "quick:\n  test_patterns: '.*'\n", "test_patterns"),
             ("pattern number", "quick:\n  test_patterns: 5\n", "test_patterns"),
-            ("category string", "quick: plain_binary\n", "test_patterns"),
             (
                 "labels string",
                 "quick:\n  test_patterns: ['a']\n  labels: quick\n",
@@ -207,6 +206,72 @@ class TestInvalidConfigExitStatus(unittest.TestCase):
                 result = self._run(text)
                 self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
                 self.assertIn(f"{expected}: must be a list", result.stderr)
+
+    def test_shorthand_or_reserved_mapping_of_the_wrong_type(self):
+        # Each of these used to be normalized into something valid: `quick: 0` into an empty
+        # list, `test_categories: [a]` into a category named test_categories, and a
+        # general_exclude section that is not a mapping into an empty one.
+        for name, text, expected in (
+            ("shorthand number", "quick: 0\n", "category 'quick': must be a mapping"),
+            (
+                "shorthand false",
+                "quick: false\n",
+                "category 'quick': must be a mapping",
+            ),
+            (
+                "shorthand string",
+                "quick: plain_binary\n",
+                "category 'quick': must be a mapping",
+            ),
+            (
+                "test_categories list",
+                "test_categories: [a]\n",
+                "test_categories: must be a mapping",
+            ),
+            (
+                "test_categories null",
+                "test_categories:\n",
+                "test_categories: must be a mapping",
+            ),
+            (
+                "general_exclude list",
+                "quick: [a]\ngeneral_exclude: [exclude_windows]\n",
+                "general_exclude: must be a mapping",
+            ),
+            (
+                "general_exclude section string",
+                "quick: [a]\ngeneral_exclude:\n  exclude_windows: quick\n",
+                "general_exclude 'exclude_windows': must be a mapping",
+            ),
+            (
+                "general_exclude section null",
+                "quick: [a]\ngeneral_exclude:\n  exclude_windows:\n",
+                "general_exclude 'exclude_windows': must be a mapping",
+            ),
+        ):
+            with self.subTest(name=name):
+                result = self._run(text)
+                self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)
+                self.assertIn(expected, result.stderr)
+
+    def test_valid_shorthand_and_empty_reserved_mappings_exit_zero(self):
+        for name, text, expected in (
+            ("list", "quick: [a, b]\n", "quick"),
+            ("empty list", "quick: []\n", "quick"),
+            ("null", "quick:\n", "quick"),
+            ("empty string", "quick: ''\n", "quick"),
+            ("nested test_categories", "test_categories:\n  quick: [a]\n", "quick"),
+            ("empty test_categories", "test_categories: {}\n", ""),
+            (
+                "empty general_exclude",
+                "quick: [a]\ngeneral_exclude: {}\n",
+                "quick",
+            ),
+        ):
+            with self.subTest(name=name):
+                result = self._run(text, "--print-categories")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
 
     def test_empty_string_and_null_list_values_exit_zero(self):
         for key in (

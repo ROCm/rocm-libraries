@@ -623,6 +623,9 @@ def main():
                 print(f"  - {msg}", file=sys.stderr)
             sys.exit(EXIT_INVALID_CONFIG)
 
+        # validate_config accepts an absent or null exclude_gpu as "no exclusions".
+        exclude_gpu_config = exclude_gpu_config or {}
+
         print("# Generated CMake code for test categories")
         print(f"# Detected OS: {platform.system()}")
         print(f"# Timeout multiplier: {timeout_multiplier}")

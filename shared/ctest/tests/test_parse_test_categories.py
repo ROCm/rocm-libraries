@@ -565,6 +565,12 @@ class TestCliIntegration(unittest.TestCase):
                     result, _ = self._run_parser(f"test_categories:\n  quick:\n{body}")
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_cli_null_exclude_gpu_is_no_exclusions(self):
+        result, _ = self._run_parser(
+            "test_categories:\n  quick:\n    test_patterns: ['*quick*']\nexclude_gpu:\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_cli_yaml_syntax_error_exits_with_invalid_config_status(self):
         result, _ = self._run_parser("test_categories: [unterminated\n")
         self.assertEqual(result.returncode, _INVALID_CONFIG_STATUS)

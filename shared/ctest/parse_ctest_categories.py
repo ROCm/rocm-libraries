@@ -92,6 +92,16 @@ def _list_value_errors(entries, keys, kind):
     return errors
 
 
+def _exit_on_errors(path, errors):
+    """Report validation errors and exit with EXIT_INVALID_CONFIG; no-op if there are none."""
+    if not errors:
+        return
+    print(f"Error: {len(errors)} validation error(s) in {path}:", file=sys.stderr)
+    for msg in errors:
+        print(f"  - {msg}", file=sys.stderr)
+    sys.exit(EXIT_INVALID_CONFIG)
+
+
 def parse_yaml(path):
     """Parse the test_categories YAML using PyYAML.
 
@@ -108,15 +118,48 @@ def parse_yaml(path):
         )
         sys.exit(EXIT_INVALID_CONFIG)
 
-    if "test_categories" in data and isinstance(data["test_categories"], dict):
+    # test_categories and general_exclude are reserved keys. Falling back to the flat form
+    # for a test_categories that is not a mapping would read it as a category of that name,
+    # and ignoring a general_exclude that is not a mapping would drop its exclusions.
+    errors = []
+    for reserved in ("test_categories", "general_exclude"):
+        if reserved in data and not isinstance(data[reserved], dict):
+            errors.append(
+                f"{reserved}: must be a mapping, got "
+                f"{type(data[reserved]).__name__}: {data[reserved]!r}"
+            )
+
+    if isinstance(data.get("test_categories"), dict):
         categories = data["test_categories"]
     else:
-        # Flat form: every top-level key is a category, except the general_exclude
-        # section. Reading it as a category as well would make its own entries look like
-        # the list-valued keys of a category.
+        # Flat form: every top-level key is a category, except the reserved keys. Reading
+        # general_exclude as a category as well would make its own entries look like the
+        # list-valued keys of a category.
         categories = {
-            key: value for key, value in data.items() if key != "general_exclude"
+            key: value
+            for key, value in data.items()
+            if key not in ("test_categories", "general_exclude")
         }
+    general_excludes = data.get("general_exclude")
+    if not isinstance(general_excludes, dict):
+        general_excludes = {}
+
+    # An entry is a mapping or, for a category, the shorthand: a list of test patterns.
+    # Reject anything else before it is normalized, so that `quick: 0` is not read as
+    # an empty list of patterns and `exclude_windows: quick` does not lose its section.
+    for name, value in categories.items():
+        if not isinstance(value, (dict, list)) and value is not None and value != "":
+            errors.append(
+                f"category {name!r}: must be a mapping or a list of test patterns, "
+                f"got {type(value).__name__}: {value!r}"
+            )
+    for name, value in general_excludes.items():
+        if not isinstance(value, dict):
+            errors.append(
+                f"general_exclude {name!r}: must be a mapping, got "
+                f"{type(value).__name__}: {value!r}"
+            )
+    _exit_on_errors(path, errors)
 
     for cat in categories:
         if not isinstance(categories[cat], dict):
@@ -132,25 +175,15 @@ def parse_yaml(path):
             categories[cat].setdefault("exclude", [])
             categories[cat].setdefault("labels", [])
 
-    general_excludes = {}
-    if "general_exclude" in data and isinstance(data["general_exclude"], dict):
-        general_excludes = data["general_exclude"]
-        for section in general_excludes:
-            if not isinstance(general_excludes[section], dict):
-                general_excludes[section] = {"test_patterns": [], "labels": []}
-            else:
-                general_excludes[section].setdefault("test_patterns", [])
-                general_excludes[section].setdefault("labels", [])
+    for section in general_excludes:
+        general_excludes[section].setdefault("test_patterns", [])
+        general_excludes[section].setdefault("labels", [])
 
     errors = _list_value_errors(categories, _CATEGORY_LIST_KEYS, "category")
     errors += _list_value_errors(
         general_excludes, _SECTION_LIST_KEYS, "general_exclude"
     )
-    if errors:
-        print(f"Error: {len(errors)} validation error(s) in {path}:", file=sys.stderr)
-        for msg in errors:
-            print(f"  - {msg}", file=sys.stderr)
-        sys.exit(EXIT_INVALID_CONFIG)
+    _exit_on_errors(path, errors)
 
     return categories, general_excludes
 
