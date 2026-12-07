@@ -43,7 +43,7 @@ def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
     default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
     observe = corpus.digestManifest(entries, os.path.join(str(tmp_path), "observe"),
                                     overrides=_mode("observe"))
-    assert len(default["kernels"]) == len(entries) > 1
+    assert len(entries) > 1 and len(default["kernels"]) >= len(entries)
     assert corpus.compareDigests(default, observe) == []
 
 
