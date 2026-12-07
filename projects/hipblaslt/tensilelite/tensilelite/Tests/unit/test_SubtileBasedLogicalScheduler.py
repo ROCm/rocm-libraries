@@ -3866,6 +3866,30 @@ class TestIntegration:
         finally:
             sched.deallocVgprTiles(writer)
 
+    @pytest.mark.parametrize("k_gran", [1, 2])
+    def test_tailloop_waits_for_local_reads_only_where_it_issued_some(self, k_gran):
+        """A local read coarser than one K step (k_gran 2) leaves the later
+        step with no read; that step gets no local-read wait."""
+        kernel = create_kernel(256, 256, fp4=True)
+        writer, tiA, tiB, scaleTiA, scaleTiB, dTileInfo = make_writer_and_tileinfos(kernel, fp4=True)
+        sched = LogicalScheduler(make_cfg_256x256_fp4(k_gran=k_gran))
+        sched.build()
+        sched.allocVgprTiles(writer, tiA, tiB,
+                             scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB)
+        try:
+            sched.populate_instructions(
+                writer, kernel,
+                tileInfoA=tiA, tileInfoB=tiB,
+                dtileInfo=dTileInfo,
+                scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB,
+            )
+            steps = [[em.opType for em in group] for group in sched._tailloop_emitted[0][1:]]
+            assert len(steps) == 2
+            assert all(("wait_lr" in step) == ("lr" in step) for step in steps), steps
+            assert ("lr" in steps[1]) == (k_gran == 1)
+        finally:
+            sched.deallocVgprTiles(writer)
+
     def test_tailloop_no_data_kmask_for_multi_du_mx_scale(self):
         """Multi-DU MX-scaled (hasScale, numUnroll>1, i.e. MXFP8) tail loop must
         NOT emit the per-vgpr data K-mask V_AND chain over A/B tile vgprs — the

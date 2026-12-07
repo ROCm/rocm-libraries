@@ -5018,7 +5018,9 @@ class LogicalScheduler:
                                                unrollId=uid))
                         last_lr_uid[tensor] = uid
                     ops.append(lr)
-            ops.append(WaitLROp())
+            # A read coarser than one K step leaves later steps with none.
+            if seen_lr:
+                ops.append(WaitLROp())
             # "perm" scales read in this K-step: fix the bytes before the mask
             # (which also shifts the dword to the tail's K phase) and the MFMAs.
             fixIds = {}
