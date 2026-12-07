@@ -925,22 +925,25 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                 p1ctx.x0
                     = rocke_b_load_scalar_as_f32(b, X, rocke_b_mul(b, channel, HW), spec->dtype);
 
-                outer_iter_args[0].name = "sum_p";
-                outer_iter_args[0].init = rocke_b_const_f32(b, 0.0);
-                outer_iter_args[1].name = "sumsq_p";
-                outer_iter_args[1].init = rocke_b_const_f32(b, 0.0);
-                outer_iter_args[2].name = "tail_count_p";
-                outer_iter_args[2].init = rocke_b_const_f32(b, 0.0);
+                {
+                    /* Python emits scf_for_iter's bound constants (0, 1)
+                     * before building its iter_args list, so this must build
+                     * them in that order too -- both to match emission order
+                     * and because sibling side-effecting call arguments have
+                     * unspecified evaluation order in C. */
+                    rocke_value_t* c_zero_n0 = rocke_b_const_i32(b, 0);
+                    rocke_value_t* c_one_n0 = rocke_b_const_i32(b, 1);
 
-                outer_for = rocke_b_scf_for_iter(b,
-                                                 rocke_b_const_i32(b, 0),
-                                                 p_n,
-                                                 rocke_b_const_i32(b, 1),
-                                                 outer_iter_args,
-                                                 3,
-                                                 "n0",
-                                                 false,
-                                                 true);
+                    outer_iter_args[0].name = "sum_p";
+                    outer_iter_args[0].init = rocke_b_const_f32(b, 0.0);
+                    outer_iter_args[1].name = "sumsq_p";
+                    outer_iter_args[1].init = rocke_b_const_f32(b, 0.0);
+                    outer_iter_args[2].name = "tail_count_p";
+                    outer_iter_args[2].init = rocke_b_const_f32(b, 0.0);
+
+                    outer_for = rocke_b_scf_for_iter(
+                        b, c_zero_n0, p_n, c_one_n0, outer_iter_args, 3, "n0", false, true);
+                }
                 rocke_b_region_enter(b, outer_for.body);
                 {
                     rocke_value_t* n_iv = outer_for.iv;
@@ -1066,8 +1069,14 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
             scale = rocke_b_fmul(b, inv_std, gamma_v);
 
             {
-                rocke_for_t outer_for2 = rocke_b_scf_for(
-                    b, rocke_b_const_i32(b, 0), p_n, rocke_b_const_i32(b, 1), "n1");
+                /* Two side-effecting rocke_b_const_i32 calls as separate
+                 * arguments to the same call have unspecified evaluation
+                 * order in C; sequence them explicitly so emission order
+                 * matches Python's left-to-right b.const_i32(0),
+                 * b.const_i32(1). */
+                rocke_value_t* c_zero_n1 = rocke_b_const_i32(b, 0);
+                rocke_value_t* c_one_n1 = rocke_b_const_i32(b, 1);
+                rocke_for_t outer_for2 = rocke_b_scf_for(b, c_zero_n1, p_n, c_one_n1, "n1");
                 rocke_b_region_enter(b, outer_for2.body);
                 {
                     rocke_value_t* n_iv = outer_for2.iv;
@@ -1160,22 +1169,29 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
                 p1ctx_ng.x0
                     = rocke_b_load_scalar_as_f32(b, X, rocke_b_mul(b, channel, HW), spec->dtype);
 
-                outer_iter_args_ng[0].name = "sum_p";
-                outer_iter_args_ng[0].init = rocke_b_const_f32(b, 0.0);
-                outer_iter_args_ng[1].name = "sumsq_p";
-                outer_iter_args_ng[1].init = rocke_b_const_f32(b, 0.0);
-                outer_iter_args_ng[2].name = "tail_count_p";
-                outer_iter_args_ng[2].init = rocke_b_const_f32(b, 0.0);
+                {
+                    /* Sequence these explicitly -- see the NG==1 "n0" loop's
+                     * identical note above. */
+                    rocke_value_t* c_zero_og0 = rocke_b_const_i32(b, 0);
+                    rocke_value_t* c_one_og0 = rocke_b_const_i32(b, 1);
 
-                outer_for_ng = rocke_b_scf_for_iter(b,
-                                                    rocke_b_const_i32(b, 0),
-                                                    n_outer_trip,
-                                                    rocke_b_const_i32(b, 1),
-                                                    outer_iter_args_ng,
-                                                    3,
-                                                    "og0",
-                                                    false,
-                                                    true);
+                    outer_iter_args_ng[0].name = "sum_p";
+                    outer_iter_args_ng[0].init = rocke_b_const_f32(b, 0.0);
+                    outer_iter_args_ng[1].name = "sumsq_p";
+                    outer_iter_args_ng[1].init = rocke_b_const_f32(b, 0.0);
+                    outer_iter_args_ng[2].name = "tail_count_p";
+                    outer_iter_args_ng[2].init = rocke_b_const_f32(b, 0.0);
+
+                    outer_for_ng = rocke_b_scf_for_iter(b,
+                                                        c_zero_og0,
+                                                        n_outer_trip,
+                                                        c_one_og0,
+                                                        outer_iter_args_ng,
+                                                        3,
+                                                        "og0",
+                                                        false,
+                                                        true);
+                }
                 rocke_b_region_enter(b, outer_for_ng.body);
                 {
                     rocke_value_t* og_iv = outer_for_ng.iv;
@@ -1304,8 +1320,13 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
             scale = rocke_b_fmul(b, inv_std, gamma_v);
 
             {
-                rocke_for_t outer_for2_ng = rocke_b_scf_for(
-                    b, rocke_b_const_i32(b, 0), n_outer_trip, rocke_b_const_i32(b, 1), "og1");
+                /* Sequence these explicitly -- see the "n1" loop above's
+                 * identical note on C's unspecified argument evaluation
+                 * order. */
+                rocke_value_t* c_zero_og1 = rocke_b_const_i32(b, 0);
+                rocke_value_t* c_one_og1 = rocke_b_const_i32(b, 1);
+                rocke_for_t outer_for2_ng
+                    = rocke_b_scf_for(b, c_zero_og1, n_outer_trip, c_one_og1, "og1");
                 rocke_b_region_enter(b, outer_for2_ng.body);
                 {
                     rocke_value_t* og_iv = outer_for2_ng.iv;
@@ -1654,10 +1675,19 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                 rocke_value_t* x_raw
                                     = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                                 rocke_value_t* x_shifted_raw = rocke_b_fsub(b, x_raw, p1.x0);
-                                rocke_value_t* x_masked = rocke_b_select(
-                                    b, valid, x_shifted_raw, rocke_b_const_f32(b, 0.0));
-                                rocke_value_t* valid_f = rocke_b_select(
-                                    b, valid, rocke_b_const_f32(b, 1.0), rocke_b_const_f32(b, 0.0));
+                                /* Each const is its own emitted op (no CSE), so this
+                                 * must stay three separate rocke_b_const_f32 calls in
+                                 * this order to match Python's b.const_f32(0.0) (for
+                                 * x_masked), b.const_f32(1.0), b.const_f32(0.0) (for
+                                 * valid_f) -- sibling side-effecting call arguments
+                                 * have unspecified evaluation order in C. */
+                                rocke_value_t* zero_f_mask = rocke_b_const_f32(b, 0.0);
+                                rocke_value_t* x_masked
+                                    = rocke_b_select(b, valid, x_shifted_raw, zero_f_mask);
+                                rocke_value_t* one_f_tail = rocke_b_const_f32(b, 1.0);
+                                rocke_value_t* zero_f_tail = rocke_b_const_f32(b, 0.0);
+                                rocke_value_t* valid_f
+                                    = rocke_b_select(b, valid, one_f_tail, zero_f_tail);
                                 p1.sum_p = rocke_b_fadd(b, p1.sum_p, x_masked);
                                 p1.sumsq_p = rocke_b_fadd(
                                     b, p1.sumsq_p, rocke_b_fmul(b, x_masked, x_masked));
@@ -1931,10 +1961,19 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                 rocke_value_t* x_raw
                                     = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
                                 rocke_value_t* x_shifted_raw = rocke_b_fsub(b, x_raw, p1ng.x0);
-                                rocke_value_t* x_masked = rocke_b_select(
-                                    b, valid, x_shifted_raw, rocke_b_const_f32(b, 0.0));
-                                rocke_value_t* valid_f = rocke_b_select(
-                                    b, valid, rocke_b_const_f32(b, 1.0), rocke_b_const_f32(b, 0.0));
+                                /* Each const is its own emitted op (no CSE), so this
+                                 * must stay three separate rocke_b_const_f32 calls in
+                                 * this order to match Python's b.const_f32(0.0) (for
+                                 * x_masked), b.const_f32(1.0), b.const_f32(0.0) (for
+                                 * valid_f) -- sibling side-effecting call arguments
+                                 * have unspecified evaluation order in C. */
+                                rocke_value_t* zero_f_mask = rocke_b_const_f32(b, 0.0);
+                                rocke_value_t* x_masked
+                                    = rocke_b_select(b, valid, x_shifted_raw, zero_f_mask);
+                                rocke_value_t* one_f_tail = rocke_b_const_f32(b, 1.0);
+                                rocke_value_t* zero_f_tail = rocke_b_const_f32(b, 0.0);
+                                rocke_value_t* valid_f
+                                    = rocke_b_select(b, valid, one_f_tail, zero_f_tail);
                                 p1ng.sum_p = rocke_b_fadd(b, p1ng.sum_p, x_masked);
                                 p1ng.sumsq_p = rocke_b_fadd(
                                     b, p1ng.sumsq_p, rocke_b_fmul(b, x_masked, x_masked));

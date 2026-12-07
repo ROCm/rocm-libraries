@@ -13,6 +13,12 @@
     "batched_gemm_stress": {
       "sha256": "b99fbcb172b3e654c7b6b7f220470aedc20ee6e33d28f8b5cfe7dfaacf26b4ff"
     },
+    "batchnorm2d": {
+      "sha256": "36928dfac11e41061ef11fcdf7ffc01ada58cf455347087980d8004835631e0b"
+    },
+    "batchnorm2d_split": {
+      "sha256": "531a574fbe67fcc7fae302df9805bc2289c9008509efff04afe54df21c07136d"
+    },
     "block_scale_gemm": {
       "sha256": "3604db3ffd42de72e8337c9556fa4eb6ee53ea67ab46b9a827f12d15410589d1"
     },
@@ -92,7 +98,7 @@
       "sha256": "8d6c6b713af7ec6e3ea2240f70c0c901cbdfbbb225730725369ed99e6250c8cf"
     },
     "layernorm2d": {
-      "sha256": "e707bebc3a23dd76b4d3896eed8a2b44bffab93b867f88c421eae8b0c3263180"
+      "sha256": "3b86af4b5b55f9060f1ca6dc121df06764068e3f11ef9c77618cd66f7d266b29"
     },
     "matmul_nbits": {
       "sha256": "846dc1b30d765a796bb14fe3b846e86a3762944d71a29ab55fbe66eeb84c787e"
