@@ -76,7 +76,7 @@ constexpr std::array<const char*, 3> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_batchnorm_bwd_aot_fp16",
     "hipkernel:gfx950_batchnorm_bwd_aot_fp32",
 };
-constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 619> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_012af8c02e659ea484d93d266038b660337b2f82",
     "gfx950_batchnorm_bwd_aot_bf16_01e0a542e1ae11d650c31ae46183f833ef0f470e",
     "gfx950_batchnorm_bwd_aot_bf16_02a203d32464b2dc970bb25b8e0bf0a5fdf72add",
@@ -99,6 +99,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_10380ac286fdb657643c3e07db09da02aa7220d1",
     "gfx950_batchnorm_bwd_aot_bf16_1054dd71ea3a68c5b1615a275bfcb47cd395b714",
     "gfx950_batchnorm_bwd_aot_bf16_1088c186945313f232689a33c14b904c31558495",
+    "gfx950_batchnorm_bwd_aot_bf16_11d85378b0ebe304fc7c3c2177dde2b363d06b12",
     "gfx950_batchnorm_bwd_aot_bf16_133f663bf4f3df933de9242a1675a8d9850a4433",
     "gfx950_batchnorm_bwd_aot_bf16_1400e39224ae19e92a05c3f8d5efd19e6d408516",
     "gfx950_batchnorm_bwd_aot_bf16_1555c4d9f32f31a609d375e0b5a89854701c8950",
@@ -155,6 +156,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_4e72e2416eadd449737061e8178dd9cd426d258a",
     "gfx950_batchnorm_bwd_aot_bf16_4f879db679825b10eb79db6198f5dca95b179d87",
     "gfx950_batchnorm_bwd_aot_bf16_506b050efd17b30891852fd324c246846377280b",
+    "gfx950_batchnorm_bwd_aot_bf16_5111fe9f4be38b54241e2df4dcfa9d83e72d9b79",
     "gfx950_batchnorm_bwd_aot_bf16_511b7d36dd1073ba18e6f8f150a57bcf5e4a1027",
     "gfx950_batchnorm_bwd_aot_bf16_5289d73c4ff4e37d6454258c0488eb1a1be4bd4e",
     "gfx950_batchnorm_bwd_aot_bf16_52a2fbd20f2a966c25384d677e5e4aef0f129db5",
@@ -173,6 +175,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_57fbe530b6d4fd4b26fa0cbc7a1c9d0f3ac128a7",
     "gfx950_batchnorm_bwd_aot_bf16_586a512ad2d2d955ae64a47af0c534ea5f20bd1d",
     "gfx950_batchnorm_bwd_aot_bf16_59d5c803c12b52a691c04113eb5cf82dbe2be4c0",
+    "gfx950_batchnorm_bwd_aot_bf16_5a65196cc3c807ec62c3d563aaab301cc8cd9201",
     "gfx950_batchnorm_bwd_aot_bf16_5ee06cbcfdb906c3b20db86ddb23015744802bdb",
     "gfx950_batchnorm_bwd_aot_bf16_62ec020de043d8e171787e0ebec0e931cbf84187",
     "gfx950_batchnorm_bwd_aot_bf16_64102077042125e7d1ecfa883ba2c046e644d88e",
@@ -191,6 +194,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_6d2c0612ea21d2dc5a89dab040c10413fe322d16",
     "gfx950_batchnorm_bwd_aot_bf16_6fcbd895d6208c730371d632f40adfa8d0205f4d",
     "gfx950_batchnorm_bwd_aot_bf16_6fdf2b08dd1648a81b53f7447bdd90afa75e5237",
+    "gfx950_batchnorm_bwd_aot_bf16_708165b86a9cc59eca5d2732e7d6d0cab979611c",
     "gfx950_batchnorm_bwd_aot_bf16_736f070637d88183583b6cc4e02ef93f75dc25c3",
     "gfx950_batchnorm_bwd_aot_bf16_756de6c58e09172142f6014c32c524bb20a38eea",
     "gfx950_batchnorm_bwd_aot_bf16_772e7da441abebc2b80ca2280f3abf1e7606d1dc",
@@ -206,9 +210,11 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_7d1e72faea3fdf4c64a0b34ee1d7e0cd27713ec6",
     "gfx950_batchnorm_bwd_aot_bf16_7dab8dddd09c15e08fc1778111621ba37d9c0161",
     "gfx950_batchnorm_bwd_aot_bf16_7ef541723b277ae366cf03e5026feeae8b3f5520",
+    "gfx950_batchnorm_bwd_aot_bf16_810b2818ae950fd37dd525127a309fd09acde5de",
     "gfx950_batchnorm_bwd_aot_bf16_81660265c81018e4149173af0dff0e0d3bb42cf3",
     "gfx950_batchnorm_bwd_aot_bf16_8196fb2360f17f4aa7aa0b0e1baa47e4dca7af02",
     "gfx950_batchnorm_bwd_aot_bf16_823056a9fd5938b4b8c3d51db59e88c567620343",
+    "gfx950_batchnorm_bwd_aot_bf16_82965f4308d087ad568acc8f2b2e3853e149caca",
     "gfx950_batchnorm_bwd_aot_bf16_83044cbc54a3fc3ce8f84452ae4a3c2b7570bbb0",
     "gfx950_batchnorm_bwd_aot_bf16_8446dbf17bacedb2be11c76df72dc827f48963b2",
     "gfx950_batchnorm_bwd_aot_bf16_8459cf51ddbb6006d965b6b93952d11dd1f3bc0f",
@@ -238,6 +244,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_9b1570349a37a84626d5209a00df84ed860161fc",
     "gfx950_batchnorm_bwd_aot_bf16_9c9e678d4f9ebfcfe7126eb714d5717e956482ad",
     "gfx950_batchnorm_bwd_aot_bf16_9e23c28a0acde2c56f14f26171e072f57216d13d",
+    "gfx950_batchnorm_bwd_aot_bf16_9ea3631e1e0efd80d736c98e607a499fbcfe9aa4",
     "gfx950_batchnorm_bwd_aot_bf16_a10d16b963922585d0d3c83d8954fec77ef30b78",
     "gfx950_batchnorm_bwd_aot_bf16_a146da5f24690dfbb0b70e60eadf4d2524538a1e",
     "gfx950_batchnorm_bwd_aot_bf16_a1d0db3d2f1b5e7ed3b35cd82f8c658278b910a7",
@@ -308,8 +315,10 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_d9332fc3fa4daeccf1d48c671d3c0a1e36ef2adf",
     "gfx950_batchnorm_bwd_aot_bf16_da140955ad91b25fafce1cad34e212df62303d14",
     "gfx950_batchnorm_bwd_aot_bf16_da6007247ceba7a06c3a921b162a435df6f91581",
+    "gfx950_batchnorm_bwd_aot_bf16_db8d7fb40db9f7420beceaf6ed088979b796da20",
     "gfx950_batchnorm_bwd_aot_bf16_dc8a416aa9fbc31e71539aded5e67dc4978465fd",
     "gfx950_batchnorm_bwd_aot_bf16_dea2401b0cc9b8e9d21477008d5dffa2f3486386",
+    "gfx950_batchnorm_bwd_aot_bf16_e17986ccc173862a13e21461ab51ebf90a9d31ff",
     "gfx950_batchnorm_bwd_aot_bf16_e1c07b497659c6dbeb14bc0ee17690ae5c18a6cc",
     "gfx950_batchnorm_bwd_aot_bf16_e36de386d19a506df93f3bbe341121c7db124e7a",
     "gfx950_batchnorm_bwd_aot_bf16_e46f9234bffd809d7006088c5af75f5c82ad3c7b",
@@ -321,6 +330,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_bf16_e92e7ef9d07f965d6e4f2736121d5bc07ac66338",
     "gfx950_batchnorm_bwd_aot_bf16_ea3ee7a9e7ef0979aef8581169e956678b93e6c7",
     "gfx950_batchnorm_bwd_aot_bf16_ec269bfff51236d30c7d9b39e9f83196f52445d5",
+    "gfx950_batchnorm_bwd_aot_bf16_ed7168dbf3b32d1286c1a617248c4f414470cf8c",
     "gfx950_batchnorm_bwd_aot_bf16_edf35280baee74a0b70cb351492de4f2c2a58f5a",
     "gfx950_batchnorm_bwd_aot_bf16_ee67169e102ebb2a9b290f3ce061ae4284cd28ca",
     "gfx950_batchnorm_bwd_aot_bf16_f2ff2be7fad9b163712813ce4b0d3762713db286",
@@ -400,6 +410,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp16_33a0f38e136992f5f0430b0ca0a90d64fc57ab9e",
     "gfx950_batchnorm_bwd_aot_fp16_35f0ebebb1da89b4e5e42319605bda19b1d6b9ca",
     "gfx950_batchnorm_bwd_aot_fp16_3ad08b9d622c41b345233d97a639269908a6719b",
+    "gfx950_batchnorm_bwd_aot_fp16_3ba1be56c545d47b3d16a9a8ff3b960023eda2e9",
     "gfx950_batchnorm_bwd_aot_fp16_3d01a13f0607d7b2336e609ff832a3a4da655819",
     "gfx950_batchnorm_bwd_aot_fp16_3df538589682837033693396672eac28f3d04c86",
     "gfx950_batchnorm_bwd_aot_fp16_3f66f66eba4215ebf7ecc9dd0bd0939a52483c51",
@@ -408,9 +419,12 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp16_4199009a16e4a2a657b13a33392e1807eeebebef",
     "gfx950_batchnorm_bwd_aot_fp16_429c43da1b9acb8db414221c8d1c38d3bb9d46c0",
     "gfx950_batchnorm_bwd_aot_fp16_42ced9d48ea1ae11c19e0dc767a453110cd1998e",
+    "gfx950_batchnorm_bwd_aot_fp16_430cf5869f98dad31da7a7cfddbc21fd11fec1ee",
     "gfx950_batchnorm_bwd_aot_fp16_45533cf6bbdb7516456f0d3477038397bee8b57a",
     "gfx950_batchnorm_bwd_aot_fp16_456d9b5cae280a7adf7ca6fe468dc8822d9fe2da",
+    "gfx950_batchnorm_bwd_aot_fp16_46e4872d1f4d36401c2042df0d5daa26a82231bc",
     "gfx950_batchnorm_bwd_aot_fp16_47c160c55bd806c197943547d253122193abdd5a",
+    "gfx950_batchnorm_bwd_aot_fp16_480166a1ac922e3c042234a3c2ee91dcd71117b0",
     "gfx950_batchnorm_bwd_aot_fp16_4957a10764f0bd5b5e876d4b6edf489840d42d2e",
     "gfx950_batchnorm_bwd_aot_fp16_49688854d66f8a0cb8115e004eeb4e32b1df3023",
     "gfx950_batchnorm_bwd_aot_fp16_4a6a5be7e05c7ba86e12a84e2c82e524ae440526",
@@ -453,7 +467,9 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp16_6f0a8cb8d2cc9a73e07080a2f7aa40807076e0f6",
     "gfx950_batchnorm_bwd_aot_fp16_6f556930aceed8f296548349a5265417e1ead1e0",
     "gfx950_batchnorm_bwd_aot_fp16_7023a8cfdd172e9d3ae1d6642b18cb762f8163a1",
+    "gfx950_batchnorm_bwd_aot_fp16_711e675399cb44d5b6e3efea068d1889fb9caf47",
     "gfx950_batchnorm_bwd_aot_fp16_718564ecd2af53b9ca0f9ed197756f4c984184bd",
+    "gfx950_batchnorm_bwd_aot_fp16_72a071ff7dbf3ecfc5e7beff96a80cee734c00e8",
     "gfx950_batchnorm_bwd_aot_fp16_72dfa0b4add1351d05600fcc8baf5adcc50542f1",
     "gfx950_batchnorm_bwd_aot_fp16_746d1af7443a55c943f649885ab96dbd8044a982",
     "gfx950_batchnorm_bwd_aot_fp16_74edf28abd01dcb3d68128eaefa1c5a9856a1c45",
@@ -473,6 +489,8 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp16_89dc8551ac63a595d121dd3ff4ee851eca4ee26b",
     "gfx950_batchnorm_bwd_aot_fp16_89e637a59c4ce5230a7f94794c6f46b59ffad8f0",
     "gfx950_batchnorm_bwd_aot_fp16_8adf25bf3e8577cc2f6ead6ac242143f56674ccd",
+    "gfx950_batchnorm_bwd_aot_fp16_8bb5973f7aa167b260de4be08c118bf9b3a44d47",
+    "gfx950_batchnorm_bwd_aot_fp16_8d41b43c02fa60966661705f4538c347785055ba",
     "gfx950_batchnorm_bwd_aot_fp16_8d90e5772052b3357854857ba296001b00599305",
     "gfx950_batchnorm_bwd_aot_fp16_8f20d67ddb5f5130f848e65914953429e2608ebd",
     "gfx950_batchnorm_bwd_aot_fp16_8fafdc20c111aaf8ba96d0721e2f2b770cf63e00",
@@ -563,6 +581,8 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp16_e55ae33b499f60a762c27ef9cc93b21071ef32dc",
     "gfx950_batchnorm_bwd_aot_fp16_e5c363bf1ef2ccc437c6e1acc9d69350c6772e7b",
     "gfx950_batchnorm_bwd_aot_fp16_e671009e06fd8f784765c7e6b1e63aef5c3cdd11",
+    "gfx950_batchnorm_bwd_aot_fp16_e6e5e45733ad22f09273ec5eb9eb923202badd5a",
+    "gfx950_batchnorm_bwd_aot_fp16_e73f3c4c87e5b04715349d6cf382a894db264642",
     "gfx950_batchnorm_bwd_aot_fp16_e742150f8fcbea56dfa53415206962199ae2e9b9",
     "gfx950_batchnorm_bwd_aot_fp16_e753fe2d157c5635b578c582b0e099eed2264496",
     "gfx950_batchnorm_bwd_aot_fp16_e8070aa694a637e6ed2185786eeca5a43f449aa6",
@@ -605,6 +625,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp32_0b71f1d2b317af18527ec12188a7f9a44e81e70d",
     "gfx950_batchnorm_bwd_aot_fp32_0dc20d32c92f06fd40c22ac09c9488f85e2714cf",
     "gfx950_batchnorm_bwd_aot_fp32_12ad7fc15d1fb4b9a3738b5fbc87a4c327b12cb2",
+    "gfx950_batchnorm_bwd_aot_fp32_1649ffd16704fed7f241c2c6e0cdaf8f975520bd",
     "gfx950_batchnorm_bwd_aot_fp32_17368af692e69ac6446daf82fff078512b2b8da6",
     "gfx950_batchnorm_bwd_aot_fp32_17e3e72a2098541defef04164f28807db3a6ce1f",
     "gfx950_batchnorm_bwd_aot_fp32_1a7cb3e127b5e645c79d27ab49683a2bc43d4b0e",
@@ -671,6 +692,7 @@ constexpr std::array<const char*, 597> ARCH0_KERNEL_NAMES = {
     "gfx950_batchnorm_bwd_aot_fp32_e1053ae64581366ea5893980ef0f93349cd23b6c",
     "gfx950_batchnorm_bwd_aot_fp32_e2b68cce9d98265bac29ecfd90cc1b2d2817644c",
     "gfx950_batchnorm_bwd_aot_fp32_e3cab22b50663cb32a0fbba0480d2ed835177fff",
+    "gfx950_batchnorm_bwd_aot_fp32_e5eb5630e561fd8bfb619ad206b7d2d6dcd036e1",
     "gfx950_batchnorm_bwd_aot_fp32_e629d6829bbf1ac675ab2d3613c39ba74bde47a9",
     "gfx950_batchnorm_bwd_aot_fp32_ed5edd481eb712f994795618da3523af36d96c46",
     "gfx950_batchnorm_bwd_aot_fp32_fd7a877572e3957f57ee714224c1faf685a17231",
@@ -798,7 +820,7 @@ TEST_F(TestGfx950BatchnormBwdAotPacks, DeclaresTheConfiguredSdkVersion)
 
 TEST_F(TestGfx950BatchnormBwdAotPacks, ExposesTheConfiguredKnobs)
 {
-    ASSERT_EQ(_set->engine.knobs.size(), 21U);
+    ASSERT_EQ(_set->engine.knobs.size(), 22U);
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "kernel_family"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "mode"),
@@ -840,6 +862,8 @@ TEST_F(TestGfx950BatchnormBwdAotPacks, ExposesTheConfiguredKnobs)
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "reg_chunks"),
               _set->engine.knobs.end());
     EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "recompute_stats"),
+              _set->engine.knobs.end());
+    EXPECT_NE(std::find(_set->engine.knobs.begin(), _set->engine.knobs.end(), "ragged"),
               _set->engine.knobs.end());
 }
 

@@ -33,7 +33,7 @@ from rocke.instances.common import batchnorm2d_ro as ro
 
 ARCH = "gfx950"
 OPS = bn.OPS
-_COUNTS = {"infer": 51, "fwd_train": 189, "bwd": 467}
+_COUNTS = {"infer": 61, "fwd_train": 372, "bwd": 489}
 _HELPERS = {"infer": 0, "fwd_train": 32, "bwd": 152}
 
 
@@ -819,6 +819,88 @@ def test_register_cached_backward_serves_saved_statistics_only():
         big = replace(small, n=cap // (small.h * small.w) + 1)
         assert bn.batchnorm_aot_plan(spec, big)[0] is None
     assert seen
+
+
+def _train_cached_specs():
+    return [
+        s
+        for s in bn.registered_batchnorm_aot_specs("fwd_train", ARCH)
+        if s.kernel_family == "dyn" and s.reg_chunks
+    ]
+
+
+def test_register_cached_training_is_one_launch_of_the_dynamic_training_kernel():
+    """A register-cached training kernel has the dynamic training kernel's arguments, one
+    launch, no workspace; it serves a channel that fits its registers (a ragged one also an
+    ``H*W`` that is not a multiple of ``vec``)."""
+    specs = _train_cached_specs()
+    assert len(specs) == 183 and any(s.ragged for s in specs)
+    assert {s.mode for s in specs} == {"train"}
+    seen = {0: 0, 1: 0}
+    for spec in specs:
+        if spec.dtype != "fp16" or spec.out_dtype != "same" or spec.vec == 1:
+            continue
+        assert bn.arg_order(spec) == bn.ARG_ORDER[("dyn", "train", bn.ROLE_MAIN)]
+        assert bn.stats_helpers(spec) == () and bn.helper_specs(spec) == ()
+        cap = spec.reg_chunks * spec.block_size * spec.vec
+        even = _problem("fwd_train", n=1, c=64, h=1, w=spec.vec * 2)
+        odd = _problem("fwd_train", n=1, c=64, h=1, w=spec.vec * 2 + 1)
+        big = replace(even, n=cap // even.w + 1)
+        plan, why = bn.batchnorm_aot_plan(spec, even)
+        assert (plan is not None) == (even.w <= cap), (spec.label, why)
+        if plan is not None:
+            seen[spec.ragged] += 1
+            assert plan.launches == 1 and plan.workspaces == () and plan.memsets == ()
+            assert plan.steps[0].grid == (even.c, 1, 1)
+            assert plan.steps[0].block == spec.block_size
+        plan, why = bn.batchnorm_aot_plan(spec, odd)
+        if spec.ragged:
+            assert (plan is not None) == (
+                -(-odd.w // spec.vec) <= spec.reg_chunks * spec.block_size
+            ), why
+        else:
+            assert plan is None and why == "H*W not a multiple of vec"
+        assert bn.batchnorm_aot_plan(spec, big)[0] is None
+        tiny = replace(even, w=spec.vec - 1) if spec.vec > 1 else None
+        if tiny is not None and tiny.w > 0:
+            assert bn.batchnorm_aot_plan(spec, tiny)[0] is None
+    assert seen[0] and seen[1]
+
+
+def test_ragged_register_cached_backward_serves_the_fused_statistics_form():
+    """The shipped ragged backward kernels are the fused no-saved-statistics ones."""
+    ragged = [s for s in bn.registered_batchnorm_aot_specs("bwd", ARCH) if s.ragged]
+    assert len(ragged) == 22
+    assert all(s.recompute_stats and s.reg_chunks for s in ragged)
+    seen = 0
+    for spec in ragged:
+        if spec.dtype != "fp16" or spec.out_dtype != "same":
+            continue
+        odd = _problem("bwd", n=2, c=64, h=1, w=spec.vec * 3 + 1, saved=False)
+        plan, why = bn.batchnorm_aot_plan(spec, odd)
+        if plan is None:
+            assert why == "channel does not fit the register cache", why
+            continue
+        seen += 1
+        assert plan.launches == 1 and plan.stats_launches == 0
+        assert plan.workspaces == () and plan.memsets == ()
+    assert seen
+
+
+def test_odd_channel_nhwc_inference_is_served_by_the_scalar_vector_kernels():
+    """The NHWC inference kernels with ``vec`` 1 and a wide row tile (tx 16 / 64) serve an odd
+    channel count."""
+    problem = _problem("infer", layout="NHWC", n=64, c=963, h=24, w=24)
+    got = {
+        (s.tx, s.vec, s.unroll)
+        for s in bn.registered_batchnorm_aot_specs("infer", ARCH)
+        if s.kernel_family == "nhwc"
+        and s.dtype == "fp16"
+        and s.out_dtype == "same"
+        and bn.batchnorm_aot_serves(s, problem)[0]
+    }
+    assert {(1, 1, 4), (16, 1, 4), (64, 1, 2)} <= got
+    assert not any(vec > 1 for _, vec, _ in got)
 
 
 def test_read_once_plans_need_a_capacity_and_memset_the_exchange():

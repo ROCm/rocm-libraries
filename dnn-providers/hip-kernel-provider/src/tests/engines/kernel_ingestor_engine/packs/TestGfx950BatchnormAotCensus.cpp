@@ -52,19 +52,19 @@ constexpr Shipped INFER{{"hipkernel:Gfx950BatchnormInferAot",
                          "hipkernel.gfx950_batchnorm_infer_aot.kernel_match",
                          "hipkernel.gfx950_batchnorm_infer_aot.score",
                          "hipkernel.gfx950_batchnorm_infer_aot.dispatch", "", "", ""},
-                        101, 0};
+                        131, 0};
 constexpr Shipped FWD_TRAIN{{"hipkernel:Gfx950BatchnormFwdTrainAot",
                              "hipkernel.gfx950_batchnorm_fwd_train_aot.graph_match", "",
                              "hipkernel.gfx950_batchnorm_fwd_train_aot.kernel_match",
                              "hipkernel.gfx950_batchnorm_fwd_train_aot.score",
                              "hipkernel.gfx950_batchnorm_fwd_train_aot.dispatch", "", "", ""},
-                            335, 32};
+                            518, 32};
 constexpr Shipped BWD{{"hipkernel:Gfx950BatchnormBwdAot",
                        "hipkernel.gfx950_batchnorm_bwd_aot.graph_match", "",
                        "hipkernel.gfx950_batchnorm_bwd_aot.kernel_match",
                        "hipkernel.gfx950_batchnorm_bwd_aot.score",
                        "hipkernel.gfx950_batchnorm_bwd_aot.dispatch", "", "", ""},
-                      597, 152};
+                      619, 152};
 // clang-format on
 
 void expectInstanceCount(const Shipped& shipped)

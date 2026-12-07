@@ -37,7 +37,7 @@ _CONFIGS = _GENERATOR / "configs"
 _PROVIDER = (
     _REPO / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
 )
-_COUNTS = {"infer": 101, "fwd_train": 335, "bwd": 597}
+_COUNTS = {"infer": 131, "fwd_train": 518, "bwd": 619}
 
 
 def slug(op):
