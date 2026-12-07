@@ -3582,7 +3582,6 @@ def run_attention_dense_torch(
             "cu_seqlens_* provided but gfx942 attention_dense is dense-only (varlen "
             "is rejected by supports_attention_dense); the ABI has no cu_seqlens args"
         )
-    serves_strides = body_serves_strides(spec)
     bias_strides = validate_dense_launch(
         spec,
         q=q,
@@ -3595,13 +3594,13 @@ def run_attention_dense_torch(
         sinks=sinks,
         additive_bias=additive_bias,
         validate_paged=validate_paged,
-        serves_strides=serves_strides,
+        strides_admitted=True,
     )
     # The 12 stride kernargs, read off the views (packed for a tensor without
     # strides) and admitted before anything launches: a body that does not serve
     # strides takes packed [B, S, H, D] tensors only.
     strides = admit_dense_launch_strides(
-        spec, q=q, k=k, v=v, o=out, serves_strides=serves_strides
+        spec, q=q, k=k, v=v, o=out, serves_strides=body_serves_strides(spec)
     )
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig

@@ -12,9 +12,9 @@ drive the runners with host-only views (the strides, base address and device the
 admission reads, and the ``array_info`` the bias, sinks and LSE checks read) and a
 recording launcher, and pin that:
 
-* on a body that does not serve strides, a view that is not contiguous is refused
-  by the launch check (``validate_dense_launch``) with a ``ValueError`` BEFORE
-  anything is built or compiled; a misaligned base is refused on every body;
+* on a body that does not serve strides, a view that is not packed is refused
+  with a ``ValueError`` BEFORE anything is built or compiled; a misaligned base
+  is refused on every body;
 * on a body that serves strides, a strided view reaches the launcher with the
   12 values the contract's :func:`dense_strides_admit` gives for the four views,
   and a view the contract declines is refused with the contract's reason;
@@ -90,20 +90,6 @@ _SCALE = 0.125
 _ADDRESSES = {
     t: 0x10000 + i * 0x10000000 for i, t in enumerate((*DENSE_STRIDE_TENSORS, "bias"))
 }
-
-
-# The runner's argument name of each of the four views (``o`` is its ``out``).
-_RUNNER_ARGUMENT = {"q": "q", "k": "k", "v": "v", "o": "out"}
-
-
-def _not_contiguous(tensor: str) -> str:
-    """The launch check's refusal of a view that is not contiguous, on a body that
-    reads packed ``[B, S, H, D]`` storage only."""
-    name = _RUNNER_ARGUMENT[tensor]
-    return (
-        rf"^attention_dense launch failed - {name}\.strides=\(.*\), "
-        "expected a contiguous array"
-    )
 
 
 def _spec(arm: str, *, batch: int = 2):
@@ -307,7 +293,7 @@ def test_a_gqa_pair_persistent_order_stays_packed_only(arm, order, monkeypatch):
     _forbid_build(monkeypatch, k950)
     views = _packed_views(spec)
     views["k"] = _bhsd_view(views["k"])
-    with pytest.raises(ValueError, match=_not_contiguous("k")):
+    with pytest.raises(ValueError, match=r"k is not packed"):
         _run(k950, spec, views)
     launches, _ = _record_launches(monkeypatch, k950, spec)
     _run(k950, spec, _packed_views(spec))
@@ -320,8 +306,8 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
     tensor, monkeypatch
 ):
     """The fp8 K/V-cache body declares the 12 stride kernargs like every dense body
-    but loads K and V through plain packed pointers: a view that is not contiguous
-    is refused before anything is built or compiled, and
+    but loads K and V through plain packed pointers: a view that is not packed is
+    refused with the packed-only reason before anything is built or compiled, and
     packed views launch with the scales and the packed stride values."""
     spec = dataclasses.replace(_spec("gfx950-grid"), kv_storage_dtype="fp8e4m3")
     assert k950.body_serves_strides(spec) is False
@@ -347,7 +333,9 @@ def test_the_fp8_kv_cache_body_takes_the_strides_but_stays_packed_only(
     _forbid_build(monkeypatch, k950)
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
-    with pytest.raises(ValueError, match=_not_contiguous(tensor)):
+    with pytest.raises(
+        ValueError, match=rf"{tensor} is not packed.*reads packed \[B, S, H, D\] only"
+    ):
         run(views)
     launches, _ = _record_launches(monkeypatch, k950, spec)
     run(_packed_views(spec))
@@ -493,7 +481,7 @@ def test_a_view_that_is_not_packed_is_refused_before_any_compile(
     views = _packed_views(spec)
     views[tensor] = _bhsd_view(views[tensor])
     assert not views[tensor].is_contiguous()
-    with pytest.raises(ValueError, match=_not_contiguous(tensor)):
+    with pytest.raises(ValueError, match=rf"{tensor} is not packed"):
         _run(module, spec, views)
 
 
