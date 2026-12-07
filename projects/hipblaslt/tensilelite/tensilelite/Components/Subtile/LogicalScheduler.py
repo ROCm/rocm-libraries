@@ -6380,11 +6380,13 @@ class LogicalScheduler:
         MFMA that reads it (LRPlacement.consumerMfmaRank). Emitted as one
         cell, the read's wait sits ahead of the partition's first MFMA, and
         the read ahead of that. Split at the consumer, the first cell keeps
-        everything but that wait and has the MFMAs before the consumer behind
-        a wait of their own; the second is the read's wait and the MFMAs from
-        the consumer on. That is the shape the half scheduler already
-        handles: a cell's reads feed the next cell, take this cell's MFMA
-        gaps, and retire at the next cell's wait.
+        the opener, the balanced read and the loads, and has the MFMAs before
+        the consumer behind a wait of their own; the second is the read's
+        wait, the MFMAs from the consumer on, and the reads that followed the
+        balanced one in its path. Those feed a later partition, so only the
+        balanced read is owed to the consumer's wait. That is the shape the
+        half scheduler already handles: a cell's reads feed the next cell and
+        retire at the next cell's wait.
 
         A cell is left whole when it has no balanced read or the split would
         leave a cell with fewer than two MFMAs.
@@ -6419,9 +6421,32 @@ class LogicalScheduler:
                     source=wait.source)
                 fence = copy.copy(wait)
                 fence.before = None
-                cells.append([em for em in em_list if em is not mfma and em is not wait]
+                balancedIds = {em.moduleId for em in balanced}
+
+                def followsBalanced(em):
+                    seen = set()
+                    while em is not None and em.moduleId not in seen:
+                        if em.before in balancedIds:
+                            return True
+                        seen.add(em.moduleId)
+                        em = byId.get(em.before)
+                    return False
+
+                # Behind the balanced read in its path: reads for a later
+                # partition. Their path starts over in the second cell.
+                later = {em.moduleId: em for em in em_list
+                         if em is not wait and em is not mfma
+                         and em.moduleId not in balancedIds and followsBalanced(em)}
+                for mid, em in later.items():
+                    if em.before in balancedIds:
+                        later[mid] = copy.copy(em)
+                        later[mid].before = None
+                cells.append([em for em in em_list
+                              if em is not mfma and em is not wait
+                              and em.moduleId not in later]
                              + [ownWait, part(0, rank, ownWait.moduleId)])
-                cells.append([fence, part(rank, None, fence.moduleId)])
+                cells.append([fence, part(rank, None, fence.moduleId)]
+                             + list(later.values()))
             cells_3d.append(cells)
         return cells_3d
 
