@@ -283,11 +283,10 @@ static inline RppStatus brightness_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescP
     return RPP_SUCCESS;
 }
 
-RppStatus brightness_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                       Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                       RpptRoiType roiType, RppLayoutParams layoutParams,
-                                       rpp::Handle& handle) {
+RppStatus brightness_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -496,11 +495,10 @@ static inline RppStatus brightness_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDe
     return RPP_SUCCESS;
 }
 
-RppStatus brightness_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                         Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle) {
+RppStatus brightness_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -742,11 +740,10 @@ static inline RppStatus brightness_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDe
     return RPP_SUCCESS;
 }
 
-RppStatus brightness_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                         Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle) {
+RppStatus brightness_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -946,11 +943,10 @@ static inline RppStatus brightness_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescP
     return RPP_SUCCESS;
 }
 
-RppStatus brightness_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                       Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                       RpptRoiType roiType, RppLayoutParams layoutParams,
-                                       rpp::Handle& handle) {
+RppStatus brightness_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32f* alphaTensor, Rpp32f* betaTensor,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -971,76 +967,4 @@ RppStatus brightness_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rp
     }
 
     return RPP_SUCCESS;
-}
-
-// -------------------- Single Image Processing --------------------
-
-RppStatus brightness_u8_u8_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                             Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                             RpptRoiType roiType, RppLayoutParams layoutParams,
-                                             rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    RpptROIPtr roiPtrInput = &roiTensorPtrSrc[0];
-    compute_roi_validation_host(roiPtrInput, &roi, &roiDefault, roiType);
-
-    // Single image - use intra-image parallelization
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return brightness_u8_u8_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, alphaTensor[0],
-                                      betaTensor[0], roi, layoutParams, intraThreads);
-}
-
-RppStatus brightness_f32_f32_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                               Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                               Rpp32f* alphaTensor, Rpp32f* betaTensor,
-                                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                               RppLayoutParams layoutParams, rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    RpptROIPtr roiPtrInput = &roiTensorPtrSrc[0];
-    compute_roi_validation_host(roiPtrInput, &roi, &roiDefault, roiType);
-
-    // Single image - use intra-image parallelization
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return brightness_f32_f32_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, alphaTensor[0],
-                                        betaTensor[0] * ONE_OVER_255, roi, layoutParams,
-                                        intraThreads);
-}
-
-RppStatus brightness_f16_f16_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                               Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                               Rpp32f* alphaTensor, Rpp32f* betaTensor,
-                                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                               RppLayoutParams layoutParams, rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    RpptROIPtr roiPtrInput = &roiTensorPtrSrc[0];
-    compute_roi_validation_host(roiPtrInput, &roi, &roiDefault, roiType);
-
-    // Single image - use intra-image parallelization
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return brightness_f16_f16_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, alphaTensor[0],
-                                        betaTensor[0] * ONE_OVER_255, roi, layoutParams,
-                                        intraThreads);
-}
-
-RppStatus brightness_i8_i8_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* alphaTensor,
-                                             Rpp32f* betaTensor, RpptROIPtr roiTensorPtrSrc,
-                                             RpptRoiType roiType, RppLayoutParams layoutParams,
-                                             rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    RpptROI roi;
-    RpptROIPtr roiPtrInput = &roiTensorPtrSrc[0];
-    compute_roi_validation_host(roiPtrInput, &roi, &roiDefault, roiType);
-
-    // Single image - use intra-image parallelization
-    Rpp32u intraThreads = get_intra_image_threads(handle, dstDescPtr->n, roi.xywhROI.roiHeight);
-
-    return brightness_i8_i8_host_impl(srcPtr, srcDescPtr, dstPtr, dstDescPtr, alphaTensor[0],
-                                      betaTensor[0], roi, layoutParams, intraThreads);
 }
