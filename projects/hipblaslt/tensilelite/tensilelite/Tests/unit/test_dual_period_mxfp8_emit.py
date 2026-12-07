@@ -200,8 +200,8 @@ def balanced_8x10():
     defer = InstructionScheduler.deferBalancedCurrentCellWait
     calls = []
 
-    def record(module, balancedReads, *args):
-        applied = defer(module, balancedReads, *args)
+    def record(module, balancedReads, *args, **kwargs):
+        applied = defer(module, balancedReads, *args, **kwargs)
         calls.append((module, list(balancedReads), applied))
         return applied
 
@@ -1355,3 +1355,19 @@ def test_nll_keeps_a_barrier_behind_its_last_lds_read(every_src):
         barriers = [k for k, op in enumerate(body) if op == "s_barrier"]
         assert reads, name
         assert barriers and barriers[-1] > reads[-1], name
+
+
+def test_follower_slots_come_from_the_writers_mfma_latency_model(monkeypatch):
+    """Every half-disjoint body takes its slot count from states.miLatencyLeft
+    (6 quad-cycles for a gfx950 MXFP8 MFMA), not from a constant."""
+    from tensilelite.Components.Subtile import InstructionScheduler
+    real = InstructionScheduler.mxFollowerSlots
+    seen = []
+
+    def spy(miLatencyLeft):
+        seen.append((miLatencyLeft, real(miLatencyLeft)))
+        return seen[-1][1]
+
+    monkeypatch.setattr(InstructionScheduler, "mxFollowerSlots", spy)
+    _emit_dual_period_kernel()
+    assert seen and set(seen) == {(6, 5)}
