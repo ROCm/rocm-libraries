@@ -97,6 +97,15 @@ class PullRequestGateTest(unittest.TestCase):
             decide(pr_env(ACTION="labeled", LABEL="ci:skip"), self.CHANGE, RULES).run
         )
 
+    def test_unrelated_label_on_a_labelled_draft_is_skipped(self):
+        env = pr_env(
+            ACTION="labeled",
+            LABEL="documentation",
+            DRAFT="true",
+            LABELS='["organization: ROCm", "ci:run-on-draft", "documentation"]',
+        )
+        self.assertFalse(decide(env, self.CHANGE, RULES).run)
+
     def test_org_label_arriving_runs(self):
         env = pr_env(ACTION="labeled", LABEL="organization: ROCm")
         self.assertTrue(decide(env, self.CHANGE, RULES).run)
