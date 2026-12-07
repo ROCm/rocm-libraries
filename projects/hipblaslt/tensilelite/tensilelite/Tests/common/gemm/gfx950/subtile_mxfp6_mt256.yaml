@@ -5,7 +5,7 @@
 # fp6 kernels need for throughput.  It fits LDS at DepthU 128, which the
 # 128x4 scales allow (one K step per scale read).  A is c0c1
 # (HIPBLASLT_ORDER_COL256_R128_EXT); B is c0c1 in the first problem type and
-# canonical in the second.  DtlPlusLdsBuf 1 adds a third LDS buffer, and the
+# canonical in the second.  PGR3 and DtlPlusLdsBuf 1 use a third LDS buffer; the
 # K sizes cover every phase of its rotation at the loop exit.  No library
 # phases: the LibraryClient's default problem has M=128, which no c0c1
 # solution accepts.
@@ -60,7 +60,7 @@ BenchmarkProblems:
       ForkParameters:
         - MatrixInstruction:
           - [16, 16, 128, 1,  1, 8, 8,  2, 2]   # MT256x256 wg2x2
-        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalRead: [2, 3]
         - PrefetchLocalRead: [0, 1]
         - DtlPlusLdsBuf: [0, 1]
         - DepthU: [128]

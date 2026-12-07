@@ -518,6 +518,20 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   return None
 
 
+def _subtileLdsRingUnsupported(state):
+  """Why a subtile kernel cannot rotate through more than two LDS buffers.
+
+  SubtileLdsRing advances the LDS write and read addresses along the main loop
+  only: nothing re-aligns them for a tail loop or a next persistent tile.
+  """
+  return [why for why, bad in (
+      ("no TDM", state["enableTDMA"] or state["enableTDMB"]),
+      ("a non-persistent kernel", isPersistent(state)),
+      ("K a multiple of DepthU", state["AssertSummationElementMultiple"] % state["DepthU"] != 0),
+      ("no PrefetchAcrossPersistent", state["PrefetchAcrossPersistent"]),
+      ("no dual-period MX scales", state.get("_DualPeriodMXFP8")),
+  ) if bad]
+
 def _disableRuntimeStaggerU(state):
   state["StaggerU"] = 0
   state["StaggerUMapping"] = 0
@@ -1863,9 +1877,9 @@ class Solution(collections.abc.Mapping):
           for field in ("LSC", "LSP", "NumLoadsCoalesced", "NumLoadsPerpendicular", "NumTotalPackedLoads"):
             state["%s%s" % (field, tc)] = 0
 
-      if state["PrefetchGlobalRead"] not in [0, 1, 2]:
+      if state["PrefetchGlobalRead"] not in [0, 1, 2, 3]:
         reject(state, printRejectionReason,
-               "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1 or 2, got %d" % state["PrefetchGlobalRead"])
+               "UseSubtileImpl=1 requires PrefetchGlobalRead 0 to 3, got %d" % state["PrefetchGlobalRead"])
       if not (state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16):
         reject(state, printRejectionReason, "UseSubtileImpl=1 requires MatrixInst 16x16")
       if state["_ScheduleIterAlg"] == 1 or state["_ScheduleIterAlg"] == 2:
@@ -7746,6 +7760,9 @@ class Solution(collections.abc.Mapping):
                "block; raise one to 2" % (pgrA, pgrB))
         return
 
+    # Subtile PGR3 rotates through exactly PGR buffers, not PGR+1.
+    if state["UseSubtileImpl"] and state["PrefetchGlobalRead"] == 3:
+      state["DtlPlusLdsBuf"] = 0
     # check for auto DtlPlusLdsBuf
     if state["DtlPlusLdsBuf"] == -1:
       if state["PrefetchGlobalRead"] > 2:
@@ -7767,14 +7784,9 @@ class Solution(collections.abc.Mapping):
       # only (SubtileLdsRing): nothing re-aligns the write and read buffers for
       # a tail loop or a next persistent tile.
       if state["DtlPlusLdsBuf"] and state["UseSubtileImpl"]:
-        unsupported = [why for why, bad in (
-            ("PrefetchGlobalRead 2", state["PrefetchGlobalRead"] != 2),
-            ("no TDM", state["enableTDMA"] or state["enableTDMB"]),
-            ("a non-persistent kernel", isPersistent(state)),
-            ("K a multiple of DepthU", state["AssertSummationElementMultiple"] % state["DepthU"] != 0),
-            ("no PrefetchAcrossPersistent", state["PrefetchAcrossPersistent"]),
-            ("no dual-period MX scales", state.get("_DualPeriodMXFP8")),
-        ) if bad]
+        unsupported = _subtileLdsRingUnsupported(state)
+        if state["PrefetchGlobalRead"] != 2:
+          unsupported.insert(0, "PrefetchGlobalRead 2")
         if unsupported:
           reject(state, printRejectionReason,
                  "UseSubtileImpl=1 DtlPlusLdsBuf needs " + ", ".join(unsupported))
@@ -7783,6 +7795,12 @@ class Solution(collections.abc.Mapping):
       if state["DtlPlusLdsBuf"]:
         # force 1LDSBuffer = 0
         state["1LDSBuffer"] = 0
+    if state["UseSubtileImpl"] and state["PrefetchGlobalRead"] == 3:
+      unsupported = _subtileLdsRingUnsupported(state)
+      if unsupported:
+        reject(state, printRejectionReason,
+               "UseSubtileImpl=1 PrefetchGlobalRead 3 needs " + ", ".join(unsupported))
+        return
 
     # TEMP: TDMPlusLdsBuf (triple LDS buffer) has an unresolved cross-wave
     # read-after-write race on the rotating LDS (a fast wave overwrites a buffer

@@ -460,9 +460,11 @@ class SchedulerConfig:
         return prefix
 
     def __post_init__(self):
-        assert self.pgr in (0, 1, 2), f"pgr must be 0, 1, or 2, got {self.pgr}"
-        assert self.numLdsBufs == 2 or (self.numLdsBufs == 3 and self.pgr == 2), \
-            f"numLdsBufs {self.numLdsBufs} needs pgr 2, got pgr {self.pgr}"
+        assert self.pgr in (0, 1, 2, 3), f"pgr must be 0, 1, 2 or 3, got {self.pgr}"
+        assert self.numLdsBufs == 2 or (self.numLdsBufs == 3 and self.pgr in (2, 3)), \
+            f"numLdsBufs {self.numLdsBufs} needs pgr 2 or 3, got pgr {self.pgr}"
+        assert self.pgr < 3 or self.numLdsBufs == 3, "pgr 3 needs 3 LDS buffers"
+        assert self.pgr < 3 or not self.uniformPgrEpoch, "pgr 3 does not support uniformPgrEpoch"
         if self.uniformPgrEpoch:
             assert self.pgr == 2, \
                 "uniformPgrEpoch currently requires PrefetchGlobalRead=2"
@@ -475,6 +477,7 @@ class SchedulerConfig:
         # derived from the DATA tensors only; a scale gr.k > 1 must NOT expand
         # the data K axis.  Scales carry their own epoch cadence (scaleReuse).
         self.dualPeriodScale = self.hasScale and self.scaleReuse > 1
+        assert self.pgr < 3 or not self.dualPeriodScale, "pgr 3 does not support dual-period scales"
 
         grans = {'A': self.grA, 'B': self.grB}
         if self.hasScale:
@@ -508,6 +511,7 @@ class SchedulerConfig:
         data_multi_du = self._data_tensors_multi_du(numUnroll)
         assert self.numLdsBufs == 2 or not data_multi_du, \
             "numLdsBufs 3 does not support multi-DU A/B"
+        assert self.pgr < 3 or not data_multi_du, "pgr 3 does not support multi-DU A/B"
         if data_multi_du:
             self.numSubIterK = expanded_k
             self.numUnroll = numUnroll
@@ -2257,8 +2261,10 @@ class LogicalScheduler:
             for slot in partition_slots:
                 flat = pi * numK + slot.subIterK
                 for lr in slot.lrs:
-                    # GR(mt=2) only shares MT n's buffer with two buffers.
-                    if lr.mtIteration == 0 and self.config.numLdsBufs == 2:
+                    # GR(mt=numLdsBufs) shares MT n's buffer; it exists when
+                    # the prefetch is as deep as the buffer ring.
+                    if (lr.mtIteration == 0
+                            and self.config.pgr >= self.config.numLdsBufs):
                         lower.setdefault(lr.tensor, []).append(
                             (flat,
                              lr.tiles.tileId_start,
@@ -2275,11 +2281,11 @@ class LogicalScheduler:
                          gr_t_start, gr_t_end, gr_k_start, gr_k_end):
         """Return True if placing GR(mt_val) at flat slot conflicts.
 
-        GR(MT n+2) writes the same LDS buffer as MT n, so it conflicts if a
-        later LR(MT n) — in flat execution order across all partitions —
+        GR(MT n+numLdsBufs) writes the same LDS buffer as MT n, so it conflicts
+        if a later LR(MT n) — in flat execution order across all partitions —
         still reads an overlapping tile/subIterK range from that buffer.
         """
-        if mt_val != 2:
+        if mt_val != self.config.numLdsBufs:
             return False
         for lr_flat, lr_ts, lr_te, lr_ks, lr_ke in lr_lower.get(tensor, []):
             if (lr_flat > flat and
@@ -2492,7 +2498,9 @@ class LogicalScheduler:
                        for pi in range(self.config.numPartitions)]
 
         pgr = self.config.pgr
-        offsetMT = 0 if pgr == 0 else 1
+        # A partition's GRs fetch the next partition, pgr MTs ahead counting the
+        # wrap past the last partition.
+        offsetMT = 0 if pgr == 0 else pgr - self.config.offsetPartition
 
         maxUnroll = max(self.config.numUnroll.values())
         gr_slot_bounds = self._build_gr_slot_bounds()
@@ -2886,10 +2894,11 @@ class LogicalScheduler:
                 for j in range(1, n + 1):
                     idx = (i - j) % n
                     wrapped = j > i  # crossed iteration boundary
-                    # With a third buffer the GR targets LR(n-1), which a
-                    # previous iteration's sync does not follow: its barrier
-                    # can precede the very LR it is credited with.
-                    if wrapped and self.config.numLdsBufs > 2:
+                    # A GR whose buffer last held MT n-1 or earlier targets an
+                    # LR a previous iteration's sync does not follow: that
+                    # barrier can precede the very LR it is credited with.
+                    if (wrapped and self.config.numLdsBufs > 2
+                            and gr.mtIteration < self.config.numLdsBufs):
                         break
                     # Same-slot in same iteration is concurrent, skip.
                     if not wrapped and sync_slots[idx][0] == cur_pos:
@@ -4084,17 +4093,25 @@ class LogicalScheduler:
             em.before = b
         return [em for em in emitted if em.moduleId not in removed_ids]
 
-    def build_ngll(self) -> EmittedSchedule:
-        """NGLL (No Global Load Loop): mainloop without GR(n+2), GR_INC.
+    def build_ngll(self, dropFromMt: Optional[int] = None) -> EmittedSchedule:
+        """NGLL (No Global Load Loop): mainloop without the GRs of MTs past K.
 
-        WaitGR inflight counts are zeroed since the NGLL issues no GRs, except
+        The NGLL that runs j iterations before the last drops GRs with
+        mtIteration >= j (dropFromMt, default pgr): with PGR3 the first one
+        still loads MT n+2 for the later partitions.  WaitGR inflight counts
+        are zeroed, which over-waits on those but is exact otherwise, except
         a half-disjoint body's first-half opener (_keepsNgllOpenerCount).
+
+        Returns the schedule; the default (dropFromMt == pgr) one is also kept
+        as self._ngll_emitted.
         """
         assert self._emitted is not None, "call build() first"
 
         if self.config.pgr in (0, 1):
             self._ngll_emitted = [[[]]]
             return self._ngll_emitted
+        if dropFromMt is None:
+            dropFromMt = self.config.pgr
 
         keepOpener = self._keepsNgllOpenerCount()
         ngll = []
@@ -4105,7 +4122,7 @@ class LogicalScheduler:
                 removed = set()
                 for em in new_emitted:
                     src = em.source
-                    if em.opType == 'gr' and src.mtIteration == 2:
+                    if em.opType == 'gr' and src.mtIteration >= dropFromMt:
                         removed.add(em.moduleId)
                     elif em.opType in ('gl2_prefetch', 'gl2_prefetch_inc'):
                         removed.add(em.moduleId)
@@ -4118,7 +4135,8 @@ class LogicalScheduler:
                 part_ngll.append(self._rewire_before(new_emitted, removed))
             ngll.append(part_ngll)
 
-        self._ngll_emitted = ngll
+        if dropFromMt == self.config.pgr:
+            self._ngll_emitted = ngll
         return ngll
 
     def _keepsNgllOpenerCount(self) -> bool:
@@ -4201,7 +4219,7 @@ class LogicalScheduler:
                         removed.add(em.moduleId)
                     elif em.opType == 'lr' and src.mtIteration == 1:
                         removed.add(em.moduleId)
-                    elif em.opType == 'gr_inc' and self.config.pgr == 2:
+                    elif em.opType == 'gr_inc' and self.config.pgr >= 2:
                         # PGR=2: NGLL already swapped LW via its kept gr_inc,
                         # so NLL must drop gr_inc to avoid swapping it back.
                         # PGR=1: keep gr_inc — it advances SRD + swaps LW for
@@ -4836,8 +4854,11 @@ class LogicalScheduler:
         """
         return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
-    def _make_preloop_mt1_grs(self) -> List[GRPlacement]:
+    def _make_preloop_mt1_grs(self, mt: int = 1) -> List[GRPlacement]:
         """Create MT1 GRs for the PGR=2 preloop, ordered to match the mainloop.
+
+        `mt` is the MT they load: the preloop's last, partial MT, which is MT2
+        under PGR=3.
 
         Covers partitions 0..offsetPartition-1 in legacy mode.  Uniform PGR
         epoch mode covers every partition for A/B and, being dual-period,
@@ -4887,7 +4908,7 @@ class LogicalScheduler:
                         seen.add(key)
                         result.append(GRPlacement(
                             tensor=tensor,
-                            mtIteration=1,
+                            mtIteration=mt,
                             tiles=tr,
                             subIterK_slot=k,
                             partition=pi,
@@ -5470,6 +5491,8 @@ class LogicalScheduler:
                         ])
             else:
                 mt1_grs = self._make_preloop_mt1_grs()
+                assert cfg.pgr < 3 or not (do_reorder or self.config.uniformPgrEpoch), \
+                    "pgr 3 preloop supports neither GR reorder nor uniform epochs"
                 if do_reorder:
                     # Emit the clean, unclustered GR-reorder op list. On the
                     # single-DU MXF4 path, the post-populate pass
@@ -5527,6 +5550,26 @@ class LogicalScheduler:
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
                             SkipOp(compare='LE', value=2, target='NGLL'),
+                        ])
+                    elif cfg.pgr == 3:
+                        # MT1 in full, then MT2's leading partitions, each behind
+                        # the skip for a K too short to reach it.  The mainloop
+                        # then loads MT2's other partitions and MT3's first.
+                        emitted = self._to_emitted([
+                            *self._make_gr_all_tensors(0, all_tiles),
+                            *self._make_depops_all_tensors(GRIncOp, holdOnLastIter=True,
+                                                           skipScale=skipScaleInc),
+                            initC_op,
+                            WaitGROp(wait_gr_counts=WaitGRCounts()),
+                            SyncOp(),
+                            *self._make_lr_all_tensors(lr_tiles),
+                            SkipOp(compare='LE', value=1, target='NLL'),
+                            *self._make_gr_all_tensors(1, all_tiles),
+                            *self._make_depops_all_tensors(GRIncOp, skipScale=skipScaleInc),
+                            SkipOp(compare='LE', value=2, target='NGLL2'),
+                            *self._make_preloop_mt1_grs(mt=2),
+                            *gl2_preloop_ops,
+                            SkipOp(compare='LE', value=3, target='NGLL'),
                         ])
                     else:
                         # Reorder off: MT1 after the NLL skip, full vmcnt(0) drain at the
@@ -8315,6 +8358,9 @@ class LogicalScheduler:
             module.addComment0(f"NGLL_C{last}")
             module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
                                       self._ngll_per_unroll[(last + 1) % uf]))
+        if pgr >= 3:
+            assert not spanNgll, "pgr 3 does not support the merged NGLL tail"
+            module.add(self._emitNgll2(writer, kernel, last))
         if nll_ft == 0:
             module.add(Label("SkipToNLL", ""))
             if a2aGemm and not hasNGLL:
@@ -8347,6 +8393,8 @@ class LogicalScheduler:
                 module.addComment0(f"NGLL_C{ui}")
                 module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{ui}",
                                           self._ngll_per_unroll[(ui + 1) % uf]))
+            if pgr >= 3:
+                module.add(self._emitNgll2(writer, kernel, ui))
             if nll_idx == 0:
                 module.add(Label("SkipToNLL", ""))
             module.addComment0(f"NLL_C{ui}")
@@ -8555,6 +8603,23 @@ class LogicalScheduler:
             wait.vlcnt = mt1
             wait.comment = f"Wait GR: MT0 landed, {mt1} MT1 loads in flight"
             self._preloopDefersMt0 = False
+
+    def _emitNgll2(self, writer, kernel, ui):
+        """The PGR=3 NGLL second from last, after mainloop copy ui.
+
+        It reads the unroll copy two past ui; the copy that reads unroll
+        copy 0 is where the preloop's skip for K = 2 DepthU lands.
+        """
+        from rocisa.code import Module, Label
+        uf = self.unroll_factor
+        idx = (ui + 2) % uf
+        module = Module(f"NGLL2_C{ui}")
+        if idx == 0:
+            module.add(Label("SkipToNGLL2", ""))
+        module.addComment0(f"NGLL2_C{ui}")
+        module.add(self._emitLoop(writer, kernel, f"NGLL2_C{ui}",
+                                  self._ngll2_per_unroll[idx]))
+        return module
 
     def emitTailLoop(self, writer, kernel):
         """Emit the tail loop body only (no counter setup, no skip branch).
@@ -8890,6 +8955,7 @@ class LogicalScheduler:
         # copies from build()).
         self.build_preloop()
         self.build_ngll()
+        ngll2 = self.build_ngll(dropFromMt=2) if self.config.pgr >= 3 else None
         self.build_nll()
         self.build_tailloop_pgr0()
 
@@ -8897,6 +8963,7 @@ class LogicalScheduler:
 
         self._emitted_per_unroll = []
         self._ngll_per_unroll = []
+        self._ngll2_per_unroll = []
         self._nll_per_unroll = []
         for ui in range(self.unroll_factor):
             em_copy = copy.deepcopy(self._emitted)
@@ -8906,6 +8973,11 @@ class LogicalScheduler:
             ngll_copy = copy.deepcopy(self._ngll_emitted)
             emitter.populate(ngll_copy, unroll_iter=ui)
             self._ngll_per_unroll.append(ngll_copy)
+
+            if ngll2 is not None:
+                ngll2_copy = copy.deepcopy(ngll2)
+                emitter.populate(ngll2_copy, unroll_iter=ui)
+                self._ngll2_per_unroll.append(ngll2_copy)
 
             nll_copy = copy.deepcopy(self._nll_emitted)
             emitter.populate(nll_copy, unroll_iter=ui)
