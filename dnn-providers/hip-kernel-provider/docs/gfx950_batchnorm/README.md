@@ -104,11 +104,10 @@ same result. The engines keep no state across executions.
   plan. Ties break by catalog order. The model is data in rocKE
   (`rocke/library/dispatch/batchnorm_default_order/`).
   `tools/make_bn_default_order.py` flattens it into `packs/BatchnormAotOrderModel.hpp`.
-- Trained ranker: only `hipkernel:Gfx950BatchnormFwdTrainAot` binds one. It is
-  an L2 kernel ranker on the `tflops` metric in the engine's
-  `heuristics/` DVC folder; the static order ranks first and the ranker re-ranks.
-  The inference and backward engines keep the static order: their trained rankers
-  did not beat it on held-out graphs.
+- No engine binds a trained L2 ranker. The forward-training order model was refitted on
+  the measured times of every catalog instance of 3396 swept graphs (300 trees, depth 8) and
+  replaces the earlier bound `tflops` ranker; the inference and backward engines keep their
+  static order, which a retrained model did not beat on held-out graphs.
 - Autotuning (`BenchmarkPlan`) times every serving instance and replaces both.
 
 ## Catalog and regeneration
@@ -134,7 +133,7 @@ docstring gives the command line.
   golden vectors (`Gfx950Batchnorm*TestVectors.hpp`, by digest).
   `TestGfx950BatchnormAotGeometry` covers the header-only plan port.
   `TestGfx950BatchnormAotCensus` and `TestGfx950BatchnormAotModelBinding` check
-  the loaded descriptor sets and the bound ranker. `test_batchnorm_aot_packaging.py`
+  the loaded descriptor sets and that no trained ranker is bound. `test_batchnorm_aot_packaging.py`
   and the IngestorGenerator tests cover the adapter and the tools.
 - GPU: `IntegrationGpuGfx950Batchnorm{Infer,FwdTrain,Bwd}` run each engine's
   default pick and a plan pinned to every kernel family (and geometry rank)

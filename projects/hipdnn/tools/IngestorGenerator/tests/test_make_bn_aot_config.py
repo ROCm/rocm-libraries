@@ -257,10 +257,10 @@ def test_the_committed_bundle_names_its_own_native_symbols(op):
     assert [f["name"] for f in kmd["fields"]] == [f["name"] for f in tool.kmd_fields()]
 
 
-#: DVC folders each engine's bundle ships: the KDPs, and the trained ranker where one is bound.
+#: DVC folders each engine's bundle ships: the KDPs (no engine binds a trained ranker).
 DVC_FOLDERS = {
     "infer": ("artifacts",),
-    "fwd_train": ("artifacts", "heuristics"),
+    "fwd_train": ("artifacts",),
     "bwd": ("artifacts",),
 }
 
