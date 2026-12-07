@@ -656,26 +656,27 @@ or keep the default `shared` seed policy.
 Use gemm_universal's gfx1250 default config
 (`gemm_universal/configs/default_config_gfx1250.json`) with `--pipelines`
 restricting it to the bridged TDM/async pipelines: `comp_async` (`rcr` only, fully
-padded, persistent or not), `comp_tdm`, `comp_tdm_v2` and `comp_tdm_pc` (`tdm`
-epilogue, unpadded), tile_k 64 to 256, warp tile 16x16; the bridge drops what
-it does not support. In the default config these pipelines are 2.7-3.2% of the
-`rcr` space, so a search there rarely tries them. Kernels per layout, each
-paired with every problem of `example_problems.json` (5 aligned problems):
+padded), `comp_tdm` and `comp_tdm_v2` (`tdm` or `tdmstaged` epilogue, unpadded)
+and `comp_tdm_pc` (`tdm`, `tdmstaged` or `cshuffle` epilogue, unpadded), each
+persistent or not, tile_k 64 to 256, warp tile 16x16; the bridge drops what it
+does not support. In the default config these pipelines are 8-9% of the `rcr`
+space, so a search there rarely tries them. Kernels per layout, each paired
+with every problem of `example_problems.json` (5 aligned problems):
 
 | Pipeline selection | dtype | `rcr` | `rrr` | `crr` | `ccr` |
 |---|---|---|---|---|---|
-| TDM/async (all four above) | fp16, bf16 | 1207 | 595 | 583 | 595 |
-| | fp8, bf8 | 1618 | 1234 | 1234 | 1234 |
-| TDM/async without `comp_tdm_pc` | fp16, bf16 | 1071 | 459 | 459 | 459 |
-| | fp8, bf8 | 1248 | 864 | 864 | 864 |
+| TDM/async (all four above) | fp16, bf16 | 3222 | 2610 | 2538 | 2610 |
+| | fp8, bf8 | 5920 | 5536 | 5536 | 5536 |
+| TDM/async without `comp_tdm_pc` | fp16, bf16 | 2448 | 1836 | 1836 | 1836 |
+| | fp8, bf8 | 3840 | 3456 | 3456 | 3456 |
 
-By pipeline, fp16 `rcr`: `comp_async` 612, `comp_tdm` 306, `comp_tdm_v2` 153,
-`comp_tdm_pc` 136; fp8 `rcr`: 384, 576, 288, 370. The candidates of a problem
-depend on its shape: fp16 `rcr` 245760x352x3595 (odd K) pairs with 595 kernels,
-no `comp_async`, and a misaligned problem pairs with fixed-vector-width
-variants of its own, so a mixed problem set has more distinct kernels than
-any one problem (fp16 `rcr` over 4 mixed problems: 1819 against 1207 per
-problem). Check your problems with `--list-pairs`.
+By pipeline, fp16 `rcr`: `comp_async` 612, `comp_tdm` 1224, `comp_tdm_v2` 612,
+`comp_tdm_pc` 774; fp8 `rcr`: 384, 2304, 1152, 2080. Half of every pipeline's
+kernels are persistent. The candidates of a problem depend on its shape: fp16
+`rcr` 245760x352x3595 (odd K) pairs with 2380 kernels, no `comp_async` and no
+`comp_tdm_pc` with `cshuffle`, and a misaligned problem pairs with
+fixed-vector-width variants of its own, so a mixed problem set has more
+distinct kernels than any one problem. Check your problems with `--list-pairs`.
 
 ```bash
 RUN="gemm_universal/configs/default_config_gfx1250.json \

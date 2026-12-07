@@ -199,7 +199,10 @@ class TestValidationRules(unittest.TestCase):
             ok("comp_tdm", "cshuffle", "intrawave", False, "gemm_universal")
         )
         self.assertFalse(ok("comp_tdm", "tdm", "interwave", False, "gemm_universal"))
-        self.assertFalse(ok("comp_tdm", "tdm", "intrawave", True, "gemm_universal"))
+        # Persistent: gemm_universal only.
+        self.assertTrue(ok("comp_tdm", "tdm", "intrawave", True, "gemm_universal"))
+        self.assertTrue(ok("comp_tdm", "tdm", "intrawave", "true", "gemm_universal"))
+        self.assertFalse(ok("comp_tdm_v2", "tdm", "intrawave", True, "batched_gemm"))
         self.assertFalse(ok("compv3", "tdm", "intrawave", False, "gemm_universal"))
         self.assertFalse(ok("comp_async", "tdm", "intrawave", False, "gemm_universal"))
 
@@ -216,7 +219,7 @@ class TestValidationRules(unittest.TestCase):
         self.assertFalse(
             ok("comp_tdm_pc", "default", "intrawave", False, "gemm_universal")
         )
-        self.assertFalse(
+        self.assertTrue(
             ok("comp_tdm_pc", "cshuffle", "intrawave", True, "gemm_universal")
         )
         # Padding is still rejected for the cshuffle twin (TDM clips, kPad is a no-op).
@@ -769,7 +772,7 @@ class TestCompTdmRa(_BuilderCase):
                 ok(pipeline, "tdm", "intrawave", False, "gemm_universal"), pipeline
             )
             self.assertFalse(ok(pipeline, "tdm", "interwave", False, "gemm_universal"))
-            self.assertFalse(ok(pipeline, "tdm", "intrawave", True, "gemm_universal"))
+            self.assertTrue(ok(pipeline, "tdm", "intrawave", True, "gemm_universal"))
             for epilogue in ("cshuffle", "default"):
                 self.assertFalse(
                     ok(pipeline, epilogue, "intrawave", False, "gemm_universal"),
@@ -1039,10 +1042,11 @@ class TestCompTdmRa(_BuilderCase):
             b.USE_OP_WARP_TILE_ROWS = True  # as GemmUniversalKernelBuilder
             names = sorted(k["name"] for k in b._get_sampled_kernel_list())
             want = sorted(
-                f"gemm_universal_{dtype}_rcr_{p}_tdm_intrawave_False_False_False_False"
-                f"_{t}_2x2x1_{warp_tile}"
+                f"gemm_universal_{dtype}_rcr_{p}_tdm_intrawave_False_False_False_"
+                f"{persistent}_{t}_2x2x1_{warp_tile}"
                 for p in pipelines
                 for t in tiles
+                for persistent in ("False", "True")
             )
             self.assertEqual(names, want, dtype)
 
@@ -1209,7 +1213,8 @@ class TestBuilderGolden(_BuilderCase):
         combos = {(c[0], c[1], c[6]) for c in b._generate_trait_combinations()}
         self.assertIn(("comp_tdm", "tdm", False), combos)
         self.assertIn(("comp_tdm_v2", "tdm", False), combos)
-        self.assertNotIn(("comp_tdm", "tdm", True), combos)
+        self.assertIn(("comp_tdm", "tdm", True), combos)
+        self.assertIn(("comp_tdm_v2", "tdm", True), combos)
         self.assertNotIn(("comp_tdm", "cshuffle", False), combos)
         self.assertNotIn(("compv3", "tdm", False), combos)
         self.assertIn(("comp_async", "cshuffle", True), combos)
@@ -1376,8 +1381,12 @@ class TestCompTdmV3(unittest.TestCase):
         self.assertFalse(
             ok("comp_tdm_v3", "cshuffle", "interwave", False, "gemm_universal")
         )
-        self.assertFalse(
+        # Persistent: gemm_universal only.
+        self.assertTrue(
             ok("comp_tdm_v3", "cshuffle", "intrawave", True, "gemm_universal")
+        )
+        self.assertFalse(
+            ok("comp_tdm_v3", "cshuffle", "intrawave", True, "batched_gemm")
         )
         self.assertFalse(
             ok(
@@ -1422,7 +1431,8 @@ class TestCompTdmV3(unittest.TestCase):
         for p in ("comp_tdm", "comp_tdm_v2", "comp_tdm_pc"):
             self.assertTrue(ok(p, "tdmstaged", "intrawave", False, "gemm_universal"))
             self.assertFalse(ok(p, "tdmstaged", "interwave", False, "gemm_universal"))
-            self.assertFalse(ok(p, "tdmstaged", "intrawave", True, "gemm_universal"))
+            self.assertTrue(ok(p, "tdmstaged", "intrawave", True, "gemm_universal"))
+            self.assertFalse(ok(p, "tdmstaged", "intrawave", True, "batched_gemm"))
             self.assertFalse(
                 ok(p, "tdmstaged", "intrawave", False, "gemm_universal", pad_m=True)
             )
@@ -1453,10 +1463,12 @@ class TestCompTdmV3(unittest.TestCase):
             for c in b._generate_trait_combinations()
             if b._validate_tile_config(*[t[k] for k in _V3_TILE], c[0])
         ]
-        self.assertEqual(len(kernels), 1)
-        combo, tile = kernels[0]
-        self.assertEqual(tuple(combo[:3]), ("comp_tdm_v3", "cshuffle", "intrawave"))
-        self.assertEqual(tile, _V3_TILE)
+        # One instance, persistent on and off.
+        self.assertEqual(len(kernels), 2)
+        for combo, tile in kernels:
+            self.assertEqual(tuple(combo[:3]), ("comp_tdm_v3", "cshuffle", "intrawave"))
+            self.assertEqual(tile, _V3_TILE)
+        self.assertEqual(sorted(combo[6] for combo, _ in kernels), [False, True])
 
     def test_bf16_config_lists_the_16bit_v3_instances(self):
         path = os.path.join(_HERE, "gemm_universal", "configs", "gfx1250_bf16_comp_tdm_v3.json")
@@ -1466,15 +1478,17 @@ class TestCompTdmV3(unittest.TestCase):
             b = GemmKernelBuilder("gemm_universal", tmp, "gfx1250", "bf16", layout, path)
             b.USE_OP_WARP_TILE_ROWS = True  # as GemmUniversalKernelBuilder
             kernels = [
-                (c[:3], t["tile_k"])
+                (c[:3], c[6], t["tile_k"])
                 for t in b._get_tile_configs()
                 for c in b._generate_trait_combinations()
                 if b._validate_tile_config(*[t[k] for k in _V3_TILE], c[0])
             ]
+            # Two K tiles, persistent on and off.
             self.assertEqual(
                 sorted(kernels),
-                [(("comp_tdm_v3", "cshuffle", "intrawave"), 64),
-                 (("comp_tdm_v3", "cshuffle", "intrawave"), 128)],
+                [(("comp_tdm_v3", "cshuffle", "intrawave"), persistent, tile_k)
+                 for persistent in (False, True)
+                 for tile_k in (64, 128)],
                 layout,
             )
 
