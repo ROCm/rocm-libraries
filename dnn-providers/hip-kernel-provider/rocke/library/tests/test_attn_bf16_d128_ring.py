@@ -187,6 +187,7 @@ def gfx942_device():
     current_device_arch_in(("gfx942",), "the gfx942 D128 numeric guardrail")
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype,tol", [("bf16", 5e-2), ("fp16", 5e-2)])
 @pytest.mark.parametrize("hq,hk", [(32, 8), (16, 16)])
 @pytest.mark.parametrize("sq", [512, 1024, 4096])

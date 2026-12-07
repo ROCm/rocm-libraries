@@ -110,6 +110,7 @@ def test_numeric_cohort_routes_to_fold(gfx942, bs):
 
 # Its K and V caches take 2 to 4 GiB of the device, so it runs with no other
 # test process on the device (rocke.tests.ctest_workers).
+@pytest.mark.gpu
 @pytest.mark.rocke_run_alone
 @pytest.mark.parametrize("bs", [16, 32])
 # The S=8192 cases run a long FP64 host reference: rough gfx942 CI seconds, so
