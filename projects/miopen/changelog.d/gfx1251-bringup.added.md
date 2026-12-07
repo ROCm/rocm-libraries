@@ -1,2 +1,3 @@
-* [Reduce][Conv] Enabled legacy CK tensor reduction and the grouped CK convolution plugin on
-  gfx1251. The bundled hipconv solver remains unsupported on gfx1251.
+* [GPU Support] Added initial MIOpen support for `gfx1251`, including legacy Composable Kernel
+  tensor reduction and the grouped-convolution plugin. The bundled hipconv solver remains
+  unsupported on `gfx1251`.
