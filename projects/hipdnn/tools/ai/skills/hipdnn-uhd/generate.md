@@ -238,8 +238,8 @@ was scored (`eval_benchmarks`, `holdout` or `recall`).
 | Symptom | Fix |
 |---|---|
 | engine not listed by `hipdnn_list_engines` | relative `--plugin-dir`, the descriptors were not staged, or the engine is not built for this arch ([triage.md](triage.md)) |
-| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), or the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)) |
-| corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/`: use a build of this checkout ([data.md](data.md)) |
+| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)), or it serves an op type no `corpus_gen/operations/` file declares (declare it first: `projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
+| corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/` (use a build of this checkout, [data.md](data.md)), or, when the checkout has no file for that operation either, nothing declares it yet (`projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
 | a tool fails to start, `lib...so: cannot open shared object file` | the build was configured at another path: use a build configured at this checkout's path ([data.md](data.md)) |
 | corpus_gen refuses a pack-coverage engine | pass `--kdp-root` |
 | `--output-dir must not exist` | each run writes a new directory |
