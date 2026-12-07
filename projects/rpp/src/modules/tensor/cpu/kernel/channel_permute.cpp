@@ -44,6 +44,22 @@ struct ChannelPermuteOp {
 
 }  // namespace
 
+namespace rpp {
+
+// A permutation is exact on raw bytes, so U8 and I8 skip the f32 widening.
+template <>
+struct HostBytePixelOp<ChannelPermuteOp> {
+    static constexpr bool enabled = true;
+    static void apply(const ChannelPermuteOp& op, __m256i& r, __m256i& g, __m256i& b) {
+        const __m256i c[3] = {r, g, b};
+        r = c[op.p[0]];
+        g = c[op.p[1]];
+        b = c[op.p[2]];
+    }
+};
+
+}  // namespace rpp
+
 template <typename T>
 RppStatus channel_permute_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                       RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
