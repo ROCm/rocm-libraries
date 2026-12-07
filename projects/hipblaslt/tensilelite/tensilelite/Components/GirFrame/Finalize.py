@@ -66,8 +66,15 @@ class LegacyFrame:
     blocks: list
     #: action id -> (its ActionRecord, its block).
     actions: dict
+    #: The name StinkyTofu gives each block (`blockNames`), by block index.
+    names: list = field(default_factory=list)
+    #: (module name, class name) of each LDS instruction of the span without GIR action data. K1
+    #: refuses any, so only a kernel emitted with K1 off has one.
+    untagged: list = field(default_factory=list)
     #: (operand, stream) -> Generation.
     generations: dict = field(default_factory=dict)
+    #: block index -> {(operand, stream): the swaps the recorder marked in the block}.
+    swaps: dict = field(default_factory=dict)
     #: (destination anchor, source anchor, generation id, phase advance); all relative.
     incomings: list = field(default_factory=list)
     #: (source anchor, destination anchor, crosses a back edge): every anchor transition.
@@ -105,10 +112,12 @@ def _holdsPrefetchLoad(item):
     return any(isinstance(inner, kinds) for inner, _ in _walk(item))
 
 
-def analysedSpan(body):
-    """The items of `body` StinkyTofu analyses, in program order (ToStinkyTofuUtils.cpp): from the
-    first top-level item holding a buffer, global, flat or tensor load through the last top-level
-    `loopBody`, extended to the end of the last `noLoadLoopBody`."""
+def spanWithModules(body):
+    """`[(item, names of the modules enclosing it)]` for the items of `body` StinkyTofu analyses,
+    in program order: from the first top-level item holding a buffer, global, flat or tensor load
+    through the last top-level `loopBody` (the converter's `loopWithPrefetch` group), extended to
+    the end of the last `noLoadLoopBody`. Gfx1250Backend's region adaptor runs the GIR frame passes
+    on that one range."""
     from rocisa.code import Module
     top = body.items()
     start = next((index for index, item in enumerate(top) if _holdsPrefetchLoad(item)), None)
@@ -116,12 +125,18 @@ def analysedSpan(body):
                     if isinstance(item, Module) and item.name == "loopBody"), default=None)
     if start is None or loopBody is None or start > loopBody:
         return []
-    flat = [(index, item, names) for index, topItem in enumerate(top) for item, names in _walk(topItem)]
+    flat = [(index, item, names) for index, topItem in enumerate(top)
+            for item, names in _walk(topItem, (body.name,))]
     first = next(position for position, (index, _, _) in enumerate(flat) if index == start)
     last = max(position for position, (index, _, _) in enumerate(flat) if index == loopBody)
     last = max([last] + [position for position, (_, _, names) in enumerate(flat)
                          if "noLoadLoopBody" in names])
-    return [item for _, item, _ in flat[first:last + 1]]
+    return [(item, names) for _, item, names in flat[first:last + 1]]
+
+
+def analysedSpan(body):
+    """The items of `body` StinkyTofu analyses, in program order (`spanWithModules`)."""
+    return [item for item, _ in spanWithModules(body)]
 
 
 def branchTarget(inst):
@@ -179,6 +194,32 @@ def splitBlocks(span):
         if fallsThrough(block.instructions[-1] if block.instructions else None):
             block.successors.append(after)
     return blocks
+
+
+def blockNames(blocks):
+    """The name StinkyTofu's CFGBuilderPass gives each block: its label, else the previous name
+    with `_<n>` appended and made unique, the entry being `entry`."""
+    used = {block.label for block in blocks if block.label}
+    names, base, count = [], "entry", 0
+    for position, block in enumerate(blocks):
+        if block.label:
+            base, count = block.label, 0
+            names.append(block.label)
+            continue
+        if position == 0:
+            names.append(base)
+            continue
+        count += 1
+        candidate = "%s_%d" % (base, count)
+        if candidate in used:
+            suffix = 1
+            while "%s_%d" % (candidate, suffix) in used:
+                suffix += 1
+            candidate = "%s_%d" % (candidate, suffix)
+        used.add(candidate)
+        base = candidate
+        names.append(candidate)
+    return names
 
 
 def backEdges(blocks):
@@ -392,20 +433,26 @@ def _text(inst):
     return str(inst).split("//")[0].strip()
 
 
-def checkCoverage(span, kernelName=""):
-    """K1: every LDS instruction of the span carries GIR action data, so an access no entry point
-    described cannot slip past StinkyTofu. A ds_bpermute touches no LDS memory and is not
-    counted."""
+def ldsInstructions(spanModules):
+    """`[(module name, instruction)]` of the LDS instructions of a `spanWithModules` list: ds reads
+    and writes, tensor_load_to_lds and tensor_store_from_lds. A ds_bpermute touches no LDS memory
+    and is not one."""
     from rocisa.instruction import (DSBPermuteB32, DSLoadInstruction, DSStoreInstruction,
                                     TensorLoadToLds, TensorStoreFromLds)
     kinds = (DSLoadInstruction, DSStoreInstruction, TensorLoadToLds, TensorStoreFromLds)
-    lds = [item for item in span if isinstance(item, kinds) and not isinstance(item, DSBPermuteB32)]
-    missing = [item for item in lds if item.getGirActionData() is None]
+    return [(names[-1] if names else "-", item) for item, names in spanModules
+            if isinstance(item, kinds) and not isinstance(item, DSBPermuteB32)]
+
+
+def checkCoverage(lds, kernelName=""):
+    """K1: every LDS instruction of the span (`ldsInstructions`) carries GIR action data, so an
+    access no entry point described cannot slip past StinkyTofu."""
+    missing = [inst for _, inst in lds if inst.getGirActionData() is None]
     if missing:
         raise GirFrameCheckError("%s: %d of the %d LDS instructions in the region StinkyTofu "
                                  "analyses carry no GIR action data, such as %s"
                                  % (kernelName, len(missing), len(lds),
-                                    [_text(item) for item in missing[:3]]))
+                                    [_text(inst) for inst in missing[:3]]))
 
 
 def addressStreams(inst, kernel):
@@ -459,7 +506,9 @@ def nameActions(writer, body):
     """Name the actions the recorder stamped in `body`, their anchors and their frames; returns
     the frame and its contract."""
     from rocisa.instruction import Instruction
-    span = analysedSpan(body)
+    kernelName = writer.states.kernelName
+    spanModules = spanWithModules(body)
+    span = [item for item, _ in spanModules]
     inSpan = {id(item) for item in span}
     strays = [_text(item) for item in body.flatitems()
               if isinstance(item, Instruction) and id(item) not in inSpan
@@ -467,12 +516,17 @@ def nameActions(writer, body):
     if strays:
         raise GirFrameCheckError("%s: %d instruction(s) carry GIR action data outside the region "
                                  "StinkyTofu analyses, such as %s"
-                                 % (writer.states.kernelName, len(strays), strays[:3]))
+                                 % (kernelName, len(strays), strays[:3]))
     records = writer.states.girActions
-    checkCoverage(span, writer.states.kernelName)
-    checkAddressWrites(span, records, writer.states.kernel, writer.states.kernelName)
+    lds = ldsInstructions(spanModules)
+    checkCoverage(lds, kernelName)
+    checkAddressWrites(span, records, writer.states.kernel, kernelName)
+
     blocks = splitBlocks(span)
-    actions = {}
+    frame = LegacyFrame(kernelName, blocks, {}, names=blockNames(blocks),
+                        untagged=[(module, type(inst).__name__) for module, inst in lds
+                                  if inst.getGirActionData() is None])
+    actions = frame.actions
     stamped = {}
     for block in blocks:
         pairs = [(inst, inst.getGirActionData()) for inst in block.instructions]
@@ -485,19 +539,18 @@ def nameActions(writer, body):
                 actions[named[provisional]] = (records[provisional], block)
             block.actions.append((named[provisional], provisional))
     if not actions:
-        return LegacyFrame(writer.states.kernelName, blocks, actions)
+        return frame
 
     reached = reachable(blocks)
     unreached = [block for block in blocks if block.anchor is not None and block.index not in reached]
     if unreached:
         raise GirFrameCheckError("%s: control never reaches the actions at %s from the start of "
                                  "the region StinkyTofu analyses"
-                                 % (writer.states.kernelName,
-                                    [block.label or block.index for block in unreached[:3]]))
+                                 % (kernelName, [block.label or block.index for block in unreached[:3]]))
     ring = writer.states.numLDSBlk
     back = backEdges(blocks)
     generations = _generationsOf(actions, stamped, ring)
-    swaps = _swapsByBlock(actions)
+    swaps = frame.swaps = _swapsByBlock(actions)
     frames = textFrames(blocks, referencePredecessors(blocks, back), swaps, generations, ring)
     accessed = {}
     for block in blocks:
@@ -509,24 +562,23 @@ def nameActions(writer, body):
                 accessed.setdefault(access["gen"], set()).add(block.index)
             inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), accesses)
 
-    edges = sorted(anchorTransitions(blocks, back))
+    frame.edges = sorted(anchorTransitions(blocks, back))
     if not generations:
-        return LegacyFrame(writer.states.kernelName, blocks, actions, generations, [], edges)
+        return frame
     loopOf = innermostLoops(blocks, loops(blocks, back))
-    loop = rotatingLoop(blocks, loopOf, swaps, writer.states.kernelName)
-    generations = {key: generation._replace(entry=frames[loop[0]][generation.id])
-                   for key, generation in generations.items()}
+    loop = rotatingLoop(blocks, loopOf, swaps, kernelName)
+    frame.generations = {key: generation._replace(entry=frames[loop[0]][generation.id])
+                         for key, generation in generations.items()}
     # A transition that moves no phase needs no incoming, except into the rotating loop: there it
     # overrides the restart at the header, and it is what maps the generation to that loop.
     blockOf = {block.anchor: block for block in blocks if block.anchor is not None}
     incomings = set()
-    for source, destination, _ in edges:
+    for source, destination, _ in frame.edges:
         into = loopOf.get(blockOf[destination].index)
-        for key, generation in generations.items():
+        for key, generation in frame.generations.items():
             value = swaps.get(blockOf[source].index, {}).get(key, 0) % ring
             if value or into == loop:
                 incomings.add((destination, source, generation.id, value))
-    incomings = sorted(incomings)
-    checkLoopMapping(generations, incomings, accessed, blockOf, loopOf, loop,
-                     writer.states.kernelName)
-    return LegacyFrame(writer.states.kernelName, blocks, actions, generations, incomings, edges)
+    frame.incomings = sorted(incomings)
+    checkLoopMapping(frame.generations, frame.incomings, accessed, blockOf, loopOf, loop, kernelName)
+    return frame

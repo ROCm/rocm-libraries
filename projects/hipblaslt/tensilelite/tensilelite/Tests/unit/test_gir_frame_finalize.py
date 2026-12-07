@@ -177,7 +177,7 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
 def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():
     rec, body, _ = _rotatingKernel()
     frame = Finalize.nameActions(_writer(rec.records), body)
-    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, body, "k", 2))
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, "k", 2))
     assert front.header == {"side": "frontend", "mode": "legacy"}
     assert [(b["label"], b["anchor"], b["succ"]) for b in front.of("block")] == [
         ("entry", "0", "label_LoopBeginL"),
