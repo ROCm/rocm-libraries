@@ -223,7 +223,11 @@ On the MI250 the CK and assembly xdlops kernels leave an error of 1.0 to 1.8
 times the smallest normal half on some outputs near zero, which the band's
 `minNormal` term covers once: 2 of the 1,332 conforming backward-data half
 outputs and 8 of the 2,401 conforming forward half outputs fail at 0 by it, each
-needing at most 0.005 `eps * sigma`.
+needing at most 0.005 `eps * sigma`. The SDK keeps 0 for them: this is the
+hardware flushing half values below the smallest normal, not the arithmetic the
+SDK default describes. An engine whose hardware does that grades with its own
+allowance in its TOML, as MIOpen does on the MI250 (its forward half `lambda`
+and its gfx90a backward tables pass all of these outputs).
 
 For float the same arithmetic leaves a need only at the shortest reductions of
 backward data: 0.70 `eps * sigma` at a headroom of 1.5 (`GemmBwd1x1_stride1`,
