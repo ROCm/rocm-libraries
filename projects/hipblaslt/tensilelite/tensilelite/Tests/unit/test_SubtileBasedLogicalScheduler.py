@@ -5060,6 +5060,25 @@ class TestHalfDisjointLds:
         assert self._counts(waits[1][1]) == [(8, 8, 0, 0), (5, 8, 0, 0)]
         assert all(not op.has_sync and op.adjustVmcnt for _, op in waits)
 
+    @pytest.mark.parametrize("m, n, drains", [(8, 4, [False, False]), (4, 2, [True, False])])
+    def test_opener_keeps_its_drain_only_ahead_of_an_mfma_that_reads_the_slot(self, m, n, drains):
+        """A half opener is a VMEM wait, a local-read drain and a barrier. The
+        slot's MFMA waits for the local reads itself and runs ahead of the
+        opener, so the drain goes (remove_unnecessary_wait_lr_sync), unless
+        that MFMA reads what the slot issues behind the opener: the 4x2's
+        first half."""
+        s = LogicalScheduler(self._epoch_cfg(m, n))
+        parts = s.build(stop_after=Pass.REMOVE_WAIT_LR_SYNC)
+        openers = [p.preOps for slots in parts for slot in slots
+                   for p in list(slot.lrs) + list(slot.grs)
+                   if any(isinstance(op, WaitGROp) and op.halfOpener is not None
+                          for op in p.preOps)]
+        assert len(openers) == 2
+        for preOps, drain in zip(openers, drains):
+            behind = preOps[1]
+            assert isinstance(behind, WaitLROp if drain else SyncOp)
+            assert not drain or behind.has_sync
+
     def test_second_half_wait_keeps_the_scale_loads_without_entry_reads(self):
         """With one dimension whole no scale read leaves C0, so the wait
         ahead of the second half leaves the scale loads in flight."""

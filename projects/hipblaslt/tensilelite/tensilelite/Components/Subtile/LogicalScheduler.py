@@ -4074,6 +4074,29 @@ class LogicalScheduler:
                         SyncOp() if (isinstance(op, WaitLROp) and op.has_sync) else op
                         for op in gr.preOps]
 
+        # The same for a half opener that sits on a local read: its drain goes
+        # when the slot's MFMA waits for the local reads itself and reads
+        # nothing this slot issues. The half scheduler puts the opener behind
+        # that MFMA, so the MFMA's wait has already retired every read ahead
+        # of the barrier. An MFMA that reads one of the slot's own reads
+        # waits behind the opener instead, and the drain stays.
+        for slots in self._partitions:
+            for slot in slots:
+                host = slot.lrs[0] if slot.lrs else None
+                if host is None or not any(
+                        isinstance(op, WaitGROp) and op.halfOpener is not None
+                        for op in host.preOps):
+                    continue
+                mfma = slot.mfma
+                if mfma is None or not any(
+                        isinstance(op, WaitLROp) for op in mfma.preOps):
+                    continue
+                if any(isinstance(d.ref, LRPlacement) for d in mfma.deps):
+                    continue
+                host.preOps = [
+                    SyncOp() if (isinstance(op, WaitLROp) and op.has_sync) else op
+                    for op in host.preOps]
+
 
     @pipeline_pass(Pass.REMOVE_WAIT_GR_SYNC)
     def remove_unnecessary_wait_gr_sync(self):
