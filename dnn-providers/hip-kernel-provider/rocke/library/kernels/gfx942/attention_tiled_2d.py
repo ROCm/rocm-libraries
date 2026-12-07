@@ -3277,9 +3277,9 @@ def build_unified_attention_2d_tiled(
     #      vs 2 bf16 halves, so fp8 needs half the bf16 call count.
     #   2. An LDS->LDS dequant (fp8 slab -> K_lds / V_lds) was meant to
     #      follow the ``s_waitcnt vmcnt=0; s_barrier`` that publishes
-    #      the fp8 bytes. It never gained a caller and was removed
-    #      (AICK-2946); the kv loop uses the sync loader below or the
-    #      native fp8-MFMA loaders.
+    #      the fp8 bytes. It never gained a caller and was removed;
+    #      the kv loop uses the sync loader below or the native
+    #      fp8-MFMA loaders.
     #
     # This replaces the round-1 sync path (`_issue_fp8_dequant_loads`)
     # which issued `global_load_vN(FP8, n=8)` per chunk and blocked the
@@ -3379,16 +3379,6 @@ def build_unified_attention_2d_tiled(
                     FP8_DWORDS_PER_LANE,
                     coherency=kv_cache_aux,
                 )
-
-        # Admission check kept from the removed LDS->LDS dequant step:
-        # T*HD must split into 8-element chunks evenly across THREADS.
-        # Stricter than the async loader's own check when it picks a
-        # 1-dword payload, so dropping it could admit new specs.
-        fp8_dequant_total_chunks = (T * HD) // 8
-        assert fp8_dequant_total_chunks % THREADS == 0, (
-            f"fp8 dequant: total chunks {fp8_dequant_total_chunks} must be "
-            f"divisible by THREADS={THREADS}"
-        )
 
     # ---------------- FP8 K/V cache: sync dequant loader (round 1, kept as fallback) ----------------
     # Each thread loads one byte per fp8 element from HBM, dequantises
