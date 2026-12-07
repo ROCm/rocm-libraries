@@ -104,8 +104,7 @@ TEST_P(ColorCastTest, Correctness) {
         p.cfg.dtype, [&](auto tag) { run_color_cast<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// Restricted to the 3-channel layouts: the kernel rejects 1-channel input even though the header
-// documents c = 1/3.
+// 3-channel layouts only: the op rejects 1-channel input.
 INSTANTIATE_TEST_SUITE_P(Image_Color, ColorCastTest,
                          ::testing::ValuesIn(with_params<ColorCastParams>(
                              concat_configs({

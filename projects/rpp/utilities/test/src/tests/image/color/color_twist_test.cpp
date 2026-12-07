@@ -109,8 +109,7 @@ TEST_P(ColorTwistTest, Correctness) {
         p.cfg.dtype, [&](auto tag) { run_color_twist<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// Restricted to the 3-channel layouts: the header documents c = 1/3, but the kernel rejects
-// 1-channel input with RPP_ERROR_INVALID_CHANNELS on both backends.
+// 3-channel layouts only: the op rejects 1-channel input.
 INSTANTIATE_TEST_SUITE_P(Image_Color, ColorTwistTest,
                          ::testing::ValuesIn(with_params<ColorTwistParams>(
                              concat_configs({
