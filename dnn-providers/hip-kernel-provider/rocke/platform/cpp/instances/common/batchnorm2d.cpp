@@ -187,6 +187,26 @@ static bool bn_shape_ok(int n, int c, int h, int w, bool bounded, char* reason, 
     return true;
 }
 
+/* A static kernel unrolls its N-loop at build time, so its body grows linearly
+ * with n: refuse n > 128 (use dynamic=True). Mirrors batchnorm2d_static_n_reason
+ * and STATIC_N_MAX. */
+#define BN_STATIC_N_MAX 128
+static bool bn_static_n_ok(int n, char* reason, size_t reason_cap)
+{
+    if(n > BN_STATIC_N_MAX)
+    {
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "n %d > %d: the static kernel unrolls the N-loop at build time "
+                               "(code size grows linearly with n); use dynamic=True for a "
+                               "larger batch",
+                               n,
+                               BN_STATIC_N_MAX);
+        return false;
+    }
+    return true;
+}
+
 /* Training needs n*h*w > 1 values per channel: the unbiased RunningVar
  * update multiplies by n*h*w / (n*h*w - 1). Mirrors batchnorm2d_count_reason. */
 static bool bn_count_ok(int n, int h, int w, bool training, char* reason, size_t reason_cap)
@@ -372,7 +392,8 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         return false;
     }
     if(!spec->dynamic
-       && !bn_count_ok(spec->n, spec->h, spec->w, spec->training, reason, reason_cap))
+       && (!bn_static_n_ok(spec->n, reason, reason_cap)
+           || !bn_count_ok(spec->n, spec->h, spec->w, spec->training, reason, reason_cap)))
     {
         return false;
     }
@@ -2503,7 +2524,8 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
     {
         return false;
     }
-    if(!bn_count_ok(spec->n, spec->h, spec->w, true, reason, reason_cap))
+    if(!bn_static_n_ok(spec->n, reason, reason_cap)
+       || !bn_count_ok(spec->n, spec->h, spec->w, true, reason, reason_cap))
     {
         return false;
     }

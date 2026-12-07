@@ -241,6 +241,11 @@ _INT_FIELDS = (
     "wave_size",
 )
 _I32_MAX = 2**31 - 1
+# A static kernel unrolls its N-loop at build time, so its body (and every
+# later pass that re-sweeps X) grows linearly with N. Past this batch size
+# the request belongs to the dynamic kernel, whose N is a runtime loop bound.
+# The C++ twin is BN_STATIC_N_MAX.
+STATIC_N_MAX = 128
 
 
 def _field_type_reason(
@@ -279,6 +284,18 @@ def batchnorm2d_shape_reason(spec, *, bounded: bool) -> str:
     elems = spec.n * spec.c * spec.h * spec.w
     if bounded and elems > _I32_MAX:
         return f"n*c*h*w {elems} > 2**31-1; i32 addressing would wrap"
+    return ""
+
+
+def batchnorm2d_static_n_reason(n: int) -> str:
+    """A static (build-time unrolled) kernel admits at most
+    :data:`STATIC_N_MAX` samples; the C++ twin is ``bn_static_n_ok``."""
+    if n > STATIC_N_MAX:
+        return (
+            f"n {n} > {STATIC_N_MAX}: the static kernel unrolls the N-loop at "
+            "build time (code size grows linearly with n); use dynamic=True "
+            "for a larger batch"
+        )
     return ""
 
 
@@ -388,7 +405,9 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     if why:
         return False, why
     if not spec.dynamic:
-        why = batchnorm2d_count_reason(spec.n, spec.h, spec.w, training=spec.training)
+        why = batchnorm2d_static_n_reason(spec.n) or batchnorm2d_count_reason(
+            spec.n, spec.h, spec.w, training=spec.training
+        )
         if why:
             return False, why
 
@@ -1830,7 +1849,9 @@ def is_valid_split_spec(
     why = batchnorm2d_shape_reason(spec, bounded=True)
     if why:
         return False, why
-    why = batchnorm2d_count_reason(spec.n, spec.h, spec.w, training=True)
+    why = batchnorm2d_static_n_reason(spec.n) or batchnorm2d_count_reason(
+        spec.n, spec.h, spec.w, training=True
+    )
     if why:
         return False, why
     if spec.split_hw <= 1:

@@ -457,6 +457,26 @@ class TestBatchNorm2DSpecRefusals(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("2**31", why)
 
+    def test_static_n_is_capped_but_dynamic_is_not(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        # A static kernel unrolls the N-loop at build time: past STATIC_N_MAX
+        # the spec is refused, and dynamic=True (runtime N loop) is exempt.
+        n = _bn.STATIC_N_MAX
+        ok, _why = _bn.is_valid_spec(_bn.BatchNorm2DSpec(n=n, c=8, h=16, w=16))
+        self.assertTrue(ok)
+        spec = _bn.BatchNorm2DSpec(n=n + 1, c=8, h=16, w=16)
+        ok, why = _bn.is_valid_spec(spec, arch="gfx950")
+        self.assertFalse(ok)
+        self.assertIn("unrolls the N-loop", why)
+        dyn = _bn.BatchNorm2DSpec(n=n + 1, c=8, h=16, w=16, dynamic=True)
+        ok, _why = _bn.is_valid_spec(dyn, arch="gfx950")
+        self.assertTrue(ok)
+        split = _bn.BatchNorm2DSplitSpec(n=n + 1, c=16, h=32, w=32, split_hw=4)
+        ok, why = _bn.is_valid_split_spec(split, arch="gfx950")
+        self.assertFalse(ok)
+        self.assertIn("unrolls the N-loop", why)
+
     def test_overflow_bound_is_exempt_for_dynamic_specs(self):
         from rocke.instances.common import batchnorm2d as _bn
 

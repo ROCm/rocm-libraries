@@ -100,6 +100,20 @@ int main()
          },
          "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
          false},
+        {"static n cap",
+         "gfx950",
+         [](S& s) { s.n = 129; },
+         "n 129 > 128: the static kernel unrolls the N-loop at build time (code size grows "
+         "linearly with n); use dynamic=True for a larger batch",
+         false},
+        {"static n cap, dynamic exempt",
+         "gfx950",
+         [](S& s) {
+             s.n = 129;
+             s.dynamic = true;
+         },
+         "",
+         false},
         {"i32 bound, dynamic exempt",
          "gfx950",
          [](S& s) {
@@ -229,6 +243,12 @@ int main()
              s.w = 2048;
          },
          "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
+         false},
+        {"static n cap",
+         "gfx950",
+         [](T& s) { s.n = 129; },
+         "n 129 > 128: the static kernel unrolls the N-loop at build time (code size grows "
+         "linearly with n); use dynamic=True for a larger batch",
          false},
         {"one value per channel",
          "gfx950",
