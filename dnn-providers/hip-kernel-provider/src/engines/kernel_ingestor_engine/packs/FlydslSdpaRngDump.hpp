@@ -222,13 +222,49 @@ inline std::filesystem::path helperPackPath(const KernelDefinition& attention,
     return origin.parent_path().parent_path() / op / origin.filename() / packFile;
 }
 
-/// Whether @p attention's shard ships the helper op @p op (helperPackPath()).
+/**
+ * @brief Whether @p attention's shard ships the helper op @p op (helperPackPath()).
+ *
+ * Kernel matchers ask this for every candidate kernel of a graph that needs the helper (a
+ * padded head width, a dropout dump), and every kernel of one pack shares its origin
+ * directory, so this thread remembers each answer per (origin directory, op, pack file): a
+ * match then makes one filesystem query per pack and helper instead of one per kernel, with no
+ * lock. The descriptor catalog is read once per process, and its packs are staged before
+ * that, so the answer does not change while it runs; a pack added or removed afterwards is
+ * not seen by a thread that already asked. A query the filesystem fails (permission, I/O) is
+ * not remembered, so it is asked again. A kernel moved to another directory is another key.
+ */
 inline bool
     hasHelperPack(const KernelDefinition& attention, std::string_view op, std::string_view packFile)
 {
-    std::error_code ignored;
-    return !attention.originDirectory.empty()
-           && std::filesystem::is_regular_file(helperPackPath(attention, op, packFile), ignored);
+    if(attention.originDirectory.empty())
+    {
+        return false;
+    }
+    struct Entry
+    {
+        std::filesystem::path::string_type origin;
+        std::string op;
+        std::string packFile;
+        bool present;
+    };
+    thread_local std::vector<Entry> s_known;
+    const auto& origin = attention.originDirectory.native();
+    const auto known = std::find_if(s_known.begin(), s_known.end(), [&](const Entry& entry) {
+        return entry.origin == origin && entry.op == op && entry.packFile == packFile;
+    });
+    if(known != s_known.end())
+    {
+        return known->present;
+    }
+    std::error_code error;
+    const bool present
+        = std::filesystem::is_regular_file(helperPackPath(attention, op, packFile), error);
+    if(!error)
+    {
+        s_known.push_back(Entry{origin, std::string(op), std::string(packFile), present});
+    }
+    return present;
 }
 
 /// Where the writer's pack sits for the attention kernel @p attention:
