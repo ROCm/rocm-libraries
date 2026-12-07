@@ -331,6 +331,9 @@ class SchedulerConfig:
     # LDS buffers the global reads rotate through.  With PGR2 a third buffer
     # puts GR(n+2) in the buffer MT n-1 read instead of the one MT n reads.
     numLdsBufs: int = 2
+    # Tensors ('A', 'B', 'SA', 'SB') with their own LDS buffer count, e.g. a
+    # single-buffered line-plane operand; the rest use numLdsBufs.
+    ldsBufsByTensor: Optional[Dict[str, int]] = None
     # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
@@ -477,6 +480,10 @@ class SchedulerConfig:
         for s in sizes:
             prefix.append(prefix[-1] + s)
         return prefix
+
+    def ldsBufs(self, tensor: str) -> int:
+        """LDS buffers tensor's global reads rotate through."""
+        return (self.ldsBufsByTensor or {}).get(tensor, self.numLdsBufs)
 
     def __post_init__(self):
         assert self.pgr in (0, 1, 2, 3), f"pgr must be 0, 1, 2 or 3, got {self.pgr}"
@@ -2285,7 +2292,7 @@ class LogicalScheduler:
                     # GR(mt=numLdsBufs) shares MT n's buffer; it exists when
                     # the prefetch is as deep as the buffer ring.
                     if (lr.mtIteration == 0
-                            and self.config.pgr >= self.config.numLdsBufs):
+                            and self.config.pgr >= self.config.ldsBufs(lr.tensor)):
                         lower.setdefault(lr.tensor, []).append(
                             (flat,
                              lr.tiles.tileId_start,
@@ -2306,7 +2313,7 @@ class LogicalScheduler:
         if a later LR(MT n) — in flat execution order across all partitions —
         still reads an overlapping tile/subIterK range from that buffer.
         """
-        if mt_val != self.config.numLdsBufs:
+        if mt_val != self.config.ldsBufs(tensor):
             return False
         for lr_flat, lr_ts, lr_te, lr_ks, lr_ke in lr_lower.get(tensor, []):
             if (lr_flat > flat and
@@ -2725,9 +2732,9 @@ class LogicalScheduler:
                             ref=gr, mt_offset=_mt_offset(pi, k, 'LR', gr, consumer=lr)))
 
             # GR: depends on collision LR (LDS double-buffer)
-            # GR(n+x) collides with LR(n+x-numLdsBufs): same buffer.
+            # GR(n+x) collides with LR(n+x-buffers): same buffer.
             for gr in slot.grs:
-                target_data = gr.mtIteration - cfg.numLdsBufs
+                target_data = gr.mtIteration - cfg.ldsBufs(gr.tensor)
                 for lr in lr_by_tensor.get(gr.tensor, []):
                     if _range_overlaps(lr.tiles, gr.tiles):
                         mt_off = target_data - lr.mtIteration
@@ -2921,8 +2928,8 @@ class LogicalScheduler:
                     # A GR whose buffer last held MT n-1 or earlier targets an
                     # LR a previous iteration's sync does not follow: that
                     # barrier can precede the very LR it is credited with.
-                    if (wrapped and self.config.numLdsBufs > 2
-                            and gr.mtIteration < self.config.numLdsBufs):
+                    if (wrapped and self.config.ldsBufs(gr.tensor) > 2
+                            and gr.mtIteration < self.config.ldsBufs(gr.tensor)):
                         break
                     # Same-slot in same iteration is concurrent, skip.
                     if not wrapped and sync_slots[idx][0] == cur_pos:

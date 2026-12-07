@@ -394,7 +394,7 @@ def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(emitWriteBaseAdvance(writer, kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}"))
+  module.add(emitWriteBaseAdvance(writer, kernel, tc, f"LocalWriteBaseAddr{tc}", f"Swap{tc}"))
   return module
 
 

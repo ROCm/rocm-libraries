@@ -138,6 +138,9 @@ class SubtileLdsLayout:
   """Start offset of each operand's LDS region, and the total they occupy."""
   offsets: Dict[str, int] = field(default_factory=dict)
   totalSize: int = 0
+  # Regions LDS holds once instead of once per buffer, after the buffers.
+  singleSize: int = 0
+  numBuffers: Dict[str, int] = field(default_factory=dict)
 
 
 # Writer attribute each region publishes.  Spelled out rather than built from a
@@ -150,8 +153,21 @@ _LDS_START_ATTR = {
 }
 
 
+def singleLdsBuffer(tileInfo, kernel: dict) -> bool:
+  """Whether an operand keeps one LDS buffer rather than NumLdsBlk.
+
+  Line planes under PGR1 do: the next macro tile's planes refill the buffer
+  plane by plane, each once the K steps that read it are done.
+  """
+  return bool(tileInfo.isLinePlanes) and kernel["PrefetchGlobalRead"] == 1
+
+
 def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
-  """Lay out A, B and (when present) the MX scale regions in LDS."""
+  """Lay out A, B and (when present) the MX scale regions in LDS.
+
+  The regions LDS holds once per buffer come first, one buffer's worth being
+  totalSize; single-buffered regions follow all NumLdsBlk buffers.
+  """
   archCaps = writer.states.archCaps
   ldsRowBankSize = archCaps["LDSBankCount"] * archCaps["LDSBankWidth"]
   macroTiles = {'A': kernel["MacroTile0"], 'B': kernel["MacroTile1"]}
@@ -164,11 +180,22 @@ def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
     sizes += [(tc, _mxScaleRegionSize(tileInfoOf(writer, tc), kernel))
               for tc in _MX_SCALE_OPERANDS]
 
-  # Each region starts at the next free byte, in order.
   layout = SubtileLdsLayout()
+  single = {tc for tc in _AB_OPERANDS if singleLdsBuffer(tileInfoOf(writer, tc), kernel)}
+  numLdsBlk = int(kernel["NumLdsBlk"])
+  # Each region starts at the next free byte, in order.
   for tc, size in sizes:
+    if tc in single:
+      continue
     layout.offsets[tc] = layout.totalSize
     layout.totalSize += size
+    layout.numBuffers[tc] = numLdsBlk
+  for tc, size in sizes:
+    if tc not in single:
+      continue
+    layout.offsets[tc] = layout.totalSize * numLdsBlk + layout.singleSize
+    layout.singleSize += size
+    layout.numBuffers[tc] = 1
   return layout
 
 
@@ -184,8 +211,9 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   for tc, offset in layout.offsets.items():
     setattr(writer, _LDS_START_ATTR[tc], offset)
   writer.ldsTotalSize = layout.totalSize
+  writer.ldsNumBuffers = dict(layout.numBuffers)
 
-  kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"]))
+  kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"] + layout.singleSize))
   if kernel["LdsNumBytes"] > writer.states.archCaps["DeviceLDS"]:
     writer.states.overflowedResources = _LDS_OVERFLOW_RESOURCE_CODE
   return layout

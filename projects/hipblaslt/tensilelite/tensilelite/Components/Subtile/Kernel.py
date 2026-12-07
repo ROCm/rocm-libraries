@@ -1661,6 +1661,8 @@ def mainLoop(writer, kernel):
           partitionSizeN=partSizeN,
           pgr=schedulerPgr,
           numLdsBufs=max(2, numLdsBuffers(kernel)),
+          ldsBufsByTensor={t: 1 for tc, t in (('A', 'A'), ('B', 'B'), ('MXSA', 'SA'), ('MXSB', 'SB'))
+                           if getattr(writer, "ldsNumBuffers", {}).get(tc) == 1},
           plr=schedulerPlr,
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,

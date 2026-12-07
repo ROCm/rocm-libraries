@@ -24,13 +24,21 @@ def numLdsBuffers(kernel) -> int:
   return int(kernel.get("NumLdsBlk", 2))
 
 
-def emitWriteBaseAdvance(writer, kernel, base: str, swap: str) -> Module:
-  """Advance the write base SGPR `base` to the next LDS buffer.
+def _operandBuffers(writer, kernel, tc: str) -> int:
+  """LDS buffers operand tc ('A', 'MXSA', ...) cycles through."""
+  return getattr(writer, "ldsNumBuffers", {}).get(tc, numLdsBuffers(kernel))
+
+
+def emitWriteBaseAdvance(writer, kernel, tc: str, base: str, swap: str) -> Module:
+  """Advance operand tc's write base SGPR `base` to the next LDS buffer.
 
   `swap` is the base's XOR mask with up to two buffers, its scratch otherwise.
+  An operand with one buffer stays put.
   """
   module = Module()
-  n = numLdsBuffers(kernel)
+  n = _operandBuffers(writer, kernel, tc)
+  if n == 1:
+    return module
   if n <= 2:
     module.add(SXorB32(dst=sgpr(base), src0=sgpr(base), src1=sgpr(swap), comment=""))
     return module
@@ -42,12 +50,15 @@ def emitWriteBaseAdvance(writer, kernel, base: str, swap: str) -> Module:
 
 
 def emitReadOffsetsAdvance(writer, kernel, offsets, swaps, tag: str) -> Module:
-  """Advance per-lane LDS read offset VGPRs to the next LDS buffer.
+  """Advance operand tag's per-lane LDS read offset VGPRs to the next buffer.
 
   `swaps` are their XOR masks with up to two buffers, their scratch otherwise.
+  An operand with one buffer stays put.
   """
   module = Module()
-  n = numLdsBuffers(kernel)
+  n = _operandBuffers(writer, kernel, tag)
+  if n == 1:
+    return module
   if n <= 2:
     for vOff, vSwap in zip(offsets, swaps):
       module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
