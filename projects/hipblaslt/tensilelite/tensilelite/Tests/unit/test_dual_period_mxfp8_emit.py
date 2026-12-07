@@ -1578,3 +1578,30 @@ def test_the_wait_ahead_of_the_entry_scale_reads_has_the_logical_count(monkeypat
     src = _emit_dual_period_kernel(mi=mi)
     assert seen == [count]
     assert _vmcnt_sequence(src)[-1] == str(count)
+
+
+def test_a_partial_local_read_wait_on_the_way_in_fails_the_build(monkeypatch):
+    """Only the half scheduler relaxes a local-read drain, for the read order
+    it builds. A body handed a schedule whose wait already carries a partial
+    count (one written while scheduling another body) must not be built."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    from tensilelite.Components.Subtile.InstructionPredicates import _isFullLgkmDrain
+    real = ls.LogicalScheduler._emitLoop
+    raised = []
+
+    def spy(self, writer, kernel, label, emitted_3d, *args, **kwargs):
+        if label != "MAINLOOP_C1":
+            return real(self, writer, kernel, label, emitted_3d, *args, **kwargs)
+        drains = [inst for partition in emitted_3d for cell in partition
+                  for em in cell for inst in em.instructions if _isFullLgkmDrain(inst)]
+        drains[-1].dscnt = 2
+        try:
+            return real(self, writer, kernel, label, emitted_3d, *args, **kwargs)
+        except RuntimeError as error:
+            raised.append(str(error))
+            raise
+
+    monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", spy)
+    # Kernel generation reports a failed body as a failed kernel.
+    assert _codegen_kernel().err != 0
+    assert len(raised) == 1 and "partial local-read wait (lgkmcnt 2)" in raised[0]
