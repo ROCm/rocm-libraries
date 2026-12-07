@@ -443,6 +443,7 @@ if(BUILD_TESTING)
       rocke_lds_profile_engine_parity
       PROPERTIES
         LABELS "ckc;python;host"
+        TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
         ENVIRONMENT
           "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python;ROCKE_LDS_PROFILE_DUMP=$<TARGET_FILE:rocke_lds_profile_dump>")
   endif()
