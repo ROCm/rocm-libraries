@@ -275,22 +275,22 @@ TYPED_TEST(TestGroupedConvndBwdDataTdm2d, Test2D)
 
     // C (the GEMM N dimension) is not a power of two and is smaller than, equal to, between and
     // larger than NPerBlock
-    this->conv_params.push_back({2, 1, 2, 64, 24, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 40, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 48, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 72, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 96, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 144, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 160, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 192, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 200, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 320, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 384, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 1, 2, 64, 576, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 24, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 40, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 48, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 72, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 96, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 144, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 160, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 192, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 200, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 320, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 384, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 1, 2, 96, 576, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
     // Grouped
-    this->conv_params.push_back({2, 2, 2, 64, 24, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 2, 2, 64, 96, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
-    this->conv_params.push_back({2, 2, 2, 64, 160, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 2, 2, 96, 24, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 2, 2, 96, 96, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    this->conv_params.push_back({2, 2, 2, 96, 160, {3, 3}, {8, 8}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
     this->template Run<2>();
 }
 
