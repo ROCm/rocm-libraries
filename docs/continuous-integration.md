@@ -33,7 +33,7 @@ TheRock CI runs Linux and Windows builds and tests for nightly jobs, pushes to d
 
 TheRock CI builds using `rocm-libraries` at HEAD with TheRock build system. For testing, we test using TheRock's [`fetch_test_configurations.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/fetch_test_configurations.py) along with [ROCm test machines](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/amdgpu_family_matrix.py).
 
-For pull requests and pushes to `develop`, TheRock's [`configure_external_repo_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_external_repo_ci.py) reads [`repos-config.json`](../.github/repos-config.json) to determine which projects changed and which tests to run:
+For pull requests and pushes to `develop`, TheRock's [`configure_multi_arch_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_multi_arch_ci.py) reads [`repos-config.json`](../.github/repos-config.json) to determine which projects changed and which tests to run:
 - If a change is made to CI configuration or otherwise requires broader coverage, all projects are built and all tests are run.
 - If a change is made to `projects/*` or `shared/*`, only the affected projects are built and tested.
 - Paths listed in [`skip-ci-config.toml`](../.github/skip-ci-config.toml) do not trigger a build.
@@ -48,6 +48,7 @@ For workflow dispatch triggers, TheRock CI will run builds and tests for whichev
 
 Component CI runs extra checks for selected components on pull requests, pushes to `develop` and `release/therock-*`, and workflow dispatches. It is implemented by [`component-ci.yml`](../.github/workflows/component-ci.yml), whose Configure CI job runs [`component_ci.py`](../.github/scripts/component_ci.py) to decide which component workflows run:
 - A component runs when a changed file matches one of its path patterns. Both sides of a rename count.
+- On a pull request, the changed files are what the pull request changes. On a push, they are everything the push landed, diffed from the branch's previous tip, so a push of several commits covers all of them. A push that creates a branch or force-pushes one runs every component, as does a push whose previous tip cannot be fetched. A push that deletes a branch runs none.
 - A component can exclude files that its checks never read.
 - A change to the Component CI workflow, `component_ci.py`, or the `ci-env` action runs every component, as does a workflow dispatch.
 
