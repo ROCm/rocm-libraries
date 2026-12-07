@@ -180,9 +180,9 @@ pack-coverage engine adds its entry there on its branch.
   `--seed` are the set's identity, so changing any of them is a new set and a full
   re-collection. So is the build: the manifest's `tool_version` names the hipDNN version and
   commit corpus_gen was built at, and a build with another sampler or search makes another set
-  at the same flags. The `--model-shapes` and `--kdp-root` inputs steer it too: their shapes
-  join the set and every combination's search starts from them, so other inputs make another
-  sweep.
+  at the same flags; `--threads` is not part of it: any thread count makes the same set. The
+  `--model-shapes` and `--kdp-root` inputs steer the set: their shapes join it and every
+  combination's search starts from them, so other inputs make another sweep.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
   `uhd_gen generate --eval-benchmarks`; a closed shape set uses `--recall` instead.
 - Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so

@@ -569,6 +569,26 @@ def test_streamk_pairs_unless_mx_with_shadow_init(derive, mode, mx, shadow_init,
         assert sol["LdsNumBytes"] == 235520
 
 
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+@pytest.mark.parametrize("mx,shadow_init,valid", [
+    pytest.param(False, True, True, id="fp8"),
+    pytest.param(True, False, True, id="mx-no-shadow-init"),
+    pytest.param(True, True, False, id="mx-shadow-init"),
+])
+def test_persistent_tight_brotate_needs_paired_buffers(derive, strategy, mx, shadow_init, valid):
+    # Persistent MX kernels with shadow init skip pairing; tight B rotation cannot run unpaired.
+    problem = {"MXBlockA": 32, "MXBlockB": 32} if mx else {}
+    sol, out = derive(1, LDSSegmentBRotate=1, StreamK=3, GlobalSplitU=0,
+                      StreamKForceDPOnly=int(strategy == "DataParallel"),
+                      ForceDisableShadowInit=not shadow_init, ProblemType=problem)
+    assert sol["Valid"] == valid, out
+    if valid:
+        assert sol["TileProcessingStrategy"] == strategy
+        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"] is True
+    else:
+        assert "LDSSegmentBRotate on a tight layout requires paired LDS buffers" in out
+
+
 @pytest.mark.parametrize("mode", [-1, 1])
 @pytest.mark.parametrize("mx", [False, True], ids=["fp8", "mxfp8"])
 @pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])

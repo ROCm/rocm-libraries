@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /* Native C counterpart of buffer_store_vN_emit.py (config table must match). */
+#include "parity_stdio.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
 #include "rocke/lower_llvm.h"
@@ -109,6 +110,7 @@ static void build_buffer_store_vN_f32(rocke_ir_builder_t* b, int n)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     int num_configs = (NUM_CASES + NUM_F32_CASES) * NUM_ARCHES;
     if(argc < 2)
     {

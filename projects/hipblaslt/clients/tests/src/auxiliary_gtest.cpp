@@ -228,7 +228,7 @@ namespace
 
     TEST_P(aux_test, conversion)
     {
-        RUN_TEST_ON_THREADS_STREAMS(aux_testing{}(GetParam()));
+        run_test_on_devices(GetParam(), aux_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(aux_test);
 

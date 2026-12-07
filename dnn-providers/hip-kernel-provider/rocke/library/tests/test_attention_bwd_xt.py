@@ -706,3 +706,24 @@ def test_lds_route_reads_p_and_ds_with_the_plain_reader():
     loads = _q_loop_lds_loads(build_attn_bwd_main(s, arch="gfx942"))
     assert any(op.attrs.get("vec") == 1 for op in loads)
     assert lds_plan(validate_attn_bwd_spec(s, "gfx942"), "gfx942").has("pt")
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1151", "gfx1201"])
+def test_recorded_xt_swizzles_are_the_predictor_choices(arch):
+    """Every recorded XT swizzle of ``arch`` is the predictor's choice for its
+    image (``choose_xt_swizzle`` over the default writer); a row that differs
+    is named with the value to record."""
+    from kernels.common._attention_bwd_xt_swizzles import XT_SWIZZLES
+
+    stale = {}
+    for key, recorded in XT_SWIZZLES.items():
+        rows, cols, threads, a, elem_bytes, atom_k = key
+        if a != arch:
+            continue
+        writer = default_xt_writer(cols, rows, threads, elem_bytes=elem_bytes)
+        best, _table = choose_xt_swizzle(
+            rows, cols, writer, a, elem_bytes=elem_bytes, atom_k=atom_k
+        )
+        if best != recorded:
+            stale[key] = best
+    assert not stale, f"re-record these XT_SWIZZLES rows: {stale}"
