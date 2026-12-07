@@ -10306,7 +10306,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             else:
               maxOffsetB = max(maxOffsetB, lastComp * readStride + maxOffsetB // numComp)
 
-        numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
+        if kernel.get("LDSSegmentARotate"):
+          numVgprMultiplierA = (maxOffsetA + maxLDSConstOffset - 1) // maxLDSConstOffset
+        else:
+          numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
         # maxOffsetB is an extent (last byte is maxOffsetB-1), so an exact multiple of the reach needs no extra register.
         # B-rotate asserts exactly two B local-read addresses, which this exposes at 128 KiB extents.
         if kernel.get("LDSSegmentBRotate"):
@@ -11640,6 +11643,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("MXSBRotateLRDelta", 1)
       if mxsbRotateMidGroup(kernel):
         self.defineSgpr("MXSBRotateMidDelta", 1)
+      if kernel.get("LDSSegmentARotate"):
+        self.defineSgpr("ARotateLRDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET under
       # TDMFuse=1 with B-rotate, otherwise one data mask and one scale mask.

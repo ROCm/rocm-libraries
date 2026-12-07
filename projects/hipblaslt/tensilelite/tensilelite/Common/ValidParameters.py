@@ -464,6 +464,7 @@ validParameters = { # we need to make sure this matches develop
     #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
     #        where the conflict-free layout already fits the default span (the kernel would be identical).
     "MXScaleVgprInterleaveExtraVgpr": [False, True],
+    "LDSSegmentARotate": [0, 1],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
