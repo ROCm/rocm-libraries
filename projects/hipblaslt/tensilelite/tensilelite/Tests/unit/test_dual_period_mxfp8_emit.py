@@ -191,22 +191,35 @@ def dual_src():
 
 @pytest.fixture(scope="module")
 def balanced_8x10():
-    """The 8x10 kernel, with each balanced-read deferral recorded.
+    """The 8x10 kernel, with each body that issues balanced reads recorded.
 
-    Returns the assembly and one (body, balanced reads, applied) entry per
-    main-loop body, in emit order. The bodies are the scheduler's modules
-    after every post-pass, so they hold the final order."""
-    from tensilelite.Components.Subtile import SchedulePasses
-    defer = SchedulePasses.deferBalancedCurrentCellWait
-    calls = []
+    Returns the assembly and one (body, balanced reads, split) entry per
+    such body, in emit order: split says the body's partition 0 was cut at
+    the reads' consumer (_splitBalancedCells). The bodies are the
+    scheduler's modules after every post-pass, so they hold the final order."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    emitLoop = ls.LogicalScheduler._emitLoop
+    split = ls.LogicalScheduler._splitBalancedCells
+    calls, cut = [], []
 
-    def record(module, balancedReads, *args, **kwargs):
-        applied = defer(module, balancedReads, *args, **kwargs)
-        calls.append((module, list(balancedReads), applied))
-        return applied
+    def recordSplit(emitted_3d):
+        cells = split(emitted_3d)
+        cut.append(sum(map(len, cells)) > sum(map(len, emitted_3d)))
+        return cells
+
+    def record(self, writer, kernel, label, emitted_3d, *args, **kwargs):
+        reads = [inst for partition in emitted_3d for cell in partition for em in cell
+                 if em.opType == "lr" and em.source.balancedCurrentCell
+                 for inst in em.instructions]
+        del cut[:]
+        module = emitLoop(self, writer, kernel, label, emitted_3d, *args, **kwargs)
+        if reads:
+            calls.append((module, reads, any(cut)))
+        return module
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(SchedulePasses, "deferBalancedCurrentCellWait", record)
+        mp.setattr(ls.LogicalScheduler, "_emitLoop", record)
+        mp.setattr(ls.LogicalScheduler, "_splitBalancedCells", staticmethod(recordSplit))
         src = _emit_dual_period_kernel(mi=_MI_8X10)
     return src, calls
 
@@ -921,11 +934,17 @@ def test_loads_name_their_macro_tile(dual_src):
 
 
 def test_8x10_balances_main_loop_and_exit_bodies(balanced_8x10):
+    """Every body that issues the balanced reads has partition 0 cut at
+    their consumer, and no balanced read is left ahead of the body's first
+    MFMA."""
+    from tensilelite.Components.Subtile.InstructionPredicates import _isMfma
     _src, calls = balanced_8x10
     assert len(calls) == 6, "expected the C0 and C1 main-loop bodies and both NGLL and NLL copies"
-    for body, reads, applied in calls:
-        assert reads, body.name
-        assert applied, body.name
+    for body, reads, split in calls:
+        assert split, body.name
+        items = list(body.flatitems())
+        first = next(k for k, inst in enumerate(items) if _isMfma(inst))
+        assert all(items.index(read) > first for read in reads), body.name
 
 
 def _region_lines(src, name):
@@ -1278,7 +1297,11 @@ def test_8x10_balanced_reads_have_one_covering_wait(balanced_8x10):
     from tensilelite.Components.Subtile.InstructionPredicates import (
         _incrementsLgkm, _instructionRegisterSpans, _isMfma,
     )
-    from tensilelite.Components.Subtile.SchedulePasses import _readsSpans
+    from tensilelite.Components.Subtile.InstructionPredicates import _spansOverlap
+
+    def _readsSpans(inst, spans):
+        return any(_spansOverlap(span, mine) for span in spans
+                   for role, mine in _instructionRegisterSpans(inst) if role != "dst")
 
     def lgkm(wait):
         counts = [c for c in (wait.dscnt, wait.kmcnt) if c >= 0]
