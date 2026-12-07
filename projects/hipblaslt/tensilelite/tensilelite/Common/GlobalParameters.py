@@ -495,6 +495,11 @@ globalParameters["StinkyTofuCostOutputDir"] = ""
 # Changes no code, so it is global rather than part of the kernel name.
 globalParameters["StinkyTofuRegisterAllocationDump"] = False
 
+# Memory-token stream dump. Each kernel writes <dir>/<kernel>.tokens: every LDS instruction, with
+# or without a token, and every other instruction carrying one, in program order. The baseline for
+# moving token writes behind the GIR frame recorder. Changes no code.
+globalParameters["StinkyTofuMemTokenDumpDir"] = ""
+
 # GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
 # and for the legacy 3-LDS TDM kernels GirContract.py orders, and is off for the rest. "off" or
 # "observe" forces that mode on every kernel, and a legacy kernel keeps two LDS buffers; Observe imports,
