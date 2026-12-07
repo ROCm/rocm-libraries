@@ -1,0 +1,128 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Multi-Arch Weekly CI for rocm-libraries
+#
+# Runs the rocBLAS `full` test tier once a week on gfx94X: the stress, HMM and
+# check-numerics tests of math-ci's weekly rocBLAS job, which take too long for
+# the nightly `comprehensive` tier. Scheduled runs ignore PR labels in TheRock,
+# so a family override sets the tier and limits the run to rocBLAS.
+#
+# For manual triggering with custom GPU families, use therock-multi-arch-ci.yml.
+
+name: TheRock Multi-Arch Weekly CI
+
+# TheRock ref: pinned to ROCm/TheRock commit 6556692441938aa778423281e998f54c116b38cd.
+
+on:
+  schedule:
+    - cron: "0 12 * * 6" # Saturdays at 12:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    with:
+      build_variant: "release"
+      linux_amdgpu_families: 'gfx94X'
+      windows_amdgpu_families: 'none'
+      pr_labels: ''
+      prebuilt_stages: ''
+      baseline_run_id: ''
+      # Only the rocBLAS tests run, so skip the wheel and native package builds.
+      build_python_packages: false
+      build_pytorch: false
+      build_native_linux: false
+      build_native_windows: false
+      repository: ROCm/TheRock
+      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+      # event_name tells TheRock this is a schedule/workflow_dispatch run with no
+      # meaningful diff, so it always runs CI. Without it, TheRock falls back to
+      # `git diff HEAD^` against a depth-1 checkout, which fails.
+      external_repo: >-
+        {
+          "repository": "${{ github.repository }}",
+          "ref": "${{ github.sha }}",
+          "event_name": "${{ github.event_name }}",
+          "family_overrides": {
+            "gfx94x": {
+              "linux": {
+                "test_type_for_family": "full",
+                "test_labels_for_family": ["test:rocblas"]
+              }
+            }
+          }
+        }
+
+  log_therock_ref:
+    name: Locked TheRock ref
+    needs: [setup]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Surface locked TheRock ref
+        run: |
+          RESOLVED_REF="${{ needs.setup.outputs.ref }}"
+          COMMIT_URL="https://github.com/ROCm/TheRock/commit/${RESOLVED_REF}"
+          echo "Locked TheRock ref for this run: ${RESOLVED_REF} (${COMMIT_URL})"
+          {
+            echo "### Locked TheRock ref"
+            echo ""
+            echo "Every build/test job in this run is locked to ROCm/TheRock commit [\`${RESOLVED_REF}\`](${COMMIT_URL})."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  linux_build_and_test:
+    name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
+    needs: [setup]
+    if: >-
+      ${{
+        needs.setup.outputs.linux_build_config != '' &&
+        needs.setup.outputs.enable_build_jobs == 'true'
+      }}
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    secrets: inherit
+    with:
+      build_config: ${{ needs.setup.outputs.linux_build_config }}
+      test_labels: ${{ needs.setup.outputs.linux_test_labels }}
+      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
+      rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
+      rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
+      test_type: ${{ needs.setup.outputs.test_type }}
+      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      # Empty string triggers full test run in downstream workflow
+      changed_projects: ''
+      repository: ROCm/TheRock
+      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+    permissions:
+      contents: read
+      id-token: write
+
+  multi_arch_ci_summary:
+    name: Multi-Arch CI Summary
+    if: always()
+    needs:
+      - setup
+      - linux_build_and_test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout TheRock repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: "ROCm/TheRock"
+          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+          sparse-checkout: build_tools/github_actions
+          sparse-checkout-cone-mode: true
+
+      - name: Evaluate workflow results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python build_tools/github_actions/workflow_summary.py \
+            --needs-json '${{ toJSON(needs) }}'
