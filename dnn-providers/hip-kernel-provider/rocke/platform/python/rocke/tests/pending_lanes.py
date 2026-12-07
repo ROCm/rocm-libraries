@@ -1170,6 +1170,7 @@ PENDING: tuple[PendingTest, ...] = (
         "its cases that lower through the C++ engine's shared library (librocke) skip "
         "where the build installs none (the Windows provider build)",
         _LIBRARY,
+        "library/tests/test_attention_bwd_ir_cpp_parity.py",
         "library/tests/test_attention_bwd_lds_alignment.py",
         "library/tests/test_attention_ir_cpp_parity.py",
         "library/tests/test_gdn_decode_ir_cpp_parity.py",

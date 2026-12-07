@@ -22,14 +22,16 @@ The cases are what the dispatcher can select:
 Each case lowers every kernel of its plan (prep, main, dq, convert, reduce,
 dense, page_*), once per LLVM flavor in ``GOLDEN_FLAVORS``.
 
-It needs the ``rocke_engine`` binding and skips without it; CTest runs it in
-``rocke_library_engine_parity_pytest``. The ctest ``rocke_native_golden_ll``
+It lowers through the C++ engine's shared library (librocke) and skips, as
+waiting for the build-variant lane, where the build installs none; CTest runs it
+in ``rocke_library_engine_parity_pytest``. The ctest ``rocke_native_golden_ll``
 checks the C++ builders against the golden.
 """
 
 from __future__ import annotations
 
 import pytest
+from rocke.tests.engines import skip_without_cpp_engine
 
 # Registered knob values outside every shipped table that need an op no
 # shipped case emits (tile.buffer_load): (arch, knob, value, general table key
@@ -196,7 +198,7 @@ def test_attention_bwd_ir_cpp_python_byte_identity(case, monkeypatch):
                     kernel, arch=arch, backend="cpp", spec=None
                 )
             except BackendError as e:
-                pytest.skip(f"C++ engine not importable: {str(e)[:200]}")
+                skip_without_cpp_engine(e, f"C++ engine not importable: {str(e)[:200]}")
             compared += 1
             if py != cpp:
                 mism.append(f"{flavor}/{step.kernel} {_first_diff(py, cpp)}")
