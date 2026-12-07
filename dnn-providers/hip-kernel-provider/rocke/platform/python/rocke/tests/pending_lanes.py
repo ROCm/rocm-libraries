@@ -785,8 +785,8 @@ def _waiting_tests(
     return tuple(ticket.waiting(path, reason, team, node=node) for node in nodes)
 
 
-# The attention backward device twins left out of its GPU entries.
-_ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3259", TICKET, "2026-12-31")
+# The seven attention backward device twins left out of its GPU entries.
+_ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3662", TICKET, "2027-02-26")
 # The cases that take torch tensors or capture a graph, until they run without
 # torch.
 _TORCH_CASES = LaneTicket("AICK-3408", TICKET, "2027-01-08")
