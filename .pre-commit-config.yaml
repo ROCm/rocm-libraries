@@ -272,6 +272,17 @@ repos:
         files: ^projects/hipblaslt/tensilelite/tensilelite/.*\.py$
         exclude: ^projects/hipblaslt/tensilelite/tensilelite/Tests/
 
+      # Memory tokens are being replaced by the GIR frame contract. New token
+      # writes are reported on the lines a change adds, as above; the hook
+      # never fails, and verbose shows its warnings when it passes.
+      - id: tensilelite-memtoken-writes
+        name: TensileLite - report new memory-token writes (warning only)
+        entry: python projects/hipblaslt/tensilelite/scripts/check_memtoken_writes.py
+        language: python
+        files: ^projects/hipblaslt/tensilelite/tensilelite/.*\.py$
+        exclude: ^projects/hipblaslt/tensilelite/tensilelite/Tests/
+        verbose: true
+
       # pytest 9 rejects these py.path hook arguments outright, so a conftest
       # carrying one aborts collection before any test runs.
       - id: tensilelite-no-legacy-pytest-hook-args

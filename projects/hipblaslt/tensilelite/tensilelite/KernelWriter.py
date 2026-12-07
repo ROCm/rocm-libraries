@@ -71,6 +71,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
 from .Components import TDMSplit as _tdm_split
+from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
 from .Components.LoopModel.Program import (
@@ -8618,6 +8619,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - runOptimizationPipeline() optimizes the instruction body
       # - emitAssembly() outputs complete kernel: signature + optimized instructions
       t1a_start = time.perf_counter()
+      memTokenDump = tokenDumpPath(kernel, self.debugConfig.splitGSU)
+      if memTokenDump:
+        writeTokenDump(memTokenDump, moduleKernelBody.body)
       stModule = rocisa.toStinkyTofuModule(moduleKernelBody.body, self.states.version, "kernel_name",
                                            signature=fs,
                                            options=stinky_module_options)

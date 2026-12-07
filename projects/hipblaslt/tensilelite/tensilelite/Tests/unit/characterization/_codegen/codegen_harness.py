@@ -209,7 +209,8 @@ def run_where_backend_matches_isa(isa, fn, *args):
     return fn(*args)
 
 
-def emit_kernels_from_logic(logic_path, splitGSU=False, canonical=True, limit=None):
+def emit_kernels_from_logic(logic_path, splitGSU=False, canonical=True, limit=None,
+                            global_overrides=None, with_kernels=False, select=None):
     """Emit assembly for every unique kernel produced by ``logic_path``.
 
     Returns a list of ``(basename, source, err)`` tuples, sorted by basename for
@@ -220,9 +221,14 @@ def emit_kernels_from_logic(logic_path, splitGSU=False, canonical=True, limit=No
     ``limit`` caps the number of kernels emitted (after a stable sort by kernel
     name) — used to draw a few representative kernels from very large tuned
     logic files (e.g. the StreamK corpus) without emitting thousands.
+
+    ``global_overrides`` sets ``globalParameters`` entries for this emit only;
+    ``with_kernels`` appends each emitted kernel object to its tuple. ``select``
+    maps the derived kernel list to the kernels to emit, after ``limit``.
     """
     from tensilelite.create_library.run import generateKernelObjectsFromSolutions
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.Common.GlobalParameters import globalParameters
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
 
@@ -234,8 +240,13 @@ def emit_kernels_from_logic(logic_path, splitGSU=False, canonical=True, limit=No
         if limit is not None:
             # stable subset by kernel name so the cap is deterministic
             kernels = sorted(kernels, key=lambda k: getKernelFileBase(splitGSU, k))[:limit]
+        if select is not None:
+            kernels = select(kernels)
+        globalParameters.update(global_overrides or {})
         kwa = KernelWriterAssembly(asm, DebugConfig())
         results = emit_prepared_kernels(kwa, kernels, splitGSU=splitGSU, canonical=canonical)
+        if with_kernels:
+            results = [result + (kernel,) for result, kernel in zip(results, kernels)]
 
     results.sort(key=lambda t: t[0])
     return results
