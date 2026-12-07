@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <numeric>
 #include <random>
@@ -36,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include <fstream>
 #include "ck_tile/core.hpp"
 #include "ck_tile/host.hpp"
 #include "ck_tile/ops/epilogue.hpp"
@@ -1063,6 +1065,56 @@ inline MxMoeLayerResult run_mx_moe_layer(const MxMoeLayerCase& c)
             res.ms_gate_up = run1(s);
             res.ms_down    = run2(s, false);
         }
+    }
+    // TUNE (experimental): one more persistent launch with the per-task trace, written as CSV
+    // (task, kind, workgroup, arrival, start, end in ns from the earliest workgroup start).
+    if(const char* trace_path = std::getenv("MOE_PERSISTENT_TRACE"); trace_path && c.persistent)
+    {
+        auto traced = [&](auto kernel_type) {
+            using P      = decltype(kernel_type);
+            auto pk      = P::MakeKargs(gate_up, down, ws_dev.GetDeviceBuffer(), persistent_slices);
+            const int gx = P::GridSize(pk).x;
+            const int gun       = 2 * I / P::GateUpNPerBlock;
+            const int max_tasks = (M / MTile) * (gun + persistent_slices * (H / P::DownNPerBlock));
+            ck_tile::DeviceMem tr((gx + 6 * std::size_t(max_tasks)) * 8);
+            tr.SetZero();
+            pk.trace = static_cast<unsigned long long*>(tr.GetDeviceBuffer());
+            if(!per_slot_out)
+                out_dev.SetZero();
+            ck_tile::launch_and_check(
+                ck_tile::stream_config{nullptr, false},
+                ck_tile::make_kernel<P::kBlockPerCu>(P{}, P::GridSize(pk), P::BlockSize(), 0, pk));
+            HIP_CHECK_ERROR(hipDeviceSynchronize());
+            std::vector<unsigned long long> h(gx + 6 * std::size_t(max_tasks));
+            tr.FromDevice(h.data());
+            int khz = 0, dev = 0;
+            HIP_CHECK_ERROR(hipGetDevice(&dev));
+            HIP_CHECK_ERROR(hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, dev));
+            unsigned long long t_min = ~0ull;
+            for(int w = 0; w < gx; ++w)
+                if(h[w])
+                    t_min = std::min(t_min, h[w]);
+            auto ns = [&](unsigned long long t) { return t ? (t - t_min) * 1e6 / khz : -1.0; };
+            std::ofstream f(trace_path);
+            f << "# grid " << gx << " gate_up_tasks " << (M / MTile) * gun << " wallclock_khz "
+              << khz << "\nkind,task,wg,arrive_ns,start_ns,end_ns,cycles\n";
+            for(int w = 0; w < gx; ++w)
+                f << "wg," << w << "," << w << "," << ns(h[w]) << "," << ns(h[w]) << "," << ns(h[w])
+                  << ",0\n";
+            const int gut = (M / MTile) * gun;
+            for(int t = 0; t < max_tasks; ++t)
+            {
+                const unsigned long long* r = &h[gx + 6 * std::size_t(t)];
+                if(r[3])
+                    f << (t < gut ? "gate_up," : "down,") << t << "," << r[3] - 1 << "," << ns(r[0])
+                      << "," << ns(r[1]) << "," << ns(r[2]) << "," << (r[5] - r[4]) << "\n";
+            }
+            std::cout << "trace: " << trace_path << " (grid " << gx << ")" << std::endl;
+        };
+        if(per_slot_out)
+            traced(PersistentPerSlot{});
+        else
+            traced(PersistentAtomic{});
     }
     if(!c.validate)
         return res;
