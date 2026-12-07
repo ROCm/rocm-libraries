@@ -8,10 +8,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+from tensilelite.Common import IsaVersion
 from tensilelite.Components.StreamK import StreamKHybrid
 from tensilelite.Components.WorkAssignment import Hybrid
 from tensilelite.ExecutionPolicy import normalize_execution_policy
 
+import rocisa
 from rocisa.code import Module, RegSet
 
 SK5_KERNARG_ALIASES = [
@@ -26,6 +28,14 @@ SK5_PERSISTENT_ALIASES = [
     ("sgprPersistentIteration", "sgprStreamKTileIdx", 0),
     ("sgprPersistentIterationEnd", "sgprStreamKPartialIdx", 0),
 ]
+
+
+@pytest.fixture
+def gfx950_rocisa(gfx950_iim):
+    """Point rocisa at gfx950: instruction spelling (e.g. SMEM "glc" vs
+    "scope:") follows its active kernel, which earlier tests may have set to
+    another ISA. conftest restores it after the test."""
+    rocisa.rocIsa.getInstance().setKernel(IsaVersion(9, 5, 0), 64)
 
 
 class _StopAfterSk5Aliases(Exception):

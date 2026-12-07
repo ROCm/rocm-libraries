@@ -150,6 +150,19 @@ def tdmSeparateABDescriptors(ks):
     return tdmWaveSeparated(ks) and tdmGroupingSeparatesAB(ks)
 
 
+def tdmABShareOneLoad(ks):
+    """True when one tensor_load_to_lds moves both A and B.
+
+    That instruction's th/scope/nv bits are instruction-wide, so the hints of A
+    and B apply only where they agree (see tdmHintDeciders and
+    KernelWriterAssembly.tdmLoadModifiers, which this mirrors): the resolved
+    grouping keeps A and B in one set (TDMFuse=0) on more than one wave, outside
+    the subtile path, which keeps one descriptor per tensor.
+    """
+    return (tdmWaveSeparated(ks) and not ks.get("UseSubtileImpl")
+            and not tdmGroupingSeparatesAB(ks))
+
+
 def tdmMemberIsLive(ks, tc):
     """True when tensor `tc` exists on this problem; only MX scales can be absent."""
     if tc not in ("MXSA", "MXSB"):
@@ -197,6 +210,18 @@ def tdmHintDeciders(members):
     """
     data = tuple(i for i, tc in enumerate(members) if tc in TDM_DATA_TENSORS)
     return data or tuple(range(len(members)))
+
+
+def tdmHintSets(ks):
+    """The live members of each descriptor set whose one tensor_load_to_lds carries several tensors.
+
+    These are the sets tdmLoadModifiers merges: wave-separated TDM off the subtile path, where
+    one instruction moves every live member of a set and its th/scope/nv bits follow
+    tdmHintDeciders. A one-member set carries its own tensor's hints.
+    """
+    if not tdmWaveSeparated(ks) or ks.get("UseSubtileImpl"):
+        return ()
+    return tuple(group for group in liveGroups(ks) if len(group) > 1)
 
 
 def tdmSetGroup(ks, tc):
@@ -298,13 +323,26 @@ def tdmKDimField(ks, tc, allowIterate=False):
     return 1, du
 
 
-def tdmKDimStepsInElements(ks, allowIterate=False):
-    """True when A's and B's TDM K dims both step DepthU per k-tile, i.e. count elements.
+def tdmTailFoldKDimField(ks, tc):
+    """Tail folding's (group1 dword, K dim units per k-tile) of `tc`, or None.
 
-    Packed sub-byte types (F4, F6) count K in packed units, so they do not.
+    tdmKDimField with iterate mode allowed, plus data tensors that keep K in dim1
+    (not K-contiguous: NN / NT / TT), whose K dim counts rows, DepthU per k-tile.
+    Iterate mode walks dim1 within one load, so a dim1 K is not tracked there.
     """
-    du = ks["DepthU"]
-    return all((tdmKDimField(ks, tc, allowIterate) or (None, None))[1] == du for tc in ("A", "B"))
+    field = tdmKDimField(ks, tc, allowIterate=True)
+    pt = ks["ProblemType"]
+    if field is None and tc in TDM_DATA_TENSORS and pt["TLU%s" % tc] and not pt.get("Sparse") \
+            and not ks.get("_TDMIterateMode%s" % tc, False):
+        return 2, ks["DepthU"]
+    return field
+
+
+def tdmTailFoldKDimInRows(ks, tc):
+    """True when tail folding shrinks `tc`'s K dim in dim1 rows (an MX scale, or a data tensor with
+    K in dim1): a step of (GSUC ? 1 : GSU) k-tiles not derived from the address increment, clamped
+    at zero (a wave of a K-split tile starts into its k-tile and can run out of K first)."""
+    return tc in TDM_SCALE_TENSORS or (tc in TDM_DATA_TENSORS and bool(ks["ProblemType"]["TLU%s" % tc]))
 
 
 def tdmKDimStepIsAddrInc(ks, tc):

@@ -7,6 +7,7 @@
 // hipblaslt-test uses.
 
 #include "TuningCacheStore.hpp"
+#include "client_process.hpp"
 
 #include <gtest/gtest.h>
 
@@ -21,23 +22,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#ifdef WIN32
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
-
-#ifdef WIN32
-static int setenv(const char* name, const char* value, int)
-{
-    return _putenv_s(name, value);
-}
-static int unsetenv(const char* name)
-{
-    return _putenv_s(name, "");
-}
-#endif
 
 using namespace TensileLite;
 
@@ -259,9 +243,9 @@ namespace
             for(const auto& [name, value] : m_savedEnv)
             {
                 if(value)
-                    setenv(name.c_str(), value->c_str(), 1);
+                    hipblaslt_clients::setEnv(name.c_str(), value->c_str(), 1);
                 else
-                    unsetenv(name.c_str());
+                    hipblaslt_clients::unsetEnv(name.c_str());
             }
         }
 
@@ -1014,11 +998,7 @@ namespace
 
     TEST_F(TuningStore, AppendAfterInterruptedLineKeepsTheNewRow)
     {
-#ifdef WIN32
-        const auto pid = _getpid();
-#else
-        const auto pid = getpid();
-#endif
+        const auto        pid = hipblaslt_clients::processId();
         const std::string path
             = ::testing::TempDir() + "hipblaslt_tuning_torn_" + std::to_string(pid) + ".txt";
         const auto key   = halfKey();
@@ -1050,8 +1030,8 @@ namespace
     // minutes of GPU work for it to spend.
     TEST_F(TuningStore, PrivilegedProcessIgnoresTheTuningEnvironment)
     {
-        setenv("HIPBLASLT_TUNING_MODE", "tune", 1);
-        setenv("HIPBLASLT_TUNING_CACHE_PATH", "tuning.txt", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "tune", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_CACHE_PATH", "tuning.txt", 1);
 
         const auto ordinary = TuningModeConfig::fromEnvironment(false);
         EXPECT_EQ(ordinary.mode, TuningMode::Tune);
@@ -1070,29 +1050,29 @@ namespace
     // the one cache file they share, and a mode with no path does nothing.
     TEST_F(TuningStore, ModeNeedsAKnownValueAndAPath)
     {
-        setenv("HIPBLASLT_TUNING_MODE", "not-a-mode", 1);
-        setenv("HIPBLASLT_TUNING_CACHE_PATH", "tuning.txt", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "not-a-mode", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_CACHE_PATH", "tuning.txt", 1);
         EXPECT_EQ(TuningModeConfig::fromEnvironment(false).mode, TuningMode::Off);
 
-        setenv("HIPBLASLT_TUNING_MODE", "cache", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "cache", 1);
         const auto cache = TuningModeConfig::fromEnvironment(false);
         EXPECT_EQ(cache.mode, TuningMode::Cache);
         EXPECT_TRUE(cache.reads());
         EXPECT_FALSE(cache.writes());
 
-        setenv("HIPBLASLT_TUNING_MODE", "online", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "online", 1);
         const auto online = TuningModeConfig::fromEnvironment(false);
         EXPECT_EQ(online.mode, TuningMode::Online);
         EXPECT_TRUE(online.reads());
         EXPECT_TRUE(online.writes());
 
-        setenv("HIPBLASLT_TUNING_MODE", "tune", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "tune", 1);
         const auto tune = TuningModeConfig::fromEnvironment(false);
         EXPECT_EQ(tune.mode, TuningMode::Tune);
         EXPECT_TRUE(tune.reads());
         EXPECT_TRUE(tune.writes());
 
-        unsetenv("HIPBLASLT_TUNING_CACHE_PATH");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_TUNING_CACHE_PATH");
         const auto noPath = TuningModeConfig::fromEnvironment(false);
         EXPECT_EQ(noPath.mode, TuningMode::Tune);
         EXPECT_FALSE(noPath.reads());
@@ -1224,11 +1204,7 @@ namespace
     // back.
     TEST_F(TuningStore, AppendedRowsReadBackFromTheFile)
     {
-#ifdef WIN32
-        const auto pid = _getpid();
-#else
-        const auto pid = getpid();
-#endif
+        const auto        pid = hipblaslt_clients::processId();
         const std::string path
             = ::testing::TempDir() + "hipblaslt_tuning_store_" + std::to_string(pid) + ".txt";
         std::remove(path.c_str());

@@ -15,12 +15,15 @@
 <test sets="ctest_standard">
   <run name="ctest standard">{TEST_BASE_OPTIONS} --gtest_filter=*quick*:*pre_checkin*-*known_bug*</run>
 </test>
+<!-- comprehensive = the math-ci extended job: *nightly*, then *HMM* with page-fault migration (HSA_XNACK=1, Linux only) -->
 <test sets="ctest_comprehensive">
   <run name="ctest comprehensive">{TEST_BASE_OPTIONS} --gtest_filter=*quick*:*pre_checkin*:*nightly*-*known_bug*</run>
+  <run name="ctest comprehensive HMM xnack" os="linux" env="HSA_XNACK=1">{TEST_BASE_OPTIONS} --gtest_filter=*HMM*-*known_bug*</run>
 </test>
 <!-- full = comprehensive plus the math-ci weekly job: *stress* and *HMM* tests, and check numerics on the smoke set -->
 <test sets="ctest_full">
   <run name="ctest full">{TEST_BASE_OPTIONS} --gtest_filter=*quick*:*pre_checkin*:*nightly*:*stress*:*HMM*-*known_bug*</run>
+  <run name="ctest full HMM xnack" os="linux" env="HSA_XNACK=1">{TEST_BASE_OPTIONS} --gtest_filter=*HMM*-*known_bug*</run>
   <run name="ctest full check numerics">ROCBLAS_CHECK_NUMERICS=6 {TEST_BASE_OPTIONS} --yaml rocblas_smoke.yaml</run>
 </test>
 <!-- math-CI or devops old runs -->
