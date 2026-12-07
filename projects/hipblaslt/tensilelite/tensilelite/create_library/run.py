@@ -1393,12 +1393,12 @@ def deferCyclicGC():
 
 
 def _assignGeneratedCodeObjectFile(sol, libraryCodeObject: str, archToken: str):
-    ck = sol.originalSolution._state.get("CustomKernel")
+    ck = sol.originalSolution.get("CustomKernel")
     if not isGeneratorKernel(ck):
         return
     fileName = generatedCodeObjectName(libraryCodeObject, archToken) + ".co"
     # The state's dict may be shared with other solutions, so replace it.
-    sol.originalSolution._state["CustomKernel"] = {**ck, "codeObjectFile": fileName}
+    _setSolutionState(sol.originalSolution, "CustomKernel", {**ck, "codeObjectFile": fileName})
     sol.customKernel.codeObjectFile = fileName
 
 
