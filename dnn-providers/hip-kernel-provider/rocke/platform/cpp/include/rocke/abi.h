@@ -151,7 +151,11 @@ extern "C" {
  *     mask-band fields, which changes their sizes;
  *     rocke_gfx942_attention_tiled_2d_supports_args_t gained use_d256_fast; the
  *     unified-attention selectors take an explicit arch argument, and
- *     rocke_unified_attn_set_resolved_arch is gone. */
+ *     rocke_unified_attn_set_resolved_arch is gone.
+ *     Later, without a bump: rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row/_col
+ *     were removed from instance_gfx950_attention_tiled_2d.h (now the internal
+ *     rocke__mfma_32x32_c_row/_col); nothing outside rocKE's instances called
+ *     them, and a missing symbol fails at link/load time, not silently. */
 #define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

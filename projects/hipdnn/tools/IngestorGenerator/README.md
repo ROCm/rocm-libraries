@@ -416,14 +416,19 @@ Roles are the three promote accepts. Keys are one concrete arch (`gfx942`, not `
 is the generator's native UHD (so that role also needs `heuristic: native`). Values are
 what promote writes: a non-empty list of distinct UUIDs for every role -- one model per
 ranking metric for `sort_kernel_catalog` and `predict_engine`, and the candidate generators
-(`predict_applicable_kernels`) for future JIT spaces. A slotted engine refuses the key: its
-rankers are per slot. Without `engine.heuristics` every output is unchanged.
+(`predict_applicable_kernels`) for future JIT spaces. A slotted engine refuses the key: it
+binds its rankers per slot, with `slots[].heuristics` (see "Slotted engines"). Without
+`engine.heuristics` every output is unchanged.
 
 ## Output
 
 The descriptor directory mirrors the authored root, so the emitted tree copies across
 verbatim. `direct_load` emits under `test_descriptors/<set>/<slug>/`, `<set>` being the
-`authored_subpath` the config must name; `packaged` emits under
+`authored_subpath` the config must name. A `direct_load` bundle the plugin ships instead
+names `authored_subpath: descriptors/<producer>/<bundle>` and emits there verbatim: the
+packer passes its `embedded_source` descriptors into the production shard unchanged, and
+its kernel sources must be embedded in `hip_kernel_provider_impl` under keys equal to each
+`source_file` (`hkp_verify_embedded_sources` checks both). `packaged` emits under
 `descriptors/<producer>/<bundle>/`, defaulting the subpath to `<kernel_source_kind>/<slug>`.
 `<slug>` is the engine slug, the snake_case of the engine's local name; it names the files.
 The folder is the `authored_subpath` and may differ from it:
@@ -433,7 +438,8 @@ The folder is the `authored_subpath` and may differ from it:
 ```
 <output-dir>/
   <descriptor-dir>/                 # test_descriptors/<set>/<slug>/ (direct_load)
-                                    # descriptors/<producer>/<bundle>/ (packaged)
+                                    # descriptors/<producer>/<bundle>/ (packaged, or
+                                    # direct_load shipped by the plugin)
     <slug>.kmd.json                 # KMD -- the engine's per-kernel metadata schema
     <slug>.ued.json                 # UED -- the engine descriptor
     <slug>.udd.json                 # UDD -- dispatch symbol (a slotted engine: one
@@ -630,7 +636,7 @@ namespace, declares it in `IngestorPacks.hpp` and names it in the spliced row.
 ## The generate -> validate round trip
 
 `hipdnn_validate_descriptors` requires a build configured with
-`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **OFF**) and the validator target built; a
+`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **ON**) and the validator target built; a
 missing binary means an unbuilt target, disabled capability or wrong build/install path.
 Feed it runtime descriptors -- authored direct-load output or packed per-architecture
 output, never unlowered rocKE authoring input.
@@ -964,10 +970,15 @@ engine:
                                   # then: nothing registers it.
   heuristics:                     # optional; per-arch model UHDs `uhd_gen promote` bound,
     sort_kernel_catalog:          # role -> arch -> [UHD id]. See "Shipping a trained
-      gfx942: [<uhd-uuid>]        # model". Not allowed beside `slots`.
+      gfx942: [<uhd-uuid>]        # model". Not allowed beside `slots`
+                                  # (a slotted engine uses `slots[].heuristics`).
   trained_catalog_sha256:         # optional; per arch bound under sort_kernel_catalog (all
     gfx942: <64 hex>              # of them), the catalog its models were trained on. See
                                   # "Trained rankers and catalog changes".
+  trained_codegen:                # optional; per arch bound (all of them), the IR the
+    gfx942:                       # catalog's kernels lowered to when its models were
+      llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py).
+      sha256: <64 hex>            # See "Trained rankers and catalog changes".
 
 kmd_fields:                       # the KMD's fields[] -- one per axis this engine's
   - name: block_size              # kernels vary along
@@ -993,7 +1004,10 @@ kernel_source_kind: embedded_source   # direct-load example; packaged sources us
 authored_subpath: unit            # REQUIRED for direct_load, naming one of the four
                                     # authored sets: shared | unit | integration |
                                     # archive_fixture. Each is a separate pack target
-                                    # reaching a different binary. Optional for
+                                    # reaching a different binary. A direct_load
+                                    # bundle the plugin ships states
+                                    # descriptors/<producer>/<bundle> instead (relative,
+                                    # under descriptors/). Optional for
                                     # packaged, defaulting to <kernel_source_kind>/<slug>;
                                     # must be RELATIVE and stay under descriptors/.
 workspace_policy: none | fixed | derived
@@ -1016,7 +1030,7 @@ packs:
         arch: []                   # optional; must be a subset of the pack's arch
 ```
 
-### Trained rankers and catalog changes: `engine.trained_catalog_sha256`
+### Trained rankers and catalog changes: `engine.trained_catalog_sha256` and `engine.trained_codegen`
 
 The descriptor loader ties a model only to its engine's UED/KMD/UMD ids, so a catalog edit
 that keeps those ids (a kernel added, removed or renamed) would leave a model bound under
@@ -1033,8 +1047,30 @@ catalog change, retrain on the new catalog and record the new fingerprint:
 python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 ```
 
+The catalog fingerprint hashes descriptor fields only, so an edit to a builder, a helper it
+calls or rocKE's lowering that changes the code a kernel emits under an unchanged spec does
+not move it. For a rocke catalog, `engine.trained_codegen` records, per bound arch, the
+fingerprint of the LLVM IR the catalog's kernels lower to (`tools/codegen_fingerprint.py`:
+each kernel built from its `kernel_source` as the packer builds it, lowered at one LLVM flavor,
+no COMGR or device needed), and the same test fails when the shipped kernels lower to other IR.
+A compiler update within the flavor only rebuilds the code objects and moves neither
+fingerprint. It is optional; when set its keys must equal the bound arch keys, and it goes in
+both the manifest and the selection. Record it with the flavor the timings were taken at:
+
+```bash
+python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch gfx942 --llvm-flavor llvm24
+```
+
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
+
+A slotted engine records the same two facts per slot, as `slots[].heuristics` and
+`slots[].trained_catalog_sha256` (see "Slotted engines"). A slot ranker is trained on every
+pack serving its slot on that arch, so its fingerprint hashes all of those KDPs together:
+name each of them, `python3 tools/catalog_fingerprint.py <kdp> [<kdp>...]` (one KDP gives the
+same value as above). `TestShippedSlotRankers` in `tests/test_trained_rankers.py` is the slot
+form of the gate: it recomputes the fingerprint from the shipped KDPs of every slot that binds
+a ranker and compares it with the config.
 
 ### The engine manifest and `reduction:`
 
@@ -1281,8 +1317,9 @@ kind. See the
 ## Slotted engines: `slots`
 
 A config with a `slots` list describes a slotted engine (RFC 0021): `engine.shared_workspace`
-names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`
-and `specialization`, and every pack names its `slot`. The loader refuses `kmd_fields`,
+names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`,
+`specialization` and, for a slot with `ranker: true`, optionally `heuristics` and
+`trained_catalog_sha256`, and every pack names its `slot`. The loader refuses `kmd_fields`,
 `specialization`, `engine.knobs` and a non-`none` `engine.heuristic` beside `slots`, so a
 slotted config declares them per slot. `tests/fixtures/slotted_three_slot.yaml` is the
 reference. A slotted config generates descriptors only: no native stub, census, matcher test or fragments,
@@ -1290,6 +1327,26 @@ and no provider splice (`generate.py` prints `Descriptors only: no provider spli
 engines`), and `--check-placeholders` is refused for it (exit 2). The slotted engine's runtime
 behavior, benchmarking and tooling are in the
 [RUNBOOK](../ai/skills/hipdnn-ingestor-engine/RUNBOOK.md#slotted-engines-rfc-0021).
+
+A slot with `ranker: true` binds the native default in its `sort_kernel_catalog`. To record the
+trained rankers `uhd_gen promote --slot` installed for it, add the per-arch UHD ids and the
+fingerprint of the catalog they were trained on, so a regeneration keeps the binding and the
+catalog gate covers it:
+
+```yaml
+slots:
+- name: main
+  ranker: true
+  heuristics:
+    sort_kernel_catalog:          # role -> arch -> [UHD id]; the only role a slot takes
+      gfx942: [<uhd-uuid>]        # concrete arch keys only: `default` is the native UHD
+  trained_catalog_sha256:         # per bound arch, the fingerprint of every KDP of the slot
+    gfx942: <64 hex>              # on that arch (`tools/catalog_fingerprint.py <kdp>...`)
+```
+
+Both keys need `ranker: true`; the fingerprint keys must equal the arches bound under
+`heuristics`. The UED's slot entry is written `{"default": <native id>, "<arch>": [ids]}`, the
+form `promote` produces, and the fingerprint stays in the config only.
 
 Each slot emits its own KMD, its own UDD (`<slug>_<slot>.udd.json`, dispatch symbol
 `<namespace>.<slot>_dispatch`) and, when it ranks, its own UHD; a slot's KDPs name the slot's
