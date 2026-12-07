@@ -3,6 +3,11 @@
 Documentation for rocSPARSE is available at
 [https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/](https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/).
 
+## (Unreleased) rocSPARSE 5.4.0
+
+### Resolved issues
+* Fixed `rocsparse_set_identity_permutation` not validating its arguments. It returned `rocsparse_status_success` for an empty call (`n = 0`) with a null handle, and it dereferenced a null handle, wrote through a null `p`, or launched a kernel with a negative size for a nonempty or negative `n`. It now returns `rocsparse_status_invalid_handle`, `rocsparse_status_invalid_size`, `rocsparse_status_invalid_pointer`, or `rocsparse_status_invalid_value` (for an invalid `indextype`) as documented, matching `rocsparse_create_identity_permutation`.
+
 ## (Unreleased) rocSPARSE 5.3.0
 
 ### Added

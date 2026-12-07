@@ -88,6 +88,25 @@ rocsparse_status rocsparse::create_identity_permutation_impl(rocsparse_handle ha
     return rocsparse_status_success;
 }
 
+rocsparse_status rocsparse::set_identity_permutation_impl(rocsparse_handle    handle,
+                                                          int64_t             n,
+                                                          void*               p,
+                                                          rocsparse_indextype indextype)
+{
+    ROCSPARSE_ROUTINE_TRACE;
+
+    // Logging
+    rocsparse::log_trace(
+        handle, "rocsparse_set_identity_permutation", n, (const void*&)p, indextype);
+
+    ROCSPARSE_CHECKARG_HANDLE(0, handle);
+    ROCSPARSE_CHECKARG_SIZE(1, n);
+    ROCSPARSE_CHECKARG_ARRAY(2, n, p);
+    ROCSPARSE_CHECKARG_ENUM(3, indextype);
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::gcreate_identity_permutation(handle, n, indextype, p));
+    return rocsparse_status_success;
+}
+
 #define INSTANTIATE(ITYPE)                                                        \
     template rocsparse_status rocsparse::create_identity_permutation_core(        \
         rocsparse_handle handle, ITYPE n, ITYPE* p);                              \
@@ -131,7 +150,7 @@ try
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    RETURN_IF_ROCSPARSE_ERROR(rocsparse::gcreate_identity_permutation(handle, n, indextype, p));
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::set_identity_permutation_impl(handle, n, p, indextype));
     return rocsparse_status_success;
     // LCOV_EXCL_START
 }

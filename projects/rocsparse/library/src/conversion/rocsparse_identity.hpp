@@ -34,4 +34,9 @@ namespace rocsparse
     rocsparse_status create_identity_permutation_impl(rocsparse_handle handle, I n, I* p);
     template <typename I>
     rocsparse_status create_identity_permutation_template(rocsparse_handle handle, I n, I* p);
+
+    rocsparse_status set_identity_permutation_impl(rocsparse_handle    handle,
+                                                   int64_t             n,
+                                                   void*               p,
+                                                   rocsparse_indextype indextype);
 }

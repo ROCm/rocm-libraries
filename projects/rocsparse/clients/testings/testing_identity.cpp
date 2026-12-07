@@ -29,10 +29,36 @@ void testing_identity_bad_arg(const Arguments& arg)
 {
     rocsparse_local_handle local_handle;
     rocsparse_handle       handle = local_handle;
-    rocsparse_int          n      = 100;
-    rocsparse_int*         p      = (rocsparse_int*)0x4;
 
-    bad_arg_analysis(rocsparse_create_identity_permutation, handle, n, p);
+    {
+        rocsparse_int  n = 100;
+        rocsparse_int* p = (rocsparse_int*)0x4;
+
+        bad_arg_analysis(rocsparse_create_identity_permutation, handle, n, p);
+    }
+
+    // The generic entry point has to validate its arguments as the legacy one does. The
+    // variable names are the argument names reported by the library.
+    {
+        int64_t             n            = 100;
+        void*               p            = (void*)0x4;
+        rocsparse_indextype indextypes[] = {rocsparse_indextype_i32, rocsparse_indextype_i64};
+        for(rocsparse_indextype indextype : indextypes)
+        {
+            bad_arg_analysis(rocsparse_set_identity_permutation, handle, n, p, indextype);
+        }
+    }
+
+    // Empty calls validate the handle before the empty quick return.
+    EXPECT_ROCSPARSE_STATUS(
+        rocsparse_set_identity_permutation(nullptr, 0, nullptr, rocsparse_indextype_i32),
+        rocsparse_status_invalid_handle);
+    EXPECT_ROCSPARSE_STATUS(
+        rocsparse_set_identity_permutation(nullptr, 0, nullptr, rocsparse_indextype_i64),
+        rocsparse_status_invalid_handle);
+    EXPECT_ROCSPARSE_STATUS(
+        rocsparse_set_identity_permutation(handle, 0, nullptr, rocsparse_indextype_i32),
+        rocsparse_status_success);
 }
 
 template <typename T>
