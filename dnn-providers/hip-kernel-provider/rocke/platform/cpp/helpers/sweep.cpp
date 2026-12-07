@@ -287,19 +287,18 @@ void rocke_pass2_row_chunks(rocke_ir_builder_t* b,
  * elems_per_thread, loop-carrying iter_args via scf_yield instead of a
  * host-side C loop's accumulation.
  * ------------------------------------------------------------------------ */
-rocke_sweep_dynamic_result_t
-    rocke_sweep_row_chunks_dynamic(rocke_ir_builder_t* b,
-                                   const rocke_tile_window_t* tile,
-                                   rocke_value_t* tid,
-                                   int block_size,
-                                   int vec,
-                                   rocke_value_t* length,
-                                   const rocke_iter_arg_t* iter_args,
-                                   int num_iter_args,
-                                   rocke_value_t* row,
-                                   rocke_sweep_row_dynamic_body_fn body,
-                                   void* user,
-                                   const char* iv_name)
+rocke_sweep_dynamic_result_t rocke_sweep_row_chunks_dynamic(rocke_ir_builder_t* b,
+                                                            const rocke_tile_window_t* tile,
+                                                            rocke_value_t* tid,
+                                                            int block_size,
+                                                            int vec,
+                                                            rocke_value_t* length,
+                                                            const rocke_iter_arg_t* iter_args,
+                                                            int num_iter_args,
+                                                            rocke_value_t* row,
+                                                            rocke_sweep_row_dynamic_body_fn body,
+                                                            void* user,
+                                                            const char* iv_name)
 {
     rocke_sweep_dynamic_result_t res;
     rocke_tile_window_t shifted;
@@ -328,8 +327,8 @@ rocke_sweep_dynamic_result_t
     c_bs_vec = rocke_b_const_i32(b, block_size * vec);
     trip_count = rocke_b_div(b, length, c_bs_vec);
 
-    scratch = (rocke_value_t**)rocke_arena_alloc(&b->arena,
-                                                 (size_t)(vec > 0 ? vec : 1) * sizeof(rocke_value_t*));
+    scratch = (rocke_value_t**)rocke_arena_alloc(
+        &b->arena, (size_t)(vec > 0 ? vec : 1) * sizeof(rocke_value_t*));
     new_iter_vals = (rocke_value_t**)rocke_arena_alloc(
         &b->arena, (size_t)(num_iter_args > 0 ? num_iter_args : 1) * sizeof(rocke_value_t*));
 

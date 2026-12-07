@@ -88,18 +88,27 @@ def worker_command(
     family: str, arch: str, forwarded: Sequence[str], paths: Dict[str, Path]
 ) -> List[str]:
     return [
-        sys.executable, "-u", str(_WORKER),
-        "--family", family,
-        "--cases", str(paths["cases"]),
-        "--results", str(paths["rows"]),
-        "--arch", arch,
-        "--", *forwarded,
+        sys.executable,
+        "-u",
+        str(_WORKER),
+        "--family",
+        family,
+        "--cases",
+        str(paths["cases"]),
+        "--results",
+        str(paths["rows"]),
+        "--arch",
+        arch,
+        "--",
+        *forwarded,
     ]
 
 
 def _tail(path: Path, n: int = 30) -> str:
     try:
-        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+        return "\n".join(
+            path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+        )
     except OSError:
         return ""
 
@@ -111,13 +120,20 @@ def make_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--miopen-file", required=True, dest="miopen_file", metavar="FILE")
     ap.add_argument("--family", choices=("bnorm", "lnorm"), required=True)
-    ap.add_argument("--devices", default="auto",
-                    help="device count, comma-separated ids, or auto (default: auto)")
+    ap.add_argument(
+        "--devices",
+        default="auto",
+        help="device count, comma-separated ids, or auto (default: auto)",
+    )
     ap.add_argument("--shards", type=int, default=None, metavar="N")
     ap.add_argument("--arch", default="gfx950")
     ap.add_argument("--log-dir", default=None, dest="log_dir", metavar="DIR")
-    ap.add_argument("--results", default=None, metavar="FILE",
-                    help="merged per-case table (default: results.jsonl in --log-dir)")
+    ap.add_argument(
+        "--results",
+        default=None,
+        metavar="FILE",
+        help="merged per-case table (default: results.jsonl in --log-dir)",
+    )
     ap.add_argument("forwarded", nargs=argparse.REMAINDER)
     return ap
 
@@ -130,7 +146,9 @@ def main(argv=None) -> int:
 
     cases, skips = parse_file(args.miopen_file, args.family)
     total_lines = sum(skips.values()) + len(cases)
-    print(f"{args.miopen_file}: {len(cases)}/{total_lines} line(s) in scope", flush=True)
+    print(
+        f"{args.miopen_file}: {len(cases)}/{total_lines} line(s) in scope", flush=True
+    )
     for reason, n in sorted(skips.items(), key=lambda kv: -kv[1]):
         print(f"  skipped {n}: {reason}", flush=True)
     if not cases:
@@ -138,7 +156,9 @@ def main(argv=None) -> int:
         return 2
 
     devices = resolve_devices(args.devices)
-    shards = args.shards if args.shards is not None else SHARDS_PER_DEVICE * len(devices)
+    shards = (
+        args.shards if args.shards is not None else SHARDS_PER_DEVICE * len(devices)
+    )
     dealt = deal_cases(cases, shards)
 
     import tempfile
@@ -191,7 +211,9 @@ def main(argv=None) -> int:
     done = run_shards(
         plan,
         devices=devices,
-        command=lambda index, paths: worker_command(args.family, args.arch, forwarded, paths),
+        command=lambda index, paths: worker_command(
+            args.family, args.arch, forwarded, paths
+        ),
         poll_seconds=POLL_SECONDS,
         on_done=_report,
         on_progress=_progress,
@@ -224,7 +246,11 @@ def main(argv=None) -> int:
         with out.open("w", encoding="utf-8") as fh:
             for row in shard_rows:
                 fh.write(json.dumps(row, sort_keys=True) + "\n")
-        csv_path = out.with_suffix(out.suffix + ".best.csv") if out.suffix else out.with_suffix(".best.csv")
+        csv_path = (
+            out.with_suffix(out.suffix + ".best.csv")
+            if out.suffix
+            else out.with_suffix(".best.csv")
+        )
         import csv as csv_mod
 
         fieldnames = sorted({k for row in best_by_key.values() for k in row})
@@ -234,7 +260,10 @@ def main(argv=None) -> int:
             for key in sorted(best_by_key):
                 writer.writerow(best_by_key[key])
         print(f"\n{len(best_by_key)}/{len(cases)} case(s) measured", flush=True)
-        print(f"results: {out} (all candidates) and {csv_path} (best per case)", flush=True)
+        print(
+            f"results: {out} (all candidates) and {csv_path} (best per case)",
+            flush=True,
+        )
     else:
         print("\n[info] no per-case rows were written by any shard")
         rc_all = rc_all or 1
