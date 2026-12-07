@@ -499,6 +499,11 @@ BenchmarkProblems:
   # TDM copy beside the buffer_store copy a larger GSU takes. MbskPrefetchMethod 1 keeps buffer_store
   # for the reduced tile and adds no TDM code. At GlobalSplitU=-1 K=128 runs
   # GSU 1 and the single-tile K=512 sizes GSU > 1.
+  # The MultipleBuffer entry at GlobalSplitU=-1 covers the workspace writes of TDMStoreInst with
+  # beta != 0, which carry no beta*C: its GSU == 1 pass loads C into the staged tile in the kernel
+  # whose GSU>1 pass stores the workspace through the TDM block, and the PostGSU kernel adds beta*C
+  # and keeps its buffer_store of D. The K=128 sizes whose C and D have different leading dimensions
+  # and the single tile with an N edge only are added for it.
   ########################################
   -
     - *problem_type_bf16
@@ -514,9 +519,12 @@ BenchmarkProblems:
         - ScheduleIterAlg: [4]
         - TDMInst: [3]
         - StoreVectorWidth: [-1]
-        - GlobalSplitU: [-1, 2]
-        - GlobalSplitUAlgorithm: [MultipleBufferSingleKernel]
-        - MbskPrefetchMethod: [0]
+        - Groups:
+          - - GlobalSplitU: [-1, 2]
+              GlobalSplitUAlgorithm: [MultipleBufferSingleKernel]
+              MbskPrefetchMethod: [0]
+            - GlobalSplitU: [-1]
+              GlobalSplitUAlgorithm: [MultipleBuffer]
         - TDMStoreInst: [true]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
@@ -525,6 +533,9 @@ BenchmarkProblems:
           - Exact: [510, 509, 2, 128, 520, 520, 128, 128]
           - Exact: [255, 253, 1, 512]
           - Exact: [254, 253, 1, 512]
+          - Exact: [511, 509, 2, 128, 511, 520, 128, 128]
+          - Exact: [511, 509, 2, 128, 520, 511, 128, 128]
+          - Exact: [256, 253, 1, 512]
   ########################################
   # ReuseAcrossPersistent keeps A in VGPRs from one DataParallel tile to the next, and its count of
   # resident K tiles leaves the VGPR of the staged tile's address: fp32 D from fp8 inputs at MT64x256.
@@ -620,35 +631,3 @@ BenchmarkProblems:
           - Exact: [512, 264, 1, 256]
           - Exact: [520, 256, 1, 256]
           - Exact: [520, 264, 1, 256]
-  ########################################
-  # The workspace writes of TDMStoreInst with beta != 0. A workspace store carries no beta*C, so only
-  # the group whose kernel loads C into the staged tile beside a TDM workspace store that no group
-  # above covers is repeated here: GSU MultipleBuffer at GlobalSplitU=-1, whose GSU == 1 pass loads C
-  # into the staged tile in the kernel whose GSU>1 pass stores the workspace through the TDM block;
-  # the PostGSU kernel adds beta*C and keeps its buffer_store of D. The K=128 sizes, whose C and D
-  # have different leading dimensions, run GSU 1 and the single-tile K=512 sizes GSU > 1.
-  ########################################
-  -
-    - *problem_type_bf16
-    - InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 8, 8, 2, 2]
-        - WavefrontSize: [32]
-        - DepthU: [64]
-        - PrefetchGlobalRead: [2]
-        - ScheduleIterAlg: [4]
-        - TDMInst: [3]
-        - StoreVectorWidth: [-1]
-        - GlobalSplitU: [-1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - TDMStoreInst: [true]
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          - Exact: [511, 509, 2, 128, 511, 520, 128, 128]
-          - Exact: [511, 509, 2, 128, 520, 511, 128, 128]
-          - Exact: [256, 253, 1, 512]
-          - Exact: [255, 253, 1, 512]
