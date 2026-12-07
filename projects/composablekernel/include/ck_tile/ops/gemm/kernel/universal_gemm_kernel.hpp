@@ -809,10 +809,12 @@ struct UniversalGemmKernel
                 return false;
             }
         }
-        // A tensor whose single-dimension byte extent reaches the 2GB buffer-addressing limit
-        // overflows the 32-bit offset arithmetic. Only the 64-bit global load/store path can
-        // address it, so without that path the argument must be rejected rather than silently
-        // producing wrong results.
+        // A tensor view whose extent reaches 2^31 elements or 2^31 bytes overflows the 32-bit
+        // offset arithmetic: tensor_view offsets count logical elements in index_t and divide by
+        // PackedSize only afterwards, and buffer addressing counts bytes, so a packed type such
+        // as pk_fp4 wraps at half the byte limit. Only the 64-bit global load/store path can
+        // address such a view, so without that path the argument must be rejected rather than
+        // silently producing wrong results.
         //
         // This precedes the skipCheckValidLaunchParams short-circuit below. That opt-out exists
         // for pipelines that bound-clip on real descriptor extents (TDM), so the divisibility
@@ -833,8 +835,9 @@ struct UniversalGemmKernel
                     std::is_same_v<tensor_layout::gemm::RowMajor, remove_cvref_t<decltype(layout)>>
                         ? static_cast<size_t>(rows)
                         : static_cast<size_t>(cols);
-                return n * static_cast<size_t>(stride) * sizeof(data_type) / PackedSize >=
-                       SizeLimit;
+                const size_t elems = n * static_cast<size_t>(stride);
+                const size_t bytes = elems * sizeof(data_type) / PackedSize;
+                return std::max(elems, bytes) >= SizeLimit;
             };
 
             // A and E are addressed through descriptors a derived kernel may restrict to a
