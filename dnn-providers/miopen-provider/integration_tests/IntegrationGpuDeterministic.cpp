@@ -786,7 +786,7 @@ protected:
             makeTensorAttributes("scale", affineDims, generateStrides(affineDims)));
         const auto biasTensorAttr = std::make_shared<TensorAttributes>(
             makeTensorAttributes("bias", affineDims, generateStrides(affineDims)));
-        auto epsilonTensorAttr = std::make_shared<TensorAttributes>();
+        const auto epsilonTensorAttr = std::make_shared<TensorAttributes>();
         epsilonTensorAttr->set_name("epsilon")
             .set_dim({1})
             .set_stride({1})
