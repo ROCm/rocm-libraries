@@ -258,15 +258,17 @@ def test_stages_whole_fp32_vectors(svw):
   assert tdmStoreWorkspaceVectorBypassReason(_inst(StoreVectorWidth=svw, _TDMStoreWorkspace=True)) is None
 
 
-@pytest.mark.parametrize("dest", ["f8", "b", "h", "s"])
-def test_an_unstageable_workspace_vector_has_an_unstageable_d_vector(dest):
-  """With D of 1, 2 or 4 bytes, every store vector width whose fp32 workspace vector the staging cannot write also
-  gives a D vector it cannot write, so tdmStoreVectorRejectReason turns the solution away before the workspace check
-  would keep the workspace on buffer_store."""
+@pytest.mark.parametrize("dest, compute", [("f8", "s"), ("b", "s"), ("h", "s"), ("s", "s"), ("i", "i"), ("d", "d"),
+                                           ("c", "c"), ("z", "z")])
+def test_an_unstageable_workspace_vector_has_an_unstageable_d_vector(dest, compute):
+  """For every admitted pair of D and compute element sizes, (1, 4), (2, 4), (4, 4), (8, 8) and (16, 16), every store
+  vector width whose workspace vector the staging cannot write also gives a D vector it cannot write, so
+  tdmStoreVectorRejectReason turns the solution away first and no admitted type reaches the workspace check."""
   for svw in range(1, 65):
-    state = _inst(DestDataType=DataType(dest), StoreVectorWidth=svw, _TDMStoreWorkspace=True)
+    state = _inst(DestDataType=DataType(dest), ComputeDataType=DataType(compute), StoreVectorWidth=svw,
+                  _TDMStoreWorkspace=True)
     if tdmStoreWorkspaceVectorBypassReason(state):
-      assert tdmStoreVectorRejectReason(state), (dest, svw)
+      assert tdmStoreVectorRejectReason(state), (dest, compute, svw)
 
 
 @pytest.mark.parametrize("svw", [5, 6, 12])

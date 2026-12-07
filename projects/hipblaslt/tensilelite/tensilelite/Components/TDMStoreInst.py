@@ -29,11 +29,12 @@ narrowest masked block is the only one narrower than the store vector width, whi
 takes. With AdaptiveGemm=1, which TDMStoreInst admits only in such kernels (tdmStoreRejectReason), an M-edge
 workgroup takes the widest block whose vector width divides SizeI, so the masked block of the store vector
 width also stores the M-edge tiles of a SizeI it divides. At store vector width 1 the narrowest masked block
-is the one of the store vector width, so EdgeM and EdgeN are that same single block. The stores that do not
-write final D, the partials and atomics of GSU > 1, keep their cascade and buffer_store. A
-MultipleBufferSingleKernel kernel with MbskPrefetchMethod 0 generates its reduced tile twice, through the TDM
-block and through buffer_store, whose copy keeps the cascade, behind a compare of the runtime GSU and a branch
-to the copy (tdmStoreRejectReason).
+is the one of the store vector width, so EdgeM and EdgeN are that same single block. Of the stores that do not
+write final D, the GSU>1 MultipleBuffer slices go through the block where Solution sets _TDMStoreWorkspace (below),
+while the atomics and the MultipleBufferSingleKernel slots keep their cascade and buffer_store. A
+MultipleBufferSingleKernel kernel with MbskPrefetchMethod 0 generates its reduced tile twice, through the TDM block and
+through buffer_store, whose copy keeps the cascade, behind a compare of the runtime GSU and a branch to the copy
+(tdmStoreRejectReason).
 
 The block runs in the phases of GlobalWriteBatchWriter. _prolog of the first batch calls
 emitTDMStoreSetup and, with beta != 0, emitTDMStoreLoadC, so the C tile is in LDS before any element
@@ -57,15 +58,16 @@ D, so the store reaches generateBetaModules as one block too (tdmStoreSinglePath
 compute-type elements (tdmStagedBpe) at a pitch of its own, tdmStagedPitch: MacroTile0 and the pad rows of
 _TDMStoreWorkspaceLdsPad, which Solution derives with tdmStoreWorkspaceLdsPads, the rule of tdmStoreLdsPads for the
 compute type's elements, and tdmStoreLdsBytes reserves the larger of the two staged tiles. The partial tiles of a
-StreamK kernel, thread-linear slots, have their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement,
-emitTDMStorePartialsFlush). Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason and
-tdmStoreWorkspaceVectorBypassReason let the block take the workspace writes; elsewhere they keep buffer_store and
-TDMStoreInst stores only D. The kernel degrades in steps, and a workspace never rejects it: the staged workspace tile
-shares the LDS region of the D tile, which tdmStoreLdsBytes sizes for the larger of the two, so where the workspace tile
-does not fit even unpadded, or lowers the workgroups the LDS lets a CU hold, Solution leaves the workspace writes on
-buffer_store and stages D alone; where the registers the TDM block of a workspace store takes do not fit when the
-kernel writer reaches that store (tdmStoreWorkspaceFits), the store keeps buffer_store. Only a D tile that does not fit
-rejects the kernel. The MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
+StreamK kernel, which the StreamK 3, 4 and 5 writers all store through partialsWriteProcedure, are thread-linear
+slots with their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement, emitTDMStorePartialsFlush).
+Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason lets the block take the workspace
+writes (tdmStoreWorkspaceVectorBypassReason guards a future type: no admitted one reaches it); elsewhere they keep
+buffer_store and TDMStoreInst stores only D. The kernel degrades in steps, and a workspace never rejects it: the staged
+workspace tile shares the LDS region of the D tile, which tdmStoreLdsBytes sizes for the larger of the two, so where the
+workspace tile does not fit even unpadded, or lowers the workgroups the LDS lets a CU hold, Solution leaves the
+workspace writes on buffer_store and stages D alone; where the registers the TDM block of a workspace store takes do not
+fit when the kernel writer reaches that store (tdmStoreWorkspaceFits), the store keeps buffer_store. Only a D tile that
+does not fit rejects the kernel. The MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
 
 TDMStoreInst covers every store of the final D, so the PostGSU kernel of the solution, which writes D after the
 GlobalSplitU slices of a workspace or after a StreamK parallel reduction, stores D with tensor_store_from_lds as well
@@ -127,8 +129,9 @@ def tdmStoreRejectReason(state):
   the workspace slices, which the PostGSU kernel reduces into D and stores with tensor_store_from_lds, and its GSU == 1
   path, which runs when a split-K setting overrides the GSU to 1, stores D through the block. TDMStoreInst takes it
   whether or not its workspace slices go through the block (_TDMStoreWorkspace): where they keep buffer_store, D still
-  goes through it, as at GlobalSplitU=-1. Only what the block cannot do is rejected: a static GlobalSplitU > 1
-  SingleBuffer or AtomicDest kernel adds its slices atomically, and the TDM has no atomic store.
+  goes through it, as at GlobalSplitU=-1. A static GlobalSplitU > 1 SingleBuffer or AtomicDest kernel stays rejected
+  by policy, not because the block could not run it: the GlobalSplitU=-1 kernel of the same name, which emits the same
+  atomic GSU>1 pass on buffer_store, is accepted.
   TDMStoreInst does not support PrefetchAcrossPersistent. PrefetchAcrossPersistent issues the next tile's loads
   before the epilogue; with TDM loads they are tensor_load_to_lds, and a wave's TENSORcnt completes in issue order,
   so the s_wait_tensorcnt 0 of the C load and of the store would also wait for that prefetch and leave it nothing
@@ -154,7 +157,9 @@ def tdmStoreRejectReason(state):
   AdaptiveGemm=0. With them each TDM block of an edge path keeps the width, masks and C loads of its own
   block, so AdaptiveGemm=1 changes the edge code and is supported.
   A GlobalSplitU=-1 kernel, with any GlobalSplitUAlgorithm and AdaptiveGemmGSUA, uses the block when
-  the runtime GSU is 1; the partials and atomics of its GSU>1 branch keep buffer_store. The reduced tile of a
+  the runtime GSU is 1; in its GSU>1 branch the MultipleBuffer slices go through the block where Solution sets
+  _TDMStoreWorkspace (tdmStoreWorkspaceBypassReason), while the atomics and the MultipleBufferSingleKernel slots keep
+  buffer_store. The reduced tile of a
   MultipleBufferSingleKernel GSU>1 branch goes to SrdTD, which addresses D while SrdD addresses the workspace, at
   the size of D. The block stores a tile that every wave of the workgroup staged, so the reduced tile takes it
   only where one workgroup reduces the tile with all its waves: with MbskPrefetchMethod 0 and a runtime GSU of at
@@ -164,12 +169,12 @@ def tdmStoreRejectReason(state):
   through buffer_store, and the runtime GSU picks the copy; with MbskPrefetchMethod 1 the reduced tile keeps
   buffer_store. A static GlobalSplitU > 1 shares its kernel with GlobalSplitU=-1 and a split-K setting overrides
   it, so the copy is picked at run time for it as well.
-  StoreRemapVectorWidth applies to the blocks that keep buffer_store; a TDM block stages D itself and
-  skips the remap. In a block whose stores run in the CompactLoopStore loop, the block sets up the staged tile and loads C
-  before the loop, steps the staged tile's base by each iteration's rows and stores the tile after the loop.
-  The descriptors hold the pitch of the staged tile in data_size units (tile_dim0), MacroTile0 and the pad Solution
-  derives with tdmStoreLdsPads, and the columns of a wave (tile_dim1) in 16 bits.
-  The store vectors the block stages are checked by tdmStoreVectorRejectReason, once their widths are final.
+  StoreRemapVectorWidth applies to the blocks that keep buffer_store; a TDM block stages its own tile, D or the
+  workspace slice, and skips the remap. In a block whose stores run in the CompactLoopStore loop, the block sets up the
+  staged tile and loads C before the loop, steps the staged tile's base by each iteration's rows and stores the tile
+  after the loop. The descriptors hold the pitch of the staged tile in data_size units (tile_dim0), MacroTile0 and the
+  pad Solution derives with tdmStoreLdsPads, and the columns of a wave (tile_dim1) in 16 bits. The store vectors the
+  block stages are checked by tdmStoreVectorRejectReason, once their widths are final.
   """
   if not state["TDMStoreInst"]:
     return None
@@ -187,8 +192,9 @@ def tdmStoreRejectReason(state):
            "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
   if not isPersistent(state) and state["GlobalSplitU"] not in (1, -1) \
      and state["GlobalSplitUAlgorithm"] not in ("MultipleBuffer", "MultipleBufferSingleKernel"):
-    return "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1: the kernel adds the " \
-           "GSU slices atomically, and the TDM has no atomic store" % state["GlobalSplitUAlgorithm"]
+    return "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1. This is a policy, not " \
+           "a limit of the block: the GlobalSplitU=-1 kernel of the same name, whose GSU>1 pass adds the slices " \
+           "atomically on buffer_store, is accepted" % state["GlobalSplitUAlgorithm"]
   if state["AdaptiveGemm"] and not hasEpilogueSideEffects(pt):
     return "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
            "stores each beta through one TDM block, with no store-width cascade for AdaptiveGemm=1 to extend"
@@ -222,19 +228,17 @@ def tdmStoreWorkspaceBypassReason(state):
   """Return why the workspace writes of a TDMStoreInst solution keep buffer_store, or None where the TDM block also
   stores them.
 
-  With TDMStoreInst the TDM block also stores the GSU>1 pass of a MultipleBuffer kernel, at GlobalSplitU=-1 or at a
-  static GlobalSplitU > 1 (tdmStoreRejectReason), and the
-  parallel-reduction copy of a StreamK kernel, which globalWriteElements generates as a static-grid MultipleBuffer
-  pass: each workgroup stages its tile of its GSU slice in the compute type and stores it at SrdD, which
-  computeStoreSrdStartCommon moves to the slice, with the strides of D, which the host sets to the workspace's. The
-  pass stores no beta*C, which the PostGSU kernel adds, so the block loads no C. The PostGSU kernel reads the slices
-  after this kernel ends. A GSU MultipleBuffer kernel is not persistent, so its flush emits no wait for the store: the
-  kernel ends after it, and s_endpgm waits for outstanding tensor stores (_storeWaitNeeded). The copy runs in a
-  persistent kernel, whose next tile reuses the staged LDS, so its flush waits for its store and fences the staged
-  tile as the tile handoff of that kernel needs, with the tdmStorePersistentFlush globalWriteElements takes before it
-  makes the pass static. The partial tiles of a StreamK kernel go through emitTDMStorePartialsFlush, which waits for
-  its store before the release fence that publishes the tile; whether that release also publishes a TDM write to a
-  workgroup on another CU is still to be confirmed by a cross-CU stress test.
+  With TDMStoreInst the TDM block also stores the GSU>1 pass of a MultipleBuffer kernel at any static GlobalSplitU
+  (tdmStoreRejectReason), and the parallel-reduction copy of a StreamK kernel, which globalWriteElements generates as
+  a static-grid MultipleBuffer pass: each workgroup stages its tile of its GSU slice in the compute type and stores it
+  at SrdD, which computeStoreSrdStartCommon moves to the slice, with the strides of D, which the host sets to the
+  workspace's. The pass stores no beta*C, which the PostGSU kernel adds, so the block loads no C. The PostGSU kernel
+  reads the slices after this kernel ends. A GSU MultipleBuffer kernel is not persistent, so its flush emits no wait
+  for the store: the kernel ends after it, and s_endpgm waits for outstanding tensor stores (_storeWaitNeeded). The
+  copy runs in a persistent kernel, whose next tile reuses the staged LDS, so its flush waits for its store and fences
+  the staged tile as the tile handoff of that kernel needs, with the tdmStorePersistentFlush globalWriteElements takes
+  before it makes the pass static. The partial tiles of a StreamK kernel go through emitTDMStorePartialsFlush, which
+  waits for its store before the release fence that publishes the tile.
 
   Wherever the block cannot take the workspace writes they keep buffer_store, exactly as in a kernel without a
   workspace, and D still goes through the block: a workspace never makes TDMStoreInst reject a solution, a static
@@ -246,41 +250,35 @@ def tdmStoreWorkspaceBypassReason(state):
   - MultipleBufferSingleKernel: the workgroup that reduces a tile reads its slots back right after the other workgroups
     write them. tensor_store_from_lds writes them as streaming traffic that does not stay in L2, whatever cache hint
     the store carries, so that read-back goes to memory; buffer_store with the default temporal hint leaves them in L2,
-    where the read-back hits. With AdaptiveGemmGSUA only these slots keep buffer_store (below).
+    where the read-back hits. With AdaptiveGemmGSUA only these slots keep buffer_store (below). The partial tiles of a
+    StreamK kernel are written the same way and their fixup also reads them from memory, but only the tiles the grid
+    splits have partial tiles and each is read once, so the read-back touches a few tiles instead of every slot of
+    every tile.
   - The copy of a StreamK kernel with another GlobalSplitUAlgorithm or with AdaptiveGemmGSUA is not a MultipleBuffer
     slice, which is what the block stores for the copy.
   - StreamK with CompactLoopStore runs its partial-tile batches in a runtime loop, while the partial-tile emitters
     stage every element at an LDS offset fixed at code generation and store the tile once, after the last batch.
   - Workspace vectors the staging cannot write whole (tdmStoreWorkspaceVectorBypassReason, asked once the widths are
-    final).
+    final). No admitted type reaches it: the compute element is 1, 2 or 4 times D's and the vector sizes the staging
+    writes are closed under doubling, so the D check rejects first. It guards a future type.
 
-  Per-element outputs beyond C and D (hasEpilogueSideEffects) do not keep the workspace on buffer_store: the GSU>1
-  pass runs with GlobalSplitU 2 outside the persistent loop, where E, the gate residual and the AmaxD reduction are
-  off, and turns a BiasSrc=D bias reduction off, so it writes none of them, and its workspace store is the one
-  unmasked block of any other kernel (tdmStoreSinglePath). Only the final-D store keeps its masked edge blocks.
+  Not bypassed:
 
-  The compute type keeps no workspace on buffer_store either. The block moves the bits of the partials without
-  converting them, and its staging, pad and descriptors take their element size as those of D do: every compute type
-  TDMStoreInst admits has 4-byte (fp32, int32), 8-byte (fp64, complex float) or 16-byte (complex double) partials, and
-  a 16-byte element is two 8-byte data_size units. The PostGSU kernel reads the workspace in the compute type.
-
-  AdaptiveGemmGSUA keeps no workspace on buffer_store either, compiled with MultipleBuffer or with
-  MultipleBufferSingleKernel: the host picks MB or MBSK for each launch, its GSU>1 pass holds the store of each, and
-  globalWriteElements sets _GlobalAccumulation to that algorithm for each, so the block takes the MultipleBuffer slice
-  of MB (storesWorkspace) after its own register check, while the slots of MBSK keep buffer_store as above. The staged
-  workspace tile of MB shares the kernel's LDS with the D tile MBSK stages for its reduced tile, so the LDS degradation
-  and the occupancy guard weigh it for the whole kernel: where it does not fit, or lowers the workgroups the LDS lets a
-  CU hold, the MB store keeps buffer_store too.
-
-  The static GlobalSplitU does not decide either. GlobalSplitU is not in the kernel name, and a GlobalSplitU=1 kernel
-  holds the GSU>1 pass of the GlobalSplitU=-1 kernel of its name, which a split-K setting reaches at run time, so it
-  takes the workspace as that kernel does and kernels of one name emit the same code.
+  - Per-element outputs beyond C and D (hasEpilogueSideEffects): the GSU>1 pass runs with GlobalSplitU 2 outside the
+    persistent loop, where E, the gate residual and the AmaxD reduction are off, and turns a BiasSrc=D bias reduction
+    off, so it writes none of them and its workspace store is one unmasked block (tdmStoreSinglePath).
+  - The compute type: the block moves the bits of the partials without converting them. Every admitted compute type
+    has 4-, 8- or 16-byte partials, a 16-byte element being two 8-byte data_size units, and the PostGSU kernel reads
+    the workspace in the compute type.
+  - AdaptiveGemmGSUA, compiled with either algorithm: globalWriteElements sets _GlobalAccumulation for the MB and the
+    MBSK store of its GSU>1 pass, so the block takes the MultipleBuffer slice of MB (storesWorkspace) while the slots of
+    MBSK keep buffer_store; the staged tile of MB counts against the whole kernel's LDS.
+  - The static GlobalSplitU: it is not in the kernel name, and a GlobalSplitU=1 kernel holds the GSU>1 pass of the
+    GlobalSplitU=-1 kernel of its name, so kernels of one name emit the same code.
 
   The staged workspace tile has D's columns and, in data_size units, D's tile_dim0 before any pad, which
-  tdmStoreRejectReason bounds. Solution also keeps the workspace writes on buffer_store when the staged workspace tile
-  does not fit in LDS even unpadded, or lowers the workgroups the LDS lets a CU hold, which leaves D staged alone, so
-  only a D tile that does not fit rejects the kernel. The kernel writer keeps a workspace store on buffer_store where
-  the registers its TDM block takes do not fit when it reaches the store (tdmStoreWorkspaceFits).
+  tdmStoreRejectReason bounds. Where the tile or the registers of a workspace store do not fit, the degradation rule of
+  the module docstring applies.
   """
   if not state["TDMStoreInst"]:
     return "TDMStoreInst is off"
@@ -326,10 +324,10 @@ def tdmStoreWorkspaceVectorBypassReason(state):
 
   tdmStoreVectorRejectReason for the compute-type elements the block stages in the GSU>1 pass, which Solution asks
   at the same point. That pass builds its store-width cascade without the cap of maxGwvw, which caps atomic stores
-  only, so the block stages at the first width of _stagedVectorWidths; tdmStoreWorkspaceBypassReason keeps the
-  per-element outputs that would stage at every width on buffer_store. With D of 1, 2 or 4 bytes a workspace vector
-  of 4-byte elements the staging cannot write implies a D vector it cannot write either, which
-  tdmStoreVectorRejectReason rejects first, so this check only guards the other D types.
+  only, so the block stages at the first width of _stagedVectorWidths: the GSU>1 pass writes no per-element output, so
+  its workspace store is one block at that width. No admitted type reaches this check: the compute element is 1, 2 or
+  4 times D's, and the vector sizes the staging writes are closed under doubling, so a workspace vector it cannot write
+  implies a D vector it cannot write, which tdmStoreVectorRejectReason rejects first. It guards a future type.
   """
   if not state.get("_TDMStoreWorkspace", False):
     return None
@@ -352,13 +350,13 @@ def _unstagedVector(state, bpe):
 
 
 def _stagedVectorWidths(state):
-  """The vector widths at which the TDM blocks stage D. The store-width cascade starts at StoreVectorWidth on a WMMA
-  kernel and at VectorWidthA on a VALU kernel, or at 1 without _VectorStore, and halves down to 1; generateBetaModules
-  gets only its first and last widths with AdaptiveGemm=0 or LocalSplitU > 1. A TDM block stages at the first width,
-  except that with per-element outputs beyond C and D (hasEpilogueSideEffects) each block stages at its own.
-  The first width is not capped by KernelWriterAssembly.maxGwvw: the TDM blocks replace the store of the GlobalSplitU=1
-  pass, whose cascade notLocalFullTileElements builds at GlobalSplitU 1, where maxGwvw sets no cap; its cap for the
-  atomics of a GlobalSplitU > 1 or -1 kernel applies to the GSU>1 pass, which keeps buffer_store."""
+  """The vector widths at which the TDM blocks stage their tile, D or the workspace slice. The store-width cascade
+  starts at StoreVectorWidth on a WMMA kernel and at VectorWidthA on a VALU kernel, or at 1 without _VectorStore, and
+  halves down to 1; generateBetaModules gets only its first and last widths with AdaptiveGemm=0 or LocalSplitU > 1. A
+  TDM block stages at the first width, except that with per-element outputs beyond C and D (hasEpilogueSideEffects) each
+  block stages at its own. The first width is not capped by KernelWriterAssembly.maxGwvw, which caps only atomic stores,
+  so the non-atomic GSU>1 pass of a MultipleBuffer or MultipleBufferSingleKernel kernel, whose workspace block
+  tdmStoreWorkspaceVectorBypassReason checks, starts its cascade at the same width."""
   first = state["StoreVectorWidth"] if state["EnableMatrixInstruction"] else state["VectorWidthA"]
   first = first if state["_VectorStore"] else 1
   if not hasEpilogueSideEffects(state["ProblemType"]):
@@ -562,7 +560,7 @@ def tdmStoreSinglePath(kernel, edge, atomic, workspaceFits=True):
 
 def storeRemapVectorWidth(kernel, tdmStoreLdsBase):
   """The StoreRemapVectorWidth of a store block: a TDM block, which has the base of the staged tile in
-  tdmStoreLdsBase, stages D itself, so only a buffer_store block remaps D through LDS."""
+  tdmStoreLdsBase, stages its own tile, D or the workspace slice, so only a buffer_store block remaps D through LDS."""
   return kernel["StoreRemapVectorWidth"] if tdmStoreLdsBase is None else 0
 
 
