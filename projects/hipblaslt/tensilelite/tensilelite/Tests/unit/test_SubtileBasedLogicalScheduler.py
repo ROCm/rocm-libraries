@@ -5854,11 +5854,10 @@ class TestMxfp8BodyPasses:
 
         dropDominatedLgkmWaits(outer)
 
-        # Nothing is in flight behind "second", so the partial wait leaves
-        # nothing either, and the full drain behind it retires nothing.
+        # A partial wait resets the pass, so the drain behind it stays.
         assert [inst.comment for inst in outer.flatitems()] == [
             "first", "B MT=n tile=4 K=0 read=0", "second",
-            "partial", "lgkm-and-vm",
+            "partial", "after-partial", "lgkm-and-vm",
         ]
         assert both.dscnt == -1
         assert both.vlcnt == 4
@@ -5997,6 +5996,24 @@ class TestMxfp8BodyPasses:
         body.add(fence)
         dropRelaxedFencesThatRetireNothing([body], [fence])
         assert "after-text" in [getattr(inst, "comment", "") for inst in body.flatitems()]
+
+    @pytest.mark.parametrize("drained, kept", [(False, True), (True, False)])
+    def test_relaxed_fence_needs_a_full_drain_ahead_to_be_dropped(self, drained, kept):
+        """A partial wait bounds the reads in flight only behind a full drain
+        in the same body; from body entry it is not taken as a bound."""
+        from rocisa.code import Module
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.SchedulePasses import dropRelaxedFencesThatRetireNothing
+
+        self._gfx950()
+        fence = SWaitCnt(dscnt=2, comment="fence")
+        body = Module("MAINLOOP_C0")
+        if drained:
+            body.add(SWaitCnt(dscnt=0, comment="drain"))
+        body.add(SWaitCnt(dscnt=1, comment="partial"))
+        body.add(fence)
+        dropRelaxedFencesThatRetireNothing([body], [fence])
+        assert ("fence" in [inst.comment for inst in body.flatitems()]) == kept
 
     def _entryReadBodies(self, count, barrier="after"):
         """C0 with a scale load and one load behind it; C1 with a VMEM wait
