@@ -40,6 +40,23 @@ struct SteadyTimer
     }
 };
 
+/// Reads negative on every third call, the steady rate the Windows HIP runtime shows
+/// (ROCm/rocm-systems#12925), and @p elapsedMs otherwise, in the quality @p stalled expects.
+struct EveryThirdNegativeTimer
+{
+    float elapsedMs;
+    bool stalled;
+    int* calls;
+
+    Error operator()(ExecutionTiming& timing) const
+    {
+        ++*calls;
+        timing.elapsedMs = *calls % 3 == 0 ? -0.5F : elapsedMs;
+        timing.quality = stalled ? TimingQuality::DEVICE_ONLY : TimingQuality::UNSTALLED;
+        return {};
+    }
+};
+
 /// What the stability loop measures a steady kernel as: it converges on its third sample.
 TimedRunOutcome stableLoop(float elapsedMs)
 {
@@ -147,6 +164,56 @@ TEST(TestTimedFloor, AFailedSampleDuringTheFloorFailsTheMeasurement)
     extendToTimedFloor(outcome, TimedFloor{1.0, 10000}, /*stalled=*/false, timeOnce);
     EXPECT_TRUE(outcome.benchmarkFailed);
     EXPECT_NE(outcome.errorMessage.find("device lost"), std::string::npos);
+}
+
+TEST(TestTimedFloor, NegativeReadingsAtASteadyRateAreRetriedUntilTheFloorIsReached)
+{
+    // The stalled pass too: a fixed budget of two would restart this floor unstalled.
+    for(const bool stalled : {false, true})
+    {
+        SCOPED_TRACE(stalled ? "stalled" : "unstalled");
+        auto outcome = stableLoop(0.25F);
+        int calls = 0;
+        extendToTimedFloor(outcome,
+                           TimedFloor{4.0, 10000},
+                           stalled,
+                           EveryThirdNegativeTimer{0.25F, stalled, &calls});
+        // 13 more 0.25 timings reach 4 ms; calls 3, 6, ..., 18 read negative.
+        EXPECT_FALSE(outcome.benchmarkFailed);
+        EXPECT_FALSE(outcome.restartUnstalled);
+        EXPECT_EQ(outcome.timings.size(), 16U);
+        EXPECT_EQ(calls, 19);
+        EXPECT_EQ(outcome.discardedNegativeSamples, 6);
+        EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 4.0);
+    }
+}
+
+TEST(TestTimedFloor, MoreNegativeReadingsThanSlotsRestartAStalledFloorAndFailAnUnstalledOne)
+{
+    for(const bool stalled : {true, false})
+    {
+        SCOPED_TRACE(stalled ? "stalled" : "unstalled");
+        auto outcome = stableLoop(0.01F);
+        int calls = 0;
+        const auto alwaysNegative = [&calls, stalled](ExecutionTiming& timing) -> Error {
+            ++calls;
+            timing.elapsedMs = -0.5F;
+            timing.quality = stalled ? TimingQuality::DEVICE_ONLY : TimingQuality::UNSTALLED;
+            return {};
+        };
+        // A cap of 10 leaves 7 slots past the loop's 3 timings, so 7 retries.
+        extendToTimedFloor(outcome, TimedFloor{1.0, 10}, stalled, alwaysNegative);
+        EXPECT_EQ(calls, 8);
+        EXPECT_EQ(outcome.timings.size(), 3U);
+        EXPECT_EQ(outcome.discardedNegativeSamples, 7);
+        EXPECT_EQ(outcome.restartUnstalled, stalled);
+        EXPECT_EQ(outcome.benchmarkFailed, !stalled);
+        if(stalled)
+        {
+            EXPECT_EQ(outcome.restartReason,
+                      hipdnn_frontend::autotune::StallRestartReason::NEGATIVE_BUDGET_EXHAUSTED);
+        }
+    }
 }
 
 TEST(TestTimedFloor, AFailedOrRestartingLoopIsNotExtended)

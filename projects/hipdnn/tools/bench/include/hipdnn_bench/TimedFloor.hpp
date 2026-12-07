@@ -54,7 +54,13 @@ void extendToTimedFloor(hipdnn_frontend::autotune::TimedRunOutcome& outcome,
     {
         return;
     }
-    const int retryBudget = detail::negativeReadingRetryBudget(slots, stalled);
+    // The loop's stalled budget is a fixed 2 for a handful of samples, but the floor can
+    // add up to `slots` more and the Windows HIP runtime reads negative at a steady rate
+    // (see negativeReadingRetryBudget in TimedRunLoop.hpp). A fixed budget would restart a
+    // long stalled floor unstalled, and so label it host-inclusive, almost every time. Scale
+    // the budget with the slots in both passes: a stalled floor still restarts once more of
+    // its readings are negative than it has slots, and attempts stay under twice `slots`.
+    const int retryBudget = detail::negativeReadingRetryBudget(slots, /*stalled=*/false);
     int extraAttemptsRemaining = retryBudget;
     double total = timedTotalMs(outcome.timings);
     while(total < floor.minTimedMs
