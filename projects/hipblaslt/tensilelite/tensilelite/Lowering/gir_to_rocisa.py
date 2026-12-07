@@ -19,6 +19,7 @@ from .gir_tag import gir_tag
 from .leaves import LeafEmitters, facts_from_writer
 from dataclasses import dataclass
 from ..Components.GirFrame import Mode as GirFrameMode
+from ..Components.GirFrame.Recorder import dropTokens
 from ..Components.TDMFuse import tdmFusedGroups, tdmSetOwner
 from rocisa.instruction import GirActionKind, SSchedulingFence
 
@@ -262,7 +263,7 @@ class GirToRocisa:
             self._stamp_action(out.flatitems()[before:], act)
         # Off and Observe order LDS by the tokens, so every block keeps them.
         if GirFrameMode.girFrameMode(self.kernel) == GirFrameMode.OWN:
-            self._drop_mem_tokens(out)
+            dropTokens(out)
         return out
 
     def _emit_loop_masks(self, out, act):
@@ -284,14 +285,6 @@ class GirToRocisa:
     #: A `global_load` names no LDS instruction, so it falls through to `Other`.
     _ACTION_KINDS = {"ds_load": GirActionKind.Ds, "tensor_load": GirActionKind.Tensor,
                      "wmma": GirActionKind.Wmma}
-
-    @staticmethod
-    def _drop_mem_tokens(code):
-        """Strip the legacy LDS memory token; `setGirActionData` already names the storage."""
-        for item in code.flatitems():
-            setter = getattr(item, "setMemToken", None)
-            if callable(setter):
-                setter(None)
 
     def _stamp_action(self, items, act):
         """Attach this action's GIR facts to every physical realization of it.

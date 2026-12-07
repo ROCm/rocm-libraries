@@ -503,6 +503,11 @@ globalParameters["StinkyTofuMemTokenDumpDir"] = ""
 # dumps and checks the contract without letting it change the code.
 globalParameters["StinkyTofuGirFrameMode"] = ""
 
+# Storage check of the GIR frame recorder (Components/GirFrame/Recorder.py): every memory token is
+# checked against the LDS storage its call site names, and a mismatch raises. Off in production;
+# the unit suite turns it on with TENSILELITE_GIR_FRAME_CHECK=1. Changes no code.
+globalParameters["StinkyTofuGirFrameCheck"] = False
+
 globalParameters["DisableSTWaitCnt"] = True
 
 # Internal plumbing for the --cpu-only CLI switch (see run.py addCommonArguments).

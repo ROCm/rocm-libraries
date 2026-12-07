@@ -14,8 +14,10 @@ frame recorder has to cover although the token code never did. `--logic DIR` run
 `inventory` over the logic files under DIR instead of `MANIFEST`, such as hipBLASLt's gfx1250
 production logic. That tree is retuned all the time, so it is named on the command line only: no
 characterization source builds a path into it. `--config PATH` digests every problem of another
-config instead, such as the UseLoopModel ones, and `--set KEY=VALUE` overrides a global parameter
-for every emit, such as the GIR frame mode.
+config instead, such as the UseLoopModel ones, for `--arch` (gfx1250 by default), and
+`--set KEY=VALUE` overrides a global parameter for every emit, such as the GIR frame mode. Every
+emit runs with the GIR frame recorder's storage check on, unless `TENSILELITE_GIR_FRAME_CHECK`
+is set to something other than 1.
 
 Digests are compared on one machine, before and after a change. None is committed: another
 toolchain emits other assembly.
@@ -159,11 +161,11 @@ def _digest(source, kernels, failures):
 
 
 def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None,
-                   source="manifest"):
-    """Emit `manifest` and digest every kernel. The token dumps go under `dumpRoot`, one directory
-    per entry, or to a scratch directory; `tokens=False` emits with the dump off. `overrides` sets
-    further `globalParameters` entries for every emit. An entry that fails to emit is listed under
-    "failures"."""
+                   source="manifest", arch=ARCH):
+    """Emit `manifest` for `arch` and digest every kernel. The token dumps go under `dumpRoot`, one
+    directory per entry, or to a scratch directory; `tokens=False` emits with the dump off.
+    `overrides` sets further `globalParameters` entries for every emit. An entry that fails to emit
+    is listed under "failures"."""
     from config_harness import emit_kernels_from_config
 
     kernels, failures = [], []
@@ -172,7 +174,7 @@ def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None
             entryId = entryName(entry)
             dumpDir = os.path.join(dumpRoot or scratch, entryId) if tokens else None
             try:
-                results = emit_kernels_from_config(entry.config, limit=entry.limit, arch=ARCH,
+                results = emit_kernels_from_config(entry.config, limit=entry.limit, arch=arch,
                                                    problem_index=entry.problem,
                                                    global_overrides=_overrides(dumpDir, overrides),
                                                    with_kernels=True)
@@ -343,7 +345,10 @@ def _emitFor(args, dumpRoot, tokens=True):
     if args.config:
         entries = tuple(entry for path in args.config for entry in configEntries(path))
         return digestManifest(entries, dumpRoot, tokens, overrides,
-                              source="configs:" + ",".join(os.path.basename(p) for p in args.config))
+                              source="configs:" + ",".join(os.path.basename(p) for p in args.config),
+                              arch=args.arch)
+    if args.arch != ARCH:
+        raise SystemExit("--arch applies to --config; the manifest is %s" % ARCH)
     return digestManifest(MANIFEST, dumpRoot, tokens, overrides)
 
 
@@ -358,6 +363,8 @@ def main(argv=None):
                              help="digest every problem of this config instead of the manifest")
         command.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                              help="a globalParameters override for every emit")
+        command.add_argument("--arch", default=ARCH,
+                             help="the architecture --config kernels are emitted for")
         command.add_argument("--per-group", type=int, default=1,
                              help="kernels per (family, persistence) pair and logic file")
         command.add_argument("--max-files", type=int, default=None, help="logic files to sweep")
@@ -379,6 +386,7 @@ def main(argv=None):
         print("%d kernels differ" % len({change[1:] for change in changes}))
         return 1 if changes else 0
 
+    os.environ.setdefault("TENSILELITE_GIR_FRAME_CHECK", "1")
     with tempfile.TemporaryDirectory() as scratch:
         dumpRoot = args.dumps or scratch
         tokens = args.command == "inventory" or not args.no_tokens

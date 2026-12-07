@@ -107,8 +107,15 @@ class _Writer:
             self.scheduleIterAlg = 0
             self.kernelName = "unit_test_kernel"
             self.overflowedResources = 0
-            # No fixture builds the three-buffer TDM path; the real method returns {}.
+            # No fixture builds the three-buffer TDM path, so LdsCursor.backEdgeMap is {}.
             self.kernel = {}
+            # The two-buffer tables LdsStorageMap.install writes; the storage check looks each
+            # barrier token up in them.
+            self.memTokenLdsBuffer0, self.memTokenLdsBuffer1, self.memTokenLdsBufferMeta = 0, 1, 4
+            self.memTokenLdsSplit = [[0, 2], [1, 6]]
+            self.memTokenEpilogue = 0
+            self.numLDSBlk = 2
+            self.dcpTokenGate = False
 
     class _DebugConfig:
         printSolutionRejectionReason = False
@@ -116,10 +123,6 @@ class _Writer:
     def __init__(self):
         self.states = _Writer._States()
         self.debugConfig = _Writer._DebugConfig()
-
-    def _ldsTokenBackEdgeMap(self):
-        """Delegate to KernelWriter._ldsTokenBackEdgeMap."""
-        return KernelWriter._ldsTokenBackEdgeMap(self)
 
     def setOverflowedResources(self, kernel, code):
         """Record the code only; test_overflowed_resources_fail_fast tests stopping on it."""
