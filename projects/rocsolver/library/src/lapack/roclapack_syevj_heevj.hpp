@@ -2408,7 +2408,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         return rocblas_status_success;
     }
 
-    // absolute tolerance for evaluating when the algorithm has converged
+    // tolerance relative to ||A||_F for evaluating when the algorithm has converged
     S eps = get_epsilon<S>();
     S atol = (abstol <= 0 ? eps : abstol);
 
