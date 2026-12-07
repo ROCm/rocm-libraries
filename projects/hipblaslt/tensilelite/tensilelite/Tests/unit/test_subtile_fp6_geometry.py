@@ -7,9 +7,15 @@ A 12 B direct-to-LDS load lands in a 16 B LDS slot on gfx950, so fp6 shares the
 fp8 LDS footprint (bpe 1) while its global addressing runs at 0.75 B/elem.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
-from tensilelite.Components.Subtile.Kernel import AB_B4, AB_B6, AB_B8, AB_GEOMETRY_MAP
+from tensilelite.Components.Subtile.Kernel import (
+    AB_B4, AB_B6, AB_B8, AB_GEOMETRY_MAP, MXS_128X4, selectMXScaleGeometry,
+)
+from tensilelite.Components.Subtile.SubtileScaleEmit import scaleLdsGroupOffset
+from tensilelite.Common.DataType import DataType
 
 pytestmark = pytest.mark.unit
 
@@ -39,3 +45,56 @@ def test_other_types_have_no_hole(geom):
 
 def test_fp6_is_registered():
     assert AB_GEOMETRY_MAP["AB_B6"] is AB_B6
+
+
+def test_128x4_scale_geometry_is_selected_by_format():
+    kernel = {"MXScaleFormat": "HostPreSwizzle128x4",
+              "ProblemType": {"DataTypeA": DataType("F6"), "DataTypeB": DataType("F6")}}
+    assert selectMXScaleGeometry(kernel, "MXSA") is MXS_128X4
+    assert selectMXScaleGeometry(kernel, "MXSB") is MXS_128X4
+
+
+def test_128x4_scale_read_is_four_m_tiles_at_one_k_step():
+    """One lane dword holds 4 MFMA tiles in M at one 128-K step, so the MFMA
+    byte select is tile % 4."""
+    assert tuple(MXS_128X4.lr.subtileShape) == (4, 1)
+    assert MXS_128X4.lr.loadWidth == 4
+
+
+def _scaleTi(macroTile, isScale128x4=True):
+    return SimpleNamespace(isScale128x4=isScale128x4, macroTile=macroTile,
+                           lrSubtileSize=256, lrLocalSubtileGrid=[2, 2])
+
+
+@pytest.mark.parametrize("macroTile, groupM, groupK, expected", [
+    (128, 0, 0, 0),         # tiles 0-3 of group 0: dword 0 of the lane's 8 bytes
+    (128, 1, 0, 4),         # tiles 4-7: dword 1
+    (256, 2, 0, 512),       # tiles 8-11: next 128-row group's block
+    (256, 3, 0, 516),
+    (128, 0, 1, 512),       # next K step: one block per group further on
+    (256, 1, 1, 1024 + 4),  # two groups per K step at MT256
+    (64, 0, 1, 512),        # MT64 still loads a whole group per K step
+])
+def test_128x4_lds_group_offset(macroTile, groupM, groupK, expected):
+    assert scaleLdsGroupOffset(_scaleTi(macroTile), groupM, groupK) == expected
+
+
+@pytest.mark.parametrize("dtypeA, dtypeB, isa, valid", [
+    ("F6", "F6", (9, 5, 0), True),
+    ("B6", "F6", (9, 5, 0), True),
+    ("F8", "F8", (9, 5, 0), False),   # no subtile 128x4 read for 8-bit
+    ("F6", "F8", (9, 5, 0), False),
+    ("F6", "F6", (9, 4, 2), False),   # the host makes 128x4 scales for gfx950 only
+])
+def test_128x4_allowed_for_subtile_fp6_on_gfx950(dtypeA, dtypeB, isa, valid):
+    from tensilelite.SolutionStructs.Validators.MXScaleFormat import validateHostPreSwizzle128x4
+    state = {"MXScaleFormat": "HostPreSwizzle128x4", "UseSubtileImpl": True, "ISA": isa,
+             "Valid": True,
+             "ProblemType": {"DataTypeA": DataType(dtypeA), "DataTypeB": DataType(dtypeB)}}
+    assert validateHostPreSwizzle128x4(state, False, False) == valid
+
+
+def test_swizzled_scale_group_offset_is_unchanged():
+    """Non-128x4 scales keep lrSubtileSize * (groupM * kGroups + groupK)."""
+    ti = _scaleTi(128, isScale128x4=False)
+    assert scaleLdsGroupOffset(ti, 1, 1) == 256 * (1 * 2 + 1)

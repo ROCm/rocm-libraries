@@ -411,11 +411,16 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
 
 
 def _lraTileAssignment_fp6(writer, kernel, module):
-  """fp6 LR offsets for MFMA 16x16x128 over the unswizzled fp6 LDS image.
+  """fp6 LR offsets for MFMA 16x16x128.
 
-  A 12 B DTL load leaves each lane's 16 fp6 in a 16 B slot (4 B unwritten), so
-  a lane's 24 B operand is the two adjacent slots 2*lane16Group and
-  2*lane16Group+1 of its row.  offset[i] addresses slot 2*lane16Group+i.
+  Canonical operand: a 12 B DTL load leaves each lane's 16 fp6 in a 16 B slot
+  (4 B unwritten), so a lane's 24 B operand is the two adjacent slots
+  2*lane16Group and 2*lane16Group+1 of its row; offset[i] addresses slot
+  2*lane16Group+i.
+
+  c0c1 operand: a tile's 16 B-per-lane plane fills its first 8 rows in MFMA lane
+  order and its 8 B-per-lane plane starts at row 8; offset[0] = 16*lane and
+  offset[1] = 8 rows + 8*lane.
   """
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
@@ -423,20 +428,30 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   wavesize = kernel["WavefrontSize"]
   mi_m = tileInfoA.mmaTileShape[0]
   slotBytes = tileInfoA.loadWidthLR
-  tmpVgpr = writer.vgprPool.checkOut(3, tag="_lraTileAssignment_fp6_tmpVgpr")
-  lane16, slot, rowOffset = range(tmpVgpr, tmpVgpr + 3)
+  tmpVgpr = writer.vgprPool.checkOut(4, tag="_lraTileAssignment_fp6_tmpVgpr")
+  lane16, slot, rowOffset, laneId = range(tmpVgpr, tmpVgpr + 4)
+  module.add(VAndB32(dst=vgpr(laneId), src0=vgpr("Serial"), src1=wavesize-1, comment="laneId"))
   module.add(VAndB32(dst=vgpr(lane16), src0=vgpr("Serial"), src1=mi_m-1, comment="lane16 = laneId % 16"))
-  module.add(VAndB32(dst=vgpr(slot), src0=vgpr("Serial"), src1=wavesize-1, comment="laneId"))
-  module.add(VLShiftRightB32(dst=vgpr(slot), shiftHex=hex(mi_m.bit_length()-1), src=vgpr(slot), comment="lane16Group = laneId // 16"))
+  module.add(VLShiftRightB32(dst=vgpr(slot), shiftHex=hex(mi_m.bit_length()-1), src=vgpr(laneId), comment="lane16Group = laneId // 16"))
   module.add(VLShiftLeftB32(dst=vgpr(slot), shiftHex=hex((2*slotBytes).bit_length()-1), src=vgpr(slot),
              comment=f"first slot byte = lane16Group * 2 * {slotBytes}"))
   module.add(VLShiftLeftB32(dst=vgpr(rowOffset), shiftHex=hex(subIterKBytes.bit_length()-1), src=vgpr(lane16),
              comment=f"rowOffset = lane16 * {subIterKBytes}"))
   module.add(VAddU32(dst=vgpr(slot), src0=vgpr(slot), src1=vgpr(rowOffset), comment="row + first slot"))
+  c1Base = (mi_m // 2) * subIterKBytes
   for tileInfo in (tileInfoA, tileInfoB):
-    for i, off in enumerate(tileInfo.sharedVgprLROffset):
-      module.add(VAddU32(dst=vgpr(off), src0=hex(i * slotBytes), src1=vgpr(slot),
-                 comment=f"{tileInfo.tc}: offset[{i}] = slot {i}"))
+    off0, off1 = tileInfo.sharedVgprLROffset
+    if tileInfo.isC0C1:
+      module.add(VLShiftLeftB32(dst=vgpr(off0), shiftHex=hex(4), src=vgpr(laneId),
+                 comment=f"{tileInfo.tc}: c0 = 16 * lane"))
+      module.add(VLShiftLeftB32(dst=vgpr(off1), shiftHex=hex(3), src=vgpr(laneId),
+                 comment=f"{tileInfo.tc}: 8 * lane"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(c1Base), src1=vgpr(off1),
+                 comment=f"{tileInfo.tc}: c1 = row {mi_m // 2} + 8 * lane"))
+    else:
+      for i, off in enumerate((off0, off1)):
+        module.add(VAddU32(dst=vgpr(off), src0=hex(i * slotBytes), src1=vgpr(slot),
+                   comment=f"{tileInfo.tc}: offset[{i}] = slot {i}"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
   for off in tileInfoB.sharedVgprLROffset:
@@ -446,13 +461,21 @@ def _lraTileAssignment_fp6(writer, kernel, module):
 
 
 def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
-  """Read one fp6 MFMA operand (6 VGPRs) from its two 12 B-filled LDS slots.
+  """Read one fp6 MFMA operand (6 VGPRs).
 
-  VGPR tuples must start even, so the second slot cannot be one 3-dword read;
-  it is read as dwords.  Every address is naturally aligned.
+  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
+  Canonical: two 12 B-filled LDS slots.  VGPR tuples must start even, so the
+  second slot cannot be one 3-dword read; it is read as dwords.  Every address
+  is naturally aligned.
   """
   module = Module()
   slot0, slot1 = addrVgprs
+  if tileInfo.isC0C1:
+    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
+                          comment="%s c0" % tag))
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
+                         comment="%s c1" % tag))
+    return module
   module.add(DSLoadB64(dst=vgpr(dstVgpr, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset),
                        comment="%s slot0 dw0-1" % tag))
   module.add(DSLoadB32(dst=vgpr(dstVgpr + 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 8),
@@ -736,7 +759,7 @@ def _lraTileAssignment_legacy(writer, kernel):
       else:
         _lraTileAssignment_rowMajorSingle(writer, kernel, module, ti)
     return module
-  if tileInfoA.ldsHoleBytes:  # fp6: unswizzled two-slot operands; also bpe == 1
+  if tileInfoA.isFp6:  # fp6 (canonical or c0c1); also bpe == 1
     return _lraTileAssignment_fp6(writer, kernel, module)
   if tileInfoA.bpe == 1:  # FP8: block-swap swizzle, no VPermlane16Swap
     return _lraTileAssignment_fp8_legacy(writer, kernel, module)
@@ -905,7 +928,7 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
 
   dstVgpr = dstTile.regList.indices[0]
   numRegs = len(dstTile.regList.indices)
-  if tileInfo.ldsHoleBytes:
+  if tileInfo.isFp6:
     slots = tileInfo.sharedVgprLROffset[2 * mfmaId:2 * mfmaId + 2]
     return _emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
                               "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK))
@@ -941,7 +964,7 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
     dstTile = tileInfo.vgprTiles[tileIdx]
     dstVgpr = dstTile.regList.indices[0]
     numRegs = len(dstTile.regList.indices)
-    if tileInfo.ldsHoleBytes:
+    if tileInfo.isFp6:
       slots = tileInfo.sharedVgprLROffset[lrOffsetIdx:lrOffsetIdx + 2]
       module.add(_emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
                                     "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du)))

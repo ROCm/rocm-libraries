@@ -285,6 +285,36 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
+# HIPBLASLT_ORDER_COL256_R128_EXT: a host-tiled fp6 operand is laid out in
+# blocks of C0C1_BLOCK_ROWS rows by C0C1_BLOCK_K K, each a 16 B-per-lane plane
+# (C0C1_LOW_PLANE_BYTES) followed by an 8 B-per-lane plane.
+C0C1_BLOCK_ROWS = 256
+C0C1_BLOCK_K = 128
+C0C1_BLOCK_BYTES = C0C1_BLOCK_ROWS * C0C1_BLOCK_K * 6 // 8
+C0C1_LOW_PLANE_BYTES = C0C1_BLOCK_ROWS * C0C1_BLOCK_K // 32 * 16
+
+# HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT: per 128-K step, each
+# 128-row group is a block of 64 lanes x 8 bytes; lane l's 8 bytes are the
+# scales of its row and K block for the group's 8 MFMA tiles.
+SCALE_128X4_ROWS = 128
+SCALE_128X4_LANE_BYTES = 8
+SCALE_128X4_BLOCK_BYTES = 64 * SCALE_128X4_LANE_BYTES
+
+
+def isSubtileC0C1Tensor(kernel, tc) -> bool:
+    """Whether operand tc is a host-tiled fp6 tensor read by the subtile path.
+
+    SwizzleTensor on a 6-bit operand means the COL256_R128 (c0c1) layout, not
+    the 16-row interleave the other types use.
+    """
+    try:
+        pt = kernel["ProblemType"]
+        return (bool(kernel.get("UseSubtileImpl")) and bool(pt.get("SwizzleTensor%s" % tc))
+                and pt["DataType%s" % tc].is6bitFloat())
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def plsinBlockSchedTile(kernel) -> bool:
     """Whether block scheduling may be built for this kernel.
 

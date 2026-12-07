@@ -5631,6 +5631,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # The ceil-divides below are shifts, so both have to be powers of two.
         assert mxBlock & (mxBlock - 1) == 0, \
                "MXBlock%s must be a power of two, got %u" % (tc[-1], mxBlock)
+        if kernel["MXScaleFormat"] == "HostPreSwizzle128x4":
+          # 128x4 is K-step major: one 128-K step of every row is rows * 4 bytes,
+          # and Strides holds the DepthU / 128 steps one loop iteration consumes.
+          freeIdx = kernel["ProblemType"]["Index0" if tc == "MXSA" else "Index1"]
+          kSteps = kernel["DepthU"] // 128
+          module.add(SLShiftLeftB32(sgpr("Strides%s"%tc), 2 + kSteps.bit_length() - 1, self.sizeRef(freeIdx),
+                                    comment="%s: DepthU of K = rows * 4 * %u bytes" % (tc, kSteps)))
+          continue
         module.addComment("%s group span = roundUp(ceil(K/%u), %u) * %u"
                           % (tc, mxBlock, K_BLOCK_PAD, SWIZZLE_GROUP_ROWS))
         module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("SizesSum"), src1=(mxBlock - 1),

@@ -17,7 +17,7 @@ from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
 from .SubtileScaleEmit import (
-    globalReadDoScaleSubtile, globalReadScalePtrUpdates,
+    globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsGroupOffset,
 )
 from rocisa.code import Module
 from rocisa.instruction import (
@@ -371,8 +371,7 @@ class InstructionEmitter:
                 scaleGroupIdx = tileId // lrGran.mn
                 groupKey = scaleGroupIdx * lrGran.mn
                 kGroupIdx = k_start // ti.lrSubtileShape[1]
-                numKGroups = ti.lrLocalSubtileGrid[1]
-                dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
+                dsOffset = scaleLdsGroupOffset(ti, scaleGroupIdx, kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
                 if mt is None:
                     comment = "scale%s[group%u,K=%u]: load 4B from LDS" % (

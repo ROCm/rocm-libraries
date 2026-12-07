@@ -83,11 +83,10 @@ _FP4_SCALES   = frozenset({
 
 def validateHostPreSwizzle128x4(state, isHandwrittenCustomKernel, printRejectionReason):
     """Reject ``MXScaleFormat="HostPreSwizzle128x4"`` outside a handwritten gfx950
-    custom kernel.
+    custom kernel or a gfx950 subtile kernel with 6-bit A and B.
 
-    The kernel writer has no load path for the 128-row by 4-K-block scale tiles,
-    and the host produces them only for gfx950, so a generated kernel or another
-    ISA cannot declare the format.
+    The subtile path is the only kernel-writer path with a load for the 128-row
+    by 4-K-block scale tiles, and the host produces them only for gfx950.
 
     Returns:
         ``True`` if the state is valid; ``False`` after a reject, in which case
@@ -95,7 +94,11 @@ def validateHostPreSwizzle128x4(state, isHandwrittenCustomKernel, printRejection
     """
     if state.get("MXScaleFormat") != "HostPreSwizzle128x4":
         return True
-    if not isHandwrittenCustomKernel:
+    pt = state.get("ProblemType", {})
+    isSubtileFp6 = (bool(state.get("UseSubtileImpl"))
+                    and _mxEnumValue(pt.get("DataTypeA")) in _MX_F6_LIKE
+                    and _mxEnumValue(pt.get("DataTypeB")) in _MX_F6_LIKE)
+    if not isHandwrittenCustomKernel and not isSubtileFp6:
         reject(state, printRejectionReason,
                "MXScaleFormat=HostPreSwizzle128x4 is only implemented by handwritten "
                "custom kernels")
