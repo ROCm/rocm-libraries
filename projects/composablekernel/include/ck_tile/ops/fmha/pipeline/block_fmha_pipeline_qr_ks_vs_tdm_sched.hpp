@@ -1053,41 +1053,46 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto output = Policy::OutputFragments::template Reconstruct<OaccBlockTileType>(o_acc);
         constexpr auto o_spans = decltype(output)::get_distributed_spans();
 
+        auto real_token_lse = [&](auto& lse_acc) {
+            constexpr auto lse_acc_spans =
+                remove_cvref_t<decltype(lse_acc)>::get_distributed_spans();
+            sweep_tile_span(lse_acc_spans[I0], [&, m_ = m, l_ = l](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                             BiasEnum == BlockAttentionBiasEnum::ALIBI)
+                {
+                    lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
+                }
+                else
+                {
+                    lse_acc(i_idx) = m_[i_idx] * scale_s / C_LOG2E + log(l_[i_idx]);
+                }
+            });
+        };
+
+        auto real_token_scale = [&](auto i_idx) {
+            if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
+                         FmhaMask::IsMasking)
+            {
+                return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
+            }
+            else
+                return 1 / l[i_idx];
+        };
+
         auto finalize_real_tokens = [&]() {
             if constexpr(kStoreLSE)
             {
                 // store lse acc
                 auto lse_acc =
                     make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-
-                constexpr auto lse_acc_spans = decltype(lse_acc)::get_distributed_spans();
-                sweep_tile_span(lse_acc_spans[I0], [&, m_ = m, l_ = l](auto idx0) {
-                    constexpr auto i_idx = make_tuple(idx0);
-                    if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                 BiasEnum == BlockAttentionBiasEnum::ALIBI)
-                    {
-                        lse_acc(i_idx) = m_[i_idx] / C_LOG2E + log(l_[i_idx]);
-                    }
-                    else
-                    {
-                        lse_acc(i_idx) = m_[i_idx] * scale_s / C_LOG2E + log(l_[i_idx]);
-                    }
-                });
-
+                real_token_lse(lse_acc);
                 store_tile(lse_acc_dram_window_tmp, lse_acc);
             }
 
             sweep_tile_span(o_spans[I0], [&](auto idx0) {
                 constexpr auto i_idx = make_tuple(idx0);
-                const auto tmp       = [&]() {
-                    if constexpr(BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
-                                 FmhaMask::IsMasking)
-                    {
-                        return l[i_idx] == 0.f ? 0.f : 1 / l[i_idx];
-                    }
-                    else
-                        return 1 / l[i_idx];
-                }();
+                const auto tmp       = real_token_scale(i_idx);
                 sweep_tile_span(o_spans[I1], [&](auto idx1) {
                     constexpr auto i_j_idx = make_tuple(idx0, idx1);
                     output(i_j_idx) *= tmp;
@@ -1097,16 +1102,36 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
         if constexpr(kEnableVirtualSink && BiasEnum == BlockAttentionBiasEnum::NO_BIAS)
         {
-            // A per-row sink (host-packed GQA) always merges: a row whose sink is -inf comes out
-            // as the plain normalization. The scalar sink keeps its original code unchanged.
-            if constexpr(is_fmha_row_sink_v<SinkValue>)
+            // Each arm only fills the per-row output scale and LSE; one multiply after the join
+            // normalizes every row, as finalize_real_tokens does, so a null sink matches the
+            // nsink code. The sink is wave-uniform: no sink pointer, or a -inf scalar sink.
+            auto lse_acc   = make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
+            auto row_scale = make_static_distributed_tensor<float>(m.get_tile_distribution());
+            const bool null_sink = [&]() {
+                if constexpr(is_fmha_row_sink_v<SinkValue>)
+                    return sink_v.sink_ptr == nullptr;
+                else
+                    return __builtin_isinf_sign(sink_v) == -1;
+            }();
+            if(null_sink)
             {
-                auto lse_acc =
-                    make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
+                if constexpr(kStoreLSE)
+                    real_token_lse(lse_acc);
                 sweep_tile_span(o_spans[I0], [&](auto idx0) {
                     constexpr auto i_idx = make_tuple(idx0);
-                    const float sink_natural =
-                        FmhaRowSink(sink_v, lse_acc, q_origin.at(I0), idx0) * scale_s;
+                    row_scale(i_idx)     = real_token_scale(i_idx);
+                });
+            }
+            else
+            {
+                sweep_tile_span(o_spans[I0], [&](auto idx0) {
+                    constexpr auto i_idx = make_tuple(idx0);
+                    float sink_natural;
+                    if constexpr(is_fmha_row_sink_v<SinkValue>)
+                        sink_natural =
+                            FmhaRowSink(sink_v, lse_acc, q_origin.at(I0), idx0) * scale_s;
+                    else
+                        sink_natural = sink_v * scale_s;
                     const float sink_log2 = sink_natural * C_LOG2E;
                     float output_scale;
                     float merged_lse;
@@ -1132,62 +1157,28 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     }
                     if constexpr(kStoreLSE)
                         lse_acc(i_idx) = merged_lse;
-                    sweep_tile_span(o_spans[I1], [&](auto idx1) {
-                        constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        // Explicit zeros also cover empty rows and an infinite sink.
-                        output(i_j_idx) =
-                            output_scale == 0.f ? 0.f : output(i_j_idx) * output_scale;
-                    });
+                    row_scale(i_idx) = output_scale;
+                    // Zero rows (empty or infinite sink) are cleared before the shared multiply,
+                    // so no select separates it from the narrowing and inf / NaN inputs give 0.
+                    if(output_scale == 0.f)
+                    {
+                        sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                            constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                            output(i_j_idx)        = 0.f;
+                        });
+                    }
                 });
-                if constexpr(kStoreLSE)
-                    store_tile(lse_acc_dram_window_tmp, lse_acc);
             }
-            else if(__builtin_isinf_sign(sink_v) != -1)
-            {
-                auto lse_acc =
-                    make_static_distributed_tensor<LSEDataType>(m.get_tile_distribution());
-                const float sink_natural = sink_v * scale_s;
-                const float sink_log2    = sink_natural * C_LOG2E;
-                sweep_tile_span(o_spans[I0], [&](auto idx0) {
-                    constexpr auto i_idx = make_tuple(idx0);
-                    float output_scale;
-                    float merged_lse;
-                    if(__builtin_isnan(sink_natural))
-                    {
-                        output_scale = sink_natural;
-                        merged_lse   = sink_natural;
-                    }
-                    else if(l[i_idx] == 0.f || __builtin_isinf_sign(sink_natural) > 0)
-                    {
-                        output_scale = 0.f;
-                        merged_lse   = sink_natural;
-                    }
-                    else
-                    {
-                        const float real_log2   = m[i_idx] * scale_s;
-                        const float merged_max  = max(real_log2, sink_log2);
-                        const float real_weight = SplitSoftmax::Exp2(real_log2 - merged_max);
-                        const float sink_weight = SplitSoftmax::Exp2(sink_log2 - merged_max);
-                        const float merged_sum = __builtin_fmaf(l[i_idx], real_weight, sink_weight);
-                        output_scale           = real_weight / merged_sum;
-                        merged_lse             = merged_max / C_LOG2E + log(merged_sum);
-                    }
-                    if constexpr(kStoreLSE)
-                        lse_acc(i_idx) = merged_lse;
-                    sweep_tile_span(o_spans[I1], [&](auto idx1) {
-                        constexpr auto i_j_idx = make_tuple(idx0, idx1);
-                        // Explicit zeros also cover empty rows and an infinite sink.
-                        output(i_j_idx) =
-                            output_scale == 0.f ? 0.f : output(i_j_idx) * output_scale;
-                    });
+            if constexpr(kStoreLSE)
+                store_tile(lse_acc_dram_window_tmp, lse_acc);
+            sweep_tile_span(o_spans[I0], [&](auto idx0) {
+                constexpr auto i_idx = make_tuple(idx0);
+                const auto tmp       = row_scale(i_idx);
+                sweep_tile_span(o_spans[I1], [&](auto idx1) {
+                    constexpr auto i_j_idx = make_tuple(idx0, idx1);
+                    output(i_j_idx) *= tmp;
                 });
-                if constexpr(kStoreLSE)
-                    store_tile(lse_acc_dram_window_tmp, lse_acc);
-            }
-            else
-            {
-                finalize_real_tokens();
-            }
+            });
         }
         else
         {
