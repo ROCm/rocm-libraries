@@ -36,6 +36,7 @@ from .features import (
 )
 from .corpus_io import write_json
 from .optional import guarded_read
+from .progress import Phase
 from .proposal import presence_flag, search_inputs, settle_omissions
 
 logger = logging.getLogger(__name__)
@@ -625,6 +626,48 @@ def _clusters(matrix: np.ndarray) -> list[list[int]]:
     return sorted(members.values())
 
 
+def _wanted(features: int) -> int:
+    """How many features a round of `features` drops, unless the floor stops it."""
+    return max(1, math.ceil(DROP_FRACTION * features))
+
+
+def _leaving(sizes: list[int], features: int, floor: int) -> list[int]:
+    """The clusters a round drops, as positions in `sizes` (the clusters' sizes, least
+    important first) out of `features` left: whole clusters, in that order, until _wanted
+    features are dropped, skipping a cluster that would take the set below `floor`."""
+    leaving, count = [], 0
+    wanted = _wanted(features)
+    for position, size in enumerate(sizes):
+        if count >= wanted:
+            break
+        if features - count - size >= floor:
+            leaving.append(position)
+            count += size
+    return leaving
+
+
+def elimination_rounds_bound(sizes: list[int], floor: int) -> int:
+    """At most how many rounds the backward elimination scores, from clusters of `sizes`.
+
+    A round over more than `floor` features either ends the elimination or drops at least
+    one cluster, and so at least one feature; it drops at least _wanted features when every
+    cluster fits above the floor while fewer are dropped (features - floor >= wanted - 1 +
+    the largest cluster). `most[n]` bounds the rounds from n features over every count a
+    round may leave, so the bound holds whichever clusters the importances pick."""
+    features, largest = sum(sizes), max(sizes, default=0)
+    most = [1] * (features + 1)
+    # reach[n]: the largest most[k] for k <= n.
+    reach = [1] * (features + 1)
+    for n in range(1, features + 1):
+        if n > floor:
+            wanted = _wanted(n)
+            least = wanted if n - floor >= wanted - 1 + largest else 1
+            most[n] = 1 + reach[n - least]
+        reach[n] = max(reach[n - 1], most[n])
+    # Every round but the last drops a cluster.
+    return min(most[features], len(sizes) + 1)
+
+
 def _prune(
     scorer: "_Scorer",
     current: list[int],
@@ -809,9 +852,12 @@ def _adapter_pass(
     mlp = _MlpScorer(scorer, options)
     current = list(current)
     discovery, confirm = ADAPTER_DISCOVERY, ADAPTER_CONFIRM
+    trying = _adapter_candidates(scorer, candidates, current, budget)
+    # The `feature-pass` phase (progress.py): candidates tried, of those chosen.
+    passing = Phase("feature-pass", len(trying), "candidate").start()
     base = float(mlp.cells(sorted(current), discovery).mean())
     tried, added = [], []
-    for index, gain in _adapter_candidates(scorer, candidates, current, budget):
+    for index, gain in trying:
         before = mlp.cells(sorted(current), discovery)
         after = mlp.cells(sorted(current + [index]), discovery)
         delta, error = _paired(before, after)
@@ -845,6 +891,7 @@ def _adapter_pass(
         if entry["added"]:
             current.append(index)
             added.append(index)
+        passing.advance(len(tried))
     checks, costs = [], {}
     for index in reversed(added):
         without = sorted(c for c in current if c != index)
@@ -884,6 +931,7 @@ def _adapter_pass(
         else:
             choice = {"chosen": "pruned", "pre_prune_equals_pruned": True}
     final = sorted(current)
+    passing.end(len(trying))
     report = {
         "adapter": "mlp_data",
         "set_choice": choice,
@@ -991,6 +1039,12 @@ def search_features(
     rounds, dropped = [], []
     best = None
     worse = 0
+    # The `feature-search` phase (progress.py): elimination rounds scored, of a sound bound.
+    eliminating = Phase(
+        "feature-search",
+        elimination_rounds_bound([len(cluster) for cluster in clusters], floor),
+        "round",
+    ).start()
     while True:
         columns_now = sorted(c for index in active for c in clusters[index])
         score, spread, importance = scorer.score(
@@ -1014,6 +1068,7 @@ def search_features(
             score,
             spread,
         )
+        eliminating.advance(len(rounds))
         if best is None or score < best["score"]:
             best = rounds[-1]
         worse = worse + 1 if score > best["score"] + _margin(best["spread"]) else 0
@@ -1024,15 +1079,10 @@ def search_features(
             range(len(active)),
             key=lambda place: (importance[place], clusters[active[place]][0]),
         )
-        wanted = max(1, math.ceil(DROP_FRACTION * len(columns_now)))
-        leaving, count = [], 0
-        for place in order:
-            size = len(clusters[active[place]])
-            if count >= wanted:
-                break
-            if len(columns_now) - count - size >= floor:
-                leaving.append(active[place])
-                count += size
+        places = _leaving(
+            [len(clusters[active[place]]) for place in order], len(columns_now), floor
+        )
+        leaving = [active[order[position]] for position in places]
         if not leaving:
             break
         for index in leaving:
@@ -1044,6 +1094,7 @@ def search_features(
                 for c in clusters[index]
             )
         active = [index for index in active if index not in leaving]
+    eliminating.end(len(rounds))
 
     # The smallest set whose score is within the noise of the best round: the spread over
     # seeds, and not under MIN_TOLERANCE.

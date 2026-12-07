@@ -1915,6 +1915,34 @@ multi-output models and categorical splits (`tree_data` has neither).
 
 `xgboost` is optional: `pip install -e ".[xgboost]"`.
 
+## Progress output
+
+`generate`, `train`, `evaluate` and `feature-search` print machine-readable progress for job
+schedulers and pipelines: one line to stderr, flushed, at the start and end of each phase and
+at most every 30 seconds while it advances.
+
+```
+UHD_PROGRESS stage=<phase> done=<n> total=<n|?> unit=<word> ts=<unix seconds>
+```
+
+`done` counts `unit`s finished out of `total` (`?` when no sound bound is known) within that
+phase, and never falls within it; a new phase, or a new `total` or `unit`, starts a new count.
+A phase that stops early (early stopping, an elimination that converges) ends below `total`.
+A phase that fails prints no end line. Stdout and every file written are the same as without
+these lines.
+
+| Phase | Unit | Counts |
+|-------|------|--------|
+| `models` | `model` | models `generate` has trained and scored, of one per metric |
+| `feature-search` | `round` | backward-elimination rounds scored, of an upper bound from the correlated clusters, `DROP_FRACTION` and the floor (the one-at-a-time prune that follows prints no lines) |
+| `feature-pass` | `candidate` | derived features the `mlp_data` adapter pass has tried, of those it chose to try |
+| `train` | `cv-round`, then `round` | LightGBM: cross-validated boosting rounds of `--num-boost-round`, then the final fit's rounds of those cross-validation chose |
+| `train` | `epoch` | `mlp_data`: epochs of `--mlp-members` × `--mlp-epochs`; a member that stops early counts its remaining epochs |
+| `evaluate` | `problem` | held-out problems scored |
+
+`linear_data` and the non-LightGBM model families print no `train` lines. The fits a feature
+search scores sets with print none either; the search reports its own phases.
+
 ## Testing
 
 ```bash

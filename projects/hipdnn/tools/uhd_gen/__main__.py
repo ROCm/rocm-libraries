@@ -1051,6 +1051,7 @@ def _group_models(
                             early_stopping_rounds=args.early_stopping,
                             categorical_encoding=categorical_encoding,
                             feature_matrix=None if matrix is None else matrix[at],
+                            report_progress=True,
                         ),
                     )
                 )
@@ -1133,6 +1134,7 @@ def _fit_trees(
         categorical_encoding=categorical_encoding,
         feature_matrix=layer_one_matrix,
         cross_validation=cross_validation,
+        report_progress=True,
     )
 
     group_index, group_models = _group_models(
@@ -1369,6 +1371,7 @@ def _fit_mlp(
         matrix,
         score_transform.forward(target),
         groups=problems,
+        report_progress=True,
         **mlp_fit_options(args),
     )
     logger.info(
