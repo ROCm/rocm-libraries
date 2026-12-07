@@ -25,6 +25,8 @@ import itertools
 import pytest
 from rocke.tests.host_arrays import HostArray
 
+import kernels.common.attention_dense_spec as launch_checks
+import kernels.gfx950.attention_dense as dense_runner
 from kernels.common._attention_dense_varlen import validate_varlen_offsets
 from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
 from kernels.gfx950.attention_dense import (
@@ -309,49 +311,93 @@ def test_launcher_rejects_a_last_kv_offset_past_the_kv_tokens_without_lse():
         )
 
 
-@pytest.mark.parametrize("bias", [False, True], ids=["plain", "bias"])
+class _LaunchStopped(Exception):
+    """Raised in place of the launcher's step after its host checks."""
+
+
+@pytest.fixture
+def offset_checks(monkeypatch):
+    """Each offsets check a launch makes, recorded and then run for real.
+
+    The launcher's step after its host checks (the stride admission) is replaced
+    by one that raises :class:`_LaunchStopped`, so no kernel is built or run."""
+    calls = []
+
+    def record_and_check(*args, **kwargs):
+        calls.append((args, kwargs))
+        validate_varlen_offsets(*args, **kwargs)
+
+    def stop(*args, **kwargs):
+        raise _LaunchStopped
+
+    monkeypatch.setattr(launch_checks, "validate_varlen_offsets", record_and_check)
+    monkeypatch.setattr(dense_runner, "admit_dense_launch_strides", stop)
+    return calls
+
+
+def _path_operands(spec, q_tokens):
+    """The LSE buffer and additive bias a launch on ``spec``'s path takes."""
+    operands = {}
+    if spec.emit_lse:
+        operands["lse"] = HostArray((q_tokens, spec.num_query_heads, 1), "fp32")
+    if spec.use_additive_bias:
+        operands["additive_bias"] = HostArray((1, 1, 1, spec.seqlen_kv), "fp32")
+    return operands
+
+
+def test_a_malformed_tensor_outranks_an_unimplemented_sequence():
+    """A malformed offsets array is a caller bug (ValueError), whatever the other
+    one says: here the K/V offsets also hold an empty sequence with queries, which
+    alone would be a NotImplementedError."""
+    with pytest.raises(
+        ValueError, match=r"cu_seqlens_q lengths\[0\]=200, expected a multiple of"
+    ):
+        _check(_spec(), _offsets(200, 256), _offsets(0, 256))
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_launcher_lets_an_idle_slot_past_the_check(path, offset_checks):
+    """A slot with no queries and no keys passes every host check of the launch,
+    on every path, and its offsets are checked once."""
+    spec = _spec(seqlen_q=256, seqlen_kv=256, **_PATHS[path])
+    cu_q, cu_kv = _offsets(256, 0), _offsets(256, 0)
+    with pytest.raises(_LaunchStopped):
+        _launch(
+            spec,
+            cu_q,
+            cu_kv,
+            q_tokens=256,
+            kv_tokens=256,
+            **_path_operands(spec, 256),
+        )
+    assert offset_checks == [
+        ((spec, cu_q, cu_kv), {"q_tokens": 256, "kv_tokens": 256, "device": _DEVICE})
+    ]
+
+
+@pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("validate", [True, False])
 def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
-    validate, bias, monkeypatch
+    validate, path, offset_checks
 ):
     """``validate_varlen=False`` skips the host check (it reads the offsets, a device
-    sync), except for an additive-bias launch: the bias is loaded unmasked by
-    in-sequence position, so its offsets must be sound whatever the flag says.
-
-    The bias check is stubbed to admit the launch (the stand-ins carry no bias
-    tensor), and the launcher step after the checks is stubbed to stop the call,
-    so no kernel is built or run."""
-    import kernels.common.attention_dense_spec as launch_checks
-    import kernels.gfx950.attention_dense as dense
-
-    class _Stop(Exception):
-        pass
-
-    def _stop(*a, **kw):
-        raise _Stop
-
-    calls = []
-    monkeypatch.setattr(
-        launch_checks,
-        "validate_varlen_offsets",
-        lambda *a, **kw: calls.append((a, kw)) or None,
-    )
-    monkeypatch.setattr(
-        launch_checks,
-        "validate_dense_additive_bias",
-        lambda spec, bias, **kw: (0, 0, 0) if spec.use_additive_bias else None,
-    )
-    monkeypatch.setattr(dense, "admit_dense_launch_strides", _stop)
-    spec = _spec(seqlen_q=256, seqlen_kv=256, use_additive_bias=bias)
+    sync) of a plain launch only. The LSE contract depends on the offsets, and an
+    additive bias is loaded unmasked by in-sequence position, so with either the
+    check runs whatever the flag says. A launch checks its offsets at most once."""
+    spec = _spec(seqlen_q=256, seqlen_kv=256, **_PATHS[path])
     cu_q, cu_kv = _offsets(256, 256), _offsets(256, 256)
-    with pytest.raises(_Stop):
+    with pytest.raises(_LaunchStopped):
         _launch(
-            spec, cu_q, cu_kv, q_tokens=512, kv_tokens=512, validate_varlen=validate
+            spec,
+            cu_q,
+            cu_kv,
+            q_tokens=512,
+            kv_tokens=512,
+            validate_varlen=validate,
+            **_path_operands(spec, 512),
         )
+    checked = validate or spec.emit_lse or spec.use_additive_bias
     expected = [
-        (
-            (spec, cu_q, cu_kv),
-            {"q_tokens": 512, "kv_tokens": 512, "device": _DEVICE},
-        )
+        ((spec, cu_q, cu_kv), {"q_tokens": 512, "kv_tokens": 512, "device": _DEVICE})
     ]
-    assert calls == (expected if validate or bias else [])
+    assert offset_checks == (expected if checked else [])
