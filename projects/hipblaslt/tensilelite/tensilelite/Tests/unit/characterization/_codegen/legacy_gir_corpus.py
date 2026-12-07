@@ -54,6 +54,7 @@ FORMAT = "legacy-gir-corpus-digest/1"
 ARCH = "gfx1250"
 
 _COMMON = "tensilelite/Tests/common/gemm/gfx12/"
+_STREAMK = "tensilelite/Tests/common/streamk/gfx1250/core/"
 _DESIGNED = os.path.join(_HERE, "data", "test_data", "_designed", ARCH)
 CORPUS_CONFIG = os.path.join(_DESIGNED, "legacy_gir_corpus.yaml")
 
@@ -70,8 +71,10 @@ _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
 #: its first fork permutations, and a kernel without TDM, whose token writes move to the recorder
 #: although it is in no family. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
-#: fp32, and tdm3 with MX. Without the loop model TDMPlusLdsBuf -1 resolves to off, so only
-#: TDMPlusLdsBuf 1 gives a tdm3 kernel.
+#: fp32, and tdm3 with MX; tdm2_pap with both tile loops, PGR1, MX, two waves and
+#: PrefetchLocalRead 0 with PrefetchGL2; tdm2_eps with another data type and the StreamK tile loop.
+#: Without the loop model TDMPlusLdsBuf -1 resolves to off, so only TDMPlusLdsBuf 1 gives a tdm3
+#: kernel.
 MANIFEST = (
     Entry(_COMMON + "bf16_gfx1250.yaml", 0, 3, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "f8f8s_gfx1250.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
@@ -96,6 +99,13 @@ MANIFEST = (
     Entry(_COMMON + "cgemm_gfx1250.yaml", 0, 4,
           {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
     Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
+    Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 0, 8,
+          {(Families.TDM2_PAP, _DP), (Families.TDM2_PAP, _SK)}),
+    Entry(_STREAMK + "sk_mxf8gemm_tdm_split_pap.yaml", 1, 2, {(Families.TDM2_PAP, _SK)}),
+    Entry(_STREAMK + "sk_sgemm_pap.yaml", 1, 4, {(Families.TDM2_PAP, _SK)}),
+    Entry(CORPUS_CONFIG, 7, 1, {(Families.TDM2_PAP, _SK)}),
+    Entry(_COMMON + "stinky_sia4_gfx1250-strict.yaml", 1, 2, {(Families.TDM2_EPS, _NONE)}),
+    Entry(CORPUS_CONFIG, 8, 1, {(Families.TDM2_EPS, _SK)}),
 )
 
 
