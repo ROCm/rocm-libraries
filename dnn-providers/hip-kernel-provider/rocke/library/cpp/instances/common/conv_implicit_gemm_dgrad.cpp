@@ -312,7 +312,7 @@ rocke_status_t
         n += w_;                                                      \
     } while(0)
     /* Flag order must match Python's kernel_name_join flags dict:
-     * async, kouter, spk, ukd, kp, tapk, noxcd, halo, hprio, hkp, hwo, tf32. C previously emitted spk before async, which only
+     * async, kouter, spk, ukd, patch, chip, pgr, kp, tapk, noxcd, halo, hprio, hkp, hwo, tf32. C previously emitted spk before async, which only
      * diverged for a spec setting both -- none exists -- but the K-outer flag
      * sits between them, so the order is now load-bearing. */
     if(s->async_dma)
@@ -326,6 +326,10 @@ rocke_status_t
         ROCKE_DGRAD_NAME_APPEND("_ukd");
     if(s->patch)
         ROCKE_DGRAD_NAME_APPEND("_patch");
+    if(s->chiplet_swizzle)
+        ROCKE_DGRAD_NAME_APPEND("_chip");
+    if(s->prefetch_global_regs)
+        ROCKE_DGRAD_NAME_APPEND("_pgr");
     /* A non-default A row pad changes the LDS layout (Python flag "kp<n>"). */
     if(s->has_lds_k_pad && s->lds_k_pad != _dgrad_default_lds_k_pad(s->tile_k))
         ROCKE_DGRAD_NAME_APPEND("_kp%d", s->lds_k_pad);
@@ -547,8 +551,10 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(s->patch)
     {
         const char* why = NULL;
-        if(s->split_k != 1)
-            why = "patch requires split_k == 1 (the atomic epilogue has no patch store)";
+        if(s->split_k != 1 && !(s->epilogue && strcmp(s->epilogue, "cshuffle") == 0))
+            /* WIP: the cshuffle split-K epilogue takes the tilde address
+             * function, patch columns included; the atomic one does not. */
+            why = "patch with split_k > 1 needs the cshuffle epilogue";
         else if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
             why = "patch is not supported with pipeline='wavelet'";
         else if(p->groups != 1)
@@ -560,6 +566,23 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      && p->sW >= p->X))
             why = "patch serves patch embeddings only (no padding or dilation, "
                   "stride >= filter)";
+        if(why)
+        {
+            snprintf(reason, reason_cap, "%s", why);
+            return false;
+        }
+    }
+    /* Python: _pgr_conflict. Only the uniform_k_decode loop has the
+     * register-prefetch form. */
+    if(s->prefetch_global_regs)
+    {
+        const char* why = NULL;
+        if(!s->uniform_k_decode)
+            why = "prefetch_global_regs needs the uniform_k_decode loop";
+        else if(s->async_dma || s->unroll_k || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0))
+            why = "prefetch_global_regs is not supported with async_dma, unroll_k or wavelet";
+        else if(s->tap_outer_k || s->dy_halo)
+            why = "prefetch_global_regs is not supported with tap_outer_k or dy_halo";
         if(why)
         {
             snprintf(reason, reason_cap, "%s", why);
@@ -746,10 +769,10 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     /* Knobs the dgrad builder does not implement: rejected rather than
      * silently ignored. Mirrors is_valid_dgrad_spec. */
     {
-        const char* label = s->async_dma         ? "async_dma"
-                            : s->unroll_k        ? "unroll_k"
-                            : s->chiplet_swizzle ? "chiplet_swizzle"
-                                                 : NULL;
+        const char* label = s->async_dma                        ? "async_dma"
+                            : s->unroll_k                       ? "unroll_k"
+                            : (s->chiplet_swizzle && !s->patch) ? "chiplet_swizzle"
+                                                                : NULL;
         if(label)
         {
             snprintf(reason,
@@ -3055,7 +3078,7 @@ static rocke_kernel_def_t*
 
     // ---- record fields ----
     rocke_value_t* rec_block_start = _ld(0);
-    (void)_ld(1); /* rec_num_m_tiles: unused */
+    rocke_value_t* rec_num_m_tiles = _ld(1);
     rocke_value_t* rec_num_n_tiles = _ld(2);
     rocke_value_t* rec_gemm_m = _ld(3);
     rocke_value_t* rec_gemm_k = _ld(4);
@@ -3155,6 +3178,26 @@ static rocke_kernel_def_t*
     grid.block_m_off = rocke_b_mul(b, rocke_b_block_id_y(b), c_tile_m);
     grid.block_n_off = rocke_b_mul(b, rocke_b_block_id_x(b), c_tile_n);
     grid.block_k_off = rocke_b_const_i32(b, 0);
+
+    if(spec->chiplet_swizzle)
+    {
+        /* Patch dgrad (one record, block_start 0): XCD-grouped tile order, the
+         * forward knob's super-tile remap over the record's (m, n) tiles. */
+        rocke_super_tile_swizzle_result_t swz
+            = rocke_chiplet_aware_super_tile_dynamic(b,
+                                                     local_flat,
+                                                     rec_num_m_tiles,
+                                                     rec_num_n_tiles,
+                                                     spec->chiplet_wgm,
+                                                     spec->chiplet_num_xcds,
+                                                     spec->chiplet_chunk_size);
+        if(!swz.row || !swz.col)
+            return NULL;
+        local_m_tile = swz.row;
+        local_n_tile = swz.col;
+    }
+    else
+        (void)rec_num_m_tiles;
 
     // Override block_m/n_off with local tile offsets
     rocke_value_t* block_m_off_v = rocke_b_mul(b, local_m_tile, rocke_b_const_i32(b, block_m));
@@ -4031,6 +4074,104 @@ static rocke_kernel_def_t*
         rocke_b_scf_yield(b, new_accs, num_accs);
     };
 
+    /* Python _emit_dx_zero_fill: zero the three odd (hi, wi) residues of this
+     * tile's dX pixels with 16-byte stores, ahead of the K loop. */
+    auto emit_dx_zero_fill = [&]() {
+        const int vec = 8;
+        const int nvec = block_n / vec;
+        const int items = block_m * nvec;
+        const int nthreads = spec->warp_m * spec->warp_n * spec->wave_size;
+        rocke_value_t* c_vec = rocke_b_const_i32(b, vec);
+        rocke_value_t* c_nvec = rocke_b_const_i32(b, nvec);
+        rocke_value_t* c_items = rocke_b_const_i32(b, items);
+        rocke_value_t* zero4 = rocke_b_zero_vec(b, rocke_f16(), 8);
+        rocke_value_t* c_oob = rocke_b_const_i32(b, 0x7fffffff);
+        rocke_value_t* c_two = rocke_b_const_i32(b, 2);
+        rocke_value_t* c_wic = rocke_b_mul(b, c_Wi, c_C);
+        const int n_it = (items + nthreads - 1) / nthreads;
+        for(int it = 0; it < n_it; it++)
+        {
+            rocke_value_t* c_it = rocke_b_const_i32(b, it * nthreads);
+            rocke_value_t* idx = rocke_b_add(b, tid, c_it);
+            rocke_value_t* m_loc = rocke_b_div(b, idx, c_nvec);
+            rocke_value_t* m_loc_n = rocke_b_mul(b, m_loc, c_nvec);
+            rocke_value_t* nv = rocke_b_sub(b, idx, m_loc_n);
+            rocke_value_t* m_g = rocke_b_add(b, block_m_off_v, m_loc);
+            rocke_value_t* nv_vec = rocke_b_mul(b, nv, c_vec);
+            rocke_value_t* n_l = rocke_b_add(b, block_n_off_v, nv_vec);
+            rocke_value_t* n_g = c_group_base ? rocke_b_add(b, n_l, c_group_base) : n_l;
+            rocke_value_t* in_items = rocke_b_cmp_lt(b, idx, c_items);
+            rocke_value_t* in_m = rocke_b_cmp_lt(b, m_g, rec_gemm_m);
+            rocke_value_t* in_n = rocke_b_cmp_lt(b, n_l, c_dg_N);
+            rocke_value_t* in_mn = rocke_b_land(b, in_m, in_n);
+            rocke_value_t* ok0 = rocke_b_land(b, in_items, in_mn);
+            rocke_value_t* n_val;
+            rocke_value_t* m_rem;
+            _magic_divmod(b, m_g, &hw_div, &n_val, &m_rem);
+            rocke_value_t* htl;
+            rocke_value_t* wtl;
+            _magic_divmod(b, m_rem, &w_div, &htl, &wtl);
+            rocke_value_t* hi_s = rocke_b_mul(b, htl, rec_d_h_stride);
+            rocke_value_t* hi = rocke_b_add(b, hi_s, rec_d_h_offset);
+            rocke_value_t* wi_s = rocke_b_mul(b, wtl, rec_d_w_stride);
+            rocke_value_t* wi = rocke_b_add(b, wi_s, rec_d_w_offset);
+            rocke_value_t* o0 = rocke_b_mul(b, n_val, c_Hi);
+            rocke_value_t* o1 = rocke_b_add(b, o0, hi);
+            rocke_value_t* o2 = rocke_b_mul(b, o1, c_Wi);
+            rocke_value_t* o = rocke_b_add(b, o2, wi);
+            rocke_value_t* o_c = rocke_b_mul(b, o, c_C);
+            rocke_value_t* base = rocke_b_add(b, o_c, n_g);
+            static const int residues[3][2] = {{0, 1}, {1, 0}, {1, 1}};
+            for(int r = 0; r < 3; r++)
+            {
+                rocke_value_t* ok = ok0;
+                rocke_value_t* off = base;
+                if(residues[r][0])
+                {
+                    rocke_value_t* hi1 = rocke_b_add(b, hi, rocke_b_const_i32(b, 1));
+                    ok = rocke_b_land(b, ok, rocke_b_cmp_lt(b, hi1, c_Hi));
+                    off = rocke_b_add(b, off, c_wic);
+                }
+                if(residues[r][1])
+                {
+                    rocke_value_t* wi1 = rocke_b_add(b, wi, rocke_b_const_i32(b, 1));
+                    ok = rocke_b_land(b, ok, rocke_b_cmp_lt(b, wi1, c_Wi));
+                    off = rocke_b_add(b, off, c_C);
+                }
+                rocke_value_t* byte_off = rocke_b_mul(b, off, c_two);
+                rocke_value_t* voff = rocke_b_select(b, ok, byte_off, c_oob);
+                rocke_b_buffer_store_vN_f16_ex(b, dx_rsrc, voff, c0, zero4, 4, 2);
+            }
+        }
+    };
+
+    if(spec->split_k == 1 && !is_wavelet && spec->dtype_d
+       && (strcmp(spec->dtype_d, "fp16") == 0 || strcmp(spec->dtype_d, "bf16") == 0))
+    {
+        /* Run-time form of dgrad_fuses_dx_zero_fill (uniform branch on
+         * kernargs): 1x1, stride 2, no offsets, cpg % 8 == 0. */
+        rocke_value_t* _one = rocke_b_const_i32(b, 1);
+        rocke_value_t* _two = rocke_b_const_i32(b, 2);
+        rocke_value_t* y1 = rocke_b_cmp_eq(b, c_Y, _one);
+        rocke_value_t* x1 = rocke_b_cmp_eq(b, c_X, _one);
+        rocke_value_t* yx1 = rocke_b_land(b, y1, x1);
+        rocke_value_t* hs2 = rocke_b_cmp_eq(b, rec_d_h_stride, _two);
+        rocke_value_t* ws2 = rocke_b_cmp_eq(b, rec_d_w_stride, _two);
+        rocke_value_t* s2 = rocke_b_land(b, hs2, ws2);
+        rocke_value_t* ho0 = rocke_b_cmp_eq(b, rec_d_h_offset, c0);
+        rocke_value_t* wo0 = rocke_b_cmp_eq(b, rec_d_w_offset, c0);
+        rocke_value_t* off0 = rocke_b_land(b, ho0, wo0);
+        rocke_value_t* n_mod8 = rocke_b_mod(b, c_dg_N, rocke_b_const_i32(b, 8));
+        rocke_value_t* n8 = rocke_b_cmp_eq(b, n_mod8, c0);
+        rocke_value_t* off_n8 = rocke_b_land(b, off0, n8);
+        rocke_value_t* s2_rest = rocke_b_land(b, s2, off_n8);
+        rocke_value_t* fill = rocke_b_land(b, yx1, s2_rest);
+        rocke_if_t if_fill = rocke_b_scf_if(b, fill);
+        rocke_b_region_enter(b, if_fill.then_region);
+        emit_dx_zero_fill();
+        rocke_b_region_leave(b);
+    }
+
     rocke_value_t* final_accs[ROCKE_CONV_MAX_ACCS];
     int num_final = 0;
     if(spec->dy_halo)
@@ -4383,24 +4524,8 @@ static rocke_kernel_def_t*
         uk_w.c0 = c0;
         uk_w.b_off = uk_w.b_ok = NULL;
 
-        rocke_iter_arg_t uk_args[ROCKE_CONV_MAX_ACCS + 3];
-        for(int i = 0; i < num_accs; i++)
-            uk_args[i] = iter_args[i];
-        uk_args[num_accs + 0].name = "uk_k";
-        uk_args[num_accs + 0].init = uk_k0;
-        uk_args[num_accs + 1].name = "uk_x";
-        uk_args[num_accs + 1].init = uk_x0;
-        uk_args[num_accs + 2].name = "uk_y";
-        uk_args[num_accs + 2].init = uk_y0;
-        rocke_for_t for_uk = rocke_b_scf_for_iter(
-            b, k_lo, uk_hi, c_block_k, uk_args, num_accs + 3, "k0", false, true);
-        rocke_b_region_enter(b, for_uk.body);
-        {
-            rocke_value_t* ko = for_uk.iter_vars[num_accs + 0];
-            rocke_value_t* xd = for_uk.iter_vars[num_accs + 1];
-            rocke_value_t* yd = for_uk.iter_vars[num_accs + 2];
-
-            /* Per-tile uniforms (Python tile_uniforms). */
+        /* Per-tile uniforms (Python tile_uniforms). */
+        auto tile_uniforms = [&](rocke_value_t* ko, rocke_value_t* xd, rocke_value_t* yd) {
             rocke_value_t* a_h = rocke_b_mul(b, yd, rec_a_embed_h_coeff);
             rocke_value_t* a_w = rocke_b_mul(b, xd, rec_a_embed_w_coeff);
             uk_dy.ho_lo = rocke_b_sub(b, c0, a_h);
@@ -4424,12 +4549,11 @@ static rocke_kernel_def_t*
             rocke_value_t* y_lt = rocke_b_cmp_lt(b, y, c_Y);
             rocke_value_t* x_lt = rocke_b_cmp_lt(b, x, c_X);
             uk_w.b_ok = rocke_b_land(b, y_lt, x_lt);
-
-            /* Every global read of the tile before the first LDS write. */
-            rocke_ctl_staged_t a_staged;
-            rocke_ctl_staged_t b_staged;
+        };
+        /* Every global read of the tile, into a_staged / b_staged. */
+        auto load_tile_global = [&](rocke_ctl_staged_t* a_staged, rocke_ctl_staged_t* b_staged) {
             rocke_coalesced_tile_loader_load_global(
-                b, &a_sync_loader, tid, _uk_dy_descriptor, &uk_dy, dy_rsrc, NULL, &a_staged);
+                b, &a_sync_loader, tid, _uk_dy_descriptor, &uk_dy, dy_rsrc, NULL, a_staged);
             rocke_coalesced_tile_loader_load_global(b,
                                                     &b_sync_loader,
                                                     tid,
@@ -4438,16 +4562,15 @@ static rocke_kernel_def_t*
                                                     &uk_w,
                                                     w_rsrc,
                                                     NULL,
-                                                    &b_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-            rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
-            rocke_b_sync(b);
-
-            rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 3];
-            emit_mfma_phase(for_uk.iter_vars, uk_new);
-            rocke_b_sync(b);
-
-            /* Next tile: k_out wraps into the next filter tap. */
+                                                    b_staged);
+        };
+        /* Next tile: k_out wraps into the next filter tap. */
+        auto next_tile = [&](rocke_value_t* ko,
+                             rocke_value_t* xd,
+                             rocke_value_t* yd,
+                             rocke_value_t** nk_out,
+                             rocke_value_t** nx_out,
+                             rocke_value_t** ny_out) {
             rocke_value_t* nk = rocke_b_add(b, ko, c_block_k);
             rocke_value_t* wrap_k = rocke_b_cmp_ge(b, nk, c_kd);
             nk = rocke_b_select(b, wrap_k, c0, nk);
@@ -4457,12 +4580,127 @@ static rocke_kernel_def_t*
             nx = rocke_b_select(b, wrap_x, c0, nx);
             rocke_value_t* cy = rocke_b_select(b, wrap_x, c1, c0);
             rocke_value_t* ny = rocke_b_add(b, yd, cy);
-            uk_new[num_accs + 0] = nk;
-            uk_new[num_accs + 1] = nx;
-            uk_new[num_accs + 2] = ny;
-            rocke_b_scf_yield(b, uk_new, num_accs + 3);
+            *nk_out = nk;
+            *nx_out = nx;
+            *ny_out = ny;
+        };
+
+        rocke_iter_arg_t uk_args[ROCKE_CONV_MAX_ACCS + 3 + 2 * ROCKE_CTL_MAX_VECS_PER_THREAD];
+        for(int i = 0; i < num_accs; i++)
+            uk_args[i] = iter_args[i];
+        uk_args[num_accs + 0].name = "uk_k";
+        uk_args[num_accs + 0].init = uk_k0;
+        uk_args[num_accs + 1].name = "uk_x";
+        uk_args[num_accs + 1].init = uk_x0;
+        uk_args[num_accs + 2].name = "uk_y";
+        uk_args[num_accs + 2].init = uk_y0;
+        rocke_value_t* const* uk_results;
+        if(spec->prefetch_global_regs)
+        {
+            /* Register-prefetch form: the tile carried in VGPRs is written to
+             * LDS and published, then the next tile's reads are issued and
+             * stay in flight under this tile's MFMAs (LDS-only barriers). The
+             * reads issued by the last iteration are never stored. */
+            rocke_ctl_staged_t a0;
+            rocke_ctl_staged_t b0;
+            tile_uniforms(uk_k0, uk_x0, uk_y0);
+            load_tile_global(&a0, &b0);
+            const int n_a = a0.count;
+            const int n_b = b0.count;
+            char pg_names[2 * ROCKE_CTL_MAX_VECS_PER_THREAD][16];
+            int n_iter = num_accs + 3;
+            for(int i = 0; i < n_a; i++)
+            {
+                snprintf(pg_names[i], sizeof(pg_names[0]), "pgra%d", i);
+                uk_args[n_iter].name = pg_names[i];
+                uk_args[n_iter].init = a0.vecs[i].v;
+                n_iter++;
+            }
+            for(int i = 0; i < n_b; i++)
+            {
+                snprintf(pg_names[n_a + i], sizeof(pg_names[0]), "pgrb%d", i);
+                uk_args[n_iter].name = pg_names[n_a + i];
+                uk_args[n_iter].init = b0.vecs[i].v;
+                n_iter++;
+            }
+            rocke_for_t for_pg = rocke_b_scf_for_iter(
+                b, k_lo, uk_hi, c_block_k, uk_args, n_iter, "k0", false, true);
+            rocke_b_region_enter(b, for_pg.body);
+            {
+                rocke_value_t* ko = for_pg.iter_vars[num_accs + 0];
+                rocke_value_t* xd = for_pg.iter_vars[num_accs + 1];
+                rocke_value_t* yd = for_pg.iter_vars[num_accs + 2];
+                rocke_ctl_staged_t a_cur = a0;
+                rocke_ctl_staged_t b_cur = b0;
+                for(int i = 0; i < n_a; i++)
+                    a_cur.vecs[i].v = for_pg.iter_vars[num_accs + 3 + i];
+                for(int i = 0; i < n_b; i++)
+                    b_cur.vecs[i].v = for_pg.iter_vars[num_accs + 3 + n_a + i];
+                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_cur);
+                rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_cur);
+                rocke_b_sync_lds_only(b);
+                rocke_value_t* nk;
+                rocke_value_t* nx;
+                rocke_value_t* ny;
+                next_tile(ko, xd, yd, &nk, &nx, &ny);
+                rocke_ctl_staged_t an;
+                rocke_ctl_staged_t bn;
+                tile_uniforms(nk, nx, ny);
+                load_tile_global(&an, &bn);
+                if(an.count != n_a || bn.count != n_b)
+                {
+                    rocke_i_set_err(b, ROCKE_ERR_VALUE, "dgrad: prefetch tile shape changed");
+                    return NULL;
+                }
+                rocke_value_t* pg_new[ROCKE_CONV_MAX_ACCS + 3 + 2 * ROCKE_CTL_MAX_VECS_PER_THREAD];
+                emit_mfma_phase(for_pg.iter_vars, pg_new);
+                rocke_b_sync_lds_only(b);
+                pg_new[num_accs + 0] = nk;
+                pg_new[num_accs + 1] = nx;
+                pg_new[num_accs + 2] = ny;
+                for(int i = 0; i < n_a; i++)
+                    pg_new[num_accs + 3 + i] = an.vecs[i].v;
+                for(int i = 0; i < n_b; i++)
+                    pg_new[num_accs + 3 + n_a + i] = bn.vecs[i].v;
+                rocke_b_scf_yield(b, pg_new, n_iter);
+            }
+            rocke_b_region_leave(b);
+            uk_results = for_pg.op->results;
         }
-        rocke_b_region_leave(b);
+        else
+        {
+            rocke_for_t for_uk = rocke_b_scf_for_iter(
+                b, k_lo, uk_hi, c_block_k, uk_args, num_accs + 3, "k0", false, true);
+            rocke_b_region_enter(b, for_uk.body);
+            {
+                rocke_value_t* ko = for_uk.iter_vars[num_accs + 0];
+                rocke_value_t* xd = for_uk.iter_vars[num_accs + 1];
+                rocke_value_t* yd = for_uk.iter_vars[num_accs + 2];
+                tile_uniforms(ko, xd, yd);
+
+                /* Every global read of the tile before the first LDS write. */
+                rocke_ctl_staged_t a_staged;
+                rocke_ctl_staged_t b_staged;
+                load_tile_global(&a_staged, &b_staged);
+                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
+                rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
+                rocke_b_sync(b);
+
+                rocke_value_t* uk_new[ROCKE_CONV_MAX_ACCS + 3];
+                emit_mfma_phase(for_uk.iter_vars, uk_new);
+                rocke_b_sync(b);
+
+                next_tile(ko,
+                          xd,
+                          yd,
+                          &uk_new[num_accs + 0],
+                          &uk_new[num_accs + 1],
+                          &uk_new[num_accs + 2]);
+                rocke_b_scf_yield(b, uk_new, num_accs + 3);
+            }
+            rocke_b_region_leave(b);
+            uk_results = for_uk.op->results;
+        }
 
         rocke_value_t* fb_lo = uk_hi;
         rocke_iter_arg_t fb_args[ROCKE_CONV_MAX_ACCS];
@@ -4471,7 +4709,7 @@ static rocke_kernel_def_t*
         {
             snprintf(fb_name_bufs[i], sizeof(fb_name_bufs[0]), "fb_%s", iter_args[i].name);
             fb_args[i].name = fb_name_bufs[i];
-            fb_args[i].init = for_uk.op->results[i];
+            fb_args[i].init = uk_results[i];
         }
         rocke_for_t for_fb
             = rocke_b_scf_for_iter(b, fb_lo, k_hi, c_block_k, fb_args, num_accs, "k1", false, true);
