@@ -303,78 +303,153 @@ namespace
 #endif //  BUILD_WITH_TENSILE
 
     // The nonbatched entry point is available with Tensile or hipBLASLt; the batched
-    // entry points above remain Tensile-only.
+    // entry points above remain Tensile-only. alpha/beta use the compute type (f32).
 #if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
     TEST(gemm_ex_get_solutions_empty, memory_size_query_leaves_count_untouched)
     {
         rocblas_local_handle handle;
-        const rocblas_int    m = 0, n = 1, k = 1;
         const float          alpha = 1.0f, beta = 0.0f;
-        const rocblas_half   alpha_half = {}, beta_half = {};
+        constexpr auto       f16 = rocblas_datatype_f16_r, f32 = rocblas_datatype_f32_r;
+
+        // A device memory size query returns rocblas_status_size_unchanged before the
+        // count is assigned, on the non-HPA early return as well as on the validated
+        // HPA path, so the count output must be left untouched.
+        auto expect_query_untouched = [&](auto&& call, const char* label) {
+            rocblas_int sentinel = 123;
+            EXPECT_EQ(rocblas_start_device_memory_size_query(handle), rocblas_status_success)
+                << label;
+            const rocblas_status status         = call(&sentinel);
+            size_t               workspace_size = 123;
+            EXPECT_EQ(rocblas_stop_device_memory_size_query(handle, &workspace_size),
+                      rocblas_status_success)
+                << label;
+            EXPECT_EQ(status, rocblas_status_size_unchanged) << label;
+            EXPECT_EQ(sentinel, 123) << label;
+        };
 
         for(bool hpa : {false, true})
-        {
-            rocblas_int sentinel = 123;
-            ASSERT_EQ(rocblas_start_device_memory_size_query(handle), rocblas_status_success);
-            rocblas_status status;
-            if(hpa)
-                status = rocblas_gemm_ex_get_solutions(handle,
-                                                       rocblas_operation_none,
-                                                       rocblas_operation_none,
-                                                       m,
-                                                       n,
-                                                       k,
-                                                       &alpha_half,
-                                                       nullptr,
-                                                       rocblas_datatype_f16_r,
-                                                       1,
-                                                       nullptr,
-                                                       rocblas_datatype_f16_r,
-                                                       1,
-                                                       &beta_half,
-                                                       nullptr,
-                                                       rocblas_datatype_f16_r,
-                                                       1,
-                                                       nullptr,
-                                                       rocblas_datatype_f16_r,
-                                                       1,
-                                                       rocblas_datatype_f32_r,
-                                                       rocblas_gemm_algo_standard,
-                                                       0,
-                                                       nullptr,
-                                                       &sentinel);
-            else
-                status = rocblas_gemm_ex_get_solutions(handle,
-                                                       rocblas_operation_none,
-                                                       rocblas_operation_none,
-                                                       m,
-                                                       n,
-                                                       k,
-                                                       &alpha,
-                                                       nullptr,
-                                                       rocblas_datatype_f32_r,
-                                                       1,
-                                                       nullptr,
-                                                       rocblas_datatype_f32_r,
-                                                       1,
-                                                       &beta,
-                                                       nullptr,
-                                                       rocblas_datatype_f32_r,
-                                                       1,
-                                                       nullptr,
-                                                       rocblas_datatype_f32_r,
-                                                       1,
-                                                       rocblas_datatype_f32_r,
-                                                       rocblas_gemm_algo_standard,
-                                                       0,
-                                                       nullptr,
-                                                       &sentinel);
-            size_t unused_workspace_size = 0;
-            ASSERT_EQ(rocblas_stop_device_memory_size_query(handle, &unused_workspace_size),
-                      rocblas_status_success);
-            EXPECT_EQ(status, rocblas_status_size_unchanged) << "hpa=" << hpa;
-            EXPECT_EQ(sentinel, 123) << "hpa=" << hpa;
-        }
+            expect_query_untouched(
+                [&](rocblas_int* count) {
+                    return hpa ? rocblas_gemm_ex_get_solutions(handle,
+                                                               rocblas_operation_none,
+                                                               rocblas_operation_none,
+                                                               0,
+                                                               1,
+                                                               1,
+                                                               &alpha,
+                                                               nullptr,
+                                                               f16,
+                                                               1,
+                                                               nullptr,
+                                                               f16,
+                                                               1,
+                                                               &beta,
+                                                               nullptr,
+                                                               f16,
+                                                               1,
+                                                               nullptr,
+                                                               f16,
+                                                               1,
+                                                               f32,
+                                                               rocblas_gemm_algo_standard,
+                                                               0,
+                                                               nullptr,
+                                                               count)
+                               : rocblas_gemm_ex_get_solutions(handle,
+                                                               rocblas_operation_none,
+                                                               rocblas_operation_none,
+                                                               0,
+                                                               1,
+                                                               1,
+                                                               &alpha,
+                                                               nullptr,
+                                                               f32,
+                                                               1,
+                                                               nullptr,
+                                                               f32,
+                                                               1,
+                                                               &beta,
+                                                               nullptr,
+                                                               f32,
+                                                               1,
+                                                               nullptr,
+                                                               f32,
+                                                               1,
+                                                               f32,
+                                                               rocblas_gemm_algo_standard,
+                                                               0,
+                                                               nullptr,
+                                                               count);
+                },
+                hpa ? "hpa" : "non-hpa");
+
+#ifdef BUILD_WITH_TENSILE
+        expect_query_untouched(
+            [&](rocblas_int* count) {
+                return rocblas_gemm_batched_ex_get_solutions(handle,
+                                                             rocblas_operation_none,
+                                                             rocblas_operation_none,
+                                                             0,
+                                                             1,
+                                                             1,
+                                                             &alpha,
+                                                             nullptr,
+                                                             f16,
+                                                             1,
+                                                             nullptr,
+                                                             f16,
+                                                             1,
+                                                             &beta,
+                                                             nullptr,
+                                                             f16,
+                                                             1,
+                                                             nullptr,
+                                                             f16,
+                                                             1,
+                                                             1,
+                                                             f32,
+                                                             rocblas_gemm_algo_standard,
+                                                             0,
+                                                             nullptr,
+                                                             count);
+            },
+            "batched hpa");
+
+        expect_query_untouched(
+            [&](rocblas_int* count) {
+                return rocblas_gemm_strided_batched_ex_get_solutions(handle,
+                                                                     rocblas_operation_none,
+                                                                     rocblas_operation_none,
+                                                                     0,
+                                                                     1,
+                                                                     1,
+                                                                     &alpha,
+                                                                     nullptr,
+                                                                     f16,
+                                                                     1,
+                                                                     1,
+                                                                     nullptr,
+                                                                     f16,
+                                                                     1,
+                                                                     1,
+                                                                     &beta,
+                                                                     nullptr,
+                                                                     f16,
+                                                                     1,
+                                                                     1,
+                                                                     nullptr,
+                                                                     f16,
+                                                                     1,
+                                                                     1,
+                                                                     1,
+                                                                     f32,
+                                                                     rocblas_gemm_algo_standard,
+                                                                     0,
+                                                                     nullptr,
+                                                                     count);
+            },
+            "strided-batched hpa");
+#endif
     }
 
     TEST(gemm_ex_get_solutions_empty, error_precedence)
@@ -384,163 +459,163 @@ namespace
         constexpr auto       type      = rocblas_datatype_f32_r;
         const auto           bad_trans = static_cast<rocblas_operation>(255);
 
-        // Errors in the arguments take precedence over the zero-dimension quick return.
-        rocblas_int    size   = 123;
-        rocblas_status status = rocblas_gemm_ex_get_solutions(handle,
-                                                              bad_trans,
-                                                              rocblas_operation_none,
-                                                              0,
-                                                              1,
-                                                              1,
-                                                              &alpha,
-                                                              nullptr,
-                                                              type,
-                                                              1,
-                                                              nullptr,
-                                                              type,
-                                                              1,
-                                                              &beta,
-                                                              nullptr,
-                                                              type,
-                                                              1,
-                                                              nullptr,
-                                                              type,
-                                                              1,
-                                                              type,
-                                                              rocblas_gemm_algo_standard,
-                                                              0,
-                                                              nullptr,
-                                                              &size);
-        EXPECT_EQ(status, rocblas_status_invalid_value);
-        EXPECT_EQ(size, 123);
+        // Argument errors take precedence over the zero-dimension quick return, and the
+        // count output must not be written on error.
+        auto expect_error = [&](rocblas_status    expected,
+                                int               m,
+                                int               n,
+                                int               k,
+                                rocblas_int       lda,
+                                rocblas_operation trans_a,
+                                rocblas_operation trans_b,
+                                const char*       label) {
+            rocblas_int size   = -1;
+            auto        status = rocblas_gemm_ex_get_solutions(handle,
+                                                        trans_a,
+                                                        trans_b,
+                                                        m,
+                                                        n,
+                                                        k,
+                                                        &alpha,
+                                                        nullptr,
+                                                        type,
+                                                        lda,
+                                                        nullptr,
+                                                        type,
+                                                        1,
+                                                        &beta,
+                                                        nullptr,
+                                                        type,
+                                                        1,
+                                                        nullptr,
+                                                        type,
+                                                        1,
+                                                        type,
+                                                        rocblas_gemm_algo_standard,
+                                                        0,
+                                                        nullptr,
+                                                        &size);
+            EXPECT_EQ(status, expected) << label;
+            EXPECT_EQ(size, -1) << label;
+        };
 
-        size   = 123;
-        status = rocblas_gemm_ex_get_solutions(handle,
-                                               rocblas_operation_none,
-                                               rocblas_operation_none,
-                                               1,
-                                               0,
-                                               1,
-                                               &alpha,
-                                               nullptr,
-                                               type,
-                                               0,
-                                               nullptr,
-                                               type,
-                                               1,
-                                               &beta,
-                                               nullptr,
-                                               type,
-                                               1,
-                                               nullptr,
-                                               type,
-                                               1,
-                                               type,
-                                               rocblas_gemm_algo_standard,
-                                               0,
-                                               nullptr,
-                                               &size);
-        EXPECT_EQ(status, rocblas_status_invalid_size);
-        EXPECT_EQ(size, 123);
+        expect_error(rocblas_status_invalid_value,
+                     0,
+                     1,
+                     1,
+                     1,
+                     bad_trans,
+                     rocblas_operation_none,
+                     "invalid transA");
+        expect_error(rocblas_status_invalid_value,
+                     0,
+                     1,
+                     1,
+                     1,
+                     rocblas_operation_none,
+                     bad_trans,
+                     "invalid transB");
+        expect_error(rocblas_status_invalid_size,
+                     0,
+                     1,
+                     -1,
+                     1,
+                     rocblas_operation_none,
+                     rocblas_operation_none,
+                     "negative k");
+        expect_error(rocblas_status_invalid_size,
+                     1,
+                     0,
+                     1,
+                     0,
+                     rocblas_operation_none,
+                     rocblas_operation_none,
+                     "invalid lda");
+
+        // A null list_size is safe on the empty success path.
+        const rocblas_status status = rocblas_gemm_ex_get_solutions(handle,
+                                                                    rocblas_operation_none,
+                                                                    rocblas_operation_none,
+                                                                    0,
+                                                                    1,
+                                                                    1,
+                                                                    &alpha,
+                                                                    nullptr,
+                                                                    type,
+                                                                    1,
+                                                                    nullptr,
+                                                                    type,
+                                                                    1,
+                                                                    &beta,
+                                                                    nullptr,
+                                                                    type,
+                                                                    1,
+                                                                    nullptr,
+                                                                    type,
+                                                                    1,
+                                                                    type,
+                                                                    rocblas_gemm_algo_standard,
+                                                                    0,
+                                                                    nullptr,
+                                                                    nullptr);
+        EXPECT_EQ(status, rocblas_status_success);
     }
 
     TEST(gemm_ex_get_solutions_nonempty, k_zero_reaches_dispatch)
     {
         rocblas_local_handle handle;
         const float          alpha = 1.0f, beta = 0.0f;
-        constexpr auto       f32 = rocblas_datatype_f32_r;
-        constexpr auto       f64 = rocblas_datatype_f64_r;
+        constexpr auto       f32 = rocblas_datatype_f32_r, f64 = rocblas_datatype_f64_r;
 
-        rocblas_int    size   = 123;
-        rocblas_status status = rocblas_gemm_ex_get_solutions(handle,
-                                                              rocblas_operation_none,
-                                                              rocblas_operation_none,
-                                                              1,
-                                                              1,
-                                                              0,
-                                                              &alpha,
-                                                              nullptr,
-                                                              f32,
-                                                              1,
-                                                              nullptr,
-                                                              f32,
-                                                              1,
-                                                              &beta,
-                                                              nullptr,
-                                                              f32,
-                                                              1,
-                                                              nullptr,
-                                                              f32,
-                                                              1,
-                                                              f32,
-                                                              rocblas_gemm_algo_standard,
-                                                              0,
-                                                              nullptr,
-                                                              &size);
+        auto call = [&](rocblas_datatype a_type,
+                        rocblas_datatype b_type,
+                        const void*      beta_ptr,
+                        rocblas_int*     size) {
+            return rocblas_gemm_ex_get_solutions(handle,
+                                                 rocblas_operation_none,
+                                                 rocblas_operation_none,
+                                                 1,
+                                                 1,
+                                                 0,
+                                                 &alpha,
+                                                 nullptr,
+                                                 a_type,
+                                                 1,
+                                                 nullptr,
+                                                 b_type,
+                                                 1,
+                                                 beta_ptr,
+                                                 nullptr,
+                                                 f32,
+                                                 1,
+                                                 nullptr,
+                                                 f32,
+                                                 1,
+                                                 f32,
+                                                 rocblas_gemm_algo_standard,
+                                                 0,
+                                                 nullptr,
+                                                 size);
+        };
+
+        rocblas_int    size   = -1;
+        rocblas_status status = call(f32, f32, &beta, &size);
         EXPECT_EQ(status, rocblas_status_success);
-        EXPECT_NE(size, 123);
+        EXPECT_GE(size, 0);
 
         // An unsupported type combination must be rejected by the type dispatch, which
         // proves that k == 0 is not handled as an empty problem.
-        size   = 123;
-        status = rocblas_gemm_ex_get_solutions(handle,
-                                               rocblas_operation_none,
-                                               rocblas_operation_none,
-                                               1,
-                                               1,
-                                               0,
-                                               &alpha,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               nullptr,
-                                               f64,
-                                               1,
-                                               &beta,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               f32,
-                                               rocblas_gemm_algo_standard,
-                                               0,
-                                               nullptr,
-                                               &size);
+        size   = -1;
+        status = call(f32, f64, &beta, &size);
         EXPECT_EQ(status, rocblas_status_not_implemented);
-        EXPECT_EQ(size, 123);
+        EXPECT_EQ(size, -1);
 
         // Pointer validation runs after the zero-dimension quick return, so a null beta
         // must still be rejected when only k is zero.
-        size   = 123;
-        status = rocblas_gemm_ex_get_solutions(handle,
-                                               rocblas_operation_none,
-                                               rocblas_operation_none,
-                                               1,
-                                               1,
-                                               0,
-                                               &alpha,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               nullptr,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               nullptr,
-                                               f32,
-                                               1,
-                                               f32,
-                                               rocblas_gemm_algo_standard,
-                                               0,
-                                               nullptr,
-                                               &size);
+        size   = -1;
+        status = call(f32, f32, nullptr, &size);
         EXPECT_EQ(status, rocblas_status_invalid_pointer);
-        EXPECT_EQ(size, 123);
+        EXPECT_EQ(size, -1);
     }
 #endif // BUILD_WITH_TENSILE || BUILD_WITH_HIPBLASLT
 
