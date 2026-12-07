@@ -349,7 +349,10 @@ class UnifiedSpace(WavesPerEuSpace):
         return UnifiedKernels(_explicit_2d_spec(base, self.variant, knobs, wpe))
 
     def field_value(self, kernel, name):
-        return getattr(kernel.kernel_spec, name, MISSING)
+        value = getattr(kernel.kernel_spec, name, MISSING)
+        if value is MISSING and kernel.reduce_spec is not None:
+            return getattr(kernel.reduce_spec, name, MISSING)
+        return value
 
     def defaults(self, base, kernel):
         reduce = kernel.reduce_spec
@@ -386,7 +389,10 @@ class UnifiedSpace(WavesPerEuSpace):
         policy = _3D_POLICY_FIELDS.get(name) if self.path == "3d" else None
         if policy is not None:
             return policy(base, arch=self.arch)
-        return _field_defaults(type(kernel.kernel_spec)).get(name, MISSING)
+        value = _field_defaults(type(kernel.kernel_spec)).get(name, MISSING)
+        if value is MISSING and kernel.reduce_spec is not None:
+            return _field_defaults(type(kernel.reduce_spec)).get(name, MISSING)
+        return value
 
     def _gfx950_2d(self) -> bool:
         return self.arch == "gfx950" and self.path == "2d"

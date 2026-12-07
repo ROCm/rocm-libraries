@@ -470,7 +470,7 @@ int rocke_gfx950_unified_attention_reduce_tiled_spec_kernel_name(
     const rocke_unified_attention_reduce_tiled_spec_t* s, char* buf, size_t cap)
 {
     /* kernel_name_join("rocke_uattn_reduce_tiled", d<HD>, seg<NUM_SEG>, dtype
-     *   [, "lse"]); the head count is a kernarg. */
+     *   [, "lse"][, "sred"]); the head count is a kernarg. */
     char d_part[32];
     char seg_part[32];
     const char* parts[8];
@@ -493,6 +493,10 @@ int rocke_gfx950_unified_attention_reduce_tiled_spec_kernel_name(
     if(s->emit_lse)
     {
         parts[np++] = "lse";
+    }
+    if(s->use_scalar_reduce)
+    {
+        parts[np++] = "sred";
     }
 
     st = rocke_kernel_name_join("", parts, np, NULL, NULL, 0, buf, cap, &out_len);

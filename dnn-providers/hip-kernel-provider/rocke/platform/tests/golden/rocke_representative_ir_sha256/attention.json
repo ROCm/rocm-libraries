@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "4893859e61ccaec1aeb964964f9ab6f773b54c5d46c12c572bf20d99fdc81759",
+  "fingerprint": "52f8d64bab977abc6dbf3b5d3ec620617d21560e6967bbb5545e6cb6a609e31f",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -306,6 +306,22 @@
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d128_seg4_bf16_lse",
           "sha256": "e965973355a9cc9e513c90cd8d609f80fe5d2daff7d27b8c4d50caa0bb114025",
+          "status": "ok"
+        },
+        "attention/gfx950/reduce_scalar_bf16_d128": {
+          "arch": "gfx950",
+          "bytes": 8771,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d128_seg16_bf16_sred",
+          "sha256": "5821442cad8f01d179107d157ad4283065543b94d2d186b5749701e9b17f0efe",
+          "status": "ok"
+        },
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64": {
+          "arch": "gfx950",
+          "bytes": 10797,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d256_seg64_bf16_sred",
+          "sha256": "24bdc84858184ec84b013b5342884d585b707dd6d9214a2dfdbfe1e400fcec3e",
           "status": "ok"
         },
         "attention/gfx950/scalar2d_fp16_d128_no_mask": {
@@ -689,6 +705,22 @@
           "sha256": "5d3b82e476db7e4391546b15d75d1363800b015d356f907d3464ff1dfd9bd4e2",
           "status": "ok"
         },
+        "attention/gfx950/reduce_scalar_bf16_d128": {
+          "arch": "gfx950",
+          "bytes": 8822,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d128_seg16_bf16_sred",
+          "sha256": "333c0d25db0d103b8426f8e1e0cb29258829a4c82acdae107c202cef264a8e60",
+          "status": "ok"
+        },
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64": {
+          "arch": "gfx950",
+          "bytes": 10848,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d256_seg64_bf16_sred",
+          "sha256": "2ebcfd59c2d7f188e2891381c2d48e96f8a952ac178ebd1bff72839790661283",
+          "status": "ok"
+        },
         "attention/gfx950/scalar2d_fp16_d128_no_mask": {
           "arch": "gfx950",
           "bytes": 48394,
@@ -1070,6 +1102,22 @@
           "sha256": "4a6b4deba11a61bc9d33969bed30bc81af5e1431105798494e98edca16227783",
           "status": "ok"
         },
+        "attention/gfx950/reduce_scalar_bf16_d128": {
+          "arch": "gfx950",
+          "bytes": 8886,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d128_seg16_bf16_sred",
+          "sha256": "c12487f50cc1c0ec21c11fe6dd0d907647703cb71b1a9fcebad255da871b6ec2",
+          "status": "ok"
+        },
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64": {
+          "arch": "gfx950",
+          "bytes": 10912,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d256_seg64_bf16_sred",
+          "sha256": "c8dad1e13b23bad52e87af7a48845b108ef182047f201b130ba50489161f3f4d",
+          "status": "ok"
+        },
         "attention/gfx950/scalar2d_fp16_d128_no_mask": {
           "arch": "gfx950",
           "bytes": 48458,
@@ -1449,6 +1497,22 @@
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d128_seg4_bf16_lse",
           "sha256": "4a6b4deba11a61bc9d33969bed30bc81af5e1431105798494e98edca16227783",
+          "status": "ok"
+        },
+        "attention/gfx950/reduce_scalar_bf16_d128": {
+          "arch": "gfx950",
+          "bytes": 8886,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d128_seg16_bf16_sred",
+          "sha256": "c12487f50cc1c0ec21c11fe6dd0d907647703cb71b1a9fcebad255da871b6ec2",
+          "status": "ok"
+        },
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64": {
+          "arch": "gfx950",
+          "bytes": 10912,
+          "family": "attention",
+          "kernel_name": "rocke_uattn_reduce_tiled_d256_seg64_bf16_sred",
+          "sha256": "c8dad1e13b23bad52e87af7a48845b108ef182047f201b130ba50489161f3f4d",
           "status": "ok"
         },
         "attention/gfx950/scalar2d_fp16_d128_no_mask": {

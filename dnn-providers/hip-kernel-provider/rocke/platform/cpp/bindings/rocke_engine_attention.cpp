@@ -1185,6 +1185,16 @@ bool reduce_emit_lse_of(const py::dict& d, bool segment_emit_lse)
     return rocke_bind::spec_flag(REDUCE_SPEC_OWNER, "emit_lse", d["reduce_emit_lse"]);
 }
 
+/* The gfx950 split-KV reduce spec's use_scalar_reduce, carried as
+ * reduce_use_scalar_reduce (default false). Refuses non-bools like Python. */
+bool reduce_use_scalar_reduce_of(const py::dict& d)
+{
+    if(!d.contains("reduce_use_scalar_reduce"))
+        return false;
+    return rocke_bind::spec_flag(
+        REDUCE_SPEC_OWNER, "use_scalar_reduce", d["reduce_use_scalar_reduce"]);
+}
+
 /* ===================== gfx942 / gfx950 tiled-3d ======================== */
 
 rocke_unified_attention_3d_tiled_spec_t t3d_build(const py::dict& d, Store& st)
@@ -1292,6 +1302,7 @@ std::string t3d942_lower(const py::dict& d, const std::string& arch)
     r.has_waves_per_eu = s.has_waves_per_eu;
     r.waves_per_eu = s.waves_per_eu;
     r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
+    r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
     char* ll = nullptr;
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
@@ -1392,6 +1403,7 @@ std::string t3d950_lower(const py::dict& d, const std::string& arch)
         r.has_waves_per_eu = s.has_waves_per_eu;
         r.waves_per_eu = s.waves_per_eu;
         r.emit_lse = reduce_emit_lse_of(d, s.emit_lse);
+        r.use_scalar_reduce = reduce_use_scalar_reduce_of(d);
         rocke_ir_builder_t b;
         rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
         rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx950(&b, &r, a);

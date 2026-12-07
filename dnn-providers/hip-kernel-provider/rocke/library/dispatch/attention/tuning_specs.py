@@ -184,6 +184,11 @@ _SEMANTIC_FIELDS = frozenset(
     }
 )
 
+# 3D tuning knobs owned by the split-KV reduce spec (gfx950) rather than the
+# segment spec. Routed into ``split_kv_reduce_spec`` by
+# ``make_explicit_attention_3d_specs`` and refused on other arches.
+_REDUCE_3D_KNOBS = frozenset({"use_scalar_reduce"})
+
 
 def _checked_knobs(knobs: Mapping[str, object]) -> dict[str, object]:
     overlap = _SEMANTIC_FIELDS.intersection(knobs)
@@ -310,6 +315,14 @@ def make_explicit_attention_3d_specs(
 
     spec_type, reduce_type, _, _, supports = _tiled_3d_impl(arch)
     knobs = _checked_knobs(config.knob_dict())
+    reduce_knobs = {
+        name: knobs.pop(name) for name in tuple(knobs) if name in _REDUCE_3D_KNOBS
+    }
+    if reduce_knobs and arch != "gfx950":
+        raise ValueError(
+            f"reduce tuning knobs {sorted(reduce_knobs)} are not yet implemented on "
+            f"{arch} (gfx950-only)"
+        )
     if arch == "gfx950" and any(
         bool(knobs.get(name, False))
         for name in ("use_invariant_hoist", "use_wide_kv_load")
@@ -353,10 +366,13 @@ def make_explicit_attention_3d_specs(
     if not ok:
         raise ValueError(f"unsupported explicit 3D attention config: {why}")
     # The kernels' one segment -> reduce derivation (the gfx950 module export's
-    # ``reduce_spec_for`` is the same), so the launched pair and the packed module agree.
-    # ``emit_lse`` is the output the caller asked for, never a tuning knob (see
-    # _SEMANTIC_FIELDS): every swept geometry keeps it.
-    reduce = split_kv_reduce_spec(reduce_type, segment, emit_lse=problem.emit_lse)
+    # ``reduce_spec_for`` is the same when no reduce-only tuning knob is set),
+    # so the default launched pair and the packed module agree. ``emit_lse`` is
+    # the output the caller asked for, never a tuning knob (see _SEMANTIC_FIELDS):
+    # every swept geometry keeps it.
+    reduce = split_kv_reduce_spec(
+        reduce_type, segment, emit_lse=problem.emit_lse, **reduce_knobs
+    )
     return segment, reduce
 
 

@@ -104,12 +104,13 @@ def test_pinned_split_kv_spec_follows_the_request(arch):
 # additive-bias field); emit_lse must leave them exactly as develop computes them.
 # Both split-KV config_keys moved again once decode kept K/V cacheable when it
 # fits the last-level cache (this shape's 64 MiB of K/V now records
-# kv_cache_policy="all", not "stream"), and both pins with the attention ABI's
-# move to v2 when the head counts and window became kernargs.
+# kv_cache_policy="all", not "stream"), both pins moved with the attention ABI's
+# move to v2 when the head counts and window became kernargs, and gfx950's pin
+# and spec_hash moved with the reduce spec's use_scalar_reduce knob.
 _PRE_LSE_UNPINNED_SPEC_HASH = "65416b2a8b9ffa90"
 _PRE_LSE_PIN = {
     "gfx942": ("splitkv_seg16_t1xb_wpenone@97be63b645f95797", "7fed9a709925a807"),
-    "gfx950": ("splitkv_seg16_t1xb_wpenone@08f6c1555f9431c2", "2aa486d787146a27"),
+    "gfx950": ("splitkv_seg16_t1xb_wpenone@81432805f474be7b", "88459168ccebf199"),
 }
 
 

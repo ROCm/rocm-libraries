@@ -776,6 +776,11 @@ bool rocke_gfx942_attn_tiled_3d_reduce_config_from_spec(
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attn_tiled_3d reduce config_from_spec: NULL spec/out");
         return false;
     }
+    if(spec->use_scalar_reduce)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_scalar_reduce is not yet implemented on gfx942");
+        return false;
+    }
 
     memset(out, 0, sizeof(*out));
 

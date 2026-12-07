@@ -990,6 +990,47 @@ def test_3d_entries_refuse_a_non_bool_reduce_emit_lse_like_python(
     assert str(cpp_err.value) == str(py_err.value)
 
 
+@pytest.mark.parametrize("bad", _NOT_BOOLS)
+def test_gfx950_3d_entry_refuses_a_non_bool_reduce_use_scalar_reduce_like_python(
+    rocke_engine, bad
+):
+    """The dict carries the gfx950 split-KV reduce spec's ``use_scalar_reduce``
+    as ``reduce_use_scalar_reduce``; a non-bool is refused like Python."""
+    segment = Gfx950Spec3D(
+        num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
+    )
+    with pytest.raises(ValueError) as py_err:
+        Gfx950ReduceSpec(
+            head_size=segment.head_size,
+            num_query_heads=segment.num_query_heads,
+            num_kv_heads=segment.num_kv_heads,
+            dtype=segment.dtype,
+            num_segments=segment.num_segments,
+            use_scalar_reduce=bad,
+        )
+    assert str(py_err.value) == bool_flag_refusal(
+        "use_scalar_reduce", bad, what=Gfx950ReduceSpec.__name__
+    )
+    fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": bad}
+    with pytest.raises(ValueError) as cpp_err:
+        rocke_engine.gfx950_attention_tiled_3d_lower_llvm(fields, "gfx950")
+    assert str(cpp_err.value) == str(py_err.value)
+
+
+def test_gfx942_3d_entry_refuses_reduce_use_scalar_reduce(rocke_engine):
+    """gfx942 shares rocke_unified_attention_reduce_tiled_spec_t but does not
+    implement use_scalar_reduce; setting it must fail loudly rather than be ignored."""
+    segment = Gfx942Spec3D(
+        num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM
+    )
+    fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": True}
+    with pytest.raises(RuntimeError, match="not yet implemented on gfx942"):
+        rocke_engine.gfx942_attention_tiled_3d_lower_llvm(fields, "gfx942")
+    bad_fields = {**dataclasses.asdict(segment), "reduce_use_scalar_reduce": 1}
+    with pytest.raises(ValueError, match="use_scalar_reduce"):
+        rocke_engine.gfx942_attention_tiled_3d_lower_llvm(bad_fields, "gfx942")
+
+
 # The FMHA entries take the common spec's fields flattened beside the shape.
 _FMHA_FIELDS = {
     "head_size": 64,

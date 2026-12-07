@@ -225,21 +225,29 @@ void rocke_gfx950_attention_tiled_3d_reduce_declare_and_prologue(
         ctx->ml_desc_red = rocke_tensor_descriptor_naive_dynamic_mixed(
             b, "segm_ml", ml_coords, 3, ml_dyn, ml_static);
     }
+    ctx->seg_acc_desc_red = NULL;
+    ctx->out_desc_red = NULL;
+    if(!(spec != NULL && spec->use_scalar_reduce))
     {
-        static const char* const sa_coords[4] = {"token", "head", "seg", "dim"};
-        rocke_value_t* sa_dyn[4]
-            = {rocke_b_mul(b, ctx->num_qh_p, rocke_b_const_i32(b, NUM_SEG * HD)), NULL, NULL, NULL};
-        const int sa_static[4] = {1, NUM_SEG * HD, HD, 1};
-        ctx->seg_acc_desc_red = rocke_tensor_descriptor_naive_dynamic_mixed(
-            b, "segm_output", sa_coords, 4, sa_dyn, sa_static);
-    }
-    {
-        static const char* const out_coords[3] = {"token", "head", "dim"};
-        rocke_value_t* out_dyn[3]
-            = {rocke_b_mul(b, ctx->num_qh_p, rocke_b_const_i32(b, HD)), NULL, NULL};
-        const int out_static[3] = {1, HD, 1};
-        ctx->out_desc_red = rocke_tensor_descriptor_naive_dynamic_mixed(
-            b, "out", out_coords, 3, out_dyn, out_static);
+        {
+            static const char* const sa_coords[4] = {"token", "head", "seg", "dim"};
+            rocke_value_t* sa_dyn[4]
+                = {rocke_b_mul(b, ctx->num_qh_p, rocke_b_const_i32(b, NUM_SEG * HD)),
+                   NULL,
+                   NULL,
+                   NULL};
+            const int sa_static[4] = {1, NUM_SEG * HD, HD, 1};
+            ctx->seg_acc_desc_red = rocke_tensor_descriptor_naive_dynamic_mixed(
+                b, "segm_output", sa_coords, 4, sa_dyn, sa_static);
+        }
+        {
+            static const char* const out_coords[3] = {"token", "head", "dim"};
+            rocke_value_t* out_dyn[3]
+                = {rocke_b_mul(b, ctx->num_qh_p, rocke_b_const_i32(b, HD)), NULL, NULL};
+            const int out_static[3] = {1, HD, 1};
+            ctx->out_desc_red = rocke_tensor_descriptor_naive_dynamic_mixed(
+                b, "out", out_coords, 3, out_dyn, out_static);
+        }
     }
 
     /* ---- base_ml = ml_desc_red.offset(token=q_token, head=q_head, seg=0) ----
@@ -247,7 +255,14 @@ void rocke_gfx950_attention_tiled_3d_reduce_declare_and_prologue(
     zero_i32 = rocke_b_const_i32(b, 0);
     ctx->base_ml = rocke__red_ml_offset(ctx, ctx->q_token, ctx->q_head, zero_i32);
 
-    /* ---- factor_lds = smem_alloc_f32([NUM_SEG]) (line 1080) ---- */
+    /* ---- factor_lds = smem_alloc_f32([NUM_SEG]) unless readlane-factored ---- */
+    ctx->use_readlane_factor = (spec != NULL && spec->use_scalar_reduce && cfg->SEG_PER_LANE == 1);
+    ctx->factor_reg = NULL;
+    if(ctx->use_readlane_factor)
+    {
+        ctx->factor_lds = NULL;
+    }
+    else
     {
         int factor_shape[1] = {NUM_SEG};
         ctx->factor_lds = rocke_b_smem_alloc_f32(b, factor_shape, 1, "seg_factor");
@@ -362,25 +377,11 @@ void rocke_gfx950_attention_tiled_3d_reduce_max_pass(
 }
 
 /* ============================================================ *
- * pass 2: per-lane partial expsum + cache per-segment factor (lines 1107-1132).
+ * pass 2: per-lane partial expsum + cache per-segment factor.
  *
- *   local_den = zero_f
- *   for j in range(SEG_PER_LANE):
- *       sv, in_rng, sv_safe = seg_idx_of[j]
- *       ms = seg_max_cache[j]; ls = seg_l_cache[j]
- *       ms_finite = fcmp("ogt", ms, neg_inf)
- *       factor_raw = exp2(fsub(ms, overall_max))
- *       factor = select(ms_finite, factor_raw, zero_f)
- *       local_den = fadd(local_den, fmul(ls, factor))
- *       if in_rng is None:
- *           smem_store_vN_f32(factor_lds, [sv_safe], factor, 1)
- *       else:
- *           with scf_if(in_rng):
- *               smem_store_vN_f32(factor_lds, [sv], factor, 1)
- *   overall_expsum = _wave64_reduce_sum(local_den)
- *   safe_expsum = fcmp("oeq", overall_expsum, zero_f)
- *   inv_l = select(safe_expsum, zero_f, rcp(overall_expsum))
- *   sync()
+ * When ctx->use_readlane_factor is true (use_scalar_reduce && SEG_PER_LANE == 1),
+ * the factor stays in ctx->factor_reg (1 VGPR per lane) and factor_lds + sync()
+ * are skipped; otherwise factors are stored to factor_lds and published by sync().
  * ============================================================ */
 void rocke_gfx950_attention_tiled_3d_reduce_combine_pass(
     rocke_gfx950_attention_tiled_3d_build_ctx_t* ctx)
@@ -415,7 +416,11 @@ void rocke_gfx950_attention_tiled_3d_reduce_combine_pass(
 
         local_den = rocke_b_fadd(b, local_den, rocke_b_fmul(b, ls, factor));
 
-        if(in_rng == NULL)
+        if(ctx->use_readlane_factor)
+        {
+            ctx->factor_reg = factor;
+        }
+        else if(in_rng == NULL)
         {
             rocke_value_t* indices[1];
             indices[0] = sv_safe;
@@ -438,25 +443,21 @@ void rocke_gfx950_attention_tiled_3d_reduce_combine_pass(
     safe_expsum = rocke_b_fcmp(b, "oeq", ctx->overall_expsum, ctx->zero_f);
     ctx->inv_l = rocke_b_select(b, safe_expsum, ctx->zero_f, rocke_b_rcp(b, ctx->overall_expsum));
 
-    rocke_b_sync(b);
+    if(!ctx->use_readlane_factor)
+    {
+        rocke_b_sync(b);
+    }
 }
 
 /* ============================================================ *
- * pass 3: per-element reduce + normalize + write (lines 1134-1162).
+ * pass 3: per-element reduce + normalize + write.
  *
- *   for li in range(HALFS_PER_THREAD):
- *       d = add(mul(const_i32(li), const_i32(THREADS)), tid)
- *       acc_loop = scf_for_iter(0, NUM_SEG, 1, [("ac{li}", zero_f)], iv_name="s_acc{li}")
- *       with acc_loop as (sv, (ac,)):
- *           factor = smem_load_vN_f32(factor_lds, sv, n=1)
- *           factor_s = vec_extract(factor, 0)
- *           idx_acc, _ = seg_acc_desc_red.offset(token=q_token, head=q_head, seg=sv, dim=d)
- *           ov = global_load_f32(seg_out, idx_acc)
- *           scf_yield(fadd(ac, fmul(ov, factor_s)))
- *       scalar_out_f32 = fmul(acc_loop.results[0], inv_l)
- *       scalar_out = cast_f32_to(scalar_out_f32, dtype)
- *       out_idx, _ = out_desc_red.offset(token=q_token, head=q_head, dim=d)
- *       global_store(out, out_idx, scalar_out, align=2)
+ * Default path walks each li in [0, HALFS_PER_THREAD) with an scf.for over
+ * NUM_SEG reading factor_lds and seg_acc_desc_red. When spec->use_scalar_reduce
+ * is true, hoists wave-uniform seg_base_ptr/seg_rsrc and out_base_ptr to SGPRs,
+ * reads factors via readlane (or factor_lds + to_sgpr_u32 when NUM_SEG > 64),
+ * and chunks accumulators in pairs when NUM_SEG * HALFS_PER_THREAD > 128 and
+ * HALFS_PER_THREAD > 2.
  * ============================================================ */
 void rocke_gfx950_attention_tiled_3d_reduce_normalize_pass(
     rocke_gfx950_attention_tiled_3d_build_ctx_t* ctx)
@@ -468,70 +469,216 @@ void rocke_gfx950_attention_tiled_3d_reduce_normalize_pass(
     int HALFS_PER_THREAD = cfg->HALFS_PER_THREAD;
     int li;
 
-    for(li = 0; li < HALFS_PER_THREAD; ++li)
+    if(ctx->reduce_spec != NULL && ctx->reduce_spec->use_scalar_reduce)
     {
-        rocke_value_t* d;
-        rocke_for_t acc_loop;
-        rocke_iter_arg_t iter_args[1];
-        char acname[32];
-        char ivname[32];
-        rocke_value_t* scalar_out_f32;
-        rocke_value_t* scalar_out;
-        rocke_value_t* out_idx;
+        int HD = cfg->HD;
+        int raw_page_segs = (4096 / (HD * 4) > 1) ? (4096 / (HD * 4)) : 1;
+        int page_segs = 1;
+        int page_bytes;
+        int acc_chunk;
+        int chunk_idx = 0;
+        int li_base;
+        rocke_value_t* seg_slice_idx;
+        rocke_value_t* seg_slice_bytes;
+        rocke_value_t* seg_base_ptr;
+        rocke_value_t* seg_rsrc;
+        rocke_value_t* tid_b;
+        rocke_value_t* out_slice_bytes;
+        rocke_value_t* out_base_ptr;
 
+        while((page_segs << 1) <= raw_page_segs)
         {
-            rocke_value_t* d_li = rocke_b_const_i32(b, li);
-            rocke_value_t* d_thr = rocke_b_const_i32(b, THREADS);
-            d = rocke_b_add(b, rocke_b_mul(b, d_li, d_thr), ctx->tid);
+            page_segs <<= 1;
         }
+        page_bytes = page_segs * HD * 4;
 
-        snprintf(acname, sizeof(acname), "ac%d", li);
-        snprintf(ivname, sizeof(ivname), "s_acc%d", li);
-
-        iter_args[0].name = acname;
-        iter_args[0].init = ctx->zero_f;
-
+        seg_slice_idx = rocke_b_add(b, rocke_b_mul(b, ctx->q_token, ctx->num_qh_p), ctx->q_head);
         {
-            rocke_value_t* acc_lb = rocke_b_const_i32(b, 0);
-            rocke_value_t* acc_ub = rocke_b_const_i32(b, NUM_SEG);
-            rocke_value_t* acc_step = rocke_b_const_i32(b, 1);
-            acc_loop = rocke_b_scf_for_iter(
-                b, acc_lb, acc_ub, acc_step, iter_args, 1, ivname, false, true);
+            rocke_value_t* idx64 = rocke_b_zext(b, seg_slice_idx, rocke_i64());
+            rocke_value_t* stride64 = rocke_b_const_i64(b, (int64_t)NUM_SEG * HD * 4);
+            seg_slice_bytes = rocke_b_mul(b, idx64, stride64);
         }
-
-        rocke_b_region_enter(b, acc_loop.body);
+        seg_base_ptr = rocke_b_global_ptr_add(b, ctx->seg_out, seg_slice_bytes);
         {
-            rocke_value_t* sv = acc_loop.iv;
-            rocke_value_t* ac = acc_loop.iter_vars ? acc_loop.iter_vars[0] : NULL;
-            rocke_value_t* factor;
-            rocke_value_t* factor_s;
-            rocke_value_t* idx_acc;
-            rocke_value_t* ov;
-            rocke_value_t* indices[1];
-            rocke_value_t* yields[1];
-
-            indices[0] = sv;
-            factor = rocke_b_smem_load_vN_f32(b, ctx->factor_lds, indices, 1, 1);
-            factor_s = rocke_b_vec_extract(b, factor, 0);
-
-            idx_acc = rocke__red_seg_acc_offset(ctx, ctx->q_token, ctx->q_head, sv, d);
-            ov = rocke_b_global_load_f32(b, ctx->seg_out, idx_acc, 0);
-
-            yields[0] = rocke_b_fadd(b, ac, rocke_b_fmul(b, ov, factor_s));
-            rocke_b_scf_yield(b, yields, 1);
+            rocke_value_t* span_i32 = rocke_b_const_i32(b, (int64_t)NUM_SEG * HD * 4);
+            seg_rsrc = rocke_b_buffer_rsrc(b, seg_base_ptr, span_i32);
         }
-        rocke_b_region_leave(b);
+        tid_b = rocke_b_mul(b, ctx->tid, rocke_b_const_i32(b, 4));
+        {
+            rocke_value_t* idx64 = rocke_b_zext(b, seg_slice_idx, rocke_i64());
+            rocke_value_t* stride64 = rocke_b_const_i64(b, (int64_t)HD * 2);
+            out_slice_bytes = rocke_b_mul(b, idx64, stride64);
+        }
+        out_base_ptr = rocke_b_global_ptr_add(b, ctx->out, out_slice_bytes);
 
-        scalar_out_f32 = rocke_b_fmul(
-            b,
-            (acc_loop.op != NULL && acc_loop.op->num_results >= 1) ? acc_loop.op->results[0] : NULL,
-            ctx->inv_l);
-        scalar_out = rocke_b_cast_f32_to(b, scalar_out_f32, ctx->cfg.dtype);
+        acc_chunk
+            = (NUM_SEG * HALFS_PER_THREAD > 128 && HALFS_PER_THREAD > 2) ? 2 : HALFS_PER_THREAD;
+        for(li_base = 0; li_base < HALFS_PER_THREAD; li_base += acc_chunk, ++chunk_idx)
+        {
+            int li_end = (li_base + acc_chunk < HALFS_PER_THREAD) ? (li_base + acc_chunk)
+                                                                  : HALFS_PER_THREAD;
+            int chunk_len = li_end - li_base;
+            rocke_iter_arg_t* iter_args = (rocke_iter_arg_t*)rocke_arena_calloc(
+                &b->arena, (size_t)chunk_len * sizeof(*iter_args));
+            rocke_value_t** yields = (rocke_value_t**)rocke_arena_calloc(
+                &b->arena, (size_t)chunk_len * sizeof(*yields));
+            char ivname[32];
+            rocke_for_t acc_loop;
+            int k;
 
-        out_idx = rocke__red_out_offset(ctx, ctx->q_token, ctx->q_head, d);
-        rocke_b_global_store(b, ctx->out, out_idx, scalar_out, 2);
+            for(k = 0; k < chunk_len; ++k)
+            {
+                char acbuf[32];
+                snprintf(acbuf, sizeof(acbuf), "ac%d", li_base + k);
+                iter_args[k].name = rocke_arena_strdup(&b->arena, acbuf);
+                iter_args[k].init = ctx->zero_f;
+            }
+            if(acc_chunk == HALFS_PER_THREAD)
+            {
+                snprintf(ivname, sizeof(ivname), "s_acc");
+            }
+            else
+            {
+                snprintf(ivname, sizeof(ivname), "s_acc%d", chunk_idx);
+            }
+
+            {
+                rocke_value_t* acc_lb = rocke_b_const_i32(b, 0);
+                rocke_value_t* acc_ub = rocke_b_const_i32(b, NUM_SEG);
+                rocke_value_t* acc_step = rocke_b_const_i32(b, 1);
+                acc_loop = rocke_b_scf_for_iter(
+                    b, acc_lb, acc_ub, acc_step, iter_args, (size_t)chunk_len, ivname, false, true);
+            }
+
+            rocke_b_region_enter(b, acc_loop.body);
+            {
+                rocke_value_t* sv = acc_loop.iv;
+                rocke_value_t* factor_s;
+                rocke_value_t* sv_page;
+                rocke_value_t* sv_rem;
+                rocke_value_t* soff;
+                rocke_value_t* seg_rem_b;
+
+                if(ctx->use_readlane_factor)
+                {
+                    factor_s = rocke_b_readlane(b, ctx->factor_reg, sv);
+                }
+                else
+                {
+                    rocke_value_t* indices[1];
+                    rocke_value_t* factor;
+                    rocke_value_t* f0;
+                    rocke_value_t* fi32;
+                    rocke_value_t* fs32;
+                    indices[0] = sv;
+                    factor = rocke_b_smem_load_vN_f32(b, ctx->factor_lds, indices, 1, 1);
+                    f0 = rocke_b_vec_extract(b, factor, 0);
+                    fi32 = rocke_b_bitcast(b, f0, rocke_i32());
+                    fs32 = rocke_b_to_sgpr_u32(b, fi32);
+                    factor_s = rocke_b_bitcast(b, fs32, rocke_f32());
+                }
+
+                sv_page = rocke_b_div(b, sv, rocke_b_const_i32(b, page_segs));
+                sv_rem = rocke_b_mod(b, sv, rocke_b_const_i32(b, page_segs));
+                soff = rocke_b_mul(b, sv_page, rocke_b_const_i32(b, page_bytes));
+                seg_rem_b = rocke_b_mul(b, sv_rem, rocke_b_const_i32(b, (int64_t)HD * 4));
+
+                for(k = 0; k < chunk_len; ++k)
+                {
+                    int cur_li = li_base + k;
+                    rocke_value_t* ac = acc_loop.iter_vars ? acc_loop.iter_vars[k] : NULL;
+                    rocke_value_t* li_off = rocke_b_const_i32(b, (int64_t)cur_li * THREADS * 4);
+                    rocke_value_t* voff = rocke_b_add(b, tid_b, rocke_b_add(b, seg_rem_b, li_off));
+                    rocke_value_t* ov = rocke_b_buffer_load(b, seg_rsrc, voff, soff, rocke_f32());
+                    rocke_value_t* prod = rocke_b_fmul(b, ov, factor_s);
+                    yields[k] = rocke_b_fadd(b, ac, prod);
+                }
+                rocke_b_scf_yield(b, yields, (size_t)chunk_len);
+            }
+            rocke_b_region_leave(b);
+
+            for(k = 0; k < chunk_len; ++k)
+            {
+                int cur_li = li_base + k;
+                rocke_value_t* d_li = rocke_b_const_i32(b, cur_li);
+                rocke_value_t* d_thr = rocke_b_const_i32(b, THREADS);
+                rocke_value_t* d = rocke_b_add(b, rocke_b_mul(b, d_li, d_thr), ctx->tid);
+                rocke_value_t* res = (acc_loop.op != NULL && acc_loop.op->num_results > k)
+                                         ? acc_loop.op->results[k]
+                                         : NULL;
+                rocke_value_t* scalar_out_f32 = rocke_b_fmul(b, res, ctx->inv_l);
+                rocke_value_t* scalar_out = rocke_b_cast_f32_to(b, scalar_out_f32, ctx->cfg.dtype);
+                rocke_b_global_store(b, out_base_ptr, d, scalar_out, 2);
+            }
+        }
     }
+    else
+    {
+        for(li = 0; li < HALFS_PER_THREAD; ++li)
+        {
+            rocke_value_t* d;
+            rocke_for_t acc_loop;
+            rocke_iter_arg_t iter_args[1];
+            char acname[32];
+            char ivname[32];
+            rocke_value_t* scalar_out_f32;
+            rocke_value_t* scalar_out;
+            rocke_value_t* out_idx;
 
+            {
+                rocke_value_t* d_li = rocke_b_const_i32(b, li);
+                rocke_value_t* d_thr = rocke_b_const_i32(b, THREADS);
+                d = rocke_b_add(b, rocke_b_mul(b, d_li, d_thr), ctx->tid);
+            }
+
+            snprintf(acname, sizeof(acname), "ac%d", li);
+            snprintf(ivname, sizeof(ivname), "s_acc%d", li);
+
+            iter_args[0].name = acname;
+            iter_args[0].init = ctx->zero_f;
+
+            {
+                rocke_value_t* acc_lb = rocke_b_const_i32(b, 0);
+                rocke_value_t* acc_ub = rocke_b_const_i32(b, NUM_SEG);
+                rocke_value_t* acc_step = rocke_b_const_i32(b, 1);
+                acc_loop = rocke_b_scf_for_iter(
+                    b, acc_lb, acc_ub, acc_step, iter_args, 1, ivname, false, true);
+            }
+
+            rocke_b_region_enter(b, acc_loop.body);
+            {
+                rocke_value_t* sv = acc_loop.iv;
+                rocke_value_t* ac = acc_loop.iter_vars ? acc_loop.iter_vars[0] : NULL;
+                rocke_value_t* factor;
+                rocke_value_t* factor_s;
+                rocke_value_t* idx_acc;
+                rocke_value_t* ov;
+                rocke_value_t* indices[1];
+                rocke_value_t* yields[1];
+
+                indices[0] = sv;
+                factor = rocke_b_smem_load_vN_f32(b, ctx->factor_lds, indices, 1, 1);
+                factor_s = rocke_b_vec_extract(b, factor, 0);
+
+                idx_acc = rocke__red_seg_acc_offset(ctx, ctx->q_token, ctx->q_head, sv, d);
+                ov = rocke_b_global_load_f32(b, ctx->seg_out, idx_acc, 0);
+
+                yields[0] = rocke_b_fadd(b, ac, rocke_b_fmul(b, ov, factor_s));
+                rocke_b_scf_yield(b, yields, 1);
+            }
+            rocke_b_region_leave(b);
+
+            scalar_out_f32 = rocke_b_fmul(b,
+                                          (acc_loop.op != NULL && acc_loop.op->num_results >= 1)
+                                              ? acc_loop.op->results[0]
+                                              : NULL,
+                                          ctx->inv_l);
+            scalar_out = rocke_b_cast_f32_to(b, scalar_out_f32, ctx->cfg.dtype);
+
+            out_idx = rocke__red_out_offset(ctx, ctx->q_token, ctx->q_head, d);
+            rocke_b_global_store(b, ctx->out, out_idx, scalar_out, 2);
+        }
+    }
     /* emit_lse: every lane holds the same butterfly-reduced overall_max/expsum,
      * so lane 0 writes. overall_max is in log2 units; lse_store converts to
      * natural log and writes -inf for a row with no mass (sum 0); a NaN sum

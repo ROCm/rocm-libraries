@@ -31,10 +31,13 @@ def split_kv_reduce_max_segments(lds_capacity_bytes: int) -> int:
     return (lds_capacity_bytes & ~(_LDS_POOL_ALIGN - 1)) // _LDS_BYTES_PER_SEGMENT
 
 
-def split_kv_reduce_spec(reduce_type, segment, *, emit_lse: bool = False):
+def split_kv_reduce_spec(
+    reduce_type, segment, *, emit_lse: bool = False, **reduce_knobs
+):
     """``reduce_type`` built from segment spec ``segment``.
 
-    Every reduce field but ``emit_lse`` is a segment field. ``emit_lse`` is the
+    Every reduce field but ``emit_lse`` and explicit reduce tuning knobs (such
+    as gfx950's ``use_scalar_reduce``) is a segment field. ``emit_lse`` is the
     problem's (the output the caller asked for), not the segment's, so the caller
     passes it. It is forwarded unless it is ``False``, so a reduce type without the
     field builds as before when LSE is off, and the reduce type still validates any
@@ -48,6 +51,7 @@ def split_kv_reduce_spec(reduce_type, segment, *, emit_lse: bool = False):
         num_segments=segment.num_segments,
         waves_per_eu=segment.waves_per_eu,
         **({} if emit_lse is False else {"emit_lse": emit_lse}),
+        **reduce_knobs,
     )
 
 
