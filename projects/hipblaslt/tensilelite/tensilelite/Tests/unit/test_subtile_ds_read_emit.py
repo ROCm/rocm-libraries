@@ -29,7 +29,7 @@ def _tile(firstVgpr, numRegs):
 
 
 def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
-              subtileSize=64, gridX=2, numTiles=8):
+              subtileSize=64, gridX=2, numTiles=8, ldsHoleBytes=0):
     """A tile geometry with ``subtileShapeK`` K slices per subtile.
 
     Tile i lives at VGPR 100 + 10*i so each read's destination identifies the
@@ -37,6 +37,7 @@ def _tileInfo(tc='A', subtileShapeK=2, numRegs=4, localGrid=(1, 1),
     """
     return SimpleNamespace(
         tc=tc,
+        ldsHoleBytes=ldsHoleBytes,
         loadWidthLR=16,                     # 16 bytes -> 4 VGPRs per ds_read
         subtileSize=subtileSize,
         globalSubtileGrid=[gridX, 1],
@@ -93,6 +94,26 @@ class TestEmitSubtileDsRead:
     def test_comment_names_the_tensor_and_subtile(self):
         module = emitSubtileDsRead(None, {}, _tileInfo(tc='B', subtileShapeK=1), [1, 2])
         assert 'SubtileB[1, 2] subIterK=0 read=0' in str(module.flatitems()[0])
+
+    def test_fp6_reads_two_slots_into_six_vgprs(self):
+        """fp6 holds 12 B in each of two 16 B slots.  The first slot fills
+        dwords 0-2 (b64 + b32), the second dwords 3-5 (three b32, since a
+        3-dword tuple cannot start on an odd VGPR); each slot has its own
+        address register and both share the subtile offset."""
+        info = _tileInfo(subtileShapeK=2, numRegs=6, subtileSize=2048, ldsHoleBytes=4)
+        readRe = re.compile(r'(ds_read_b\d+) v\[?(\d+)(?::\d+)?\]?, v(\d+) offset:(\d+)')
+        got = [readRe.match(str(i)).groups()
+               for i in emitSubtileDsRead(None, {}, info, [1, 0]).flatitems()]
+        expected = []
+        for dst, addr in ((100, 200), (110, 202)):
+            expected += [
+                ('ds_read_b64', dst,     addr,     2048),
+                ('ds_read_b32', dst + 2, addr,     2056),
+                ('ds_read_b32', dst + 3, addr + 1, 2048),
+                ('ds_read_b32', dst + 4, addr + 1, 2052),
+                ('ds_read_b32', dst + 5, addr + 1, 2056),
+            ]
+        assert got == [(op, str(d), str(a), str(o)) for op, d, a, o in expected]
 
 
 class TestLocalReadDoSubtile:

@@ -71,6 +71,7 @@ from .SubtileGeometry import (
   MMAScaleLayout,
   MFMA_16x16_1B_4K_4V,
   MFMA_16x16_1B_4K_8V,
+  MFMA_16x16_1B_4K_6V,
   MFMA_16x16_1B_4N_4V,
   MFMA_SCALE_16x16_1B_MX32_8V,
   TileGeometry,
@@ -282,6 +283,8 @@ class CDTile_1x1(CDTileGeometry):
 _B16 = dict(mmaLayout=MFMA_16x16_1B_4K_4V, instK=32,  bpe=2,   supportedTypes=('bf16', 'fp16'))
 _B4  = dict(mmaLayout=MFMA_16x16_1B_4K_4V, instK=128, bpe=0.5, supportedTypes=('fp4',))
 _B8  = dict(mmaLayout=MFMA_16x16_1B_4K_8V, instK=128, bpe=1,   supportedTypes=('fp8', 'bf8'))
+# fp6: 0.75 B/elem in global memory, fp8 footprint in LDS (see globalBpe).
+_B6  = dict(mmaLayout=MFMA_16x16_1B_4K_6V, instK=128, bpe=1, globalBpe=0.75, supportedTypes=('fp6', 'bf6'))
 
 # Row-major A/B: GR and LR both contiguous along K
 AB_B16 = ABTilePair(
@@ -303,6 +306,10 @@ AB_B4 = ABTilePair(
 AB_B8 = ABTilePair(
     gr=ABGRGeometry(tag=GRTag_1x1(), **_B8, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)),  # 128-bit GR: 16 fp8 along K
     lr=ABLRGeometry(tag=LRTag_1x1(), **_B8, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)), # 128-bit LR: 16 fp8 along K
+)
+AB_B6 = ABTilePair(
+    gr=ABGRGeometry(tag=GRTag_1x1(), **_B6, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)),  # 96-bit GR: 16 fp6 along K into a 16 B LDS slot
+    lr=ABLRGeometry(tag=LRTag_1x1(), **_B6, subtileShape=(1, 1), loadShape=LoadShape(m=1, k=16)),
 )
 
 AB_B4_2x2 = ABTilePair(
@@ -381,6 +388,7 @@ AB_GEOMETRY_MAP = {
   "AB_B4":       AB_B4,
   "AB_B4_2x2":   AB_B4_2x2,
   "AB_B8":       AB_B8,
+  "AB_B6":       AB_B6,
   "AB_B16_TLU1": AB_B16_TLU1,
   "AB_B16_TLU1_16x1": AB_B16_TLU1_16x1,
   "AB_B16_W32":  AB_B16_W32,
@@ -636,9 +644,18 @@ class TileInfo:
     self.mmaTileShape = list(geometry.mmaTileShape)
     self.mmaTileSize = geometry.mmaTileSize
     self.mmaTileRegCount = geometry.mmaTileRegCount
+    # Global-side byte math (addresses, K advance) uses globalBpe; everything
+    # that sizes or addresses LDS uses bpe.  They differ only for fp6.
+    self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
+    self.grPayloadBytes = 0
+    self.ldsHoleBytes = 0
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
+      self.grPayloadBytes = geometry.gr.payloadBytes()
+      self.ldsHoleBytes = geometry.gr.ldsHoleBytes()
+      if self.depthU is not None:
+        self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -1156,6 +1173,19 @@ def _selectF8F6F4InstType(kernel):
   if aIsF4 and bIsF4:
     return InstType.INST_F4
 
+  aIsF6  = _pred(aType, "isFloat6")
+  bIsF6  = _pred(bType, "isFloat6")
+  aIsBF6 = _pred(aType, "isBFloat6")
+  bIsBF6 = _pred(bType, "isBFloat6")
+  if aIsF6 and bIsF6:
+    return InstType.INST_F6
+  if aIsBF6 and bIsBF6:
+    return InstType.INST_BF6
+  if aIsF6 and bIsBF6:
+    return InstType.INST_F6_B6
+  if aIsBF6 and bIsF6:
+    return InstType.INST_B6_F6
+
   # Mixed FP8/BF8 (8-bit only)
   if aIsF8 and bIsBF8:
     return InstType.INST_F8_BF8
@@ -1328,7 +1358,7 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
-  dataInc = lambda ti: int(ti.depthUBytes) * (
+  dataInc = lambda ti: int(ti.depthUGlobalBytes) * (
       int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
   incs = [("A", int(numUnroll.get('A', 1)) * dataInc(tiA)),
           ("B", int(numUnroll.get('B', 1)) * dataInc(tiB))]

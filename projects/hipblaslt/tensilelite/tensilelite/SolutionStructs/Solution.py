@@ -1787,6 +1787,20 @@ class Solution(collections.abc.Mapping):
             state[f"_ABTilePair{tc}"] = "AB_B16"
         elif dtype.is8bitFloat():
           state[f"_ABTilePair{tc}"] = "AB_B8"
+        elif dtype.is6bitFloat() and isgfx950:
+          if not (state["ProblemType"]["DataTypeA"].is6bitFloat()
+                  and state["ProblemType"]["DataTypeB"].is6bitFloat()):
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 requires both operands 6-bit")
+            return
+          if state["ProblemType"][f"SwizzleTensor{tc}"]:
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 does not support SwizzleTensor")
+            return
+          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
+          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+            state["AssertSummationElementMultiple"] = state["DepthU"]
+          state[f"_ABTilePair{tc}"] = "AB_B6"
         elif dtype.is6bitFloat() or dtype.isFloat4():
           state[f"_ABTilePair{tc}"] = "AB_B4"
         else:
