@@ -35,6 +35,7 @@ test_categories:
     exclude:
       - "*known_bug*"
     labels:
+      - "multigpu_standard"
       - "multigpu_comprehensive"
       - "multigpu_full"
 
