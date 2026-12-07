@@ -17,7 +17,6 @@ from itertools import product
 
 import numpy as np
 import pytest
-
 from dispatch.gdn import (
     GDN_REGISTRY,
     GdnDecodeRequest,
@@ -35,13 +34,14 @@ from dispatch.gdn.gfx950 import (
     KDA_CONFIGURED_TILES,
     spec_id_for,
 )
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     STATE_DTYPES,
     gdn_decode_grid,
     gdn_decode_signature,
-    is_valid_spec,
 )
 from rocke.dispatch.core import PinRefused
+from rocke.tests.bool_flags import bool_flag_reason
 
 _TILE = lambda s: (s.num_warps, s.warp_threads_k, s.blocks_per_v_dim)  # noqa: E731
 
@@ -140,8 +140,20 @@ class TestStaticSelection(unittest.TestCase):
 
     # Known limitation (see CONFIGURED_TILES): an illegal case tile falls back
     # to the first legal tile in priority order, at its base configuration.
-    # Pinned so a change is deliberate.
-    _FALLBACK_TILE = (1, 1, 1)
+    # Pinned so a change is deliberate. (head_k_dim, state dtype, fused) ->
+    # tile, at head_v_dim 128: at head_k_dim 192 the earlier tiles cannot fit
+    # their registers, so is_dispatchable_spec declines them.
+    _FALLBACK_TILES = {
+        **{
+            (64, state, fused): (1, 1, 1)
+            for state in ("bf16", "f32")
+            for fused in (False, True)
+        },
+        (192, "bf16", False): (1, 1, 2),
+        (192, "bf16", True): (1, 2, 1),
+        (192, "f32", False): (1, 2, 2),
+        (192, "f32", True): (1, 4, 1),
+    }
 
     def test_auto_defaults_are_the_shipped_table(self):
         self.assertEqual(
@@ -188,7 +200,7 @@ class TestStaticSelection(unittest.TestCase):
                         for name, value in knobs.items():
                             self.assertEqual(getattr(kernel, name), value, name)
                         self.assertEqual(kernel.gate_kind, gate_kind)
-                        ok, why = is_valid_spec(kernel, arch=ARCH)
+                        ok, why = is_dispatchable_spec(kernel, arch=ARCH)
                         self.assertTrue(ok, why)
                         # What ran replays from the request the result carries.
                         self.assertEqual(
@@ -295,14 +307,14 @@ class TestStaticSelection(unittest.TestCase):
                 tile = _SHIPPED[case][0]
                 with self.subTest(req=req):
                     got = dispatch_gdn_decode(req)
-                    if is_valid_spec(make_spec(req, tile), arch=ARCH)[0]:
+                    if is_dispatchable_spec(make_spec(req, tile), arch=ARCH)[0]:
                         self.assertEqual(_TILE(got.spec.kernel_spec), tile)
                         self.assertTrue(got.spec.knobs)
                     else:
                         first = next(
                             t
                             for t in CONFIGURED_TILES_BY_GATE[gate_kind]
-                            if is_valid_spec(make_spec(req, t), arch=ARCH)[0]
+                            if is_dispatchable_spec(make_spec(req, t), arch=ARCH)[0]
                         )
                         self.assertEqual(_TILE(got.spec.kernel_spec), first)
                         self.assertEqual(got.spec.knobs, ())
@@ -328,10 +340,13 @@ class TestStaticSelection(unittest.TestCase):
                                 )
                             )
                             kernel = result.spec.kernel_spec
-                            ok, why = is_valid_spec(kernel, arch=ARCH)
+                            ok, why = is_dispatchable_spec(kernel, arch=ARCH)
                             self.assertTrue(ok, why)
                             self.assertEqual(kernel.head_k_dim, head_k_dim)
-                            self.assertEqual(_TILE(kernel), self._FALLBACK_TILE)
+                            self.assertEqual(
+                                _TILE(kernel),
+                                self._FALLBACK_TILES[head_k_dim, state_dtype, fused],
+                            )
                             self.assertEqual(result.spec.knobs, ())
 
     def test_plain_gdn_with_a_narrow_value_dim_falls_back_to_the_fused_tile(self):
@@ -428,7 +443,7 @@ class TestMalformedRequestFields(unittest.TestCase):
                 with self.subTest(value=value, gate_kind=gate_kind):
                     self._assert_rejected(
                         "use_qk_l2norm",
-                        "must be a bool",
+                        bool_flag_reason("use_qk_l2norm", value),
                         use_qk_l2norm=value,
                         gate_kind=gate_kind,
                         num_k_heads=32,
@@ -589,7 +604,7 @@ class TestSweepSpace(unittest.TestCase):
         specs = gdn_sweep_space(_req(16))
         self.assertTrue(specs)
         for spec in specs:
-            ok, why = is_valid_spec(spec.kernel_spec, arch=ARCH)
+            ok, why = is_dispatchable_spec(spec.kernel_spec, arch=ARCH)
             self.assertTrue(ok, why)
 
     def test_sweep_space_of_a_bad_request_is_empty(self):
@@ -756,7 +771,7 @@ class TestFusedDispatch(unittest.TestCase):
                             )
                             self.assertEqual(spec.gate_kind, gate_kind)
                             self.assertEqual(spec.state_dtype, state_dtype)
-                            ok, why = is_valid_spec(spec, arch=ARCH)
+                            ok, why = is_dispatchable_spec(spec, arch=ARCH)
                             self.assertTrue(ok, why)
 
     def test_fused_auto_ignores_head_count_and_ratio(self):
@@ -868,7 +883,7 @@ class TestFusedDispatch(unittest.TestCase):
             with self.subTest(gate=gate_kind):
                 self.assertIn(rule, request_errors(req))
                 self.assertEqual(
-                    is_valid_spec(make_spec(req, (4, 16, 1)), arch=ARCH),
+                    is_dispatchable_spec(make_spec(req, (4, 16, 1)), arch=ARCH),
                     (False, rule),
                 )
                 with self.assertRaises(ValueError):
@@ -941,10 +956,7 @@ class TestRequestFieldTypes(unittest.TestCase):
                 with self.subTest(field=field, value=bad):
                     req = _fused_req(**{field: bad})
                     errors = request_errors(req)
-                    self.assertTrue(
-                        any(e.startswith(f"{field} must be a bool") for e in errors),
-                        errors,
-                    )
+                    self.assertIn(bool_flag_reason(field, bad), errors)
                     with self.assertRaises(ValueError):
                         dispatch_gdn_decode(req)
                     self.assertEqual(dispatch_gdn_decode_all(req), ())
@@ -1023,10 +1035,6 @@ class TestNumpyIntegralFields(unittest.TestCase):
             self.assertIs(type(value), int)
 
     def test_np_bool_flag_is_not_a_bool(self):
-        req = _fused_req(use_qk_l2norm=np.bool_(True))
-        self.assertTrue(
-            any(
-                e.startswith("use_qk_l2norm must be a bool")
-                for e in request_errors(req)
-            )
-        )
+        flag = np.bool_(True)
+        req = _fused_req(use_qk_l2norm=flag)
+        self.assertIn(bool_flag_reason("use_qk_l2norm", flag), request_errors(req))

@@ -172,7 +172,7 @@ TEST(TestKernelIngestorEngine, ACommittedScopeKeepsItsSymbols)
 TEST(TestKernelIngestorEngine, MakePointwiseAddEngineIsReachableWithTheDescriptorEngineId)
 {
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
 
     const auto allEngineIds = engineManager.getAllEngineIds();
     EXPECT_NE(std::find(allEngineIds.begin(),
@@ -229,7 +229,7 @@ TEST(TestKernelIngestorEngine, GetMaxWorkspaceSizeReportsTheLargerBlocksRequirem
     SKIP_IF_NO_DEVICES();
 
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
     const Handle handle;
 
     const auto graph = buildPointwiseGraph();
@@ -247,7 +247,7 @@ TEST(TestKernelIngestorEngine, InitializeExecutionContextBuildsAPlanForTheTopRan
     SKIP_IF_NO_DEVICES();
 
     Container container;
-    auto& engineManager = container.getEngineManager();
+    const auto& engineManager = container.getEngineManager();
     const Handle handle;
 
     const auto graph = buildPointwiseGraph();
@@ -647,6 +647,17 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     const std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
+        "hipkernel.batchnorm_inference_pointwise.dispatch",
+        // The HIP MLOps engines, one pack table row each.
+        "hipkernel.resample_fwd.dispatch",
+        "hipkernel.resample_bwd.dispatch",
+        "hipkernel.layernorm_fwd.dispatch",
+        "hipkernel.layernorm_bwd.dispatch",
+        "hipkernel.rms_norm_fwd.dispatch",
+        "hipkernel.rms_norm_bwd.dispatch",
+        "hipkernel.batchnorm_inference.dispatch",
+        "hipkernel.batchnorm_training.dispatch",
+        "hipkernel.batchnorm_backward.dispatch",
         "hipkernel.conv_fwd.dispatch",
         "hipkernel.gfx950_conv_dgrad_aot.dispatch",
         "hipkernel.gfx1250_conv_dgrad_aot.dispatch",

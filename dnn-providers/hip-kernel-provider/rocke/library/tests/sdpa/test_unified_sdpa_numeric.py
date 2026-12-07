@@ -8,7 +8,8 @@ bound with ``sdpa_unified_bind``, launched twice (the second launch
 reuses the bound buffers, as graph replay does) and compared with
 ``sdpa_reference`` on the valid rows, fully masked rows included (O = 0,
 LSE = -inf). The arrays are rocKE ``DeviceArray`` s, so no torch is needed; a
-few cases also run with torch tensors, the production callers' kind.
+few cases also run with torch tensors, the production callers' kind, where
+torch is installed.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ _CASES = (
 @pytest.mark.parametrize("case", _CASES, ids=[c.id for c in _CASES])
 def test_admitted_case_matches_sdpa_reference(case):
     req = request_from_case(case, ARCH)
-    assert bind_and_check(sdpa_unified_bind, case, req, kind="device_array") == []
+    assert bind_and_check(sdpa_unified_bind, case, req) == []
 
 
 _TORCH_CASES = torch_caller_cases(_CASES)
@@ -67,10 +68,11 @@ _TORCH_CASES = torch_caller_cases(_CASES)
 
 @pytest.mark.parametrize("case", _TORCH_CASES, ids=[c.id for c in _TORCH_CASES])
 def test_torch_callers_match_sdpa_reference(case):
-    """The production callers pass torch tensors: a few cases with them."""
+    """The production callers pass torch tensors: a few cases with them,
+    against the same numpy oracle."""
     import_or_skip_until("torch", TICKET)
     req = request_from_case(case, ARCH)
-    assert bind_and_check(sdpa_unified_bind, case, req, kind="torch") == []
+    assert bind_and_check(sdpa_unified_bind, case, req, torch_tensors=True) == []
 
 
 def _dense_device(req, name):

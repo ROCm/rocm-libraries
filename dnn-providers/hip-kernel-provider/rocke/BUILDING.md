@@ -113,8 +113,8 @@ that needs it takes a ROCm torch wheel matching the system ROCm
 
 ## Running the full test sweep
 
-The sweep needs the test extras, the heuristics tests' packages and a ROCm
-PyTorch:
+The sweep needs the test extras and the heuristics tests' packages; it does
+not need PyTorch:
 
 ```sh
 # test runner (pytest 9 or newer) from the platform `dev` extra:

@@ -167,6 +167,36 @@ def test_an_applicability_check_leaves_alignment_to_the_launch():
     assert contract.check(ints, at_launch=True).reasons == ("C: no value given",)
 
 
+def _sizeless_kernel():
+    """``Y[tid] = tid``, stating only an upper bound on its block, not its size."""
+    b = IRBuilder("sizeless_probe")
+    b.kernel.attrs["max_workgroup_size"] = 64
+    y = b.param("Y", PtrType(I32, "global"))
+    tid = b.thread_id_x()
+    b.global_store(y, tid, tid)
+    b.ret()
+    return b.kernel
+
+
+SIZELESS_REFUSAL = (
+    "sizeless_probe refused this launch:\n"
+    "  block: no value given -- the kernel states no workgroup_size, so pass the "
+    "block it was built for: LaunchConfig(block=(threads, 1, 1))"
+)
+
+
+def test_a_launch_of_a_kernel_with_no_stated_size_needs_its_block():
+    """Any default block would be a guess, so a launch leaving it unset is
+    refused; a passed block is accepted, and an applicability check, which
+    has no block, leaves it to the launch."""
+    contract = parameter_contract(_sizeless_kernel())
+    assert contract.workgroup_size is None
+    refused = contract.check({"Y": 0}, at_launch=True)
+    assert str(LaunchRefused.of("sizeless_probe", refused.reasons)) == SIZELESS_REFUSAL
+    assert contract.check({"Y": 0}, block=(64, 1, 1), at_launch=True).ok
+    assert contract.check({"Y": 0}).ok
+
+
 def test_a_missing_or_out_of_range_integer_is_refused():
     contract = parameter_contract(_gemm_like_kernel())
     missing = {k: v for k, v in GOOD.items() if k != "N"}
@@ -485,6 +515,28 @@ def test_gpu_a_passed_block_must_equal_the_workgroup_size(stream):
         pipeline(
             [values], [LaunchConfig(grid=(1, 1, 1), block=(32, 1, 1))], stream=stream
         )
+
+
+@pytest.mark.gpu
+def test_gpu_an_unset_block_is_refused_for_a_kernel_with_no_stated_size(stream):
+    """A call and a bind with ``block`` unset are refused before the GPU runs
+    anything; the block the kernel was built for launches it."""
+    arch = current_device_arch()
+    launcher = KernelLauncher.from_artifact(
+        compile_kernel(_sizeless_kernel(), arch=arch)
+    )
+    buf = _Buffer()
+    unset = LaunchConfig(grid=(1, 1, 1), stream=stream)
+    for door in (launcher, launcher.bind):
+        with pytest.raises(LaunchRefused) as caught:
+            door({"Y": buf.device}, config=unset)
+        assert str(caught.value) == SIZELESS_REFUSAL
+    np.testing.assert_array_equal(buf.read(), np.zeros(128, dtype=np.int32))
+    launcher(
+        {"Y": buf.device},
+        config=LaunchConfig(grid=(1, 1, 1), block=(64, 1, 1), stream=stream),
+    )
+    np.testing.assert_array_equal(buf.read(), _expected(0))
 
 
 @pytest.mark.gpu

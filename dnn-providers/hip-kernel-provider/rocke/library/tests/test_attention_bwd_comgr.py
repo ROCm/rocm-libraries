@@ -201,7 +201,7 @@ _COMPILE_ONLY = textwrap.dedent(
         if r[0].ok:
             k = res.read_code_object_resources(r[0].entry.hsaco, arch="gfx942")
             assert k.scratch_bytes >= 0
-            res.comgr_version()
+            res.loaded_compiler()
             compiled = "compiled"
         else:
             compiled = r[0].error

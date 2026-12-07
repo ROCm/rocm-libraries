@@ -8,6 +8,8 @@ import unittest
 from dataclasses import replace
 from fractions import Fraction
 
+from rocke.tests.bool_flags import bool_flag_refusal
+
 from dispatch.attention import (
     AttentionMaskType,
     AttentionRequest,
@@ -312,9 +314,11 @@ class TestAttentionRequestFieldValues(unittest.TestCase):
     hash, so a later check could be skipped by a selection-cache hit."""
 
     def test_bool_fields_derived_from_annotations_match_the_flag_list(self):
-        from dispatch.attention.common import _BOOL_FIELDS
+        from rocke.helpers.spec import annotated_bool_fields
 
-        self.assertEqual(sorted(_BOOL_FIELDS), sorted(_REQUEST_BOOL_FLAGS))
+        flags, optional_flags = annotated_bool_fields(AttentionRequest)
+        self.assertEqual(sorted(flags), sorted(_REQUEST_BOOL_FLAGS))
+        self.assertEqual(optional_flags, ())
 
     def test_each_flag_refuses_a_non_bool_value(self):
         for flag in _REQUEST_BOOL_FLAGS:
@@ -324,17 +328,19 @@ class TestAttentionRequestFieldValues(unittest.TestCase):
                         _attn(**{flag: bad})
                     self.assertEqual(
                         str(caught.exception),
-                        f"{flag} must be a bool, got {type(bad).__name__}",
+                        bool_flag_refusal(flag, bad, what="AttentionRequest"),
                     )
 
     def test_a_flag_is_refused_after_the_same_request_with_true_was_selected(self):
         selected = dispatch_attention(_attn(use_sinks=True))
         self.assertIn("sinks", selected.request.features())
         for bad in (1, "true"):
-            with self.subTest(value=bad), self.assertRaisesRegex(
-                ValueError, "use_sinks must be a bool"
-            ):
+            with self.subTest(value=bad), self.assertRaises(ValueError) as caught:
                 dispatch_attention(_attn(use_sinks=bad))
+            self.assertEqual(
+                str(caught.exception),
+                bool_flag_refusal("use_sinks", bad, what="AttentionRequest"),
+            )
 
     def test_attn_bias_dtype_takes_its_exact_spellings_only(self):
         for dtype in ("f32", "q"):

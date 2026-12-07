@@ -674,6 +674,22 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
             v_errf(v, op, "%s", err);
         }
     }
+    else if(o == ROCKE_OP_TILE_SMEM_STORE_VN)
+    {
+        char err[ROCKE_ERR_MSG_CAP];
+        if(const char* error = rocke_i_smem_store_vN_op_error(op, err, sizeof err))
+        {
+            v_errf(v, op, "%s", error);
+        }
+    }
+    else if(o == ROCKE_OP_TILE_SMEM_STORE_VN_F32)
+    {
+        char err[ROCKE_ERR_MSG_CAP];
+        if(rocke_i_smem_store_vN_f32_op_error(op, err, sizeof err) != ROCKE_OK)
+        {
+            v_errf(v, op, "%s", err);
+        }
+    }
     else if(o == ROCKE_OP_TILE_GLOBAL_PTR_OFFSET)
     {
         char err[256];

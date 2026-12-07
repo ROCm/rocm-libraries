@@ -1087,8 +1087,7 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     }
 
     /* fp64 is limited to the 16x16x4 MFMA atom, the mem / compv3 / compv4
-     * pipelines, DirectToLDS without pad_k and the matmul-only default /
-     * cshuffle epilogues. */
+     * pipelines and the matmul-only default / cshuffle epilogues. */
     if(strcmp(a_name, "fp64") == 0)
     {
         if(!(atom_m == 16 && atom_n == 16 && atom_k == 4))
@@ -1115,10 +1114,6 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("fp64 GEMM does not support fused epilogues on %s", arch);
         }
-        if(spec->trait.direct_to_lds && spec->trait.pad_k)
-        {
-            CK_GEMM_REJECT("fp64 GEMM does not support direct_to_lds with pad_k on %s", arch);
-        }
     }
 
     /* DirectToLDS: the emitter bakes a fixed per-lane chunk width into the
@@ -1131,6 +1126,14 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     {
         int dtl_max_dwords = rocke_archtarget_async_lds_max_dwords(target);
         int dtl_halves;
+        /* The direct-to-LDS loader copies whole tile_k rows and has no K mask:
+         * refuse pad_k rather than emit a kernel that ignores it. */
+        if(spec->trait.pad_k)
+        {
+            CK_GEMM_REJECT("pad_k=True, expected False with direct_to_lds: the direct-to-LDS "
+                           "loader has no K mask (use direct_to_lds=False for a K that is not "
+                           "a multiple of tile_k)");
+        }
         if(dtl_max_dwords < 1)
         {
             CK_GEMM_REJECT("direct_to_lds: %s has no DRAM->LDS DMA instruction", arch);

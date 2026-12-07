@@ -67,13 +67,13 @@ def _fused(**kw):
 
 
 def _legal_bpv1_tiles(**kw):
-    """Every (num_warps, warp_threads_k) the validator admits at BPV=1."""
-    from kernels.gfx950.gdn_decode import is_valid_spec
+    """Every (num_warps, warp_threads_k) dispatch admits at BPV=1."""
+    from dispatch.gdn.rules import is_dispatchable_spec
 
     specs = []
     for nw, wtk in product((1, 2, 4, 8, 16), (1, 2, 4, 8, 16, 32)):
         spec = _fused(num_warps=nw, warp_threads_k=wtk, **kw)
-        if is_valid_spec(spec, arch=ARCH)[0]:
+        if is_dispatchable_spec(spec, arch=ARCH)[0]:
             specs.append(spec)
     return specs
 
@@ -132,7 +132,7 @@ def test_fused_head_dims(gate, head_dim, wtk):
     """Head dims other than 128 change the conv_dim, the slot strides and the
     norm length; both flags on. A 64-wide key needs an 8-lane key group."""
     from builders.gfx950.gdn.gdn_decode import check
-    from kernels.gfx950.gdn_decode import is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
 
     spec = _fused(
         gate_kind=gate,
@@ -143,7 +143,7 @@ def test_fused_head_dims(gate, head_dim, wtk):
         fuse_conv=True,
         fuse_out_norm=True,
     )
-    ok, why = is_valid_spec(spec, arch=ARCH)
+    ok, why = is_dispatchable_spec(spec, arch=ARCH)
     assert ok, why
     verdict = check(spec, 3)
     assert verdict.passed, (spec.kernel_name(), verdict)

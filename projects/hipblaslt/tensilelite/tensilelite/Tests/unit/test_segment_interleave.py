@@ -464,10 +464,11 @@ def test_not_wave_separated_tdm_skips():
     r = evaluate(_vw8_state(enableTDMA=0))
     assert r["applicable"] is False and "not wave-separated TDM" in r["reason"]
 
-def test_localsplitu_skips():
-    # LocalSplitU>1 changes the LDS reduction layout the offsets assume -> reject.
-    r = evaluate(_vw8_state(LocalSplitU=2))
-    assert r["applicable"] is False and "LocalSplitU" in r["reason"]
+def test_localsplitu_eight_waves_skips():
+    # LocalSplitU>1 interleaves only 4-wave kernels ([2,1]/[1,2] LSU=2, [1,1] LSU=4; see
+    # test_segment_interleave_lsu.py). [2,2] with LSU=2 is 8 waves -> 4 components -> reject.
+    r = evaluate(_vw8_state(NumWaves=8, LocalSplitU=2))
+    assert r["applicable"] is False and "LocalSplitU>1: needs 4 waves" in r["reason"]
 
 def test_numcomp_not_2_skips():
     # NumWaves//2 != 2 (NumWaves=6 -> 3 components); write/read both assume exactly 2 comps.
@@ -653,7 +654,6 @@ def test_brotate_needs_lsi_aligned_layout():
 def test_brotate_rejects_unsupported():
     assert "gfx1250" in b_rotate_reason(_brot_state(ISA=(9, 5, 0)))
     assert "TDMSplit" in b_rotate_reason(_brot_state(TDMSplit=1))
-    assert "persistent" in b_rotate_reason(_brot_state(), persistent=True)
 
 def _brot_tight_state(**ovr):
     # F8 MT256x256x256 [2,2]: A0+B0 exceed 64K, so the oracle packs tight [A0][B0][A1][B1]

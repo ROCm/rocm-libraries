@@ -522,13 +522,14 @@ def _dsl_compile_gemm(M, N, K, device):
     if key in _dsl_gemm_cache:
         return _dsl_gemm_cache[key]
 
+    # Direct-to-LDS has no K mask: K must be a multiple of tile_k (512).
     spec = UniversalGemmSpec(
         name=f"atom_dsl_gemm_m{M}n{N}k{K}",
         tile=TileSpec(tile_m=16, tile_n=16, tile_k=512,
                       warp_m=1, warp_n=1, warp_k=1,
                       warp_tile_m=16, warp_tile_n=16, warp_tile_k=32),
         trait=TraitSpec(pipeline="mem", scheduler="interwave",
-                        epilogue="cshuffle", pad_m=True, pad_n=True, pad_k=True,
+                        epilogue="cshuffle", pad_m=True, pad_n=True, pad_k=False,
                         direct_to_lds=True, dtl_cache_a=0, dtl_cache_b=0,
                         chiplet_swizzle=True, chiplet_wgm=4,
                         chiplet_num_xcds=8, chiplet_chunk_size=64),

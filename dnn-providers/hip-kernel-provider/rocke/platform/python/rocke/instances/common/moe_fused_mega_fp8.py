@@ -207,8 +207,9 @@ _ASM_MFMA_HAZARD_NOP = int(os.environ.get("ROCKE_FP8_MFMA_NOP", "8"))
 #              across 3 alternating thermal-controlled pairs, parity PASS, golden
 #              digest unchanged). A gate/up loop without LDS staging reads no
 #              LDS, and there the hint runs the compile out of memory on
-#              compilers older than ROCm 7.11 (``IRBuilder.iglp_opt``) and slows
-#              the gfx942 kernel down on fixed ones, so that loop gets no hint.
+#              compilers older than ROCm 7.11 (``IRBuilder.iglp_opt``), so that
+#              loop gets no hint. (Its speed effect on the gfx942 kernel with a
+#              fixed compiler was not measured.)
 #              Mutually exclusive with sched_*barrier (so no sched_group_barrier
 #              is emitted when this is set).
 #   "none"  -> no scheduler hint (pre-D5 baseline; byte-identical IR).

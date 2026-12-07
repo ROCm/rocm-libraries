@@ -49,7 +49,7 @@ from rocke.core.codegen_policy import (
 from rocke.core.ir import F32, I32, IRBuilder, PtrType
 from rocke.helpers.attention_band import AttnRuntimeBounds, BandEmitter
 from rocke.helpers.grid import xcd_remap_plane
-from rocke.helpers.spec import salted_kernel_name
+from rocke.helpers.spec import require_annotated_bool_fields, salted_kernel_name
 
 from kernels.common._attention_bwd_addr import (
     PackedRows,
@@ -159,6 +159,8 @@ class AttentionDenseBwdDqSpec:
     name: str = "rocke_attn_dense_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         # the dense spec's own problem rules (the tile is checked per kernel)
         self.problem_spec()
         want = dict(

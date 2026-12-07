@@ -16,12 +16,14 @@ import unittest
 import numpy as np
 import pytest
 from rocke.numeric import storage
+from rocke.tests.bool_flags import bool_flag_reason
 from rocke.tests.comgr import loaded_compiler_build
 from rocke.tests.pending_lanes import (
     measured_budget_kernels,
     measured_scratch_allowance,
 )
 
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     build_gdn_decode,
@@ -107,7 +109,7 @@ class TestFusedSpec(unittest.TestCase):
                 with self.subTest(flag=flag, bad=bad):
                     ok, why = is_valid_spec(_fused(**{flag: bad}), arch=ARCH)
                     self.assertFalse(ok)
-                    self.assertIn(f"{flag} must be a bool", why)
+                    self.assertEqual(why, bool_flag_reason(flag, bad))
 
     def test_integer_fields_must_be_integers(self):
         for field, bad in (
@@ -255,7 +257,7 @@ class TestFusedEmission(unittest.TestCase):
                                 fuse_conv=conv,
                                 fuse_out_norm=norm,
                             )
-                            if not is_valid_spec(s, arch=ARCH)[0]:
+                            if not is_dispatchable_spec(s, arch=ARCH)[0]:
                                 continue
                             with self.subTest(name=s.kernel_name()):
                                 kernel = build_gdn_decode(s, arch=ARCH)

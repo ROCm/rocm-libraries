@@ -510,10 +510,10 @@ Each gate kind registers the Cartesian product of:
 
 This produces 180 stable tile identities per gate kind:
 `nw<num_warps>_wtk<warp_threads_k>_bpv<blocks_per_v_dim>` for GDN and the same with a `kda_`
-prefix for KDA. `is_valid_spec()` is the only legality authority and admits 54 tiles for the
-default D128 shape. KDA accepts only `DK = DV = 128` today, so 54 of its 180 tiles are admissible
-and the other 126 stay registered but unselectable until that limit is lifted. A caller may pin an
-exact tile by its `spec_id`.
+prefix for KDA. `is_valid_spec()` is the only legality authority; with dispatch's register policy
+(`is_dispatchable_spec`, §4.8) 54 tiles are admitted for the default D128 shape. KDA accepts only
+`DK = DV = 128` today, so 54 of its 180 tiles are admissible and the other 126 stay registered but
+unselectable until that limit is lifted. A caller may pin an exact tile by its `spec_id`.
 
 Each registered tile is a tuned candidate on the shared `rocke.dispatch.tuning` template
 (`rocke/dispatch/ARCHITECTURE.md` §14): its knob space holds the §4.10 knobs (axes in
@@ -650,8 +650,9 @@ be real bools and the dims real ints in the request, and `fuse_conv` with
 **Fallback.** Each gate kind's priority order is its auto tiles (table order), then every other
 tile in product order. When a case's tile is illegal for a request, `auto` runs the first legal
 tile in that order at its base configuration (every knob off). Which tile that is depends on
-`DK` and `DV`: a GDN request at `DK = DV = 64` or `192`, which cannot split over 16 K lanes
-(`WTK × VPT = 128`), runs `(1, 1, 1)`, which is register-heavy (known limitation, §8); a plain GDN
+`DK` and `DV`: a GDN request at `DK = 64` or `192`, which cannot split over 16 K lanes
+(`WTK × VPT = 128`), runs the first single-wave tile whose registers fit (§4.8): `(1, 1, 1)` at
+`64`, one with more K lanes or `BPV` at `192`; it is register-heavy (known limitation, §8); a plain GDN
 request at `DK = 128` with `DV = 16` or `32` runs another case's `(4, 16, 1)`. A knob stack the
 tile's knob space refuses for a request on which that tile is legal is a data error: dispatch
 raises with the reason rather than run another configuration.
@@ -676,14 +677,30 @@ dimension that is not a multiple of `VPT = 8`, a workgroup over the target's thr
 across the workgroup's value lanes. The three §4.9 fusion rules are emitter limits, not hardware
 ones, and carry the family's `NOT_YET_IMPLEMENTED:` marker.
 
+A warp-tiled spec whose registers cannot fit (`register_demand` over `register_budget`) is not a
+kernel limit: `is_valid_spec` admits it and `build_gdn_decode` builds it. Dispatch declines it
+(`is_dispatchable_spec` in `dispatch/gdn/rules.py`, which runs `is_valid_spec` and then
+`register_error`), so no such spec is selected, swept or pinned. A lane holds its `K = DK / WTK`
+columns of `q` and `k` in f32 for the whole recurrence (KDA adds a decay per column), and its
+`WTV_ITERS` state rows of `K` values at the state width, loaded ahead of the math (§4.3); only
+`stream_rows` with the late row order holds one f32 row instead. The budget is the wave's register
+file (`ArchTarget.limits.vgprs`, AGPRs included: the compiler parks values there for copies, not
+scratch), divided by a `waves_per_eu` floor. Such a kernel is still correct, but it spills to
+scratch, and the compiler spends up to minutes per kernel evicting registers it cannot fit, which
+is why dispatch keeps it out; the estimate is a floor, so a spec under it can still spill. At
+`DK = DV = 256` one wave owns 1024 state values per lane, so a single-wave tile fits only
+streaming its rows in the late order, and never at `WTK = 1`. The reference path (§4.7) is not
+modelled.
+
 It also checks the performance knobs of §4.10: each flag must be a real `bool`, each state hint
 one of `default` / `streaming`, `waves_per_eu` an `int` in `[0, 8]`, and a fused-only knob needs
 its fusion (`conv_once` needs `fuse_conv`; `norm_gate_once` and `out_lds` need `fuse_out_norm`).
 `norm_gate_once` without `conv_once` is an emitter limit, rejected as `NOT_YET_IMPLEMENTED:`: its
 products live in `conv_once`'s LDS block (§8, follow-up 8).
 
-The dispatcher's support check ends by calling this same validator, so "the spec the kernel can
-emit" and "the spec dispatch may select" are one rule rather than two copies that can drift.
+The dispatcher's support check ends by calling this same validator (through `is_dispatchable_spec`,
+which adds only the register policy), so "the spec the kernel can emit" and "the spec dispatch may
+select" are one rule rather than two copies that can drift.
 
 ### 4.9 Optional fusions: conv1d and gated RMSNorm
 
@@ -785,10 +802,11 @@ predicate, because the validator rejects them wherever they would be inert. The 
 `lhnt` / `shnt` (streaming hints), `wpe<N>`, `dppr`, `xcd`, `sr`, `ic`, `co`, `ngo`, `olds` and
 `rlf` / `rll` (`row_loads` `first` / `late`).
 
-**`row_loads` and spills.** The validator refuses only a value outside `auto` / `first` / `late`
-(a non-`str` included): every forced order builds and compiles. A compile sweep of every
-single-wave `fuse_conv` spec family in both orders found no build or compile failure. Where a
-forced order spills more than `auto`'s is not a legality rule: how much a spill costs against the
+**`row_loads` and spills.** The validator refuses a value outside `auto` / `first` / `late`
+(a non-`str` included), and an order whose registers cannot fit (§4.8): loaded first, the state
+of one wave under a `waves_per_eu = 4` floor, at `DK = DV = 256`, or at `WTK = 1` with KDA and an
+`f32` state. Every other forced order builds and compiles. Where a forced order spills more than
+`auto`'s is not a legality rule: how much a spill costs against the
 order's other effects is a timing question, so these configurations stay legal and listed, and the
 sweep ranks them. The spill counts move with the compiler, so they are a snapshot kept, with the
 command that regenerates it, in
@@ -1032,10 +1050,12 @@ Both kernels are validated against **independent oracles**, not against each oth
   only) runs in the order auto does not choose, in both fused modes with `fuse_conv`, without
   `conv_once`, with it, with it under `waves_per_eu = 4`, and with it and the register-heavy knobs:
   on every single-wave `BPV = 1` tile at `DK = DV = 128` with a bf16 and an `f32` state, at
-  `DK = DV = 64` (`WTK` 1 and 8) and `256` (`WTK` 1, 16 and 32) with both, and with an f16 state
-  and f16 I/O at `DK = DV = 128` (`WTK` 4 and 16, where both orders are forced); it is compared bit
+  `DK = DV = 64` (`WTK` 1 and 8) with both, and with an f16 state and f16 I/O at `DK = DV = 128`
+  (`WTK` 4 and 16, where both orders are forced), wherever the validator admits both orders
+  (§4.8); it is compared bit
   for bit with the auto order (with an f16 state and the per-lane norm the written state within one
-  f16 ulp, §4.10). All
+  f16 ulp, §4.10). At `DK = DV = 256` the single-wave `fuse_conv` kernels the validator admits
+  (`auto` with `stream_rows`, `WTK` 8, 16 and 32, norm off and on) run against the reference. All
   eleven knobs also run at once on the fused `(1,16,1)` and `(4,16,1)` tiles. With f16 I/O and a bf16 or `f32` state,
   each knob runs on the default tile, the reference path and the fused `(4,16,1)` tile in every
   fusion mode it accepts (`row_loads` aside); an f16 state runs the same specs. The knobs that keep the
@@ -1103,7 +1123,8 @@ Widening the range needs nested chunking or per-token rescaling.
    LDS block and barrier, so a norm-only spec can use it; rejected as `NOT_YET_IMPLEMENTED` until
    then (§4.8).
 9. A footprint-based `auto` fallback order (§4.6): when a case's tile is illegal, the first legal
-   tile in priority order can be register-heavy (`(1, 1, 1)` for GDN at `DK = DV = 64` or `192`).
+   tile in priority order whose registers fit can be register-heavy (`(1, 1, 1)` for GDN at
+   `DK = 64`) and can still spill.
 10. The `row_loads` order of single-wave `fuse_conv` tiles (§4.3, §4.10): `auto` picks it by a spill
     rule, not by timing. For example `auto` keeps `(1,16,1)` `f32`-state `conv_once` specs on the
     spill-rule order; whether the other order is better there is for the sweep tool to rank (the

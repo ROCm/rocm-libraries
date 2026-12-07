@@ -3,9 +3,10 @@
 
 """``build_hsaco_from_llvm_ir(..., fresh_process=True)`` and its child.
 
-CPU-only: the child process is stubbed except in the last test, which compiles
-a trivial kernel both ways with the comgr library when one loads (skipped
-otherwise).
+CPU-only: the child process is stubbed except in the last two tests, which run
+the real child when a comgr library loads (skipped otherwise): a trivial kernel
+compiled both ways, and the shipped fp8 fused-MoE kernel compiled under a
+quarter of ``FRESH_PROCESS_MEMORY_CAP_BYTES``.
 """
 
 from __future__ import annotations
@@ -362,3 +363,36 @@ def test_fresh_process_builds_the_in_process_object(arch: str) -> None:
     fresh = compile_module.compile_kernel(kernel, arch=arch, backend="python")
     assert fresh.llvm_text == here.llvm_text
     assert fresh.hsaco == here.hsaco and fresh.hsaco[:4] == b"\x7fELF"
+
+
+@pytest.mark.skipif(not child.ADDRESS_SPACE_CAP_APPLIES, reason="no RLIMIT_AS")
+def test_the_shipped_fresh_process_kernel_compiles_under_a_quarter_of_the_cap() -> None:
+    """The default fp8 fused-MoE kernel always compiles in a fresh process.
+    Its real child compiles it under a quarter of
+    FRESH_PROCESS_MEMORY_CAP_BYTES, so the cap, which counts reserved address
+    space and not memory in use, leaves it at least four times its need."""
+    try:
+        comgr._resolve_lib()
+    except comgr.ComgrError as ex:
+        pytest.skip(f"no comgr: {ex}")
+    # Imported here, not at module top: the other tests need no kernel library.
+    from rocke.instances.common.moe_fused_mega_fp8 import (
+        FusedMegaKernelSpecFp8,
+        build_moe_fused_mega_gemm_fp8,
+    )
+
+    # The shipped cadence, pinned: the spec's default defers to an environment
+    # variable.
+    kernel = build_moe_fused_mega_gemm_fp8(
+        FusedMegaKernelSpecFp8(name="fresh_cap_probe", sched_cadence="iglp1"),
+        arch="gfx950",
+    )
+    lowered = compile_module.lower_kernel_for_comgr(kernel, arch="gfx950")
+    assert lowered.fresh_process
+    with mock.patch.object(
+        comgr,
+        "FRESH_PROCESS_MEMORY_CAP_BYTES",
+        comgr.FRESH_PROCESS_MEMORY_CAP_BYTES // 4,
+    ):
+        hsaco = compile_module.compile_comgr_input(lowered)
+    assert hsaco[:4] == b"\x7fELF"
