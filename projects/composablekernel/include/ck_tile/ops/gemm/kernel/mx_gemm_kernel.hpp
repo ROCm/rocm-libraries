@@ -467,9 +467,12 @@ struct MxGemmKernel
     // column-major B wraps once N * K reaches 2^31 elements, which for packed fp4 is only 1 GiB.
     // RunGemm shifts the B / B-scale base pointers by the N tile and builds those views over that
     // one tile, so the large-tensor guard checks one N tile of B (NPerBlock * K elements). C still
-    // spans all of N, so kargs.N is clamped only for the B views.
+    // spans all of N, so kargs.N is clamped only for the B views. PermuteB stores B as
+    // (K0, N, K1), where adjacent N are K1 elements apart rather than stride_Bs[i], so the shift
+    // would land elsewhere.
     static constexpr bool kOffsetBPtrsByTileCoords =
         !kKMajorScales && !MxGemmPipeline::Preshuffle && !BaseKernel::kIsTdmPipeline &&
+        !BlockGemmShape::PermuteB &&
         std::is_same_v<tensor_layout::gemm::ColumnMajor,
                        remove_cvref_t<std::tuple_element_t<0, BsLayout>>> &&
         !BaseKernel::ClusterLaunch;
