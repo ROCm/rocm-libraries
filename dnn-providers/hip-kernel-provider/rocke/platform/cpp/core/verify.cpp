@@ -370,6 +370,9 @@ static void check_op(verifier_t* v, const rocke_op_t* op);
 static const char* const k_fence_scopes[] = {"workgroup", "agent", "system", NULL};
 static const char* const k_fence_orderings[] = {"acquire", "release", "acq_rel", "seq_cst", NULL};
 static const char* const k_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+/* ir._FLAG_WAIT_ORDERINGS: the global_flag_wait_eq load is acquire (default)
+ * or monotonic; release and seq_cst are not load orderings. */
+static const char* const k_flag_wait_orderings[] = {"acquire", "monotonic", NULL};
 
 static bool in_set(const char* s, const char* const* set)
 {
@@ -671,8 +674,10 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
                 v_errf(v, op, "%s: %s must be i32, got %s", name, what[i], tn(t));
             }
         }
-        check_sync_attrs(
-            v, op, o == ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE ? k_flag_store_orderings : NULL);
+        check_sync_attrs(v,
+                         op,
+                         o == ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE ? k_flag_store_orderings
+                                                                : k_flag_wait_orderings);
     }
     else if(o == ROCKE_OP_TILE_GLOBAL_PTR_OFFSET)
     {

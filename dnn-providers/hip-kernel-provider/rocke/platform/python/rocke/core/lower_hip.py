@@ -29,6 +29,7 @@ from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
+    _FLAG_WAIT_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     F64,
     _int_add_wrap_error,
@@ -1563,13 +1564,14 @@ class _Lowerer:
     def _op_tile_buffer_store_vN_f32(self, op: Op) -> None:
         rsrc, voffset, soffset, val = op.operands
         dwords = int(op.attrs["dwords"])
+        cp = int(op.attrs.get("cachepolicy", 0))
         tmp = f"_ub32_{_name(val).lstrip('%')}"
         if dwords == 1:
             self._emit(
                 f"unsigned int {tmp} = 0; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, 4); "
                 f"__builtin_amdgcn_raw_buffer_store_b32({tmp}, "
-                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
+                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, {cp});"
             )
         else:
             b_suffix = {2: "_b64", 4: "_b128"}[dwords]
@@ -1577,7 +1579,7 @@ class _Lowerer:
                 f"i32x{dwords} {tmp}; "
                 f"__builtin_memcpy(&{tmp}, &{_name(val)}, {dwords * 4}); "
                 f"__builtin_amdgcn_raw_buffer_store{b_suffix}({tmp}, "
-                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, 0);"
+                f"{_name(rsrc)}, {_name(voffset)}, {_name(soffset)}, {cp});"
             )
 
     def _op_tile_async_buffer_load_lds_addr(self, op: Op) -> None:
@@ -2321,8 +2323,14 @@ class _Lowerer:
         """Lower ``memref.global_flag_wait_eq`` to an acquire-load spin loop."""
         ptr, idx, expect = op.operands
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        ordering = op.attrs.get("ordering", "acquire")
+        if ordering not in _FLAG_WAIT_ORDERINGS:
+            raise ValueError(
+                f"memref.global_flag_wait_eq: unknown ordering {ordering!r}"
+            )
         self._emit(
-            f"while (__hip_atomic_load(&{_name(ptr)}[{_name(idx)}], __ATOMIC_ACQUIRE, "
+            f"while (__hip_atomic_load(&{_name(ptr)}[{_name(idx)}], "
+            f"{_HIP_ATOMIC_ORDER[ordering]}, "
             f"{_HIP_MEMORY_SCOPE[scope]}) != {_name(expect)}) {{}}"
         )
 

@@ -146,9 +146,39 @@ class KernelIdentity:
     # wgrad only (WgradConvSpec.prefetch_global_regs): the register-prefetch K loop.
     # Left out of the hash while False, like prefetch_addr.
     prefetch_global_regs: bool = False
-    # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
-    # decode K loop. Left out of the hash while False, like prefetch_addr.
+    # fwd only (ImplicitGemmConvSpec.nontemporal_store): non-temporal fp32
+    # output stores. Left out of the hash while False, like prefetch_addr.
+    nontemporal_store: bool = False
+    # dgrad (DgradConvSpec.uniform_k_decode): the per-tile reduction decode K
+    # loop. wgrad (WgradConvSpec.uniform_k_decode): the per-tile reduction
+    # decode of the dY / X loads, which serves only problems with
+    # Wo >= tile_k. fwd (ImplicitGemmConvSpec.uniform_k_decode): the per-tile
+    # uniform reduction decode, served only to problems with cpg % tile_k ==
+    # 0 (see identity_supports_problem for both). Left out of the hash while
+    # False, like prefetch_addr.
     uniform_k_decode: bool = False
+    # fwd (ImplicitGemmConvSpec.tf32_global_presplit_a / _b): the A (input)
+    # / B (filter) operand is read as its TF32 pre-split image, which the
+    # launch writes with the conv_tf32_presplit pre-pass into workspace. Left
+    # out of the hash while False, like prefetch_addr.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
+    # wgrad only (WgradConvSpec.x_halo_image): the X operand is read from a
+    # zero-halo image (the pads folded in; pre-split as well with
+    # tf32_global_presplit_b) written by the halo pre-pass, and the kernel
+    # launches on the haloed problem. Left out of the hash while False.
+    x_halo_image: bool = False
+    # wgrad only (WgradConvSpec.xcd_tile_order): the XCD-contiguous tile walk.
+    # Left out of the hash while False, like prefetch_addr.
+    xcd_tile_order: bool = False
+    # WgradConvSpec / DgradConvSpec.zero_flag: the atomic split-K kernel clears
+    # dW / dX itself (slice 0 of each tile, published through per-tile ready words)
+    # instead of needing a memset. Left out of the hash while False.
+    zero_flag: bool = False
+    # dgrad only (DgradConvSpec.split_order): the K slice of a split-K kernel
+    # comes from the low bits of the launch id, so one tile's slices run
+    # adjacent. Left out of the hash while False.
+    split_order: bool = False
     # dgrad only (DgradConvSpec.patch): a patch embedding as one GEMM over the
     # filter's (y, x, c). Changes the store and the problems served (see
     # identity_supports_problem). Left out of the hash while False.
@@ -255,8 +285,21 @@ class KernelIdentity:
             del fields["prefetch_addr"]
         if not fields["prefetch_global_regs"]:
             del fields["prefetch_global_regs"]
+        if not fields["nontemporal_store"]:
+            del fields["nontemporal_store"]
         if not fields["uniform_k_decode"]:
             del fields["uniform_k_decode"]
+        for name in ("tf32_global_presplit_a", "tf32_global_presplit_b"):
+            if not fields[name]:
+                del fields[name]
+        if not fields["x_halo_image"]:
+            del fields["x_halo_image"]
+        if not fields["xcd_tile_order"]:
+            del fields["xcd_tile_order"]
+        if not fields["zero_flag"]:
+            del fields["zero_flag"]
+        if not fields["split_order"]:
+            del fields["split_order"]
         if not fields["patch"]:
             del fields["patch"]
         if not fields["tap_outer_k"]:
@@ -549,6 +592,17 @@ def identity_supports_problem(
         if why is not None:
             return False, why
 
+    # The forward per-tile reduction decode has no fallback: every K tile
+    # must lie inside one filter tap.
+    if identity.direction == "fwd" and identity.uniform_k_decode:
+        from kernels.common.conv_implicit_gemm import (
+            fwd_uniform_k_decode_problem_reason,
+        )
+
+        why = fwd_uniform_k_decode_problem_reason(identity.tile_k, problem)
+        if why is not None:
+            return False, why
+
     # Split-K wgrad without two-stage atomic-adds straight into dW. For a
     # 16-bit dW that is a packed <2 x dtype> atomic, which needs an even
     # dW row (wg_N = [Z*]Y*X*cpg) and store width; on an odd row it
@@ -697,6 +751,66 @@ def identity_supports_problem(
                     f"problem has Wo={wo}"
                 )
 
+    # The wgrad per-tile decode lets a K tile cross at most one output row.
+    if (
+        identity.direction == "wgrad"
+        and not identity.is_direct
+        and identity.uniform_k_decode
+    ):
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_uniform_k_decode_problem_reason,
+        )
+
+        why = wgrad_uniform_k_decode_problem_reason(identity.tile_k, problem)
+        if why is not None:
+            return False, why
+
+    # A wgrad binary on TF32 global pre-split operands pays for its pre-pass
+    # (one more pass over each activation) only where the kernel would re-split
+    # every element many times.
+    if (
+        identity.direction == "wgrad"
+        and not identity.is_direct
+        and (
+            identity.tf32_global_presplit_a
+            or identity.tf32_global_presplit_b
+            or identity.x_halo_image
+        )
+        and hasattr(problem, "Y")
+    ):
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            wgrad_tf32_global_presplit_problem_reason,
+        )
+
+        why = wgrad_tf32_global_presplit_problem_reason(problem)
+        if why is not None:
+            return False, why
+
+    # An unsplit wgrad CTA accumulates the whole reduction (N*[Do*]Ho*Wo) per
+    # dW element in fp32; past the compute dtype's accumulation limit (TF32 on
+    # gfx950) that chain misses the verify bound, so only a split-K binary,
+    # launched at or above wgrad_accuracy_min_split_k, may serve the problem.
+    # A stream-K binary partitions K over its CTA pool and is not refused.
+    if (
+        identity.direction == "wgrad"
+        and not identity.is_direct
+        and identity.split_k <= 1
+        and identity.streamk == "off"
+        and hasattr(problem, "Ho")
+    ):
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            _wg_K,
+            wgrad_accuracy_min_split_k,
+        )
+
+        wg_k = _wg_K(problem)
+        need = wgrad_accuracy_min_split_k(wg_k, identity.arch, identity.dtype_a)
+        if need > 1:
+            return False, (
+                f"unsplit {identity.dtype_a} wgrad accumulates wg_K={wg_k} per "
+                f"output on {identity.arch}; accuracy needs split_k >= {need}"
+            )
+
     if not identity.is_direct:
         ok, why = _grid_fits(identity, problem)
         if not ok:
@@ -733,6 +847,7 @@ def identity_supports_problem(
 #: and stands in for it.
 IDENTITY_CAPABILITY_FIELDS = (
     "llvm_flavor",
+    "arch",
     "direction",
     "is_direct",
     "is_3d",
@@ -747,8 +862,10 @@ IDENTITY_CAPABILITY_FIELDS = (
     "vector_size_b",
     "vector_size_c",
     "wave_size",
+    "dtype_a",
     "dtype_d",
     "split_k",
+    "streamk",
     "two_stage",
     "filter_h",
     "filter_w",
@@ -765,8 +882,13 @@ IDENTITY_CAPABILITY_FIELDS = (
     "async_chunk_b",
     "max_sub_gemms",
     "tap_outer_k",
+    "uniform_k_decode",
     "dy_halo",
     "halo_max_wo",
+    # wgrad TF32 global pre-split binaries are offered by filter reuse.
+    "tf32_global_presplit_a",
+    "tf32_global_presplit_b",
+    "x_halo_image",
 )
 
 #: Problem attributes the predicate reads when the identity is a *direct* one.

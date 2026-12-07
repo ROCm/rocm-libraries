@@ -75,9 +75,10 @@
  *  89-100 prefetch_global_regs=true on a base config: mem/cshuffle M-outer and
  *         K-outer, compv3 packed fp16 atomic, compv4 two-stage fp16 dW,
  *         two-stage bf16 dW, packed bf16 atomic, the 16x16x32 atom on a
- *         128x128 compv3 tile, and with async_dma / unroll_k / prefetch_addr /
- *         WMMA / stream-K, which both engines must reject. Must match the
- *         Python emitter's _PGR_BASES.
+ *         128x128 compv3 tile, and with async_dma / prefetch_addr / WMMA /
+ *         stream-K, which both engines must reject; with unroll_k (97) it is
+ *         the overlapped two-buffer loop. Must match the Python emitter's
+ *         _PGR_BASES.
  *  101-105 prefetch_global_regs=true, continued: bf16 A/B operands on the K-outer
  *         cshuffle base (101), compv4 two-stage into bf16 dW (102) and scalar
  *         loads (103); fp16 scalar loads with tile_k=256, 64 loads per thread
@@ -89,6 +90,31 @@
  *  108    the same base at split_k = 1 with vector_size_c = 2: the cshuffle
  *         store epilogue honours the explicit dW width (C = 64 alone would
  *         pick 8). Must match the Python _ATOMIC_VEC_C_BASES.
+ *  109-114 fp32 A/B on the K-outer tile (fragments read in place): two-stage
+ *         on the 16x16x4 (109) and 32x32x2 compv4 (110) atoms, the
+ *         register-prefetch loop (111), a pointwise 144-wide tile under
+ *         prefetch_addr (112), the cshuffle fp32 split-K atomic (113) and an
+ *         explicit lds_k_pad, which both engines must reject (114), and TF32
+ *         on the 16x16x32 atom (115). Must match the Python _KOUTER_FP32.
+ * 120-124  uniform_k_decode (per-tile reduction decode): 3-D fp32 K-outer
+ *         split-K atomic, compv4 + prefetch_addr (120), 2-D fp32 two-stage
+ *         register-prefetch (121), 3-D TF32 pre-split prefetch_addr (122),
+ *         stride-2 3-D fp16 M-outer unroll_k (123), and Wo < tile_k, which
+ *         both engines must reject (124). Must match the Python _ukd_spec.
+ * 125-127  xcd_tile_order on configs 120 (125) and 121 (126), and with
+ *         chiplet_swizzle, which both engines must reject (127).
+ *  116-119 TF32 pre-split K-outer tiles on the cached loops (make_cfg_tf32_presplit).
+ *  128-131 TF32 pre-split K-outer tiles on the overlapped register-prefetch
+ *         loop: plain, split-K atomic, two-stage 16x16x32 compv3, 3-D split-K
+ *         cshuffle (make_cfg_tf32_overlap).
+ *  142-145 zero_flag (in-kernel dW clear): a 1x1 K=3 fp32 16x64x32 split-K
+ *         atomic compv3 + prefetch_addr tile (142), config 113 (cshuffle
+ *         split-K atomic, 143), 142 under TF32 (144), and the two-stage
+ *         config 109, which both engines must reject (145) (make_zf_cfg).
+ *  146-152 x_halo_image (zero-halo X image): uniform decode on config 120
+ *         (146), 121 (147), 122 with a pre-split X (148), 123 (149), 120 with
+ *         the XCD tile walk (150), 120 without uniform decode, which both
+ *         engines must reject (151), and 124 (152) (make_hlo_cfg).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -255,7 +281,7 @@ static int make_cfg_tf32(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
         {"gfx942", 32, 4, 2, "mem", "default", 1}, /* 84: stream-K persistent atomic */
         {"gfx950", 32, 16, 2, "basic", "default", 1}, /* 85: lds_k_pad=4 */
         {"gfx942", 16, 8, 2, "compv4", "default", 1}, /* 86: unroll_k */
-        {"gfx950", 32, 16, 2, "mem", "default", 1}, /* 87: lds_k_outer, rejected */
+        {"gfx950", 32, 16, 2, "mem", "default", 1}, /* 87: lds_k_outer */
         {"gfx950", 32, 16, 2, "mem", "default", 1}, /* 88: async_dma, rejected */
     };
     const int i = idx - 73;
@@ -311,8 +337,289 @@ static int make_cfg_tf32(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
 
 /* Fill the config for index `idx`. Returns 0 on success, -1 if unknown.
  * On success sets *spec and *arch. */
+/* fp32 A/B on the K-outer tile, configs 109-114 (Python _KOUTER_FP32): an
+ * fp32 two-stage split-K base (3x3, N8 56x56 C=K=64, 64x64x16 tile, 2x2 warps,
+ * 16x16x4 atom) and its variants. */
+static int
+    make_kouter_fp32_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    *spec = rocke_implicit_gemm_conv_wgrad_spec_default();
+    spec->problem = rocke_conv_problem_default(8, 56, 56, 64, 64, 3, 3);
+    spec->dtype_a = "fp32";
+    spec->dtype_b = "fp32";
+    spec->dtype_d = "fp32";
+    spec->tile_m = 64;
+    spec->tile_n = 64;
+    spec->tile_k = 16;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 4;
+    spec->pipeline = "mem";
+    spec->epilogue = "default";
+    spec->split_k = 4;
+    spec->two_stage = true;
+    spec->lds_k_outer = true;
+    switch(idx)
+    {
+    case 109:
+        break;
+    case 110:
+        spec->tile_m = 128;
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->pipeline = "compv4";
+        break;
+    case 111:
+        spec->pipeline = "compv3";
+        spec->prefetch_global_regs = true;
+        break;
+    case 112:
+        spec->problem = rocke_conv_problem_default(8, 56, 56, 64, 144, 1, 1);
+        spec->tile_m = 144;
+        spec->warp_m = 1;
+        spec->prefetch_addr = true;
+        break;
+    case 113:
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        spec->warp_tile_k = 2;
+        spec->tile_k = 32;
+        spec->epilogue = "cshuffle";
+        spec->split_k = 2;
+        spec->two_stage = false;
+        break;
+    case 114:
+        spec->has_lds_k_pad = true;
+        spec->lds_k_pad = 4;
+        break;
+    case 115:
+        /* TF32 (BF16x3) on the K-outer tile, 16x16x32 atom. */
+        spec->mma_dtype = "tf32";
+        spec->warp_tile_k = 32;
+        spec->tile_k = 32;
+        break;
+    default:
+        return -1;
+    }
+    *arch = "gfx950";
+    return 0;
+}
+
+/* TF32 pre-split K-outer tiles, configs 116-119: config 87 on the loops the
+ * gfx950 cache builds. Mirrors the Python _tf32_presplit_spec. */
+static int
+    make_cfg_tf32_presplit(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    if(make_cfg_tf32(87, spec, arch) != 0)
+        return -1;
+    switch(idx)
+    {
+    case 116:
+        spec->prefetch_addr = true;
+        break;
+    case 117:
+        spec->prefetch_addr = true;
+        spec->register_prefetch = true;
+        spec->pipeline = "compv3";
+        break;
+    case 118:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->split_k = 4;
+        spec->two_stage = true;
+        spec->pipeline = "compv3";
+        spec->prefetch_addr = true;
+        break;
+    case 119:
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 5, 6, 6, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        spec->split_k = 2;
+        break;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
+/* uniform_k_decode, configs 120-124. Mirrors the Python _ukd_spec. */
+static int make_ukd_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    switch(idx)
+    {
+    case 120:
+    case 124:
+        if(make_kouter_fp32_cfg(109, spec, arch) != 0)
+            return -1;
+        spec->problem = rocke_conv_problem_make_3d(
+            1, 4, 5, idx == 120 ? 20 : 8, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        spec->split_k = 2;
+        spec->two_stage = false;
+        spec->pipeline = "compv4";
+        spec->prefetch_addr = true;
+        break;
+    case 121:
+        if(make_kouter_fp32_cfg(109, spec, arch) != 0)
+            return -1;
+        spec->pipeline = "compv3";
+        spec->prefetch_global_regs = true;
+        break;
+    case 122:
+        if(make_cfg_tf32_presplit(116, spec, arch) != 0)
+            return -1;
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 5, 6, 40, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        break;
+    case 123:
+        if(make_base_cfg(8, spec, arch) != 0)
+            return -1;
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 9, 9, 130, 16, 32, 3, 3, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1);
+        spec->unroll_k = true;
+        break;
+    default:
+        return -1;
+    }
+    spec->uniform_k_decode = true;
+    return 0;
+}
+
+/* TF32 pre-split K-outer tiles on the overlapped register-prefetch loop,
+ * configs 128-131: config 87 with prefetch_global_regs + unroll_k. Mirrors the
+ * Python _tf32_overlap_spec. */
+static int
+    make_cfg_tf32_overlap(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    if(make_cfg_tf32(87, spec, arch) != 0)
+        return -1;
+    spec->prefetch_global_regs = true;
+    spec->unroll_k = true;
+    switch(idx)
+    {
+    case 128:
+        break;
+    case 129:
+        spec->split_k = 4;
+        break;
+    case 130:
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->split_k = 4;
+        spec->two_stage = true;
+        spec->pipeline = "compv3";
+        break;
+    case 131:
+        spec->problem
+            = rocke_conv_problem_make_3d(1, 5, 6, 6, 16, 32, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+        spec->split_k = 2;
+        spec->epilogue = "cshuffle";
+        break;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
+/* TF32 global pre-split operands, configs 132-141. Mirrors the Python
+ * _gps_spec.
+ *  132-134: config 116 (prefetch_addr), A and B / A only / B only
+ *  135: config 128 (overlapped register-prefetch loop), A and B
+ *  136: config 130 (overlapped, two-stage, 16x16x32 atom), B only
+ *  137: config 122 (3-D, uniform decode), A and B
+ *  138: config 119 (3-D split-K) with 2-wide loads, A and B
+ *  139: config 87 with 1-wide loads, A and B
+ *  140: config 73 (M-outer TF32), B: rejected by both engines
+ *  141: config 109 (fp32), A: rejected by both engines */
+static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch);
+static int make_cfg_gps(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    static const int bases[] = {116, 116, 116, 128, 130, 122, 119, 87, 73, 109};
+    if(make_cfg(bases[idx - 132], spec, arch) != 0)
+        return -1;
+    if(idx == 138 || idx == 139)
+    {
+        const int v = idx == 138 ? 2 : 1;
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = v;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = v;
+    }
+    spec->tf32_global_presplit_a = idx != 134 && idx != 136 && idx != 140;
+    spec->tf32_global_presplit_b = idx != 133 && idx != 141;
+    return 0;
+}
+
+/* zero_flag configs 142-145. Mirrors the Python _zf_spec. */
+static int make_zf_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    if(make_kouter_fp32_cfg(idx == 143 ? 113 : 109, spec, arch) != 0)
+        return -1;
+    if(idx == 142 || idx == 144)
+    {
+        spec->problem = rocke_conv_problem_default(16, 25, 25, 256, 3, 1, 1);
+        spec->tile_m = 16;
+        spec->tile_k = 32;
+        spec->warp_m = 1;
+        spec->warp_n = 4;
+        spec->pipeline = "compv3";
+        spec->split_k = 2;
+        spec->two_stage = false;
+        spec->prefetch_addr = true;
+        if(idx == 144)
+        {
+            spec->mma_dtype = "tf32";
+            spec->warp_tile_k = 32;
+        }
+    }
+    spec->zero_flag = true;
+    return 0;
+}
+
+/* x_halo_image configs 146-152. Mirrors the Python _hlo_spec. */
+static int make_hlo_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
+{
+    static const int bases[] = {120, 121, 122, 123, 120, 120, 124};
+    if(make_ukd_cfg(bases[idx - 146], spec, arch) != 0)
+        return -1;
+    if(idx == 148)
+        spec->tf32_global_presplit_b = true;
+    if(idx == 150)
+        spec->xcd_tile_order = true;
+    if(idx == 151)
+        spec->uniform_k_decode = false;
+    spec->x_halo_image = true;
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
+    if(idx >= 146 && idx <= 152)
+        return make_hlo_cfg(idx, spec, arch);
+    if(idx >= 142 && idx <= 145)
+        return make_zf_cfg(idx, spec, arch);
+    if(idx >= 132 && idx <= 141)
+        return make_cfg_gps(idx, spec, arch);
+    if(idx >= 125 && idx <= 127)
+    {
+        if(make_ukd_cfg(idx == 126 ? 121 : 120, spec, arch) != 0)
+            return -1;
+        spec->xcd_tile_order = true;
+        if(idx == 127)
+            spec->chiplet_swizzle = true;
+        return 0;
+    }
+    if(idx >= 120 && idx <= 124)
+        return make_ukd_cfg(idx, spec, arch);
+    if(idx >= 128 && idx <= 131)
+        return make_cfg_tf32_overlap(idx, spec, arch);
+    if(idx >= 116 && idx <= 119)
+        return make_cfg_tf32_presplit(idx, spec, arch);
+    if(idx >= 109 && idx <= 115)
+        return make_kouter_fp32_cfg(idx, spec, arch);
     if(idx >= 73 && idx <= 88)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 89 && idx <= 105)

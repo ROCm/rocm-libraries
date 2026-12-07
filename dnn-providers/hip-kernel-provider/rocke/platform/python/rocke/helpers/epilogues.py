@@ -69,7 +69,6 @@ from .geometry import WarpGrid
 from .layouts import LdsLayout
 from .tensor_view import make_lds_view
 
-
 AddrFn = Callable[[IRBuilder, Value, Value], Tuple[Value, Optional[Value]]]
 
 
@@ -378,6 +377,9 @@ class CShuffleEpilogue:
     #   barrier 0: MFMAs done; load waves may exit.
     #   barrier 1: load waves exited; safe to overwrite A/B LDS with C writes.
     war_barriers: int = 1
+    # Raw buffer-store cache policy of the fp32 output's wide stores (e.g.
+    # CACHE_STREAM for write-once output). 0 (the default) is the plain store.
+    store_cachepolicy: int = 0
     # MFMA path: set by from_grid(); drives lane_to_output in store().
     atom: Optional[MfmaAtom] = None
     # WMMA path: set by from_grid_op(); uses dst.frag_len / dst_layout().coord().
@@ -685,7 +687,14 @@ class CShuffleEpilogue:
                     )
                 else:
                     vf32 = b.smem_load_vN(c_smem, row, col, dtype=F32, n=sv)
-                    b.buffer_store_vN_f32(d_rsrc, safe, b.const_i32(0), vf32, sv)
+                    b.buffer_store_vN_f32(
+                        d_rsrc,
+                        safe,
+                        b.const_i32(0),
+                        vf32,
+                        sv,
+                        cachepolicy=self.store_cachepolicy,
+                    )
             elif _bf16_out:
                 # bf16 output: load sv bf16 elements from LDS, store as bf16.
                 if sv == 1:

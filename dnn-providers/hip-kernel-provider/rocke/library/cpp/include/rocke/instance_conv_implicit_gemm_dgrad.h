@@ -194,6 +194,36 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_setprio;
     int dy_halo_kouter_pad;
     int halo_max_wo;
+
+    /* TF32 global pre-split per GEMM operand (Python
+     * DgradConvSpec.tf32_global_presplit_a / _b; A = dY, B = W): the operand
+     * buffer holds the conv_tf32_presplit image (per loader-width chunk, the
+     * bf16 big halves then the small halves), which the pre-split LDS store
+     * takes apart instead of splitting. Needs the pre-split LDS tiles. Both
+     * default false. Name tags "_gpsa", "_gpsb". Appended last. */
+    bool tf32_global_presplit_a;
+    bool tf32_global_presplit_b;
+
+    /* zero_flag: the atomic split-K kernel clears dX itself (Python
+     * DgradConvSpec.zero_flag). K slice 0 of each tile stores zeros over the
+     * dX elements its atomic epilogue covers, releases them and writes the
+     * launch token (zf_tok_lo / zf_tok_hi kernargs) into the tile's ready
+     * words in zf_flags; the other slices wait for both words (relaxed
+     * polls) before their atomics. 2-D, fp32 dX, ROCKE_DGRAD_ZERO_FLAG_ARCH
+     * (wave64 MFMA); not with patch, chiplet_swizzle or wavelet. Default
+     * false: every existing config emits byte-identical IR. Name tag "_zf".
+     * Appended last. */
+    bool zero_flag;
+
+    /* split_order: the split-K kernel's K slice comes from the low bits of
+     * the flat launch id (slice = id % split_k, (group, tile) pair = id /
+     * split_k), so the slices of one tile run adjacent and, with split_k a
+     * multiple of the XCD count, each XCD owns one slice (Python
+     * DgradConvSpec.split_order). Needs split_k > 1 and the folded record
+     * (stride 1, 2-D); not with chiplet_swizzle, patch or wavelet.
+     * ROCKE_DGRAD_SPLIT_ORDER_ARCH (wave64). Default false: every existing
+     * config emits byte-identical IR. Name tag "_sko". Appended last. */
+    bool split_order;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
@@ -201,6 +231,9 @@ typedef struct rocke_dgrad_conv_spec
  * conv_implicit_gemm_dgrad.py: the stride must not be a multiple of the
  * 32-dword LDS bank period or the transpose read degenerates. */
 #define ROCKE_DGRAD_KOUTER_PAD 8
+/* Row pad of the fp32-math K-outer B tile, read in place (Python
+ * _KOUTER_F32_PAD); TF32 takes none (_kouter_f32_b_pad). */
+#define ROCKE_DGRAD_KOUTER_F32_PAD 4
 
 /* Upper bound on fp32 accumulators per lane accepted by
  * rocke_dgrad_conv_is_valid_spec. Mirrors _MAX_ACC_REGS_PER_LANE. */
@@ -276,6 +309,11 @@ typedef struct rocke_tilde_decomposition
     int x_dot;
     int h_tilde;
     int w_tilde;
+    /* The depth axis of a 3-D problem; the identity (1, 1, 1, 1) in 2-D. */
+    int gcd_d;
+    int z_tilde;
+    int z_dot;
+    int d_tilde;
 } rocke_tilde_decomposition_t;
 
 /* Number of i32 fields packed per sub-GEMM record in the parameter buffer. */
@@ -283,6 +321,11 @@ typedef struct rocke_tilde_decomposition
 /* i32 fields per magic-division table entry; the table follows the records,
  * one entry per record (Python _MAGIC_FIELDS / sub_gemm_magic_pairs). */
 #define ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS 8
+/* 3-D: the depth fields follow the 2-D ones in each record, and the magic
+ * table adds y_dot_slice and the depth*height*width slice (Python
+ * _RECORD_FIELDS_3D / _MAGIC_FIELDS_3D). */
+#define ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS_3D 30
+#define ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS_3D 12
 
 typedef struct rocke_sub_gemm_params
 {
@@ -312,6 +355,19 @@ typedef struct rocke_sub_gemm_params
     int d_w_stride;
     int d_w_offset;
     int gemm_k_padded;
+
+    /* 3-D only (is_3d): the depth axis, packed after the 22 2-D fields. A 2-D
+     * record leaves them at the identity. */
+    bool is_3d;
+    int i_ztilde;
+    int z_dot_slice;
+    int d_tilde_slice_begin;
+    int d_tilde_slice;
+    int a_embed_d_coeff;
+    int b_z_stride;
+    int b_z_offset;
+    int d_d_stride;
+    int d_d_offset;
 } rocke_sub_gemm_params_t;
 
 /* Compute tilde decomposition parameters from a ConvProblem. */
@@ -332,7 +388,8 @@ int rocke_enumerate_sub_gemms(const rocke_conv_problem_t* p,
 /* Pack sub-GEMM records into a flat i32 buffer for the kernel: the records,
  * then one magic-division table entry per record. Writes
  * (ROCKE_DGRAD_SUB_GEMM_RECORD_FIELDS + ROCKE_DGRAD_SUB_GEMM_MAGIC_FIELDS) *
- * count i32s into out_buf. Returns the total number of i32s written. */
+ * count i32s into out_buf (the _3D widths for 3-D records). Returns the total
+ * number of i32s written. */
 int rocke_pack_sub_gemm_buffer(const rocke_sub_gemm_params_t* sgs,
                                int count,
                                int tile_m,

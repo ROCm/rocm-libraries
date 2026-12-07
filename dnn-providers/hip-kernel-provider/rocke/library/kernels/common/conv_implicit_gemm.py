@@ -59,6 +59,8 @@ from dataclasses import dataclass, field, replace as dc_replace
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
+    BF16,
+    CACHE_STREAM,
     F32,
     I32,
     IRBuilder,
@@ -99,7 +101,14 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _ir_dtype,
     _smem_dtype_for,
     _TF32_LDS_LOAD_MAX,
+    _emit_tf32_presplit_mma,
+    _f32_k_pack_applies,
+    _f32_k_pack_degree,
     _load_mma_operand,
+    _tf32_presplit_applies,
+    _tf32_presplit_frag,
+    _tf32_presplit_layout,
+    _tf32_presplit_store,
     _mfma_issues_per_mma,
     _tf32_mfma_reason,
     _build_wavelet_loaders,
@@ -355,6 +364,47 @@ class ImplicitGemmConvSpec:
     # tile's rows across the S slabs and stores them cast into D. No Stage 2
     # launch. Bakes the degree: the launch passes ks_count == S.
     split_k_cluster: int = 0
+    # Register-prefetch K loop (the wgrad ``prefetch_global_regs`` loop): each
+    # iteration stores the tile it carries in VGPRs to LDS, publishes it, and
+    # only then issues the next tile's global reads, which stay in flight under
+    # this tile's MFMAs. Register-staged loads only (not async_dma, unroll_k or
+    # the wavelet pipeline). False (the default) emits none of this.
+    prefetch_global_regs: bool = False
+    # Non-temporal (streaming) fp32 output stores in the cshuffle epilogue:
+    # the output is written once and never re-read by the kernel, so the wide
+    # stores bypass cache allocation. Memory-bound layers (large pointwise
+    # outputs) gain; compute-bound ones may not, so the AOT grid builds it as a
+    # variant. False (the default) emits the plain store.
+    nontemporal_store: bool = False
+    # Per-tile uniform reduction decode. The plain addressing splits every
+    # load chunk's k = k_off + col into (y, x, c) -- (z, y, x, c) in 3-D --
+    # with magic divisions and forms the A offset and bounds from
+    # runtime-stride products: per chunk, per K tile, in VALU next to the
+    # loads. When cpg is a multiple of tile_k a K tile never straddles a filter
+    # tap, so the tap is the tile's and c is its first channel plus the
+    # column: the decode runs once per tile on the uniform k_off (scalar), and
+    # each chunk adds a uniform tap offset to a loop-invariant per-thread one.
+    # The overlapped register-prefetch loop carries the taps of its next two
+    # tiles as iteration arguments. There is no fallback in the binary: the
+    # kernel serves only problems with cpg % tile_k == 0 (checked by
+    # is_valid_spec_for_problem and identity_supports_problem). Not with the
+    # pointwise or group-merged addressing. False (the default) emits none of
+    # this; tags the name ``ukd``.
+    uniform_k_decode: bool = False
+    # TF32 global pre-split, per GEMM operand (A = input X, B = filter W).
+    # When set, the operand's buffer is not the fp32 tensor but its pre-split
+    # image (``kernels.common.conv_tf32_presplit``: per chunk of the loader's
+    # vector width, the bf16 ``big`` halves then the ``small`` halves, in the
+    # fp32 chunk's own bytes), written by the pre-pass ahead of this kernel.
+    # The pre-split LDS store then takes the two halves straight from the
+    # loaded vector instead of splitting it: same values, same MFMA order, so
+    # the result is bit-for-bit the in-kernel split's. Needs the pre-split LDS
+    # tiles (TF32 on a BF16x3 atom, register-staged loads). The caller owns the
+    # workspace and the pre-pass (``tf32_global_presplit_groups`` gives each
+    # image's chunk width). False (the default) emits none of this; tags the
+    # name ``gpsa`` / ``gpsb``.
+    tf32_global_presplit_a: bool = False
+    tf32_global_presplit_b: bool = False
 
     @property
     def block_size(self) -> int:
@@ -458,6 +508,12 @@ class ImplicitGemmConvSpec:
                 # a kernarg, so only the variant reaches the name.
                 "splitk": self.split_k > 1,
                 f"skc{self.split_k_cluster}": self.split_k_cluster > 0,
+                # A different K-loop body; only tagged when set.
+                "pgr": self.prefetch_global_regs,
+                "nts": self.nontemporal_store,
+                "ukd": self.uniform_k_decode,
+                "gpsa": self.tf32_global_presplit_a,
+                "gpsb": self.tf32_global_presplit_b,
                 # TF32 compute keeps fp32 storage, so nothing else in the name
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
@@ -495,6 +551,9 @@ class ImplicitGemmConvSpec:
         _tf32_why = _fwd_tf32_reason(self)
         if _tf32_why:
             raise ValueError(_tf32_why)
+        _gps_why = _fwd_tf32_global_presplit_reason(self)
+        if _gps_why:
+            raise ValueError(_gps_why)
         layout = self.effective_lds_layout()
         if self.async_dma:
             layout.validate_for_async()
@@ -671,7 +730,10 @@ _FWD_SPLIT_K_MFMA_PIPELINES = ("mem", "compv3", "compv4")
 
 
 def fwd_split_k_reduce_reason(
-    dtype_d: Optional[str], cluster: bool = False
+    dtype_d: Optional[str],
+    cluster: bool = False,
+    family: str = "mma",
+    gfx: Optional[str] = None,
 ) -> Optional[str]:
     """Why the split-K slabs cannot be folded into ``dtype_d``, or ``None``.
 
@@ -679,14 +741,24 @@ def fwd_split_k_reduce_reason(
     ``conv_fwd_split_k_reduce`` on every family, so its admission asks Stage
     2's own validator rather than repeating its dtype list. The cluster form
     (``cluster``) folds in Stage 1 with the same fp32-to-output cast, so it
-    takes the same outputs.
+    takes the same outputs. An fp32 output (plain fp32 or TF32 compute over
+    fp32 storage) is admitted on the MFMA two-stage form only: the cluster
+    fold and the WMMA (``family`` ``"wmma"``) fp32 paths are not validated,
+    and neither is an fp32 output on any MFMA target but gfx950 (``gfx``, when
+    known): there Stage 2's own fp16 / bf16 output rule stands.
     """
     try:
         FwdSplitKReduceSpec(dtype_d=dtype_d).validate()
+        if dtype_d == "fp32" and family != "wmma" and gfx not in (None, "gfx950"):
+            raise ValueError(f"dtype_d must be fp16 or bf16 (got {dtype_d})")
     except ValueError as exc:
         if cluster:
             return f"split-K forward folds through the cluster: {exc}"
         return f"split-K forward reduces through Stage 2: {exc}"
+    if dtype_d == "fp32" and cluster:
+        return "split-K forward folds through the cluster: fp32 output is not wired"
+    if dtype_d == "fp32" and family == "wmma":
+        return "split-K forward with fp32 output is wired for MFMA only"
     return None
 
 
@@ -704,9 +776,10 @@ def fwd_split_k_reason(
     or the cluster fold) only adds and casts them, so the accumulator
     epilogue (bias / scale / ReLU / clamp) must be the identity. Both the
     two-stage form and the cluster fold take only an output Stage 2 can fold
-    into, on every family (:func:`fwd_split_k_reduce_reason`): fp16 / bf16, so
-    fp32 storage (and TF32 compute over it) stays unsplit. ``target`` (an
-    ``ArchTarget``) gates the cluster form on workgroup-cluster launch.
+    into (:func:`fwd_split_k_reduce_reason`): fp16 / bf16 on every family,
+    and fp32 (plain or under TF32 compute) on the MFMA two-stage form.
+    ``target`` (an ``ArchTarget``) gates the cluster form on workgroup-cluster
+    launch.
     """
     if spec.split_k < 1:
         return f"split_k must be >= 1 (got {spec.split_k})"
@@ -717,7 +790,10 @@ def fwd_split_k_reason(
         )
     if spec.split_k > 1:
         _why = fwd_split_k_reduce_reason(
-            spec.data.dtype_d, cluster=bool(spec.split_k_cluster)
+            spec.data.dtype_d,
+            cluster=bool(spec.split_k_cluster),
+            family=family,
+            gfx=None if target is None else target.gfx,
         )
         if _why is not None:
             return _why
@@ -820,6 +896,10 @@ def is_valid_spec_for_problem(
         _why = fwd_split_k_cluster_problem_reason(problem)
         if _why is not None:
             return False, _why
+    if spec.uniform_k_decode:
+        _why = fwd_uniform_k_decode_problem_reason(spec.tile_k, problem)
+        if _why is not None:
+            return False, _why
 
     # caps gridDim.y (and .x/.z) at 65535. The M-tile axis maps
     # to gridDim.y so reject specs whose grid would silently truncate and
@@ -882,6 +962,175 @@ def implicit_gemm_lds_bytes(spec: ImplicitGemmConvSpec) -> Tuple[int, int, int, 
     return _total_lds, _ab_bytes, _c_lds, _double
 
 
+def _fwd_uniform_k_decode_reason(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.uniform_k_decode`` cannot be honoured, or ``""``.
+
+    The per-tile decode replaces the split (y, x, c) addressing of A and B:
+    the pointwise and group-merged paths address differently.
+    """
+    if not spec.uniform_k_decode:
+        return ""
+    if spec.problem.is_pointwise:
+        return "uniform_k_decode is not supported with the pointwise path"
+    if spec.group_merge > 1:
+        return "uniform_k_decode is not supported with group_merge"
+    return ""
+
+
+def _fwd_tf32_global_presplit_reason(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.tf32_global_presplit_{a,b}`` cannot be honoured, or ``""``
+    (arch-free; :func:`is_valid_spec` adds the atom check).
+
+    A pre-split operand is consumed by the pre-split LDS store, so the kernel
+    must stage pre-split tiles: TF32 compute, register-staged loads (not async
+    DMA or the wavelet pipeline) and an unswizzled LDS layout whose row stride
+    is a multiple of 8.
+    """
+    if not (spec.tf32_global_presplit_a or spec.tf32_global_presplit_b):
+        return ""
+    if not spec.data.is_tf32:
+        return "tf32_global_presplit needs TF32 compute"
+    if spec.async_dma:
+        return "tf32_global_presplit is not supported with async_dma"
+    if spec.pipeline == "wavelet":
+        return "tf32_global_presplit is not supported with the wavelet pipeline"
+    layout = spec.effective_lds_layout()
+    if layout.swizzle is not None or layout.row_stride % 8:
+        return (
+            "tf32_global_presplit needs the pre-split LDS tiles (an unswizzled "
+            "layout whose row stride is a multiple of 8)"
+        )
+    return ""
+
+
+def tf32_global_presplit_groups(
+    spec: ImplicitGemmConvSpec,
+) -> Tuple[Optional[int], Optional[int]]:
+    """``(group_a, group_b)``: the chunk width of the pre-split image each
+    operand of ``spec`` reads (its loader's vector width), ``None`` for an
+    operand that is not pre-split. The pre-pass must write the image with this
+    group (``conv_tf32_presplit_spec_for(elems, group)``)."""
+    load_vec_a, load_vec_b = _sync_load_vecs(spec)
+    return (
+        load_vec_a if spec.tf32_global_presplit_a else None,
+        load_vec_b if spec.tf32_global_presplit_b else None,
+    )
+
+
+def fwd_uniform_k_decode_problem_reason(
+    spec_tile_k: int, problem: ConvProblem
+) -> Optional[str]:
+    """Why a ``uniform_k_decode`` binary cannot run ``problem``, or ``None``.
+
+    Every K tile has to lie inside one filter tap: cpg % tile_k == 0.
+    """
+    if problem.cpg % max(1, spec_tile_k):
+        return (
+            f"uniform_k_decode needs cpg % tile_k == 0; cpg={problem.cpg}, "
+            f"tile_k={spec_tile_k}"
+        )
+    return None
+
+
+def _fwd_prefetch_global_regs_reason(spec: ImplicitGemmConvSpec) -> str:
+    """Why ``spec.prefetch_global_regs`` cannot be honoured, or ``""``.
+
+    The register-prefetch loop rewrites the plain register-staged K loop: the
+    async DMA and unroll_k loops and the wavelet pipeline do not reach it.
+    """
+    if not spec.prefetch_global_regs:
+        return ""
+    for on, what in (
+        (spec.async_dma, "async_dma"),
+        (spec.unroll_k and spec.split_k > 1, "unroll_k under split-K"),
+        (spec.pipeline == "wavelet", "the wavelet pipeline"),
+    ):
+        if on:
+            return f"prefetch_global_regs is not supported with {what}"
+    return ""
+
+
+# W-axis halo K loop of the forward kernel (``_emit_whalo_loop``). At stride
+# 1 with an output the size of the input, the A rows a K tile of tap (z, y, x)
+# reads are the input pixels m + S(z, y) + x - pW of the tile's output pixels
+# m: one contiguous run per (z, y), shifted by one row per x (2-D: z = 0).
+# The loop stages that run once per (z, y) tap row and channel chunk and has
+# every x tap read it at a row shift, so an A element is loaded and (TF32)
+# split once instead of once per x tap. Built next to the plain K loop, which
+# serves every problem the halo loop does not (a runtime choice), on the
+# arches it was measured on; filters up to _FWD_WHALO_XMAX wide. 3-D for
+# every dtype, 2-D for fp32 storage (fp32 and TF32), the dtypes it was
+# measured on.
+_FWD_WHALO_ARCHES = ("gfx950",)
+_FWD_WHALO_XMAX = 3
+# The loop pays off where A dominates the K tile: narrow N tiles, and (a
+# runtime condition) one N tile covering every output channel of a group;
+# 2-D TF32 is the exception (_fwd_whalo_any_n).
+_FWD_WHALO_MAX_TILE_N = 64
+
+
+def _fwd_whalo_any_n(spec: ImplicitGemmConvSpec) -> bool:
+    """2-D TF32 without the register-prefetch loop: the halo loop on every N
+    tile and every number of N tiles.
+
+    There the BF16x3 split of the A tile is a large part of the K-loop VALU
+    even on the wide N tiles of the many-channel layers, and staging it once
+    per tap row pays off there too. A kernel that asks for the register
+    prefetch keeps its plain loop on those tiles, so the same geometry stays
+    available without the halo loop for the layers where the prefetch wins;
+    the fp32 wide tiles were faster with the plain loop throughout.
+    """
+    return (
+        not spec.problem.is_3d and spec.data.is_tf32 and not spec.prefetch_global_regs
+    )
+
+
+def fwd_whalo_rows(spec: ImplicitGemmConvSpec) -> int:
+    """Rows the halo loop loads: ``tile_m + _FWD_WHALO_XMAX - 1`` rounded up
+    to whole A loader passes. The A tile holds them plus one zero row."""
+    per_pass = max(1, spec.block_size * _sync_load_vecs(spec)[0] // spec.tile_k)
+    need = spec.tile_m + _FWD_WHALO_XMAX - 1
+    return -(-need // per_pass) * per_pass
+
+
+def fwd_whalo_applies(spec: ImplicitGemmConvSpec, arch: str) -> bool:
+    """Whether the forward kernel of ``spec`` carries the W-axis halo K loop.
+
+    3-D, or 2-D with fp32 storage; the MFMA register-staged plain K loop (no
+    async DMA, unroll_k, wavelet, split-K, group merge or pointwise path) on
+    an arch of ``_FWD_WHALO_ARCHES``; a narrow N tile unless
+    :func:`_fwd_whalo_any_n`; and only when the taller A tile still fits the
+    LDS, so the spec's validity never depends on it. Mirrors
+    ``rocke_conv_fwd_whalo_applies`` in the C++ engine.
+    """
+    from rocke.core.arch import ArchTarget
+
+    p = spec.problem
+    if not (
+        arch in _FWD_WHALO_ARCHES
+        and (p.is_3d or spec.data.dtype_a == "fp32")
+        and not p.is_pointwise
+        and spec.wave_size == 64
+        and not spec.async_dma
+        and not spec.unroll_k
+        and spec.pipeline in ("mem", "compv3", "compv4")
+        and spec.group_merge == 1
+        and spec.split_k == 1
+        and (_fwd_whalo_any_n(spec) or spec.tile_n <= _FWD_WHALO_MAX_TILE_N)
+    ):
+        return False
+    total, ab_bytes, c_lds, double = implicit_gemm_lds_bytes(spec)
+    row_bytes = spec.effective_lds_layout().row_stride * (
+        4 if spec.data.dtype_a == "fp32" else 2
+    )
+    extra = (fwd_whalo_rows(spec) + 1 - spec.tile_m) * row_bytes
+    no_alias = spec.cshuffle_no_alias
+    halo_total = (
+        (ab_bytes + extra + c_lds) if no_alias else max(ab_bytes + extra, c_lds)
+    )
+    return ArchTarget.from_gfx(arch).fits_lds(halo_total)
+
+
 def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for ``spec`` on ``arch``.
 
@@ -911,6 +1160,30 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _tf32_why = _fwd_tf32_reason(spec, arch)
     if _tf32_why:
         return False, _tf32_why
+
+    _pgr_why = _fwd_prefetch_global_regs_reason(spec)
+    if _pgr_why:
+        return False, _pgr_why
+    _ukd_why = _fwd_uniform_k_decode_reason(spec)
+    if _ukd_why:
+        return False, _ukd_why
+    _gps_why = _fwd_tf32_global_presplit_reason(spec)
+    if _gps_why:
+        return False, _gps_why
+    if spec.tf32_global_presplit_a or spec.tf32_global_presplit_b:
+        try:
+            _gps_op = _resolve_conv_op(spec, arch)
+        except ValueError as e:
+            return False, str(e)
+        if not _tf32_presplit_applies(_gps_op, spec.data, spec.effective_lds_layout()):
+            return False, (
+                "tf32_global_presplit needs an MFMA atom emulated by BF16x3 "
+                f"on {arch}"
+            )
+    if spec.nontemporal_store and (
+        spec.epilogue != "cshuffle" or spec.data.dtype_d != "fp32"
+    ):
+        return False, ("nontemporal_store needs the cshuffle epilogue with fp32 output")
 
     # Geometry divisibility (mirrors ``spec.validate``).
     if spec.tile_m % (spec.warp_m * spec.warp_tile_m):
@@ -1288,6 +1561,27 @@ def make_d_descriptor(p: ConvProblem, dtype: str = "fp16") -> TensorDescriptor:
 # ---------------------------------------------------------------------
 
 
+def _fwd_f32_k_pack(spec: ImplicitGemmConvSpec, arch: str) -> int:
+    """Atoms per packed K step of the forward MFMA phase; 1 is the plain phase.
+
+    Both forward operands (X and W) sit M-outer in LDS, contiguous along the
+    reduction, so the fp32 atoms' one-element fragments pack along K exactly as
+    in dgrad (``_f32_k_pack_degree``). Mirrors ``_fwd_f32_k_pack`` in the C++
+    engine.
+    """
+    if not _f32_k_pack_applies(
+        arch,
+        dtype_a=spec.data.dtype_a,
+        dtype_b=spec.data.dtype_b,
+        mma_dtype=spec.data.mma_dtype,
+        lds_k_outer=False,
+        wave_size=spec.wave_size,
+        pipeline=spec.pipeline,
+    ):
+        return 1
+    return _f32_k_pack_degree(spec.effective_lds_layout(), spec.k_atoms_per_tile_k)
+
+
 def _build_implicit_gemm_conv_impl(
     spec: ImplicitGemmConvSpec,
     *,
@@ -1632,12 +1926,55 @@ def _build_implicit_gemm_conv_impl(
     lds_layout = spec.effective_lds_layout()
     if spec.async_dma:
         lds_layout.validate_for_async()
+    # Pre-split TF32 tiles (``_tf32_presplit_applies``): each fp32 element is
+    # split into its BF16x3 halves once, on the LDS store, instead of in every
+    # wave's fragment read. A bf16 tile of the fp32 tile's bytes, ``big`` at
+    # columns [0, S) and ``small`` at [S, 2 S). The register-staged loads only:
+    # async DMA writes LDS without a register stop, and the A overrides own
+    # their tile.
+    presplit = (
+        _tf32_presplit_applies(op, spec.data, lds_layout)
+        and not spec.async_dma
+        and spec.pipeline != "wavelet"
+        and a_load_override is None
+        and a_operand_override is None
+    )
+    presplit_row, presplit_col = _tf32_presplit_layout(
+        spec.warp_tile_m, block_k, lds_layout.row_stride
+    )
+    # TF32 global pre-split: the operand buffers hold pre-split images, which
+    # only the pre-split LDS store consumes.
+    gps_a, gps_b = spec.tf32_global_presplit_a, spec.tf32_global_presplit_b
+    if (gps_a or gps_b) and not presplit:
+        raise ValueError(
+            "tf32_global_presplit needs the pre-split LDS tiles of the "
+            "register-staged loads"
+        )
+    if presplit:
+        smem_dtype_a = smem_dtype_b = BF16
+
+        def _smem_shape(rows: int):
+            return (rows, presplit_row)
+
+    else:
+        smem_dtype_a, smem_dtype_b = ir_dtype_a, ir_dtype_b
+        _smem_shape = lds_layout.storage_shape
+    # The W-axis halo K loop (fwd_whalo_applies) stages a taller A tile: its
+    # loaded rows plus one zero row.
+    whalo = (
+        fwd_whalo_applies(spec, arch)
+        and a_load_override is None
+        and a_operand_override is None
+        and a_mhw_index_fn is None
+        and m_index_fn is None
+    )
+    whalo_rows = fwd_whalo_rows(spec) if whalo else block_m
     A_smem = b.smem_alloc(
-        ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem"
+        smem_dtype_a,
+        _smem_shape(whalo_rows + 1 if whalo else block_m),
+        name_hint="A_smem",
     )
-    B_smem = b.smem_alloc(
-        ir_dtype_b, lds_layout.storage_shape(block_n), name_hint="B_smem"
-    )
+    B_smem = b.smem_alloc(smem_dtype_b, _smem_shape(block_n), name_hint="B_smem")
     # Async DMA only buys overlap when there is a second buffer to
     # write into while the MFMA phase reads from the first. Force
     # double-buffering whenever the pipeline opts into async DMA,
@@ -1647,12 +1984,8 @@ def _build_implicit_gemm_conv_impl(
     # dead allocation that the LDS pool then stripped anyway.
     double_buffer = spec.async_dma or spec.unroll_k
     if double_buffer:
-        A_smem2 = b.smem_alloc(
-            ir_dtype_a, lds_layout.storage_shape(block_m), name_hint="A_smem2"
-        )
-        B_smem2 = b.smem_alloc(
-            ir_dtype_b, lds_layout.storage_shape(block_n), name_hint="B_smem2"
-        )
+        A_smem2 = b.smem_alloc(smem_dtype_a, _smem_shape(block_m), name_hint="A_smem2")
+        B_smem2 = b.smem_alloc(smem_dtype_b, _smem_shape(block_n), name_hint="B_smem2")
     else:
         A_smem2 = A_smem
         B_smem2 = B_smem
@@ -1660,6 +1993,13 @@ def _build_implicit_gemm_conv_impl(
     mfmas_m = spec.mfmas_per_warp_m
     mfmas_n = spec.mfmas_per_warp_n
     k_atoms = spec.k_atoms_per_tile_k
+    # Atoms per packed K step of the fp32 MFMA phase (1: one atom per step).
+    # An a_operand_override reads A its own way, so it keeps the plain phase.
+    k_pack = (
+        _fwd_f32_k_pack(spec, arch)
+        if op.family == "mma" and a_operand_override is None
+        else 1
+    )
 
     acc_init = b.zero_vec_f32(op.srcs[2].frag_len)
     accs = [
@@ -1752,6 +2092,10 @@ def _build_implicit_gemm_conv_impl(
             if m_index_fn is not None
             else b_.add(block_m_off_v, row)
         )
+        if ukd:
+            return a_offset_ukd(b_, m_val, col)
+        if split_ab and p.is_3d:
+            return a_offset_split_3d(b_, m_val, k_val)
         if split_ab:
             return a_offset_split(b_, m_val, k_val)
         return A_desc.offset(b_, m=m_val, k=k_val, **_a_group_kw)
@@ -1806,6 +2150,10 @@ def _build_implicit_gemm_conv_impl(
             k_ok = b_.cmp_lt(n_val, _c_K_ir)
             c_ok = b_.cmp_lt(kg, _c_C_ir)
             return off, b_.land(k_ok, c_ok)
+        if ukd:
+            return b_offset_ukd(b_, k_out, col)
+        if split_ab and p.is_3d:
+            return b_offset_split_3d(b_, k_out, kg)
         if split_ab:
             return b_offset_split(b_, k_out, kg)
         return B_desc.offset(b_, k_out=k_out, k_gemm=kg)
@@ -1888,7 +2236,10 @@ def _build_implicit_gemm_conv_impl(
     # axis. The k decode's remainder products and B's filter strides (both
     # bounded by the reduction extent) use 24-bit multiplies; the host enforces
     # the bound (conv_args.MUL24_REDUCTION_LIMIT).
-    split_ab = not p.is_pointwise and not p.is_3d and a_mhw_index_fn is None
+    # 3-D takes the same split with a depth term on each side: m -> (n, do,
+    # ho, wo) in the row part, and one more magic step (k -> z, y, x, c) and
+    # stride step (z) in the k part.
+    split_ab = not p.is_pointwise and a_mhw_index_fn is None
     if split_ab:
         s_hi = params["p_A_stride_hi"]
         s_wi = params["p_A_stride_wi"]
@@ -1897,8 +2248,123 @@ def _build_implicit_gemm_conv_impl(
         # One filter row / column step in A's offset.
         a_ystep = b.mul(p_dH, s_hi)
         a_xstep = b.mul(p_dW, s_wi)
+        if p.is_3d:
+            s_di = p_A_stride_di
+            neg_pD = b.sub(c0, p_pD)
+            a_zstep = b.mul(p_dD, s_di)
         # Merged: the A channel slab is the merged group's, Gm channels wide.
         a_group_base = b.mul(group_idx, c_gm if merged else p_cpg) if grouped else None
+
+    def k_decode_3d(b_: IRBuilder, k_val: Value) -> Tuple[Value, Value, Value, Value]:
+        """k -> (z, y, x, c) through the runtime magic pairs for cpg, X and Y.
+
+        ``z`` takes the whole quotient, so a K tail past the reduction shows
+        up as ``z >= Z`` (``y`` and ``x`` stay in range).
+        """
+        q_c, c = magic_divmod(
+            b_,
+            k_val,
+            params["p_magic_k_cpg_mult"],
+            params["p_magic_k_cpg_shift"],
+            p_cpg,
+            u24=True,
+        )
+        q_x, x = magic_divmod(
+            b_,
+            q_c,
+            params["p_magic_k_X_mult"],
+            params["p_magic_k_X_shift"],
+            p_X,
+            u24=True,
+        )
+        z, y = magic_divmod(
+            b_,
+            q_x,
+            params["p_magic_k_Y_mult"],
+            params["p_magic_k_Y_shift"],
+            p_Y,
+            u24=True,
+        )
+        return z, y, x, c
+
+    def a_row_split_3d(
+        b_: IRBuilder, m_val: Value
+    ) -> Tuple[Value, Value, Value, Value]:
+        """Row part of A's 3-D split offset: m -> (n, do, ho, wo), the
+        (di, hi, wi) origin and the base, all loop-invariant per loader row."""
+        q_wo, wo = magic_divmod(
+            b_,
+            m_val,
+            params["p_magic_m_Wo_mult"],
+            params["p_magic_m_Wo_shift"],
+            p_Wo,
+        )
+        q_ho, ho = magic_divmod(
+            b_,
+            q_wo,
+            params["p_magic_m_Ho_mult"],
+            params["p_magic_m_Ho_shift"],
+            p_Ho,
+        )
+        n, do = magic_divmod(
+            b_,
+            q_ho,
+            params["p_magic_m_Do_mult"],
+            params["p_magic_m_Do_shift"],
+            p_Do,
+        )
+        di0 = b_.add(b_.mul(do, p_sD), neg_pD)
+        hi0 = b_.add(b_.mul(ho, p_sH), neg_pH)
+        wi0 = b_.add(b_.mul(wo, p_sW), neg_pW)
+        base = b_.add(
+            b_.add(
+                b_.add(b_.mul(n, params["p_A_stride_n"]), b_.mul(di0, s_di)),
+                b_.mul(hi0, s_hi),
+            ),
+            b_.mul(wi0, s_wi),
+        )
+        if grouped:
+            base = b_.add(base, a_group_base)
+        return di0, hi0, wi0, base
+
+    def a_offset_split_3d(b_: IRBuilder, m_val: Value, k_val: Value):
+        # Row part: m -> (n, do, ho, wo), the (di, hi, wi) origin and the base.
+        di0, hi0, wi0, base = a_row_split_3d(b_, m_val)
+        # k part.
+        z, y, x, c = k_decode_3d(b_, k_val)
+        di = b_.add(di0, b_.mul(z, p_dD))
+        hi = b_.add(hi0, b_.mul(y, p_dH))
+        wi = b_.add(wi0, b_.mul(x, p_dW))
+        # 0 <= di < Di as one unsigned compare (Di is non-negative), and the
+        # same for hi and wi.
+        ok = b_.land(
+            b_.land(b_.cmp_ult(di, p_Di), b_.cmp_ult(hi, p_Hi)),
+            b_.cmp_ult(wi, p_Wi),
+        )
+        ok = b_.land(ok, b_.cmp_lt(z, p_Z))
+        off = b_.add(
+            b_.add(
+                b_.add(b_.add(base, b_.mul(z, a_zstep)), b_.mul(y, a_ystep)),
+                b_.mul(x, a_xstep),
+            ),
+            c,
+        )
+        return off, ok
+
+    def b_offset_split_3d(b_: IRBuilder, k_out: Value, kg: Value):
+        base = b_.mul(k_out, params["p_B_stride_k"])
+        z, y, x, c = k_decode_3d(b_, kg)
+        off = b_.add(
+            b_.add(
+                b_.add(
+                    b_.add(base, mul_u24(b_, z, p_B_stride_z)),
+                    mul_u24(b_, y, params["p_B_stride_y"]),
+                ),
+                mul_u24(b_, x, params["p_B_stride_x"]),
+            ),
+            c,
+        )
+        return off, b_.cmp_lt(z, p_Z)
 
     def k_decode(b_: IRBuilder, k_val: Value) -> Tuple[Value, Value, Value]:
         """k -> (y, x, c) through the runtime magic pairs for cpg and X.
@@ -1938,8 +2404,9 @@ def _build_implicit_gemm_conv_impl(
         )
         return y, x, c
 
-    def a_offset_split(b_: IRBuilder, m_val: Value, k_val: Value):
-        # Row part: m -> (n, ho, wo), the (hi, wi) origin and the base offset.
+    def a_row_split(b_: IRBuilder, m_val: Value) -> Tuple[Value, Value, Value]:
+        """Row part of A's split offset: m -> (n, ho, wo), the (hi, wi)
+        origin and the base offset, all loop-invariant per loader row."""
         q_wo, wo = magic_divmod(
             b_,
             m_val,
@@ -1962,16 +2429,20 @@ def _build_implicit_gemm_conv_impl(
         )
         if grouped:
             base = b_.add(base, a_group_base)
+        return hi0, wi0, base
+
+    def a_offset_split(b_: IRBuilder, m_val: Value, k_val: Value):
+        # Row part: m -> (n, ho, wo), the (hi, wi) origin and the base offset.
+        hi0, wi0, base = a_row_split(b_, m_val)
         # k part.
         y, x, c = k_decode(b_, k_val)
         # Plain multiplies on purpose: masking these two kept extra values
         # live and pushed large tiles past an occupancy step.
         hi = b_.add(hi0, b_.mul(y, p_dH))
         wi = b_.add(wi0, b_.mul(x, p_dW))
-        ok = b_.land(
-            b_.land(b_.cmp_ge(hi, c0), b_.cmp_lt(hi, p_Hi)),
-            b_.land(b_.cmp_ge(wi, c0), b_.cmp_lt(wi, p_Wi)),
-        )
+        # 0 <= hi < Hi as one unsigned compare (Hi is non-negative), and the
+        # same for wi.
+        ok = b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi))
         ok = b_.land(ok, b_.cmp_lt(y, p_Y))
         off = b_.add(b_.add(b_.add(base, b_.mul(y, a_ystep)), b_.mul(x, a_xstep)), c)
         return off, ok
@@ -1987,6 +2458,83 @@ def _build_implicit_gemm_conv_impl(
             c,
         )
         return off, b_.cmp_lt(y, p_Y)
+
+    # uniform_k_decode: a K tile lies inside one filter tap (cpg % tile_k ==
+    # 0, a launch rule), so the tile's (y, x, c0) is decoded once from the
+    # uniform k_off and every chunk adds the uniform tap offset to its
+    # loop-invariant row/filter base plus column.
+    # 3-D: the tap is (z, y, x, c0).
+    ukd = spec.uniform_k_decode and split_ab
+
+    def tap_decode(b_: IRBuilder, k_val: Value) -> Tuple[Value, ...]:
+        return k_decode_3d(b_, k_val) if p.is_3d else k_decode(b_, k_val)
+
+    # A K loop that carries the decoded taps of its tiles sets this around
+    # its loads; otherwise the descriptors decode k_off.
+    tap_capture: List[Optional[Tuple[Value, ...]]] = [None]
+
+    def tile_tap(b_: IRBuilder) -> Tuple[Value, ...]:
+        if tap_capture[0] is not None:
+            return tap_capture[0]
+        return tap_decode(b_, k_off_capture[0])
+
+    def a_offset_ukd_3d(b_: IRBuilder, m_val: Value, col: Value):
+        di0, hi0, wi0, base = a_row_split_3d(b_, m_val)
+        z, y, x, c = tile_tap(b_)
+        di = b_.add(di0, b_.mul(z, p_dD))
+        hi = b_.add(hi0, b_.mul(y, p_dH))
+        wi = b_.add(wi0, b_.mul(x, p_dW))
+        ok = b_.land(
+            b_.land(
+                b_.land(b_.cmp_ult(di, p_Di), b_.cmp_ult(hi, p_Hi)),
+                b_.cmp_ult(wi, p_Wi),
+            ),
+            b_.cmp_lt(z, p_Z),
+        )
+        tap = b_.add(
+            b_.add(b_.add(b_.mul(z, a_zstep), b_.mul(y, a_ystep)), b_.mul(x, a_xstep)),
+            c,
+        )
+        return b_.add(b_.add(base, col), tap), ok
+
+    def a_offset_ukd(b_: IRBuilder, m_val: Value, col: Value):
+        if p.is_3d:
+            return a_offset_ukd_3d(b_, m_val, col)
+        hi0, wi0, base = a_row_split(b_, m_val)
+        y, x, c = tile_tap(b_)
+        hi = b_.add(hi0, b_.mul(y, p_dH))
+        wi = b_.add(wi0, b_.mul(x, p_dW))
+        # 0 <= hi < Hi as one unsigned compare (Hi is non-negative); y < Y
+        # bounds a tile past the reduction.
+        ok = b_.land(
+            b_.land(b_.cmp_ult(hi, p_Hi), b_.cmp_ult(wi, p_Wi)),
+            b_.cmp_lt(y, p_Y),
+        )
+        tap = b_.add(b_.add(b_.mul(y, a_ystep), b_.mul(x, a_xstep)), c)
+        return b_.add(b_.add(base, col), tap), ok
+
+    def b_offset_ukd(b_: IRBuilder, k_out: Value, col: Value):
+        base = b_.mul(k_out, params["p_B_stride_k"])
+        if p.is_3d:
+            z, y, x, c = tile_tap(b_)
+            tap = b_.add(
+                b_.add(
+                    b_.add(b_.mul(z, p_B_stride_z), b_.mul(y, params["p_B_stride_y"])),
+                    b_.mul(x, params["p_B_stride_x"]),
+                ),
+                c,
+            )
+            return b_.add(b_.add(base, col), tap), b_.cmp_lt(z, p_Z)
+        y, x, c = tile_tap(b_)
+        # Uniform (scalar) products: full-width multiplies, no 24-bit masks.
+        tap = b_.add(
+            b_.add(
+                b_.mul(y, params["p_B_stride_y"]),
+                b_.mul(x, params["p_B_stride_x"]),
+            ),
+            c,
+        )
+        return b_.add(b_.add(base, col), tap), b_.cmp_lt(y, p_Y)
 
     schedule = SchedulePolicy.for_pipeline(
         "async_dma" if spec.async_dma else spec.pipeline
@@ -2049,6 +2597,25 @@ def _build_implicit_gemm_conv_impl(
         # returns the global element offset + validity predicate, so
         # the conv-coord-transform DAG drives the address arithmetic
         # while the loader owns the thread distribution.
+        if presplit:
+            # Every global read first, then the split stores.
+            for loader, dst, desc, rsrc_ in (
+                (a_sync_loader, A_dst, a_descriptor, a_rsrc),
+                (b_sync_loader, B_dst, b_descriptor, b_rsrc),
+            ):
+                staged = loader.load_global(b, tid=tid, descriptor=desc, rsrc=rsrc_)
+                for row, col, v in staged:
+                    _tf32_presplit_store(
+                        b,
+                        dst,
+                        row,
+                        col,
+                        v,
+                        loader.load_vec,
+                        presplit_col,
+                        pre_split=gps_b if loader is b_sync_loader else gps_a,
+                    )
+            return
         if a_load_override is not None:
             a_load_override(b, spec, k_off, A_dst, grid, input_cache_context)
         else:
@@ -2126,7 +2693,11 @@ def _build_implicit_gemm_conv_impl(
         return new_accs
 
     def emit_mfma_phase(
-        A_src: Value, B_src: Value, iter_vars: Sequence[Value]
+        A_src: Value,
+        B_src: Value,
+        iter_vars: Sequence[Value],
+        a_row_map=None,
+        between_steps: Optional[Callable[[int, int], None]] = None,
     ) -> List[Value]:
         """One K-tile worth of MFMAs across all per-warp atom positions.
 
@@ -2153,17 +2724,29 @@ def _build_implicit_gemm_conv_impl(
 
         new_accs: List[Value] = list(iter_vars)
 
-        for kk in range(k_atoms):
+        # k_pack > 1: one packed step reads k_pack atoms' K columns per lane
+        # (lane group k_blk holds columns k_blk * k_pack ..) and issues the
+        # k_pack atoms, atom j on element j of A and B alike.
+        for kk in range(k_atoms // k_pack):
             col_base = b.add(
-                b.mul(k_blk, b.const_i32(a_per_lane)),
-                b.const_i32(kk * spec.warp_tile_k),
+                b.mul(k_blk, b.const_i32(a_per_lane * k_pack)),
+                b.const_i32(kk * spec.warp_tile_k * k_pack),
             )
             a_rows = []
             for mi in range(mfmas_m):
                 a_row = b.add(
                     warp_m_off, b.add(b.const_i32(mi * spec.warp_tile_m), m_in_atom)
                 )
-                if a_operand_override is not None:
+                if a_row_map is not None:
+                    # The W-halo loop: the tap's row of the staged A run.
+                    a_row = a_row_map(mi, a_row)
+                if presplit:
+                    a_rows.append(
+                        _tf32_presplit_frag(
+                            b, A_src, a_row, col_base, a_per_lane, presplit_col
+                        )
+                    )
+                elif a_operand_override is not None:
                     a_rows.append(
                         a_operand_override(
                             b,
@@ -2183,7 +2766,7 @@ def _build_implicit_gemm_conv_impl(
                             A_src,
                             a_row,
                             col_base,
-                            a_per_lane,
+                            a_per_lane * k_pack,
                             smem_dtype=_smem_dtype,
                             data=spec.data,
                         )
@@ -2194,24 +2777,42 @@ def _build_implicit_gemm_conv_impl(
                 b_row = b.add(
                     warp_n_off, b.add(b.const_i32(ni * spec.warp_tile_n), n_in_atom)
                 )
+                if presplit:
+                    b_cols.append(
+                        _tf32_presplit_frag(
+                            b, B_src, b_row, col_base, b_per_lane, presplit_col
+                        )
+                    )
+                    continue
                 b_cols.append(
                     _load_mma_operand(
                         b,
                         B_src,
                         b_row,
                         col_base,
-                        b_per_lane,
+                        b_per_lane * k_pack,
                         smem_dtype=_smem_dtype,
                         data=spec.data,
                     )
                 )
 
-            flat = 0
-            for mi in range(mfmas_m):
-                for ni in range(mfmas_n):
-                    acc = _emit_mfma(b, atom, a_rows[mi], b_cols[ni], new_accs[flat])
-                    new_accs[flat] = acc
-                    flat += 1
+            for j in range(k_pack):
+                flat = 0
+                for mi in range(mfmas_m):
+                    for ni in range(mfmas_n):
+                        a_op, b_op = a_rows[mi], b_cols[ni]
+                        if presplit:
+                            new_accs[flat] = _emit_tf32_presplit_mma(
+                                b, op, a_op, b_op, new_accs[flat]
+                            )
+                            flat += 1
+                            continue
+                        if k_pack > 1:
+                            a_op = b.vec_extract(a_op, j)
+                            b_op = b.vec_extract(b_op, j)
+                        acc = _emit_mfma(b, atom, a_op, b_op, new_accs[flat])
+                        new_accs[flat] = acc
+                        flat += 1
 
             # sched_group_barrier hints for `compv3`/`compv4`. The group
             # masks follow the runbook §7.3 convention:
@@ -2231,8 +2832,10 @@ def _build_implicit_gemm_conv_impl(
             schedule.emit_after_mfma_step(
                 b,
                 ds_read_count=(mfmas_m + mfmas_n) * _ds_reads_per_frag,
-                mfma_count=mfmas_m * mfmas_n * _mfmas_per_mma,
+                mfma_count=mfmas_m * mfmas_n * _mfmas_per_mma * k_pack,
             )
+            if between_steps is not None:
+                between_steps(kk, k_atoms // k_pack)
 
         return new_accs
 
@@ -2339,6 +2942,8 @@ def _build_implicit_gemm_conv_impl(
             # the A/B LDS that the cshuffle store then reuses, so a single
             # barrier before the store leaves the re-read racing them.
             epi = dc_replace(epi, war_barriers=(2 if spec.pipeline == "wavelet" else 1))
+            if spec.nontemporal_store:
+                epi = dc_replace(epi, store_cachepolicy=CACHE_STREAM)
             epi.store(
                 b,
                 accs=final_accs_in,
@@ -2490,7 +3095,336 @@ def _build_implicit_gemm_conv_impl(
         )
         return b.kernel
 
-    if spec.unroll_k:
+    def _emit_whalo_loop(accs_in):
+        """The W-axis halo K loop; returns ``(accs, k_lo)`` for the plain loop.
+
+        Runs when the problem allows it (stride 1 in every axis and W
+        dilation 1, an output the size of the input, packed N[D]HWC input,
+        ``cpg % tile_k == 0`` so a K tile is one tap, ``1 < X <= XMAX``, one
+        N tile per group: ``kpg <= tile_n``, which 2-D TF32 does not ask)
+        and
+        then covers the whole reduction: the plain loop that follows starts
+        at ``K_gemm`` and runs no iteration. Otherwise it runs no iteration
+        and the plain loop starts at 0.
+
+        Per (z, y) tap row and channel chunk, LDS row r of A holds input
+        pixel q0 + r, q0 = m0 + S(z, y) - pW with S(z, y) = (z*dD - pD)*Hi*Wi
+        + (y*dH - pH)*Wi (linear NDHWC pixels; the output pixel index m of a
+        same-size output is the input's). Tap x then reads row i + x for
+        output row i. A row whose input pixel (do + z*dD - pD, ho + y*dH -
+        pH, wo + x - pW) leaves the image reads the zero row instead: the
+        bounds are per fragment row, the staged run itself is only bounded
+        by the tensor. 2-D is the same with z = 0: the outer loop runs over
+        the Y tap rows alone.
+        """
+        c1 = b.const_i32(1)
+        is_3d = p.is_3d
+        ok = b.cmp_eq(p_sW, c1)
+        if is_3d:
+            conds = (
+                b.cmp_eq(p_dW, c1),
+                b.cmp_eq(p_sH, c1),
+                b.cmp_eq(p_sD, c1),
+                b.cmp_lt(c1, p_X),
+                b.cmp_lt(p_X, b.const_i32(_FWD_WHALO_XMAX + 1)),
+                b.cmp_lt(p_kpg, b.const_i32(block_n + 1)),
+                b.cmp_eq(p_Wo, p_Wi),
+                b.cmp_eq(p_Ho, p_Hi),
+                b.cmp_eq(p_Do, p_Di),
+                b.cmp_eq(b.mod(p_cpg, c_block_k), c0),
+                b.cmp_eq(p_A_stride_hi, b.mul(p_Wi, p_A_stride_wi)),
+                b.cmp_eq(p_A_stride_di, b.mul(p_Hi, p_A_stride_hi)),
+                b.cmp_eq(p_A_stride_n, b.mul(p_Di, p_A_stride_di)),
+            )
+        else:
+            conds = [
+                b.cmp_eq(p_dW, c1),
+                b.cmp_eq(p_sH, c1),
+                b.cmp_lt(c1, p_X),
+                b.cmp_lt(p_X, b.const_i32(_FWD_WHALO_XMAX + 1)),
+            ]
+            if not _fwd_whalo_any_n(spec):
+                conds.append(b.cmp_lt(p_kpg, b.const_i32(block_n + 1)))
+            conds += [
+                b.cmp_eq(p_Wo, p_Wi),
+                b.cmp_eq(p_Ho, p_Hi),
+                b.cmp_eq(b.mod(p_cpg, c_block_k), c0),
+                b.cmp_eq(p_A_stride_hi, b.mul(p_Wi, p_A_stride_wi)),
+                b.cmp_eq(p_A_stride_n, b.mul(p_Hi, p_A_stride_hi)),
+            ]
+        for cond in conds:
+            ok = b.land(ok, cond)
+        n_zy = b.select(ok, b.mul(p_Z, p_Y) if is_3d else p_Y, c0)
+        plain_lo = b.select(ok, c_K_gemm, c0)
+        zero_row = b.const_i32(whalo_rows)
+        # The rows a tile really needs; the loader's last pass may run past.
+        real_rows = b.add(b.const_i32(block_m - 1), p_X)
+        hw_i = b.mul(p_Hi, p_Wi) if is_3d else None
+        x_cpg = b.mul(p_X, p_cpg)
+        # Zero row: every thread writes the same zeros (benign); the first
+        # barrier of the loop orders it before any read, and the loader never
+        # writes it.
+        row_len = _smem_shape(1)[1]
+        zvec = 8 if row_len % 8 == 0 else 4
+        zcol = b.mul(b.mod(tid, b.const_i32(row_len // zvec)), b.const_i32(zvec))
+        b.smem_store_vN(A_smem, [zero_row, zcol], b.zero_vec(smem_dtype_a, zvec), zvec)
+        # (do, ho, wo) of every fragment row, once.
+        decoded = decode_mfma_lanes(b, atom, lane)
+        warp_m_off = grid.warp_m_off(b)
+        frag_pix = []
+        for mi in range(mfmas_m):
+            a_row = b.add(
+                warp_m_off, b.add(b.const_i32(mi * spec.warp_tile_m), decoded.m_in_atom)
+            )
+            m_val = b.add(block_m_off_v, a_row)
+            q_wo, wo = magic_divmod(
+                b,
+                m_val,
+                params["p_magic_m_Wo_mult"],
+                params["p_magic_m_Wo_shift"],
+                p_Wo,
+            )
+            q_ho, ho = magic_divmod(
+                b,
+                q_wo,
+                params["p_magic_m_Ho_mult"],
+                params["p_magic_m_Ho_shift"],
+                p_Ho,
+            )
+            if is_3d:
+                _, do = magic_divmod(
+                    b,
+                    q_ho,
+                    params["p_magic_m_Do_mult"],
+                    params["p_magic_m_Do_shift"],
+                    p_Do,
+                )
+            else:
+                do = None
+            frag_pix.append((do, ho, wo))
+        halo_loader = CoalescedTileLoader(
+            tile_rows=whalo_rows,
+            tile_cols=block_k,
+            block_size=threads,
+            load_vec=load_vec_a,
+            elem_dtype=ir_dtype_a,
+        )
+        cap: dict = {}
+
+        def halo_a(b_: IRBuilder, row: Value, col: Value):
+            q = b_.add(cap["q0"], row)
+            valid = b_.land(b_.cmp_ult(q, p_M), b_.cmp_lt(row, real_rows))
+            off = b_.add(b_.add(b_.mul(q, p_A_stride_wi), cap["c_off"]), col)
+            return off, valid
+
+        def store_tile(loader, dst: Value, staged) -> None:
+            if presplit:
+                for row, col, v in staged:
+                    _tf32_presplit_store(
+                        b,
+                        dst,
+                        row,
+                        col,
+                        v,
+                        loader.load_vec,
+                        presplit_col,
+                        pre_split=gps_b if loader is b_sync_loader else gps_a,
+                    )
+            else:
+                loader.store_lds(b, smem_dst=dst, staged=staged)
+
+        def named(tag: str, vals) -> list:
+            return [(f"{name}{tag}", v) for (name, _), v in zip(accs_in, vals)]
+
+        zy_for = b.scf_for_iter(c0, n_zy, c1, accs_in, iv_name="zy")
+        with zy_for as (zy, zy_vars):
+            if is_3d:
+                z = b.div(zy, p_Y)
+                y = b.sub(zy, b.mul(z, p_Y))
+                dz = b.sub(b.mul(z, p_dD), p_pD)
+                dy = b.sub(b.mul(y, p_dH), p_pH)
+                shift_zy = b.add(b.mul(dz, hw_i), b.mul(dy, p_Wi))
+            else:
+                # 2-D: the tap row is the loop index (no depth axis).
+                dy = b.sub(b.mul(zy, p_dH), p_pH)
+                shift_zy = b.mul(dy, p_Wi)
+            cap["q0"] = b.sub(b.add(block_m_off_v, shift_zy), p_pW)
+            if is_3d:
+                dh_ok = [
+                    b.land(
+                        b.cmp_ult(b.add(do, dz), p_Di), b.cmp_ult(b.add(ho, dy), p_Hi)
+                    )
+                    for do, ho, _ in frag_pix
+                ]
+            else:
+                dh_ok = [b.cmp_ult(b.add(ho, dy), p_Hi) for _, ho, _ in frag_pix]
+            k_zy = b.mul(zy, x_cpg)
+            cc_for = b.scf_for_iter(
+                c0, p_cpg, c_block_k, named("_c", zy_vars), iv_name="cc"
+            )
+            with cc_for as (cc, cc_vars):
+                cap["c_off"] = b.add(a_group_base, cc) if grouped else cc
+                a_st = halo_loader.load_global(
+                    b, tid=tid, descriptor=halo_a, rsrc=a_rsrc
+                )
+                store_tile(halo_loader, A_smem, a_st)
+                x_for = b.scf_for_iter(c0, p_X, c1, named("_x", cc_vars), iv_name="xt")
+                with x_for as (xt, x_vars):
+                    k_off_capture[0] = b.add(b.add(k_zy, b.mul(xt, p_cpg)), cc)
+                    b_st = b_sync_loader.load_global(
+                        b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc
+                    )
+                    store_tile(b_sync_loader, B_smem, b_st)
+                    b.sync()
+                    dw = b.sub(xt, p_pW)
+
+                    def row_map(mi: int, a_row: Value) -> Value:
+                        w_ok = b.cmp_ult(b.add(frag_pix[mi][2], dw), p_Wi)
+                        return b.select(
+                            b.land(dh_ok[mi], w_ok), b.add(a_row, xt), zero_row
+                        )
+
+                    new_accs = emit_mfma_phase(
+                        A_smem, B_smem, list(x_vars), a_row_map=row_map
+                    )
+                    b.sync()
+                    b.scf_yield(*new_accs)
+                b.scf_yield(*x_for.results)
+            b.scf_yield(*cc_for.results)
+        return named("", zy_for.results), plain_lo
+
+    plain_lo = c0
+    if whalo:
+        accs, plain_lo = _emit_whalo_loop(accs)
+
+    if spec.prefetch_global_regs and spec.unroll_k:
+        # Overlapped register-prefetch K loop on two LDS buffers. The phase
+        # of tile t first issues tile t+2's global reads into VGPRs, then runs
+        # tile t's MFMAs out of one buffer while it stores (splits, for
+        # pre-split TF32 tiles) the tile t+1 it carries in VGPRs into the
+        # other buffer, the stores spread between the MFMA steps so the
+        # split shares the issue with the MFMAs instead of running between
+        # two barriers. One LDS-only barrier per phase publishes the stored
+        # buffer and orders this tile's fragment reads ahead of the stores
+        # that reuse its buffer two tiles later. The body is unrolled twice to
+        # bind each phase to a build-time buffer; the trailing phase of an
+        # odd tile count and the reads past the last tile address
+        # k >= K_gemm, which read zero (buffer loads), so they add nothing.
+        c_2block_k = b.const_i32(2 * block_k)
+
+        def _load_regs(k_off):
+            k_off_capture[0] = k_off
+            a_st = a_sync_loader.load_global(
+                b, tid=tid, descriptor=a_descriptor, rsrc=a_rsrc
+            )
+            b_st = b_sync_loader.load_global(
+                b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc
+            )
+            return a_st, b_st
+
+        def _chunks(a_staged, b_staged, A_dst, B_dst):
+            return [(a_sync_loader, A_dst, r, c, v) for r, c, v in a_staged] + [
+                (b_sync_loader, B_dst, r, c, v) for r, c, v in b_staged
+            ]
+
+        def _store_chunk(loader, dst, row, col, v):
+            if presplit:
+                _tf32_presplit_store(
+                    b,
+                    dst,
+                    row,
+                    col,
+                    v,
+                    loader.load_vec,
+                    presplit_col,
+                    pre_split=gps_b if loader is b_sync_loader else gps_a,
+                )
+            else:
+                loader.store_lds(b, smem_dst=dst, staged=[(row, col, v)])
+
+        def _overlapped_phase(bufs, accs_in, staged):
+            A_src, B_src, A_dst, B_dst = bufs
+            work = _chunks(staged[0], staged[1], A_dst, B_dst)
+            done = [0]
+
+            def _store_until(end):
+                while done[0] < end:
+                    _store_chunk(*work[done[0]])
+                    done[0] += 1
+
+            def _between(kk, steps):
+                _store_until((len(work) * (kk + 1)) // steps)
+
+            out = emit_mfma_phase(A_src, B_src, accs_in, between_steps=_between)
+            _store_until(len(work))
+            return out
+
+        def _with_values(template, values):
+            return [(r, c, v) for (r, c, _), v in zip(template, values)]
+
+        # Prologue: tile 0 into buffer 0, tile 1 in flight in VGPRs.
+        _a0, _b0 = _load_regs(c0)
+        for item in _chunks(_a0, _b0, A_smem, B_smem):
+            _store_chunk(*item)
+        _a1, _b1 = _load_regs(c_block_k)
+        b.sync_lds_only()
+        _n_acc = len(accs)
+        _n_a = len(_a1)
+        _iter = (
+            list(accs)
+            + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a1)]
+            + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b1)]
+        )
+        _n_regs = len(_iter)
+        if ukd:
+            # uniform_k_decode: the (y, x, c0) of the two tiles an iteration
+            # reads ride along as uniform iteration arguments, decoded one
+            # iteration ahead, so no division sits in front of the reads.
+            _taps0 = [
+                *tap_decode(b, c_2block_k),
+                *tap_decode(b, b.const_i32(3 * block_k)),
+            ]
+            _iter += [(f"ukd{i}", v) for i, v in enumerate(_taps0)]
+        for_op = b.scf_for_iter(c0, c_K_gemm, c_2block_k, _iter, iv_name="k_unroll")
+        with for_op as (k_unroll, iter_vars):
+            carried = (
+                _with_values(_a1, iter_vars[_n_acc : _n_acc + _n_a]),
+                _with_values(_b1, iter_vars[_n_acc + _n_a : _n_regs]),
+            )
+            _taps = list(iter_vars[_n_regs:])
+            k_odd = b.add(k_unroll, c_block_k)
+            # Phase A: tile k out of buffer 0, tile k+1 into buffer 1.
+            _nt = len(_taps) // 2
+            if ukd:
+                tap_capture[0] = tuple(_taps[:_nt])
+            loaded = _load_regs(b.add(k_unroll, c_2block_k))
+            k_off_capture[0] = k_unroll
+            accs_a = _overlapped_phase(
+                (A_smem, B_smem, A_smem2, B_smem2), list(iter_vars[:_n_acc]), carried
+            )
+            b.sync_lds_only()
+            # Phase B: the buffers swap roles.
+            if ukd:
+                tap_capture[0] = tuple(_taps[_nt:])
+            carried = _load_regs(b.add(k_unroll, b.const_i32(3 * block_k)))
+            tap_capture[0] = None
+            _next = []
+            if ukd:
+                for step in (4, 5):
+                    _next += tap_decode(b, b.add(k_unroll, b.const_i32(step * block_k)))
+            k_off_capture[0] = k_odd
+            accs_b = _overlapped_phase(
+                (A_smem2, B_smem2, A_smem, B_smem), accs_a, loaded
+            )
+            b.sync_lds_only()
+            b.scf_yield(
+                *accs_b,
+                *[v for _, _, v in carried[0]],
+                *[v for _, _, v in carried[1]],
+                *_next,
+            )
+        final_accs = list(for_op.results)[:_n_acc]
+    elif spec.unroll_k:
         # Double-buffered K-loop software pipeline.
         #
         # Stage tile it+1 into the alternate LDS buffer while the MFMA for
@@ -2542,12 +3476,75 @@ def _build_implicit_gemm_conv_impl(
             b.scf_yield(*accs_b)
 
         final_accs = for_op.results
+    elif spec.prefetch_global_regs:
+        # Register-prefetch K loop (as wgrad's). The prologue issues tile
+        # k_lo's global reads into VGPRs. Each iteration writes the tile it
+        # carries to LDS (split once for pre-split TF32 tiles), publishes it,
+        # and only then issues tile k+1's reads, which stay in flight under
+        # tile k's MFMAs and arrive as the next iteration's carried values.
+        # Both barriers are LDS-only: a full barrier would wait for those reads
+        # too. The reads of the last iteration are never stored (past the
+        # tensor they read zero: buffer loads).
+        if a_load_override is not None:
+            raise ValueError(
+                "prefetch_global_regs does not support a_load_override: the "
+                "override stages A itself"
+            )
+        k_lo_v, k_hi_v = (split_k_lo, split_k_hi) if split else (plain_lo, c_K_gemm)
+
+        def _load_regs(k_off):
+            k_off_capture[0] = k_off
+            a_st = a_sync_loader.load_global(
+                b, tid=tid, descriptor=a_descriptor, rsrc=a_rsrc
+            )
+            b_st = b_sync_loader.load_global(
+                b, tid=tid, descriptor=b_descriptor, rsrc=b_rsrc
+            )
+            return a_st, b_st
+
+        def _store(loader, dst, staged):
+            if presplit:
+                for row, col, v in staged:
+                    _tf32_presplit_store(
+                        b,
+                        dst,
+                        row,
+                        col,
+                        v,
+                        loader.load_vec,
+                        presplit_col,
+                        pre_split=gps_b if loader is b_sync_loader else gps_a,
+                    )
+            else:
+                loader.store_lds(b, smem_dst=dst, staged=staged)
+
+        _a0, _b0 = _load_regs(k_lo_v)
+        _n_acc = len(accs)
+        _n_a = len(_a0)
+        _iter = (
+            list(accs)
+            + [(f"pgra{i}", v) for i, (_, _, v) in enumerate(_a0)]
+            + [(f"pgrb{i}", v) for i, (_, _, v) in enumerate(_b0)]
+        )
+        for_op = b.scf_for_iter(k_lo_v, k_hi_v, c_block_k, _iter, iv_name="k0")
+        with for_op as (k0, iter_vars):
+            _av = iter_vars[_n_acc : _n_acc + _n_a]
+            _bv = iter_vars[_n_acc + _n_a :]
+            _store(a_sync_loader, A_smem, [(r, c, v) for (r, c, _), v in zip(_a0, _av)])
+            _store(b_sync_loader, B_smem, [(r, c, v) for (r, c, _), v in zip(_b0, _bv)])
+            b.sync_lds_only()
+            _an, _bn = _load_regs(b.add(k0, c_block_k))
+            k_off_capture[0] = k0
+            new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:_n_acc]))
+            b.sync_lds_only()
+            b.scf_yield(*new_accs, *[v for _, _, v in _an], *[v for _, _, v in _bn])
+        final_accs = list(for_op.results)[:_n_acc]
     elif not spec.async_dma:
         # mem / compv3 / compv4 / basic: all use scf_for_iter — only bound changes to runtime.
         for_op = (
             b.scf_for_iter(split_k_lo, split_k_hi, c_block_k, accs, iv_name="k0")
             if split
-            else b.scf_for_iter(c0, c_K_gemm, c_block_k, accs, iv_name="k0")
+            else b.scf_for_iter(plain_lo, c_K_gemm, c_block_k, accs, iv_name="k0")
         )
         with for_op as (k0, iter_vars):
             emit_load_phase(k0, A_smem, B_smem)

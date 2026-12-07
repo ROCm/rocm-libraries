@@ -21,6 +21,8 @@
 #   8  -- bf16, vec 4, runtime slab loop, gfx950
 #   9  -- vec 3 (rejected by both engines)
 #   10 -- dtype_d None / NULL (rejected by both engines, not defaulted)
+#   11 -- fp32, vec 4, runtime slab loop, gfx950
+#   12 -- fp32, vec 1 (scalar store), unrolled fold, degree 8, gfx950
 from kernels.common.conv_fwd_split_k_reduce import (
     FwdSplitKReduceSpec,
     build_conv_fwd_split_k_reduce,
@@ -39,6 +41,8 @@ _CONFIGS = {
     8: (dict(dtype_d="bf16", vec=4), "gfx950"),
     9: (dict(dtype_d="bf16", vec=3), "gfx1250"),
     10: (dict(dtype_d=None, vec=4), "gfx1250"),
+    11: (dict(dtype_d="fp32", vec=4), "gfx950"),
+    12: (dict(dtype_d="fp32", vec=1, degree=8), "gfx950"),
 }
 
 

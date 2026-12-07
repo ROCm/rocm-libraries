@@ -192,20 +192,33 @@ def dgrad_reference(dY: torch.Tensor, W: torch.Tensor, p) -> torch.Tensor:
     """Compute a float32 reference input gradient for a convolution problem.
 
     Uses ``torch.nn.grad.conv2d_input`` so the result is numerically identical
-    to what autograd would produce.  The output layout matches the dgrad kernel
-    convention: NHWC for 2-D.
+    to what autograd would produce (``conv3d_input`` for 3-D).  The output
+    layout matches the dgrad kernel convention: NHWC for 2-D, NDHWC for 3-D.
 
     Args:
-        dY: Output gradient, shape (N, Ho, Wo, K), any dtype.
-        W:  Weight tensor, shape (K, Y, X, C), any dtype.
+        dY: Output gradient, shape (N, Ho, Wo, K) or (N, Do, Ho, Wo, K), any dtype.
+        W:  Weight tensor, shape (K, Y, X, C) or (K, Z, Y, X, C), any dtype.
         p:  ConvProblem carrying stride/padding/dilation/groups.
 
     Returns:
-        Input gradient as a float32 torch.Tensor in NHWC layout.
+        Input gradient as a float32 torch.Tensor in NHWC / NDHWC layout.
     """
     slices = _batch_slices(p, dY.shape[0])
     if len(slices) > 1:
         return torch.cat([dgrad_reference(dY[n0 : n0 + n], W, p) for n0, n in slices])
+    if p.is_3d:
+        dY_t = dY.float().cuda().permute(0, 4, 1, 2, 3).contiguous()  # NDHWK -> NKDHW
+        W_t = W.float().cuda().permute(0, 4, 1, 2, 3).contiguous()  # KZYXC -> KCZYX
+        dX_ncdhw = torch.nn.grad.conv3d_input(
+            input_size=(dY.shape[0], p.C, p.Di, p.Hi, p.Wi),
+            weight=W_t,
+            grad_output=dY_t,
+            stride=(p.sD, p.sH, p.sW),
+            padding=(p.pD, p.pH, p.pW),
+            dilation=(p.dD, p.dH, p.dW),
+            groups=p.groups,
+        )
+        return dX_ncdhw.permute(0, 2, 3, 4, 1).contiguous()  # NCDHW -> NDHWC
     dY_t = dY.float().cuda().permute(0, 3, 1, 2).contiguous()  # NHWK -> NKHW
     W_t = W.float().cuda().permute(0, 3, 1, 2).contiguous()  # KYXC -> KCYX
     dX_nchw = torch.nn.grad.conv2d_input(

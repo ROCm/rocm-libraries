@@ -94,13 +94,15 @@
 #         both atoms of gfx950 (BF16x3) and gfx942 (native XF32): 2-D / 3-D,
 #         mem / compv4 / basic / unroll_k, default / cshuffle, split-K atomic,
 #         two-stage, stream-K (grouped dp_sk, persistent atomic), lds_k_pad,
-#         and the K-outer / async_dma refusals (see _tf32_spec)
+#         the K-outer tile (87, staged pre-split) and the async_dma
+#         refusal (see _tf32_spec)
 #   89-100 -- prefetch_global_regs=True on a base config (see _PGR_BASES): the
 #         register-prefetch K loop across mem/compv3/compv4, M-outer and
 #         K-outer, the cshuffle epilogue with split_k = 1 and the packed fp16 /
 #         bf16 atomic, two-stage into fp16 and bf16 dW, and the 16x16x32 atom
-#         on a 128x128 tile; 96-100 pair it with async_dma, unroll_k,
-#         prefetch_addr, WMMA and stream-K, which both engines must reject.
+#         on a 128x128 tile; 96 and 98-100 pair it with async_dma,
+#         prefetch_addr, WMMA and stream-K, which both engines must reject;
+#         97 with unroll_k, the overlapped two-buffer loop.
 #   101-105 -- more prefetch_global_regs=True (see _PGR_BASES): bf16 A/B operands on
 #         the K-outer cshuffle base (101), compv4 two-stage into bf16 dW (102)
 #         and scalar loads (103, vector_size_a = vector_size_b = 1), so the
@@ -114,6 +116,52 @@
 #   108 -- the same base at split_k = 1 with vector_size_c = 2: the cshuffle
 #         store epilogue must honour the explicit dW width (C = 64 alone
 #         would pick 8) in both engines.
+#   109-114 -- fp32 A/B on the K-outer tile (the fp32 MFMA atoms read their
+#         one-element fragments in place, no transpose read; see _KOUTER_FP32):
+#         two-stage split-K on the 16x16x4 atom (109) and on the 32x32x2 atom
+#         under compv4 (110), the register-prefetch loop (111), a pointwise
+#         144-wide tile under prefetch_addr (112: the 16-wide atom's pads of 0
+#         and 16), the cshuffle fp32 split-K atomic (113), and an explicit
+#         lds_k_pad, which both engines must reject (114); TF32 on the
+#         16x16x32 atom (115, staged pre-split; config 87 is the 32x32x16 one).
+#   116-119 -- TF32 pre-split K-outer tiles (_wgrad_tf32_presplit) on the loops
+#         the gfx950 cache builds: prefetch_addr (116), its compv3
+#         register_prefetch form (117), two-stage split-K under compv3 and
+#         prefetch_addr on the 16x16x32 atom (118), and 3-D split-K atomic (119).
+#   120-124 -- uniform_k_decode=True (the per-tile reduction decode of the dY /
+#         X loads, see _ukd_spec): 3-D fp32 K-outer split-K atomic under compv4
+#         and prefetch_addr (120), 2-D fp32 two-stage under the register-
+#         prefetch loop (121), 3-D TF32 pre-split under prefetch_addr (122), a
+#         stride-2 3-D fp16 M-outer unroll_k tile (123), and Wo < tile_k, which
+#         both engines must reject (124).
+#   125-127 -- xcd_tile_order=True (the XCD-contiguous tile walk): on config
+#         120 (split-K atomic, ukd), on config 121 (two-stage, register
+#         prefetch), and with chiplet_swizzle, which both engines must reject.
+#   128-131 -- the pre-split tiles on the overlapped register-prefetch loop
+#         (prefetch_global_regs + unroll_k; next tile split between the
+#         MFMAs, two LDS buffers): the plain loop over an odd tile count
+#         (128), split-K atomic (129, the zero-filled redirect past the slice
+#         end), two-stage under compv3 on the 16x16x32 atom (130) and 3-D
+#         split-K into the cshuffle epilogue (131).
+#   132-141 -- TF32 global pre-split operands (tf32_global_presplit_a / _b,
+#         A = dY, B = X; see _gps_spec): on config 116 (prefetch_addr) A and B
+#         (132), A only (133), B only (134); the overlapped register-prefetch
+#         loop A and B (135, config 128) and two-stage on the 16x16x32 atom B
+#         only (136, config 130); 3-D uniform decode A and B (137, config 122);
+#         3-D split-K with 2-wide loads (138, the one-word unpack) and 2-D with
+#         1-wide loads (139, the scalar unpack), A and B; and the M-outer TF32
+#         tile (140, config 73) and fp32 (141, config 109), which both engines
+#         must reject.
+#   142-145 -- zero_flag (the in-kernel dW clear, see _zf_spec): a 1x1 K=3
+#         fp32 16x64x32 split-K atomic compv3 + prefetch_addr tile (142),
+#         config 113 (cshuffle split-K atomic, 143), 142 under TF32 (144), and
+#         the two-stage config 109, which both engines must reject (145).
+#   146-152 -- x_halo_image (the zero-halo X image, see _hlo_spec): uniform
+#         decode on config 120 (146), config 121 (2-D, register-prefetch, 147),
+#         config 122 with a pre-split X (148), config 123 (strided, unroll_k,
+#         149), config 120 with the XCD tile walk (150), config 120 without
+#         uniform decode, which both engines must reject (151), and config 124
+#         (Wo == tile_k, 152).
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -129,7 +177,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-108, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-152, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -194,7 +242,7 @@ _PGR_BASES = {
         },
     ),
     96: (12, {}),  # + async_dma: rejected
-    97: (18, {}),  # + unroll_k: rejected
+    97: (18, {}),  # + unroll_k: the overlapped two-buffer loop
     98: (0, {"prefetch_addr": True}),  # + prefetch_addr: rejected
     99: (5, {}),  # WMMA gfx1151: rejected
     100: (21, {}),  # stream-K: rejected
@@ -234,6 +282,66 @@ _ATOMIC_VEC_C_BASES = {
 }
 
 
+# fp32 K-outer configs: index -> WgradConvSpec overrides on an fp32 two-stage
+# split-K base (3x3, N8 56x56 C=K=64, 64x64x16 tile, 2x2 warps, 16x16x4 atom).
+_KOUTER_FP32 = {
+    109: {},
+    110: dict(
+        tile_m=128,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=2,
+        pipeline="compv4",
+    ),
+    111: dict(pipeline="compv3", prefetch_global_regs=True),
+    112: dict(
+        problem=ConvProblem(N=8, Hi=56, Wi=56, C=64, K=144, Y=1, X=1),
+        tile_m=144,
+        warp_m=1,
+        prefetch_addr=True,
+    ),
+    113: dict(
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=2,
+        tile_k=32,
+        epilogue="cshuffle",
+        split_k=2,
+        two_stage=False,
+    ),
+    114: dict(lds_k_pad=4),
+    # TF32 (gfx950 BF16x3) on the K-outer tile: each 8-element fragment is
+    # eight single-element reads down k.
+    115: dict(
+        data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+        warp_tile_k=32,
+        tile_k=32,
+    ),
+}
+
+
+def _kouter_fp32_spec(idx: int):
+    kw = dict(
+        problem=ConvProblem(N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3),
+        data=ConvDataSpec(dtype_a="fp32", dtype_b="fp32", dtype_d="fp32"),
+        tile_m=64,
+        tile_n=64,
+        tile_k=16,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=4,
+        pipeline="mem",
+        epilogue="default",
+        split_k=4,
+        two_stage=True,
+        lds_k_outer=True,
+    )
+    kw.update(_KOUTER_FP32[idx])
+    return WgradConvSpec(**kw), "gfx950"
+
+
 def _spec(idx: int):
     """Return (spec, arch) for config index `idx`.
 
@@ -242,6 +350,9 @@ def _spec(idx: int):
     illustrative of the validator contract; no differential harness consumes
     them (see the module header).
     """
+    if idx in _KOUTER_FP32:
+        return _kouter_fp32_spec(idx)
+
     if idx in _ATOMIC_VEC_C_BASES:
         from dataclasses import replace
 
@@ -1086,7 +1197,75 @@ def _spec(idx: int):
         return replace(base, **bad[0]), bad[1]
     if 73 <= idx <= 88:
         return _tf32_spec(idx)
+    if 116 <= idx <= 119:
+        return _tf32_presplit_spec(idx)
+    if 120 <= idx <= 124:
+        return _ukd_spec(idx)
+    if 125 <= idx <= 127:
+        from dataclasses import replace
+
+        spec, arch = _ukd_spec({125: 120, 126: 121, 127: 120}[idx])
+        extra = {"chiplet_swizzle": True} if idx == 127 else {}
+        return replace(spec, xcd_tile_order=True, **extra), arch
+    if 128 <= idx <= 131:
+        return _tf32_overlap_spec(idx)
+    if 132 <= idx <= 141:
+        return _gps_spec(idx)
+    if 142 <= idx <= 145:
+        return _zf_spec(idx)
+    if 146 <= idx <= 152:
+        return _hlo_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
+
+
+def _hlo_spec(idx: int):
+    """Configs 146-152: x_halo_image on the uniform-decode loops. Keep in
+    lockstep with make_hlo_cfg() in conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    base = {146: 120, 147: 121, 148: 122, 149: 123, 150: 120, 151: 120, 152: 124}[idx]
+    spec, arch = _ukd_spec(base)
+    kw = {}
+    if idx == 148:
+        kw["tf32_global_presplit_b"] = True
+    if idx == 150:
+        kw["xcd_tile_order"] = True
+    if idx == 151:
+        kw["uniform_k_decode"] = False
+    return replace(spec, x_halo_image=True, **kw), arch
+
+
+def _zf_spec(idx: int):
+    """Configs 142-145: zero_flag (the in-kernel dW clear).
+
+    142: a 1x1 K=3 fp32 16x64x32 split-K atomic compv3 + prefetch_addr tile
+    (config 109's base); 143: config 113 (cshuffle split-K atomic); 144: 142
+    under TF32; 145: the two-stage config 109, which both engines must
+    reject. Keep in lockstep with make_zf_cfg() in
+    conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    spec, arch = _kouter_fp32_spec(113 if idx == 143 else 109)
+    if idx in (142, 144):
+        spec = replace(
+            spec,
+            problem=ConvProblem(N=16, Hi=25, Wi=25, C=256, K=3, Y=1, X=1),
+            tile_m=16,
+            tile_k=32,
+            warp_m=1,
+            warp_n=4,
+            pipeline="compv3",
+            split_k=2,
+            two_stage=False,
+            prefetch_addr=True,
+        )
+        if idx == 144:
+            spec = replace(
+                spec,
+                data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                warp_tile_k=32,
+            )
+    return replace(spec, zero_flag=True), arch
 
 
 # TF32 compute: fp32 dY / X / dW, each LDS fragment bitcast to vec<tf32xN> for
@@ -1107,7 +1286,7 @@ def _spec(idx: int):
 #   84: gfx942 32x32x4, stream-K persistent, atomic reduction
 #   85: gfx950 32x32x16, pipeline="basic", lds_k_pad=4 (16 B row stride)
 #   86: gfx942 16x16x8, compv4 unroll_k
-#   87: gfx950 lds_k_outer: rejected by both engines
+#   87: gfx950 lds_k_outer: the K-outer tile, staged pre-split
 #   88: gfx950 async_dma: rejected by both engines
 _TF32 = ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32")
 _TF32_P2 = ConvProblem(N=2, Hi=12, Wi=12, C=32, K=96, Y=3, X=3, pH=1, pW=1)
@@ -1157,6 +1336,129 @@ def _tf32_spec(idx: int):
             warp_tile_k=k,
             **kw,
         ),
+        arch,
+    )
+
+
+def _tf32_presplit_spec(idx: int):
+    """Configs 116-119: config 87 (TF32 K-outer, pre-split) on other loops."""
+    spec, arch = _tf32_spec(87)
+    kw = {
+        116: dict(prefetch_addr=True),
+        117: dict(prefetch_addr=True, register_prefetch=True, pipeline="compv3"),
+        118: dict(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            split_k=4,
+            two_stage=True,
+            pipeline="compv3",
+            prefetch_addr=True,
+        ),
+        119: dict(problem=_TF32_P3, split_k=2),
+    }[idx]
+    from dataclasses import replace
+
+    return replace(spec, **kw), arch
+
+
+_UKD_P3 = ConvProblem(
+    N=1, Di=4, Hi=5, Wi=20, C=16, K=32, Z=3, Y=3, X=3, pD=1, sD=1, dD=1, pH=1, pW=1
+)
+
+
+def _ukd_spec(idx: int):
+    """Configs 120-124: uniform_k_decode on the loops the gfx950 cache builds.
+    Keep in lockstep with make_ukd_cfg() in conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    if idx in (120, 124):
+        spec, arch = _kouter_fp32_spec(109)
+        spec = replace(
+            spec,
+            problem=_UKD_P3 if idx == 120 else replace(_UKD_P3, Wi=8),
+            split_k=2,
+            two_stage=False,
+            pipeline="compv4",
+            prefetch_addr=True,
+        )
+    elif idx == 121:
+        spec, arch = _kouter_fp32_spec(109)
+        spec = replace(spec, pipeline="compv3", prefetch_global_regs=True)
+    elif idx == 122:
+        spec, arch = _tf32_presplit_spec(116)
+        spec = replace(spec, problem=replace(_TF32_P3, Wi=40))
+    else:
+        spec, arch = _spec(8)
+        spec = replace(
+            spec,
+            problem=ConvProblem(
+                N=1,
+                Di=9,
+                Hi=9,
+                Wi=130,
+                C=16,
+                K=32,
+                Z=3,
+                Y=3,
+                X=3,
+                sD=2,
+                sH=2,
+                sW=2,
+                pD=1,
+                pH=1,
+                pW=1,
+                dD=1,
+            ),
+            unroll_k=True,
+        )
+    return replace(spec, uniform_k_decode=True), arch
+
+
+def _tf32_overlap_spec(idx: int):
+    """Configs 128-131: config 87 (TF32 K-outer, pre-split) on the overlapped
+    register-prefetch loop (prefetch_global_regs + unroll_k)."""
+    spec, arch = _tf32_spec(87)
+    ov = dict(prefetch_global_regs=True, unroll_k=True)
+    kw = {
+        128: dict(ov),
+        129: dict(ov, split_k=4),
+        130: dict(
+            ov,
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            split_k=4,
+            two_stage=True,
+            pipeline="compv3",
+        ),
+        131: dict(ov, problem=_TF32_P3, split_k=2, epilogue="cshuffle"),
+    }[idx]
+    from dataclasses import replace
+
+    return replace(spec, **kw), arch
+
+
+def _gps_spec(idx: int):
+    """Configs 132-141: TF32 global pre-split operands on the pre-split loops.
+    Keep in lockstep with make_cfg_gps() in conv_implicit_gemm_wgrad_emit.c."""
+    from dataclasses import replace
+
+    base, a, b, kw = {
+        132: (116, True, True, {}),
+        133: (116, True, False, {}),
+        134: (116, False, True, {}),
+        135: (128, True, True, {}),
+        136: (130, False, True, {}),
+        137: (122, True, True, {}),
+        138: (119, True, True, dict(vector_size_a=2, vector_size_b=2)),
+        139: (87, True, True, dict(vector_size_a=1, vector_size_b=1)),
+        140: (73, False, True, {}),
+        141: (109, True, False, {}),
+    }[idx]
+    spec, arch = _spec(base)
+    return (
+        replace(spec, tf32_global_presplit_a=a, tf32_global_presplit_b=b, **kw),
         arch,
     )
 

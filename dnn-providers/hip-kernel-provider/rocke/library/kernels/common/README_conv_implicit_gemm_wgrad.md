@@ -56,6 +56,33 @@ two-stage path.
 
 ## Changelog
 
+### Per-tile reduction decode (`uniform_k_decode`, MFMA)
+
+Every loaded row's reduction index `k_wg = k0 + r` was decoded on its own:
+three magic divisions into `(n, [do,] ho, wo)` and the dY / X offsets and X's
+bounds built from the digits, all in vector registers inside the K loop. On
+the 3-D fp32 K-outer tiles those quarter-rate vector multiplies outnumber the
+MFMAs, and the loop is VALU-bound.
+
+- `uniform_k_decode=True` decodes the K tile's base `k0` once (uniform, so on
+  the scalar unit) together with the next output row (`ho + 1`, carried into
+  `do` and `n`). With `Wo >= tile_k` every row of the tile lies on one of the
+  two rows, picked by `r >= Wo - wo0`; its offsets are that row's uniform
+  part plus a loop-invariant lane part, and X's bounds are one unsigned
+  compare per coordinate. Every synchronous K loop reads the descriptors, so
+  plain, `prefetch_addr`, register-prefetch and `unroll_k` all take it.
+- The binary serves problems with `Wo >= tile_k` only:
+  `identity_supports_problem` filters the cache, `validate()` checks a spec's
+  own problem. Rejected for pointwise problems, `group_merge > 1`, stream-K,
+  `async_dma` and wave32. Tagged `ukd`.
+- The AOT grid builds a `ukd` twin of every 3-D wgrad job (against a wide
+  probe), and the sweep ranks it against the plain kernel per problem.
+- `xcd_tile_order=True` (tag `xcd`, gfx950) remaps the flat launch id so each
+  XCD walks one contiguous range of `(z, m, n)` tiles (`helpers.grid.xcd_remap`,
+  `mode="contiguous"`): the split-K N tiles of one K slice share their dY and
+  X rows through one L2. The 3-D `ukd` twin carries it on gfx950.
+- See `builders/gfx950/conv_wgrad/wgrad_3d_uniform_k_decode_case_study.md`.
+
 ### Register-prefetch K loop (`prefetch_global_regs`, MFMA)
 
 The plain synchronous K loop waited for each tile's global reads before its
@@ -591,6 +618,45 @@ work per fragment and the fp32 M-outer store is bank-conflicted.
   planes, and read them back through the existing transpose read. This needs a
   split op shared by both engines.
 - Give the M-outer fp32 tile its own pad policy.
+
+### In-kernel dW clear (`zero_flag`)
+
+The atomic split-K kernel can clear dW itself instead of relying on a memset
+before the launch: K slice 0 of each output tile stores zeros over the tile,
+releases them and writes the launch token into the tile's two ready words
+(`zf_flags`); the other slices poll both words with relaxed loads before
+their atomics. Three kernargs follow `ks_count`: `zf_flags` (one i32 pair
+per tile, `wgrad_zero_flag_workspace_nbytes`, never cleared) and the token
+`zf_tok_lo` / `zf_tok_hi`, which must differ from the previous launch's on the
+same buffer (`zero_flag_tokens`). fp32 dW, gfx950 wave64 MFMA; not with
+two-stage, stream-K, group merging or the tile remaps. See
+`builders/gfx950/conv_wgrad/wgrad_zero_flag_case_study.md`.
+
+Launch contract (`ZeroFlagBuffer`; C++: `rocke_wgrad_zero_flag_workspace_bytes`,
+`rocke_wgrad_zero_flag_buffer_ok`):
+
+- the buffer holds at least two i32 words per (group, M tile, N tile);
+- every launch on a buffer takes a token that differs from the previous
+  launch's, from the buffer's own monotonic 64-bit counter -- a launch that
+  replays a token (hipGraph capture / replay with frozen kernargs, one packed
+  argument buffer launched twice in a row) lets the waiting slices skip the
+  wait and lose partial sums without a fault; `ZeroFlagBuffer.check_launch`
+  refuses a launch on a stream that is being captured;
+- one launch in flight per buffer (the buffer is bound to one stream);
+- slice 0 of a tile has the lowest linear workgroup id of its tile and waits on
+  nothing, the waiters spin: forward progress needs per-XCD in-order dispatch,
+  not co-residency, which is why the tile remaps are refused.
+
+### Zero-halo X image (`x_halo_image`)
+
+With `uniform_k_decode` the per-tile decode needs `Wo >= tile_k`
+(`wgrad_uniform_k_decode_problem_reason`; checked by the spec validators of both
+engines, `identity_supports_problem` and the launch plan). `x_halo_image` then
+drops the loader's bounds masks, so the X kernarg must be the halo image built
+for the launched problem with its pads (`HaloImage`): the launch plan builds it
+with the halo pre-pass, checks its byte count against the haloed extents and the
+i32 bytes kernarg, launches on the haloed problem, and refuses an
+`x_halo_image` binary given any other buffer.
 
 ## Next steps
 

@@ -124,6 +124,15 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         # directly: a spec without them is malformed, not unsplit.
         split_k=spec.split_k,
         split_k_cluster=spec.split_k_cluster,
+        # The register-prefetch K loop: a different loop body.
+        prefetch_global_regs=spec.prefetch_global_regs,
+        # Non-temporal fp32 output stores: a different store instruction.
+        nontemporal_store=spec.nontemporal_store,
+        # The per-tile uniform reduction decode: different A/B addressing.
+        uniform_k_decode=spec.uniform_k_decode,
+        # TF32 global pre-split operands: the LDS store takes the halves apart.
+        tf32_global_presplit_a=spec.tf32_global_presplit_a,
+        tf32_global_presplit_b=spec.tf32_global_presplit_b,
         # The wavelet load-wave count changes the launch block and the loaders.
         num_load_waves=spec.num_load_waves,
         # The fused accumulator epilogue changes the emitted epilogue (and
@@ -418,6 +427,64 @@ def conv_dgrad_patch_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         stages=spec.stages,
         prefetch=spec.prefetch,
         sched=spec.sched,
+        wave_size=spec.wave_size,
+    )
+
+
+def conv_dgrad_smallc_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`DgradSmallcMfmaSpec` -> flat dict (problem nested, dtype included)."""
+    p = spec.problem
+    return dict(
+        problem=dict(
+            N=p.N,
+            H=p.H,
+            W=p.W,
+            groups=p.groups,
+            cpg=p.cpg,
+            kpg=p.kpg,
+            KH=p.KH,
+            KW=p.KW,
+            PAD=p.PAD,
+            stride=p.stride,
+            dil_h=p.dil_h,
+            dil_w=p.dil_w,
+            dtype=p.dtype,
+        ),
+        name=spec.name,
+        waves_c=spec.waves_c,
+        waves_p=spec.waves_p,
+        tiles_c=spec.tiles_c,
+        tiles_p=spec.tiles_p,
+        out_h=spec.out_h,
+        out_w=spec.out_w,
+        wave_size=spec.wave_size,
+    )
+
+
+def conv_wgrad_smallc_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`WgradSmallcMfmaSpec` -> flat dict (problem nested, dtype included)."""
+    p = spec.problem
+    return dict(
+        problem=dict(
+            N=p.N,
+            H=p.H,
+            W=p.W,
+            groups=p.groups,
+            cpg=p.cpg,
+            kpg=p.kpg,
+            KH=p.KH,
+            KW=p.KW,
+            PAD=p.PAD,
+            stride=p.stride,
+            dil_h=p.dil_h,
+            dil_w=p.dil_w,
+            dtype=p.dtype,
+        ),
+        name=spec.name,
+        waves=spec.waves,
+        tiles_m=spec.tiles_m,
+        tile_h=spec.tile_h,
+        tiles_per_block=spec.tiles_per_block,
         wave_size=spec.wave_size,
     )
 
@@ -1184,6 +1251,78 @@ def lower_conv_dgrad_smallc_wmma(
         py_fn=py_fn,
         cpp_ll_fn=lambda: eng.conv_dgrad_smallc_wmma_lower_llvm(sd, arch=arch),
         cpp_ir_fn=lambda: eng.conv_dgrad_smallc_wmma_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_dgrad_smallc_mfma(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`DgradSmallcMfmaSpec` (the gfx950 MFMA small-C stem dgrad)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_dgrad_smallc_mfma import build_dgrad_smallc_mfma
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        k = build_dgrad_smallc_mfma(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    eng = import_engine(ENGINE_MODULE)
+    sd = conv_dgrad_smallc_mfma_spec_to_dict(spec)
+    return lower_family(
+        family="conv_dgrad_smallc_mfma",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng.conv_dgrad_smallc_mfma_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng.conv_dgrad_smallc_mfma_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_wgrad_smallc_mfma(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`WgradSmallcMfmaSpec` (the gfx950 MFMA small-C stem wgrad)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_wgrad_smallc_mfma import build_wgrad_smallc_mfma
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        k = build_wgrad_smallc_mfma(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    eng = import_engine(ENGINE_MODULE)
+    sd = conv_wgrad_smallc_mfma_spec_to_dict(spec)
+    return lower_family(
+        family="conv_wgrad_smallc_mfma",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng.conv_wgrad_smallc_mfma_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng.conv_wgrad_smallc_mfma_serialize_ir(sd, arch=arch),
         spec_name=name_of(spec),
     )
 

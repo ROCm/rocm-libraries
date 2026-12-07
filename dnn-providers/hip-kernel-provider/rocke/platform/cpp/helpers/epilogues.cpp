@@ -346,6 +346,7 @@ rocke_cshuffle_epilogue_t rocke_cshuffle_epilogue_make(const rocke_mfma_atom_t* 
     epi.out_dtype = "f16";
     epi.war_barriers = 1; /* Python default */
     epi.no_alias = false; /* Python default */
+    epi.store_cachepolicy = 0; /* Python default */
     return epi;
 }
 
@@ -390,6 +391,7 @@ rocke_cshuffle_epilogue_t rocke_cshuffle_epilogue_from_grid_op(const rocke_mmaop
     epi.out_dtype = "f16";
     epi.war_barriers = 1;
     epi.no_alias = false;
+    epi.store_cachepolicy = 0;
     /* fp32_out cap: caller sets epi.out_dtype after construction; default f16 */
     epi.store_vec = rocke_cshuffle_pick_store_vec(
         grid->tile_m, grid->tile_n, rocke_warp_grid_block_size(grid), max_store_vec, false);
@@ -625,7 +627,8 @@ void rocke_cshuffle_epilogue_store(rocke_ir_builder_t* b,
             else
             {
                 rocke_value_t* vf32 = rocke_b_smem_load_vN(b, c_smem, idx, 2, rocke_f32(), sv);
-                rocke_b_buffer_store_vN_f32(b, d_rsrc, safe, rocke_b_const_i32(b, 0), vf32, sv);
+                rocke_b_buffer_store_vN_f32_ex(
+                    b, d_rsrc, safe, rocke_b_const_i32(b, 0), vf32, sv, epi->store_cachepolicy);
             }
         }
         else if(_bf16_out)

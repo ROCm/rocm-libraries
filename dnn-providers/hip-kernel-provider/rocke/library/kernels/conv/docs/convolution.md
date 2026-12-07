@@ -294,7 +294,7 @@ for each thread's coalesced output chunk:
 
 ### Split-K Forward (gfx1250, gfx950)
 
-`ImplicitGemmConvSpec.split_k > 1` builds the split-K forward binary (WMMA `mem` or `wavelet` pipeline on gfx1250, MFMA `mem` / `compv3` / `compv4` on gfx950; fp16 / bf16 output on both, not fp32 or TF32, since Stage 2 has no fp32 form -- the plain K loop whose bounds become the slice; 2-D, not pointwise, no `async_dma` / `unroll_k` / `chiplet_swizzle` / `group_merge`, identity `acc_epilogue` since the reduction only adds the raw partials; checked by `fwd_split_k_reason`). It is one binary for every degree: the ABI (`conv_arg_names("fwd", two_stage=True)`) appends `ws_ptr`, `ws_bytes`, `ks` and `ks_count`, and the kernel name gains a `splitk` tag.
+`ImplicitGemmConvSpec.split_k > 1` builds the split-K forward binary (WMMA `mem` or `wavelet` pipeline on gfx1250, MFMA `mem` / `compv3` / `compv4` on gfx950; fp16 / bf16 output on both, and fp32 output (plain or TF32 compute) on the gfx950 MFMA two-stage form -- the plain K loop whose bounds become the slice; 2-D; a spec built for a pointwise problem takes the pointwise fast path, which does not split (on gfx950 the cached general split-K binaries serve 1x1 problems); no `async_dma` / `unroll_k` / `chiplet_swizzle` / `group_merge`, identity `acc_epilogue` since the reduction only adds the raw partials; checked by `fwd_split_k_reason`). It is one binary for every degree: the ABI (`conv_arg_names("fwd", two_stage=True)`) appends `ws_ptr`, `ws_bytes`, `ks` and `ks_count`, and the kernel name gains a `splitk` tag.
 
 - The group and the K slice share `blockIdx.z = group * ks_count + slice`. Slice `s` reduces `[s*ks, (s+1)*ks)` of the `[Z*]Y*X*cpg` reduction; the host rounds `ks` to whole K tiles (`ConvArgs`), and the tail past `K_gemm` reads zero through the descriptor bounds.
 - The epilogue stores the fp32 partial tile into slab `slice` of a `[ks_count][M][K]` fp32 workspace, addressed by the D descriptor plus the slab base. Every slab element is written by exactly one workgroup, so the workspace needs no clearing. A cshuffle C tile is staged in fp32.
@@ -418,7 +418,22 @@ wgrad (WgradConvSpec.validate + is_valid_wgrad_spec):
   wave32: warp_tile (m, n, k) == (16, 16, 32)   # the only WMMA atom
   lds_k_pad is None            # rejected, not ignored
   async_dma implies lds_k_outer
+  -- or, fp32 A/B storage:
+  wave64, fp32 math: warp_tile (m, n, k) in ((16, 16, 4), (32, 32, 2))
+          TF32 math (gfx950 BF16x3): ((32, 32, 16), (16, 16, 32))
+```
 
+With fp32 storage each fragment is read in place down `k` at its free-axis
+column -- no transpose read: one `ds_read_b32` for the one-element fp32
+atoms, eight for the TF32 atoms. fp32 row pads come from `_kouter_fp32_pad`:
+the 16-wide atom puts two `k` rows of 16 in one 32-lane `ds_read_b32` phase,
+so the row stride is made 16 modulo 32; the 32-wide atom reads 32 consecutive
+dwords of one row and takes no pad; TF32 takes no pad. The wgrad predicate
+turns it on for the atoms of the math in use on gfx950 when given
+`warp_tile_k` (and `tf32` for TF32); see
+[`wgrad_fp32_kouter_case_study.md`](../../../builders/gfx950/conv_wgrad/wgrad_fp32_kouter_case_study.md).
+
+```text
 dgrad (DgradConvSpec.validate + is_valid_dgrad_spec):
   arch in _LDS_K_OUTER_ARCH_WAVE  # {"gfx950": 64, "gfx1250": 32}
   wave_size == _LDS_K_OUTER_ARCH_WAVE[arch]
@@ -1511,6 +1526,58 @@ fits five MFMA steps (the 14x14 / 16x16 patch-embedding stems stay on
 implicit GEMM), and `FWD_SMALLK_MFMA_KNOBS` over `FWD_SMALLK_LAYERS`
 (variants `direct_fwd_smallc_mfma` / `direct_fwd_smallk_mfma`), filtered per
 problem by tile efficiency.
+
+### Small-C stem dgrad on MFMA (`DgradSmallcMfmaSpec`)
+
+`library/kernels/common/conv_dgrad_smallc_mfma.py` (C++ twin
+`instance_conv_dgrad_smallc_mfma.h`) is the gfx950 fp32 / TF32 sibling of
+`build_dgrad_smallc_wmma`: the dgrad of a stem (`C <= 4` dX channels) as
+`Z[q, (r, s, c)] = dY[q, :] x W[:, (r, s, c)]` over the dY window that
+reaches a block's `out_h x out_w` dX tile, then col2im. Implicit GEMM pads
+`C` to a whole MMA tile and, for a strided stem, re-gathers every dY element
+once per tap; here each dY element of the window is read once per column
+pass and the KRSC weights are the B operand as stored.
+
+- Fragments go straight from global memory into logical 16x16 MMAs of
+  reduction depth 32: 8 consecutive dY channels of one window pixel (two
+  16-byte loads) against 8 weight rows of one GEMM column (exact 16x16x4
+  fp32 atoms, or one TF32 atom).
+- The GEMM columns are computed in passes of `waves_c * tiles_c` column
+  tiles; each pass is staged in LDS (fp32) and overlap-added, phase by phase
+  (dX row / column mod S, compile-time tap lists), into the dX outputs each
+  thread holds in registers. The sums run in a fixed order (deterministic).
+- `K` must be a multiple of 8, `KH >= stride`, `PAD` in 0..KH-1, square
+  filters, one padding, tensors below 2 GiB.
+
+The AOT grid is `DGRAD_SMALLC_MFMA_KNOBS` over `DGRAD_SMALLC_MFMA_STEMS`
+(fp32 / tf32 only; variant `direct_dgrad_smallc_mfma`), filtered per problem
+by tile efficiency. Case study:
+`library/builders/gfx950/conv_dgrad/dgrad_smallc_mfma_case_study.md`.
+
+### Small-C stem wgrad on MFMA (`WgradSmallcMfmaSpec`)
+
+`library/kernels/common/conv_wgrad_smallc_mfma.py` (C++ twin
+`instance_conv_wgrad_smallc_mfma.h`): the gfx950 fp32 / TF32 weight gradient
+of a stem (`C <= 4` input channels) as one GEMM over the flattened filter,
+`dW[k, (r, s, c)] = sum_q dY[q, k] im2col(X)[q, (r, s, c)]`.
+
+- A block stages the input window of a `tile_h x 32` output tile in LDS once;
+  each lane gathers its X fragment (8 consecutive output pixels of one
+  `(r, s, c)` column, a stride of `S*C`) from it and loads its dY fragment
+  (8 pixels of one dY channel) from global memory.
+- TF32 on an emulated (BF16x3) atom stages the window pre-split: every element
+  is split once into its bf16 `big` / `small` halves, side by side in one
+  dword, and the three physical BF16 MMAs are issued directly (the emulated
+  lowering's values and term order, so the result is bit-for-bit the same).
+- Every wave owns `tiles_m` dY-channel tiles and all column tiles (no
+  cross-wave reduction); a block walks `tiles_per_block` output tiles and adds
+  its accumulators into the fp32 dW with one atomic per element (the caller
+  zeroes dW).
+
+The AOT grid is `WGRAD_SMALLC_MFMA_KNOBS` over `DGRAD_SMALLC_MFMA_STEMS`
+(fp32 / tf32 only; variant `direct_wgrad_smallc_mfma`), filtered per problem
+by tile efficiency. Case study:
+`library/builders/gfx950/conv_wgrad/wgrad_smallc_mfma_case_study.md`.
 
 ### Large dilations (`DirectFwdTapOuterSpec`)
 

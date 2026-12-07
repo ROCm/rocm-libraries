@@ -52,7 +52,7 @@ def _old_dense_align_up(n, mult):  # kernels/gfx950/attention_dense.py
 
 
 def _int_leaves(x):
-    if isinstance(x, (tuple, list)):
+    if isinstance(x, (tuple, list, _Repr2d)):
         for y in x:
             yield from _int_leaves(y)
     elif isinstance(x, dict):
@@ -166,16 +166,64 @@ def _snap_direct():
     return [direct_launch_geometry(s) for s in _direct_specs()]
 
 
+# The depth-axis fields the 3-D dgrad appended to the tilde decomposition and
+# the sub-GEMM record, with their 2-D (identity) values. A 2-D problem must
+# leave them there; the sweep is 2-D, so they are checked and left out of the
+# repr to keep the develop digest.
+_DGRAD_3D_FIELDS = {
+    "TildeDecomposition": {"gcd_d": 1, "z_tilde": 1, "z_dot": 1, "d_tilde": 1},
+    "SubGemmParams": {
+        "is_3d": False,
+        "i_ztilde": 0,
+        "z_dot_slice": 1,
+        "d_tilde_slice_begin": 0,
+        "d_tilde_slice": 1,
+        "a_embed_d_coeff": 0,
+        "b_z_stride": 1,
+        "b_z_offset": 0,
+        "d_d_stride": 1,
+        "d_d_offset": 0,
+        "RECORD_NUM_FIELDS_3D": 30,
+    },
+}
+
+
+class _Repr2d:
+    """A dataclass shown as its 2-D fields only, in the dataclass repr form."""
+
+    def __init__(self, obj):
+        name = type(obj).__name__
+        depth = _DGRAD_3D_FIELDS[name]
+        for f, v in depth.items():
+            assert getattr(obj, f) == v, (name, f, getattr(obj, f))
+        self._fields = [
+            (f.name, getattr(obj, f.name))
+            for f in dataclasses.fields(obj)
+            if f.name not in depth
+        ]
+        self._name = name
+
+    def __repr__(self):
+        args = ", ".join(f"{k}={v!r}" for k, v in self._fields)
+        return f"{self._name}({args})"
+
+    def __eq__(self, other):
+        return isinstance(other, _Repr2d) and repr(self) == repr(other)
+
+    def __iter__(self):
+        return (v for _, v in self._fields)
+
+
 def _snap_dgrad():
     from kernels.common import conv_implicit_gemm_dgrad as dgrad
 
     rows = []
     for prob in _conv_problems():
         tilde = dgrad.compute_tilde(prob)
-        rows.append(tilde)
+        rows.append(_Repr2d(tilde))
         for (tm, tn, tk), sk in itertools.product(_TILES, (1, 2, 4)):
             sgs = dgrad.enumerate_sub_gemms(prob, tilde, tm, tn, tk, sk)
-            rows.append(sgs)
+            rows.append([_Repr2d(sg) for sg in sgs])
             rows.append(dgrad.pack_sub_gemm_buffer(sgs, tm, tn))
     return rows
 

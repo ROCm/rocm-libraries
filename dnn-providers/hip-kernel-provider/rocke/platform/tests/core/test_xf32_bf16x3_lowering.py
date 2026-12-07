@@ -120,18 +120,22 @@ def _name(line: str) -> str:
     return line.split(" =")[0]
 
 
-def _operand_split(body: list[str], side: str) -> dict[str, str]:
-    """One operand's expansion, as the eleven lines it emits, by role.
+# Per element pair of ``big``: take the pair, narrow it, view it as one i32
+# lane, place that lane.
+_PAIR_ROLES = ("pair", "rne", "word", "words")
 
-    ``cast`` views the I32 carrier as fp32; ``rne`` .. ``sat`` build the capped
-    leading part; ``big`` .. ``small`` are the split proper.
+
+def _operand_split(body: list[str], side: str) -> dict:
+    """One operand's expansion, as the lines it emits, by role.
+
+    ``cast`` views the I32 carrier as fp32; ``pairs`` (one dict of
+    :data:`_PAIR_ROLES` per element pair) narrow the leading part; ``bits`` ..
+    ``sat`` cap it; ``big`` .. ``small`` are the split proper.
     """
-    roles = (
-        "cast",
-        "rne",
+    tail = (
         "bits",
-        "sign",
-        "cap",
+        "neg_over",
+        "neg_sat",
         "over",
         "sat",
         "big",
@@ -140,12 +144,18 @@ def _operand_split(body: list[str], side: str) -> dict[str, str]:
         "small",
     )
     lines = [ln.strip() for ln in body if f"%xf32_{side}_" in ln.split("=")[0]]
-    assert len(lines) == len(
-        roles
-    ), f"operand {side}: expected {len(roles)} lines, got {len(lines)}:\n" + "\n".join(
-        lines
-    )
-    return dict(zip(roles, lines))
+    n_pair_lines = len(lines) - 1 - len(tail)
+    assert (
+        n_pair_lines > 0 and n_pair_lines % len(_PAIR_ROLES) == 0
+    ), f"operand {side}: unexpected line count {len(lines)}:\n" + "\n".join(lines)
+    pair_lines = lines[1 : 1 + n_pair_lines]
+    out: dict = dict(zip(tail, lines[1 + n_pair_lines :]))
+    out["cast"] = lines[0]
+    out["pairs"] = [
+        dict(zip(_PAIR_ROLES, pair_lines[i : i + len(_PAIR_ROLES)]))
+        for i in range(0, n_pair_lines, len(_PAIR_ROLES))
+    ]
+    return out
 
 
 def _body(llvm: str) -> list[str]:
@@ -185,16 +195,38 @@ class TestBf16x3Expansion(unittest.TestCase):
                         ln["cast"],
                         rf"^{re.escape(src)} = bitcast <{n} x i32> %\S+ to {re.escape(f32v)}$",
                     )
-                    # big starts as rne_bf16(payload) ...
-                    self.assertEqual(
-                        ln["rne"],
-                        f"{_name(ln['rne'])} = fptrunc {f32v} {src} to {bf16v}",
-                    )
+                    # big starts as rne_bf16(payload), one element pair at a
+                    # time, each pair one i32 lane of the packed word vector ...
+                    self.assertEqual(len(ln["pairs"]), n // 2)
+                    i32v = f"<{n // 2} x i32>"
+                    word = "poison"
+                    for j, pr in enumerate(ln["pairs"]):
+                        self.assertEqual(
+                            pr["pair"],
+                            f"{_name(pr['pair'])} = shufflevector {f32v} {src}, "
+                            f"{f32v} poison, <2 x i32> <i32 {2 * j}, i32 {2 * j + 1}>",
+                        )
+                        self.assertEqual(
+                            pr["rne"],
+                            f"{_name(pr['rne'])} = fptrunc <2 x float> "
+                            f"{_name(pr['pair'])} to <2 x bfloat>",
+                        )
+                        self.assertEqual(
+                            pr["word"],
+                            f"{_name(pr['word'])} = bitcast <2 x bfloat> "
+                            f"{_name(pr['rne'])} to i32",
+                        )
+                        self.assertEqual(
+                            pr["words"],
+                            f"{_name(pr['words'])} = insertelement {i32v} {word}, "
+                            f"i32 {_name(pr['word'])}, i32 {j}",
+                        )
+                        word = _name(pr["words"])
                     # ... is capped on its bit pattern (pinned in detail by
                     # TestTopBinadeSaturation) and handed back as a bf16,
                     self.assertEqual(
                         ln["bits"],
-                        f"{_name(ln['bits'])} = bitcast {bf16v} {_name(ln['rne'])} to {i16v}",
+                        f"{_name(ln['bits'])} = bitcast {i32v} {word} to {i16v}",
                     )
                     self.assertEqual(
                         ln["big"],
@@ -228,25 +260,30 @@ class TestBf16x3Expansion(unittest.TestCase):
         an RNE split is strictly the more accurate of the two.
 
         The cap added after the first narrowing works on that result's bit
-        pattern, so it could not have replaced the rounding with a mask: the
-        only integer arithmetic in the expansion is on ``i16`` lanes, never on
-        the payload.
+        pattern, so it could not have replaced the rounding with a mask: it is
+        compares and selects on ``i16`` lanes, and there is no integer
+        arithmetic on the payload at all.
         """
         for op_id in _EMULATED:
             with self.subTest(op_id=op_id):
                 atom = ArchTarget.from_gfx(_ARCH).mma.by_op_id(op_id)
                 i16v = f"<{atom.a_frag_len} x i16>"
                 _, body = self._lower(op_id)
+                n = atom.a_frag_len
                 narrowing = [ln for ln in body if "fptrunc" in ln]
                 self.assertEqual(
-                    len(narrowing), 4, "big and small, for each of the two operands"
+                    len(narrowing),
+                    2 * (n // 2 + 1),
+                    "big (pair by pair) and small, for each of the two operands",
                 )
                 for line in narrowing:
                     # No intrinsic call standing in for the cast.
                     self.assertNotIn("call ", line)
-                bit_ops = [ln for ln in body if re.search(r" = (and|or) ", ln)]
-                self.assertEqual(len(bit_ops), 4, "sign and cap, per operand")
-                for line in bit_ops:
+                bit_ops = [ln for ln in body if re.search(r" = (and|or|xor) ", ln)]
+                self.assertEqual(bit_ops, [], "the cap is compares and selects only")
+                compares = [ln for ln in body if " = icmp " in ln]
+                self.assertEqual(len(compares), 4, "two cap tests per operand")
+                for line in compares:
                     self.assertIn(i16v, line)
 
     def test_three_terms_in_order_threading_one_accumulator(self):
@@ -337,47 +374,54 @@ class TestTopBinadeSaturation(unittest.TestCase):
         )
         return atom.a_frag_len, _operand_split(_body(llvm), side)
 
-    def test_the_cap_is_the_largest_finite_bf16_carrying_the_values_sign(self):
+    def test_the_cap_is_two_clamps_at_the_largest_finite_bf16(self):
+        """Negative values first, unsigned against 0xff7f; then the rest, signed
+        against 0x7f7f.
+
+        A negative value's pattern is ``0x8000 | magnitude``, unsigned above
+        0xff7f exactly when the magnitude is past the largest finite bf16 (+-inf
+        and every NaN), and every non-negative pattern is below 0xff7f. After that
+        every negative pattern is signed-negative, so the signed compare against
+        0x7f7f sees only the non-negative values, and is above it exactly when
+        they are past the largest finite value."""
         for op_id in _EMULATED:
             for side in ("a", "b"):
                 with self.subTest(op_id=op_id, side=side):
                     n, ln = self._split(op_id, side)
                     i16v = f"<{n} x i16>"
                     bits = _name(ln["bits"])
-                    # The sign bit, as the signed i16 literal for 0x8000 ...
+                    neg_sat = _name(ln["neg_sat"])
                     self.assertEqual(
-                        ln["sign"],
-                        f"{_name(ln['sign'])} = and {i16v} {bits}, {_lanes(-0x8000, n)}",
+                        ln["neg_over"],
+                        f"{_name(ln['neg_over'])} = icmp ugt {i16v} {bits}, "
+                        f"{_lanes(-0x81, n)}",
                     )
-                    # ... joined to 0x7f7f, the largest finite bf16 magnitude
-                    # (0x7f80 is the infinity, so nothing finite is above it).
                     self.assertEqual(
-                        ln["cap"],
-                        f"{_name(ln['cap'])} = or {i16v} {_name(ln['sign'])}, {_lanes(0x7F7F, n)}",
+                        ln["neg_sat"],
+                        f"{neg_sat} = select <{n} x i1> {_name(ln['neg_over'])}, "
+                        f"{i16v} {_lanes(-0x81, n)}, {i16v} {bits}",
                     )
-
-    def test_only_what_is_past_the_cap_is_replaced(self):
-        """An *unsigned* compare of the pattern against its own signed cap.
-
-        Unsigned, because a negative value's pattern has the sign bit set and
-        would otherwise compare below every positive one; and against a cap that
-        carries the value's own sign, so +-inf and every NaN (0x7f80 and up in
-        magnitude) are caught for both signs and no finite value is."""
-        for op_id in _EMULATED:
-            for side in ("a", "b"):
-                with self.subTest(op_id=op_id, side=side):
-                    n, ln = self._split(op_id, side)
-                    i16v = f"<{n} x i16>"
-                    bits, cap = _name(ln["bits"]), _name(ln["cap"])
                     self.assertEqual(
                         ln["over"],
-                        f"{_name(ln['over'])} = icmp ugt {i16v} {bits}, {cap}",
+                        f"{_name(ln['over'])} = icmp sgt {i16v} {neg_sat}, "
+                        f"{_lanes(0x7F7F, n)}",
                     )
                     self.assertEqual(
                         ln["sat"],
                         f"{_name(ln['sat'])} = select <{n} x i1> {_name(ln['over'])}, "
-                        f"{i16v} {cap}, {i16v} {bits}",
+                        f"{i16v} {_lanes(0x7F7F, n)}, {i16v} {neg_sat}",
                     )
+
+    def test_the_two_clamps_are_the_signed_cap_on_every_pattern(self):
+        """Over all 2^16 bf16 patterns the two clamps give exactly the cap that
+        carries the value's own sign: ``sign | 0x7f7f`` where the magnitude is past
+        0x7f7f, the pattern itself everywhere else."""
+        bits = np.arange(1 << 16, dtype=np.uint32)
+        sign = bits & 0x8000
+        want = np.where((bits & 0x7FFF) > 0x7F7F, sign | 0x7F7F, bits)
+        neg = np.minimum(bits, 0xFF7F).astype(np.uint16).view(np.int16)
+        got = np.minimum(neg, np.int16(0x7F7F)).view(np.uint16).astype(np.uint32)
+        np.testing.assert_array_equal(got, want)
 
     def test_the_capped_value_is_what_the_mmas_consume_as_big(self):
         """The MMAs must read the capped ``big``, not the raw rounding."""
@@ -391,7 +435,9 @@ class TestTopBinadeSaturation(unittest.TestCase):
                 for side in ("a", "b"):
                     ln = _operand_split(body, side)
                     self.assertIn(_name(ln["big"]) + ",", mma_args)
-                    self.assertNotIn(_name(ln["rne"]), mma_args)
+                    for pr in ln["pairs"]:
+                        self.assertNotIn(_name(pr["rne"]) + ",", mma_args)
+                    self.assertNotIn(_name(ln["neg_sat"]) + ",", mma_args)
 
 
 # A power of two, so its own split is exact and it can sit opposite any payload.

@@ -26,6 +26,8 @@ __all__ = [
     "DIRECT_DGRAD_PATCH_WMMA",
     "DIRECT_DGRAD_PP_MFMA",
     "DIRECT_DGRAD_SMALLC_WMMA",
+    "DIRECT_DGRAD_SMALLC_MFMA",
+    "DIRECT_WGRAD_SMALLC_MFMA",
     "DIRECT_DGRAD_WMMA",
     "DIRECT_DEPTHWISE_WIN_FWD",
     "DIRECT_FWD_SMALLC_WMMA",
@@ -112,6 +114,13 @@ DIRECT_DEPTHWISE_WIN_FWD = "direct_depthwise_win"
 # GEMM over the flattened (r, s, c) followed by col2im in LDS.
 DIRECT_DGRAD_PATCH_WMMA = "direct_dgrad_patch_wmma"
 DIRECT_DGRAD_SMALLC_WMMA = "direct_dgrad_smallc_wmma"
+# Wave64 MFMA (gfx950) fp32 / TF32 sibling of the overlapping-stem dgrad: the
+# same flattened (r, s, c) GEMM, fragments loaded straight from global memory,
+# col2im from fp32 LDS one column group at a time.
+DIRECT_DGRAD_SMALLC_MFMA = "direct_dgrad_smallc_mfma"
+# ... and of the stem wgrad: dW over the flattened (r, s, c) from an LDS input
+# window per output tile, accumulated across tiles, one atomic per element.
+DIRECT_WGRAD_SMALLC_MFMA = "direct_wgrad_smallc_mfma"
 # Wave32 WMMA direct forward (dense and grouped, channels runtime; small
 # groups packed into block-diagonal super-groups; stride 1 and 2, dilation).
 DIRECT_FWD_WMMA = "direct_fwd_wmma"
@@ -304,6 +313,18 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
 
         return DgradSmallcWmmaSpec(
             problem=problem, name="rocke_dgrad_smallc_wmma", **knobs
+        )
+    if variant == DIRECT_DGRAD_SMALLC_MFMA:
+        from kernels.common.conv_dgrad_smallc_mfma import DgradSmallcMfmaSpec
+
+        return DgradSmallcMfmaSpec(
+            problem=problem, name="rocke_dgrad_smallc_mfma", **knobs
+        )
+    if variant == DIRECT_WGRAD_SMALLC_MFMA:
+        from kernels.common.conv_wgrad_smallc_mfma import WgradSmallcMfmaSpec
+
+        return WgradSmallcMfmaSpec(
+            problem=problem, name="rocke_wgrad_smallc_mfma", **knobs
         )
     if variant == DIRECT_FWD_WMMA:
         from kernels.common.conv_direct_fwd_wmma import DirectFwdWmmaSpec
@@ -841,6 +862,18 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             )
 
             return is_valid_dgrad_smallc_spec(spec, arch=arch)
+        if variant == DIRECT_DGRAD_SMALLC_MFMA:
+            from kernels.common.conv_dgrad_smallc_mfma import (
+                is_valid_dgrad_smallc_mfma_spec,
+            )
+
+            return is_valid_dgrad_smallc_mfma_spec(spec, arch=arch)
+        if variant == DIRECT_WGRAD_SMALLC_MFMA:
+            from kernels.common.conv_wgrad_smallc_mfma import (
+                is_valid_wgrad_smallc_mfma_spec,
+            )
+
+            return is_valid_wgrad_smallc_mfma_spec(spec, arch=arch)
         if variant == DIRECT_FWD_WMMA:
             from kernels.common.conv_direct_fwd_wmma import is_valid_fwd_wmma_spec
 
@@ -906,7 +939,9 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     an extra ``variant``.
     """
     from kernels.common import conv_dgrad_patch_wmma as dpw
+    from kernels.common import conv_dgrad_smallc_mfma as dsm
     from kernels.common import conv_dgrad_smallc_wmma as dsw
+    from kernels.common import conv_wgrad_smallc_mfma as wsm
     from kernels.common import conv_direct_dgrad_pp_mfma as dpp
     from kernels.common import conv_direct_dgrad_wmma as dwm
     from kernels.common import conv_direct_dw_fwd_wmma as dfw
@@ -933,6 +968,8 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DGRAD_PP_MFMA: dpp.build_dgrad_pp_mfma,
         DIRECT_DGRAD_PATCH_WMMA: dpw.build_dgrad_patch_wmma,
         DIRECT_DGRAD_SMALLC_WMMA: dsw.build_dgrad_smallc_wmma,
+        DIRECT_DGRAD_SMALLC_MFMA: dsm.build_dgrad_smallc_mfma,
+        DIRECT_WGRAD_SMALLC_MFMA: wsm.build_wgrad_smallc_mfma,
         DIRECT_FWD_WMMA: fw.build_direct_fwd_wmma,
         DIRECT_FWD_SMALLC_WMMA: fs.build_fwd_smallc_wmma,
         DIRECT_FWD_SMALLC_MFMA: fsm.build_fwd_smallc_mfma,
@@ -1087,6 +1124,22 @@ def direct_spec_for_problem(
         from kernels.common.conv_dgrad_smallc_wmma import dgrad_smallc_tile_efficiency
 
         eff = dgrad_smallc_tile_efficiency(spec)
+        if eff < 0.5:
+            return None, f"tile efficiency {eff:.2f} < 0.5 on this shape"
+    if variant == DIRECT_DGRAD_SMALLC_MFMA:
+        from kernels.common.conv_dgrad_smallc_mfma import (
+            dgrad_smallc_mfma_tile_efficiency,
+        )
+
+        eff = dgrad_smallc_mfma_tile_efficiency(spec)
+        if eff < 0.5:
+            return None, f"tile efficiency {eff:.2f} < 0.5 on this shape"
+    if variant == DIRECT_WGRAD_SMALLC_MFMA:
+        from kernels.common.conv_wgrad_smallc_mfma import (
+            wgrad_smallc_mfma_tile_efficiency,
+        )
+
+        eff = wgrad_smallc_mfma_tile_efficiency(spec)
         if eff < 0.5:
             return None, f"tile efficiency {eff:.2f} < 0.5 on this shape"
     if variant == DIRECT_FWD_WMMA:

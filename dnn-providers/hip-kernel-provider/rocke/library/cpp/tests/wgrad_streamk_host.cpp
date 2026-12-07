@@ -413,14 +413,15 @@ void check_validator()
                   "gfx950",
                   "prefetch_global_regs is not supported with async_dma: the direct "
                   "global->LDS ping-pong has its own K loop"));
+    /* Together with unroll_k it builds the overlapped two-buffer K loop, so
+     * the pair is accepted (Python is_valid_wgrad_spec gives (True, "ok")). */
     s = spec(dense());
     s.streamk = "off";
     s.unroll_k = true;
     s.prefetch_global_regs = true;
-    CHECK(rejects(s,
-                  "gfx950",
-                  "prefetch_global_regs is not supported with unroll_k: the "
-                  "double-buffered K loop has its own prefetch"));
+    if(!valid(s, "gfx950"))
+        fprintf(stderr, "  unexpected reject: %s\n", why);
+    CHECK(valid(s, "gfx950"));
     s = spec(dense());
     s.streamk = "off";
     s.prefetch_addr = true;
@@ -625,8 +626,8 @@ void check_vector_cap_validator()
                   "vector would read across the contiguous boundary"));
 }
 
-/* Every conditional name tag at once: async, kouter, pad, spk, twostage, wsr,
- * unroll, pfa, rpf, pgr, sk, skpers, skr and tf32 -- fourteen flags. The name
+/* Every conditional name tag at once: async, kouter, pad, spk, gm, twostage,
+ * wsr, unroll, pfa, rpf, pgr, ukd, xcd, sk, skpers, skr and tf32 -- seventeen flags. The name
  * is built before validation, so this invalid spec must still be named without
  * overrunning the flag arrays (run under ROCKE_SANITIZE to see an overrun).
  * Expected name from Python WgradConvSpec.kernel_name() for the same spec. */
@@ -636,6 +637,7 @@ void check_kernel_name_all_flags()
     s.has_lds_k_pad = true;
     s.lds_k_pad = 4;
     s.split_k = 2;
+    s.group_merge = 2;
     s.two_stage = true;
     s.ws_replicas = 8;
     s.streamk = "persistent";
@@ -646,12 +648,14 @@ void check_kernel_name_all_flags()
     s.prefetch_addr = true;
     s.register_prefetch = true;
     s.prefetch_global_regs = true;
+    s.uniform_k_decode = true;
+    s.xcd_tile_order = true;
     s.mma_dtype = "tf32";
     char name[512] = {0};
     CHECK(rocke_wgrad_conv_spec_kernel_name(&s, name, sizeof(name)) == ROCKE_OK);
-    const char* want
-        = "conv_igemm_wgrad_N2H12W12C32_K96Y3X3_t64x64x32_w2x2_a32x32x16_mem_default"
-          "_async_kouter_pad4_spk_twostage_wsr8_unroll_pfa_rpf_pgr_sk_skpers_skrtree_tf32";
+    const char* want = "conv_igemm_wgrad_N2H12W12C32_K96Y3X3_t64x64x32_w2x2_a32x32x16_mem_default"
+                       "_async_kouter_pad4_spk_gm2_twostage_wsr8_unroll_pfa_rpf_pgr_ukd_xcd_sk_"
+                       "skpers_skrtree_tf32";
     if(strcmp(name, want) != 0)
         fprintf(stderr, "  want: %s\n  got:  %s\n", want, name);
     CHECK(strcmp(name, want) == 0);

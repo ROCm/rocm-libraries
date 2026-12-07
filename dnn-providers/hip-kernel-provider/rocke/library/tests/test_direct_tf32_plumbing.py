@@ -240,6 +240,28 @@ def test_fp32_storage_grouped_grid_sweeps_the_fold(dtype):
     )
 
 
+def test_wgrad_grid_by_dtype_and_filter():
+    """fp32 sweeps the 16-column tile next to the 32-column one (tf32 and the
+    16-bit dtypes keep 32 only), and the 3x3 cells get the extra row blocks."""
+    caps3 = daj.DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0)
+    caps5 = daj.DirectCaps(KH=5, PAD=2, stride=1, cpg=0, kpg=0)
+    waves = len(daj.wgrad_waves())
+    for dtype, mks in (
+        ("fp32", {16, 32}),
+        ("tf32", {32}),
+        ("fp16", {32}),
+        ("bf16", {32}),
+    ):
+        for caps, hpbs in (
+            (caps3, set(daj.WGRAD_HPB) | set(daj.WGRAD_HPB_3X3)),
+            (caps5, set(daj.WGRAD_HPB)),
+        ):
+            knobs = list(daj._knob_grid("direct_wgrad", _ARCH, dtype, caps))
+            assert {k["mfma_k"] for k in knobs} == mks
+            assert {k["ho_per_block"] for k in knobs} == hpbs
+            assert len(knobs) == waves * len(hpbs) * len(mks)
+
+
 def test_dgrad_waves_grid():
     assert dks.dgrad_waves("fp16") == dks.DGRAD_WAVES
     assert dks.dgrad_waves("bf16") == dks.DGRAD_WAVES

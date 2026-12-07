@@ -24,7 +24,7 @@ from __future__ import annotations
 import ctypes
 import importlib.util
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
 from rocke.runtime.hip_module import get_device_arch
@@ -301,6 +301,7 @@ def _run_one(
     pipeline: str,
     epilogue: str,
     group_merge: int = 1,
+    tile: Optional[Tuple[int, int, int, int, int, int]] = None,
     **spec_extra,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one conv kernel.
@@ -315,6 +316,9 @@ def _run_one(
     tensors, and the tolerance are untouched, because a merged kernel must
     produce bit-comparable output to the unmerged one. That is the entire claim
     this test exists to check.
+
+    ``tile`` overrides the arch's default ``(tile_m, tile_n, tile_k, warp_m,
+    warp_n, warp_tile_mn)``; the atom's K is still chosen by atom selection.
     """
     import torch
 
@@ -337,7 +341,7 @@ def _run_one(
     target = ArchTarget.from_gfx(arch)
     wave_size = target.wave_size
 
-    tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn = (
+    tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn = tile or (
         _WMMA_TILE if arch == "gfx1250" else _MFMA_TILE
     )
 
@@ -377,6 +381,7 @@ def _run_one(
         name=(
             f"test_conv_fwd_{shape.id}_{dtype}_{pipeline}_{epilogue}"
             + "".join(f"_{k}" for k, v in sorted(spec_extra.items()) if v)
+            + ("_t" + "x".join(map(str, tile)) if tile else "")
         ),
         data=ConvDataSpec(
             dtype_a=storage,
@@ -711,11 +716,617 @@ class TestConvFwdFp32Tf32Correctness(unittest.TestCase):
     def test_3d_compv4(self):
         self._sweep("compv4", _SHAPES_3D)
 
+    def test_3d_prefetch_global_regs(self):
+        self._sweep("compv3", _SHAPES_3D, prefetch_global_regs=True)
+
     def test_double_buffered_odd_tiles(self):
-        for knob in ("async_dma", "unroll_k"):
-            with self.subTest(knob=knob):
-                self._sweep(
-                    "mem", TestConvFwdDoubleBufferedOddTiles._CASES, **{knob: True}
+        for knobs in (
+            {"async_dma": True},
+            {"unroll_k": True},
+            {"prefetch_global_regs": True},
+            {"prefetch_global_regs": True, "unroll_k": True},
+        ):
+            with self.subTest(knobs=knobs):
+                self._sweep("mem", TestConvFwdDoubleBufferedOddTiles._CASES, **knobs)
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdUniformKDecode(unittest.TestCase):
+    """``uniform_k_decode`` (the tile's filter tap decoded once from the
+    uniform K offset) on every register-staged K loop, fp32 and TF32, against
+    the fp64 reference. cpg is a multiple of tile_k = 32 (the launch rule):
+    several channel chunks per tap, stride, dilation, a tall filter, groups, 3-D,
+    padding and image edges, and an odd tile count for the two-tile loops."""
+
+    _CASES = (
+        _Shape(
+            "ukd_3x3_N2H14W14C64K32",
+            N=2,
+            Hi=14,
+            Wi=14,
+            C=64,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+        ),
+        _Shape(
+            "ukd_3x3_s2_N2H9W11C32K32",
+            N=2,
+            Hi=9,
+            Wi=11,
+            C=32,
+            K=32,
+            Y=3,
+            X=3,
+            sH=2,
+            sW=2,
+            pH=1,
+            pW=1,
+        ),
+        _Shape(
+            "ukd_3x3_d2_N1H13W10C32K48",
+            N=1,
+            Hi=13,
+            Wi=10,
+            C=32,
+            K=48,
+            Y=3,
+            X=3,
+            pH=2,
+            pW=2,
+            dH=2,
+            dW=2,
+        ),
+        _Shape(
+            "ukd_5x1_g2_N2H8W8C64K64",
+            N=2,
+            Hi=8,
+            Wi=8,
+            C=64,
+            K=64,
+            Y=5,
+            X=1,
+            pH=2,
+            groups=2,
+        ),
+        _Shape(
+            "ukd_3d_N1D4H6W7C64K32",
+            N=1,
+            Hi=6,
+            Wi=7,
+            C=64,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            Di=4,
+            Z=3,
+            sD=1,
+            pD=1,
+            dD=1,
+        ),
+        _Shape(
+            "ukd_odd9_N2H8W8C32K32", N=2, Hi=8, Wi=8, C=32, K=32, Y=3, X=3, pH=1, pW=1
+        ),
+    )
+
+    def test_k_loops(self):
+        if not _IS_MFMA:
+            self.skipTest("fp32/TF32 forward coverage is MFMA-only here")
+        ran = 0
+        for pipeline, knobs in (
+            ("mem", {}),
+            ("compv4", {}),
+            ("compv3", {"prefetch_global_regs": True}),
+            ("mem", {"unroll_k": True}),
+            ("compv4", {"prefetch_global_regs": True, "unroll_k": True}),
+            ("mem", {"async_dma": True}),
+        ):
+            for dtype in _FP32_DTYPES:
+                for shape in self._CASES:
+                    for epilogue in _EPILOGUES:
+                        label = f"{shape.id} {dtype} {pipeline}/{epilogue} {knobs}"
+                        with self.subTest(label=label):
+                            ok, why = _run_one(
+                                GPU_ARCH,
+                                shape,
+                                dtype,
+                                pipeline,
+                                epilogue,
+                                uniform_k_decode=True,
+                                **knobs,
+                            )
+                            self.assertTrue(ok, f"FAIL {label} on {GPU_ARCH}: {why}")
+                            if not why.startswith("skip"):
+                                ran += 1
+        self.assertGreater(ran, 0)
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdWHalo(unittest.TestCase):
+    """The W-axis halo K loop of the 2-D and 3-D forward kernels (fwd_whalo_applies)
+    against an fp64 reference: several channel chunks, an odd W and image
+    and batch edges inside one M tile, depth / height dilation, a partial N
+    tile, on the K-packed fp32 and the pre-split TF32 phases."""
+
+    # (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn)
+    _TILES = (
+        (128, 32, 32, 4, 1, 16),
+        (64, 64, 32, 2, 2, 16),
+        (64, 32, 64, 2, 1, 32),
+    )
+    _CASES = (
+        _Shape(
+            "3d_N2D3H5W7C64K32",
+            N=2,
+            Hi=5,
+            Wi=7,
+            C=64,
+            K=32,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            Di=3,
+            Z=3,
+            sD=1,
+            pD=1,
+            dD=1,
+        ),
+        _Shape(
+            "3d_dil2_N1D5H6W5C64K16",
+            N=1,
+            Hi=6,
+            Wi=5,
+            C=64,
+            K=16,
+            Y=3,
+            X=3,
+            pH=2,
+            pW=1,
+            dH=2,
+            Di=5,
+            Z=3,
+            sD=1,
+            pD=2,
+            dD=2,
+        ),
+        _Shape(
+            "3d_Z1_N1D2H6W9C64K24",
+            N=1,
+            Hi=6,
+            Wi=9,
+            C=64,
+            K=24,
+            Y=3,
+            X=3,
+            pH=1,
+            pW=1,
+            Di=2,
+            Z=1,
+            sD=1,
+            pD=0,
+            dD=1,
+        ),
+        _Shape("2d_N3H5W7C64K32", N=3, Hi=5, Wi=7, C=64, K=32, Y=3, X=3, pH=1, pW=1),
+        _Shape(
+            "2d_dil2_N2H6W5C64K16",
+            N=2,
+            Hi=6,
+            Wi=5,
+            C=64,
+            K=16,
+            Y=3,
+            X=3,
+            pH=2,
+            pW=1,
+            dH=2,
+        ),
+        _Shape(
+            "2d_1x3_N2H4W9C128K24", N=2, Hi=4, Wi=9, C=128, K=24, Y=1, X=3, pH=0, pW=1
+        ),
+    )
+
+    def test_whalo(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the W-halo loop is gfx950-only")
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+            fwd_whalo_applies,
+        )
+
+        for tile in self._TILES:
+            tile_m, tile_n, tile_k, warp_m, warp_n, wt = tile
+            # The tile really carries the halo loop it is meant to cover.
+            probe = ImplicitGemmConvSpec(
+                problem=ConvProblem(
+                    N=1,
+                    Hi=6,
+                    Wi=6,
+                    C=64,
+                    K=32,
+                    Y=3,
+                    X=3,
+                    pH=1,
+                    pW=1,
+                    Di=4,
+                    Z=3,
+                    sD=1,
+                    pD=1,
+                    dD=1,
+                ),
+                data=ConvDataSpec("fp32", "fp32", "fp32"),
+                tile_m=tile_m,
+                tile_n=tile_n,
+                tile_k=tile_k,
+                warp_m=warp_m,
+                warp_n=warp_n,
+                warp_tile_m=wt,
+                warp_tile_n=wt,
+                warp_tile_k=4 if wt == 16 else 2,
+                pipeline="mem",
+            )
+            self.assertTrue(fwd_whalo_applies(probe, "gfx950"), tile)
+            for dtype in _FP32_DTYPES:
+                for shape in self._CASES:
+                    for pipeline in ("mem", "compv4"):
+                        with self.subTest(
+                            tile=tile, dtype=dtype, shape=shape.id, pipeline=pipeline
+                        ):
+                            ok, why = _run_one(
+                                GPU_ARCH, shape, dtype, pipeline, "cshuffle", tile=tile
+                            )
+                            self.assertTrue(ok, why)
+                            self.assertFalse(why.startswith("skip"), why)
+
+    def test_whalo_tf32_wide_n(self):
+        """2-D TF32 takes the loop on wide N tiles and with several N tiles
+        per group (_fwd_whalo_any_n): a 128-wide N tile over 160 and 256
+        output channels."""
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the W-halo loop is gfx950-only")
+        from dataclasses import replace
+
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+            fwd_whalo_applies,
+        )
+
+        probe = ImplicitGemmConvSpec(
+            problem=ConvProblem(N=1, Hi=6, Wi=6, C=64, K=256, Y=3, X=3, pH=1, pW=1),
+            data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+            tile_m=128,
+            tile_n=128,
+            tile_k=64,
+            warp_m=2,
+            warp_n=4,
+            warp_tile_m=32,
+            warp_tile_n=32,
+            warp_tile_k=16,
+            pipeline="compv4",
+        )
+        self.assertTrue(fwd_whalo_applies(probe, "gfx950"))
+        # The register-prefetch kernel of the same geometry keeps its plain
+        # loop, and so does fp32 on a wide N tile.
+        self.assertFalse(
+            fwd_whalo_applies(replace(probe, prefetch_global_regs=True), "gfx950")
+        )
+        self.assertFalse(
+            fwd_whalo_applies(
+                replace(
+                    probe,
+                    data=ConvDataSpec("fp32", "fp32", "fp32"),
+                    warp_tile_k=2,
+                ),
+                "gfx950",
+            )
+        )
+        shapes = (
+            _Shape(
+                "2d_N2H5W7C64K160", N=2, Hi=5, Wi=7, C=64, K=160, Y=3, X=3, pH=1, pW=1
+            ),
+            _Shape(
+                "2d_N1H6W9C64K256", N=1, Hi=6, Wi=9, C=64, K=256, Y=3, X=3, pH=1, pW=1
+            ),
+        )
+        for tile in ((64, 128, 32, 2, 2, 32), (128, 128, 64, 2, 4, 32)):
+            for shape in shapes:
+                for pipeline in ("mem", "compv4"):
+                    with self.subTest(tile=tile, shape=shape.id, pipeline=pipeline):
+                        ok, why = _run_one(
+                            GPU_ARCH, shape, "tf32", pipeline, "cshuffle", tile=tile
+                        )
+                        self.assertTrue(ok, why)
+                        self.assertFalse(why.startswith("skip"), why)
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdFp32KPack(unittest.TestCase):
+    """The K-packed fp32 MFMA phase (``_fwd_f32_k_pack``) against an fp64
+    reference: both fp32 atoms, a K step of four atoms and of two, the
+    double-buffered and unrolled K loops, async loads and a K that is not a
+    tile multiple (C=24 with 3x3 taps)."""
+
+    # (tile_m, tile_n, tile_k, warp_m, warp_n, warp_tile_mn) -> k_pack
+    _TILES = (
+        ((32, 32, 32, 2, 2, 16), 4),  # 16x16x4, 8 atoms per K tile
+        ((32, 32, 8, 2, 2, 16), 2),  # 16x16x4, 2 atoms per K tile
+        ((64, 64, 16, 2, 2, 32), 4),  # 32x32x2, 8 atoms per K tile
+    )
+    _CASES = (
+        _Shape("3x3_N2H9W9C24K40", N=2, Hi=9, Wi=9, C=24, K=40, Y=3, X=3, pH=1, pW=1),
+        _Shape("1x1_N2H14W14C64K32", N=2, Hi=14, Wi=14, C=64, K=32, Y=1, X=1),
+    )
+
+    def test_k_pack(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the K-packed fp32 phase is gfx950-only")
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+            _fwd_f32_k_pack,
+        )
+
+        for tile, want in self._TILES:
+            # The tile really runs the packed phase it is meant to cover.
+            probe = ImplicitGemmConvSpec(
+                problem=ConvProblem(N=1, Hi=8, Wi=8, C=32, K=32, Y=3, X=3),
+                data=ConvDataSpec("fp32", "fp32", "fp32"),
+                tile_m=tile[0],
+                tile_n=tile[1],
+                tile_k=tile[2],
+                warp_m=tile[3],
+                warp_n=tile[4],
+                warp_tile_m=tile[5],
+                warp_tile_n=tile[5],
+                warp_tile_k=4 if tile[5] == 16 else 2,
+            )
+            self.assertEqual(_fwd_f32_k_pack(probe, GPU_ARCH), want, tile)
+            for pipeline, knobs in (
+                ("mem", {}),
+                ("compv3", {}),
+                ("compv4", {}),
+                ("compv4", {"unroll_k": True}),
+                ("mem", {"async_dma": True}),
+                ("mem", {"prefetch_global_regs": True}),
+                ("compv4", {"prefetch_global_regs": True}),
+                ("compv4", {"prefetch_global_regs": True, "unroll_k": True}),
+                ("compv3", {"nontemporal_store": True}),
+            ):
+                for shape in self._CASES:
+                    for epilogue in _EPILOGUES:
+                        with self.subTest(
+                            tile=tile, pipeline=pipeline, knobs=knobs, shape=shape.id
+                        ):
+                            ok, why = _run_one(
+                                GPU_ARCH,
+                                shape,
+                                "fp32",
+                                pipeline,
+                                epilogue,
+                                tile=tile,
+                                **knobs,
+                            )
+                            self.assertTrue(ok, why)
+
+
+def _launch_fwd(spec, arch: str, A_t, B_t):
+    """Build, compile and launch the forward ``spec`` on ``A_t`` / ``B_t``
+    (fp32 NHWC / KYXC tensors); return the output tensor."""
+    import torch
+
+    from rocke import compile_kernel
+    from kernels.common.conv_abi import conv_args_signature
+    from kernels.common.conv_args import ConvArgs
+    from kernels.common.conv_implicit_gemm import build_implicit_gemm_conv
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    problem = spec.problem
+    artifact = compile_kernel(build_implicit_gemm_conv(spec, arch=arch), arch=arch)
+    depth = (problem.Do,) if problem.is_3d else ()
+    D_t = torch.empty(
+        problem.N, *depth, problem.Ho, problem.Wo, problem.K, dtype=torch.float32
+    )
+    rt = Runtime()
+    A_dev, B_dev, D_dev = (
+        rt.alloc(A_t.nbytes),
+        rt.alloc(B_t.nbytes),
+        rt.alloc(D_t.nbytes),
+    )
+    rt.memcpy_h2d(A_dev, _u8(A_t), A_t.nbytes)
+    rt.memcpy_h2d(B_dev, _u8(B_t), B_t.nbytes)
+    rt.memset(D_dev, 0xFF, D_t.nbytes)
+    launcher = KernelLauncher(
+        hsaco=artifact.hsaco,
+        kernel_name=artifact.kernel_name,
+        signature=conv_args_signature("fp32", is_3d=problem.is_3d),
+    )
+    grid = (
+        (spec.grid_N_gemm + spec.tile_n - 1) // spec.tile_n,
+        (spec.grid_M + spec.tile_m - 1) // spec.tile_m,
+        spec.grid_groups,
+    )
+    values = ConvArgs.from_problem(
+        problem, tile_m=spec.tile_m, tile_n=spec.tile_n
+    ).to_launch_values(
+        int(A_dev), int(B_dev), int(D_dev), A_t.nbytes, B_t.nbytes, D_t.nbytes
+    )
+    launcher(
+        values,
+        config=LaunchConfig(
+            grid=grid, block=(spec.launch_block_size, 1, 1), fence=True
+        ),
+    )
+    D_cpu = torch.empty_like(D_t)
+    rt.memcpy_d2h(_u8(D_cpu), D_dev, D_t.nbytes)
+    for ptr in (A_dev, B_dev, D_dev):
+        rt.free(ptr)
+    return D_cpu
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdTf32PresplitBitExact(unittest.TestCase):
+    """Pre-split TF32 tiles (``_tf32_presplit_applies``) give the emulated
+    BF16x3 kernel's result bit for bit: the same kernel with a row pad of 4
+    (row stride 36, which keeps the emulated path) is the reference. The inputs
+    mix ordinary values with ones whose bf16 rounding overflows, to cover the
+    split's saturation."""
+
+    def test_bit_exact(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the pre-split TF32 tiles are gfx950-only")
+        import torch
+
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+        )
+
+        problem = ConvProblem(N=2, Hi=9, Wi=9, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+        torch.manual_seed(0)
+        A_t = torch.empty(2, 9, 9, 64).uniform_(-1.0, 1.0)
+        B_t = torch.empty(64, 3, 3, 64).uniform_(-1.0, 1.0)
+        # Past the largest finite bf16 once rounded: the saturated big half.
+        A_t.view(-1)[::97] = 3.3961e38
+        A_t.view(-1)[1::97] = -3.3961e38
+        B_t.view(-1)[::89] = 1.0e-30
+        for m, k, pipeline, knobs in (
+            (32, 16, "compv4", {}),
+            (16, 32, "mem", {"unroll_k": True}),
+            (32, 16, "compv3", {"prefetch_global_regs": True}),
+            (32, 16, "compv4", {"prefetch_global_regs": True, "unroll_k": True}),
+        ):
+            with self.subTest(atom=(m, k), pipeline=pipeline, knobs=knobs):
+                spec = ImplicitGemmConvSpec(
+                    problem=problem,
+                    data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                    tile_m=64,
+                    tile_n=64,
+                    tile_k=32,
+                    warp_m=2,
+                    warp_n=2,
+                    warp_tile_m=m,
+                    warp_tile_n=m,
+                    warp_tile_k=k,
+                    pipeline=pipeline,
+                    epilogue="cshuffle",
+                    **knobs,
+                )
+                got = _launch_fwd(spec, GPU_ARCH, A_t, B_t)
+                want = _launch_fwd(
+                    replace(spec, name="emulated", lds_k_pad=4), GPU_ARCH, A_t, B_t
+                )
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "pre-split result differs from the emulated one",
+                )
+
+
+@unittest.skipUnless(not _SKIP_REASON, _SKIP_REASON or "no GPU")
+class TestConvFwdTf32GlobalPresplitBitExact(unittest.TestCase):
+    """TF32 global pre-split operands (``tf32_global_presplit_a`` / ``_b``):
+    the conv_tf32_presplit pre-pass writes each operand's image on the device,
+    the kernel reads the images, and the result equals the in-kernel pre-split
+    kernel's bit for bit -- on every register-staged loop, each operand alone
+    and both, 1-, 2- and 4-wide loads, 2-D and 3-D (the halo loop)."""
+
+    def _images(self, spec, A_t, B_t):
+        import numpy as np
+        import torch
+
+        from kernels.common.conv_implicit_gemm import tf32_global_presplit_groups
+        from kernels.common.conv_tf32_presplit import tf32_presplit_spec_for
+        from tests.test_conv_tf32_presplit import run_presplit
+
+        out = []
+        for t, group in zip((A_t, B_t), tf32_global_presplit_groups(spec)):
+            if group is None:
+                out.append(t)
+                continue
+            img = run_presplit(t.numpy(), tf32_presplit_spec_for(t.numel(), group))
+            out.append(torch.from_numpy(img.view(np.float32).copy()).reshape(t.shape))
+        return out
+
+    def test_bit_exact(self):
+        if GPU_ARCH != "gfx950":
+            self.skipTest("the TF32 global pre-split is gfx950-only")
+        import torch
+
+        from kernels.common.conv_implicit_gemm import (
+            ConvDataSpec,
+            ConvProblem,
+            ImplicitGemmConvSpec,
+        )
+
+        problems = {
+            "2d": ConvProblem(N=2, Hi=9, Wi=9, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+            "3d": ConvProblem(
+                **dict(N=1, Di=6, Hi=7, Wi=9, C=32, K=32, Z=3, Y=3, X=3),
+                **dict(pD=1, pH=1, pW=1, sD=1, dD=1),
+            ),
+        }
+        torch.manual_seed(0)
+        for m, k, pipeline, knobs, ops, dims in (
+            (32, 16, "compv4", {}, "ab", "2d"),
+            (16, 32, "mem", {"unroll_k": True}, "a", "2d"),
+            (32, 16, "compv3", {"prefetch_global_regs": True}, "b", "2d"),
+            (
+                32,
+                16,
+                "compv4",
+                {"prefetch_global_regs": True, "unroll_k": True},
+                "ab",
+                "2d",
+            ),
+            (16, 32, "compv4", {"vector_size_a": 1, "vector_size_b": 1}, "ab", "2d"),
+            (16, 32, "compv4", {"vector_size_a": 2, "vector_size_b": 2}, "ab", "2d"),
+            (16, 32, "compv3", {"prefetch_global_regs": True}, "ab", "3d"),
+        ):
+            problem = problems[dims]
+            di, z = ((problem.Di,), (problem.Z,)) if problem.is_3d else ((), ())
+            A_t = torch.empty(problem.N, *di, problem.Hi, problem.Wi, problem.C)
+            B_t = torch.empty(problem.K, *z, problem.Y, problem.X, problem.C)
+            A_t.uniform_(-1.0, 1.0)
+            B_t.uniform_(-1.0, 1.0)
+            A_t.view(-1)[::97] = 3.3961e38
+            A_t.view(-1)[1::97] = -3.3961e38
+            B_t.view(-1)[::89] = 1.0e-30
+            with self.subTest(atom=(m, k), pipeline=pipeline, knobs=knobs, ops=ops):
+                spec = ImplicitGemmConvSpec(
+                    problem=problem,
+                    data=ConvDataSpec("fp32", "fp32", "fp32", mma_dtype="tf32"),
+                    tile_m=64,
+                    tile_n=32 if problem.is_3d else 64,
+                    tile_k=32,
+                    warp_m=2,
+                    warp_n=1 if problem.is_3d else 2,
+                    warp_tile_m=m,
+                    warp_tile_n=m,
+                    warp_tile_k=k,
+                    pipeline=pipeline,
+                    epilogue="cshuffle",
+                    **knobs,
+                )
+                gps = replace(
+                    spec,
+                    tf32_global_presplit_a="a" in ops,
+                    tf32_global_presplit_b="b" in ops,
+                )
+                got = _launch_fwd(gps, GPU_ARCH, *self._images(gps, A_t, B_t))
+                want = _launch_fwd(spec, GPU_ARCH, A_t, B_t)
+                self.assertTrue(
+                    torch.equal(got.view(torch.int32), want.view(torch.int32)),
+                    "global pre-split result differs from the in-kernel split",
                 )
 
 

@@ -85,10 +85,10 @@
         },
         "conv_direct_nongrouped/gfx950/tf32_a32x32x16_t4x32x64": {
           "arch": "gfx950",
-          "bytes": 118542,
+          "bytes": 176258,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_950_tf32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_tf32",
-          "sha256": "e605e70db8a7e7347da83b7a8eee3080d09bd5c886e07e89a26e0f9395e21ade",
+          "sha256": "68fc804c8c237fd1afacabc559685893ef55549aab06d561d910a87d973bb4c5",
           "status": "ok"
         }
       },
@@ -178,10 +178,10 @@
         },
         "conv_direct_nongrouped/gfx950/tf32_a32x32x16_t4x32x64": {
           "arch": "gfx950",
-          "bytes": 118681,
+          "bytes": 176403,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_950_tf32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_tf32",
-          "sha256": "5cc30171197e8560b4a3f1f74450fd0745dab8e348c461bf816e05f6fabbe798",
+          "sha256": "6958c4a9307dbf9e4253f57464a4df0f668dd90ca664a637795759deca2badf2",
           "status": "ok"
         }
       },
@@ -271,10 +271,10 @@
         },
         "conv_direct_nongrouped/gfx950/tf32_a32x32x16_t4x32x64": {
           "arch": "gfx950",
-          "bytes": 118745,
+          "bytes": 176467,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_950_tf32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_tf32",
-          "sha256": "8ab1b973d4672305a94d9e8a060813bcdcaf6512fab8a1da113eece9c0560cc9",
+          "sha256": "ecc120d3828c676fcc8e646756a9ae041adee0b04ce27bd0c67b6cb8b9bf7189",
           "status": "ok"
         }
       },
@@ -364,10 +364,10 @@
         },
         "conv_direct_nongrouped/gfx950/tf32_a32x32x16_t4x32x64": {
           "arch": "gfx950",
-          "bytes": 118745,
+          "bytes": 176467,
           "family": "conv_direct_nongrouped",
           "kernel_name": "irhash_direct_nongrouped_950_tf32_N1H16W32_g1_c64k64_t4x32x64_ck16_w2x2_a32x32x16_g8_tf32",
-          "sha256": "8ab1b973d4672305a94d9e8a060813bcdcaf6512fab8a1da113eece9c0560cc9",
+          "sha256": "ecc120d3828c676fcc8e646756a9ae041adee0b04ce27bd0c67b6cb8b9bf7189",
           "status": "ok"
         }
       },

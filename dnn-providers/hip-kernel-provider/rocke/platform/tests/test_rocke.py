@@ -3666,6 +3666,35 @@ class TestNewTargetIntrinsics(unittest.TestCase):
             r"  br i1 \3, label %flag\.done\.\d+, label %\1\n",
         )
 
+    def test_global_flag_wait_eq_monotonic(self):
+        def build(b):
+            flags = self._flag_kernel(b)
+            b.global_flag_wait_eq(
+                flags, b.const_i32(2), b.const_i32(1), ordering="monotonic"
+            )
+
+        ll = self._lower("flagwtm", build)
+        self.assertRegex(
+            ll,
+            r"load atomic i32, ptr addrspace\(1\) %gep\.\d+ "
+            r'syncscope\("agent"\) monotonic, align 4\n',
+        )
+        self.assertNotIn(" acquire", ll)
+        # The default is recorded without an attribute; only monotonic adds one.
+        b = self._builder("flagattr")
+        flags = self._flag_kernel(b)
+        b.global_flag_wait_eq(flags, b.const_i32(0), b.const_i32(1))
+        b.global_flag_wait_eq(
+            flags, b.const_i32(0), b.const_i32(1), ordering="monotonic"
+        )
+        waits = [o for o in b.kernel.body.ops if o.name == "memref.global_flag_wait_eq"]
+        self.assertNotIn("ordering", waits[0].attrs)
+        self.assertEqual(waits[1].attrs["ordering"], "monotonic")
+        with self.assertRaisesRegex(ValueError, "unknown flag wait ordering"):
+            b.global_flag_wait_eq(
+                flags, b.const_i32(0), b.const_i32(1), ordering="release"
+            )
+
     def test_flag_ops_lower_to_hip_atomics(self):
         from rocke.core.lower_hip import lower_kernel_to_hip
 

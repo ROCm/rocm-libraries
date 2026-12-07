@@ -313,6 +313,9 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_implicit_gemm_wgrad.WgradConvSpec": ("problem",),
     "kernels.common.conv_wgrad_workspace_reduce.WgradReduceSpec": ("problem",),
     "kernels.common.conv_fwd_split_k_reduce.FwdSplitKReduceSpec": (),
+    "kernels.common.conv_tf32_presplit.Tf32PresplitSpec": (),
+    "kernels.common.conv_tf32_presplit.HaloPadSpec": (),
+    "kernels.common.conv_dgrad_depth_fold.DgradDepthFoldSpec": (),
     "kernels.common.conv_implicit_gemm_dgrad.DgradConvSpec": ("problem",),
     "kernels.common.conv_direct_grouped.DirectConvProblem": (
         "H",
@@ -351,6 +354,8 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_fwd_small_wmma.FwdSmallkWmmaSpec": ("problem",),
     "kernels.common.conv_fwd_small_mfma.FwdSmallcMfmaSpec": ("problem",),
     "kernels.common.conv_fwd_small_mfma.FwdSmallkMfmaSpec": ("problem",),
+    "kernels.common.conv_dgrad_smallc_mfma.DgradSmallcMfmaSpec": ("problem",),
+    "kernels.common.conv_wgrad_smallc_mfma.WgradSmallcMfmaSpec": ("problem",),
     "kernels.common.conv_direct_fwd_flex_mfma.FwdFlexMfmaSpec": ("problem",),
     "kernels.common.conv_direct_fwd_pp_mfma.FwdPpMfmaSpec": ("problem",),
     "kernels.common.conv_direct_dw_fwd_wmma.DwFwdWmmaSpec": ("problem",),

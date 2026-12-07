@@ -36,12 +36,19 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # prefix on each, matching the other installed tests.
 set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/dispatch/test_grouped_conv_dispatch.py"
+    "tests/library/tests/test_conv_depth_fold.py"
+    "tests/library/tests/test_conv_dgrad_depth_fold.py"
     "tests/library/tests/test_conv_wgrad_streamk.py"
     "tests/library/tests/test_conv_mma_operand_roles.py"
     "tests/library/tests/test_conv_kouter_fragment_reader.py"
     "tests/library/tests/test_wgrad_cached_candidate_filter.py"
     "tests/library/tests/test_conv_wgrad_prefetch_addr.py"
     "tests/library/tests/test_conv_wgrad_prefetch_global_regs.py"
+    "tests/library/tests/test_conv_wgrad_uniform_k_decode.py"
+    "tests/library/tests/test_conv_wgrad_zero_flag.py"
+    "tests/library/tests/test_conv_wgrad_launch_contract.py"
+    "tests/library/tests/test_conv_dgrad_zero_flag.py"
+    "tests/library/tests/test_conv_dgrad_split_order.py"
     "tests/library/tests/test_conv_dgrad_spec_policy.py"
     "tests/library/tests/test_streamk_sweep_launch.py"
     "tests/library/tests/test_conv_build_signatures.py"
@@ -49,6 +56,8 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_dgrad_stem_wmma.py"
     "tests/library/tests/test_fwd_small_wmma.py"
     "tests/library/tests/test_fwd_small_mfma.py"
+    "tests/library/tests/test_dgrad_smallc_mfma.py"
+    "tests/library/tests/test_wgrad_smallc_mfma.py"
     "tests/library/tests/test_direct_dw_fwd_wmma.py"
     "tests/library/tests/test_direct_fwd_gstream_wmma.py"
     "tests/library/tests/test_direct_fwd_tapouter_wmma.py"
@@ -78,6 +87,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_library_layering.py"
     "tests/library/tests/test_aot_launch_zeroing.py"
     "tests/library/tests/test_batched_timing.py"
+    "tests/library/tests/test_kernel_trace_times.py"
     "tests/library/tests/test_conv_fill.py"
     "tests/library/tests/test_capability_keys.py"
     "tests/library/tests/test_module_cache.py"
@@ -115,6 +125,19 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
         "  TIMEOUT 900)\n")
 
+# The wgrad halo-image AOT twin check enumerates the whole spatial wgrad grid
+# for fp32 and TF32 (minutes of CPU, no GPU), far past the shared entry's
+# per-test timeout; its GPU class runs in the GPU lane below.
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "add_test(rocke_library_conv_wgrad_x_halo_pytest ${_ROCKE_INSTALLED_PYTEST} "
+       "\"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_conv_wgrad_x_halo.py\" "
+       "-v -rs --timeout=900)\n")
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "set_tests_properties(rocke_library_conv_wgrad_x_halo_pytest PROPERTIES\n"
+       "  LABELS \"ckc\\;python\\;conv\\;host\"\n"
+       "  ENVIRONMENT \"PYTHONPATH=${ROCKE_TEST_CTEST_REL}tests/library\"\n"
+       "  TIMEOUT 1200)\n")
+
 # Library conv IR golden, platform-regression, split-K planner, ceil_div and
 # conv doc-example (the conv part of dsl_docs' verify_dsl_docs.py) CPU tests
 # (no GPU). Their own entry, with the conv entry's arguments, labels and
@@ -126,6 +149,7 @@ set(_ROCKE_LIBRARY_CONV_IR_TEST_RELPATHS
     "tests/library/tests/test_conv_split_k.py"
     "tests/library/tests/test_conv_split_k_planner.py"
     "tests/library/tests/test_conv_split_k_wgrad.py"
+    "tests/library/tests/test_conv_wgrad_accuracy_floor.py"
     "tests/library/tests/test_ceil_div_callers.py"
     "tests/library/tests/test_verify_dsl_docs_conv.py")
 set(_ROCKE_LIBRARY_CONV_IR_TESTS "")
@@ -178,7 +202,8 @@ set(_ROCKE_LIBRARY_CONV_TF32_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py"
     "tests/library/tests/test_benchmark_tf32_plumbing.py"
     "tests/library/tests/test_direct_tf32_plumbing.py"
-    "tests/library/tests/test_conv_tf32_validate_gate.py")
+    "tests/library/tests/test_conv_tf32_validate_gate.py"
+    "tests/library/tests/test_conv_tf32_presplit.py")
 # pytest -k matches case-insensitive substrings of the test, class and
 # module names: "F32Isa" and "test_isa" are the ISA classes and tests.
 set(_ROCKE_LIBRARY_CONV_TF32_LOWERING_K
@@ -595,6 +620,9 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_implicit_gemm_numeric.py"
     "tests/library/tests/test_conv_direct_tf32_mfma.py::TestDirectTf32Gpu"
     "tests/library/tests/test_conv_direct_tf32_scalar.py::TestGpuCorrectness"
+    "tests/library/tests/test_conv_tf32_presplit.py::GpuNumericsTest"
+    "tests/library/tests/test_conv_dgrad_depth_fold.py::GpuNumericsTest"
+    "tests/library/tests/test_conv_wgrad_x_halo.py::TestXHaloGpu"
     # The sweep sampler (test_sweep_candidates) compiles exact-fp32 grid
     # specs for minutes; it stays a manual run.
     "tests/library/tests/test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_cases"

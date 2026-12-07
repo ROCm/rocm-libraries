@@ -45,6 +45,7 @@ from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
     _FLAG_STORE_ORDERINGS,
+    _FLAG_WAIT_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     _int_add_wrap_error,
     _scf_for_error,
@@ -1729,10 +1730,10 @@ class _DebugInfo:
 # ----------------------------- lowerer -----------------------------------
 
 # bf16 as the i16 lanes the TF32 split saturates on (``_split_f32_to_bf16``): the
-# largest finite bf16 has magnitude pattern 0x7f7f, and the sign bit is LLVM's
-# signed i16 literal for 0x8000.
+# largest finite bf16 has the pattern 0x7f7f.
 _BF16_MAX_FINITE = 0x7F7F
-_BF16_SIGN_BIT = -0x8000
+# The negative largest finite bf16, 0xff7f, as LLVM's signed i16 literal.
+_BF16_NEG_MAX_FINITE = -0x81
 
 
 def _mma_op_id(op: Op) -> str:
@@ -3712,6 +3713,11 @@ class _Lowerer:
         ptr, idx, expect = op.operands
         self._require_global_header_ptr("global_flag_wait_eq", ptr)
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        ordering = op.attrs.get("ordering", "acquire")
+        if ordering not in _FLAG_WAIT_ORDERINGS:
+            raise ValueError(
+                f"memref.global_flag_wait_eq: unknown ordering {ordering!r}"
+            )
         gep = self._fresh("gep")
         cur = self._current()
         cur.emit(
@@ -3725,7 +3731,7 @@ class _Lowerer:
         hit = self._fresh("flag.hit")
         spin.emit(
             f"  {val} = load atomic i32, ptr addrspace(1) {gep}"
-            f"{_llvm_syncscope(scope)} acquire, align 4"
+            f"{_llvm_syncscope(scope)} {ordering}, align 4"
         )
         spin.emit(f"  {hit} = icmp eq i32 {val}, {self._operand(expect)}")
         done = self._new_block("flag.done")
@@ -4081,6 +4087,22 @@ class _Lowerer:
         the three terms sum to the same product as anywhere else. Payloads below
         the threshold are untouched, bit for bit.
 
+        The cap is two packed clamps on the bf16 bit pattern: an unsigned
+        ``min(bits, 0xff7f)`` caps every negative value (``0x8000 | magnitude``)
+        and leaves the non-negative ones below it, then a signed
+        ``min(.., 0x7f7f)`` caps the non-negative values and leaves the negative
+        ones. Both are an ``icmp`` and a ``select`` against a constant, which the
+        backend selects as ``v_pk_min_u16`` / ``v_pk_min_i16``. A cap compared
+        against the value's own sign (or a masked magnitude, which instcombine
+        rewrites into an ``fabs`` before the narrowing) is scalarised instead.
+
+        **Packing.** ``big`` is narrowed one element pair at a time, each pair a
+        ``<2 x bfloat>`` reinterpreted as one ``i32`` lane, so the backend sees
+        whole packed words and keeps the narrowing on ``v_cvt_pk_bf16_f32``.
+        Narrowed as one ``<n x bfloat>`` and then reinterpreted as ``<n x i16>``,
+        it legalises element by element (one convert, and a repack, per
+        element). The values are the same either way.
+
         A non-finite payload goes through the same cap, which makes ``big``
         finite for it too. ``small`` is computed from the payload itself, so it
         stays +-inf (or NaN), and ``small * big`` -- the first term issued -- is
@@ -4097,27 +4119,54 @@ class _Lowerer:
             # flavors do not parse.
             return "<" + ", ".join(f"i16 {value}" for _ in range(n)) + ">"
 
-        big_rne = self._fresh(f"{hint}_big_rne")
+        if n % 2:
+            raise ValueError(
+                f"the bf16x3 split narrows element pairs; got a {n}-element fragment"
+            )
+        h = n // 2
+        i32v = f"<{h} x i32>"
+        clip = _BF16_NEG_MAX_FINITE
+        blk = self._current()
+        # Fresh names are allocated in emission order; the C++ engine does the
+        # same, so the temp counters agree byte for byte.
+        word = "poison"
+        for j in range(h):
+            pair = self._fresh(f"{hint}_big_pair")
+            rne = self._fresh(f"{hint}_big_rne")
+            packed = self._fresh(f"{hint}_big_word")
+            vec = self._fresh(f"{hint}_big_words")
+            blk.emit(
+                f"  {pair} = shufflevector {f32v} {src}, {f32v} poison, "
+                f"<2 x i32> <i32 {2 * j}, i32 {2 * j + 1}>"
+            )
+            blk.emit(f"  {rne} = fptrunc <2 x float> {pair} to <2 x bfloat>")
+            blk.emit(f"  {packed} = bitcast <2 x bfloat> {rne} to i32")
+            blk.emit(f"  {vec} = insertelement {i32v} {word}, i32 {packed}, i32 {j}")
+            word = vec
         bits = self._fresh(f"{hint}_big_bits")
-        sign = self._fresh(f"{hint}_big_sign")
-        cap = self._fresh(f"{hint}_big_cap")
+        neg_over = self._fresh(f"{hint}_big_neg_over")
+        neg_sat = self._fresh(f"{hint}_big_neg_sat")
         over = self._fresh(f"{hint}_big_over")
         sat = self._fresh(f"{hint}_big_sat")
         big = Value(self._fresh(f"{hint}_big"), VectorType(BF16, n))
         big_f32 = self._fresh(f"{hint}_big_f32")
         diff = self._fresh(f"{hint}_diff")
         small = Value(self._fresh(f"{hint}_small"), VectorType(BF16, n))
-        blk = self._current()
-        blk.emit(f"  {big_rne} = fptrunc {f32v} {src} to {bf16v}")
-        # The bf16 bit patterns are ordered like their magnitudes, so "past the
-        # largest finite value" is an unsigned compare against that pattern with
-        # the value's own sign bit attached: it catches +-inf and every NaN
-        # (all 0x7f80 and up in magnitude) and nothing finite.
-        blk.emit(f"  {bits} = bitcast {bf16v} {big_rne} to {i16v}")
-        blk.emit(f"  {sign} = and {i16v} {bits}, {lanes(_BF16_SIGN_BIT)}")
-        blk.emit(f"  {cap} = or {i16v} {sign}, {lanes(_BF16_MAX_FINITE)}")
-        blk.emit(f"  {over} = icmp ugt {i16v} {bits}, {cap}")
-        blk.emit(f"  {sat} = select <{n} x i1> {over}, {i16v} {cap}, {i16v} {bits}")
+        blk.emit(f"  {bits} = bitcast {i32v} {word} to {i16v}")
+        # Negative values: 0x8000 | magnitude, unsigned above 0xff7f exactly
+        # when the magnitude is past the largest finite bf16 (+-inf, NaN).
+        blk.emit(f"  {neg_over} = icmp ugt {i16v} {bits}, {lanes(clip)}")
+        blk.emit(
+            f"  {neg_sat} = select <{n} x i1> {neg_over}, {i16v} {lanes(clip)}, "
+            f"{i16v} {bits}"
+        )
+        # Non-negative values: signed above 0x7f7f exactly when past it; every
+        # negative pattern is signed-negative and passes through.
+        blk.emit(f"  {over} = icmp sgt {i16v} {neg_sat}, {lanes(_BF16_MAX_FINITE)}")
+        blk.emit(
+            f"  {sat} = select <{n} x i1> {over}, {i16v} {lanes(_BF16_MAX_FINITE)}, "
+            f"{i16v} {neg_sat}"
+        )
         blk.emit(f"  {big.name} = bitcast {i16v} {sat} to {bf16v}")
         blk.emit(f"  {big_f32} = fpext {bf16v} {big.name} to {f32v}")
         blk.emit(f"  {diff} = fsub {f32v} {src}, {big_f32}")
@@ -6566,6 +6615,7 @@ class _Lowerer:
         """Vectorised f32 buffer store. n f32 elements = n dwords. OOB drop."""
         rsrc, voffset, soffset, val = op.operands
         dwords = int(op.attrs["dwords"])
+        cp = int(op.attrs.get("cachepolicy", 0))
         self._need(f"raw.ptr.buffer.store.{'i32' if dwords == 1 else f'v{dwords}i32'}")
         bc = self._fresh("bsf32bc")
         if dwords == 1:
@@ -6581,7 +6631,7 @@ class _Lowerer:
                 f"ptr addrspace(8) {self._operand(rsrc)}, "
                 f"i32 {self._operand(voffset)}, "
                 f"i32 {self._operand(soffset)}, "
-                f"i32 0)"
+                f"i32 {cp})"
             )
         else:
             self._current().emit(
@@ -6593,7 +6643,7 @@ class _Lowerer:
                 f"ptr addrspace(8) {self._operand(rsrc)}, "
                 f"i32 {self._operand(voffset)}, "
                 f"i32 {self._operand(soffset)}, "
-                f"i32 0)"
+                f"i32 {cp})"
             )
 
     def _op_tile_async_buffer_load_lds(self, op: Op) -> None:

@@ -50,6 +50,10 @@ def _lower(spec, arch="gfx950") -> str:
     )
 
 
+def _smem_pool_bytes(ll: str) -> int:
+    return int(re.search(r"@smem_pool\.\S+ = .*?\[(\d+) x i8\]", ll).group(1))
+
+
 def _buffer_loads(ll: str) -> int:
     return len(re.findall(r"call [^\n]*amdgcn\.raw\.(?:ptr\.)?buffer\.load", ll))
 
@@ -146,7 +150,6 @@ class TestWgradPrefetchGlobalRegsGate(unittest.TestCase):
 
         for kw, word in (
             (dict(async_dma=True, epilogue="default", vector_size_a=None), "async_dma"),
-            (dict(unroll_k=True), "unroll_k"),
             (dict(prefetch_addr=True), "prefetch_addr"),
             (dict(streamk="dp_sk", epilogue="default"), "streamk"),
         ):
@@ -163,6 +166,29 @@ class TestWgradPrefetchGlobalRegsGate(unittest.TestCase):
                     replace(spec, prefetch_global_regs=False), "gfx950"
                 )
                 self.assertTrue(ok, why)
+
+    def test_unroll_k_builds_the_overlapped_loop(self):
+        """With unroll_k the flag builds the overlapped two-buffer loop: two
+        tiles per trip, two LDS buffers, the carried loads as loop values, and
+        no full barrier in the body (LDS-only ones)."""
+        from kernels.common.conv_implicit_gemm_wgrad import is_valid_wgrad_spec
+
+        for kw in (
+            dict(),
+            dict(split_k=2),
+            dict(split_k=2, two_stage=True, epilogue="default"),
+        ):
+            with self.subTest(**kw):
+                spec = _spec(prefetch_global_regs=True, unroll_k=True, **kw)
+                ok, why = is_valid_wgrad_spec(spec, "gfx950")
+                self.assertTrue(ok, why)
+                ll = _lower(spec)
+                self.assertIn("%pgra0 = phi", ll)
+                # Two LDS buffers: a larger pool than the single-buffer loop's.
+                one = _lower(replace(spec, unroll_k=False))
+                self.assertGreater(_smem_pool_bytes(ll), _smem_pool_bytes(one))
+                self.assertEqual(spec.kernel_name().count("unroll"), 1)
+                self.assertIn("pgr", spec.kernel_name())
 
     def test_staged_loads_are_capped_per_operand(self):
         """Both engines carry at most 32 global loads per thread per operand."""
@@ -392,6 +418,187 @@ class TestAotPrefetchGlobalRegsGrid(unittest.TestCase):
         )
 
 
+class TestTf32OverlapGrid(unittest.TestCase):
+    """The gfx950 TF32 grid builds the overlapped register-prefetch loop
+    (prefetch_global_regs + unroll_k) next to each (4, 4) K-outer kernel."""
+
+    def _jobs(self, arch="gfx950", dtype="tf32"):
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx(arch)
+        return target, list(
+            aj._wgrad_jobs(arch, dtype, 64, "mma", target, aj.CACHE_WGRAD_SPLIT_KS)
+        )
+
+    def test_twins_and_count(self):
+        from kernels.conv import aot_jobs as aj
+
+        target, jobs = self._jobs()
+        ov = [
+            j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs
+        ]
+        self.assertTrue(ov)
+        ids = {j.identity for j in jobs}
+        for j in ov:
+            i = j.identity
+            self.assertTrue(i.lds_k_outer)
+            self.assertEqual((i.vector_size_a, i.vector_size_b), (4, 4))
+            twin = replace(
+                i,
+                unroll_k=False,
+                prefetch_global_regs=False,
+                prefetch_addr=aj._wgrad_prefetch_addr(
+                    "gfx950", dict(j.spec_kwargs, unroll_k=False)
+                ),
+            )
+            self.assertTrue(twin in ids, i.label())
+        self.assertEqual(
+            len(jobs),
+            aj.count_jobs(
+                dtype="tf32",
+                target=target,
+                directions=["wgrad"],
+                split_ks=aj.CACHE_WGRAD_SPLIT_KS,
+            ),
+        )
+
+    def test_rebuild_from_identity(self):
+        from kernels.conv import aot_jobs as aj
+
+        _, jobs = self._jobs()
+        ov = [
+            j for j in jobs if j.identity.unroll_k and j.identity.prefetch_global_regs
+        ]
+        for j in ov[:: max(1, len(ov) // 8)]:
+            with self.subTest(label=j.identity.label()):
+                self.assertEqual(aj.job_for_identity(j.identity).identity, j.identity)
+
+    def test_pointwise_copies_of_the_overlapped_kernels(self):
+        # The default epilogue's split-K overlapped kernels get the ungrouped
+        # pointwise copy, as their plain loop does.
+        from kernels.conv import aot_jobs as aj
+
+        _, jobs = self._jobs()
+        ids = {j.identity for j in jobs}
+        ov = [
+            j
+            for j in jobs
+            if j.identity.unroll_k
+            and j.identity.prefetch_global_regs
+            and j.identity.grouped
+            and j.identity.epilogue == "default"
+            and j.identity.split_k > 1
+            and not j.identity.tf32_global_presplit_a
+            and not j.identity.tf32_global_presplit_b
+        ]
+        self.assertTrue(ov)
+        for j in ov[:: max(1, len(ov) // 16)]:
+            copy = replace(j.identity, grouped=False, is_pointwise=True)
+            with self.subTest(label=j.identity.label()):
+                self.assertIn(copy, ids)
+                self.assertEqual(aj.job_for_identity(copy).identity, copy)
+
+    def test_not_fp32_nor_other_arches(self):
+        for arch, dtype in (("gfx950", "fp32"), ("gfx942", "tf32")):
+            with self.subTest(arch=arch, dtype=dtype):
+                _, jobs = self._jobs(arch, dtype)
+                self.assertFalse(
+                    [
+                        j
+                        for j in jobs
+                        if j.identity.unroll_k and j.identity.prefetch_global_regs
+                    ]
+                )
+
+
+class TestFp32AtomicSplitKGrid(unittest.TestCase):
+    """The gfx950 fp32 grid builds the register-prefetch loop next to each
+    (4, 4) K-outer default-epilogue atomic split-K kernel, pointwise copies
+    included; TF32 keeps its own (overlapped) cover."""
+
+    def _jobs(self, dtype="fp32"):
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx950")
+        return list(
+            aj._wgrad_jobs("gfx950", dtype, 64, "mma", target, aj.CACHE_WGRAD_SPLIT_KS)
+        )
+
+    @staticmethod
+    def _atomic_default(i):
+        return (
+            i.epilogue == "default"
+            and i.split_k > 1
+            and not i.two_stage
+            and i.lds_k_outer
+            and (i.vector_size_a, i.vector_size_b) == (4, 4)
+            and not i.unroll_k
+            and not i.async_dma
+        )
+
+    def test_every_atomic_default_kernel_has_a_twin(self):
+        from kernels.conv import aot_jobs as aj
+
+        jobs = self._jobs()
+        ids = {j.identity for j in jobs}
+        plain = [j for j in jobs if self._atomic_default(j.identity)]
+        # The in-kernel dW clear (zero_flag) kernels carry no register-prefetch twins.
+        plain = [
+            j
+            for j in plain
+            if not j.identity.prefetch_global_regs and not j.identity.zero_flag
+        ]
+        self.assertTrue(plain)
+        self.assertTrue([j for j in plain if j.identity.is_pointwise])
+        for j in plain[:: max(1, len(plain) // 64)]:
+            twin = replace(j.identity, prefetch_addr=False, prefetch_global_regs=True)
+            with self.subTest(label=j.identity.label()):
+                self.assertIn(twin, ids)
+                self.assertEqual(aj.job_for_identity(twin).identity, twin)
+
+    def test_twins_of_valid_kernels_validate(self):
+        # The grid is over-generated (the build rejects what cannot be built);
+        # a twin has to be buildable wherever its plain kernel is.
+        from kernels.conv import aot_jobs as aj
+
+        jobs = self._jobs()
+        by_id = {j.identity: j for j in jobs}
+        twins = [
+            j
+            for j in jobs
+            if self._atomic_default(j.identity) and j.identity.prefetch_global_regs
+        ]
+        self.assertTrue(twins)
+        checked = 0
+        for j in twins[:: max(1, len(twins) // 48)]:
+            plain_id = replace(
+                j.identity,
+                prefetch_global_regs=False,
+                prefetch_addr=aj._wgrad_prefetch_addr(
+                    "gfx950", dict(j.spec_kwargs, prefetch_global_regs=False)
+                ),
+            )
+            plain = by_id.get(plain_id)
+            if plain is None or not aj._spec_is_valid(plain, "gfx950", "fp32"):
+                continue
+            checked += 1
+            with self.subTest(label=j.identity.label()):
+                self.assertTrue(aj._spec_is_valid(j, "gfx950", "fp32"))
+        self.assertTrue(checked)
+
+    def test_not_tf32(self):
+        twins = [
+            j
+            for j in self._jobs("tf32")
+            if self._atomic_default(j.identity)
+            and j.identity.prefetch_global_regs
+            and not j.identity.unroll_k
+        ]
+        self.assertFalse(twins)
+
+
 class TestPrefetchGlobalRegsCrossEngine(unittest.TestCase):
     """The C++ engine emits the Python IR byte for byte and rejects alike."""
 
@@ -464,7 +671,7 @@ class TestPrefetchGlobalRegsCrossEngine(unittest.TestCase):
     def test_rejects_alike(self):
         for kw in (
             dict(prefetch_addr=True),
-            dict(unroll_k=True),
+            dict(async_dma=True),
             dict(streamk="dp_sk", epilogue="default"),
             dict(tile_k=256, vector_size_a=1, vector_size_b=1),
         ):

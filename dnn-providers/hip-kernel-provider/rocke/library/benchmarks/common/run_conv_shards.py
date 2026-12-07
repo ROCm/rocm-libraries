@@ -12,7 +12,7 @@ This runner splits the file, pins one process per card with
 Usage (from ``library/``)::
 
     python benchmarks/common/run_conv_shards.py \\
-        --miopen-file ../cases.txt --devices 8 --log-dir /scratch/sweep -- \\
+        --miopen-file ../cases.txt --num-devices 8 --log-dir /scratch/sweep -- \\
         --run-from-cache /scratch/cache --arch gfx942 --fast-rank
 
 Everything after ``--`` is forwarded verbatim to the benchmark script
@@ -54,9 +54,13 @@ the runner counts the case keys in the shards' row files every
 For one shard's detail, follow its ``shard-NN.log``: the sweeps print a banner
 per case into it.
 
-Devices (``--devices``): a count ``N`` (devices ``0..N-1``), a list ``2,3``,
-or ``auto`` (default): the entries of ``HIP_VISIBLE_DEVICES``, else the count
-of ``ROCR_VISIBLE_DEVICES`` (``0..k-1``), else one device. This duplicates the
+Devices: ``--devices`` takes an explicit comma-separated list of device ids
+(``0,1``; one device is written ``2,``) or ``auto`` (default): the entries of
+``HIP_VISIBLE_DEVICES``, else the count of ``ROCR_VISIBLE_DEVICES``
+(``0..k-1``), else one device. ``--num-devices N`` asks for devices
+``0..N-1``. A bare integer to ``--devices`` is refused: ``--devices 2`` reads
+as "device 2" to some and as "two devices" to others, and the second reading
+silently ran sweeps on cards that belonged to other jobs. This duplicates the
 rule in ``library/tests/run_device_shards.py`` rather than importing it:
 ``tests/`` sits above ``benchmarks/`` in the layering
 ``library/tests/test_library_layering.py`` enforces, so the import would be a
@@ -103,17 +107,37 @@ PROGRESS_SECONDS = 30.0
 
 
 # --------------------------------------------------------------------------- devices
-def resolve_devices(spec: str, env: Optional[Mapping[str, str]] = None) -> List[str]:
-    """``--devices`` to the device ids to pin shards to."""
+def resolve_devices(
+    spec: str,
+    env: Optional[Mapping[str, str]] = None,
+    num_devices: Optional[int] = None,
+) -> List[str]:
+    """``--devices`` / ``--num-devices`` to the device ids to pin shards to.
+
+    ``spec`` is ``auto`` or an explicit comma-separated id list (``"2,"`` is
+    device 2 alone). A bare integer is ambiguous -- a count or an id -- and is
+    refused with a ``ValueError`` naming both spellings; ``num_devices`` is the
+    count (devices ``0..N-1``) and is only accepted with ``spec == "auto"``.
+    """
     env = os.environ if env is None else env
     spec = spec.strip()
+    if num_devices is not None:
+        if spec != "auto":
+            raise ValueError("pass either --devices or --num-devices, not both")
+        if num_devices < 1:
+            raise ValueError("--num-devices needs at least one device")
+        return [str(i) for i in range(num_devices)]
     if spec != "auto":
-        if "," in spec:
-            return [d.strip() for d in spec.split(",") if d.strip()]
-        n = int(spec)
-        if n < 1:
-            raise ValueError("--devices needs at least one device")
-        return [str(i) for i in range(n)]
+        if "," not in spec:
+            raise ValueError(
+                f"--devices {spec!r} is ambiguous: pass the device ids as a "
+                f"comma-separated list ('{spec},' for device {spec} alone, "
+                f"'0,1' for devices 0 and 1) or a count with --num-devices"
+            )
+        ids = [d.strip() for d in spec.split(",") if d.strip()]
+        if not ids or not all(d.isdigit() for d in ids):
+            raise ValueError(f"--devices {spec!r}: expected comma-separated device ids")
+        return ids
     hip = env.get("HIP_VISIBLE_DEVICES", "").strip()
     if hip:
         return [d.strip() for d in hip.split(",") if d.strip()]
@@ -361,7 +385,16 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--devices",
         default="auto",
-        help="device count, comma-separated ids, or auto (default: auto)",
+        help="comma-separated device ids ('0,1'; '2,' for one device) or auto "
+        "(default: auto); a bare integer is refused as ambiguous",
+    )
+    ap.add_argument(
+        "--num-devices",
+        type=int,
+        default=None,
+        metavar="N",
+        dest="num_devices",
+        help="use devices 0..N-1 (instead of --devices)",
     )
     ap.add_argument(
         "--shards",
@@ -409,6 +442,12 @@ def make_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = make_parser().parse_args(argv)
+    # Before anything else: a wrong card is the costliest mistake here.
+    try:
+        devices = resolve_devices(args.devices, num_devices=args.num_devices)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     forwarded = list(args.forwarded)
     if forwarded[:1] == ["--"]:
         forwarded = forwarded[1:]
@@ -449,7 +488,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 2
 
-    devices = resolve_devices(args.devices)
     shards = (
         args.shards if args.shards is not None else SHARDS_PER_DEVICE * len(devices)
     )
