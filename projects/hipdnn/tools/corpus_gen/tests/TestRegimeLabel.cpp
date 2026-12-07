@@ -349,7 +349,7 @@ TEST(TestRegimeFocus, ARegimeInACorpusWhoseEveryCombinationIsEmptyIsSaturated)
 
 TEST(TestRegimeFocus, PastTheBoundTheFocusSearchesTheMainPassSampleForItsSeed)
 {
-    // The forward's 53760 combinations are past the bound, so the lanes are a sample; under
+    // The forward's 67200 combinations are past the bound, so the lanes are a sample; under
     // the request's seed it is the main pass's sample, and another seed samples others.
     const auto metadata = shippedSdpa();
     std::string error;
@@ -715,7 +715,7 @@ INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
 
 TEST(TestRegimeFocus, AFocusedSearchUnderAKeepSpendsItsLanesOnTheCombinationsTheKeepAdmits)
 {
-    // The forward's 53760 combinations are past the bound of 1024, and a sample drawn before the
+    // The forward's 67200 combinations are past the bound of 1024, and a sample drawn before the
     // keep leaves a few of the 6 combinations the keep admits that can hold a problem, or none.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     std::string error;

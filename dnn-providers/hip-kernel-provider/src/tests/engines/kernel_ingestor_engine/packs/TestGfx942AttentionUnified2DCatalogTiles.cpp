@@ -37,7 +37,7 @@
  * TestGfx942AttentionUnified2DDecodeHandoff checks the decode boundary between the two gfx942
  * unified engines: Unified2D declines every decode graph whose GQA group Unified3d ships and
  * leaves it to Unified3d, so every such cell the 2D catalog ships must have a Unified3d kernel
- * with the same head_size, ratio and dtype.
+ * with the same head_size, ratio, dtype and use_additive_bias.
  *
  * Hand-written, not generated: it belongs to the census binary beside the generated
  * TestGfx942AttentionUnified2DPacks, and is registered with its own
@@ -221,10 +221,12 @@ TEST(TestGfx942AttentionUnified2DCatalogTiles, TheShippedGqaRatioListIsTheCatalo
     EXPECT_EQ(shipped, listed);
 }
 
-/// The cell a decode graph is served in: (head_size, num_queries_per_kv, dtype).
-using HeadCell = std::tuple<int64_t, int64_t, std::string>;
+/// The cell a decode graph is served in: (head_size, num_queries_per_kv, dtype,
+/// use_additive_bias). A graph with an attn_mask is served only by a bias kernel.
+using HeadCell = std::tuple<int64_t, int64_t, std::string, int64_t>;
 
-/// A kernel's cell, or nullopt when it does not carry all three fields.
+/// A kernel's cell, or nullopt when it does not carry the first three fields
+/// (use_additive_bias reads as 0 when absent, as the engines read it).
 std::optional<HeadCell> headCell(const ingestor::KernelDescriptor& kernel)
 {
     const auto headSize = integerField(kernel, "head_size");
@@ -234,13 +236,14 @@ std::optional<HeadCell> headCell(const ingestor::KernelDescriptor& kernel)
     {
         return std::nullopt;
     }
-    return HeadCell{*headSize, *ratio, *dtype};
+    return HeadCell{
+        *headSize, *ratio, *dtype, integerField(kernel, "use_additive_bias").value_or(0)};
 }
 
 /// The decode boundary between the two gfx942 unified engines: Unified2D declines every decode
 /// graph whose GQA group the Unified3d catalog ships (gfx942Unified3dServesGqaRatio: 1, 2, 4, 8
-/// and 16) and leaves it to Unified3d, so every such cell the 2D catalog ships must have a
-/// Unified3d kernel with the same head_size, ratio and dtype. A reduction that dropped the 3D
+/// and 16) and leaves it to Unified3d, so every such bias-free cell the 2D catalog ships must
+/// have a Unified3d kernel with the same head_size, ratio and dtype; biased decode stays here. A reduction that dropped the 3D
 /// cell would otherwise leave those decode graphs with no unified engine at all.
 TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3dHasAUnified3dKernel)
 {
@@ -265,22 +268,58 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
             const auto cell = headCell(kernel);
             ASSERT_TRUE(cell.has_value())
                 << "Unified2D kernel '" << kernel.name << "' does not carry its cell";
-            // The same rule Unified2D's graph match applies before declining decode.
-            if(!gfx942Unified3dServesGqaRatio(std::get<1>(*cell)))
+            // The same rules Unified2D's graph match applies before declining decode: a
+            // group Unified3d serves, and no attn_mask (biased decode stays on Unified2D,
+            // keepsBiasedDecode, since Unified3d ships no bias kernel).
+            if(!gfx942Unified3dServesGqaRatio(std::get<1>(*cell)) || std::get<3>(*cell) != 0)
             {
                 continue;
             }
             handedOff.insert(*cell);
-            const auto& [headSize, ratio, dtype] = *cell;
+            const auto& [headSize, ratio, dtype, bias] = *cell;
             EXPECT_EQ(unified3dCells.count(*cell), 1U)
                 << "Unified2D declines decode for head_size " << headSize << ", a GQA group of "
-                << ratio << ", " << dtype << " (kernel '" << kernel.name
+                << ratio << ", " << dtype << (bias != 0 ? ", attn_mask" : "") << " (kernel '"
+                << kernel.name
                 << "') and hands it to Unified3d, which ships no kernel for that cell";
         }
     }
     // Every group the 2D catalog ships is one Unified3d serves, so every cell is handed off:
     // none handed off means the rule or a catalog changed.
     EXPECT_FALSE(handedOff.empty()) << "no Unified2D cell is handed to Unified3d at decode";
+}
+
+/// A graph with an attn_mask is served only by a bias kernel (use_additive_bias 1), so every cell
+/// (dtype, head size, GQA ratio, block size, mask and window) must ship one; and exactly one, so
+/// the ranker has no bias choice to make that it was never trained on.
+TEST(TestGfx942AttentionUnified2DCatalogTiles, EveryCellShipsExactlyOneBiasKernel)
+{
+    std::map<std::string, std::size_t> biasKernels;
+    for(const auto& pack : loadedSet(GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME).packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            const auto dtype = stringField(kernel, "dtype");
+            ASSERT_TRUE(dtype.has_value()) << "kernel '" << kernel.name << "' carries no dtype";
+            std::string cell = *dtype;
+            for(const char* field :
+                {"head_size", "num_queries_per_kv", "block_size", "mask_type", "sliding_window"})
+            {
+                const auto value = integerField(kernel, field);
+                ASSERT_TRUE(value.has_value())
+                    << "kernel '" << kernel.name << "' carries no " << field;
+                cell += std::string(" ") + field + "=" + std::to_string(*value);
+            }
+            const auto bias = integerField(kernel, "use_additive_bias").value_or(0);
+            ASSERT_TRUE(bias == 0 || bias == 1) << "kernel '" << kernel.name << "'";
+            biasKernels[cell] += static_cast<std::size_t>(bias);
+        }
+    }
+    ASSERT_FALSE(biasKernels.empty()) << "the loaded set holds no kernels";
+    for(const auto& [cell, count] : biasKernels)
+    {
+        EXPECT_EQ(count, 1U) << "cell " << cell << " ships " << count << " bias kernels";
+    }
 }
 
 } // namespace

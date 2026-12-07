@@ -23,7 +23,9 @@ partials into the workspace and `reduce` combines them. Both launches share one 
   `enumerate.spec_overrides`; the reason is in the header comment of
   `projects/hipdnn/tools/IngestorGenerator/configs/gfx942_attention_unified_3d.engine.yaml`.
 - Fixed in every variant: strided (dense) KV, decode grid, no sliding window, no sinks,
-  softcap, ALiBi or QQ bias.
+  softcap, ALiBi, QQ bias or additive bias. A decode graph with an `attn_mask` is declined
+  here and served by `hipkernel:Gfx942AttentionUnified2D`'s bias kernels (rocKE's strided-KV
+  decode spec refuses a bias).
 - `num_seqs` is recorded as 32 in every spec but is IR-neutral: the decode grid's code
   does not depend on it. The engine sets it at launch from the graph's batch, so 32 is
   not a batch limit.

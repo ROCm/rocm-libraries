@@ -50,7 +50,7 @@ parameter repeated widens it. Examples:
   `// types` note under `graph_builder` is the dtype matrix and where each rule comes from.
 - SDPA also varies `form` (which optional attributes and tensors the graph binds: `plain`,
   `scale_unset`, `scale_tensor`, `dropout`, `padded`, `ragged`, `bias`, and on `sdpa_fwd`
-  `sink`), `layout` (the strides: `bshd`, `bhsd`, `kv_bhsd`, `sbhd`, and `qkv_packed`, Q, K and
+  `sink`, `bias_f32` and `bias_f32_bcast`), `layout` (the strides: `bshd`, `bhsd`, `kv_bhsd`, `sbhd`, and `qkv_packed`, Q, K and
   V as views of one fused projection), `scale` (`inv_sqrt_d`, `unit`, `jitter`), `window`
   (`none`, `local_128`, `local_1024`, `local_4096`) and `value_head_dim` (`same`, or `mla`: V
   and O 64 narrower than Q and K, at DeepSeek's 192/128 and, in `sdpa_fwd`, the absorbed
@@ -70,6 +70,16 @@ parameter repeated widens it. Examples:
   diagonal anchored top-left, and the `cross_attention` archetype anchors both masks. Every
   other pairing, dropout, sink, bias and padded included with any window and layout, is
   declared: whether an engine serves it is the engine oracle's decision, not the declaration's.
+- The additive bias (`attn_mask`) comes in three forms. `bias` is `[1, 1, seqlen_q, seqlen_k]`
+  in Q's type. The AOT attention engines (rocKE dense and unified) read only an FP32 bias, so
+  they serve `bias_f32` (`[batch, heads, seqlen_q, seqlen_k]`; at batch 1 that is the bias one
+  batch shares, `[1, heads, ...]`, and at heads 1 the one every query head shares,
+  `[batch, 1, ...]`) and `bias_f32_bcast` (`[1, 1, seqlen_q, seqlen_k]`). A set for such an
+  engine's bias kernels keeps both: `--keep q.form=bias_f32 --keep q.form=bias_f32_bcast`, plus
+  `--keep q.form=plain` (and any other form the engine serves) to keep its plain graphs. To ask
+  for one layout, add a numeric keep: `--keep q.form=bias_f32 --keep q.batch=1` gives the
+  `[1, heads, ...]` bias. `bias_f32` is not declared at batch 1 and heads 1, which is
+  `bias_f32_bcast`'s graph. The backward declares neither FP32 form.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
   (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP).
 
@@ -108,8 +118,8 @@ live combination of the unweighted parameters (`is_causal`, `alignment`, `form`,
 `sdpa_bwd`, `generate_stats` on `sdpa_fwd`), not of the weighted ones: without `--count`,
 `sdpa_bwd` is about 4,200 problems. `sdpa_fwd` was about 8,600 while `dtype` was unweighted
 and three strata of it; weighted, `dtype` splits the budget instead of multiplying it, so the
-forward's default is about 3,200, and `--per-combination 150` restores the old size (about
-9,500). That is the default corpus cost: an engine-backed default `sdpa_fwd` run issued about
+forward's default is about 4,000 with its ten forms, and `--per-combination 150` gives about
+11,800. That is the default corpus cost: an engine-backed default `sdpa_fwd` run issued about
 four times the engine queries of the declaration without the SDPA facets (1.03 million against
 0.26 million, 1,600 s against 470 s, for one RDNA engine at `--count 300`, measured before the
 `sbhd`, `qkv_packed` and `mla` facets and before `dtype` was weighted), and a lower
@@ -118,29 +128,29 @@ operation, and `--per-combination 150` for `sdpa_fwd` ([generate.md](generate.md
 
 Without `--count` the forms come out in proportion to the combinations that can hold them:
 `sdpa_bwd` about 760-810 each of its four unconstrained forms, 400 of `ragged`, 310 of
-`scale_unset` and 340 of `scale_tensor`; `sdpa_fwd` about 420-560 each of `plain`, `dropout`,
-`padded`, `bias` and `sink`, 290 of `ragged`, 220 of `scale_unset` and 190 of `scale_tensor`
-(default `--per-combination`, seed 0). The forms with fewer are declared with one scale
+`scale_unset` and 340 of `scale_tensor`; `sdpa_fwd` about 370-580 each of `plain`, `dropout`,
+`padded`, `bias`, `sink`, `bias_f32` and `bias_f32_bcast`, 160 of `ragged`, 290 of `scale_unset`
+and 190 of `scale_tensor` (default `--per-combination`, default seed). The forms with fewer are declared with one scale
 (`inv_sqrt_d`) or two layouts (`ragged`), so fewer combinations can hold a problem. With
 `--count` the cut takes each form
 evenly, as far as the first pass holds it: `sdpa_fwd` at `--count 2000 --per-combination 150`
-comes out at an eighth each (241-255 rows, seeds 1 and 2), while at the default 50 its smaller
-first pass holds only 181-198 of `scale_unset`, 212-215 of `scale_tensor` and 191-233 of
-`ragged` against 260-294 of the other five; `sdpa_bwd` at `--count 2000` holds 250-266 of
+comes out at a tenth each (188-210 rows, seeds 1 and 2), while at the default 50 its smaller
+first pass holds only 166-175 of `scale_unset`, 128-200 of `scale_tensor` and 180-203 of
+`ragged` against 201-217 of the other seven; `sdpa_bwd` at `--count 2000` holds 250-266 of
 `scale_tensor`, 269-277 of `scale_unset` and 264-290 of `ragged` against about 290-310 each of
 the other four. `--form-floor` tops each form up to its count
 regardless.
 
-Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 53760 combinations, 34300 of them able
+Both SDPA declarations are past the 1024 bound (`sdpa_fwd` 67200 combinations, 45724 of them able
 to hold a problem; `sdpa_bwd` 10080, of them 6126), so each explores a sample of the
 combinations that can hold a problem, every declared value present. The sample walks the product
 in a pseudo-random order keyed by `--seed` (a Feistel permutation), not a stride: a stride ties
 digits of the product together and starved whole forms (`scale_unset` held 1 of the 56
 combinations it was due). A seed reproduces its sample and another seed samples other
-combinations (`sdpa_fwd` at `--count 2000`, seeds 1 and 2 share 16 of their 600-680
+combinations (`sdpa_fwd` at `--count 2000 --per-combination 150`, seeds 1 and 2 share 2 of their 617-656
 combinations), so a set regenerated under a new seed widens what the sets together cover. A
 `--keep` on an enum or bool facet narrows the combinations before that bound applies, so the
-sample is of the combinations the keep admits (a keep that leaves 8 of the 53760 explores all
+sample is of the combinations the keep admits (a keep that leaves 8 of the 67200 explores all
 8). `manifest.json` reports the combinations under
 `reports.categorical_combinations.<operation>`: `total` is the product the keeps admit,
 `constraint_empty` how many of them the declaration's constraints leave unable to hold a problem
@@ -224,7 +234,8 @@ pack-coverage engine adds its entry there on its branch.
   many points as the engine was asked about in an `sdpa_fwd --count 2000 --seed 1` run).
 - `--form-floor n` asks n in every optional **form** the operation declares (`form_label`):
   for `sdpa_fwd` plain, `scale_unset`, `scale_tensor`, `dropout`, `padded`, `ragged`, `bias`,
-  `sink`; for `sdpa_bwd` all but `sink`. Each form varies one optional attribute
+  `sink`, `bias_f32`, `bias_f32_bcast`; for `sdpa_bwd` all but `sink`, `bias_f32` and
+  `bias_f32_bcast`. Each form varies one optional attribute
   or tensor from the plain graph, so a model trains and is validated on graphs that leave it
   unbound (RFC 0019 §6.7, absent is not zero, and §6.8 rule 9). Forms are a manifest column of
   their own, not part of the regime label, and are reported as `form:<label>` in

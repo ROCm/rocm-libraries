@@ -1,6 +1,6 @@
 # How this ranker was trained
 
-The `sort_kernel_catalog` `tflops` model `a1332ef3-1a18-4777-91d6-0f4ddc5c9e7b` of
+The `sort_kernel_catalog` `tflops` model `ec206b80-2400-4b75-be6e-9dd9ea9a0a43` of
 `hipkernel:Gfx942AttentionUnified2D` (`heuristic.uhd.json` here, `model.bin` in DVC). Everything a
 retrain needs to reproduce it, or to compare a new model with it. The commands use the
 `hipdnn-uhd` skill's tools (`projects/hipdnn/tools/ai/skills/hipdnn-uhd`); `<build>` is a hipDNN
@@ -9,10 +9,11 @@ and `<root>` the build's gfx942 descriptor root.
 
 ## What it was trained on
 
-- **Catalog:** the 95 kernels of `artifacts/gfx942_attention_unified_2d.kdp.json`, catalog
-  fingerprint `9885ca1a…` (`engine.trained_catalog_sha256`).
-- **Kernel code:** codegen fingerprint `59755a76…` at `llvm24` (`engine.trained_codegen`,
-  `tools/codegen_fingerprint.py`): the LLVM IR the 95 kernels lower to. A change to either
+- **Catalog:** the 115 kernels of `artifacts/gfx942_attention_unified_2d.kdp.json` (the 95
+  kernel widened catalog plus one additive-bias kernel per cell), catalog
+  fingerprint `a3fbf68c…` (`engine.trained_catalog_sha256`).
+- **Kernel code:** codegen fingerprint `cf603d23…` at `llvm24` (`engine.trained_codegen`,
+  `tools/codegen_fingerprint.py`): the LLVM IR the 115 kernels lower to. A change to either
   fingerprint needs a retrain; `tests/test_trained_rankers.py` fails until it is done.
 - **Device:** one gfx942 device with 304 CUs and 64 KiB of LDS, the only device in the data, so
   the model reads no `$device.*` feature and its calibrated estimates belong to that device.
@@ -48,14 +49,27 @@ hipdnn_corpus_gen $COMMON --output set-0003/sdpa_fwd --count 1000 --seed 3 \
     --regime-quota append_short_mha=200 --regime-quota append_short_mqa=200
 ```
 
-3200 graphs. Held out, per set and regime, by `eval_slice.py choose <set>/sdpa_fwd/manifest.json
---fraction 0.1 --seed 0`: 20 + 200 + 100 = 320 graphs, never trained on (`eval_slice.py holdout
-set-000{1,2,3}/eval_slice.json --out holdout.json`).
+A fourth set holds 300 graphs with an fp32 `attn_mask`, which the catalog's bias kernels serve
+(one kernel per cell, so they teach the model nothing and only score it on that regime):
+
+```
+hipdnn_corpus_gen --operation sdpa_fwd --engine-name hipkernel:Gfx942AttentionUnified2D \
+    --plugin-dir <plugins> --bench-path <build>/bin/hipdnn_bench \
+    --keep q.is_causal=true --keep q.alignment=bottom_right --keep q.head_dim=64 \
+    --keep q.head_dim=128 --keep q.generate_stats=false \
+    --keep q.form=bias_f32 --keep q.form=bias_f32_bcast \
+    --output bias1/sdpa_fwd --count 300 --seed 4
+```
+
+3500 graphs. Held out, per set and regime, by `eval_slice.py choose <set>/sdpa_fwd/manifest.json
+--fraction 0.1 --seed 0`: 322 from the three sets and 31 from the bias set = 353 graphs, never trained on
+(`eval_slice.py holdout set-000{1,2,3}/eval_slice.json bias1/eval_slice.json --out
+holdout.json`); 189 of them have more than one candidate kernel.
 
 ## Timings and training
 
-Every kernel of each graph's cell, timed by `hipdnn_bench` on the device above (13,497 rows over
-the 2880 training graphs), then one model per metric:
+Every kernel of each graph's cell, timed by `hipdnn_bench` on the device above (9,410 rows over
+the 3,144 training graphs of the four sets), then one model per metric:
 
 ```
 python -m uhd_gen generate --graphs set-000N/sdpa_fwd --collect-only \
@@ -70,18 +84,20 @@ python -m uhd_gen generate --dataset <dataset> --descriptor-tree <root> \
     --output-dir <run>
 ```
 
-`uhd_gen`'s defaults: LightGBM, up to 500 boosting rounds with early stopping after 50 (148
+`uhd_gen`'s defaults: LightGBM, up to 500 boosting rounds with early stopping after 50 (500
 trees), log-tflops target, rows grouped by graph and device. The dataset itself is not kept in
-the repository; its training input's sha256 was `101cc569dcd2d6c7…`, and the commands above
+the repository; its training input's sha256 was `724bd2fa75311fc0…`, and the commands above
 rebuild it on the same device and toolchain.
 
 ## Validation
 
-- Offline: `uhd_gen evaluate` on the 320 held-out graphs' stored timings, against the native
-  scorer (`native_offline.py`).
+- Offline: `uhd_gen evaluate` on the 353 held-out graphs' stored timings: mean top-1 regret
+  0.0098 on the 189 with a choice, against 0.273 for the catalog's static order.
 - On the device: Stage V (`decide.py l2 --baseline native`) on 200 held-out graphs
   (`eval_slice.py sample ... --count 200 --seed 0`). Both arms use one build: its descriptor
   root as shipped, and a copy of that root whose UED drops only the gfx942
-  `sort_kernel_catalog` binding, so the native scorer ranks the same packed kernels. Five
-  interleaved rounds per graph (the arm that runs first alternates), the median per arm. The
-  pull request that shipped the model gives the results.
+  `sort_kernel_catalog` binding, so the native scorer ranks the same packed kernels. One
+  paired run per graph (`validate_l2.py`). Results for this model: the runtime reads it, no
+  winner record decides, and the regret gate passes; the picks run at a geomean 0.964 of the
+  native pick's time (mean 0.969, worst 1.155, 5 of 200 graphs more than 5% slower), by
+  regime 0.961 short prefill (Sq up to 64), 0.946 mid, 0.989 long.

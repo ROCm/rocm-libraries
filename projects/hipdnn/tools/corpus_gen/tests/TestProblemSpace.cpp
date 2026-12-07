@@ -1288,9 +1288,9 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
         const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
         EXPECT_EQ(all.size(), total) << operation;
         // is_causal 2 x alignment 2 x dtype (the forward's 7, the backward's 3) x value_head_dim
-        // 2 x layout 5 x scale 3 x window 4, then the forward's 8 forms and generate_stats 2,
+        // 2 x layout 5 x scale 3 x window 4, then the forward's 10 forms and generate_stats 2,
         // the backward's 7 forms.
-        EXPECT_EQ(total, operation == "sdpa_fwd" ? size_t{53760} : size_t{10080}) << operation;
+        EXPECT_EQ(total, operation == "sdpa_fwd" ? size_t{67200} : size_t{10080}) << operation;
 
         size_t sampledTotal = 0;
         const auto sampled = detail::categoricalCombinations(
@@ -1387,8 +1387,8 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
 TEST(TestProblemSpace, TheScatteredOrderIsABijectionOfTheProductUnderEverySeed)
 {
     // Cycle-walked, the Feistel network visits each index of the product exactly once whatever
-    // its size (an odd product, one past a power of two, the forward's 53760) and seed.
-    for(const size_t total : {size_t{1}, size_t{2}, size_t{3}, size_t{1025}, size_t{53760}})
+    // its size (an odd product, one past a power of two, the forward's 67200) and seed.
+    for(const size_t total : {size_t{1}, size_t{2}, size_t{3}, size_t{1025}, size_t{67200}})
     {
         for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{0xfeedULL}})
         {
@@ -1483,7 +1483,7 @@ TEST(TestProblemSpace, AKeepOnACategoricalAxisNarrowsTheCombinationsBeforeTheBou
     // A clause on a numeric parameter leaves the categorical product alone; the oracle applies it.
     combinations = detail::categoricalCombinations(
         metadata.parameters, 0, 0, total, {}, {{"head_dim", "64"}});
-    EXPECT_EQ(total, 53760U);
+    EXPECT_EQ(total, 67200U);
 
     // A value the declaration does not hold admits nothing, and says so with a total of 0 rather
     // than sampling combinations that every point would then fail.
@@ -1499,7 +1499,7 @@ TEST(TestProblemSpace, AKeepOnACategoricalAxisNarrowsTheCombinationsBeforeTheBou
 
 TEST(TestProblemSpace, EveryCombinationAShippedSdpaKeepAdmitsProducesProblemsPastTheBound)
 {
-    // The product is 53760, past the bound of 1024, and a sample of it drawn before the keep held
+    // The product is 67200, past the bound of 1024, and a sample of it drawn before the keep held
     // 16 problems from one combination of the 6 that can hold one.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     ExplorationRequest request;
@@ -1630,7 +1630,7 @@ TEST(TestProblemSpace, TheCombinationsTheBoundLeavesOutAreCountedAgainstTheKeptP
     const auto corpus
         = exploreProblemSpace(metadata, request, test::admitsOnlyWhatKeepKeeps(request.keep));
 
-    EXPECT_EQ(corpus.categoricalTotal, 8U) << "the keep's product, not the declared 53760";
+    EXPECT_EQ(corpus.categoricalTotal, 8U) << "the keep's product, not the declared 67200";
     EXPECT_EQ(corpus.categoricalConstraintEmpty, 2U);
     EXPECT_EQ(corpus.categoricalNotExplored, 2U)
         << "the combinations the constraints empty were never candidates";
@@ -1919,6 +1919,38 @@ TEST(TestProblemSpace, TheShippedSdpaFacetInteractionsRefuseWhatIsDegenerateAndA
                           Candidate{"sink", "bshd", "inv_sqrt_d", "local_128", 2048, 2048, true}));
 }
 
+TEST(TestProblemSpace, TheFullFloatBiasIsNotDeclaredWhereItIsTheBroadcastOne)
+{
+    // bias_f32 at batch 1 and heads 1 is bias_f32_bcast's graph; at one of them 1 it is the
+    // [1, heads] or [batch, 1] layout, which no other form declares.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto admits = [&metadata](const std::string& form, int64_t batch, int64_t heads) {
+        const ProblemPoint point{{"batch", batch},
+                                 {"heads", heads},
+                                 {"heads_kv", int64_t{1}},
+                                 {"seqlen_q", int64_t{128}},
+                                 {"seqlen_k", int64_t{128}},
+                                 {"head_dim", int64_t{64}},
+                                 {"is_causal", false},
+                                 {"dtype", std::string("fp16")},
+                                 {"form", form},
+                                 {"layout", std::string("bshd")},
+                                 {"scale", std::string("inv_sqrt_d")},
+                                 {"window", std::string("none")}};
+        return detail::satisfiesConstraints(metadata,
+                                            test::withDefaultCategoricals(metadata, point));
+    };
+    EXPECT_TRUE(admits("bias_f32", 2, 2));
+    EXPECT_TRUE(admits("bias_f32", 1, 2));
+    EXPECT_TRUE(admits("bias_f32", 2, 1));
+    EXPECT_FALSE(admits("bias_f32", 1, 1));
+    for(const auto& [batch, heads] : std::vector<std::pair<int64_t, int64_t>>{{1, 1}, {2, 2}})
+    {
+        EXPECT_TRUE(admits("bias_f32_bcast", batch, heads)) << batch << " " << heads;
+        EXPECT_TRUE(admits("bias", batch, heads)) << batch << " " << heads;
+    }
+}
+
 namespace
 {
 
@@ -2092,7 +2124,7 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
 
     size_t total = 0;
     const auto combinations = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-    ASSERT_EQ(combinations.size(), 53760U);
+    ASSERT_EQ(combinations.size(), 67200U);
     const auto sizes = detail::combinationSizes(metadata, combinations);
 
     double all = 0.0;
@@ -2134,11 +2166,11 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
     }
     // Per form, 6720 combinations: 420 are the bottom_right, non-causal, no-window sixteenth of
     // the product, and qkv_packed at bottom_right, a tenth, adds the 588 of its 672 not already
-    // among them. Five forms leave it at that; scale_unset and scale_tensor also lose the 4480
+    // among them. Seven forms leave it at that; scale_unset and scale_tensor also lose the 4480
     // whose scale is not inv_sqrt_d (672 of them already counted), and ragged the 4032 whose
     // layout is not token-major (252 already in the 420):
-    // 5 * 1008 + 2 * (4480 + 1008 - 672) + (4032 + 1008 - 252) = 19460.
-    EXPECT_EQ(empty, 19460U);
+    // 7 * 1008 + 2 * (4480 + 1008 - 672) + (4032 + 1008 - 252) = 21476.
+    EXPECT_EQ(empty, 21476U);
     EXPECT_NEAR(window["none"] / all, 0.5, 1e-6);
     EXPECT_NEAR(window["local_128"] / all, 1.0 / 6.0, 1e-6);
     EXPECT_NEAR(layout["bshd"] / all, 2.0 / 6.0, 1e-6);
@@ -2158,7 +2190,7 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
     EXPECT_NEAR(dtype["fp8_e5m2_fnuz"] / all, 1.0 / 29.0, 1e-6);
     // The form carries no weight: a form's share is its share of the combinations that can hold
     // a problem, less for the three that the declaration's constraints leave fewer of than the
-    // other five (those hold 5712 of their 6720 combinations each; scale_unset and scale_tensor
+    // other seven (those hold 5712 of their 6720 combinations each; scale_unset and scale_tensor
     // 1904, ragged 1932), and no form is left out.
     EXPECT_TRUE(metadata.find("form")->weights.empty());
     for(const auto& [name, held] : form)

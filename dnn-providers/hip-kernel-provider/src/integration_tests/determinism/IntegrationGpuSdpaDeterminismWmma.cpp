@@ -385,7 +385,7 @@ PreparedGraph preparePaged(const PagedRow& row)
     const int64_t blocksPerSequence = (longestKeys + row.pageSize - 1) / row.pageSize + 1;
     const int64_t numBlocks = usedBlocks + 5;
 
-    auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
+    const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name(name)
         .set_io_data_type(row.dataType)
         .set_intermediate_data_type(DataType::FLOAT)
@@ -393,17 +393,18 @@ PreparedGraph preparePaged(const PagedRow& row)
 
     const std::vector<int64_t> qDims{geometry.batch, geometry.queryHeads, queryRows, headSize};
     const std::vector<int64_t> qStrides{queryRows * token, headSize, token, 1};
-    auto q = makeTensor(Q_UID, "Q", row.dataType, qDims, qStrides);
+    const auto q = makeTensor(Q_UID, "Q", row.dataType, qDims, qStrides);
     const int64_t cacheRow = row.interleaved ? 2 * headSize : headSize;
     const std::vector<int64_t> cacheDims{numBlocks, geometry.kvHeads, row.pageSize, headSize};
     const std::vector<int64_t> cacheStrides{
         geometry.kvHeads * row.pageSize * cacheRow, row.pageSize * cacheRow, cacheRow, 1};
-    auto k = makeTensor(K_UID, "K", row.dataType, cacheDims, cacheStrides);
-    auto v = makeTensor(V_UID, "V", row.dataType, cacheDims, cacheStrides);
+    const auto k = makeTensor(K_UID, "K", row.dataType, cacheDims, cacheStrides);
+    const auto v = makeTensor(V_UID, "V", row.dataType, cacheDims, cacheStrides);
     const std::vector<int64_t> tableDims{geometry.batch, 1, blocksPerSequence, 1};
     const std::vector<int64_t> tableStrides{blocksPerSequence, blocksPerSequence, 1, 1};
-    auto table = makeTensor(PAGE_TABLE_UID, "page_table", DataType::INT32, tableDims, tableStrides);
-    auto tableV
+    const auto table
+        = makeTensor(PAGE_TABLE_UID, "page_table", DataType::INT32, tableDims, tableStrides);
+    const auto tableV
         = row.separateVTable
               ? makeTensor(
                     PAGE_TABLE_V_UID, "page_table_v", DataType::INT32, tableDims, tableStrides)
@@ -438,7 +439,7 @@ PreparedGraph preparePaged(const PagedRow& row)
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
-    auto& o = outputs[0];
+    const auto& o = outputs[0];
     o->set_uid(O_UID)
         .set_name("O")
         .set_output(true)
