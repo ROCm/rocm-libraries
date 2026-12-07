@@ -8233,3 +8233,77 @@ class TestCheckEntryScaleUses:
         with pytest.raises(RuntimeError, match="v99"):
             checkEntryScaleUses(body, [entry(99, "SA", 0, 0)], "firstC0Mfma")
 
+
+
+class TestCheckLocalReadsRetireBeforeMfmas:
+    """checkLocalReadsRetireBeforeMfmas: an MFMA must not read a register
+    whose ds_read is still in flight, along the bodies in run order."""
+
+    @staticmethod
+    def _read(register):
+        from rocisa.container import DSModifiers, vgpr
+        from rocisa.instruction import DSLoadB128
+        return DSLoadB128(dst=vgpr(register, 4), src=vgpr(1),
+                          ds=DSModifiers(offset=0), comment="read")
+
+    @staticmethod
+    def _mfma(a=84):
+        from rocisa.container import vgpr
+        from rocisa.enum import InstType
+        from rocisa.instruction import MXMFMAInstruction
+        return MXMFMAInstruction(
+            instType=InstType.INST_F32, accType=InstType.INST_F32,
+            variant=[16, 16, 128], acc=vgpr(0, 4), a=vgpr(a, 8),
+            b=vgpr(180, 8), mxsa=vgpr(17), mxsb=vgpr(246))
+
+    @staticmethod
+    def _body(name, *insts):
+        from rocisa.code import Module
+        body = Module(name)
+        for inst in insts:
+            body.add(inst)
+        return name, body
+
+    def _check(self, *bodies):
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            checkLocalReadsRetireBeforeMfmas)
+        return checkLocalReadsRetireBeforeMfmas(list(bodies))
+
+    def test_a_read_retired_by_a_full_drain_may_be_used(self):
+        from rocisa.instruction import SWaitCnt
+        assert self._check(self._body(
+            "B", self._read(84), SWaitCnt(dscnt=0, comment="drain"), self._mfma())) == 1
+
+    def test_an_mfma_behind_an_unretired_read_of_its_operand_raises(self):
+        with pytest.raises(RuntimeError, match="B: an MFMA reads v84 .* has not retired"):
+            self._check(self._body("B", self._read(88), self._mfma()))
+
+    def test_a_read_of_another_register_may_stay_in_flight(self):
+        assert self._check(self._body("B", self._read(100), self._mfma())) == 1
+
+    def test_a_partial_wait_retires_all_but_the_last_reads(self):
+        from rocisa.instruction import SWaitCnt
+        # Two reads issued, lgkmcnt(1): the first has retired, the second not.
+        assert self._check(self._body(
+            "B", self._read(84), self._read(100), SWaitCnt(dscnt=1, comment="partial"),
+            self._mfma())) == 1
+        with pytest.raises(RuntimeError, match="has not retired"):
+            self._check(self._body(
+                "B", self._read(100), self._read(84), SWaitCnt(dscnt=1, comment="partial"),
+                self._mfma()))
+
+    def test_a_read_left_in_flight_by_one_body_is_in_flight_in_the_next(self):
+        from rocisa.instruction import SWaitCnt
+        tail = self._body("A", self._mfma(), self._read(84))
+        with pytest.raises(RuntimeError, match="B: an MFMA reads v84 .*\\(A\\)"):
+            self._check(tail, self._body("B", self._mfma()))
+        assert self._check(tail, self._body(
+            "B", SWaitCnt(dscnt=0, comment="drain"), self._mfma())) == 2
+
+    def test_a_partial_wait_retires_nothing_while_a_scalar_load_is_in_flight(self):
+        from rocisa.code import TextBlock
+        from rocisa.instruction import SWaitCnt
+        with pytest.raises(RuntimeError, match="has not retired"):
+            self._check(self._body(
+                "B", self._read(84), TextBlock("s_load_dword s1, s[2:3], 0\n"),
+                SWaitCnt(dscnt=1, comment="partial"), self._mfma()))

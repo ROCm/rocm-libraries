@@ -1255,6 +1255,9 @@ class LogicalScheduler:
         # Local-read drains the half schedulers relaxed in this kernel, for
         # dropRelaxedFencesThatRetireNothing.
         self._relaxedFences = []
+        # Fused-store arm label (NGLL_C<n>_INIT, NLL_C<n>_FUSED) -> the modules
+        # that arm runs, in order, for the exit checks.
+        self._fusedExitArms = {}
         self._ngll_emitted: Optional[EmittedSchedule] = None
         self._nll_emitted: Optional[EmittedSchedule] = None
         # The four-deep tail (see build_tail_merged) and the scheduler that
@@ -6022,7 +6025,8 @@ class LogicalScheduler:
         shadow_entries = None
         if schedule:
             emitted_3d, shadow_entries = self._takeEntryScaleReads(emitted_3d)
-        if schedule and (label.startswith("MAINLOOP") or self._isExitBody(label)):
+        if schedule and (label.startswith("MAINLOOP") or self._isExitBody(
+                label.removesuffix("_INIT").removesuffix("_FUSED"))):
             self._mainLoopOrigins.update(
                 (id(inst), (label, em.opType, em.source.tensor,
                             em.source.mtIteration, em.source.tiles))
@@ -6522,9 +6526,9 @@ class LogicalScheduler:
                 return _i + 1
             self._weaveFillersIntoMfmaGaps(list(ngllInit.flatitems()), len(coordInsts),
                                            _emitCoord, woven, perGap=perGap)
-            module.add(woven)
-        else:
-            module.add(ngllInit)
+            ngllInit = woven
+        module.add(ngllInit)
+        self._fusedExitArms[f"{label}_INIT"] = [ngllInit]
         # plainNGLL body is small (MFMA/ds_read only) -> short forward branch suffices.
         module.add(SBranch(labelName=doneLabel.getLabelName(),
                    comment="PostLoopStoreInNll: PostLoopInitInNGLL done, skip plainNGLL"))
@@ -6895,6 +6899,10 @@ class LogicalScheduler:
         module.add(fusedLoopModule)
         if storeModule is not None:
             module.add(storeModule)
+        # The four-deep tail's arm is another schedule; the checks do not model it.
+        if plainOverride is None:
+            self._fusedExitArms[f"{label}_FUSED"] = [fusedLoopModule] + (
+                [] if storeModule is None else [storeModule])
         # No "did-fuse" flag: the post-loop store dedups by re-evaluating the same
         # emitFusedStoreGuard (a WG that fused here will re-pass the guard there and
         # skip the redundant store). See kernelBodySubtile post-loop dedup.
@@ -8417,6 +8425,7 @@ class LogicalScheduler:
             "populate_instructions() must be called first"
 
         self._relaxedFences = []
+        self._fusedExitArms = {}
         self._preloopSchedule = None
         self._mainLoopOrigins = {}
         self._entryScaleSpill = None
@@ -8631,9 +8640,12 @@ class LogicalScheduler:
         self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
+        from .ScheduleChecks import (
+            checkLocalReadsRetireBeforeMfmas, checkMainLoopLdsOverwrites,
+            checkMainLoopLdsReads)
+        bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
+        exitPaths = self._exitPaths(bodies, module) + self._fusedExitPaths(bodies)
         if self.halfDisjoint:
-            from .ScheduleChecks import checkMainLoopLdsOverwrites, checkMainLoopLdsReads
-            bodies = [(body.name, body) for body in self._mainLoopBodies(mainloop)]
             # A pass that rebuilt the tagged instructions would leave both
             # checks with nothing to look at, so an empty check is an error.
             if not checkMainLoopLdsOverwrites(bodies, self._mainLoopOrigins):
@@ -8642,9 +8654,14 @@ class LogicalScheduler:
             if not checkMainLoopLdsReads(bodies, self._mainLoopOrigins):
                 raise RuntimeError(
                     "the main-loop LDS read check found no tagged read")
-            for path in self._exitPaths(bodies, module):
+            for path in exitPaths:
                 checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1)
+        # Every subtile kernel, half-disjoint or not: the loop and each exit.
+        checkLocalReadsRetireBeforeMfmas(bodies * 2)
+        for path in exitPaths:
+            checkLocalReadsRetireBeforeMfmas(path)
         self._mainLoopOrigins = {}
+        self._fusedExitArms = {}
 
         return module
 
@@ -8683,6 +8700,21 @@ class LogicalScheduler:
             if all(len(regions) == 1 for regions in exits):
                 paths.append(bodies * 2 + bodies[:n + 1]
                              + [(regions[0].name, regions[0]) for regions in exits])
+        return paths
+
+    def _fusedExitPaths(self, bodies):
+        """_exitPaths through the fused-store arms: NGLL_C<n>_INIT, then
+        NLL_C<n>_FUSED and the store behind it. The store runs the MFMAs
+        the arm moved out of its loop."""
+        paths = []
+        for n in range(len(bodies)):
+            arms = [self._fusedExitArms.get(label)
+                    for label in (f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED")]
+            if all(arms):
+                paths.append(bodies * 2 + bodies[:n + 1] + [
+                    (label, module)
+                    for label, modules in zip((f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED"), arms)
+                    for module in modules])
         return paths
 
     def _mainLoopBodies(self, mainloop):
