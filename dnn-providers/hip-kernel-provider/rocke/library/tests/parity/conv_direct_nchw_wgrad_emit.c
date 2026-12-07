@@ -21,8 +21,8 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
-static rocke_direct_conv_problem_t make_problem(int KH, int KW, int stride, int PAD,
-                                                const char* dtype)
+static rocke_direct_conv_problem_t
+    make_problem(int KH, int KW, int stride, int PAD, const char* dtype)
 {
     rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
     p.N = 2;

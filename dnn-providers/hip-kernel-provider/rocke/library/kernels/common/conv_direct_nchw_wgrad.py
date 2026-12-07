@@ -92,6 +92,7 @@ from kernels.common.conv_direct_nchw_common import DTYPES as _DTYPES
 from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
 from kernels.common.conv_direct_nchw_common import check_positive
 from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
+
 _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
 _RUN = 8  # 16-bit elements in one dwordx4
