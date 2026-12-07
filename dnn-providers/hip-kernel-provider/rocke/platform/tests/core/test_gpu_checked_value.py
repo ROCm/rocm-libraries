@@ -1247,7 +1247,7 @@ def _gpu_case_target(route: str) -> tuple[str, int] | str:
         return arch_skip_reason(
             (processor,), f"has not run on {processor} hardware yet; enable once it has"
         )
-    if route == "hipcc" and shutil.which("amdclang++") is None:
+    if route == "hip" and shutil.which("amdclang++") is None:
         return "amdclang++ not found"
     return arch, ArchTarget.from_gfx(arch).wave_size
 

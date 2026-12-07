@@ -1029,7 +1029,7 @@ if(ROCKE_INSTALL_TESTS)
     # names alike. These files hold the both-engine checks and the checks of
     # the helpers they use, so they run here, with the program, rather than in
     # rocke_pytest_core, whose time limit has no room for them and which has no
-    # C++ HIP lowering; hipcc checks the source where ROCm is found. The paths
+    # C++ HIP lowering; amdclang++ checks the source where ROCm is found. The paths
     # are under tests/, all in rocke_pytest_core's directory.
     set(_ROCKE_HIP_LOWERING_PARITY_TESTS
         "core/test_hip_lowering_parity.py"

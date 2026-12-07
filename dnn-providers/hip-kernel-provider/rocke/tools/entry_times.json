@@ -785,7 +785,7 @@
       "rocke_pytest_instances_dispatch": {
         "dispatch/dispatch_tests/core/test_example_parity.py::TestEveryRegisteredKernelBuilds::test_building_the_same_selection_twice_gives_identical_ir": 4.97,
         "dispatch/dispatch_tests/core/test_example_parity.py::TestEveryRegisteredKernelBuilds::test_every_candidate_builds_on_every_arch_it_declares": 1.54,
-        "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hipcc_emitted_ir": 6.45
+        "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hip_compiler_emitted_ir": 6.45
       },
       "rocke_pytest_other": {
         "support/test_ctest_workers.py::test_a_test_past_its_time_limit_is_named_and_fails_the_run": 2.44,
