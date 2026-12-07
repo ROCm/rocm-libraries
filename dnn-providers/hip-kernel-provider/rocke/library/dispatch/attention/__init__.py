@@ -385,53 +385,48 @@ _DENSE_AUTO_ORDER = {
 }
 
 
-def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
+def _dense_auto_route(
+    req: AttentionRequest,
+) -> tuple[Optional[AttentionRequest], dict[str, list[str]]]:
     """Pin an unpinned ``layout='dense'`` request with more than one query row
     to the first dense candidate of its arch's order that admits it. A
     ``layout='ragged'`` request is considered the same way: a dense candidate
     admits it only as one packed sequence (see
-    :func:`.candidate._dense_packed_precheck`). On an arch with a dense kernel
-    a ragged request no candidate admits raises ``ValueError`` with the
-    candidates' own reasons: no unified candidate serves ``layout_ragged``, and
-    the registry's error would only tell the caller to pin an opt-in candidate.
+    :func:`.candidate._dense_packed_precheck`).
+
+    Returns ``(pinned request or None, refusals)``. ``refusals`` maps each
+    dense candidate's reason to the candidates that gave it, and is filled only
+    for a ``layout='ragged'`` request no dense candidate admits: the caller
+    raises it once the registry has found nothing either (see
+    :func:`dispatch_attention`), so a non-dense candidate that serves the
+    request is never shadowed.
 
     The dense kernels read ``[B, S, H, D]`` tensors (any strides the runner
     admits, see :func:`kernels.common._attention_dense_strides.dense_strides_admit`),
-    so a paged (or unspecified) layout never reaches them. Single-row (decode)
-    requests go to the strided split-KV decode kernel, which reads K/V as a
-    strided view.
+    so a paged (or unspecified) layout never reaches them. Single-row
+    ``layout='dense'`` requests go to the strided split-KV decode kernel, which
+    reads K/V as a strided view.
     """
     if any(
         str(getattr(req, field, "auto")).strip().lower() not in ("auto", "")
         for field in ("algorithm", "spec_id", "tuning_id")
     ):
-        return None
+        return None, {}
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
     order = _DENSE_AUTO_ORDER.get(req.arch)
     if layout not in ("dense", "ragged") or order is None:
-        return None
-    if int(req.seqlen_q) <= 1:
-        if layout == "ragged":
-            raise ValueError(
-                "no dense candidate admits this layout='ragged' request: a single "
-                "query row has no packed dense route (decode takes the strided "
-                "kernel, which reads dense tensors)"
-            )
-        return None
+        return None, {}
+    if layout == "dense" and int(req.seqlen_q) <= 1:
+        return None, {}
     refusals: dict[str, list[str]] = {}
     for name in order(req):
         candidate = ATTENTION_REGISTRY.get(name)
         pinned = replace(req, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
         admitted, why = candidate.admits(pinned)
         if admitted:
-            return pinned
+            return pinned, {}
         refusals.setdefault(why, []).append(name)
-    if layout == "ragged":
-        raise ValueError(
-            "no dense candidate admits this layout='ragged' request: "
-            + "; ".join(f"{', '.join(names)}: {why}" for why, names in refusals.items())
-        )
-    return None
+    return None, refusals if layout == "ragged" else {}
 
 
 def dispatch_attention(
@@ -443,10 +438,13 @@ def dispatch_attention(
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
     CTA geometry the instance builder resolves (see :mod:`.common`). The one
     exception is a request for dense tensors (``layout='dense'``), or for one
-    packed sequence (``layout='ragged'``, ``batch=1``): with
-    more than one query row on an arch with a dense kernel it gets that
-    kernel's default spec (see :func:`_dense_auto_pin`), and with one query
-    row on gfx942/gfx950 the strided split-KV decode kernel. Otherwise a tuned
+    packed sequence (``layout='ragged'``, ``batch=1``): with more than one
+    query row on an arch with a dense kernel it gets that kernel's default
+    spec (see :func:`_dense_auto_route`). A single-row ``layout='dense'``
+    request on gfx942/gfx950 gets the strided split-KV decode kernel; decode
+    routing is for ``layout='dense'`` only, and a single-row packed request
+    (``layout='ragged'``) is refused. A ragged request no candidate serves
+    raises ``ValueError`` with the dense candidates' reasons. Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs
     recorded next to it in ``tuning_knobs``) then names one configuration of
@@ -462,8 +460,19 @@ def dispatch_attention(
     ``ranker`` is the engine-level selection seam; it defaults to
     :func:`priority_ranker`.
     """
-    req = _dense_auto_pin(req) or req
-    candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    pinned, dense_refusals = _dense_auto_route(req)
+    req = pinned or req
+    try:
+        candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    except ValueError as error:
+        if not dense_refusals:
+            raise
+        raise ValueError(
+            "no dense candidate admits this layout='ragged' request: "
+            + "; ".join(
+                f"{', '.join(names)}: {why}" for why, names in dense_refusals.items()
+            )
+        ) from error
     spec = candidate.select_spec(req)
     request = (
         pin_to_spec(req, candidate, spec)

@@ -152,10 +152,19 @@ def _dense_packed_precheck(req: AttentionRequest) -> tuple[bool, str]:
     kernel has a contiguous varlen body (packed rows through ``cu_seqlens``, and
     a packed LSE layout) and gfx942's refuses varlen as not yet supported, but
     the request wires neither; fp8 K/V and a bias would view like the other
-    operands but have no packed form here."""
+    operands but have no packed form here. One query row is the same kind of
+    gap: the strided decode kernel reads K/V as a strided view, and the packed
+    ``[Sk, Hkv, D]`` viewed as ``[1, Sk, Hkv, D]`` is such a view, but the
+    binding does not route a packed row to it."""
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
     if layout != "ragged":
         return True, "ok"
+    if int(req.seqlen_q) <= 1:
+        return False, (
+            "NOT_YET_IMPLEMENTED: layout='ragged' with one query row has no "
+            "packed dense route; the packed K/V row view is not wired to the "
+            "strided decode kernel"
+        )
     if int(req.batch) != 1:
         return False, (
             "NOT_YET_IMPLEMENTED: layout='ragged' is served on a dense kernel as "
