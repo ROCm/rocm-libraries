@@ -14,6 +14,11 @@ Documentation for hipFFT is available at
 
 ## hipFFT 1.0.28 for ROCm 10.3
 
+### Removed
+
+* Removed the explicit gfx90c compilation target. gfx90c now uses the generic ``amdgcnspirv``
+  target.
+
 ### Resolved issues
 
 * `hipfftXtMemcpy` with `HIPFFT_COPY_DEVICE_TO_DEVICE` no longer returns
@@ -39,7 +44,6 @@ Documentation for hipFFT is available at
 ### Added
 
 * Added amdgcnspirv architecture to client programs, so that they are functional even on gfx architectures that they have not been explicitly compiled in.
-* Remove gfx90c compilation target.
 * `hipfftXtSetWorkArea` API for setting work areas on single-process, multi-device plans.
 
 * Implemented `hipfftXtSetJITCallback` API, to allow for user-defined device functions to be called when loading
