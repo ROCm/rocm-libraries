@@ -1415,8 +1415,8 @@ def _scheduleHalfDisjointHalf(
     With crossCellReads a later cell's reads may also take the gaps of
     earlier cells in the half, from their floors (_crossCellReadFloors)
     on, and at least minGapDsReadToWait MFMAs ahead of every fence they
-    cross. A half with a partial local-read wait keeps its reads in their
-    cells, since a read moved ahead of it would change what it waits for.
+    cross. Every local-read wait given must be a full drain: a partial
+    count was sized for some other read order, so it raises.
 
     placeTailScaleRefreshes later adds the ``scaleShadows`` C0-entry
     scale refreshes to the C1 tail. The gaps placeScaleShadowReads gives
@@ -1478,10 +1478,16 @@ def _scheduleHalfDisjointHalf(
         return _isDsRead(inst) and sum(map(_isDsRead, intervalInsts(gap))) + (
             shadowReads[gap]) < _MXFP8_DATA_DS_READS
 
-    crossCellReads = crossCellReads and not any(
-        isinstance(inst, SWaitCnt) and not _isFullLgkmDrain(inst)
-        and (inst.dscnt > 0 or inst.kmcnt > 0)
-        for em in modules for inst in em.instructions)
+    # The logical schedule emits every local-read wait as a full drain; only
+    # this scheduler relaxes one (_relaxCrossedFences), for the read order it
+    # builds. A partial count on the way in was written for another order.
+    for em in modules:
+        for inst in em.instructions:
+            if (isinstance(inst, SWaitCnt) and not _isFullLgkmDrain(inst)
+                    and (inst.dscnt > 0 or inst.kmcnt > 0)):
+                raise RuntimeError(
+                    f"half-disjoint cell given a partial local-read wait "
+                    f"(lgkmcnt {max(inst.dscnt, inst.kmcnt)}): {inst.comment}")
 
     def clearOfLaterFences(placer, pos, inst):
         gap = pos // spi
