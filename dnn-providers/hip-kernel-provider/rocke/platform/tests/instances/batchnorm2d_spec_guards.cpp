@@ -7,7 +7,10 @@
  * engines accept, so it cannot see an accept/reject or reason-text drift.
  *
  * It also checks the grid helpers refuse a channel count the kernel would not
- * cover exactly (TestBatchNorm2DGrid on the Python side).
+ * cover exactly (TestBatchNorm2DGrid on the Python side), and that the
+ * batchnorm2d and layernorm2d lower_to_llvm entry points report an error,
+ * rather than reading and freeing an uninitialised builder, when the kernel
+ * name does not fit the builder's name buffer.
  *
  * The cases mirror SPEC_REFUSALS / SPLIT_SPEC_REFUSALS in
  * tests/dispatch/dispatch_tests/batchnorm/test_batchnorm.py case for case:
@@ -19,9 +22,11 @@
 #include <string.h>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "rocke/instance_batchnorm2d.h"
+#include "rocke/instance_layernorm2d.h"
 
 namespace
 {
@@ -303,6 +308,35 @@ int main()
            || rocke_batchnorm2d_combine_apply_grid(32, &sbase, g) != ROCKE_ERR_VALUE)
         {
             fprintf(stderr, "FAIL grid: split grids\n");
+            ++g_failures;
+        }
+    }
+
+    /* lower_to_llvm with a kernel name past the 256-byte buffer: the build
+     * fails before the builder is initialised; the entry must still return
+     * an error status and message, not touch an uninitialised builder. */
+    {
+        static const std::string long_name(300, 'x');
+        char err[256] = "";
+        char* ll = NULL;
+        S bn = base;
+        bn.name = long_name.c_str();
+        rocke_status_t st = rocke_batchnorm2d_lower_to_llvm(
+            &bn, "gfx950", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof err);
+        if(st == ROCKE_OK || ll != NULL)
+        {
+            fprintf(stderr, "FAIL batchnorm2d lower_to_llvm accepted an over-long name\n");
+            ++g_failures;
+        }
+        rocke_layernorm2d_spec_t ln = rocke_layernorm2d_spec_default();
+        ln.n_per_block = 4096;
+        ln.name = long_name.c_str();
+        err[0] = '\0';
+        st = rocke_layernorm2d_lower_to_llvm(
+            &ln, "gfx950", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof err);
+        if(st == ROCKE_OK || ll != NULL)
+        {
+            fprintf(stderr, "FAIL layernorm2d lower_to_llvm accepted an over-long name\n");
             ++g_failures;
         }
     }

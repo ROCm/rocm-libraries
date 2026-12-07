@@ -169,10 +169,10 @@ bool rocke_layernorm2d_is_valid_spec(const rocke_layernorm2d_spec_t* spec,
     if(spec->dynamic)
     {
         /* Dynamic always streams X twice (no per-row register cache), and
-         * n_per_block is a capacity, not the real row width, so its exact
+         * n_per_block is a placeholder, not the real row width, so its exact
          * divisibility check does not apply. It must still be positive,
          * though -- it is not divisibility-checked below, so a nonsensical
-         * capacity (e.g. negative) would otherwise sail through unrejected. */
+         * placeholder (e.g. negative) would otherwise sail through unrejected. */
         if(spec->n_per_block <= 0)
         {
             ln_set_reason(reason, reason_cap, "n_per_block must be positive");
@@ -981,7 +981,10 @@ rocke_status_t rocke_layernorm2d_lower_to_llvm(const rocke_layernorm2d_spec_t* s
                                                char* err,
                                                size_t err_cap)
 {
-    rocke_ir_builder_t b;
+    /* Zero-initialised: rocke_build_layernorm2d_new can fail before it inits
+     * the builder (a name past its buffer), and the error path below reads
+     * the status and frees `b` either way. */
+    rocke_ir_builder_t b = {};
     rocke_kernel_def_t* kernel;
     rocke_status_t st;
 
