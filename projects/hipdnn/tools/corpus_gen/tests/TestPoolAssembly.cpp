@@ -601,6 +601,73 @@ TEST(TestPoolAssembly, AFacetOnlyOneFormReadsIsLeftUnevenAndTheFormsStayEven)
     }
 }
 
+TEST(TestPoolAssembly, TheMostConfinedParameterIsKeptEvenWhenReleasingItWouldNotSettle)
+{
+    // fusion and mode are tied as in tiedPool, so their equal shares are unreachable together.
+    // `extra` takes y under layout a only, so it is the most confined, but its equal shares are
+    // reachable: releasing it leaves the tie unsettled, while releasing fusion or mode settles
+    // it. One of those is released and extra keeps its equal shares.
+    const auto load = parseOperationMetadata(nlohmann::json::parse(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": {
+        "M":      { "type": "int64" },
+        "layout": { "type": "enum", "values": ["a", "b", "c"],
+                    "weights": {"a": 3, "b": 1, "c": 1} },
+        "fusion": { "type": "enum", "values": ["none", "add"] },
+        "mode":   { "type": "enum", "values": ["relu", "gelu"] },
+        "extra":  { "type": "enum", "values": ["x", "y"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "createValidMatmulGraph", "source": "x.hpp",
+                         "arguments": [] },
+      "constraints": [
+        { "or": [ { "==": ["$q.fusion", "add"] }, { "==": ["$q.mode", "relu"] } ] },
+        { "or": [ { "==": ["$q.extra", "x"] }, { "==": ["$q.layout", "a"] } ] }
+      ]
+    })"));
+    ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
+
+    std::vector<PoolEntry> pool;
+    for(const std::string layout : {"a", "b", "c"})
+    {
+        for(const std::string fusion : {"none", "add"})
+        {
+            for(const std::string mode : {"relu", "gelu"})
+            {
+                for(const std::string extra : {"x", "y"})
+                {
+                    if((fusion == "none" && mode == "gelu") || (extra == "y" && layout != "a"))
+                    {
+                        continue;
+                    }
+                    auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
+                    entry.point["layout"] = layout;
+                    entry.point["fusion"] = fusion;
+                    entry.point["mode"] = mode;
+                    entry.point["extra"] = extra;
+                    pool.push_back(entry);
+                }
+            }
+        }
+    }
+
+    const auto weighing = weighGroups(pool, *load.metadata);
+    ASSERT_EQ(weighing.uneven.size(), 1U);
+    EXPECT_TRUE(weighing.uneven.front() == "fusion" || weighing.uneven.front() == "mode")
+        << weighing.uneven.front();
+
+    double total = 0.0;
+    double extraY = 0.0;
+    for(const auto& entry : pool)
+    {
+        total += entry.weight;
+        extraY += std::get<std::string>(entry.point.at("extra")) == "y" ? entry.weight : 0.0;
+    }
+    EXPECT_NEAR(extraY / total, 0.5, 1e-6);
+}
+
 TEST(TestPoolAssembly, ADeclarationWithNoWeightsLeavesItsPoolCutByWhatItHolds)
 {
     std::optional<OperationMetadata> metadata;

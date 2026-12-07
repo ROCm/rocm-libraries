@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -337,21 +338,31 @@ inline GroupWeighing weighGroups(std::vector<PoolEntry>& pool, const OperationMe
                                                     : std::get<1>(a) > std::get<1>(b);
         });
         const Parameter* released = std::get<2>(candidates.front());
+        std::optional<std::vector<double>> settledSizes;
         for(const auto& candidate : candidates)
         {
             auto rest = even;
             rest.erase(std::get<2>(candidate)->name);
             bool restSettles = false;
-            detail::combinationSizes(metadata, combinations, rest, &restSettles);
+            auto restSizes = detail::combinationSizes(metadata, combinations, rest, &restSettles);
             if(restSettles)
             {
                 released = std::get<2>(candidate);
+                settledSizes = std::move(restSizes);
                 break;
             }
         }
         even.erase(released->name);
         weighing.uneven.push_back(released->name);
-        sizes = detail::combinationSizes(metadata, combinations, even, &settled);
+        if(settledSizes.has_value())
+        {
+            sizes = std::move(*settledSizes);
+            settled = true;
+        }
+        else
+        {
+            sizes = detail::combinationSizes(metadata, combinations, even, &settled);
+        }
     }
     for(auto& entry : pool)
     {
