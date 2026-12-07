@@ -199,10 +199,13 @@ class BatchNorm2DSpec:
         return self.n_per_channel // self.block_size
 
     def kernel_name(self) -> str:
+        # A dynamic kernel reads N/C/H/W at run time, so its n/c/h/w are
+        # placeholders that change no code: leaving them out of the name gives
+        # one binary one name (layernorm2d's dynamic names do the same).
         return kernel_name_join(
             self.name,
             self.dtype,
-            f"N{self.n}C{self.c}H{self.h}W{self.w}",
+            "" if self.dynamic else f"N{self.n}C{self.c}H{self.h}W{self.w}",
             f"b{self.block_size}",
             f"v{self.vec}",
             f"cpb{self.channels_per_block}" if self.channels_per_block != 1 else "",

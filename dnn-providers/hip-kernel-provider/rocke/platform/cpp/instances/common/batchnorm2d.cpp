@@ -104,7 +104,16 @@ rocke_status_t
         return ROCKE_ERR_VALUE;
     }
 
-    snprintf(part_dims, sizeof part_dims, "N%dC%dH%dW%d", spec->n, spec->c, spec->h, spec->w);
+    /* A dynamic kernel reads N/C/H/W at run time: its n/c/h/w are
+     * placeholders that change no code, so they stay out of its name. */
+    if(spec->dynamic)
+    {
+        part_dims[0] = '\0';
+    }
+    else
+    {
+        snprintf(part_dims, sizeof part_dims, "N%dC%dH%dW%d", spec->n, spec->c, spec->h, spec->w);
+    }
     snprintf(part_b, sizeof part_b, "b%d", spec->block_size);
     snprintf(part_v, sizeof part_v, "v%d", spec->vec);
     if(spec->channels_per_block != 1)

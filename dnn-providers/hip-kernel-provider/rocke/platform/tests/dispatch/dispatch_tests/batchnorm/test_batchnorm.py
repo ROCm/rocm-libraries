@@ -358,6 +358,24 @@ class TestDynamicBatchNormAdmission(unittest.TestCase):
         admitted = dynamic_batchnorm_candidates_for(req)
         self.assertTrue(any(c.spec_id == "batchnorm_dyn_b1024_v8" for c in admitted))
 
+    def test_dynamic_kernel_name_has_no_shape_token(self):
+        # Placeholder dims change no code, so they must not name the binary:
+        # every request a dynamic candidate admits maps to one kernel name.
+        from rocke.instances.common import batchnorm2d as _bn
+
+        cand = next(
+            c
+            for c in dynamic_batchnorm_candidates()
+            if c.spec_id == "batchnorm_dyn_b256_v4"
+        )
+        names = {
+            cand.select_spec(_req(n, c, h, w, "gfx950")).kernel_name()
+            for n, c, h, w in ((1, 8, 7, 7), (4, 64, 56, 56))
+        }
+        self.assertEqual(names, {"rocke_batchnorm2d_fwd_f16_b256_v4_train_dyn"})
+        static = _bn.BatchNorm2DSpec(n=4, c=64, h=56, w=56)
+        self.assertIn("N4C64H56W56", static.kernel_name())
+
     def test_refuses_runtime_shape_past_i32_addressing(self):
         # A dynamic spec carries placeholder dims, so the candidate itself
         # must bound the request's N*C*H*W (2**32 here) to i32 addressing.
