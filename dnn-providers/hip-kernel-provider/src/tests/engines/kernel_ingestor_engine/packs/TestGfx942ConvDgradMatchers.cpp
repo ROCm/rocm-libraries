@@ -524,7 +524,7 @@ TEST(TestGfx942ConvDgradScore, TheFallbackScoreReadsTheDevicesComputeUnits)
     // The engine hands planScore the device's own CU count: one CU fills every grid, as an
     // unknown count does, while a count no grid reaches lowers the scores. An engine passing
     // a constant (0, or another device's count) scores both devices alike.
-    auto kernels = catalogPack("fp16", 131);
+    const auto kernels = catalogPack("fp16", 131);
     for(const auto& shape : {depthwiseShape(), groupedShape(16, 8), mfmaShape()})
     {
         const auto unknown = fixtureOf(shape);
