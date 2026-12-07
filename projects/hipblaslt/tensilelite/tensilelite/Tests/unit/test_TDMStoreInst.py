@@ -673,9 +673,10 @@ def _params(gfx1250_iim, mi=None, **overrides):
   return params
 
 
-def _emit_asm(gfx1250_iim, assembler, mi=None, **overrides):
-  """(solution, assembly text or None) of the kernel of _params. CPU-only; no GPU is touched."""
-  return emit_asm(gfx1250_iim, assembler, _params(gfx1250_iim, mi, **overrides))
+def _emit_asm(gfx1250_iim, assembler, mi=None, printReasons=None, **overrides):
+  """(solution, assembly text or None) of the kernel of _params, with PrintSolutionRejectionReason as emit_asm sets
+  it for printReasons. CPU-only; no GPU is touched."""
+  return emit_asm(gfx1250_iim, assembler, _params(gfx1250_iim, mi, **overrides), print_reasons=printReasons)
 
 
 # SingleBuffer adds the GSU>1 partials atomically and keeps them on buffer_store, so the TDM blocks and the staged tile

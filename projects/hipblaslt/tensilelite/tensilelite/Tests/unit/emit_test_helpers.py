@@ -6,10 +6,11 @@ import re
 import shutil
 
 
-def emit_asm(isa_info_map, assembler, params):
+def emit_asm(isa_info_map, assembler, params, print_reasons=None):
     """(solution, assembly text or None) of the kernel ``params`` describes. CPU-only; no GPU is touched.
 
-    The text is None when Solution rejects ``params``.
+    The text is None when Solution rejects ``params``. ``print_reasons`` sets PrintSolutionRejectionReason for
+    Solution and the kernel writer; left None, Solution prints its reasons and the writer does not.
     """
     import rocisa
     from tensilelite.Common.Types import DebugConfig
@@ -19,11 +20,11 @@ def emit_asm(isa_info_map, assembler, params):
     from tensilelite.create_library.run import generateKernelObjectsFromSolutions, processKernelSource
     from rocisa_test_state import preserve_rocisa_kernel_state
 
-    sol = Solution(params, False, True, False, assembler, isa_info_map)
+    sol = Solution(params, False, True if print_reasons is None else print_reasons, False, assembler, isa_info_map)
     if not sol.get("Valid"):
         return sol, None
     with preserve_rocisa_kernel_state():
-        kwa = KernelWriterAssembly(assembler, DebugConfig())
+        kwa = KernelWriterAssembly(assembler, DebugConfig(printSolutionRejectionReason=bool(print_reasons)))
         pieces = []
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
