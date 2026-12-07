@@ -419,10 +419,10 @@ fn result_latency(inst: &MInst) -> u32 {
 pub fn schedule_window(f: &mut MFunc, window: usize) {
     f.fill_scopes();
     let units = UnitIndex::new(f.blocks.iter().flat_map(|b| b.insts.iter()));
-    let (target, pin_vmem) = (f.target, f.passes.pin_vmem);
+    let (target, pin_vmem, dsrd_off) = (f.target, f.passes.pin_vmem, f.passes.dsrd_off);
     for block in f.blocks.iter_mut() {
         let insts = std::mem::take(&mut block.insts);
-        block.insts = schedule_block(insts, window, &units, target, pin_vmem, &f.scopes);
+        block.insts = schedule_block(insts, window, &units, target, pin_vmem, dsrd_off, &f.scopes);
     }
 }
 
@@ -434,9 +434,10 @@ fn schedule_block(
     units: &UnitIndex,
     target: crate::target::Target,
     pin_vmem: bool,
+    dsrd_off: bool,
     scopes: &[std::sync::Arc<super::LeverDelta>],
 ) -> Vec<MInst> {
-    let order = block_dag(&insts, units, target, pin_vmem, &mut DagScratch::default(), scopes).order(window);
+    let order = block_dag(&insts, units, target, pin_vmem, dsrd_off, &mut DagScratch::default(), scopes).order(window);
     order.iter().map(|&i| insts[i as usize].clone()).collect()
 }
 
@@ -470,13 +471,104 @@ pub(super) struct BlockDag {
     /// are ready, ahead of instructions that could start sooner; empty when
     /// no instruction of the block has the lever.
     urgent: Vec<bool>,
+    /// Lever `dsrdwin`: the cap on LDS read results in flight; `None` when
+    /// the block has no MFMA or the lever is off.
+    dsrd: Option<DsWin>,
+}
+
+/// Lever `dsrdwin` (gfx950, blocks with MFMAs): the list scheduler issues an
+/// LDS read only while the dwords of the LDS reads issued and not yet read by
+/// all their readers in the block stay within `cap` (`ROCKE_DSRDWIN`, default
+/// 32: one K-half of b128 operand fragments), unless no other instruction is
+/// ready in the window. COMGR issues the second K-half of a tile's fragments
+/// after the first half's MFMAs and reuses their registers; issuing all of
+/// them first held twice the fragment VGPRs (150-156 against 124), past the
+/// 128 that keep two 8-wave blocks per CU.
+pub(super) struct DsWin {
+    cap: u32,
+    /// Per instruction, the dwords of its LDS read with readers in the
+    /// block, else 0.
+    size: Vec<u32>,
+    /// Per LDS read, its readers in the block.
+    readers: Vec<u32>,
+    /// Per instruction, the LDS reads whose results it reads.
+    consumes: Vec<Vec<u32>>,
+}
+
+impl DsWin {
+    fn new(insts: &[MInst], units: &UnitIndex) -> DsWin {
+        let n = insts.len();
+        let cap = std::env::var("ROCKE_DSRDWIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(32u32);
+        let read = |inst: &MInst| {
+            let f = inst.op.flags();
+            f & F_LDS != 0
+                && f & (F_VMEM_LOAD | F_VMEM_STORE) == 0
+                && !crate::target::gfx9::lds_dma::is_dma(inst.op)
+                && crate::target::gfx9::lds_dma::accesses_lds_memory(inst.op)
+                && !inst.defs.is_empty()
+                && inst.defs.iter().all(|d| matches!(d, Opnd::R(_)))
+        };
+        let mut size = vec![0u32; n];
+        let mut readers = vec![0u32; n];
+        let mut consumes: Vec<Vec<u32>> = vec![Vec::new(); n];
+        // The LDS read whose result each (register, dword) unit holds: a read writes it, a copy of the same width
+        // passes it on (an operand tuple assembled from reads), any other write clears it.
+        let mut last: FxHashMap<usize, u32> = FxHashMap::default();
+        for (j, inst) in insts.iter().enumerate() {
+            let is_read = read(inst);
+            let pass = inst.op == Opc::Copy
+                && inst.defs.len() == 1
+                && inst.uses.len() == 1
+                && matches!((&inst.defs[0], &inst.uses[0]), (Opnd::R(d), Opnd::R(u)) if d.n == u.n);
+            let mut passed: Vec<(usize, Option<u32>)> = Vec::new();
+            if pass {
+                for (du, uu) in units.of(&inst.defs[0]).zip(units.of(&inst.uses[0])) {
+                    passed.push((du, last.get(&uu).copied()));
+                }
+            } else {
+                for u in inst.uses.iter() {
+                    for uu in units.of(u) {
+                        if let Some(&d) = last.get(&uu) {
+                            if !consumes[j].contains(&d) {
+                                consumes[j].push(d);
+                                readers[d as usize] += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            for d in inst.defs.iter() {
+                for du in units.of(d) {
+                    if is_read {
+                        last.insert(du, j as u32);
+                    } else {
+                        last.remove(&du);
+                    }
+                }
+            }
+            for (du, d) in passed {
+                if let Some(d) = d {
+                    last.insert(du, d);
+                }
+            }
+            if is_read {
+                size[j] = inst.defs.iter().map(|d| units.of(d).len() as u32).sum();
+            }
+        }
+        for j in 0..n {
+            if readers[j] == 0 {
+                size[j] = 0;
+            }
+        }
+        DsWin { cap, size, readers, consumes }
+    }
 }
 
 /// rust-compiler-v2 (`target::gfx9::sched_groups`): each instruction's successors in block `block`'s dependence graph.
 pub(crate) fn block_successors(f: &MFunc, block: usize) -> Vec<Vec<u32>> {
     let insts = &f.blocks[block].insts;
     let units = UnitIndex::new(insts.iter());
-    let dag = block_dag(insts, &units, f.target, f.passes.pin_vmem, &mut DagScratch::default(), &f.scopes);
+    let dag = block_dag(insts, &units, f.target, f.passes.pin_vmem, f.passes.dsrd_off, &mut DagScratch::default(), &f.scopes);
     (0..insts.len()).map(|i| dag.succs[dag.succ_start[i] as usize..dag.succ_start[i + 1] as usize].iter().map(|&(j, _)| j).collect()).collect()
 }
 
@@ -490,6 +582,7 @@ fn block_dag(
     units: &UnitIndex,
     target: crate::target::Target,
     pin_vmem: bool,
+    dsrd_off: bool,
     scratch: &mut DagScratch,
     scopes: &[std::sync::Arc<super::LeverDelta>],
 ) -> BlockDag {
@@ -539,6 +632,17 @@ fn block_dag(
     readers.reserve(2 * n);
     let (mut scc_def, mut scc_readers) = (None, Vec::new());
     let (mut barrier, mut since_barrier) = (None, Vec::new());
+    // Lever `ldsbarfree` (gfx950): an LDS-only barrier (`tile.sync_lds_only`, which waits for lgkmcnt alone) orders
+    // only memory accesses and fences. ALU work crosses it, so a register-prefetch loop's next-tile address math,
+    // which only loop-carried values feed, can issue above the barrier and the LDS stores of the current tile, under
+    // that tile's load wait, and the next tile's loads issue right after the barrier. Vector memory stays ordered:
+    // a load hoisted above the LDS stores that read the loop-carried tile would overlap its destination with that
+    // tile, defeat the coalescing of the loop-carried copy and make the back edge wait for the load. The last such
+    // barrier and the memory accesses since it (or since the last fence).
+    let (mut lds_bar, mut lds_since): (Option<usize>, Vec<usize>) = (None, Vec::new());
+    let touches_lds = |inst: &MInst| {
+        inst.op.flags() & (F_LDS | F_VMEM_LOAD | F_VMEM_STORE) != 0 || crate::target::gfx9::lds_dma::is_dma(inst.op)
+    };
     // Last write and the reads since, of LDS and of global memory (by
     // `alias` tag). SMEM reads only kernel arguments and memory the kernel
     // does not write.
@@ -597,7 +701,24 @@ fn block_dag(
             && !inst.defs.is_empty()
             && inst.defs.iter().all(|d| !matches!(d, Opnd::P(..)))
             && super::lever_at(scopes, inst.scope, "smemfree");
-        if !smem_free
+        let lds_bar_free = inst.op == Opc::SBarrierLds
+            && target == crate::target::Target::Gfx950
+            && super::lever_at(scopes, inst.scope, "ldsbarfree");
+        if lds_bar_free {
+            // After the last fence and every LDS access since it (or since the last LDS-only barrier); the next fence
+            // orders after it as after any instruction.
+            if let Some(b) = barrier {
+                edge(b, i, 0);
+            }
+            if let Some(b) = lds_bar {
+                edge(b, i, 0);
+            }
+            for j in std::mem::take(&mut lds_since) {
+                edge(j, i, 0);
+            }
+            lds_bar = Some(i);
+            since_barrier.push(i);
+        } else if !smem_free
             && (flags & (F_BRANCH | F_END | F_DEF_EXEC | F_USE_VCC | F_SMEM | F_FENCE) != 0
                 || matches!(inst.op, Opc::SBarrier | Opc::SSendmsg)
                 || has_phys(inst) && !unfenced)
@@ -611,9 +732,17 @@ fn block_dag(
                 edge(j, i, 0);
             }
             barrier = Some(i);
+            lds_bar = None;
+            lds_since.clear();
         } else {
             if let Some(b) = barrier {
                 edge(b, i, 0);
+            }
+            if touches_lds(inst) {
+                if let Some(b) = lds_bar {
+                    edge(b, i, 0);
+                }
+                lds_since.push(i);
             }
             since_barrier.push(i);
         }
@@ -863,7 +992,8 @@ fn block_dag(
     } else {
         Vec::new()
     };
-    BlockDag { succ_start, succs, preds, height, issues, pipe, urgent }
+    let dsrd = (!pipe.is_empty() && !dsrd_off && super::lever_anywhere(scopes, "dsrdwin")).then(|| DsWin::new(insts, units));
+    BlockDag { succ_start, succs, preds, height, issues, pipe, urgent, dsrd }
 }
 
 impl BlockDag {
@@ -912,6 +1042,9 @@ impl BlockDag {
         let (mut cycle, mut first) = (0u32, 0usize);
         // The cycle the matrix pipe frees at.
         let mut free = 0u32;
+        // Lever `dsrdwin`: dwords of LDS reads in flight, and each read's readers not yet issued.
+        let mut inflight = 0u32;
+        let mut left: Vec<u32> = self.dsrd.as_ref().map_or_else(Vec::new, |d| d.readers.clone());
         while order.len() < n {
             while done[first] {
                 first += 1;
@@ -930,6 +1063,32 @@ impl BlockDag {
             // it, so it is always a candidate.
             let (mut pick, mut best) = (first, rank(first));
             let (begin, end) = (first + 1, n.min(first + window));
+            if let Some(d) = self.dsrd.as_ref() {
+                // Lever `dsrdwin`: an LDS read past the cap is no candidate while another is ready.
+                let held = |i: usize| d.size[i] != 0 && inflight + d.size[i] > d.cap && inflight != 0;
+                let mut alt: Option<(usize, u64)> = (!held(first)).then(|| (first, rank(first)));
+                for i in begin..end {
+                    if ready[i / 64] >> (i % 64) & 1 == 0 || held(i) {
+                        continue;
+                    }
+                    let k = rank(i);
+                    if alt.is_none_or(|(_, b)| k < b) {
+                        alt = Some((i, k));
+                    }
+                }
+                if let Some((i, k)) = alt {
+                    (pick, best) = (i, k);
+                } else {
+                    for i in begin..end {
+                        if ready[i / 64] >> (i % 64) & 1 != 0 {
+                            let k = rank(i);
+                            if k < best {
+                                (pick, best) = (i, k);
+                            }
+                        }
+                    }
+                }
+            } else {
             for w in begin / 64..end.div_ceil(64) {
                 let mut bits = ready[w];
                 if w == begin / 64 {
@@ -944,6 +1103,17 @@ impl BlockDag {
                     let k = rank(i);
                     if k < best {
                         (pick, best) = (i, k);
+                    }
+                }
+            }
+            }
+            if let Some(d) = self.dsrd.as_ref() {
+                inflight += d.size[pick];
+                for &r in &d.consumes[pick] {
+                    let r = r as usize;
+                    left[r] -= 1;
+                    if left[r] == 0 {
+                        inflight -= d.size[r];
                     }
                 }
             }
@@ -977,7 +1147,7 @@ impl Dags {
     pub(super) fn new(f: &MFunc) -> Dags {
         let units = UnitIndex::new(f.blocks.iter().flat_map(|b| b.insts.iter()));
         let mut scratch = DagScratch::default();
-        Dags(f.blocks.iter().map(|block| block_dag(&block.insts, &units, f.target, f.passes.pin_vmem, &mut scratch, &f.scopes)).collect())
+        Dags(f.blocks.iter().map(|block| block_dag(&block.insts, &units, f.target, f.passes.pin_vmem, f.passes.dsrd_off, &mut scratch, &f.scopes)).collect())
     }
 
     /// The order of each block's instructions in `schedule_window` with
@@ -2074,7 +2244,7 @@ pub(super) mod tests {
 
     fn schedule_block(insts: Vec<MInst>, window: usize) -> Vec<MInst> {
         let units = UnitIndex::new(insts.iter());
-        super::schedule_block(insts, window, &units, crate::target::Target::Gfx1151, false, &[])
+        super::schedule_block(insts, window, &units, crate::target::Target::Gfx1151, false, false, &[])
     }
 
     /// Lever `loadfirst`: a load ready at the same cycle as an MFMA the free matrix pipe would take issues first.
@@ -2086,7 +2256,7 @@ pub(super) mod tests {
         let load = MInst::new(Opc::GLoadB32, [r(20)], [vr(5, 2)]);
         let order = |insts: Vec<MInst>| {
             let units = UnitIndex::new(insts.iter());
-            super::schedule_block(insts, 16, &units, crate::target::Target::Gfx950, false, &[])
+            super::schedule_block(insts, 16, &units, crate::target::Target::Gfx950, false, false, &[])
         };
         assert_eq!(order(vec![mfma.clone(), load.clone()])[0].op, mfma.op);
         assert_eq!(crate::rir::with_levers(&["loadfirst"], || order(vec![mfma.clone(), load.clone()]))[0].op, load.op);
@@ -2146,6 +2316,29 @@ pub(super) mod tests {
         let load = MInst::new(Opc::GLoadB32, [r(3)], [r(2)]);
         let insts = vec![add(1, 0), barrier, add(2, 10), load, add(4, 3)];
         assert_eq!(ops(&schedule_block(insts.clone(), 16)), ops(&insts));
+    }
+
+    /// Lever `ldsbarfree`: address math (ALU) issues above an LDS-only barrier and the LDS store before it; the
+    /// global load it feeds and the LDS read after the barrier stay below it. Without the lever the barrier is a fence.
+    #[test]
+    fn ldsbarfree_lets_non_lds_work_cross_an_lds_only_barrier() {
+        let order = |insts: Vec<MInst>| -> Vec<Opc> {
+            let units = UnitIndex::new(insts.iter());
+            super::schedule_block(insts, 16, &units, crate::target::Target::Gfx950, false, false, &[]).iter().map(|i| i.op).collect()
+        };
+        let insts = vec![
+            MInst::new(Opc::DsStoreB32, [], [r(12), r(10)]),
+            MInst::new(Opc::SBarrierLds, [], []),
+            add(2, 1),
+            MInst::new(Opc::GLoadB32, [r(3)], [r(2)]),
+            MInst::new(Opc::DsLoadB32, [r(13)], [r(14)]),
+        ];
+        let plain: Vec<Opc> = insts.iter().map(|i| i.op).collect();
+        assert_eq!(order(insts.clone()), plain);
+        let lev = crate::rir::with_levers(&["ldsbarfree"], || order(insts.clone()));
+        let pos = |op: Opc| lev.iter().position(|&o| o == op).unwrap();
+        assert!(pos(Opc::VAddNcU32) < pos(Opc::SBarrierLds) && pos(Opc::SBarrierLds) < pos(Opc::GLoadB32), "{lev:?}");
+        assert!(pos(Opc::DsStoreB32) < pos(Opc::SBarrierLds) && pos(Opc::SBarrierLds) < pos(Opc::DsLoadB32), "{lev:?}");
     }
 
     #[test]

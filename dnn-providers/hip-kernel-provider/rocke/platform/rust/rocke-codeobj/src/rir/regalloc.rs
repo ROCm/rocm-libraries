@@ -1967,3 +1967,87 @@ mod tests {
         }
     }
 }
+
+/// `ROCKE_DIRECT_DEBUG=pressure`: where the VGPR pressure of `f` peaks, and what is live there, grouped by the
+/// opcode that defines each live register (stderr; a diagnostic, changes nothing).
+pub(super) fn report_peak(f: &MFunc, tag: &str) {
+    let Ok(live) = analyze(f) else { return };
+    let prof = profile(f, &live, Class::V);
+    let Some((slot, &peak)) = prof.iter().enumerate().max_by_key(|&(i, &p)| (p, std::cmp::Reverse(i))) else { return };
+    let block = live.first.iter().rposition(|&s| 2 * s as usize <= slot).unwrap_or(0).min(f.blocks.len().saturating_sub(1));
+    let mut def_op: Vec<Option<Opc>> = vec![None; f.vregs.len()];
+    for b in &f.blocks {
+        for i in &b.insts {
+            for d in &i.defs {
+                if let Opnd::R(v) = d {
+                    def_op[v.reg as usize].get_or_insert(i.op);
+                }
+            }
+        }
+    }
+    let mut by: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut ids: Vec<(usize, u32)> = Vec::new();
+    for v in (0..f.vregs.len()).filter(|&v| f.vregs[v].class == Class::V) {
+        let n = (live.base[v]..live.base[v + 1]).filter(|&u| live.segs(u).iter().any(|&(s, e)| (s as usize) <= slot && slot <= e as usize)).count() as u32;
+        if n > 0 && f.vregs[v].size >= 4 {
+            ids.push((v, n));
+        }
+        if n > 0 {
+            *by.entry(format!("{:?}", def_op[v].map(|o| o.name()))).or_default() += n;
+        }
+    }
+    let mut over: std::collections::BTreeMap<u32, (u32, u32)> = Default::default();
+    for (b, bl) in f.blocks.iter().enumerate() {
+        for s in 2 * live.first[b] as usize..2 * live.first[b + 1] as usize {
+            let e = over.entry(bl.loop_depth as u32).or_default();
+            e.0 += 1;
+            e.1 += u32::from(prof[s] > 256);
+        }
+    }
+    let blocks_over: Vec<usize> = (0..f.blocks.len()).filter(|&b| (2 * live.first[b] as usize..2 * live.first[b + 1] as usize).any(|s| prof[s] > 256)).collect();
+    eprintln!("pressure[{tag}] blocks over 256: {blocks_over:?}");
+    eprintln!("pressure[{tag}] slots over 256 by loop depth (depth: slots, over): {over:?}");
+    eprintln!("pressure[{tag}] live wide regs at peak: {ids:?}");
+    eprintln!("pressure[{tag}] peak {peak} at slot {slot} block {block} depth {}: {by:?}", f.blocks[block].loop_depth);
+    // The same after copy coalescing, which merges units: what the assignment has to fit.
+    let Ok(mut merged) = analyze(f) else { return };
+    let mut groups = coalesce(f, &mut merged);
+    let prof = profile(f, &merged, Class::V);
+    let Some((slot, &peak)) = prof.iter().enumerate().max_by_key(|&(i, &p)| (p, std::cmp::Reverse(i))) else { return };
+    let block = merged.first.iter().rposition(|&s| 2 * s as usize <= slot).unwrap_or(0).min(f.blocks.len().saturating_sub(1));
+    let mut by: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut regs: Vec<(usize, u32)> = Vec::new();
+    for v in (0..f.vregs.len()).filter(|&v| f.vregs[v].class == Class::V) {
+        let n = (merged.base[v]..merged.base[v + 1]).filter(|&u| merged.segs(u).iter().any(|&(s, e)| (s as usize) <= slot && slot <= e as usize)).count() as u32;
+        if n > 0 {
+            *by.entry(format!("{:?}", def_op[v].map(|o| o.name()))).or_default() += n;
+            regs.push((v, n));
+        }
+    }
+    eprintln!("pressure[{tag}] coalesced peak {peak} at slot {slot} block {block} depth {}: {by:?}", f.blocks[block].loop_depth);
+    eprintln!("pressure[{tag}] coalesced live (reg, dwords): {regs:?}");
+    if let Ok(want) = std::env::var("ROCKE_DIRECT_DEBUG_REGS") {
+        for w in want.split(',').filter_map(|w| w.trim().parse::<u32>().ok()) {
+            let mut sites = Vec::new();
+            let members: Vec<u32> = (0..f.vregs.len() as u32).filter(|&v| find(&mut groups.parent, v).0 == w).collect();
+            eprintln!("pressure[{tag}] reg {w} web members: {members:?}");
+            for (b, bl) in f.blocks.iter().enumerate() {
+                for (k, i) in bl.insts.iter().enumerate() {
+                    let d = i.defs.iter().any(|o| matches!(o, Opnd::R(v) if members.contains(&v.reg)));
+                    let u = i.uses.iter().any(|o| matches!(o, Opnd::R(v) if members.contains(&v.reg)));
+                    if d || u {
+                        sites.push(format!("b{b}.{k}:{}{}{}", if d { "d" } else { "" }, if u { "u" } else { "" }, i.op.name()));
+                    }
+                }
+            }
+            eprintln!("pressure[{tag}] reg {w}: {}", sites.join(" "));
+            let u = merged.base[w as usize];
+            let in_block: Vec<usize> = (0..f.blocks.len())
+                .filter(|&b| merged.segs(u).iter().any(|&(s, e)| (s as usize) < 2 * merged.first[b + 1] as usize && e as usize >= 2 * merged.first[b] as usize))
+                .collect();
+            eprintln!("pressure[{tag}] reg {w} live in blocks {in_block:?}");
+        }
+    }
+    let over_c: Vec<usize> = (0..f.blocks.len()).filter(|&b| (2 * merged.first[b] as usize..2 * merged.first[b + 1] as usize).any(|s| prof[s] > 256)).collect();
+    eprintln!("pressure[{tag}] coalesced blocks over 256: {over_c:?}");
+}

@@ -152,6 +152,16 @@ pub(crate) fn debug_flag(name: &str) -> bool {
 ///   the most in flight.
 /// - `devfn`: every leading `inreg` parameter is preloaded, past the 14 user SGPRs (`opt::kernarg_preload`): the
 ///   build is disassembled into a device function (`dsv41_mono/direct_fn.py`), never launched.
+/// - `onetrip`: an `scf.for` of at most one trip (bound known to be at most `lb + step`, as the lifted
+///   `scf.if_else` results are) is a guarded body without back edge or loop depth (`rir::isel`).
+/// - `dmaprov`: the allocation an LDS address is based on is carried through `trunc`, `zext` and `readfirstlane`, so a DMA
+///   load keeps the LDS range of its own allocation (`target::gfx9::lds_dma::Facts`).
+/// - `dmaprovadd`: as `dmaprov`, and the allocation is also carried through an `arith.add` of an address and a value
+///   based on no allocation (`target::gfx9::lds_dma::Facts`).
+/// - `ldsalign1k`: every LDS allocation starts at a multiple of 1024 bytes (`rir::analysis::lds_layout`,
+///   `rir::lds_swizzle`), so the KiB ranges of the DMA waits of neighbouring allocations do not overlap.
+/// - `dsrdwin`: in blocks with MFMAs, the list scheduler keeps the LDS read results in flight (issued, not yet read
+///   by all their readers) within `ROCKE_DSRDWIN` dwords, default 32 (`rir::post::DsWin`).
 /// - `litshare`: one register per literal and block before scheduling
 ///   (`target::gfx9::lits`; the debug flag `litshare` too).
 ///
@@ -183,12 +193,12 @@ pub(crate) fn kernel_lever(name: &str) -> bool {
 /// otherwise be ignored silently and build the lever-off code.
 pub const LEVERS: &[&str] = &[
     "acqfence", "addrfold", "bitop3", "bufoffany", "devfn", "dmafree", "dmamanual", "dmamanualring",
-    "dmamanualringw", "dppcombine", "dppcombinef", "dppcombinei", "dppmirror", "ds128", "dsb96",
-    "dsfold", "dshoist", "dsrebase", "fmac", "fp6pass", "i16vec", "ldsalias", "ldsduos", "ldsgroup", "ldspairs",
-    "ldspairsfar", "ldsquads", "licm", "litreuse", "litshare", "loadfirst", "loadorder", "loopalign", "m0cse",
-    "m0fill", "m0share", "masksall", "minmax", "minmax3", "nofence", "nopause", "novmfence", "packfar",
+    "dmamanualringw", "dmaprov", "dmaprovadd", "dppcombine", "dppcombinef", "dppcombinei", "dppmirror", "ds128", "dsb96",
+    "dsfold", "dshoist", "dsrdwin", "dsrebase", "fmac", "fp6pass", "i16vec", "ldsalias", "ldsalign1k", "ldsbarfree", "ldsduos", "ldsgroup", "ldspairs",
+    "ldspairsfar", "ldsquads", "ldsspillbase", "licm", "litreuse", "litshare", "loadfirst", "loadorder", "loopalign", "m0cse",
+    "m0fill", "m0share", "masksall", "minmax", "minmax3", "nofence", "nopause", "novmfence", "onetrip", "packfar",
     "scalesep", "selxor", "sgb", "smemfree", "soffshare", "soffsharek", "sreassoc", "storewait", "subadd",
-    "u16zext", "vmemfirst", "vmlat100", "vmlat60", "wgfence", "wpecap", "xorcmp",
+    "u16zext", "u24mul", "vmemfirst", "vmlat100", "vmlat60", "wgfence", "wpecap", "xorcmp",
 ];
 
 /// The names of lever list `text` (`,` / `+` separated; `-name` turns a
@@ -721,8 +731,15 @@ fn schedule_and_allocate(
     }
     let scheduled = scheduled.into_iter().map(|(window, schedule)| {
         let (orders, p) = schedule.unwrap_or_else(|| known.schedule(window));
+        if debug_flag("pressure") {
+            eprintln!("pressure window {window}: {} VGPR {} SGPR (hw {})", p.vgprs, p.sgprs, hw.vgprs);
+        }
         (window, post::reordered(sunk, &orders), p)
     });
+    if debug_flag("pressure") {
+        eprintln!("pressure sunk: {} VGPR; program: {} VGPR", base_pressure.vgprs, program_pressure.vgprs);
+        regalloc::report_peak(&program, "program");
+    }
     let candidates: Candidates = scheduled.chain([(0, sunk.clone(), base_pressure), (1, program, program_pressure)]).collect();
     let error = CompileError::new(
         "ROCKE_DIRECT_REGISTERS",
@@ -781,7 +798,7 @@ fn spill_best(
     let cfg = regalloc::SpillConfig {
         lds_size,
         wg_size: wg.max(1),
-        lds_slots: t.lds_spill_slots(lds_size, wg, hw.vgprs),
+        lds_slots: t.lds_spill_slots(lds_size, wg, hw.vgprs, kernel_lever("ldsspillbase")),
         agpr_slots: match f.target {
             Target::Gfx950 if !agprs => 0,
             Target::Gfx950 => crate::target::gfx9::spill::agpr_slots(t, hw.vgprs, lds_size, wg).min(agpr_cap()),
@@ -1025,6 +1042,40 @@ impl Schedules {
 /// occupancy (load sinking alone if none): more waves only hide more of the
 /// latency it saves. What fits only with the facts fails as before.
 fn schedule_with_facts(
+    func: &mut mir::MFunc,
+    lds_size: u32,
+    wg: u32,
+    spill: bool,
+    threads: usize,
+) -> Result<(regalloc::Allocation, usize), Unallocated> {
+    if func.target != Target::Gfx950 || !lever_anywhere(&func.scopes, "dsrdwin") {
+        return schedule_with_facts_inner(func, lds_size, wg, spill, threads);
+    }
+    // Lever `dsrdwin`: the capped schedule only where it spills less, or as much and keeps more waves per SIMD; else
+    // the schedule without the cap (a cap that cannot cross an occupancy step only costs LDS read overlap).
+    let mut capped = func.clone();
+    let with = schedule_with_facts_inner(&mut capped, lds_size, wg, spill, threads);
+    func.passes.dsrd_off = true;
+    let without = schedule_with_facts_inner(func, lds_size, wg, spill, threads);
+    func.passes.dsrd_off = false;
+    let t = func.target.info();
+    let spilled = |a: &regalloc::Allocation| a.spill.lds_dwords + a.spill.scratch_dwords;
+    let waves = |a: &regalloc::Allocation| t.occupancy(a.unified_vgprs().max(1), lds_size + a.spill.lds_bytes, wg);
+    let take = match (&with, &without) {
+        (Ok((c, _)), Ok((u, _))) => spilled(c) < spilled(u) || spilled(c) == spilled(u) && waves(c) > waves(u),
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    };
+    if take {
+        *func = capped;
+        with
+    } else {
+        without
+    }
+}
+
+/// `schedule_with_facts` for one setting of lever `dsrdwin`'s cap (`ast::Passes::dsrd_off`).
+fn schedule_with_facts_inner(
     func: &mut mir::MFunc,
     lds_size: u32,
     wg: u32,
