@@ -1,0 +1,116 @@
+{
+ "_comment": "TCX TN set C (wide N, N >= 16384, K < 4096), 96-CU host: the large-N kernel of 512x65536x1536 (read-ahead, no cluster barriers, staged TDM epilogue with padded slab rows, no L2 prefetch, TDM early timeout) against the read-ahead loop with prefetch 4 and the current loop; 256x256 at 1x1 / 2x2 / 2x4 / 4x4.",
+ "variants": [
+  {
+   "name": "cur",
+   "defines": []
+  },
+  {
+   "name": "ra_pf4",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_RA_CB=2",
+    "-DCK_EX55_RA_GL2=4"
+   ]
+  },
+  {
+   "name": "ln_pad8_et",
+   "defines": [
+    "-DCK_EX55_RA=1",
+    "-DCK_EX55_MX_SCALE_LDS=1",
+    "-DCK_EX55_RA_BLOCKB=0",
+    "-DCK_EX55_RA_SPLITA=1",
+    "-DCK_EX55_RA_PACK=1",
+    "-DCK_EX55_RA_LATEAT=8",
+    "-DCK_EX55_EPI_STAGE=2",
+    "-DCK_EX55_EPI_BUFS=4",
+    "-DCK_TILE_EXP_EPI_PAD=8",
+    "-DCK_TILE_EXP_TDM_EARLY_TIMEOUT=1"
+   ]
+  }
+ ],
+ "arms": [
+  {
+   "wt": 16,
+   "cluster": "1x1"
+  },
+  {
+   "wt": 16,
+   "cluster": "2x2"
+  },
+  {
+   "wt": 16,
+   "cluster": "2x4"
+  },
+  {
+   "wt": 16,
+   "cluster": "4x4"
+  }
+ ],
+ "default_defines": [
+  "-DCK_EX55_WMMA_K16=1",
+  "-DCK_EX55_MX_SCALE_WIDE=1",
+  "-DCK_EX55_A_ROW_PREFETCH=1"
+ ],
+ "c_dtype": "bf16",
+ "rounds": 3,
+ "warmup": 50,
+ "repeat": 100,
+ "shapes": [
+  [
+   1152,
+   228096,
+   1024
+  ],
+  [
+   768,
+   339360,
+   1024
+  ],
+  [
+   768,
+   98304,
+   512
+  ],
+  [
+   1152,
+   228096,
+   768
+  ],
+  [
+   1024,
+   113664,
+   768
+  ],
+  [
+   768,
+   56560,
+   1024
+  ],
+  [
+   768,
+   56560,
+   2048
+  ],
+  [
+   768,
+   50688,
+   1024
+  ],
+  [
+   1024,
+   56832,
+   768
+  ],
+  [
+   1024,
+   24576,
+   768
+  ]
+ ]
+}
