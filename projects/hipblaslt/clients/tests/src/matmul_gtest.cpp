@@ -1570,7 +1570,7 @@ namespace
 
     TEST_P(rocroller_off_test, matmul)
     {
-        RUN_TEST_ON_THREADS_STREAMS(rocroller_off_testing{}(GetParam()));
+        run_test_on_devices(GetParam(), rocroller_off_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(rocroller_off_test);
 #endif

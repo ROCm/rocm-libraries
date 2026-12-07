@@ -242,7 +242,7 @@ Where each corpus check lives:
 | --- | --- | --- |
 | Sibling logic files declare the same `DeviceNames` | `valid_corpus_consistency.find_sibling_device_names_violations` | `TensileLogic --check-all`: every kernel-generating build, and the logic-corpus lane for every architecture a change touches |
 | A Range file matches its same-basename Equality sibling's header and effective `ProblemType` (same placeholder) | `valid_corpus_consistency.find_range_sibling_violations` | `TensileLogic --check-all`: every kernel-generating build, and the logic-corpus lane for every architecture a change touches |
-| `SolutionUID` is unique across the corpus | [`test_solution_uid_uniqueness.py`](tensilelite/Tests/unit/test_solution_uid_uniqueness.py), `@needs_logic_corpus` | The logic-corpus lane, with the corpus required; unit lanes that have the corpus |
+| `SolutionUID` is unique across the corpus, and every solution has one | [`test_solution_uid_uniqueness.py`](tensilelite/Tests/unit/test_solution_uid_uniqueness.py), `@needs_logic_corpus` | The logic-corpus lane, with the corpus and a UID on every solution required (`HIPBLASLT_REQUIRE_SOLUTION_UID=1`); unit lanes that have the corpus, which only warn about a missing UID |
 | The skinny TN Range files wire the right kernels, without overlap, inside their predicates | `test_CustomKernelMetadata.py::test_skinny_tn_range_logic`, `@needs_logic_corpus` | The logic-corpus lane, with the corpus required; unit lanes that have the corpus |
 | Shipped gfx1250 device-scalar-alpha logic advertises the capability through `UseScaleAlphaVec` | `test_DeviceScalarAlpha.py::test_shipped_scalar_logic_explicitly_advertises_capability_gfx1250`, `@needs_logic_corpus` | The logic-corpus lane, with the corpus required; unit lanes that have the corpus |
 | Only gfx950 is chip-ID-aware | `test_PlaceholderMerge.py::test_supports_chip_id_predicate_only_gfx950` | Everywhere; it walks the architecture registry (`SUPPORTED_GFX`), not the corpus |
@@ -263,7 +263,10 @@ the architectures that pull-request builds target. `Component CI: hipBLASLt Logi
 both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, the corpus
 test plumbing, or the SolutionUID codec (`tensilelite/SolutionIdGen.py`), and runs
 `tox -e logic-corpus`: `TensileLogic --check-all --strict-known-bugs`, then
-every `@needs_logic_corpus` test with `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1`. The check covers the
+every `@needs_logic_corpus` test with `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1` and
+`HIPBLASLT_REQUIRE_SOLUTION_UID=1`. The lane therefore fails when any solution in the corpus has no
+`SolutionUID`; `python3 -m tensilelite.TensileGenerateUID --fill-missing` adds the missing ones
+without touching any other line (see [SolutionUID](../docs/solution-uid.md)). The check covers the
 architectures whose logic the change touched, whether or not a pull-request build targets them, and
 the whole corpus when a validator or `known_bugs.yaml` changed or on a manual run. (The whole corpus
 takes about half an hour on the lane's four-core runner, which is why it is not the default.) It is CPU-only, on a
