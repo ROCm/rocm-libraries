@@ -190,12 +190,12 @@ def addressStreams(inst, kernel):
 
 
 def dropTokens(code):
-    """Strip every token from `code`: under GIR frame mode Own, the GIR action data names the
-    storage instead. Returns how many instructions it stripped; only an instruction holds a
-    token, and anything else holding one would keep it past the strip."""
+    """Strip every token from `code`, a module or a list of items: under GIR frame mode Own, the
+    GIR action data names the storage instead. Returns how many instructions it stripped; only an
+    instruction holds a token, and anything else holding one would keep it past the strip."""
     from rocisa.instruction import Instruction
     stripped = 0
-    for item in code.flatitems():
+    for item in (code.flatitems() if hasattr(code, "flatitems") else code):
         if isinstance(item, Instruction):
             item.setMemToken(None)
             stripped += 1

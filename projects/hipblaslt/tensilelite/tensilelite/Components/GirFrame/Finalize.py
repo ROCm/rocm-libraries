@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .Recorder import (ACCESS, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM, WRITE_STREAM,
-                       GirFrameCheckError, addressStreams)
+                       GirFrameCheckError, addressStreams, dropTokens)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
@@ -137,6 +137,24 @@ def spanWithModules(body):
 def analysedSpan(body):
     """The items of `body` StinkyTofu analyses, in program order (`spanWithModules`)."""
     return [item for item, _ in spanWithModules(body)]
+
+
+def handOver(body, kernelName):
+    """Hand the region StinkyTofu analyses to GIR, for a legacy kernel it owns: no workgroup barrier
+    may be left between GIR's first and last action, since GIR's fence placement would take it for
+    a fence it did not place, and the region's instructions lose their memory tokens, which the GIR
+    action data replaces. Returns how many instructions lost them."""
+    from rocisa.instruction import Instruction, SBarrier
+    span = analysedSpan(body)
+    actions = [index for index, item in enumerate(span)
+               if isinstance(item, Instruction) and item.getGirActionData() is not None]
+    if actions:
+        left = [_text(item) for item in span[actions[0]:actions[-1]]
+                if isinstance(item, SBarrier) and not item.clusterScope]
+        if left:
+            raise GirFrameCheckError("%s: %d workgroup barrier(s) left where GIR places the LDS "
+                                     "fences, such as %s" % (kernelName, len(left), left[:3]))
+    return dropTokens(span)
 
 
 def branchTarget(inst):
