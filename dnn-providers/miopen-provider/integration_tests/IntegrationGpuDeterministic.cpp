@@ -808,6 +808,11 @@ protected:
         auto result = graphObj.build(_handle);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
 
+        int64_t selectedEngineId = 0;
+        result = graphObj.get_execution_plan_engine_id(selectedEngineId);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_EQ(selectedEngineId, MIOPEN_ENGINE_DETERMINISTIC_ID);
+
         GraphTensorBundle bundle1;
         GraphTensorBundle bundle2;
         populateBundleFromGraph(graphObj, bundle1);
