@@ -765,6 +765,30 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, VarlenUnequalHeadDims32And24Matche
     expectCase(SPLIT_ENGINE, c);
 }
 
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, RaggedBatch65536MatchesTheReference)
+{
+    BwdCase c = plainCase(DataType::FLOAT);
+    c.batch = 65536;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 2;
+    c.seqKv = 2;
+    c.headDim = 8;
+    c.headDimV = 8;
+    c.packed = true;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.lengthsQ.resize(65536);
+    c.lengthsKv.resize(65536);
+    for(size_t b = 0; b < 65536; ++b)
+    {
+        const int32_t len = (b == 65535 || (b % 3 != 0)) ? 2 : 1;
+        c.lengthsQ[b] = len;
+        c.lengthsKv[b] = len;
+    }
+    expectCase(SPLIT_ENGINE, c);
+}
+
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, DeclinesBiasBesideAPaddingMask)
 {
     expectDeclined(SPLIT_ENGINE, biasWithPaddingSpec());

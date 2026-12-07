@@ -1587,33 +1587,6 @@ TEST(TestFlydslSdpaHeadPad, GivesTheInnerLaunchItsCompactTableOverACallerBufferA
     expectGappedOriginsLaunchCorrectly(true, true);
 }
 
-/// @p spec's graph with Q, K, V and O packed head-major: each `[B, H, S, D]` at strides
-/// `[H*S*D, S*D, D, 1]`, its ragged multiplier its sequence stride D (served by
-/// isPackedThrough()).
-flatbuffers::FlatBufferBuilder withHeadMajorPacking(const SdpaGraphSpec& spec)
-{
-    const auto built = buildFlydslSdpaRdnaGraph(spec);
-    std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
-        hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
-    for(auto& tensor : graph->tensors)
-    {
-        if(tensor == nullptr
-           || (tensor->uid != FLYDSL_SDPA_RDNA_Q_UID && tensor->uid != FLYDSL_SDPA_RDNA_K_UID
-               && tensor->uid != FLYDSL_SDPA_RDNA_V_UID && tensor->uid != FLYDSL_SDPA_RDNA_O_UID))
-        {
-            continue;
-        }
-        const int64_t heads = tensor->dims.at(1);
-        const int64_t sequence = tensor->dims.at(2);
-        const int64_t width = tensor->dims.at(3);
-        tensor->strides = {heads * sequence * width, sequence * width, width, 1};
-        tensor->ragged_offset_multiplier = width;
-    }
-    flatbuffers::FlatBufferBuilder builder;
-    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
-    return builder;
-}
-
 // A head-major packed graph (`[H, T, D]` with `ragged_offset_multiplier == D`) is served:
 // buildHeadPadGraph pads and rebases/rewrites it to token-major for the inner engines, and
 // headPadPlan copies from the head-major strides. Overlapping packed strides still decline.
@@ -1623,13 +1596,14 @@ TEST(TestFlydslSdpaHeadPad, ServesAHeadMajorPackedGraph)
     {
         SCOPED_TRACE(lengths ? "seq_len_q and seq_len_kv" : "no lengths");
         auto spec = rebaseSpec(4, true);
+        spec.layout = SdpaLayout::BHSD;
         if(!lengths)
         {
             spec.paddingMask = false;
             spec.seqLensQ.clear();
             spec.seqLensKv.clear();
         }
-        const GraphFixture fixture(withHeadMajorPacking(spec));
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
         const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
         ASSERT_NE(padded, nullptr);
         const auto inner = padded->contextFor(fixture.context());
@@ -1639,7 +1613,7 @@ TEST(TestFlydslSdpaHeadPad, ServesAHeadMajorPackedGraph)
         EXPECT_EQ(q.ragged_offset_multiplier(), q.strides()->Get(2));
         const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
         ASSERT_FALSE(plan.inputs.empty());
-        EXPECT_EQ(plan.inputs[0].strideHead, int64_t{37} * 61);
+        EXPECT_EQ(plan.inputs[0].strideHead, int64_t{48} * 61);
         EXPECT_EQ(plan.inputs[0].strideSequence, 61);
         EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
         EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
@@ -1920,6 +1894,7 @@ TEST(TestFlydslSdpaHeadPad, AcceptsAtExactPlaneThreadBound)
 
 TEST(TestFlydslSdpaHeadPad, DeclinesOnElementCountOverflow)
 {
+    // Single-tensor elements/bytes int64_t overflow on Q (D=57, padded width 64).
     for(const int64_t sequence : {int64_t{20000000}, int64_t{35000000}})
     {
         SCOPED_TRACE(sequence);
@@ -1929,6 +1904,26 @@ TEST(TestFlydslSdpaHeadPad, DeclinesOnElementCountOverflow)
         spec.kvHeads = 1;
         spec.seqLenQ = sequence;
         spec.seqLenKv = 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa declined the graph [head pad]"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    // Cumulative size_t workspace overflow across Q + K + V when each individual tensor fits int64:
+    // B = H = 65535, S = 134217727, D = 7 (padded width 8, 2 bytes): ~9.22e18 B per tensor
+    // (< INT64_MAX), so Q + K + V exceeds SIZE_MAX (~1.84e19 B).
+    {
+        SCOPED_TRACE("cumulative workspace size_t overflow");
+        auto spec = compactSpec(7);
+        spec.batch = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.heads = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.kvHeads = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.seqLenQ = 134217727;
+        spec.seqLenKv = 134217727;
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
         const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
