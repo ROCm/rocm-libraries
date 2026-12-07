@@ -383,3 +383,23 @@ def test_every_rdna_entry_ships_its_named_finalists_knobs(arch):
     for e in manifest["entries"]:
         key = tuple(e["key"])
         assert _norm_knobs(table[key]) == expected[e["finalist"]], key
+
+
+def test_general_tuned_value_keeps_runtime_values_and_drops_unset_knobs():
+    """The table value of a general candidate: its runtime values are kept
+    (every shipped finalist has none, so the manifest test above would not
+    notice them dropped), its unset knobs are left out and tuple knobs
+    become lists."""
+    from benchmarks.common import attention_bwd_sweep as sw
+
+    sl = sw.primary_slice("gfx1201", "general", 64)
+    cand = sw.Candidate.make(sl, sw.default_knobs(sl)).with_runtime(g_split=2)
+    knobs = cand.tuning_knobs()
+    assert knobs["waves_per_eu"] is None
+    assert isinstance(knobs["warp_grid_g4"], tuple)
+
+    value = sw.general_tuned_value(cand)
+    assert value["g_split"] == 2
+    assert "waves_per_eu" not in value
+    assert value["warp_grid_g4"] == list(knobs["warp_grid_g4"])
+    assert not any(isinstance(v, tuple) for v in value.values())
