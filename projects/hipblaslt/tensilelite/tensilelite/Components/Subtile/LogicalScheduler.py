@@ -4575,7 +4575,9 @@ class LogicalScheduler:
                                                unrollId=uid))
                         last_lr_uid[tensor] = uid
                     ops.append(lr)
-            ops.append(WaitLROp())
+            # A read coarser than one K step leaves later steps with none.
+            if seen_lr:
+                ops.append(WaitLROp())
             ops.append(MaskKOp(subIterK=k,
                                vgpr_tile_map=copy.deepcopy(merged_tile_map)))
             # All partitions' MFMAs for this k, back-to-back.
