@@ -180,7 +180,10 @@ def test_a_region_without_a_swap_runs_every_generation_under_the_entry_frame():
     frame = Finalize.nameActions(_writer(rec.records), body)
     assert [(g.operand, g.stream, g.entry) for g in sorted(frame.generations.values())] == [
         ("A", Recorder.READ_STREAM, 0), ("A", Recorder.TENSOR_STREAM, 0)]
-    assert frame.incomings == []
+    assert frame.swaps == {} and frame.incomings == []
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, "k", 1))
+    assert {record["phases"] for record in front.of("frame")} == {"0:0,1:0"}
+    assert not [words for words in front.contract if words[0] == "incoming"]
 
 
 def test_a_kernel_without_a_generation_still_frames_each_reachable_block():
