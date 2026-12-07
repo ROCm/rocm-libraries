@@ -62,7 +62,7 @@ Entry = collections.namedtuple("Entry", "config problem limit expect overrides",
 
 _NONE, _DP, _SK = Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STREAM_K
 
-#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer only under a forced Observe
+#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer only when GIR owns or observes it
 #: (`Mode.keepsLegacyTripleBuffer`), so the tdm3 entries emit in Observe.
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 

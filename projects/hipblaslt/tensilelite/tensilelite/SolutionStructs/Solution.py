@@ -8629,6 +8629,15 @@ class Solution(collections.abc.Mapping):
       else:
         state["1LDSBuffer"] = 1
 
+    # The two-buffer fallback ran before 1LDSBuffer resolved: a legacy kernel that still holds the
+    # third buffer must be one GIR owns, or observes for analysis.
+    if state["TDMPlusLdsBuf"] == 1 and not state.get("UseLoopModel", False) \
+       and GirFrameMode.girFrameMode(state) not in (GirFrameMode.OWN, GirFrameMode.OBSERVE):
+      reject(state, printRejectionReason,
+             "TDMPlusLdsBuf without the loop model needs GIR frame mode Own "
+             "(StinkyTofuGirFrameOwnFamilies tdm3): the memory tokens cannot order three buffers")
+      return
+
     if _segDeferForBuf:
       # Re-evaluate after 1LDSBuffer resolves. Non-TDMSplit tight layouts still need the paired
       # eligibility and capacity checks below. An aligned result needs LDS not reserved above,
