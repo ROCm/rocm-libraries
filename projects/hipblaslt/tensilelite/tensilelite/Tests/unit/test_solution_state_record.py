@@ -418,14 +418,20 @@ def test_state_holds_the_stored_solution_uid(stored: str, uid: int) -> None:
     """
     derived = derived_state("gfx950-plain")
     derived["SolutionUID"] = stored
-    assert state(_built(derived))["solutionUid"] == uid
+    record = _built(derived)
+    assert state(record)["solutionUid"] == uid
+    assert record.solutionUidStored is True
+    assert "solutionUidStored" not in state(record)
 
 
 def test_state_draws_a_solution_uid_when_none_is_stored() -> None:
-    """A state without a SolutionUID gets a new, non-zero one."""
+    """A state without a SolutionUID gets a new, non-zero one, marked as drawn."""
     derived = derived_state("gfx950-plain")
     del derived["SolutionUID"]
-    assert state(_built(derived))["solutionUid"] != 0
+    record = _built(derived)
+    assert state(record)["solutionUid"] != 0
+    assert record.solutionUidStored is False
+    assert "solutionUidStored" not in state(record)
 
 
 @pytest.mark.parametrize("stored", ["0uR2w-CMAxx2r", "0uLygHa16AHYG", 5])
