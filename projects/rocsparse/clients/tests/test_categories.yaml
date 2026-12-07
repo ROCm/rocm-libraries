@@ -65,6 +65,22 @@ test_categories:
       - "comprehensive"
       - "nightly"
 
+  # The math-ci extended job runs the nightly tests a second time with XNACK
+  # on, so the GPU faults and migrates managed memory pages on demand (HMM).
+  nightly_xnack:
+    description: "Nightly tests with HSA_XNACK=1 (HMM page-fault migration, Linux only)"
+    test_patterns:
+      - "nightly/*"
+    exclude:
+      - "*known_bug*"
+    environment:
+      HSA_XNACK: "1"
+    platforms:
+      - linux
+    labels:
+      - "comprehensive"
+      - "full"
+
   full:
     description: "Test full suite including stress tests"
     test_patterns:
@@ -163,6 +179,7 @@ execution_settings:
     quick: 300
     standard: 3600
     comprehensive: 14400
+    nightly_xnack: 14400
     full: 28800
     ffm-quick: 7200
     ffm-full: 7200

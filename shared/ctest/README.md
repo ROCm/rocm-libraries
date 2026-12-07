@@ -165,6 +165,23 @@ test_categories:
 
 `extra_args` flow through identically to category tests and to GPU-exclusion test variants, in both the build-tree CTest definitions and the install-tree `CTestTestfile.cmake`.
 
+**Environment (optional, per-category):** A category may set its own `environment` map, for example a second pass of a test set with a runtime setting changed. It is merged over `execution_settings.environment` for that category's suites, including its GPU-exclusion variants, and the parser's `--environment` option still overrides both. Values must be scalars without `;` or `"`.
+
+**Platforms (optional, per-category):** `platforms: [linux]` or `platforms: [windows]` generates the category only when configuring on that OS. On any other OS the category is skipped entirely: no suite in the build tree and none in the install file.
+
+```yaml
+test_categories:
+  nightly_xnack:
+    test_patterns:
+      - "nightly/*"
+    environment:          # merged over execution_settings.environment
+      HSA_XNACK: "1"
+    platforms:            # HSA_XNACK applies to the Linux runtime only
+      - linux
+    labels:
+      - "comprehensive"
+```
+
 ### **Enhanced Structure (Optional Fields)**
 
 All fields below are **optional** and can be added incrementally. Teams can use them for richer test documentation and enable future capabilities like AI-assisted test selection:

@@ -341,6 +341,35 @@ class TestValidation(unittest.TestCase):
         self.assertTrue(ptc.gpu_arch_matches("gfx1150", "gfx115X"))
         self.assertFalse(ptc.gpu_arch_matches("gfx1150", "gfx942"))
 
+    def test_validate_config_accepts_category_platforms_and_environment(self):
+        categories = {
+            "hmm_xnack": {
+                "test_patterns": ["*HMM*"],
+                "platforms": ["linux"],
+                "environment": {"HSA_XNACK": 1},
+                "labels": ["comprehensive"],
+            }
+        }
+        self.assertEqual(ptc.validate_config(categories, None, False, True), [])
+
+    def test_validate_config_rejects_bad_platforms_and_environment(self):
+        categories = {
+            "bad_platform": {"test_patterns": ["*a*"], "platforms": ["macos"]},
+            "empty_platforms": {"test_patterns": ["*a*"], "platforms": []},
+            "env_not_mapping": {"test_patterns": ["*a*"], "environment": ["X=1"]},
+            "bad_env": {
+                "test_patterns": ["*a*"],
+                "environment": {"1BAD": "x", "LIST": "a;b", "QUOTE": 'a"b'},
+            },
+        }
+        errors = ptc.validate_config(categories, None, False, True)
+        self.assertTrue(any("'bad_platform' platforms" in e for e in errors))
+        self.assertTrue(any("'empty_platforms' platforms" in e for e in errors))
+        self.assertTrue(any("'env_not_mapping' environment" in e for e in errors))
+        self.assertTrue(any("invalid variable name '1BAD'" in e for e in errors))
+        self.assertTrue(any("LIST must be a scalar" in e for e in errors))
+        self.assertTrue(any("QUOTE must be a scalar" in e for e in errors))
+
 
 class TestCliIntegration(unittest.TestCase):
     def _run_parser(self, yaml_text, *extra_args, install_file=None):
@@ -601,6 +630,105 @@ class TestCliIntegration(unittest.TestCase):
             result.stdout, "gfx110X", {"rocblas-test_quick_gfx110X_suite": None}
         )
         self.assertNotIn("DISABLED", install_contents)
+
+    def test_cli_category_environment_merged(self):
+        """A category's environment adds to execution_settings.environment, and
+        --environment still overrides both."""
+        yaml_text = """
+test_categories:
+  quick:
+    test_patterns:
+      - "*quick*"
+    labels:
+      - quick
+  hmm_xnack:
+    test_patterns:
+      - "*HMM*"
+    environment:
+      HSA_XNACK: "1"
+      OMP_NUM_THREADS: "2"
+    labels:
+      - comprehensive
+execution_settings:
+  environment:
+    OMP_NUM_THREADS: "4"
+"""
+        result, install_contents = self._run_parser(
+            yaml_text,
+            "--environment",
+            "OMP_NUM_THREADS=8",
+            install_file="install_CTestTestfile.cmake",
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        quick = result.stdout.split("rocblas-test_quick_suite PROPERTIES", 1)[1]
+        self.assertIn(
+            'ENVIRONMENT "OMP_NUM_THREADS=8"', quick.split("set_tests_properties")[0]
+        )
+        hmm = result.stdout.split("rocblas-test_hmm_xnack_suite PROPERTIES", 1)[1]
+        self.assertIn('ENVIRONMENT "OMP_NUM_THREADS=8;HSA_XNACK=1"', hmm)
+        self.assertIn(
+            'rocblas-test_hmm_xnack_suite PROPERTIES LABELS "comprehensive" TIMEOUT 300 '
+            'ENVIRONMENT "OMP_NUM_THREADS=8;HSA_XNACK=1"',
+            install_contents,
+        )
+
+    def test_cli_category_platforms_skip_other_os(self):
+        """A category whose platforms exclude the configuring OS is not emitted,
+        in either the build-tree definitions or the install file."""
+        this_os = "windows" if platform.system() == "Windows" else "linux"
+        other_os = "linux" if this_os == "windows" else "windows"
+        yaml_text = f"""
+test_categories:
+  here:
+    test_patterns:
+      - "*quick*"
+    platforms:
+      - {this_os}
+    labels:
+      - quick
+  elsewhere:
+    test_patterns:
+      - "*HMM*"
+    platforms:
+      - {other_os}
+    labels:
+      - quick
+"""
+        result, install_contents = self._run_parser(
+            yaml_text, install_file="install_CTestTestfile.cmake"
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("NAME rocblas-test_here_suite", result.stdout)
+        self.assertNotIn("NAME rocblas-test_elsewhere_suite", result.stdout)
+        self.assertIn("# Skipping category elsewhere", result.stdout)
+        self.assertIn("rocblas-test_here_suite", install_contents)
+        self.assertNotIn("rocblas-test_elsewhere_suite", install_contents)
+
+    def test_cli_gpu_exclusion_suite_keeps_category_environment(self):
+        """GPU-exclusion variants of a category carry the category's environment."""
+        yaml_text = """
+test_categories:
+  hmm_xnack:
+    test_patterns:
+      - "*HMM*"
+    environment:
+      HSA_XNACK: "1"
+    labels:
+      - comprehensive
+exclude_gpu:
+  exclude_gpu_gfx1151:
+    test_patterns:
+      - "*f64*"
+    labels:
+      - hmm_xnack
+      - ex_gpu_gfx1151
+"""
+        result, _ = self._run_parser(yaml_text)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        gpu = result.stdout.split("rocblas-test_hmm_xnack_gfx1151_suite PROPERTIES", 1)[
+            1
+        ]
+        self.assertIn('ENVIRONMENT "HSA_XNACK=1"', gpu.split(")")[0])
 
 
 class TestCmakeIntegration(unittest.TestCase):

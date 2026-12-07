@@ -95,6 +95,14 @@ def _format_gtest_command_tail(
     return f"{tail}{extra_args_string}"
 
 
+def _environment_string(*mappings):
+    """Merge environment mappings (later ones win) into a CTest ENVIRONMENT value."""
+    merged = {}
+    for mapping in mappings:
+        merged.update(mapping or {})
+    return ";".join(f"{k}={v}" for k, v in merged.items()) if merged else None
+
+
 def _ctest_python_command(is_windows):
     """Python executable name for CTest rtest invocations at run time.
 
@@ -172,6 +180,8 @@ def _format_install_add_test_line(
 # Allowlist patterns for YAML-sourced values
 _IDENTIFIER_RE = re.compile(r"^[\w\-\.]+$")
 _GTEST_PATTERN_RE = re.compile(r"^[\w\*\.\-/]+$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CATEGORY_PLATFORMS = ("linux", "windows")
 
 
 def validate_identifier(value):
@@ -255,6 +265,43 @@ def validate_config(categories, exclude_gpu_config, is_windows, is_linux):
                 err = validate_identifier(test_yaml)
                 if err is not None:
                     errors.append(f"category {category_name!r} test_yaml: {err}")
+
+            platforms = category_info.get("platforms")
+            if platforms is not None and (
+                not isinstance(platforms, list)
+                or not platforms
+                or any(p not in _CATEGORY_PLATFORMS for p in platforms)
+            ):
+                errors.append(
+                    f"category {category_name!r} platforms: must be a non-empty list of "
+                    f"{', '.join(_CATEGORY_PLATFORMS)}, got {platforms!r}"
+                )
+
+            environment = category_info.get("environment")
+            if environment is not None:
+                if not isinstance(environment, dict):
+                    errors.append(
+                        f"category {category_name!r} environment: must be a mapping, got "
+                        f"{type(environment).__name__}"
+                    )
+                else:
+                    for key, value in environment.items():
+                        if not isinstance(key, str) or not _ENV_NAME_RE.match(key):
+                            errors.append(
+                                f"category {category_name!r} environment: invalid "
+                                f"variable name {key!r}"
+                            )
+                        # CTest separates ENVIRONMENT entries with ';' and the
+                        # generated property value is double-quoted.
+                        if (
+                            value is None
+                            or isinstance(value, (dict, list))
+                            or any(c in str(value) for c in ';"')
+                        ):
+                            errors.append(
+                                f"category {category_name!r} environment: {key} must be "
+                                f"a scalar without ';' or '\"', got {value!r}"
+                            )
 
             if not patterns and not test_yaml:
                 errors.append(
@@ -550,11 +597,7 @@ def main():
         execution_settings = config.get("execution_settings", {})
         timeouts = execution_settings.get("category_timeouts", {})
         timeout_multiplier = execution_settings.get("timeout_multiplier", 1)
-        env_dict = dict(execution_settings.get("environment", {}) or {})
-        env_dict.update(cli_env_overrides)
-        env_string = (
-            ";".join(f"{k}={v}" for k, v in env_dict.items()) if env_dict else None
-        )
+        yaml_env = dict(execution_settings.get("environment", {}) or {})
         env_mod_string = (
             ";".join(args.environment_modification)
             if args.environment_modification
@@ -599,6 +642,16 @@ def main():
                     file=sys.stderr,
                 )
                 continue
+            platforms = category_info.get("platforms")
+            if platforms and not (
+                ("windows" in platforms and is_windows)
+                or ("linux" in platforms and is_linux)
+            ):
+                print(
+                    f"# Skipping category {category_name}: platforms "
+                    f"{', '.join(platforms)} exclude {platform.system()}"
+                )
+                continue
             labels = category_info.get("labels", [])
             exclude = category_info.get("exclude", [])
             if exclude is None:
@@ -618,6 +671,11 @@ def main():
 
             base_timeout = timeouts.get(category_name, 300)
             timeout = int(base_timeout * timeout_multiplier)
+            # The category's environment overrides execution_settings.environment;
+            # --environment overrides both.
+            env_string = _environment_string(
+                yaml_env, category_info.get("environment"), cli_env_overrides
+            )
             print(f"# Category: {category_name}")
             print(f'# Description: {category_info.get("description", "")}')
 
@@ -631,6 +689,7 @@ def main():
                 "exclude_string": exclude_string,
                 "labels": labels[:],  # Make a copy
                 "timeout": timeout,
+                "env_string": env_string,
                 "test_yaml": test_yaml,
                 "extra_args": (
                     list(extra_args) if isinstance(extra_args, list) else extra_args
@@ -845,6 +904,7 @@ def main():
                 cat_exclude_string = cat_data["exclude_string"]
                 cat_labels = cat_data["labels"]
                 timeout = cat_data["timeout"]
+                env_string = cat_data["env_string"]
                 cat_extra_args_string = _format_extra_args(cat_data.get("extra_args"))
                 cat_test_yaml = cat_data.get("test_yaml")
 
