@@ -64,6 +64,7 @@ from .sdpa.bwd_kernel_cases import SUPPLEMENTARY_CASES
 
 pytestmark = [
     pytest.mark.gpu,
+    pytest.mark.exhaustive,
     pytest.mark.skipif(
         ARCH not in DEVICE_ARCHS,
         reason=f"needs gfx942/gfx950/gfx1151/gfx1201; device is {ARCH}",

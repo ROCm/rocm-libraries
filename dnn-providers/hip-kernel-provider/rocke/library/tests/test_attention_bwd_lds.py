@@ -499,11 +499,12 @@ def test_dma_slab_source_permutation_inverts_the_read_map(rows, cols):
         ]
 
 
-@pytest.mark.parametrize("rows,cols", SLAB_SHAPES)
+# Folded rows (shorter than a line) key the XOR on the line index: checked below.
+@pytest.mark.parametrize(
+    "rows,cols", [s for s in SLAB_SHAPES if DmaSlabLayout(*s, 2).row_bytes >= 128]
+)
 def test_dma_slab_chunk_xor_is_row_mod_8(rows, cols):
     lay = DmaSlabLayout(rows, cols, 2)
-    if lay.row_bytes < 128:
-        pytest.skip("folded rows: the XOR key is the line index (checked below)")
     for r in range(rows):
         for c in range(0, cols, 8):
             chunk16 = (c * 2 % 128) // 16
