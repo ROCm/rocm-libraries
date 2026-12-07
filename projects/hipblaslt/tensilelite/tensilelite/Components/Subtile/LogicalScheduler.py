@@ -6014,7 +6014,7 @@ class LogicalScheduler:
         )
         from .InstructionPredicates import _isDsRead, _registerIndex
         from .SchedulePasses import (
-            deferBalancedCurrentCellWait, issueSaluFirst, keepValuBehindLeader,
+            issueSaluFirst, keepValuBehindLeader,
             placeTailScaleRefreshes, readInOpeningBarrierGap, dropDominatedLgkmWaits,
             relaxWaitGrForOutstandingStores,
             spillC0ScaleRefreshes,
@@ -6071,6 +6071,18 @@ class LogicalScheduler:
                 for em_list in partition_emitted
                 for em in em_list if em.opType in ("lr", "gr")
                 for inst in em.instructions)
+        splitCells = (schedule and self.halfDisjoint
+                      and injectAfterPartition is None and injectBeforeSlot is None)
+        if splitCells:
+            # A balanced read takes a gap behind the opener and stays
+            # minGapDsReadToWait MFMAs ahead of its consumer's wait.
+            if BALANCE_MIN_LEAD_MFMAS < minGapDsReadToWait + 2 and any(
+                    em.opType == "lr" and em.source.balancedCurrentCell
+                    for partition_emitted in emitted_3d
+                    for em_list in partition_emitted for em in em_list):
+                raise RuntimeError(
+                    "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read")
+            emitted_3d = self._splitBalancedCells(emitted_3d)
         # A half-disjoint main loop schedules all cells of a half with more
         # than one partition together, so its loads and reads share the
         # half's MFMA gaps.
@@ -6085,6 +6097,14 @@ class LogicalScheduler:
                 if len(half) > 1 and all(
                         any(em.opType == "mfma" for em in emitted_3d[pi][k])
                         for pi, k in cells):
+                    for cell in cells:
+                        half_cells[cell] = cells
+        if splitCells:
+            # A partition split at a balanced read is scheduled as one group
+            # in every body, so the read can take the gaps ahead of its cell.
+            for pi, partition_emitted in enumerate(emitted_3d):
+                cells = [(pi, k) for k in range(len(partition_emitted))]
+                if len(cells) > 1 and cells[0] not in half_cells:
                     for cell in cells:
                         half_cells[cell] = cells
         # The tail the entry scale reads may take: the second half of a
@@ -6326,31 +6346,6 @@ class LogicalScheduler:
         # The NLL keeps its exit schedule but takes the same body post-passes.
         # Its FUSED copy is excluded: the woven stores are placed against it.
         bodyPasses = steady or self._isNllBody(label)
-        # The deferral removes a drain and moves reads behind it, so it runs
-        # before dropDominatedLgkmWaits proves drops against the final order.
-        if self.halfDisjoint and bodyPasses:
-            balanced_reads = lr_reads(lambda lr: lr.balancedCurrentCell)
-            # The deferral skips the barrier gap and the gap after it, then keeps
-            # each read minGapDsReadToWait MFMAs ahead of its consumer. Dual-period
-            # is gfx950-only, where the gap is 4.
-            if balanced_reads and BALANCE_MIN_LEAD_MFMAS < minGapDsReadToWait + 2:
-                raise RuntimeError(
-                    "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read")
-            # planHalfDisjointBalance only pays off once the reads leave the
-            # partition-0 prefix; kept there they are slower than no balance.
-            # An exit body that refuses keeps the prefix, as it had before.
-            consumer_rank = next(
-                (em.source.consumerMfmaRank
-                 for partition_emitted in emitted_3d for em_list in partition_emitted
-                 for em in em_list
-                 if em.opType == "lr" and em.source.balancedCurrentCell), None)
-            if (balanced_reads and not deferBalancedCurrentCellWait(
-                    module, balanced_reads, minGapDsReadToWait,
-                    consumerMfmaRank=consumer_rank, followerSlots=followerSlots)
-                    and label.startswith("MAINLOOP")):
-                raise RuntimeError(
-                    f"{label}: the balanced current-cell reads could not leave "
-                    "partition 0's prefix (deferBalancedCurrentCellWait refused)")
         if bodyPasses and self.halfDisjoint:
             dropDominatedLgkmWaits(module)
         if self.halfDisjoint and bodyPasses:
@@ -6376,6 +6371,59 @@ class LogicalScheduler:
         """The NGLL copies the exit from the loop's last body runs."""
         ngll = f"NGLL_C{self.unroll_factor - 1}"
         return label in (ngll, f"{ngll}_INIT")
+
+    @staticmethod
+    def _splitBalancedCells(emitted_3d):
+        """Split partition 0 at the MFMA a balanced current-cell read feeds.
+
+        The logical schedule puts the read in partition 0 and names the first
+        MFMA that reads it (LRPlacement.consumerMfmaRank). Emitted as one
+        cell, the read's wait sits ahead of the partition's first MFMA, and
+        the read ahead of that. Split at the consumer, the first cell keeps
+        everything but that wait and has the MFMAs before the consumer behind
+        a wait of their own; the second is the read's wait and the MFMAs from
+        the consumer on. That is the shape the half scheduler already
+        handles: a cell's reads feed the next cell, take this cell's MFMA
+        gaps, and retire at the next cell's wait.
+
+        A cell is left whole when it has no balanced read or the split would
+        leave a cell with fewer than two MFMAs.
+        """
+        cells_3d = []
+        for partition in emitted_3d:
+            cells = []
+            for em_list in partition:
+                byId = {em.moduleId: em for em in em_list}
+                balanced = [em for em in em_list
+                            if em.opType == "lr" and em.source.balancedCurrentCell]
+                mfma = next((em for em in em_list if em.opType == "mfma"), None)
+                wait = byId.get(mfma.before) if mfma is not None else None
+                rank = balanced[0].source.consumerMfmaRank if balanced else None
+                if (rank is None or wait is None or wait.opType != "wait_lr"
+                        or byId.get(wait.before) not in balanced
+                        or not 2 <= rank <= len(mfma.instructions) - 2):
+                    cells.append(em_list)
+                    continue
+
+                def part(lo, hi, before):
+                    piece = copy.copy(mfma)
+                    piece.instructions = mfma.instructions[lo:hi]
+                    if len(mfma.instructionMetadata) == len(mfma.instructions):
+                        piece.instructionMetadata = mfma.instructionMetadata[lo:hi]
+                    piece.before = before
+                    return piece
+
+                ownWait = EmittedModule(
+                    moduleId=max(byId) + 1,
+                    instructions=[copy.deepcopy(inst) for inst in wait.instructions],
+                    source=wait.source)
+                fence = copy.copy(wait)
+                fence.before = None
+                cells.append([em for em in em_list if em is not mfma and em is not wait]
+                             + [ownWait, part(0, rank, ownWait.moduleId)])
+                cells.append([fence, part(rank, None, fence.moduleId)])
+            cells_3d.append(cells)
+        return cells_3d
 
     def _takeEntryScaleReads(self, emitted_3d):
         """Split a body's entry scale reads from the cells that hold them.

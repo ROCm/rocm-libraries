@@ -5305,196 +5305,6 @@ class TestHalfDisjointBalance:
         with pytest.raises(HalfDisjointPlanRefused, match="outside one half"):
             s.build(stop_after=Pass.LR)
 
-class TestDeferBalancedCurrentCellWait:
-    """Balanced current-cell reads leave the partition-0 prefix and wait at their consumer."""
-
-    @staticmethod
-    def _parts():
-        from rocisa.container import DSModifiers, vgpr
-        from rocisa.enum import InstType
-        from rocisa.instruction import DSLoadB128, MXMFMAInstruction, SBarrier, SWaitCnt
-
-        def mfma(a, comment):
-            return MXMFMAInstruction(
-                instType=InstType.INST_F32, accType=InstType.INST_F32,
-                variant=[16, 16, 128], acc=vgpr(0, 4),
-                a=vgpr(a, 8), b=vgpr(84, 8),
-                mxsa=vgpr(17), mxsb=vgpr(18), comment=comment)
-
-        def read(dst, src, comment):
-            return DSLoadB128(dst=vgpr(dst, 4), src=vgpr(src),
-                              ds=DSModifiers(offset=0), comment=comment)
-
-        def drain(comment):
-            return SWaitCnt(dscnt=0, comment=comment)
-
-        return mfma, read, drain, SBarrier, SWaitCnt
-
-    def _body(self, other_prefix_read=False):
-        from rocisa.code import Module
-        mfma, read, drain, SBarrier, SWaitCnt = self._parts()
-        balanced = [read(108, 2, "A tile 3 low"), read(112, 4, "A tile 3 high")]
-        body = [drain("head drain"), SWaitCnt(vlcnt=18, comment="top vmcnt"),
-                SBarrier(comment="top barrier")] + balanced
-        if other_prefix_read:
-            body.append(read(200, 7, "B current"))
-        body += [drain("prefix drain"), mfma(20, "M0")]
-        for n in range(1, 10):
-            if n in (2, 3, 6):
-                body.append(read(40 + 4 * n, 7, f"next {n}"))
-            body.append(mfma(108 if n == 8 else 20, f"M{n}"))
-        module = Module("MAINLOOP")
-        for inst in body:
-            module.add(inst)
-        return module, balanced
-
-    def test_barrier_returns_behind_m0_and_reads_spread(self):
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        module, balanced = self._body()
-        assert deferBalancedCurrentCellWait(
-            module, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
-        assert _labels(module) == [
-            "head drain", "M0", "top vmcnt", "top barrier", "M1", "next 2", "M2",
-            "A tile 3 low", "next 3", "M3",
-            "A tile 3 high", "M4",
-            "M5", "next 6", "M6", "M7", "Wait for balanced current-cell LR", "M8", "M9"]
-        wait = [x for x in module.flatitems()
-                if getattr(x, "comment", "") == "Wait for balanced current-cell LR"]
-        assert wait[0].dscnt == 1
-
-    def test_a_consumer_the_scheduled_body_disagrees_with_raises(self):
-        """The logical schedule names the MFMA that first reads the balanced
-        tiles (M8 here); a body where another MFMA does is not deferred."""
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        module, balanced = self._body()
-        before = _labels(module)
-        with pytest.raises(RuntimeError, match="feed MFMA 8 .* not MFMA 7"):
-            deferBalancedCurrentCellWait(
-                module, balanced, consumerMfmaRank=7, followerSlots=MX_FOLLOWER_SLOTS)
-        assert _labels(module) == before
-
-    def test_drain_stays_for_other_prefix_reads(self):
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        module, balanced = self._body(other_prefix_read=True)
-        assert deferBalancedCurrentCellWait(
-            module, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
-        labels = _labels(module)
-        assert labels[:6] == ["head drain", "top vmcnt", "top barrier", "B current",
-                              "prefix drain", "M0"]
-        assert labels.index("Wait for balanced current-cell LR") == labels.index("M8") - 1
-        assert labels.index("A tile 3 low") > labels.index("M1")
-
-    @pytest.mark.parametrize("kind", ["load", "m0"])
-    def test_barrier_stays_ahead_of_a_prefix_load_or_m0_write(self, kind):
-        from rocisa.code import Module
-        from rocisa.container import mgpr, sgpr, vgpr
-        from rocisa.instruction import BufferLoadB128, SMovB32
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        module, balanced = self._body()
-        items = list(module.flatitems())
-        extra = (BufferLoadB128(dst=vgpr(240, 4), vaddr=vgpr(1), saddr=sgpr(1),
-                                soffset=0, comment="prefix load")
-                 if kind == "load" else SMovB32(dst=mgpr(0), src=0, comment="prefix m0"))
-        items.insert(_labels(module).index("prefix drain"), extra)
-        rebuilt = Module("MAINLOOP")
-        for inst in items:
-            rebuilt.add(inst)
-        before = _labels(rebuilt)
-        assert not deferBalancedCurrentCellWait(
-            rebuilt, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
-        assert _labels(rebuilt) == before
-
-    def test_unlisted_reads_are_a_no_op(self):
-        from rocisa.code import Module
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        mfma, read, drain, SBarrier, SWaitCnt = self._parts()
-        module = Module("MAINLOOP")
-        for inst in [SBarrier(comment="b"), read(108, 2, "plain; balanced current-cell"),
-                     drain("d"), mfma(108, "M0")]:
-            module.add(inst)
-        before = _labels(module)
-        assert not deferBalancedCurrentCellWait(
-            module, [], consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
-        assert _labels(module) == before
-
-    def test_reads_stay_ahead_of_an_address_write(self):
-        from rocisa.code import Module
-        from rocisa.container import vgpr
-        from rocisa.instruction import VXorB32
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        module, balanced = self._body()
-        items = list(module.flatitems())
-        swap = VXorB32(dst=vgpr(2), src0=vgpr(2), src1=vgpr(3), comment="swap A")
-        at = _labels(module).index("M1")
-        items.insert(at, swap)
-        rebuilt = Module("MAINLOOP")
-        for inst in items:
-            rebuilt.add(inst)
-        assert deferBalancedCurrentCellWait(
-            rebuilt, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
-        labels = _labels(rebuilt)
-        assert labels.index("A tile 3 low") < labels.index("swap A")
-
-    def _deferWith(self, before, extra):
-        """Defer the balanced reads of _body with the extra instructions inserted
-        ahead of the one labelled before. -> labels, waits for the balanced reads"""
-        from rocisa.code import Module
-        from tensilelite.Components.Subtile.SchedulePasses import deferBalancedCurrentCellWait
-        module, balanced = self._body()
-        items = list(module.flatitems())
-        at = _labels(module).index(before)
-        items[at:at] = extra
-        rebuilt = Module("MAINLOOP")
-        for inst in items:
-            rebuilt.add(inst)
-        assert deferBalancedCurrentCellWait(
-            rebuilt, balanced, consumerMfmaRank=8, followerSlots=MX_FOLLOWER_SLOTS)
-        waits = [x for x in rebuilt.flatitems()
-                 if getattr(x, "comment", "") == "Wait for balanced current-cell LR"]
-        return _labels(rebuilt), waits
-
-    def test_a_scalar_load_after_the_reads_makes_the_wait_drain(self):
-        from rocisa.container import sgpr
-        from rocisa.instruction import SLoadB32
-        labels, waits = self._deferWith("M6", [SLoadB32(
-            dst=sgpr(12), base=sgpr(0, 2), soffset=16, comment="scalar load")])
-        assert len(waits) == 1 and waits[0].dscnt == 0
-        assert labels.index("scalar load") < labels.index("Wait for balanced current-cell LR")
-
-    def test_reads_stay_ahead_of_a_later_barrier(self):
-        from rocisa.instruction import SBarrier
-        labels, _ = self._deferWith("M3", [SBarrier(comment="mid barrier")])
-        assert labels.index("A tile 3 high") < labels.index("mid barrier")
-
-    def test_reads_stay_ahead_of_a_use_of_their_destination(self):
-        from rocisa.container import vgpr
-        from rocisa.instruction import VMovB32
-        labels, waits = self._deferWith("M2", [VMovB32(
-            dst=vgpr(250), src=vgpr(110), comment="uses low")])
-        assert labels.index("A tile 3 low") < labels.index("uses low")
-        assert len(waits) == 1
-        assert labels.index("Wait for balanced current-cell LR") == labels.index("uses low") - 1
-
-    def test_reads_skip_a_gap_holding_a_wait(self):
-        from rocisa.instruction import SWaitCnt
-        labels, _ = self._deferWith("M3", [SWaitCnt(dscnt=2, comment="gap wait")])
-        gap = labels[labels.index("M2") + 1:labels.index("gap wait")]
-        assert "A tile 3 low" not in gap and "A tile 3 high" not in gap
-
-    def test_the_wait_never_counts_past_fourteen(self):
-        mfma, read, drain, SBarrier, SWaitCnt = self._parts()
-        labels, waits = self._deferWith(
-            "M7", [read(128 + 4 * n, 7, f"filler {n}") for n in range(16)])
-        assert len(waits) == 1 and waits[0].dscnt == 14
-
-    def test_a_wait_for_fifteen_covers_nothing(self):
-        from rocisa.instruction import SWaitCnt
-        from tensilelite.Components.Subtile.SchedulePasses import _lgkmCovers
-        assert _lgkmCovers(SWaitCnt(dscnt=14), 14)
-        assert not _lgkmCovers(SWaitCnt(dscnt=14), 13)
-        assert not _lgkmCovers(SWaitCnt(dscnt=15), 20)
-
-
 class TestFirstConsumerRank:
     """The emit-identity rank is the MFMA ordinal of the next consumer.
 
@@ -8455,3 +8265,60 @@ class TestCheckBarriersFollowLocalReadDrain:
         with pytest.raises(RuntimeError, match="local reads in flight"):
             self._check(self._body(
                 SBarrier(comment="b"), SWaitCnt(dscnt=0, comment="drain"), self._read()))
+
+
+class TestSplitBalancedCells:
+    """_splitBalancedCells cuts partition 0 at the MFMA a balanced read feeds."""
+
+    @staticmethod
+    def _cell(rank, mfmaCount=8):
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.LogicalScheduler import MFMAPlacement
+        helper = TestHalfDisjointCell
+        balanced = LRPlacement(
+            tensor="A", mtIteration=0, tiles=MFMATileRange(0, 1, 3, 4),
+            subIterK_slot=0, partition=0, targetPartition=0,
+            balancedCurrentCell=rank is not None, consumerMfmaRank=rank)
+        other, otherInsts = helper._data_read(4)
+        mfma = MFMAPlacement(subIterK=0, tileA=MFMATileRange(0, 1, 0, 4),
+                             tileB=MFMATileRange(0, 1, 0, 2))
+        specs = [
+            (WaitGROp(), [SWaitCnt(vlcnt=2, comment="vmcnt")], None),
+            (WaitLROp(), [SWaitCnt(dscnt=0, comment="drain")], 0),
+            (SyncOp(), [SBarrier(comment="barrier")], 1),
+            (balanced, list(helper._data_read(3)[1]), 2),
+            (other, list(otherInsts), 3),
+            (WaitLROp(), [SWaitCnt(dscnt=0, comment="mfma wait")], 3),
+            (mfma, helper._mfmas(mfmaCount), 5),
+        ]
+        return [EmittedModule(moduleId=i, instructions=insts, before=before, source=source)
+                for i, (source, insts, before) in enumerate(specs)]
+
+    @staticmethod
+    def _kinds(cell):
+        return [(em.opType, len(em.instructions)) for em in cell]
+
+    def test_the_cell_is_cut_at_the_consumer(self):
+        cell = self._cell(rank=5)
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]])
+        # The first cell keeps the opener and both reads; its MFMAs wait on
+        # nothing the cell issues.
+        assert self._kinds(first) == [
+            ("wait_gr", 1), ("wait_lr", 1), ("sync", 1), ("lr", 1), ("lr", 1),
+            ("wait_lr", 1), ("mfma", 5)]
+        ownWait, head = first[-2:]
+        assert ownWait.before is None and head.before == ownWait.moduleId
+        assert ownWait.moduleId not in {em.moduleId for em in cell}
+        # The second is the balanced read's wait and the MFMAs from the
+        # consumer on.
+        assert self._kinds(second) == [("wait_lr", 1), ("mfma", 3)]
+        fence, tail = second
+        assert fence.before is None and tail.before == fence.moduleId
+        assert head.instructions + tail.instructions == cell[-1].instructions
+        # The cell handed in is untouched.
+        assert self._kinds(cell)[-1] == ("mfma", 8) and cell[-1].before == 5
+
+    @pytest.mark.parametrize("rank", [None, 1, 7])
+    def test_a_cell_without_two_mfmas_on_each_side_stays_whole(self, rank):
+        cell = self._cell(rank=rank)
+        assert LogicalScheduler._splitBalancedCells([[cell]]) == [[cell]]
