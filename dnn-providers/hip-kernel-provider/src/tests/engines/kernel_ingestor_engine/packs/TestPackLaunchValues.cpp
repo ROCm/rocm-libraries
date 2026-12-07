@@ -1028,11 +1028,23 @@ INSTANTIATE_TEST_SUITE_P(,
 
 #ifdef HIPDNN_ENGINE_FLYDSL
 
-// The eight FlyDSL SDPA backward contracts. The sample problem, its common values and each
+// The nine FlyDSL SDPA backward contracts. The sample problem, its common values and each
 // contract's row values are spelled out in FlydslSdpaBwdDeviceHarness.hpp (launch_sample); a
 // contract writes the common values and its own row fields, and reads them back into the
 // sample.
 namespace sample = hip_kernel_provider::kernel_ingestor_engine::testing::bwd_device::launch_sample;
+
+// The sink twin's row: the prep row and the uids of the sink and dSink tensors it reads.
+constexpr int64_t SAMPLE_SINK_UID = 401;
+constexpr int64_t SAMPLE_DSINK_UID = 402;
+
+MetadataValues prepSinkRowValues()
+{
+    auto row = sample::prepRowValues();
+    row["sink.uid"] = SAMPLE_SINK_UID;
+    row["dsink.uid"] = SAMPLE_DSINK_UID;
+    return row;
+}
 
 TEST(TestPackLaunchValues, SplitPrepValuesMatchTheV1Contract)
 {
@@ -1048,6 +1060,28 @@ TEST(TestPackLaunchValues, SplitPrepValuesMatchTheV1Contract)
         {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1), values});
     sample::expectSampleProblem(read.problem);
     sample::expectSampleUidsAndScalars(read.uids, read.scalars);
+    EXPECT_EQ(read.headDim, 128);
+    EXPECT_EQ(read.grid, "qblocks_by_heads_by_seqs");
+}
+
+TEST(TestPackLaunchValues, SplitPrepSinkValuesMatchTheV1Contract)
+{
+    auto launch = sample::prepInputs();
+    launch.problem.sinkUid = SAMPLE_SINK_UID;
+    launch.problem.dsinkUid = SAMPLE_DSINK_UID;
+
+    const MetadataValues values = flydslSdpaBwdPrepSinkLaunchValues(launch);
+
+    EXPECT_EQ(values, sample::withRow(prepSinkRowValues()));
+    EXPECT_EQ(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1,
+              "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch.v1");
+
+    const auto read = readFlydslSdpaBwdPrepSinkLaunchInputs(
+        {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1), values});
+    sample::expectSampleProblem(read.problem);
+    sample::expectSampleUidsAndScalars(read.uids, read.scalars);
+    EXPECT_EQ(read.problem.sinkUid, SAMPLE_SINK_UID);
+    EXPECT_EQ(read.problem.dsinkUid, SAMPLE_DSINK_UID);
     EXPECT_EQ(read.headDim, 128);
     EXPECT_EQ(read.grid, "qblocks_by_heads_by_seqs");
 }
@@ -1576,7 +1610,7 @@ BwdReader bwdReader(std::string label,
                      valueHeads};
 }
 
-// Every reader of the eight contracts, each with a valid sample of its own.
+// Every reader of the nine contracts, each with a valid sample of its own.
 const std::vector<BwdReader>& bwdReaders()
 {
     using Heads = BwdReader::ValueHeads;
@@ -1592,6 +1626,13 @@ const std::vector<BwdReader>& bwdReaders()
                   sample::withRow(sample::prepRowValues()),
                   &readFlydslSdpaBwdPrepLaunchInputs,
                   {"head_dim", "grid"},
+                  {"qblocks_by_heads_by_seqs"},
+                  Heads::ANY),
+        bwdReader("prep_sink",
+                  FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1,
+                  sample::withRow(prepSinkRowValues()),
+                  &readFlydslSdpaBwdPrepSinkLaunchInputs,
+                  {"head_dim", "grid", "sink.uid", "dsink.uid"},
                   {"qblocks_by_heads_by_seqs"},
                   Heads::ANY),
         bwdReader("dkdv",
@@ -1672,7 +1713,7 @@ void expectBwdReaderAccepts(const BwdReader& reader,
     EXPECT_NO_THROW(reader.read(inputs));
 }
 
-// The shared checks, run against the four readers whose sample is the shared problem. The
+// The shared checks, run against the five readers whose sample is the shared problem. The
 // values of one reader's own row are refused by EachReaderRefusesEachRowValueOutsideItsContract.
 TEST(TestPackLaunchValues, EachReaderRefusesEachValueOutsideTheSharedContract)
 {
@@ -1916,7 +1957,7 @@ TEST(TestPackLaunchValues, EachReaderRefusesEachValueOutsideTheSharedContract)
     // The sample of every one of these readers is the shared problem, so every row applies to
     // each of them: the shared checks are one function, and a reader that stopped calling it
     // would show here.
-    for(const char* label : {"prep", "dkdv", "dq", "dq_reduce"})
+    for(const char* label : {"prep", "prep_sink", "dkdv", "dq", "dq_reduce"})
     {
         const auto& reader = bwdReader(label);
         for(const auto& row : rows)
@@ -1984,9 +2025,10 @@ TEST(TestPackLaunchValues, EachReaderRefusesEachRowValueOutsideItsContract)
         else
         {
             // The spelling of a launch this contract is not: the prep grid for the others, a dq
-            // grid for prep.
+            // grid for the two prep contracts.
+            const bool prep = reader.label == "prep" || reader.label == "prep_sink";
             const std::string other
-                = reader.label == "prep" ? "qheads_by_qblocks_by_seqs" : "qblocks_by_heads_by_seqs";
+                = prep ? "qheads_by_qblocks_by_seqs" : "qblocks_by_heads_by_seqs";
             std::string accepted;
             for(const auto& grid : reader.grids)
             {
@@ -2003,7 +2045,7 @@ TEST(TestPackLaunchValues, EachReaderRefusesEachRowValueOutsideItsContract)
     }
 
     // The value heads: a contract of `Hk == Hv` refuses other value heads, a `u2` contract
-    // refuses equal ones, and prep serves either.
+    // refuses equal ones, and the two prep contracts serve either.
     for(const auto& reader : bwdReaders())
     {
         SCOPED_TRACE(reader.label);
@@ -2025,11 +2067,47 @@ TEST(TestPackLaunchValues, EachReaderRefusesEachRowValueOutsideItsContract)
             break;
         case BwdReader::ValueHeads::ANY:
         default:
-            EXPECT_NO_THROW(
-                reader.read({reader.contract, sample::u2WithRow(sample::prepRowValues())}));
+        {
+            // The contract's own row over the u2 problem.
+            MetadataValues row;
+            for(const auto& name : reader.rowValues)
+            {
+                row[name] = reader.valid.at(name);
+            }
+            EXPECT_NO_THROW(reader.read({reader.contract, sample::u2WithRow(row)}));
             EXPECT_NO_THROW(reader.read({reader.contract, reader.valid}));
             break;
         }
+        }
+    }
+}
+
+// The sink twin reads its sink and dSink uids, each a tensor uid; the plain prep contract holds
+// neither, so a twin's values never restore as a plain prep that drops the dSink.
+TEST(TestPackLaunchValues, PrepSinkRequiresTheSinkAndDsinkUidsAndPrepRefusesThem)
+{
+    const auto& prepSink = bwdReader("prep_sink");
+    const auto& prep = bwdReader("prep");
+    for(const char* name : {"sink.uid", "dsink.uid"})
+    {
+        SCOPED_TRACE(name);
+        const std::string value = std::string("launch value '") + name + "'";
+        expectBwdReaderRefuses(
+            prepSink,
+            [=](MetadataValues& v) { v[name] = flydsl_sdpa_bwd::NO_UID; },
+            value,
+            "must be a tensor uid, and the plan holds unset");
+        expectBwdReaderRefuses(
+            prepSink,
+            [=](MetadataValues& v) { v.erase(name); },
+            "needs " + value,
+            "(int in [-9223372036854775808, 9223372036854775807]), and the plan has none");
+        expectBwdReaderRefuses(
+            prep,
+            [=](MetadataValues& v) { v[name] = int64_t{401}; },
+            value,
+            "is not part of the contract of dispatch "
+            "'hipkernel.flydsl_sdpa_bwd_split.prep.dispatch.v1'");
     }
 }
 
