@@ -245,6 +245,13 @@ static rocke_value_t* rocke_red_warp_xor_reduce(rocke_ir_builder_t* b,
                                                 rocke_reduce_combine_t combine,
                                                 int wave_size)
 {
+    if(wave_size <= 0)
+    {
+        /* 0 & -1 == 0 passes the power-of-two test below, would run no stage
+         * and hand an unreduced value to a caller that then divides by 0. */
+        return (rocke_value_t*)rocke_red_set_err(
+            b, ROCKE_ERR_VALUE, "wave_size %d must be positive", wave_size);
+    }
     if(wave_size & (wave_size - 1))
     {
         return (rocke_value_t*)rocke_red_set_err(
@@ -742,9 +749,37 @@ int rocke_welford_block_reduce_stable_wave_prologue(rocke_ir_builder_t* b,
             b, ROCKE_ERR_VALUE, "welford_block_reduce_stable_wave_prologue expects f32 count_val");
         return 0;
     }
+    /* Same geometry refusals, with the same texts, as Python's
+     * _check_wave_prologue_geometry: a non-positive wave_size passes the
+     * power-of-two test (0 & -1 == 0) and then divides by zero below; a
+     * block_size that is not a whole number (at least one) of waves gives a
+     * num_warps that drops the partial wave's lanes or is 0. */
+    if(wave_size <= 0)
+    {
+        rocke_red_set_err(b, ROCKE_ERR_VALUE, "wave_size %d must be positive", wave_size);
+        return 0;
+    }
     if(wave_size & (wave_size - 1))
     {
         rocke_red_set_err(b, ROCKE_ERR_VALUE, "wave_size %d is not a power of two", wave_size);
+        return 0;
+    }
+    if(block_size < wave_size)
+    {
+        rocke_red_set_err(b,
+                          ROCKE_ERR_VALUE,
+                          "block_size %d is smaller than wave_size %d",
+                          block_size,
+                          wave_size);
+        return 0;
+    }
+    if(block_size % wave_size != 0)
+    {
+        rocke_red_set_err(b,
+                          ROCKE_ERR_VALUE,
+                          "block_size %d is not a multiple of wave_size %d",
+                          block_size,
+                          wave_size);
         return 0;
     }
 

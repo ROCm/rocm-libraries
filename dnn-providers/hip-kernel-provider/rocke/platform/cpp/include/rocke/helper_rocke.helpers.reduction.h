@@ -187,8 +187,10 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
  * triple inside each wavefront (no LDS, no sync), followed -- only when
  * block_size > wave_size -- by every lane redundantly folding the num_warps
  * per-warp partials out of a small LDS slice (one sync). Same contract as
- * rocke_welford_block_reduce_stable. Returns 1 on success, 0 (sticky error) on
- * non-f32 input or a non-power-of-two wave_size. */
+ * rocke_welford_block_reduce_stable. Returns 1 on success, 0 (sticky
+ * ROCKE_ERR_VALUE) on non-f32 input, a wave_size that is not a positive power
+ * of two, or a block_size that is not a whole number (at least one) of waves
+ * -- the same refusals and texts as the Python helper. */
 int rocke_welford_block_reduce_stable_wave_prologue(rocke_ir_builder_t* b,
                                                     rocke_value_t* mean_val,
                                                     rocke_value_t* m2_val,

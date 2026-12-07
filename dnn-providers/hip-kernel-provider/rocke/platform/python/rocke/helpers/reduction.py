@@ -303,6 +303,10 @@ def _warp_xor_reduce(
     Promoted from the working prototype in ``instances/reduce.py::
     _warp_xor_reduce`` (P20).
     """
+    if wave_size <= 0:
+        # 0 & -1 == 0 passes the power-of-two test below, would run no stage
+        # and hand an unreduced value to a caller that then divides by 0.
+        raise ValueError(f"wave_size {wave_size} must be positive")
     if wave_size & (wave_size - 1):
         raise ValueError(f"wave_size {wave_size} is not a power of two")
     return butterfly_allreduce(
@@ -611,6 +615,32 @@ def _welford_merge_pair(
     return new_mean, new_m2, count
 
 
+def _check_wave_prologue_geometry(block_size: int, wave_size: int) -> None:
+    """Refuse a ``(block_size, wave_size)`` the wave prologue cannot reduce.
+
+    ``wave_size`` must be a positive power of two (the butterfly runs
+    ``log2(wave_size)`` stages, and ``0 & -1 == 0`` would pass the power-of-two
+    test alone), and ``block_size`` a whole number of waves, at least one:
+    ``num_warps = block_size // wave_size`` would otherwise drop the partial
+    wave's lanes (``block_size % wave_size != 0``) or be 0 and leave the fold
+    with no operand (``block_size < wave_size``). The C++ twin
+    (``rocke_welford_block_reduce_stable_wave_prologue``) refuses the same
+    geometries with the same texts.
+    """
+    if wave_size <= 0:
+        raise ValueError(f"wave_size {wave_size} must be positive")
+    if wave_size & (wave_size - 1):
+        raise ValueError(f"wave_size {wave_size} is not a power of two")
+    if block_size < wave_size:
+        raise ValueError(
+            f"block_size {block_size} is smaller than wave_size {wave_size}"
+        )
+    if block_size % wave_size != 0:
+        raise ValueError(
+            f"block_size {block_size} is not a multiple of wave_size {wave_size}"
+        )
+
+
 def welford_block_reduce_stable_wave_prologue(
     b: IRBuilder,
     mean_val: Value,
@@ -641,19 +671,22 @@ def welford_block_reduce_stable_wave_prologue(
     2. **Cross-warp stage** -- only when ``block_size > wave_size``: lane 0 of
        each wave writes its triple into a ``num_warps``-wide slice of the
        three LDS buffers (the caller's ``block_size``-wide allocations are
-       reused; only the first ``num_warps`` slots are touched), then a
-       halving loop merges down to lane 0 exactly like
-       :func:`welford_block_reduce_stable`'s tree but bounded to
-       ``num_warps`` participants instead of ``block_size``.
+       reused; only the first ``num_warps`` slots are touched), one
+       ``sync``, then every lane reads all ``num_warps`` slots and folds
+       them in registers with :func:`_welford_merge_pair`.
 
     For ``block_size=256``, ``wave_size=64`` this is 6 shuffle stages (no
-    barrier) + 1 barrier + a 2-round LDS halving (4 -> 2 -> 1), i.e. 3 total
-    barriers versus the flat tree's 9 -- mirroring MIOpen's
+    barrier) + 1 barrier + a 4-slot register fold, versus the flat tree's 9
+    barriers -- mirroring MIOpen's
     ``shfl_interleaved_reduction_welford`` + ``lds_reduce2_welford`` spatial-
     batchnorm reduction shape. Numerically identical merge formula to
     :func:`welford_block_reduce_stable` (same associative/commutative
     count-weighted combiner), applied in a different (but still
     deterministic) pairing order.
+
+    Raises ``ValueError`` unless ``wave_size`` is a positive power of two and
+    ``block_size`` a whole number (at least one) of waves; see
+    :func:`_check_wave_prologue_geometry`.
     """
     if mean_val.type.name != "f32":
         raise ValueError(
@@ -665,8 +698,7 @@ def welford_block_reduce_stable_wave_prologue(
         raise ValueError(
             "welford_block_reduce_stable_wave_prologue expects f32 count_val"
         )
-    if wave_size & (wave_size - 1):
-        raise ValueError(f"wave_size {wave_size} is not a power of two")
+    _check_wave_prologue_geometry(block_size, wave_size)
 
     mean_w, m2_w, cnt_w = mean_val, m2_val, count_val
     stages = wave_size.bit_length() - 1
