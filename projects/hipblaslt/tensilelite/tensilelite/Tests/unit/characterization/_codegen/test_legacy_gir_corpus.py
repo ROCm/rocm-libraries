@@ -96,3 +96,32 @@ def test_compare_names_each_kind_of_change():
         ("missing", "e-0", "gone"), ("new", "e-0", "added"), ("asm", "e-0", "k2"),
         ("tokens", "e-0", "k3")]
     assert ("tokens", "e-0", "k3") not in corpus.compareDigests(before, after, asmOnly=True)
+
+
+def test_compare_names_what_failed_to_emit_even_the_same_way_twice():
+    failing = _kernel("k1", err=1, asm=corpus._sha256(""))
+    digest = {"kernels": [failing, _kernel("k2")], "failures": [{"entry": "e-1", "error": "boom"}]}
+    assert corpus.compareDigests(digest, dict(digest)) == [("failed", "e-1", "-"),
+                                                           ("failed", "e-0", "k1")]
+
+
+def _withoutTdm():
+    """The manifest entry of the kernel without TDM."""
+    return next(entry for entry in corpus.MANIFEST
+                if (Families.OUT_OF_SCOPE, Families.NOT_PERSISTENT) in entry.expect)
+
+
+def test_a_manifest_digest_that_misses_an_expected_family_exits_1(monkeypatch, tmp_path, capsys):
+    entry = _withoutTdm()
+    monkeypatch.setattr(corpus, "MANIFEST", (entry._replace(expect={(Families.DCP, "none")}),))
+    assert corpus.main(["digest", "--dumps", str(tmp_path)]) == 1
+    assert "error: %s: no dcp/none kernel" % corpus.entryName(entry) in capsys.readouterr().out
+
+
+def test_a_digest_empties_an_entry_s_dump_directory_first(tmp_path):
+    entry = _withoutTdm()
+    stale = tmp_path / corpus.entryName(entry) / "earlier_kernel.tokens"
+    stale.parent.mkdir()
+    stale.write_text("gir-memtoken-dump kernel=earlier_kernel\n", encoding="utf-8")
+    digest = corpus.digestManifest((entry,), str(tmp_path))
+    assert not stale.exists() and digest["kernels"][0]["tokens"] is not None

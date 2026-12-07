@@ -7,13 +7,16 @@ migration.
 Each step of the migration must leave the kernels it has not handed over unchanged, and change
 nothing but the token stream of those it has. `digest` emits every kernel of `MANIFEST` with the
 memory-token dump on and records a sha256 of its canonical assembly and of its token dump, with
-its main-loop family; `compare` names every kernel whose assembly, tokens or family differ between
-two digests and exits 1 if there is one. `inventory` tallies the token stream by family and by
+its main-loop family, and exits 1 when a kernel failed or does not match its entry; `compare`
+names every kernel whose assembly, tokens or family differ between two digests, or that failed to
+emit in either, and exits 1 if there is one. `inventory` tallies the token stream by family and by
 region: which instructions carry which tokens, and which LDS instructions carry none, which the
 frame recorder has to cover although the token code never did. `--logic DIR` runs `digest` or
 `inventory` over the logic files under DIR instead of `MANIFEST`, such as hipBLASLt's gfx1250
 production logic. That tree is retuned all the time, so it is named on the command line only: no
-characterization source builds a path into it.
+characterization source builds a path into it. `--config PATH` digests every problem of another
+config instead, such as the UseLoopModel ones, and `--set KEY=VALUE` overrides a global parameter
+for every emit, such as the GIR frame mode.
 
 Digests are compared on one machine, before and after a change. None is committed: another
 toolchain emits other assembly.
@@ -32,6 +35,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 
@@ -86,8 +90,29 @@ def canonicalAsm(text):
     return canonicalize_asm(normalize_cluster_barrier_labels(text))
 
 
-def _overrides(dumpDir):
-    return {"StinkyTofuMemTokenDumpDir": dumpDir or ""}
+def _overrides(dumpDir, extra=None):
+    return {**(extra or {}), "StinkyTofuMemTokenDumpDir": dumpDir or ""}
+
+
+def configEntries(path, limit=16):
+    """One `Entry` per problem of the config at `path`, expecting no particular family."""
+    from config_harness import _load_config
+
+    problems = len(_load_config(path)["BenchmarkProblems"])
+    return tuple(Entry(path, index, limit, frozenset()) for index in range(problems))
+
+
+def parseSetting(text):
+    """`KEY=VALUE` as a `globalParameters` override: true/false become bools, integers ints."""
+    key, sep, value = text.partition("=")
+    if not sep or not key:
+        raise ValueError("expected KEY=VALUE, got %r" % text)
+    if value.lower() in ("true", "false"):
+        return key, value.lower() == "true"
+    try:
+        return key, int(value)
+    except ValueError:
+        return key, value
 
 
 def _kernelRecord(entryId, basename, src, err, kernel, dumpDir):
@@ -113,29 +138,46 @@ def _digest(source, kernels, failures):
     return {"format": FORMAT, "source": source, "kernels": kernels, "failures": failures}
 
 
-def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True):
-    """Emit `manifest` and digest every kernel. The token dumps go under `dumpRoot`, one directory
-    per entry, or to a scratch directory; `tokens=False` emits with the dump off."""
-    from config_harness import emit_kernels_from_config
-
-    kernels = []
+def _digestEntries(entries, emit, dumpRoot, tokens, source):
+    """Digest every kernel `emit(key, dumpDir)` emits for each `(entry id, key)` of `entries`. The
+    token dumps go under `dumpRoot`, one directory per entry, emptied first so that no dump of an
+    earlier run is hashed, or to a scratch directory; `tokens=False` emits with the dump off. An
+    entry that fails to emit is listed under "failures" and the rest go on."""
+    kernels, failures = [], []
     with tempfile.TemporaryDirectory() as scratch:
-        for entry in manifest:
-            entryId = entryName(entry)
+        for entryId, key in entries:
             dumpDir = os.path.join(dumpRoot or scratch, entryId) if tokens else None
-            results = emit_kernels_from_config(entry.config, limit=entry.limit, arch=ARCH,
-                                               canonical=False, problem_index=entry.problem,
-                                               global_overrides=_overrides(dumpDir),
-                                               with_kernels=True)
+            if dumpDir:
+                shutil.rmtree(dumpDir, ignore_errors=True)
+            try:
+                results = emit(key, dumpDir)
+            except Exception as exc:  # noqa: BLE001 - one bad entry must not end the digest
+                failures.append({"entry": entryId, "error": "%s: %s" % (type(exc).__name__, exc)})
+                continue
             kernels += [_kernelRecord(entryId, base, src, err, kernel, dumpDir)
                         for base, src, err, kernel in results]
-    return _digest("manifest", kernels, [])
+    return _digest(source, kernels, failures)
 
 
-def digestLogic(directory, perGroup=1, maxFiles=None, dumpRoot=None, tokens=True):
+def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None,
+                   source="manifest"):
+    """Emit `manifest` and digest every kernel (`_digestEntries`). `overrides` sets further
+    `globalParameters` entries for every emit."""
+    from config_harness import emit_kernels_from_config
+
+    def emit(entry, dumpDir):
+        return emit_kernels_from_config(entry.config, limit=entry.limit, arch=ARCH,
+                                        canonical=False, problem_index=entry.problem,
+                                        global_overrides=_overrides(dumpDir, overrides),
+                                        with_kernels=True)
+
+    return _digestEntries(((entryName(entry), entry) for entry in manifest), emit, dumpRoot,
+                          tokens, source)
+
+
+def digestLogic(directory, perGroup=1, maxFiles=None, dumpRoot=None, tokens=True, overrides=None):
     """Emit, from every logic file under `directory`, the first `perGroup` kernels by name of each
-    (family, persistence) pair in it, and digest them. A file that fails to emit is listed under
-    "failures" and the sweep goes on."""
+    (family, persistence) pair in it, and digest them (`_digestEntries`)."""
     from codegen_harness import emit_kernels_from_logic
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
 
@@ -148,22 +190,15 @@ def digestLogic(directory, perGroup=1, maxFiles=None, dumpRoot=None, tokens=True
                 chosen.append(kernel)
         return chosen
 
-    paths = sorted(glob.glob(os.path.join(directory, "**", "*.yaml"), recursive=True))
-    kernels, failures = [], []
-    with tempfile.TemporaryDirectory() as scratch:
-        for path in paths[:maxFiles]:
-            entryId = os.path.splitext(os.path.relpath(path, directory))[0].replace(os.sep, "--")
-            dumpDir = os.path.join(dumpRoot or scratch, entryId) if tokens else None
-            try:
-                results = emit_kernels_from_logic(path, canonical=False,
-                                                  global_overrides=_overrides(dumpDir),
-                                                  with_kernels=True, select=select)
-            except Exception as exc:  # noqa: BLE001 - one bad file must not end the sweep
-                failures.append({"entry": entryId, "error": "%s: %s" % (type(exc).__name__, exc)})
-                continue
-            kernels += [_kernelRecord(entryId, base, src, err, kernel, dumpDir)
-                        for base, src, err, kernel in results]
-    return _digest("logic:" + os.path.abspath(directory), kernels, failures)
+    def emit(path, dumpDir):
+        return emit_kernels_from_logic(path, canonical=False,
+                                       global_overrides=_overrides(dumpDir, overrides),
+                                       with_kernels=True, select=select)
+
+    paths = sorted(glob.glob(os.path.join(directory, "**", "*.yaml"), recursive=True))[:maxFiles]
+    entries = ((os.path.splitext(os.path.relpath(path, directory))[0].replace(os.sep, "--"), path)
+               for path in paths)
+    return _digestEntries(entries, emit, dumpRoot, tokens, "logic:" + os.path.abspath(directory))
 
 
 def checkManifest(digest, manifest=MANIFEST, tokens=True):
@@ -192,17 +227,23 @@ def checkManifest(digest, manifest=MANIFEST, tokens=True):
 
 
 def compareDigests(before, after, asmOnly=False):
-    """`[(what, entry, kernel)]` for every kernel that differs: "missing" and "new" for a kernel
-    in one digest only, else each of "err", "family", "persistence", "asm" and "tokens" that
-    changed. `asmOnly` leaves the tokens out."""
+    """`[(what, entry, kernel)]` for every kernel that differs or did not emit: "failed" for an
+    entry that failed as a whole (kernel "-") or a kernel that failed to emit in either digest,
+    even the same way twice, "missing" and "new" for a kernel in one digest only, else each of
+    "family", "persistence", "asm" and "tokens" that changed. `asmOnly` leaves the tokens out."""
     def index(digest):
         return {(k["entry"], k["kernel"]): k for k in digest["kernels"]}
 
     a, b = index(before), index(after)
-    fields = ("err", "family", "persistence", "asm") + (() if asmOnly else ("tokens",))
-    changes = [("missing",) + key for key in sorted(a.keys() - b.keys())]
+    fields = ("family", "persistence", "asm") + (() if asmOnly else ("tokens",))
+    failed = {failure["entry"] for digest in (before, after) for failure in digest.get("failures", ())}
+    changes = [("failed", entry, "-") for entry in sorted(failed)]
+    changes += [("missing",) + key for key in sorted(a.keys() - b.keys())]
     changes += [("new",) + key for key in sorted(b.keys() - a.keys())]
     for key in sorted(a.keys() & b.keys()):
+        if a[key].get("err") or b[key].get("err"):
+            changes.append(("failed",) + key)
+            continue
         changes += [(field,) + key for field in fields if a[key].get(field) != b[key].get(field)]
     return changes
 
@@ -286,9 +327,14 @@ def renderSummary(digest):
 
 
 def _emitFor(args, dumpRoot, tokens=True):
+    overrides = dict(parseSetting(text) for text in args.set)
     if args.logic is not None:
-        return digestLogic(args.logic, args.per_group, args.max_files, dumpRoot, tokens)
-    return digestManifest(MANIFEST, dumpRoot, tokens)
+        return digestLogic(args.logic, args.per_group, args.max_files, dumpRoot, tokens, overrides)
+    if args.config:
+        entries = tuple(entry for path in args.config for entry in configEntries(path))
+        return digestManifest(entries, dumpRoot, tokens, overrides,
+                              source="configs:" + ",".join(os.path.basename(p) for p in args.config))
+    return digestManifest(MANIFEST, dumpRoot, tokens, overrides)
 
 
 def main(argv=None):
@@ -298,6 +344,10 @@ def main(argv=None):
         command = commands.add_parser(name)
         command.add_argument("--logic", default=None, metavar="DIR",
                              help="sweep the logic files under DIR instead of the manifest")
+        command.add_argument("--config", action="append", default=[], metavar="PATH",
+                             help="digest every problem of this config instead of the manifest")
+        command.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                             help="a globalParameters override for every emit")
         command.add_argument("--per-group", type=int, default=1,
                              help="kernels per (family, persistence) pair and logic file")
         command.add_argument("--max-files", type=int, default=None, help="logic files to sweep")
@@ -327,12 +377,13 @@ def main(argv=None):
             with open(args.out, "w", encoding="utf-8") as out:
                 json.dump(digest, out, indent=1, sort_keys=True)
         print(renderSummary(digest))
-        if args.logic is None:
-            for problem in checkManifest(digest, tokens=tokens):
-                print("warning: " + problem)
+        problems = checkManifest(digest, MANIFEST, tokens) \
+            if args.logic is None and not args.config else []
+        for problem in problems:
+            print("error: " + problem)
         if args.command == "inventory":
             print(renderInventory(inventory(dumpRoot, digest)))
-        return 0
+        return 1 if problems else 0
 
 
 if __name__ == "__main__":
