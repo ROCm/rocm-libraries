@@ -107,8 +107,7 @@ def _compile(spec, candidate, *, args, dims):
     from benchmarks.common.norm_kernel_cache import compile_candidate_cached
 
     return compile_candidate_cached(
-        spec, candidate, arch=args.arch, cache_dir=args.cache_dir,
-        family="norm2d", dims={**dims, "kind": args.kind}, dtype=args.dtype,
+        spec, candidate, arch=args.arch, cache_dir=args.cache_dir, family="norm2d",
     )
 
 

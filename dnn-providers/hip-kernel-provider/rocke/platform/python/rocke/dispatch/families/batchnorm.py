@@ -7,7 +7,9 @@ Its own family, not a third ``kind`` folded into
 :mod:`rocke.dispatch.families.norm`: ``norm.py``'s ``layernorm``/``rmsnorm``
 reduce *within one row* (one CTA per row, grid ``(rows, 1, 1)``, dim
 vocabulary ``rows``/``cols``). BatchNorm reduces *across* ``N*H*W`` *per
-channel* -- one CTA per channel, grid ``(c, 1, 1)``, dim vocabulary
+channel* -- one CTA per ``channels_per_block`` channels, grid
+``(c // channels_per_block, 1, 1)`` (``(c, 1, 1)`` only at the default
+``channels_per_block=1``; see :func:`_grid`), dim vocabulary
 ``n``/``c``/``h``/``w``. Grafting that onto ``norm.py`` would mean diverging
 its ``dims()``/``_grid()``/candidate shape for one kind, which is sharing the
 file, not the abstraction. See
@@ -153,14 +155,25 @@ def _make_spec(
     channels_per_block: int = 1,
     n_groups: int = 1,
     fast_reduce: bool = False,
+    dynamic: bool = False,
 ) -> _bn.BatchNorm2DSpec:
     dtype = _bn_dtype(req.dtype)
     wave = ArchTarget.from_gfx(req.arch).wave_size
+    if dynamic:
+        # n/c/h/w are capacity placeholders, never read in-kernel in
+        # dynamic mode (see BatchNorm2DSpec.dynamic's docstring) -- the
+        # real runtime N/C/H/W come from the request at launch time, not
+        # from this spec. c=channels_per_block/n=n_groups are the smallest
+        # values that satisfy is_valid_spec's own "positive and (when not
+        # dynamic) divisible by cpb/ng" shape checks here.
+        n, c, h, w = max(n_groups, 1), max(channels_per_block, 1), 1, 1
+    else:
+        n, c, h, w = int(req.n), int(req.c), int(req.h), int(req.w)
     return _bn.BatchNorm2DSpec(
-        n=int(req.n),
-        c=int(req.c),
-        h=int(req.h),
-        w=int(req.w),
+        n=n,
+        c=c,
+        h=h,
+        w=w,
         block_size=block_size,
         vec=vec,
         dtype=dtype,
@@ -169,6 +182,7 @@ def _make_spec(
         n_groups=n_groups,
         fast_reduce=fast_reduce,
         wave_size=wave,
+        dynamic=dynamic,
     )
 
 
@@ -180,6 +194,7 @@ def _make_candidate(
     n_groups: int,
     fast_reduce: bool,
     priority: int,
+    dynamic: bool = False,
 ) -> KernelCandidate:
     # Matches BatchNorm2DSpec.kernel_name()'s convention: no suffix for the
     # default channels_per_block=1 / n_groups=1 / fast_reduce=False, so this
@@ -187,7 +202,8 @@ def _make_candidate(
     cpb_suffix = f"_cpb{channels_per_block}" if channels_per_block != 1 else ""
     ng_suffix = f"_ng{n_groups}" if n_groups != 1 else ""
     fr_suffix = "_fr" if fast_reduce else ""
-    spec_id = f"batchnorm_b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
+    dyn_prefix = "dyn_" if dynamic else ""
+    spec_id = f"batchnorm_{dyn_prefix}b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
     name = f"batchnorm2d_{spec_id}"
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -205,6 +221,7 @@ def _make_candidate(
             channels_per_block=channels_per_block,
             n_groups=n_groups,
             fast_reduce=fast_reduce,
+            dynamic=dynamic,
         )
         return _bn.is_valid_spec(spec, arch=req.arch)
 
@@ -220,7 +237,24 @@ def _make_candidate(
             channels_per_block=channels_per_block,
             n_groups=n_groups,
             fast_reduce=fast_reduce,
+            dynamic=dynamic,
         )
+
+    # A dynamic candidate's single compiled binary admits any runtime N/C
+    # whose C is a multiple of channels_per_block and whose N is a multiple
+    # of n_groups (is_valid_spec's build-time divisibility checks move to
+    # this dispatch-time DimRelation pair for dynamic mode -- see
+    # is_valid_spec's dynamic-branch comments in instances/common/
+    # batchnorm2d.py). A static candidate needs no such relation: its exact
+    # shape is baked in and is_valid_spec already rejects a non-matching one.
+    relations = (
+        (
+            DimRelation(lhs="c", op="multiple_of", rhs=channels_per_block),
+            DimRelation(lhs="n", op="multiple_of", rhs=n_groups),
+        )
+        if dynamic
+        else ()
+    )
 
     candidate = KernelCandidate(
         name=name,
@@ -229,7 +263,9 @@ def _make_candidate(
         spec_id=spec_id,
         abi_version=BATCHNORM_ABI_VERSION,
         priority=priority,
-        capability=Capability(arches=_BATCHNORM_ARCHES, dtypes=("f16", "bf16")),
+        capability=Capability(
+            arches=_BATCHNORM_ARCHES, dtypes=("f16", "bf16"), relations=relations
+        ),
         _supports=support,
         select_spec=select,
         signature=lambda _spec: (),
@@ -237,6 +273,12 @@ def _make_candidate(
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
         build=_build,
+        # A dynamic candidate is a default-off, opt-in lever like
+        # channels_per_block/n_groups/fast_reduce (see their docstrings
+        # above): never auto-selected under algorithm='auto' unless a
+        # caller pins its spec_id, but visible to combos()/sweep_space()
+        # for measurement and direct admission testing.
+        opt_in=dynamic,
     )
     return candidate
 
@@ -282,6 +324,32 @@ def _build_registry() -> CandidateRegistry:
                                 n_groups=ng,
                                 fast_reduce=fr,
                                 priority=prio,
+                            )
+                        )
+                        prio += 1
+    # Dynamic (AOT-generic) candidates: the SAME (cpb, ng, fr, block_size,
+    # vec) grid as the static candidates above, built with dynamic=True
+    # instead of a parallel candidate factory -- _build_batchnorm2d_dynamic
+    # supports channels_per_block>1 and n_groups>1 exactly like the static
+    # path (see its docstring). Registered opt_in (see _make_candidate) so
+    # they are a real, dispatchable, directly-testable part of the registry
+    # -- combos()/sweep_space() see them, but algorithm='auto' never picks
+    # one unless a caller pins its spec_id.
+    for cpb_rank, cpb in enumerate(_CHANNELS_PER_BLOCK):
+        for ng_rank, ng in enumerate(_N_GROUPS):
+            for fr_rank, fr in enumerate(_FAST_REDUCE):
+                prio = 10 + cpb_rank * 100000 + ng_rank * 1000 + fr_rank * 100
+                for bs in _BLOCK_SIZES:
+                    for v in _VECS:
+                        cands.append(
+                            _make_candidate(
+                                block_size=bs,
+                                vec=v,
+                                channels_per_block=cpb,
+                                n_groups=ng,
+                                fast_reduce=fr,
+                                priority=prio,
+                                dynamic=True,
                             )
                         )
                         prio += 1
@@ -375,7 +443,7 @@ def _default_ranker(
 
 
 # ===================================================================== #
-# Dynamic (AOT-generic) candidates -- capability-admission scaffolding
+# Dynamic (AOT-generic) candidates
 # ===================================================================== #
 #
 # conv's AOT instances (library/dispatch/grouped_convolution.py's _admits) are
@@ -384,162 +452,35 @@ def _default_ranker(
 # shape. instances/common/batchnorm2d.py's ``dynamic=True`` kernels
 # (BatchNorm2DSpec.dynamic) now do the same at the kernel-body level: N/H/W
 # are runtime kernargs, and channels_per_block/n_groups generalize via a
-# dispatch-time "does this request's C/N divide evenly" check rather than a
+# dispatch-time "does this request's C/N divide evenly" check (expressed as
+# ``DimRelation(op="multiple_of")`` in each dynamic candidate's
+# ``Capability.relations``, set up in ``_make_candidate``) rather than a
 # build-time one (see is_valid_spec's dynamic branch).
 #
-# This section is that dispatch-time check, built on the SAME Capability /
-# DimRelation data the framework already has (core.py) -- no bespoke
-# "_admits" needed, since DimRelation's "multiple_of" op already expresses
-# exactly "this candidate's C must divide the request's C" as data.
-#
-# Deliberately NOT wired into BATCHNORM_REGISTRY / dispatch_batchnorm:
-# dynamic_batchnorm_candidates_for() is gated by
-# ENABLE_DYNAMIC_BATCHNORM_DISPATCH (False) and returns () unconditionally
-# while that flag is off, so production dispatch is completely unaffected.
-# The admission machinery (capability relations + support()) is real and
-# exercisable directly (flip the flag, or call the candidates' own
-# .admits()) -- this is scaffolding ahead of actually routing production
-# traffic through it, not a placeholder stub.
-
-ENABLE_DYNAMIC_BATCHNORM_DISPATCH = False
-
-
-def _make_dynamic_candidate(
-    *,
-    block_size: int,
-    vec: int,
-    channels_per_block: int,
-    n_groups: int,
-    fast_reduce: bool,
-    priority: int,
-) -> KernelCandidate:
-    cpb_suffix = f"_cpb{channels_per_block}" if channels_per_block != 1 else ""
-    ng_suffix = f"_ng{n_groups}" if n_groups != 1 else ""
-    fr_suffix = "_fr" if fast_reduce else ""
-    spec_id = f"batchnorm_dyn_b{block_size}_v{vec}{cpb_suffix}{ng_suffix}{fr_suffix}"
-    name = f"batchnorm2d_{spec_id}"
-
-    def _placeholder_spec(req: BatchNormRequest) -> _bn.BatchNorm2DSpec:
-        # n/c/h/w are capacity placeholders, never read in-kernel in
-        # dynamic mode (see BatchNorm2DSpec.dynamic's docstring) -- the
-        # real runtime N/C/H/W come from the request at launch time, not
-        # from this spec. c=channels_per_block is the smallest value that
-        # satisfies channels_per_block's own "c positive and (when not
-        # dynamic) divisible by cpb" shape here.
-        dtype = _bn_dtype(req.dtype)
-        wave = ArchTarget.from_gfx(req.arch).wave_size
-        return _bn.BatchNorm2DSpec(
-            n=max(n_groups, 1),
-            c=max(channels_per_block, 1),
-            h=1,
-            w=1,
-            block_size=block_size,
-            vec=vec,
-            dtype=dtype,
-            training=req.training,
-            channels_per_block=channels_per_block,
-            n_groups=n_groups,
-            fast_reduce=fast_reduce,
-            wave_size=wave,
-            dynamic=True,
-        )
-
-    def support(req: OperatorRequest) -> Tuple[bool, str]:
-        errors = _request_errors(req)
-        if errors:
-            return False, "; ".join(errors)
-        assert isinstance(req, BatchNormRequest)
-        ok, why = selector_matches(req, candidate)
-        if not ok:
-            return False, why
-        spec = _placeholder_spec(req)
-        return _bn.is_valid_spec(spec, arch=req.arch)
-
-    def select(req: OperatorRequest) -> _bn.BatchNorm2DSpec:
-        ok, why = candidate.admits(req)
-        if not ok:
-            raise ValueError(f"{name} does not support request: {why}")
-        assert isinstance(req, BatchNormRequest)
-        return _placeholder_spec(req)
-
-    candidate = KernelCandidate(
-        name=name,
-        family=_FAMILY,
-        algorithm="batchnorm",
-        spec_id=spec_id,
-        abi_version=BATCHNORM_ABI_VERSION,
-        priority=priority,
-        capability=Capability(
-            arches=_BATCHNORM_ARCHES,
-            dtypes=("f16", "bf16"),
-            relations=(
-                DimRelation(lhs="c", op="multiple_of", rhs=channels_per_block),
-                DimRelation(lhs="n", op="multiple_of", rhs=n_groups),
-            ),
-        ),
-        _supports=support,
-        select_spec=select,
-        signature=lambda _spec: (),
-        grid=_grid,
-        block=lambda spec: (int(spec.block_size), 1, 1),
-        sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
-        build=_build,
-        opt_in=True,
-    )
-    return candidate
-
-
-def _build_dynamic_candidates() -> Tuple[KernelCandidate, ...]:
-    cands = []
-    for cpb_rank, cpb in enumerate(_CHANNELS_PER_BLOCK):
-        for ng_rank, ng in enumerate(_N_GROUPS):
-            for fr_rank, fr in enumerate(_FAST_REDUCE):
-                prio = 10 + cpb_rank * 100000 + ng_rank * 1000 + fr_rank * 100
-                for bs in _BLOCK_SIZES:
-                    for v in _VECS:
-                        cands.append(
-                            _make_dynamic_candidate(
-                                block_size=bs,
-                                vec=v,
-                                channels_per_block=cpb,
-                                n_groups=ng,
-                                fast_reduce=fr,
-                                priority=prio,
-                            )
-                        )
-                        prio += 1
-    return tuple(cands)
-
-
-_DYNAMIC_BATCHNORM_CANDIDATES = _build_dynamic_candidates()
+# Dynamic candidates are registered into BATCHNORM_REGISTRY itself (see
+# _build_registry) as ``opt_in`` -- the same default-off-lever shape as
+# channels_per_block/n_groups/fast_reduce: real, dispatchable, and visible
+# to combos()/sweep_space(), but never auto-selected under algorithm='auto'
+# unless a caller pins a dynamic candidate's spec_id.
 
 
 def dynamic_batchnorm_candidates() -> Tuple[KernelCandidate, ...]:
     """Every registered dynamic (AOT-generic) batchnorm2d candidate,
     unfiltered by any request -- for introspection and direct testing of
-    the admission machinery regardless of :data:`ENABLE_DYNAMIC_BATCHNORM_DISPATCH`.
+    the admission machinery.
     """
-    return _DYNAMIC_BATCHNORM_CANDIDATES
+    return tuple(c for c in BATCHNORM_REGISTRY.candidates() if c.spec_id.startswith(
+        "batchnorm_dyn_"
+    ))
 
 
 def dynamic_batchnorm_candidates_for(
     req: BatchNormRequest,
 ) -> Tuple[KernelCandidate, ...]:
-    """Dynamic candidates admitting ``req``, gated by
-    :data:`ENABLE_DYNAMIC_BATCHNORM_DISPATCH`.
-
-    Returns ``()`` unconditionally while that flag is ``False`` (its
-    default): the dynamic kernel path has not yet been validated/benchmarked
-    enough to route real dispatch traffic through it, so this is
-    intentionally inert in production today, not an oversight. Flip the
-    flag (or call a candidate's own ``.admits(req)``) to exercise the real
-    admission logic directly.
-    """
-    if not ENABLE_DYNAMIC_BATCHNORM_DISPATCH:
-        return ()
+    """Dynamic candidates admitting ``req``."""
     if _request_errors(req):
         return ()
-    return tuple(c for c in _DYNAMIC_BATCHNORM_CANDIDATES if c.admits(req)[0])
+    return tuple(c for c in dynamic_batchnorm_candidates() if c.admits(req)[0])
 
 
 def dispatch_batchnorm(

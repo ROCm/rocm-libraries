@@ -60,8 +60,14 @@ int rocke_layernorm2d_elems_per_thread(const rocke_layernorm2d_spec_t* spec)
 }
 
 /* LayerNorm2DSpec.kernel_name():
- *   kernel_name_join(self.name, self.dtype, f"N{n_per_block}", f"b{block_size}",
- *                    f"v{vec}", flags={"smv": save_mean_invstd}) */
+ *   kernel_name_join(self.name, self.dtype,
+ *                    *(() if dynamic else (f"N{n_per_block}",)),
+ *                    f"b{block_size}", f"v{vec}",
+ *                    flags={"smv": save_mean_invstd, "dyn": dynamic})
+ * The N{n_per_block} shape token is left out for dynamic builds -- it
+ * names a compile-time CAPACITY, not the kernel's real identity (one
+ * dynamic binary serves many runtime row widths), so baking it into the
+ * name would make one binary answer to many misleading names. */
 rocke_status_t
     rocke_layernorm2d_kernel_name(const rocke_layernorm2d_spec_t* spec, char* out, size_t out_cap)
 {
@@ -69,6 +75,7 @@ rocke_status_t
     char part_b[32];
     char part_v[32];
     const char* parts[4];
+    size_t num_parts;
     const char* flag_names[2];
     int flag_on[2];
 
@@ -77,21 +84,32 @@ rocke_status_t
         return ROCKE_ERR_VALUE;
     }
 
-    snprintf(part_n, sizeof part_n, "N%d", spec->n_per_block);
     snprintf(part_b, sizeof part_b, "b%d", spec->block_size);
     snprintf(part_v, sizeof part_v, "v%d", spec->vec);
 
     parts[0] = spec->dtype;
-    parts[1] = part_n;
-    parts[2] = part_b;
-    parts[3] = part_v;
+    if(spec->dynamic)
+    {
+        parts[1] = part_b;
+        parts[2] = part_v;
+        num_parts = 3;
+    }
+    else
+    {
+        snprintf(part_n, sizeof part_n, "N%d", spec->n_per_block);
+        parts[1] = part_n;
+        parts[2] = part_b;
+        parts[3] = part_v;
+        num_parts = 4;
+    }
 
     flag_names[0] = "smv";
     flag_on[0] = spec->save_mean_invstd ? 1 : 0;
     flag_names[1] = "dyn";
     flag_on[1] = spec->dynamic ? 1 : 0;
 
-    return rocke_kernel_name_join(spec->name, parts, 4, flag_names, flag_on, 2, out, out_cap, NULL);
+    return rocke_kernel_name_join(
+        spec->name, parts, num_parts, flag_names, flag_on, 2, out, out_cap, NULL);
 }
 
 /* ------------------------------------------------------------------ *
@@ -152,7 +170,14 @@ bool rocke_layernorm2d_is_valid_spec(const rocke_layernorm2d_spec_t* spec,
     {
         /* Dynamic always streams X twice (no per-row register cache), and
          * n_per_block is a capacity, not the real row width, so its exact
-         * divisibility check does not apply. */
+         * divisibility check does not apply. It must still be positive,
+         * though -- it is not divisibility-checked below, so a nonsensical
+         * capacity (e.g. negative) would otherwise sail through unrejected. */
+        if(spec->n_per_block <= 0)
+        {
+            ln_set_reason(reason, reason_cap, "n_per_block must be positive");
+            return false;
+        }
         rule.n_per_block_set = 0;
         rule.max_elems_per_thread_set = 0;
     }
@@ -389,11 +414,8 @@ typedef struct ln_dyn_pass2_ctx
     rocke_value_t* inv_std;
 } ln_dyn_pass2_ctx_t;
 
-static void ln_dyn_pass2_body(rocke_ir_builder_t* b,
-                              rocke_value_t* n_off,
-                              rocke_value_t** out,
-                              int vec,
-                              void* user)
+static void ln_dyn_pass2_body(
+    rocke_ir_builder_t* b, rocke_value_t* n_off, rocke_value_t** out, int vec, void* user)
 {
     ln_dyn_pass2_ctx_t* ctx = (ln_dyn_pass2_ctx_t*)user;
     rocke_value_t* xs[8];
@@ -419,7 +441,7 @@ static void ln_dyn_pass2_body(rocke_ir_builder_t* b,
 }
 
 static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b,
-                                                            const rocke_layernorm2d_spec_t* spec)
+                                                           const rocke_layernorm2d_spec_t* spec)
 {
     const rocke_type_t* io_ty;
     int BS, VEC, CAP;
@@ -530,11 +552,11 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
     tail_count_p = rocke_b_const_f32(b, 0.0);
     for(tc = 0; tc < VEC; ++tc)
     {
-        rocke_value_t* idx_col = rocke_b_add(
-            b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
+        rocke_value_t* idx_col
+            = rocke_b_add(b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
         rocke_value_t* valid = rocke_b_cmp_lt(b, idx_col, cols);
-        rocke_value_t* idx_safe =
-            rocke_b_smin(b, idx_col, rocke_b_sub(b, cols, rocke_b_const_i32(b, 1)));
+        rocke_value_t* idx_safe
+            = rocke_b_smin(b, idx_col, rocke_b_sub(b, cols, rocke_b_const_i32(b, 1)));
         rocke_value_t* flat = rocke_b_add(b, rocke_b_mul(b, row, cols), idx_safe);
         rocke_value_t* x_raw = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
         rocke_value_t* zero_f = rocke_b_const_f32(b, 0.0);
@@ -592,8 +614,8 @@ static rocke_kernel_def_t* rocke_build_layernorm2d_dynamic(rocke_ir_builder_t* b
 
     for(tc = 0; tc < VEC; ++tc)
     {
-        rocke_value_t* idx_col = rocke_b_add(
-            b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
+        rocke_value_t* idx_col
+            = rocke_b_add(b, rocke_b_add(b, main_elems, rocke_b_const_i32(b, tc * BS)), tid);
         rocke_value_t* valid = rocke_b_cmp_lt(b, idx_col, cols);
         rocke_if_t iff = rocke_b_scf_if(b, valid);
         rocke_b_region_enter(b, iff.then_region);

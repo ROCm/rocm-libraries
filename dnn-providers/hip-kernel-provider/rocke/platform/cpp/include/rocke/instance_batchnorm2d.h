@@ -66,8 +66,13 @@ typedef struct rocke_batchnorm2d_spec
     int n_groups; /* default 1 (byte-identical when 1) */
     bool fast_reduce; /* default false (byte-identical when false) */
     int wave_size; /* default 64                        */
-    bool dynamic; /* default false; AOT-generic variant (requires
-                   * channels_per_block == n_groups == 1)             */
+    bool dynamic; /* default false; AOT-generic variant: one compiled binary
+                   * serves any runtime N/H/W. channels_per_block > 1 and
+                   * n_groups > 1 need no kernel-body change here either;
+                   * "CPB divides C" / "N divides n_groups" become a
+                   * dispatch-time admission check against the REAL runtime
+                   * shape instead of a build-time one (see is_valid_spec /
+                   * dispatch/families/batchnorm.py)                  */
     const char* name; /* default "rocke_batchnorm2d_fwd"  */
 } rocke_batchnorm2d_spec_t;
 
@@ -86,9 +91,8 @@ int rocke_batchnorm2d_elems_per_thread(const rocke_batchnorm2d_spec_t* spec);
 
 /* BatchNorm2DSpec.kernel_name() -> NUL-terminated into out (capacity out_cap).
  * Returns ROCKE_OK or ROCKE_ERR_VALUE (buffer too small). */
-rocke_status_t rocke_batchnorm2d_kernel_name(const rocke_batchnorm2d_spec_t* spec,
-                                             char* out,
-                                             size_t out_cap);
+rocke_status_t
+    rocke_batchnorm2d_kernel_name(const rocke_batchnorm2d_spec_t* spec, char* out, size_t out_cap);
 
 /* is_valid_spec(spec, arch) -> (ok, reason). `arch` NULL => "gfx950". On a
  * reject, `reason` (if non-NULL, capacity reason_cap) receives the structured
@@ -113,8 +117,7 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
 /* batchnorm2d_grid(c, spec) -> (x, y, z). Returns
  * (c / spec->channels_per_block, 1, 1) -- one CTA per channels_per_block
  * channels (1, the default, is one CTA per channel). */
-rocke_status_t
-    rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
+rocke_status_t rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
 
 /* batchnorm2d_signature(spec): build the {name,type} manifest into the
  * caller-provided `sb` (already rocke_signature_builder_init'd). Returns the
@@ -184,32 +187,38 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
                                            size_t reason_cap);
 
 /* batchnorm2d_reduce_partial_grid(c, spec) -> (c/cpb, split_hw, 1). */
-rocke_status_t rocke_batchnorm2d_reduce_partial_grid(
-    int c, const rocke_batchnorm2d_split_spec_t* spec, int out[3]);
+rocke_status_t rocke_batchnorm2d_reduce_partial_grid(int c,
+                                                     const rocke_batchnorm2d_split_spec_t* spec,
+                                                     int out[3]);
 
 /* batchnorm2d_combine_apply_grid(c, spec) -> (c/cpb, 1, 1). */
-rocke_status_t rocke_batchnorm2d_combine_apply_grid(
-    int c, const rocke_batchnorm2d_split_spec_t* spec, int out[3]);
+rocke_status_t rocke_batchnorm2d_combine_apply_grid(int c,
+                                                    const rocke_batchnorm2d_split_spec_t* spec,
+                                                    int out[3]);
 
 /* build_batchnorm2d_reduce_partial(spec): kernel A of the split-reduction
  * pair. Builds into `b` (already rocke_ir_builder_init'd); returns b->kernel
  * or NULL with b's sticky error set. */
-rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial(
-    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t*
+    rocke_build_batchnorm2d_reduce_partial(rocke_ir_builder_t* b,
+                                           const rocke_batchnorm2d_split_spec_t* spec);
 
 /* Convenience: init `b` with spec.kernel_name("reduce"), then build. */
-rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial_new(
-    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t*
+    rocke_build_batchnorm2d_reduce_partial_new(rocke_ir_builder_t* b,
+                                               const rocke_batchnorm2d_split_spec_t* spec);
 
 /* build_batchnorm2d_combine_apply(spec): kernel B of the split-reduction
  * pair. Builds into `b` (already rocke_ir_builder_init'd); returns b->kernel
  * or NULL with b's sticky error set. */
-rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
-    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t*
+    rocke_build_batchnorm2d_combine_apply(rocke_ir_builder_t* b,
+                                          const rocke_batchnorm2d_split_spec_t* spec);
 
 /* Convenience: init `b` with spec.kernel_name("combine"), then build. */
-rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply_new(
-    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t*
+    rocke_build_batchnorm2d_combine_apply_new(rocke_ir_builder_t* b,
+                                              const rocke_batchnorm2d_split_spec_t* spec);
 
 #ifdef __cplusplus
 } /* extern "C" */
