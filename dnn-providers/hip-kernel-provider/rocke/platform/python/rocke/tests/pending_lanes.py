@@ -1321,6 +1321,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/core/test_mma_result_dtype.py",
         "platform/tests/core/test_native_engine.py",
         "platform/tests/core/test_optimization_barrier.py",
+        "platform/tests/core/test_packed_atomic_hip.py",
         "platform/tests/core/test_packed_only.py",
         "platform/tests/core/test_param_facts.py",
         "platform/tests/core/test_scf_if_else_results.py",
