@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "IRLexer.hpp"
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/GfxIsa.hpp"
 #include "stinkytofu/hardware/HwRegHelpers.hpp"
@@ -1071,7 +1072,12 @@ static std::optional<int> parseDirectiveInt(const std::string& line, const std::
 
 /// Determine the isaVersion array from the arch ID.
 static std::array<int, 3> archToIsaVersion(GfxArchID arch) {
+    // GfxArchID only has the enumerators selected by STINKYTOFU_ARCHS_TO_BUILD, so a build
+    // without Gfx1251 must not name it.
+#ifdef STINKYTOFU_ARCH_GFX1251
     if (arch == GfxArchID::Gfx1251) return {12, 5, 1};
+#endif
+    (void)arch;
     return {12, 5, 0};
 }
 
