@@ -201,9 +201,11 @@ def dropDominatedLgkmWaits(module):
     """Remove an lgkmcnt(0) issued with no LDS or scalar load in flight.
 
     In flight is the bound of _lgkmInFlightAfter: zero after a full drain
-    until one of those issues again. A wait that also carries vmcnt keeps
-    that half. Nothing is known at the start of module, at a label
-    (another path may join there) or after a branch.
+    until one of those issues again. A partial wait in between also resets
+    it: the bound would still say zero there, but no kernel has that
+    sequence, so the pass does not act on it. A wait that also carries
+    vmcnt keeps that half. Nothing is known at the start of module, at a
+    label (another path may join there) or after a branch.
     """
     state = {"bound": None}
 
@@ -222,6 +224,9 @@ def dropDominatedLgkmWaits(module):
                     kept.append(inst)
                 continue
             state["bound"] = _lgkmInFlightAfter(state["bound"], inst)
+            if _isWaitCnt(inst) and not _isFullLgkmDrain(inst) and (
+                    inst.dscnt > 0 or inst.kmcnt > 0):
+                state["bound"] = None
             kept.append(inst)
         container.setItems(kept)
 
@@ -823,11 +828,13 @@ def readInOpeningBarrierGap(module, dataReads):
 def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
     """Remove a relaxed fence lgkmcnt(N) when N covers every op in flight.
 
-    In flight is the bound of _lgkmInFlightAfter, from the last wait in
-    the same body: at most its count plus the lgkm ops issued since. Body
-    entry, a label, a branch or raw text leaves it unbounded. A wait that
-    also carries vmcnt keeps that half. relaxedFences holds the waits the
-    half schedulers relaxed (instructionScheduleHalf).
+    In flight is the bound of _lgkmInFlightAfter, counted from a full
+    drain in the same body: at most the lgkm ops issued since, or N' after
+    a later lgkmcnt(N'). A partial wait with no full drain ahead of it is
+    not used as a bound: no kernel has that sequence. Body entry, a label,
+    a branch or raw text leaves it unbounded. A wait that also carries
+    vmcnt keeps that half. relaxedFences holds the waits the half
+    schedulers relaxed (instructionScheduleHalf).
     """
     marked = {id(inst) for inst in relaxedFences}
     for body in bodies:
@@ -841,7 +848,8 @@ def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
                 else:
                     container.removeItem(inst)
                 continue
-            bound = _lgkmInFlightAfter(bound, inst)
+            known = bound is not None or _isFullLgkmDrain(inst)
+            bound = _lgkmInFlightAfter(bound, inst) if known else None
 
 
 def relaxWaitGrForOutstandingStores(module):
