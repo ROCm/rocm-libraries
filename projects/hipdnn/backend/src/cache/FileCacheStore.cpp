@@ -404,7 +404,7 @@ StoreStatus FileCacheStore::putImpl(const CacheAddress& address, ConstBytes fram
 
 StoreStatus FileCacheStore::createShardDirectories(const CacheAddress& address)
 {
-    // The root must exist (the core creates and checks it, §9.3). Each directory below it is
+    // The root must exist (the core creates it on first write). Each directory below it is
     // created in turn; a missing root shows up as NOT_FOUND on the first one.
     auto directory = classDirectory(address.pinned);
     const auto shard = entryPath(address).parent_path();

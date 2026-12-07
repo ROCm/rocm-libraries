@@ -6,12 +6,10 @@
 #include <gtest/gtest.h>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <memory>
 #include <random>
 #include <string>
 #include <system_error>
@@ -20,13 +18,6 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <unistd.h>
-#endif
-
-#if defined(_WIN32)
-// Brings in <windows.h> under the NOMINMAX / WIN32_LEAN_AND_MEAN guard.
-#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
-// Security APIs (Advapi32); <windows.h> must come first.
-#include <aclapi.h>
 #endif
 
 using namespace hipdnn_backend::cache;
@@ -88,76 +79,6 @@ mode_t modeOf(const std::filesystem::path& path)
     }
     return info.st_mode & static_cast<mode_t>(07777);
 }
-
-void setMode(const std::filesystem::path& path, mode_t mode)
-{
-    ASSERT_EQ(::chmod(path.c_str(), mode), 0);
-}
-
-bool isRoot()
-{
-    return ::geteuid() == 0;
-}
-#endif
-
-#if defined(_WIN32)
-struct LocalFreeDeleter
-{
-    void operator()(void* memory) const
-    {
-        LocalFree(memory);
-    }
-};
-
-/// Adds an allow ACE granting Everyone write access to @p path's existing DACL.
-bool grantEveryoneWrite(const std::filesystem::path& path)
-{
-    std::wstring name = path.native();
-    PACL current = nullptr;
-    PSECURITY_DESCRIPTOR rawDescriptor = nullptr;
-    if(GetNamedSecurityInfoW(name.c_str(),
-                             SE_FILE_OBJECT,
-                             DACL_SECURITY_INFORMATION,
-                             nullptr,
-                             nullptr,
-                             &current,
-                             nullptr,
-                             &rawDescriptor)
-       != ERROR_SUCCESS)
-    {
-        return false;
-    }
-    const std::unique_ptr<void, LocalFreeDeleter> descriptor(rawDescriptor);
-
-    std::array<BYTE, SECURITY_MAX_SID_SIZE> everyone{};
-    auto sidSize = static_cast<DWORD>(everyone.size());
-    if(CreateWellKnownSid(WinWorldSid, nullptr, everyone.data(), &sidSize) == FALSE)
-    {
-        return false;
-    }
-    EXPLICIT_ACCESSW access{};
-    access.grfAccessPermissions = FILE_GENERIC_WRITE;
-    access.grfAccessMode = GRANT_ACCESS;
-    access.grfInheritance = NO_INHERITANCE;
-    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    access.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
-    access.Trustee.ptstrName = static_cast<LPWSTR>(static_cast<void*>(everyone.data()));
-
-    PACL rawUpdated = nullptr;
-    if(SetEntriesInAclW(1, &access, current, &rawUpdated) != ERROR_SUCCESS)
-    {
-        return false;
-    }
-    const std::unique_ptr<ACL, LocalFreeDeleter> updated(rawUpdated);
-    return SetNamedSecurityInfoW(name.data(),
-                                 SE_FILE_OBJECT,
-                                 DACL_SECURITY_INFORMATION,
-                                 nullptr,
-                                 nullptr,
-                                 updated.get(),
-                                 nullptr)
-           == ERROR_SUCCESS;
-}
 #endif
 
 } // namespace
@@ -169,10 +90,6 @@ protected:
     {
         _dir = makeUniqueTestDir();
         std::filesystem::create_directories(_dir);
-#if defined(_WIN32)
-        // Everything the tests create below inherits this private DACL, whatever TEMP's is.
-        ASSERT_TRUE(makeDirectoryPrivate(_dir));
-#endif
     }
 
     void TearDown() override
@@ -181,12 +98,11 @@ protected:
         std::filesystem::remove_all(_dir, ignored);
     }
 
-    /// Creates @p name under the test directory with owner-only access.
-    std::filesystem::path makePrivateDir(const std::string& name) const
+    /// Creates @p name under the test directory.
+    std::filesystem::path makeDir(const std::string& name) const
     {
         auto path = _dir / name;
         std::filesystem::create_directories(path);
-        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
         return path;
     }
 
@@ -196,7 +112,6 @@ protected:
         inputs.configuredRoot = root;
         inputs.explicitRoot = true;
         inputs.tmpDir = (_dir / "tmp").u8string();
-        inputs.xdgRuntimeDir = (_dir / "xdg").u8string();
         return inputs;
     }
 
@@ -259,128 +174,50 @@ TEST_F(TestCachePlacement, MissingPathIsJudgedByNearestExistingAncestor)
     EXPECT_FALSE(std::filesystem::exists(_dir / "a"));
 }
 
-TEST_F(TestCachePlacement, CheckDirectoryTrustPrivate)
+TEST_F(TestCachePlacement, CheckDirectoryStates)
 {
-    const auto dir = makePrivateDir("private");
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::PRIVATE);
-}
-
-TEST_F(TestCachePlacement, CheckDirectoryTrustMissing)
-{
-    EXPECT_EQ(checkDirectoryTrust(_dir / "missing", false), DirectoryTrust::MISSING);
-    EXPECT_EQ(checkDirectoryTrust(_dir / "missing" / "deeper", true), DirectoryTrust::MISSING);
-}
-
-TEST_F(TestCachePlacement, CheckDirectoryTrustRegularFileIsNotADirectory)
-{
+    EXPECT_EQ(checkDirectory(makeDir("dir"), false), DirectoryState::DIRECTORY);
+    EXPECT_EQ(checkDirectory(_dir / "missing", false), DirectoryState::MISSING);
+    EXPECT_EQ(checkDirectory(_dir / "missing" / "deeper", true), DirectoryState::MISSING);
     const auto file = _dir / "file";
     std::ofstream(file) << "x";
-    EXPECT_EQ(checkDirectoryTrust(file, false), DirectoryTrust::NOT_A_DIRECTORY);
-    EXPECT_EQ(checkDirectoryTrust(file, true), DirectoryTrust::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkDirectory(file, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkDirectory(file, true), DirectoryState::NOT_A_DIRECTORY);
 }
 
-TEST_F(TestCachePlacement, EnsurePrivateDirectoryCreatesMissingParents)
+TEST_F(TestCachePlacement, CreateCacheDirectoryCreatesMissingParents)
 {
     const auto leaf = _dir / "x" / "y" / "z";
-    EXPECT_EQ(ensurePrivateDirectory(leaf), DirectoryTrust::PRIVATE);
+    EXPECT_EQ(createCacheDirectory(leaf), DirectoryState::DIRECTORY);
     EXPECT_TRUE(std::filesystem::is_directory(leaf));
     // Idempotent on an existing directory.
-    EXPECT_EQ(ensurePrivateDirectory(leaf), DirectoryTrust::PRIVATE);
+    EXPECT_EQ(createCacheDirectory(leaf), DirectoryState::DIRECTORY);
 }
 
-TEST_F(TestCachePlacement, EnsurePrivateDirectoryOnFileIsNotADirectory)
+TEST_F(TestCachePlacement, CreateCacheDirectoryOnFileIsNotADirectory)
 {
     const auto file = _dir / "file";
     std::ofstream(file) << "x";
-    EXPECT_EQ(ensurePrivateDirectory(file), DirectoryTrust::NOT_A_DIRECTORY);
+    EXPECT_EQ(createCacheDirectory(file), DirectoryState::NOT_A_DIRECTORY);
 }
 
 #if defined(__linux__)
 
-TEST_F(TestCachePlacement, CheckDirectoryTrustLoose)
+TEST_F(TestCachePlacement, CreateCacheDirectoryMakesANewLeafOwnerOnly)
 {
-    const auto dir = makePrivateDir("loose");
-    setMode(dir, 0777);
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::LOOSE);
-    setMode(dir, 0720);
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::LOOSE);
-    setMode(dir, 0702);
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::LOOSE);
-    setMode(dir, 0755);
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::PRIVATE);
-}
-
-TEST_F(TestCachePlacement, CheckDirectoryTrustSymlink)
-{
-    const auto target = makePrivateDir("target");
-    const auto link = _dir / "link";
-    std::filesystem::create_directory_symlink(target, link);
-    EXPECT_EQ(checkDirectoryTrust(link, false), DirectoryTrust::NOT_A_DIRECTORY);
-    EXPECT_EQ(checkDirectoryTrust(link, true), DirectoryTrust::PRIVATE);
-
-    const auto dangling = _dir / "dangling";
-    std::filesystem::create_directory_symlink(_dir / "nowhere", dangling);
-    EXPECT_EQ(checkDirectoryTrust(dangling, false), DirectoryTrust::NOT_A_DIRECTORY);
-    EXPECT_EQ(checkDirectoryTrust(dangling, true), DirectoryTrust::MISSING);
-}
-
-TEST_F(TestCachePlacement, ForeignDirectoryIsForeign)
-{
-    if(isRoot())
-    {
-        GTEST_SKIP() << "every directory checked as root may be owned by root";
-    }
-    // "/" is owned by root, never by an unprivileged test user.
-    EXPECT_EQ(checkDirectoryTrust("/", false), DirectoryTrust::FOREIGN);
-    EXPECT_FALSE(makeDirectoryPrivate("/"));
-}
-
-TEST_F(TestCachePlacement, MakeDirectoryPrivateTightensOwnedDirectory)
-{
-    const auto dir = makePrivateDir("tighten");
-    setMode(dir, 0777);
-    EXPECT_TRUE(makeDirectoryPrivate(dir));
-    EXPECT_EQ(modeOf(dir), static_cast<mode_t>(0700));
-}
-
-TEST_F(TestCachePlacement, MakeDirectoryPrivateRespectsSymlinkPolicy)
-{
-    const auto target = makePrivateDir("target");
-    setMode(target, 0777);
-    const auto link = _dir / "link";
-    std::filesystem::create_directory_symlink(target, link);
-    EXPECT_FALSE(makeDirectoryPrivate(link, false));
-    EXPECT_EQ(modeOf(target), static_cast<mode_t>(0777));
-    EXPECT_TRUE(makeDirectoryPrivate(link, true));
-    EXPECT_EQ(modeOf(target), static_cast<mode_t>(0700));
-}
-
-TEST_F(TestCachePlacement, EnsurePrivateDirectoryCreatesMode0700)
-{
-    const auto leaf = _dir / "parent" / "leaf";
-    EXPECT_EQ(ensurePrivateDirectory(leaf), DirectoryTrust::PRIVATE);
+    const auto leaf = _dir / "new";
+    ASSERT_EQ(createCacheDirectory(leaf), DirectoryState::DIRECTORY);
     EXPECT_EQ(modeOf(leaf), static_cast<mode_t>(0700));
 }
 
-TEST_F(TestCachePlacement, EnsurePrivateDirectoryTightensLooseDirectory)
+TEST_F(TestCachePlacement, CreateCacheDirectoryRejectsSymlinkUnlessAllowed)
 {
-    const auto dir = makePrivateDir("existing");
-    setMode(dir, 0755);
-    EXPECT_EQ(ensurePrivateDirectory(dir), DirectoryTrust::PRIVATE);
-    EXPECT_EQ(modeOf(dir), static_cast<mode_t>(0755));
-
-    setMode(dir, 0777);
-    EXPECT_EQ(ensurePrivateDirectory(dir), DirectoryTrust::PRIVATE);
-    EXPECT_EQ(modeOf(dir), static_cast<mode_t>(0700));
-}
-
-TEST_F(TestCachePlacement, EnsurePrivateDirectoryRejectsSymlinkUnlessAllowed)
-{
-    const auto target = makePrivateDir("target");
+    const auto target = makeDir("target");
     const auto link = _dir / "link";
     std::filesystem::create_directory_symlink(target, link);
-    EXPECT_EQ(ensurePrivateDirectory(link), DirectoryTrust::NOT_A_DIRECTORY);
-    EXPECT_EQ(ensurePrivateDirectory(link, true), DirectoryTrust::PRIVATE);
+    EXPECT_EQ(checkDirectory(link, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(createCacheDirectory(link, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(createCacheDirectory(link, true), DirectoryState::DIRECTORY);
 }
 
 #endif
@@ -395,7 +232,7 @@ TEST_F(TestCachePlacement, EmptyRootDisablesPersistence)
 
 TEST_F(TestCachePlacement, LocalRootIsUsed)
 {
-    const auto root = makePrivateDir("root");
+    const auto root = makeDir("root");
     const auto placement = resolvePlacement(inputsFor(root), alwaysLocal);
     ASSERT_TRUE(placement.l1Root.has_value());
     EXPECT_EQ(*placement.l1Root, root);
@@ -409,7 +246,7 @@ TEST_F(TestCachePlacement, LocalRootIsUsed)
 
 TEST_F(TestCachePlacement, DefaultClassifierUsesRealFilesystem)
 {
-    const auto root = makePrivateDir("root");
+    const auto root = makeDir("root");
     const auto placement = resolvePlacement(inputsFor(root));
     if(classifyFilesystem(root) == FilesystemKind::SHARED)
     {
@@ -441,7 +278,7 @@ TEST_F(TestCachePlacement, RootThatIsAFileDisablesPersistence)
 
 TEST_F(TestCachePlacement, SecureExecutionDisallowsCode)
 {
-    const auto root = makePrivateDir("root");
+    const auto root = makeDir("root");
     auto inputs = inputsFor(root);
     inputs.secureExecution = true;
     const auto placement = resolvePlacement(inputs, alwaysLocal);
@@ -452,7 +289,7 @@ TEST_F(TestCachePlacement, SecureExecutionDisallowsCode)
 
 TEST_F(TestCachePlacement, SharedRootIsRelocatedToTmpDir)
 {
-    const auto root = makePrivateDir("shared");
+    const auto root = makeDir("shared");
     const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
     const auto expected = _dir / "tmp" / detail::relocatedDirectoryName();
     ASSERT_TRUE(placement.l1Root.has_value());
@@ -466,12 +303,11 @@ TEST_F(TestCachePlacement, SharedRootIsRelocatedToTmpDir)
     EXPECT_FALSE(std::filesystem::exists(_dir / "tmp"));
 }
 
-TEST_F(TestCachePlacement, SharedRootWithoutCandidatesDisablesPersistence)
+TEST_F(TestCachePlacement, SharedRootWithoutTmpDirDisablesPersistence)
 {
-    const auto root = makePrivateDir("shared");
+    const auto root = makeDir("shared");
     auto inputs = inputsFor(root);
     inputs.tmpDir.clear();
-    inputs.xdgRuntimeDir.clear();
     const auto placement = resolvePlacement(inputs, sharedOnly(root));
     EXPECT_FALSE(placement.l1Root.has_value());
     EXPECT_FALSE(placement.relocated);
@@ -480,7 +316,7 @@ TEST_F(TestCachePlacement, SharedRootWithoutCandidatesDisablesPersistence)
 
 TEST_F(TestCachePlacement, SharedCandidateDisablesPersistence)
 {
-    const auto root = makePrivateDir("shared");
+    const auto root = makeDir("shared");
     const auto placement = resolvePlacement(inputsFor(root), alwaysShared);
     EXPECT_FALSE(placement.l1Root.has_value());
     const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
@@ -489,7 +325,7 @@ TEST_F(TestCachePlacement, SharedCandidateDisablesPersistence)
 
 TEST_F(TestCachePlacement, KeepSharedL1UsesSharedRoot)
 {
-    const auto root = makePrivateDir("shared");
+    const auto root = makeDir("shared");
     auto inputs = inputsFor(root);
     inputs.keepSharedL1 = true;
     const auto placement = resolvePlacement(inputs, sharedOnly(root));
@@ -525,12 +361,8 @@ TEST_F(TestCachePlacement, PlacementInputsDefaultTmpDir)
         const ScopedEnvironmentVariableSetter tmpDir("TMPDIR", "");
         EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, "/tmp");
     }
-    {
-        const ScopedEnvironmentVariableSetter tmpDir("TMPDIR", _dir.string());
-        EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, _dir.string());
-    }
-    const ScopedEnvironmentVariableSetter xdg("XDG_RUNTIME_DIR", "/run/user/test");
-    EXPECT_EQ(placementInputsFromEnvironment(_dir, true).xdgRuntimeDir, "/run/user/test");
+    const ScopedEnvironmentVariableSetter tmpDir("TMPDIR", _dir.string());
+    EXPECT_EQ(placementInputsFromEnvironment(_dir, true).tmpDir, _dir.string());
 }
 
 TEST_F(TestCachePlacement, RelocatedDirectoryNameCarriesUid)
@@ -538,19 +370,9 @@ TEST_F(TestCachePlacement, RelocatedDirectoryNameCarriesUid)
     EXPECT_EQ(detail::relocatedDirectoryName(), "hipdnn-" + std::to_string(::geteuid()));
 }
 
-TEST_F(TestCachePlacement, LooseRootIsTightened)
-{
-    const auto root = makePrivateDir("root");
-    setMode(root, 0777);
-    const auto placement = resolvePlacement(inputsFor(root), alwaysLocal);
-    ASSERT_TRUE(placement.l1Root.has_value());
-    EXPECT_TRUE(placement.codeAllowed);
-    EXPECT_EQ(modeOf(root), static_cast<mode_t>(0700));
-}
-
 TEST_F(TestCachePlacement, SymlinkedRootFollowsExplicitRootPolicy)
 {
-    const auto target = makePrivateDir("target");
+    const auto target = makeDir("target");
     const auto link = _dir / "link";
     std::filesystem::create_directory_symlink(target, link);
 
@@ -564,116 +386,28 @@ TEST_F(TestCachePlacement, SymlinkedRootFollowsExplicitRootPolicy)
     EXPECT_FALSE(defaultPlacement.l1Root.has_value());
 }
 
-TEST_F(TestCachePlacement, SharedRootFallsBackToXdgRuntimeDirWhenTmpCandidateIsSymlink)
+TEST_F(TestCachePlacement, SymlinkedRelocationDirectoryDisablesPersistence)
 {
-    const auto root = makePrivateDir("shared");
-    const auto decoy = makePrivateDir("decoy");
+    const auto root = makeDir("shared");
+    const auto target = makeDir("target");
     std::filesystem::create_directories(_dir / "tmp");
-    const auto squatted = _dir / "tmp" / detail::relocatedDirectoryName();
-    std::filesystem::create_directory_symlink(decoy, squatted);
-
-    const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
-    ASSERT_TRUE(placement.l1Root.has_value());
-    EXPECT_EQ(*placement.l1Root, _dir / "xdg" / "hipdnn");
-    EXPECT_TRUE(placement.relocated);
-    EXPECT_TRUE(containsText(placement.warnings, squatted.u8string()));
-    EXPECT_TRUE(containsText(placement.warnings, "uid " + std::to_string(::geteuid())));
-}
-
-TEST_F(TestCachePlacement, ResolvingAgainAfterTmpCandidateIsSquattedPicksXdgRuntimeDir)
-{
-    const auto root = makePrivateDir("shared");
-    const auto inputs = inputsFor(root);
-    const auto tmpCandidate = _dir / "tmp" / detail::relocatedDirectoryName();
-
-    const auto first = resolvePlacement(inputs, sharedOnly(root));
-    ASSERT_TRUE(first.l1Root.has_value());
-    ASSERT_EQ(*first.l1Root, tmpCandidate);
-
-    // Someone plants a symlink before the first write, so preparing the root fails...
-    const auto decoy = makePrivateDir("decoy");
-    std::filesystem::create_directories(_dir / "tmp");
-    std::filesystem::create_directory_symlink(decoy, tmpCandidate);
-    EXPECT_EQ(ensurePrivateDirectory(*first.l1Root), DirectoryTrust::NOT_A_DIRECTORY);
-
-    // ...and resolving again skips the squatted name and falls back to $XDG_RUNTIME_DIR.
-    const auto second = resolvePlacement(inputs, sharedOnly(root));
-    ASSERT_TRUE(second.l1Root.has_value());
-    EXPECT_EQ(*second.l1Root, _dir / "xdg" / "hipdnn");
-    EXPECT_TRUE(second.relocated);
-    EXPECT_TRUE(containsText(second.warnings, tmpCandidate.u8string()));
-    EXPECT_EQ(ensurePrivateDirectory(*second.l1Root), DirectoryTrust::PRIVATE);
-    EXPECT_EQ(modeOf(*second.l1Root), static_cast<mode_t>(0700));
-}
-
-TEST_F(TestCachePlacement, SharedRootWithNoUsableCandidateDisablesPersistence)
-{
-    const auto root = makePrivateDir("shared");
-    const auto decoy = makePrivateDir("decoy");
-    std::filesystem::create_directories(_dir / "tmp");
-    std::filesystem::create_directories(_dir / "xdg");
-    const auto tmpCandidate = _dir / "tmp" / detail::relocatedDirectoryName();
-    const auto xdgCandidate = _dir / "xdg" / "hipdnn";
-    std::filesystem::create_directory_symlink(decoy, tmpCandidate);
-    std::filesystem::create_directory_symlink(decoy, xdgCandidate);
+    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    std::filesystem::create_directory_symlink(target, candidate);
 
     const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
     EXPECT_FALSE(placement.l1Root.has_value());
     EXPECT_FALSE(placement.relocated);
-    EXPECT_TRUE(containsText(placement.warnings, tmpCandidate.u8string()));
-    EXPECT_TRUE(containsText(placement.warnings, xdgCandidate.u8string()));
-}
-
-TEST_F(TestCachePlacement, ForeignRootDisablesPersistence)
-{
-    if(isRoot())
-    {
-        GTEST_SKIP() << "every directory checked as root may be owned by root";
-    }
-    const auto placement = resolvePlacement(inputsFor("/"), alwaysLocal);
-    EXPECT_FALSE(placement.l1Root.has_value());
-    // Usually "uid 0"; under a user namespace "/" may map to the overflow uid instead.
-    EXPECT_TRUE(containsText(placement.warnings, "owned by uid "));
+    EXPECT_TRUE(containsText(placement.warnings, candidate.u8string()));
 }
 
 #endif
 
 #if defined(_WIN32)
 
-TEST_F(TestCachePlacement, WritableByOthersIsLooseUntilMadePrivate)
+TEST_F(TestCachePlacement, RelocatedDirectoryNameIsFixed)
 {
-    const auto dir = makePrivateDir("loose");
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::PRIVATE);
-    ASSERT_TRUE(grantEveryoneWrite(dir));
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::LOOSE);
-    EXPECT_TRUE(makeDirectoryPrivate(dir));
-    EXPECT_EQ(checkDirectoryTrust(dir, false), DirectoryTrust::PRIVATE);
-}
-
-TEST_F(TestCachePlacement, EnsurePrivateDirectoryMakesLooseDirectoryPrivate)
-{
-    const auto dir = makePrivateDir("loose");
-    ASSERT_TRUE(grantEveryoneWrite(dir));
-    EXPECT_EQ(ensurePrivateDirectory(dir), DirectoryTrust::PRIVATE);
-}
-
-TEST_F(TestCachePlacement, LooseRootIsMadePrivate)
-{
-    const auto root = makePrivateDir("root");
-    ASSERT_TRUE(grantEveryoneWrite(root));
-    const auto placement = resolvePlacement(inputsFor(root), alwaysLocal);
-    ASSERT_TRUE(placement.l1Root.has_value());
-    EXPECT_TRUE(placement.codeAllowed);
-    EXPECT_EQ(checkDirectoryTrust(root, false), DirectoryTrust::PRIVATE);
-}
-
-TEST_F(TestCachePlacement, RelocatedDirectoryNameIsPerUser)
-{
-    const std::string prefix = "hipdnn-";
-    const auto name = detail::relocatedDirectoryName().u8string();
-    EXPECT_EQ(name.size(), prefix.size() + 16);
-    EXPECT_EQ(name.compare(0, prefix.size(), prefix), 0);
-    EXPECT_EQ(detail::relocatedDirectoryName(), detail::relocatedDirectoryName());
+    // TEMP is per user on Windows, so the name needs no user part.
+    EXPECT_EQ(detail::relocatedDirectoryName(), std::filesystem::path("hipdnn"));
 }
 
 #endif

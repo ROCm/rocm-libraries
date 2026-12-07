@@ -18,12 +18,6 @@ std::string quoted(const std::filesystem::path& path)
     return "'" + path.u8string() + "'";
 }
 
-std::string ownerSuffix(const std::filesystem::path& path)
-{
-    const auto owner = detail::describeOwner(path);
-    return owner.empty() ? std::string() : " (owned by " + owner + ")";
-}
-
 /// Interprets a UTF-8 environment value as a path on every platform.
 std::filesystem::path pathFromSetting(const std::string& value)
 {
@@ -41,55 +35,46 @@ std::optional<RelocatedRoot> selectRelocatedRoot(const PlacementInputs& inputs,
                                                  const FilesystemClassifier& classify,
                                                  std::vector<std::string>& warnings)
 {
-    std::vector<std::filesystem::path> candidates;
-    if(!inputs.tmpDir.empty())
+    if(inputs.tmpDir.empty())
     {
-        candidates.push_back(pathFromSetting(inputs.tmpDir) / detail::relocatedDirectoryName());
-    }
-    if(!inputs.xdgRuntimeDir.empty())
-    {
-        candidates.push_back(pathFromSetting(inputs.xdgRuntimeDir) / "hipdnn");
+        warnings.push_back("no temp directory for the node-local cache (cache root "
+                           + quoted(inputs.configuredRoot)
+                           + " is on a shared filesystem); persistent cache disabled");
+        return std::nullopt;
     }
 
-    for(const auto& candidate : candidates)
+    auto candidate = pathFromSetting(inputs.tmpDir) / detail::relocatedDirectoryName();
+    // The relocated directory is never a symlink, so it cannot point somewhere unexpected.
+    switch(checkDirectory(candidate, false))
     {
-        // The relocated directory may never be a symlink: anyone can plant one in a shared /tmp.
-        const auto trust = checkDirectoryTrust(candidate, false);
-        if(trust == DirectoryTrust::FOREIGN)
-        {
-            warnings.push_back("node-local cache directory " + quoted(candidate)
-                               + " belongs to another user" + ownerSuffix(candidate)
-                               + "; not used");
-            continue;
-        }
-        if(trust == DirectoryTrust::NOT_A_DIRECTORY)
-        {
-            warnings.push_back("node-local cache directory " + quoted(candidate)
-                               + " is a symlink or not a directory" + ownerSuffix(candidate)
-                               + "; not used");
-            continue;
-        }
-        if(trust == DirectoryTrust::FAILED)
-        {
-            warnings.push_back("node-local cache directory " + quoted(candidate)
-                               + " cannot be inspected; not used");
-            continue;
-        }
-
-        const auto kind = classify(candidate);
-        if(kind == FilesystemKind::SHARED)
-        {
-            warnings.push_back("node-local cache directory " + quoted(candidate)
-                               + " is itself on a shared filesystem; persistent cache disabled");
-            return std::nullopt;
-        }
-        return RelocatedRoot{candidate, kind};
+    case DirectoryState::DIRECTORY:
+    case DirectoryState::MISSING:
+        break;
+    case DirectoryState::NOT_A_DIRECTORY:
+        warnings.push_back("node-local cache directory " + quoted(candidate)
+                           + " is a symlink or not a directory; persistent cache disabled");
+        return std::nullopt;
+    case DirectoryState::FAILED:
+    default:
+        warnings.push_back("node-local cache directory " + quoted(candidate)
+                           + " cannot be inspected; persistent cache disabled");
+        return std::nullopt;
     }
 
-    warnings.push_back("no usable node-local directory for the persistent cache (cache root "
-                       + quoted(inputs.configuredRoot)
-                       + " is on a shared filesystem); persistent cache disabled");
-    return std::nullopt;
+    const auto kind = classify(candidate);
+    if(kind == FilesystemKind::SHARED)
+    {
+        warnings.push_back("node-local cache directory " + quoted(candidate)
+                           + " is itself on a shared filesystem; persistent cache disabled");
+        return std::nullopt;
+    }
+    return RelocatedRoot{std::move(candidate), kind};
+}
+
+/// The leaf a directory operation acts on: "a/b/" names "a/b".
+std::filesystem::path leafOf(const std::filesystem::path& path)
+{
+    return path.has_filename() ? path : path.parent_path();
 }
 
 std::string joinNotes(const std::vector<std::string>& notes)
@@ -119,25 +104,65 @@ const char* toString(FilesystemKind kind)
     }
 }
 
-const char* toString(DirectoryTrust trust)
+const char* toString(DirectoryState state)
 {
-    switch(trust)
+    switch(state)
     {
-    case DirectoryTrust::PRIVATE:
-        return "private";
-    case DirectoryTrust::LOOSE:
-        return "loose";
-    case DirectoryTrust::FOREIGN:
-        return "foreign";
-    case DirectoryTrust::NOT_A_DIRECTORY:
-        return "not a directory";
-    case DirectoryTrust::MISSING:
+    case DirectoryState::DIRECTORY:
+        return "directory";
+    case DirectoryState::MISSING:
         return "missing";
-    case DirectoryTrust::FAILED:
+    case DirectoryState::NOT_A_DIRECTORY:
+        return "not a directory";
+    case DirectoryState::FAILED:
         return "failed";
     default:
         return "unknown";
     }
+}
+
+DirectoryState checkDirectory(const std::filesystem::path& path, bool allowSymlink)
+{
+    const auto leaf = leafOf(path);
+    std::error_code error;
+    const auto status = allowSymlink ? std::filesystem::status(leaf, error)
+                                     : std::filesystem::symlink_status(leaf, error);
+    switch(status.type())
+    {
+    case std::filesystem::file_type::directory:
+        return DirectoryState::DIRECTORY;
+    case std::filesystem::file_type::not_found:
+        return DirectoryState::MISSING;
+    case std::filesystem::file_type::none:
+        return DirectoryState::FAILED;
+    default:
+        // Symlinks (when not allowed), junctions, regular files and everything else.
+        return error ? DirectoryState::FAILED : DirectoryState::NOT_A_DIRECTORY;
+    }
+}
+
+DirectoryState createCacheDirectory(const std::filesystem::path& path, bool allowSymlink)
+{
+    const auto leaf = leafOf(path);
+    const auto parent = leaf.parent_path();
+    std::error_code ignored;
+    if(!parent.empty())
+    {
+        // A failure here shows up as the leaf's state below.
+        std::filesystem::create_directories(parent, ignored);
+    }
+    // An existing leaf, and every other failure, are judged by the check that follows.
+    if(std::filesystem::create_directory(leaf, ignored))
+    {
+#if !defined(_WIN32)
+        // Only a directory this call created; on Windows TEMP and the profile are per user.
+        std::filesystem::permissions(leaf,
+                                     std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace,
+                                     ignored);
+#endif
+    }
+    return checkDirectory(leaf, allowSymlink);
 }
 
 namespace detail
@@ -259,43 +284,21 @@ Placement resolvePlacement(const PlacementInputs& inputs, const FilesystemClassi
         }
     }
 
-    switch(checkDirectoryTrust(chosen, allowSymlink))
+    switch(checkDirectory(chosen, allowSymlink))
     {
-    case DirectoryTrust::PRIVATE:
+    case DirectoryState::DIRECTORY:
         break;
-    case DirectoryTrust::MISSING:
-        // Created with mode 0700 by ensurePrivateDirectory() on the first write.
+    case DirectoryState::MISSING:
+        // Created by createCacheDirectory() on the first write.
         notes.emplace_back("created on first write");
         break;
-    case DirectoryTrust::LOOSE:
-        if(makeDirectoryPrivate(chosen, allowSymlink)
-           && checkDirectoryTrust(chosen, allowSymlink) == DirectoryTrust::PRIVATE)
-        {
-            placement.warnings.push_back("cache directory " + quoted(chosen)
-                                         + " was writable by group or others; mode reset to 0700");
-        }
-        else
-        {
-            placement.codeAllowed = false;
-            placement.warnings.push_back(
-                "cache directory " + quoted(chosen)
-                + " is writable by group or others and its mode could not be reset to 0700; code "
-                  "namespaces are memory-only");
-            notes.emplace_back("code namespaces memory-only: directory writable by others");
-        }
-        break;
-    case DirectoryTrust::FOREIGN:
-        placement.warnings.push_back("cache directory " + quoted(chosen)
-                                     + " belongs to another user" + ownerSuffix(chosen)
-                                     + "; persistent cache disabled");
-        return disable(quoted(chosen) + " belongs to another user");
-    case DirectoryTrust::NOT_A_DIRECTORY:
+    case DirectoryState::NOT_A_DIRECTORY:
         placement.warnings.push_back(
             "cache directory " + quoted(chosen)
             + (allowSymlink ? " is not a directory" : " is a symlink or not a directory")
             + "; persistent cache disabled");
         return disable(quoted(chosen) + " is not a usable directory");
-    case DirectoryTrust::FAILED:
+    case DirectoryState::FAILED:
     default:
         placement.warnings.push_back("cache directory " + quoted(chosen)
                                      + " cannot be inspected; persistent cache disabled");

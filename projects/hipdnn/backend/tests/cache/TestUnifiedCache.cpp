@@ -122,13 +122,10 @@ struct Harness
 {
     CacheConfig config;
     Placement placement;
-    DirectoryTrust rootTrust = DirectoryTrust::PRIVATE;
+    DirectoryState rootState = DirectoryState::DIRECTORY;
     StoreFaults faults;
     std::shared_ptr<ICacheStore> l1 = std::make_shared<MemoryCacheStore>();
     SharedStore* lastStore = nullptr;
-    /// When set, overrides placement and rootTrust: decides per call.
-    std::function<Placement()> placementSequence;
-    std::function<DirectoryTrust(const std::filesystem::path&)> trustOf;
 
     Harness()
     {
@@ -141,17 +138,13 @@ struct Harness
     {
         return std::make_unique<UnifiedCache>(
             [this] { return config; },
-            [this](const CacheConfig&) {
-                return placementSequence ? placementSequence() : placement;
-            },
+            [this](const CacheConfig&) { return placement; },
             [this](const Placement&) {
                 auto store = std::make_unique<SharedStore>(l1, faults);
                 lastStore = store.get();
                 return std::unique_ptr<ICacheStore>(std::move(store));
             },
-            [this](const std::filesystem::path& root, bool) {
-                return trustOf ? trustOf(root) : rootTrust;
-            });
+            [this](const std::filesystem::path&, bool) { return rootState; });
     }
 };
 
@@ -348,13 +341,13 @@ TEST(TestUnifiedCache, DisabledPersistenceKeepsValuesInMemoryOnly)
     EXPECT_EQ(harness.lastStore->puts.load(), 0);
 }
 
-TEST(TestUnifiedCache, CodeIsNotPersistedWhereCodeIsNotTrusted)
+TEST(TestUnifiedCache, CodeIsNotPersistedWhenPlacementDisallowsIt)
 {
     Harness harness;
     harness.placement.codeAllowed = false;
     auto cache = harness.makeCache();
     EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::MEMORY_ONLY);
-    // Records are checked on read, so they still persist (§9.3).
+    // Under secure execution records still persist: they are checked on read (§9.3).
     EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("record")), CacheWrite::STORED);
 }
 
@@ -367,23 +360,15 @@ TEST(TestUnifiedCache, NoL1RootMeansMemoryOnly)
     EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
 }
 
-TEST(TestUnifiedCache, ARootOwnedBySomeoneElseIsNotWritten)
+TEST(TestUnifiedCache, ARootThatCannotBeCreatedIsNotWritten)
 {
     Harness harness;
-    harness.rootTrust = DirectoryTrust::FOREIGN;
+    harness.rootState = DirectoryState::NOT_A_DIRECTORY;
     auto cache = harness.makeCache();
     EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(cache->put(recordSpec(), bytesOf("k2"), bytesOf("v")), CacheWrite::MEMORY_ONLY);
     EXPECT_EQ(harness.lastStore->puts.load(), 0);
-}
-
-TEST(TestUnifiedCache, ARootOthersCanWriteKeepsRecordsButNotCode)
-{
-    Harness harness;
-    harness.rootTrust = DirectoryTrust::LOOSE;
-    auto cache = harness.makeCache();
-    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::MEMORY_ONLY);
-    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("record")), CacheWrite::STORED);
-    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(textOf(cache->get(recordSpec(), KEY)), "v") << "the value stays in process memory";
 }
 
 TEST(TestUnifiedCache, OversizeValuesAreNotStored)
@@ -630,29 +615,6 @@ TEST(TestUnifiedCache, SmallCapsStillKeepPinnedRecords)
         cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
     }
     EXPECT_EQ(textOf(harness.makeCache()->get(recordSpec(), KEY)), "selection record");
-}
-
-TEST(TestUnifiedCache, ASquattedRelocatedRootFallsBackToTheNextCandidate)
-{
-    Harness harness;
-    Placement first;
-    first.l1Root = std::filesystem::path("/tmp/hipdnn-squatted");
-    first.relocated = true;
-    Placement second;
-    second.l1Root = std::filesystem::path("/run/user/1/hipdnn");
-    second.relocated = true;
-    int resolves = 0;
-    harness.placementSequence = [&] { return resolves++ == 0 ? first : second; };
-    harness.trustOf = [](const std::filesystem::path& root) {
-        return root == std::filesystem::path("/tmp/hipdnn-squatted") ? DirectoryTrust::FOREIGN
-                                                                     : DirectoryTrust::PRIVATE;
-    };
-    auto cache = harness.makeCache();
-    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
-    EXPECT_EQ(cache->put(recordSpec(), bytesOf("k2"), bytesOf("v")), CacheWrite::STORED);
-    EXPECT_EQ(resolves, 2) << "placement is retried once, not on every write";
-    EXPECT_EQ(cache->put(recordSpec(), bytesOf("k3"), bytesOf("v")), CacheWrite::STORED);
-    EXPECT_EQ(resolves, 2);
 }
 
 TEST(TestUnifiedCache, AFailedProducerIsNotCached)

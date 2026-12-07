@@ -29,7 +29,7 @@
 ///
 /// Consumers store opaque values under opaque keys in their own namespaces. The core frames and
 /// verifies every entry (§8.2), keeps decoded values in process memory (L0), places and uses the
-/// node-local tier (L1) according to the filesystem and trust rules (§9.2, §9.3), bounds L1
+/// node-local tier (L1) according to the filesystem rules (§9.2), bounds L1
 /// (§8.7), and counts and logs what happens (§12). Every failure is a miss; nothing here throws
 /// to a caller.
 namespace hipdnn_backend::cache
@@ -46,7 +46,7 @@ struct NamespaceSpec
     bool pinned = false;
     /// Replaceable records (true) or write-once values with equivalent bytes per key (false).
     bool replaceable = false;
-    /// Values are code that runs on the GPU; such namespaces follow the trust rules (§9.3).
+    /// Values are code that runs on the GPU; under secure execution they stay in memory (§9.3).
     bool code = false;
     /// A larger value is not stored. 0 picks the default for records or code (§8.7).
     uint64_t maxEntryBytes = 0;
@@ -126,10 +126,10 @@ public:
     using StoreFactory = std::function<std::unique_ptr<ICacheStore>(const Placement&)>;
     using ConfigSource = std::function<CacheConfig()>;
     using PlacementResolver = std::function<Placement(const CacheConfig&)>;
-    /// Creates and secures a store root on first write (§9.3). @p allowSymlink is true only for
-    /// an explicit HIPDNN_CACHE_DIR; a relocated root may never be a symlink.
+    /// Creates a store root on first write (§9.2). @p allowSymlink is true only for an explicit
+    /// HIPDNN_CACHE_DIR; a relocated root may never be a symlink.
     using RootPreparer
-        = std::function<DirectoryTrust(const std::filesystem::path&, bool allowSymlink)>;
+        = std::function<DirectoryState(const std::filesystem::path&, bool allowSymlink)>;
 
     /// The process-wide cache, configured from the environment.
     static UnifiedCache& instance();

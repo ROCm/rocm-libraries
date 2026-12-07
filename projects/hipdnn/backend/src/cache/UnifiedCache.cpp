@@ -40,16 +40,14 @@ struct UnifiedCache::StoreState
     uint64_t maxEntries = 0;
 
     std::mutex mutex;
-    /// The root has been created and secured for writing.
+    /// The root has been created for writing.
     bool prepared = false;
     /// Preparing the root failed; L1 is not used for this root in this process.
     bool unusable = false;
-    /// Code may be read from and written to this root (§9.3).
+    /// Code may be read from and written to this root; false under secure execution (§9.3).
     bool codeAllowed = true;
     /// The root came from HIPDNN_CACHE_DIR and was not relocated, so it may be a symlink.
     bool allowSymlink = false;
-    /// This state replaced one whose relocated root could not be prepared; do not retry again.
-    bool isRetry = false;
     /// Usage estimate: read once from the store, then advanced by each write and reduced by
     /// each prune (§8.7).
     bool usageKnown = false;
@@ -219,9 +217,9 @@ std::unique_ptr<ICacheStore> defaultStore(const Placement& placement)
     return std::make_unique<FileCacheStore>(std::move(options));
 }
 
-DirectoryTrust defaultPrepareRoot(const std::filesystem::path& root, bool allowSymlink)
+DirectoryState defaultPrepareRoot(const std::filesystem::path& root, bool allowSymlink)
 {
-    return ensurePrivateDirectory(root, allowSymlink);
+    return createCacheDirectory(root, allowSymlink);
 }
 
 } // namespace
@@ -359,53 +357,22 @@ bool UnifiedCache::prepareForWrite(const std::shared_ptr<StoreState>& statePtr)
         }
     }
 
-    // The root is created, and its mode and owner checked, on the first write only (§9.3).
-    const auto trust = _rootPreparer(*state.placement.l1Root, state.allowSymlink);
-    const bool usable = trust == DirectoryTrust::PRIVATE || trust == DirectoryTrust::LOOSE;
+    // The root is created on the first write only (C3).
+    const auto directory = _rootPreparer(*state.placement.l1Root, state.allowSymlink);
+    const bool usable = directory == DirectoryState::DIRECTORY;
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
         state.prepared = usable;
         state.unusable = !usable;
-        if(trust == DirectoryTrust::LOOSE)
-        {
-            // Others can write the root, so code from it could be planted; records are checked
-            // on read and stay persisted.
-            state.codeAllowed = false;
-        }
     }
-
-    if(usable)
+    if(!usable)
     {
-        if(trust == DirectoryTrust::LOOSE)
-        {
-            logOnce("prepare-loose|" + state.identity,
-                    "unified cache: " + pathText(*state.placement.l1Root)
-                        + " is writable by other users and could not be made private; code is"
-                          " cached in process memory only",
-                    true);
-        }
-        return true;
+        logOnce("prepare|" + state.identity + "|" + pathText(*state.placement.l1Root),
+                "unified cache: cannot use " + pathText(*state.placement.l1Root) + " ("
+                    + toString(directory) + ")",
+                true);
     }
-
-    logOnce("prepare|" + state.identity + "|" + pathText(*state.placement.l1Root),
-            "unified cache: cannot use " + pathText(*state.placement.l1Root) + " ("
-                + toString(trust) + ")",
-            true);
-
-    // A relocated directory that was free when placement looked can be squatted before the
-    // first write. Resolve placement once more, so the next candidate is used (§9.2).
-    if(state.placement.relocated && !state.isRetry)
-    {
-        auto retry = makeStoreState(state.config, state.identity);
-        retry->isRetry = true;
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto found = _stores.find(state.identity);
-        if(found != _stores.end() && found->second == statePtr)
-        {
-            found->second = std::move(retry);
-        }
-    }
-    return false;
+    return usable;
 }
 
 bool UnifiedCache::writableNow(StoreState& state)
