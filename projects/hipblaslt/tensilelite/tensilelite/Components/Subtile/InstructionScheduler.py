@@ -2156,6 +2156,8 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
     mfmas = [x for x in emittedModules[mfmaIdx].instructions if isMFMA(x)]
     if (halfDisjoint and partitionPrefetch and not multiDU
             and _isMx8Schedule(mfmas)):
+        if followerSlots is None:
+            raise ValueError("a half-disjoint cell needs followerSlots (mxFollowerSlots)")
         return _scheduleHalfDisjointCell(
             emittedModules, pathOrders, preMfmaOrders, mfmas,
             minGapDsReadToWait, mfmaBase, scaleShadows,
