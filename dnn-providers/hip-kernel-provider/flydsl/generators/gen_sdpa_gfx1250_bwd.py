@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 
 from . import _gfx1250_env as env
@@ -26,7 +27,33 @@ from ._codeobject import GeneratorError, arg_records, describe
 from ._extract_hsaco import hsaco_from_dump
 from ._gfx1250_codeobject import verify_launch, verify_target
 from ._gfx1250_parallel import compile_all
-from ._instances import DTYPES, SDPA_BWD_GFX11_TARGET, Instance, instances_for
+from ._instances import (
+    DTYPES,
+    GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+    GFX1250_BWD_BF16_D64_TDM_POLICY,
+    GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+    GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
+    GFX1250_BWD_D128_DQ_TDM_POLICY,
+    GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+    GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+    GFX1250_BWD_D128_NARROW_DKDV_POLICY,
+    GFX1250_BWD_D128_Q64_DKDV_POLICY,
+    GFX1250_BWD_D256_DKDV_Q16_POLICY,
+    GFX1250_BWD_D256_DQ_WIDE_POLICY,
+    GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
+    GFX1250_BWD_D32_PAIRED_TDM_POLICY,
+    GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+    GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
+    GFX1250_BWD_D64_DQ_TDM_POLICY,
+    GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+    GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
+    GFX1250_BWD_FP16_D64_RELAY_POLICY,
+    GFX1250_BWD_FP16_TRANSPOSE_POLICY,
+    GFX1250_BWD_LENGTH_MASK_SCHEDULES,
+    SDPA_BWD_GFX11_TARGET,
+    Instance,
+    instances_for,
+)
 from ._manifest import (
     FLYDSL_DIR,
     MANIFEST_NAME,
@@ -40,9 +67,22 @@ from ._sdpa_bwd_spec import U2_SYMBOLS
 from .gen_sdpa_bwd_tailzero import PARAMS as TAILZERO_PARAMS
 from .gen_sdpa_bwd_tailzero import PARAMS_HV as TAILZERO_HV_PARAMS
 from .gen_sdpa_bwd_tailzero import SYMBOL_HV as TAILZERO_HV_SYMBOLS
+from . import gen_sdpa_bwd_decode
 
 OPS = tuple(f"sdpa_bwd_{kind}" for kind in abi.SPLIT_KERNELS)
 LDS_LIMIT = 320 * 1024
+LENGTH_MASK_POLICIES = frozenset(row[0] for row in GFX1250_BWD_LENGTH_MASK_SCHEDULES)
+DEVICE_CODEGEN_REVISION = "d196b6e0be625ae654e4d7e06bbeba0e380b51f4"
+_DEVICE_LIBS = (
+    "opencl",
+    "ocml",
+    "ockl",
+    "oclc_unsafe_math_off",
+    "oclc_finite_only_off",
+    "oclc_wavefrontsize64_off",
+    "oclc_isa_version_1250",
+    "oclc_abi_version_500",
+)
 _SYMBOLS = {
     "prep": "fmha_bwd_prep_gfx11_kernel_0",
     "dkdv": "fmha_bwd_dkdv_gfx1250_kernel_0",
@@ -92,7 +132,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        fp32_wmma = policy in (1000, 1001, 1002)
+        fp32_wmma = policy in (1000, 1001, 1002, 1010, 1011, 1012)
         guarded = fp32_wmma or policy in (
             1,
             2,
@@ -108,10 +148,30 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
             17,
             18,
             19,
+            GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
+            GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+            GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
+            GFX1250_BWD_FP16_TRANSPOSE_POLICY,
+            GFX1250_BWD_D64_DQ_TDM_POLICY,
+            GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
+            GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+            GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
+            GFX1250_BWD_D128_DQ_TDM_POLICY,
+            GFX1250_BWD_D128_NARROW_DKDV_POLICY,
+            GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+            GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+            GFX1250_BWD_D128_Q64_DKDV_POLICY,
+            GFX1250_BWD_D256_DKDV_Q16_POLICY,
+            GFX1250_BWD_FP16_D64_RELAY_POLICY,
+            GFX1250_BWD_BF16_D64_TDM_POLICY,
+            GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+            GFX1250_BWD_D32_PAIRED_TDM_POLICY,
+            GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+            GFX1250_BWD_D256_DQ_WIDE_POLICY,
         )
         lookup = (
             replace(instance, knobs=instance.knobs | {"padded": 1})
-            if guarded
+            if guarded or policy in LENGTH_MASK_POLICIES
             else instance
         )
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
@@ -130,6 +190,49 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
                     )
                 )
                 spec = replace(spec, **tiling)
+            elif policy in (
+                GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
+                GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+                GFX1250_BWD_BF16_D64_TDM_POLICY,
+                GFX1250_BWD_D32_PAIRED_TDM_POLICY,
+            ):
+                spec = replace(
+                    spec,
+                    block_q=instance.knobs["block_q"],
+                    num_waves=instance.knobs["num_waves"],
+                    transposed_source="derived",
+                    split_head_dim=None,
+                    contraction_shards=None,
+                    rne=1 if instance.dtype == "bf16" else None,
+                )
+            elif policy == GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY:
+                spec = replace(
+                    spec,
+                    block_q=32,
+                    num_waves=4,
+                    split_head_dim=1,
+                    contraction_shards=2,
+                    transposed_source="derived",
+                )
+            elif policy == GFX1250_BWD_FP16_D64_RELAY_POLICY and kind == "dkdv":
+                spec = replace(
+                    spec,
+                    block_q=32,
+                    num_waves=8,
+                    contraction_shards=1,
+                    split_head_dim=1,
+                )
+            elif policy == GFX1250_BWD_D128_NARROW_DKDV_POLICY:
+                spec = replace(spec, block_q=32, num_waves=4)
+            elif policy in (
+                GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+                GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+            ):
+                spec = replace(spec, block_q=32, num_waves=4, transposed_source="derived")
+            elif policy == GFX1250_BWD_D128_Q64_DKDV_POLICY:
+                spec = replace(spec, block_q=64, num_waves=4, transposed_source="derived")
+            elif policy == GFX1250_BWD_D256_DKDV_Q16_POLICY:
+                spec = replace(spec, block_q=16, num_waves=16)
             elif kind == "dkdv":
                 spec = replace(spec, block_q=32)
             elif policy == 16:
@@ -142,16 +245,55 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
                     kt_lds_layout=None,
                     waves_per_eu=2,
                 )
-            else:
+            elif policy == GFX1250_BWD_D256_DQ_WIDE_POLICY:
+                spec = replace(
+                    spec,
+                    block_m=64,
+                    block_n=16,
+                    num_waves=16,
+                    contraction_shards=4,
+                    kt_lds_layout=None,
+                    waves_per_eu=2,
+                )
+            elif policy in (
+                GFX1250_BWD_D64_DQ_TDM_POLICY,
+                GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+                GFX1250_BWD_FP16_D64_RELAY_POLICY,
+            ):
                 spec = replace(
                     spec,
                     block_m=64,
                     block_n=32,
-                    num_waves=4 if policy in (4, 13, 15) else 8,
-                    contraction_shards=1 if policy in (4, 13, 15) else 2,
+                    num_waves=4,
+                    contraction_shards=1,
+                    kt_lds_layout=None,
+                    rne=1 if instance.dtype == "bf16" else None,
+                    waves_per_eu=2,
+                )
+            elif not (
+                policy == GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY and spec.tile == 64
+            ):
+                single_shard = policy in (4, 13, 15, GFX1250_BWD_D128_DQ_TDM_POLICY)
+                spec = replace(
+                    spec,
+                    block_m=64,
+                    block_n=32,
+                    num_waves=4 if single_shard else 8,
+                    contraction_shards=1 if single_shard else 2,
                 )
         elif policy == 5:
             spec = replace(spec, num_waves=4, block_q=32)
+        elif policy in LENGTH_MASK_POLICIES:
+            k = instance.knobs
+            spec = replace(spec, padded=0, floor="tail")
+            if kind == "dkdv":
+                spec = replace(spec, block_q=k["block_q"], num_waves=k["num_waves"])
+            elif k["head_dim"] == 128:
+                spec = replace(
+                    spec, block_m=64, block_n=32, num_waves=8, contraction_shards=2
+                )
+        elif policy == 6005:
+            spec = replace(spec, num_waves=8, block_q=16, transposed_source="derived")
         rows.append((instance, spec))
     return rows
 
@@ -244,7 +386,16 @@ def _threads(kind: str, knobs: dict) -> int:
         threads = knobs.get("block_threads")
         allowed = (
             (64,)
-            if knobs.get("gfx1250_long_causal_bshd") in (1000, 1001, 1002)
+            if knobs.get("gfx1250_long_causal_bshd")
+            in (
+                GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
+                1000,
+                1001,
+                1002,
+                1010,
+                1011,
+                1012,
+            )
             else (128, 256, 512)
         )
         if type(threads) is not int or threads not in allowed:
@@ -325,6 +476,7 @@ def _launcher(
     transpose_load=False,
     split_kv=False,
     policy=0,
+    late_kv_load=False,
 ):
     if kind in ("tailzero", "tailzero_hv"):
         from kernels.attention_bwd_rdna import fmha_bwd_tailzero_gfx11 as mod
@@ -371,10 +523,19 @@ def _launcher(
             knobs = replace(knobs, block_dmodel=tile, block_dmodel_v=tile)
         else:
             knobs = replace(knobs, tile=tile)
-        fp32_wmma = policy in (1000, 1001, 1002)
+        fp32_wmma = policy in (1000, 1001, 1002, 1010, 1011, 1012)
         if fp32_wmma:
             knobs = replace(knobs, num_waves=2)
-        return builder(meta, knobs, fp32_wmma=fp32_wmma), built.hints, knobs
+        return (
+            builder(
+                meta,
+                knobs,
+                fp32_wmma=fp32_wmma,
+                wmma_runtime_seq=policy in (1010, 1011, 1012),
+            ),
+            built.hints,
+            knobs,
+        )
 
     from kernels.attention_bwd_gfx1250 import (
         fmha_bwd_dkdv_gfx11,
@@ -398,10 +559,34 @@ def _launcher(
         mod, resolve = fmha_bwd_dq_gfx11, tuning.bwd_dq_knobs
         builder = mod.build_fmha_bwd_dq_gfx11_module_primary
     overrides = {"split_head_dim": False} if policy == 5 else {}
-    if policy in (8, 19):
+    if policy in (8, 19, GFX1250_BWD_D256_PINNED_PRODUCER_POLICY):
         overrides = {"num_waves": 4, "transposed_source": "derived"}
-    if policy in (13, 15, 17, 18):
+    elif policy == GFX1250_BWD_D256_DKDV_Q16_POLICY:
+        overrides = {"transposed_source": "derived"}
+    if policy == GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY:
+        overrides = {"score_relay": True}
+    if policy in (13, 15, 17, 18, GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY):
         overrides = {"score_relay": True} if kind == "dkdv" else {"single_shard": True}
+    if policy == GFX1250_BWD_FP16_D64_RELAY_POLICY:
+        overrides = {"score_relay": True} if kind == "dkdv" else {"single_shard": True}
+    if policy == GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY:
+        overrides = {"single_shard": True}
+    dq_tdm = policy in (GFX1250_BWD_D64_DQ_TDM_POLICY, GFX1250_BWD_D128_DQ_TDM_POLICY)
+    if dq_tdm:
+        overrides = {"single_shard": True}
+    paired_tdm = policy in (
+        GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
+        GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+        GFX1250_BWD_D32_PAIRED_TDM_POLICY,
+    )
+    if paired_tdm:
+        overrides = {"paired_tdm": True}
+    if policy == GFX1250_BWD_BF16_D64_TDM_POLICY:
+        overrides = {"tdm_transport": True}
+    if policy == GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY:
+        overrides = {"plain_bf16_transpose": True}
+    if policy in LENGTH_MASK_POLICIES:
+        overrides = {"length_mask": True}
     knobs = resolve(
         env.TARGET,
         meta.dtype,
@@ -414,8 +599,13 @@ def _launcher(
         transpose_load=transpose_load,
         **(spec.knobs | overrides),
     )
-    if policy in (8, 19):
-        # Match the measured four-wave Q32/KV16 ownership without changing dQ.
+    if policy in (
+        8,
+        19,
+        GFX1250_BWD_D256_DKDV_Q16_POLICY,
+        GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
+    ):
+        # Keep the donor's wave ownership and stage the exact width with +8 pitch.
         layout = tuning.dkdv_lds_layout(
             knobs.block_q,
             256,
@@ -435,7 +625,7 @@ def _launcher(
             )
         )
         if knobs.lds_bytes > LDS_LIMIT:
-            raise GeneratorError("D256 Q32 dK/dV exceeds the concrete LDS limit")
+            raise GeneratorError("D256 transposed dK/dV exceeds the concrete LDS limit")
     if not knobs.legal or knobs.arch != env.TARGET:
         raise GeneratorError(f"illegal concrete tuning for {spec.key()}: {knobs}")
     if tile != spec.tile:
@@ -476,9 +666,43 @@ def _launcher(
             raise GeneratorError(f"{kind}: widened tile exceeds the concrete LDS limit")
     if policy == 4:
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True, transport="tdm")
-    elif policy in (5, 16):
+    elif dq_tdm:
+        launch = builder(
+            meta,
+            knobs,
+            runtime_axes=(),
+            native_k32=True,
+            transport="tdm",
+            single_shard=True,
+        )
+    elif paired_tdm:
+        launch = builder(meta, knobs, runtime_axes=(), native_k32=True, paired_tdm=True)
+    elif policy in (
+        GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+        GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+    ):
+        heads = 8 if policy == GFX1250_BWD_D128_HEAD_PACKED8_POLICY else 16
+        launch = builder(meta, knobs, runtime_axes=(), query_heads_per_token=heads)
+    elif policy == GFX1250_BWD_BF16_D64_TDM_POLICY:
+        launch = builder(
+            meta, knobs, runtime_axes=(), native_k32=True, tdm_transport=True
+        )
+    elif policy == GFX1250_BWD_FP16_D64_RELAY_POLICY and kind == "dkdv":
+        launch = builder(meta, knobs, runtime_axes=(), score_relay=True)
+    elif policy in (
+        GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+        GFX1250_BWD_FP16_D64_RELAY_POLICY,
+    ):
+        launch = builder(
+            meta, knobs, runtime_axes=(), native_k32=True, single_shard=True
+        )
+    elif policy in (5, 16, GFX1250_BWD_D256_DQ_WIDE_POLICY):
         launch = builder(meta, knobs, runtime_axes=(), native_k32=True)
-    elif policy in (13, 15, 17, 18):
+    elif policy == GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY:
+        launch = builder(
+            meta, knobs, runtime_axes=(), score_relay=True, paired_score_relay=True
+        )
+    elif policy in (13, 15, 17, 18, GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY):
         if kind == "dkdv":
             launch = builder(
                 meta,
@@ -486,6 +710,7 @@ def _launcher(
                 runtime_axes=(),
                 score_relay=True,
                 paired_score_relay=policy in (17, 18),
+                causal_intervals=policy == GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
             )
         else:
             launch = builder(
@@ -497,11 +722,15 @@ def _launcher(
         if policy == 9:
             split_options["prefix_keys"] = 896
         launch = builder(meta, knobs, runtime_axes=(), split_kv=True, **split_options)
+    elif late_kv_load:
+        # This load order preserves the qualified D128 device schedule.
+        launch = builder(meta, knobs, runtime_axes=(), preload_kv=False)
     else:
         launch = builder(meta, knobs, runtime_axes=())
     hints = abi._hints_of(mod, spec)
-    if policy == 5:
-        # The bundled scheduler regresses the mixed-width K32 loop with trackers enabled.
+    if policy in (5, GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY):
+        # The mixed-width K32 loop regresses with trackers enabled. On the
+        # qualified FP16 D128 producer, disabling them also reduces VGPR use.
         hints = hints | {
             "llvm_options": hints["llvm_options"]
             | {"amdgpu-use-amdgpu-trackers": False}
@@ -527,6 +756,8 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
                 "-ffp-contract=off",
                 f"--rocm-path={sdk}",
                 f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}",
+                # HIP's default unit ID hashes the source and temporary output paths.
+                f"-cuid=hipdnn_flydsl_gfx1250_bwd_{kind}",
                 str(src),
                 "-o",
                 str(bundle),
@@ -563,7 +794,90 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
     return blob, record
 
 
-def _compile(task: tuple) -> tuple[bytes, dict]:
+def uses_pinned_codegen(kind: str, knobs: dict) -> bool:
+    if kind not in ("dkdv", "dq"):
+        return False
+    policy = knobs.get("gfx1250_long_causal_bshd")
+    if policy in (
+        GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+        GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
+        GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+        GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+        GFX1250_BWD_D128_Q64_DKDV_POLICY,
+    ):
+        return True
+    return knobs.get("head_dim") == 128 and (
+        policy == GFX1250_BWD_FP16_TRANSPOSE_POLICY
+        or (policy == 1 and knobs.get("causal") == 1)
+    )
+
+
+def _device_codegen_env(sdk: Path) -> dict[str, str]:
+    run_env = dict(os.environ)
+    # Use the device code generator's libraries, not the FlyDSL wheel's SDK.
+    run_env["LD_LIBRARY_PATH"] = os.pathsep.join(
+        filter(None, (str(sdk / "llvm/lib"), run_env.get("LD_LIBRARY_PATH")))
+    )
+    return run_env
+
+
+def _device_codegen_provenance(sdk: Path) -> dict:
+    llvm = sdk / "llvm"
+    clang = llvm / "bin/clang"
+    linker = llvm / "bin/ld.lld"
+    version = subprocess.check_output(
+        [str(clang), "--version"], env=_device_codegen_env(sdk), text=True
+    ).splitlines()[0]
+    if DEVICE_CODEGEN_REVISION not in version:
+        raise GeneratorError(
+            f"gfx1250 SDPA requires AMD clang {DEVICE_CODEGEN_REVISION}; found {version}"
+        )
+    paths = [
+        clang,
+        linker,
+        *(llvm / f"amdgcn/bitcode/{name}.bc" for name in _DEVICE_LIBS),
+    ]
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(path.relative_to(sdk).as_posix().encode() + b"\0")
+        with path.open("rb") as file:
+            digest.update(hashlib.file_digest(file, "sha256").digest())
+    return {"revision": DEVICE_CODEGEN_REVISION, "inputs_sha256": digest.hexdigest()}
+
+
+def _compile_device_ir(dump: Path, sdk: Path, llvm_options: dict) -> bytes:
+    sources = list(dump.glob("*/*_llvm_ir.ll"))
+    if len(sources) != 1:
+        raise GeneratorError("expected one FlyDSL device LLVM IR dump")
+    llvm = sdk / "llvm"
+    dst = dump / "kernel.hsaco"
+    command = [
+        str(llvm / "bin/clang"),
+        "--target=amdgcn-amd-amdhsa",
+        "-mcpu=gfx1250",
+        "-mno-wavefrontsize64",
+        "-mcode-object-version=5",
+        f"--rocm-path={sdk}",
+        f"--rocm-device-lib-path={llvm / 'amdgcn/bitcode'}",
+        "-O3",
+        "-x",
+        "ir",
+        str(sources[0]),
+        "-o",
+        str(dst),
+    ]
+    for name, value in llvm_options.items():
+        # The pinned AMD clang no longer accepts this bundled scheduler flag.
+        if name != "amdgpu-use-amdgpu-trackers":
+            value = str(value).lower() if isinstance(value, bool) else value
+            command.extend(("-mllvm", f"--{name}={value}"))
+    subprocess.run(command, env=_device_codegen_env(sdk), check=True, timeout=120)
+    return dst.read_bytes()
+
+
+def _compile(
+    task: tuple, *, device_codegen_rocm: Path | None = None
+) -> tuple[bytes, dict]:
     import flydsl.compiler as flyc
     from flydsl.compiler.jit_function import JitFunction
     from flydsl.compiler.kernel_function import CompilationContext
@@ -576,14 +890,39 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"
     try:
         tile = instance.knobs["head_dim"] if instance is not None else None
+        external = device_codegen_rocm is not None and uses_pinned_codegen(
+            kind, instance.knobs if instance else {}
+        )
         launch, hints, tuning = _launcher(
             kind,
             dtype,
             spec,
             tile=tile,
-            transpose_load=policy in (1, 2, 3, 4, 6, 7, 9, 13, 15, 17, 18),
+            transpose_load=policy in (1, 2, 3, 4, 6, 7, 9, 13, 15, 17, 18)
+            or policy
+            in (
+                GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
+                GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
+                GFX1250_BWD_D128_DQ_TDM_POLICY,
+                GFX1250_BWD_D128_NARROW_DKDV_POLICY,
+                GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+                GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+                GFX1250_BWD_D128_Q64_DKDV_POLICY,
+                GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+                GFX1250_BWD_FP16_TRANSPOSE_POLICY,
+                GFX1250_BWD_D64_DQ_TDM_POLICY,
+                GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY,
+                GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+                GFX1250_BWD_FP16_D64_RELAY_POLICY,
+                GFX1250_BWD_BF16_D64_TDM_POLICY,
+                GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+                GFX1250_BWD_D32_PAIRED_TDM_POLICY,
+                GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+            )
+            or policy in LENGTH_MASK_POLICIES,
             split_kv=split_kv,
             policy=policy,
+            late_kv_load=external and kind == "dq",
         )
         jit = launch if isinstance(launch, JitFunction) else abi._single_jit(launch)
         if tuning is not None:
@@ -601,7 +940,12 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
             env.set_dump_dir(dump)
             with CompilationContext.compile_hints(hints):
                 flyc.compile(jit, *abi.synth_compile_args(jit))
-            blob, _ = hsaco_from_dump(dump)
+            if external:
+                blob = _compile_device_ir(
+                    dump, device_codegen_rocm, hints["llvm_options"]
+                )
+            else:
+                blob, _ = hsaco_from_dump(dump)
         described = describe(blob, label)
         threads = _threads(kind, instance.knobs if instance is not None else {})
         _, size, args = _expected_arguments(
@@ -614,6 +958,8 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
                 build_status="ok",
                 donor_spec=spec.key(),
             )
+        if external:
+            record["device_codegen"] = DEVICE_CODEGEN_REVISION
         record.update(
             file=f"{instance.name if instance else sha256(label.encode())[:12]}.hsaco",
             symbol=described["symbol"],
@@ -633,7 +979,9 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
         raise GeneratorError(f"{label}: {exc}") from exc
 
 
-def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None:
+def generate(
+    out_root: Path, shared_descriptor_root: Path | None, *, device_codegen_rocm: Path
+) -> None:
     if out_root.exists() or out_root.is_symlink():
         raise GeneratorError(
             f"{out_root} already exists; select a fresh FlyDSL content root"
@@ -643,6 +991,7 @@ def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None
     # These upstream pins identify the forward port, not Brian's backward code.
     provenance.pop("aiter_kernels_commit")
     provenance.pop("rdna_source_commit")
+    device_codegen = _device_codegen_provenance(device_codegen_rocm)
     digests = {op: cohort_digest(op) for op in OPS}
     out_root.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -657,7 +1006,7 @@ def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None
                 role, dtype = spec_key.split(";")[0].split(",")
                 tasks.append((role, dtype, None, None))
             built = compile_all(
-                _compile,
+                partial(_compile, device_codegen_rocm=device_codegen_rocm),
                 tasks,
                 env.TARGET,
                 lambda t: t[2].name if t[2] else f"{t[0]},{t[1]}",
@@ -673,6 +1022,8 @@ def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None
                 "toolchain": {**provenance, "inputs_sha256": digests[op]},
                 "instances": [record for _, record in built[:row_count]],
             }
+            if kind in ("dkdv", "dq"):
+                manifest["toolchain"]["device_codegen"] = device_codegen
             if len(built) > row_count:
                 manifest["companions"] = [record for _, record in built[row_count:]]
             (directory / MANIFEST_NAME).write_text(
@@ -680,6 +1031,7 @@ def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None
             )
         if any(cohort_digest(op) != digests[op] for op in OPS):
             raise GeneratorError("backward sources changed during generation; rerun")
+        gen_sdpa_bwd_decode.generate(stage, provenance)
         command = [
             sys.executable,
             str(FLYDSL_DIR / "gen_descriptors.py"),
@@ -696,6 +1048,8 @@ def generate(out_root: Path, shared_descriptor_root: Path | None = None) -> None
             incumbent = (
                 shared_descriptor_root or env.CONTENT_DIR
             ) / shared.relative_to(stage)
+            if shared.parent.name == gen_sdpa_bwd_decode.OP and not incumbent.exists():
+                continue
             if shared_descriptor_root is not None and not incumbent.is_file():
                 raise GeneratorError(
                     f"missing shared descriptor reference: {incumbent}"
@@ -719,6 +1073,12 @@ def main() -> int:
         type=Path,
         help="reference FlyDSL root with standard regenerated shared schemas",
     )
+    parser.add_argument(
+        "--device-codegen-rocm",
+        required=True,
+        type=Path,
+        help=f"ROCm SDK with AMD clang {DEVICE_CODEGEN_REVISION} for packed transpose schedules",
+    )
     args = parser.parse_args()
     try:
         generate(
@@ -728,6 +1088,7 @@ def main() -> int:
                 if args.shared_descriptor_root
                 else None
             ),
+            device_codegen_rocm=args.device_codegen_rocm.resolve(),
         )
     except (
         GeneratorError,

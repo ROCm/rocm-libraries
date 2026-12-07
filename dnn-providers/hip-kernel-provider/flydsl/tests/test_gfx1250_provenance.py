@@ -89,6 +89,54 @@ def test_partial_or_changed_feature_catalog_cannot_ship(mutation: str) -> None:
         gd.validate_gfx1250_catalog(manifest, "manifest")
 
 
+@pytest.mark.parametrize("policy,width", [(20, 128), (35, 64), (35, 128)])
+def test_packed_dq_cannot_reuse_bundled_codegen(policy: int, width: int) -> None:
+    from generators import gen_sdpa_gfx1250_bwd as bwd
+
+    op = "sdpa_bwd_dq"
+    rows = [row.to_record() | {"donor_spec": spec.key()} for row, spec in bwd._rows(op)]
+    pinned = [
+        row
+        for row in rows
+        if row["knobs"].get("gfx1250_long_causal_bshd") == 35
+        or (
+            row["knobs"]["head_dim"] == 128
+            and (
+                row["knobs"].get("gfx1250_long_causal_bshd") == 20
+                or (
+                    row["knobs"].get("gfx1250_long_causal_bshd") == 1
+                    and row["knobs"]["causal"] == 1
+                )
+            )
+        )
+    ]
+    for row in pinned:
+        row["device_codegen"] = bwd.DEVICE_CODEGEN_REVISION
+    manifest = {
+        "op": op,
+        "arch": "gfx1250",
+        "instances": rows,
+        "companions": [{"spec": spec} for spec in bwd.companion_specs(op)],
+        "toolchain": {
+            "device_codegen": {
+                "revision": bwd.DEVICE_CODEGEN_REVISION,
+                "inputs_sha256": "b" * 64,
+            }
+        },
+    }
+    gd.validate_gfx1250_catalog(manifest, "manifest")
+    (plain,) = [
+        row
+        for row in pinned
+        if row["knobs"].get("gfx1250_long_causal_bshd") == policy
+        and row["knobs"]["head_dim"] == width
+        and not row["knobs"]["causal"]
+    ]
+    del plain["device_codegen"]
+    with pytest.raises(ValueError, match="unexpected device compiler"):
+        gd.validate_gfx1250_catalog(manifest, "manifest")
+
+
 @pytest.mark.parametrize(
     "mutation", ["same-sized-name-swap", "offset", "segment", "grid", "block"]
 )

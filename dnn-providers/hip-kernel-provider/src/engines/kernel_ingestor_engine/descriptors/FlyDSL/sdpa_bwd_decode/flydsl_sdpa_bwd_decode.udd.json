@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "3905e71a-b52d-5980-a07e-a2cee7594393",
+  "name": "flydsl sdpa_bwd_decode dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_bwd_decode.dispatch"
+}

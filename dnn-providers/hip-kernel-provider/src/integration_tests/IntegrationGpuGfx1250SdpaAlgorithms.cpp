@@ -19,8 +19,8 @@
 #include <hip/hip_runtime.h>
 #include <hip_kernel_provider_common/HipDeviceUtils.hpp>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
-#include <hipdnn_data_sdk/utilities/ShallowTensor.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_frontend/knob/KnobSetting.hpp>
@@ -190,6 +190,11 @@ protected:
         Workspace workspace(static_cast<size_t>(bytes)); // nullptr for the zero-cap case
         VerificationRun run;
         ASSERT_NO_FATAL_FAILURE(prepareVerification(context, 17, run));
+        if(bytes != 0)
+        {
+            ASSERT_EQ(hipMemsetAsync(workspace.get(), 0x3c, static_cast<size_t>(bytes), stream()),
+                      hipSuccess);
+        }
         run.gpuBundle.sentinelFillOutputTensors();
         auto pack = run.gpuBundle.toDeviceVariantPack();
         {
@@ -218,11 +223,45 @@ protected:
             initializeBundle(reference, run.gpuBundle, seed);
             run.gpuBundle.sentinelFillOutputTensors();
             ASSERT_TRUE(run.gpuBundle.toDeviceVariantPack() == pack);
+            if(bytes != 0)
+            {
+                ASSERT_EQ(hipMemsetAsync(workspace.get(),
+                                         static_cast<int>(seed),
+                                         static_cast<size_t>(bytes),
+                                         stream()),
+                          hipSuccess);
+            }
             ASSERT_EQ(hipGraphLaunch(capture.executable, stream()), hipSuccess);
             ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
             ASSERT_NO_FATAL_FAILURE(compareWithReference(run, reference));
         }
     }
+
+#ifdef HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION
+    void verifySavedPlan(Graph& source, GraphVerificationContext& context, int64_t workspace)
+    {
+        for(const bool planOnly : {false, true})
+        {
+            SCOPED_TRACE(planOnly ? "plan only" : "graph and plan");
+            auto [bytes, saved] = planOnly ? source.to_compiled_plan_binary() : source.to_binary();
+            ASSERT_TRUE(saved.is_good()) << saved.get_message();
+            hipdnnHandle_t handle = nullptr;
+            ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
+            const std::unique_ptr<std::remove_pointer_t<hipdnnHandle_t>, decltype(&hipdnnDestroy)>
+                fresh(handle, hipdnnDestroy);
+            ASSERT_EQ(hipdnnSetStream(handle, stream()), HIPDNN_STATUS_SUCCESS);
+            Graph restored;
+            auto loaded = planOnly ? restored.from_compiled_plan_binary(handle, bytes)
+                                   : restored.from_binary(handle, bytes);
+            ASSERT_TRUE(loaded.is_good()) << loaded.get_message();
+            int64_t size = 0;
+            const auto sized = restored.get_workspace_size(size);
+            ASSERT_TRUE(sized.is_good()) << sized.get_message();
+            ASSERT_EQ(size, workspace);
+            ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(restored, context, 0, &source, handle));
+        }
+    }
+#endif
 };
 
 using IntegrationGpuGfx1250SdpaSplitKv = NativeSdpaVerification;
@@ -442,24 +481,34 @@ protected:
     void initializeBundle(const Graph& graph, GraphTensorBundle& bundle, unsigned int seed) override
     {
         NativeSdpaVerification::initializeBundle(graph, bundle, seed);
-        const auto view = [&bundle](int64_t uid) {
-            auto& tensor = bundle.getTensor(uid);
-            return ShallowTensor<float>(tensor.rawHostData(), tensor.dims(), tensor.strides());
+        using Bfloat16 = hipdnn_data_sdk::types::bfloat16;
+        auto& stats = dynamic_cast<TensorBase<float>&>(bundle.getTensor(STATS_UID));
+        const auto bias = bundle.tensors.find(BIAS_UID);
+        const auto* mask = bias == bundle.tensors.end()
+                               ? nullptr
+                               : &dynamic_cast<TensorBase<float>&>(*bias->second);
+        // Recompute saved state with the actual input and output types. In particular, a float
+        // view of packed BF16 would read beyond the allocation and skip rounding O to BF16.
+        const auto forward = [&](auto value) {
+            using T = decltype(value);
+            const auto tensor = [&bundle](int64_t uid) -> TensorBase<T>& {
+                return dynamic_cast<TensorBase<T>&>(bundle.getTensor(uid));
+            };
+            CpuFpReferenceSdpa::forward<T, T, T, T, double, float>(
+                tensor(Q_UID),
+                tensor(K_UID),
+                tensor(V_UID),
+                tensor(O_UID),
+                SdpaFwdOptions<float>{}.setScale(SCALE).setLse(&stats).setMask(mask));
         };
-        auto o = view(O_UID);
-        auto stats = view(STATS_UID);
-        const auto bias = bundle.tensors.find(BIAS_UID) != bundle.tensors.end()
-                              ? std::optional{view(BIAS_UID)}
-                              : std::nullopt;
-        // Each backward run receives real saved O and natural-log LSE from an independent
-        // CPU forward, rather than arbitrary saved state or output from another GPU engine.
-        CpuFpReferenceSdpa::forward<float, float, float, float, double, float>(
-            view(Q_UID),
-            view(K_UID),
-            view(V_UID),
-            o,
-            SdpaFwdOptions<float>{}.setScale(SCALE).setLse(&stats).setMask(bias ? &*bias
-                                                                                : nullptr));
+        if(dynamic_cast<TensorBase<Bfloat16>*>(&bundle.getTensor(Q_UID)) != nullptr)
+        {
+            forward(Bfloat16{});
+        }
+        else
+        {
+            forward(0.0F);
+        }
         bundle.getTensor(O_UID).markHostModified();
         bundle.getTensor(STATS_UID).markHostModified();
     }
@@ -749,56 +798,129 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSh
     }
     constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
     constexpr auto TYPE = DataType::FLOAT;
-    const std::vector<int64_t> qDims{1, 4, 17, HEAD_DIM}, kvDims{1, 2, 67, HEAD_DIM};
-    Graph source;
-    source.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(TYPE);
-    auto [dq, dk, dv] = source.sdpa_backward(makeTensor(Q_UID, "Q", TYPE, qDims),
-                                             makeTensor(K_UID, "K", TYPE, kvDims),
-                                             makeTensor(V_UID, "V", TYPE, kvDims),
-                                             makeTensor(O_UID, "O", TYPE, qDims),
-                                             makeTensor(DO_UID, "dO", TYPE, qDims),
-                                             makeTensor(STATS_UID, "Stats", TYPE, {1, 4, 17, 1}),
-                                             SdpaBackwardAttributes().set_attn_scale(SCALE));
-    setOutput(dq, TYPE, qDims);
-    setOutput(dk, TYPE, kvDims);
-    setOutput(dv, TYPE, kvDims);
-    ASSERT_TRUE(source.validate().is_good());
-    ASSERT_TRUE(source.build_operation_graph(_handle).is_good());
-    std::vector<int64_t> ranked;
-    ASSERT_TRUE(source.get_ranked_engine_ids(ranked).is_good());
-    const auto engine = engineNameToId(ENGINE);
-    ASSERT_NE(std::find(ranked.begin(), ranked.end(), engine), ranked.end());
-    ASSERT_TRUE(source.create_execution_plan_ext(engine, {}).is_good());
-    ASSERT_TRUE(source.check_support().is_good());
-    ASSERT_TRUE(source.build_plans().is_good());
-    int64_t workspace = 0;
-    ASSERT_TRUE(source.get_workspace_size(workspace).is_good());
-    ASSERT_GT(workspace, 0);
+    const auto checkRoundTrip = [&](int64_t width) {
+        SCOPED_TRACE(width);
+        const std::vector<int64_t> qDims{2, 4, 17, width}, kvDims{2, 2, 67, width};
+        const auto useBshd = [](const auto& tensor, const auto& dims) {
+            tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
+        };
+        const auto makeGraph = [&](Graph& graph) {
+            graph.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(
+                TYPE);
+            auto k = makeTensor(K_UID, "K", TYPE, kvDims);
+            useBshd(k, kvDims);
+            auto [dq, dk, dv]
+                = graph.sdpa_backward(makeTensor(Q_UID, "Q", TYPE, qDims),
+                                      k,
+                                      makeTensor(V_UID, "V", TYPE, kvDims),
+                                      makeTensor(O_UID, "O", TYPE, qDims),
+                                      makeTensor(DO_UID, "dO", TYPE, qDims),
+                                      makeTensor(STATS_UID, "Stats", TYPE, {2, 4, 17, 1}),
+                                      SdpaBackwardAttributes().set_attn_scale(SCALE));
+            setOutput(dq, TYPE, qDims);
+            setOutput(dk, TYPE, kvDims);
+            setOutput(dv, TYPE, kvDims);
+            useBshd(dq, qDims);
+            useBshd(dv, kvDims);
+            return std::array{dq, dk, dv};
+        };
+        Graph probe;
+        makeGraph(probe);
+        ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(probe, ENGINE));
+        int64_t workspace = 0;
+        ASSERT_TRUE(probe.get_workspace_size(workspace).is_good());
+        ASSERT_GT(workspace, 0);
 
+        if(width != HEAD_DIM)
+        {
+            Graph tooSmall;
+            makeGraph(tooSmall);
+            ASSERT_TRUE(tooSmall.validate().is_good());
+            ASSERT_TRUE(tooSmall.build_operation_graph(_handle).is_good());
+            const auto engine = engineNameToId(ENGINE);
+            const KnobSetting limit(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME,
+                                    workspace - 1);
+            EXPECT_FALSE(tooSmall.create_execution_plan_ext(engine, {limit}).is_good());
+        }
+
+        Graph source;
+        const auto gradients = makeGraph(source);
+        ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, workspace));
+        int64_t exact = 0;
+        ASSERT_TRUE(source.get_workspace_size(exact).is_good());
+        ASSERT_EQ(exact, workspace);
+        GraphVerificationContext context(source);
+        for(const auto& grad : gradients)
+        {
+            ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 2e-4f));
+        }
+        ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, workspace));
+    };
+    ASSERT_NO_FATAL_FAILURE(checkRoundTrip(HEAD_DIM));
+#ifdef HKP_TEST_GFX1250_BWD_PITCH
+    ASSERT_NO_FATAL_FAILURE(checkRoundTrip(203));
+#endif
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithPrivateWorkspace)
+{
+    if(GetParam() == WorkspaceMode::Zero)
+    {
+        GTEST_SKIP() << "FlyDSL backward decode needs partial dQ workspace";
+    }
+    constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_decode";
+    constexpr auto TYPE = DataType::BFLOAT16;
+    constexpr int64_t H = 32, HK = 8, S = 512, D = 128, TILES = 16;
+    constexpr int64_t WORKSPACE = H * TILES * D * sizeof(float);
+    const std::vector<int64_t> qDims{1, H, 1, D}, kvDims{1, HK, S, D};
+    const auto useBshd = [](const auto& tensor, const auto& dims) {
+        tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
+    };
+    const auto makeGraph = [&](Graph& graph) {
+        graph.set_io_data_type(TYPE)
+            .set_intermediate_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT);
+        const auto makePacked = [&](auto uid, auto name, const auto& dims) {
+            auto tensor = makeTensor(uid, name, TYPE, dims);
+            useBshd(tensor, dims);
+            return tensor;
+        };
+        auto [dq, dk, dv] = graph.sdpa_backward(
+            makePacked(Q_UID, "Q", qDims),
+            makePacked(K_UID, "K", kvDims),
+            makePacked(V_UID, "V", kvDims),
+            makePacked(O_UID, "O", qDims),
+            makePacked(DO_UID, "dO", qDims),
+            makeTensor(STATS_UID, "Stats", DataType::FLOAT, {1, H, 1, 1}),
+            SdpaBackwardAttributes().set_attn_scale(SCALE));
+        setOutput(dq, TYPE, qDims);
+        setOutput(dk, TYPE, kvDims);
+        setOutput(dv, TYPE, kvDims);
+        useBshd(dq, qDims);
+        useBshd(dk, kvDims);
+        useBshd(dv, kvDims);
+        return std::array{dq, dk, dv};
+    };
+
+    Graph tooSmall;
+    makeGraph(tooSmall);
+    ASSERT_TRUE(tooSmall.validate().is_good());
+    ASSERT_TRUE(tooSmall.build_operation_graph(_handle).is_good());
+    const KnobSetting limit(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, WORKSPACE - 1);
+    EXPECT_FALSE(tooSmall.create_execution_plan_ext(engineNameToId(ENGINE), {limit}).is_good());
+
+    Graph source;
+    const auto gradients = makeGraph(source);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, WORKSPACE));
+    int64_t size = 0;
+    ASSERT_TRUE(source.get_workspace_size(size).is_good());
+    ASSERT_EQ(size, WORKSPACE);
     GraphVerificationContext context(source);
-    for(const auto& grad : {dq, dk, dv})
+    for(const auto& grad : gradients)
     {
-        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 2e-4f));
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 1e-2f));
     }
-    for(const bool planOnly : {false, true})
-    {
-        SCOPED_TRACE(planOnly ? "plan only" : "graph and plan");
-        auto [bytes, saved] = planOnly ? source.to_compiled_plan_binary() : source.to_binary();
-        ASSERT_TRUE(saved.is_good()) << saved.get_message();
-        hipdnnHandle_t handle = nullptr;
-        ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
-        const std::unique_ptr<std::remove_pointer_t<hipdnnHandle_t>, decltype(&hipdnnDestroy)>
-            fresh(handle, hipdnnDestroy);
-        ASSERT_EQ(hipdnnSetStream(handle, stream()), HIPDNN_STATUS_SUCCESS);
-        Graph restored;
-        auto loaded = planOnly ? restored.from_compiled_plan_binary(handle, bytes)
-                               : restored.from_binary(handle, bytes);
-        ASSERT_TRUE(loaded.is_good()) << loaded.get_message();
-        int64_t size = 0;
-        ASSERT_TRUE(restored.get_workspace_size(size).is_good());
-        ASSERT_EQ(size, workspace);
-        ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(restored, context, 0, &source, handle));
-    }
+    ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, WORKSPACE));
 }
 #endif
 

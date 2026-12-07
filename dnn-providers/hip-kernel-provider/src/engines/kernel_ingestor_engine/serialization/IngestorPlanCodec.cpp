@@ -661,6 +661,8 @@ SlotProgramPayload decodeSlotProgram(const uint8_t* data, size_t size)
     payload.alignedSharedBytes = *shared;
     payload.workspaceBytes = *total;
     payload.graph.assign(plan.graph()->begin(), plan.graph()->end());
+    // Like ExecutionPlan's provider version, this is diagnostic metadata. The
+    // header format and the restored dispatch contract determine compatibility.
     payload.providerVersion = plan.provider_version()->str();
     payload.stages.reserve(plan.stages()->size());
     std::set<std::string> names;

@@ -87,7 +87,9 @@ def test_gfx1250_decode_source_does_not_restamp_generic_decode(tmp_path: Path) -
     op = gen_sdpa_rdna_decode_gfx1250.OP
     generic = _manifest.inputs_digest(op, "gfx12-generic", root)
     concrete = gen_sdpa_rdna_decode_gfx1250.cohort_digest(root)
-    _touch(root / "kernels_src/kernels/attention_gfx1250_decode/flash_attn_decode_rdna.py")
+    _touch(
+        root / "kernels_src/kernels/attention_gfx1250_decode/flash_attn_decode_rdna.py"
+    )
     assert gen_sdpa_rdna_decode_gfx1250.cohort_digest(root) != concrete
     assert _manifest.inputs_digest(op, "gfx12-generic", root) == generic
 
@@ -250,6 +252,10 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_bwd_dbias_reduce",
                 "sdpa_bwd_dsink_reduce",
             },
+        ),
+        (
+            "kernels_src/kernels/attention_gfx1250_prefill/fmha_buffer_managers.py",
+            {"sdpa_gfx1250", "sdpa_gfx1250_prefill"},
         ),
         # The backward kernels import its null-safe u64 loader, so every backward op reads the aiw directory.
         (

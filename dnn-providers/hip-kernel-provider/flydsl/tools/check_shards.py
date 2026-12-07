@@ -31,6 +31,8 @@ it names; a companion kept in another op's folder is resolved relative to the ro
 A dK-only dK/dV row of the value-head split (``u2=dk``) is a multi-launch UKD too: ``dkdv``, then ``dvonly``, the manifest's dV-only row (``u2=dv``)
 whose Spec equals its own apart from ``u2``. A dV-only row is no UKD of its own.
 
+The gfx1250 backward decode UKD ships one producer and its row-specific dQ merge.
+
 So for a generic target, every member's shard is shown to ship the one shared
 object set, byte for byte, and no member is left without it.
 """
@@ -55,6 +57,7 @@ from hkp_pack import provenance_sidecar  # noqa: E402
 from gen_descriptors import (  # noqa: E402
     GFX1250_OPS,
     GFX1250_BWD_OPS,
+    GFX1250_BWD_DECODE,
     is_gfx1250_bwd,
     validate_gfx1250_bwd_slots,
     validate_gfx1250_catalog,
@@ -78,7 +81,7 @@ def _manifests(content_dir: Path) -> list[tuple[str, str, dict]]:
 # object and has none), then the tail-zero companion that every dQ and merged row launches.
 MAIN_LAUNCH = {"sdpa_bwd_dq": "dq", "sdpa_bwd_merged": "merged"}
 # The launch name of the op's own object in a multi-launch row; a dK-only row is the one multi-launch row of dkdv.
-LAUNCH_NAME = {**MAIN_LAUNCH, "sdpa_bwd_dkdv": "dkdv"}
+LAUNCH_NAME = {**MAIN_LAUNCH, "sdpa_bwd_dkdv": "dkdv", GFX1250_BWD_DECODE: "producer"}
 REDUCE_ROLE = "dbias_reduce"
 TAILZERO_ROLE = "tailzero"
 # The V-head tail-zero object, the ``tailzero`` launch of a ``u2=dq`` row; the dV-only object, the second launch of a ``u2=dk`` row.
@@ -159,6 +162,9 @@ def _launch_problems(
         return [f"{where}: {name} was not packed from an hsaco"]
     companions = manifest.get("companions", [])
     wanted = {main_launch: (record["file"], record["sha256"], record["symbol"])}
+    if main_launch == "producer":
+        merge = record["merge"]
+        wanted["merge"] = (merge["file"], merge["sha256"], merge["symbol"])
     split_count = {2: 2, 6: 3, 7: 4, 9: 2}.get(
         record["knobs"].get("gfx1250_long_causal_bshd")
     )
@@ -241,7 +247,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                     f"gfx1250: missing required {op}/gfx1250/{MANIFEST_NAME}"
                 )
     for op, target, manifest in manifests:
-        if op in GFX1250_OPS or is_gfx1250_bwd(op, target):
+        if op in GFX1250_OPS or is_gfx1250_bwd(op, target) or op == GFX1250_BWD_DECODE:
             try:
                 validate_toolchain(
                     op, target, manifest.get("toolchain", {}), f"{op}/{target}"
@@ -324,6 +330,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                         and record["knobs"].get("gfx1250_long_causal_bshd")
                         in (2, 6, 7, 9)
                     )
+                    or op == GFX1250_BWD_DECODE
                     or _launches_companions(manifest.get("companions", []), record)
                     or _dvonly_of(manifest, record, spec_field)
                 ):

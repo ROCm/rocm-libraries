@@ -150,6 +150,27 @@ if(KPACK_NEEDED)
         target_link_libraries(hip_kernel_provider PRIVATE dl)
     endif()
 endif()
+if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND NOT WIN32 AND
+   "gfx1250" IN_LIST HIPKERNELPROVIDER_FLYDSL_CONTENT_ARCHS_sdpa_bwd_prep)
+    find_program(_hkp_pitch_hipcc NAMES hipcc HINTS "${ROCM_PATH}/bin" REQUIRED)
+    set(_hkp_pitch_source "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hip")
+    set(_hkp_pitch_object "${CMAKE_CURRENT_BINARY_DIR}/FlydslSdpaBwdPitchCopy.o")
+    add_custom_command(
+        OUTPUT "${_hkp_pitch_object}"
+        COMMAND "${_hkp_pitch_hipcc}" --offload-arch=gfx1250 -O3 -std=c++17 -fPIC
+                -fno-strict-aliasing -MMD -MF "${_hkp_pitch_object}.d" -MT "${_hkp_pitch_object}"
+                -c "${_hkp_pitch_source}" -o "${_hkp_pitch_object}"
+        DEPENDS "${_hkp_pitch_source}"
+        DEPFILE "${_hkp_pitch_object}.d"
+        VERBATIM)
+    set_source_files_properties("${_hkp_pitch_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+    add_library(hkp_flydsl_bwd_pitch_copy STATIC "${_hkp_pitch_object}")
+    set_target_properties(hkp_flydsl_bwd_pitch_copy PROPERTIES LINKER_LANGUAGE CXX)
+    target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+    target_link_libraries(hip_kernel_provider_private PRIVATE hkp_flydsl_bwd_pitch_copy)
+    target_link_libraries(hip_kernel_provider PRIVATE hkp_flydsl_bwd_pitch_copy)
+endif()
+
 if(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA)
     if(NOT HIPDNN_ENABLE_KERNEL_INGESTOR OR NOT HIPKERNELPROVIDER_ENABLE_FLYDSL)
         message(FATAL_ERROR "Materialized gfx1250 SDPA requires the FlyDSL kernel ingestor")

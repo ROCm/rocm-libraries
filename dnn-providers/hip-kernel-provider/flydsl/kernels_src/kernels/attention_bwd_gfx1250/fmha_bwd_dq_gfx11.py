@@ -181,6 +181,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     native_k32=False,
     transport="sync",
     single_shard=False,
+    preload_kv=True,
 ):
     """Build the concrete gfx1250 dQ kernel from the donor meta and gfx1250 tuning record."""
     if knobs.arch != "gfx1250":
@@ -194,22 +195,22 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         raise ValueError(f"the knob record is not legal: {knobs.why}")
     if single_shard and (
         not native_k32
-        or transport != "sync"
         or (meta.dtype, meta.tile, meta.hdim_qk, meta.hdim_vo)
-        != ("bf16", 128, 128, 128)
+        not in (("bf16", 64, 64, 64), ("bf16", 128, 128, 128), ("f16", 64, 64, 64))
+        or (meta.dtype == "f16" and transport != "sync")
         or meta.cls not in ("plain", "causal")
         or meta.padded
         or meta.dropout
         or knobs.u2
         or knobs.dump
-        or not knobs.rne
+        or (meta.dtype == "bf16" and not knobs.rne)
         or not getattr(knobs, "transpose_load", False)
         or knobs.kt_lds_layout != "scalar"
         or (knobs.BLOCK_M, knobs.block_n, knobs.num_waves, knobs.contraction_shards)
         != (64, 32, 4, 1)
     ):
         raise ValueError(
-            "single-shard dQ requires exact BF16 D128 M64/N32 with native K32"
+            "single-shard dQ requires exact D64/D128 M64/N32 with native K32"
         )
     if (meta.dtype, meta.tile) != (knobs.dtype, knobs.tile):
         raise ValueError(
@@ -278,8 +279,8 @@ def build_fmha_bwd_dq_gfx11_module_primary(
     D_CHUNKS = QK_SLICE // WMMA
     assert BLOCK_M == WMMA * Q_TILES_PER_BLOCK
     if native_k32 and (
-        dtype_str != "bf16"
-        or BLOCK_DMODEL not in (128, 256)
+        (dtype_str, BLOCK_DMODEL)
+        not in (("bf16", 64), ("bf16", 128), ("bf16", 256), ("f16", 64))
         or PADDED_HEAD
         or BIAS
         or DROPOUT
@@ -289,7 +290,7 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         or OW != 8
     ):
         raise ValueError(
-            "native K32 dQ requires exact BF16 D128 or D256 with even K16 steps"
+            "native K32 dQ requires an exact D64/D128/D256 head with even K16 steps"
         )
     if transport not in ("sync", "async", "tdm"):
         raise ValueError(f"unknown dQ transport {transport!r}")
@@ -368,6 +369,8 @@ def build_fmha_bwd_dq_gfx11_module_primary(
         _cache_tag += ("rne",)
     if TRANSPOSE_LOAD:
         _cache_tag += ("transpose",)
+    if not preload_kv:
+        _cache_tag += ("late_kv",)
     if native_k32:
         _cache_tag += ("native_k32",)
     if PIPELINED:
@@ -994,7 +997,8 @@ def build_fmha_bwd_dq_gfx11_module_primary(
                 tile = lds_kv + _slot * fx.Int32(LDS_STAGE_SIZE)
             else:
                 if const_expr(
-                    TRANSPOSE_LOAD
+                    preload_kv
+                    and TRANSPOSE_LOAD
                     and not (_MASK_STEPS or KT_STAGED or K_NEEDS_GUARD or V_NEEDS_GUARD)
                 ):
                     read_k = fetch_k(kv_block_start)

@@ -88,6 +88,10 @@ if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS AND HIPDNN_ENABLE_SDPA)
     if(HIPDNN_ENABLE_KERNEL_INGESTOR AND HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         target_compile_definitions(hip_kernel_provider_integration_tests
             PRIVATE HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION=1)
+        if(TARGET hkp_flydsl_bwd_pitch_copy)
+            target_compile_definitions(hip_kernel_provider_integration_tests
+                PRIVATE HKP_TEST_GFX1250_BWD_PITCH=1)
+        endif()
     endif()
 endif()
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)

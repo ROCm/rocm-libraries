@@ -7,7 +7,6 @@
 
 #include <array>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
@@ -36,48 +35,6 @@ using serialization::IngestorPlanRefusal;
 
 namespace sdk = hipdnn_plugin_sdk::ingestor;
 
-class RestoredSlotProgram final : public hipdnn_plugin_sdk::IPlan<Handle>
-{
-public:
-    struct Stage
-    {
-        const sdk::IKernelDispatchHandler<Handle>* handler = nullptr;
-        std::unique_ptr<sdk::PreparedDispatch> prepared;
-    };
-    static constexpr std::array<std::string_view, 3> SLOT_NAMES{"prep", "dkdv", "dq"};
-
-    RestoredSlotProgram(std::array<Stage, SLOT_NAMES.size()> stages, size_t workspaceBytes)
-        : _stages(std::move(stages))
-        , _workspaceBytes(workspaceBytes)
-    {
-    }
-
-    size_t getWorkspaceSize(const Handle&) const override
-    {
-        return _workspaceBytes;
-    }
-
-    void execute(const Handle& handle,
-                 const hipdnnPluginDeviceBuffer_t* buffers,
-                 uint32_t numBuffers,
-                 void* workspace) const override
-    {
-        if(_workspaceBytes != 0 && workspace == nullptr)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_INVALID_VALUE, "restored split backward requires workspace");
-        }
-        for(const auto& stage : _stages)
-        {
-            stage.handler->launch(handle, *stage.prepared, buffers, numBuffers, workspace);
-        }
-    }
-
-private:
-    std::array<Stage, SLOT_NAMES.size()> _stages;
-    size_t _workspaceBytes;
-};
-
 std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
     restoreSlotProgram(const uint8_t* data,
                        size_t size,
@@ -100,17 +57,19 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
     }
     const auto& props = resolver.deviceProperties(device);
     const sdk::MatchContext context{graph, device, props};
-    constexpr auto& names = RestoredSlotProgram::SLOT_NAMES;
-    if(payload.stages.size() != names.size())
+    constexpr auto& splitNames = RestoredSlotProgram::SLOT_NAMES;
+    const auto count = payload.stages.size();
+    if(count != splitNames.size() && count != 1)
     {
         serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
-                                          "saved split backward requires exactly three slots");
+                                          "unsupported saved slot program length");
     }
+    const auto* names = count == 1 ? &SDPA_BWD_DECODE_SLOT : splitNames.data();
 
     registerNativeIngestorSymbols();
-    std::array<const ISlottedDispatchSerialization*, names.size()> dispatches;
-    std::array<RestoredSlotProgram::Stage, names.size()> stages;
-    for(size_t i = 0; i < names.size(); ++i)
+    std::array<const ISlottedDispatchSerialization*, splitNames.size()> dispatches;
+    std::array<RestoredSlotProgram::Stage, splitNames.size()> stages;
+    for(size_t i = 0; i < count; ++i)
     {
         const auto& stage = payload.stages[i];
         auto& restored = stages[i];
@@ -120,7 +79,7 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
            || dispatches[i]->savedSlotName() != names[i])
         {
             serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
-                                              "saved split backward slot or dispatch out of order");
+                                              "saved slot or dispatch out of order");
         }
         for(const auto& launch : stage.launches)
         {
@@ -132,7 +91,7 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
             }
         }
     }
-    for(size_t i = 0; i < names.size(); ++i)
+    for(size_t i = 0; i < count; ++i)
     {
         if(dispatches[i]->alignedSharedBytes(context) != payload.alignedSharedBytes)
         {
@@ -141,7 +100,7 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
         }
         stages[i].prepared = dispatches[i]->restoreSlot(context, std::move(payload.stages[i]));
     }
-    return std::make_unique<RestoredSlotProgram>(std::move(stages), payload.workspaceBytes);
+    return std::make_unique<RestoredSlotProgram>(std::move(stages), count, payload.workspaceBytes);
 }
 
 } // namespace

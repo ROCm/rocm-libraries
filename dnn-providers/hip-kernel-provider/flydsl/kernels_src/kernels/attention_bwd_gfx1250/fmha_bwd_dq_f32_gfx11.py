@@ -91,7 +91,7 @@ _COMPILE_HINTS = {
 
 
 def build_fmha_bwd_dq_f32_gfx11_module_primary(
-    meta, knobs, runtime_axes=(), *, fp32_wmma=False
+    meta, knobs, runtime_axes=(), *, fp32_wmma=False, wmma_runtime_seq=False
 ):
     """Build the concrete gfx1250 fp32 dQ kernel for `meta` (`variant_gfx11.Meta`) and its resolved knob record (`bwd_dq_knobs`); returns the host launch function
     closing over the one `JitFunction`."""
@@ -218,7 +218,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
 
     @flyc.jit
     def emit_dq_wmma(a):
-        # Exact dense S512 MHA. Keep every operand and accumulator in FP32.
+        # Exact tile-aligned dense MHA. Keep every operand and accumulator in FP32.
         tide = fx.Int32(gpu.thread_idx.x)
         lane = tide % fx.Int32(16)
         half = (tide // fx.Int32(16)) % fx.Int32(2)
@@ -279,7 +279,9 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         stage(q_ptr, base_q, a.stride_q_seq, q0, QL, BM)
         stage(do_ptr, base_do, a.stride_do_seq, q0, DOL, BM)
         gpu.barrier()
-        offset = (b * fx.Int64(a.num_head_q) + h) * fx.Int64(512) + fx.Int64(
+        seq_q = a.max_seqlen_q if const_expr(wmma_runtime_seq) else fx.Int32(512)
+        seq_k = a.max_seqlen_k if const_expr(wmma_runtime_seq) else fx.Int32(512)
+        offset = (b * fx.Int64(a.num_head_q) + h) * fx.Int64(seq_q) + fx.Int64(
             q0 + q_local
         )
         lse = fx.ptr_load(_gptr(a.LSE) + offset, fx.Float32) * fx.Float32(_LOG2E)
@@ -287,7 +289,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         scale_log2 = a.sm_scale * fx.Float32(_LOG2E)
         zero = Vec.filled(8, 0.0, fx.Float32)
         result = [zero.ir_value() for _ in range_constexpr(HD // 16)]
-        for k0, prior in range(fx.Int32(0), fx.Int32(512), BN, init=result):
+        for k0, prior in range(fx.Int32(0), seq_k, BN, init=result):
             stage(k_ptr, base_k, a.stride_k_seq, k0, KL, BN)
             stage(v_ptr, base_v, a.stride_v_seq, k0, VL, BN)
             gpu.barrier()

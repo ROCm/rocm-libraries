@@ -15,6 +15,7 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SlotProgramBenchmark.hpp>
 
+#include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/RestoredIngestorPlan.hpp"
 #include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
@@ -128,6 +129,13 @@ serialization::EncodedIngestorPlan saveIngestorPlan(const hipdnn_plugin_sdk::IPl
                                                     const Handle& handle)
 {
     namespace sdk = hipdnn_plugin_sdk::ingestor;
+    if(dynamic_cast<const RestoredSlotProgram*>(&plan) != nullptr)
+    {
+        serialization::refuseIngestorPlanSave(
+            IngestorPlanRefusal::INCOMPATIBLE,
+            "this plan was loaded from a saved payload; hipDNN saves a loaded plan from its "
+            "original bytes and does not call the provider");
+    }
     auto* program = dynamic_cast<const sdk::SlotProgramPlan<Handle>*>(&plan);
     if(const auto* benchmark = dynamic_cast<const sdk::SlotProgramBenchmark<Handle>*>(&plan))
     {

@@ -265,7 +265,12 @@ bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::Descr
     namespace sdk = hipdnn_plugin_sdk::ingestor;
     if(!set.slots.empty())
     {
-        if(set.engine.name != "hipkernel:flydsl_sdpa_bwd_split" || set.slots.size() != 3)
+        const bool split
+            = set.engine.name == "hipkernel:flydsl_sdpa_bwd_split" && set.slots.size() == 3;
+        const bool decode = set.engine.name == "hipkernel:flydsl_sdpa_bwd_decode"
+                            && set.slots.size() == 1
+                            && set.slots.front().name == SDPA_BWD_DECODE_SLOT;
+        if(!split && !decode)
         {
             return false;
         }
@@ -387,7 +392,8 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
     }
 #endif
     if((engine.name == "hipkernel:flydsl_sdpa_bwd_split"
-        || engine.name == "hipkernel:flydsl_sdpa_bwd_selective")
+        || engine.name == "hipkernel:flydsl_sdpa_bwd_selective"
+        || engine.name == "hipkernel:flydsl_sdpa_bwd_decode")
        && std::any_of(set.slots.begin(), set.slots.end(), [](const auto& slot) {
               return std::any_of(slot.packs.begin(), slot.packs.end(), [](const auto& pack) {
                   return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& k) {

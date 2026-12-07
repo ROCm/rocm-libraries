@@ -267,7 +267,8 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
                                       f11,
                                       f12,
                                       f13,
-                                      f14]
+                                      f14,
+                                      f15]
             = EngineDescriptor{};
     }
     {
@@ -434,6 +435,7 @@ EngineDescriptor populatedEngine()
     engine.revision = POPULATED_VERSION;
     engine.slots = {populatedSlot()};
     engine.sharedWorkspaceToken = "ws.bytes";
+    engine.advertiseWorkspaceLimit = true;
     return engine;
 }
 
@@ -659,6 +661,11 @@ std::vector<EqualityCase> allEqualityCases()
                      true,
                      baseline,
                      [](auto& v) { v.sharedWorkspaceToken += "!"; }),
+            fieldRow(type,
+                     "AdvertiseWorkspaceLimit",
+                     false,
+                     baseline,
+                     [](auto& v) { v.advertiseWorkspaceLimit = false; }),
         });
     }
     {

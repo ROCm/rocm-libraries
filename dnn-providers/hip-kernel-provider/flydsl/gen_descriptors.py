@@ -98,6 +98,7 @@ from generators._codeobject import (  # noqa: E402
 from generators._flydsl_env import CONTENT_DIR  # noqa: E402
 from generators._manifest import inputs_digest  # noqa: E402
 from generators._gfx1250_codeobject import verify_launch, verify_target  # noqa: E402
+from generators._instances import GFX1250_BWD_D128_DQ_TDM_POLICY  # noqa: E402
 from generators._sdpa_bwd_spec import U2_SYMBOLS, Spec, knobs_of  # noqa: E402
 
 # Descriptor schema version, as the loader spells it: UKD_VERSION_MAJOR = 1,
@@ -140,6 +141,7 @@ SDK_VERSION_BY_OP: dict[str, str] = {
     # schema that introduced the last of them.
     "sdpa_bwd_split": SDPA_BWD_SDK_VERSION,
     "sdpa_bwd_merged": SDPA_BWD_SDK_VERSION,
+    "sdpa_bwd_decode": SDPA_BWD_SDK_VERSION,
 }
 # Ops whose engines carry `supports_graph_capture` (capture-safe with default settings,
 # benchmarking off). Capture and graph replay are bit-exact on gfx950 (CDNA ops), on
@@ -176,6 +178,8 @@ SLOTTED_VERSION = "1.1"
 SPLIT_ENGINE = "sdpa_bwd_split"
 SPLIT_SLOT_OPS = ("sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq")
 SPLIT_SHARED_WORKSPACE = "ws.bytes"
+GFX1250_BWD_DECODE = "sdpa_bwd_decode"
+DECODE_SLOT = "decode"
 # The ops whose rows may be multi-launch beyond the usual set: a row whose launches are not its op's usual ones is authored in its own
 # pack, on its own dispatch (RFC 0021: a pack's launch set is uniform). A dQ or merged row that stores dB through the dBias reduce is the
 # ``reduce`` pack of its op, launched as a ``dbias_reduce`` entry of its ``sources`` (a standalone companion object on gfx11, a second
@@ -231,7 +235,9 @@ def companion_identity(companion: dict[str, Any]) -> tuple[str, str]:
 
 
 def slot_of(op: str) -> str | None:
-    """The split engine's slot a content op is, or None for an unslotted op."""
+    """The RFC 0021 slot a content op owns, or None if unslotted."""
+    if op == GFX1250_BWD_DECODE:
+        return DECODE_SLOT
     return op.removeprefix("sdpa_bwd_") if op in SPLIT_SLOT_OPS else None
 
 
@@ -321,6 +327,13 @@ GRAPH_DETERMINED_FIELDS = {
     "head_pad_op",
     "dropout_mask_op",
     "gfx1250_long_causal_bshd",
+    "heads_q",
+    "heads_kv",
+    "keys",
+    "width",
+    "tiles",
+    "producer_threads",
+    "streamed_q",
 }
 
 # Fields that say when an object is preferred rather than how it was built: the
@@ -548,7 +561,10 @@ def validate_toolchain(op: str, arch: str, toolchain: dict, where: str) -> None:
     from generators import _flydsl_env, _gfx1250_env
 
     backward = is_gfx1250_bwd(op, arch)
-    concrete = backward or op in GFX1250_OPS or is_gfx1250_decode(op, arch)
+    backward_decode = arch == "gfx1250" and op == GFX1250_BWD_DECODE
+    concrete = (
+        backward or op in GFX1250_OPS or is_gfx1250_decode(op, arch) or backward_decode
+    )
     expected = _gfx1250_env if concrete else _flydsl_env
     if toolchain.get("flydsl_version") != expected.FLYDSL_VERSION:
         raise ValueError(
@@ -563,7 +579,7 @@ def validate_toolchain(op: str, arch: str, toolchain: dict, where: str) -> None:
         )
     forward_source_pins = (
         ()
-        if backward
+        if backward or backward_decode
         else (
             ("aiter_kernels_commit", _gfx1250_env.AITER_KERNELS_COMMIT),
             ("rdna_source_commit", _gfx1250_env.RDNA_SOURCE_COMMIT),
@@ -610,7 +626,7 @@ def validate_gfx1250_catalog(manifest: dict, where: str) -> None:
         from generators import gen_sdpa_rdna_decode_gfx1250 as decode
 
         rows = decode.instances()
-    elif op in GFX1250_OPS or backward:
+    elif op in GFX1250_OPS or backward or op == GFX1250_BWD_DECODE:
         rows = instances_for(op, arch)
     else:
         return
@@ -628,6 +644,29 @@ def validate_gfx1250_catalog(manifest: dict, where: str) -> None:
         )
     if backward:
         from generators import gen_sdpa_gfx1250_bwd as bwd
+
+        kind = op.removeprefix("sdpa_bwd_")
+        if kind in ("dkdv", "dq"):
+            pins = manifest.get("toolchain", {}).get("device_codegen", {})
+            if (
+                not isinstance(pins, dict)
+                or pins.get("revision") != bwd.DEVICE_CODEGEN_REVISION
+                or not isinstance(pins.get("inputs_sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", pins["inputs_sha256"]) is None
+            ):
+                raise ValueError(
+                    f"{where}: missing pinned backward device compiler inputs"
+                )
+            for record in manifest["instances"]:
+                revision = (
+                    bwd.DEVICE_CODEGEN_REVISION
+                    if bwd.uses_pinned_codegen(kind, record["knobs"])
+                    else None
+                )
+                if record.get("device_codegen") != revision:
+                    raise ValueError(
+                        f"{where}: unexpected device compiler for {record['name']}"
+                    )
 
         specs = [r.get("donor_spec") for r in manifest["instances"]]
         if specs != [spec.key() for _, spec in bwd._rows(op)]:
@@ -750,6 +789,8 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
         # renamed or dropped; the generators write objects but never delete them.
         companions = manifest.get("companions", [])
         named = {record["file"] for record in manifest["instances"]}
+        if op == GFX1250_BWD_DECODE:
+            named |= {record["merge"]["file"] for record in manifest["instances"]}
         named |= {companion["file"] for companion in companions}
         stray = sorted(
             p.name for p in manifest_path.parent.glob("*.hsaco") if p.name not in named
@@ -852,6 +893,23 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 )
                 if (source_role, dtype) in by_key
             }
+            if op == GFX1250_BWD_DECODE:
+                from generators.gen_sdpa_bwd_decode import verify_object
+
+                verify_object(
+                    data, record["symbol"], knobs["producer_threads"], 9, True, where
+                )
+                merge = record["merge"]
+                merge_path = manifest_path.parent / merge["file"]
+                merge_data = merge_path.read_bytes()
+                if hashlib.sha256(merge_data).hexdigest() != merge["sha256"]:
+                    raise ValueError(
+                        f"{merge_path}: decode merge SHA256 disagrees with manifest"
+                    )
+                verify_object(
+                    merge_data, merge["symbol"], 128, 2, False, str(merge_path)
+                )
+                row_companions["merge"] = {**merge, "path": merge_path}
             split_policy = knobs.get("gfx1250_long_causal_bshd")
             if op == "sdpa_bwd_dkdv" and split_policy in (2, 6, 7, 9):
                 count = {2: 2, 6: 3, 7: 4, 9: 2}[split_policy]
@@ -1061,7 +1119,7 @@ class OpDescriptors:
         self.slot = slot_of(op)
         self.stem = f"flydsl_{op}"
         self.fields = fields
-        if self.slot is None:
+        if op not in SPLIT_SLOT_OPS:
             native_op = GFX1250_HELPER_NATIVE_OP.get(op, op)
             self.symbols = f"hipkernel.flydsl_{native_op}"
             engine = op
@@ -1081,7 +1139,7 @@ class OpDescriptors:
 
     def documents(self) -> dict[str, dict[str, Any]]:
         documents = self._documents()
-        if self.slot is None:
+        if self.op not in SPLIT_SLOT_OPS:
             return documents
         # A slot's share: the engine's UED and ranker are the split engine's own.
         return {
@@ -1130,8 +1188,9 @@ class OpDescriptors:
         }
         # These engines bind only implemented roles. Explicit L1 collection and
         # promotion do not need an unregistered native estimate in the shipped UED.
-        has_default_estimate = (
-            self.op not in GFX1250_OPS and self.op != "sdpa_rdna_decode"
+        has_default_estimate = self.op not in GFX1250_OPS and self.op not in (
+            "sdpa_rdna_decode",
+            GFX1250_BWD_DECODE,
         )
         roles: dict[str, dict[str, list[tuple[str | None, str]]]] = {
             "sort_kernel_catalog": {"default": [(None, self.uhd_id)]},
@@ -1200,8 +1259,20 @@ class OpDescriptors:
                 "score": {"metric": ENGINE_ESTIMATE_METRIC},
                 "native": {"symbol": f"{self.symbols}.engine_estimate"},
             }
-        engine["metadata"] = self.kmd_id
-        engine["knobs"] = knob_fields(self.op, self.fields)
+        knobs = knob_fields(self.op, self.fields)
+        if self.op == GFX1250_BWD_DECODE:
+            engine["version"] = SLOTTED_VERSION
+            engine["slots"] = [
+                {
+                    "name": DECODE_SLOT,
+                    "metadata": self.kmd_id,
+                    "sort_kernel_catalog": engine.pop("sort_kernel_catalog"),
+                    "knobs": knobs,
+                }
+            ]
+        else:
+            engine["metadata"] = self.kmd_id
+            engine["knobs"] = knobs
         if self.op in GRAPH_CAPTURE_OPS:
             engine["behavior_notes"] = ["supports_graph_capture"]
 
@@ -1632,7 +1703,13 @@ def _selective_backward_documents(folders, slot_packs, arch):
                 ):
                     selected.append((pack, row, policy))
                 else:
-                    if slot == "dq" and policy == 3:
+                    if slot == "dq" and (
+                        policy == 3
+                        or (
+                            policy == GFX1250_BWD_D128_DQ_TDM_POLICY
+                            and not meta["causal"]
+                        )
+                    ):
                         selected.append((pack, row, policy))
                     elif slot == "prep" and (
                         meta["dtype"],
@@ -1642,7 +1719,7 @@ def _selective_backward_documents(folders, slot_packs, arch):
                         selected.append((pack, row, None))
                 if policy in (9, 13, 17):
                     rows.remove(row)
-        if len(selected) != {"dkdv": 6, "dq": 2, "prep": 1}[slot]:
+        if len(selected) != {"dkdv": 6, "dq": 3, "prep": 1}[slot]:
             raise HkpPackError(
                 f"{arch}: missing or ambiguous selective backward {slot} rows"
             )
@@ -1702,7 +1779,8 @@ def build_documents(
         op = OpDescriptors(op_name, _fields_for_op(op_entries), installed)
         folders[Path(op_name)] = op.documents()
         folders[Path(op_name) / arch] = pack = _arch_documents(op_entries, op, arch)
-        if op.slot is not None:
+        if op_name in SPLIT_SLOT_OPS:
+            assert op.slot is not None
             slot_ops[op_name] = op
             slot_packs[op.slot] = [
                 document

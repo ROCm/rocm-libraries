@@ -310,6 +310,7 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     const auto aotBwdDecode = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250_decode");
     const auto aotBwdD59 = engineNameToId("hipkernel:aotriton_sdpa_bwd_gfx1250_d59");
     const auto flyBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
+    const auto flyBwdDecode = engineNameToId("hipkernel:flydsl_sdpa_bwd_decode");
     const auto selectiveBwd = engineNameToId("hipkernel:flydsl_sdpa_bwd_selective");
     const auto available = [&](int64_t id) { return std::find(ids.begin(), ids.end(), id); };
     const auto prefer = [&](int64_t first, int64_t second) {
@@ -326,6 +327,7 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
            && (available(fwd) == ids.end() || available(aot) == ids.end())
            && available(grouped) == ids.end() && available(aotBwdDecode) == ids.end()
            && available(aotBwdD59) == ids.end() && available(selectiveBwd) == ids.end()
+           && available(flyBwdDecode) == ids.end()
            && (available(aotBwd) == ids.end() || available(flyBwd) == ids.end())))
     {
         return;
@@ -339,6 +341,15 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
     }
     const sdk::MatchContext context{graph, device, properties};
     const auto& node = graph.getNodeWrapper(0);
+    if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
+       && available(flyBwdDecode) != ids.end())
+    {
+        for(const auto other : {flyBwd, selectiveBwd, grouped, aotBwdDecode, aotBwd, aotBwdD59})
+        {
+            prefer(flyBwdDecode, other);
+        }
+        return;
+    }
     if(node.attributesType() == fb::NodeAttributes::SdpaBackwardAttributes
        && available(grouped) != ids.end() && shortMhaBackwardWorkspace(context))
     {
@@ -358,10 +369,16 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
         const auto preview = previewBackward(context, 0);
         if(preview && preview->preferredTier == BackwardTier::PaddedSingleVisibleKey)
         {
+#if !defined(HIPDNN_ENGINE_AOTRITON_BWD)
+            // In the standalone FlyDSL build, keep this zero-workspace native
+            // route as a fallback when the split pack is missing or cannot fit.
+            prefer(flyBwd, grouped);
+#else
             for(const auto other : {aotBwdDecode, aotBwd, flyBwd})
             {
                 prefer(grouped, other);
             }
+#endif
             return;
         }
     }

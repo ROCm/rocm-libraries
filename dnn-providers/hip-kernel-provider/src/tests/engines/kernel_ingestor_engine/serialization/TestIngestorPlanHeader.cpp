@@ -8,16 +8,21 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
+#include "engines/kernel_ingestor_engine/IngestorPlanCapture.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
+#include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanHeader.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanPayload.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanTestUtilities.hpp"
+#include "utilities/Digest.hpp"
 
 // The header in front of a saved ingestor plan: its exact bytes, and the order of the
 // reader's checks. No GPU is used.
@@ -162,6 +167,36 @@ TEST(TestIngestorPlanHeader, SlotProgramUsesTheNewMinorVersion)
     EXPECT_EQ(header.formatMinor, 1);
     setU16(bytes, MINOR_OFFSET, 0);
     expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "kind");
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramProviderVersionIsDiagnostic)
+{
+    SlotProgramPayload payload;
+    payload.graph = {1};
+    payload.providerVersion = "999.0.0";
+    SlotStagePayload stage;
+    stage.name = "prep";
+    stage.dispatch.dispatchSymbol = "hipkernel.test.dispatch.v1";
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode image;
+    image.sourceKind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+    image.symbol = "test_kernel";
+    image.target = "gfx1250";
+    image.codeObject = {42};
+    image.sha256 = utilities::sha256Hex(image.codeObject.data(), image.codeObject.size());
+    stage.launches.emplace_back("", std::move(image));
+    payload.stages.push_back(std::move(stage));
+
+    const auto encoded = encodeSlotProgram(std::move(payload));
+    EXPECT_EQ(decodeSlotProgram(encoded.bytes.get(), encoded.size).providerVersion, "999.0.0");
+}
+
+TEST(TestIngestorPlanHeader, RefusesToResaveARestoredSlotProgram)
+{
+    const RestoredSlotProgram plan({}, 0, 0);
+    const Handle handle;
+    expectIngestorPlanSaveRefusal([&] { static_cast<void>(saveIngestorPlan(plan, handle)); },
+                                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                                  "loaded from a saved payload");
 }
 
 TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)

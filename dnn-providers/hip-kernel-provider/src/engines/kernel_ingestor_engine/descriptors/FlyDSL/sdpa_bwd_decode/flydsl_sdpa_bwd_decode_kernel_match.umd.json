@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "473f5af5-577f-57bd-9849-0c0a6ebaf3b1",
+  "name": "flydsl sdpa_bwd_decode: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_sdpa_bwd_decode.kernel_match"
+}

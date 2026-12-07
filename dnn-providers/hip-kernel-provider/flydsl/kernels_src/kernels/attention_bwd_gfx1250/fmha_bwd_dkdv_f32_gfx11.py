@@ -66,7 +66,7 @@ _COMPILE_HINTS = {
 
 
 def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
-    meta, knobs, runtime_axes=(), *, fp32_wmma=False
+    meta, knobs, runtime_axes=(), *, fp32_wmma=False, wmma_runtime_seq=False
 ):
     """Build the concrete gfx1250 fp32 dK/dV kernel for a resolved (meta, knobs) pair; `meta` is `variant_gfx11.Meta`, `knobs` the record of
     `fmha_tuning_bwd_dkdv_f32_gfx11.bwd_dkdv_knobs`."""
@@ -221,7 +221,7 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
         rt_flags: fx.Int32,
     ):
         if const_expr(fp32_wmma):
-            # Exact dense S512 MHA. Each wave owns 16 keys for both gradients.
+            # Exact tile-aligned dense MHA. Each wave owns 16 keys.
             tid = fx.Int32(gpu.thread_idx.x)
             lane = tid % fx.Int32(16)
             half = (tid // fx.Int32(16)) % fx.Int32(2)
@@ -239,7 +239,8 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
             k_ptr, v_ptr = _gptr(K), _gptr(V)
             dk_ptr, dv_ptr = _gptr(DK), _gptr(DV)
             l_ptr, delta_ptr = _gptr(LSE), _gptr(Delta)
-            stats = (b * fx.Int64(num_head_q) + h) * fx.Int64(512)
+            seq_q = max_seqlen_q if const_expr(wmma_runtime_seq) else fx.Int32(512)
+            stats = (b * fx.Int64(num_head_q) + h) * fx.Int64(seq_q)
             lds = fx.SharedAllocator().allocate(WmmaStorage).peek().buf.ptr
             KL, VL, QL, OL = 0, BN * HD, 2 * BN * HD, (2 * BN + WMMA_BM) * HD
 
@@ -287,7 +288,7 @@ def build_fmha_bwd_dkdv_f32_gfx11_module_primary(
             zero = Vec.filled(8, 0.0, fx.Float32)
             chunks = HD // 16
             result = [zero.ir_value() for _ in range_constexpr(2 * chunks)]
-            for q0, prior in range(fx.Int32(0), fx.Int32(512), WMMA_BM, init=result):
+            for q0, prior in range(fx.Int32(0), seq_q, WMMA_BM, init=result):
                 stage(q_ptr, qb, stride_q_seq, q0, QL, WMMA_BM)
                 stage(do_ptr, ob, stride_do_seq, q0, OL, WMMA_BM)
                 gpu.barrier()
