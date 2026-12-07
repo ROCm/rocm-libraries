@@ -73,14 +73,6 @@ if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
     message(FATAL_ERROR "HIPBLASLT_ENABLE_JIT requires the host library")
 endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
-option(HIPBLASLT_ENABLE_GEMM_A2A_FUSION "Build experimental fused GEMM + all-to-all support." OFF)
-
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT HIPBLASLT_ENABLE_HOST)
-    message(FATAL_ERROR "HIPBLASLT_ENABLE_GEMM_A2A_FUSION requires HIPBLASLT_ENABLE_HOST=ON")
-endif()
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT HIPBLASLT_ENABLE_DEVICE)
-    message(FATAL_ERROR "HIPBLASLT_ENABLE_GEMM_A2A_FUSION requires HIPBLASLT_ENABLE_DEVICE=ON")
-endif()
 
 option(HIPBLASLT_ENABLE_LOCAL_KERNELS "Build experimental runtime local kernel registration." OFF)
 if(HIPBLASLT_ENABLE_LOCAL_KERNELS AND NOT HIPBLASLT_ENABLE_HOST)
@@ -108,6 +100,9 @@ if(HIPBLASLT_ENABLE_CLIENT)
     # amd-smi is not presently available on Windows so we do not require it.
     cmake_dependent_option(HIPBLASLT_ENABLE_AMD_SMI "Require amd_smi." ON "NOT WIN32" OFF)
     option(HIPBLASLT_ENABLE_BLIS "Enable BLIS support." ON)
+    # Off by default, so an ordinary client build needs neither hsakmt nor libnuma.
+    cmake_dependent_option(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
+        "Build the GEMM+A2A clients that create SDMA queues (needs hsakmt)." OFF "NOT WIN32" OFF)
 endif()
 
 if(HIPBLASLT_ENABLE_HOST OR TENSILELITE_ENABLE_HOST)
@@ -135,7 +130,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE CACHE BOOL "Use link path for RPATH"
 
 # Holds the vendored libnuma/libdrm pulled in as direct DT_NEEDED entries by
 # the static libhsakmt that SDMA links.
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     list(APPEND CMAKE_INSTALL_RPATH "$ORIGIN/../lib/rocm_sysdeps/lib")
 endif()
 
@@ -411,7 +406,6 @@ else()
         set(ORIGAMI_BUILD_SHARED_LIBS OFF)
         set(ORIGAMI_ENABLE_FETCH ON)
         set(ORIGAMI_BUILD_TESTING OFF)
-        set(ORIGAMI_ENABLE_PYTHON OFF)
         set(BUILD_TESTING OFF)
         set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
         add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/origami" "${TENSILELITE_BUNDLED_ORIGAMI_BINARY_DIR}")
@@ -464,12 +458,6 @@ target_link_libraries(hipblaslt-benchmark INTERFACE hip::host)
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/library/include/hipblaslt-version.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/library/include/hipblaslt/hipblaslt-version.h"
-)
-
-set(HIPBLASLT_HAS_GEMM_A2A_FUSION ${HIPBLASLT_ENABLE_GEMM_A2A_FUSION})
-configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/library/include/hipblaslt-opt-in-features.h.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/library/include/hipblaslt/hipblaslt-opt-in-features.h"
 )
 
 # Experimental API registry: fails configure once a feature is past its deadline, and
@@ -833,7 +821,7 @@ if(HIPBLASLT_ENABLE_CLIENT)
         )
     endif()
 
-    if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+    if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
         rocm_install(
             TARGETS hipblaslt-bench-a2a
             COMPONENT benchmarks

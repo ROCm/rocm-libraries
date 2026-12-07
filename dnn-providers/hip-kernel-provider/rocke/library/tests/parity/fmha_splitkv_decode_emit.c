@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.instances.common._fmha_common.h"
 #include "rocke/instance_fmha_splitkv_decode.h"
 #include "rocke/ir.h"
@@ -87,6 +88,7 @@ static int make_spec(int idx, rocke_fmha_splitkv_decode_spec_t* spec)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..6> [<seg|reduce>|<ll|ir|verify>]\n", argv[0]);

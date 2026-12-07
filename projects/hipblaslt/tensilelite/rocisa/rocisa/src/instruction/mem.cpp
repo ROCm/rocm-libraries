@@ -1741,6 +1741,20 @@ void mem_inst(nb::module_ m_mem)
             return new rocisa::DSStoreB32(self);
         });
 
+    nb::class_<rocisa::DSOrB32, rocisa::DSStoreInstruction>(m_mem, "DSOrB32")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::DSModifiers>,
+                      const std::string&>(),
+             nb::arg("dstAddr"),
+             nb::arg("src"),
+             nb::arg("ds")      = std::nullopt,
+             nb::arg("comment") = "")
+        .def_static("issueLatency", &rocisa::DSOrB32::issueLatency)
+        .def("__deepcopy__", [](const rocisa::DSOrB32& self, const nb::dict&) {
+            return new rocisa::DSOrB32(self);
+        });
+
     nb::class_<rocisa::DSStoreB64, rocisa::DSStoreInstruction>(m_mem, "DSStoreB64")
         .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
                       const std::shared_ptr<rocisa::RegisterContainer>&,
