@@ -352,12 +352,22 @@ jobs:
         run: |
           set -euo pipefail
           suites=()
+          skipped=()
           if [ "$RUN_HIPBLASLT" = "true" ]; then
             suites+=(--suite "hipBLASLt=gtest:test_results/hipblaslt_test_shard*.log")
+          else
+            skipped+=("hipBLASLt")
           fi
           if [ "$RUN_TENSILELITE" = "true" ]; then
             suites+=(--suite "TensileLite Common=pytest:tensilelite_test_results/common_test.log#2")
             suites+=(--suite "Rocisa=pytest:tensilelite_test_results/common_test.log#1")
+          else
+            skipped+=("TensileLite Common" "Rocisa")
+          fi
+          # Name the suites this run left out, so a report without them isn't read as a full run.
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            not_selected=$(printf '%s, ' "${skipped[@]}")
+            suites+=(--meta "Not selected=${not_selected%, }")
           fi
           python3 .github/scripts/blas_nightly_report.py --results . --title gfx1250-strict \
             --artifact gfx1250-strict-test-results --steps "$STEPS" \
