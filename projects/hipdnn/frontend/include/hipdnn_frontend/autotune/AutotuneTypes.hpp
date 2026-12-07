@@ -21,7 +21,6 @@
 #include <filesystem>
 #include <functional>
 #include <map>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -228,11 +227,6 @@ struct AutotuneResult
     /// @c stddevMs to see how much an engine's timings actually varied.
     float robustTimeMs = 0.0f;
 
-    /// Median cold time of the cold confirmation (config.coldConfirmTopK > 0), in ms; 0 when
-    /// this candidate was not confirmed. A confirmed candidate ranks ahead of every
-    /// unconfirmed one, ordered by this value.
-    float coldTimeMs = 0.0f;
-
     int iterationsRun = 0; ///< Actual number of timed iterations executed
 
     /// How the times above were measured. DEVICE_ONLY excludes host submission overhead;
@@ -354,32 +348,6 @@ struct AutotuneConfig
     /// benchmarked unprimed (AutotuneResult::ranExhaustive set to false) and
     /// tuning continues. Has no effect in STANDARD mode.
     PrimingFailurePolicy primingFailurePolicy = PrimingFailurePolicy::ABORT_ON_PRIMING_FAILURE;
-
-    /// Cold confirmation (0 = off, the default: ranking is unchanged). When > 0, after the
-    /// sweep the leading coldConfirmTopK candidates (lowest robustTimeMs) and, if
-    /// coldConfirmIncludeHeuristic, the heuristic's first choice are re-timed
-    /// coldConfirmReps times each behind a coldConfirmScrubBytes write queued on the plan's
-    /// stream. They then rank ahead of the rest, by median cold time. Warm timings stay in
-    /// the results.
-    int coldConfirmTopK = 0;
-    int coldConfirmReps = 3; ///< Cold repetitions per confirmed candidate (median ranks)
-    bool coldConfirmIncludeHeuristic = true; ///< Also confirm the heuristic's first choice
-    size_t coldConfirmScrubBytes = size_t{512} * 1024 * 1024; ///< Cache-scrub write size per rep
-
-    /// Only confirm when needed: when the heuristic's choice is within this many percent of the
-    /// fastest warm candidate (robustTimeMs), skip the cold timings and keep it first. 0 (the
-    /// default) confirms every sweep.
-    double coldConfirmCapPercent = 0.0;
-
-    /// true: cold repetitions are timed behind the stall gate, so the span holds device time and
-    /// no host submission; if the gate cannot hold they are re-measured without it. false
-    /// (default): plain events around the launch, queued behind the scrub write.
-    bool coldConfirmDeviceOnly = false;
-
-    /// The knob settings of the heuristic's first choice, for a sweep whose plans were not
-    /// compiled in heuristic order (an explicit engine-variant list). Unset (default): the
-    /// heuristic's choice is the plan active when ranking starts.
-    std::optional<std::vector<KnobSetting>> coldConfirmHeuristicKnobs;
 };
 
 /**

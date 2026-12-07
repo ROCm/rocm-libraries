@@ -400,10 +400,6 @@ inline nlohmann::json sweepResultJson(const std::string& candidateId,
                             {"iterations", outcome.iterationsRun},
                             {"converged", outcome.converged},
                             {"workspace_bytes", outcome.workspaceBytes}};
-    if(outcome.coldTimeMs > 0.0F)
-    {
-        entry["cold_time_ms"] = outcome.coldTimeMs;
-    }
     if(slotReference)
     {
         entry["slot_reference"] = *slotReference;

@@ -100,7 +100,6 @@
 #include <hipdnn_frontend/attributes/RMSNormAttributes.hpp>
 #include <hipdnn_frontend/attributes/RMSNormBackwardAttributes.hpp>
 #include <hipdnn_frontend/attributes/ReductionAttributes.hpp>
-#include <hipdnn_frontend/autotune/ColdConfirm.hpp>
 #ifdef HIPDNN_ENABLE_SDPA
 #include <hipdnn_frontend/attributes/SdpaAttributes.hpp>
 #include <hipdnn_frontend/attributes/SdpaBackwardAttributes.hpp>
@@ -2501,99 +2500,9 @@ private:
             allResults.push_back(std::move(r));
         }
 
-        // --- Optional cold confirmation ---
-        // The plan active before ranking is the heuristic's first choice.
-        size_t winnerPlanIndex = _activePlanIndex;
-        AutotuneConfig rankConfig = config;
-        if(config.coldConfirmTopK > 0)
-        {
-            const detail::ScopedHipdnnBackendDescriptor coldProfilingDesc(
-                HIPDNN_BACKEND_PROFILING_CONTROL_EXT);
-            const auto scrubBytes = static_cast<int64_t>(config.coldConfirmScrubBytes);
-            const bool scrubOk = coldProfilingDesc.valid()
-                                 && detail::hipdnnBackend()->backendSetAttribute(
-                                        coldProfilingDesc.get(),
-                                        HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT,
-                                        HIPDNN_TYPE_INT64,
-                                        1,
-                                        &scrubBytes)
-                                        == HIPDNN_STATUS_SUCCESS;
-            if(!scrubOk)
-            {
-                HIPDNN_FE_LOG_WARN("autotune: cold confirmation unavailable (could not set up "
-                                   "the scrub profiling context); ranking on warm timings");
-            }
-            else
-            {
-                const auto coldTime = [&](const AutotuneResult& r) -> std::optional<float> {
-                    auto& plan = _compiledPlans[static_cast<size_t>(r.compiledPlanIndex)];
-                    // Queued behind the stall gate, the scrub write and the plan run back to
-                    // back once released, so the span holds device time only; if the gate
-                    // cannot hold, the repetitions are re-measured without it.
-                    const auto measure = [&](bool stalled) {
-                        const auto timeOnce
-                            = [&](::hipdnn_frontend::ExecutionTiming& timing) -> Error {
-                            return ::hipdnn_frontend::detail::executeWithPlanTimed(
-                                handle,
-                                *plan.executionPlanDesc,
-                                variantPackDesc,
-                                coldProfilingDesc,
-                                timing,
-                                stalled);
-                        };
-                        return autotune::detail::runFixedAverage(
-                            std::max(1, config.coldConfirmReps), stalled, timeOnce, [](int, float) {
-                            });
-                    };
-                    auto outcome = measure(config.coldConfirmDeviceOnly);
-                    if(outcome.restartUnstalled)
-                    {
-                        outcome = measure(false);
-                    }
-                    if(outcome.benchmarkFailed || outcome.timings.empty())
-                    {
-                        return std::nullopt;
-                    }
-                    return autotune::detail::medianOf(outcome.timings);
-                };
-                const size_t heuristicPlan = _activePlanIndex;
-                const auto isHeuristic = [&](const AutotuneResult& r) {
-                    if(config.coldConfirmHeuristicKnobs)
-                    {
-                        autotune::detail::PlanSpec a;
-                        a.engineId = r.engineId;
-                        a.knobSettings = r.knobSettings;
-                        autotune::detail::PlanSpec b;
-                        b.engineId = r.engineId;
-                        b.knobSettings = *config.coldConfirmHeuristicKnobs;
-                        return a == b;
-                    }
-                    return r.compiledPlanIndex >= 0
-                           && static_cast<size_t>(r.compiledPlanIndex) == heuristicPlan;
-                };
-                if(autotune::detail::heuristicWithinCap(
-                       allResults, config.coldConfirmCapPercent, isHeuristic))
-                {
-                    HIPDNN_FE_LOG_INFO("autotune: heuristic choice within "
-                                       << config.coldConfirmCapPercent
-                                       << "% of the fastest warm candidate; keeping it");
-                    rankConfig = autotune::detail::coldConfirmedRankingConfig(
-                        config, /*confirmedCount=*/0, isHeuristic);
-                }
-                else
-                {
-                    const size_t confirmed = autotune::detail::applyColdConfirm(
-                        allResults, config, isHeuristic, coldTime);
-                    HIPDNN_FE_LOG_INFO("autotune: cold confirmation timed " << confirmed
-                                                                            << " candidate(s)");
-                    rankConfig = autotune::detail::coldConfirmedRankingConfig(config, confirmed);
-                }
-            }
-        }
-
         // --- Ranking and winner selection ---
-        auto rankErr
-            = autotune::detail::rankAndSelectWinner(allResults, rankConfig, winnerPlanIndex);
+        size_t winnerPlanIndex = _activePlanIndex;
+        auto rankErr = autotune::detail::rankAndSelectWinner(allResults, config, winnerPlanIndex);
         if(rankErr.is_bad())
         {
             return rankErr;

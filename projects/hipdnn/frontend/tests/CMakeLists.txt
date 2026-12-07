@@ -143,7 +143,6 @@ add_executable(
     TestSdkLogging.cpp
     TestVersion.cpp
     TestAutotune.cpp
-    TestAutotuneColdConfirm.cpp
     TestAutotuneFileWriter.cpp
     TestAutotuneTypes.cpp
 )

@@ -33,22 +33,6 @@ struct HipEventDeleter
 using HipEventGuard = std::unique_ptr<std::remove_pointer_t<hipEvent_t>, HipEventDeleter>;
 
 /**
- * @brief Deleter that frees a device buffer, enabling RAII ownership via unique_ptr.
- */
-struct HipBufferDeleter
-{
-    void operator()(void* buffer) const
-    {
-        if(buffer != nullptr)
-        {
-            static_cast<void>(hipFree(buffer));
-        }
-    }
-};
-
-using HipBufferGuard = std::unique_ptr<void, HipBufferDeleter>;
-
-/**
  * @brief Backend descriptor for GPU timing via HIP events
  *
  * Provides event-based GPU profiling for autotuning workloads.
@@ -107,11 +91,6 @@ private:
     HipEventGuard _startEvent;
     HipEventGuard _stopEvent;
     float _elapsedMs = 0.0F;
-    // Cache-scrub write queued before the start event (SCRUB_BYTES_EXT); the buffer is
-    // allocated on the first START that needs it and lives as long as the descriptor.
-    int64_t _scrubBytes = 0;
-    int64_t _scrubCapacity = 0;
-    HipBufferGuard _scrubBuffer;
     bool _startRecorded = false;
     bool _stopRecorded = false;
     // Latched result of the most recent STALL_ARM_EXT attempt: true only when arm()

@@ -257,29 +257,6 @@ void ProfilingControlDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                       "ProfilingControlDescriptor::setAttribute(START): "
                       "Start has already been recorded.");
 
-        if(_scrubBytes > 0)
-        {
-            if(_scrubBuffer == nullptr || _scrubCapacity < _scrubBytes)
-            {
-                void* buffer = nullptr;
-                const auto allocStatus = hipMalloc(&buffer, static_cast<size_t>(_scrubBytes));
-                THROW_IF_NE(allocStatus,
-                            hipSuccess,
-                            HIPDNN_STATUS_ALLOC_FAILED,
-                            "ProfilingControlDescriptor::setAttribute(START): "
-                            "hipMalloc(scrub buffer) failed.");
-                _scrubBuffer = HipBufferGuard(buffer);
-                _scrubCapacity = _scrubBytes;
-            }
-            const auto scrubStatus
-                = hipMemsetAsync(_scrubBuffer.get(), 0, static_cast<size_t>(_scrubBytes), _stream);
-            THROW_IF_NE(scrubStatus,
-                        hipSuccess,
-                        HIPDNN_STATUS_INTERNAL_ERROR,
-                        "ProfilingControlDescriptor::setAttribute(START): "
-                        "hipMemsetAsync(scrub) failed.");
-        }
-
         const auto status = hipEventRecord(_startEvent.get(), _stream);
         THROW_IF_NE(status,
                     hipSuccess,
@@ -287,29 +264,6 @@ void ProfilingControlDescriptor::setAttribute(hipdnnBackendAttributeName_t attri
                     "ProfilingControlDescriptor::setAttribute(START): "
                     "hipEventRecord(start) failed.");
         _startRecorded = true;
-        break;
-    }
-    case HIPDNN_ATTR_PROFILING_SCRUB_BYTES_EXT:
-    {
-        checkSetArgs(HIPDNN_TYPE_INT64,
-                     attributeType,
-                     arrayOfElements,
-                     "ProfilingControlDescriptor::setAttribute(SCRUB_BYTES)");
-        THROW_IF_NE(elementCount,
-                    static_cast<int64_t>(1),
-                    HIPDNN_STATUS_BAD_PARAM,
-                    "ProfilingControlDescriptor::setAttribute(SCRUB_BYTES): "
-                    "elementCount must be 1.");
-        THROW_IF_TRUE(_startRecorded,
-                      HIPDNN_STATUS_BAD_PARAM,
-                      "ProfilingControlDescriptor::setAttribute(SCRUB_BYTES): "
-                      "Scrub size must be set before start is recorded.");
-        const auto bytes = *static_cast<const int64_t*>(arrayOfElements);
-        THROW_IF_TRUE(bytes < 0,
-                      HIPDNN_STATUS_BAD_PARAM,
-                      "ProfilingControlDescriptor::setAttribute(SCRUB_BYTES): "
-                      "Scrub size must not be negative.");
-        _scrubBytes = bytes;
         break;
     }
     case HIPDNN_ATTR_PROFILING_STOP_EXT:
