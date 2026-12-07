@@ -5,6 +5,31 @@ Documentation for rocFFT is available at
 
 ## (Unreleased) rocFFT 1.0.43
 
+### Optimized
+
+* Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
+
+  Double-precision only:
+  * 10752
+  * 11200
+  * 12288
+  * 16384
+  * 16807
+  * 18816
+  * 19200
+  * 20480
+
+  Single-precision only:
+  * 21504
+  * 21952
+  * 23232
+  * 24000
+  * 24576
+  * 28672
+  * 32768
+  * 36864
+  * 40000
+
 ## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added

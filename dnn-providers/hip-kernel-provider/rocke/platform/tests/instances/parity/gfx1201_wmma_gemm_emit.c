@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * tests/parity/gfx1201_wmma_gemm_emit.c -- C-side emitter for the gfx1201
- * (RDNA4 / Navi48) WMMA GEMM parity harness. Selects one of 6 sampled
+ * (RDNA4) WMMA GEMM parity harness. Selects one of 6 sampled
  * WmmaGemmSpec configs by argv[1] (0..5), builds it exactly as the Python
  * emitter gfx1201_wmma_gemm_emit.py does, and lowers to LLVM .ll text at
  * arch=gfx1201 (flavor AUTO) so the two outputs can be byte-compared.
@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx1201_wmma_gemm.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -56,6 +57,7 @@ static int make_spec(int idx, rocke_wmma_gemm_gfx1201_spec_t* spec)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index 0..5>\n", argv[0]);
