@@ -134,6 +134,7 @@ rocsparse_arguments_config::rocsparse_arguments_config()
         this->batch_count_B                       = static_cast<rocsparse_int>(0);
         this->batch_count_C                       = static_cast<rocsparse_int>(0);
         this->batch_stride                        = static_cast<rocsparse_int>(0);
+        this->ld_multiplier_A                     = static_cast<rocsparse_int>(2);
         this->ld_multiplier_B                     = static_cast<rocsparse_int>(2);
         this->ld_multiplier_C                     = static_cast<rocsparse_int>(2);
         this->algo                                = static_cast<uint32_t>(0);

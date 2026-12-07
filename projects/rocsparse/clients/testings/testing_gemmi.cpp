@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -23,6 +23,61 @@
 * ************************************************************************ */
 
 #include "testing.hpp"
+
+namespace
+{
+    // gemmi works on column-major dense matrices A (M x K) and C (M x N). The tests allocate
+    // them with a leading dimension larger than M (see arg.ld_multiplier_A and
+    // arg.ld_multiplier_C), and fill the padding rows with a sentinel value. The routine must
+    // neither read the padding of A nor modify the padding of C.
+
+    // Number of elements, padding included, of the storage of a column-major matrix.
+    template <memory_mode::value_t MODE, typename T, typename I>
+    size_t gemmi_storage_size(const dense_matrix<MODE, T, I>& X)
+    {
+        return size_t(X.ld) * size_t(X.n);
+    }
+
+    // Fill the leading dimension padding of a host matrix with the sentinel value.
+    template <typename T>
+    void gemmi_fill_padding(host_dense_matrix<T>& X, T sentinel)
+    {
+        T* p = X.data();
+        for(int64_t j = 0; j < X.n; ++j)
+        {
+            for(int64_t i = X.m; i < X.ld; ++i)
+            {
+                p[j * X.ld + i] = sentinel;
+            }
+        }
+    }
+
+    // Copy the whole storage, padding included, between two matrices of the same shape.
+    // The assignment operators of the matrices only transfer the logical entries.
+    template <memory_mode::value_t DST, memory_mode::value_t SRC, typename T, typename I>
+    void gemmi_copy_storage(dense_matrix<DST, T, I>& dst, const dense_matrix<SRC, T, I>& src)
+    {
+        const size_t nbytes = sizeof(T) * gemmi_storage_size(src);
+        if(nbytes > 0)
+        {
+            CHECK_HIP_ERROR(hipMemcpy(
+                dst.data(), src.data(), nbytes, memory_mode::get_hipMemcpyKind(DST, SRC)));
+        }
+    }
+
+    // Check that the padding of the device matrix \p dX is the one of the host matrix \p hX.
+    template <typename T>
+    void gemmi_check_padding(const device_dense_matrix<T>& dX, const host_dense_matrix<T>& hX)
+    {
+        if(dX.ld > dX.m)
+        {
+            host_dense_matrix<T> got(dX.m, dX.n, dX.ld);
+            gemmi_copy_storage(got, dX);
+            unit_check_general<T>(
+                dX.ld - dX.m, dX.n, got.data() + dX.m, dX.ld, hX.data() + hX.m, hX.ld);
+        }
+    }
+}
 
 template <typename T>
 void testing_gemmi_bad_arg(const Arguments& arg)
@@ -110,12 +165,29 @@ void testing_gemmi(const Arguments& arg)
                             (transB == rocsparse_operation_none) ? K : N,
                             (transB == rocsparse_operation_none) ? N : K);
 
-    host_dense_matrix<T> hA(M, K), hC(M, N);
+    // Leading dimensions of A (M x K) and C (M x N). They are independent of each other and
+    // are larger than M when the multipliers are larger than one.
+    const int64_t lda
+        = int64_t(std::max<rocsparse_int>(1, arg.ld_multiplier_A)) * std::max<rocsparse_int>(1, M);
+    const int64_t ldc
+        = int64_t(std::max<rocsparse_int>(1, arg.ld_multiplier_C)) * std::max<rocsparse_int>(1, M);
+
+    host_dense_matrix<T> hA(M, K, lda), hC(M, N, ldc);
     rocsparse_matrix_utils::init(hA);
     rocsparse_matrix_utils::init(hC);
 
+    // Distinct sentinels for the padding of A and C.
+    gemmi_fill_padding(hA, static_cast<T>(-99));
+    gemmi_fill_padding(hC, static_cast<T>(-77));
+
+    // Copy of the initial C, padding included.
+    host_dense_matrix<T> hC_orig(M, N, ldc);
+    gemmi_copy_storage(hC_orig, hC);
+
     device_csr_matrix<T>   dB(hB);
-    device_dense_matrix<T> dA(hA), dC(hC);
+    device_dense_matrix<T> dA(M, K, lda), dC(M, N, ldc);
+    gemmi_copy_storage(dA, hA);
+    gemmi_copy_storage(dC, hC);
 
 #define PARAMS(_ta, _tb, _a, _da, _db, _b, _dc)                                                 \
     handle, _ta, _tb, _dc.m, _dc.n, (_ta == rocsparse_operation_none) ? _da.n : _da.m, _db.nnz, \
@@ -130,10 +202,11 @@ void testing_gemmi(const Arguments& arg)
 
         if(ROCSPARSE_REPRODUCIBILITY)
         {
-            rocsparse_reproducibility::save("C pointer mode host", dC);
+            // The reproducibility data holds the logical entries only.
+            const device_dense_matrix<T> dC_compact(dC);
+            rocsparse_reproducibility::save("C pointer mode host", dC_compact);
         }
 
-        host_dense_matrix<T> hC_copy(hC);
         host_gemmi<T>(M,
                       N,
                       transA,
@@ -150,7 +223,8 @@ void testing_gemmi(const Arguments& arg)
                       base);
 
         hC.unit_check(dC);
-        dC = hC_copy;
+        gemmi_check_padding(dC, hC_orig);
+        gemmi_copy_storage(dC, hC_orig);
 
         // Pointer mode device
         CHECK_ROCSPARSE_ERROR(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_device));
@@ -158,10 +232,12 @@ void testing_gemmi(const Arguments& arg)
             testing::rocsparse_gemmi<T>(PARAMS(transA, transB, d_alpha, dA, dB, d_beta, dC)));
         if(ROCSPARSE_REPRODUCIBILITY)
         {
-            rocsparse_reproducibility::save("C pointer mode device", dC);
+            const device_dense_matrix<T> dC_compact(dC);
+            rocsparse_reproducibility::save("C pointer mode device", dC_compact);
         }
 
         hC.unit_check(dC);
+        gemmi_check_padding(dC, hC_orig);
     }
 
     const rocsparse_int nnz_A = hA.m * hA.n;
@@ -170,7 +246,6 @@ void testing_gemmi(const Arguments& arg)
 
     if(arg.timing)
     {
-
         CHECK_ROCSPARSE_ERROR(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_host));
 
         const double gpu_time_used = rocsparse_clients::run_benchmark(

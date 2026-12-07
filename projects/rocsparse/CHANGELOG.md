@@ -3,6 +3,11 @@
 Documentation for rocSPARSE is available at
 [https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/](https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/).
 
+## (Unreleased) rocSPARSE 5.4.0
+
+### Resolved issues
+* Fixed `rocsparse_Xgemmi` scaling the wrong entries of `C` when `ldc > m` in its zero-product paths (`k == 0`, and `alpha == 0` with host pointer mode). The paths scaled the first `m * n` contiguous entries of `C`, which overwrote the leading-dimension padding and left the later columns unchanged. They now scale only the logical entries `C[row + col * ldc]` and leave the padding untouched.
+
 ## (Unreleased) rocSPARSE 5.3.0
 
 ### Added
