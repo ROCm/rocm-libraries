@@ -29,6 +29,8 @@ from rocisa.instruction import MacroInstruction, SAddCU32, SAddU32, SAndB32, \
     VMadI32I24, VMovB32, VMulLOU32, VSubI32, VSubU32
 from rocisa.functions import vectorAddMultiplyBpe, vectorMultiply64Bpe
 from .ExecutionPolicy import isPersistent
+from .Components.Subtile import SubtileModTileStore
+from .Components.Subtile.SubtileScaleEmit import isModSlot, modTileDim, modTileRequire
 from .Common import INDEX_CHARS, DataDirection, log2
 
 ##############################################################################
@@ -108,6 +110,19 @@ class AddrCalculation:
             else:
                 module.add(VAddI32(dst=destV, src0=src0, src1=sgpr(tmpS01), comment=comment))
         return module
+
+    def _modTileStep(self, kernel, dim, rowInc=None):
+        """+1 / -1 when this element steps onto / off its wave's mod tile along dim, else 0.
+
+        dim 0: the element is the mod slot (the M offset is applied per element).
+        dim 1: the column cursor moves by rowInc onto or off the mod tile.
+        """
+        kw = self.kernelWriter
+        if dim == 0:
+            return int(isModSlot(kw, 0, self.coordOffset0))
+        if not rowInc:
+            return 0
+        return int(isModSlot(kw, 1, self.coordOffset1)) - int(isModSlot(kw, 1, self.coordOffset1 - rowInc))
 
     def emitCoord1Advance(self, rowInc, tmpS01, d0=0, vc0=0, comment=None, scomment=None):
         """
@@ -236,6 +251,14 @@ class AddrCalculation:
                 module.add(SMovB32(dst=sgpr(tmpS01), src=self.coordOffset0, comment="coordOffset0 d0=%u vc0=%u"%(d0, vc0)))
                 module.add(VAddCOU32(dst=vgpr(self.coord0Vgpr), dst1=VCC(), src0=vgpr(kw.vgprs.coord0), src1=sgpr(tmpS01), \
                           comment="coord0.2: coord0 += d0*sg0*VW + vc0"))
+            if self._modTileStep(kernel, 0):
+                # "modtile" ownership: this slot is the wave's mod tile; the range
+                # mask and the address both derive from this coordinate.
+                modTileRequire(kw, self.coord0Vgpr == tmpVgpr, "the coord0 of the mod slot is the shared coord0 register, not a copy that can be moved onto the mod tile")
+                # the per-wave distance in rows, held by the store arm (SubtileModTileStore.modTileDistSgpr)
+                sMod = SubtileModTileStore.modTileDistSgpr(kw, kernel, 0)
+                module.add(VAddU32(dst=vgpr(self.coord0Vgpr), src0=vgpr(self.coord0Vgpr), src1=sgpr(sMod),
+                                   comment="coord0 of the wave's mod tile"))
 
             if self.newCoord1:
                 if not kernel["BufferStore"] or updateCoord1:
@@ -248,6 +271,13 @@ class AddrCalculation:
                         # self.coord1Vgpr == kernelWriter.vgprs.coord1 (set in
                         # AsmStoreState), so this is an in-place advance.
                         module.add(self.emitCoord1Advance(self.rowInc, tmpS01, d0, vc0))
+                        step = self._modTileStep(kernel, 1, self.rowInc)
+                        if step:
+                            # "modtile" ownership along N: coord1 onto / off the wave's mod tile
+                            sMod = SubtileModTileStore.modTileDistSgpr(kw, kernel, 1)
+                            inst = VAddU32 if step > 0 else VSubU32
+                            module.add(inst(dst=vgpr(kw.vgprs.coord1), src0=vgpr(kw.vgprs.coord1), src1=sgpr(sMod),
+                                            comment="coord1 %s the wave's mod tile" % ("onto" if step > 0 else "off")))
         return module
 
     def getRowPtr(self, kw, tc):
@@ -718,6 +748,19 @@ class AddrCalculation:
                 # Per-element cross-row advance via the canonical single-source helper
                 # (also used by the CLS look-ahead in GlobalWriteBatch.emit()).
                 module.add(self.emitRowPtrAdvance(kernel, ss, tmpS01, self.rowInc, lookahead=False))
+                step = self._modTileStep(kernel, 1, self.rowInc)
+                if step:
+                    # "modtile" ownership along N: the row pointers onto / off the wave's mod tile
+                    modTileRequire(kw, len(kernel["PackedC1IndicesX"]) == 1, "the row pointers cannot step onto the mod tile along %d packed column indices" % len(kernel["PackedC1IndicesX"]))
+                    strideChar = kw.states.indexChars[kernel["PackedC1IndicesX"][0]]
+                    inst = VAddU32 if step > 0 else VSubU32
+                    sMod = SubtileModTileStore.modTileDistSgpr(kw, kernel, 1)
+                    sTmp = kw.sgprPool.checkOut(1, "modTileRowPtr", preventOverflow=False)
+                    for ptr, stride in ((kw.vgprs.cinRowPtr, "StrideC%s" % strideChar), (kw.vgprs.coutRowPtrD, "StrideD%s" % strideChar)):
+                        module.add(SMulI32(dst=sgpr(sTmp), src0=sgpr(sMod), src1=sgpr(stride), comment="mod tile distance * %s" % stride))
+                        module.add(inst(dst=vgpr(ptr), src0=vgpr(ptr), src1=sgpr(sTmp),
+                                        comment="row pointer %s the wave's mod tile" % ("onto" if step > 0 else "off")))
+                    kw.sgprPool.checkIn(sTmp)
 
         # Shift Pointer for MFMA:
         #   For MFMA shift pointer, correct data is stored in another thread.
@@ -1021,6 +1064,32 @@ class AddrCalculation:
                                         src0=sgpr(dstHigh), \
                                         src1=0, \
                                         comment="incToNextRow(%u): gra SRD -= inc(upper)"%(numRows) ))
+
+                # "modtile" ownership along N (SubtileScaleEmit): the last column
+                # block of wave w is tile W*(n-1)+w of the macrotile, which lies
+                # (W-1)*(n-1) - w*(n-2) tiles past the cursor position of the
+                # wave's pair part.  Move the cursor by that per-wave distance when
+                # it steps onto the mod tile, and back when it steps off it.
+                modN = modTileDim(self.kernelWriter, 1) if tc in ('D', 'C', 'TD') else None
+                if modN is not None and numRows:
+                    modTileRequire(self.kernelWriter, not kernel["CompactLoopStore"] and dst == -1,
+                                   "the Srd%s row increment is not the in-place one (CompactLoopStore %s, destination %s)"
+                                   % (tc, kernel["CompactLoopStore"], dst))
+                    step = self._modTileStep(kernel, 1, numRows)
+                    onMod = step > 0
+                    if step:
+                        kw = self.kernelWriter
+                        sMod = kw.sgprPool.checkOut(1, "modTileSrdInc", preventOverflow=False)
+                        # the distance in columns is held by the store arm
+                        sDist = SubtileModTileStore.modTileDistScaled(kw, module, kernel, 1, tmpBpe, sMod)
+                        module.add(SMulI32(dst=sgpr(sMod), src0=sgpr(sDist), src1=sgpr(strideCD1), comment="in bytes of Srd%s" % tc))
+                        if onMod:
+                            module.add(SAddU32(dst=sgpr(dstLow), src0=sgpr(dstLow), src1=sgpr(sMod), comment="Srd%s onto the wave's mod tile (lower)" % tc))
+                            module.add(SAddCU32(dst=sgpr(dstHigh), src0=sgpr(dstHigh), src1=0, comment="Srd%s onto the wave's mod tile (upper)" % tc))
+                        else:
+                            module.add(SSubU32(dst=sgpr(dstLow), src0=sgpr(dstLow), src1=sgpr(sMod), comment="Srd%s off the wave's mod tile (lower)" % tc))
+                            module.add(SSubBU32(dst=sgpr(dstHigh), src0=sgpr(dstHigh), src1=0, comment="Srd%s off the wave's mod tile (upper)" % tc))
+                        kw.sgprPool.checkIn(sMod)
 
                 # CLS: stride after s_add (primes next call). overrideAfterPrimerRows
                 # is the next emitting elt's rowInc; else fall back to this elt's numRows.
