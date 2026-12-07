@@ -263,7 +263,7 @@ _CHILD = textwrap.dedent(
 @pytest.mark.parametrize("route", ["llvm", "hipcc"])
 def test_gpu_kernel_runs_to_its_store_when_the_trap_is_not_taken(route):
     arch = current_device_arch()
-    if route == "hip" and shutil.which("amdclang++") is None:
+    if route == "hipcc" and shutil.which("amdclang++") is None:
         pytest.skip("amdclang++ not found")
     child = subprocess.run(
         rocke_python_command("-c", _CHILD, route, arch, str(Path(__file__).parent)),

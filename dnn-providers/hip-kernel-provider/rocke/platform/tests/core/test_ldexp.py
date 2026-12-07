@@ -186,7 +186,7 @@ _CASES = [
 @pytest.mark.parametrize("route", ["llvm", "hipcc"])
 def test_gpu_results_equal_numpy_ldexp(route):
     arch = current_device_arch()
-    if route == "hip" and shutil.which("amdclang++") is None:
+    if route == "hipcc" and shutil.which("amdclang++") is None:
         pytest.skip("amdclang++ not found")
     kernel = _ldexp_kernel(f"ldexp_gpu_{route}")
     if route == "llvm":

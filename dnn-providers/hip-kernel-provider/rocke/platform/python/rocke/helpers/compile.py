@@ -110,7 +110,7 @@ class KernelArtifact:
     ``isa`` records the COMGR ISA name for the compiler target used to build
     ``hsaco``, including any target features. It is not a device query result.
     ``options`` records the COMGR options it was compiled with (empty from
-    ``compile_kernel_via_hipcc``, which does not compile through COMGR).
+    ``compile_kernel_via_hip``, which does not compile through COMGR).
     """
 
     kernel: KernelDef
