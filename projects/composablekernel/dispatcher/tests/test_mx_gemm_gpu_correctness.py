@@ -268,7 +268,10 @@ class TestMxGemmGpu(unittest.TestCase):
         )
         A_bytes = codes[rng.integers(0, codes.size, size=(M, K), dtype=np.uint8)]
         B_bytes = rng.integers(0, codes.size, size=(N, K), dtype=np.uint8)
-        np.take(codes, B_bytes, out=B_bytes)
+        # np.take widens the indices to intp and buffers the aliased out, about 9x its
+        # input in host memory, so map B a slab of rows at a time.
+        for r in range(0, N, 1024):
+            np.take(codes, B_bytes[r : r + 1024], out=B_bytes[r : r + 1024])
         problem = MxGemmProblem(M, N, K)
         sa = np.full((M, problem.scale_k), 127, dtype=np.uint8)
         sb = np.full((N, problem.scale_k), 127, dtype=np.uint8)
@@ -330,7 +333,8 @@ class TestMxGemmGpu(unittest.TestCase):
         ).ravel()
         A_bytes = pairs[rng.integers(0, pairs.size, size=(M, K // 2), dtype=np.uint8)]
         B_bytes = rng.integers(0, pairs.size, size=(N, K // 2), dtype=np.uint8)
-        np.take(pairs, B_bytes, out=B_bytes)
+        for r in range(0, N, 1024):
+            np.take(pairs, B_bytes[r : r + 1024], out=B_bytes[r : r + 1024])
         problem = MxGemmProblem(M, N, K)
         sa = np.full((M, problem.scale_k), 127, dtype=np.uint8)
         sb = np.full((N, problem.scale_k), 127, dtype=np.uint8)
