@@ -163,7 +163,25 @@ namespace TensileLite
         X_MACRO(HybridMagicShiftItersPerTileOrSKTiles) \
         X_MACRO(HybridSKItersPerWGOrSKSplit) \
         X_MACRO(HybridSKGridOrSKItersPerWI) \
-        X_MACRO(HybridSKTilesAndSplitOrSKGrid)
+        X_MACRO(HybridSKTilesAndSplitOrSKGrid) \
+        /* rocRoller Stream-K kernargs, appended after DeltaPeerD. The partial
+           tile scratch is AddressWorkspace and the flag region is
+           AddressSynchronizer. See RocRollerStreamKKernargs.hpp. */ \
+        X_MACRO(RR_SKNumTilesN) \
+        X_MACRO(RR_SKNumWGs) \
+        X_MACRO(RR_SKNumSKTiles) \
+        X_MACRO(RR_SKNumSKTilesPerWG) \
+        X_MACRO(RR_SKNumDPTiles) \
+        X_MACRO(RR_SKNumDPTilesPerWG) \
+        X_MACRO(RR_SKMagicMultipleIters) \
+        X_MACRO(RR_SKMagicShiftsIters) \
+        X_MACRO(RR_SKMagicMultipleNumTilesN) \
+        X_MACRO(RR_SKMagicShiftsNumTilesN) \
+        /* int64 ceil(size/tile) for a non-power-of-two macrotile. Other RR_* kernargs are 32-bit. */ \
+        X_MACRO(RR_NumTilesM) \
+        X_MACRO(RR_NumTilesN) \
+        /* K / mxBlockA, truncated: the K extent of A's MX scale tensor. */ \
+        X_MACRO(SizeSumScaleA)
 
     enum class CustomArgSemantic
     {
@@ -204,6 +222,10 @@ namespace TensileLite
         PersistentNoBatch,
         TilesYGSU,
         ComputeUnits,
+        // Unscoped, so this cannot also be named RocRollerStreamK: that
+        // enumerator belongs to CustomWorkspaceType. Logic files still
+        // serialize it as "RocRollerStreamK".
+        RocRollerStreamKGrid,
         CustomGridSize_Count,
     };
 
@@ -227,6 +249,7 @@ namespace TensileLite
                 {CustomGridSize::PersistentNoBatch, "PersistentNoBatch"},
                 {CustomGridSize::TilesYGSU, "TilesYGSU"},
                 {CustomGridSize::ComputeUnits, "ComputeUnits"},
+                {CustomGridSize::RocRollerStreamKGrid, "RocRollerStreamK"},
             });
     };
 
@@ -239,6 +262,8 @@ namespace TensileLite
         SplitK,
         StreamK,
         StreamKWithReduction,
+        // rocRoller partials: one tile per workgroup, including an even split.
+        RocRollerStreamK,
         CustomWorkspaceType_Count,
     };
 
@@ -252,6 +277,7 @@ namespace TensileLite
                 {CustomWorkspaceType::SplitK, "SplitK"},
                 {CustomWorkspaceType::StreamK, "StreamK"},
                 {CustomWorkspaceType::StreamKWithReduction, "StreamKWithReduction"},
+                {CustomWorkspaceType::RocRollerStreamK, "RocRollerStreamK"},
             });
     };
 

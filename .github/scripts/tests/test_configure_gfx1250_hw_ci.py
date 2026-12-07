@@ -112,6 +112,28 @@ class PathRulesTest(unittest.TestCase):
         ]
         self.assertEqual(self.run_for(files), (True, True))
 
+    def test_python_bindings_only_change_skips_the_job(self):
+        files = [
+            "projects/hipblaslt/python/src/hipblaslt/_loader.py",
+            "projects/hipblaslt/python/csrc/module.cpp",
+        ]
+        self.assertEqual(self.run_for(files), (False, False))
+
+    def test_python_bindings_with_another_change_still_run(self):
+        files = [
+            "projects/hipblaslt/python/csrc/module.cpp",
+            "projects/hipblaslt/tensilelite/tensilelite/KernelWriter.py",
+        ]
+        self.assertEqual(self.run_for(files), (True, True))
+
+    def test_a_library_file_moved_into_the_bindings_still_runs(self):
+        # The files API reports a rename's old path too, and that one is a library change.
+        files = [
+            "projects/hipblaslt/python/csrc/hipblaslt.cpp",
+            "projects/hipblaslt/library/src/amd_detail/hipblaslt.cpp",
+        ]
+        self.assertEqual(self.run_for(files), (True, False))
+
     def test_therock_pin_runs_both_suites(self):
         self.assertEqual(
             self.run_for([".github/actions/ci-env/action.yml"]), (True, True)

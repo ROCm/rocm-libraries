@@ -3,7 +3,7 @@
 
 """Dispatcher-backed FP16 RCR GEMM sweep harness.
 
-The flow follows ``dsl_docs/development/rocke_dispatcher_design.md``:
+The flow follows the dispatcher design in ``rocke/dispatch/ARCHITECTURE.md``:
 
 1. expand a bounded variant set from registered dispatcher candidates;
 2. normalize each variant into a dispatcher ``KernelId``;
@@ -263,6 +263,8 @@ def compile_variant(
             warmup_iters=warmup_iters,
             timed_iters=timed_iters,
             args_signature=list(result.signature),
+            split_k=spec.trait.split_k,
+            c_accumulates=spec.output.accumulates,
             atoms=["dispatcher-gemm-fp16-rcr-sweep"],
             extra={"dispatcher_kernel_id": result.kernel_id.as_dict()},
         )

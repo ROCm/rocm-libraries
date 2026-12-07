@@ -981,13 +981,11 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
         problem.alpha = alphaTmp;
     }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     problem.fused_epilogue      = matmul_descr->fused_epilogue;
     problem.fused_prologue      = matmul_descr->fused_prologue;
     problem.fused_a2a_world     = handle ? handle->device_comm_world : 0;
     problem.fused_a2a_rank      = handle ? handle->device_comm_rank : 0;
     problem.fused_a2a_peer_flag = handle ? handle->device_comm_peer_flags : nullptr;
-#endif
 
     return problem;
 }
@@ -2434,13 +2432,12 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 // Stored as a non-owning handle. The stage-level validation lives in the
                 // hipBLASLt C-API layer, which is where the descriptor's contents are visible.
-                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtExperimentalFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    const hipblasLtExperimentalFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_epilogue = fused;
                 }
@@ -2451,9 +2448,9 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                 }
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
-                if(sizeof(const hipblasLtFusionDescriptor*) <= sizeInBytes)
+                if(sizeof(const hipblasLtExperimentalFusionDescriptor*) <= sizeInBytes)
                 {
-                    const hipblasLtFusionDescriptor* fused = nullptr;
+                    const hipblasLtExperimentalFusionDescriptor* fused = nullptr;
                     memcpy(&fused, buf, sizeof(fused));
                     matmulDesc->fused_prologue = fused;
                 }
@@ -2463,7 +2460,6 @@ rocblaslt_status rocblaslt_matmul_desc_set_attribute(rocblaslt_matmul_desc      
                     return rocblaslt_status_invalid_value;
                 }
                 break;
-#endif
             case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
                 // Stored as a non-owning pointer. The caller's hipblasLtEmulationDesc_t
                 // must outlive every matmul call that uses this descriptor.
@@ -2921,11 +2917,10 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 }
                 memcpy(buf, &matmulDesc->uniform_summation_order, sizeof(int32_t));
                 break;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
             case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
+                if(sizeInBytes < sizeof(const hipblasLtExperimentalFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_epilogue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
@@ -2934,15 +2929,14 @@ rocblaslt_status rocblaslt_matmul_desc_get_attribute(rocblaslt_matmul_desc      
                 break;
             case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
                 if(sizeWritten)
-                    *sizeWritten = sizeof(const hipblasLtFusionDescriptor*);
-                if(sizeInBytes < sizeof(const hipblasLtFusionDescriptor*))
+                    *sizeWritten = sizeof(const hipblasLtExperimentalFusionDescriptor*);
+                if(sizeInBytes < sizeof(const hipblasLtExperimentalFusionDescriptor*))
                 {
                     log_error(__func__, "invalid fused_prologue buf size", sizeInBytes);
                     return rocblaslt_status_invalid_value;
                 }
                 memcpy(buf, &matmulDesc->fused_prologue, sizeof(matmulDesc->fused_prologue));
                 break;
-#endif
             case ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT:
                 if(sizeWritten)
                     *sizeWritten = sizeof(int32_t);
@@ -3196,7 +3190,8 @@ rocblaslt_status
                 log_error(__func__, "invalid search_mode buf size", sizeInBytes);
                 return rocblaslt_status_invalid_value;
             }
-            *sizeWritten     = sizeof(uint32_t);
+            if(sizeWritten)
+                *sizeWritten = sizeof(uint32_t);
             *(uint32_t*)data = pref->search_mode;
             log_api(__func__,
                     "matmulPref",
@@ -3216,7 +3211,8 @@ rocblaslt_status
                 log_error(__func__, "invalid max_workspace_bytes buf size", sizeInBytes);
                 return rocblaslt_status_invalid_value;
             }
-            *sizeWritten     = sizeof(uint64_t);
+            if(sizeWritten)
+                *sizeWritten = sizeof(uint64_t);
             *(uint64_t*)data = pref->max_workspace_bytes;
             log_api(__func__,
                     "matmulPref",
@@ -3236,7 +3232,8 @@ rocblaslt_status
                 log_error(__func__, "invalid sm_count_target buf size", sizeInBytes);
                 return rocblaslt_status_invalid_value;
             }
-            *sizeWritten    = sizeof(int32_t);
+            if(sizeWritten)
+                *sizeWritten = sizeof(int32_t);
             *(int32_t*)data = pref->sm_count_target;
             log_api(__func__,
                     "matmulPref",
@@ -3322,7 +3319,6 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
             handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, algo->max_workspace_bytes);
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3330,7 +3326,6 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
             return gate;
         if(fused_a2a_lacks_sdma_queues(prob))
             return rocblaslt_status_invalid_value;
-#endif
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
 
         if(status != rocblaslt_status_success)
@@ -3453,7 +3448,6 @@ rocblaslt_status
             return rocblaslt_status_success;
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
         {
             if(dummy_bias_address)
@@ -3469,7 +3463,6 @@ rocblaslt_status
             *returnAlgoCount = 0;
             return rocblaslt_status_success;
         }
-#endif
 
         // Before the file lookup, so it is reported whether or not a row answers.
         if(rocblaslt::OnlineTuner::getInstance().enabled())
@@ -3482,7 +3475,14 @@ rocblaslt_status
         // getBestSolutions, and the dedup below still reads this count.
         *returnAlgoCount = 0;
 
-        if(tuningFile.active)
+        // A rocRoller-routed problem keeps the checked-in walk's pick. A tuning
+        // file would put a Tensile-ranked kernel in front of it.
+#ifndef HIPBLASLT_USE_ROCROLLER
+        const bool routedToRocRoller = useRocRoller(handle, prob);
+#else
+        const bool routedToRocRoller = false;
+#endif
+        if(tuningFile.active && !routedToRocRoller)
         {
             override_success = problem_override_from_file(handle,
                                                           prob,
@@ -3515,7 +3515,7 @@ rocblaslt_status
         // under a different adaptive hint can re-select, and give it enough
         // workspace for a re-grid or a re-selection. A tuning-file result is not
         // tagged; the other results and AlgoCheck report the plain size.
-        if(prob.adaptive_sm_count && !override_success && *returnAlgoCount > 0
+        if(prob.adaptive_sm_count && !override_success && !routedToRocRoller && *returnAlgoCount > 0
            && heuristicResultsArray[0].state == rocblaslt_status_success
            && *(int*)heuristicResultsArray[0].algo.data >= 0)
         {
@@ -3546,7 +3546,8 @@ rocblaslt_status
         // Try to get size independent solutions from getAllSolutions(). Its
         // search loads every shard of the operation, so it is skipped when the
         // MX scale layout rule emptied the ranked list.
-        if(requestedAlgoCount > *returnAlgoCount && !layoutRuledOut
+        // A routed walk already returned every kernel it will serve.
+        if(requestedAlgoCount > *returnAlgoCount && !layoutRuledOut && !routedToRocRoller
            && topUpWithSizeIndependentSolutions(handle,
                                                 prob,
                                                 tensile_data,
@@ -3743,7 +3744,13 @@ rocblaslt_status
         bool                                           override_success = false;
         std::vector<rocblaslt_matmul_heuristic_result> override_result;
 
-        if(tuningFile.active)
+#ifndef HIPBLASLT_USE_ROCROLLER
+        const bool routedToRocRoller = gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM
+                                       && rocblaslt_routed_to_rocroller(handle, gemmData);
+#else
+        const bool routedToRocRoller = false;
+#endif
+        if(tuningFile.active && !routedToRocRoller)
         {
             override_success = problem_override_from_file_cpp(
                 handle, gemmType, gemmData, override_result, tuningFile.path, workspaceLimit);
@@ -3774,7 +3781,8 @@ rocblaslt_status
 
         // Try to get size independent solutions from getAllSolutions(), unless
         // the MX scale layout rule emptied the ranked list, as above.
-        if(requestedAlgoCount > results.size() && !layoutRuledOut)
+        // A routed walk already returned every kernel it will serve.
+        if(requestedAlgoCount > results.size() && !layoutRuledOut && !routedToRocRoller)
         {
             // If the #-returned < #-requested, we'll call getAll. But in that case we
             // don't need GridBased or Prediction, which are already returned above, so

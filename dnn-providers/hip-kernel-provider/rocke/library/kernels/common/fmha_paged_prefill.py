@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Tuple
 
 from rocke.core.ir import KernelDef
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 from ._fmha_common import FmhaCommonSpec, FmhaKernelBuilder, validate_common_spec
 from ._fmha_warp_body import WARP_SIZE, fmha_warp_fwd_inner_body
 from .fmha_arch import validate_fmha_mfma_atom
@@ -54,6 +54,10 @@ class FmhaFwdPagedPrefillSpec:
     # without a body change. ~10-30× speedup on production paged-
     # prefill workloads (long-context, batched).
     use_mfma_body: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     def kernel_name(self) -> str:
         s = self.common.shape

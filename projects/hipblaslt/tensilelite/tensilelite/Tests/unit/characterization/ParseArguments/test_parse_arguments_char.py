@@ -50,7 +50,6 @@ def test_defaults(monkeypatch):
     assert a["UseCompression"] is True  # NoCompress default False
     assert a["LogicFilter"] == "*"
     assert a["Experimental"] is False
-    assert a["EnableGemmA2AFusion"] is False
     assert a["GenSolTable"] is True
 
 def test_explicit_input_takes_precedence(monkeypatch):
@@ -74,7 +73,6 @@ def test_no_argument_uses_sys_argv(monkeypatch):
     "flag,key",
     [
         ("--experimental", "Experimental"),
-        ("--enable-gemm-a2a-fusion", "EnableGemmA2AFusion"),
         ("--enable-marker", "EnableMarker"),
         ("--asm-debug", "AsmDebug"),
         ("--address-sanitizer", "AsanBuild"),
