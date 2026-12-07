@@ -111,6 +111,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_direct_fwd_wmma.py"
     "test_direct_fwd_pp_mfma.py"
     "test_direct_fwd_flex_mfma.py"
+    "test_conv_direct_nchw_validation.py"
     "test_conv_fwd_split_k.py"
     "test_conv_winograd_fwd_cpu.py"
     "test_conv_winograd_fwd_rt_cpu.py"

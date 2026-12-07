@@ -32,6 +32,7 @@ __all__ = [
     "OOB_BASE",
     "NchwMfmaTiling",
     "check_nchw_problem",
+    "check_positive",
     "halo_vec",
     "max_operand_bytes",
     "is_valid_nchw_mfma_spec",
@@ -51,6 +52,18 @@ def halo_vec(h: int) -> int:
     while v < h:
         v *= 2
     return v
+
+
+def check_positive(**knobs) -> None:
+    """``ValueError`` naming the first knob that is not an integer >= 1.
+
+    Every tile, wave and chunk knob is a divisor somewhere in the derived
+    geometry, so a validator calls this before computing any of it: a zero or
+    negative knob is refused with a reason instead of dividing by zero (and
+    in the C++ twin, instead of a SIGFPE)."""
+    for name, v in knobs.items():
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            raise ValueError(f"{name} must be a positive integer (got {v!r})")
 
 
 def check_nchw_problem(p) -> None:
@@ -172,6 +185,15 @@ class NchwMfmaTiling:
         guards pass, in their shared order; ``m_name`` / ``m_tile`` is the
         output-channel tile (``tile_k`` forward, ``tile_c`` dgrad). Returns
         ``(atom_tile, atom_k)``."""
+        check_positive(
+            tile_i=self.tile_i,
+            tile_j=self.tile_j,
+            **{m_name: m_tile},
+            ck=self.ck,
+            waves_m=self.waves_m,
+            waves_n=self.waves_n,
+            wave_size=self.wave_size,
+        )
         if self.atom not in ATOMS:
             raise ValueError(f"unknown atom {self.atom!r}")
         t = self.atom_tile

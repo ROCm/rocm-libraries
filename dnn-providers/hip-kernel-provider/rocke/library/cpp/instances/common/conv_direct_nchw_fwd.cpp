@@ -125,6 +125,19 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
     {
         return false;
     }
+    const rocke_dnchw::PositiveKnob knobs[] = {
+        {"tile_i", s->tile_i},
+        {"tile_j", s->tile_j},
+        {"tile_k", s->tile_k},
+        {"ck", s->ck},
+        {"waves_m", s->waves_m},
+        {"waves_n", s->waves_n},
+        {"wave_size", s->wave_size},
+    };
+    if(!rocke_dnchw::check_positive(knobs, reason, reason_cap))
+    {
+        return false;
+    }
     Atom a;
     if(!atom_lookup(s->atom, &a))
     {
