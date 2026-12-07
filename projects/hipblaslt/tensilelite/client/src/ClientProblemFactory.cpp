@@ -27,6 +27,7 @@
 #include "ClientProblemFactory.hpp"
 #include "DataInitialization.hpp"
 
+#include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
 #include <Tensile/SliceAlignment.hpp>
@@ -392,6 +393,13 @@ namespace TensileLite
                 m_swizzleTensorA = args["swizzle-tensor-a"].as<bool>();
             }
 
+            if(args.count("mx-scale-format")
+               && args["mx-scale-format"].as<int>()
+                      == static_cast<int>(MXScaleFormat::HostPreSwizzle128x4))
+            {
+                m_mxScaleFormat = static_cast<int>(MXScaleFormat::HostPreSwizzle128x4);
+            }
+
             if(args.count("swizzle-tensor-b"))
             {
                 m_swizzleTensorB = args["swizzle-tensor-b"].as<bool>();
@@ -750,6 +758,7 @@ namespace TensileLite
                                 rv.back().setWorkspaceSize(m_maxWorkspaceSize);
                                 rv.back().setSwizzleTensorA(m_swizzleTensorA);
                                 rv.back().setSwizzleTensorB(m_swizzleTensorB);
+                                rv.back().setMXScaleFormat(m_mxScaleFormat);
                                 rv.back().setFusedA2A(m_fusedA2A);
                                 if(m_fusedA2A != FusedA2A::Disabled)
                                 {
