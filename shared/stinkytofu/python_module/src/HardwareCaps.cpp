@@ -291,8 +291,8 @@ std::map<std::string, int> initAsmCaps(const IsaVersion& v, const MnemonicMap& m
 std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     std::map<std::string, int> rv;
 
-    rv["HasEccHalf"] =
-        checkInList(v, {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
+    rv["HasEccHalf"] = checkInList(
+        v, {{9, 0, 6}, {9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}, {12, 5, 0}, {12, 5, 1}});
     rv["Waitcnt0Disabled"] = checkInList(v, {{9, 0, 8}, {9, 0, 10}, {9, 4, 2}, {9, 5, 0}});
 
     int deviceLDS = 65536;
