@@ -1673,7 +1673,10 @@ def run_batchnorm_config(cfg: BatchNormCfg, arch: str = "gfx950") -> NumericResu
         td
     )
     Beta = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1).to(td)
-    Y = torch.zeros((cfg.n, cfg.c, cfg.h, cfg.w), device="cuda", dtype=td)
+    # NaN-filled, not zeroed: an element the kernel never writes then fails
+    # the comparison (NaN margin is not finite) instead of matching a
+    # near-zero reference.
+    Y = torch.full((cfg.n, cfg.c, cfg.h, cfg.w), float("nan"), device="cuda", dtype=td)
 
     # RunningMean/RunningVar are always f32 buffers. Training mode starts
     # from an arbitrary prior (not zeros/ones -- that would hide an EMA bug
@@ -1931,7 +1934,10 @@ def run_batchnorm_split_config(
         td
     )
     Beta = (torch.randn((cfg.c,), device="cuda", dtype=torch.float32) * 0.1).to(td)
-    Y = torch.zeros((cfg.n, cfg.c, cfg.h, cfg.w), device="cuda", dtype=td)
+    # NaN-filled, not zeroed: an element the kernel never writes then fails
+    # the comparison (NaN margin is not finite) instead of matching a
+    # near-zero reference.
+    Y = torch.full((cfg.n, cfg.c, cfg.h, cfg.w), float("nan"), device="cuda", dtype=td)
     Workspace = torch.zeros(
         (batchnorm2d_split_workspace_floats(spec),), device="cuda", dtype=torch.float32
     )
