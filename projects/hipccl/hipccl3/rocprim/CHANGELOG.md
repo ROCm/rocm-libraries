@@ -8,6 +8,10 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * gfx1251 support.
 
+### Resolved issues
+
+* Fixed `rocprim::batch_copy` and `rocprim::batch_memcpy` failing with `hipErrorInvalidConfiguration` when called with `num_copies` set to 0. An empty batch is now a no-op.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
 ### Added
