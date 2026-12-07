@@ -28,6 +28,7 @@ from rocisa.instruction import (
     VLShiftLeftB32, VLShiftRightB32,
 )
 
+from .SubtileLdsRing import emitReadOffsetsAdvance, emitWriteBaseAdvance
 from ...Common.Utilities import SCALE_128X4_BLOCK_BYTES, SCALE_128X4_LANE_BYTES, SCALE_128X4_ROWS
 
 
@@ -47,6 +48,17 @@ def _scale128x4Groups(ti):
   return max(1, ti.macroTile // SCALE_128X4_ROWS)
 
 
+def scale128x4ImageChunks(ti, kernel):
+  """GR chunks in one buffer's LDS image of 128x4 scales: [k step][group][512 B]."""
+  kSteps = int(kernel["DepthU"]) // 128
+  return kSteps * _scale128x4Groups(ti) * SCALE_128X4_BLOCK_BYTES // ti.loadWidthGR
+
+
+def scale128x4RegionBytes(ti, kernel):
+  """LDS a 128x4 scale image takes: a whole wave's load even when smaller."""
+  return max(scale128x4ImageChunks(ti, kernel), kernel["WavefrontSize"]) * ti.loadWidthGR
+
+
 def scaleLdsGroupOffset(ti, groupM, groupK):
   """LDS byte offset of LR scale group (groupM, groupK) from a lane's base."""
   if ti.isScale128x4:
@@ -61,7 +73,8 @@ def scaleLdsGroupOffset(ti, groupM, groupK):
 def _graTileAssignmentScale128x4(tc, writer, kernel):
   """Per-thread DTL offset for 128x4 scales: thread c copies 16 B chunk c of the
   tile's [k step][group][512 B] image, so its LDS slot (16*c) is that position.
-  Threads past the image re-read it, landing in the unread tail of the region."""
+  Threads past the image re-read it, and their wave's write base
+  (globalReadScaleSwizzledDTLInitCommonSgpr) puts them over the same bytes."""
   module = Module()
   ti = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
   isA = tc == 'MXSA'
@@ -70,7 +83,7 @@ def _graTileAssignmentScale128x4(tc, writer, kernel):
   kSteps = int(kernel["DepthU"]) // 128
   chunkBytes = ti.loadWidthGR
   chunksPerBlock = SCALE_128X4_BLOCK_BYTES // chunkBytes
-  numChunks = kSteps * nG * chunksPerBlock
+  numChunks = scale128x4ImageChunks(ti, kernel)
   assert numChunks & (numChunks - 1) == 0 and nG & (nG - 1) == 0
 
   out = ti.sharedVgprGROffset[0]
@@ -237,24 +250,20 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
 # ---------------------------------------------------------------------------
 
 def emitScaleGRLDSSwap(ti, writer, kernel):
-  """Toggle scale GR DTL write target between double-buffer halves."""
+  """Move the scale GR DTL write target to the next LDS buffer."""
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(emitWriteBaseAdvance(writer, kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}"))
   return module
 
 
 def emitScaleLRLDSSwap(ti, writer, kernel):
-  """Toggle scale LR read offsets between double-buffer halves."""
+  """Move the scale LR read offsets to the next LDS buffer."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(ti.sharedVgprLROffset)):
-    vOff  = ti.sharedVgprLROffset[i]
-    vSwap = ti.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(emitReadOffsetsAdvance(writer, kernel, ti.sharedVgprLROffset,
+                                    ti.sharedVgprLROffsetSwap, ti.tc))
   return module
 
 
@@ -571,8 +580,13 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.add(VLShiftLeftB32(dst=vgpr(vgprWaveId), shiftHex=hex((bytesPerLoad).bit_length()-1), src=vgpr(vgprWaveId), comment="Apply wave-specific common offset (%u) for A/B"%bytesPerLoad))
 
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSA"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSB"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
+  for ti_ in (tiMXSA_, tiMXSB_):
+    base = sgpr("LocalWriteBaseAddr%s" % ti_.tc)
+    module.add(VReadfirstlaneB32(dst=base, src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
+    if ti_.isScale128x4:
+      # The wave's first chunk of the image, wrapping past its end.
+      module.add(SAndB32(dst=base, src0=base, src1=hex(scale128x4ImageChunks(ti_, kernel) * loadWidth - 1),
+                         comment="%s: wave's first chunk of the image" % ti_.tc))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 

@@ -7760,9 +7760,25 @@ class Solution(collections.abc.Mapping):
       # PGR>=2 only
       if state["PrefetchGlobalRead"] < 2:
         state["DtlPlusLdsBuf"] = 0
-      # SIA==3 only
-      if state["_ScheduleIterAlg"] != 3:
+      # SIA==3 only; the subtile path has its own scheduler.
+      if state["_ScheduleIterAlg"] != 3 and not state["UseSubtileImpl"]:
         state["DtlPlusLdsBuf"] = 0
+      # The subtile path rotates through the extra buffer along the main loop
+      # only (SubtileLdsRing): nothing re-aligns the write and read buffers for
+      # a tail loop or a next persistent tile.
+      if state["DtlPlusLdsBuf"] and state["UseSubtileImpl"]:
+        unsupported = [why for why, bad in (
+            ("PrefetchGlobalRead 2", state["PrefetchGlobalRead"] != 2),
+            ("no TDM", state["enableTDMA"] or state["enableTDMB"]),
+            ("a non-persistent kernel", isPersistent(state)),
+            ("K a multiple of DepthU", state["AssertSummationElementMultiple"] % state["DepthU"] != 0),
+            ("no PrefetchAcrossPersistent", state["PrefetchAcrossPersistent"]),
+            ("no dual-period MX scales", state.get("_DualPeriodMXFP8")),
+        ) if bad]
+        if unsupported:
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 DtlPlusLdsBuf needs " + ", ".join(unsupported))
+          return
       # restrict feature combinations
       if state["DtlPlusLdsBuf"]:
         # force 1LDSBuffer = 0

@@ -25,12 +25,13 @@ from rocisa.instruction import (
     SMovB32, SMovB64,
     VAddU32, VAndB32, VMovB32, VOrB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
-    VMulLOU32, VPermlane16SwapB32,
+    VMulLOU32, VMulU32U24, VPermlane16SwapB32,
 )
 
 from .SubtileGeometry import (
     LRTag_1x1, LRTag_1x2, LRTag_TLU1,
 )
+from .SubtileLdsRing import emitReadOffsetsAdvance
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -185,16 +186,11 @@ def _emitLRDTLInit_1x2(tag, tile, ti, writer, kernel):
 @_emitLRLDSBufferSwap.register(LRTag_1x2)
 @_emitLRLDSBufferSwap.register(LRTag_TLU1)
 def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
-  """Toggle LR read offsets between double-buffer halves.
-
-  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer.
-  """
+  """Move the LR read offsets to the next LDS buffer."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(tile.sharedVgprLROffset)):
-    vOff  = tile.sharedVgprLROffset[i]
-    vSwap = tile.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(emitReadOffsetsAdvance(writer, kernel, tile.sharedVgprLROffset,
+                                    tile.sharedVgprLROffsetSwap, ti.tc))
   return module
 
 
@@ -314,9 +310,9 @@ def _applyWavePartitionLROffset(module, writer, kernel, tileInfo):
       module.add(VAndB32(dst=vgpr(waveId), src0=hex(mWaves - 1), src1=vgpr(waveId), comment="%s: waveId %% %d"%(tc, mWaves)))
     else:
       module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(mWaves.bit_length()-1), src=vgpr(waveId), comment="%s: waveId / %d"%(tc, mWaves)))
-    sInterval = partitionOffset * subIterKBytes
+    sInterval = partitionOffset * tileInfo.ldsRowBytes
   elif tileInfo.loadRatioGR == 0.5:
-    sInterval = partitionOffset * subIterKBytes
+    sInterval = partitionOffset * tileInfo.ldsRowBytes
   else:
     raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
 
@@ -412,25 +408,25 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
 def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
-  A tile's LDS image is two 1 KB load blocks (rows 0-7 and 8-15); lane l reads
-  row r = l % 16 and K group g = l / 16 (24 B).
+  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows and
+  _grComputeOffsetsC0C1); lane l reads row r = l % 16 and K group g = l / 16
+  (24 B).
 
-  Canonical operand: rows are packed at 96 B, and the second block is rotated by
+  Canonical operand: rows are packed at 96 B, and rows 8-15 are rotated by
   two groups, so the operand is at
-      (r / 8) * 1 KB + (r % 8) * 96 + ((g + 2 * (r / 8)) % 4) * 24
+      r * 96 + ((g + 2 * (r / 8)) % 4) * 24
   read as three b64 from offset[0].
 
-  c0c1 operand: the 16 B-per-lane plane fills the first block in MFMA lane order
-  and the 8 B-per-lane plane the second; offset[0] = 16*lane and
-  offset[1] = 1 KB + 8*lane.
+  c0c1 operand: the 16 B-per-lane plane then the 8 B-per-lane plane, each in
+  MFMA lane order; offset[0] = 16*lane and offset[1] = 1 KB + 8*lane.
   """
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
-  subIterKBytes = tileInfoA.subIterKBytes
   wavesize = kernel["WavefrontSize"]
   mi_m = tileInfoA.mmaTileShape[0]
   rowsPerBlock = mi_m // 2
-  blockBytes = rowsPerBlock * subIterKBytes
+  blockBytes = rowsPerBlock * tileInfoA.ldsRowBytes
+  c0PlaneBytes = wavesize * 16
   groupBytes = (tileInfoA.mmaTileShape[1] * 3 // 4) // (wavesize // mi_m)
   groups = wavesize // mi_m
   tmpVgpr = writer.vgprPool.checkOut(5, tag="_lraTileAssignment_fp6_tmpVgpr")
@@ -444,7 +440,7 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(group), src1=vgpr(rows), comment=""))
   module.add(VAndB32(dst=vgpr(rows), src0=groups - 1, src1=vgpr(rows), comment="rotated group"))
   module.add(VMulLOU32(dst=vgpr(rows), src0=groupBytes, src1=vgpr(rows), comment=f"* {groupBytes}"))
-  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(blockBytes.bit_length()-1), src=vgpr(tmp), comment=f"block * {blockBytes}"))
+  module.add(VMulU32U24(dst=vgpr(tmp), src0=blockBytes, src1=vgpr(tmp), comment=f"block * {blockBytes}"))
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment=""))
   module.add(VAndB32(dst=vgpr(tmp), src0=rowsPerBlock - 1, src1=vgpr(lane16), comment="row in block"))
   module.add(VMulLOU32(dst=vgpr(tmp), src0=groupBytes, src1=vgpr(tmp), comment=""))
@@ -457,8 +453,8 @@ def _lraTileAssignment_fp6(writer, kernel, module):
                  comment=f"{tileInfo.tc}: c0 = 16 * lane"))
       module.add(VLShiftLeftB32(dst=vgpr(off1), shiftHex=hex(3), src=vgpr(laneId),
                  comment=f"{tileInfo.tc}: 8 * lane"))
-      module.add(VAddU32(dst=vgpr(off1), src0=hex(blockBytes), src1=vgpr(off1),
-                 comment=f"{tileInfo.tc}: c1 = {blockBytes} + 8 * lane"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(c0PlaneBytes), src1=vgpr(off1),
+                 comment=f"{tileInfo.tc}: c1 = {c0PlaneBytes} + 8 * lane"))
     else:
       for off in (off0, off1):
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
@@ -913,8 +909,7 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
 
   if swizzled:
     # Swizzled: GR writes individual subtile K-groups into LDS.
-    offsetStride = int(tileInfo.subtileSize)
-    offset = sId0 * offsetStride + sId1 * int(tileInfo.globalSubtileGrid[0]) * offsetStride
+    offset = tileInfo.ldsSubtileOffset(sId0, sId1)
   else:
     # Non-swizzled: full DepthU tile is contiguous in LDS with K as the fast
     # dimension.  Each M-row is depthUBytes wide.  A subtile row covers
@@ -958,8 +953,7 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
   sId1 = subtileId[1]
 
   REGS_PER_DS_READ = tileInfo.loadWidthLR // 4  # load width in bytes / 4 bytes per VGPR
-  offsetStride = int(tileInfo.subtileSize)
-  offset = sId0 * offsetStride + sId1 * int(tileInfo.globalSubtileGrid[0]) * offsetStride
+  offset = tileInfo.ldsSubtileOffset(sId0, sId1)
 
   lrOffsetIdx = 0
   for du in range(tileInfo.subtileShape[1]):

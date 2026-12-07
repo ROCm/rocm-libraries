@@ -65,6 +65,7 @@ from rocisa.instruction import (
 from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
+from .SubtileLdsRing import numLdsBuffers
 from .SubtileGeometry import (
   RegList,
   LoadShape,
@@ -671,6 +672,7 @@ class TileInfo:
       self.loadWidthLR = geometry.lr.loadWidth
       if self.depthU is not None:
         self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
+        self._initLdsImage()
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -708,6 +710,30 @@ class TileInfo:
       self._check_dim(self.macroTile1, st[1] * mmaN, self.globalSubtileGrid[1], wg1, 'macroTile1')
 
   # --- Consistency validation ---
+
+  def _initLdsImage(self):
+    """Byte layout of this operand's LDS image.
+
+    Load and partition math is done in the bpe footprint (subtileSize,
+    subIterKBytes).  fp6 is instead stored packed at its global 0.75 B/elem,
+    which a 64-lane DTL load overfills: an MFMA tile is two loads of 1 KB in
+    1536 B.  The second load of a tile is placed ldsLoadBackoff bytes before
+    its packed position so both stay inside the tile, and where they overlap
+    they fetch the same bytes (see _grComputeOffsetsFp6Rows).
+    """
+    packing = self.globalBpe / self.bpe
+    self.ldsSubtileSize = int(self.subtileSize * packing)
+    self.ldsRowBytes = int(self.subIterKBytes * packing)
+    self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
+
+  def ldsSubtileOffset(self, sId0, sId1):
+    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
+
+  def ldsLoadOffset(self, i):
+    """LDS byte offset of a subtile's load i from its first load."""
+    step = int(math.ceil(self.loadRatioGR * self.ldsSubtileSize))
+    return i * step - (i % 2) * self.ldsLoadBackoff
 
   def _check_dim(self, mt, subtile_span, num_subtiles, wg_size, label, allowOver=False):
     """Verify subtile_span * num_subtiles * wg_size == mt for one tile dimension.
@@ -1607,6 +1633,7 @@ def mainLoop(writer, kernel):
           partitionSizeM=partSizeM,
           partitionSizeN=partSizeN,
           pgr=schedulerPgr,
+          numLdsBufs=max(2, numLdsBuffers(kernel)),
           plr=schedulerPlr,
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,
