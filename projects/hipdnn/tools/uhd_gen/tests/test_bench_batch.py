@@ -610,6 +610,8 @@ def test_without_bench_timing_options_the_bench_command_is_unchanged(
 
 
 def test_a_catalog_sweep_takes_no_min_timed_floor(tmp_path, caplog):
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     world = _world(tmp_path, ["g0"])
@@ -636,3 +638,69 @@ def test_a_catalog_sweep_takes_no_min_timed_floor(tmp_path, caplog):
     assert code == 1
     assert "--bench-min-timed-ms extends engine-level" in caplog.text
     assert not world["argv"].exists()
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["--bench-min-timed-ms", "-1"],
+        ["--bench-min-timed-ms", "nan"],
+        ["--bench-min-timed-ms", "inf"],
+        ["--bench-stability", "nan"],
+        ["--bench-stability", "-0.1"],
+        ["--bench-warmup", "-1"],
+        ["--bench-max-iterations", "0"],
+    ],
+)
+def test_a_bench_option_the_bench_cannot_parse_is_a_usage_error(tmp_path, given):
+    world = _world(tmp_path, ["g0"])
+    with pytest.raises(SystemExit) as exited:
+        _collect(world, tmp_path / "out", 1, *given)
+    assert exited.value.code == 2
+    assert not world["argv"].exists()
+
+
+@pytest.mark.parametrize(
+    "given, refusal",
+    [
+        (["--bench-warmup", "0"], "--bench-warmup must be at least 1"),
+        (["--bench-stability", "0"], "--bench-stability must be above 0 and below 1"),
+        (["--bench-stability", "1"], "--bench-stability must be above 0 and below 1"),
+        (["--bench-max-iterations", "2"], "stability window (3)"),
+        (
+            ["--bench-min-timed-ms", "5", "--bench-max-iterations", "10001"],
+            "--bench-max-iterations above 10000",
+        ),
+    ],
+)
+def test_engine_level_collection_refuses_what_the_bench_would_before_measuring(
+    tmp_path, caplog, given, refusal
+):
+    """hipdnn_bench --collect-immediate refuses these, so every graph would fail; generate
+    refuses them up front instead."""
+    world = _world(tmp_path, ["g0"])
+    assert _collect(world, tmp_path / "out", 1, *given) == 1
+    assert refusal in caplog.text
+    assert not world["argv"].exists()
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ["--bench-warmup", "1"],
+        ["--bench-stability", "0.99"],
+        ["--bench-max-iterations", "3"],
+        ["--bench-min-timed-ms", "0"],
+        ["--bench-min-timed-ms", "5", "--bench-max-iterations", "10000"],
+        # Without a floor the timed-iteration cap does not apply.
+        ["--bench-max-iterations", "10001"],
+    ],
+)
+def test_engine_level_collection_takes_the_bench_s_limits(tmp_path, monkeypatch, given):
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    world = _world(tmp_path, ["g0"])
+    assert _collect(world, tmp_path / "out", 1, *given) == 0
+    (argv,) = _bench_argvs(world)
+    for flag, value in zip(given[::2], given[1::2]):
+        forwarded = argv[argv.index(flag.replace("--bench-", "--")) + 1]
+        assert float(forwarded) == float(value)

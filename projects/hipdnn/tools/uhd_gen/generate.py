@@ -24,6 +24,12 @@ from pathlib import Path
 import pandas as pd
 
 from . import addressing
+from .bench_timing import (
+    bench_option_columns,
+    bench_option_flags,
+    bench_options,
+    check_immediate_options,
+)
 from .catalog import CatalogDensity, DeterministicCatalogError, candidate_density
 from .correctness import (
     REASON,
@@ -123,47 +129,6 @@ def _nonnegative_real(text: str) -> float:
     if not math.isfinite(value) or value < 0:
         raise argparse.ArgumentTypeError(f"{text!r} is not a finite number >= 0")
     return value
-
-
-#: The hipdnn_bench timing options generate forwards: (generate attribute, hipdnn_bench flag,
-#: collection-manifest `bench_options` key, per-row column). Each is passed only when given,
-#: so a run that gives none runs the bench's defaults with the command line it always had.
-BENCH_OPTIONS = (
-    ("bench_min_timed_ms", "--min-timed-ms", "min_timed_ms", "benchMinTimedMs"),
-    ("bench_warmup", "--warmup", "warmup", "benchWarmup"),
-    ("bench_stability", "--stability", "stability", "benchStability"),
-    (
-        "bench_max_iterations",
-        "--max-iterations",
-        "max_iterations",
-        "benchMaxIterations",
-    ),
-)
-
-
-def bench_options(args) -> dict:
-    """The bench timing options `args` gives, by `bench_options` key; {} means the defaults."""
-    return {
-        key: value
-        for attribute, _, key, _ in BENCH_OPTIONS
-        if (value := getattr(args, attribute, None)) is not None
-    }
-
-
-def bench_option_flags(options: dict) -> list[str]:
-    """`options` (as `bench_options` returns them) as hipdnn_bench arguments."""
-    flags = []
-    for _, flag, key, _ in BENCH_OPTIONS:
-        if key in options:
-            flags.extend([flag, str(options[key])])
-    return flags
-
-
-def bench_option_columns(options: dict) -> dict:
-    """`options` as the columns each measured row records them under."""
-    return {
-        column: options[key] for _, _, key, column in BENCH_OPTIONS if key in options
-    }
 
 
 def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
@@ -2217,6 +2182,8 @@ def _check_generate_arguments(
             f"--bench-min-timed-ms extends engine-level ({ROLE}) collection's timing loop; "
             "a catalog sweep times through the runtime's autotuner, which has none"
         )
+    if immediate:
+        check_immediate_options(bench_options(args))
     if args.bench_batch > 1 and not immediate:
         raise ValueError(
             f"--bench-batch batches engine-level ({ROLE}) collection; a catalog sweep "
