@@ -9,6 +9,10 @@ Documentation for rocRAND is available at
 
 * gfx1251 support.
 
+### Resolved Issues
+
+* Fixed test failures in test_rocrand_config_dispatch on gfx906 targets and also SPIR-V builds.
+
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
 ### Changed
