@@ -9,10 +9,27 @@ to GIR: its hazards order the schedule, and it places the fences and waits.
 """
 
 from ...Common.GlobalParameters import globalParameters
+from . import Families
 
 OFF, OBSERVE, OWN = 0, 1, 2
 
 _FORCED = {"off": OFF, "observe": OBSERVE}
+
+#: The legacy families whose kernels can hand their LDS ordering to GIR;
+#: `StinkyTofuGirFrameOwnFamilies` may list only these.
+OWNABLE_FAMILIES = frozenset({Families.TDM3})
+
+
+def ownedFamilies():
+    """The legacy families `StinkyTofuGirFrameOwnFamilies` hands to GIR."""
+    value = globalParameters.get("StinkyTofuGirFrameOwnFamilies") or []
+    names = value.split(",") if isinstance(value, str) else value
+    families = {str(name).strip().lower() for name in names} - {""}
+    unknown = sorted(families - OWNABLE_FAMILIES)
+    if unknown:
+        raise ValueError("StinkyTofuGirFrameOwnFamilies may list only %s, not %s"
+                         % (", ".join(sorted(OWNABLE_FAMILIES)), ", ".join(unknown)))
+    return frozenset(families)
 
 
 def keepsLegacyTripleBuffer(state):
@@ -25,11 +42,14 @@ def keepsLegacyTripleBuffer(state):
 
 
 def girFrameMode(kernel):
-    """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, a
-    UseLoopModel kernel is owned by GIR and every other kernel is off."""
+    """The mode of `kernel`. `StinkyTofuGirFrameMode` forces "off" or "observe"; left empty, GIR owns
+    a UseLoopModel kernel and a legacy kernel of a family in `StinkyTofuGirFrameOwnFamilies`, and
+    every other kernel is off."""
     forced = str(globalParameters.get("StinkyTofuGirFrameMode") or "").strip().lower()
     if not forced:
-        return OWN if kernel.get("UseLoopModel") else OFF
+        if kernel.get("UseLoopModel"):
+            return OWN
+        return OWN if Families.classify(kernel) in ownedFamilies() else OFF
     if forced not in _FORCED:
         raise ValueError("StinkyTofuGirFrameMode must be empty, 'off' or 'observe', not %r"
                          % globalParameters.get("StinkyTofuGirFrameMode"))

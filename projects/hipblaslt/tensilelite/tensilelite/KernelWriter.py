@@ -8444,14 +8444,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           bool(isPersistent(kernel)),
           kernel["ProblemType"]["DataType"].isDouble())
 
+      girFrameMode = GirFrameMode.girFrameMode(kernel)
       # Token-based DCP requires wait-count insertion at every optimization level.
-      # ULM needs it too: it keeps the scaffold/tail waits and inserts the tagged tensor/ds
-      # waits from the post-schedule frame graph.
+      # ULM and every other GIR-owned kernel need it too: it keeps the scaffold/tail waits and
+      # inserts the tagged tensor/ds waits from the post-schedule frame graph.
       enableWaitCntInsertion = (stinky_opt_level != 0
                                 or dcpThickGateFromTokenPasses(kernel)
                                 or bool(kernel.get("UseLoopModel", False))
+                                or girFrameMode == GirFrameMode.OWN
                                 or not globalParameters.get("DisableSTWaitCnt", True))
-      girFrameMode = GirFrameMode.girFrameMode(kernel)
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
                                # rocisa native tree -> logical IR -> ToStinkyAsmPass.

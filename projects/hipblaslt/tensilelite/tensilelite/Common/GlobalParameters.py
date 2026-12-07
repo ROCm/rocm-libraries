@@ -505,9 +505,16 @@ globalParameters["StinkyTofuGirFrameDumpDir"] = ""
 globalParameters["StinkyTofuMemTokenDumpDir"] = ""
 
 # GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
-# and is off for the rest. "off" or "observe" forces that mode on every kernel; Observe imports,
-# dumps and checks the contract without letting it change the code.
+# and for the legacy families StinkyTofuGirFrameOwnFamilies lists, and is off for the rest. "off" or
+# "observe" forces that mode on every kernel; Observe imports, dumps and checks the contract without
+# letting it change the code.
 globalParameters["StinkyTofuGirFrameMode"] = ""
+
+# Legacy families GIR owns while StinkyTofuGirFrameMode is empty (Components/GirFrame/Families.py
+# names them): their kernels hand LDS ordering to GIR, which places the fences and storage waits.
+# Only a family Mode.OWNABLE_FAMILIES names may be listed; dropping one hands its kernels back to
+# the memory tokens. Changes code.
+globalParameters["StinkyTofuGirFrameOwnFamilies"] = []
 
 # Storage check of the GIR frame recorder (Components/GirFrame/Recorder.py): every memory token is
 # checked against the LDS storage its call site names, and a mismatch raises. Off in production;

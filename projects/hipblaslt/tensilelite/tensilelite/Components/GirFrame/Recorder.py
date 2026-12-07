@@ -129,8 +129,8 @@ def checking():
 
 def recordsKernel(kernel):
     """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
-    Observe, for the families in RECORDED_FAMILIES."""
-    return GirFrameMode.girFrameMode(kernel) == GirFrameMode.OBSERVE \
+    Observe or Own, for the families in RECORDED_FAMILIES."""
+    return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
         and Families.classify(kernel) in RECORDED_FAMILIES
 
 

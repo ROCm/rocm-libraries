@@ -5,27 +5,57 @@
 import pytest
 
 from tensilelite.Common.GlobalParameters import globalParameters
-from tensilelite.Components.GirFrame import Mode
+from tensilelite.Components.GirFrame import Mode, Recorder
 
 pytestmark = pytest.mark.unit
 
 LOOP_MODEL = {"UseLoopModel": True}
 LEGACY = {"UseLoopModel": False}
+TDM3 = {"UseLoopModel": False, "enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2,
+        "NumLdsBlk": 3}
+TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
 
 
-def test_gir_owns_loop_model_kernels_and_nothing_else_by_default(monkeypatch):
+@pytest.fixture
+def auto(monkeypatch):
+    """StinkyTofuGirFrameMode left empty; returns a setter for StinkyTofuGirFrameOwnFamilies."""
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies", [])
+    return lambda families: monkeypatch.setitem(globalParameters,
+                                                "StinkyTofuGirFrameOwnFamilies", families)
+
+
+def test_gir_owns_loop_model_kernels_and_nothing_else_by_default(auto):
     assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
+    assert Mode.girFrameMode(TDM3) == Mode.OFF
     assert Mode.girFrameMode({}) == Mode.OFF
+
+
+@pytest.mark.parametrize("families", [["tdm3"], ["TDM3 "], "tdm3", "tdm3,"])
+def test_gir_owns_the_legacy_families_listed(auto, families):
+    auto(families)
+    assert Mode.girFrameMode(TDM3) == Mode.OWN
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.OFF
+    assert Mode.girFrameMode(LEGACY) == Mode.OFF
+    assert Mode.girFrameMode(LOOP_MODEL) == Mode.OWN
+
+
+@pytest.mark.parametrize("families", [["tdm2_pgr1"], ["tdm3", "no_such_family"], "tdm3,tdm2_pgr2"])
+def test_only_an_ownable_family_may_be_listed(auto, families):
+    auto(families)
+    with pytest.raises(ValueError, match="StinkyTofuGirFrameOwnFamilies"):
+        Mode.girFrameMode(TDM3)
 
 
 @pytest.mark.parametrize("value, mode", [("off", Mode.OFF), ("observe", Mode.OBSERVE),
                                          (" Observe ", Mode.OBSERVE)])
 def test_the_global_forces_one_mode_on_every_kernel(monkeypatch, value, mode):
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies", ["tdm3"])
     assert Mode.girFrameMode(LOOP_MODEL) == mode
     assert Mode.girFrameMode(LEGACY) == mode
+    assert Mode.girFrameMode(TDM3) == mode
 
 
 @pytest.mark.parametrize("value", ["own", "on", "2"])
@@ -33,6 +63,16 @@ def test_any_other_value_is_refused(monkeypatch, value):
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
         Mode.girFrameMode(LOOP_MODEL)
+
+
+def test_the_recorder_describes_an_owned_kernel_as_it_does_an_observed_one(auto, monkeypatch):
+    assert not Recorder.recordsKernel(TDM3)
+    auto(["tdm3"])
+    assert Recorder.recordsKernel(TDM3)
+    assert not Recorder.recordsKernel(LOOP_MODEL)
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
+    assert Recorder.recordsKernel(TDM3)
+    assert Recorder.recordsKernel(TDM2_PGR2)
 
 
 def test_the_modes_are_stinkytofus_option_values():
