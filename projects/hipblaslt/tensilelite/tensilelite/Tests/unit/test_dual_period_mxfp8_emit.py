@@ -1309,9 +1309,9 @@ def _vmcnt_sequence(src):
 
 
 def test_8x10_balance_keeps_the_vmcnt_sequence(balanced_8x10, unbalanced_8x10_src):
-    """The last wait is the one retireScaleLoadsBeforeShadowReads caps at the
-    VMEM ops issued after the scale loads.  Balancing moves loads across that
-    point, so its count is positional; the test below checks it."""
+    """The last wait retires the scale loads ahead of the entry scale reads,
+    so it counts only the loads issued behind them.  Balancing moves loads
+    across that point, so its count is positional; the test below checks it."""
     balanced = _vmcnt_sequence(balanced_8x10[0])
     assert balanced
     assert balanced[:-1] == _vmcnt_sequence(unbalanced_8x10_src)[:-1]
@@ -1557,3 +1557,24 @@ def test_fused_arms_are_scheduled_from_the_waits_their_plain_arms_were_given(mon
     for plain, fused in (("NGLL_C1", "NGLL_C1_INIT"), ("NGLL_C0", "NGLL_C0_INIT"),
                          ("NLL_C0", "NLL_C0_FUSED"), ("NLL_C1", "NLL_C1_FUSED")):
         assert given[fused] == given[plain], fused
+
+
+@pytest.mark.parametrize("mi, count", [
+    (_MI_8X4, 7), ((16, 16, 128, 1, 1, 6, 4, 2, 2), 9), (_MI_8X10, 13)],
+    ids=["8x4", "6x4", "8x10"])
+def test_the_wait_ahead_of_the_entry_scale_reads_has_the_logical_count(monkeypatch, mi, count):
+    """The logical schedule sizes the wait that retires C0's scale loads
+    ahead of the entry scale reads. Building the kernel holds the final
+    order to that count both ways, and the count is what the body emits."""
+    from tensilelite.Components.Subtile import ScheduleChecks
+    real = ScheduleChecks.checkScaleLoadsRetireBeforeEntryReads
+    seen = []
+
+    def spy(c0Schedule, c1Module, entryRegisters):
+        seen.append(real(c0Schedule, c1Module, entryRegisters))
+        return seen[-1]
+
+    monkeypatch.setattr(ScheduleChecks, "checkScaleLoadsRetireBeforeEntryReads", spy)
+    src = _emit_dual_period_kernel(mi=mi)
+    assert seen == [count]
+    assert _vmcnt_sequence(src)[-1] == str(count)

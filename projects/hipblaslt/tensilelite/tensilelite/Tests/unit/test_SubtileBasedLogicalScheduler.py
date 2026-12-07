@@ -5029,8 +5029,22 @@ class TestHalfDisjointLds:
                             assert placement.preOps[0].__class__ is WaitGROp
         assert [pi for pi, _ in waits] == [0, 2]
         assert self._counts(waits[0][1]) == [(8, 8, 0, 0), (8, 8, 1, 1)]
-        assert self._counts(waits[1][1]) == [(8, 8, 0, 0), (8, 8, 1, 1)]
+        # Body 1's second half reads the next epoch's entry scales, so its
+        # wait retires body 0's scale loads: of that body's second half only
+        # the loads behind them stay in flight (A[7], B[4-7]), with all of
+        # body 1's first half (A[0-3], B[0-3]).
+        assert self._counts(waits[1][1]) == [(8, 8, 0, 0), (5, 8, 0, 0)]
         assert all(not op.has_sync and op.adjustVmcnt for _, op in waits)
+
+    def test_second_half_wait_keeps_the_scale_loads_without_entry_reads(self):
+        """With one dimension whole no scale read leaves C0, so the wait
+        ahead of the second half leaves the scale loads in flight."""
+        s = LogicalScheduler(self._epoch_cfg(8, 4, size_n=4))
+        parts = s.build(stop_after=Pass.REMOVE_DEPS)
+        opener = next(op for slot in parts[1] for p in list(slot.lrs) + list(slot.grs)
+                      for op in p.preOps if isinstance(op, WaitGROp))
+        assert s._entry_scale_bodies() == set()
+        assert self._counts(opener)[1][2:] == (1, 1)
 
     @staticmethod
     def _entry_scales(parts):
@@ -5922,41 +5936,66 @@ class TestMxfp8BodyPasses:
         dropRelaxedFencesThatRetireNothing([body], [fence])
         assert "after-text" in [getattr(inst, "comment", "") for inst in body.flatitems()]
 
-    def test_scale_refreshes_need_a_barrier_behind_the_capped_wait(self):
+    def _entryReadBodies(self, count, barrier="after"):
+        """C0 with a scale load and one load behind it; C1 with a VMEM wait
+        of ``count`` ahead of one entry scale read."""
         from rocisa.code import Module
         from rocisa.instruction import SBarrier, SWaitCnt
-        from tensilelite.Components.Subtile.SchedulePasses import retireScaleLoadsBeforeShadowReads
 
         self._gfx950()
-        for barrier in ("after", "before", None):
-            c0 = Module("MAINLOOP_C0")
-            c0.add(self._dmaLoad("SA MT=n+1 tile=0 K=0", srd="SrdMXSA"))
-            c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
-            c1 = Module("MAINLOOP_C1")
-            if barrier == "before":
-                c1.add(SBarrier(comment="barrier"))
-            c1.add(SWaitCnt(vlcnt=3, comment="wait"))
-            if barrier == "after":
-                c1.add(SBarrier(comment="barrier"))
-            refresh = self._read("SA MT=n tile=0 K=0")
-            c1.add(refresh)
-            c1.add(SWaitCnt(vlcnt=0, comment="behind the refresh"))
-            entry = {refresh.dst.regIdx}
-            if barrier == "after":
-                assert retireScaleLoadsBeforeShadowReads(c0, c1, entry) == (3, 1)
-            else:
-                with pytest.raises(AssertionError, match="no barrier"):
-                    retireScaleLoadsBeforeShadowReads(c0, c1, entry)
+        c0 = Module("MAINLOOP_C0")
+        c0.add(self._dmaLoad("SA MT=n+1 tile=0 K=0", srd="SrdMXSA"))
+        c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
+        c1 = Module("MAINLOOP_C1")
+        if barrier == "before":
+            c1.add(SBarrier(comment="barrier"))
+        wait = SWaitCnt(vlcnt=count, comment="wait")
+        c1.add(wait)
+        if barrier == "after":
+            c1.add(SBarrier(comment="barrier"))
+        read = self._read("SA MT=n tile=0 K=0")
+        c1.add(read)
+        c1.add(SWaitCnt(vlcnt=0, comment="behind the read"))
+        return c0, c1, {read.dst.regIdx}, wait
 
-    def test_scale_refreshes_need_a_c0_scale_load(self):
+    def test_entry_scale_reads_need_a_barrier_behind_the_wait_that_retires_the_loads(self):
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            checkScaleLoadsRetireBeforeEntryReads)
+
+        c0, c1, entry, _wait = self._entryReadBodies(1)
+        assert checkScaleLoadsRetireBeforeEntryReads(c0, c1, entry) == 1
+        for barrier in ("before", None):
+            c0, c1, entry, _wait = self._entryReadBodies(1, barrier)
+            with pytest.raises(RuntimeError, match="no barrier"):
+                checkScaleLoadsRetireBeforeEntryReads(c0, c1, entry)
+
+    @pytest.mark.parametrize("count, message", [
+        (2, r"vmcnt\(2\).*leaves a scale load in flight; at most 1"),
+        (0, r"vmcnt\(0\).*waits for loads behind the scale loads; 1 "),
+    ])
+    def test_a_wait_the_final_order_disagrees_with_fails_the_build(self, count, message):
+        """The wait's count comes from the logical schedule. One the final
+        order shows too high leaves a scale load in flight; one too low
+        waits for loads the reads do not need. Either is an error, not
+        something to rewrite."""
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            checkScaleLoadsRetireBeforeEntryReads)
+
+        c0, c1, entry, wait = self._entryReadBodies(count)
+        with pytest.raises(RuntimeError, match=message):
+            checkScaleLoadsRetireBeforeEntryReads(c0, c1, entry)
+        assert wait.vlcnt == count
+
+    def test_entry_scale_reads_need_a_c0_scale_load(self):
         from rocisa.code import Module
-        from tensilelite.Components.Subtile.SchedulePasses import retireScaleLoadsBeforeShadowReads
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            checkScaleLoadsRetireBeforeEntryReads)
 
         self._gfx950()
         c0 = Module("MAINLOOP_C0")
         c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
         with pytest.raises(RuntimeError, match="no scale load"):
-            retireScaleLoadsBeforeShadowReads(c0, Module("MAINLOOP_C1"), {17})
+            checkScaleLoadsRetireBeforeEntryReads(c0, Module("MAINLOOP_C1"), {17})
 
     @staticmethod
     def _dmaLoad(comment, srd="SrdA"):

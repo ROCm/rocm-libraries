@@ -6,9 +6,72 @@
 from rocisa.code import Label, TextBlock
 from rocisa.instruction import LocalReadInstruction, SNop
 from .InstructionPredicates import (
-    _MAX_LGKM_WAIT, _bodyLeaves, _isBarrier, _isBufferLoad, _isComment, _isControlFlow, _isDsRead,
-    _isMfma, _isWaitCnt, _issuedCounts, _lgkmCount, _mayIncrementLgkm, _registerIndex, _vmCount,
+    _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore,
+    _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt, _issuedCounts, _lgkmCount,
+    _mayIncrementLgkm, _registerIndex, _vmCount,
 )
+
+_SCALE_SRDS = ("SrdMXSA", "SrdMXSB")
+
+
+def _isScaleLoad(inst) -> bool:
+    """A buffer load through the MXSA or MXSB SRD."""
+    return _isBufferLoad(inst) and any(
+        getattr(getattr(param, "regName", None), "name", None) in _SCALE_SRDS
+        for param in inst.getParams())
+
+
+def checkScaleLoadsRetireBeforeEntryReads(c0Schedule, c1Module, entryRegisters):
+    """Raise unless the wait ahead of the C0-entry scale reads retires the
+    scale loads, and no more than them.
+
+    Under a dual period the preloop seeds one scale epoch, so the load C0
+    issues is the epoch the C0-entry reads take: in the C1 tail, or in the
+    next C0 prologue ahead of the entry wait.  vmcnt is one in-order
+    counter, so the last VMEM wait before the first of those reads covers
+    the scale loads only if its count is at most the number of VMEM ops
+    issued after the last scale load.  The logical schedule sizes that wait
+    (_apply_half_disjoint_sync) from the logical load order; this holds the
+    final order to it both ways: a higher count leaves a scale load in
+    flight, a lower one waits for loads the reads do not need.  The reads
+    are the ds_reads into entryRegisters, the C0-entry scale VGPRs.
+
+    Returns the count.
+    """
+    c0 = list(c0Schedule.flatitems())
+    scaleLoads = [i for i, inst in enumerate(c0) if _isScaleLoad(inst)]
+    if not scaleLoads:
+        raise RuntimeError("C0 issues no scale load for the C0-entry scale reads")
+    issued = sum(
+        1 for inst in c0[scaleLoads[-1] + 1:]
+        if _isBufferLoad(inst) or _isBufferStore(inst))
+    wait, synced = None, False
+    for inst in c1Module.flatitems():
+        if _isDsRead(inst) and _registerIndex(
+                _dsReadDstAddr(inst)[0]) in entryRegisters:
+            break
+        if _isBufferLoad(inst) or _isBufferStore(inst):
+            issued += 1
+        elif _isWaitCnt(inst) and getattr(inst, "vlcnt", -1) >= 0:
+            wait, synced = (inst, issued), False
+        elif _isBarrier(inst):
+            synced = True
+    if wait is None:
+        raise RuntimeError("no VMEM wait ahead of the C0-entry scale reads")
+    # The scale loads write LDS directly; other waves' bytes need the barrier too.
+    if not synced:
+        raise RuntimeError(
+            "no barrier between the last VMEM wait and the C0-entry scale reads")
+    inst, limit = wait
+    if inst.vlcnt > limit:
+        raise RuntimeError(
+            f"vmcnt({inst.vlcnt}) ahead of the C0-entry scale reads leaves a "
+            f"scale load in flight; at most {limit} VMEM ops follow the last one")
+    if inst.vlcnt < limit:
+        raise RuntimeError(
+            f"vmcnt({inst.vlcnt}) ahead of the C0-entry scale reads waits for "
+            f"loads behind the scale loads; {limit} VMEM ops follow the last one")
+    return inst.vlcnt
 
 
 def checkEntryScaleUses(module, entries, bound):
