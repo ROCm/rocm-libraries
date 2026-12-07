@@ -1928,6 +1928,9 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrA"), src=vgpr(rowOffsetA), comment="Store base LDS offset, will be modified"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrB"), src=vgpr(rowOffsetB), comment="Store base LDS offset, will be modified"))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
+  if writer.ldsStartOffsetA:
+    module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrA"), src0=sgpr("LocalWriteBaseAddrA"),
+                       src1=hex(writer.ldsStartOffsetA), comment="A: + ldsStartOffset"))
   module.add(SAddU32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=writer.ldsTotalSize, comment=""))
   module.add(SXorB32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=sgpr("SwapA"), comment=""))
   module.add(SAddU32(dst=sgpr("SwapB"), src0=sgpr("LocalWriteBaseAddrB"), src1=writer.ldsTotalSize, comment=""))
@@ -2050,9 +2053,10 @@ def _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti):
 def _grDTLInitSwap(writer, module, tc):
   """Fold in the tensor's LDS start offset and build its double-buffer Swap mask."""
   base = "LocalWriteBaseAddr%s" % tc
-  if tc == 'B' and writer.ldsStartOffsetB:
-    module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
-               comment="B: + ldsStartOffset"))
+  startOffset = writer.ldsStartOffsetA if tc == 'A' else writer.ldsStartOffsetB
+  if startOffset:
+    module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(startOffset),
+               comment="%s: + ldsStartOffset" % tc))
   swap = "Swap%s" % tc
   module.add(SAddU32(dst=sgpr(swap), src0=sgpr(base), src1=writer.ldsTotalSize, comment=""))
   module.add(SXorB32(dst=sgpr(swap), src0=sgpr(base), src1=sgpr(swap), comment=""))

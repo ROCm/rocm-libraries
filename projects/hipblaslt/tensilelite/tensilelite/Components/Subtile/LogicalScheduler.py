@@ -334,6 +334,10 @@ class SchedulerConfig:
     # Tensors ('A', 'B', 'SA', 'SB') with their own LDS buffer count, e.g. a
     # single-buffered line-plane operand; the rest use numLdsBufs.
     ldsBufsByTensor: Optional[Dict[str, int]] = None
+    # Tensors held in LDS as a ring of K-step slots, K step k in slot k % R
+    # (tensor -> R).  Their GR in subIterK slot k loads K step k + R, of this
+    # macro tile or the next, into the slot K step k + R - R was read from.
+    kRing: Optional[Dict[str, int]] = None
     # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
@@ -485,6 +489,15 @@ class SchedulerConfig:
         """LDS buffers tensor's global reads rotate through."""
         return (self.ldsBufsByTensor or {}).get(tensor, self.numLdsBufs)
 
+    def kRingSlots(self, tensor: str) -> int:
+        """K-step ring size of tensor, 0 when it is buffered by macro tile."""
+        return (self.kRing or {}).get(tensor, 0)
+
+    def kRingTarget(self, tensor: str, mt: int, k: int) -> Tuple[int, int]:
+        """(mt, k) of the K step whose slot a ring GR of (mt, k) overwrites."""
+        u = mt * self.numSubIterK + k - self.kRingSlots(tensor)
+        return u // self.numSubIterK, u % self.numSubIterK
+
     def __post_init__(self):
         assert self.pgr in (0, 1, 2, 3), f"pgr must be 0, 1, 2 or 3, got {self.pgr}"
         assert self.numLdsBufs == 2 or (self.numLdsBufs == 3 and self.pgr in (2, 3)), \
@@ -573,6 +586,10 @@ class SchedulerConfig:
             self.offsetPartition = self.numPartitions
         if self.pgr == 0:
             assert self.numPartitions == 1, "pgr=0 requires numPartitions=1"
+        if self.kRing:
+            assert self.pgr == 1 and self.numPartitions == 1 \
+                and max(self.numUnroll.values()) == 1, \
+                "a K-step ring needs pgr 1, one partition and single DU"
         # A single operand set (plr=0) uses the single-partition LR placement
         # (_place_LRs_PLR0), so it requires one partition regardless of pgr.
         if self.plr == 0 and not self.prefetchNextPartition:
@@ -2232,6 +2249,11 @@ class LogicalScheduler:
                     if not _valid_k_for_unroll(k, unrollId):
                         continue
                     k_shifted = k + unrollId * gr_gran.k
+                    ring = cfg.kRingSlots(tensor)
+                    if ring:
+                        # Slot k loads K step k + ring, from the next macro
+                        # tile once that runs past this one.
+                        mt_val, k_shifted = divmod(k + ring, cfg.numSubIterK)
                     tr = gr_gran.tile_range(k_shifted, t_start, t_end)
                     if tr is None:
                         continue
@@ -2302,6 +2324,12 @@ class LogicalScheduler:
                     key = (lr.tensor, lr.mtIteration)
                     if key not in upper or flat < upper[key]:
                         upper[key] = flat
+                    # A ring GR must precede the first LR of its own K step.
+                    if self.config.kRingSlots(lr.tensor):
+                        for k in lr.tiles.subIterK_list:
+                            key = (lr.tensor, lr.mtIteration, k)
+                            if key not in upper or flat < upper[key]:
+                                upper[key] = flat
         return lower, upper
 
     @staticmethod
@@ -2313,7 +2341,14 @@ class LogicalScheduler:
         if a later LR(MT n) — in flat execution order across all partitions —
         still reads an overlapping tile/subIterK range from that buffer.
         """
-        if mt_val != self.config.ldsBufs(tensor):
+        if self.config.kRingSlots(tensor):
+            # Conflicts with this iteration's LR of the K step whose slot it
+            # overwrites.
+            mt_t, k_t = self.config.kRingTarget(tensor, mt_val, gr_k_start)
+            if mt_t != 0:
+                return False
+            gr_k_start, gr_k_end = k_t, k_t + 1
+        elif mt_val != self.config.ldsBufs(tensor):
             return False
         for lr_flat, lr_ts, lr_te, lr_ks, lr_ke in lr_lower.get(tensor, []):
             if (lr_flat > flat and
@@ -2364,7 +2399,9 @@ class LogicalScheduler:
         atoms = []
         for tensor, mt_val, t_start, t_end, k_start, k_end, gr_gran in gr_list:
             mn = gr_gran.mn
-            last = max(dist_slots[0], min(upper.get((tensor, mt_val), numSlots) - 1,
+            upperKey = ((tensor, mt_val, k_start) if cfg.kRingSlots(tensor)
+                        else (tensor, mt_val))
+            last = max(dist_slots[0], min(upper.get(upperKey, numSlots) - 1,
                                           dist_slots[-1]))
             for pos in range(t_start, t_end, mn):
                 atoms.append((tensor, mt_val, pos, pos + mn, k_start, k_end, last))
@@ -2734,11 +2771,21 @@ class LogicalScheduler:
             # GR: depends on collision LR (LDS double-buffer)
             # GR(n+x) collides with LR(n+x-buffers): same buffer.
             for gr in slot.grs:
-                target_data = gr.mtIteration - cfg.ldsBufs(gr.tensor)
-                for lr in lr_by_tensor.get(gr.tensor, []):
-                    if _range_overlaps(lr.tiles, gr.tiles):
-                        mt_off = target_data - lr.mtIteration
-                        gr.deps.append(Dep(ref=lr, mt_offset=mt_off))
+                if cfg.kRingSlots(gr.tensor):
+                    # A ring GR overwrites the slot of one earlier K step.
+                    mt_t, k_t = cfg.kRingTarget(gr.tensor, gr.mtIteration,
+                                                gr.tiles.subIterK_start)
+                    for lr in lr_by_tensor.get(gr.tensor, []):
+                        if (lr.tiles.tileId_start < gr.tiles.tileId_end
+                                and gr.tiles.tileId_start < lr.tiles.tileId_end
+                                and k_t in lr.tiles.subIterK_list):
+                            gr.deps.append(Dep(ref=lr, mt_offset=mt_t - lr.mtIteration))
+                else:
+                    target_data = gr.mtIteration - cfg.ldsBufs(gr.tensor)
+                    for lr in lr_by_tensor.get(gr.tensor, []):
+                        if _range_overlaps(lr.tiles, gr.tiles):
+                            mt_off = target_data - lr.mtIteration
+                            gr.deps.append(Dep(ref=lr, mt_offset=mt_off))
                 if not gr.deps:
                     raise ValueError(
                         f"GR {gr.tensor} mt={fmt_mt(gr.mtIteration)} at slot {k} "
@@ -4249,7 +4296,9 @@ class LogicalScheduler:
                 for em in new_emitted:
                     src = em.source
                     if em.opType == 'gr':
-                        removed.add(em.moduleId)
+                        # A ring's GRs of this macro tile still have to land.
+                        if not (self.config.kRingSlots(src.tensor) and src.mtIteration == 0):
+                            removed.add(em.moduleId)
                     elif em.opType == 'lr' and src.mtIteration == 1:
                         removed.add(em.moduleId)
                     elif em.opType == 'gr_inc' and self.config.pgr >= 2:
@@ -4751,6 +4800,11 @@ class LogicalScheduler:
         result = []
         for tensor in self.tensors:
             tile = tiles['A' if tensor in ('A', 'SA') else 'B']
+            ring = cfg.kRingSlots(tensor)
+            if ring and mt == 0:
+                # A K-step ring holds only its first R K steps up front.
+                tile = MFMATileRange(tile.subIterK_start, min(tile.subIterK_end, ring),
+                                     tile.tileId_start, tile.tileId_end)
             gr = {'A': cfg.grA, 'B': cfg.grB,
                   'SA': cfg.grSA, 'SB': cfg.grSB}.get(tensor, cfg.grA)
             nUnroll = cfg.numUnroll.get(tensor, 1)

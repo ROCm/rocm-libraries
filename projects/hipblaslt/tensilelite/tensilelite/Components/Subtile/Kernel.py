@@ -66,7 +66,7 @@ from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
 from .SubtileLdsRing import numLdsBuffers
-from .SubtileFp6Planes import LINE_BYTES, MFMA_ROWS, lrAddressGroups, planeKRange
+from .SubtileFp6Planes import K_RING_SLOTS, LINE_BYTES, MFMA_ROWS, READ_BYTES, lrAddressGroups, planeKRange
 from .SubtileGeometry import (
   RegList,
   LoadShape,
@@ -669,12 +669,13 @@ class TileInfo:
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
     self.isLinePlanes = False  # set by _initLdsImage
+    self.kRingSlots = 0        # set by _initLdsImage
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
       if self.depthU is not None:
         self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
-        self._initLdsImage()
+        self._initLdsImage(kernel)
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -713,7 +714,7 @@ class TileInfo:
 
   # --- Consistency validation ---
 
-  def _initLdsImage(self):
+  def _initLdsImage(self, kernel):
     """Byte layout of this operand's LDS image.
 
     Load and partition math is done in the bpe footprint (subtileSize,
@@ -740,16 +741,28 @@ class TileInfo:
       self.ldsLoadBackoff = 0
       self.linePlaneBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
       numKSteps = int(self.localSubtileGrid[1])
+      # A read adds its tile's offset to the group's immediate, all within
+      # the 16-bit ds_read offset.
+      maxTileOffset = (int(self.localSubtileGrid[0]) - 1) * self.ldsSubtileSize
       self.linePlaneLRReps, self.linePlaneLRMap = lrAddressGroups(
-          numKSteps, self.linePlaneBytes, self.waveSize)
+          numKSteps, self.linePlaneBytes, self.waveSize,
+          maxImmediate=0xffff - maxTileOffset - READ_BYTES)
       self.numLRPerSubtile = len(self.linePlaneLRReps)
       self.numGRTotal = int(self.localSubtileGrid[0] * self.numLinePlanes / self.loadRatioGR)
+    elif (self.isFp6 and kernel["PrefetchGlobalRead"] == 1
+          and int(self.localSubtileGrid[1]) >= 4 and self.depthUGlobalBytes % (3 * LINE_BYTES) == 0):
+      # The other fp6 operand of a line-plane kernel: a ring of K-step slots
+      # in LDS, K step k in slot k % kRingSlots, each refilled kRingSlots K
+      # steps ahead of its read.
+      self.kRingSlots = K_RING_SLOTS
 
   def ldsSubtileOffset(self, sId0, sId1):
     """LDS byte offset of subtile (sId0, sId1), sId1 being the K window (the
     line plane for line planes)."""
     if self.isLinePlanes:
       return int(sId0 * self.ldsSubtileSize + sId1 * self.linePlaneBytes)
+    if self.kRingSlots:
+      sId1 %= self.kRingSlots
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1663,6 +1676,7 @@ def mainLoop(writer, kernel):
           numLdsBufs=max(2, numLdsBuffers(kernel)),
           ldsBufsByTensor={t: 1 for tc, t in (('A', 'A'), ('B', 'B'), ('MXSA', 'SA'), ('MXSB', 'SB'))
                            if getattr(writer, "ldsNumBuffers", {}).get(tc) == 1},
+          kRing={t: ti.kRingSlots for t, ti in (('A', tiA), ('B', tiB)) if ti.kRingSlots} or None,
           plr=schedulerPlr,
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,

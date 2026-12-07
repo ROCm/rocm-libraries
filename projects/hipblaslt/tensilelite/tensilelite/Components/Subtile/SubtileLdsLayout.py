@@ -105,8 +105,12 @@ def subtileRegionSize(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   A granularity would round B's strips up to A's much larger stack.
   """
   numStrips = int(tileInfo.globalSubtileGrid[0] * tileInfo.globalSubtileGrid[1])
-  image = (tileInfo.numLinePlanes * tileInfo.linePlaneBytes if tileInfo.isLinePlanes
-           else numStrips * tileInfo.ldsSubtileSize)
+  if tileInfo.isLinePlanes:
+    image = tileInfo.numLinePlanes * tileInfo.linePlaneBytes
+  elif tileInfo.kRingSlots:
+    image = int(tileInfo.globalSubtileGrid[0]) * tileInfo.kRingSlots * tileInfo.ldsSubtileSize
+  else:
+    image = numStrips * tileInfo.ldsSubtileSize
   payload = (int(image)
              + int(tileInfo.ldsRowPadBytes) * macroTile
              + swizzlePadPerStrip(tileInfo) * numStrips)
@@ -157,9 +161,11 @@ def singleLdsBuffer(tileInfo, kernel: dict) -> bool:
   """Whether an operand keeps one LDS buffer rather than NumLdsBlk.
 
   Line planes under PGR1 do: the next macro tile's planes refill the buffer
-  plane by plane, each once the K steps that read it are done.
+  plane by plane, each once the K steps that read it are done.  So does a
+  K-step ring, whose slots are refilled K step by K step.
   """
-  return bool(tileInfo.isLinePlanes) and kernel["PrefetchGlobalRead"] == 1
+  return bool(tileInfo.kRingSlots) or (bool(tileInfo.isLinePlanes)
+                                       and kernel["PrefetchGlobalRead"] == 1)
 
 
 def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:

@@ -30,12 +30,17 @@ def test_reads_are_bank_conflict_free(k, c):
 
 
 @pytest.mark.parametrize("numKSteps", [4, 8])
-def test_address_groups_reproduce_every_read(numKSteps):
-    """A read's address is its group register plus a non-negative immediate."""
-    reps, readMap = lrAddressGroups(numKSteps, PLANE_BYTES)
-    assert len(reps) == 9
+@pytest.mark.parametrize("maxImmediate", [1 << 20, 0xffff - 14 * 1024])
+def test_address_groups_reproduce_every_read(numKSteps, maxImmediate):
+    """A read's address is its group register plus an immediate in range.
+
+    Nine address patterns cover any DepthU; a bounded immediate (room for the
+    tile offset under the 16-bit ds_read offset) splits groups planes apart."""
+    reps, readMap = lrAddressGroups(numKSteps, PLANE_BYTES, maxImmediate=maxImmediate)
+    if maxImmediate >= 1 << 20:
+        assert len(reps) == 9
     for (k, c), (reg, imm) in readMap.items():
         rk, rc = reps[reg]
-        assert imm >= 0
+        assert 0 <= imm <= maxImmediate
         for lane in range(64):
             assert laneAddress(k, c, lane, PLANE_BYTES) == laneAddress(rk, rc, lane, PLANE_BYTES) + imm

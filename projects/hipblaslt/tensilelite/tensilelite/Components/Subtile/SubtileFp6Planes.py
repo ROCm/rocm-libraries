@@ -30,6 +30,9 @@ KSTEP_BYTES = 96
 OPERAND_READS = 3
 READ_BYTES = 8
 MFMA_ROWS = 16
+# K-step slots of the operand paired with line planes: one being read, one
+# being refilled.
+K_RING_SLOTS = 2
 
 
 def planeKRange(plane: int) -> Tuple[int, int]:
@@ -54,11 +57,13 @@ def laneAddress(k: int, c: int, lane: int, planeBytes: int) -> int:
   return plane * planeBytes + group * GROUP_BYTES + (u * GROUP_ROWS + rr) * UNIT_BYTES + w % UNIT_BYTES
 
 
-def lrAddressGroups(numKSteps: int, planeBytes: int, waveSize: int = 64):
+def lrAddressGroups(numKSteps: int, planeBytes: int, waveSize: int = 64,
+                    maxImmediate: int = 65535):
   """Group the (K step, b64) reads of one tile by lane-uniform address offset.
 
-  Returns (reps, readMap): reps[i] is the (k, c) whose per-lane address
-  register i holds, and readMap[(k, c)] = (i, immediate).
+  Immediates stay within maxImmediate, which leaves room for the tile offset
+  the read adds on top.  Returns (reps, readMap): reps[i] is the (k, c) whose
+  per-lane address register i holds, and readMap[(k, c)] = (i, immediate).
   """
   reps: List[Tuple[int, int]] = []
   vecs: List[List[int]] = []
@@ -68,7 +73,7 @@ def lrAddressGroups(numKSteps: int, planeBytes: int, waveSize: int = 64):
       vec = [laneAddress(k, c, l, planeBytes) for l in range(waveSize)]
       for i, rep in enumerate(vecs):
         diffs = {a - b for a, b in zip(vec, rep)}
-        if len(diffs) == 1 and min(diffs) >= 0:
+        if len(diffs) == 1 and 0 <= min(diffs) <= maxImmediate:
           readMap[(k, c)] = (i, diffs.pop())
           break
       else:

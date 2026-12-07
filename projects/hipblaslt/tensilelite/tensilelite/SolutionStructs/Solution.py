@@ -8566,7 +8566,11 @@ class Solution(collections.abc.Mapping):
     if layoutInfo is not None:
       layoutInfo["ldsBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
-    if ldsSize > state["MaxLDS"]:
+    # Subtile fp6 LDS is packed, line-planed or K-step ringed, none of which
+    # this estimate models; SubtileLdsLayout sizes it and flags an overflow.
+    subtileFp6 = (state.get("UseSubtileImpl") and state["ProblemType"]["DataTypeA"].is6bitFloat()
+                  and state["ProblemType"]["DataTypeB"].is6bitFloat())
+    if ldsSize > state["MaxLDS"] and not subtileFp6:
       ldsWhy = ""
       if tdmStoreBytes:
         ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])

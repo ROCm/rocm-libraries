@@ -467,6 +467,10 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   for off in tileInfoB.sharedVgprLROffset:
     module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetB, src1=vgpr(off),
                comment="B matrix offset in LDS"))
+  if writer.ldsStartOffsetA:
+    for off in tileInfoA.sharedVgprLROffset:
+      module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetA, src1=vgpr(off),
+                 comment="A matrix offset in LDS"))
   return module
 
 
