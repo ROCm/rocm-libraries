@@ -12,7 +12,7 @@ from rocisa.container import DSModifiers, sgpr, vgpr
 from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0, SCBranchSCC1,
                                 SEndpgm, SNop, SSetPCB64, SSwapPCB64, TensorLoadToLds, VMovB32)
 
-from tensilelite.Components.GirFrame import Finalize, Recorder
+from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
 
 pytestmark = pytest.mark.unit
 
@@ -57,13 +57,14 @@ class _Recording:
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True))
         access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
-        return Recorder._stamp(inst or _read(), Recorder.Stamp(action, "Ds", (access,)))
+        return Recorder._attachTokens(inst or _read(), [token],
+                                     Recorder.Stamp(action, "Ds", (access,)))
 
     def fill(self, token):
         action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True))
         access = {"is_write": True, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
                   "absolute": token, "cross_agent": True}
-        return Recorder._stamp(_load(), Recorder.Stamp(action, "Tensor", (access,)))
+        return Recorder._attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
 
     def swap(self, stream):
         action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",)))
@@ -90,10 +91,10 @@ def test_the_span_runs_from_the_first_load_through_the_last_no_load_loop_body():
                    _module("loopBody", loop),
                    _module("noLoadLoop", _module("noLoadLoopBody", nll), Label("toPGR1end", "")),
                    _module("tailLoop", tail))
-    span = Finalize.analysedSpan(body)
+    span = [item for item, _ in Finalize.spanWithModules(body)]
     assert [item.comment for item in span if isinstance(item, DSLoadB64)] == ["setup", "loop", "nll"]
     assert not any(isinstance(item, Label) for item in span)
-    assert Finalize.analysedSpan(_module("body", _module("loopBody", loop))) == []
+    assert Finalize.spanWithModules(_module("body", _module("loopBody", loop))) == []
 
 
 def test_a_block_starts_at_every_label_and_after_every_branch():
@@ -138,6 +139,22 @@ def test_the_walk_finds_the_back_edges_and_every_transition_between_anchors():
         == {(0, 2, False), (0, 1, False), (1, 1, True), (1, 2, False)}
 
 
+def _rotatingKernel():
+    """A fill, a swap and a fill before the loop; a loop trip reading one buffer and filling it
+    again, swapping both streams; a drain read after it. Returns its stamped instructions."""
+    rec = _Recording()
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    fill0, swap0, fill1 = rec.fill(0), rec.swap(tensor), rec.fill(1)
+    read0, swap1, refill, swap2 = rec.read(0), rec.swap(read), rec.fill(0), rec.swap(tensor)
+    drain, swap3 = rec.read(1), rec.swap(read)
+    body = _module("body",
+                   _module("setupNewTile", fill0, swap0, fill1),
+                   _module("loopBody", Label("LoopBeginL", ""), read0, swap1, refill, swap2,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", drain, swap3)))
+    return rec, body, (fill0, fill1, read0, refill, drain)
+
+
 def test_a_region_without_a_swap_runs_every_generation_under_the_entry_frame():
     """A PGR0 kernel's region is its loop body alone: it fills a buffer and reads it, and the swaps
     lie outside it."""
@@ -149,17 +166,18 @@ def test_a_region_without_a_swap_runs_every_generation_under_the_entry_frame():
     assert frame.incomings == []
 
 
+def test_a_kernel_without_a_generation_still_frames_each_reachable_block():
+    """StinkyTofu writes a frame with no phases for each block of such a kernel, and so does the
+    frontend."""
+    rec, body, _ = _rotatingKernel()
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    frame.generations = {}
+    assert LegacyDump.reachableFrames(frame) == {block.index: {()} for block in frame.blocks}
+
+
 def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_block():
-    rec = _Recording()
+    rec, body, (fill0, fill1, read0, refill, drain) = _rotatingKernel()
     tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
-    fill0, swap0, fill1 = rec.fill(0), rec.swap(tensor), rec.fill(1)
-    read0, swap1, refill, swap2 = rec.read(0), rec.swap(read), rec.fill(0), rec.swap(tensor)
-    drain, swap3 = rec.read(1), rec.swap(read)
-    body = _module("body",
-                   _module("setupNewTile", fill0, swap0, fill1),
-                   _module("loopBody", Label("LoopBeginL", ""), read0, swap1, refill, swap2,
-                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
-                   _module("noLoadLoop", _module("noLoadLoopBody", drain, swap3)))
     frame = Finalize.nameActions(_writer(rec.records), body)
     readGen, tensorGen = 0, 1
     assert [_named(inst) for inst in (fill0, fill1, read0, refill, drain)] == [
@@ -173,6 +191,37 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
     assert frame.edges == [(0, 3, False), (3, 3, True), (3, 7, False)]
     assert frame.incomings == [(3, 0, readGen, 0), (3, 0, tensorGen, 1), (3, 3, readGen, 1),
                                (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
+
+
+def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():
+    rec, body, _ = _rotatingKernel()
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, "k", 2))
+    assert front.header == {"side": "frontend", "mode": "legacy"}
+    assert [(b["label"], b["anchor"], b["succ"]) for b in front.of("block")] == [
+        ("entry", "0", "label_LoopBeginL"),
+        ("label_LoopBeginL", "3", "label_LoopBeginL,label_LoopBeginL_1"),
+        ("label_LoopBeginL_1", "7", "-")]
+    assert [(a["id"], a["tokens"]) for a in front.of("action")
+            if not a["kind"].startswith("swap")] == [("0", "0"), ("2", "1"), ("3", "0"),
+                                                     ("5", "0"), ("7", "1")]
+    assert sorted((f["block"], f["phases"]) for f in front.of("frame")) == [
+        ("entry", "0:0,1:0"), ("label_LoopBeginL", "0:0,1:1"), ("label_LoopBeginL", "0:1,1:0"),
+        ("label_LoopBeginL_1", "0:0,1:1"), ("label_LoopBeginL_1", "0:1,1:0")]
+    assert front.of("stat") == [{"tagged": "9", "untagged_lds": "0"}]
+    assert ["gen", "0", "ring=2", "entry=0"] in front.contract
+    assert ["incoming", "dst=3", "src=3", "gen=1", "value=1", "relative=1"] in front.contract
+
+
+def test_with_k1_off_the_frontend_dump_names_an_lds_instruction_without_action_data(monkeypatch):
+    monkeypatch.setattr(Finalize, "checkCoverage", lambda lds, kernelName="": None)
+    rec, body, _ = _rotatingKernel()
+    noLoadLoopBody = body.items()[-1].items()[0]
+    noLoadLoopBody.add(_read("unstamped"))
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(Finalize.nameActions(_writer(rec.records),
+                                                                             body), "k", 2))
+    assert front.of("stat")[0]["untagged_lds"] == "1"
+    assert front.of("untagged") == [{"module": "noLoadLoopBody", "type": "DSLoadB64"}]
 
 
 def test_an_arm_that_leaves_the_region_is_not_on_the_reference_path_to_a_later_block():
