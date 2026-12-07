@@ -652,6 +652,10 @@ static rocke_status_t rocke_h_op_arith_fma(rocke_h_lowerer_t* lw, const rocke_op
 /* def _op_arith_fmax3(self, op):
  *     a, b, c = op.operands
  *     ty = _type_to_hip(op.result.type)
+ *     if op.result.type.name == "f64":
+ *         self._emit(f"{ty} {_name(op.result)} = "
+ *                    f"fmax({_name(a)}, fmax({_name(b)}, {_name(c)}));")
+ *         return
  *     self._emit(f"{ty} {_name(op.result)} = "
  *                f"(({_name(b)} > {_name(c)}) ? {_name(b)} : {_name(c)});")
  *     self._emit(f"{_name(op.result)} = "
@@ -667,6 +671,11 @@ static rocke_status_t rocke_h_op_arith_fmax3(rocke_h_lowerer_t* lw, const rocke_
     const char* an = rocke_h_name(lw, a);
     const char* bn = rocke_h_name(lw, b);
     const char* cn = rocke_h_name(lw, c);
+    if(r->type->name && strcmp(r->type->name, "f64") == 0)
+    {
+        rocke_h_emitf(lw, "%s %s = fmax(%s, fmax(%s, %s));", ty, rn, an, bn, cn);
+        return lw->status;
+    }
     rocke_h_emitf(lw, "%s %s = ((%s > %s) ? %s : %s);", ty, rn, bn, cn, bn, cn);
     rocke_h_emitf(lw, "%s = (%s > %s) ? %s : %s;", rn, an, rn, an, rn);
     return lw->status;
@@ -675,6 +684,10 @@ static rocke_status_t rocke_h_op_arith_fmax3(rocke_h_lowerer_t* lw, const rocke_
 /* def _op_arith_fmin3(self, op):
  *     a, b, c = op.operands
  *     ty = _type_to_hip(op.result.type)
+ *     if op.result.type.name == "f64":
+ *         self._emit(f"{ty} {_name(op.result)} = "
+ *                    f"fmin({_name(a)}, fmin({_name(b)}, {_name(c)}));")
+ *         return
  *     self._emit(f"{ty} {_name(op.result)} = "
  *                f"(({_name(b)} < {_name(c)}) ? {_name(b)} : {_name(c)});")
  *     self._emit(f"{_name(op.result)} = "
@@ -690,6 +703,11 @@ static rocke_status_t rocke_h_op_arith_fmin3(rocke_h_lowerer_t* lw, const rocke_
     const char* an = rocke_h_name(lw, a);
     const char* bn = rocke_h_name(lw, b);
     const char* cn = rocke_h_name(lw, c);
+    if(r->type->name && strcmp(r->type->name, "f64") == 0)
+    {
+        rocke_h_emitf(lw, "%s %s = fmin(%s, fmin(%s, %s));", ty, rn, an, bn, cn);
+        return lw->status;
+    }
     rocke_h_emitf(lw, "%s %s = ((%s < %s) ? %s : %s);", ty, rn, bn, cn, bn, cn);
     rocke_h_emitf(lw, "%s = (%s < %s) ? %s : %s;", rn, an, rn, an, rn);
     return lw->status;

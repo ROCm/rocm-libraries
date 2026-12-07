@@ -1118,6 +1118,40 @@ class TestElementwiseInstance(unittest.TestCase):
         self.assertIn("llvm.maxnum.f32", ll_f32)
         self.assertNotIn("llvm.fabs", ll_f32)
 
+    @arch_specific(("gfx950",), reason=_SAME_IR)
+    def test_f64_fmax3_fmin3_use_nan_aware_fmax_on_hip(self):
+        # The HIP lowering must match the LLVM maxnum/minnum chain for NaNs:
+        # ordered `>`/`<` ternaries would turn fmax3(1, 2, NaN) into NaN,
+        # while maxnum(1, maxnum(2, NaN)) returns 2.
+        from rocke.core.ir import F64, IRBuilder, PtrType
+        from rocke.core.lower_hip import lower_kernel_to_hip
+
+        b = IRBuilder("fmax3_f64_smoke")
+        b.kernel.attrs["max_workgroup_size"] = 64
+        x_ptr = b.param("X", PtrType(F64, "global"), align=16)
+        y_ptr = b.param("Y", PtrType(F64, "global"), align=16)
+        tid = b.thread_id_x()
+        x = b.global_load(x_ptr, tid, F64, align=8)
+        y = b.fmax3(x, x, x)
+        b.global_store(y_ptr, tid, y, align=8)
+        b.ret()
+        hip = lower_kernel_to_hip(b.kernel)
+        self.assertIn("fmax(", hip)
+        self.assertNotIn(" > ", hip)
+
+        b2 = IRBuilder("fmin3_f64_smoke")
+        b2.kernel.attrs["max_workgroup_size"] = 64
+        x_ptr2 = b2.param("X", PtrType(F64, "global"), align=16)
+        y_ptr2 = b2.param("Y", PtrType(F64, "global"), align=16)
+        tid2 = b2.thread_id_x()
+        x2 = b2.global_load(x_ptr2, tid2, F64, align=8)
+        y2 = b2.fmin3(x2, x2, x2)
+        b2.global_store(y_ptr2, tid2, y2, align=8)
+        b2.ret()
+        hip2 = lower_kernel_to_hip(b2.kernel)
+        self.assertIn("fmin(", hip2)
+        self.assertNotIn(" < ", hip2)
+
     def test_f64_rejects_f32_activations_and_wide_vec(self):
         from rocke.instances.common.elementwise import ElementwiseSpec, is_valid_spec
 
@@ -3259,6 +3293,30 @@ class TestCdnaPrimitives(unittest.TestCase):
                 dwords=4,
                 coherency=7,
             )
+
+    def test_async_buffer_load_lds_addr_rejects_non_integer_coherency(self):
+        # int(coherency) would silently normalize 1.5 / "1" to 1 before the
+        # mask check ran, accepting values the old validation refused.
+        from rocke.core.ir import IRBuilder, PtrType, F16, I32
+
+        b = IRBuilder("coh_non_int")
+        b.kernel.attrs["max_workgroup_size"] = 64
+        X = b.param("X", PtrType(F16, "global"))
+        N = b.param("N_bytes", I32)
+        rsrc = b.buffer_rsrc(X, N)
+        lds = b.smem_alloc(F16, [64, 8], name_hint="stage")
+        lds_base = b.smem_addr_of(lds)
+        for bad in (1.5, "1", True):
+            with self.subTest(coherency=bad):
+                with self.assertRaises(TypeError):
+                    b.async_buffer_load_lds_addr(
+                        rsrc,
+                        lds_base,
+                        b.const_i32(0),
+                        b.const_i32(0),
+                        dwords=4,
+                        coherency=bad,
+                    )
 
     # ---- N-buffer SoftwarePipeline ----
     def test_software_pipeline_quad_buffer_emits_three_prologue_loads(self):
