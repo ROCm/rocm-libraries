@@ -251,8 +251,6 @@ def _compile(spec, candidate, *, args, dims):
         arch=args.arch,
         cache_dir=args.cache_dir,
         family="batchnorm2d",
-        dims={**dims, "training": args.training},
-        dtype=args.dtype,
     )
 
 

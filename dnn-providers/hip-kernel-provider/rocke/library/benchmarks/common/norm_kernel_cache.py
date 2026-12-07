@@ -24,24 +24,32 @@ to reconstruct a ``KernelLauncher`` from raw hsaco+signature separately; every
 existing caller already does ``KernelLauncher.from_artifact(artifact)``, which
 keeps working unchanged on an unpickled artifact.
 
-The key includes the full case shape (not just ``candidate.name``) for a
-shape-specialized candidate: the compiled kernel is shape-specialized (its
-``kernel_name`` embeds N/C/H/W, e.g.
-``rocke_batchnorm2d_fwd_f16_N1C64H28W28_b1024_v8``), so two cases with the
-same candidate but different dims must not collide.
-
-A **dynamic** (AOT-generic) candidate -- ``spec.dynamic is True``, see
+The key of :func:`compile_candidate_cached` is the compiled binary's own
+content key (:func:`~benchmarks.common.kernel_cache.comgr_input_key` over the
+lowered ``ComgrInput`` -- the same content-addressing conv's
+``kernel_cache.KernelCache`` uses), not ``candidate.name``/dims. Naming alone is
+not identity: a ``candidate.name`` is reused across every shape a
+shape-specialized candidate is asked for (only the ``spec`` passed to
+``build()`` makes the emitted body shape-specific), and for a **dynamic**
+(AOT-generic) candidate -- ``spec.dynamic is True``, see
 ``instances/common/batchnorm2d.py``/``layernorm2d.py``'s ``dynamic`` spec
-field -- is the one case where this does NOT hold: its compiled kernel
-genuinely serves any runtime N/H/W (or ``cols``), so ``dims`` is dropped
-from the key entirely and ``candidate.name`` alone (already unique per
-tuning config -- block_size/vec/channels_per_block/n_groups/fast_reduce,
-see ``dispatch/families/batchnorm.py``/``norm.py``'s dynamic-candidate
-``spec_id``) is the cache key. This is what lets ``norm_compile_all.py``
-compile a dynamic candidate exactly once and have every MIOpen-driver case
-that resolves to it hit the SAME cache entry, mirroring how conv's
-``KernelCache`` keys on ``KernelIdentity`` (a shape-free tuning-config
-tuple) rather than on a specific problem.
+field -- the same name additionally collides a training and an inference
+dynamic candidate that build genuinely different kernel bodies. Keying on the
+lowered IR/ISA/options content instead means two builds that emit the same
+code always share one entry and two that differ always get their own,
+regardless of what their candidates happen to be named -- exactly the property
+``norm_compile_all.py`` needs for its "compile a dynamic candidate once, every
+MIOpen-driver case that resolves to it hits the SAME cache entry" design.
+
+Building the IR to compute this key is cheap (pure lowering, no COMGR/HSACO
+compile) -- the same two-phase split ``benchmarks.common.kernel_sweep``'s
+``_emit``/``_emit_worker``/``_compile_worker`` already uses: compute the cheap
+content key first, pay the expensive HSACO compile only on a cache miss.
+
+The multi-kernel helpers below (split, NHWC, read-once, backward statistics
+pass) key on their kernel names plus :func:`_code_digest` (kernel ABI string,
+``rocke`` source tree, lowering backend, engine binaries, LLVM flavor), so a
+code change is a miss there too.
 """
 
 from __future__ import annotations
@@ -50,8 +58,9 @@ import hashlib
 import os
 import pickle
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
+from benchmarks.common.kernel_cache import comgr_input_key
 from benchmarks.common.norm_bench_common import compile_candidate
 
 
@@ -155,30 +164,18 @@ def _hashed_path(cache_dir: str, prefix: str, raw: str) -> Path:
     return Path(cache_dir) / f"{prefix}{digest}.pkl"
 
 
-def cache_key(
-    *,
-    family: str,
-    dims: Mapping[str, int],
-    dtype: str,
-    arch: str,
-    candidate_name: str,
-    dynamic: bool = False,
-    kernel_name: str = "",
-) -> str:
-    if dynamic:
-        # Shape-free: this candidate's compiled kernel admits any runtime
-        # dims, so including them would scatter one tuning config's
-        # artifact across as many cache entries as shapes tried against it.
-        # The candidate name alone is not unique: one candidate serves both
-        # training and inference, so the spec's kernel name (which carries
-        # those flags) is part of the key.
-        raw = f"{family}|dynamic|{dtype}|{arch}|{candidate_name}|{kernel_name}"
-    else:
-        dims_part = ",".join(f"{k}={v}" for k, v in sorted(dims.items()))
-        # The candidate name and the shape do not tell inference from training
-        # apart either: the spec's kernel name is part of the key here too.
-        raw = f"{family}|{dims_part}|{dtype}|{arch}|{candidate_name}|{kernel_name}"
-    digest = hashlib.sha1(f"{raw}|{_code_digest()}".encode("utf-8")).hexdigest()[:24]
+def cache_key(*, family: str, candidate: Any, spec: Any, arch: str) -> str:
+    """Content key for one ``(candidate, spec)`` pair's compiled binary.
+
+    Builds and lowers the kernel (cheap -- see the module docstring) purely
+    to hash what it would compile to; the caller still owns the actual
+    (expensive) compile on a miss.
+    """
+    from rocke.helpers.compile import lower_kernel_for_comgr
+
+    kernel_def = candidate.build(spec, arch)
+    comgr_input = lower_kernel_for_comgr(kernel_def, arch=arch)
+    digest = comgr_input_key(comgr_input)
     return f"{family}_{digest}"
 
 
@@ -189,30 +186,19 @@ def compile_candidate_cached(
     arch: str,
     cache_dir: str,
     family: str,
-    dims: Mapping[str, int],
-    dtype: str,
+    **_ignored: Any,
 ):
     """Load *candidate*'s ``KernelArtifact`` from *cache_dir*, compiling + caching on a miss.
 
-    ``dims`` is ignored for the cache key when ``spec.dynamic`` is true
-    (see :func:`cache_key`); the build itself is unaffected -- a dynamic
-    spec builds the same way regardless of which case asked for it.
+    ``**_ignored`` accepts (and drops) a caller's leftover ``dims``/``dtype``
+    kwargs from before this cache keyed on compiled content instead of case
+    shape -- neither affects the key or the build now, only ``spec`` does.
     """
-    dynamic = bool(getattr(spec, "dynamic", False))
-    path = Path(cache_dir) / (
-        cache_key(
-            family=family,
-            dims=dims,
-            dtype=dtype,
-            arch=arch,
-            candidate_name=candidate.name,
-            dynamic=dynamic,
-            kernel_name=spec.kernel_name() if hasattr(spec, "kernel_name") else "",
-        )
-        + ".pkl"
-    )
+    key = cache_key(family=family, candidate=candidate, spec=spec, arch=arch)
     return _load_or_compile(
-        path, candidate.name, lambda: compile_candidate(spec, candidate, arch=arch)
+        Path(cache_dir) / f"{key}.pkl",
+        candidate.name,
+        lambda: compile_candidate(spec, candidate, arch=arch),
     )
 
 

@@ -404,12 +404,17 @@ class BatchNorm2DSpec:
     become real runtime kernargs (read and used, not ``noqa: F841``-dead)
     and the per-sample sweep becomes a genuine runtime-trip-count loop
     (``scf.for``) rather than a Python-unrolled ``for n in range(N)``, so
-    one compiled binary serves any runtime ``N/H/W`` (``C`` only ever
-    mattered for addressing and grid sizing, both already runtime-safe).
-    Requires ``channels_per_block == 1`` and ``n_groups == 1`` -- the
-    masked/multi-group-tail machinery those levers would need to stay
-    shape-generic is a follow-up, not implemented here (see
-    :func:`is_valid_spec`). See :func:`_build_batchnorm2d_dynamic`."""
+    one compiled binary serves any runtime ``N/H/W``. ``channels_per_block``
+    and ``n_groups`` need no kernel-body change in dynamic mode either (``C``
+    only ever mattered for addressing/grid sizing, and the ``og``-loop's
+    trip count is already runtime-safe) -- a dynamic candidate with
+    ``channels_per_block > 1`` or ``n_groups > 1`` is legal to build, but
+    "CPB divides C" / "N divides n_groups" move from this spec's build-time
+    :func:`is_valid_spec` check to a dispatch-time admission check against
+    the REAL runtime shape instead (see
+    :mod:`rocke.dispatch.families.batchnorm`), since a dynamic spec's own
+    ``n``/``c`` are compile-time capacity placeholders, not the real shape.
+    See :func:`_build_batchnorm2d_dynamic`."""
     fast_reduce: bool = False
     """Default-off lever, training-only: replace the flat ``block_size``-wide
     LDS Welford tree (:func:`welford_block_reduce_stable`, 9 barriers / 3 LDS
@@ -494,16 +499,20 @@ def _wave_size_error(spec) -> str:
 def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one BatchNorm2D config on ``arch``.
 
-    Two distinct divisibility facts matter here, unlike the single-row
+    One divisibility fact still matters here, unlike the single-row
     ``layernorm2d``/``rmsnorm2d`` family:
 
-    * ``H*W`` (one sample's per-channel pixel count -- the length of ONE
-      ``sweep_row_chunks`` call) must be divisible by ``block_size * vec``,
-      since that is the sweep ``sweep_row_chunks`` itself requires.
     * ``elems_per_thread = (N*H*W) // block_size`` (the AGGREGATE per-thread
       count across all ``N`` sweeps) is what the VGPR cache-budget cap
       (:data:`rocke.helpers.reduction.REGISTER_TILE_MAX_ELEMS_PER_THREAD`)
       bounds -- past it the kernel streams two-pass instead of caching.
+
+    ``H*W`` (one sample's per-channel pixel count) need NOT be divisible by
+    ``block_size * vec`` (or, for ``n_groups > 1``, by ``hw_threads * vec``):
+    a masked scalar tail (``build_batchnorm2d``'s ``tail_chunks`` /
+    ``tail_chunks_ng`` blocks) covers the remainder, which is what makes
+    common CNN feature-map shapes (56x56, 24x24, 14x14, ...) admissible at
+    all despite not being power-of-two-friendly.
 
     Training mode additionally needs the three f32 Welford LDS buffers;
     inference mode does no reduction at all, so it skips that budget check
@@ -522,6 +531,19 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
     if why:
         return False, why
+    # Every address this kernel computes (row/flat index math) is i32. Past
+    # 2^31-1 total elements the index wraps and the kernel reads/writes the
+    # wrong rows; refuse the shape here rather than silently corrupting data.
+    # In dynamic mode n/h/w are compile-time capacity placeholders, not the
+    # real shape (see the channels_per_block note below), so this static
+    # bound does not apply -- the dispatcher is responsible for never
+    # admitting a dynamic candidate against a runtime shape that overflows
+    # i32 addressing either.
+    if not spec.dynamic and spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
+        return False, (
+            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
+            "i32 addressing would wrap"
+        )
 
     if spec.channels_per_block <= 0:
         return False, "channels_per_block must be positive"
@@ -555,6 +577,11 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
 
     if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
         return False, f"wave_size {spec.wave_size} must be a positive power of two"
+    if spec.wave_size != target.wave_size:
+        return False, (
+            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
+            f"size {target.wave_size}"
+        )
 
     if spec.reg_chunks:
         if spec.reg_chunks not in REG_CHUNKS:
@@ -644,6 +671,16 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             )
 
     return True, ""
+
+
+def _safe_mean_p(b: IRBuilder, sum_p, count_val) -> object:
+    """NaN-safe per-thread mean: divide by ``max(count_val, 1)`` instead of
+    ``count_val`` directly, so a thread whose real count is 0 (every tail
+    lane masked out) gets a harmless ``mean_p = sum_p/1 = 0`` instead of a
+    literal ``0/0 = NaN`` that would poison the block merge below even at
+    weight 0 (its delta term is ``NaN * 0 = NaN``, not 0)."""
+    count_safe = b.fmax(count_val, b.const_f32(1.0))
+    return b.fdiv(sum_p, count_safe)
 
 
 def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
@@ -841,19 +878,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     count_val = b.fadd(
                         b.const_f32(float(N * ept_row_main)), tail_count_p
                     )
-                    # A thread whose tail lanes are all masked out (possible
-                    # when HW < BS) gets a real count_val of 0 -- sum_p is
-                    # correctly 0 for it too, but sum_p/count_val would be a
-                    # literal 0/0 = NaN that poisons the block merge below
-                    # even at weight 0 (its delta term is NaN * 0 = NaN, not
-                    # 0). Dividing by max(count_val, 1) instead keeps every
-                    # real (count>=1) thread's mean_p untouched and gives a
-                    # 0-count thread a harmless, finite mean_p=0/1=0 -- the
-                    # merge still uses the REAL (possibly-zero) count_val as
-                    # that thread's weight, so it contributes nothing either
-                    # way.
-                    count_safe = b.fmax(count_val, b.const_f32(1.0))
-                    mean_p = b.fdiv(sum_p, count_safe)
+                    mean_p = _safe_mean_p(b, sum_p, count_val)
                 else:
                     # Byte-identical to the pre-tail-support emission: two
                     # independent ``b.const_f32(count_p)`` calls (one folded
@@ -1080,21 +1105,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     count_val = b.fadd(
                         b.const_f32(float((N // NG) * ept_row_ng)), tail_count_p
                     )
-                    # A thread whose tid_within_row falls entirely outside
-                    # every og's valid HW range (possible when hw_threads
-                    # alone exceeds HW, e.g. 7x7=49 < hw_threads=64) gets a
-                    # real count_val of 0 -- sum_p is correctly 0 for it too
-                    # (every tail contribution was masked to 0), but
-                    # sum_p/count_val would be a literal 0/0 = NaN, and NaN
-                    # poisons the block merge below even at weight 0 (its
-                    # delta term is NaN * 0 = NaN, not 0). Dividing by
-                    # max(count_val, 1) instead keeps every real (count>=1)
-                    # thread's mean_p untouched and gives a 0-count thread a
-                    # harmless, finite mean_p=0/1=0 -- the merge still uses
-                    # the REAL (possibly-zero) count_val as that thread's
-                    # weight, so it contributes nothing either way.
-                    count_safe = b.fmax(count_val, b.const_f32(1.0))
-                    mean_p = b.fdiv(sum_p, count_safe)
+                    mean_p = _safe_mean_p(b, sum_p, count_val)
                     m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
                 else:
                     # No-tail formula: byte-identical to the original
@@ -1432,11 +1443,18 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 trip_count = b.div(HW, b.const_i32(BS * VEC))
                 main_per_thread_total = b.mul(p_n, b.mul(trip_count, b.const_i32(VEC)))
                 count_val = b.fadd(b.sitofp_f32(main_per_thread_total), tail_count_p)
-                # A thread can own zero elements (H*W < block_size*vec);
-                # max(count,1) keeps its partial at (0, 0, 0) instead of NaN.
-                count_safe = b.fmax(count_val, b.const_f32(1.0))
 
-                mean_p = b.fdiv(sum_p, count_safe)
+                # A thread whose lanes are all masked out of the runtime HW
+                # span (possible when runtime HW < BS) gets a real count_val
+                # of 0 -- sum_p is correctly 0 for it too, but sum_p/count_val
+                # would be a literal 0/0 = NaN that poisons the block merge
+                # below even at weight 0 (its delta term is NaN * 0 = NaN,
+                # not 0). Dividing by max(count_val, 1) instead keeps every
+                # real (count>=1) thread's mean_p untouched and gives a
+                # 0-count thread a harmless, finite mean_p=0/1=0 -- the merge
+                # still uses the REAL (possibly-zero) count_val as that
+                # thread's weight, so it contributes nothing either way.
+                mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
                 if spec.fast_reduce:
@@ -1622,9 +1640,8 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                     n_outer_trip, b.mul(trip_count_ng, b.const_i32(VEC))
                 )
                 count_val = b.fadd(b.sitofp_f32(main_per_thread_total_ng), tail_count_p)
-                count_safe = b.fmax(count_val, b.const_f32(1.0))
 
-                mean_p = b.fdiv(sum_p, count_safe)
+                mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
                 if spec.fast_reduce:
@@ -2133,6 +2150,13 @@ def is_valid_split_spec(
 
     if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
         return False, "n, c, h, w must all be positive"
+    # Same i32-addressing bound as BatchNorm2DSpec.is_valid_spec (see its
+    # matching comment).
+    if spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
+        return False, (
+            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
+            "i32 addressing would wrap"
+        )
     if spec.split_hw <= 1:
         return False, "split_hw must be > 1 (use the single-kernel path otherwise)"
     if spec.channels_per_block <= 0:
@@ -2146,6 +2170,11 @@ def is_valid_split_spec(
         return False, (
             f"split_hw {spec.split_hw} > block_size {spec.block_size}: the "
             "combine kernel gives each thread at most one workspace slot"
+        )
+    if spec.wave_size != target.wave_size:
+        return False, (
+            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
+            f"size {target.wave_size}"
         )
     if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
         return False, (

@@ -210,6 +210,21 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         return false;
     }
 
+    /* Every address this kernel computes (row/flat index math) is i32. Past
+     * 2^31-1 total elements the index wraps and the kernel reads/writes the
+     * wrong rows; refuse the shape here rather than silently corrupting
+     * data. In dynamic mode n/h/w are compile-time capacity placeholders,
+     * not the real shape, so this static bound does not apply -- the
+     * dispatcher is responsible for never admitting a dynamic candidate
+     * against a runtime shape that overflows i32 addressing either. */
+    if(!spec->dynamic
+       && (long long)spec->n * (long long)spec->c * (long long)spec->h * (long long)spec->w
+              > 2147483647LL)
+    {
+        bn_set_reason(reason, reason_cap, "n*c*h*w > 2**31-1; i32 addressing would wrap");
+        return false;
+    }
+
     if(spec->channels_per_block <= 0)
     {
         bn_set_reason(reason, reason_cap, "channels_per_block must be positive");
@@ -245,6 +260,11 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
     if(spec->wave_size <= 0 || (spec->wave_size & (spec->wave_size - 1)) != 0)
     {
         bn_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
+        return false;
+    }
+    if(spec->wave_size != target->wave_size)
+    {
+        bn_set_reason(reason, reason_cap, "wave_size does not match arch's real wave size");
         return false;
     }
 
@@ -2507,6 +2527,14 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
         bn_split_set_reason(reason, reason_cap, "n, c, h, w must all be positive");
         return false;
     }
+    /* Same i32-addressing bound as rocke_batchnorm2d_is_valid_spec (see its
+     * matching comment). */
+    if((long long)spec->n * (long long)spec->c * (long long)spec->h * (long long)spec->w
+       > 2147483647LL)
+    {
+        bn_split_set_reason(reason, reason_cap, "n*c*h*w > 2**31-1; i32 addressing would wrap");
+        return false;
+    }
     if(spec->split_hw <= 1)
     {
         bn_split_set_reason(
@@ -2529,6 +2557,11 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
                             reason_cap,
                             "split_hw > block_size: the combine kernel gives each thread "
                             "at most one workspace slot");
+        return false;
+    }
+    if(spec->wave_size != target->wave_size)
+    {
+        bn_split_set_reason(reason, reason_cap, "wave_size does not match arch's real wave size");
         return false;
     }
     if(spec->fast_reduce && spec->block_size % spec->wave_size != 0)
