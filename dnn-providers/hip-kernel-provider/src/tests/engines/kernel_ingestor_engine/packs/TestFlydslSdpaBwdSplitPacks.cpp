@@ -1951,13 +1951,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesFp32UnequalHeadDimsOnPaddedRows)
         dense.headDimQk = c.qk;
         dense.headDimV = c.v;
 
-        const SdpaBwdSpec ragged = dense.withEdit([](SdpaBwdGraph& g) {
-            addSeqLens(g);
-            for(const char* name : {"q", "k", "v", "o", "do", "dq", "dk", "dv", "stats"})
-            {
-                addRagged(g, name);
-            }
-        });
+        const SdpaBwdSpec ragged = raggedOf(dense);
 
         for(const auto& spec : {dense, ragged})
         {

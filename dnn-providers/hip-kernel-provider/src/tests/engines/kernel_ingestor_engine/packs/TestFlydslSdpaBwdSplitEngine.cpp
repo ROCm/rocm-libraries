@@ -174,25 +174,6 @@ SdpaBwdSpec withSink(const SdpaBwdSpec& spec, bool withDsink)
     });
 }
 
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
-}
-
 SdpaBwdSpec withHeadDims(const SdpaBwdSpec& spec, int64_t qk, int64_t v)
 {
     auto copy = spec;
@@ -825,7 +806,7 @@ TEST(TestFlydslSdpaBwdSplitGraphFp32, ServesUnequalQkAndVHeadDimsOnPaddedRowsDen
     {
         SCOPED_TRACE(std::to_string(c.qk) + "/" + std::to_string(c.v));
         const SdpaBwdSpec dense = withHeadDims(fp32Spec(), c.qk, c.v);
-        const SdpaBwdSpec ragged = raggedOf(dense, {"q", "k", "v", "o", "do", "dq", "dk", "dv"});
+        const SdpaBwdSpec ragged = raggedOf(dense);
 
         RowSpec padded = plainRow(c.dkdvTile);
         padded.dtype = "fp32";
@@ -1412,7 +1393,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, AdmitsBatch65536OnZAndDeclines65537AndReduceP
         spec.seqKv = 2;
         spec.headDimQk = 8;
         spec.headDimV = 8;
-        return ragged ? raggedOf(spec, {"q", "k", "v", "o", "do", "dq", "dk", "dv"}) : spec;
+        return ragged ? raggedOf(spec) : spec;
     };
 
     for(const bool ragged : {false, true})

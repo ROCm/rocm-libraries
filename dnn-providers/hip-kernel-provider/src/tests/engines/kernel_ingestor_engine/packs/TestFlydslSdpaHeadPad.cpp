@@ -1821,6 +1821,16 @@ TEST(TestFlydslSdpaHeadPad, DeclinesARebasedOperandWhoseTokenCountPassesInt32)
     }
 }
 
+void expectDeclinedAndPlanThrows(const MatchContext& context)
+{
+    EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    const auto view = context.graph.bytes();
+    const flydsl_sdpa::HeadPadGraph unguarded(
+        std::vector<uint8_t>(view.data, view.data + view.size));
+    EXPECT_THROW(flydsl_sdpa::headPadPlan(context, unguarded, 0),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
 // headPadPlan() still throws defensively if called on an unguarded HeadPadGraph whose operand
 // exceeds the plane-thread limit.
 TEST(TestFlydslSdpaHeadPad, ThrowsWhereAnOperandIsTooLargeForTheCopy)
@@ -1833,12 +1843,7 @@ TEST(TestFlydslSdpaHeadPad, ThrowsWhereAnOperandIsTooLargeForTheCopy)
     spec.seqLenQ = SEQUENCE;
     spec.seqLenKv = 1;
     const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
-    EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
-    const auto view = fixture.context().graph.bytes();
-    const flydsl_sdpa::HeadPadGraph unguarded(
-        std::vector<uint8_t>(view.data, view.data + view.size));
-    EXPECT_THROW(flydsl_sdpa::headPadPlan(fixture.context(), unguarded, 0),
-                 hipdnn_plugin_sdk::HipdnnPluginException);
+    expectDeclinedAndPlanThrows(fixture.context());
 }
 
 TEST(TestFlydslSdpaHeadPad, DeclinesOnePastPlaneThreadBound)
@@ -1864,26 +1869,22 @@ TEST(TestFlydslSdpaHeadPad, DeclinesOnePastPlaneThreadBound)
 
 TEST(TestFlydslSdpaHeadPad, AcceptsAtExactPlaneThreadBound)
 {
+    struct Case
     {
-        SCOPED_TRACE("D=7 (1 chunk/row), Sq = INT32_LIMIT");
-        auto spec = compactSpec(7);
+        const char* label;
+        int64_t headDim;
+        int64_t seqLenQ;
+    };
+    for(const auto& c :
+        {Case{"D=7 (1 chunk/row), Sq = INT32_LIMIT", 7, flydsl_sdpa::INT32_LIMIT},
+         Case{"D=57 (8 chunks/row), Sq = INT32_LIMIT / 8", 57, flydsl_sdpa::INT32_LIMIT / 8}})
+    {
+        SCOPED_TRACE(c.label);
+        auto spec = compactSpec(c.headDim);
         spec.batch = 1;
         spec.heads = 1;
         spec.kvHeads = 1;
-        spec.seqLenQ = flydsl_sdpa::INT32_LIMIT;
-        spec.seqLenKv = 1;
-        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
-        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
-        ASSERT_NE(padded, nullptr);
-        EXPECT_NO_THROW(flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0));
-    }
-    {
-        SCOPED_TRACE("D=57 (8 chunks/row), Sq = INT32_LIMIT / 8");
-        auto spec = compactSpec(57);
-        spec.batch = 1;
-        spec.heads = 1;
-        spec.kvHeads = 1;
-        spec.seqLenQ = flydsl_sdpa::INT32_LIMIT / 8;
+        spec.seqLenQ = c.seqLenQ;
         spec.seqLenKv = 1;
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
         const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
@@ -2372,12 +2373,7 @@ TEST(TestFlydslSdpaHeadPad, ThrowsWherePaddedUnitsPassWhatTheKernelsChunkCountHo
         spec.seqLenQ = 1;
         spec.seqLenKv = 1;
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
-        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
-        const auto view = fixture.context().graph.bytes();
-        const flydsl_sdpa::HeadPadGraph unguarded(
-            std::vector<uint8_t>(view.data, view.data + view.size));
-        EXPECT_THROW(flydsl_sdpa::headPadPlan(fixture.context(), unguarded, 0),
-                     hipdnn_plugin_sdk::HipdnnPluginException);
+        expectDeclinedAndPlanThrows(fixture.context());
     }
 }
 

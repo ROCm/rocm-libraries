@@ -735,13 +735,7 @@ TEST(TestFlydslSdpaBwdMatcherFp32, DT5UnequalQkAndVHeadDimsAcceptDenseAndRagged)
         EXPECT_EQ(denseProblem->headDimQk, qk);
         EXPECT_EQ(denseProblem->headDimV, v);
 
-        const auto ragged = dense.withEdit([](SdpaBwdGraph& g) {
-            addSeqLens(g);
-            for(const char* name : {"q", "k", "v", "o", "do", "dq", "dk", "dv", "stats"})
-            {
-                addRagged(g, name);
-            }
-        });
+        const auto ragged = raggedOf(dense);
         const auto raggedProblem = accepted(ragged, flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
         ASSERT_TRUE(raggedProblem.has_value());
         EXPECT_EQ(raggedProblem->headDimQk, qk);
@@ -1382,18 +1376,7 @@ SdpaBwdSpec raggedSpec(const std::vector<std::string>& names,
                        int64_t multiplier = 1,
                        const SdpaBwdSpec& base = baseline())
 {
-    return base.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
+    return raggedOf(base, names, multiplier);
 }
 
 TEST(TestFlydslSdpaBwdMatcher, PV3EveryDataTensorMayBeRaggedWithAnOffsetTensorOfItsOwn)
