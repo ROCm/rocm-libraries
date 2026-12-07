@@ -3658,8 +3658,7 @@ void case_buffer_rsrc_word3()
     };
     EXPECT_IR(lower_one("rsrc_word3_high", high, "gfx942", ROCKE_LLVM_FLAVOR_LLVM22),
               "i32 2147643392)");
-    EXPECT_IR(lower_one_hip("rsrc_word3_high_hip", high, "gfx942"),
-              "/*flags=*/(int)0x80027000);");
+    EXPECT_IR(lower_one_hip("rsrc_word3_high_hip", high, "gfx942"), "/*flags=*/(int)0x80027000);");
 }
 
 /* ---- global-memory ops on a parameter declared addr_space="constant" ---- */
