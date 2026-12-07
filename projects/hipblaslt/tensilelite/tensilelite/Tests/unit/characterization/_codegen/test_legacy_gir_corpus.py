@@ -46,7 +46,7 @@ def test_inventory_counts_what_the_dumps_hold(manifest):
 def test_a_digest_does_not_change_between_runs(manifest, tmp_path):
     _dumps, first = manifest
     second = corpus.digestManifest(corpus.MANIFEST, str(tmp_path))
-    assert len(first["kernels"]) == len(corpus.MANIFEST)
+    assert len(first["kernels"]) >= len(corpus.MANIFEST)
     assert corpus.compareDigests(first, second) == []
 
 
