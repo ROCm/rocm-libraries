@@ -802,6 +802,46 @@ static bool import_int_value(importer_t* im, const char* context, const jval_t* 
 /* Populate a rocke_attr_map_t from a JSON typed-attr object (keys -> {"t","v"}).
  * List attrs ("l") are only used by scf.for and are handled by its dedicated
  * importer (which uses the real builder), so they are rejected here. */
+/* Set the float-, bool- or string-tagged attr `key` (tag `t`, value `v`) in
+ * `m`, refusing a value whose kind does not match its tag; `what` names the
+ * attr's place ("attr", "kernel attr") in the refusal. Returns false, setting
+ * nothing, for any other tag, which the caller reads its own way. */
+static bool import_scalar_attr(importer_t* im,
+                               rocke_attr_map_t* m,
+                               const char* what,
+                               const char* key,
+                               const char* t,
+                               const jval_t* v)
+{
+    const char* expected = NULL;
+    if(strcmp(t, "f") == 0)
+    {
+        if(v->kind == J_NUM)
+            rocke_attr_set_float(im->b, m, key, v->num);
+        else
+            expected = "a number";
+    }
+    else if(strcmp(t, "b") == 0)
+    {
+        if(v->kind == J_BOOL)
+            rocke_attr_set_bool(im->b, m, key, v->b);
+        else
+            expected = "a bool";
+    }
+    else if(strcmp(t, "s") == 0)
+    {
+        if(v->kind == J_STR)
+            rocke_attr_set_str(im->b, m, key, v->str ? v->str : "");
+        else
+            expected = "a string";
+    }
+    else
+        return false;
+    if(expected)
+        imp_fail(im, "%s '%s' failed - tag=\"%s\", expected %s value", what, key, t, expected);
+    return true;
+}
+
 static void import_attrs(importer_t* im, const jval_t* attrs, rocke_attr_map_t* m)
 {
     rocke_attr_map_init(m);
@@ -831,13 +871,7 @@ static void import_attrs(importer_t* im, const jval_t* attrs, rocke_attr_map_t* 
             if(import_int_value(im, context, v, &n))
                 rocke_attr_set_int(im->b, m, key, n);
         }
-        else if(strcmp(t, "f") == 0)
-            rocke_attr_set_float(im->b, m, key, v->num);
-        else if(strcmp(t, "b") == 0)
-            rocke_attr_set_bool(im->b, m, key, v->b);
-        else if(strcmp(t, "s") == 0)
-            rocke_attr_set_str(im->b, m, key, v->str ? v->str : "");
-        else
+        else if(!import_scalar_attr(im, m, "attr", key, t, v))
             imp_fail(im, "attr '%s' has unsupported kind '%s' (generic op)", key, t);
     }
 }
@@ -1021,7 +1055,9 @@ static void import_scf_if(importer_t* im, const jval_t* op)
 }
 
 /* scf.if_else: always two regions (then, else) that converge at one join
- * block. Each arm is its own scope, like the scf.if then-region. */
+ * block. Each arm is its own scope, like the scf.if then-region. An if/else
+ * with results ends each arm in an scf.yield; the results are the values of
+ * the arm that ran, bound in the parent scope by their exported ids. */
 static void import_scf_if_else(importer_t* im, const jval_t* op)
 {
     const jval_t* operands = jobj_get(op, "operands");
@@ -1030,16 +1066,6 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
     if(!operands || operands->kind != J_ARR || operands->arr_len < 1)
     {
         imp_fail(im, "scf.if_else needs a condition operand");
-        return;
-    }
-    /* Portable IR refuses an if/else that yields values in every reader, with
-     * the Python recorder's text (recording_builder.py
-     * IF_ELSE_RESULTS_UNSUPPORTED). */
-    if(results && results->kind == J_ARR && results->arr_len > 0)
-    {
-        imp_fail(im,
-                 "portable IR does not support an scf.if_else with results; lower the kernel "
-                 "directly");
         return;
     }
     rocke_value_t* cond = vmap_get(im, jstr(operands->arr[0]));
@@ -1053,8 +1079,32 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
         imp_fail(im, "scf.if_else needs exactly two regions (then, else)");
         return;
     }
+    if(results && results->kind != J_ARR)
+    {
+        imp_fail(im, "scf.if_else results not an array");
+        return;
+    }
+    const int n_res = results ? results->arr_len : 0;
+    const rocke_type_t** rtypes = NULL;
+    if(n_res > 0)
+    {
+        rtypes = (const rocke_type_t**)calloc((size_t)n_res, sizeof *rtypes);
+        if(!rtypes)
+        {
+            imp_fail(im, "oom scf.if_else result types");
+            return;
+        }
+        for(int i = 0; i < n_res && !im->failed; i++)
+            rtypes[i] = import_type(im, jobj_get(results->arr[i], "type"));
+        if(im->failed)
+        {
+            free(rtypes);
+            return;
+        }
+    }
     int mark = im->len;
-    rocke_if_else_t s = rocke_b_scf_if_else(im->b, cond);
+    rocke_if_else_t s = rocke_b_scf_if_else_results(im->b, cond, rtypes, n_res);
+    free(rtypes);
     if(!rocke_ir_builder_ok(im->b))
     {
         imp_fail(im, "scf.if_else build: %s", rocke_ir_builder_error(im->b));
@@ -1070,6 +1120,19 @@ static void import_scf_if_else(importer_t* im, const jval_t* op)
     import_region_ops(im, regions->arr[1]);
     rocke_b_region_leave(im->b);
     vmap_truncate(im, mark);
+    if(im->failed)
+        return;
+    for(int i = 0; i < n_res && i < s.op->num_results; i++)
+    {
+        const char* rid = jstr(jobj_get(results->arr[i], "id"));
+        if(!rid)
+        {
+            imp_fail(im, "scf.if_else result %d has no id", i);
+            return;
+        }
+        rename_value(im, s.op->results[i], rid);
+        vmap_put(im, rid, s.op->results[i]);
+    }
 }
 
 /* Resolve an opcode name, applying portable-IR aliases. The Python builder names
@@ -1431,8 +1494,13 @@ static void import_kernel_attrs(importer_t* im, const jval_t* attrs)
             imp_fail(im, "kernel attr '%s' requires tag \"l\", got \"%s\"", key, t ? t : "(none)");
             continue;
         }
+        /* Rejected rather than skipped: a dropped kernel attr (an LDS alias
+         * scope switch, a wave hint) builds a different kernel. */
         if(!t || !v)
+        {
+            imp_fail(im, "kernel attr '%s' failed - missing t/v, expected both", key);
             continue;
+        }
         if(strcmp(t, "i") == 0)
         {
             int64_t n;
@@ -1441,12 +1509,12 @@ static void import_kernel_attrs(importer_t* im, const jval_t* attrs)
             if(import_int_value(im, context, v, &n))
                 rocke_attr_set_int(im->b, &k->attrs, key, n);
         }
-        else if(strcmp(t, "f") == 0)
-            rocke_attr_set_float(im->b, &k->attrs, key, v->num);
-        else if(strcmp(t, "b") == 0)
-            rocke_attr_set_bool(im->b, &k->attrs, key, v->b);
-        else if(strcmp(t, "s") == 0)
-            rocke_attr_set_str(im->b, &k->attrs, key, v->str ? v->str : "");
+        else if(!import_scalar_attr(im, &k->attrs, "kernel attr", key, t, v))
+            imp_fail(im,
+                     "kernel attr '%s' failed - tag=\"%s\", expected one of \"i\", \"f\", "
+                     "\"b\", \"s\", \"l\"",
+                     key,
+                     t);
     }
 }
 
