@@ -469,6 +469,41 @@ static void test_wip_knob_refusals(void)
              s->problem.PAD = 0;
          },
          "ds: an output phase without taps"},
+        /* zf keeps the dX pixel index in the low 26 bits: exactly 2^26
+         * pixels are refused by the zf gate, one fewer passes it (and the dX
+         * i32 buffer range refuses it next). */
+        {"ds zf 2^26 pixels",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->zf = true;
+             s->bk = 128;
+             s->problem.N = 1;
+             s->problem.H = 8192;
+             s->problem.W = 8192;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "zf: dX pixels exceed 2^26"},
+        {"ds zf 2^26 - 1 pixels",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->zf = true;
+             s->bk = 128;
+             s->problem.N = 1;
+             s->problem.H = 8192;
+             s->problem.W = 8191;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "dX exceeds 2147483647 B, the i32 buffer range"},
     };
     for(const auto& c : cases)
     {

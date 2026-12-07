@@ -376,6 +376,21 @@ def test_run_side_revalidation_refuses_split_c_too_large():
     assert "split_c" in why, f"unexpected refusal reason: {why!r}"
 
 
+# A zf problem with exactly 2^26 dX pixels (N * H * W).
+_ZF_EDGE = dict(N=1, H=8192, W=8192, cpg=128, kpg=128, KH=1, KW=1, PAD=0)
+
+
+def test_zf_pixel_index_limit():
+    """zf packs the dX pixel index into the low 26 bits of a word whose upper
+    bits flag the tapless neighbours: 2^26 pixels are refused for zf itself,
+    and one fewer passes that gate (the dX i32 buffer range refuses it next)."""
+    zf = dict(ds=True, wt=True, zf=True, bk=128)
+    edge = FwdFlexMfmaSpec(problem=replace(_problem(), **_ZF_EDGE), **zf)
+    assert fwd_flex_mfma_reason(edge) == "zf: dX pixels exceed 2^26"
+    under = replace(edge, problem=replace(edge.problem, W=8191))
+    assert fwd_flex_mfma_reason(under).startswith("dX exceeds")
+
+
 def test_engines_agree_on_specs():
     """The C++ engine's validator, kernel name, grid and workspace bytes match
     Python's over the AOT grid and a set of rejected specs."""
@@ -448,6 +463,9 @@ def test_engines_agree_on_specs():
         (dict(cpg=128, kpg=128), dict(ds=True, wt=True, zf=True, bk=128)),
         (dict(cpg=128, kpg=128), dict(ds=True, wt=True, h1=True, bk=128)),
         ({}, dict(zf=True)),
+        # zf at the 2^26 pixel-index boundary (see test_zf_pixel_index_limit)
+        (_ZF_EDGE, dict(ds=True, wt=True, zf=True, bk=128)),
+        (dict(_ZF_EDGE, W=8191), dict(ds=True, wt=True, zf=True, bk=128)),
     ):
         specs.append(FwdFlexMfmaSpec(problem=replace(base, **pkw), **skw))
 

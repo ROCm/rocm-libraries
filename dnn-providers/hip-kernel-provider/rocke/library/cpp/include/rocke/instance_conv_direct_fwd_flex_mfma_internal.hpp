@@ -43,6 +43,9 @@ constexpr int64_t kOob = ((int64_t)1 << 31) - 1;
 /* zf: the dX pixel index of the epilogue's LDS table keeps the low ZF_BITS
  * bits; bit ZF_BITS + d flags that tapless neighbour d lies inside dX. */
 constexpr int kZfBits = 26;
+/* The index and at least one flag bit share a non-negative i32 word; the
+ * validator refuses N * H * W >= 2^kZfBits and kZfBits + |ds_zero_deltas| > 31. */
+static_assert(kZfBits >= 1 && kZfBits + 1 <= 31, "zf: no room for a flag bit");
 
 /* One axis phase of a ds dgrad: (taps T, input offset pa, filter position of
  * tap 0). */
