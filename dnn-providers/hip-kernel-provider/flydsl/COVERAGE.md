@@ -644,10 +644,11 @@ at `check_support()`, never at `execute()`.
 the one object set; the GPU suites (`TestGpuFlydsl*`) pass on gfx1100, gfx1101
 and gfx1151, and the other five members rest on the loader's generic-target rule,
 the ELF machine check and the shard check.
-FlyDSL 0.3.4 needs the `_generic_targets.py` shim to lower for a generic target
-(REGEN.md §3), and the SDPA objects are built with `amdgpu-use-amdgpu-trackers`,
-without which d128 causal spills a few VGPRs: the generic ISA lacks gfx115x's
-scalar-float instructions. **gfx1170/gfx1171** need `gfx11-7-generic` objects.
+FlyDSL 0.6.0 needs the `_generic_targets.py` shim to lower for a generic target
+(REGEN.md §3); `gen_sdpa_rdna` uses `amdgpu-sched-strategy=iterative-ilp` on
+`head_dim` 128 rows so all 312 objects compile with 0 VGPR spills despite the
+generic ISA lacking gfx115x's scalar-float instructions. **gfx1170/gfx1171** need
+`gfx11-7-generic` objects.
 **gfx12** (gfx1200, gfx1201) has its own `gfx12-generic` object set from the same
 sources: its WMMA operand layout differs, so one object cannot span both families,
 but each kernel branches on the layout at the few sites that depend on it
@@ -1513,7 +1514,7 @@ never compares objects of different engines. The kernels are FlyDSL's own MFMA f
 vendored whole under
 [`kernels_src/kernels/attention_cdna/`](kernels_src/kernels/attention_cdna/README.md),
 whose README lists the modifications (an import path, a runtime row guard in
-the cooperative K/V loads that FlyDSL 0.3.4 cannot trace in a helper, a runtime
+the cooperative K/V loads that FlyDSL cannot trace in a helper, a runtime
 softmax scale, runtime head counts and token strides, a runtime LSE switch, a
 runtime causal diagonal, runtime operand strides, and a per-(batch, head) bias view).
 The native halves are
@@ -2354,9 +2355,8 @@ changed.
   the `sdpa_head_pad` op's object (`kernels_src/kernels/head_pad/`, one per target), launched
   by the natives on the attention launch's stream, three times before it (Q, K, V) and once or twice after (O,
   and a rebased Q's LSE); it
-  moves 16-bit units, so f32 is two per element. The head-pad objects are built with ROCm 10.2.0,
-  as the backward objects are; the unedited kernel rebuilt there differs from the 7.13.0 objects it
-  replaced only in the ELF `.comment` section.
+  moves 16-bit units, so f32 is two per element. All ops including `sdpa_head_pad`
+  build under the single pinned FlyDSL 0.6.0 / ROCm 10.3.0 toolchain.
 - **Packed origins.** A packed operand is copied from its own token table, as the attention
   kernels read it: each sequence from its table entry, for its per-batch length when the graph
   gives one (`seq_len_q` for Q and O, `seq_len_kv` for K and V), else for the table's difference.
@@ -2495,7 +2495,7 @@ the split ops also carry a 509-object-file set on each of gfx942 and gfx90a (pre
 ([REGEN.md](REGEN.md) §2-§3): each pin is a row of `tests/data/sdpa_bwd_reference.csv` (gfx11-generic: `sdpa_bwd_gfx11_reference.csv`; gfx12-generic: `sdpa_bwd_gfx12_reference.csv`),
 the shipped object is the pin of every row except the main kernels of the combined (dB-storing bias) objects and gfx950's standalone reduce
 kernels, and `tests/data/sdpa_bwd_pin_functions.csv` holds those pins' function digests. A rebuild is byte-identical to the shipped
-object except where the nondeterministic list (`tests/data/sdpa_bwd_nondeterministic.csv`) or the pinned-exception list ships a pin instead.
+object (both `tests/data/sdpa_bwd_nondeterministic.csv` and `tests/data/sdpa_bwd_pinned_exceptions.csv` are empty under FlyDSL 0.6.0).
 Composing a new catalogue from the sweep is the maintainers' step and is not needed to reproduce what ships.
 
 ### 9.1 What the matcher accepts and declines
