@@ -33,11 +33,10 @@ def test_every_entry_emits_its_families_with_a_token_dump(manifest):
 def test_every_family_and_tile_loop_is_covered(manifest):
     _dumps, digest = manifest
     families = {kernel["family"] for kernel in digest["kernels"]}
-    # Without the loop model TDMPlusLdsBuf falls back to two LDS buffers, so no kernel is tdm3.
-    assert set(Families.ROLLOUT_ORDER) - {Families.TDM3} <= families
+    assert set(Families.ROLLOUT_ORDER) <= families
     persistence = {kernel["persistence"] for kernel in digest["kernels"]}
     assert {Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STREAM_K} <= persistence
-    for family in (Families.TDM2_PGR2, Families.TDM2_PGR1):
+    for family in (Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3):
         tileLoops = {kernel["persistence"] for kernel in digest["kernels"]
                      if kernel["family"] == family}
         assert {Families.NOT_PERSISTENT, Families.STREAM_K} <= tileLoops, family

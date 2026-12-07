@@ -37,3 +37,10 @@ def test_any_other_value_is_refused(monkeypatch, value):
 
 def test_the_modes_are_stinkytofus_option_values():
     assert (Mode.OFF, Mode.OBSERVE, Mode.OWN) == (0, 1, 2)
+
+
+@pytest.mark.parametrize("value, keeps", [("", False), ("off", False), ("observe", True)])
+def test_a_legacy_kernel_keeps_the_third_buffer_only_under_a_forced_observe(monkeypatch, value,
+                                                                            keeps):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
+    assert Mode.keepsLegacyTripleBuffer(dict(LEGACY, NumLdsBlk=3)) == keeps
