@@ -6,8 +6,10 @@
 # (buffer_store_b96). With GlobalSplitU > 1 the fp32 partials are 24 bytes per
 # thread and are written as two 96-bit stores. StoreVectorWidth 2 keeps the
 # narrow store on the same non-power-of-two VectorWidthA for comparison.
-# TransposeLDS stays 1: gfx11 does not accept VectorWidthA 6 with A tile-major
-# in LDS.
+# The second size group of each problem stores A tile-major in LDS
+# (TransposeLDS 0): each LDS read takes six elements with one 96-bit load
+# (ds_load_b96) and the registers are reordered before the WMMA. It uses
+# DepthU 16; with DepthU 32 those kernels do not fit in the vector registers.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
@@ -70,6 +72,34 @@ BenchmarkProblems:
           - Exact: [96, 128, 1, 128]
           - Exact: [1000, 513, 1, 129]
           - Exact: [6, 5, 1, 33]
+    - # BenchmarkProblemSizeGroup - A tile-major in LDS
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters: &vw6TileMajorForkParameters
+        - MatrixInstruction:
+          - [16, 16, 16, 1, 1, 6, 1, 2, 2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ClusterLocalRead: [1]
+        - DepthU: [16]
+        - WavefrontSize: [32]
+        - LocalReadVectorWidth: [16]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [false]
+        - TransposeLDS: [0]
+        - LdsBlockSizePerPadA: [0]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - 1LDSBuffer: [-1]
+        - VectorWidthA: [6]
+        - VectorWidthB: [1]
+        - StoreVectorWidth: [2, 6]
+        - SourceSwap: [false, true]
+        - GlobalSplitU: [1, 2]
+        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+      BenchmarkFinalParameters: *vw6FinalParameters
 
   ########################################
   # fp16, TN
@@ -90,4 +120,10 @@ BenchmarkProblems:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters: *vw6ForkParameters
+      BenchmarkFinalParameters: *vw6FinalParameters
+    - # BenchmarkProblemSizeGroup - A tile-major in LDS
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters: *vw6TileMajorForkParameters
       BenchmarkFinalParameters: *vw6FinalParameters

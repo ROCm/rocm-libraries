@@ -5,9 +5,8 @@
 Vector widths must be powers of two (see ``test_f6_vector_width``), with one
 exception: on gfx11 (WMMA_V1) and gfx12 (WMMA_V2) VectorWidthA may be 6. The
 store coordinate code multiplies by a width that is not a power of two instead
-of shifting, and six elements are written with 96-bit stores. When A is
-tile-major in LDS, gfx12 reads six 16-bit elements with one 96-bit ds_load;
-gfx11 does not accept the width with that layout.
+of shifting, six elements are written with 96-bit stores, and when A is
+tile-major in LDS six 16-bit elements are read with one 96-bit ds_load.
 StoreVectorWidth may then be 6 too, unless AdaptiveGemm is on, because its
 halved edge-store width of 3 cannot be loaded or stored.
 
@@ -155,14 +154,8 @@ def test_other_non_power_of_two_widths_stay_rejected(
 
 
 # TransposeLDS 0 stores A tile-major in LDS, where each LDS read takes
-# VectorWidthA elements. gfx12 reads six elements with one ds_load_b96. On gfx11
-# the tile-major layout computes wrong results for any VectorWidthA above 1, so
-# the width of 6 is not accepted there.
-def test_vector_width_a_6_with_tile_major_lds(_gp, arch, iim, assembler, capsys):
+# VectorWidthA elements: six with one ds_load_b96.
+def test_vector_width_a_6_is_accepted_with_tile_major_lds(_gp, arch, iim, assembler, capsys):
     sol, out = _derive(arch, iim, assembler, capsys, TransposeLDS=0)
-    if arch == "gfx1201":
-        assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
-        assert not sol["UnrollMajorLDSA"]
-    else:
-        assert sol.get("Valid") is False
-        assert "VectorWidthA 6 is not a power of two" in out, out
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert not sol["UnrollMajorLDSA"]

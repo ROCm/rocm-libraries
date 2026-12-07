@@ -6613,12 +6613,9 @@ class Solution(collections.abc.Mapping):
     # store coordinate code multiplies by a non-power-of-two VectorWidthA
     # instead of shifting, and six elements are stored with one 96-bit store
     # (16-bit elements) or two (32-bit elements). Validated on gfx1151 and
-    # gfx1201, so other targets keep the rejection. On gfx11, A must be
-    # unroll-major in LDS: with the tile-major layout gfx1151 kernels compute
-    # wrong results for any VectorWidthA above 1, including 2.
+    # gfx1201, so other targets keep the rejection.
     allowVWA6 = (state["EnableMatrixInstruction"] and state["VectorWidthA"] == 6
-                 and (isaInfoMap[isa].asmCaps["HasWMMA_V2"]
-                      or (isaInfoMap[isa].asmCaps["HasWMMA_V1"] and state["UnrollMajorLDSA"])))
+                 and (isaInfoMap[isa].asmCaps["HasWMMA_V1"] or isaInfoMap[isa].asmCaps["HasWMMA_V2"]))
     if state["EnableMatrixInstruction"]:
       for tc in ("A", "B"):
         vw = state["VectorWidth%s" % tc]
