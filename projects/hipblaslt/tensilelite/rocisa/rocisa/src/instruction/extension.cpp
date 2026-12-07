@@ -209,4 +209,10 @@ void ext_inst(nb::module_ m)
         .def("__deepcopy__", [](const rocisa::SNopCrosslaneWait& self, nb::dict&) {
             return new rocisa::SNopCrosslaneWait(self);
         });
+
+    nb::class_<rocisa::SNopTransOpWait, rocisa::CompositeInstruction>(m, "SNopTransOpWait")
+        .def(nb::init<const std::string&>(), nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::SNopTransOpWait& self, nb::dict&) {
+            return new rocisa::SNopTransOpWait(self);
+        });
 }

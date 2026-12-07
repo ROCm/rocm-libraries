@@ -3940,3 +3940,13 @@
              false,
              false,
              ""},
+
+                                    {"SNopTransOpWait",
+             "Transcendental-op wait s_nop, CDNA wait-state aware (composite)",
+             0,
+             false,
+             "Scalar Control",
+             false,
+             false,
+             false,
+             ""},
