@@ -247,6 +247,22 @@ def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_ope
                                  1: Recorder.ActionRecord(Recorder.ACCESS, "write", False)}
 
 
+def test_only_the_reads_of_a_storage_that_does_not_rotate_reach_across_waves():
+    """Each wave writes its own part of the epilogue scratch, so two writes never conflict across
+    waves; a read may take another wave's part. An operand's buffers rotate whole."""
+    _, recorder = recorded()
+    cross = {}
+    for role, inst in ((Recorder.WRITE, DSStoreB32(dstAddr=vgpr(4), src=vgpr(5),
+                                                    ds=DSModifiers(offset=0), comment="")),
+                       (Recorder.READ, _ds_read())):
+        recorder.ldsAccess(inst, Recorder.EPILOGUE_LDS, role)
+        cross[role] = {a["cross_agent"] for a in inst.getGirActionData()["accesses"]}
+    write = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(write, Recorder.operand("A"), Recorder.WRITE)
+    assert cross == {Recorder.WRITE: {False}, Recorder.READ: {True}}
+    assert {a["cross_agent"] for a in write.getGirActionData()["accesses"]} == {True}
+
+
 def test_an_access_naming_no_tokens_keeps_none_and_a_permute_describes_no_access():
     states, recorder = recorded()
     read, permute = _ds_read(), DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2))

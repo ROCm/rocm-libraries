@@ -11,10 +11,12 @@ StinkyTofu states what it derived from the contract (`GirFrameDumpPass`). The ch
   converter saw every stamped instruction.
 - F, frames: StinkyTofu imported the contract TensileLite built, and every anchored block runs
   under the same frames on both sides.
-- Z', tokens: the frames come from the swaps and the tokens from the token model, so the two are
-  checked against each other. Two accesses StinkyTofu finds touching one storage within one frame
-  node (`gap=0`) share a token. Across nodes a pair spans a later trip or a skipped path, where
-  the static tokens name the buffers of the program-order path.
+- Z', tokens and barriers: the frames come from the swaps, the tokens and barriers from the token
+  model, so the two are checked against each other. Two accesses StinkyTofu finds touching one
+  storage within one frame node (`gap=0`) share a token; across nodes a pair spans a later trip or
+  a skipped path, where the static tokens name the buffers of the program-order path. And every
+  cross-agent hazard is covered by a barrier the kernel holds, on every path to its consumer (the
+  `coverage` records of StinkyTofu's `GirFrameCoverageDumpPass`).
 
 Usage: `python -m tensilelite.Components.GirFrame.FrameDiff DIR` compares every
 `<kernel>.frontend.gfd` in DIR with its `<kernel>.backend.gfd`.
@@ -239,6 +241,14 @@ def _check_tokens(report, front, backs):
                        "disagree about which buffer one of them touches"
                        % (hazard["kind"], producer, consumer, hazard.get("storage", "?"),
                           sorted(tokens.get(producer, ())), sorted(tokens.get(consumer, ()))))
+        for cover in back.of("coverage"):
+            hazard = "cross-agent %s %s -> %s on storage %s" % (cover["kind"], cover["prod"],
+                                                                 cover["cons"], cover["storage"])
+            if cover["unfenced"] == "1":
+                report.add(ERROR, "Z'", "%s reaches its consumer on a path no barrier of the "
+                           "kernel covers" % hazard)
+            elif cover["paths"] == "0":
+                report.add(WARN, "Z'", "StinkyTofu found no path for %s" % hazard)
 
 
 def compare(frontend_text, backend_text, kernel=""):
