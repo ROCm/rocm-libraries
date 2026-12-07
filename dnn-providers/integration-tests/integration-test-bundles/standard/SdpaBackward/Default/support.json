@@ -1639,6 +1639,12 @@
             "linux",
             "windows"
           ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux"
+          ],
           "gfx90a": [
             "linux"
           ],
@@ -2616,6 +2622,12 @@
           "gfx1151": [
             "linux",
             "windows"
+          ],
+          "gfx1200": [
+            "linux"
+          ],
+          "gfx1201": [
+            "linux"
           ],
           "gfx942": [
             "linux"

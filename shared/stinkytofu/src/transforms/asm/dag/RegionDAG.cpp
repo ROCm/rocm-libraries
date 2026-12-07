@@ -246,5 +246,90 @@ void dumpDAGGraph(const RegionDAG& dag, std::ostream& os,
     os << '\n';
 }
 
+std::vector<std::pair<unsigned, unsigned>> mergeRequestedConstraints(
+    std::vector<std::unordered_set<unsigned>>& graph,
+    const std::unordered_map<StinkyInstruction*, unsigned>& instToId,
+    const std::vector<HardSchedulingConstraint>& requests,
+    std::vector<std::pair<unsigned, unsigned>>* cycleFormingDrops) {
+    std::vector<std::pair<unsigned, unsigned>> added;
+    for (const auto& [predecessor, successor] : requests) {
+        auto predecessorIt = instToId.find(predecessor);
+        auto successorIt = instToId.find(successor);
+        if (predecessorIt == instToId.end() || successorIt == instToId.end()) continue;
+        const unsigned predecessorId = predecessorIt->second;
+        const unsigned successorId = successorIt->second;
+        if (graph[predecessorId].contains(successorId)) continue;
+        if (hasPath(graph, successorId, predecessorId)) {
+            if (cycleFormingDrops != nullptr)
+                cycleFormingDrops->emplace_back(predecessorId, successorId);
+            continue;
+        }
+        graph[predecessorId].insert(successorId);
+        added.emplace_back(predecessorId, successorId);
+    }
+    return added;
+}
+
+std::unordered_set<StinkyInstruction*> findNextTripPrefetches(const std::vector<Loop>& loops) {
+    std::set<std::pair<const BasicBlock*, const BasicBlock*>> backEdges;
+    std::vector<BasicBlock*> bodyBlocks;
+    std::unordered_set<const BasicBlock*> seenBlocks;
+    for (const Loop& loop : loops) {
+        if (loop.latchBB != nullptr && loop.headerBB != nullptr)
+            backEdges.emplace(loop.latchBB, loop.headerBB);
+        for (BasicBlock* bb : loop.bodyBBs)
+            if (seenBlocks.insert(bb).second) bodyBlocks.push_back(bb);
+    }
+    // A PHI operand j arrives from predecessor j. The value moves to the next trip only when
+    // every edge it arrives on is a back edge; on any other edge it is also used in this trip.
+    auto entersAcrossBackEdge = [&](const StinkyInstruction* def, const StinkyInstruction& phi) {
+        const BasicBlock* block = phi.getParent();
+        const std::vector<BasicBlock*>& preds = block->getPredecessors();
+        const std::vector<StinkyInstruction*>& sources = phi.getSources();
+        bool arrives = false;
+        for (size_t j = 0; j < sources.size() && j < preds.size(); ++j) {
+            if (sources[j] != def) continue;
+            if (!backEdges.contains({preds[j], block})) return false;
+            arrives = true;
+        }
+        return arrives;
+    };
+
+    std::unordered_set<StinkyInstruction*> prefetches;
+    for (BasicBlock* bb : bodyBlocks) {
+        for (IRBase& ir : *bb) {
+            auto* ds = dyn_cast<StinkyInstruction>(&ir);
+            if (ds == nullptr || !isDSRead(*ds)) continue;
+            // (instruction, reached across a back edge) pairs still to visit.
+            std::vector<std::pair<StinkyInstruction*, bool>> pending;
+            std::set<std::pair<StinkyInstruction*, bool>> visited;
+            auto followUsers = [&](StinkyInstruction* def, bool acrossBackEdge) {
+                for (StinkyInstruction* user : def->getUsers()) {
+                    const bool across = acrossBackEdge || (user->getUnifiedOpcode() == GFX::PHI &&
+                                                           entersAcrossBackEdge(def, *user));
+                    if (visited.emplace(user, across).second) pending.emplace_back(user, across);
+                }
+            };
+            bool laterTripConsumer = false;
+            bool thisTripConsumer = false;
+            followUsers(ds, false);
+            while (!pending.empty() && !thisTripConsumer) {
+                const auto [inst, across] = pending.back();
+                pending.pop_back();
+                if (isMatrixInstruction(*inst)) {
+                    if (across)
+                        laterTripConsumer = true;
+                    else
+                        thisTripConsumer = true;
+                    continue;
+                }
+                followUsers(inst, across);
+            }
+            if (laterTripConsumer && !thisTripConsumer) prefetches.insert(ds);
+        }
+    }
+    return prefetches;
+}
+
 }  // namespace dag
 }  // namespace stinkytofu

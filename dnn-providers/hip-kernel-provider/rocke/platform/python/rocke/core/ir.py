@@ -5062,9 +5062,9 @@ class IRBuilder:
         """Lane-XOR + bit-transpose to convert a `<16 x f32>` QK-MFMA
         accumulator into a `<8 x dtype>` PV-MFMA A-vector (P13).
 
-        The historical implementation lives inline in
-        ``attention_tiled_2d.py:_permute_p_c_to_a16 / _pack_p_a16 /
-        _pack_p_a32`` (L1020-1078 of phase-0). This IR-level primitive
+        The historical implementation is ``TiledLaneMap.permute_p_c_to_a16``
+        / ``pack_p_a16`` / ``pack_p_a32`` in
+        ``kernels/common/_attention_tiled_shared.py``. This IR-level primitive
         wraps the lane-XOR + bit-transpose sequence so the
         ``use_register_pv`` path can be enabled by default and the
         per-element P_LDS publish is dropped from the kernel body.

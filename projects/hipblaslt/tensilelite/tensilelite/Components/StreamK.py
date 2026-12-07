@@ -2045,7 +2045,7 @@ class StreamK(TileProcessingStrategy):
                 # are likely to be low-performing so likely not worth optimizing.
                 if shrinkDb:
                     print("WARNING: half requires at least two elements per batch")
-                writer.states.overflowedResources = 3
+                writer.setOverflowedResources(kernel, 3)
         #elif kernel["ProblemType"]["DataType"].is8bitFloat():
         #    if numElementsPerBatch > 1:
         #        numElementsPerBatch = int(numElementsPerBatch/4)*4
@@ -2063,7 +2063,9 @@ class StreamK(TileProcessingStrategy):
 
             # Align NEPB to an N-group so CLS can compact.
         numElementsPerBatchPreCLS = numElementsPerBatch
-        if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"]:
+        # Only align for LocalSplitU == 1: useCLS below requires it, so with LSU > 1 the shrink
+        # would split the batch without ever forming a CLS loop.
+        if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"] and kernel["LocalSplitU"] == 1:
             numElementsPerBatch = self._skAlignNEPBForCLS(kernel, len(elements[edgeI]), numElementsPerBatch, gwvw, edge)
 
         numBatches = max(1, ceilDivide(len(elements[edgeI]),numElementsPerBatch))
@@ -2940,7 +2942,7 @@ class StreamK(TileProcessingStrategy):
                     # are likely to be low-performing so likely not worth optimizing.
                     if shrinkDb:
                         print("WARNING: half requires at least two elements per batch")
-                    writer.states.overflowedResources = 3
+                    writer.setOverflowedResources(kernel, 3)
             #elif kernel["ProblemType"]["DataType"].is8bitFloat():
             #    if numElementsPerBatch > 1:
             #        numElementsPerBatch = int(numElementsPerBatch/4)*4
@@ -2955,7 +2957,9 @@ class StreamK(TileProcessingStrategy):
             #    numElementsPerBatch = numVectorsPerBatch * kernel["GlobalWriteVectorWidth"]
             # Align NEPB to an N-group so CLS can compact (same as partials).
             numElementsPerBatchPreCLS = numElementsPerBatch
-            if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"]:
+            # Only align for LocalSplitU == 1 (see partialsWriteProcedure): with LSU > 1 useCLS is
+            # never set, and the shrink would split the peer-partial loads into several wait rounds.
+            if kernel["CompactLoopStore"] and not kernel["NumElementsPerBatchStore"] and kernel["LocalSplitU"] == 1:
                 numElementsPerBatch = self._skAlignNEPBForCLS(kernel, len(elements[edgeI]), numElementsPerBatch, gwvw, edge)
             numBatches = max(1, ceilDivide(len(elements[edgeI]),numElementsPerBatch))
 
@@ -5000,7 +5004,7 @@ class StreamKKernelState:
     if self.isPersistentConstantsToVgprEnabled(kernel, name):
       idx = self.sgprPool.checkOut(1, name, preventOverflow=False)
       if idx + 1 > self.states.regCaps["MaxSgpr"]:
-        self.states.overflowedResources = 2
+        self.setOverflowedResources(kernel, 2)
       return idx
     return name
 

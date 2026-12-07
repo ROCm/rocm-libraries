@@ -263,6 +263,8 @@ def constants_header() -> str:
     )
     parts.append(_str_array("PREP_TOKENS", H.PREP_TOKENS))
     parts.append(_str_array("MAIN_TOKENS", H.MAIN_TOKENS))
+    parts.append(_str_array("MAIN_PINNED_FIELDS", H.MAIN_PINNED_FIELDS))
+    parts.append(_str_array("MAIN_KNOBS", H.MAIN_KNOBS))
     parts.append(
         _struct(
             "WorkspaceRegion",

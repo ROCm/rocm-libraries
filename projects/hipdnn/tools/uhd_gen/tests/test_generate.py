@@ -1769,6 +1769,9 @@ def test_the_bench_sweep_entry_is_read_as_the_bench_writes_it(monkeypatch, tmp_p
 def _generate_arguments(*extra):
     import argparse
 
+    # add_generate_arguments imports uhd_gen's command line, and with it the training stack.
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.generate import add_generate_arguments
 
     parser = argparse.ArgumentParser()
@@ -1791,6 +1794,8 @@ def _generate_arguments(*extra):
 def test_generate_hands_train_every_mlp_option_it_was_given_and_only_those():
     """`generate` trains through `train`, so an option it parsed but did not forward would
     silently fit the defaults."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import adapter_args
 
     given = _generate_arguments(

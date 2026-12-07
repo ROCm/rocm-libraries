@@ -210,7 +210,10 @@ namespace hipblaslt_experimental
     public:
         std::vector<std::unique_ptr<Gemm>> gemms;
         std::vector<int>                   devices; // device of each partition's handle
-        bool                               gfx1250 = true; // every partition is a gfx1250 device
+        // Every partition is a gfx1250 device, of either stepping, or a gfx950 one with the
+        // internal switch on.
+        bool supportedArch = true;
+        bool sameArch      = true; // every partition has the same architecture and stepping
 
         hipblasOperation_t   opA, opB;
         hipDataType          typeA, typeB, typeC, typeD;
@@ -342,13 +345,31 @@ namespace hipblaslt_experimental
             pimpl->devices.push_back(handle ? reinterpret_cast<rocblaslt_handle>(handle)->device
                                             : -1);
         }
-        // PartitionedGemm is supported on gfx1250 only: setProblem refuses any other device.
+        // PartitionedGemm is supported on gfx1250 only: setProblem refuses any other device, and
+        // partitions of different architectures or steppings, whose kernel libraries differ.
+        // gfx950 is not supported: the internal switch only lets the tests run on it. It is read
+        // for every object, so a test can turn it on and off.
+        const bool allowGfx950
+            = std::getenv("HIPBLASLT_PARTITIONED_GEMM_UNSUPPORTED_GFX950") != nullptr;
+        std::string firstArch;
         for(int device : pimpl->devices)
         {
             hipDeviceProp_t props;
-            if(hipGetDeviceProperties(&props, device) != hipSuccess
-               || std::strncmp(props.gcnArchName, "gfx1250", 7) != 0)
-                pimpl->gfx1250 = false;
+            if(hipGetDeviceProperties(&props, device) != hipSuccess)
+            {
+                pimpl->supportedArch = false;
+                continue;
+            }
+            // The name without its target features (gfx950:sramecc+:xnack-) still carries the
+            // stepping (gfx1250-strict); the base architecture drops that too.
+            const std::string arch(props.gcnArchName, std::strcspn(props.gcnArchName, ":"));
+            const std::string base = arch.substr(0, arch.find('-'));
+            if(base != "gfx1250" && !(allowGfx950 && base == "gfx950"))
+                pimpl->supportedArch = false;
+            if(firstArch.empty())
+                firstArch = arch;
+            else if(arch != firstArch)
+                pimpl->sameArch = false;
         }
     }
 
@@ -384,9 +405,16 @@ namespace hipblaslt_experimental
         // All or nothing: a failure below must not leave the previous problem usable with some
         // partitions already switched to the new one.
         s.hasProblem = false;
-        if(!s.gfx1250)
+        if(!s.supportedArch)
         {
             log_error(__func__, "PartitionedGemm is supported on gfx1250 devices only");
+            return HIPBLAS_STATUS_NOT_SUPPORTED;
+        }
+        if(!s.sameArch)
+        {
+            log_error(
+                __func__,
+                "PartitionedGemm needs every partition on the same architecture and stepping");
             return HIPBLAS_STATUS_NOT_SUPPORTED;
         }
         if(parts == 0 || m <= 0 || n <= 0 || k <= 0 || batch_count <= 0)

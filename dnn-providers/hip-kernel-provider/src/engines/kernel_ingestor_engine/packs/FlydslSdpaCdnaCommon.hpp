@@ -36,12 +36,12 @@
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDump.hpp"
@@ -2465,7 +2465,7 @@ public:
         const auto& strides = preparedSdpa.strides();
         const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
         const int32_t zero = 0;
-        auto& kernel = preparedSdpa.kernelForStream(handle.getStream());
+        const auto& kernel = preparedSdpa.kernelForStream(handle.getStream());
         // The attention sink, when one is bound; otherwise O stands in and sink_on is
         // SINK_OFF. sink_on names the sink's dtype (vendored-kernel modifications 36, 41).
         const bool hasSink = binding.sink != NO_SINK;

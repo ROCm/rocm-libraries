@@ -92,9 +92,9 @@ GraphFixture graphOf(const Operand& q, const Operand& k)
     const std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors{
         tensorFor(Q_UID, q), tensorFor(K_UID, k)};
     const std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
-    auto name = builder.CreateString("sdpa_graph_read_problem_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("sdpa_graph_read_problem_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);
     graphBuilder.add_tensors(tensorsVector);

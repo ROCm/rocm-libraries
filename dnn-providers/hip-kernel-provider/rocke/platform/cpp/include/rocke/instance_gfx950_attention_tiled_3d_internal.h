@@ -94,6 +94,7 @@
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_strided_kv_internal.h"
+#include "rocke/instance_attention_tiled_common_internal.h" /* KvLdsSwizzle */
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
 #include "rocke/ir.h"
 /* apply_softcap_log2, binary_search_seq_idx, wave64_reduce_max/sum (+ the wide-K
@@ -392,6 +393,18 @@ typedef struct rocke_gfx950_attention_tiled_3d_build_ctx
     rocke_value_t* inv_l; /* safe reciprocal of overall_expsum         */
 } rocke_gfx950_attention_tiled_3d_build_ctx_t;
 
+/* Fill the shared KvLdsSwizzle view of this ctx (no IR). */
+static inline rocke_attn_tiled_kv_swizzle_t rocke_gfx950_attention_tiled_3d_kv_swizzle(
+    const rocke_gfx950_attention_tiled_3d_build_ctx_t* ctx)
+{
+    rocke_attn_tiled_kv_swizzle_t s;
+    s.b = ctx->b;
+    s.HD = ctx->cfg.HD;
+    s.swizzle = ctx->cfg.KV_SWZ;
+    s.chunks_per_row = ctx->cfg.KV_CHUNKS_PER_ROW;
+    return s;
+}
+
 /* ============================================================ *
  * Shared host-side helper (no IR)
  * ============================================================ */
@@ -415,7 +428,8 @@ bool rocke_gfx950_attention_tiled_3d_ctx_init(
 /* _mfma_16x16_c_row(b, lane, reg) (lines 81-96): MFMA-local output row for a
  * 16x16 C element reg (0..3). Drives ctx->C16_DIST.calculate_x with
  * ys=[0, reg], ps=[[lane//16, lane%16]] and returns the row X-coord. reg
- * outside 0..3 is a Python ValueError -> sticky error + NULL. */
+ * outside 0..3 is a Python ValueError -> ckc::Error (ROCKE_ERR_VALUE), recorded
+ * on b by the segment build's ckc::guard_builder boundary. */
 rocke_value_t* rocke_gfx950_attention_tiled_3d_mfma_16x16_c_row(
     rocke_gfx950_attention_tiled_3d_build_ctx_t* ctx, rocke_value_t* lane, int reg);
 

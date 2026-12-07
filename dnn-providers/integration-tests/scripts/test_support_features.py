@@ -7813,7 +7813,6 @@ class TestRealBundleTree:
                     assert layouts == {f"layout:{plain}_padded"}, unit.bundle
         assert all(checked.values()), checked
 
-
     def test_feature_matrix_knows_every_claimed_arch(
         self, units: list[ClaimUnit]
     ) -> None:

@@ -91,6 +91,8 @@ struct DAGNode {
     unsigned dsFirstMatrixConsumer = UINT_MAX;
     // The consumer is reached through a parent VALU, so that VALU must be ready before the WMMA.
     bool dsConsumerThroughValu = false;
+    // A ds_read whose matrix consumers are all in a later loop trip (dag::findNextTripPrefetches).
+    bool dsNextTripPrefetch = false;
     // True when this VALU/transcendental has a direct matrix DAG successor.
     // CDNA5ReadyQueue holds these behind the WMMA two before their first consumer.
     // Set by the pre-scan in scheduleRegionWithMovableSideEffects.

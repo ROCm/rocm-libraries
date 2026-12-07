@@ -2545,8 +2545,12 @@ namespace TensileLite
                                       compactKBlocks,
                                       paddedKBlocks,
                                       scaleElemSize);
-                                  auto const swizzled = swizzleNaturalMXScale(
-                                      natural, swizzleLayout, rows, cols, mxBlock, kIsRows);
+                                  auto const swizzled
+                                      = swizzleLayout == MXScaleLayout::GFX950
+                                            ? swizzleScaleGFX950(
+                                                  natural, rows, cols, kIsRows, mxBlock)
+                                            : swizzleNaturalMXScaleGFX1250(
+                                                  natural, rows, cols, mxBlock);
                                   std::memcpy(gpuScaleBuf.data() + b * scaleBatchStrideBytes,
                                               swizzled.data(),
                                               swizzled.size());

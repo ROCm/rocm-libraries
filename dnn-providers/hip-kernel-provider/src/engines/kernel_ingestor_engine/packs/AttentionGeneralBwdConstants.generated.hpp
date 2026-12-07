@@ -296,6 +296,24 @@ inline constexpr std::array<std::string_view, 14> MAIN_TOKENS = {{
     "main_worklist",
     "main_static_scale",
 }};
+inline constexpr std::array<std::string_view, 7> MAIN_PINNED_FIELDS = {{
+    "dtype",
+    "head_size",
+    "seq_mode",
+    "stage_vec",
+    "dkv_mode",
+    "mask_class",
+    "dq_mode",
+}};
+inline constexpr std::array<std::string_view, 7> MAIN_KNOBS = {{
+    "main_block_n",
+    "tuning_key_id",
+    "head_pack_on",
+    "lb_mirror_on",
+    "lb_interleave_on",
+    "worklist_on",
+    "static_scale_id",
+}};
 struct WorkspaceRegion
 {
     std::string_view plan;

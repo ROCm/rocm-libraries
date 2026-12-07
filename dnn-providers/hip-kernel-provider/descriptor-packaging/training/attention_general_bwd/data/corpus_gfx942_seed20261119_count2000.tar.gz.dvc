@@ -1,0 +1,6 @@
+outs:
+- md5: e936b3de93af450673db0abcf3224f07
+  size: 463140
+  hash: md5
+  path: corpus_gfx942_seed20261119_count2000.tar.gz
+  remote: ingestor

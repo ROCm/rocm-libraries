@@ -23,7 +23,7 @@
  *  type replaced by a renamed version, a retired enumerator, or a changed contract test.
  *  Additions do not increment it. tools/scripts/check_experimental_api.py enforces this.
  */
-#define HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM 1
+#define HIPBLASLT_EXPERIMENTAL_PARTITIONED_GEMM 2
 
 #include "hipblaslt/hipblaslt-ext.hpp"
 

@@ -38,12 +38,12 @@
 #include <variant>
 #include <vector>
 
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "compilation/IKernelCompiler.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
@@ -405,8 +405,9 @@ native::WorkspaceLayout provenLayout(const bwd::SdpaBwdProblem& problem, std::st
 /// architecture the engine knows no such rows for.
 std::vector<bwd::HeadDimBand> parityBandsOf(std::string_view arch)
 {
-    // gfx90a and gfx942 ship gfx11-style padded rows for these graphs.
-    if(arch.rfind("gfx11", 0) == 0 || arch.rfind("gfx90a", 0) == 0 || arch.rfind("gfx942", 0) == 0)
+    // gfx12, gfx90a and gfx942 ship gfx11-style padded rows for these graphs.
+    if(arch.rfind("gfx11", 0) == 0 || arch.rfind("gfx12", 0) == 0 || arch.rfind("gfx90a", 0) == 0
+       || arch.rfind("gfx942", 0) == 0)
     {
         return {bwd::GFX11_PARITY_BANDS.begin(), bwd::GFX11_PARITY_BANDS.end()};
     }
@@ -2074,7 +2075,7 @@ compilation::KpackModuleCache& flydslSdpaBwdSplitKpackModuleCache()
 template <Slot SLOT, bool SOURCES = false, bool DQ_U2 = false>
 const FlydslSdpaBwdSplitDispatchHandler<SLOT, SOURCES, DQ_U2>& flydslSdpaBwdSplitDispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslSdpaBwdSplitKpackModuleCache());
     static const FlydslSdpaBwdSplitDispatchHandler<SLOT, SOURCES, DQ_U2> s_dispatchHandler(
         s_kernelCompiler, s_kpackLoader);
