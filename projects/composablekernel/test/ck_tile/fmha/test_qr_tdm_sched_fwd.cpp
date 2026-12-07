@@ -91,6 +91,10 @@ struct ForwardCase
     int layout_padding = 0; // bit0: row pitch; bit1: head gap; bit2: batch gap
 };
 
+// A finite virtual sink (has_sink = false, sink_ptr set) on a masked key falls back to qr_tdm: the
+// masked sched nsink blobs reject a sink_ptr. Dense keys reach the sched sink twin, which reads it.
+bool SinkFallsBack(const ForwardCase& c) { return c.virtual_sink && c.mask != mask_enum::no_mask; }
+
 // Sixteen bounded inputs, each checked with and without LSE in both dtype binaries.
 // Q127 must select the M64 qr_tdm fallback; every other input must select sched.
 constexpr std::array<ForwardCase, 16> kCases{{
@@ -536,7 +540,8 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
 }};
 
 constexpr auto kVirtualSinkCases = [] {
-    // Exercise masked and D192 group finite-sink fallback.
+    // Finite virtual sinks (has_sink = false, sink_ptr set): the dense cases run the sched sink
+    // twin, the masked D192 case falls back to qr_tdm.
     std::array<ForwardCase, 8> cases{kCases[0],
                                      kCases[4],
                                      kCases[8],
@@ -1377,9 +1382,8 @@ std::string ExpectedKernel(const ForwardCase& c,
                            int max_seqlen_q)
 {
     const int value_dimension = c.dimension == 64 ? 64 : 128;
-    const int n               = c.virtual_sink ? 64 : c.expected_n;
-    // Finite virtual sinks use the qr_tdm fallback; sched is specialized for null sink.
-    const bool use_scheduled = c.scheduled && !c.virtual_sink;
+    const int n               = SinkFallsBack(c) ? 64 : c.expected_n;
+    const bool use_scheduled  = c.scheduled && !SinkFallsBack(c);
     // Group-mode D64 and D128 scheduled N128 take the M64 tile when the M128 grid leaves CUs idle,
     // or fills each CU once with at least 2048 query rows; for D128 the latter only without a
     // sliding window (GFX125_D64_SCHED_M64_CONSTRAINT and GFX125_D128_SCHED_M64_CONSTRAINT in the
@@ -1409,7 +1413,7 @@ std::string ExpectedKernel(const ForwardCase& c,
         else
             name += group || c.dimension == 128 ? "psskddv" : "pddv";
     }
-    else if(c.virtual_sink)
+    else if(SinkFallsBack(c))
     {
         const bool pad_sequence = group || c.key_length % 64 != 0;
         name += "_qr_tdm_vr_";
@@ -1423,7 +1427,7 @@ std::string ExpectedKernel(const ForwardCase& c,
     name += "_nlogits_nbias_";
     if(c.mask == mask_enum::no_mask)
         name += "nmask";
-    else if(c.virtual_sink && !lse && c.window_size_left < 0 && c.window_size_right == 0 &&
+    else if(SinkFallsBack(c) && !lse && c.window_size_left < 0 && c.window_size_right == 0 &&
             (c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right))
         // The simplified-mask codegen selects its dedicated causal fallback first.
         name += "mc";
@@ -1433,11 +1437,9 @@ std::string ExpectedKernel(const ForwardCase& c,
     name += "_ndropout_nskip_nqscale_ntrload";
     if(!use_scheduled)
         name += "_kvlp_plk";
-    // gfx125 fp16/bf16 dense non-sched qr_tdm has no nsink blob: the nsink slot calls the sink
-    // twin.
-    if(!use_scheduled && c.mask == mask_enum::no_mask)
-        return name + "_sink";
-    return name + (c.sink_twin || c.finite_sink ? "_sink" : "_nsink");
+    // gfx125 fp16/bf16 dense (no-mask) qr_tdm, qr_tdm_sched and qr_tdm_pingpong have no nsink blob:
+    // the nsink slot calls the sink twin. Masked keys keep their nsink blobs.
+    return name + (c.mask == mask_enum::no_mask ? "_sink" : "_nsink");
 }
 
 // The pingpong tile is chosen by the dispatched query rows (<= 16: M16); the check is on the name
@@ -1451,18 +1453,6 @@ void ExpectPingpongKernel(const std::string& name, int dispatched_rows, bool gro
     EXPECT_NE(name.find("_qr_tdm_pingpong_vr_"), std::string::npos) << name;
     ASSERT_GE(name.size(), 5u);
     EXPECT_EQ(name.substr(name.size() - 5), "_sink") << name;
-}
-
-// The kernel name without its sink / nsink suffix.
-std::string StripSink(const std::string& name)
-{
-    for(const char* suffix : {"_nsink", "_sink"})
-    {
-        const std::string s{suffix};
-        if(name.size() >= s.size() && name.compare(name.size() - s.size(), s.size(), s) == 0)
-            return name.substr(0, name.size() - s.size());
-    }
-    return name;
 }
 
 class QrTdmSchedForward : public ck_tile::test::Gfx125FmhaTest,
@@ -1841,7 +1831,7 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
     const auto expected = reference::Compute(reference_sequences);
     const reference::AccuracyContract contract{
         std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7,
-        static_cast<std::size_t>(c.virtual_sink ? 64 : c.expected_n)};
+        static_cast<std::size_t>(SinkFallsBack(c) ? 64 : c.expected_n)};
     const auto metrics = reference::Compare(reference_sequences, expected, outputs, {}, contract);
     std::cout << std::setprecision(10) << "independent_fp32 checked_rows=" << metrics.checked_rows
               << " checked_o=" << metrics.checked_elements
@@ -1889,9 +1879,8 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
 
     if(c.sink_twin)
     {
-        // The has_sink = false call on the same data: dispatch and reference coverage, not an
-        // equivalence proof. The pingpong nsink slot runs the sink twin itself; the sched nsink
-        // slot has its own blob, so its equality is printed only.
+        // The has_sink = false call on the same data: the nsink slot runs the sink twin itself (as
+        // for qr_tdm and pingpong), so it selects the same kernel with bit-identical outputs.
         const std::string twin_kernel     = selected_kernel;
         const std::vector<Data> twin_o    = o;
         const std::vector<float> twin_lse = lse_data;
@@ -1912,15 +1901,8 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
                   << " value_pattern=" << static_cast<int>(value_pattern) << " twin=" << twin_kernel
                   << " nsink_call=" << selected_kernel << " bitwise_o=" << same_o
                   << " bitwise_lse=" << same_lse << '\n';
-        if(c.pingpong)
-        {
-            EXPECT_EQ(selected_kernel, twin_kernel);
-            EXPECT_TRUE(same_o && same_lse);
-        }
-        else
-        {
-            EXPECT_EQ(selected_kernel, StripSink(twin_kernel) + "_nsink");
-        }
+        EXPECT_EQ(selected_kernel, twin_kernel);
+        EXPECT_TRUE(same_o && same_lse);
     }
 }
 

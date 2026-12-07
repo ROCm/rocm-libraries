@@ -720,7 +720,7 @@ def api_trait_fmt_args(arch, dtype, hdim, trait: FmhaFwdApiTrait, max_bm0: int) 
 
 
 SINK_ALIAS_DTYPES = ("fp16", "bf16")
-SINK_ALIAS_PIPELINES = ("qr_tdm", "qr_tdm_pingpong")
+SINK_ALIAS_PIPELINES = ("qr_tdm", "qr_tdm_sched", "qr_tdm_pingpong")
 SINK_ALIAS_MASKS = ("no", "s_no")
 
 
@@ -1040,7 +1040,8 @@ class FmhaFwdKernel:
             ],
             F_progressive_ds_load_k=BOOL_MAP[self.F_pipeline.F_progressive_ds_load_k],
             F_pipeline=PIPELINE_MAP[self.F_pipeline.tag],
-            # Virtual sink: F_sink in qr_tdm_sched and qr_tdm_fp8_sched; API checks sink_ptr for nsink.
+            # Virtual sink: F_sink in qr_tdm_sched and qr_tdm_fp8_sched; the API checks sink_ptr for nsink
+            # (not for the dense qr_tdm_sched nsink slots, which call the sink twin).
             F_pipeline_extra_args=(
                 ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, "
                 + BOOL_MAP[self.F_pipeline.F_sink]
@@ -2685,25 +2686,28 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
 
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_TILES:
                 # Sink instances exist for the dense (no-mask) key only: the masked sched sink path spills
-                # its in-loop scores (to be revisited), so masked sink stays on qr_tdm. nsink ones keep
-                # the sink_ptr guard, so a finite virtual-sink logit reaches a sink instance or qr_tdm.
+                # its in-loop scores (to be revisited), so masked sink stays on qr_tdm. The dense nsink
+                # slots call the sink twin (shares_sink_twin), which reads a finite sink_ptr, so they take
+                # any call. Masked nsink slots keep their blobs, which reject a sink_ptr
+                # (IsSupportedArgument), so they keep the a.sink_ptr == nullptr guard and a finite
+                # virtual-sink logit falls back to qr_tdm.
                 sched_seqlen_q = "a.max_seqlen_q >= 128"
                 if (hdim, hdim_v) == (128, 128):
                     sched_seqlen_q += (
                         f" && (t.is_group_mode || !({GFX125_QR_TDM_PINGPONG_RANGE}))"
                     )
                 sched_constraints = {}
-                for sink in ("f", "t"):
-                    sink_expr = "a.sink_ptr == nullptr && " if sink == "f" else ""
-                    sched_constraints[sink] = CppConstraint(
+                for guarded in (False, True):
+                    guard_expr = "a.sink_ptr == nullptr && " if guarded else ""
+                    sched_constraints[guarded] = CppConstraint(
                         f"a.hdim_q == {hdim} && "
-                        f"a.hdim_v == {hdim_v} && {sink_expr}"
+                        f"a.hdim_v == {hdim_v} && {guard_expr}"
                         f"{sched_seqlen_q} && "
                         f"t.hdim_q == {hdim} && t.hdim_v == {hdim_v}"
                     )
                     if hdim == 128:
                         # O layouts the async O store (kUseAsyncLdsOStore) cannot address use qr_tdm.
-                        sched_constraints[sink] &= CppConstraint(
+                        sched_constraints[guarded] &= CppConstraint(
                             "reinterpret_cast<uintptr_t>(a.o_ptr) % 16 == 0 && a.stride_o >= 0 && "
                             "a.stride_o % 8 == 0 && a.nhead_stride_o % 8 == 0 && "
                             "(t.is_group_mode || a.batch_stride_o % 8 == 0) && "
@@ -2715,9 +2719,15 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     if sink == "t" and mask not in ("no", "s_no"):
                         continue
                     head_pad = "f" if hdim == 64 else "t"
-                    sched_constraint = sched_constraints[sink]
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "f", "f", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", sink, F_constraint=sched_constraint))  # fmt: skip
-                    pipelines.append(FmhaFwdPipeline("qr_tdm_sched", "row", "t", "t", head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", sink, F_constraint=sched_constraint))  # fmt: skip
+                    for pad in ("f", "t"):
+                        pipeline = FmhaFwdPipeline("qr_tdm_sched", "row", pad, pad, head_pad, head_pad, "f", "no", lse, "f", qscale, mask, "f", "f", sink)  # fmt: skip
+                        # An nsink slot that does not alias the twin rejects a sink_ptr: guard it.
+                        guarded = sink == "f" and not shares_sink_twin(
+                            cls.arch, dtype, pipeline
+                        )
+                        pipelines.append(
+                            replace(pipeline, F_constraint=sched_constraints[guarded])
+                        )
 
         elif dtype in cls._DT_FP8_FP8BF16:
             # Neither LSE nor dropout is supported. Alibi is held back: its near-one-hot P leaves a
