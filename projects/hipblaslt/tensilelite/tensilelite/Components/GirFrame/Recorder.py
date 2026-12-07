@@ -487,7 +487,10 @@ class GirFrameRecorder:
             members = setMembers(kernel, storage.tc)
         else:
             members = (storage.tc,)
-        crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1
+        # The storage names a whole buffer, but a wave writes only its own part of one that does
+        # not rotate: two of its writes never conflict across waves, while a read of it still may.
+        crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1 \
+            and (rotating or role not in (WRITE, FILL))
         accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
                           "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
                           "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
