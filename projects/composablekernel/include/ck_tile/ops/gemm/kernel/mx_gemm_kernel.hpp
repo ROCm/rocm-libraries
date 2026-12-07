@@ -458,6 +458,14 @@ struct MxGemmKernel
     static_assert(!kOffsetPtrsByTileCoords || NumATensor == 1,
                   "MX GEMM: the per-M-tile base-pointer shift assumes a single RowMajor A.");
 
+    // A scales are laid out [packs_m][packs_k][MThreadPerXdl], so shifting by
+    // (block_idx_m / MXdlPackEff) * packs_k lands on the tile only if it starts a whole
+    // MThreadPerXdl row group.
+    static_assert(!kOffsetPtrsByTileCoords ||
+                      (TilePartitioner::MPerBlock / MXdlPackEff) % MThreadPerXdl == 0,
+                  "MX GEMM: the per-M-tile A-scale shift needs MPerBlock / MXdlPackEff to be a "
+                  "multiple of MThreadPerXdl.");
+
     CK_TILE_HOST_DEVICE static constexpr bool IsLargeTensorMOffsettingSupported()
     {
         return kOffsetPtrsByTileCoords;
@@ -481,6 +489,14 @@ struct MxGemmKernel
     // ColumnMajor B, but the predicate above inspects BsLayout[0] alone.
     static_assert(!kOffsetBPtrsByTileCoords || NumBTensor == 1,
                   "MX GEMM: the per-N-tile base-pointer shift assumes a single ColumnMajor B.");
+
+    // B scales are laid out [packs_n][packs_k][NThreadPerXdl], so shifting by
+    // (block_idx_n / NXdlPackEff) * packs_k lands on the tile only if it starts a whole
+    // NThreadPerXdl row group.
+    static_assert(!kOffsetBPtrsByTileCoords ||
+                      (TilePartitioner::NPerBlock / NXdlPackEff) % NThreadPerXdl == 0,
+                  "MX GEMM: the per-N-tile B-scale shift needs NPerBlock / NXdlPackEff to be a "
+                  "multiple of NThreadPerXdl.");
 
     CK_TILE_HOST_DEVICE static constexpr bool IsLargeTensorNOffsettingSupported()
     {
