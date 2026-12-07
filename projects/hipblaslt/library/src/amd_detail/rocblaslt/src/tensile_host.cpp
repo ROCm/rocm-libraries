@@ -3872,6 +3872,12 @@ struct TensileDataGemm
     // Recent launch-time re-selections of an adaptive heuristic algo.
     AdaptiveReselectionMemo adaptiveReselections;
 
+    // MBSK flags placed in the workspace by initialize(), which the kernels
+    // already point at; every run has to clear them first. Null when the
+    // kernels use the handle's region.
+    void*  gsuFlags     = nullptr;
+    size_t gsuFlagBytes = 0;
+
 #ifndef HIPBLASLT_USE_ROCROLLER
     // The RocblasltContractionProblem this object was last created or set
     // from. useRocRoller() and the rocRoller-off selector read it; the Tensile
@@ -7583,8 +7589,19 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                 log_error(__func__, "no Stream-K flag region left for this stream");
                 return s;
             }
+            size_t gsuFlagBytes = 0;
+            void*  gsuFlags     = gsuWorkspaceFlags(*solution,
+                                               data->problem,
+                                               *hardware,
+                                               workspace,
+                                               workspaceSizeInBytes,
+                                               &gsuFlagBytes);
+            if(gsuFlags)
+                data->inputs.Synchronizer = gsuFlags;
 
-            data->kernels = solution->solve(data->problem, data->inputs, *hardware);
+            data->kernels      = solution->solve(data->problem, data->inputs, *hardware);
+            data->gsuFlags     = gsuFlags;
+            data->gsuFlagBytes = gsuFlagBytes;
         }
         else if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
         {
@@ -7859,7 +7876,12 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
                                               hotIterations,
                                               true);
             }
-            status = hip2RocStatus(adapter->launchKernels(data->kernels, stream, start, stop));
+            status = data->gsuFlags == nullptr
+                         ? rocblaslt_status_success
+                         : hip2RocStatus(
+                             hipMemsetAsync(data->gsuFlags, 0, data->gsuFlagBytes, stream));
+            if(status == rocblaslt_status_success)
+                status = hip2RocStatus(adapter->launchKernels(data->kernels, stream, start, stop));
             if(rocblaslt::Debug::Instance().printLogAsMarker())
                 rocblaslt::Debug::Instance().logMarkerStop();
 
