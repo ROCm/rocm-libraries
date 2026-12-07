@@ -1471,3 +1471,31 @@ def test_fused_nll_arms_weave_the_same_mfmas_into_the_store(fused_6x4_src):
         return sum("v_mfma" in line for line in _region_lines(fused_6x4_src, name))
     assert loop_mfmas("NLL_C1_FUSED") > 0
     assert loop_mfmas("NLL_C0_FUSED") == loop_mfmas("NLL_C1_FUSED")
+
+
+def test_fused_arms_are_scheduled_from_the_waits_their_plain_arms_were_given(monkeypatch):
+    """Scheduling writes a wait's count on the instruction.  A fused-store
+    arm is scheduled after its plain arm, from a copy of the same emitted
+    schedule; the copy must not carry the counts the plain arm's schedule
+    left (a drain relaxed for the plain arm's read order)."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    from tensilelite.Components.Subtile.InstructionPredicates import _isWaitCnt
+    real = ls.LogicalScheduler._emitLoop
+    given = {}
+    written = []
+
+    def spy(self, writer, kernel, label, emitted_3d, *args, **kwargs):
+        waits = [inst for partition in emitted_3d for cell in partition
+                 for em in cell for inst in em.instructions if _isWaitCnt(inst)]
+        given[label] = [(inst.vlcnt, inst.dscnt) for inst in waits]
+        module = real(self, writer, kernel, label, emitted_3d, *args, **kwargs)
+        written.append(given[label] != [(inst.vlcnt, inst.dscnt) for inst in waits])
+        return module
+
+    monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", spy)
+    res = _codegen_kernel(mi=(16, 16, 128, 1, 1, 6, 6, 2, 2), extra={"StreamK": 3})
+    assert res.err == 0
+    assert any(written), "no body wrote a wait count: the test shows nothing"
+    for plain, fused in (("NGLL_C1", "NGLL_C1_INIT"), ("NGLL_C0", "NGLL_C0_INIT"),
+                         ("NLL_C0", "NLL_C0_FUSED"), ("NLL_C1", "NLL_C1_FUSED")):
+        assert given[fused] == given[plain], fused
