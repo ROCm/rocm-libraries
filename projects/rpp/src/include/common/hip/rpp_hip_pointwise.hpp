@@ -27,6 +27,8 @@ SOFTWARE.
 
 #include <hip/hip_runtime.h>
 
+#include <type_traits>
+
 #include "handle.hpp"
 #include "rpp_hip_load_store.hpp"
 #include "rpp_pixel_traits.hpp"
@@ -162,11 +164,11 @@ __global__ void pointwise_pln3_pkd3_hip(T* src, uint3 srcNCH, T* dst, uint2 dstN
     rpp_hip_pack_float24_pkd3_and_store24_pkd3(dst + dstIdx, &v);
 }
 
-// Applies makeOp(i) over image i's ROI for every image of the batch; the result is written at
-// the dst origin. One-channel images take the planar kernel whatever their layout.
+// Picks and launches the kernel for the layout pair. One-channel images take the planar kernel
+// whatever their layout.
 template <typename T, typename MakeOp>
-RppStatus pointwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, RpptROIPtr roi,
-                        RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
+RppStatus pointwise_hip_launch(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
+                               RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
     const bool srcPkd3 = srcDesc->c == 3 && srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
     const Rpp32u rowElements = dstDesc->w * (srcPkd3 && dstPkd3 ? 3 : 1);
@@ -198,6 +200,51 @@ RppStatus pointwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc
             src, srcNCH, dst, dstNCH, static_cast<int>(srcDesc->c), roi, roiType, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
+}
+
+// Params functors with costly per-pixel math can set this to run U8/I8 through a 256-entry table
+// per image, filled on the device from the op itself before the image kernels run.
+template <typename MakeOp>
+struct HipByteLut : std::false_type {};
+
+// table[b * 256 + i] is image b's op applied to working-range value i, rounded and clamped.
+template <typename T, typename MakeOp>
+__global__ void fill_byte_lut_hip(float* table, MakeOp makeOp) {
+    const int i = hipThreadIdx_x;
+    const int b = hipBlockIdx_y;
+    const float y = makeOp(b)(make_float4(i, i, i, i)).x;
+    table[b * 256 + i] = fminf(fmaxf(rintf(y), 0.0f), PixelTraits<T>::kMax);
+}
+
+struct ByteLutHipOp {
+    const float* table;
+    __device__ float4 operator()(float4 x) const {
+        return make_float4(table[static_cast<int>(x.x)], table[static_cast<int>(x.y)],
+                           table[static_cast<int>(x.z)], table[static_cast<int>(x.w)]);
+    }
+};
+
+struct ByteLutHipParams {
+    const float* table;
+    __device__ ByteLutHipOp operator()(int b) const {
+        return {table + b * 256};
+    }
+};
+
+// Applies makeOp(i) over image i's ROI for every image of the batch; the result is written at
+// the dst origin.
+template <typename T, typename MakeOp>
+RppStatus pointwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, RpptROIPtr roi,
+                        RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
+    if constexpr (sizeof(T) == 1 && HipByteLut<MakeOp>::value) {
+        float* table = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
+        fill_byte_lut_hip<T><<<dim3(1, dstDesc->n), 256, 0, handle.GetStream()>>>(table, makeOp);
+        HIP_CHECK_LAUNCH_RETURN();
+        return pointwise_hip_launch(src, srcDesc, dst, dstDesc, roi, roiType, handle,
+                                    ByteLutHipParams{table});
+    } else {
+        return pointwise_hip_launch(src, srcDesc, dst, dstDesc, roi, roiType, handle, makeOp);
+    }
 }
 
 }  // namespace rpp
