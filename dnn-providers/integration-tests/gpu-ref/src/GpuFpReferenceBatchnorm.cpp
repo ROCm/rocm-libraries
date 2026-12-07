@@ -125,7 +125,7 @@ BatchnormLaunchGeometry computeFwdInfGeometry(const std::vector<int64_t>& dims,
     else if(dims.size() == 5)
     {
         // For 5D, combine D*H*W into spatial dimension
-        auto d = dims[2];
+        const auto d = dims[2];
         h = d * dims[3];
         w = dims[4];
         wStride = strides[4];
@@ -156,7 +156,7 @@ void GpuFpReferenceBatchnorm::launchFwdInf(const void* inputPtr,
                                            void* outputPtr,
                                            std::vector<std::string>& defines)
 {
-    auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
+    const auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     const auto& kernel
         = compiler.getOrCompile("GpuRefBatchnormFwdInf.cpp", defines, "BatchnormFwdInfRef");
@@ -190,7 +190,7 @@ void GpuFpReferenceBatchnorm::launchFwdInfWithVar(const void* inputPtr,
                                                   double epsilon,
                                                   std::vector<std::string>& defines)
 {
-    auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
+    const auto geometry = computeFwdInfGeometry(inputDims, inputStrides, defines);
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     const auto& kernel
         = compiler.getOrCompile("GpuRefBatchnormFwdInf.cpp", defines, "BatchnormFwdInfWithVarRef");
@@ -230,8 +230,8 @@ void GpuFpReferenceBatchnorm::launchFwdTrain(const void* inputPtr,
                                              void* nextRunningVariancePtr,
                                              std::vector<std::string>& defines)
 {
-    auto n = inputDims[0];
-    auto c = inputDims[1];
+    const auto n = inputDims[0];
+    const auto c = inputDims[1];
     int64_t h = 0;
     int64_t w = 0;
     if(inputDims.size() == 3)
@@ -247,7 +247,7 @@ void GpuFpReferenceBatchnorm::launchFwdTrain(const void* inputPtr,
     else if(inputDims.size() == 5)
     {
         // For 5D, combine D*H*W into spatial dimension
-        auto d = inputDims[2];
+        const auto d = inputDims[2];
         h = d * inputDims[3];
         w = inputDims[4];
     }
@@ -285,6 +285,58 @@ void GpuFpReferenceBatchnorm::launchFwdTrain(const void* inputPtr,
     args.hw = static_cast<long long>(h) * static_cast<long long>(w);
 
     detail::launchKernel1d(kernel.function(), c, BLOCK_SIZE, &args, sizeof(args));
+}
+
+void GpuFpReferenceBatchnorm::launchBackward(const void* dyPtr,
+                                             const void* inputPtr,
+                                             const std::vector<int64_t>& inputDims,
+                                             const std::vector<int64_t>& inputStrides,
+                                             const void* scalePtr,
+                                             void* dxPtr,
+                                             void* dscalePtr,
+                                             void* dbiasPtr,
+                                             const void* meanPtr,
+                                             const void* invVariancePtr,
+                                             double epsilon,
+                                             std::vector<std::string>& defines)
+{
+    const auto n = inputDims[0];
+    const auto c = inputDims[1];
+    int64_t hw = 1;
+    for(size_t i = 2; i < inputDims.size(); ++i)
+    {
+        hw *= inputDims[i];
+    }
+
+    constexpr unsigned int BLOCK_SIZE = 256;
+    const auto isLayoutNhwc = isChannelLastLayout(inputStrides);
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(BLOCK_SIZE));
+    defines.emplace_back(std::string("-DIS_CHANNEL_LAST_LAYOUT=")
+                         + std::to_string(isLayoutNhwc ? 1 : 0));
+
+    auto& compiler = detail::GpuRefKernelCompiler::instance();
+    const auto& kernel
+        = compiler.getOrCompile("GpuRefBatchnormBwd.cpp", defines, "BatchnormBwdRef");
+
+    BatchnormBwdArgs args{};
+    args.dy = dyPtr;
+    args.input = inputPtr;
+    args.scale = scalePtr;
+    args.dx = dxPtr;
+    args.dscale = dscalePtr;
+    args.dbias = dbiasPtr;
+    args.mean = meanPtr;
+    args.invVariance = invVariancePtr;
+    args.epsilon = epsilon;
+    args.n = static_cast<long long>(n);
+    args.c = static_cast<long long>(c);
+    args.hw = static_cast<long long>(hw);
+
+    detail::launchKernel(kernel.function(),
+                         {detail::checkedNarrowToUInt(c), 1, 1},
+                         {BLOCK_SIZE, 1, 1},
+                         &args,
+                         sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

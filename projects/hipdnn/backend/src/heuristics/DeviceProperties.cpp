@@ -5,7 +5,6 @@
 
 #include <flatbuffers/flatbuffers.h>
 #include <hip/hip_runtime.h>
-#include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 
 #include <string>
 
@@ -18,7 +17,7 @@ namespace hipdnn_backend::heuristics
 hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT queryDeviceProperties(int deviceId)
 {
     hipDeviceProp_t hipProps;
-    auto status = hipGetDeviceProperties(&hipProps, deviceId);
+    const auto status = hipGetDeviceProperties(&hipProps, deviceId);
     if(status != hipSuccess)
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
@@ -43,8 +42,7 @@ hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT queryDeviceProperties(hi
     }
 
     int deviceId = 0;
-    const auto stream = handle->getStream();
-    const auto status = hipdnn_plugin_sdk::getDeviceFromStream(stream, &deviceId);
+    const auto status = handle->getDevice(&deviceId);
     if(status != hipSuccess)
     {
         throw HipdnnException(HIPDNN_STATUS_INTERNAL_ERROR,
@@ -58,7 +56,8 @@ std::vector<uint8_t>
     serializeDeviceProperties(const hipdnn_flatbuffers_sdk::data_objects::DevicePropertiesT& props)
 {
     flatbuffers::FlatBufferBuilder builder(256);
-    auto offset = hipdnn_flatbuffers_sdk::data_objects::DeviceProperties::Pack(builder, &props);
+    const auto offset
+        = hipdnn_flatbuffers_sdk::data_objects::DeviceProperties::Pack(builder, &props);
     builder.Finish(offset, "HDDP");
     return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
 }

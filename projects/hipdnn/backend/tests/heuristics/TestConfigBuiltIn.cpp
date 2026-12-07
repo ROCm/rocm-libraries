@@ -69,14 +69,14 @@ constexpr const char* DISABLE_EXACT_CACHE_ENV = "HIPDNN_DISABLE_EXACT_ENGINE_CAC
 std::vector<uint8_t> buildEmptyGraphBuffer()
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             nullptr,
-                                             nullptr,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   nullptr,
+                                                   nullptr,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -102,7 +102,7 @@ std::vector<uint8_t> buildConvFwdGraphBuffer(const std::vector<int64_t>& xDims,
             builder, Y_UID, "y", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto convAttrs = fb::CreateConvolutionFwdAttributesDirect(builder, X_UID, W_UID, Y_UID);
+    const auto convAttrs = fb::CreateConvolutionFwdAttributesDirect(builder, X_UID, W_UID, Y_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -111,15 +111,55 @@ std::vector<uint8_t> buildConvFwdGraphBuffer(const std::vector<int64_t>& xDims,
                              fb::NodeAttributes::ConvolutionFwdAttributes,
                              convAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
+    const auto* data = builder.GetBufferPointer();
+    return {data, data + builder.GetSize()};
+}
+
+/// Build a serialized SDPA forward Graph whose optional cu_seq_len_q / cu_seq_len_kv tensors are
+/// present as requested. Every tensor is [2, 1, 1, 1] so rules can tell them apart by id alone.
+std::vector<uint8_t> buildSdpaFwdGraphBuffer(bool withCuSeqLenQ, bool withCuSeqLenKv)
+{
+    fb::GraphT graph;
+    int64_t nextUid = 1;
+    const auto addTensor = [&](const char* name) {
+        auto tensor = std::make_unique<fb::TensorAttributesT>();
+        tensor->uid = nextUid++;
+        tensor->name = name;
+        tensor->data_type = fb::DataType::HALF;
+        tensor->dims = {2, 1, 1, 1};
+        tensor->strides = {1, 1, 1, 1};
+        graph.tensors.push_back(std::move(tensor));
+        return graph.tensors.back()->uid;
+    };
+
+    fb::SdpaAttributesT sdpa;
+    sdpa.q_tensor_uid = addTensor("q");
+    sdpa.k_tensor_uid = addTensor("k");
+    sdpa.v_tensor_uid = addTensor("v");
+    sdpa.o_tensor_uid = addTensor("o");
+    if(withCuSeqLenQ)
+    {
+        sdpa.cu_seq_len_q_tensor_uid = addTensor("cu_seq_len_q");
+    }
+    if(withCuSeqLenKv)
+    {
+        sdpa.cu_seq_len_kv_tensor_uid = addTensor("cu_seq_len_kv");
+    }
+    auto node = std::make_unique<fb::NodeT>();
+    node->attributes.Set(sdpa);
+    graph.nodes.push_back(std::move(node));
+
+    flatbuffers::FlatBufferBuilder builder;
+    fb::FinishGraphBuffer(builder, fb::Graph::Pack(builder, &graph));
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
 }
@@ -161,8 +201,9 @@ std::vector<uint8_t> buildTwoConvFwdGraphBuffer()
             builder, Y1_UID, "y1", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto firstConvAttrs = fb::CreateConvolutionFwdAttributesDirect(builder, X0_UID, W0_UID, Y0_UID);
-    auto secondConvAttrs
+    const auto firstConvAttrs
+        = fb::CreateConvolutionFwdAttributesDirect(builder, X0_UID, W0_UID, Y0_UID);
+    const auto secondConvAttrs
         = fb::CreateConvolutionFwdAttributesDirect(builder, X1_UID, W1_UID, Y1_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
@@ -177,14 +218,14 @@ std::vector<uint8_t> buildTwoConvFwdGraphBuffer()
                              fb::NodeAttributes::ConvolutionFwdAttributes,
                              secondConvAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -212,7 +253,7 @@ std::vector<uint8_t> buildConvBwdGraphBuffer(const std::vector<int64_t>& dyDims,
             builder, DX_UID, "dx", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto convAttrs = fb::CreateConvolutionBwdAttributesDirect(builder, DY_UID, W_UID, DX_UID);
+    const auto convAttrs = fb::CreateConvolutionBwdAttributesDirect(builder, DY_UID, W_UID, DX_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -221,14 +262,14 @@ std::vector<uint8_t> buildConvBwdGraphBuffer(const std::vector<int64_t>& dyDims,
                              fb::NodeAttributes::ConvolutionBwdAttributes,
                              convAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -255,7 +296,7 @@ std::vector<uint8_t> buildConvWrwGraphBuffer(const std::vector<int64_t>& xDims,
             builder, DW_UID, "dw", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto convAttrs = fb::CreateConvolutionWrwAttributesDirect(builder, X_UID, DY_UID, DW_UID);
+    const auto convAttrs = fb::CreateConvolutionWrwAttributesDirect(builder, X_UID, DY_UID, DW_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -264,14 +305,14 @@ std::vector<uint8_t> buildConvWrwGraphBuffer(const std::vector<int64_t>& xDims,
                              fb::NodeAttributes::ConvolutionWrwAttributes,
                              convAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -294,16 +335,16 @@ std::vector<uint8_t> buildPointwiseBinaryGraphBuffer(fb::PointwiseMode mode)
             builder, OUT_UID, "out", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto pointwiseAttrs = fb::CreatePointwiseAttributes(builder,
-                                                        mode,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        X_UID,
-                                                        Y_UID,
-                                                        ::flatbuffers::nullopt,
-                                                        OUT_UID);
+    const auto pointwiseAttrs = fb::CreatePointwiseAttributes(builder,
+                                                              mode,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              X_UID,
+                                                              Y_UID,
+                                                              ::flatbuffers::nullopt,
+                                                              OUT_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -312,14 +353,14 @@ std::vector<uint8_t> buildPointwiseBinaryGraphBuffer(fb::PointwiseMode mode)
                              fb::NodeAttributes::PointwiseAttributes,
                              pointwiseAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -341,16 +382,16 @@ std::vector<uint8_t> buildPointwiseBinaryGraphBufferWithoutSecondInputTensor()
             builder, OUT_UID, "out", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto pointwiseAttrs = fb::CreatePointwiseAttributes(builder,
-                                                        fb::PointwiseMode::ADD,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        X_UID,
-                                                        MISSING_Y_UID,
-                                                        ::flatbuffers::nullopt,
-                                                        OUT_UID);
+    const auto pointwiseAttrs = fb::CreatePointwiseAttributes(builder,
+                                                              fb::PointwiseMode::ADD,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              X_UID,
+                                                              MISSING_Y_UID,
+                                                              ::flatbuffers::nullopt,
+                                                              OUT_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -359,14 +400,14 @@ std::vector<uint8_t> buildPointwiseBinaryGraphBufferWithoutSecondInputTensor()
                              fb::NodeAttributes::PointwiseAttributes,
                              pointwiseAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -405,17 +446,17 @@ std::vector<uint8_t> buildPointwiseThenConvGraphBuffer()
             builder, CONV_Y_UID, "conv_y", fb::DataType::FLOAT, nullptr, nullptr),
     };
 
-    auto pointwiseAttrs = fb::CreatePointwiseAttributes(builder,
-                                                        fb::PointwiseMode::ADD,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        ::flatbuffers::nullopt,
-                                                        PW_X_UID,
-                                                        PW_Y_UID,
-                                                        ::flatbuffers::nullopt,
-                                                        PW_OUT_UID);
-    auto convAttrs
+    const auto pointwiseAttrs = fb::CreatePointwiseAttributes(builder,
+                                                              fb::PointwiseMode::ADD,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              ::flatbuffers::nullopt,
+                                                              PW_X_UID,
+                                                              PW_Y_UID,
+                                                              ::flatbuffers::nullopt,
+                                                              PW_OUT_UID);
+    const auto convAttrs
         = fb::CreateConvolutionFwdAttributesDirect(builder, CONV_X_UID, CONV_W_UID, CONV_Y_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
@@ -430,14 +471,14 @@ std::vector<uint8_t> buildPointwiseThenConvGraphBuffer()
                              fb::NodeAttributes::ConvolutionFwdAttributes,
                              convAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -484,16 +525,16 @@ std::vector<uint8_t> buildBatchnormTrainingGraphBuffer(bool includePeerStatTenso
                                                            &channelDims));
     }
 
-    auto batchnormAttrs = fb::CreateBatchnormAttributesDirect(builder,
-                                                              X_UID,
-                                                              SCALE_UID,
-                                                              BIAS_UID,
-                                                              EPSILON_UID,
-                                                              &peerStats,
-                                                              ::flatbuffers::nullopt,
-                                                              ::flatbuffers::nullopt,
-                                                              ::flatbuffers::nullopt,
-                                                              Y_UID);
+    const auto batchnormAttrs = fb::CreateBatchnormAttributesDirect(builder,
+                                                                    X_UID,
+                                                                    SCALE_UID,
+                                                                    BIAS_UID,
+                                                                    EPSILON_UID,
+                                                                    &peerStats,
+                                                                    ::flatbuffers::nullopt,
+                                                                    ::flatbuffers::nullopt,
+                                                                    ::flatbuffers::nullopt,
+                                                                    Y_UID);
 
     const std::vector<flatbuffers::Offset<fb::Node>> nodes{
         fb::CreateNodeDirect(builder,
@@ -502,14 +543,14 @@ std::vector<uint8_t> buildBatchnormTrainingGraphBuffer(bool includePeerStatTenso
                              fb::NodeAttributes::BatchnormAttributes,
                              batchnormAttrs.Union())};
 
-    auto graphOffset = fb::CreateGraphDirect(builder,
-                                             nullptr,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             fb::DataType::UNSET,
-                                             &tensors,
-                                             &nodes,
-                                             ::flatbuffers::nullopt);
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
     fb::FinishGraphBuffer(builder, graphOffset);
     const auto* data = builder.GetBufferPointer();
     return {data, data + builder.GetSize()};
@@ -636,6 +677,85 @@ const HeuristicPluginFunctionTable& configAbi()
 {
     static const HeuristicPluginFunctionTable s_funcs = populateFunctionTable();
     return s_funcs;
+}
+
+/// Build a serialized Graph with a single SdpaBackward node; the sink token tensor is bound
+/// only when `withSink` is set. Every tensor is [1, 2, 1, 1].
+std::vector<uint8_t> buildSdpaBwdGraphBuffer(bool withSink)
+{
+    flatbuffers::FlatBufferBuilder builder;
+
+    constexpr int64_t SINK_UID = 11;
+    const std::vector<int64_t> dims{1, 2, 1, 1};
+    const std::vector<int64_t> strides{2, 1, 1, 1};
+
+    std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors;
+    for(int64_t uid = 1; uid <= 9; ++uid)
+    {
+        tensors.push_back(fb::CreateTensorAttributesDirect(
+            builder, uid, "t", fb::DataType::FLOAT, &strides, &dims));
+    }
+    if(withSink)
+    {
+        tensors.push_back(fb::CreateTensorAttributesDirect(
+            builder, SINK_UID, "sink", fb::DataType::FLOAT, &strides, &dims));
+    }
+
+    fb::SdpaBackwardAttributesT attrs;
+    attrs.q_tensor_uid = 1;
+    attrs.k_tensor_uid = 2;
+    attrs.v_tensor_uid = 3;
+    attrs.o_tensor_uid = 4;
+    attrs.do_tensor_uid = 5;
+    attrs.stats_tensor_uid = 6;
+    attrs.dq_tensor_uid = 7;
+    attrs.dk_tensor_uid = 8;
+    attrs.dv_tensor_uid = 9;
+    if(withSink)
+    {
+        attrs.sink_token_tensor_uid = SINK_UID;
+    }
+    const auto sdpaAttrs = fb::CreateSdpaBackwardAttributes(builder, &attrs);
+
+    const std::vector<flatbuffers::Offset<fb::Node>> nodes{
+        fb::CreateNodeDirect(builder,
+                             "sdpa_bwd",
+                             fb::DataType::FLOAT,
+                             fb::NodeAttributes::SdpaBackwardAttributes,
+                             sdpaAttrs.Union())};
+
+    const auto graphOffset = fb::CreateGraphDirect(builder,
+                                                   nullptr,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   fb::DataType::UNSET,
+                                                   &tensors,
+                                                   &nodes,
+                                                   ::flatbuffers::nullopt);
+    fb::FinishGraphBuffer(builder, graphOffset);
+    const auto* data = builder.GetBufferPointer();
+    return {data, data + builder.GetSize()};
+}
+
+/// A rule must name every tensor of the node's key (the matcher requires equal counts), so this
+/// lists the six required SDPA backward inputs plus the sink token.
+std::string makeSdpaBwdSinkRuleConfig()
+{
+    const std::vector<int64_t> dims{1, 2, 1, 1};
+    return makeOverrideConfig({
+                                  {{config_json::OP, config_op::SDPA_BWD},
+                                   {config_json::ENGINE_NAME, MIOPEN_DETERMINISTIC_ENGINE_NAME},
+                                   {config_json::TENSORS,
+                                    nlohmann::json::array(
+                                        {makeNamedRuleTensor(config_tensor::Q, dims),
+                                         makeNamedRuleTensor(config_tensor::K, dims),
+                                         makeNamedRuleTensor(config_tensor::V, dims),
+                                         makeNamedRuleTensor(config_tensor::O, dims),
+                                         makeNamedRuleTensor(config_tensor::DO, dims),
+                                         makeNamedRuleTensor(config_tensor::STATS, dims),
+                                         makeNamedRuleTensor(config_tensor::SINK_TOKEN, dims)})}},
+                              })
+        .dump(2);
 }
 
 } // namespace
@@ -891,6 +1011,63 @@ TEST_F(TestConfigBuiltIn, FinalizeLegacyRuleWithoutTensorIdsUsesPositionalFallba
     EXPECT_EQ(sorted.front(), MIOPEN_DETERMINISTIC_ID);
 }
 
+// A rule lists every tensor of the node's match key, so the key must carry each cumulative
+// sequence length tensor that the node has: dropping either from the key leaves a rule that names
+// it (or a rule that does not, for a graph that has it) mismatched in tensor count.
+TEST_F(TestConfigBuiltIn, FinalizeMatchesRuleNamingEveryCuSeqLenTensorOfTheNode)
+{
+    const auto ruleNaming = [](const std::vector<const char*>& cuTensorIds) {
+        std::string tensors;
+        for(const char* tensorId : {config_tensor::Q, config_tensor::K, config_tensor::V})
+        {
+            tensors
+                += std::string(R"({ "tensor_id": ")") + tensorId + R"(", "dim": [2, 1, 1, 1] },)";
+        }
+        for(const char* tensorId : cuTensorIds)
+        {
+            tensors
+                += std::string(R"({ "tensor_id": ")") + tensorId + R"(", "dim": [2, 1, 1, 1] },)";
+        }
+        tensors.pop_back(); // trailing comma
+        return std::string(R"({
+          "version": 2,
+          "engine_overrides": [
+            {
+              "op": "sdpa_fwd",
+              "engine_name": "MIOPEN_ENGINE_DETERMINISTIC",
+              "tensors": [)")
+               + tensors + R"(]
+            }
+          ]
+        })";
+    };
+
+    struct Case
+    {
+        const char* name;
+        bool cuQ;
+        bool cuKv;
+        std::vector<const char*> ruleCuTensors;
+    };
+    const std::vector<Case> cases{
+        {"cu_seq_len_q only", true, false, {config_tensor::CU_SEQ_LEN_Q}},
+        {"cu_seq_len_kv only", false, true, {config_tensor::CU_SEQ_LEN_KV}},
+        {"both", true, true, {config_tensor::CU_SEQ_LEN_Q, config_tensor::CU_SEQ_LEN_KV}},
+    };
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        const TempJsonOverrideFile json(ruleNaming(testCase.ruleCuTensors));
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter env(OVERRIDE_ENV,
+                                                                              json.path());
+
+        setEngineIds({MIOPEN_ENGINE_ID, CUSTOM_ENGINE_ID, MIOPEN_DETERMINISTIC_ID});
+        setSerializedGraph(buildSdpaFwdGraphBuffer(testCase.cuQ, testCase.cuKv));
+        ASSERT_TRUE(_plugin->finalize(_desc));
+        EXPECT_EQ(_plugin->getSortedEngineIds(_desc).front(), MIOPEN_DETERMINISTIC_ID);
+    }
+}
+
 TEST_F(TestConfigBuiltIn, FinalizeTriesLaterSamePriorityNodeAfterFirstMiss)
 {
     constexpr const char* JSON = R"({
@@ -1094,6 +1271,33 @@ TEST_F(TestConfigBuiltIn, FinalizeRejectsMissingOptionalTensorUidWhenPresent)
 
     setEngineIds({MIOPEN_ENGINE_ID, MIOPEN_DETERMINISTIC_ID});
     setSerializedGraph(buildPointwiseBinaryGraphBufferWithoutSecondInputTensor());
+
+    EXPECT_FALSE(_plugin->finalize(_desc));
+}
+
+TEST_F(TestConfigBuiltIn, FinalizeSdpaBwdKeyCarriesSinkToken)
+{
+    const TempJsonOverrideFile json(makeSdpaBwdSinkRuleConfig());
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter env(OVERRIDE_ENV,
+                                                                          json.path());
+
+    setEngineIds({MIOPEN_ENGINE_ID, MIOPEN_DETERMINISTIC_ID});
+    setSerializedGraph(buildSdpaBwdGraphBuffer(true));
+
+    ASSERT_TRUE(_plugin->finalize(_desc));
+    const auto sorted = _plugin->getSortedEngineIds(_desc);
+    ASSERT_EQ(sorted.size(), 2u);
+    EXPECT_EQ(sorted.front(), MIOPEN_DETERMINISTIC_ID);
+}
+
+TEST_F(TestConfigBuiltIn, FinalizeSdpaBwdSinkTokenRuleDeclinesGraphWithoutSink)
+{
+    const TempJsonOverrideFile json(makeSdpaBwdSinkRuleConfig());
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter env(OVERRIDE_ENV,
+                                                                          json.path());
+
+    setEngineIds({MIOPEN_ENGINE_ID, MIOPEN_DETERMINISTIC_ID});
+    setSerializedGraph(buildSdpaBwdGraphBuffer(false));
 
     EXPECT_FALSE(_plugin->finalize(_desc));
 }

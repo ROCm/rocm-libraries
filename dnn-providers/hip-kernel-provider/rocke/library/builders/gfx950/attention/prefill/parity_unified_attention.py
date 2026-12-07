@@ -26,11 +26,17 @@ import argparse
 import json
 import os
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 import torch
+
+from builders.gfx950.attention.prefill.unified_attention_cases import (
+    Scenario,
+    band_scenarios,
+    nomask_scenarios,
+    topleft_scenarios,
+)
 
 aiter_path = os.environ.get("AITER_PATH")
 if aiter_path:
@@ -53,6 +59,18 @@ except Exception as e:  # pragma: no cover - optional for CK-only runs
     _uam = None
     unified_attention = None
     _AITER_IMPORT_ERROR = e
+
+
+# The one architecture this harness targets.
+#
+# It lives under `builders/gfx950/`, takes no `--arch` flag, and every selector
+# it calls is a gfx950 cohort gate, so the target is fixed by construction. The
+# selectors still take `arch` as an explicit argument -- a gate named for a
+# cohort must verify the request is actually for that cohort, or a gfx942
+# problem would match a gfx950-named gate -- but there is no reason for THIS
+# file to spell the answer out six times. Name it once; the call sites then read
+# as "the arch this harness is for" rather than as a repeated literal.
+_ARCH = "gfx950"
 
 
 # ---------------------------------------------------------------------------
@@ -133,8 +151,20 @@ def ref_paged_attn(
     sinks: Optional[torch.Tensor] = None,
     alibi_slopes: Optional[torch.Tensor] = None,
     qq_bias: Optional[torch.Tensor] = None,
+    top_left: bool = False,
+    right_bound: int = 0,
 ) -> torch.Tensor:
     """Reference paged attention. Matches AITER's reference plus ALiBi/QQ-bias.
+
+    The mask is the cuDNN band ``(left = sliding_window, right = right_bound)``
+    around the diagonal ``d = query_pos + context_len``: key ``k`` is visible iff
+    ``d - k < sliding_window`` (when set) and ``k <= d + right_bound`` (``-1`` =
+    unbounded, ``0`` = causal). ``top_left=True`` replaces the bottom-right diagonal
+    (``context_len = kv_len - query_len``) with the unshifted one (``context_len =
+    0``); every ``context_len`` use below (mask, window, ALiBi, qq-bias) follows. Rows
+    left with no visible key (the band holds no key: e.g. ``q > kv`` at bottom-right, or
+    top-left rows past ``kv_len`` with a window) are 0, not NaN -- the kernels' contract.
+    ALiBi / QQ-bias require ``right_bound == 0`` (defined on the causal diagonal).
 
     ALiBi: `S += alibi_slope[h] * (key_pos - context_len)`.
     QQ-bias: `S += qq_bias[q_local, k_local - context_len]` over key positions
@@ -150,7 +180,7 @@ def ref_paged_attn(
     for i in range(num_seqs):
         query_len = query_lens[i]
         kv_len = int(kv_lens[i])
-        context_len = kv_len - query_len
+        context_len = 0 if top_left else kv_len - query_len
         q = query[start_idx : start_idx + query_len]
         q = q * scale
         num_kv_blocks = (kv_len + block_size - 1) // block_size
@@ -189,12 +219,14 @@ def ref_paged_attn(
                         qq_b[qp, kp] = qq_bias[qp, krp].float()
             attn = attn + qq_b.view(1, query_len, kv_len)
         empty_mask = torch.ones(query_len, kv_len, device=q.device)
-        mask = torch.triu(empty_mask, diagonal=kv_len - query_len + 1).bool()
+        if right_bound >= 0:
+            mask = torch.triu(empty_mask, diagonal=context_len + right_bound + 1).bool()
+        else:
+            assert alibi_slopes is None and qq_bias is None
+            mask = torch.zeros(query_len, kv_len, device=q.device, dtype=torch.bool)
         if sliding_window is not None:
             sw_mask = (
-                torch.triu(
-                    empty_mask, diagonal=kv_len - (query_len + sliding_window) + 1
-                )
+                torch.triu(empty_mask, diagonal=context_len - sliding_window + 1)
                 .bool()
                 .logical_not()
             )
@@ -203,7 +235,14 @@ def ref_paged_attn(
         if sinks is not None:
             s_aux = sinks[:, None, None].repeat_interleave(attn.shape[-2], dim=-2)
             attn = torch.cat((attn, s_aux), dim=-1)
-        attn = torch.softmax(attn, dim=-1).to(v.dtype)
+        attn = torch.softmax(attn, dim=-1)
+        # A row whose band holds no key has no defined softmax. The kernels' contract
+        # is an all-zero output row; set exactly those rows (not a blanket nan_to_num,
+        # which would also hide a real NaN from a bad kernel).
+        empty_rows = mask.all(dim=-1)
+        if empty_rows.any():
+            attn[:, empty_rows, :] = 0.0
+        attn = attn.to(v.dtype)
         if sinks is not None:
             attn = attn[..., :-1]
         out = torch.einsum("hqk,khd->qhd", attn, v)
@@ -217,24 +256,6 @@ def ref_paged_attn(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Scenario:
-    name: str
-    seq_lens: List[Tuple[int, int]]
-    num_query_heads: int
-    num_kv_heads: int
-    head_size: int
-    block_size: int
-    dtype: torch.dtype
-    sliding_window: Optional[int] = None
-    softcap: float = 0.0
-    use_sinks: bool = False
-    num_blocks: int = 32768
-    use_alibi: bool = False
-    use_qq_bias: bool = False
-    qq_bias_stride_0: int = 0
-
-
 def default_scenarios() -> List[Scenario]:
     return [
         Scenario(
@@ -244,7 +265,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="decode_d128_b64",
@@ -253,7 +274,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=64,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="decode_d256_b16",
@@ -262,7 +283,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         # D256 gfx950 bf16 prefill fast path (Qwen3-Next-80B-A3B cohort,
         # GQA 16/2). Exercises the _d256_gfx950_fast route (32x32 transposed
@@ -274,7 +295,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         Scenario(
             name="prefill_d256_gqa8_b16_sq8192",
@@ -283,7 +304,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # bs=32 D256: takes the same fast route (T=64 forced -> 2 blocks/tile),
         # a distinct multi-block ratio from the bs=16 (4/tile) validated points.
@@ -294,7 +315,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=32,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         Scenario(
             name="prefill_d128_b16",
@@ -303,7 +324,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="mixed_d128_b16",
@@ -312,7 +333,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="sliding_d128_b16",
@@ -321,8 +342,23 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             sliding_window=256,
+        ),
+        # single-sequence (num_seqs==1) long prefill, the exact
+        # cohort the gfx950 D128 sliding-window transposed-32x32 combo
+        # targets (_enable_single_batch_combo requires num_seqs==1). Added
+        # as bf16 to cover the dtype this change newly admits into that
+        # combo; the fp16 sibling is `sliding_d128_b16` above.
+        Scenario(
+            name="sliding_d128_b16_bf16_combo",
+            seq_lens=[(8192, 8192)],
+            num_query_heads=32,
+            num_kv_heads=8,
+            head_size=128,
+            block_size=16,
+            dtype="bf16",
+            sliding_window=4096,
         ),
         Scenario(
             name="softcap_d128_b16",
@@ -331,7 +367,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             softcap=50.0,
         ),
         Scenario(
@@ -341,7 +377,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         Scenario(
             name="alibi_decode_d128_b16",
@@ -350,7 +386,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             use_alibi=True,
         ),
         Scenario(
@@ -360,7 +396,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             use_alibi=True,
         ),
         Scenario(
@@ -370,7 +406,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             use_qq_bias=True,
             qq_bias_stride_0=256,
         ),
@@ -384,7 +420,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             softcap=50.0,
             use_alibi=True,
             use_qq_bias=True,
@@ -398,7 +434,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             softcap=50.0,
             use_alibi=True,
             use_qq_bias=True,
@@ -414,7 +450,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=32,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # Same combo cohort with softcap + ALiBi + QQ-bias enabled.  max_seqlen_q
         # == 512 > 256 keeps routing on the 2D combo path (_enable_combo_2d).
@@ -426,7 +462,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=32,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             softcap=50.0,
             use_alibi=True,
             use_qq_bias=True,
@@ -443,7 +479,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=64,
             block_size=32,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # NQK non-power-of-2 correctness cases: NQK does not divide BLOCK_M, so
         # the padded-block-q path must mask the extra rows written by the CTA.
@@ -455,7 +491,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # NQK=7 (Hq=28, Hkv=4): another non-power-of-2 ratio.
         Scenario(
@@ -465,7 +501,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=4,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # NQK=3 (Hq=24, Hkv=8): smaller non-power-of-2.
         Scenario(
@@ -475,7 +511,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # NQK=8 baseline (divides BLOCK_M evenly): sanity check that the fix
         # does not regress the power-of-2 path.
@@ -486,7 +522,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=4,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # fp16 sink prefill: the cohort the combo widening admits. Gate 1 (D64
         # b32 GQA-8, multi-seq) and Gate 2 (D64 b16, single-seq).
@@ -497,7 +533,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=32,
-            dtype=torch.float16,
+            dtype="fp16",
             use_sinks=True,
             num_blocks=1024,
         ),
@@ -508,7 +544,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             use_sinks=True,
             num_blocks=512,
         ),
@@ -526,7 +562,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=32,
-            dtype=torch.float16,
+            dtype="fp16",
             use_sinks=True,
             sliding_window=512,
             num_blocks=1024,
@@ -538,7 +574,7 @@ def default_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             use_sinks=True,
             sliding_window=512,
             num_blocks=512,
@@ -561,8 +597,8 @@ def fmha_scenarios() -> List[Scenario]:
     fits those constraints, translated to `(batch * seqlen_q,
     seqlen_k)` per-sequence pairs.
     """
-    fp16 = torch.float16
-    bf16 = torch.bfloat16
+    fp16 = "fp16"
+    bf16 = "bf16"
 
     def rep(n: int, q: int, k: int) -> List[Tuple[int, int]]:
         return [(q, k)] * int(n)
@@ -851,7 +887,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_decode_32k",
@@ -860,7 +896,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_decode_64k_bf16_b64",
@@ -869,7 +905,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # --- big decode batch (varied kv per seq) ---
         Scenario(
@@ -896,7 +932,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         # --- tiny + large prefill ---
         Scenario(
@@ -906,7 +942,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_prefill_512",
@@ -915,7 +951,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_prefill_2k",
@@ -924,7 +960,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         # --- chunked prefill (q < kv, mid-context) ---
         Scenario(
@@ -934,7 +970,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         # --- GQA / MQA / wider heads ---
         Scenario(
@@ -944,7 +980,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=4,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_mqa_h16_k1",
@@ -953,7 +989,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=1,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_gqa_h64_k8",
@@ -962,7 +998,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         Scenario(
             name="creative_r1r4_bf16_d64_sinks",
@@ -971,7 +1007,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=64,
             block_size=32,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             use_sinks=True,
             num_blocks=1024,
         ),
@@ -983,7 +1019,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # --- PR #9233: D256 gfx950 bf16 prefill fast-path cohort (Sq bs64) ---
         # These are the shapes the PR perf table reports (+9.1% @ Sq4096,
@@ -997,7 +1033,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=64 * (4096 // 16),
         ),
         Scenario(
@@ -1007,7 +1043,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=64 * (8192 // 16),
         ),
         # bs64 == block_size=64 interpretation, single long sequence (batch 1):
@@ -1020,7 +1056,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=16,
             head_size=256,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=4096 // 64,
         ),
         Scenario(
@@ -1030,7 +1066,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=16,
             head_size=256,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=8192 // 64,
         ),
         Scenario(
@@ -1040,7 +1076,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=8,
             head_size=256,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=8192 // 64,
         ),
         Scenario(
@@ -1050,7 +1086,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=8192 // 64,
         ),
         Scenario(
@@ -1060,7 +1096,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=1,
             head_size=256,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=8192 // 64,
         ),
         Scenario(
@@ -1070,7 +1106,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=16,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=4096 // 16,
         ),
         Scenario(
@@ -1080,7 +1116,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=16,
             head_size=256,
             block_size=16,
-            dtype=torch.bfloat16,
+            dtype="bf16",
             num_blocks=8192 // 16,
         ),
         Scenario(
@@ -1090,7 +1126,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=256,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
         ),
         # --- bf16 + block_size=64 chunked prefill ---
         Scenario(
@@ -1100,7 +1136,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=64,
-            dtype=torch.bfloat16,
+            dtype="bf16",
         ),
         # --- sliding-window extremes ---
         Scenario(
@@ -1110,7 +1146,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             sliding_window=64,
         ),
         Scenario(
@@ -1120,7 +1156,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             sliding_window=4096,
         ),
         # --- ALiBi + sliding window ---
@@ -1131,7 +1167,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             sliding_window=512,
             use_alibi=True,
         ),
@@ -1143,7 +1179,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             sliding_window=512,
             softcap=30.0,
         ),
@@ -1155,7 +1191,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             use_qq_bias=True,
             qq_bias_stride_0=512,
         ),
@@ -1167,7 +1203,7 @@ def creative_scenarios() -> List[Scenario]:
             num_kv_heads=2,
             head_size=128,
             block_size=16,
-            dtype=torch.float16,
+            dtype="fp16",
             sliding_window=256,
             softcap=30.0,
             use_alibi=True,
@@ -1180,8 +1216,13 @@ def creative_scenarios() -> List[Scenario]:
 # ---------------------------------------------------------------------------
 
 
+#: Scenario dtype name -> the torch dtype the harness builds tensors in.
+_TORCH_DTYPES = {"fp16": torch.float16, "bf16": torch.bfloat16}
+
+
 def make_inputs(s: Scenario, seed: int = 0):
     torch.manual_seed(seed)
+    dtype = _TORCH_DTYPES[s.dtype]
     query_lens = [x[0] for x in s.seq_lens]
     kv_lens_list = [x[1] for x in s.seq_lens]
     num_seqs = len(s.seq_lens)
@@ -1189,14 +1230,14 @@ def make_inputs(s: Scenario, seed: int = 0):
     max_kv_len = max(kv_lens_list)
     scale = s.head_size**-0.5
     query = torch.randn(
-        sum(query_lens), s.num_query_heads, s.head_size, dtype=s.dtype, device="cuda"
+        sum(query_lens), s.num_query_heads, s.head_size, dtype=dtype, device="cuda"
     )
     key_cache = torch.randn(
         s.num_blocks,
         s.block_size,
         s.num_kv_heads,
         s.head_size,
-        dtype=s.dtype,
+        dtype=dtype,
         device="cuda",
     )
     value_cache = torch.randn_like(key_cache)
@@ -1209,7 +1250,7 @@ def make_inputs(s: Scenario, seed: int = 0):
         0, s.num_blocks, (num_seqs, max_blocks), dtype=torch.int32, device="cuda"
     )
     sinks = (
-        torch.randn(s.num_query_heads, dtype=s.dtype, device="cuda")
+        torch.randn(s.num_query_heads, dtype=dtype, device="cuda")
         if s.use_sinks
         else None
     )
@@ -1425,8 +1466,16 @@ def _run_rocke(
         use_qq_bias=qq_bias is not None,
         use_fp8=False,
         num_cus=120,
+        # The "2d" lane builds its spec with _tiled_spec_from_problem and skips
+        # run_unified_attention_torch, which is what normally fills num_kv_blocks
+        # from the K cache. Without it, _enable_i64_kv_addr keeps i32 addressing,
+        # which reads zeros past the i32 buffer range, just under 2 GiB
+        # (num_kv_heads=8 with 32768 blocks is 4 GiB).
+        num_kv_blocks=int(data["key_cache"].shape[0]),
         compile_backend=os.environ.get("ROCKE_ATTENTION_COMPILE_BACKEND") or None,
         waves_per_eu=force_wpe,
+        causal_top_left=s.causal_top_left,
+        right_bound=s.right_bound,
     )
 
     hip_stream = _bench_stream_handle()
@@ -1448,8 +1497,9 @@ def _run_rocke(
             supports_tiled_2d,
         )
         from kernels.common.attention_unified import (
-            _attn_signature,
+            tiled_2d_signature,
             _attn_values,
+            _spec_kv_addr_limit,
             _select_2d_compile_backend,
             _d256_gfx950_fast,
             _tiled_spec_from_problem,
@@ -1461,8 +1511,8 @@ def _run_rocke(
         # run_unified_attention_torch dispatcher overhead). --no-interleave
         # (applied in main via a scoped patch of _tiled_spec_from_problem) makes
         # this lane measure both the interleave fast path and the "32x32 base".
-        if _d256_gfx950_fast(problem):
-            spec = _tiled_spec_from_problem(problem)
+        if _d256_gfx950_fast(problem, _ARCH):
+            spec = _tiled_spec_from_problem(problem, _ARCH)
             if kq_swizzle:
                 spec = _with_kq_xor_swizzle(spec)
                 print(
@@ -1478,7 +1528,7 @@ def _run_rocke(
                     "correct: numerics preserved)"
                 )
             kernel = build_unified_attention_2d_tiled(spec)
-            if _select_2d_compile_backend(problem) == "hipcc":
+            if _select_2d_compile_backend(problem, _ARCH) == "hipcc":
                 from rocke.helpers.compile import compile_kernel_via_hipcc
 
                 artifact = compile_kernel_via_hipcc(kernel)
@@ -1487,15 +1537,13 @@ def _run_rocke(
             launcher = KernelLauncher(
                 hsaco=artifact.hsaco,
                 kernel_name=artifact.kernel_name,
-                signature=_attn_signature(
-                    dtype_str, include_bt_stride=True, include_qq_bias_stride=True
-                ),
+                signature=tiled_2d_signature(_ARCH, dtype_str),
                 cache_key=("d256_fast_direct", spec.kernel_name()),
             )
             if probe_occupancy:
                 from builders.common.occupancy_probe import print_occupancy
 
-                print_occupancy(artifact.hsaco, spec.num_warps, arch="gfx950")
+                print_occupancy(artifact.hsaco, spec.num_warps, arch=_ARCH)
             vals = _attn_values(
                 problem=problem,
                 q=q,
@@ -1514,6 +1562,7 @@ def _run_rocke(
                 qq_bias=qq_bias,
                 qq_bias_stride_0=qq_bias_stride_0,
                 include_qq_bias_stride=True,
+                kv_addr_limit=_spec_kv_addr_limit(problem, spec),
             )
             block_q = spec.block_q
             total_num_q_blocks = q.shape[0] // block_q + len(s.seq_lens)
@@ -1548,9 +1597,9 @@ def _run_rocke(
         if not ok:
             raise NotImplementedError(reason)
 
-        spec = _tiled_spec_from_problem(problem)
+        spec = _tiled_spec_from_problem(problem, _ARCH)
         kernel = build_unified_attention_2d_tiled(spec)
-        if _select_2d_compile_backend(problem) == "hipcc":
+        if _select_2d_compile_backend(problem, _ARCH) == "hipcc":
             from rocke.helpers.compile import compile_kernel_via_hipcc
 
             artifact = compile_kernel_via_hipcc(kernel)
@@ -1559,9 +1608,7 @@ def _run_rocke(
         launcher = KernelLauncher(
             hsaco=artifact.hsaco,
             kernel_name=artifact.kernel_name,
-            signature=_attn_signature(
-                dtype_str, include_bt_stride=True, include_qq_bias_stride=True
-            ),
+            signature=tiled_2d_signature(_ARCH, dtype_str),
             cache_key=("prod_2d_direct", spec.kernel_name()),
         )
         vals = _attn_values(
@@ -1582,6 +1629,7 @@ def _run_rocke(
             qq_bias=qq_bias,
             qq_bias_stride_0=qq_bias_stride_0,
             include_qq_bias_stride=True,
+            kv_addr_limit=_spec_kv_addr_limit(problem, spec),
         )
         block_q = spec.block_q
         total_num_q_blocks = q.shape[0] // block_q + len(s.seq_lens)
@@ -1679,6 +1727,8 @@ def run_reference(s: Scenario, data) -> torch.Tensor:
         sinks=data["sinks"],
         alibi_slopes=data["alibi_slopes"],
         qq_bias=data["qq_bias"],
+        top_left=s.causal_top_left,
+        right_bound=s.right_bound,
     )
 
 
@@ -1837,7 +1887,7 @@ def _main_impl() -> int:
     )
     parser.add_argument(
         "--set",
-        choices=("default", "creative", "fmha", "all"),
+        choices=("default", "creative", "fmha", "topleft", "nomask", "band", "all"),
         default="default",
         help=(
             "Which scenario set to use. 'default' is the 11 production "
@@ -1895,6 +1945,12 @@ def _main_impl() -> int:
         scenarios = creative_scenarios()
     elif args.set == "fmha":
         scenarios = fmha_scenarios()
+    elif args.set == "topleft":
+        scenarios = topleft_scenarios()
+    elif args.set == "nomask":
+        scenarios = nomask_scenarios()
+    elif args.set == "band":
+        scenarios = band_scenarios()
     else:  # all
         scenarios = default_scenarios() + creative_scenarios()
 
@@ -1950,8 +2006,15 @@ def _main_impl() -> int:
             # Reference Triton "natural" path. This is what unified_attention()
             # picks via its own use_2d_kernel selector.
             t_auto = None
-            if args.skip_triton:
-                row["triton_auto_status"] = ("skip", "disabled by --skip-triton")
+            if args.skip_triton or not s.default_mask:
+                row["triton_auto_status"] = (
+                    "skip",
+                    (
+                        "disabled by --skip-triton"
+                        if args.skip_triton
+                        else "Triton lane is bottom-right causal only"
+                    ),
+                )
             else:
                 t_auto, err = _safe_run(
                     lambda: _run_triton(

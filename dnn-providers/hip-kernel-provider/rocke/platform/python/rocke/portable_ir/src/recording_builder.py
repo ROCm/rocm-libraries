@@ -8,14 +8,15 @@ a recipe (schema ``rocke.recipe/v1``) *as the kernel is built*. Any production
 ``build_*`` records with zero changes -- helpers, closures, dataclasses, and
 descriptor math execute normally; only their emitted ops are captured.
 
-This is Step 1 of ``dsl_docs/architecture/portable_ir_scaling_plan.md``: the
+This is Step 1 of ``portable_ir/portable_ir_scaling_plan.md``: the
 universal "record" path (the recorded recipe is concrete / per-shape, == portable
 IR). Rolling builds on top of it.
 
 Interception points (the IRBuilder internals this depends on):
   - ``param``                  -> records a param instruction
   - ``_emit(op)``              -> the single choke point every op flows through
-  - ``push_region``/``pop_region`` -> tracks region nesting for scf.for/scf.if
+  - ``push_region``/``pop_region`` -> tracks region nesting for scf.for/scf.if/
+                                      scf.if_else
 
 Because recording rides ``_emit``/region management rather than the public
 op-builder methods, **new ops are captured automatically** (no per-op code). If
@@ -84,6 +85,20 @@ def _result_fields(op: Op) -> Dict[str, Any]:
     }
 
 
+def if_else_result_fields(op: Op) -> Dict[str, Any]:
+    """The ``results`` of the recipe's ``scf_if_else`` for the ``scf.if_else``
+    ``op``: one ``{"bind", "type"}`` per value it yields, or nothing when it
+    yields none. The types live only on the op (an scf.for's come from its iter
+    inits), so the recipe carries them for the C recipe VM to build the op."""
+    if not op.results:
+        return {}
+    return {
+        "results": [
+            {"bind": _reg(r), "type": _type_to_json(r.type)} for r in op.results
+        ]
+    }
+
+
 def shallow_instr(op: Op) -> Tuple[Dict[str, Any], List[List]]:
     """Build the recipe instruction for `op` with EMPTY region bodies, returning
     (instr, [body_list_per_region]). The body lists are filled by the recorder
@@ -120,15 +135,31 @@ def shallow_instr(op: Op) -> Tuple[Dict[str, Any], List[List]]:
             instr["else"] = else_body
             bodies.append(else_body)
         return instr, bodies
+    if op.name == "scf.if_else":
+        # Converging if/else: always exactly two regions (then, else) that join
+        # at one block. A distinct recipe op rather than scf_if + "else": an
+        # engine that predates it must refuse the recipe, not silently drop the
+        # else arm (older VMs ignore unknown keys on scf_if).
+        t_body: List = []
+        e_body: List = []
+        instr = {
+            "op": "scf_if_else",
+            "cond": _reg(op.operands[0]),
+            "then": t_body,
+            "else": e_body,
+            **if_else_result_fields(op),
+        }
+        return instr, [t_body, e_body]
     if op.name == "cf.return":
         return {"op": "ret"}, []
-    # Generic op. Region-bearing ops other than scf.* are not representable yet;
+    # Generic op. Other region-bearing ops are not representable yet;
     # raising here makes a new region-bearing op a loud test failure (the intended
     # "alert developers" behavior) rather than a silent capture gap.
     if op.regions:
         raise NotImplementedError(
             f"RecordingIRBuilder: region-bearing op {op.name!r} is not supported "
-            f"(only scf.for / scf.if). Extend shallow_instr() to record it."
+            f"(only scf.for / scf.if / scf.if_else). Extend shallow_instr() to "
+            f"record it."
         )
     instr: Dict[str, Any] = {
         "op": "emit",
@@ -151,6 +182,9 @@ def _conv_ops(ops: List[Op]) -> List[Dict[str, Any]]:
             instr["then"] = _conv_ops(op.regions[0].ops)
             if len(op.regions) > 1:
                 instr["else"] = _conv_ops(op.regions[1].ops)
+        elif op.name == "scf.if_else":
+            instr["then"] = _conv_ops(op.regions[0].ops)
+            instr["else"] = _conv_ops(op.regions[1].ops)
         out.append(instr)
     return out
 
@@ -210,15 +244,18 @@ class RecordingIRBuilder(IRBuilder):
         finally:
             self._pending_pfx = prev
 
-    def param(self, name: str, t, **attrs: Any):
-        v = super().param(name, t, **attrs)
+    def param(self, name: str, t, **facts: Any):
+        v = super().param(name, t, **facts)
+        # Record what the declaration stored, never the call's keywords: a
+        # bound written as a Value or a product_of is stored as its relation
+        # (canonical intexpr JSON), which the recipe carries as a string.
         self._rec_params.append(
             {
                 "op": "param",
                 "name": name,
                 "type": _type_to_json(t),
                 "bind": name,
-                "attrs": dict(attrs),
+                "attrs": dict(v.param.attrs),
             }
         )
         return v

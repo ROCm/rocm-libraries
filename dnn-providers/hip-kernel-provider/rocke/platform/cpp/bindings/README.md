@@ -45,7 +45,23 @@ name    = rocke_engine.gemm_kernel_name(spec)              # -> str
 | `gemm_is_valid(spec, arch)`     | `rocke_gemm_universal_is_valid_spec` | `(bool, reason)` |
 | `gemm_kernel_name(spec)`        | `rocke_gemm_universal_kernel_name` | `str` |
 
-`arch` defaults to `"gfx950"`.
+`arch` is required: there is no default target, and an empty string raises.
+
+### Compiler selection
+
+Automatic LLVM flavor selection in Python bindings delegates to
+`rocke.core.lower_llvm._resolve_llvm_flavor()`. Both spec-based lowering and
+`lower_serialized_ir` pass its concrete result to the C++ engine, keeping them
+consistent with Python lowering and Python's COMGR selection. Standalone native
+`AUTO` discovery has no knowledge of Python's bundled libraries.
+
+Caller-owned spec builders retain native build validation before compiler
+resolution and are protected through resolution and lowering by RAII cleanup.
+MFMA lowering resolves before its legacy builder, which returns no ownership
+handle. Compiler failure can therefore precede native MFMA build validation.
+Serialized IR is parsed before AUTO resolution and owns its builder before
+initialization. An explicit `lower_serialized_ir(..., flavor="llvm20")` bypasses
+automatic selection and remains available for offline emission.
 
 ### Error model
 
@@ -85,7 +101,8 @@ engine are copied into a `std::string` and `free`'d.
 
    The engine compiles as C++20; the binding sets `CMAKE_CXX_STANDARD 20`. The
    archive's symbols are reached through the `extern "C"` public headers, so it
-   links cleanly (`target_link_libraries(... librocke_core.a m)`).
+   links through the archive with the platform's math, loader, and thread
+   dependencies supplied by the binding's CMake target.
 
 ## Consistency proof
 
@@ -109,13 +126,13 @@ test7 both reject (unsupported fp16 warp_tile (32,32,32) on gfx950)
 
 ## How this becomes the `ROCKE_BACKEND=cpp` backend
 
-This module is the engine side of the dual-backend switch, and `cpp` is now the
-**default**: `rocke.core.backend` routes lowering through this engine. For a
-Python-authored kernel it serializes the IR and calls the family-agnostic
-`rocke_engine.lower_serialized_ir(...)`; for cataloged families the per-family
-`<fam>_lower_llvm` / `_serialize_ir` / `_verify` entry points are used. If
-`rocke_engine` isn't importable, the chokepoint auto-falls back to the native
-Python lowerer (byte-identical) and records why. Select explicitly with
+`cpp` is the **default** backend. For a Python-authored kernel
+`rocke.core.backend` serializes the IR and lowers it through the shared engine
+`librocke`'s C entry (`rocke.core.native_engine`, which needs no compiled
+extension); this module's `lower_serialized_ir(...)` wraps the same entry. For
+cataloged families the per-family `<fam>_lower_llvm` / `_serialize_ir` /
+`_verify` entry points here are used. If no `librocke` is found, the chokepoint
+auto-falls back to the native Python lowerer (byte-identical) and records why. Select explicitly with
 `ROCKE_BACKEND=python|cpp|both`.
 
 **Environment flags:** this harness uses `ROCKE_PARITY_BUILD` (the `.so` dir) and

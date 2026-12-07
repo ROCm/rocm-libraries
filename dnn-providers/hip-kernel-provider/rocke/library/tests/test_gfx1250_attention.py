@@ -19,11 +19,13 @@ The GPU probe class is skipped unless run on a gfx1250 device.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import unittest
 
 from rocke.runtime.hip_module import get_device_arch
+from rocke.tests.lanes import arch_skip_reason
 
 # Subprocess `-m` runs (rocke.*, kernels.*, builders.*) resolve through the
 # editable-installed rocke + library packages; no PYTHONPATH wiring needed
@@ -31,6 +33,49 @@ from rocke.runtime.hip_module import get_device_arch
 
 # Running device's gfx arch via the rocke HIP runtime (no torch dependency).
 _ARCH = get_device_arch(0)
+
+
+def test_dense_attention_initializers_use_accumulator_source(monkeypatch):
+    from dataclasses import replace
+
+    from rocke.core.arch import ArchTarget, MmaCatalog
+    from rocke.core.ir import F32, VectorType
+    from kernels.gfx1250.wmma_attention_fwd import (
+        WmmaAttentionFwdSpec,
+        build_wmma_attention_fwd,
+    )
+
+    target = ArchTarget.from_gfx("gfx1250")
+    atom = target.mma.by_op_id("wmma_gfx1250_f32_16x16x32_f16")
+    source_width = atom.srcs[2].frag_len + 1
+    custom = replace(
+        atom, srcs=(*atom.srcs[:2], replace(atom.srcs[2], frag_len=source_width))
+    )
+    target = replace(target, mma=MmaCatalog([custom]))
+    monkeypatch.setattr(ArchTarget, "from_gfx", staticmethod(lambda arch: target))
+    kernel = build_wmma_attention_fwd(
+        WmmaAttentionFwdSpec(head_size=64, num_query_heads=4)
+    )
+
+    def walk(region):
+        for op in region.ops:
+            yield op
+            for child in op.regions:
+                yield from walk(child)
+
+    ops = list(walk(kernel.body))
+    zeros = [
+        op
+        for op in ops
+        if op.name == "arith.constant_vec" and op.attrs["elem"] == "f32"
+    ]
+    # Four O accumulator tiles and two QK score tiles are initialized separately.
+    assert len(zeros) == 6
+    assert all(op.result.type == VectorType(F32, source_width) for op in zeros)
+    mmas = [op for op in ops if op.name == "tile.mma"]
+    assert mmas and all(
+        op.result.type == VectorType(F32, atom.dst.frag_len) for op in mmas
+    )
 
 
 class TestGfx1250DenseAttention(unittest.TestCase):
@@ -136,13 +181,15 @@ class TestGfx1250TiledAttention2D(unittest.TestCase):
                 sliding_window=128,
                 use_fp8=True,
             )
-            ok, why = au.supports_native_unified_attention_tiled(problem)
+            ok, why = au.supports_native_unified_attention_tiled(problem, "gfx1250")
             self.assertTrue(ok, why)
-            spec = au._tiled_spec_from_problem(problem)
+            spec = au._tiled_spec_from_problem(problem, "gfx1250")
             self.assertEqual(spec.kernel_name().split("_")[2], "tiled")
             self.assertEqual(spec.num_warps, 1)
             self.assertEqual(spec.block_q, 2)
-            meta = au._get_2d_launch_meta(problem, au._tiled_cache_key(problem))
+            meta = au._get_2d_launch_meta(
+                problem, au._tiled_cache_key(problem, "gfx1250"), arch="gfx1250"
+            )
             self.assertEqual(meta.block, (32, 1, 1))
             self.assertEqual(meta.grid, (8, 6, 1))
         finally:
@@ -408,9 +455,9 @@ class TestGfx1250TiledAttention3D(unittest.TestCase):
                 use_sinks=True,
                 use_fp8=True,
             )
-            ok, why = au.supports_native_unified_attention_3d_tiled(problem)
+            ok, why = au.supports_native_unified_attention_3d_tiled(problem, "gfx1250")
             self.assertTrue(ok, why)
-            spec = au._tiled_3d_spec_from_problem(problem)
+            spec = au._tiled_3d_spec_from_problem(problem, "gfx1250")
             self.assertEqual(spec.block_q, 2)
             self.assertGreaterEqual(spec.num_segments, 1)
             Spec, _, _, _, _ = au._tiled_3d_impl("gfx1250")
@@ -420,21 +467,11 @@ class TestGfx1250TiledAttention3D(unittest.TestCase):
 
 
 class TestGfx1250ScalarFp8Attention(unittest.TestCase):
-    # ``supports_native_unified_attention`` takes no arch argument -- it resolves
-    # the arch off the host device. Without a pin these gfx1250 gates inherit
-    # whatever the runner is, and on an fnuz-native arch (gfx942) the fp8 gate
-    # correctly rejects the OCP-declared problem built below. Pin the arch so the
-    # test asserts gfx1250 behaviour on any runner.
-    def setUp(self):
-        from kernels.common import attention_unified as au
-
-        self._old_arch = au._RESOLVED_ATTENTION_ARCH
-        au._RESOLVED_ATTENTION_ARCH = "gfx1250"
-
-    def tearDown(self):
-        from kernels.common import attention_unified as au
-
-        au._RESOLVED_ATTENTION_ARCH = self._old_arch
+    # The gates below take the arch as an argument, so this class needs no host
+    # pin: passing "gfx1250" asserts gfx1250 behaviour on any runner. Without an
+    # explicit arch an fnuz-native runner (gfx942) would correctly reject the
+    # OCP-declared fp8 problem built below, and the test would fail for a reason
+    # that has nothing to do with gfx1250.
 
     @staticmethod
     def _small_fp8_problem(**overrides):
@@ -461,7 +498,9 @@ class TestGfx1250ScalarFp8Attention(unittest.TestCase):
             supports_native_unified_attention,
         )
 
-        ok, reason = supports_native_unified_attention(self._small_fp8_problem())
+        ok, reason = supports_native_unified_attention(
+            self._small_fp8_problem(), "gfx1250"
+        )
         self.assertTrue(ok, reason)
         self.assertIn("supported", reason)
 
@@ -471,10 +510,10 @@ class TestGfx1250ScalarFp8Attention(unittest.TestCase):
         )
 
         ok_alibi, reason_alibi = supports_native_unified_attention(
-            self._small_fp8_problem(use_alibi=True)
+            self._small_fp8_problem(use_alibi=True), "gfx1250"
         )
         ok_qq, reason_qq = supports_native_unified_attention(
-            self._small_fp8_problem(use_qq_bias=True)
+            self._small_fp8_problem(use_qq_bias=True), "gfx1250"
         )
         self.assertFalse(ok_alibi)
         self.assertIn("ALiBi", reason_alibi)
@@ -533,12 +572,14 @@ class TestGfx1250Qwen3AttentionRouting(unittest.TestCase):
                 shapes = qwen3_decode_attention_shapes(kv_storage_dtype=kv_storage)
                 for shape in shapes:
                     problem = self._decode_problem(shape)
-                    ok, why = au.supports_native_unified_attention_3d_tiled(problem)
+                    ok, why = au.supports_native_unified_attention_3d_tiled(
+                        problem, "gfx1250"
+                    )
                     self.assertTrue(ok, f"{kv_storage} kv{shape.kv_len}: {why}")
-                    (_SegSpec, ReduceSpec, build_seg, build_red, _) = au._tiled_3d_impl(
+                    _SegSpec, ReduceSpec, build_seg, build_red, _ = au._tiled_3d_impl(
                         "gfx1250"
                     )
-                    seg_spec = au._tiled_3d_spec_from_problem(problem)
+                    seg_spec = au._tiled_3d_spec_from_problem(problem, "gfx1250")
                     ll = lower_kernel_to_llvm(
                         build_seg(seg_spec, arch="gfx1250"), arch="gfx1250"
                     )
@@ -585,7 +626,7 @@ class TestGfx1250Qwen3AttentionRouting(unittest.TestCase):
                 dtype=shape.dtype,
                 use_sinks=False,
             )
-            ok, why = supports_native_unified_attention(problem)
+            ok, why = supports_native_unified_attention(problem, "gfx1250")
             self.assertTrue(ok, f"prefill q{shape.q_len}: {why}")
             ll = lower_kernel_to_llvm(
                 build_unified_attention_2d(
@@ -638,11 +679,13 @@ class TestGfx1250Qwen3KvCache(unittest.TestCase):
         self.assertNotIn("cvt.scalef32.pk.f32.bf8", ll)
 
     def test_kv_append_rope_lowers_for_bf16_fp8_bf8_storage(self):
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
+        from rocke.core.lower_llvm import llvm_f32_literal, lower_kernel_to_llvm
+        from rocke.helpers.quant import quant_max_abs
         from rocke.instances.gfx1250.qwen3_kv_cache import (
             Qwen3KvAppendRopeSpec,
             build_qwen3_kv_append_rope,
         )
+        from rocke.tests.engines import available_engines, lower_with_engine
 
         expectations = {
             "bf16": "store bfloat",
@@ -650,22 +693,49 @@ class TestGfx1250Qwen3KvCache(unittest.TestCase):
             "bf8e5m2": "llvm.amdgcn.cvt.pk.bf8.f32",
         }
         for kv_storage_dtype, needle in expectations.items():
-            ll = lower_kernel_to_llvm(
-                build_qwen3_kv_append_rope(
-                    Qwen3KvAppendRopeSpec(kv_storage_dtype=kv_storage_dtype),
-                    arch="gfx1250",
-                ),
+            kernel = build_qwen3_kv_append_rope(
+                Qwen3KvAppendRopeSpec(kv_storage_dtype=kv_storage_dtype),
                 arch="gfx1250",
             )
+            ll = lower_kernel_to_llvm(kernel, arch="gfx1250")
             self.assertIn("rocke_gfx1250_qwen3_kv_append_rope", ll)
             self.assertIn("fsub float", ll)
             self.assertIn("fadd float", ll)
             self.assertIn(needle, ll)
+            if kv_storage_dtype == "bf16":
+                continue
+            # The conversions do not saturate, so each of the K and V stores
+            # converts ``isnan(x / scale) ? x / scale : clamp(x / scale)``,
+            # clamped to the largest value of gfx1250's encoding.
+            bound = quant_max_abs(kv_storage_dtype, arch="gfx1250")
+            clamped_convert = re.compile(
+                r"  %(fdiv_\d+) = fdiv float %\w+, %[kv]_scale\n"
+                r"  %(fmax_\d+) = call float @llvm\.maxnum\.f32\(float "
+                + re.escape(llvm_f32_literal(-bound))
+                + r", float %\1\)\n"
+                r"  %(fmin_\d+) = call float @llvm\.minnum\.f32\(float "
+                + re.escape(llvm_f32_literal(bound))
+                + r", float %\2\)\n"
+                r"  %(fcmp_\d+) = fcmp uno float %\1, %\1\n"
+                r"  %(sel_\d+) = select i1 %\4, float %\1, float %\3\n"
+                r"  %\w+ = call i32 @" + re.escape(needle) + r"\(float %\5, "
+            )
+            for engine in available_engines():
+                text = lower_with_engine(kernel, "gfx1250", engine=engine)
+                self.assertEqual(
+                    len(clamped_convert.findall(text)),
+                    2,
+                    f"{engine} engine, {kv_storage_dtype}: K and V must each "
+                    "convert the NaN-keeping clamp of x / scale",
+                )
 
 
 @unittest.skipUnless(
     _ARCH == "gfx1250",
-    f"gfx1250 WMMA GPU probe; running on {_ARCH!r} (needs a gfx1250 device)",
+    arch_skip_reason(
+        ("gfx1250",),
+        f"gfx1250 WMMA GPU probe; running on {_ARCH!r} (needs a gfx1250 device)",
+    ),
 )
 class TestGfx1250Gpu(unittest.TestCase):
     """GPU probe: build + numerically verify WMMA GEMM / attention on hardware."""

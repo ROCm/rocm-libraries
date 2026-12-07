@@ -52,7 +52,7 @@ worked inside the story.
 
 | | |
 |---|---|
-| Host | AMD Instinct MI355X node, 4 visible GPUs |
+| Host | gfx950 node, 4 visible GPUs |
 | ROCm / comgr | 7.2.0, comgr reports `(7, 2)` |
 | LLVM flavor | `llvm22`, auto-resolved from the installed comgr and pinned on every path |
 | Target | `gfx950` (parity matrix additionally covers `gfx942`) |
@@ -95,7 +95,7 @@ control that makes the other two columns meaningful. Every kernel that compiles
 produces byte-identical HSACO on both backend paths.
 
 The shortfall from 46 is not a parity failure — it is kernels that no path can
-compile, discussed in [Compilability](#ll-parity-overstates-what-is-shippable).
+compile, discussed in [Compilability](#ll-parity-overstates-what-is-shippable--p1).
 
 ### 2. The rolled path, proven at the HSACO level
 
@@ -404,7 +404,7 @@ an instructive way.
 integers that move with `C` are plainly affine, *including* the spatial products
 (`9 = Y*X`, `3136 = Hi*Wi`). The refusal comes from the two operands of a
 strength-reduced `n // C` — `(umul_hi(n, M) + n) >> s` from
-`helpers/transforms.py::do_magic_division` — where `s = ceil(log2 C)` and `M`
+`helpers/magic_division.py::do_magic_division` — where `s = ceil(log2 C)` and `M`
 depends on `C`'s odd part (`1` for powers of two, `0x55555556` for 3, `0x9999999A`
 for 5, `0x24924925` for 7). One constant is logarithmic, the other
 number-theoretic; no polynomial fits either. The tractable fix is not a richer

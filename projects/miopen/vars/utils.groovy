@@ -284,7 +284,7 @@ def buildTheRockDockerImage(Map conf=[:])
 
     def cacheRef = "${env.MIOPEN_DOCKER_IMAGE_URL}-ci-docker:therock_cache"
 
-    def gpu_arch = "gfx908;gfx90a;gfx942;gfx950;gfx1101;gfx1151;gfx1201" // multiarch builds
+    def gpu_arch = "gfx908;gfx90a;gfx942;gfx950;gfx1101;gfx1151;gfx1201;gfx1250;gfx1250-strict" // multiarch builds
 
     // Pin TheRock's build_tools (the install_rocm_from_artifacts.py installer) to the ref tracked
     // in the ci-env action, so the tooling that downloads the nightly tarball is reproducible.
@@ -512,7 +512,7 @@ def getDockerImage(Map conf=[:])
     def gpu_arch
     if (gpu_family == "ci")
     {
-        gpu_arch = "gfx908;gfx90a;gfx942;gfx950;gfx1101;gfx1151" // Builds docker image with subset of architectures that CI is run on.
+        gpu_arch = "gfx908;gfx90a;gfx942;gfx950;gfx1101;gfx1151;gfx1250;gfx1250-strict" // Builds docker image with subset of architectures that CI is run on.
     }
     else if (gpu_family == "gfx90X")
     {
@@ -818,7 +818,6 @@ def buildHipClangJob(Map conf=[:]){
         def variant = env.STAGE_NAME
 
         def needs_gpu = conf.get("needs_gpu", true)
-        def dvc_pull = conf.get("dvc_pull", false)
         def build_timeout = conf.get("build_timeout", 420)
 
         def retimage
@@ -866,19 +865,6 @@ def buildHipClangJob(Map conf=[:]){
             withDockerContainer(image: image, args: dockerOpts + " -v=${remote_root}:${remote_root}") {
                 timeout(time: build_timeout, unit:'MINUTES')
                 {
-                    // We set LOGNAME here because under the hood dvc calls Python's getpass.getuser() object to
-                    // create a unique hash to store its local cache in. When Jenkins runs this Docker container, it
-                    // runs as a UID that doesn't have an entry in /etc/passwd within the container. getuser() throws
-                    // an exception if it can't get the user name for the current user's UID, but it will check the
-                    // LOGNAME environment variable and use that value if it's available.
-                    // https://github.com/iterative/dvc/blob/3915fa26aa7d95d5cbe345e62846bfd82dccbfc7/dvc/repo/__init__.py#L646
-                    // https://docs.python.org/3/library/getpass.html#getpass.getuser
-                    if (dvc_pull) {
-                        sh """
-                            cd ${env.WORKSPACE}/${env.MIOPEN_DIR}
-                            LOGNAME=temp-user dvc pull -v
-                           """.stripIndent()
-                    }
                     cmake_build(conf)
                 }
             }
@@ -1249,7 +1235,7 @@ def addStageIf(Map stagesMap, boolean condition, String name, Closure body) {
 }
 
 
-def fullTestStages(def pipelineParams, def pipelineEnv, def rocmnodeFn, def withWorkingDirFn, def runDbSyncJobFn, def runBuildAndSingleGtestJobFn) {
+def fullTestStages(def pipelineParams, def pipelineEnv, def rocmnodeFn, def withWorkingDirFn, def runBuildAndSingleGtestJobFn) {
     def result = getPassedStagesFromPreviousBuild()
     def passedStages = result.passedStages
     echo "Selective rerun: ${result.debugMsg}"
@@ -1267,15 +1253,6 @@ def fullTestStages(def pipelineParams, def pipelineEnv, def rocmnodeFn, def with
 
 
     // GFX90A Tests
-    def dbsyncGfx90a = 'Dbsync gfx90a'
-    addStageIf(stages, pipelineParams.DBSYNC_TEST && pipelineParams.TARGET_GFX90A && !passedStages.contains(dbsyncGfx90a), dbsyncGfx90a) {
-        node(rocmnodeFn("gfx90a")) {
-            try {
-                withStageStatus { runDbSyncJobFn(gfx90a_flags, "ci") }
-            } finally { cleanWs() }
-        }
-    }
-
     def bf16Gfx90a = 'Bf16 Hip Install All gfx90a'
     addStageIf(stages, pipelineParams.TARGET_GFX90A && pipelineParams.DATATYPE_BF16 && !passedStages.contains(bf16Gfx90a), bf16Gfx90a) {
         node(rocmnodeFn("gfx90a")) {

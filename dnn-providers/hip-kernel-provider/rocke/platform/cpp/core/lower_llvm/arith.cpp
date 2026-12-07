@@ -9,7 +9,7 @@
  *   arith.add/sub/mul/div/mod (integer),
  *   arith.fadd/fsub/fmul/fdiv/fneg/fabs/fma/fmax3/fmin3 (float),
  *   arith.cmp/fcmp, arith.fmax/fmin,
- *   arith.select/and/or/not/smax/smin/xor/shl/lshr/umul_hi_i32,
+ *   arith.select/and/or/not/smax/smin/umax/umin/xor/shl/lshr/umul_hi_i32,
  *   math.exp2/log2/rcp/rcp_fast/sqrt/rsqrt/tanh,
  *   gpu.thread_id / gpu.block_id.
  *
@@ -17,6 +17,7 @@
  * rocke_ll_need, rocke_ll_fresh, rocke_ll_fp32_hex, rocke_ll_binop, rocke_ll_fail, ...)
  * lives in BUCKET 0; this file only calls them through the internal header.
  */
+#include "rocke/ir_internal.h"
 #include "rocke/lower_llvm_internal.h"
 
 #include <stdio.h>
@@ -167,25 +168,61 @@ static void _op_arith_constant_vec(rocke_lower_t* L, const rocke_op_t* op)
 
 /* The same-type binary handlers all defer to the shared rocke_ll_binop helper
  * (Python self._binop(op, llvm_op)). */
+
+/* Python _wrapping_binop: `nsw` makes a signed overflow poison, as C does for
+ * signed types; unsigned values wrap modulo 2**N, so they get no flag. */
+static void ll_wrapping_binop(rocke_lower_t* L,
+                              const rocke_op_t* op,
+                              const char* signed_op,
+                              const char* unsigned_op)
+{
+    const rocke_value_t* res = ll_result(op);
+    rocke_ll_binop(L, op, (res && rocke_type_is_unsigned(res->type)) ? unsigned_op : signed_op);
+}
 static void _op_arith_add(rocke_lower_t* L, const rocke_op_t* op)
 {
-    rocke_ll_binop(L, op, "add nsw");
+    /* Python: an explicit no-unsigned-wrap add is "add nuw"; otherwise the
+     * type's default (nsw for signed values, no flag for unsigned ones). */
+    char wrap_buf[128];
+    const char* wrap_error
+        = rocke_i_add_wrap_error(&op->attrs, op->operands[0]->type, wrap_buf, sizeof wrap_buf);
+    if(wrap_error)
+    {
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", wrap_error);
+        return;
+    }
+    const char* wrap = rocke_attr_get_str(&op->attrs, "wrap");
+    if(wrap && strcmp(wrap, "nuw") == 0)
+    {
+        rocke_ll_binop(L, op, "add nuw");
+        return;
+    }
+    ll_wrapping_binop(L, op, "add nsw", "add");
+}
+/* Python _op_arith_assume_range: emits nothing; rocke_ll_operand prints the
+ * marked value (operand 0) at every use of the marker's result. */
+static void _op_arith_assume_range(rocke_lower_t* L, const rocke_op_t* op)
+{
+    (void)L;
+    (void)op;
 }
 static void _op_arith_sub(rocke_lower_t* L, const rocke_op_t* op)
 {
-    rocke_ll_binop(L, op, "sub nsw");
+    ll_wrapping_binop(L, op, "sub nsw", "sub");
 }
 static void _op_arith_mul(rocke_lower_t* L, const rocke_op_t* op)
 {
-    rocke_ll_binop(L, op, "mul nsw");
+    ll_wrapping_binop(L, op, "mul nsw", "mul");
 }
 static void _op_arith_div(rocke_lower_t* L, const rocke_op_t* op)
 {
-    rocke_ll_binop(L, op, "sdiv");
+    const rocke_value_t* res = ll_result(op);
+    rocke_ll_binop(L, op, (res && rocke_type_is_unsigned(res->type)) ? "udiv" : "sdiv");
 }
 static void _op_arith_mod(rocke_lower_t* L, const rocke_op_t* op)
 {
-    rocke_ll_binop(L, op, "srem");
+    const rocke_value_t* res = ll_result(op);
+    rocke_ll_binop(L, op, (res && rocke_type_is_unsigned(res->type)) ? "urem" : "srem");
 }
 static void _op_arith_fadd(rocke_lower_t* L, const rocke_op_t* op)
 {
@@ -217,7 +254,9 @@ static void _op_arith_fneg(rocke_lower_t* L, const rocke_op_t* op)
         L, "  %s = fneg %s %s", res->name, rocke_ll_llvm_type(L, v->type), rocke_ll_operand(L, v));
 }
 
-/* Python _op_arith_fabs -> llvm.fabs.<ty>. */
+/* Python _op_arith_fabs -> llvm.fabs.<ty>. Unlike fma / fmax3, fabs also
+ * accepts f64 (a sign-bit clear), so f64 is admitted here rather than in
+ * the shared ll_fp_llvm_ty table. */
 static void _op_arith_fabs(rocke_lower_t* L, const rocke_op_t* op)
 {
     const rocke_value_t* res = ll_result(op);
@@ -227,11 +266,12 @@ static void _op_arith_fabs(rocke_lower_t* L, const rocke_op_t* op)
     }
     const rocke_value_t* v = op->operands[0];
     const char* ty_name = v->type ? v->type->name : NULL;
-    const char* llvm_ty = ll_fp_llvm_ty(ty_name);
+    const char* llvm_ty
+        = (ty_name && strcmp(ty_name, "f64") == 0) ? "double" : ll_fp_llvm_ty(ty_name);
     if(llvm_ty == NULL)
     {
         rocke_ll_fail(
-            L, ROCKE_ERR_NOTIMPL, "fabs: unsupported FP type %s", ty_name ? ty_name : "(null)");
+            L, ROCKE_ERR_NOTIMPL, "fabs: unsupported FP type '%s'", ty_name ? ty_name : "(null)");
     }
     char key[32];
     snprintf(key, sizeof key, "fabs.%s", ty_name);
@@ -261,7 +301,7 @@ static void _op_arith_fma(rocke_lower_t* L, const rocke_op_t* op)
     if(llvm_ty == NULL)
     {
         rocke_ll_fail(
-            L, ROCKE_ERR_NOTIMPL, "fma: unsupported FP type %s", ty_name ? ty_name : "(null)");
+            L, ROCKE_ERR_NOTIMPL, "fma: unsupported FP type '%s'", ty_name ? ty_name : "(null)");
     }
     char key[32];
     snprintf(key, sizeof key, "fmuladd.%s", ty_name);
@@ -280,11 +320,13 @@ static void _op_arith_fma(rocke_lower_t* L, const rocke_op_t* op)
 }
 
 /* Shared body for fmax3 / fmin3: two back-to-back maxnum/minnum calls.
- * `op_kind` is "max" or "min" (selects maxnum/minnum + the bc fresh prefix). */
+ * `intrin` is "maxnum" or "minnum", `fresh_prefix` the bc fresh prefix, and
+ * `label` the op ("fmax3" / "fmin3") a refusal names, as Python's does. */
 static void ll_fminmax3(rocke_lower_t* L,
                         const rocke_op_t* op,
                         const char* intrin,
-                        const char* fresh_prefix)
+                        const char* fresh_prefix,
+                        const char* label)
 {
     const rocke_value_t* res = ll_result(op);
     if(!rocke_ll_live(L) || !res)
@@ -300,8 +342,8 @@ static void ll_fminmax3(rocke_lower_t* L,
     {
         rocke_ll_fail(L,
                       ROCKE_ERR_NOTIMPL,
-                      "%s3: unsupported FP type %s",
-                      intrin,
+                      "%s: unsupported FP type '%s'",
+                      label,
                       ty_name ? ty_name : "(null)");
     }
     char key[32];
@@ -330,18 +372,68 @@ static void ll_fminmax3(rocke_lower_t* L,
                    inner);
 }
 
+/* Python _op_arith_fdot2 -> llvm.amdgcn.fdot2[.f32.bf16](a, b, c, i1 false). */
+static void _op_arith_fdot2(rocke_lower_t* L, const rocke_op_t* op)
+{
+    const rocke_value_t* res = ll_result(op);
+    if(!rocke_ll_live(L) || !res)
+    {
+        return;
+    }
+    const rocke_value_t* a = op->operands[0];
+    const rocke_value_t* b = op->operands[1];
+    const rocke_value_t* c = op->operands[2];
+    const rocke_type_t* elem = (a->type && a->type->elem) ? a->type->elem : NULL;
+    const char* elem_name = elem ? elem->name : NULL;
+    const char* vty = NULL;
+    const char* fn = NULL;
+    if(elem_name && strcmp(elem_name, "bf16") == 0)
+    {
+        vty = "<2 x bfloat>";
+        fn = "llvm.amdgcn.fdot2.f32.bf16";
+    }
+    else if(elem_name && strcmp(elem_name, "f16") == 0)
+    {
+        vty = "<2 x half>";
+        fn = "llvm.amdgcn.fdot2";
+    }
+    else
+    {
+        rocke_ll_fail(L,
+                      ROCKE_ERR_NOTIMPL,
+                      "fdot2: unsupported element type '%s'",
+                      elem_name ? elem_name : "(null)");
+        return;
+    }
+    char key[32];
+    snprintf(key, sizeof key, "amdgcn.fdot2.%s", elem_name);
+    rocke_ll_need(L, key);
+    rocke_ll_emitf(L,
+                   "  %s = call float @%s(%s %s, %s %s, float %s, i1 false)",
+                   res->name,
+                   fn,
+                   vty,
+                   rocke_ll_operand(L, a),
+                   vty,
+                   rocke_ll_operand(L, b),
+                   rocke_ll_operand(L, c));
+}
+
 /* Python _op_arith_fmax3 -> maxnum(a, maxnum(b, c)). */
 static void _op_arith_fmax3(rocke_lower_t* L, const rocke_op_t* op)
 {
-    ll_fminmax3(L, op, "maxnum", "fmax3.bc");
+    ll_fminmax3(L, op, "maxnum", "fmax3.bc", "fmax3");
 }
 /* Python _op_arith_fmin3 -> minnum(a, minnum(b, c)). */
 static void _op_arith_fmin3(rocke_lower_t* L, const rocke_op_t* op)
 {
-    ll_fminmax3(L, op, "minnum", "fmin3.bc");
+    ll_fminmax3(L, op, "minnum", "fmin3.bc", "fmin3");
 }
 
-/* Python _op_arith_cmp. */
+/* Python _op_arith_cmp: the op is checked by the IR rule first
+ * (rocke_i_cmp_error: a pred that is absent or not a known string is refused,
+ * not read as "lt", "ult" takes i32 or i64 operands, and the operands are
+ * integers or i1 of one type). */
 static void _op_arith_cmp(rocke_lower_t* L, const rocke_op_t* op)
 {
     const rocke_value_t* res = ll_result(op);
@@ -349,42 +441,18 @@ static void _op_arith_cmp(rocke_lower_t* L, const rocke_op_t* op)
     {
         return;
     }
-    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
-    if(pred == NULL)
-    {
-        pred = "lt";
-    }
-    const char* llvm_pred;
-    if(strcmp(pred, "lt") == 0)
-    {
-        llvm_pred = "slt";
-    }
-    else if(strcmp(pred, "le") == 0)
-    {
-        llvm_pred = "sle";
-    }
-    else if(strcmp(pred, "gt") == 0)
-    {
-        llvm_pred = "sgt";
-    }
-    else if(strcmp(pred, "ge") == 0)
-    {
-        llvm_pred = "sge";
-    }
-    else if(strcmp(pred, "eq") == 0)
-    {
-        llvm_pred = "eq";
-    }
-    else if(strcmp(pred, "ne") == 0)
-    {
-        llvm_pred = "ne";
-    }
-    else
-    {
-        rocke_ll_fail(L, ROCKE_ERR_KEY, "arith.cmp: unknown pred %s", pred);
-    }
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
+    char cmp_buf[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t cmp_status
+        = rocke_i_cmp_error(&op->attrs, a->type, b->type, cmp_buf, sizeof cmp_buf);
+    if(cmp_status != ROCKE_OK)
+    {
+        rocke_ll_fail(L, cmp_status, "%s", cmp_buf);
+        return;
+    }
+    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
+    const char* llvm_pred = rocke_ll_icmp_predicate(L, "arith.cmp", pred, a->type);
     rocke_ll_emitf(L,
                    "  %s = icmp %s %s %s, %s",
                    res->name,
@@ -394,7 +462,9 @@ static void _op_arith_cmp(rocke_lower_t* L, const rocke_op_t* op)
                    rocke_ll_operand(L, b));
 }
 
-/* Python _op_arith_fcmp (pred passed through verbatim). */
+/* Python _op_arith_fcmp: the op is checked by the IR rule first
+ * (rocke_i_fcmp_error: a required, known pred and float operands of one
+ * type), then the pred is emitted verbatim. */
 static void _op_arith_fcmp(rocke_lower_t* L, const rocke_op_t* op)
 {
     const rocke_value_t* res = ll_result(op);
@@ -402,13 +472,17 @@ static void _op_arith_fcmp(rocke_lower_t* L, const rocke_op_t* op)
     {
         return;
     }
-    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
-    if(pred == NULL)
-    {
-        pred = "olt";
-    }
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
+    char fcmp_buf[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t fcmp_status
+        = rocke_i_fcmp_error(&op->attrs, a->type, b->type, fcmp_buf, sizeof fcmp_buf);
+    if(fcmp_status != ROCKE_OK)
+    {
+        rocke_ll_fail(L, fcmp_status, "%s", fcmp_buf);
+        return;
+    }
+    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
     rocke_ll_emitf(L,
                    "  %s = fcmp %s %s %s, %s",
                    res->name,
@@ -418,8 +492,10 @@ static void _op_arith_fcmp(rocke_lower_t* L, const rocke_op_t* op)
                    rocke_ll_operand(L, b));
 }
 
-/* Shared body for fmax / fmin (single maxnum/minnum call). */
-static void ll_fminmax(rocke_lower_t* L, const rocke_op_t* op, const char* intrin)
+/* Shared body for fmax / fmin (single maxnum/minnum call); `label` is the op
+ * ("fmax" / "fmin") a refusal names, as Python's does. */
+static void
+    ll_fminmax(rocke_lower_t* L, const rocke_op_t* op, const char* intrin, const char* label)
 {
     const rocke_value_t* res = ll_result(op);
     if(!rocke_ll_live(L) || !res)
@@ -429,13 +505,15 @@ static void ll_fminmax(rocke_lower_t* L, const rocke_op_t* op, const char* intri
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
     const char* ty_name = a->type ? a->type->name : NULL;
-    const char* llvm_ty = ll_fp_llvm_ty(ty_name);
+    /* Python's fmax / fmin dicts (unlike the shared FP map) also accept f64. */
+    const char* llvm_ty
+        = (ty_name && strcmp(ty_name, "f64") == 0) ? "double" : ll_fp_llvm_ty(ty_name);
     if(llvm_ty == NULL)
     {
         rocke_ll_fail(L,
                       ROCKE_ERR_NOTIMPL,
-                      "%s: unsupported FP type %s",
-                      intrin,
+                      "%s: unsupported FP type '%s'",
+                      label,
                       ty_name ? ty_name : "(null)");
     }
     char key[32];
@@ -456,12 +534,12 @@ static void ll_fminmax(rocke_lower_t* L, const rocke_op_t* op, const char* intri
 /* Python _op_arith_fmax. */
 static void _op_arith_fmax(rocke_lower_t* L, const rocke_op_t* op)
 {
-    ll_fminmax(L, op, "maxnum");
+    ll_fminmax(L, op, "maxnum", "fmax");
 }
 /* Python _op_arith_fmin. */
 static void _op_arith_fmin(rocke_lower_t* L, const rocke_op_t* op)
 {
-    ll_fminmax(L, op, "minnum");
+    ll_fminmax(L, op, "minnum", "fmin");
 }
 
 /* Python _op_arith_select. */
@@ -544,6 +622,7 @@ static void _op_arith_smax(rocke_lower_t* L, const rocke_op_t* op)
     {
         return;
     }
+    rocke_i_refuse_unsigned_operands(op, "arith.umax");
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
     rocke_ll_need(L, "smax.i32");
@@ -562,6 +641,7 @@ static void _op_arith_smin(rocke_lower_t* L, const rocke_op_t* op)
     {
         return;
     }
+    rocke_i_refuse_unsigned_operands(op, "arith.umin");
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
     rocke_ll_need(L, "smin.i32");
@@ -570,6 +650,40 @@ static void _op_arith_smin(rocke_lower_t* L, const rocke_op_t* op)
                    res->name,
                    rocke_ll_operand(L, a),
                    rocke_ll_operand(L, b));
+}
+
+/* Python _unsigned_min_max -> llvm.umax.<ty> / llvm.umin.<ty>. */
+static void ll_unsigned_min_max(rocke_lower_t* L, const rocke_op_t* op, const char* which)
+{
+    const rocke_value_t* res = ll_result(op);
+    if(!rocke_ll_live(L) || !res)
+    {
+        return;
+    }
+    const rocke_value_t* a = op->operands[0];
+    const rocke_value_t* b = op->operands[1];
+    const char* ty = rocke_ll_llvm_type(L, a->type);
+    char key[32];
+    snprintf(key, sizeof(key), "%s.%s", which, ty);
+    rocke_ll_need(L, key);
+    rocke_ll_emitf(L,
+                   "  %s = call %s @llvm.%s.%s(%s %s, %s %s)",
+                   res->name,
+                   ty,
+                   which,
+                   ty,
+                   ty,
+                   rocke_ll_operand(L, a),
+                   ty,
+                   rocke_ll_operand(L, b));
+}
+static void _op_arith_umax(rocke_lower_t* L, const rocke_op_t* op)
+{
+    ll_unsigned_min_max(L, op, "umax");
+}
+static void _op_arith_umin(rocke_lower_t* L, const rocke_op_t* op)
+{
+    ll_unsigned_min_max(L, op, "umin");
 }
 
 /* Python _op_arith_xor (result-typed). */
@@ -682,6 +796,26 @@ static void _op_math_exp2(rocke_lower_t* L, const rocke_op_t* op)
 static void _op_math_exp2_fast(rocke_lower_t* L, const rocke_op_t* op)
 {
     ll_math_f32_unary(L, op, "exp2_fast", "amdgcn.exp2.f32", "amdgcn.exp2.f32");
+}
+/* Python _op_math_ldexp -> llvm.ldexp.f32.i32 (one v_ldexp_f32). */
+static void _op_math_ldexp(rocke_lower_t* L, const rocke_op_t* op)
+{
+    char err[256];
+    if(!rocke_ll_live(L))
+    {
+        return;
+    }
+    if(const char* error = rocke_i_ldexp_op_error(op, err, sizeof err))
+    {
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", error);
+        return;
+    }
+    rocke_ll_need(L, "ldexp.f32.i32");
+    rocke_ll_emitf(L,
+                   "  %s = call float @llvm.ldexp.f32.i32(float %s, i32 %s)",
+                   op->results[0]->name,
+                   rocke_ll_operand(L, op->operands[0]),
+                   rocke_ll_operand(L, op->operands[1]));
 }
 /* Python _op_math_log2. */
 static void _op_math_log2(rocke_lower_t* L, const rocke_op_t* op)
@@ -866,6 +1000,7 @@ void rocke_ll_register_arith(void)
     rocke_ll_set_handler(ROCKE_OP_ARITH_CONSTANT, _op_arith_constant);
     rocke_ll_set_handler(ROCKE_OP_ARITH_CONSTANT_VEC, _op_arith_constant_vec);
     rocke_ll_set_handler(ROCKE_OP_ARITH_ADD, _op_arith_add);
+    rocke_ll_set_handler(ROCKE_OP_ARITH_ASSUME_RANGE, _op_arith_assume_range);
     rocke_ll_set_handler(ROCKE_OP_ARITH_SUB, _op_arith_sub);
     rocke_ll_set_handler(ROCKE_OP_ARITH_MUL, _op_arith_mul);
     rocke_ll_set_handler(ROCKE_OP_ARITH_DIV, _op_arith_div);
@@ -877,6 +1012,7 @@ void rocke_ll_register_arith(void)
     rocke_ll_set_handler(ROCKE_OP_ARITH_FNEG, _op_arith_fneg);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FABS, _op_arith_fabs);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FMA, _op_arith_fma);
+    rocke_ll_set_handler(ROCKE_OP_ARITH_FDOT2, _op_arith_fdot2);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FMAX3, _op_arith_fmax3);
     rocke_ll_set_handler(ROCKE_OP_ARITH_FMIN3, _op_arith_fmin3);
     rocke_ll_set_handler(ROCKE_OP_ARITH_CMP, _op_arith_cmp);
@@ -889,6 +1025,8 @@ void rocke_ll_register_arith(void)
     rocke_ll_set_handler(ROCKE_OP_ARITH_NOT, _op_arith_not);
     rocke_ll_set_handler(ROCKE_OP_ARITH_SMAX, _op_arith_smax);
     rocke_ll_set_handler(ROCKE_OP_ARITH_SMIN, _op_arith_smin);
+    rocke_ll_set_handler(ROCKE_OP_ARITH_UMAX, _op_arith_umax);
+    rocke_ll_set_handler(ROCKE_OP_ARITH_UMIN, _op_arith_umin);
     rocke_ll_set_handler(ROCKE_OP_ARITH_XOR, _op_arith_xor);
     rocke_ll_set_handler(ROCKE_OP_ARITH_SHL, _op_arith_shl);
     rocke_ll_set_handler(ROCKE_OP_ARITH_LSHR, _op_arith_lshr);
@@ -896,6 +1034,7 @@ void rocke_ll_register_arith(void)
 
     rocke_ll_set_handler(ROCKE_OP_MATH_EXP2, _op_math_exp2);
     rocke_ll_set_handler(ROCKE_OP_MATH_EXP2_FAST, _op_math_exp2_fast);
+    rocke_ll_set_handler(ROCKE_OP_MATH_LDEXP, _op_math_ldexp);
     rocke_ll_set_handler(ROCKE_OP_MATH_LOG2, _op_math_log2);
     rocke_ll_set_handler(ROCKE_OP_MATH_RCP, _op_math_rcp);
     rocke_ll_set_handler(ROCKE_OP_MATH_RCP_FAST, _op_math_rcp_fast);

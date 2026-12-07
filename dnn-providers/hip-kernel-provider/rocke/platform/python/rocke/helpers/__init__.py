@@ -57,6 +57,7 @@ Kernel-shape abstractions (GEMM / conv / attention infrastructure):
  - `DirectEpilogue` - per-lane vector global stores
  - `CShuffleEpilogue` - LDS-staged wide-vector global stores
  - `compile_kernel` - one-shot IR -> LLVM IR -> HSACO pipeline
+ - `compile_module` - several kernels (`KernelModule`) -> ONE HSACO
  - `make_gemm_manifest` - the standard manifest.json schema
  - `make_conv_manifest` - manifest schema for convolution kernels
 
@@ -71,7 +72,7 @@ barriers, wrong epilogue indexing).
 
 See `python/rocke/helpers/README.md` for a top-to-bottom worked
 example that uses every helper in this module, and
-`python/rocke/TRANSFORM_DAG.md` for how the coord-transform algebra
+`dsl_docs/architecture/transform_dag.md` for how the coord-transform algebra
 in `rocke.helpers.transforms` composes with these helpers to build full
 convolution kernels in the CK Tile style.
 """
@@ -101,6 +102,7 @@ from .autotune import (
     spec_replace,
 )
 from .attention import (
+    BINARY_SEARCH_FALLBACK_ITERS,
     Attention2DConfig,
     Attention3DConfig,
     OnlineSoftmaxState,
@@ -108,6 +110,8 @@ from .attention import (
     apply_softcap_log2,
     apply_softcap_scalar,
     binary_search_seq_idx,
+    binary_search_seq_idx_iters,
+    binary_search_seq_idx_trip_count,
     apply_attention_mask,
     causal_mask,
     mfma_16x16x16_for_dtype,
@@ -122,7 +126,13 @@ from .attention import (
     wave_reduce_stages,
     wave_reduce_sum,
 )
-from .compile import KernelArtifact, compile_kernel
+from .compile import (
+    KernelArtifact,
+    KernelModule,
+    ModuleArtifact,
+    compile_kernel,
+    compile_module,
+)
 from .mfma_attention import (
     MFMA_ATTN_BLOCK_K,
     MFMA_ATTN_BLOCK_M,
@@ -172,9 +182,13 @@ from .fuse import (
     ResidualMul,
     Scale,
     SiLU,
+    TracedGraph,
+    TracedNode,
     compile_fn,
+    compile_graph,
     dtype_to_ir,
     explain_fn,
+    explain_graph,
     fuse_matmul_bias_relu,
     ir_dtype_const,
     ir_dtype_global_load,
@@ -212,20 +226,25 @@ from .fusion_validation import (
 )
 from .geometry import WarpGrid
 from .grid import (
-    NUM_XCDS_MI300X,
-    NUM_XCDS_MI325X,
-    NUM_XCDS_MI350X,
+    NUM_XCDS_GFX942,
+    NUM_XCDS_GFX950,
     SuperTileSwizzleResult,
     chiplet_aware_super_tile,
     chiplet_aware_super_tile_dynamic,
     chiplet_transform_chunked,
     chiplet_transform_chunked_dynamic,
+    chiplet_transform_chunked_runtime,
     python_chiplet_transform_chunked,
+    python_chiplet_transform_chunked_runtime,
     python_super_tile_swizzle,
+    python_xcd_remap,
     super_tile_swizzle,
     super_tile_swizzle_dynamic,
+    xcd_remap,
+    xcd_remap_plane,
 )
 from .io import (
+    concat_tree,
     io_ir_type,
     load_scalar,
     load_scalar_as_f32,
@@ -233,13 +252,14 @@ from .io import (
     load_vec_as_f32,
     pack_f32_to,
     pack_quant_chunk_f32,
+    smem_load_fragment,
     store_packed_chunk,
     store_scalar,
     store_scalar_from_f32,
     store_vec,
     vector_row_copy,
 )
-from .layouts import ConvKOuterFragmentReader, LdsLayout, TransposeLdsReader
+from .layouts import LdsLayout, TransposeLdsReader
 from .loads import (
     AsyncPingPongLoader,
     AsyncTileLoader,
@@ -299,17 +319,25 @@ from .sparse_iter import (
 )
 from .pipeline import SoftwarePipeline
 from .i4_dequant import (
-    dequant_i4_byte_to_bf8_pair,
     dequant_i4_byte_to_f16_pair,
-    dequant_i4_byte_to_fp8_pair,
     unpack_i4_byte_to_pair_f16,
     unpack_i4_byte_to_pair_f32,
     unpack_i4_byte_to_pair_i32,
     unpack_i4_byte_to_pair_i8,
 )
+from .fp8_encoding import (
+    BF8_E5M2_FNUZ,
+    BF8_E5M2_OCP,
+    FP8_E4M3_FNUZ,
+    FP8_E4M3_OCP,
+    Fp8ElementFormat,
+    fp8_element_format,
+)
 from .mx_scale import (
+    add_mx_scaled_dot,
     apply_mx_scale,
     decode_mx_scale_e8m0,
+    largest_safe_mx_scale_code,
     load_and_decode_mx_scale_byte,
 )
 from .preshuffle import (
@@ -320,12 +348,13 @@ from .preshuffle import (
 from .quant import (
     LogicalQDType,
     QDType,
-    QUANT_MAX_ABS,
     dequantize_scalar_to_f32,
     ir_to_qdtype,
     quant_ir_type,
     quant_max_abs,
+    quantize_prescaled_f32,
     quantize_scalar_f32,
+    validate_quant_out_dtype,
 )
 from .reduction import (
     ReduceCombine,
@@ -346,13 +375,18 @@ from .scan import (
 )
 from .schedule import SchedulePolicy
 from .streamk import (
+    StreamKIterArgs,
+    StreamKIterPartition,
     StreamKPartition,
     StreamKReductionStrategy,
     compute_streamk_grid_size,
     emit_streamk_decode,
-    emit_streamk_partial_load_accumulate,
-    emit_streamk_partial_store,
+    emit_streamk_iter_range,
+    emit_streamk_sk_start_iter,
+    streamk_end_iter,
+    streamk_iter_partition,
     streamk_num_macro_tiles,
+    streamk_start_iter,
 )
 from .spec import (
     IOSpecRule,
@@ -415,7 +449,10 @@ __all__ = [
     "PagedKvDescriptor",
     "apply_softcap_log2",
     "apply_softcap_scalar",
+    "BINARY_SEARCH_FALLBACK_ITERS",
     "binary_search_seq_idx",
+    "binary_search_seq_idx_iters",
+    "binary_search_seq_idx_trip_count",
     "apply_attention_mask",
     "causal_mask",
     # MFMA GEMM inner helper
@@ -455,21 +492,24 @@ __all__ = [
     "make_autotune_key",
     "spec_replace",
     # Chiplet / grid swizzle (multi-XCD L2 locality)
-    "NUM_XCDS_MI300X",
-    "NUM_XCDS_MI325X",
-    "NUM_XCDS_MI350X",
+    "NUM_XCDS_GFX942",
+    "NUM_XCDS_GFX950",
     "SuperTileSwizzleResult",
     "chiplet_aware_super_tile",
     "chiplet_aware_super_tile_dynamic",
     "chiplet_transform_chunked",
     "chiplet_transform_chunked_dynamic",
+    "chiplet_transform_chunked_runtime",
     "python_chiplet_transform_chunked",
+    "python_chiplet_transform_chunked_runtime",
     "python_super_tile_swizzle",
+    "python_xcd_remap",
     "super_tile_swizzle",
     "super_tile_swizzle_dynamic",
+    "xcd_remap",
+    "xcd_remap_plane",
     # Loads
     "LdsLayout",
-    "ConvKOuterFragmentReader",
     "TransposeLdsReader",
     "AsyncPingPongLoader",
     "AsyncTileLoader",
@@ -496,9 +536,13 @@ __all__ = [
     "ResidualMul",
     "Scale",
     "SiLU",
+    "TracedGraph",
+    "TracedNode",
     "compile_fn",
+    "compile_graph",
     "dtype_to_ir",
     "explain_fn",
+    "explain_graph",
     "fuse_matmul_bias_relu",
     "ir_dtype_const",
     "ir_dtype_global_load",
@@ -530,7 +574,10 @@ __all__ = [
     "run_fusion_validation_matrix",
     # Compile
     "KernelArtifact",
+    "KernelModule",
+    "ModuleArtifact",
     "compile_kernel",
+    "compile_module",
     # Manifest
     "MANIFEST_SCHEMA",
     "attention_args_signature",
@@ -578,6 +625,7 @@ __all__ = [
     "pass2_row_chunks",
     "sweep_row_chunks",
     # I/O dispatch
+    "concat_tree",
     "io_ir_type",
     "load_scalar",
     "load_scalar_as_f32",
@@ -585,6 +633,7 @@ __all__ = [
     "load_vec_as_f32",
     "pack_f32_to",
     "pack_quant_chunk_f32",
+    "smem_load_fragment",
     "store_packed_chunk",
     "store_scalar",
     "store_scalar_from_f32",
@@ -611,35 +660,48 @@ __all__ = [
     "load_sorted_topk_weight",
     "scatter_token_offset",
     # StreamK partitioner ( StreamK GEMM)
+    "StreamKIterArgs",
+    "StreamKIterPartition",
     "StreamKPartition",
     "StreamKReductionStrategy",
     "compute_streamk_grid_size",
     "emit_streamk_decode",
-    "emit_streamk_partial_load_accumulate",
-    "emit_streamk_partial_store",
+    "emit_streamk_iter_range",
+    "emit_streamk_sk_start_iter",
+    "streamk_end_iter",
+    "streamk_iter_partition",
+    "streamk_start_iter",
     "mfma_attention_bwd_dot_do_o_inner_body",
     "mfma_attention_bwd_dq_dk_dv_inner_body",
     "streamk_num_macro_tiles",
     # Quantisation (f32 <-> {i8, fp8e4m3, bf8e5m2})
     "LogicalQDType",
     "QDType",
-    "QUANT_MAX_ABS",
     "dequantize_scalar_to_f32",
     "ir_to_qdtype",
     "quant_ir_type",
     "quant_max_abs",
+    "quantize_prescaled_f32",
     "quantize_scalar_f32",
+    "validate_quant_out_dtype",
     # i4 packed-weight dequant
-    "dequant_i4_byte_to_bf8_pair",
     "dequant_i4_byte_to_f16_pair",
-    "dequant_i4_byte_to_fp8_pair",
     "unpack_i4_byte_to_pair_f16",
     "unpack_i4_byte_to_pair_f32",
     "unpack_i4_byte_to_pair_i32",
     "unpack_i4_byte_to_pair_i8",
+    # fp8 / bf8 element encodings and the one each target uses
+    "BF8_E5M2_FNUZ",
+    "BF8_E5M2_OCP",
+    "FP8_E4M3_FNUZ",
+    "FP8_E4M3_OCP",
+    "Fp8ElementFormat",
+    "fp8_element_format",
     # MX (microscaling) shared-exponent helpers
+    "add_mx_scaled_dot",
     "apply_mx_scale",
     "decode_mx_scale_e8m0",
+    "largest_safe_mx_scale_code",
     "load_and_decode_mx_scale_byte",
     # preshuffled-B layout
     "PreshuffleBSpec",

@@ -33,20 +33,21 @@ _RK = os.path.abspath(os.path.join(_HERE, "../../../../.."))
 sys.path.insert(0, _RK + "/platform/python")
 sys.path.insert(0, _RK + "/library")
 
-import torch  # noqa: E402
-
 from dispatch.attention import AttentionRequest, tuning_spec_with_knobs  # noqa: E402
-from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES  # noqa: E402
+from kernels.common.attention_dense_spec import (  # noqa: E402
+    DENSE_TILE_GEOMETRIES,
+)
 from kernels.gfx950.attention_dense import (  # noqa: E402
     GFX950_DENSE_LAYOUTS,
     Gfx950AttentionDenseSpec,
     attention_dense_block,
     attention_dense_grid,
+    attention_dense_runtime_args,
+    attention_dense_signature,
     build_attention_dense,
     supports_attention_dense,
 )
 from rocke.helpers.compile import compile_kernel  # noqa: E402
-from rocke.helpers.spec import SignatureBuilder  # noqa: E402
 from rocke.runtime import (  # noqa: E402
     KernelLauncher,
     LaunchConfig,
@@ -54,7 +55,6 @@ from rocke.runtime import (  # noqa: E402
     time_launches,
 )
 
-_TORCH_DT = {"bf16": torch.bfloat16, "fp16": torch.float16}
 _TOL = 2e-2
 
 
@@ -69,26 +69,11 @@ def _make_launcher(spec: Gfx950AttentionDenseSpec):
         backend="python",
         capture_ir_text=False,
     )
-    sb = (
-        SignatureBuilder()
-        .ptr("q_ptr", spec.dtype)
-        .ptr("k_ptr", spec.dtype)
-        .ptr("v_ptr", spec.dtype)
-        .ptr("o_ptr", spec.dtype)
-        .scalar("scale", "f32")
+    return KernelLauncher(
+        hsaco=art.hsaco,
+        kernel_name=art.kernel_name,
+        signature=attention_dense_signature(spec),
     )
-    if spec.runtime_shape:
-        sb = (
-            sb.scalar("batch", "i32")
-            .scalar("seqlen_q", "i32")
-            .scalar("seqlen_kv", "i32")
-        )
-    if spec.use_sinks:
-        sb = sb.ptr("sink_ptr", spec.dtype)
-    if spec.varlen:
-        sb = sb.ptr("cu_seqlens_q", "i32").ptr("cu_seqlens_kv", "i32")
-    sig = sb.build()
-    return KernelLauncher(hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig)
 
 
 def _launch_config(spec: Gfx950AttentionDenseSpec, stream) -> LaunchConfig:
@@ -178,6 +163,7 @@ def make_spec_from_shape(shape: dict[str, Any]) -> Gfx950AttentionDenseSpec:
         "lazy_rescale": bool,
         "num_persistent": int,
         "persist_decode": str,
+        "nonpersist_decode": str,
     }
     knobs = {
         name: coerce(shape[name]) for name, coerce in coercers.items() if name in shape
@@ -197,7 +183,11 @@ def run_benchmark(
     ok = (not check) or (err < _TOL)
     return {
         "kernel_name": spec.kernel_name(),
-        "persist_decode": spec.resolved_persist_decode,
+        # Only the decode the body uses; the other one is None.
+        "persist_decode": spec.resolved_persist_decode if spec.persistent else None,
+        "nonpersist_decode": (
+            None if spec.persistent else spec.resolved_nonpersist_decode
+        ),
         "ms": ms,
         "tflops": tf,
         "max_abs": err,
@@ -216,8 +206,12 @@ def run(
     check: bool = True,
     seed: int = 0,
 ):
+    # The parity check and the timing run on torch tensors; spec construction
+    # (make_spec_from_shape) does not need torch.
+    import torch
+
     dev = "cuda"
-    dt = _TORCH_DT[spec.dtype]
+    dt = {"bf16": torch.bfloat16, "fp16": torch.float16}[spec.dtype]
     B, Sq, Skv = spec.batch, spec.seqlen_q, spec.seqlen_kv
     Hq, Hkv, D = spec.num_query_heads, spec.num_kv_heads, spec.head_size
     torch.manual_seed(seed)
@@ -236,10 +230,7 @@ def run(
     stream = torch.cuda.current_stream().cuda_stream
     cfg = _launch_config(spec, stream)
     vals = {"q_ptr": q, "k_ptr": k, "v_ptr": v, "o_ptr": out, "scale": scale}
-    if spec.runtime_shape:
-        vals["batch"] = int(spec.batch)
-        vals["seqlen_q"] = int(spec.seqlen_q)
-        vals["seqlen_kv"] = int(spec.seqlen_kv)
+    vals.update(attention_dense_runtime_args(spec))
     if spec.use_sinks:
         vals["sink_ptr"] = sinks
 
@@ -365,13 +356,12 @@ def main():
     ap.add_argument(
         "--persist-decode",
         default="auto",
-        choices=[
-            "auto",
-            "qb_major",
-            "hkv_major",
-            "gqa_pair",
-            "gqa_pair_2phase",
-        ],
+        choices=sorted(Gfx950AttentionDenseSpec.supported_persist_decodes()),
+    )
+    ap.add_argument(
+        "--nonpersist-decode",
+        default="auto",
+        choices=sorted(Gfx950AttentionDenseSpec.supported_nonpersist_decodes()),
     )
     ap.add_argument(
         "--sw", type=int, default=0, help="sliding_window (0=off; multiple of --bn)"
@@ -415,6 +405,7 @@ def main():
             "sliding_window": args.sw,
             "use_sinks": args.use_sinks,
             "persist_decode": args.persist_decode,
+            "nonpersist_decode": args.nonpersist_decode,
             "wide_lds_dma": args.wide_lds_dma,
         }
         spec = make_spec_from_shape(shape)
@@ -450,6 +441,7 @@ def main():
             sliding_window=args.sw,
             use_sinks=args.use_sinks,
             persist_decode=args.persist_decode,
+            nonpersist_decode=args.nonpersist_decode,
             wide_lds_dma=args.wide_lds_dma,
         )
         run(spec)

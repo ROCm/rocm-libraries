@@ -11,10 +11,13 @@ GPU here -- this asserts the request maps onto the right spec, tile and grid.
 
 from __future__ import annotations
 
+import re
+
+import numpy as np
 import pytest
+from rocke.tests.bool_flags import bool_flag_reason
 
 from dispatch.gdn import (
-    GDN_PREFILL_REGISTRY,
     GdnPrefillRequest,
     dispatch_gdn_prefill,
     gdn_prefill_candidates,
@@ -76,7 +79,6 @@ def test_dispatched_prep_matches_the_builder_prep_spec():
     """
     import dataclasses
 
-    pytest.importorskip("torch", reason="builder module imports torch")
     from builders.gfx950.kda.kda_chunk_split import prep_spec_of
     from dispatch.gdn.prefill_gfx950 import _prep_spec, _scan_spec
 
@@ -86,9 +88,22 @@ def test_dispatched_prep_matches_the_builder_prep_spec():
         expected = dataclasses.replace(
             prep_spec_of(scan, raw=True),
             gate_kind="gdn",
-            kv_group=int(req.kv_group),
+            kv_group=req.kv_group,
         )
         assert _prep_spec(req) == expected, f"prep drift at kv_group={req.kv_group}"
+
+
+def test_scan_state_flags_reach_the_spec():
+    """Valid non-default state flags must pass through unchanged."""
+    spec = dispatch_gdn_prefill(
+        _req(
+            algorithm="chunk_scan",
+            has_initial_state=True,
+            store_final_state=False,
+        )
+    ).spec
+    assert spec.has_initial_state is True
+    assert spec.store_final_state is False
 
 
 @pytest.mark.parametrize(
@@ -212,6 +227,46 @@ def test_float_batch_is_rejected():
         dispatch_gdn_prefill(_req(batch=3.9, algorithm="chunk_prep"))
 
 
+@pytest.mark.parametrize("algorithm", ["chunk_prep", "chunk_scan"])
+@pytest.mark.parametrize("field", ["head_k_dim", "head_v_dim"])
+@pytest.mark.parametrize("bad", [128.0, 128.5, True, "128"])
+def test_non_int_head_dim_is_rejected(algorithm, field, bad):
+    """``int(128.5)`` used to build a D128 kernel the caller never asked for."""
+    with pytest.raises(ValueError, match=f"{field} must be an int"):
+        dispatch_gdn_prefill(_req(algorithm=algorithm, **{field: bad}))
+
+
+@pytest.mark.parametrize("algorithm", ["chunk_prep", "chunk_scan"])
+@pytest.mark.parametrize("field", ["has_initial_state", "store_final_state"])
+@pytest.mark.parametrize("bad", ["false", 1, 0, None])
+def test_non_bool_state_flag_is_rejected(algorithm, field, bad):
+    """``bool("false")`` used to select the kernel that reads h0."""
+    with pytest.raises(ValueError, match=re.escape(bool_flag_reason(field, bad))):
+        dispatch_gdn_prefill(_req(algorithm=algorithm, **{field: bad}))
+
+
+# Values of a field that takes an int, none of them an int.
+_NOT_INTS = ("32", "1024", 32.0, True, [32])
+
+
+@pytest.mark.parametrize("algorithm", ["chunk_prep", "chunk_scan"])
+@pytest.mark.parametrize(
+    "bad, field",
+    # chunk_size=None is a valid request (the tuned default); seqlen=None is not.
+    [
+        (None, "seqlen"),
+        *((bad, field) for field in ("seqlen", "chunk_size") for bad in _NOT_INTS),
+    ],
+)
+def test_non_int_seqlen_and_chunk_are_rejected_by_name(algorithm, field, bad):
+    """``num_chunks`` divides ``seqlen`` by the chunk, and the capability
+    prefilter reads it through ``dims()`` before any request check runs, so a
+    non-int ``seqlen`` / ``chunk_size`` raised a bare ``TypeError`` from the
+    arithmetic (``None % 32``, ``"1024" % 32``) instead of the named error."""
+    with pytest.raises(ValueError, match=f"{field} must be an int"):
+        dispatch_gdn_prefill(_req(algorithm=algorithm, **{field: bad}))
+
+
 def test_retuning_onto_an_unlisted_split_fails_by_name():
     """A band selecting a split with no tile entry must say what to do.
 
@@ -234,13 +289,10 @@ def test_split_tile_agrees_with_the_builder_it_mirrors():
     so they compare the copy to the copy: change the builder's geometry and they
     still pass while dispatch ships the stale numbers. This reads both sources.
     """
-    # the builder module imports torch at module scope; skip rather than error
-    # where torch is absent -- this is a source-agreement check, not a kernel run
-    pytest.importorskip("torch", reason="builders.kda_chunk_split imports torch")
 
     from builders.gfx950.kda.kda_chunk_split import aligned_split_specs
-    from kernels.gfx950.kda_chunkwise import KdaTileSpec
     from dispatch.gdn.prefill_gfx950 import _SPLIT_TILE
+    from kernels.gfx950.kda_chunkwise import KdaTileSpec
 
     for vs, listed in sorted(_SPLIT_TILE.items()):
         scan, _ = aligned_split_specs(vs)
@@ -254,3 +306,38 @@ def test_split_tile_agrees_with_the_builder_it_mirrors():
             f"value_splits={vs}: dispatch says scan_atom_m={want_atom}, "
             f"builder says {scan.tile.scan_atom_m}"
         )
+
+
+@pytest.mark.parametrize("algorithm", ["chunk_prep", "chunk_scan"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "batch",
+        "seqlen",
+        "num_k_heads",
+        "num_v_heads",
+        "head_k_dim",
+        "head_v_dim",
+        "chunk_size",
+    ],
+)
+@pytest.mark.parametrize("npint", [np.int32, np.int64], ids=["int32", "int64"])
+def test_numpy_integral_fields_dispatch(algorithm, field, npint):
+    """A numpy integer is an integer: every int field must dispatch end to end
+    (the spec identity is JSON-hashed, so a raw np scalar would raise
+    ``TypeError`` there) and give the same identity as a plain ``int``."""
+    defaults = dict(
+        batch=8,
+        seqlen=1024,
+        num_k_heads=8,
+        num_v_heads=8,
+        head_k_dim=128,
+        head_v_dim=128,
+        chunk_size=32,
+    )
+    plain = dict(defaults, algorithm=algorithm, arch=ARCH)
+    req = _req(algorithm=algorithm, **{field: npint(defaults[field])})
+    got = dispatch_gdn_prefill(req)
+    ref = dispatch_gdn_prefill(_req(**plain))
+    assert got.kernel_id.request_hash == ref.kernel_id.request_hash
+    assert got.kernel_id.spec_hash == ref.kernel_id.spec_hash

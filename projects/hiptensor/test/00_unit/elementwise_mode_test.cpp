@@ -29,13 +29,27 @@
 // mode that the output does not carry, since that would have to be reduced away.
 
 #include <gtest/gtest.h>
-#include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
+
+#include "api_test_helpers.hpp"
 
 constexpr int32_t mMode = 'm';
 constexpr int32_t nMode = 'n';
 
 constexpr uint32_t alignment = 256;
+
+// Runs `cleanup` when it goes out of scope, so an ASSERT_* that returns early cannot leak.
+template <typename F>
+struct ScopeExit
+{
+    F cleanup;
+    ~ScopeExit()
+    {
+        cleanup();
+    }
+};
+template <typename F>
+ScopeExit(F) -> ScopeExit<F>;
 
 // Fixture holding the descriptors shared by every case: a rank-2 {m,n} tensor, a rank-2 {n,m}
 // tensor that only reorders those modes, a rank-1 {n} tensor holding a strict subset of them,
@@ -43,6 +57,10 @@ constexpr uint32_t alignment = 256;
 class ElementwiseModeTest : public ::testing::Test
 {
 protected:
+    // The expectations describe the CK backend's kernels, so the tests pin it.
+    hiptensor_test::ScopedEnvironmentVariable mBackend{"HIPTENSOR_BACKEND", "ck"};
+    hiptensor_test::ScopedEnvironmentVariable mBackendAb{"HIPTENSOR_BACKEND_AB", nullptr};
+
     void SetUp() override
     {
         ASSERT_EQ(hiptensorCreate(&mHandle), HIPTENSOR_STATUS_SUCCESS);
@@ -163,6 +181,49 @@ TEST_F(ElementwiseModeTest, PermutationWithReorderedModesIsSupported)
                                          HIPTENSOR_COMPUTE_DESC_32F),
               HIPTENSOR_STATUS_SUCCESS);
     hiptensorDestroyOperationDescriptor(opDesc);
+}
+
+// Permute does not convert types, so an output whose data type differs from the input's has no
+// matching kernel and is rejected when the plan is created.
+TEST_F(ElementwiseModeTest, PermutationWithMismatchedOutputTypeReturnsNotSupported)
+{
+    int64_t                     lengths[2] = {2, 3};
+    hiptensorTensorDescriptor_t bf16Desc{};
+    ASSERT_EQ(hiptensorCreateTensorDescriptor(
+                  mHandle, &bf16Desc, 2, lengths, nullptr, HIPTENSOR_R_16BF, alignment),
+              HIPTENSOR_STATUS_SUCCESS);
+    ScopeExit destroyBf16Desc{[&] { hiptensorDestroyTensorDescriptor(bf16Desc); }};
+
+    hiptensorOperationDescriptor_t opDesc{};
+    ASSERT_EQ(hiptensorCreatePermutation(mHandle,
+                                         &opDesc,
+                                         bf16Desc,
+                                         mFullModes,
+                                         HIPTENSOR_OP_IDENTITY,
+                                         mFull,
+                                         mFullModes,
+                                         HIPTENSOR_COMPUTE_DESC_32F),
+              HIPTENSOR_STATUS_SUCCESS);
+    ScopeExit destroyOpDesc{[&] { hiptensorDestroyOperationDescriptor(opDesc); }};
+
+    hiptensorPlanPreference_t pref{};
+    ASSERT_EQ(hiptensorCreatePlanPreference(
+                  mHandle, &pref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE),
+              HIPTENSOR_STATUS_SUCCESS);
+    ScopeExit destroyPref{[&] { hiptensorDestroyPlanPreference(pref); }};
+
+    // A failed call leaves the plan handle unchanged, so the sentinel is only destroyed if a plan
+    // was created after all.
+    auto const      unsetPlan = reinterpret_cast<hiptensorPlan_t>(0x1);
+    hiptensorPlan_t plan      = unsetPlan;
+    ScopeExit       destroyPlan{[&] {
+        if(plan != unsetPlan && plan != nullptr)
+        {
+            hiptensorDestroyPlan(plan);
+        }
+    }};
+    EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, opDesc, pref, 0), HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(plan, unsetPlan);
 }
 
 TEST_F(ElementwiseModeTest, BinaryWithSubsetModesIsSupported)
@@ -290,4 +351,55 @@ TEST_F(ElementwiseModeTest, TrinaryWithReorderedModesIsSupported)
                                                 HIPTENSOR_COMPUTE_DESC_32F),
               HIPTENSOR_STATUS_SUCCESS);
     hiptensorDestroyOperationDescriptor(opDesc);
+}
+
+// D must have the same data type as C: no instance converts types on output, so a mismatch is
+// rejected when the plan is created.
+TEST_F(ElementwiseModeTest, TrinaryWithMismatchedOutputTypeReturnsNotSupported)
+{
+    int64_t                     lengths[2] = {2, 3};
+    hiptensorTensorDescriptor_t f16Desc{};
+    ASSERT_EQ(hiptensorCreateTensorDescriptor(
+                  mHandle, &f16Desc, 2, lengths, nullptr, HIPTENSOR_R_16F, alignment),
+              HIPTENSOR_STATUS_SUCCESS);
+    ScopeExit destroyF16Desc{[&] { hiptensorDestroyTensorDescriptor(f16Desc); }};
+
+    hiptensorOperationDescriptor_t opDesc{};
+    ASSERT_EQ(hiptensorCreateElementwiseTrinary(mHandle,
+                                                &opDesc,
+                                                mFull,
+                                                mFullModes,
+                                                HIPTENSOR_OP_IDENTITY,
+                                                mFull,
+                                                mFullModes,
+                                                HIPTENSOR_OP_IDENTITY,
+                                                mFull,
+                                                mFullModes,
+                                                HIPTENSOR_OP_IDENTITY,
+                                                f16Desc,
+                                                mFullModes,
+                                                HIPTENSOR_OP_ADD,
+                                                HIPTENSOR_OP_ADD,
+                                                HIPTENSOR_COMPUTE_DESC_32F),
+              HIPTENSOR_STATUS_SUCCESS);
+    ScopeExit destroyOpDesc{[&] { hiptensorDestroyOperationDescriptor(opDesc); }};
+
+    hiptensorPlanPreference_t pref{};
+    ASSERT_EQ(hiptensorCreatePlanPreference(
+                  mHandle, &pref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE),
+              HIPTENSOR_STATUS_SUCCESS);
+    ScopeExit destroyPref{[&] { hiptensorDestroyPlanPreference(pref); }};
+
+    // A failed call leaves the plan handle unchanged, so the sentinel is only destroyed if a plan
+    // was created after all.
+    auto const      unsetPlan = reinterpret_cast<hiptensorPlan_t>(0x1);
+    hiptensorPlan_t plan      = unsetPlan;
+    ScopeExit       destroyPlan{[&] {
+        if(plan != unsetPlan && plan != nullptr)
+        {
+            hiptensorDestroyPlan(plan);
+        }
+    }};
+    EXPECT_EQ(hiptensorCreatePlan(mHandle, &plan, opDesc, pref, 0), HIPTENSOR_STATUS_NOT_SUPPORTED);
+    EXPECT_EQ(plan, unsetPlan);
 }

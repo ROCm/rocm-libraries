@@ -219,7 +219,7 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
     static constexpr bool UseDirectStore            = false;
 #endif
 
-#if defined(__gfx1250__)
+#if defined(__gfx125__)
     static constexpr bool UseLdsTransposeA =
         UseLdsTranspose && !is_same_v<ALayout, tensor_layout::gemm::RowMajor>;
     static constexpr bool UseLdsTransposeB =
@@ -321,6 +321,33 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
 
     // return block_id to C matrix tile idx (m0, n0) mapping
     using Block2CTileMap = BlockToCTileMap_Grouped_M00_N0_M01Adapt<8, MPerBlock, NPerBlock>;
+
+    template <InMemoryDataOperationEnum CGlobalMemoryDataOperation_>
+    __device__ static bool constexpr IsValidInstanceDevice()
+    {
+#if defined(__gfx11__) || defined(__gfx117__)
+        // gfx11/gfx117 do not support *_atomic_pk_add_f16/bf16 instructions
+        constexpr bool SupportMemOp =
+            CGlobalMemoryDataOperation_ != InMemoryDataOperationEnum::AtomicAdd ||
+            !(std::is_same_v<EDataType, ck::half_t> || std::is_same_v<EDataType, ck::bhalf_t>);
+#else
+        constexpr bool SupportMemOp = sizeof(EDataType) >= 2 || (CGlobalMemoryDataOperation_ ==
+                                                                 InMemoryDataOperationEnum::Set);
+#endif
+        if constexpr(SupportMemOp == false)
+        {
+            return false;
+        }
+
+#if defined(__gfx11__) || defined(__gfx117__) || defined(__gfx120__)
+        if constexpr(std::is_same_v<ComputeTypeA, float> || std::is_same_v<ComputeTypeB, float>)
+        {
+            return false;
+        }
+#endif
+
+        return true;
+    }
 
     // Calculate grid size taking into account splitk (KBatch)
     // 2D grid (x,z)
@@ -872,7 +899,48 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
             ThisThreadBlock,
             BlockwiseGemmPipe>;
 
-        return GetSharedMemoryNumberOfByte<EpilogueCShuffle>();
+#if !defined(__HIPCC_RTC__) || !defined(CK_CODE_GEN_RTC)
+        if(is_gfx125_supported())
+        {
+            return GetSharedMemoryNumberOfByte<EpilogueCShuffle>(gfx125_t{});
+        }
+        else
+#endif
+        {
+            return GetSharedMemoryNumberOfByte<EpilogueCShuffle>(gfx_invalid_t{});
+        }
+    }
+
+    __host__ static constexpr bool CheckValidityFP32Inst()
+    {
+        if constexpr(sizeof(ComputeTypeA) == 4 && sizeof(ComputeTypeB) == 4)
+        {
+            if(is_gfx125_supported())
+            {
+                if constexpr(KPerBlock % 4 != 0)
+                {
+                    if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                    {
+                        std::cout << "KPerBlock must be a multiple of 4 for 32bit types "
+                                     "GEMM on gfx125x. KPerBlock: "
+                                  << KPerBlock << " " << __FILE__ << ":" << __LINE__
+                                  << ", in function: " << __func__ << std::endl;
+                    }
+                    return false;
+                }
+            }
+            else
+            {
+                if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                {
+                    std::cout << "FP32 WMMA requires gfx125x. KPerBlock: " << KPerBlock << " "
+                              << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
+                              << std::endl;
+                }
+                return false;
+            }
+        }
+        return true;
     }
 
     // block_id to matrix tile idx (m0, n0) mapping are controlled by {M01, N01}
@@ -958,6 +1026,12 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
                     return false;
                 }
             }
+        }
+
+        // FP32 not supported on gfx11, gfx117, gfx120
+        if(!CheckValidityFP32Inst())
+        {
+            return false;
         }
 
         if constexpr(!(GemmSpec == tensor_operation::device::GemmSpecialization::MPadding ||
@@ -1193,12 +1267,12 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
         return BlockwiseGemmPipe::BlockLoopTailNum(num_loop);
     }
 
-    template <typename Epilogue>
-    __host__ __device__ static constexpr index_t GetSharedMemoryNumberOfByte()
+    template <typename Epilogue, typename DeviceArch>
+    __host__ __device__ static constexpr index_t GetSharedMemoryNumberOfByte(DeviceArch)
     {
         // LDS allocation for A and B: be careful of alignment
-        constexpr auto a_block_desc_ak0_m_ak1 = ATransfer::GetBlockDescriptor();
-        constexpr auto b_block_desc_bk0_n_bk1 = BTransfer::GetBlockDescriptor();
+        constexpr auto a_block_desc_ak0_m_ak1 = ATransfer::GetBlockDescriptor(DeviceArch{});
+        constexpr auto b_block_desc_bk0_n_bk1 = BTransfer::GetBlockDescriptor(DeviceArch{});
 
         // lds max alignment
         constexpr auto max_lds_align = math::lcm(AK1Number, BK1Number);
@@ -1291,10 +1365,10 @@ struct GridwiseGemm_wmma_cshuffle_v3_base
         constexpr auto max_lds_align = math::lcm(AK1Number, BK1Number);
 
         // A matrix in LDS memory, dst of blockwise copy
-        constexpr auto a_block_desc_ak0_m_ak1 = ATransfer::GetBlockDescriptor();
+        constexpr auto a_block_desc_ak0_m_ak1 = ATransfer::GetBlockDescriptor(get_device_arch());
 
         // B matrix in LDS memory, dst of blockwise copy
-        constexpr auto b_block_desc_bk0_n_bk1 = BTransfer::GetBlockDescriptor();
+        constexpr auto b_block_desc_bk0_n_bk1 = BTransfer::GetBlockDescriptor(get_device_arch());
 
         // A matrix blockwise copy
         auto a_blockwise_copy =

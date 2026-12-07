@@ -39,7 +39,7 @@ struct GraphTensorBundle
     }
 
     bool addTensor(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attributes,
-                   std::unique_ptr<hipdnn_data_sdk::utilities::ITensor> tensor)
+                   std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> tensor)
     {
         const int64_t uid = attributes.uid();
         const bool inserted = tensors.emplace(uid, std::move(tensor)).second;
@@ -51,7 +51,7 @@ struct GraphTensorBundle
     }
 
     bool addTensor(const hipdnn_frontend::graph::TensorAttributes& attributes,
-                   std::unique_ptr<hipdnn_data_sdk::utilities::ITensor> tensor)
+                   std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> tensor)
     {
         const int64_t uid = attributes.get_uid();
         const bool inserted = tensors.emplace(uid, std::move(tensor)).second;
@@ -64,7 +64,7 @@ struct GraphTensorBundle
 
     void randomizeTensor(int64_t uid, float min, float max, unsigned int seed)
     {
-        auto it = tensors.find(uid);
+        const auto it = tensors.find(uid);
         if(it == tensors.end())
         {
             throw std::runtime_error("Tensor with uid " + std::to_string(uid) + " not found");
@@ -100,7 +100,7 @@ struct GraphTensorBundle
 
     hipdnn_data_sdk::utilities::ITensor& getTensor(int64_t uid)
     {
-        auto it = tensors.find(uid);
+        const auto it = tensors.find(uid);
         if(it == tensors.end())
         {
             throw std::runtime_error(
@@ -113,7 +113,7 @@ struct GraphTensorBundle
 
     const hipdnn_data_sdk::utilities::ITensor& getTensor(int64_t uid) const
     {
-        auto it = tensors.find(uid);
+        const auto it = tensors.find(uid);
         if(it == tensors.end())
         {
             throw std::runtime_error(
@@ -131,9 +131,9 @@ struct GraphTensorBundle
 
     void sentinelFillOutputTensors()
     {
-        for(auto id : outputTensorIds)
+        for(const auto id : outputTensorIds)
         {
-            auto it = tensors.find(id);
+            const auto it = tensors.find(id);
             if(it != tensors.end())
             {
                 it->second->fillWithSentinelValue();
@@ -141,7 +141,7 @@ struct GraphTensorBundle
         }
     }
 
-    std::unordered_map<int64_t, std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>> tensors;
+    std::unordered_map<int64_t, std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>> tensors;
     std::unordered_set<int64_t> outputTensorIds;
 
 private:

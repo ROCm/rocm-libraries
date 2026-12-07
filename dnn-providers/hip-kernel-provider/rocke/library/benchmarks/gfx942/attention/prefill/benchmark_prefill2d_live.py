@@ -3,7 +3,7 @@
 
 """Authoritative prefill-2D benchmark: LIVE Triton vs rocke variant sweep (gfx942).
 
-gfx942 (CDNA3 / MI300X) sibling of
+gfx942 (CDNA3) sibling of
 ``benchmarks/gfx950/attention/prefill/benchmark_prefill2d_live.py``.
 
 Unlike ``benchmark_prefill2d_traces.py`` (which only times rocke and joins a
@@ -20,7 +20,7 @@ pre-profiled Triton CSV), this harness:
 
 gfx942 differences vs gfx950:
   * ``arch="gfx942"`` passed to compile / build / supports helpers.
-  * ``num_cus`` defaults to 120 (MI300X production dispatch value).
+  * ``num_cus`` defaults to 120 (gfx942 production dispatch value).
   * The flash-regime combo variant uses ``use_mfma_32x32x8=True`` (the
     ``mfma_f32_32x32x8_f16`` atom available on gfx942; fp16-only) rather than
     the gfx950 ``use_mfma_32x32=True`` (``mfma_f32_32x32x16_{f16,bf16}``).
@@ -423,7 +423,9 @@ class CkVariantBench:
         self.num_cus = num_cus
         self._launchers: dict[tuple, Any] = {}
 
-    def _problem(self, shape, sliding_window: int, is_fp8: bool):
+    def _problem(
+        self, shape, sliding_window: int, is_fp8: bool, num_kv_blocks: int = 0
+    ):
         from kernels import UnifiedAttentionProblem
 
         return UnifiedAttentionProblem(
@@ -444,9 +446,17 @@ class CkVariantBench:
             use_fp8=is_fp8,
             num_cus=self.num_cus,
             compile_backend=self.compile_backend,
+            num_kv_blocks=num_kv_blocks,
         )
 
-    def build(self, shape, variant: str, sliding_window: int, is_fp8: bool):
+    def build(
+        self,
+        shape,
+        variant: str,
+        sliding_window: int,
+        is_fp8: bool,
+        num_kv_blocks: int = 0,
+    ):
         from rocke import compile_kernel
         from kernels import (
             UnifiedAttention2DTiledSpec,
@@ -454,8 +464,9 @@ class CkVariantBench:
             supports_tiled_2d,
         )
         from kernels.common.attention_unified import (
-            _attn_signature,
+            _enable_i64_kv_addr,
             _tiled_2d_impl,
+            tiled_2d_signature,
         )
         from rocke.runtime import KernelLauncher
 
@@ -463,7 +474,7 @@ class CkVariantBench:
         spec_cls, _, _ = _tiled_2d_impl(ARCH)
 
         dtype = "bf16" if shape.q_dtype == "torch.bfloat16" else "fp16"
-        problem = self._problem(shape, sliding_window, is_fp8)
+        problem = self._problem(shape, sliding_window, is_fp8, num_kv_blocks)
         flags = _variant_flags(
             variant, sliding_window=sliding_window, dtype=dtype, is_fp8=is_fp8
         )
@@ -510,10 +521,18 @@ class CkVariantBench:
             use_fast_paged_kv_desc=flags["use_fast_paged_kv_desc"],
             use_early_v_schedule=flags["use_early_v_schedule"],
             use_k_single_buffer=flags["use_k_single_buffer"],
-            use_i64_kv_addr=flags["use_i64_kv_addr"],
+            # A cache past the i32 buffer range needs i64 whatever the variant asks.
+            use_i64_kv_addr=flags["use_i64_kv_addr"] or _enable_i64_kv_addr(problem),
             use_register_pv=flags["use_register_pv"],
         )
-        key = (shape.signature, variant, spec.kernel_name(), self.compile_backend)
+        # The name carries i64 addressing; the signature keys the per-shape
+        # launch values the cached spec feeds.
+        key = (
+            shape.signature,
+            variant,
+            spec.kernel_name(),
+            self.compile_backend,
+        )
         if key not in self._launchers:
             kernel = build_unified_attention_2d_tiled(spec, arch=ARCH)
             artifact = compile_kernel(kernel, arch=ARCH, capture_ir_text=False)
@@ -521,9 +540,7 @@ class CkVariantBench:
                 KernelLauncher(
                     hsaco=artifact.hsaco,
                     kernel_name=artifact.kernel_name,
-                    signature=_attn_signature(
-                        dtype, include_bt_stride=True, include_qq_bias_stride=True
-                    ),
+                    signature=tiled_2d_signature(ARCH, dtype),
                     cache_key=("prefill2d_live_gfx942", key),
                 ),
                 spec,
@@ -533,10 +550,16 @@ class CkVariantBench:
 
     def run(self, shape, data, variant, sliding_window, is_fp8, *, warmup, iters):
         import torch
-        from kernels.common.attention_unified import _attn_values
+        from kernels.common.attention_unified import _attn_values, _spec_kv_addr_limit
         from rocke.runtime import LaunchConfig, synchronize_and_release, time_launches
 
-        launcher, spec, problem = self.build(shape, variant, sliding_window, is_fp8)
+        launcher, spec, problem = self.build(
+            shape,
+            variant,
+            sliding_window,
+            is_fp8,
+            num_kv_blocks=int(data["key_cache"].shape[0]),
+        )
         hip_stream = _bench_stream_handle()
         out = torch.empty_like(data["query"])
         vals = _attn_values(
@@ -559,6 +582,7 @@ class CkVariantBench:
             include_qq_bias_stride=True,
             k_scale=1.0,
             v_scale=1.0,
+            kv_addr_limit=_spec_kv_addr_limit(problem, spec),
         )
         cfg = LaunchConfig(
             grid=(
@@ -797,7 +821,7 @@ def main() -> int:
     ap.add_argument("--iterations", type=int, default=50)
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
-    # MI300X has 228 CUs; 120 is the production dispatch value used by the
+    # gfx942 parts have 228 or 304 CUs; 120 is the production dispatch value used by the
     # gfx942 attention provider (matches parity_unified_attention.py).
     ap.add_argument("--cap-blocks", type=int, default=65536)
     ap.add_argument("--num-cus", type=int, default=120)
@@ -1219,7 +1243,9 @@ def _run_prod(shape, data, sw, is_fp8, bench, *, warmup, iters, backend="auto"):
 
     run_backend = "tiled" if dispatched_path == "2d" else dispatched_path
 
-    problem = bench._problem(shape, sw, is_fp8)
+    problem = bench._problem(
+        shape, sw, is_fp8, num_kv_blocks=int(data["key_cache"].shape[0])
+    )
     out = torch.empty_like(data["query"])
     hip_stream = _bench_stream_handle()
 
@@ -1229,14 +1255,16 @@ def _run_prod(shape, data, sw, is_fp8, bench, *, warmup, iters, backend="auto"):
         from kernels import supports_native_unified_attention_tiled
         from kernels.common.attention_unified import _tiled_spec_from_problem
 
-        ok_t, _ = supports_native_unified_attention_tiled(problem)
+        ok_t, _ = supports_native_unified_attention_tiled(problem, "gfx942")
         instance_name = (
-            _tiled_spec_from_problem(problem).kernel_name() if ok_t else "scalar"
+            _tiled_spec_from_problem(problem, "gfx942").kernel_name()
+            if ok_t
+            else "scalar"
         )
     elif run_backend == "3d":
         from kernels import supports_native_unified_attention_3d_tiled
 
-        ok_3d, _ = supports_native_unified_attention_3d_tiled(problem)
+        ok_3d, _ = supports_native_unified_attention_3d_tiled(problem, "gfx942")
         instance_name = "3d" if ok_3d else "scalar"
     else:
         instance_name = "scalar"

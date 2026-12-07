@@ -80,10 +80,10 @@ TEST(TestSdpaAttributes, SetRequiredTensors)
 {
     SdpaAttributes attrs;
 
-    auto q = makeTensor(1);
-    auto k = makeTensor(2);
-    auto v = makeTensor(3);
-    auto o = makeTensor(4);
+    const auto q = makeTensor(1);
+    const auto k = makeTensor(2);
+    const auto v = makeTensor(3);
+    const auto o = makeTensor(4);
 
     attrs.set_q(q).set_k(k).set_v(v).set_o(o);
 
@@ -102,24 +102,24 @@ TEST(TestSdpaAttributes, SetInputTensors)
 {
     SdpaAttributes attrs;
 
-    auto attnMask = makeTensor(10);
-    auto scale = makeTensor(11);
-    auto seqLenQ = makeTensor(12);
-    auto seqLenKv = makeTensor(13);
-    auto seed = makeTensor(14);
-    auto offset = makeTensor(15);
-    auto dropoutMask = makeTensor(16);
-    auto dropoutScale = makeTensor(17);
-    auto pageTableK = makeTensor(18);
-    auto pageTableV = makeTensor(19);
-    auto blockMask = makeTensor(20);
-    auto sinkToken = makeTensor(21);
-    auto descaleQ = makeTensor(22);
-    auto descaleK = makeTensor(23);
-    auto descaleV = makeTensor(24);
-    auto descaleS = makeTensor(25);
-    auto scaleS = makeTensor(26);
-    auto scaleO = makeTensor(27);
+    const auto attnMask = makeTensor(10);
+    const auto scale = makeTensor(11);
+    const auto seqLenQ = makeTensor(12);
+    const auto seqLenKv = makeTensor(13);
+    const auto seed = makeTensor(14);
+    const auto offset = makeTensor(15);
+    const auto dropoutMask = makeTensor(16);
+    const auto dropoutScale = makeTensor(17);
+    const auto pageTableK = makeTensor(18);
+    const auto pageTableV = makeTensor(19);
+    const auto blockMask = makeTensor(20);
+    const auto sinkToken = makeTensor(21);
+    const auto descaleQ = makeTensor(22);
+    const auto descaleK = makeTensor(23);
+    const auto descaleV = makeTensor(24);
+    const auto descaleS = makeTensor(25);
+    const auto scaleS = makeTensor(26);
+    const auto scaleO = makeTensor(27);
 
     attrs.set_bias(attnMask)
         .set_attn_scale(scale)
@@ -164,12 +164,12 @@ TEST(TestSdpaAttributes, SetOutputTensors)
 {
     SdpaAttributes attrs;
 
-    auto stats = makeTensor(100);
-    auto max = makeTensor(101);
-    auto sumExp = makeTensor(102);
-    auto rngDump = makeTensor(103);
-    auto amaxS = makeTensor(104);
-    auto amaxO = makeTensor(105);
+    const auto stats = makeTensor(100);
+    const auto max = makeTensor(101);
+    const auto sumExp = makeTensor(102);
+    const auto rngDump = makeTensor(103);
+    const auto amaxS = makeTensor(104);
+    const auto amaxO = makeTensor(105);
 
     attrs.set_stats(stats)
         .set_logit_max(max)
@@ -193,8 +193,8 @@ TEST(TestSdpaAttributes, SetDropout)
 {
     SdpaAttributes attrs;
 
-    auto seed = makeTensor(50);
-    auto offset = makeTensor(51);
+    const auto seed = makeTensor(50);
+    const auto offset = makeTensor(51);
     attrs.set_dropout(0.1f, seed, offset);
 
     ASSERT_TRUE(attrs.dropout_probability.has_value());
@@ -220,12 +220,30 @@ TEST(TestSdpaAttributes, SetBooleanFlags)
 
     attrs.set_padding_mask(true);
     EXPECT_TRUE(attrs.padding_mask);
+}
 
-    attrs.set_causal_mask(true);
-    EXPECT_TRUE(attrs.causal_mask);
+TEST(TestSdpaAttributes, CausalMaskSettersSetDiagonalBand)
+{
+    SdpaAttributes topLeft;
+    topLeft.set_causal_mask(true);
+    EXPECT_EQ(topLeft.diagonal_alignment, DiagonalAlignment::TOP_LEFT);
+    ASSERT_TRUE(topLeft.right_bound.has_value());
+    EXPECT_EQ(*topLeft.right_bound, 0);
+    EXPECT_FALSE(topLeft.left_bound.has_value());
+    EXPECT_FALSE(topLeft.causal_mask);
 
-    attrs.set_causal_mask_bottom_right(true);
-    EXPECT_TRUE(attrs.causal_mask_bottom_right);
+    SdpaAttributes bottomRight;
+    bottomRight.set_causal_mask_bottom_right(true);
+    EXPECT_EQ(bottomRight.diagonal_alignment, DiagonalAlignment::BOTTOM_RIGHT);
+    ASSERT_TRUE(bottomRight.right_bound.has_value());
+    EXPECT_EQ(*bottomRight.right_bound, 0);
+    EXPECT_FALSE(bottomRight.causal_mask_bottom_right);
+
+    // false is a no-op, as in cuDNN.
+    bottomRight.set_causal_mask(false).set_causal_mask_bottom_right(false);
+    EXPECT_EQ(bottomRight.diagonal_alignment, DiagonalAlignment::BOTTOM_RIGHT);
+    ASSERT_TRUE(bottomRight.right_bound.has_value());
+    EXPECT_EQ(*bottomRight.right_bound, 0);
 }
 
 TEST(TestSdpaAttributes, SetScalarAttributes)
@@ -273,8 +291,8 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     attr1.set_generate_stats(true);
     attr1.set_alibi_mask(false);
     attr1.set_padding_mask(false);
-    attr1.set_causal_mask(true);
-    attr1.set_causal_mask_bottom_right(false);
+    attr1.causal_mask = true;
+    attr1.causal_mask_bottom_right = false;
     attr1.set_dropout_probability(0.1f);
     attr1.set_attn_scale(0.125f);
     attr1.set_diagonal_band_left_bound(5);
@@ -284,19 +302,19 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     attr1.set_mma_core_mode(hipdnn_frontend::DataType::FLOAT);
     attr1.set_implementation(hipdnn_frontend::AttentionImplementation::AUTO);
 
-    auto q1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto q1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     q1->set_uid(1).set_name("Q").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr1.set_q(q1);
 
-    auto k1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto k1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     k1->set_uid(2).set_name("K").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr1.set_k(k1);
 
-    auto v1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto v1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     v1->set_uid(3).set_name("V").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr1.set_v(v1);
 
-    auto o1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto o1 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     o1->set_uid(4).set_name("O").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr1.set_o(o1);
 
@@ -305,8 +323,8 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     attr2.set_generate_stats(true);
     attr2.set_alibi_mask(false);
     attr2.set_padding_mask(false);
-    attr2.set_causal_mask(true);
-    attr2.set_causal_mask_bottom_right(false);
+    attr2.causal_mask = true;
+    attr2.causal_mask_bottom_right = false;
     attr2.set_dropout_probability(0.1f);
     attr2.set_attn_scale(0.125f);
     attr2.set_diagonal_band_left_bound(5);
@@ -316,19 +334,19 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     attr2.set_mma_core_mode(hipdnn_frontend::DataType::FLOAT);
     attr2.set_implementation(hipdnn_frontend::AttentionImplementation::AUTO);
 
-    auto q2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto q2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     q2->set_uid(1).set_name("Q").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_q(q2);
 
-    auto k2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto k2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     k2->set_uid(2).set_name("K").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_k(k2);
 
-    auto v2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto v2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     v2->set_uid(3).set_name("V").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_v(v2);
 
-    auto o2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto o2 = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     o2->set_uid(4).set_name("O").set_data_type(hipdnn_frontend::DataType::FLOAT);
     attr2.set_o(o2);
 
@@ -338,7 +356,7 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     EXPECT_TRUE(attr1.logicallyEquals(attr2));
 
     // Structural tensor mismatch: different UID/name/type entirely
-    auto structuralMismatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto structuralMismatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     structuralMismatchQ->set_uid(99).set_name("MismatchedQ");
     attr2.set_q(structuralMismatchQ);
 
@@ -366,16 +384,16 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     attr2.set_padding_mask(false); // Revert
 
     // causal_mask mismatch (deprecated field, still live state)
-    attr2.set_causal_mask(false);
+    attr2.causal_mask = false;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_causal_mask(true); // Revert
+    attr2.causal_mask = true; // Revert
 
     // causal_mask_bottom_right mismatch (deprecated field, still live state)
-    attr2.set_causal_mask_bottom_right(true);
+    attr2.causal_mask_bottom_right = true;
     EXPECT_FALSE(attr1 == attr2);
     EXPECT_FALSE(attr1.logicallyEquals(attr2));
-    attr2.set_causal_mask_bottom_right(false); // Revert
+    attr2.causal_mask_bottom_right = false; // Revert
 
     // dropout_probability mismatch
     attr2.set_dropout_probability(0.2f);
@@ -440,7 +458,7 @@ TEST(TestSdpaAttributes, LogicalAndStrictEquality)
     EXPECT_FALSE(sparse1.logicallyEquals(sparse2));
 
     // Change metadata (UID/Name) on a tensor while keeping mathematical layout intact
-    auto logicalMatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto logicalMatchQ = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     logicalMatchQ
         ->set_uid(555) // Diverges from attr1's q1 (uid: 1)
         .set_name("DIVERGENT_NAME") // Diverges from attr1's q1 ("Q")
@@ -470,7 +488,7 @@ TEST(TestSdpaAttributes, NativeSetAttnScaleFloatPopulatesValueNotTensor)
 TEST(TestSdpaAttributes, NativeSetLogitMaxRoundTrip)
 {
     SdpaAttributes attrs;
-    auto logitMax = makeTensor(60);
+    const auto logitMax = makeTensor(60);
     attrs.set_logit_max(logitMax);
     EXPECT_EQ(attrs.get_max(), logitMax);
 }
@@ -478,7 +496,7 @@ TEST(TestSdpaAttributes, NativeSetLogitMaxRoundTrip)
 TEST(TestSdpaAttributes, NativeSetScoreSumExpRoundTrip)
 {
     SdpaAttributes attrs;
-    auto sumExp = makeTensor(61);
+    const auto sumExp = makeTensor(61);
     attrs.set_score_sum_exp(sumExp);
     EXPECT_EQ(attrs.get_sum_exp(), sumExp);
 }
@@ -494,8 +512,8 @@ TEST(TestSdpaAttributes, NativeSetSlidingWindowLengthMapsToLeftBound)
 TEST(TestSdpaAttributes, NativePagedAttentionTablesRoundTrip)
 {
     SdpaAttributes attrs;
-    auto kTable = makeTensor(62);
-    auto vTable = makeTensor(63);
+    const auto kTable = makeTensor(62);
+    const auto vTable = makeTensor(63);
     attrs.set_paged_attention_k_table(kTable);
     attrs.set_paged_attention_v_table(vTable);
     EXPECT_EQ(attrs.get_page_table_k(), kTable);
@@ -513,8 +531,8 @@ TEST(TestSdpaAttributes, NativeSetMmaCoreMode)
 TEST(TestSdpaAttributes, NativeFusedDropoutTwoArg)
 {
     SdpaAttributes attrs;
-    auto mask = makeTensor(64);
-    auto scale = makeTensor(65);
+    const auto mask = makeTensor(64);
+    const auto scale = makeTensor(65);
     attrs.set_dropout(mask, scale);
     EXPECT_EQ(attrs.get_dropout_mask(), mask);
     EXPECT_EQ(attrs.get_dropout_scale(), scale);
@@ -569,4 +587,39 @@ TEST(TestSdpaAttributes, NativeSetUnfuseFmaSetsHintNotUnsupported)
     attrs.set_unfuse_fma(false);
     EXPECT_FALSE(attrs.unfuse_fma_hint);
     EXPECT_FALSE(attrs.hasUnsupportedUsage());
+}
+
+TEST(TestSdpaAttributes, StrictEqualityDistinguishesUnfuseFmaHint)
+{
+    SdpaAttributes hinted;
+    hinted.set_compute_data_type(DataType::FLOAT);
+    hinted.set_unfuse_fma(true);
+    SdpaAttributes unhinted;
+    unhinted.set_compute_data_type(DataType::FLOAT);
+
+    EXPECT_FALSE(hinted == unhinted);
+    EXPECT_TRUE(hinted != unhinted);
+    // The hint is advisory and not lowered: logical equality ignores it
+    EXPECT_TRUE(hinted.logicallyEquals(unhinted));
+
+    unhinted.set_unfuse_fma(true);
+    EXPECT_TRUE(hinted == unhinted);
+}
+
+// -- cu_seq_len_q / cu_seq_len_kv: the setters store the tensor as given; the node promotes a 1-D
+// (B+1) tensor during validation (see TestSdpaFwdNode) --
+
+TEST(TestSdpaAttributes, CuSeqLenSettersStoreTheTensorUntouched)
+{
+    SdpaAttributes attrs;
+    const auto cuQ = std::make_shared<TensorAttributes>();
+    cuQ->set_dim({5});
+    auto cuKv = std::make_shared<TensorAttributes>();
+    attrs.set_cu_seq_len_q(cuQ);
+    attrs.set_cu_seq_len_kv(std::move(cuKv));
+
+    EXPECT_EQ(attrs.get_cu_seq_len_q(), cuQ);
+    EXPECT_EQ(cuQ->get_dim(), (std::vector<int64_t>{5}));
+    ASSERT_NE(attrs.get_cu_seq_len_kv(), nullptr);
+    EXPECT_TRUE(attrs.get_cu_seq_len_kv()->get_dim().empty());
 }

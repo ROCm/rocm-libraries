@@ -7,7 +7,7 @@
  *
  * Each `_op_*` Python method becomes a static `rocke_h_op_*` handler with the
  * (lw, op) signature from lower_hip_internal.h. Shared helpers (rocke_h_emit /
- * rocke_h_emitf / rocke_h_name / rocke_h_type_to_hip / rocke_h_hip_scalar /
+ * rocke_h_emitf / rocke_h_name / rocke_h_type_to_hip / rocke_h_require_hip_scalar /
  * rocke_h_f32_literal / rocke_attr_get_*) are DEFINED in lower_hip_core.c and only
  * called here. The registration table is exported via rocke_h_handlers_arith(),
  * which the core bucket stitches into the dispatch table.
@@ -20,6 +20,7 @@
 #include <string.h> /* strcmp   */
 
 #include "rocke/ir.h"
+#include "rocke/ir_internal.h"
 #include "rocke/lower_hip.h"
 #include "rocke/lower_hip_internal.h"
 
@@ -67,6 +68,8 @@ static void h_binary(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* c_
  *             self._emit(f"{cpp_t} {_name(res)} = (fp16){literal};")
  *         else:
  *             self._emit(f"{cpp_t} {_name(res)} = {literal};")
+ *     elif ity == "f64":
+ *         self._emit(f"{cpp_t} {_name(res)} = {_f64_literal(float(val))};")
  *     else:
  *         self._emit(f"{cpp_t} {_name(res)} = {val};") */
 static rocke_status_t rocke_h_op_arith_constant(rocke_h_lowerer_t* lw, const rocke_op_t* op)
@@ -79,11 +82,7 @@ static rocke_status_t rocke_h_op_arith_constant(rocke_h_lowerer_t* lw, const roc
     {
         ity = "i32";
     }
-    cpp_t = rocke_h_hip_scalar(ity);
-    if(!cpp_t)
-    {
-        return rocke_h_fail(lw, ROCKE_ERR_KEY, "arith.constant: unknown ity %s", ity);
-    }
+    cpp_t = rocke_h_require_hip_scalar(lw, ity);
     val = rocke_attr_get(&op->attrs, "value");
     if(!val)
     {
@@ -106,6 +105,13 @@ static rocke_status_t rocke_h_op_arith_constant(rocke_h_lowerer_t* lw, const roc
         { /* f32 */
             rocke_h_emitf(lw, "%s %s = %s;", cpp_t, rocke_h_name(lw, res), literal);
         }
+    }
+    else if(strcmp(ity, "f64") == 0)
+    {
+        double v = (val->kind == ROCKE_ATTR_FLOAT) ? val->u.f
+                   : (val->kind == ROCKE_ATTR_INT) ? (double)val->u.i
+                                                   : 0.0;
+        rocke_h_emitf(lw, "%s %s = %s;", cpp_t, rocke_h_name(lw, res), rocke_h_f64_literal(lw, v));
     }
     else
     {
@@ -205,10 +211,50 @@ static rocke_status_t rocke_h_op_arith_constant_vec(rocke_h_lowerer_t* lw, const
 
 /* ----------------------------- arith: int binary --------------------------- */
 
-/* def _op_arith_add(self, op): self._binary(op, "+") */
+/* def _op_arith_add(self, op): "nsw" (the default) is self._binary(op, "+");
+ * "nuw" adds as unsigned and casts back, because a signed a + b that passes
+ * the signed maximum is undefined behaviour in C++ (clang emits it nsw). */
 static rocke_status_t rocke_h_op_arith_add(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
-    h_binary(lw, op, "+");
+    char wrap_buf[128];
+    const char* wrap_error
+        = rocke_i_add_wrap_error(&op->attrs, op->operands[0]->type, wrap_buf, sizeof wrap_buf);
+    if(wrap_error)
+    {
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", wrap_error);
+    }
+    const char* wrap = rocke_attr_get_str(&op->attrs, "wrap");
+    if(wrap == NULL || strcmp(wrap, "nsw") == 0)
+    {
+        h_binary(lw, op, "+");
+        return lw->status;
+    }
+    const rocke_value_t* a = op->operands[0];
+    const rocke_value_t* b = op->operands[1];
+    const rocke_value_t* r = h_res(op);
+    const char* unsigned_t = rocke_h_require_unsigned_int_type(lw, "arith.add", r->type->name);
+    rocke_h_emitf(lw,
+                  "%s %s = (int%s_t)((%s)%s + (%s)%s);",
+                  rocke_h_type_to_hip(lw, r->type),
+                  rocke_h_name(lw, r),
+                  r->type->name + 1,
+                  unsigned_t,
+                  rocke_h_name(lw, a),
+                  unsigned_t,
+                  rocke_h_name(lw, b));
+    return lw->status;
+}
+
+/* def _op_arith_assume_range(self, op): a range marker is a copy of its
+ * first operand. */
+static rocke_status_t rocke_h_op_arith_assume_range(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    const rocke_value_t* r = h_res(op);
+    rocke_h_emitf(lw,
+                  "%s %s = %s;",
+                  rocke_h_type_to_hip(lw, r->type),
+                  rocke_h_name(lw, r),
+                  rocke_h_name(lw, op->operands[0]));
     return lw->status;
 }
 
@@ -242,21 +288,37 @@ static rocke_status_t rocke_h_op_arith_mod(rocke_h_lowerer_t* lw, const rocke_op
 
 /* ----------------------------- arith: cmp / select ------------------------- */
 
-/* def _op_arith_cmp(self, op):
- *     pred = op.attrs.get("pred", "lt")
- *     c_op = {"lt":"<","le":"<=","gt":">","ge":">=","eq":"==","ne":"!="}[pred]
- *     a, b = op.operands
- *     self._emit(f"bool {_name(op.result)} = {_name(a)} {c_op} {_name(b)};") */
+/* def _op_arith_cmp(self, op): the op is checked by the IR rule first
+ * (_int_cmp_error: a pred refusal is a ValueError -- the pred is required and
+ * "ult" takes i32 or i64 operands; an operand that is not an integer or i1 is
+ * a TypeError); "ult" compares as unsigned at the operand's width, the others
+ * with
+ * {"lt":"<","le":"<=","gt":">","ge":">=","eq":"==","ne":"!="}[pred]. */
 static rocke_status_t rocke_h_op_arith_cmp(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
-    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
     const char* c_op;
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
     const rocke_value_t* r = h_res(op);
-    if(!pred)
+    char cmp_buf[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t cmp_status
+        = rocke_i_cmp_error(&op->attrs, a->type, b->type, cmp_buf, sizeof cmp_buf);
+    if(cmp_status != ROCKE_OK)
     {
-        pred = "lt";
+        return rocke_h_fail(lw, cmp_status, "%s", cmp_buf);
+    }
+    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
+    if(strcmp(pred, "ult") == 0)
+    {
+        const char* unsigned_t = rocke_h_require_unsigned_int_type(lw, "arith.cmp", a->type->name);
+        rocke_h_emitf(lw,
+                      "bool %s = (%s)%s < (%s)%s;",
+                      rocke_h_name(lw, r),
+                      unsigned_t,
+                      rocke_h_name(lw, a),
+                      unsigned_t,
+                      rocke_h_name(lw, b));
+        return lw->status;
     }
     if(strcmp(pred, "lt") == 0)
     {
@@ -284,7 +346,9 @@ static rocke_status_t rocke_h_op_arith_cmp(rocke_h_lowerer_t* lw, const rocke_op
     }
     else
     {
-        return rocke_h_fail(lw, ROCKE_ERR_KEY, "arith.cmp: unknown pred %s", pred);
+        /* Not reached: rocke_i_cmp_error admits only the preds above and
+         * ult. Python's {...}[pred] lookup would raise KeyError(pred). */
+        return rocke_h_fail(lw, ROCKE_ERR_KEY, "'%s'", pred);
     }
     rocke_h_emitf(lw,
                   "bool %s = %s %s %s;",
@@ -353,61 +417,69 @@ static rocke_status_t rocke_h_op_arith_or(rocke_h_lowerer_t* lw, const rocke_op_
     return lw->status;
 }
 
-/* def _op_arith_smax(self, op):
+/* def _select_by_compare(self, op, compare):
  *     a, b = op.operands
  *     self._emit(f"{_type_to_hip(op.result.type)} {_name(op.result)} = "
- *                f"({_name(a)} > {_name(b)} ? {_name(a)} : {_name(b)});") */
+ *                f"({_name(a)} {compare} {_name(b)} ? {_name(a)} : {_name(b)});")
+ * The maximum (">") or minimum ("<") of the two operands, as a C ternary. */
+static rocke_status_t
+    h_select_by_compare(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* compare)
+{
+    const rocke_value_t* a = op->operands[0];
+    const rocke_value_t* b = op->operands[1];
+    const rocke_value_t* r = h_res(op);
+    const char* an = rocke_h_name(lw, a);
+    const char* bn = rocke_h_name(lw, b);
+    rocke_h_emitf(lw,
+                  "%s %s = (%s %s %s ? %s : %s);",
+                  rocke_h_type_to_hip(lw, r->type),
+                  rocke_h_name(lw, r),
+                  an,
+                  compare,
+                  bn,
+                  an,
+                  bn);
+    return lw->status;
+}
+
+/* smax / smin are signed, so they refuse a u8 operand; umax / umin take u8.
+ * uint8_t operands promote to int, so C's own comparison and the ternary are
+ * the unsigned maximum / minimum. */
 static rocke_status_t rocke_h_op_arith_smax(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
-    const rocke_value_t* a = op->operands[0];
-    const rocke_value_t* b = op->operands[1];
-    const rocke_value_t* r = h_res(op);
-    const char* an = rocke_h_name(lw, a);
-    const char* bn = rocke_h_name(lw, b);
-    rocke_h_emitf(lw,
-                  "%s %s = (%s > %s ? %s : %s);",
-                  rocke_h_type_to_hip(lw, r->type),
-                  rocke_h_name(lw, r),
-                  an,
-                  bn,
-                  an,
-                  bn);
-    return lw->status;
+    rocke_i_refuse_unsigned_operands(op, "arith.umax");
+    return h_select_by_compare(lw, op, ">");
 }
 
-/* def _op_arith_smin(self, op):
- *     a, b = op.operands
- *     self._emit(f"{_type_to_hip(op.result.type)} {_name(op.result)} = "
- *                f"({_name(a)} < {_name(b)} ? {_name(a)} : {_name(b)});") */
 static rocke_status_t rocke_h_op_arith_smin(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
-    const rocke_value_t* a = op->operands[0];
-    const rocke_value_t* b = op->operands[1];
-    const rocke_value_t* r = h_res(op);
-    const char* an = rocke_h_name(lw, a);
-    const char* bn = rocke_h_name(lw, b);
-    rocke_h_emitf(lw,
-                  "%s %s = (%s < %s ? %s : %s);",
-                  rocke_h_type_to_hip(lw, r->type),
-                  rocke_h_name(lw, r),
-                  an,
-                  bn,
-                  an,
-                  bn);
-    return lw->status;
+    rocke_i_refuse_unsigned_operands(op, "arith.umin");
+    return h_select_by_compare(lw, op, "<");
 }
 
-/* def _op_arith_not(self, op):
- *     (v,) = op.operands
- *     self._emit(f"{_type_to_hip(op.result.type)} {_name(op.result)} = ~{_name(v)};") */
+static rocke_status_t rocke_h_op_arith_umax(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    return h_select_by_compare(lw, op, ">");
+}
+
+static rocke_status_t rocke_h_op_arith_umin(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    return h_select_by_compare(lw, op, "<");
+}
+
+/* Python _op_arith_not: bitwise NOT, logical NOT on an i1. */
 static rocke_status_t rocke_h_op_arith_not(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     const rocke_value_t* v = op->operands[0];
     const rocke_value_t* r = h_res(op);
+    /* An i1 is a C++ bool, where ~ promotes to int (~true is -2, still true),
+     * so an i1 takes ! (Python _op_arith_not). */
+    const char* negate = rocke_i_type_is(r->type, "i1") ? "!" : "~";
     rocke_h_emitf(lw,
-                  "%s %s = ~%s;",
+                  "%s %s = %s%s;",
                   rocke_h_type_to_hip(lw, r->type),
                   rocke_h_name(lw, r),
+                  negate,
                   rocke_h_name(lw, v));
     return lw->status;
 }
@@ -426,18 +498,23 @@ static rocke_status_t rocke_h_op_arith_shl(rocke_h_lowerer_t* lw, const rocke_op
     return lw->status;
 }
 
-/* def _op_arith_lshr(self, op):
- *     a, b = op.operands
- *     self._emit(f"int {_name(op.result)} = "
- *                f"(int)((unsigned)({_name(a)}) >> {_name(b)});") */
+/* def _op_arith_lshr(self, op): r = (<T>)((<unsigned T>)a >> b). A logical
+ * shift in the operand's own width, as LLVM's lshr: a is read through the
+ * unsigned type of its width, so a negative i8 or i16 shifts in no sign bits
+ * and an i64 keeps its high word. */
 static rocke_status_t rocke_h_op_arith_lshr(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
     const rocke_value_t* r = h_res(op);
+    const char* unsigned_t = rocke_h_require_unsigned_int_type(lw, "arith.lshr", r->type->name);
+    const char* result_t = rocke_h_type_to_hip(lw, r->type);
     rocke_h_emitf(lw,
-                  "int %s = (int)((unsigned)(%s) >> %s);",
+                  "%s %s = (%s)((%s)%s >> %s);",
+                  result_t,
                   rocke_h_name(lw, r),
+                  result_t,
+                  unsigned_t,
                   rocke_h_name(lw, a),
                   rocke_h_name(lw, b));
     return lw->status;
@@ -508,6 +585,9 @@ static rocke_status_t rocke_h_op_arith_fneg(rocke_h_lowerer_t* lw, const rocke_o
 /* def _op_arith_fabs(self, op):
  *     (v,) = op.operands
  *     ty = _type_to_hip(op.result.type)
+ *     if op.result.type.name == "f64":
+ *         self._emit(f"{ty} {_name(op.result)} = fabs({_name(v)});")
+ *         return
  *     helper = {"f32":"fabsf","f16":"__builtin_fabsf","bf16":"__builtin_fabsf"}
  *              .get(op.result.type.name, "fabsf")
  *     self._emit(f"{ty} {_name(op.result)} = ({ty}){helper}((float){_name(v)});") */
@@ -517,6 +597,13 @@ static rocke_status_t rocke_h_op_arith_fabs(rocke_h_lowerer_t* lw, const rocke_o
     const rocke_value_t* r = h_res(op);
     const char* ty = rocke_h_type_to_hip(lw, r->type);
     const char* tname = r->type->name;
+    if(tname && strcmp(tname, "f64") == 0)
+    {
+        /* The double overload stays in double; the float helper below would
+         * round the value to f32. */
+        rocke_h_emitf(lw, "%s %s = fabs(%s);", ty, rocke_h_name(lw, r), rocke_h_name(lw, v));
+        return lw->status;
+    }
     const char* helper = "fabsf";
     if(tname && (strcmp(tname, "f16") == 0 || strcmp(tname, "bf16") == 0))
     {
@@ -530,6 +617,7 @@ static rocke_status_t rocke_h_op_arith_fabs(rocke_h_lowerer_t* lw, const rocke_o
 /* def _op_arith_fma(self, op):
  *     a, b, c = op.operands
  *     ty = _type_to_hip(op.result.type)
+ *     _reject_f64(op, op.result.type.name)
  *     self._emit(f"{ty} {_name(op.result)} = ({ty})fmaf("
  *                f"(float){_name(a)}, (float){_name(b)}, (float){_name(c)});") */
 static rocke_status_t rocke_h_op_arith_fma(rocke_h_lowerer_t* lw, const rocke_op_t* op)
@@ -539,6 +627,7 @@ static rocke_status_t rocke_h_op_arith_fma(rocke_h_lowerer_t* lw, const rocke_op
     const rocke_value_t* c = op->operands[2];
     const rocke_value_t* r = h_res(op);
     const char* ty = rocke_h_type_to_hip(lw, r->type);
+    rocke_h_reject_f64(lw, op, r->type->name);
     rocke_h_emitf(lw,
                   "%s %s = (%s)fmaf((float)%s, (float)%s, (float)%s);",
                   ty,
@@ -553,6 +642,7 @@ static rocke_status_t rocke_h_op_arith_fma(rocke_h_lowerer_t* lw, const rocke_op
 /* def _op_arith_fmax3(self, op):
  *     a, b, c = op.operands
  *     ty = _type_to_hip(op.result.type)
+ *     _reject_f64(op, op.result.type.name)
  *     self._emit(f"{ty} {_name(op.result)} = "
  *                f"(({_name(b)} > {_name(c)}) ? {_name(b)} : {_name(c)});")
  *     self._emit(f"{_name(op.result)} = "
@@ -564,6 +654,7 @@ static rocke_status_t rocke_h_op_arith_fmax3(rocke_h_lowerer_t* lw, const rocke_
     const rocke_value_t* c = op->operands[2];
     const rocke_value_t* r = h_res(op);
     const char* ty = rocke_h_type_to_hip(lw, r->type);
+    rocke_h_reject_f64(lw, op, r->type->name);
     const char* rn = rocke_h_name(lw, r);
     const char* an = rocke_h_name(lw, a);
     const char* bn = rocke_h_name(lw, b);
@@ -576,6 +667,7 @@ static rocke_status_t rocke_h_op_arith_fmax3(rocke_h_lowerer_t* lw, const rocke_
 /* def _op_arith_fmin3(self, op):
  *     a, b, c = op.operands
  *     ty = _type_to_hip(op.result.type)
+ *     _reject_f64(op, op.result.type.name)
  *     self._emit(f"{ty} {_name(op.result)} = "
  *                f"(({_name(b)} < {_name(c)}) ? {_name(b)} : {_name(c)});")
  *     self._emit(f"{_name(op.result)} = "
@@ -587,6 +679,7 @@ static rocke_status_t rocke_h_op_arith_fmin3(rocke_h_lowerer_t* lw, const rocke_
     const rocke_value_t* c = op->operands[2];
     const rocke_value_t* r = h_res(op);
     const char* ty = rocke_h_type_to_hip(lw, r->type);
+    rocke_h_reject_f64(lw, op, r->type->name);
     const char* rn = rocke_h_name(lw, r);
     const char* an = rocke_h_name(lw, a);
     const char* bn = rocke_h_name(lw, b);
@@ -641,8 +734,9 @@ static rocke_status_t rocke_h_op_arith_fmin(rocke_h_lowerer_t* lw, const rocke_o
 }
 
 /* def _op_arith_fcmp(self, op):
- *     pred = op.attrs["pred"]
  *     a, b = op.operands
+ *     refusal = _fcmp_error(op.attrs, a.type)   # a ValueError or TypeError
+ *     pred = op.attrs["pred"]
  *     op_map = {"olt":"<","ole":"<=","ogt":">","oge":">=","oeq":"==","one":"!="}
  *     if pred in op_map:
  *         self._emit(f"bool {_name(op.result)} = "
@@ -658,18 +752,21 @@ static rocke_status_t rocke_h_op_arith_fmin(rocke_h_lowerer_t* lw, const rocke_o
  *         raise NotImplementedError(f"unknown fcmp predicate {pred!r}") */
 static rocke_status_t rocke_h_op_arith_fcmp(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
-    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
     const rocke_value_t* a = op->operands[0];
     const rocke_value_t* b = op->operands[1];
+    char fcmp_buf[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t fcmp_status
+        = rocke_i_fcmp_error(&op->attrs, a->type, b->type, fcmp_buf, sizeof fcmp_buf);
+    if(fcmp_status != ROCKE_OK)
+    {
+        return rocke_h_fail(lw, fcmp_status, "%s", fcmp_buf);
+    }
+    const char* pred = rocke_attr_get_str(&op->attrs, "pred");
     const rocke_value_t* r = h_res(op);
     const char* rn = rocke_h_name(lw, r);
     const char* an = rocke_h_name(lw, a);
     const char* bn = rocke_h_name(lw, b);
     const char* cop = NULL;
-    if(!pred)
-    {
-        return rocke_h_fail(lw, ROCKE_ERR_KEY, "arith.fcmp: missing pred");
-    }
     if(strcmp(pred, "olt") == 0)
     {
         cop = "<";
@@ -728,6 +825,7 @@ static rocke_status_t rocke_h_op_arith_fcmp(rocke_h_lowerer_t* lw, const rocke_o
  *       (v,) = op.operands
  *       tname = op.result.type.name
  *       cpp_t = _type_to_hip(op.result.type)
+ *       _reject_f64(op, tname)
  *       if tname == "f32":
  *           self._emit(f"{cpp_t} {_name(op.result)} = {fn_f32}({_name(v)});")
  *       else:
@@ -741,6 +839,7 @@ static void h_math1(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* fn_
     const char* cpp_t = rocke_h_type_to_hip(lw, r->type);
     const char* rn = rocke_h_name(lw, r);
     const char* vn = rocke_h_name(lw, v);
+    rocke_h_reject_f64(lw, op, tname);
     if(tname && strcmp(tname, "f32") == 0)
     {
         rocke_h_emitf(lw, "%s %s = %s(%s);", cpp_t, rn, fn_f32, vn);
@@ -754,6 +853,7 @@ static void h_math1(rocke_h_lowerer_t* lw, const rocke_op_t* op, const char* fn_
 /* An amdgcn-builtin reciprocal-style math op (rcp / rcp_fast / rsqrt). Same
  * promote-compute-demote shape as _math1 but the f32 path drops the (cpp_t)
  * cast since the builtin already returns float:
+ *   _reject_f64(op, tname)
  *   if tname == "f32":
  *       self._emit(f"{cpp_t} {_name} = {builtin}({_name(v)});")
  *   else:
@@ -766,6 +866,7 @@ static void h_amdgcn_unary(rocke_h_lowerer_t* lw, const rocke_op_t* op, const ch
     const char* cpp_t = rocke_h_type_to_hip(lw, r->type);
     const char* rn = rocke_h_name(lw, r);
     const char* vn = rocke_h_name(lw, v);
+    rocke_h_reject_f64(lw, op, tname);
     if(tname && strcmp(tname, "f32") == 0)
     {
         rocke_h_emitf(lw, "%s %s = %s(%s);", cpp_t, rn, builtin, vn);
@@ -783,6 +884,26 @@ static rocke_status_t rocke_h_op_math_exp2(rocke_h_lowerer_t* lw, const rocke_op
     return lw->status;
 }
 
+/* Python _op_math_ldexp. */
+static rocke_status_t rocke_h_op_math_ldexp(rocke_h_lowerer_t* lw, const rocke_op_t* op)
+{
+    char err[256];
+    if(!rocke_h_live(lw))
+    {
+        return lw->status;
+    }
+    if(const char* error = rocke_i_ldexp_op_error(op, err, sizeof err))
+    {
+        return rocke_h_fail(lw, ROCKE_ERR_VALUE, "%s", error);
+    }
+    rocke_h_emitf(lw,
+                  "float %s = __builtin_ldexpf(%s, %s);",
+                  rocke_h_name(lw, op->results[0]),
+                  rocke_h_name(lw, op->operands[0]),
+                  rocke_h_name(lw, op->operands[1]));
+    return lw->status;
+}
+
 /* def _op_math_log2(self, op): self._math1(op, "log2f") */
 static rocke_status_t rocke_h_op_math_log2(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
@@ -790,9 +911,20 @@ static rocke_status_t rocke_h_op_math_log2(rocke_h_lowerer_t* lw, const rocke_op
     return lw->status;
 }
 
-/* def _op_math_rcp(self, op): -- __builtin_amdgcn_rcpf, promote/demote else. */
+/* def _op_math_rcp(self, op): -- f64 divides in double, else
+ * __builtin_amdgcn_rcpf with promote/demote. */
 static rocke_status_t rocke_h_op_math_rcp(rocke_h_lowerer_t* lw, const rocke_op_t* op)
 {
+    const rocke_value_t* r = h_res(op);
+    if(r->type->name && strcmp(r->type->name, "f64") == 0)
+    {
+        rocke_h_emitf(lw,
+                      "%s %s = 1.0 / %s;",
+                      rocke_h_type_to_hip(lw, r->type),
+                      rocke_h_name(lw, r),
+                      rocke_h_name(lw, op->operands[0]));
+        return lw->status;
+    }
     h_amdgcn_unary(lw, op, "__builtin_amdgcn_rcpf");
     return lw->status;
 }
@@ -833,6 +965,7 @@ const rocke_h_handler_entry_t* rocke_h_handlers_arith(void)
         {ROCKE_OP_ARITH_CONSTANT, rocke_h_op_arith_constant},
         {ROCKE_OP_ARITH_CONSTANT_VEC, rocke_h_op_arith_constant_vec},
         {ROCKE_OP_ARITH_ADD, rocke_h_op_arith_add},
+        {ROCKE_OP_ARITH_ASSUME_RANGE, rocke_h_op_arith_assume_range},
         {ROCKE_OP_ARITH_SUB, rocke_h_op_arith_sub},
         {ROCKE_OP_ARITH_MUL, rocke_h_op_arith_mul},
         {ROCKE_OP_ARITH_DIV, rocke_h_op_arith_div},
@@ -843,6 +976,8 @@ const rocke_h_handler_entry_t* rocke_h_handlers_arith(void)
         {ROCKE_OP_ARITH_OR, rocke_h_op_arith_or},
         {ROCKE_OP_ARITH_SMAX, rocke_h_op_arith_smax},
         {ROCKE_OP_ARITH_SMIN, rocke_h_op_arith_smin},
+        {ROCKE_OP_ARITH_UMAX, rocke_h_op_arith_umax},
+        {ROCKE_OP_ARITH_UMIN, rocke_h_op_arith_umin},
         {ROCKE_OP_ARITH_NOT, rocke_h_op_arith_not},
         {ROCKE_OP_ARITH_XOR, rocke_h_op_arith_xor},
         {ROCKE_OP_ARITH_SHL, rocke_h_op_arith_shl},
@@ -861,6 +996,7 @@ const rocke_h_handler_entry_t* rocke_h_handlers_arith(void)
         {ROCKE_OP_ARITH_FMIN, rocke_h_op_arith_fmin},
         {ROCKE_OP_ARITH_FCMP, rocke_h_op_arith_fcmp},
         {ROCKE_OP_MATH_EXP2, rocke_h_op_math_exp2},
+        {ROCKE_OP_MATH_LDEXP, rocke_h_op_math_ldexp},
         {ROCKE_OP_MATH_LOG2, rocke_h_op_math_log2},
         {ROCKE_OP_MATH_RCP, rocke_h_op_math_rcp},
         {ROCKE_OP_MATH_RCP_FAST, rocke_h_op_math_rcp_fast},

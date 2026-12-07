@@ -73,6 +73,7 @@ BLOCK_SIZES = (16, 32)
 def _reset_caches() -> None:
     au._2D_LAUNCHERS.clear()
     au._2D_LAUNCH_META.clear()
+    au._2D_KV_ADDR_LIMITS.clear()
     au._ATTN_TILED_CACHE.clear()
 
 
@@ -84,7 +85,7 @@ def _scenario(sq: int, bs: int, window: int):
         num_kv_heads=8,
         head_size=128,
         block_size=bs,
-        dtype=torch.bfloat16,
+        dtype="bf16",
         sliding_window=window,
     )
 

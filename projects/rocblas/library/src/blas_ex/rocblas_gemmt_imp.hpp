@@ -59,6 +59,8 @@ namespace
         if(!handle)
             return rocblas_status_invalid_handle;
 
+        rocblas_internal_api_scope api_scope(handle, rocblas_gemmt_name<T>);
+
         RETURN_ZERO_DEVICE_MEMORY_SIZE_IF_QUERIED(handle);
 
         auto                    layer_mode     = handle->layer_mode;
@@ -91,7 +93,7 @@ namespace
 
             if(layer_mode & rocblas_layer_mode_log_bench)
                 logger.log_bench(handle,
-                                 "ROCBLAS_API_BENCH -f gemmt -r",
+                                 ROCBLAS_API_BENCH " -f gemmt -r",
                                  rocblas_precision_string<T>,
                                  "--uplo",
                                  uplo_letter,

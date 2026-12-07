@@ -12,8 +12,7 @@ threadgroup, the full MoE per-expert path:
       -> reshape through LDS (Hidden stays in LDS, never HBM)
       -> GEMM2 (down) -> weighted atomic reduce into Y.
 
-See ``examples/gfx950/fused_mega_moe/docs/BUILD_SPEC.md`` for the authoritative
-build specification.
+The authoritative build specification is not in the tree.
 
 STATUS: COMPLETE (f16 + bf16, single launch).
 
@@ -49,7 +48,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Tuple
 
-from ...core.ir import F32, I32, I64, IRBuilder, KernelDef, PtrType, Value
+from ...core.ir import (
+    F32,
+    I32,
+    I64,
+    IRBuilder,
+    KernelDef,
+    PtrType,
+    Value,
+    type_bytes,
+)
 from ...helpers.tensor_view import (
     TensorDescriptor,
     TensorView,
@@ -57,7 +65,6 @@ from ...helpers.tensor_view import (
 )
 from ._moe_fused_mega_lds import (
     LdsAlloc,
-    lds_elem_bytes,
     validate_mega_lds_budget,
 )
 from .gemm_universal import (
@@ -103,7 +110,7 @@ class FusedMegaKernelSpec:
 
     The mega-kernel fuses gate+up+silu+down+reduce for one sorted-token
     M-block over one ``TILE_N_INTER`` slice of the inter dimension. Tiling is
-    locked by BUILD_SPEC Section 1.1:
+    locked as follows:
 
     * ``tile_m`` = sorted tokens per m-block (pyisa ``sub_x``), default 32.
     * ``tile_n_inter`` = inter columns this TG owns (pyisa ``sub_gu``); this is
@@ -460,7 +467,7 @@ def _lds_allocs(spec: FusedMegaKernelSpec) -> Tuple[LdsAlloc, ...]:
     """
     t = spec.gate_up_tile()
     td = spec.down_tile()
-    eb = lds_elem_bytes(_storage_dtype(spec.gate_up_universal_spec()))
+    eb = type_bytes(_storage_dtype(spec.gate_up_universal_spec()))
     return (
         LdsAlloc("A_smem", eb, t.tile_m * t.tile_k),
         LdsAlloc("Bg_smem", eb, t.tile_n * t.tile_k),
@@ -513,7 +520,7 @@ def build_moe_fused_mega_gemm(
 
     storage_dtype = _storage_dtype(u_gu)
 
-    # ---- params (BUILD_SPEC Section 3.1) -------------------------------
+    # ---- params --------------------------------------------------------
     A = b.param(
         "A", PtrType(storage_dtype, "global"), noalias=True, readonly=True, align=16
     )

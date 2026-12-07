@@ -26,12 +26,13 @@
 
 #include "rocke/ir_serialize.h"
 
-#include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "rocke/arena.h"
 #include "rocke/error_boundary.hpp" /* ckc::guard_status boundary shim */
+#include "rocke/float_format.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
 #include "rocke/strbuf.h"
@@ -126,145 +127,6 @@ static char* ser_unescape(rocke_arena_t* arena, const char* s, size_t n)
 }
 
 /* ====================================================================== *
- *      Shortest-round-trip float formatter (== Python repr(float))        *
- * ====================================================================== *
- *
- * Byte-identical to CPython repr(float): the shortest decimal that round-trips
- * to the same IEEE-754 double, formatted with CPython's fixed/exponential
- * switch rules. This is the exact algorithm in src/core/ir/print.c (emit_float),
- * verified there against ~200k CPython repr() samples; duplicated here so the
- * serializer has no cross-file dependency on the printer. */
-static void emit_float_repr(rocke_strbuf_t* out, double f)
-{
-    if(f != f)
-    {
-        rocke_strbuf_append(out, "nan");
-        return;
-    }
-
-    char sci[64];
-    int p;
-    for(p = 0; p <= 17; ++p)
-    {
-        snprintf(sci, sizeof(sci), "%.*e", p, f);
-        if(strtod(sci, NULL) == f)
-        {
-            break;
-        }
-    }
-    if(p > 17)
-    {
-        p = 17;
-        snprintf(sci, sizeof(sci), "%.*e", p, f);
-    }
-
-    const char* s = sci;
-    int negative = 0;
-    if(*s == '-')
-    {
-        negative = 1;
-        ++s;
-    }
-    if(s[0] == 'i' || s[0] == 'I')
-    {
-        if(negative)
-        {
-            rocke_strbuf_append_char(out, '-');
-        }
-        rocke_strbuf_append(out, "inf");
-        return;
-    }
-
-    char digits[40];
-    int nd = 0;
-    digits[nd++] = *s++;
-    if(*s == '.')
-    {
-        ++s;
-        while(*s && *s != 'e' && *s != 'E')
-        {
-            digits[nd++] = *s++;
-        }
-    }
-    digits[nd] = '\0';
-
-    int exp = 0;
-    if(*s == 'e' || *s == 'E')
-    {
-        ++s;
-        exp = atoi(s);
-    }
-
-    while(nd > 1 && digits[nd - 1] == '0')
-    {
-        digits[--nd] = '\0';
-    }
-
-    int decpt = exp + 1;
-
-    if(negative)
-    {
-        rocke_strbuf_append_char(out, '-');
-    }
-
-    if(decpt <= -4 || decpt > 16)
-    {
-        rocke_strbuf_append_char(out, digits[0]);
-        if(nd > 1)
-        {
-            rocke_strbuf_append_char(out, '.');
-            rocke_strbuf_append(out, digits + 1);
-        }
-        int e = decpt - 1;
-        rocke_strbuf_append_char(out, 'e');
-        rocke_strbuf_append_char(out, e < 0 ? '-' : '+');
-        int ae = e < 0 ? -e : e;
-        char eb[8];
-        int en = 0;
-        do
-        {
-            eb[en++] = (char)('0' + ae % 10);
-            ae /= 10;
-        } while(ae);
-        while(en < 2)
-        {
-            eb[en++] = '0';
-        }
-        while(en > 0)
-        {
-            rocke_strbuf_append_char(out, eb[--en]);
-        }
-    }
-    else if(decpt <= 0)
-    {
-        rocke_strbuf_append(out, "0.");
-        for(int i = 0; i < -decpt; ++i)
-        {
-            rocke_strbuf_append_char(out, '0');
-        }
-        rocke_strbuf_append(out, digits);
-    }
-    else if(decpt >= nd)
-    {
-        rocke_strbuf_append(out, digits);
-        for(int i = 0; i < decpt - nd; ++i)
-        {
-            rocke_strbuf_append_char(out, '0');
-        }
-        rocke_strbuf_append(out, ".0");
-    }
-    else
-    {
-        for(int i = 0; i < decpt; ++i)
-        {
-            rocke_strbuf_append_char(out, digits[i]);
-        }
-        rocke_strbuf_append_char(out, '.');
-        rocke_strbuf_append(out, digits + decpt);
-    }
-}
-
-/* ====================================================================== *
  *                       Attr encoding (spec 5)                            *
  * ====================================================================== */
 
@@ -302,7 +164,7 @@ static void emit_attr_value(rocke_strbuf_t* out, const rocke_attr_value_t* v)
         break;
     case ROCKE_ATTR_FLOAT:
         rocke_strbuf_append(out, "f:");
-        emit_float_repr(out, v->u.f);
+        rocke_append_python_float_repr(out, v->u.f);
         break;
     case ROCKE_ATTR_STR:
         rocke_strbuf_append(out, "s:\"");
@@ -795,6 +657,20 @@ static int sc_match2(ser_scanner_t* sc, const char* two)
     return sc->i + 2 <= sc->n && sc->text[sc->i] == two[0] && sc->text[sc->i + 1] == two[1];
 }
 
+/* The count of the ROCKE_ATTR_LIST that holds a bare attr map
+ * (rocke_i_attr_is_bare_map). */
+static const int ROCKE_I_BARE_MAP_COUNT = -1;
+
+bool rocke_i_attr_is_bare_map(const rocke_attr_value_t* v)
+{
+    return v && v->kind == ROCKE_ATTR_LIST && v->u.list.count == ROCKE_I_BARE_MAP_COUNT;
+}
+
+bool rocke_i_attr_is_list(const rocke_attr_value_t* v)
+{
+    return v && v->kind == ROCKE_ATTR_LIST && !rocke_i_attr_is_bare_map(v);
+}
+
 /* Forward */
 static int parse_attr_value(ser_scanner_t* sc, rocke_attr_value_t* out);
 
@@ -992,13 +868,9 @@ static int parse_attr_value(ser_scanner_t* sc, rocke_attr_value_t* out)
     char ch = sc_peek(sc);
     if(ch == '{')
     {
-        /* a nested attr-map (list element dict). Store as a 1-element... no:
-         * the Python form for an attr that IS a dict is rare; but list elements
-         * are dicts. We expose it as an attr map wrapped in a list-item; the
-         * caller (list path) handles it. Here we materialise a ROCKE_ATTR_LIST
-         * with a single map item is NOT correct -- instead, a bare dict value
-         * should never appear at top level in v1; only inside l:[...]. We thus
-         * parse it into a fresh map and signal via a special kind. */
+        /* A bare attr map: Python reads it as a dict. It is stored as a
+         * ROCKE_ATTR_LIST holding the map, marked as a bare map
+         * (rocke_i_attr_is_bare_map); a list of maps splices the map in. */
         rocke_attr_map_t* child = (rocke_attr_map_t*)rocke_arena_calloc(&b->arena, sizeof(*child));
         if(!child)
         {
@@ -1010,13 +882,6 @@ static int parse_attr_value(ser_scanner_t* sc, rocke_attr_value_t* out)
         {
             return -1;
         }
-        /* Represent a dict as a single-item list carrying the map, so the list
-         * path can splice it. But the Python format only nests dicts inside
-         * lists; emit_attr_value handles ROCKE_ATTR_LIST element as a map. We
-         * encode this dict as a list with count==-1 marker is ugly. Instead we
-         * use a dedicated path: store the map pointer in a 1-cap list and the
-         * caller in the list loop will pull items[0]. To keep things simple we
-         * wrap: kind=LIST, count = -(1) is invalid. Use a cleaner scheme: */
         out->kind = ROCKE_ATTR_LIST;
         out->u.list.items
             = (rocke_attr_map_t**)rocke_arena_alloc(&b->arena, sizeof(rocke_attr_map_t*));
@@ -1026,7 +891,7 @@ static int parse_attr_value(ser_scanner_t* sc, rocke_attr_value_t* out)
             return -1;
         }
         out->u.list.items[0] = child;
-        out->u.list.count = -1; /* marker: this LIST is actually a bare dict */
+        out->u.list.count = ROCKE_I_BARE_MAP_COUNT;
         return 0;
     }
     if(sc_match2(sc, "l:"))
@@ -1110,9 +975,9 @@ static int parse_attr_value(ser_scanner_t* sc, rocke_attr_value_t* out)
                 rocke_i_set_err(b, ROCKE_ERR_VALUE, "list: mixed int/dict elements");
                 return -1;
             }
-            /* each element is a dict, encoded as the bare-dict marker above. */
+            /* each element is a dict, parsed as a bare map. */
             rocke_attr_map_t* child;
-            if(elem.kind == ROCKE_ATTR_LIST && elem.u.list.count == -1)
+            if(rocke_i_attr_is_bare_map(&elem))
             {
                 child = elem.u.list.items[0];
             }
@@ -1332,76 +1197,140 @@ static char* lr_next(line_reader_t* lr)
 
 typedef struct val_entry
 {
-    const char* name;
+    const char* name; /* NULL: never used; vt_removed: removed */
     rocke_value_t* value;
 } val_entry_t;
 
+/* Python's dict of SSA names, as an open-addressing hash table: a kernel can
+ * define tens of thousands of values, and every operand is looked up by name.
+ * The slots live in the builder's arena: each rebuild (growth, or clearing
+ * removed slots) leaves the old ones there until the builder is freed. */
 typedef struct val_table
 {
-    val_entry_t* entries;
-    int count;
+    val_entry_t* entries; /* `cap` slots; cap is 0 or a power of two */
+    int count; /* live names */
+    int used; /* live and removed slots */
     int cap;
     rocke_ir_builder_t* b;
 } val_table_t;
 
-static rocke_value_t* vt_get(val_table_t* vt, const char* name)
+/* The name a removed slot holds: probes continue past it, inserts reuse it. */
+static const char vt_removed_mark = 0;
+static const char* const vt_removed = &vt_removed_mark;
+
+/* 64-bit FNV-1a over the name's bytes. */
+static uint64_t vt_hash(const char* name)
 {
-    for(int i = 0; i < vt->count; ++i)
+    uint64_t hash = 14695981039346656037ull;
+    for(const unsigned char* c = (const unsigned char*)name; *c; ++c)
     {
-        if(strcmp(vt->entries[i].name, name) == 0)
+        hash ^= *c;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+/* The slot holding `name`, or NULL when the table has none. */
+static val_entry_t* vt_find(val_table_t* vt, const char* name)
+{
+    if(!vt->cap)
+    {
+        return NULL;
+    }
+    const size_t mask = (size_t)vt->cap - 1;
+    for(size_t i = (size_t)(vt_hash(name) & mask);; i = (i + 1) & mask)
+    {
+        val_entry_t* slot = &vt->entries[i];
+        if(!slot->name)
         {
-            return vt->entries[i].value;
+            return NULL;
+        }
+        if(slot->name != vt_removed && strcmp(slot->name, name) == 0)
+        {
+            return slot;
         }
     }
-    return NULL;
+}
+
+static rocke_value_t* vt_get(val_table_t* vt, const char* name)
+{
+    val_entry_t* slot = vt_find(vt, name);
+    return slot ? slot->value : NULL;
+}
+
+/* Rehash the live names into `cap` fresh slots; -1 when out of memory. */
+static int vt_resize(val_table_t* vt, int cap)
+{
+    val_entry_t* entries
+        = (val_entry_t*)rocke_arena_alloc(&vt->b->arena, sizeof(val_entry_t) * (size_t)cap);
+    if(!entries)
+    {
+        return -1;
+    }
+    memset(entries, 0, sizeof(val_entry_t) * (size_t)cap);
+    const size_t mask = (size_t)cap - 1;
+    for(int i = 0; i < vt->cap; ++i)
+    {
+        const val_entry_t* old = &vt->entries[i];
+        if(!old->name || old->name == vt_removed)
+        {
+            continue;
+        }
+        size_t j = (size_t)(vt_hash(old->name) & mask);
+        while(entries[j].name)
+        {
+            j = (j + 1) & mask;
+        }
+        entries[j] = *old;
+    }
+    vt->entries = entries;
+    vt->cap = cap;
+    vt->used = vt->count;
+    return 0;
 }
 
 static int vt_put(val_table_t* vt, const char* name, rocke_value_t* v)
 {
     /* overwrite if present (later defs shadow within block scope handling). */
-    for(int i = 0; i < vt->count; ++i)
+    val_entry_t* slot = vt_find(vt, name);
+    if(slot)
     {
-        if(strcmp(vt->entries[i].name, name) == 0)
-        {
-            vt->entries[i].value = v;
-            return 0;
-        }
+        slot->value = v;
+        return 0;
     }
-    if(vt->count >= vt->cap)
+    /* Keep the table at most three-quarters full, removed slots included. */
+    if((vt->used + 1) * 4 > vt->cap * 3)
     {
-        int nc = vt->cap ? vt->cap * 2 : 32;
-        val_entry_t* ne
-            = (val_entry_t*)rocke_arena_alloc(&vt->b->arena, sizeof(val_entry_t) * (size_t)nc);
-        if(!ne)
+        const int cap = vt->count * 4 >= vt->cap ? (vt->cap ? vt->cap * 2 : 64) : vt->cap;
+        if(vt_resize(vt, cap) != 0)
         {
             return -1;
         }
-        if(vt->entries && vt->count)
-        {
-            memcpy(ne, vt->entries, sizeof(val_entry_t) * (size_t)vt->count);
-        }
-        vt->entries = ne;
-        vt->cap = nc;
     }
-    vt->entries[vt->count].name = name;
-    vt->entries[vt->count].value = v;
+    const size_t mask = (size_t)vt->cap - 1;
+    size_t i = (size_t)(vt_hash(name) & mask);
+    while(vt->entries[i].name && vt->entries[i].name != vt_removed)
+    {
+        i = (i + 1) & mask;
+    }
+    if(!vt->entries[i].name)
+    {
+        vt->used++;
+    }
+    vt->entries[i].name = name;
+    vt->entries[i].value = v;
     vt->count++;
     return 0;
 }
 
 static void vt_remove(val_table_t* vt, const char* name)
 {
-    for(int i = 0; i < vt->count; ++i)
+    val_entry_t* slot = vt_find(vt, name);
+    if(slot)
     {
-        if(strcmp(vt->entries[i].name, name) == 0)
-        {
-            for(int j = i; j + 1 < vt->count; ++j)
-            {
-                vt->entries[j] = vt->entries[j + 1];
-            }
-            vt->count--;
-            return;
-        }
+        slot->name = vt_removed;
+        slot->value = NULL;
+        vt->count--;
     }
 }
 
@@ -1521,6 +1450,86 @@ static int count_top(const char* s, size_t n, char sep)
 
 static rocke_region_t* parse_region(rocke_ir_builder_t* b, line_reader_t* lr, val_table_t* vt);
 
+/* Mirrors Python _is_loop_block_value: true when `value` is an induction
+ * variable or carried value of an scf.for (bound to the loop, not one of its
+ * results). */
+static bool is_loop_block_value(const rocke_value_t* value)
+{
+    if(!value || !value->op || value->op->opcode != ROCKE_OP_SCF_FOR)
+    {
+        return false;
+    }
+    for(int i = 0; i < value->op->num_results; ++i)
+    {
+        if(value->op->results[i] == value)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Mirrors Python _refuse_reused_loop_names: refuse the names the scf.for `loop`
+ * gives its values (rocke_i_scf_for_value_names) when one is taken
+ * (rocke_i_first_reused_loop_name): bound in `vt` to a block value of a loop
+ * whose body `loop` is in, or repeating an earlier name of `loop`. Every name is
+ * checked, also one whose type attr is not a type name (refuse_untyped_loop_value
+ * refuses it next), so a reused name always gets this refusal. A refusal raises
+ * a ValueError (rocke_i_set_err). */
+static void refuse_reused_loop_names(rocke_ir_builder_t* b, const rocke_op_t* loop, val_table_t* vt)
+{
+    const int count = rocke_i_scf_for_value_names(loop, NULL);
+    if(count == 0)
+    {
+        return;
+    }
+    const char** names
+        = (const char**)rocke_arena_alloc(&b->arena, sizeof(const char*) * 2 * (size_t)count);
+    if(!names)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_OOM, "scf.for loop names: OOM");
+        return;
+    }
+    const char** taken = names + count;
+    rocke_i_scf_for_value_names(loop, names);
+    size_t n_taken = 0;
+    for(int i = 0; i < count; ++i)
+    {
+        if(is_loop_block_value(vt_get(vt, names[i])))
+        {
+            taken[n_taken++] = names[i];
+        }
+    }
+    const char* reused = rocke_i_first_reused_loop_name(taken, n_taken, names, (size_t)count);
+    if(reused)
+    {
+        char msg[ROCKE_ERR_MSG_CAP];
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "%s", rocke_i_reused_loop_name_message(reused, msg, sizeof msg));
+    }
+}
+
+/* Mirrors Python _loop_value_type's refusal: an induction variable or carried
+ * value named `name` whose type attr is not a type name could not be bound,
+ * and the body's reads of `name` would read whatever other value holds that
+ * name, or none. Raises a ValueError (rocke_i_set_err) with
+ * rocke_i_untyped_loop_value_message's text. */
+static void refuse_untyped_loop_value(rocke_ir_builder_t* b, const char* name)
+{
+    char msg[ROCKE_ERR_MSG_CAP];
+    rocke_i_set_err(
+        b, ROCKE_ERR_VALUE, "%s", rocke_i_untyped_loop_value_message(name, msg, sizeof msg));
+}
+
+/* Bind `v`, a block value of the scf.for being parsed, under its name. */
+static void bind_block_value(rocke_ir_builder_t* b, val_table_t* vt, rocke_value_t* v)
+{
+    if(vt_put(vt, v->name, v) != 0)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_OOM, "value table OOM");
+    }
+}
+
 /* Register block-defined SSA values for an scf.for op (iv + iter-args), so the
  * body operands resolve. Mirrors Python _register_block_values. Returns the
  * names added via out_added (arena array) / out_n. */
@@ -1533,10 +1542,15 @@ static void register_block_values(
     {
         return;
     }
+    refuse_reused_loop_names(b, op, vt);
+    if(!rocke_i_live(b))
+    {
+        return;
+    }
     /* Capacity = the induction var (at most 1) + every iter-arg; an scf.for can
      * carry dozens, so size to the actual count rather than a fixed cap. */
     const rocke_attr_value_t* ia = rocke_attr_get(&op->attrs, "iter_args");
-    int added_cap = 1 + ((ia && ia->kind == ROCKE_ATTR_LIST) ? ia->u.list.count : 0);
+    int added_cap = 1 + (rocke_i_attr_is_list(ia) ? ia->u.list.count : 0);
     const char** added
         = (const char**)rocke_arena_alloc(&b->arena, sizeof(const char*) * (size_t)added_cap);
     int na = 0;
@@ -1547,7 +1561,12 @@ static void register_block_values(
 
     const char* iv = rocke_attr_get_str(&op->attrs, "iv");
     const char* iv_type = rocke_attr_get_str(&op->attrs, "iv_type");
-    if(iv && iv_type)
+    if(iv && !iv_type)
+    {
+        refuse_untyped_loop_value(b, iv);
+        return;
+    }
+    if(iv)
     {
         const rocke_type_t* t = parse_type(b, iv_type, strlen(iv_type));
         if(t)
@@ -1556,19 +1575,24 @@ static void register_block_values(
             if(v)
             {
                 v->op = op;
-                vt_put(vt, v->name, v);
+                bind_block_value(b, vt, v);
                 added[na++] = v->name;
             }
         }
     }
-    if(ia && ia->kind == ROCKE_ATTR_LIST && ia->u.list.count > 0)
+    if(rocke_i_attr_is_list(ia))
     {
         for(int i = 0; i < ia->u.list.count; ++i)
         {
             const rocke_attr_map_t* entry = ia->u.list.items[i];
             const char* nm = rocke_attr_get_str(entry, "name");
             const char* ty = rocke_attr_get_str(entry, "type");
-            if(nm && ty)
+            if(nm && !ty)
+            {
+                refuse_untyped_loop_value(b, nm);
+                return;
+            }
+            if(nm)
             {
                 const rocke_type_t* t = parse_type(b, ty, strlen(ty));
                 if(t)
@@ -1577,7 +1601,7 @@ static void register_block_values(
                     if(v)
                     {
                         v->op = op;
-                        vt_put(vt, v->name, v);
+                        bind_block_value(b, vt, v);
                         added[na++] = v->name;
                     }
                 }
@@ -2241,6 +2265,7 @@ static rocke_status_t
     val_table_t vt;
     vt.entries = NULL;
     vt.count = 0;
+    vt.used = 0;
     vt.cap = 0;
     vt.b = b;
 
@@ -2403,7 +2428,7 @@ static void walk_op_defs(rename_table_t* rt, const rocke_op_t* op)
             rn_add(rt, iv);
         }
         const rocke_attr_value_t* ia = rocke_attr_get(&op->attrs, "iter_args");
-        if(ia && ia->kind == ROCKE_ATTR_LIST)
+        if(rocke_i_attr_is_list(ia))
         {
             for(int i = 0; i < ia->u.list.count; ++i)
             {
@@ -2471,7 +2496,7 @@ static void canon_rename_attrs(rename_table_t* rt, rocke_op_t* op)
         iv_e->value.u.s = rn_get(rt, iv_e->value.u.s);
     }
     const rocke_attr_value_t* ia = rocke_attr_get(&op->attrs, "iter_args");
-    if(ia && ia->kind == ROCKE_ATTR_LIST)
+    if(rocke_i_attr_is_list(ia))
     {
         for(int i = 0; i < ia->u.list.count; ++i)
         {
@@ -2521,6 +2546,40 @@ static void canon_rename_region(rename_table_t* rt, rocke_region_t* region)
     for(int i = 0; i < region->num_ops; ++i)
     {
         canon_rename_op(rt, region->ops[i]);
+    }
+}
+
+/* A param leaf "N" of a relation names the id "%N"; its canonical name is the
+ * renamed id without the '%'. */
+static const char* canon_rename_leaf(void* ctx, const char* name)
+{
+    rename_table_t* rt = (rename_table_t*)ctx;
+    const char* oldid = rocke_arena_printf(&rt->b->arena, "%%%s", name);
+    const char* newid = oldid ? rn_get(rt, oldid) : NULL;
+    return newid && newid[0] == '%' ? newid + 1 : name;
+}
+
+/* Python canonicalize's rparam_attrs: a relation names parameters, so its
+ * leaves are renamed by walking its tree, never by text substitution. */
+static void canon_rename_param_relations(rename_table_t* rt, rocke_kernel_def_t* k)
+{
+    for(int i = 0; i < k->num_params; ++i)
+    {
+        rocke_attr_map_t* attrs = &k->params[i]->attrs;
+        for(int j = 0; j < attrs->count; ++j)
+        {
+            rocke_attr_entry_t* e = &attrs->entries[j];
+            if(!rocke_param_is_fact_word(e->key) || e->value.kind != ROCKE_ATTR_STR)
+            {
+                continue;
+            }
+            const char* renamed
+                = rocke_relation_canonical(e->value.u.s, &rt->b->arena, canon_rename_leaf, rt);
+            if(renamed)
+            {
+                e->value.u.s = renamed;
+            }
+        }
     }
 }
 
@@ -2583,6 +2642,7 @@ rocke_status_t rocke_ir_canonicalize(const char* text, char** out_text)
             k->params[i]->name = rocke_arena_strdup(&b.arena, newid + 1);
         }
     }
+    canon_rename_param_relations(&rt, k);
     canon_rename_region(&rt, k->body);
 
     char* ser = NULL;

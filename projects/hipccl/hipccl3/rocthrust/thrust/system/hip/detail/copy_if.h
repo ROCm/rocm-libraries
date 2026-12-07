@@ -1,6 +1,6 @@
 /******************************************************************************
  * Copyright (c) 2016, NVIDIA CORPORATION.  All rights reserved.
- * Modifications Copyright (c) 2019-2025, Advanced Micro Devices, Inc.  All rights reserved.
+ * Modifications Copyright (c) 2019-2026, Advanced Micro Devices, Inc.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are met:
@@ -36,9 +36,13 @@
 #elif defined(_CCCL_IMPLICIT_SYSTEM_HEADER_MSVC)
 #  pragma system_header
 #endif // no system header
-#if THRUST_DEVICE_COMPILER == THRUST_DEVICE_COMPILER_HIP
 
+#if THRUST_HAS_HIP_COMPILER()
+
+#  include <rocprim/rocprim.hpp>
 #  include <thrust/system/hip/config.h>
+
+#  include <rocprim/config.hpp>
 
 #  include <thrust/advance.h>
 #  include <thrust/detail/alignment.h>
@@ -52,10 +56,7 @@
 #  include <thrust/system/hip/detail/par_to_seq.h>
 #  include <thrust/system/hip/detail/util.h>
 
-// rocPRIM includes
-#  include <rocprim/rocprim.hpp>
-
-#  include <cstdint>
+#  include _THRUST_STD_INCLUDE(cstdint)
 
 THRUST_NAMESPACE_BEGIN
 // XXX declare generic copy_if interface
@@ -106,14 +107,14 @@ ROCPRIM_KERNEL void copy_if_kernel(InputIt first, BoolIt flagsFirst, IntIt posFi
 }
 
 template <typename Derived, typename InputIt, typename OutputIt, typename Predicate>
-THRUST_RUNTIME_FUNCTION auto
+THRUST_HIP_RUNTIME_FUNCTION auto
 copy_if(execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt output, Predicate predicate)
   -> std::enable_if_t<sizeof(typename std::iterator_traits<InputIt>::value_type) < 512, OutputIt>
 {
   using namespace thrust::system::hip_rocprim::temp_storage;
-  using size_type = typename iterator_traits<InputIt>::difference_type;
+  using size_type = thrust::detail::it_difference_t<InputIt>;
 
-  size_type num_items       = thrust::distance(first, last);
+  size_type num_items       = _THRUST_STD::distance(first, last);
   size_t temp_storage_bytes = 0;
   hipStream_t stream        = hip_rocprim::stream(policy);
   bool debug_sync           = THRUST_HIP_DEBUG_SYNC_FLAG;
@@ -166,16 +167,21 @@ copy_if(execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt
 }
 
 template <typename Derived, typename InputIt, typename OutputIt, typename Predicate>
-THRUST_RUNTIME_FUNCTION auto
+THRUST_HIP_RUNTIME_FUNCTION auto
 copy_if(execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt output, Predicate predicate)
   -> std::enable_if_t<!(sizeof(typename std::iterator_traits<InputIt>::value_type) < 512), OutputIt>
 {
   using namespace thrust::system::hip_rocprim::temp_storage;
-  using size_type = typename iterator_traits<InputIt>::difference_type;
+  using size_type = thrust::detail::it_difference_t<InputIt>;
 
-  size_type num_items = thrust::distance(first, last);
+  size_type num_items = _THRUST_STD::distance(first, last);
   hipStream_t stream  = hip_rocprim::stream(policy);
   bool debug_sync     = THRUST_HIP_DEBUG_SYNC_FLAG;
+
+  if (num_items == 0)
+  {
+    return output;
+  }
 
   thrust::detail::temporary_array<std::uint8_t, Derived> flags(policy, num_items);
 
@@ -191,22 +197,33 @@ copy_if(execution_policy<Derived>& policy, InputIt first, InputIt last, OutputIt
       debug_sync),
     "copy_if failed on transform");
 
-  thrust::detail::temporary_array<std::uint32_t, Derived> pos(policy, num_items);
+  thrust::detail::temporary_array<size_type, Derived> pos(policy, num_items);
 
-  thrust::inclusive_scan(policy, flags.begin(), flags.end(), pos.begin());
+  // The scan accumulates in its input's value type, so widen the flags first: scanning the
+  // std::uint8_t flags directly wraps the positions after 255 selected elements.
+  auto wide_flags = thrust::make_transform_iterator(flags.begin(), [] __host__ __device__(std::uint8_t flag) {
+    return static_cast<size_type>(flag);
+  });
+  thrust::inclusive_scan(policy, wide_flags, wide_flags + num_items, pos.begin());
 
   constexpr static size_t items_per_thread  = 16;
   constexpr static size_t threads_per_block = 256;
-  const size_t block_size                   = std::ceil(static_cast<float>(num_items) / 16 / threads_per_block);
+  constexpr static size_t items_per_block   = items_per_thread * threads_per_block;
+  const size_t grid_size                    = (static_cast<size_t>(num_items) + items_per_block - 1) / items_per_block;
 
   copy_if_kernel<items_per_thread>
-    <<<block_size, threads_per_block>>>(first, flags.begin(), pos.begin(), num_items, output);
+    <<<grid_size, threads_per_block, 0, stream>>>(first, flags.begin(), pos.begin(), num_items, output);
+  hip_rocprim::throw_on_error(hipGetLastError(), "copy_if failed on scatter");
+  if (debug_sync)
+  {
+    hip_rocprim::throw_on_error(hipStreamSynchronize(stream), "copy_if failed to synchronize after scatter");
+  }
 
   return output + get_value(policy, &pos[num_items - 1]);
 }
 
 template <typename Derived, typename InputIt, typename StencilIt, typename OutputIt, typename Predicate>
-THRUST_RUNTIME_FUNCTION OutputIt copy_if(
+THRUST_HIP_RUNTIME_FUNCTION OutputIt copy_if(
   execution_policy<Derived>& policy,
   InputIt first,
   InputIt last,
@@ -215,9 +232,9 @@ THRUST_RUNTIME_FUNCTION OutputIt copy_if(
   Predicate predicate)
 {
   using namespace thrust::system::hip_rocprim::temp_storage;
-  using size_type = typename iterator_traits<InputIt>::difference_type;
+  using size_type = thrust::detail::it_difference_t<InputIt>;
 
-  size_type num_items       = static_cast<size_type>(thrust::distance(first, last));
+  size_type num_items       = static_cast<size_type>(_THRUST_STD::distance(first, last));
   size_t temp_storage_bytes = 0;
   hipStream_t stream        = hip_rocprim::stream(policy);
   bool debug_sync           = THRUST_HIP_DEBUG_SYNC_FLAG;
@@ -280,7 +297,7 @@ OutputIterator THRUST_HOST_DEVICE copy_if(
     {
       return __copy_if::copy_if(policy, first, last, result, pred);
     }
-#  if !__THRUST_HAS_HIPRT__
+#  if defined(__HIP_DEVICE_COMPILE__)
     THRUST_DEVICE static OutputIterator seq(
       execution_policy<Derived>& policy, InputIterator first, InputIterator last, OutputIterator result, Predicate pred)
     {
@@ -289,7 +306,7 @@ OutputIterator THRUST_HOST_DEVICE copy_if(
 #  endif
   };
 
-#  if __THRUST_HAS_HIPRT__
+#  if !defined(__HIP_DEVICE_COMPILE__)
   return workaround::par(policy, first, last, result, pred);
 #  else
   return workaround::seq(policy, first, last, result, pred);
@@ -319,7 +336,7 @@ OutputIterator THRUST_HOST_DEVICE copy_if(
     {
       return __copy_if::copy_if(policy, first, last, stencil, result, pred);
     }
-#  if !__THRUST_HAS_HIPRT__
+#  if defined(__HIP_DEVICE_COMPILE__)
     THRUST_DEVICE static OutputIterator
     seq(execution_policy<Derived>& policy,
         InputIterator first,
@@ -333,7 +350,7 @@ OutputIterator THRUST_HOST_DEVICE copy_if(
 #  endif
   };
 
-#  if __THRUST_HAS_HIPRT__
+#  if !defined(__HIP_DEVICE_COMPILE__)
   return workaround::par(policy, first, last, stencil, result, pred);
 #  else
   return workaround::seq(policy, first, last, stencil, result, pred);
