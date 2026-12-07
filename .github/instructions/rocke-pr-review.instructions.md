@@ -111,3 +111,24 @@ Each rule says what to flag and what not to flag. Name the rule in your comment.
 - Prefer, in order: have the caller repair the request, reject it loudly, fall back
   with a visible warning. A silent slow path and a cryptic failure are both defects.
 - Do not flag fallbacks that are documented, tested and reported to the caller.
+
+## Rule 12 — Tests meet the testing bar
+
+The rules live in `dnn-providers/hip-kernel-provider/rocke/TESTING.md`; section 5.0.3
+opens with the checklist these items follow.
+
+- Flag a new or moved test file that no CTest entry runs and no record in
+  `rocke/platform/python/rocke/tests/pending_lanes.py` names, or whose record's ticket is
+  closed or has no expiry.
+- Flag `import torch` in a test, and any new line or raised count in
+  `rocke/platform/tests/tools/no_torch_allowlist.txt`.
+- Flag a numeric test whose expected values come from the kernel, spec or helper under
+  test instead of an independent reference.
+- Flag a test that would still pass with a known bug planted in the code it covers: an
+  assertion that cannot fail, a sweep whose every case can skip, an empty
+  parametrization.
+- Flag enabled cases for a target nobody has run them on: they ship disabled, with a
+  record, until their first green run there.
+- Flag a change that grows a CTest entry (more tests, or slower ones) without re-recording
+  the entry's time in `rocke/tools/entry_times.json`.
+- Do not flag benchmark or standalone-tool scripts that no CTest entry is meant to run.
