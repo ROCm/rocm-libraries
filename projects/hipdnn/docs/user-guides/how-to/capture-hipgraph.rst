@@ -205,6 +205,12 @@ briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FA
 The fused convolution, bias, and activation plans (the fusion API) and the batchnorm inference
 plans were captured on the first execution with no extra setup.
 
+Standalone activation and activation backward plans (``miopenActivationForward`` and
+``miopenActivationBackward``) compile and load their kernel code object on the first ``execute()``
+for a given shape, data type, and activation mode on a handle (MIOpen provides no non-executing
+warm-up call for plan build). Run the plan once before the capture when capturing graphs that
+contain standalone activation or activation backward nodes.
+
 Test an engine with the integration tests
 =========================================
 

@@ -104,8 +104,10 @@ their find mode; PyTorch has no equivalent fused path.
 >   short pause or a synchronization between runs, before the capture, or use `FAST`.
 >
 > Fused convolution, bias and activation plans (find mode `FAST` by default) and batchnorm
-> inference plans were captured on their first execute. This is a conditional workaround, not
-> support. See
+> inference plans were captured on their first execute. Standalone activation and activation
+> backward plans (`miopenActivationForward` and `miopenActivationBackward`) compile and load their
+> kernel code object on the first `execute()` for a given shape, data type, and mode on a handle;
+> run the plan once eagerly before capture. This is a conditional workaround, not support. See
 > [Capture hipDNN graphs in a hipGraph](../../../projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst).
 
 **Caching**:

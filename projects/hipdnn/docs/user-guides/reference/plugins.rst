@@ -18,7 +18,7 @@ Plugins
   - Convolution operations (Forward, Dgrad, Wgrad)
   - Batchnorm operations (Training, Backward, Inference)
   - Fused operation graphs
-  - Standalone pointwise activation, unary elementwise and binary elementwise operations
+  - Standalone pointwise activation (forward and backward), unary elementwise and binary elementwise operations
   - Standalone reduction
   - Standalone resample forward
 
