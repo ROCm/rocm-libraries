@@ -568,6 +568,22 @@ tested -- unlike `channels_per_block`/`n_groups`, this is not a
 shape-specific lever: it never regressed on any shape tried. See
 `platform/python/rocke/instances/SUPPORT_MATRIX.md` for the full table.
 
+**`reg_chunks` (register-cached single-pass training forward, dynamic only, `build_batchnorm2d_train_cached`).**
+`BatchNorm2DSpec.reg_chunks > 0` (default `0`, other kernels unchanged) builds a one-CTA-per-channel
+training kernel whose threads load their `reg_chunks` vector chunks of the channel's `X` up front (every
+load in flight at once, clamped in bounds), reduce two shifted sums in ONE round (`sum(x - s)`,
+`sum((x - s)^2)`, `s` = the channel's first sample, the shift of every training kernel, so the
+variance keeps the large-mean stability of the Welford kernels; `fast_reduce` = wave butterflies + one
+barrier, else one paired LDS tree) and write `Y` from the same registers. The channel is read from memory
+once and the load latency is paid once, where the streaming dynamic kernel re-reads `X` in a second
+runtime loop and pays a dependent load wait per loop trip and masked scalar tails. Admission
+(`train_cached_admits`): `H*W % vec == 0` and `N*H*W <= reg_chunks * block_size * vec`; one channel per
+CTA and one group; `vec` 1 is a cached-only width. Same kernel arguments and ABI as the dynamic training
+kernel (null `Y` = statistics-only launch, optional running / saved outputs); candidates
+`batchnorm_dyn_b{bs}_v{vec}_k{reg_chunks}[_fr]` (opt-in, shipped subset in
+`dynamic_batchnorm_train_cached_candidates`). On gfx950 it replaces the best streaming kernel on 195 of
+the 452 corpus training rows (N >= 4, 4k..51k elements per channel: 0.6-0.8x -> 1.0-1.3x of MIOpen).
+
 **HW scalar tail (`n_groups=1` row sweep, always on -- not a spec flag).**
 Every registered candidate used to require `H*W % (block_size * vec) == 0`,
 with `block_size * vec` always a power of two (minimum 128) -- real conv
