@@ -396,6 +396,32 @@ TEST(TestPoolAssembly, WithinAWeightedGroupTheStrataKeepTheirMembersMix)
               (std::map<std::string, int64_t>{{"a|r0", 8}, {"a|r1", 8}, {"a|rare", 4}}));
 }
 
+namespace
+{
+
+/// One sweep entry per categorical combination of @p metadata the declared constraints admit.
+std::vector<PoolEntry> admittedPool(const OperationMetadata& metadata)
+{
+    size_t total = 0;
+    std::vector<PoolEntry> pool;
+    for(const auto& combination : detail::categoricalCombinations(metadata.parameters, 0, 0, total))
+    {
+        if(detail::excludedByCategoricals(metadata, combination))
+        {
+            continue;
+        }
+        auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
+        for(const auto& [name, value] : combination)
+        {
+            entry.point[name] = value;
+        }
+        pool.push_back(entry);
+    }
+    return pool;
+}
+
+} // namespace
+
 TEST(TestPoolAssembly, TheGroupsOfAGeneratedPoolWeighTheirCombinationsAtTheDeclaredShares)
 {
     // `layout` is weighted 3:1 and `form` is not; form z is declared only with layout a, so a
@@ -417,21 +443,7 @@ TEST(TestPoolAssembly, TheGroupsOfAGeneratedPoolWeighTheirCombinationsAtTheDecla
     })"));
     ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
 
-    std::vector<PoolEntry> pool;
-    for(const auto* layout : {"a", "b"})
-    {
-        for(const auto* form : {"x", "y", "z"})
-        {
-            if(std::string(layout) == "b" && std::string(form) == "z")
-            {
-                continue;
-            }
-            auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
-            entry.point["layout"] = std::string(layout);
-            entry.point["form"] = std::string(form);
-            pool.push_back(entry);
-        }
-    }
+    auto pool = admittedPool(*load.metadata);
     const auto weighing = weighGroups(pool, *load.metadata);
     EXPECT_TRUE(weighing.weighed);
     EXPECT_TRUE(weighing.uneven.empty());
@@ -482,26 +494,7 @@ std::vector<PoolEntry> tiedPool(bool weighted, std::optional<OperationMetadata>&
     EXPECT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
     metadata = load.metadata;
 
-    std::vector<PoolEntry> pool;
-    for(const auto* layoutValue : {"a", "b"})
-    {
-        for(const auto* fusion : {"none", "add"})
-        {
-            for(const auto* mode : {"relu", "gelu"})
-            {
-                if(std::string(fusion) == "none" && std::string(mode) == "gelu")
-                {
-                    continue;
-                }
-                auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
-                entry.point["layout"] = std::string(layoutValue);
-                entry.point["fusion"] = std::string(fusion);
-                entry.point["mode"] = std::string(mode);
-                pool.push_back(entry);
-            }
-        }
-    }
-    return pool;
+    return admittedPool(*metadata);
 }
 
 } // namespace
@@ -565,25 +558,7 @@ TEST(TestPoolAssembly, AFacetOnlyOneFormReadsIsLeftUnevenAndTheFormsStayEven)
     })"));
     ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
 
-    std::vector<PoolEntry> pool;
-    for(const auto* layout : {"a", "b"})
-    {
-        for(const auto* form : {"plain", "bias", "dropout", "sink"})
-        {
-            for(const auto* subtype : {"wide", "narrow", "packed"})
-            {
-                if(std::string(subtype) != "wide" && std::string(form) != "sink")
-                {
-                    continue;
-                }
-                auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
-                entry.point["layout"] = std::string(layout);
-                entry.point["form"] = std::string(form);
-                entry.point["subtype"] = std::string(subtype);
-                pool.push_back(entry);
-            }
-        }
-    }
+    auto pool = admittedPool(*load.metadata);
 
     const auto weighing = weighGroups(pool, *load.metadata);
     EXPECT_EQ(weighing.uneven, (std::vector<std::string>{"subtype"}));
@@ -629,29 +604,7 @@ TEST(TestPoolAssembly, TheMostConfinedParameterIsKeptEvenWhenReleasingItWouldNot
     })"));
     ASSERT_TRUE(load.ok()) << (load.errors.empty() ? "" : load.errors.front());
 
-    std::vector<PoolEntry> pool;
-    for(const std::string layout : {"a", "b", "c"})
-    {
-        for(const std::string fusion : {"none", "add"})
-        {
-            for(const std::string mode : {"relu", "gelu"})
-            {
-                for(const std::string extra : {"x", "y"})
-                {
-                    if((fusion == "none" && mode == "gelu") || (extra == "y" && layout != "a"))
-                    {
-                        continue;
-                    }
-                    auto entry = entryAt("sweep", static_cast<int64_t>(pool.size()), "");
-                    entry.point["layout"] = layout;
-                    entry.point["fusion"] = fusion;
-                    entry.point["mode"] = mode;
-                    entry.point["extra"] = extra;
-                    pool.push_back(entry);
-                }
-            }
-        }
-    }
+    auto pool = admittedPool(*load.metadata);
 
     const auto weighing = weighGroups(pool, *load.metadata);
     ASSERT_EQ(weighing.uneven.size(), 1U);

@@ -544,11 +544,11 @@ TEST_P(TestShippedSdpaCorpus, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAMo
     const auto metadata = test::shippedOperation(GetParam());
 
     // The first pass draws a number of points for each live combination of the unweighted
-    // parameters (is_causal, alignment, form, and dtype in the backward and generate_stats in the
-    // forward). The forward weights dtype, which splits the budget where an unweighted one
-    // multiplies it, so the default 50 points give it about 3600 rows; the backward's 20 give
-    // about 2400. Both hold the shares below over seeds 0 to 20 (measured floors in the comment
-    // there) at a fraction of the cost of a larger first pass.
+    // parameters (is_causal, alignment, form, sink_dtype, and dtype in the backward and
+    // generate_stats in the forward). The forward weights dtype, which splits the budget where an
+    // unweighted one multiplies it, so the default 50 points give it about 4300 rows; the
+    // backward's 20 give about 2700. Both hold the shares below over seeds 0 to 20 (measured
+    // floors in the comment there) at a fraction of the cost of a larger first pass.
     ExplorationRequest request;
     request.seed = 9;
     request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 50 : 20;
@@ -585,10 +585,10 @@ TEST_P(TestShippedSdpaCorpus, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAMo
         return static_cast<double>(count) / static_cast<double>(problems.size());
     };
 
-    // Measured over seeds 0 to 20 no lower than 0.85 and 0.28 (sdpa_fwd, 50 points) and 0.74 and
-    // 0.30 (sdpa_bwd, 20 points), so one pair of floors holds for both. The wide floor is set well
+    // Measured over seeds 0 to 20 no lower than 0.85 and 0.29 (sdpa_fwd, 50 points) and 0.75 and
+    // 0.29 (sdpa_bwd, 20 points), so one pair of floors holds for both. The wide floor is set well
     // above the 0.57 a log-uniform head_dim from 1 would leave at most and below the measured
-    // shares. The first pass spreads over about 180 combinations of a few points each, whose
+    // shares. The first pass spreads over about 900 combinations of a few points each, whose
     // anchored quota (the mixture's share of a combination's own count, the archetypes' D of 64
     // and 128 among it) is small, so the share is lower than the declared mixture alone would give.
     constexpr double SDPA_WIDE_SHARE = 0.7;
