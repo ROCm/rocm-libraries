@@ -187,6 +187,21 @@ static bool bn_shape_ok(int n, int c, int h, int w, bool bounded, char* reason, 
     return true;
 }
 
+/* Training needs n*h*w > 1 values per channel: the unbiased RunningVar
+ * update multiplies by n*h*w / (n*h*w - 1). Mirrors batchnorm2d_count_reason. */
+static bool bn_count_ok(int n, int h, int w, bool training, char* reason, size_t reason_cap)
+{
+    if(training && (long long)n * h * w == 1)
+    {
+        bn_set_reason(reason,
+                      reason_cap,
+                      "training needs more than one value per channel (n*h*w =="
+                      " 1): the unbiased running variance divides by n*h*w - 1");
+        return false;
+    }
+    return true;
+}
+
 /* Positive channels_per_block; with `divisible`, dividing c (otherwise the
  * last channels are never normalized). */
 static bool bn_channels_ok(int c, int cpb, bool divisible, char* reason, size_t reason_cap)
@@ -353,6 +368,11 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
      * dispatcher's dynamic candidates refuse a runtime shape that would
      * overflow i32 addressing instead. */
     if(!bn_shape_ok(spec->n, spec->c, spec->h, spec->w, !spec->dynamic, reason, reason_cap))
+    {
+        return false;
+    }
+    if(!spec->dynamic
+       && !bn_count_ok(spec->n, spec->h, spec->w, spec->training, reason, reason_cap))
     {
         return false;
     }
@@ -2200,13 +2220,33 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
  * grid / signature
  * ------------------------------------------------------------------ */
 
+/* CTAs along x for a launch over `c` channels, or -1 when the kernel would
+ * not cover `c` exactly: a static kernel bakes spec_c into its row offset, so
+ * another c reads/writes out of bounds, and a c that cpb does not divide
+ * leaves the last channels unnormalized. Mirrors batchnorm2d.py's
+ * _grid_channels. */
+static int bn_grid_channels(int c, int spec_c, int cpb, bool is_static)
+{
+    if(c <= 0 || cpb <= 0 || (is_static && c != spec_c) || c % cpb != 0)
+    {
+        return -1;
+    }
+    return c / cpb;
+}
+
 rocke_status_t rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3])
 {
-    if(out == NULL || spec == NULL || spec->channels_per_block <= 0)
+    int x;
+    if(out == NULL || spec == NULL)
     {
         return ROCKE_ERR_VALUE;
     }
-    out[0] = c / spec->channels_per_block;
+    x = bn_grid_channels(c, spec->c, spec->channels_per_block, !spec->dynamic);
+    if(x < 0)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    out[0] = x;
     out[1] = 1;
     out[2] = 1;
     return ROCKE_OK;
@@ -2441,6 +2481,10 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
     {
         return false;
     }
+    if(!bn_count_ok(spec->n, spec->h, spec->w, true, reason, reason_cap))
+    {
+        return false;
+    }
     if(spec->split_hw <= 1)
     {
         bn_set_reason(
@@ -2478,11 +2522,17 @@ rocke_status_t rocke_batchnorm2d_reduce_partial_grid(int c,
                                                      const rocke_batchnorm2d_split_spec_t* spec,
                                                      int out[3])
 {
-    if(out == NULL || spec == NULL || spec->channels_per_block <= 0)
+    int x;
+    if(out == NULL || spec == NULL)
     {
         return ROCKE_ERR_VALUE;
     }
-    out[0] = c / spec->channels_per_block;
+    x = bn_grid_channels(c, spec->c, spec->channels_per_block, true);
+    if(x < 0)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    out[0] = x;
     out[1] = spec->split_hw;
     out[2] = 1;
     return ROCKE_OK;
@@ -2492,11 +2542,17 @@ rocke_status_t rocke_batchnorm2d_combine_apply_grid(int c,
                                                     const rocke_batchnorm2d_split_spec_t* spec,
                                                     int out[3])
 {
-    if(out == NULL || spec == NULL || spec->channels_per_block <= 0)
+    int x;
+    if(out == NULL || spec == NULL)
     {
         return ROCKE_ERR_VALUE;
     }
-    out[0] = c / spec->channels_per_block;
+    x = bn_grid_channels(c, spec->c, spec->channels_per_block, true);
+    if(x < 0)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    out[0] = x;
     out[1] = 1;
     out[2] = 1;
     return ROCKE_OK;

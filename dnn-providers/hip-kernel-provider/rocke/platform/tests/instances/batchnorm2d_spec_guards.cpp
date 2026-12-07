@@ -6,6 +6,9 @@
  * with its reason string. The byte-identity gate only compares specs both
  * engines accept, so it cannot see an accept/reject or reason-text drift.
  *
+ * It also checks the grid helpers refuse a channel count the kernel would not
+ * cover exactly (TestBatchNorm2DGrid on the Python side).
+ *
  * The cases mirror SPEC_REFUSALS / SPLIT_SPEC_REFUSALS in
  * tests/dispatch/dispatch_tests/batchnorm/test_batchnorm.py case for case:
  * each reason below is the one batchnorm2d.is_valid_spec /
@@ -100,6 +103,26 @@ int main()
              s.h = 64;
              s.w = 64;
              s.dynamic = true;
+         },
+         "",
+         false},
+        {"one value per channel, training",
+         "gfx950",
+         [](S& s) {
+             s.n = 1;
+             s.h = 1;
+             s.w = 1;
+         },
+         "training needs more than one value per channel (n*h*w == 1): the unbiased running "
+         "variance divides by n*h*w - 1",
+         false},
+        {"one value per channel, inference",
+         "gfx950",
+         [](S& s) {
+             s.n = 1;
+             s.h = 1;
+             s.w = 1;
+             s.training = false;
          },
          "",
          false},
@@ -202,6 +225,15 @@ int main()
          },
          "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
          false},
+        {"one value per channel",
+         "gfx950",
+         [](T& s) {
+             s.h = 1;
+             s.w = 1;
+         },
+         "training needs more than one value per channel (n*h*w == 1): the unbiased running "
+         "variance divides by n*h*w - 1",
+         false},
         {"split_hw 1",
          "gfx950",
          [](T& s) { s.split_hw = 1; },
@@ -233,6 +265,47 @@ int main()
          false},
     };
     run("split", sbase, split_cases, rocke_batchnorm2d_is_valid_split_spec);
+
+    /* Grids: refuse a channel count the kernel would not cover exactly. */
+    {
+        int g[3] = {0, 0, 0};
+        S st = base;
+        st.channels_per_block = 2;
+        if(rocke_batchnorm2d_grid(8, &st, g) != ROCKE_OK || g[0] != 4)
+        {
+            fprintf(stderr, "FAIL grid: static c == spec.c\n");
+            ++g_failures;
+        }
+        for(int bad : {16, 0, -8, 7})
+        {
+            if(rocke_batchnorm2d_grid(bad, &st, g) != ROCKE_ERR_VALUE)
+            {
+                fprintf(stderr, "FAIL grid: static c %d accepted\n", bad);
+                ++g_failures;
+            }
+        }
+        S dyn = base;
+        dyn.channels_per_block = 4;
+        dyn.dynamic = true;
+        if(rocke_batchnorm2d_grid(64, &dyn, g) != ROCKE_OK || g[0] != 16)
+        {
+            fprintf(stderr, "FAIL grid: dynamic c 64\n");
+            ++g_failures;
+        }
+        if(rocke_batchnorm2d_grid(6, &dyn, g) != ROCKE_ERR_VALUE)
+        {
+            fprintf(stderr, "FAIL grid: dynamic c 6 accepted with cpb 4\n");
+            ++g_failures;
+        }
+        if(rocke_batchnorm2d_reduce_partial_grid(16, &sbase, g) != ROCKE_OK || g[0] != 16
+           || g[1] != 4 || rocke_batchnorm2d_combine_apply_grid(16, &sbase, g) != ROCKE_OK
+           || rocke_batchnorm2d_reduce_partial_grid(32, &sbase, g) != ROCKE_ERR_VALUE
+           || rocke_batchnorm2d_combine_apply_grid(32, &sbase, g) != ROCKE_ERR_VALUE)
+        {
+            fprintf(stderr, "FAIL grid: split grids\n");
+            ++g_failures;
+        }
+    }
 
     if(g_failures != 0)
     {

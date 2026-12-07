@@ -271,6 +271,20 @@ def batchnorm2d_shape_reason(spec, *, bounded: bool) -> str:
     return ""
 
 
+def batchnorm2d_count_reason(n: int, h: int, w: int, *, training: bool) -> str:
+    """Training needs ``n*h*w > 1`` values per channel: the unbiased
+    (Bessel-corrected) RunningVar update multiplies by ``n*h*w / (n*h*w - 1)``,
+    which is undefined for one value (PyTorch refuses that shape in training
+    too). Shared by both validators and the dispatcher's dynamic candidates,
+    which pass the runtime shape; the C++ twin is ``bn_count_ok``."""
+    if training and n * h * w == 1:
+        return (
+            "training needs more than one value per channel (n*h*w == 1): the "
+            "unbiased running variance divides by n*h*w - 1"
+        )
+    return ""
+
+
 def _channels_reason(spec, *, divisible: bool) -> str:
     """Positive ``channels_per_block``; with ``divisible``, dividing ``c``
     (otherwise the last channels are never normalized)."""
@@ -362,6 +376,10 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     why = batchnorm2d_shape_reason(spec, bounded=not spec.dynamic)
     if why:
         return False, why
+    if not spec.dynamic:
+        why = batchnorm2d_count_reason(spec.n, spec.h, spec.w, training=spec.training)
+        if why:
+            return False, why
 
     if spec.save_mean_invstd and not spec.training:
         return (
@@ -1656,8 +1674,31 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
     return b.kernel
 
 
+def _grid_channels(c: int, spec, *, static: bool) -> int:
+    """CTAs along x for a launch over ``c`` channels: ``c // channels_per_block``.
+
+    Refuses a ``c`` the kernel would not cover exactly. A static kernel bakes
+    ``spec.c`` into its NCHW row offset, so launching it for another ``c``
+    reads and writes out of bounds (or skips channels); and a ``c`` that
+    ``channels_per_block`` does not divide leaves the last channels
+    unnormalized. The C++ twin returns ``ROCKE_ERR_VALUE`` for the same cases.
+    """
+    if type(c) is not int or c <= 0:
+        raise ValueError(f"c must be a positive int, got {c!r}")
+    if static and c != spec.c:
+        raise ValueError(f"c {c} does not match the spec's c {spec.c}")
+    if c % spec.channels_per_block != 0:
+        raise ValueError(
+            f"c {c} not divisible by channels_per_block {spec.channels_per_block}"
+        )
+    return c // spec.channels_per_block
+
+
 def batchnorm2d_grid(c: int, spec: BatchNorm2DSpec) -> Tuple[int, int, int]:
-    return (int(c) // spec.channels_per_block, 1, 1)
+    """``(c // channels_per_block, 1, 1)``: one CTA per ``channels_per_block``
+    channels. ``c`` must be the spec's own ``c`` for a static spec (a dynamic
+    spec reads ``C`` at run time) and a multiple of ``channels_per_block``."""
+    return (_grid_channels(c, spec, static=not spec.dynamic), 1, 1)
 
 
 def batchnorm2d_signature(spec: BatchNorm2DSpec):
@@ -1809,6 +1850,9 @@ def is_valid_split_spec(
     why = batchnorm2d_shape_reason(spec, bounded=True)
     if why:
         return False, why
+    why = batchnorm2d_count_reason(spec.n, spec.h, spec.w, training=True)
+    if why:
+        return False, why
     if spec.split_hw <= 1:
         return False, "split_hw must be > 1 (use the single-kernel path otherwise)"
     why = _channels_reason(spec, divisible=True)
@@ -1844,7 +1888,7 @@ def is_valid_split_spec(
 def batchnorm2d_reduce_partial_grid(
     c: int, spec: BatchNorm2DSplitSpec
 ) -> Tuple[int, int, int]:
-    return (int(c) // spec.channels_per_block, int(spec.split_hw), 1)
+    return (_grid_channels(c, spec, static=True), int(spec.split_hw), 1)
 
 
 def build_batchnorm2d_reduce_partial(
@@ -2018,7 +2062,7 @@ def build_batchnorm2d_reduce_partial(
 def batchnorm2d_combine_apply_grid(
     c: int, spec: BatchNorm2DSplitSpec
 ) -> Tuple[int, int, int]:
-    return (int(c) // spec.channels_per_block, 1, 1)
+    return (_grid_channels(c, spec, static=True), 1, 1)
 
 
 def build_batchnorm2d_combine_apply(

@@ -121,7 +121,10 @@ rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
 
 /* batchnorm2d_grid(c, spec) -> (x, y, z). Returns
  * (c / spec->channels_per_block, 1, 1) -- one CTA per channels_per_block
- * channels (1, the default, is one CTA per channel). */
+ * channels (1, the default, is one CTA per channel). ROCKE_ERR_VALUE when
+ * the kernel would not cover `c` exactly: c not positive, c != spec->c for a
+ * static spec (it bakes spec->c into its row offset; a dynamic spec reads C
+ * at run time), or c not a multiple of channels_per_block. */
 rocke_status_t rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
 
 /* batchnorm2d_signature(spec): build the {name,type} manifest into the
@@ -191,12 +194,14 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
                                            char* reason,
                                            size_t reason_cap);
 
-/* batchnorm2d_reduce_partial_grid(c, spec) -> (c/cpb, split_hw, 1). */
+/* batchnorm2d_reduce_partial_grid(c, spec) -> (c/cpb, split_hw, 1);
+ * ROCKE_ERR_VALUE unless c == spec->c and cpb divides it. */
 rocke_status_t rocke_batchnorm2d_reduce_partial_grid(int c,
                                                      const rocke_batchnorm2d_split_spec_t* spec,
                                                      int out[3]);
 
-/* batchnorm2d_combine_apply_grid(c, spec) -> (c/cpb, 1, 1). */
+/* batchnorm2d_combine_apply_grid(c, spec) -> (c/cpb, 1, 1);
+ * ROCKE_ERR_VALUE unless c == spec->c and cpb divides it. */
 rocke_status_t rocke_batchnorm2d_combine_apply_grid(int c,
                                                     const rocke_batchnorm2d_split_spec_t* spec,
                                                     int out[3]);

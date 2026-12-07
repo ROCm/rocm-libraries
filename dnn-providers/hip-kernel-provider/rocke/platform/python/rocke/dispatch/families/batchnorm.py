@@ -237,9 +237,12 @@ def _make_candidate(
             return False, why
         if dynamic:
             # A dynamic spec carries placeholder dims, so is_valid_spec cannot
-            # bound the real shape: refuse here a runtime N*C*H*W past i32
-            # addressing, which every index in the kernel uses.
-            why = _bn.batchnorm2d_shape_reason(req, bounded=True)
+            # check the real shape: refuse here a runtime N*C*H*W past i32
+            # addressing, which every index in the kernel uses, and a training
+            # request with one value per channel.
+            why = _bn.batchnorm2d_shape_reason(req, bounded=True) or (
+                _bn.batchnorm2d_count_reason(req.n, req.h, req.w, training=req.training)
+            )
             if why:
                 return False, why
         spec = _make_spec(

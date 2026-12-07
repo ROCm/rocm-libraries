@@ -358,6 +358,16 @@ class TestDynamicBatchNormAdmission(unittest.TestCase):
         admitted = dynamic_batchnorm_candidates_for(req)
         self.assertTrue(any(c.spec_id == "batchnorm_dyn_b1024_v8" for c in admitted))
 
+    def test_refuses_training_with_one_value_per_channel(self):
+        # The unbiased running variance is undefined for N*H*W == 1; a
+        # dynamic spec cannot see the runtime shape, so the candidate checks.
+        self.assertEqual(
+            dynamic_batchnorm_candidates_for(_req(1, 8, 1, 1, "gfx950")), ()
+        )
+        self.assertTrue(
+            dynamic_batchnorm_candidates_for(_req(1, 8, 1, 1, "gfx950", training=False))
+        )
+
     def test_dynamic_kernel_name_has_no_shape_token(self):
         # Placeholder dims change no code, so they must not name the binary:
         # every request a dynamic candidate admits maps to one kernel name.
@@ -506,6 +516,19 @@ SPEC_REFUSALS = (
         "",
     ),
     (
+        "one value per channel, training",
+        "gfx950",
+        dict(n=1, h=1, w=1),
+        "training needs more than one value per channel (n*h*w == 1): the "
+        "unbiased running variance divides by n*h*w - 1",
+    ),
+    (
+        "one value per channel, inference",
+        "gfx950",
+        dict(n=1, h=1, w=1, training=False),
+        "",
+    ),
+    (
         "save stats in inference",
         "gfx950",
         dict(training=False, save_mean_invstd=True),
@@ -586,6 +609,13 @@ SPLIT_SPEC_REFUSALS = (
         "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
     ),
     (
+        "one value per channel",
+        "gfx950",
+        dict(n=1, h=1, w=1),
+        "training needs more than one value per channel (n*h*w == 1): the "
+        "unbiased running variance divides by n*h*w - 1",
+    ),
+    (
         "split_hw 1",
         "gfx950",
         dict(split_hw=1),
@@ -650,6 +680,52 @@ class TestBatchNorm2DRefusalTexts(unittest.TestCase):
             _bn.is_valid_split_spec,
             lambda o: _bn.BatchNorm2DSplitSpec(**{**_SPLIT_BASE, **o}),
         )
+
+
+class TestBatchNorm2DGrid(unittest.TestCase):
+    """The grid helpers refuse a channel count the kernel would not cover
+    exactly (the C++ twins return ROCKE_ERR_VALUE for the same cases; see
+    tests/instances/batchnorm2d_spec_guards.cpp)."""
+
+    def test_static_grid_requires_the_spec_c(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSpec(**{**_BN_BASE, "c": 8, "channels_per_block": 2})
+        self.assertEqual(_bn.batchnorm2d_grid(8, spec), (4, 1, 1))
+        with self.assertRaisesRegex(ValueError, "c 16 does not match the spec's c 8"):
+            _bn.batchnorm2d_grid(16, spec)
+        for bad in (0, -8, 8.0, "8"):
+            with self.subTest(c=bad), self.assertRaisesRegex(
+                ValueError, "positive int"
+            ):
+                _bn.batchnorm2d_grid(bad, spec)
+
+    def test_dynamic_grid_takes_any_multiple_of_cpb(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSpec(
+            **{**_BN_BASE, "channels_per_block": 4, "dynamic": True}
+        )
+        self.assertEqual(_bn.batchnorm2d_grid(64, spec), (16, 1, 1))
+        with self.assertRaisesRegex(
+            ValueError, "c 6 not divisible by channels_per_block 4"
+        ):
+            _bn.batchnorm2d_grid(6, spec)
+
+    def test_split_grids_require_the_spec_c(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSplitSpec(**_SPLIT_BASE)
+        self.assertEqual(_bn.batchnorm2d_reduce_partial_grid(16, spec), (16, 4, 1))
+        self.assertEqual(_bn.batchnorm2d_combine_apply_grid(16, spec), (16, 1, 1))
+        for fn in (
+            _bn.batchnorm2d_reduce_partial_grid,
+            _bn.batchnorm2d_combine_apply_grid,
+        ):
+            with self.subTest(fn=fn.__name__), self.assertRaisesRegex(
+                ValueError, "does not match"
+            ):
+                fn(32, spec)
 
 
 class TestBatchNormTrustBoundary(unittest.TestCase):
