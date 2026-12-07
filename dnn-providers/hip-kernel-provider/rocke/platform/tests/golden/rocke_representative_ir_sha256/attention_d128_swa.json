@@ -1,15 +1,15 @@
 {
   "aliases": {},
-  "fingerprint": "b1d357fc70985c3419c9ca3461bf7557c10d9840925a3fb76a6193b37d667749",
+  "fingerprint": "79442222f8c564218012368ca78abd74339b0135630cfb8005d6c1164b7687ac",
   "flavors": {
     "llvm20": {
       "cases": {
         "attention_d128_swa/gfx942/4warp_gqa_fold": {
           "arch": "gfx942",
-          "bytes": 423346,
+          "bytes": 423772,
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
-          "sha256": "b5b42e2dc02054924b51d522039cdfe0ec0c1de043d0e0190c3e3c19321aa6d8",
+          "sha256": "582b489e65406dbd2a9db0ddbd80d8cc24b3cdbda522d3db23238cc83a7a4bae",
           "status": "ok"
         }
       },
@@ -19,10 +19,10 @@
       "cases": {
         "attention_d128_swa/gfx942/4warp_gqa_fold": {
           "arch": "gfx942",
-          "bytes": 423353,
+          "bytes": 423779,
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
-          "sha256": "171607d7a0fbc363d2a183ad2a98ee70e411de19e1db53e96290dee9d86fbc83",
+          "sha256": "bac2b310dbc961d7f9d831c6cdde82b8df22779eaf6bdd88d38a078f6324af04",
           "status": "ok"
         }
       },
@@ -32,10 +32,10 @@
       "cases": {
         "attention_d128_swa/gfx942/4warp_gqa_fold": {
           "arch": "gfx942",
-          "bytes": 423417,
+          "bytes": 423843,
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
-          "sha256": "570960c1b68a35d443f47d482341331a52cf8500c94342e5c66b0a9279d0b3a1",
+          "sha256": "4c4f8ccac6c728521beba2c4bd7bb7ed7e3943672643dfc538044fe4f1d83b1f",
           "status": "ok"
         }
       },
@@ -45,10 +45,10 @@
       "cases": {
         "attention_d128_swa/gfx942/4warp_gqa_fold": {
           "arch": "gfx942",
-          "bytes": 423417,
+          "bytes": 423843,
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
-          "sha256": "570960c1b68a35d443f47d482341331a52cf8500c94342e5c66b0a9279d0b3a1",
+          "sha256": "4c4f8ccac6c728521beba2c4bd7bb7ed7e3943672643dfc538044fe4f1d83b1f",
           "status": "ok"
         }
       },

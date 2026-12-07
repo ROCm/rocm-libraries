@@ -10,10 +10,12 @@ allocation or into another sequence. Both modes run the same offset rules: the
 first offset is 0, the offsets never decrease, the last is the packed tensor's
 token count, and every length is a whole number of tiles within the spec maximum.
 Without LSE the body also zeroes no keyless row and has no empty-KV path, so the
-launcher rejects both instead of returning wrong values. No test needs torch or a
-GPU: the offsets and tensors are host-only array stand-ins, and the launcher
-reaches the checks before it compiles anything, so these run in the CPU attention
-lane.
+launcher rejects both instead of returning wrong values; with a sliding window
+only the LSE and additive-bias epilogues zero a keyless row. A slot with no
+queries may have no keys in every path. The offsets must be on q's device. No
+test needs torch or a GPU: the offsets and tensors are host-only array
+stand-ins, and the launcher reaches the checks before it compiles anything, so
+these run in the CPU attention lane.
 """
 
 from __future__ import annotations
@@ -32,6 +34,17 @@ from kernels.gfx950.attention_dense import (
 
 _BLOCK_M = int(DENSE_TILE_GEOMETRIES["default"]["block_m"])
 _BLOCK_N = int(DENSE_TILE_GEOMETRIES["default"]["block_n"])
+# The HIP device the stand-ins claim to live on.
+_DEVICE = 0
+
+# The paths the check serves: the plain launch, LSE on, and the additive bias
+# (alone and with LSE). The empty-KV and idle-slot rules hold in all of them.
+_PATHS = {
+    "plain": {},
+    "lse": {"emit_lse": True},
+    "bias": {"use_additive_bias": True},
+    "bias_lse": {"use_additive_bias": True, "emit_lse": True},
+}
 
 
 def _spec(**over) -> Gfx950AttentionDenseSpec:
@@ -52,10 +65,10 @@ def _spec(**over) -> Gfx950AttentionDenseSpec:
     return Gfx950AttentionDenseSpec(**kw)
 
 
-def _offsets(*lengths, dtype="i32"):
+def _offsets(*lengths, dtype="i32", device=_DEVICE):
     """A host-only ``cu_seqlens`` array: ``[0, *running sums of lengths]``."""
     values = [0, *itertools.accumulate(lengths)]
-    return HostArray((len(values),), dtype, values=values)
+    return HostArray((len(values),), dtype, values=values, device=device)
 
 
 def _check(spec, cu_q, cu_kv):
@@ -66,6 +79,7 @@ def _check(spec, cu_q, cu_kv):
         cu_kv,
         q_tokens=int(cu_q.values()[-1]),
         kv_tokens=int(cu_kv.values()[-1]),
+        device=_DEVICE,
     )
 
 
@@ -93,20 +107,34 @@ def test_window_accepts_sequences_that_all_keep_a_key():
     )
 
 
+@pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize("kv_lengths", [(256, 0), (0, 256)])
-def test_rejects_an_empty_kv_sequence_without_lse(kv_lengths):
-    with pytest.raises(NotImplementedError, match="must be nonempty"):
-        _check(_spec(), _offsets(256, 256), _offsets(*kv_lengths))
+def test_rejects_an_empty_kv_sequence_that_has_queries(path, kv_lengths):
+    """The prologue scores KV tile 0 of every sequence: for an empty one that is the
+    next sequence's keys (or K/V past the packed tensor, for the last). Without LSE
+    the refusal is a NotImplementedError; with LSE it is a ValueError."""
+    spec = _spec(**_PATHS[path])
+    if spec.emit_lse:
+        with pytest.raises(
+            ValueError, match=r"cu_seqlens_kv lengths\[\d\]=0, expected a nonempty"
+        ):
+            _check(spec, _offsets(256, 256), _offsets(*kv_lengths))
+    else:
+        with pytest.raises(NotImplementedError, match="must be nonempty"):
+            _check(spec, _offsets(256, 256), _offsets(*kv_lengths))
 
 
-def test_rejects_an_empty_kv_sequence_with_lse():
-    with pytest.raises(ValueError, match=r"cu_seqlens_kv lengths\[1\]=0, expected"):
-        _check(_spec(emit_lse=True), _offsets(256, 0), _offsets(256, 0))
-
-
-def test_accepts_an_inactive_slot_with_no_queries_and_no_keys():
-    """A slot with q_len 0 exits before touching KV, so kv_len 0 there is fine."""
-    _check(_spec(), _offsets(256, 0), _offsets(256, 0))
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize(
+    "q_lengths,kv_lengths",
+    [((256, 0), (256, 0)), ((0, 256), (0, 256)), ((0, 0), (0, 0))],
+    ids=["last-slot-idle", "first-slot-idle", "all-idle"],
+)
+def test_accepts_an_idle_slot_with_no_queries_and_no_keys(path, q_lengths, kv_lengths):
+    """The packed body returns on ``q-block start >= seqlen_q`` before it loads K/V,
+    so a slot with q_len 0 never reads its (empty) keys: accepted with LSE and the
+    bias too, though they refuse every other empty KV sequence."""
+    _check(_spec(**_PATHS[path]), _offsets(*q_lengths), _offsets(*kv_lengths))
 
 
 def test_window_rejects_a_sequence_that_leaves_rows_without_a_key():
@@ -118,6 +146,31 @@ def test_window_rejects_a_sequence_that_leaves_rows_without_a_key():
             _offsets(256, 256),
             _offsets(256, 256 - window),
         )
+
+
+@pytest.mark.parametrize("path", ["lse", "bias", "bias_lse"])
+def test_window_keyless_rows_are_served_where_the_epilogue_zeroes_them(path):
+    """The LSE and bias epilogues zero a keyless row, so the offsets the plain launch
+    refuses above are fine there."""
+    window = 2 * _BLOCK_N
+    _check(
+        _spec(sliding_window=window, **_PATHS[path]),
+        _offsets(256, 256),
+        _offsets(256, 256 - window),
+    )
+
+
+@pytest.mark.parametrize("name", ["cu_seqlens_q", "cu_seqlens_kv"])
+def test_rejects_offsets_on_another_device(name):
+    """The kernel dereferences the offsets, so they must be on q's device."""
+    arrays = {"cu_seqlens_q": _offsets(256, 256), "cu_seqlens_kv": _offsets(256, 256)}
+    arrays[name] = _offsets(256, 256, device=_DEVICE + 1)
+    with pytest.raises(
+        ValueError,
+        match=rf"^attention_dense launch failed - {name}\.device={_DEVICE + 1}, "
+        rf"expected q's device {_DEVICE}$",
+    ):
+        _check(_spec(), arrays["cu_seqlens_q"], arrays["cu_seqlens_kv"])
 
 
 def _malformed(case: str, tile: int) -> tuple[tuple[int, ...], int, str]:
@@ -185,6 +238,7 @@ def test_rejects_malformed_offsets_with_and_without_lse(case, which, emit_lse):
             arrays["cu_seqlens_kv"],
             q_tokens=counts["cu_seqlens_q"],
             kv_tokens=counts["cu_seqlens_kv"],
+            device=_DEVICE,
         )
 
 
@@ -255,13 +309,18 @@ def test_launcher_rejects_a_last_kv_offset_past_the_kv_tokens_without_lse():
         )
 
 
+@pytest.mark.parametrize("bias", [False, True], ids=["plain", "bias"])
 @pytest.mark.parametrize("validate", [True, False])
-def test_launcher_check_is_skipped_only_when_validate_varlen_is_off(
-    validate, monkeypatch
+def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
+    validate, bias, monkeypatch
 ):
-    """``validate_varlen=False`` skips the host check (it reads the offsets, a device sync).
+    """``validate_varlen=False`` skips the host check (it reads the offsets, a device
+    sync), except for an additive-bias launch: the bias is loaded unmasked by
+    in-sequence position, so its offsets must be sound whatever the flag says.
 
-    The next launcher step is stubbed to stop the call, so no kernel is built or run."""
+    The bias check is stubbed to admit the launch (the stand-ins carry no bias
+    tensor), and the launcher step after the checks is stubbed to stop the call,
+    so no kernel is built or run."""
     import kernels.common.attention_dense_spec as launch_checks
     import kernels.gfx950.attention_dense as dense
 
@@ -275,13 +334,24 @@ def test_launcher_check_is_skipped_only_when_validate_varlen_is_off(
     monkeypatch.setattr(
         launch_checks,
         "validate_varlen_offsets",
-        lambda *a, **kw: calls.append(a) or None,
+        lambda *a, **kw: calls.append((a, kw)) or None,
     )
-    monkeypatch.setattr(dense, "attention_dense_cache_key", _stop)
-    spec = _spec(seqlen_q=256, seqlen_kv=256)
+    monkeypatch.setattr(
+        launch_checks,
+        "validate_dense_additive_bias",
+        lambda spec, bias, **kw: (0, 0, 0) if spec.use_additive_bias else None,
+    )
+    monkeypatch.setattr(dense, "admit_dense_launch_strides", _stop)
+    spec = _spec(seqlen_q=256, seqlen_kv=256, use_additive_bias=bias)
     cu_q, cu_kv = _offsets(256, 256), _offsets(256, 256)
     with pytest.raises(_Stop):
         _launch(
             spec, cu_q, cu_kv, q_tokens=512, kv_tokens=512, validate_varlen=validate
         )
-    assert calls == ([(spec, cu_q, cu_kv)] if validate else [])
+    expected = [
+        (
+            (spec, cu_q, cu_kv),
+            {"q_tokens": 512, "kv_tokens": 512, "device": _DEVICE},
+        )
+    ]
+    assert calls == (expected if validate or bias else [])

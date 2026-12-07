@@ -17,6 +17,7 @@ from types import MappingProxyType
 from rocke.core.ir import BF16, F16
 from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
+from kernels.common._attention_additive_bias import validate_dense_additive_bias
 from kernels.common._attention_dense_paged import (
     paged_cache_bytes,
     paged_tile_check,
@@ -653,27 +654,44 @@ def validate_dense_launch(
     block_tables: object = None,
     kv_lens: object = None,
     sinks: object = None,
+    additive_bias: object = None,
     validate_paged: bool = True,
     validate_varlen: bool = True,
-) -> None:
+    serves_strides: bool = False,
+) -> tuple[int, int, int] | None:
     """Every host check of a dense launch's inputs, in the order both dense
     runners need: the paged metadata and caches
     (:func:`kernels.common._attention_dense_paged.validate_paged_launch`), the
-    sinks (:func:`validate_dense_sinks`), the LSE buffer
-    (:func:`kernels.common._lse_store.validate_dense_lse`, whose presence checks
-    must fail before any input is touched), the q/k/v/out shapes
-    (:func:`validate_dense_tensor_shapes`), and a packed launch's offsets
+    sinks (:func:`validate_dense_sinks`), the additive bias
+    (:func:`kernels.common._attention_additive_bias.validate_dense_additive_bias`),
+    the LSE buffer (:func:`kernels.common._lse_store.validate_dense_lse`, whose
+    presence checks must fail before any input is touched), the q/k/v/out
+    shapes (:func:`validate_dense_tensor_shapes`), and a packed launch's offsets
     against those shapes
     (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`).
 
     ``validate_paged=False`` skips the synchronized checks of the block-table
     contents; ``validate_varlen=False`` skips the offsets of a launch without
-    LSE (with LSE they always run). The arrays are anything
-    :func:`rocke.runtime.device_array.array_info` describes, or a raw device
-    address where the checks allow one.
+    LSE or an additive bias (with either they always run). ``serves_strides`` says the body reads
+    launch-time strides (the arch module's ``body_serves_strides``), so a q/k/v/out
+    view need not be contiguous; the runner admits its strides
+    (:func:`kernels.common._attention_dense_strides.admit_dense_launch_strides`).
+    The arrays are anything :func:`rocke.runtime.device_array.array_info`
+    describes, or a raw device address where the checks allow one.
+
+    Returns the additive bias's launch strides (batch, head, query row), or
+    ``None`` when ``spec.use_additive_bias`` is off.
     """
+    from rocke.runtime.device_array import array_info
+
     validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
     validate_dense_sinks(spec, q, sinks)
+    # q is read only for a bias launch: plain launches may pass placeholder operands.
+    bias_strides = validate_dense_additive_bias(
+        spec,
+        additive_bias,
+        device=array_info(q).device if spec.use_additive_bias else None,
+    )
     validate_dense_lse(
         spec,
         q,
@@ -686,20 +704,35 @@ def validate_dense_launch(
         block_tables=block_tables,
         kv_lens=kv_lens,
         sinks=sinks,
+        additive_bias=additive_bias,
     )
-    validate_dense_tensor_shapes(spec, q=q, k=k, v=v, out=out)
-    if spec.varlen and (spec.emit_lse or validate_varlen):
+    validate_dense_tensor_shapes(
+        spec, q=q, k=k, v=v, out=out, serves_strides=serves_strides
+    )
+    # The additive bias is sized by the spec maxima and loaded unmasked, by
+    # in-sequence position, so a bias launch checks its offsets even with
+    # validate_varlen=False.
+    biased = bias_strides is not None
+    if spec.varlen and (spec.emit_lse or biased or validate_varlen):
         validate_varlen_offsets(
             spec,
             cu_seqlens_q,
             cu_seqlens_kv,
             q_tokens=int(q.shape[0]),
             kv_tokens=int(k.shape[0]),
+            device=array_info(q).device,
         )
+    return bias_strides
 
 
 def validate_dense_tensor_shapes(
-    spec: AttentionDenseSpec, *, q: object, k: object, v: object, out: object
+    spec: AttentionDenseSpec,
+    *,
+    q: object,
+    k: object,
+    v: object,
+    out: object,
+    serves_strides: bool = False,
 ) -> None:
     """Hold q/k/v/out to the shapes the spec sizes the kernel for.
 
@@ -718,16 +751,18 @@ def validate_dense_tensor_shapes(
       :func:`kernels.common._attention_dense_paged.validate_paged_launch`'s.
 
     A described array (:func:`rocke.runtime.device_array.array_info`) must also
-    be contiguous. A raw device address (an int, as the SDPA replay passes)
-    carries no shape, so a dense launch skips it; a packed launch needs every
-    tensor described.
+    be contiguous, unless ``serves_strides`` says the body reads launch-time
+    strides (its views are then admitted by
+    :func:`kernels.common._attention_dense_strides.admit_dense_launch_strides`).
+    A raw device address (an int, as the SDPA replay passes) carries no shape,
+    so a dense launch skips it; a packed launch needs every tensor described.
     """
     tensors = {"q": q, "out": out}
     if not spec.paged:
         tensors.update(k=k, v=v)
     token_counts = {}
     for name, tensor in tensors.items():
-        shape = _launch_shape(spec, name, tensor)
+        shape = _launch_shape(spec, name, tensor, serves_strides=serves_strides)
         if shape is None:
             continue
         expected = _expected_dense_dims(spec, name)
@@ -773,10 +808,11 @@ def _expected_dense_dims(
 
 
 def _launch_shape(
-    spec: AttentionDenseSpec, name: str, tensor: object
+    spec: AttentionDenseSpec, name: str, tensor: object, *, serves_strides: bool
 ) -> tuple[int, ...] | None:
     """The shape of a launch tensor, or ``None`` for a raw device address on a
-    dense launch. A described array must be contiguous: the kernel strides its
+    dense launch. A described array must be contiguous unless the body reads
+    launch-time strides (``serves_strides``): otherwise the kernel strides its
     rows by ``heads * head_size``. A packed launch reads its tensors' token
     counts, so each of its tensors must be described."""
     from rocke.runtime.device_array import array_info
@@ -788,7 +824,7 @@ def _launch_shape(
             raise
         shape = getattr(tensor, "shape", None)
         return None if shape is None else tuple(shape)
-    if not info.is_contiguous():
+    if not serves_strides and not info.is_contiguous():
         raise ValueError(
             f"attention_dense launch failed - {name}.strides={info.strides}, "
             f"expected a contiguous array of shape {info.shape}"

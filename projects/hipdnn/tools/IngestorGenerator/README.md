@@ -416,8 +416,9 @@ Roles are the three promote accepts. Keys are one concrete arch (`gfx942`, not `
 is the generator's native UHD (so that role also needs `heuristic: native`). Values are
 what promote writes: a non-empty list of distinct UUIDs for every role -- one model per
 ranking metric for `sort_kernel_catalog` and `predict_engine`, and the candidate generators
-(`predict_applicable_kernels`) for future JIT spaces. A slotted engine refuses the key: its
-rankers are per slot. Without `engine.heuristics` every output is unchanged.
+(`predict_applicable_kernels`) for future JIT spaces. A slotted engine refuses the key: it
+binds its rankers per slot, with `slots[].heuristics` (see "Slotted engines"). Without
+`engine.heuristics` every output is unchanged.
 
 ## Output
 
@@ -746,7 +747,9 @@ on the verifying machine.
 | `tools/factorise_config.py` | Compacts an enumerated config into the `variants` form, refusing output that does not re-expand to the input | `factorise_config.py --config C --out S --knobs K1,K2,... [--vocabulary 'field:from=to,...']` |
 | `tools/catalog_diff.py` | Is a regenerated catalog the shipped one? Order-blind; UUID-blind with `--ignore-ids` (needed only for output generated with `--new-ids` or with nothing to reuse); `--expect-ids` requires the shipped ids to be reused, as after a splice or a `generate.py` run that reused the installed bundle's ids; `--subset` requires only that every shipped kernel is present. An entry is its name, whole `kernel_source` (every key, the spec as below) or, for a multi-launch entry, its `sources` map by launch name, `arch`, metadata, priority and version. Without `--strict-spec` (and with `--subset`) the spec comparison is keyed on the shipped fields: the header's `spec fields` line lists the regenerated-only fields it did not compare. A malformed entry or KMD exits 2, as does an `--expect-ids` name present in both catalogs used a different number of times | `catalog_diff.py --shipped K --regenerated K2 [--ignore-ids] [--expect-ids] [--strict-spec \| --subset] [--shipped-kmd M --regenerated-kmd M2]` |
 | `tools/variant_reduce.py` | Which variants of a selection do autotune rankings justify? Reports the ε curve and per-variant reasons and proposes knob-level rules. Rule ids (`R` and six hex digits) are derived from the rule text, so an id is stable while the text is; a `keep X=v only for <cells>` rule's cells, and so its id, can change with `--budget`; a rule no longer proposed exits 2. Exit 1: over budget, or the applied rules together lose more of some graph's best time than the rules' ε (the report names those graphs); a slotted engine is checked per slot, see [Reducing a slotted engine](#reducing-a-slotted-engine); 2: unusable input; 3: a failed correctness verdict, timing phases missing for some (round, corpus), or the reduced arm's sweep is incomplete (no `summary.json` or no usable `expected_phases`, no expected timing phase for the arm, an expected phase with no record, a timing phase with no winners, for a slotted engine in any slot). `--out` is never written on 1 or 3; the report is, except for an incomplete sweep, which writes nothing. A sweep of fewer than 2 rounds warns that its noise floor is assumed (`reduction.single_round_epsilon`) | `variant_reduce.py --selection S --kdp INSTALLED_KDP [--kdp ...] --sweep-output DIR [--arm A] --out S2 --report R [--budget N] [--apply-rules ID,ID]` |
-| `tools/ground_truth.py` | How does hipDNN compare with the kernel owner's numbers? | `ground_truth.py {ingest,graphs,compare}`; see RUNBOOK stages 2 and 6. `graphs` records each graph's semantic identity and its row's digest; `compare` exits 2 when a row or a swept graph no longer matches that record (rerun `graphs`), and otherwise 0 whatever it finds (the report is for review; an accepted exception is a normal outcome); `compare --strict` exits 1 unless every row is within `--margin`, not declined in any timing round, and has a passing correctness verdict (a timing-only sweep, or a row with no usable reference, refuses) |
+| `tools/ground_truth.py` | How does hipDNN compare with the kernel owner's numbers? | `ground_truth.py {ingest,graphs,layouts,compare}`; see RUNBOOK stages 2 and 6. `graphs` records each graph's semantic identity and its row's digest; `compare` exits 2 when a row or a swept graph no longer matches that record (rerun `graphs`), and otherwise 0 whatever it finds (the report is for review; an accepted exception is a normal outcome); `compare --strict` exits 1 unless every row is within `--margin`, not declined in any timing round, and has a passing correctness verdict (a timing-only sweep, or a row with no usable reference, refuses). `layouts --manifest M --shapes S --out DIR` needs no owner numbers: it crosses the shapes file's dtypes, head sizes, masks and shapes with the Q/K/V/O layouts (`bshd`, `bhsd`, `packed_qkv`, `packed_kv`, `batch_slice`), writes one graph per combination to `DIR` and the join map `DIR.layouts.yaml` (graph name, family, shape id, layout, strides, `same_as_bshd`) beside it; it exits 2 on a non-empty `DIR`, a malformed shapes file (unknown keys, sizes that are not positive integers, `nhead_q` not a multiple of `nhead_k`) and a template that tags one `layout_role` twice |
+| `tools/catalog_sweep_report.py` | Does the shipped catalog hold, on strided graphs, a kernel as fast as the best of the whole enumeration? Per cell (dtype, head size, mask, layout) the geomean of best shipped time over best enumerated time, against a pre-registered band; a best shipped kernel that failed its numeric check fails its cell. A kernel is its catalog entry without the shape fields, so one binary shipped for several head-count cells counts once | `catalog_sweep_report.py report --sweep-output DIR --arm A --arm-kdp K... --shipped-kdp K... --map GRAPHS.layouts.yaml --out R [--manifest M] [--control-arm A2] [--check-arm A]... [--full-kdp K]... [--strict]`, and `screen` (same inputs plus `--out-names FILE`) to pick the candidates of a one-round screening sweep worth a stage-2 measurement; a screen never gives a verdict. `--manifest` completes spec fields an entry omits, and is needed when the shipped and enumerated catalogs spell the same binary differently (the tool refuses a shipped set that shares no binary with the arm). `report --strict` exits 1 unless every cell is PASS, every best shipped kernel has a passing numeric check from a `--check-arm` correctness phase (default: `--arm`), and every winner entry matched a `--arm-kdp` kernel; 2 is unusable input, naming the file or map entry. See [the sweep reference](tools/README-sweeps.md) for the sweep that produces the winners |
+| `tools/ranker_check.py` | Does the shipped ranker pick the catalog's best kernel on strided graphs as well as on the BSHD twin? Compares two arms of one sweep, `--ranker-arm` (an arm with `benchmarking: false`, which serves the ranker's top-1) and `--best-arm` (forced benchmarking); a cell is MIS-RANKED when its regret exceeds the BSHD twin's, on the same shapes, by more than 3 points or any graph's regret is above 10% | `ranker_check.py --sweep-output DIR --ranker-arm A --best-arm B --map GRAPHS.layouts.yaml --out R [--strict]`. A layout whose graphs all repeat the BSHD twin is no cell and is listed under `repeats_twin`. `--strict` exits 1 when a cell is MIS-RANKED or INCOMPLETE (a graph or its twin unmeasured); 2 is unusable input |
 | `tools/mine_shapes.py` | Build the attention shape corpus, refusing categoricals it does not recognise. | see `--help` |
 | `tools/field_audit.py` | Which schema fields are never named as an accessor call in the native sources? A lexical inventory bounding the unchecked set | `field_audit.py SCHEMA.fbs SOURCE...`; prints `UNCHECKED: <field>` per unreferenced field and exits 1. Exits 2 on a schema that parses to zero fields, so an unparsed schema cannot read as a clean audit |
 | `tools/splice_additions.py` | Is a scratch render an addition-only change of the live engine, and what does it add? Applies only the additions | `splice_additions.py --scratch S --live L [--report R] [--check]`; see [Extending a live engine](#extending-a-live-engine). Exit 1 on any conflict, with nothing written |
@@ -842,7 +845,7 @@ There is no packaging `--profile`, CMake `PROFILES` or external root manifest.
 |---|---|
 | `configs/scale_add.yaml` | Single-pack engine, like the shipped `conv_fwd`: one pack, one operation, its `graph_match` both admits the node type and validates shape |
 | `configs/binary_ops.yaml` | Multi-pack engine, like the shipped `pointwise`: one pack per operation sharing one KMD/UED/UHD/UDD, each naming its own operation-scoped UMD via `discriminator` |
-| `configs/gfx950_attention_dense.yaml` | The authored selection for the shipped `hipkernel:Gfx950AttentionDense` descriptors: 52 rocKE kernels in the `variants` form, a builder lowered by `hkp_pack` at build time |
+| `configs/gfx950_attention_dense.yaml` | The authored selection for the shipped `hipkernel:Gfx950AttentionDense` descriptors: 60 rocKE kernels (52 plus 8 additive-bias) in the `variants` form, a builder lowered by `hkp_pack` at build time |
 | `configs/gfx950_attention_dense.engine.yaml` | That engine's manifest: the registry space the selection is drawn from, its `reduction:` classification, ground-truth graph template and `launch_surface:` audit |
 | `configs/gfx950_conv_fwd_aot_seed.yaml` | Sharded multi-pack engine: one pack per dtype and no `discriminator`, so no operation-scoped UMD. It is also an engine that names another engine's native symbols (`native_symbols_from`): the test-only seed of `hipkernel:Gfx950ConvFwdAot`, written by `tools/make_conv_aot_config.py` |
 | `configs/gfx950_attention_unified_2d.yaml` | The authored selection for the shipped `hipkernel:Gfx950AttentionUnified2D` descriptors: rocKE prefill kernels per head/dtype/mask cell, served through a host-derived identity paged-KV block table. Kernel and geometry counts: the bundle README, `rocKE/gfx950_attention_unified_2d/README.md` |
@@ -852,6 +855,8 @@ There is no packaging `--profile`, CMake `PROFILES` or external root manifest.
 | `configs/axes_example.yaml` | Pack-level `axes`: one `kernel_template` crossed with value lists, expanded at load time |
 | `configs/variants_example.yaml` | Pack-level `variants`: a shape list crossed per-shape with a named knob set (below) |
 | `configs/gfx1151_wmma_attention.yaml` | The shipped `hipkernel:Gfx1151WmmaAttention` catalog: packaged rocKE runtime-shape kernels under `rocKE/gfx1151_wmma_attention` |
+| `configs/attention_general_bwd.yaml` | The slotted `hipkernel:AttentionGeneralBwd` catalog (SDPA backward, gfx942 and gfx950): a single-launch `prep` slot and a multi-launch `main` slot (`main`, `dq`, `convert_dk`, `convert_dv`), one pack per slot and arch plus `main_splitdq_gfx950`. Generated, not hand-written: `dnn-providers/hip-kernel-provider/descriptor-packaging/tools/general_bwd_catalog.py` writes it from rocKE's catalog and regenerates the descriptors |
+| `configs/attention_general_bwd.profile.yaml` | Not a generator config: the `launch_surface:` audit of `hipkernel:AttentionGeneralBwd`, for `tools/launch_surface.py --check` |
 
 ## Generated variant sets: `variants`
 
@@ -965,10 +970,15 @@ engine:
                                   # then: nothing registers it.
   heuristics:                     # optional; per-arch model UHDs `uhd_gen promote` bound,
     sort_kernel_catalog:          # role -> arch -> [UHD id]. See "Shipping a trained
-      gfx942: [<uhd-uuid>]        # model". Not allowed beside `slots`.
+      gfx942: [<uhd-uuid>]        # model". Not allowed beside `slots`
+                                  # (a slotted engine uses `slots[].heuristics`).
   trained_catalog_sha256:         # optional; per arch bound under sort_kernel_catalog (all
     gfx942: <64 hex>              # of them), the catalog its models were trained on. See
                                   # "Trained rankers and catalog changes".
+  trained_codegen:                # optional; per arch bound (all of them), the IR the
+    gfx942:                       # catalog's kernels lowered to when its models were
+      llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py).
+      sha256: <64 hex>            # See "Trained rankers and catalog changes".
 
 kmd_fields:                       # the KMD's fields[] -- one per axis this engine's
   - name: block_size              # kernels vary along
@@ -1020,7 +1030,7 @@ packs:
         arch: []                   # optional; must be a subset of the pack's arch
 ```
 
-### Trained rankers and catalog changes: `engine.trained_catalog_sha256`
+### Trained rankers and catalog changes: `engine.trained_catalog_sha256` and `engine.trained_codegen`
 
 The descriptor loader ties a model only to its engine's UED/KMD/UMD ids, so a catalog edit
 that keeps those ids (a kernel added, removed or renamed) would leave a model bound under
@@ -1037,8 +1047,30 @@ catalog change, retrain on the new catalog and record the new fingerprint:
 python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 ```
 
+The catalog fingerprint hashes descriptor fields only, so an edit to a builder, a helper it
+calls or rocKE's lowering that changes the code a kernel emits under an unchanged spec does
+not move it. For a rocke catalog, `engine.trained_codegen` records, per bound arch, the
+fingerprint of the LLVM IR the catalog's kernels lower to (`tools/codegen_fingerprint.py`:
+each kernel built from its `kernel_source` as the packer builds it, lowered at one LLVM flavor,
+no COMGR or device needed), and the same test fails when the shipped kernels lower to other IR.
+A compiler update within the flavor only rebuilds the code objects and moves neither
+fingerprint. It is optional; when set its keys must equal the bound arch keys, and it goes in
+both the manifest and the selection. Record it with the flavor the timings were taken at:
+
+```bash
+python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch gfx942 --llvm-flavor llvm24
+```
+
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
+
+A slotted engine records the same two facts per slot, as `slots[].heuristics` and
+`slots[].trained_catalog_sha256` (see "Slotted engines"). A slot ranker is trained on every
+pack serving its slot on that arch, so its fingerprint hashes all of those KDPs together:
+name each of them, `python3 tools/catalog_fingerprint.py <kdp> [<kdp>...]` (one KDP gives the
+same value as above). `TestShippedSlotRankers` in `tests/test_trained_rankers.py` is the slot
+form of the gate: it recomputes the fingerprint from the shipped KDPs of every slot that binds
+a ranker and compares it with the config.
 
 ### The engine manifest and `reduction:`
 
@@ -1068,10 +1100,26 @@ enumerate:
     - fields: [mask_type]         # enum request fields take member names
       values: [TOP_LEFT_CAUSAL, NO_MASK]
   sweep_level: production         # the registry sweep level
-  space: slice | full             # full: every sweep spec sharing the cell's feature fields
+  space: slice | full             # full: every sweep spec sharing the cell's feature fields (a feature entry may narrow it)
   free_fields: [block_m, block_n] # slice only: fields that may differ from select_spec
-  spec_fields: [dtype, head_size] # slice only: spec fields the KDP carries
-  max_kernels: 52                 # slice only: more is an error
+  feature_fields:                 # optional: boolean spec fields a cell turns on; declared here
+                                  # only, and applied to every `also` section too
+    use_additive_bias:            # must be a metadata field, in every section's spec_fields (if
+                                  # set) and in reduction.fields.feature (with a reduction
+                                  # block: an empty or absent list names no feature), and not
+                                  # in free_fields
+      name_token: _addb           # inserted after the template's last slot: ..._bn64_addb.gfx950
+      free_fields: [block_m]      # optional: the fields the cell sweeps. slice: a subset of
+                                  # free_fields. full: a subset of reduction.fields.performance,
+                                  # and every other performance knob stays at the cell default
+      select: {block_m: 128}      # optional: keep only the specs with these values. Keys come
+                                  # from this entry's free_fields, else free_fields (slice) or
+                                  # every performance knob (full). The cell's default is the
+                                  # kept spec equal to the registry default elsewhere. Two
+                                  # features' selects must agree
+  spec_fields: [dtype, head_size, use_additive_bias]  # slice only: spec fields the KDP carries
+  max_kernels: 60                 # slice only: more is an error. Every space refuses two
+                                  # kernels with one name
   # The two keys below serve a rule-driven candidate (attention_dense is not one); see
   # configs/gfx942_attention_unified_3d.engine.yaml and the text below.
   # selector_fields: [batch, seqlen_k, kv_block_size]  # optional: cell fields that only steer select_spec
@@ -1093,7 +1141,7 @@ launches:                         # optional: copied onto every kernel's kernel_
 
 reduction:                        # copied into the selection; read by tools/variant_reduce.py
   fields:
-    feature: [dtype, head_size]   # spec/metadata fields that define a cell
+    feature: [dtype, head_size, use_additive_bias]   # spec/metadata fields that define a cell
     performance:                  # tuning knobs, in priority order
       - {name: block_m, divides: seqlen_q}   # applicable when seqlen_q % block_m == 0; the target must be a kmd_fields name
       - {name: exp_per_pv_step, unset_resolves_by: resolved_exp_per_pv_step}  # resolves a None knob
@@ -1112,7 +1160,9 @@ ground_truth:                     # optional; read by tools/ground_truth.py grap
 ```
 
 Each cell's request is `Request(**fixed, **pin, **cell)`; a declined cell exits 2. Metadata
-fields and name slots the spec lacks are read from the request. A field sits in at most
+fields and name slots the spec lacks are read from the request. `--shapes` keys a shape by
+its cell fields; one the shape omits takes the request class's default (a shape with no
+`use_attn_bias` is a bias-off shape, not a GAP). A field sits in at most
 one `reduction.fields` list; in `space: full`, a varying field in none is held at its
 registry default with a WARN. `reduction:` never reaches a descriptor; a selection's arm
 or flat kernel may carry `default: true`, the variant its cell always keeps. An optional
@@ -1189,10 +1239,24 @@ them; duplicate kernel names after merging still exit 2.
 
 A `space: full` section (the primary or an `also`) projects its own varying performance
 knobs; the catalog's projected knobs are the union over sections, and `--plan-space`
-counts every section. A registry candidate that pairs its kernel with a reduce kernel (a
-`reduce_spec` beside the `kernel_spec`, as the attention split-KV tuning specs do) needs
-`launches`, built from one module builder, or the enumerator exits 2: the catalog would
-ship the kernel without the reduce the dispatcher launches after it.
+counts every section.
+
+A `feature_fields` entry's `free_fields` and `select` narrow a full space per cell, before
+the knobs are projected: a cell turning the feature on varies only the performance knobs
+`free_fields` names (every other one stays at the cell's registry default, without a
+WARN), keeps only the specs with the values `select` names, and counts against
+`aot_budget_per_arch` as narrowed. A cell turning on two features varies the intersection of
+their `free_fields`. A knob no cell still varies after narrowing is not projected.
+`feature_fields` is declared on `enumerate` only and applies to every `also` section too:
+each section narrows its own cells in its own space (a `space: slice` section against its
+`free_fields`, a `space: full` one against the performance knobs). The manifest check reads
+`free_fields` and `select` against the space of `enumerate` itself. A narrowing that leaves a
+cell with no spec exits 2, in the build and in `--plan-space`.
+
+A registry candidate that pairs its kernel with a reduce kernel (a `reduce_spec` beside
+the `kernel_spec`, as the attention split-KV tuning specs do) needs `launches`, built from
+one module builder, or the enumerator exits 2: the catalog would ship the kernel without
+the reduce the dispatcher launches after it.
 
 A packaged `rocke` `kernel_source` (or the pack's `kernel_defaults`, which every kernel
 inherits) may set `target: native | generic`, the processor `hkp_pack` compiles each shard
@@ -1253,8 +1317,9 @@ kind. See the
 ## Slotted engines: `slots`
 
 A config with a `slots` list describes a slotted engine (RFC 0021): `engine.shared_workspace`
-names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`
-and `specialization`, and every pack names its `slot`. The loader refuses `kmd_fields`,
+names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`,
+`specialization` and, for a slot with `ranker: true`, optionally `heuristics` and
+`trained_catalog_sha256`, and every pack names its `slot`. The loader refuses `kmd_fields`,
 `specialization`, `engine.knobs` and a non-`none` `engine.heuristic` beside `slots`, so a
 slotted config declares them per slot. `tests/fixtures/slotted_three_slot.yaml` is the
 reference. A slotted config generates descriptors only: no native stub, census, matcher test or fragments,
@@ -1262,6 +1327,26 @@ and no provider splice (`generate.py` prints `Descriptors only: no provider spli
 engines`), and `--check-placeholders` is refused for it (exit 2). The slotted engine's runtime
 behavior, benchmarking and tooling are in the
 [RUNBOOK](../ai/skills/hipdnn-ingestor-engine/RUNBOOK.md#slotted-engines-rfc-0021).
+
+A slot with `ranker: true` binds the native default in its `sort_kernel_catalog`. To record the
+trained rankers `uhd_gen promote --slot` installed for it, add the per-arch UHD ids and the
+fingerprint of the catalog they were trained on, so a regeneration keeps the binding and the
+catalog gate covers it:
+
+```yaml
+slots:
+- name: main
+  ranker: true
+  heuristics:
+    sort_kernel_catalog:          # role -> arch -> [UHD id]; the only role a slot takes
+      gfx942: [<uhd-uuid>]        # concrete arch keys only: `default` is the native UHD
+  trained_catalog_sha256:         # per bound arch, the fingerprint of every KDP of the slot
+    gfx942: <64 hex>              # on that arch (`tools/catalog_fingerprint.py <kdp>...`)
+```
+
+Both keys need `ranker: true`; the fingerprint keys must equal the arches bound under
+`heuristics`. The UED's slot entry is written `{"default": <native id>, "<arch>": [ids]}`, the
+form `promote` produces, and the fingerprint stays in the config only.
 
 Each slot emits its own KMD, its own UDD (`<slug>_<slot>.udd.json`, dispatch symbol
 `<namespace>.<slot>_dispatch`) and, when it ranks, its own UHD; a slot's KDPs name the slot's

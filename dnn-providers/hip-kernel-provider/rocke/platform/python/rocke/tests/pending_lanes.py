@@ -1064,6 +1064,14 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
+        "it checks tools/static_analysis/static_analysis_checks.py over the files git "
+        "lists, which the installed test tree has neither of; run_all.py runs it",
+        _LIBRARY,
+        "library/tests/test_static_analysis_checks.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
         "its source-tree cases (they read platform tools, C++ sources, docs or the "
         "git history, which the installed test tree omits) skip in CI; run_all.py "
         "runs them",
@@ -1078,6 +1086,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/python/rocke/benchmark/perf/tests/test_wavescope_pmc.py",
         "platform/tests/instances/differential/test_canonical_text.py",
         "platform/tests/instances/differential/test_check_byte_identity_progress.py",
+        "platform/tests/instances/differential/test_check_native_golden.py",
         "platform/tests/instances/differential/test_gate_verdict.py",
         "platform/tests/instances/differential/test_gfx950_scaled_mfma_emit.py",
         "platform/tests/instances/differential/test_golden_store.py",

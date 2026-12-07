@@ -495,9 +495,11 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
 // so do the nine HIP MLOps engines on the ingestor (their UEDs' sdk_version; their graph matches
 // gate the same fields), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim
 // 1.6.0 (their forward matchers also gate cu_seq_len). The two FlyDSL SDPA backward engines
-// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
-// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
-// and every declared alignment. The gfx950 rocKE conv dgrad engine
+// declare 1.7.0 in their UEDs for the backward extensions. The general SDPA backward engine
+// claims 1.4.0 (its UED's sdk_version; its matcher reviewed against every field up to it, and a
+// backward graph never carries cu_seq_len). The RDNA WMMA prefill engine declares 1.4.0; its
+// matcher gates paged K/V, ragged Q / O and their offset multipliers, and every declared
+// alignment. The gfx950 rocKE conv dgrad engine
 // claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
 // tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
 // multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
@@ -506,6 +508,7 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 {
     const std::map<std::string, std::string> optedIn{
         {"hipkernel:Gfx950ConvDgradAot", "1.3.0"},
+        {"hipkernel:AttentionGeneralBwd", "1.4.0"},
         {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
         {"hipkernel:ResampleFwd", "1.4.0"},
@@ -621,6 +624,31 @@ TEST(TestContainer, GetApplicableEngineIdsSdpaGraph)
             << engine;
         if(ships)
         {
+            ++expected;
+        }
+    }
+#endif
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    // The rocKE dense engine of gfx942 and gfx950 serves this head-major (BHSD) graph: the
+    // strides are launch arguments, and both catalogs ship bf16 D128 non-causal kernels whose
+    // bodies read them. Wherever this install loaded the device's dense catalog the engine must
+    // serve the graph; anywhere else it is not counted, and the total says it must not apply.
+    {
+        std::string_view denseEngine;
+        if(deviceString == "gfx942")
+        {
+            denseEngine = kernel_ingestor_engine::GFX942_ATTENTION_DENSE_ENGINE_NAME;
+        }
+        else if(deviceString == "gfx950")
+        {
+            denseEngine = kernel_ingestor_engine::GFX950_ATTENTION_DENSE_ENGINE_NAME;
+        }
+        if(!denseEngine.empty()
+           && kernel_ingestor_engine::testing::findLoadedSet(denseEngine) != nullptr)
+        {
+            EXPECT_TRUE(
+                applies(hipdnn_data_sdk::utilities::engineNameToId(std::string(denseEngine))))
+                << denseEngine << " declined a head-major graph its catalog serves";
             ++expected;
         }
     }

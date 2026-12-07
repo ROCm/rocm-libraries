@@ -21,6 +21,10 @@ the same reason, instead of crashing.
   selector's problem, the FMHA common flags, the VSA sparse entry, the gfx1151
   FMHA entries, ``bool | None`` flags included) refuses a non-bool with the
   same ValueError and text, rather than read ``1`` as true.
+* gfx942 2D i64 K/V addressing: i64 has no whole-cache loader, so both
+  engines refuse rather than emit 32-bit offsets into a larger cache. The
+  pre-loop refuses copies where a wave's part crosses a page; the cfvst V
+  loader, inside the KV loop, refuses a load call that spans pages.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from kernels.common.attention_unified import UnifiedAttentionProblem
 from kernels.common.sparse_attention import VsaSparseSpec
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
+    build_unified_attention_2d_tiled as build_gfx942_2d,
 )
 from kernels.gfx942.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec as Gfx942Spec3D,
@@ -1030,3 +1035,51 @@ def test_vsa_sparse_entry_refuses_a_non_bool_flag_like_python(rocke_engine, entr
         "gfx942",
         native_fields={**_FMHA_FIELDS, "kind": "vsa"},
     )
+
+
+def test_gfx942_2d_i64_refuses_a_wave_part_that_crosses_pages_like_python():
+    # D96 rows in 2-token pages: a wave moves 128 halves per copy, which does
+    # not divide a 192-half page.
+    spec = Gfx942Spec2D(
+        num_query_heads=32,
+        num_kv_heads=8,
+        num_warps=1,
+        tile_size=16,
+        use_i64_kv_addr=True,
+        **{**_PROBLEM, "head_size": 96, "block_size": 2},
+    )
+    with pytest.raises(
+        ValueError, match="need a wave's part of a copy in one page"
+    ) as py_err:
+        build_gfx942_2d(spec, arch="gfx942")
+    rocke_engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
+    with pytest.raises(Exception) as cpp_err:
+        rocke_engine.gfx942_attention_tiled_2d_lower_llvm(
+            dataclasses.asdict(spec), "gfx942"
+        )
+    assert str(py_err.value) in str(cpp_err.value)
+
+
+def test_gfx942_2d_i64_cfvst_refuses_calls_that_span_pages_like_python():
+    # 8-token pages with whole pages per copy, so the pre-loop accepts the
+    # spec and the cfvst loader refuses its 16-token load calls.
+    spec = Gfx942Spec2D(
+        num_query_heads=32,
+        num_kv_heads=8,
+        num_warps=4,
+        block_m_per_warp=32,
+        tile_size=64,
+        use_mfma_32x32x8=True,
+        use_transposed_qk_32x32=True,
+        use_conflict_free_v_store=True,
+        use_i64_kv_addr=True,
+        **{**_PROBLEM, "head_size": 64, "block_size": 8},
+    )
+    with pytest.raises(ValueError, match="within one page") as py_err:
+        build_gfx942_2d(spec, arch="gfx942")
+    rocke_engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
+    with pytest.raises(Exception) as cpp_err:
+        rocke_engine.gfx942_attention_tiled_2d_lower_llvm(
+            dataclasses.asdict(spec), "gfx942"
+        )
+    assert str(py_err.value) in str(cpp_err.value)

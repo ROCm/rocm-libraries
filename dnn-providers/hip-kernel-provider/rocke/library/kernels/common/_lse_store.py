@@ -298,6 +298,7 @@ def validate_dense_lse(
     block_tables=None,
     kv_lens=None,
     sinks=None,
+    additive_bias=None,
 ):
     """Validate only the new output contract; disabled callers keep their path.
 
@@ -333,6 +334,7 @@ def validate_dense_lse(
             "block_tables": block_tables,
             "kv_lens": kv_lens,
             "sinks": sinks,
+            "additive_bias": additive_bias,
         },
     )
 

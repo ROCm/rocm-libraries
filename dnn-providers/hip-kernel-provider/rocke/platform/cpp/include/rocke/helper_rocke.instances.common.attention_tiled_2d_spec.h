@@ -149,6 +149,26 @@ typedef struct rocke_attention_tiled_2d_spec
      * each sequence's LSE is a [num_query_heads, q_len] block; the kernel name's
      * "lse" token becomes "lsehm". Needs emit_lse. */
     bool lse_head_major; /* False */
+    /* gfx950-only (gfx942 never reads them). K_lds pad of kq_lds_pad_halves
+     * halves per async-DMA slab, breaking the row-aliased bank conflict on the
+     * QK K read; wired for the K single-buffer path only. */
+    bool use_kq_lds_pad; /* False */
+    int kq_lds_pad_halves; /* 8 */
+    /* gfx950-only: split the KV loop into a mask-free full-tile phase and a
+     * masked boundary phase (transposed-32x32 mask-limit path, no SW). */
+    bool use_mask_phase_split; /* False */
+    /* gfx942 only: split the causal KV loop into an unmasked full-tile phase
+     * plus a masked boundary phase. */
+    bool use_causal_mask_phase_split; /* False */
+    /* gfx950-only mask band (gfx942 rejects a non-default band). causal_top_left
+     * pins context_len = 0; right_bound is the lookahead past the diagonal
+     * (0 = causal, R > 0 = R keys ahead, -1 = unbounded). */
+    bool causal_top_left; /* False */
+    int right_bound; /* 0 */
+    /* gfx950 only (on gfx942, rocke_gfx942_attn2d_build_ctx_init rejects it).
+     * Adds four kernel params, before lse_ptr. Kept last: inserting a field
+     * moves every later one (abi.h). */
+    bool use_additive_bias; /* False */
 } rocke_attention_tiled_2d_spec_t;
 
 /* Materialise every defaulted field (the dataclass defaults). The required
@@ -171,6 +191,18 @@ int rocke_attention_tiled_2d_spec_block_q(const rocke_attention_tiled_2d_spec_t*
 int rocke_attention_tiled_2d_spec_tile_size_eff(const rocke_attention_tiled_2d_spec_t* s);
 /* n_blocks_per_tile = tile_size_eff // block_size */
 int rocke_attention_tiled_2d_spec_n_blocks_per_tile(const rocke_attention_tiled_2d_spec_t* s);
+/* One wave's async-DMA slab, in halves: the unit the gfx950 KQ LDS pad lays out. */
+#define ROCKE_ATTENTION_KQ_PAD_SLAB_HALVES 512
+/* kq_lds_pad_slab_rows: K rows per padded K_lds slab when use_kq_lds_pad is laid out
+ * (bf16 K, single K slot, whole slabs tiling the KV tile, a 16-byte-aligned pad
+ * width), else 0. Python: spec.kq_lds_pad_slab_rows. */
+int rocke_attention_tiled_2d_spec_kq_lds_pad_slab_rows(const rocke_attention_tiled_2d_spec_t* s);
+/* q_staged_in_k_lds: Q shares K_lds (not raw-fp8 K, no Q re-read, no direct-register
+ * Q, and Q fits the two K slots). Python: spec.q_staged_in_k_lds. */
+bool rocke_attention_tiled_2d_spec_q_staged_in_k_lds(const rocke_attention_tiled_2d_spec_t* s);
+/* The refusal text when a laid-out KQ pad meets Q staged in the K slot, else NULL.
+ * Python: the single-K __post_init__ check. */
+const char* rocke_attention_tiled_2d_spec_kq_pad_refusal(const rocke_attention_tiled_2d_spec_t* s);
 /* dtype_ir: F16 for "fp16", BF16 otherwise (returns a rocke_type_t*). */
 const rocke_type_t*
     rocke_attention_tiled_2d_spec_dtype_ir(const rocke_attention_tiled_2d_spec_t* s);
