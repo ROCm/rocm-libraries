@@ -40,6 +40,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
@@ -70,6 +71,8 @@ GTEST_FLAGS = [
     "--gtest_repeat=1",
     "--gtest_brief=0",
     "--gtest_fail_fast=0",
+    "--gtest_break_on_failure=0",
+    "--gtest_throw_on_failure=0",
 ]
 MAX_INDEX = 2**31 - 1
 # The case's parameter, "solution index N, kernel K" with an optional
@@ -77,10 +80,8 @@ MAX_INDEX = 2**31 - 1
 KERNEL = re.compile(r"^solution index [0-9]+, kernel (\S+?)(?: \(|$)", re.M)
 
 
-def device_configs(args, out):
-    """Write one rocjitsu config per emulated device; return their paths."""
-    if args.config:
-        return args.config
+def target_configs(args):
+    """Build the stock configurations for the requested target's devices."""
     name, devices = TARGET_DEVICES[args.target]
     configs = (
         Path(args.configs)
@@ -88,9 +89,8 @@ def device_configs(args, out):
         else Path(args.rocjitsu).parent.parent / "share/rocjitsu/configs"
     )
     base = json.loads((configs / name).read_text())
-    paths = []
-    for number, device in enumerate(devices):
-        config = json.loads(json.dumps(base))
+    for device in devices:
+        config = deepcopy(base)
         # One emulator thread per process; parallelism comes from --workers.
         config.update(num_threads=1, cpu_dispatch_threads=1, async_helper_threads=0)
         config.update(cpu_thread_budget=1, max_ticks=0)
@@ -103,6 +103,22 @@ def device_configs(args, out):
         gpu["marketing_name"] = (
             f"{args.target} emulated PCI {gpu['device_id']:#x}, {cus} CUs"
         )
+        yield config
+
+
+def device_configs(args, out):
+    """Return the configuration paths shared by discovery and execution."""
+    if args.config and args.race:
+        return args.config
+    configs = (
+        (json.loads(Path(path).read_text()) for path in args.config)
+        if args.config
+        else target_configs(args)
+    )
+    paths = []
+    for number, config in enumerate(configs):
+        if not args.race and isinstance(config.get("plugins"), dict):
+            config["plugins"].pop("race", None)
         path = out / f"device-{number}.json"
         path.write_text(json.dumps(config))
         paths.append(str(path))

@@ -23,6 +23,10 @@ suite = "Library/SolutionIndexTest"
 mode = os.environ["SWEEP_TEST_MODE"]
 if mode in ("startup-timeout", "discovery-timeout"):
     time.sleep(60)
+if mode == "no-race":
+    config = json.loads(Path(sys.argv[sys.argv.index("--config") + 1]).read_text())
+    if config["plugins"] != {"other": {}} or "RJ_SINK_DIR" in os.environ:
+        sys.exit(2)
 prefix = "--gtest_output=json:"
 reports = [Path(arg[len(prefix):]) for arg in sys.argv if arg.startswith(prefix)]
 if "--gtest_list_tests" in sys.argv:
@@ -65,6 +69,11 @@ for index in indices:
         failures.append({"failure": "rocjitsu reported races:"})
     if mode in ("numerical", "mixed"):
         failures.append({"failure": "Special value mismatch"})
+    if failures and any(
+        os.getenv(f"GTEST_{flag.upper()}") == "1" and f"--gtest_{flag}=0" not in sys.argv
+        for flag in ("break_on_failure", "throw_on_failure")
+    ):
+        sys.exit(2)
     status = "[  FAILED  ]" if failures else "[       OK ]"
     comment = f", where GetParam() = {param}" if failures else ""
     if not brief or failures:
@@ -153,7 +162,12 @@ class SolutionIndexDriverTest(unittest.TestCase):
             "truncated-timeout",
             "--range=1:20",
             "--timeout=0.5",
-            env={"GTEST_BRIEF": "1", "GTEST_FAIL_FAST": "1"},
+            env={
+                "GTEST_BRIEF": "1",
+                "GTEST_FAIL_FAST": "1",
+                "GTEST_BREAK_ON_FAILURE": "1",
+                "GTEST_THROW_ON_FAILURE": "1",
+            },
         )
         self.assertEqual(run.returncode, 1, run.stderr)
         expected = dict.fromkeys(map(str, range(1, 20)), "PASSED")
@@ -186,6 +200,15 @@ class SolutionIndexDriverTest(unittest.TestCase):
         run = self.run_driver("discovery-timeout", "--discovery-timeout=0.5")
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("solution-index discovery ended (timeout)", run.stderr)
+
+    def test_no_race_removes_only_race_from_custom_config(self):
+        config = json.loads(self.config.read_text())
+        config["plugins"] = {"race": {}, "other": {}}
+        self.config.write_text(json.dumps(config))
+        run = self.run_driver("no-race", "--no-race", env={"RJ_SINK_DIR": "old"})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+        self.assertEqual(json.loads(self.config.read_text()), config)
 
     def test_known_failure_matches_only_its_device_reason_and_review_window(self):
         path = self.root / "known.json"
