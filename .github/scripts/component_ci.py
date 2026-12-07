@@ -10,6 +10,8 @@ Outputs boolean flags per component via GITHUB_OUTPUT:
   - hipblaslt_logic_corpus=true/false
   - hipblaslt_rocjitsu_scripts=true/false
   - hipblaslt_jit=true/false
+  - hipblaslt_python=true/false
+  - hipblaslt_python_all_lanes=true/false
   - diff_base=<sha>, the commit the changes were diffed against, or empty when
     there was no diff: every component runs, or none does for a branch
     deletion
@@ -139,6 +141,15 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
         ".github/workflows/component-ci-hipblaslt-jit.yml",
     ],
+    # The opt-in Python bindings. The status test reads hipblas-common.h from
+    # the checkout, so a new status is checked on the PR that adds it.
+    "hipblaslt_python": [
+        "projects/hipblaslt/python/**",
+        "projects/hipblaslt/library/include/hipblaslt/**",
+        "projects/hipblas-common/library/include/**",
+        ".github/workflows/component-ci-hipblaslt-python.yml",
+        ".github/scripts/hipblaslt_python_lanes.py",
+    ],
 }
 
 # Prose that no step of a component's CI reads. A change confined to these
@@ -159,6 +170,15 @@ EXCLUSION_EXCEPTIONS = {
         "projects/miopen/LICENSE.md",
     ],
 }
+
+# A change to the bindings' lane definitions also runs their opt-in Windows GPU lane, so the PR
+# that edits a lane proves it still works. gfx950 machines are scarce, so gfx950 runs only with
+# its label or on a manual run.
+HIPBLASLT_PYTHON_ALL_LANES_PATHS = [
+    ".github/workflows/component-ci-hipblaslt-python.yml",
+    ".github/scripts/hipblaslt_python_lanes.py",
+    "projects/hipblaslt/python/scripts/ci_lane.sh",
+]
 
 # Paths that affect every component's CI run: the workflow, this script,
 # and the shared ci-env action. A change here re-triggers all components.
@@ -311,13 +331,16 @@ def main():
     if deleted:
         print("Branch deletion: running no component.")
         changed = dict.fromkeys(COMPONENTS, False)
+        all_lanes = False
     elif diff_base is None:
         changed = {key: True for key in COMPONENTS}
+        all_lanes = True
     else:
         # Both sides of a rename: moving a source file to an excluded or
         # unrelated path must still trigger the component it left.
         changed_files = get_modified_paths(diff_base, detect_renames=False)
         changed = detect_changed_components(changed_files)
+        all_lanes = matches_paths(changed_files, HIPBLASLT_PYTHON_ALL_LANES_PATHS)
 
     print(f"Diff base: {diff_base}")
     print(f"Changed components: {changed}")
@@ -325,6 +348,7 @@ def main():
     # Lanes that scope their own checks diff against the same commit; empty
     # means a selected lane checks everything.
     outputs["diff_base"] = diff_base or ""
+    outputs["hipblaslt_python_all_lanes"] = str(all_lanes).lower()
     set_github_output(outputs)
 
 
