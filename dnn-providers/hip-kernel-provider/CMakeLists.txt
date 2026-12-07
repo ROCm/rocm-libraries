@@ -47,7 +47,9 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake
 
 option(HIPKERNELPROVIDER_ENABLE_TESTS "Build tests" ON)
 option(HIPKERNELPROVIDER_ENABLE_ROCKE "Build rocKE engine and smoke tests" OFF)
-option(HIPKERNELPROVIDER_ENABLE_JITKC "Build the jitkc kernel compiler and its engines, AOT catalogs included (needs the kernel ingestor)" OFF)
+# ON on this UHD evaluation branch so the UHD pipeline's engine images build the jitkc engines;
+# develop and the jitkc branch keep it OFF.
+option(HIPKERNELPROVIDER_ENABLE_JITKC "Build the jitkc kernel compiler and its engines, AOT catalogs included (needs the kernel ingestor)" ON)
 option(HIPKERNELPROVIDER_JITKC_TESTS "Build jitkc's own tests (with HIPKERNELPROVIDER_ENABLE_JITKC); GPU tests run on JITKC_TEST_TARGET" OFF)
 option(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS "Fail configure, instead of warning, when a DVC-stored rocKE or FlyDSL descriptor is not pulled" OFF)
 # A TheRock build compiles the committed serialization headers by default.
