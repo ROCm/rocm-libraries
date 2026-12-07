@@ -176,8 +176,9 @@ _TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
 _SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
 # A buffer_store of a StreamK partial tile, to SrdWS.
 _PARTIAL_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdWS", re.M)
-_STATIC_ATOMIC_GSU = "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1: the kernel " \
-  "adds the GSU slices atomically, and the TDM has no atomic store"
+_STATIC_ATOMIC_GSU = "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1. This is a " \
+  "policy, not a limit of the block: the GlobalSplitU=-1 kernel of the same name, whose GSU>1 pass adds the slices " \
+  "atomically on buffer_store, is accepted"
 _TILE = "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"
 _ADAPTIVE = "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
   "stores each beta through one TDM block, with no store-width cascade for AdaptiveGemm=1 to extend"
