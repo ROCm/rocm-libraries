@@ -152,6 +152,10 @@
       ],
       "Linux gfx94X TheRock Multi-Arch CI run 47863560149 at 81cc16131dd, 2026-12-07: the four standard hipkernelprovider shards, count plus one test added since": [
         "rocke_library_conv_pytest"
+      ],
+      "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
+        "rocke_batchnorm2d_spec_guards",
+        "rocke_welford_wave_prologue_geometry"
       ]
     },
     "seconds": {
@@ -161,6 +165,7 @@
       "rocke_attention_dense_gfx950_spec": 0.01,
       "rocke_attention_dense_spec": 0.01,
       "rocke_barrier_fence": 0.01,
+      "rocke_batchnorm2d_spec_guards": 0.0,
       "rocke_buffer_rsrc_hip": 0.02,
       "rocke_cdna_mfma_ops": 0.1,
       "rocke_compiler_options_reproducibility": 0.44,
@@ -282,6 +287,7 @@
       "rocke_unrolled_for_nested_regions": 0.02,
       "rocke_unsigned_int_ops": 0.01,
       "rocke_value_names": 0.0,
+      "rocke_welford_wave_prologue_geometry": 0.0,
       "rocke_wgrad_streamk_host": 0.0,
       "rocke_wmma_fmha_decode_host": 0.72,
       "rocke_workgroup_size": 0.01,
