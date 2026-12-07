@@ -212,6 +212,23 @@ class DwWgradMfmaSpec:
         z = self.n_z() * (4 if self.phased else 1)
         return (self.n_channel_tiles(), self.n_q(), z), (_NW * _WAVE, 1, 1)
 
+    def check_launch_extents(self, problem) -> None:
+        """Refuse kernargs from a problem other than the one the grid is sized
+        from.
+
+        The kernel takes N, C, Hi and Wo as kernargs and its unit loop (and the
+        xcd_pair re-key, which must be a bijection onto the launched grid)
+        rebuilds launch_geometry() from them, so a launch whose kernargs differ
+        in any of the four would cover the wrong tiles without a fault.
+        """
+        want = (self.problem.N, self.problem.groups, self.problem.H, self.problem.Wo)
+        got = (problem.N, problem.groups, problem.H, problem.Wo)
+        if got != want:
+            raise ValueError(
+                f"{self.kernel_name()}: kernargs (N, C, Hi, Wo)={got} differ "
+                f"from the {want} the grid is sized from"
+            )
+
     def lds_bytes(self) -> int:
         stage = self.prefetch * _NW * (self.ix() + self.iy()) * _WAVE * 16
         return stage + (_BC * self.in_pitch() + self.dnew_elems()) * 2
@@ -308,8 +325,10 @@ def build_dw_wgrad_mfma(spec: DwWgradMfmaSpec, arch: str = "gfx950") -> KernelDe
     wave = b.readfirstlane(b.div(tid, ci(_WAVE)))
     ctile, qtile, zall = b.block_id_x(), b.block_id_y(), b.block_id_z()
     if spec.xcd_paired():
-        # C, W, N are runtime: rebuild the grid extents (n_z as sized by the
-        # launch) and re-key only when C % 64 != 0 and 8 | gy * gz (a bijection).
+        # C, Wo, Hi, N are runtime: rebuild the grid extents from them (n_z as
+        # launch_geometry sizes it; check_launch_extents holds the kernargs to
+        # the problem the grid was sized from) and re-key only when
+        # C % 64 != 0, gx >= 2 and 8 | gy * gz (a bijection).
         r_gx = b.div(b.add(p_C, ci(_BC - 1)), ci(_BC))
         r_gy = b.div(b.add(p_Wo, ci(BQ - 1)), ci(BQ))
         r_hh = b.div(b.add(params["p_Hi"], c1), c2) if PH else params["p_Hi"]

@@ -411,9 +411,10 @@ rocke_kernel_def_t*
     V zall = rocke_b_block_id_z(b);
     if(spec->xcd_pair)
     {
-        /* C, W, N are runtime: rebuild the grid extents (n_z as sized by the
-         * launch) and re-key only when C % 64 != 0 and 8 | gy * gz (a
-         * bijection). */
+        /* C, Wo, Hi, N are runtime: rebuild the grid extents from them (n_z
+         * as rocke_dw_wgrad_mfma_launch_geometry sizes it; the host holds the
+         * kernargs to the problem the grid was sized from) and re-key only
+         * when C % 64 != 0, gx >= 2 and 8 | gy * gz (a bijection). */
         V r_gx = e.cdivi(p_C, kBC);
         V r_gy = e.cdivi(p_Wo, BQ);
         V r_hh = PH ? e.div(e.add(P.p_Hi, c1), c2) : P.p_Hi;

@@ -520,6 +520,10 @@ def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
     from kernels.common.conv_direct_grouped import direct_launch_geometry
     from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
 
+    if hasattr(spec, "check_launch_extents"):
+        # A kernel that rebuilds its grid from the kernargs (the depthwise
+        # MFMA wgrad's xcd_pair re-key) must get the extents it was sized for.
+        spec.check_launch_extents(problem)
     if isinstance(spec, DirectNongroupedConvSpec):
         grid, block = spec.grid(), (spec.threads_per_block, 1, 1)
     elif hasattr(spec, "launch_geometry"):

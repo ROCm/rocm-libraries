@@ -396,3 +396,16 @@ def test_dilated_problem_is_refused_with_the_shared_text(spec, valid):
     ``dilation_reason``'s text; the host ctest ``conv_direct_dw_dgrad_host``
     pins the C++ validators to the same literal."""
     assert valid(spec) == (False, "this direct conv kernel has no dilation (got 2x1)")
+
+
+def test_dw_mfma_launch_extents_must_match_the_grid():
+    """The depthwise MFMA wgrad rebuilds its grid from the N, C, Hi and Wo
+    kernargs (its unit loop and the xcd_pair re-key): a launch whose kernargs
+    come from another problem is refused on the host, one extent at a time."""
+    from dataclasses import replace
+
+    spec = DwWgradMfmaSpec(problem=_dw(72, N=2, H=17, W=23, stride=2), xcd_pair=True)
+    spec.check_launch_extents(spec.problem)
+    for over in (dict(N=3), dict(groups=136), dict(H=19), dict(W=27)):
+        with pytest.raises(ValueError, match=r"kernargs \(N, C, Hi, Wo\)"):
+            spec.check_launch_extents(replace(spec.problem, **over))

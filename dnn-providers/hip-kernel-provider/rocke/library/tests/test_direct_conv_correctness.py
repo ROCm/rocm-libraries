@@ -3450,6 +3450,30 @@ _AOT_WGRAD_CASES = [
         dict(N=2, H=12, W=18, groups=64, cpg=1, kpg=1, PAD=0),
         dict(q_tiles=4, rows_per_chunk=7, prefetch=2, target_blocks=2048, unfold_n=1),
     ),
+    # Stride 2 with odd H and W: the odd-parity phases have one row and one
+    # column fewer than the grid is sized for, and with N >= 2 a missing
+    # per-phase bound would read the next image's first row.
+    (
+        "dw_mfma_s2_odd_hw",
+        "direct_wgrad_dw_mfma",
+        dict(N=3, H=15, W=19, groups=64, cpg=1, kpg=1, stride=2),
+        dict(q_tiles=4, rows_per_chunk=4, prefetch=2, target_blocks=1024, unfold_n=1),
+    ),
+    # xcd_pair with the re-key live (C % 64 != 0, gx = 2, 8 | gy * gz; see
+    # TestAotWgradCaseCoverage), stride 2, odd H and W.
+    (
+        "dw_mfma_s2_xcdp_c72",
+        "direct_wgrad_dw_mfma",
+        dict(N=2, H=17, W=23, groups=72, cpg=1, kpg=1, stride=2),
+        dict(
+            q_tiles=4,
+            rows_per_chunk=4,
+            prefetch=2,
+            target_blocks=1024,
+            unfold_n=1,
+            xcd_pair=True,
+        ),
+    ),
     # Grouped 4x4x4 MFMA, 4 channels per group.
     (
         "grouped_mfma_c4",
@@ -3582,6 +3606,25 @@ def _run_aot_wgrad_one(
 _AOT_WGRAD_SKIP_REASON = _WGRAD_SKIP_REASON or (
     "" if GPU_ARCH == "gfx950" else f"gfx950 AOT wgrad kernels, got {GPU_ARCH!r}"
 )
+
+
+class TestAotWgradCaseCoverage(unittest.TestCase):
+    """CPU: the GPU cases above still reach the paths they are there for."""
+
+    def test_the_xcd_pair_case_runs_the_re_key(self):
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+        from kernels.conv.direct_variants import make_direct_spec
+
+        (case,) = [c for c in _AOT_WGRAD_CASES if c[0] == "dw_mfma_s2_xcdp_c72"]
+        _, variant, shape, knobs = case
+        spec = make_direct_spec(
+            variant, DirectConvProblem(dtype="fp16", **shape), knobs
+        )
+        (gx, gy, gz), _ = spec.launch_geometry()
+        self.assertTrue(spec.xcd_paired() and spec.phased)
+        self.assertNotEqual(spec.problem.groups % 64, 0)
+        self.assertGreaterEqual(gx, 2)
+        self.assertEqual(gy * gz % 8, 0)
 
 
 @unittest.skipUnless(not _AOT_WGRAD_SKIP_REASON, _AOT_WGRAD_SKIP_REASON or "no GPU")
