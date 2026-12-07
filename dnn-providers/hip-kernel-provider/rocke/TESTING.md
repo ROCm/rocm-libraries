@@ -160,6 +160,9 @@ the strategy's biggest holes live (see
   [`instances/differential/numeric.py`](platform/tests/instances/differential/numeric.py))
   drive kernels on device and check the result within tolerance. Model-glue lanes
   exercise end-to-end kernel wiring for real model shapes.
+- **A GPU test reaches the kernel through the dispatcher.** It asks for a real
+  problem and launches what dispatch selects, so it checks the kernel users
+  get; a spec built by hand checks a kernel the shipped path may never select.
 - **How a GPU numeric test bounds the error.** Hold each output element to its
   own bound, `|out - ref| <= atol + rtol * |ref|` (`Tolerance` and
   `assert_within_tolerance` in `rocke.numeric.compare`). A bound on the
@@ -1180,6 +1183,21 @@ outside the CTest directory. There, entries that put only `tests/library` on
 
 ### 5.0.3 Choosing a tier and an entry for a test
 
+**Adding a test.** Each step's rule lives in the section it links to.
+
+1. Place it: the cheapest level that proves the claim, a tier and an existing
+   CTest entry (this section), or a registry record with its lane, a live
+   ticket and an expiry ([§5.4](#54-tests-that-do-not-run-normally-one-registry)).
+2. No torch ([§6](#6-invariants--contracts)).
+3. Compare against an independent reference, not the kernel or spec under test
+   ([§3.1](#31-are-the-kernels-correct)).
+4. A GPU test reaches the kernel through the dispatcher
+   ([§3.1](#31-are-the-kernels-correct)).
+5. A test for a target nobody has run it on ships disabled, with a record
+   ([§5.4](#54-tests-that-do-not-run-normally-one-registry)).
+6. When the test grows an entry, re-record the entry's time ([Budgets](#budgets)).
+7. Run the pre-commit hooks ([What CI checks today](#what-ci-checks-today)).
+
 A test that no CTest entry runs does not run in CI, so choosing its place is
 part of writing it. [§5.0.1](#501-unit-discovery-versus-explicit-resource-gates)
 and [§5.0.2](#502-ci-shards-and-rocke-item-sharding) say how tests are
@@ -1914,6 +1932,9 @@ it shows up in limbo until it is fixed or quarantined. A case that can never run
 the owner's review it is left out of the parametrization, or the test is
 deleted. A case that waits for hardware, engine support or data that has not
 landed is kept on purpose, under a ticket record that says what it waits for.
+A test for a target nobody has run it on ships disabled: its cases for that
+target skip under a record until their first green run on that target enables
+them.
 
 The pytest roots of `platform/tests`, `library/tests` and the tiling tests
 (`platform/python/rocke/tests/helpers/tiling`, which its CI entries collect on
