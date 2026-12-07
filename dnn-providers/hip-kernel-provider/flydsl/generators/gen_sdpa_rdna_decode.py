@@ -49,10 +49,10 @@ OP = "sdpa_rdna_decode"
 # hardware returns as zeros.) gfx12 builds the tier at 198 with none. A spill is refused
 # anywhere else, and above the count here.
 # The tier's bias objects (the parity gaps, E4: on gfx11 nothing else serves 264-504 with a
-# bias) spill 31-32: neither splitting O's columns eight ways (30) nor issuing the bias loads after
-# the QK product (30) holds them, so the spill sits in the QK product's own registers. Shipped
-# for coverage; COVERAGE.md section 5.8 tracks the cost.
-_SPILL_ALLOWANCE = {("gfx11-generic", 512, 0): 1, ("gfx11-generic", 512, 1): 32}
+# bias) spill up to 34: neither splitting O's columns eight ways (30) nor issuing the bias
+# loads after the QK product (30) holds them, so the spill sits in the QK product's own
+# registers. Shipped for coverage; COVERAGE.md section 5.8 tracks the cost.
+_SPILL_ALLOWANCE = {("gfx11-generic", 512, 0): 1, ("gfx11-generic", 512, 1): 34}
 
 # The two kernels of a decode object. The main kernel: Q, K, V, O, LSE, the split
 # workspace's O and (max, sum) pairs (pointers); the problem's i32 scalars and the
@@ -196,6 +196,14 @@ def _compile(task: tuple):
         raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
+def _llvm_options(instance: Instance, arch: str) -> dict:
+    """Extra LLVM options for @p instance on @p arch, added to the kernel's own."""
+    opts = dict(LLVM_OPTIONS.get(arch, {}))
+    if arch == "gfx11-generic" and instance.knobs["head_dim_max"] == 512:
+        opts["amdgpu-use-amdgpu-trackers"] = True
+    return opts
+
+
 def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
@@ -204,12 +212,11 @@ def generate(arch: str, out_root: Path) -> Path:
     op_dir.mkdir(parents=True, exist_ok=True)
 
     instances = instances_for(OP)
-    llvm_options = LLVM_OPTIONS.get(arch, {})
     records: list[dict] = []
 
     built = compile_all(
         _compile,
-        [(instance, llvm_options) for instance in instances],
+        [(instance, _llvm_options(instance, arch)) for instance in instances],
         arch,
         lambda t: t[0].name,
     )

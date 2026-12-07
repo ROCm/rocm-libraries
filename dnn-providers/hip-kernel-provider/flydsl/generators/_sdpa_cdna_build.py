@@ -233,8 +233,12 @@ _BLOCK_THREADS = {
 # object as `llvm_options`. On gfx942 at head_dim 64 the register-pressure trackers
 # keep the objects under the occupancy step (three waves per SIMD) the runtime
 # strides otherwise push them past; at 128 they cut registers but schedule the loop
-# measurably worse, so they apply only where they were measured to help.
-_GENERIC_LLVM_OPTIONS = {("gfx942", 64): {"amdgpu-use-amdgpu-trackers": True}}
+# measurably worse, so they apply only where they were measured to help. On gfx90a at
+# head_dim 160, disabling machine LICM keeps every instance at 0 VGPR spills.
+_GENERIC_LLVM_OPTIONS = {
+    ("gfx942", 64): {"amdgpu-use-amdgpu-trackers": True},
+    ("gfx90a", 160): {"disable-machine-licm": True},
+}
 
 # The same trackers on gfx942's bf16 head_dim 128 non-causal 128-row objects without
 # a mask, bias, dropout or key alignment (the model shape's tile; a sink is fine), by

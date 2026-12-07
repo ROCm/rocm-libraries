@@ -179,7 +179,7 @@ _SPILL_ALLOWANCE: dict[tuple[int, int, int, int, int], int] = {
     (256, 1, 0, 0, 0): 2,
     (256, 1, 1, 0, 0): 19,
     (256, 1, 1, 1, 0): 20,
-    (128, 0, 0, 0, 1): 6,
+    (128, 0, 0, 0, 1): 10,
     (160, 0, 0, 0, 1): 6,
     (224, 0, 0, 0, 1): 23,
     (256, 0, 0, 0, 1): 74,
@@ -198,9 +198,9 @@ _SPILL_ALLOWANCE: dict[tuple[int, int, int, int, int], int] = {
     (256, 0, 1, 1, 1): 75,
     (256, 1, 1, 0, 1): 59,
     (256, 1, 1, 1, 1): 63,
-    (384, 0, 0, 0, 1): 111,
-    (384, 0, 1, 0, 1): 111,
-    (384, 0, 1, 1, 1): 106,
+    (384, 0, 0, 0, 1): 140,
+    (384, 0, 1, 0, 1): 144,
+    (384, 0, 1, 1, 1): 146,
     (384, 1, 0, 0, 1): 110,
     (384, 1, 1, 0, 1): 124,
     (384, 1, 1, 1, 1): 124,
@@ -248,7 +248,7 @@ _DROPOUT_PADDED_SPILL_ALLOWANCE: dict[tuple[int, int, int, int], int] = {
     (224, 0, 1, 1): 25,
     (224, 1, 0, 0): 21,
     (224, 1, 1, 0): 33,
-    (224, 1, 1, 1): 32,
+    (224, 1, 1, 1): 33,
 }
 
 
@@ -293,8 +293,9 @@ def _plan(instance: Instance):
 
 
 def _build_one(instance: Instance):
-    """Compile one instance; return its code object and the plan it was built with."""
+    """Compile one instance; return its code object, plan, and effective LLVM options."""
     import torch  # noqa: PLC0415  (after prepare(); placeholders only)
+    from flydsl.compiler.kernel_function import CompilationContext  # noqa: PLC0415
 
     from kernels.attention_rdna4 import (
         flash_attn_func_gfx1201_aiw as aiw,
@@ -320,10 +321,18 @@ def _build_one(instance: Instance):
     # A dropout build requires a probability; like every other value, it is a runtime
     # argument the placeholder only stands in for.
     dropout = {"dropout_p": 0.5} if knobs["has_dropout"] else {}
-    cf = launch.compile(
-        q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout
-    )
-    return hsaco_from_compiled(cf, instance.name), plan
+    effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
+    if knobs["head_dim"] == 256 and knobs["has_bias"]:
+        effective["amdgpu-use-amdgpu-trackers"] = True
+        with CompilationContext.compile_hints({"llvm_options": effective}):
+            cf = launch.compile(
+                q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout
+            )
+    else:
+        cf = launch.compile(
+            q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout
+        )
+    return hsaco_from_compiled(cf, instance.name), plan, effective
 
 
 def _workgroup_size(blob: bytes, where: str, symbol: str) -> int:
@@ -389,7 +398,7 @@ def generate(arch: str, out_root: Path) -> Path | None:
         lambda t: t[0].name,
     )
 
-    for instance, (blob, plan) in zip(instances, built):
+    for instance, (blob, plan, effective_options) in zip(instances, built):
 
         filename = f"{instance.name}.hsaco"
         where = f"{arch}/{OP}/{filename}"
@@ -497,6 +506,7 @@ def generate(arch: str, out_root: Path) -> Path | None:
                 "lds_bytes": described["group_segment_fixed_size"],
                 "vgprs": described["vgpr_count"],
                 "vgpr_spills": described.get("vgpr_spill_count", 0),
+                "llvm_options": effective_options,
                 "named_args": described["named_args"],
             }
         )

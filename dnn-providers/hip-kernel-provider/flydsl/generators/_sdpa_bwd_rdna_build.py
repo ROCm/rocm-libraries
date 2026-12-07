@@ -271,6 +271,30 @@ def _tuning(spec: Spec, kernel: str):
     return tuning
 
 
+# Per-Spec-hash LLVM option overrides for the 16 CDNA9 `dkdv` rows that hit
+# LLVM `InlineSpiller::rmRedundantSpills` under default `amdgpu-use-amdgpu-trackers=True`.
+_RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
+    # gfx942 (7 hashes)
+    "7bc331ec1fa6": {"amdgpu-use-amdgpu-trackers": False},
+    "ef1553176601": {"amdgpu-use-amdgpu-trackers": False},
+    "b9421ccc8b03": {"amdgpu-use-amdgpu-trackers": False},
+    "6d8f2e045fa5": {"amdgpu-use-amdgpu-trackers": False},
+    "a81276fe87b5": {"amdgpu-use-amdgpu-trackers": False},
+    "ce50458e5d84": {"amdgpu-use-amdgpu-trackers": False},
+    "8141201e9b6b": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx90a (9 hashes)
+    "93e9dd5eb016": {"amdgpu-use-amdgpu-trackers": False},
+    "9fab005f72cd": {"amdgpu-use-amdgpu-trackers": False},
+    "ae5486ffa0f9": {"amdgpu-use-amdgpu-trackers": False},
+    "fcf49232a8f1": {"amdgpu-use-amdgpu-trackers": False},
+    "9ca2e30eeb13": {"amdgpu-use-amdgpu-trackers": False},
+    "b78944e98537": {"amdgpu-use-amdgpu-trackers": False},
+    "4128d6e79adf": {"amdgpu-use-amdgpu-trackers": False},
+    "a0ab47d7ba33": {"amdgpu-use-amdgpu-trackers": False},
+    "40ac0cf4408c": {"amdgpu-use-amdgpu-trackers": False, "disable-machine-sink": True},
+}
+
+
 def build(spec: Spec) -> cdna.Built:
     """A fresh launcher for @p spec; nothing is compiled yet.
 
@@ -332,6 +356,13 @@ def build(spec: Spec) -> cdna.Built:
     if sched:
         # A dQ policy row's scheduler (``fmha_tuning_bwd_dq_gfx11``): the LLVM option reaches the backend where the function attribute does not.
         hints.setdefault("llvm_options", {})["amdgpu-sched-strategy"] = sched
+    override = _RMIR_LLVM_OPTION_OVERRIDES.get(spec.hash())
+    if override:
+        hints = dict(hints)
+        hints["llvm_options"] = {
+            **dict(hints.get("llvm_options") or {}),
+            **override,
+        }
     return cdna.Built(spec, cdna._single_jit(launch), mod, meta, knobs, hints)
 
 

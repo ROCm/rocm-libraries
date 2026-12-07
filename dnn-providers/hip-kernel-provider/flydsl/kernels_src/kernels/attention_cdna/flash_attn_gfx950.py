@@ -1273,6 +1273,7 @@ def build_flash_attn_dualwave_swp_module(
         "llvm_options": {
             "enable-post-misched": False,
             "lsr-drop-solution": True,
+            "disable-machine-sink": True,
         },
     }
 

@@ -233,6 +233,17 @@ def _compile(task: tuple):
         raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
+def _llvm_options(instance: Instance, arch: str) -> dict:
+    """Extra LLVM options for @p instance on @p arch, added to the kernel's own."""
+    opts = dict(LLVM_OPTIONS.get(arch, {}))
+    knobs = instance.knobs
+    if arch == "gfx11-generic" and (
+        knobs["head_dim"] == 128 or knobs["head_dim_max"] == 128
+    ):
+        opts["amdgpu-sched-strategy"] = "iterative-ilp"
+    return opts
+
+
 def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
@@ -241,12 +252,11 @@ def generate(arch: str, out_root: Path) -> Path:
     op_dir.mkdir(parents=True, exist_ok=True)
 
     instances = instances_for(OP, arch)
-    llvm_options = LLVM_OPTIONS.get(arch, {})
     records: list[dict] = []
 
     built = compile_all(
         _compile,
-        [(instance, llvm_options) for instance in instances],
+        [(instance, _llvm_options(instance, arch)) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
