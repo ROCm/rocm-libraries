@@ -1300,6 +1300,29 @@ class WgradSlabFoldSpec:
 WGRAD_SLAB_FOLD_ARGS = ("parts", "n_elems")
 
 
+def check_wgrad_slab_fold_launch(
+    n_splits: int, parts: int, n_elems: int, a_bytes: int
+) -> None:
+    """Refuse a slab fold that does not read exactly the slabs the tiled wgrad
+    launch wrote, where the two launches are planned together.
+
+    Nothing on the device ties the fold's ``parts`` / ``A_bytes`` kernargs to
+    the wgrad grid: a smaller ``parts`` drops slabs, a larger one adds stale
+    scratch (or zeros past ``A_bytes``), and either gives a wrong dW without a
+    fault. ``n_splits`` is the wgrad spec's ``n_splits()``.
+    """
+    if parts != n_splits:
+        raise ValueError(
+            f"slab fold: parts={parts}, but the wgrad launch writes {n_splits} slabs"
+        )
+    need = 4 * parts * n_elems
+    if a_bytes < need:
+        raise ValueError(
+            f"slab fold: A_bytes={a_bytes} < {need}, the {parts} fp32 slabs of "
+            f"{n_elems} elements"
+        )
+
+
 def wgrad_slab_fold_signature(spec: WgradSlabFoldSpec) -> list:
     """A = the fp32 slabs, D = dW, as the AOT plans bind helper steps."""
     from rocke.helpers.spec import SignatureBuilder

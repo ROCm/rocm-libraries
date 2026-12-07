@@ -409,3 +409,21 @@ def test_dw_mfma_launch_extents_must_match_the_grid():
     for over in (dict(N=3), dict(groups=136), dict(H=19), dict(W=27)):
         with pytest.raises(ValueError, match=r"kernargs \(N, C, Hi, Wo\)"):
             spec.check_launch_extents(replace(spec.problem, **over))
+
+
+def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
+    from kernels.common.conv_direct_wgrad_tiled import check_wgrad_slab_fold_launch
+
+    spec = DirectWgradTiledSpec(problem=_p(N=4, H=40), slab=True, target_blocks=8)
+    parts = spec.n_splits()
+    assert parts >= 2
+    p = spec.problem
+    n_el = p.groups * p.kpg * p.KH * p.KW * p.cpg
+    check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el)
+    # More scratch than the slabs is fine: the fold masks slab indices >= parts.
+    check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el + 64)
+    for bad in (parts - 1, parts + 1):
+        with pytest.raises(ValueError, match="slabs"):
+            check_wgrad_slab_fold_launch(parts, bad, n_el, 4 * bad * n_el)
+    with pytest.raises(ValueError, match="A_bytes"):
+        check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el - 4)

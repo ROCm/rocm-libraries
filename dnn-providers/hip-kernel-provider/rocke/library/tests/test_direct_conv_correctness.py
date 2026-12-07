@@ -3474,6 +3474,23 @@ _AOT_WGRAD_CASES = [
             xcd_pair=True,
         ),
     ),
+    # L64: per-segment rebased descriptors. The second segment's window of 4
+    # images runs 2 images past the end of the tensor, and every segment's
+    # PAD halo reaches past its rows; all of it must read as zero.
+    (
+        "tiled_unfold4_l64",
+        "direct_wgrad_tiled",
+        dict(N=6, H=15, W=8, groups=1, cpg=32, kpg=32),
+        dict(waves_k=1, waves_c=1, rows_per_seg=15, unfold_n=4, l64=True),
+    ),
+    # L64 with row segments: the last segment's bottom halo is past the end
+    # of the last image (the end of the tensor).
+    (
+        "tiled_l64_rows",
+        "direct_wgrad_tiled",
+        dict(N=3, H=13, W=37, groups=1, cpg=64, kpg=64),
+        dict(rows_per_seg=6, l64=True),
+    ),
     # Grouped 4x4x4 MFMA, 4 channels per group.
     (
         "grouped_mfma_c4",

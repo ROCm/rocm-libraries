@@ -479,6 +479,7 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     from kernels.common.conv_direct_wgrad_tiled import (
         WGRAD_SLAB_FOLD_ARGS,
         WgradSlabFoldSpec,
+        check_wgrad_slab_fold_launch,
         wgrad_slab_fold_signature,
     )
 
@@ -498,6 +499,7 @@ def _wgrad_slab_plan(cache, identity, hsaco_path, meta, spec, problem):
     if entry is None:
         return None, "missing cached wgrad slab fold (rebuild the cache)"
     fspec = WgradSlabFoldSpec(out=dt, slices=slices)
+    check_wgrad_slab_fold_launch(spec.n_splits(), parts, n_el, ws_bytes)
     grid, block = fspec.launch_geometry(n_el)
     main = _conv_step(
         identity, hsaco_path, meta, spec, problem, "wgrad", ("dy", "x", "ws")
