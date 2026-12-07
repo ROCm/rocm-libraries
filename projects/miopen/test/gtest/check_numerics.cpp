@@ -355,7 +355,7 @@ TEST_P(GPU_CheckNumericsInput_FP32, StatsAndFlags)
     ExpectLogValue(log, "infs", abnormal ? 1 : 0);
 }
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_CheckNumericsInput_FP32,
                          ::testing::Values(NumericsInputKind::FiniteGridStride,
                                            NumericsInputKind::Nonfinite,
@@ -367,23 +367,23 @@ INSTANTIATE_TEST_SUITE_P(Smoke,
                                                                                : "FiniteGridStride";
                          });
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_CheckNumerics_FP32,
                          ::testing::ValuesIn(GetCases<float>()),
                          CaseName{});
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_CheckNumerics_FP16,
                          ::testing::ValuesIn(GetCases<half_float::half>()),
                          CaseName{});
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_CheckNumerics_BFP16,
                          ::testing::ValuesIn(GetCases<bfloat16>()),
                          CaseName{});
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_CheckNumerics_FP8,
                          ::testing::ValuesIn(GetFp8Cases<float8_fnuz>()),
                          CaseName{});
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_CheckNumerics_BFP8,
                          ::testing::ValuesIn(GetFp8Cases<bfloat8_fnuz>()),
                          CaseName{});
