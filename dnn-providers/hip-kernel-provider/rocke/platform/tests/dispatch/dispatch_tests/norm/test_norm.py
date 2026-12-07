@@ -163,6 +163,26 @@ class TestDynamicLayerNormCandidates(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("kind", why)
 
+    def test_refuses_more_than_int32_elements(self):
+        """Every address is i32, so rows*cols past 2**31-1 would wrap: no
+        candidate (static or dynamic, either kind) admits it, and the largest
+        legal element count is still admitted."""
+        cols = 4096
+        too_many = (2**31 - 1) // cols + 1  # rows*cols > 2**31-1
+        largest = (2**31 - 1) // cols  # rows*cols <= 2**31-1
+        for make in (_ln, _rms):
+            with self.subTest(kind=make.__name__):
+                big = make(too_many, cols, "gfx950")
+                self.assertEqual(dynamic_norm_candidates_for(big), ())
+                self.assertEqual(norm_sweep_space(big), ())
+                with self.assertRaises(ValueError):
+                    dispatch_norm(big)
+                self.assertTrue(dispatch_norm(make(largest, cols, "gfx950")).spec)
+        c = dynamic_norm_candidates()[0]
+        ok, why = c.admits(_ln(too_many, cols, "gfx950"))
+        self.assertFalse(ok)
+        self.assertIn("2**31-1", why)
+
     def test_auto_never_selects_dynamic(self):
         for arch in COVERED_ARCHES:
             with self.subTest(arch=arch):

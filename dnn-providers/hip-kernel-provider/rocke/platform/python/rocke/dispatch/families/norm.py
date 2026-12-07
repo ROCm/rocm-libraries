@@ -111,6 +111,9 @@ NORM_DIM_VOCABULARY = ("rows", "cols")
 _NORM_ARCHES = arches_with_own_facts()
 
 
+_I32_MAX = 2**31 - 1
+
+
 def _norm_dtype(dtype: str) -> str:
     d = dtype.lower()
     if d == "fp16":
@@ -127,6 +130,11 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     for field in ("rows", "cols"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
+    elements = int(req.rows) * int(req.cols)
+    if elements > _I32_MAX:
+        # Every address the norm kernels compute is i32 (dynamic layernorm2d
+        # included): past this the element index wraps onto the wrong rows.
+        errors.append(f"rows*cols {elements} > 2**31-1; i32 addressing would wrap")
     if req.kind.lower() not in _KINDS:
         errors.append(f"unsupported norm kind {req.kind!r}; one of {_KINDS}")
     if _norm_dtype(req.dtype) not in ("f16", "bf16"):
