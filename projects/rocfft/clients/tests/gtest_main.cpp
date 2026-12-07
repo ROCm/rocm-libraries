@@ -674,7 +674,7 @@ int main(int argc, char* argv[])
 
     // InitGoogleTest() evaluates the bitwise_repro_test generators, which read repro_db.
     if(!repro_db_path.empty() && !*opt_help)
-        repro_db.reset(new fft_hash_db(repro_db_path));
+        repro_db = std::make_unique<fft_hash_db>(repro_db_path);
 
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
