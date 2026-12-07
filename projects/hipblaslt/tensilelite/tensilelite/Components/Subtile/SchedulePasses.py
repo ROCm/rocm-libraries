@@ -11,6 +11,7 @@ from rocisa.instruction import (
 )
 from .InstructionPredicates import (
     _MAX_LGKM_COUNT, _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _incrementsLgkm,
+    _lgkmInFlightAfter,
     _instructionRegisterSpans, _instructionVgprs, _isBarrier, _isBufferLoad, _isBufferStore,
     _isCodeModule, _isComment, _isControlFlow, _isDsRead, _isFullLgkmDrain, _isM0Update, _isMfma,
     _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount, _mayIncrementLgkm,
@@ -197,14 +198,14 @@ def _readsSpans(inst, spans) -> bool:
 
 
 def dropDominatedLgkmWaits(module):
-    """Remove an lgkmcnt(0) that follows another with no new LDS or scalar load.
+    """Remove an lgkmcnt(0) issued with no LDS or scalar load in flight.
 
-    A count of 0 drains every outstanding ds_read and s_load. The next
-    full drain is redundant until one of those issues again. A wait that
-    also carries vmcnt keeps that half. Nothing is known at the start of
-    module, at a label (another path may join there) or after a branch.
+    In flight is the bound of _lgkmInFlightAfter: zero after a full drain
+    until one of those issues again. A wait that also carries vmcnt keeps
+    that half. Nothing is known at the start of module, at a label
+    (another path may join there) or after a branch.
     """
-    state = {"zero": False}
+    state = {"bound": None}
 
     def walk(container) -> None:
         kept = []
@@ -213,24 +214,14 @@ def dropDominatedLgkmWaits(module):
                 walk(inst)
                 kept.append(inst)
                 continue
-            if _isFullLgkmDrain(inst):
-                if getattr(inst, "waitAll", False):
-                    state["zero"] = True
+            if (_isFullLgkmDrain(inst) and not getattr(inst, "waitAll", False)
+                    and state["bound"] == 0):
+                if inst.vlcnt >= 0 or inst.vscnt >= 0:
+                    inst.dscnt = -1
+                    inst.kmcnt = -1
                     kept.append(inst)
-                    continue
-                if state["zero"]:
-                    if inst.vlcnt >= 0 or inst.vscnt >= 0:
-                        inst.dscnt = -1
-                        inst.kmcnt = -1
-                        kept.append(inst)
-                    continue
-                state["zero"] = True
-                kept.append(inst)
                 continue
-            if _isWaitCnt(inst) and (inst.dscnt > 0 or inst.kmcnt > 0):
-                state["zero"] = False
-            elif _mayIncrementLgkm(inst) or _isControlFlow(inst):
-                state["zero"] = False
+            state["bound"] = _lgkmInFlightAfter(state["bound"], inst)
             kept.append(inst)
         container.setItems(kept)
 
@@ -355,9 +346,8 @@ def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
                 if _lgkmCount(inst) is None and _vmCount(inst) is None:
                     removed.append((container, inst))
                     continue
-            lgkm, vm = _lgkmCount(inst), _vmCount(inst)
-            if lgkm is not None:
-                state.lgkm = lgkm if state.lgkm is None else min(state.lgkm, lgkm)
+            vm = _vmCount(inst)
+            state.lgkm = _lgkmInFlightAfter(state.lgkm, inst)
             if vm is not None:
                 state.vm = vm if state.vm is None else min(state.vm, vm)
             continue
@@ -368,9 +358,8 @@ def dropRedundantExitSyncs(module, firstExit, drainedJoins=()):
             state.settled = state.vm == 0
             quiet = True
             continue
-        lgkm, vm = _issuedCounts(inst)
-        if lgkm and state.lgkm is not None:
-            state.lgkm += lgkm
+        vm = _issuedCounts(inst)[1]
+        state.lgkm = _lgkmInFlightAfter(state.lgkm, inst)
         if vm:
             quiet = False
             if state.vm is not None:
@@ -834,11 +823,11 @@ def readInOpeningBarrierGap(module, dataReads):
 def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
     """Remove a relaxed fence lgkmcnt(N) when N covers every op in flight.
 
-    In flight is bounded only after a full drain in the same body: at
-    most the lgkm ops issued since, or N' after a later lgkmcnt(N').
-    Body entry, a label, a branch or raw text leaves it unbounded. A
-    wait that also carries vmcnt keeps that half. relaxedFences holds the
-    waits the half schedulers relaxed (instructionScheduleHalf).
+    In flight is the bound of _lgkmInFlightAfter, from the last wait in
+    the same body: at most its count plus the lgkm ops issued since. Body
+    entry, a label, a branch or raw text leaves it unbounded. A wait that
+    also carries vmcnt keeps that half. relaxedFences holds the waits the
+    half schedulers relaxed (instructionScheduleHalf).
     """
     marked = {id(inst) for inst in relaxedFences}
     for body in bodies:
@@ -852,16 +841,7 @@ def dropRelaxedFencesThatRetireNothing(bodies, relaxedFences):
                 else:
                     container.removeItem(inst)
                 continue
-            if _isFullLgkmDrain(inst):
-                bound = 0
-            elif _isWaitCnt(inst) and _lgkmCount(inst) is not None:
-                if bound is not None:
-                    bound = min(bound, _lgkmCount(inst))
-            elif _isControlFlow(inst) or (
-                    isinstance(inst, TextBlock) and not _isComment(inst)):
-                bound = None
-            elif _mayIncrementLgkm(inst) and bound is not None:
-                bound += _issuedCounts(inst)[0]
+            bound = _lgkmInFlightAfter(bound, inst)
 
 
 def relaxWaitGrForOutstandingStores(module):

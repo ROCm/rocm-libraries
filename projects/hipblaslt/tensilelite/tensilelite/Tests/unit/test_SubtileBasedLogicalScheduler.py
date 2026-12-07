@@ -5814,6 +5814,25 @@ class TestMxfp8BodyPasses:
         ri.init((9, 5, 0), asm)
         ri.setKernel((9, 5, 0), 64)
 
+    def test_lgkm_in_flight_bound(self):
+        """The one bound the wait-dropping passes share: a wait for N leaves
+        at most N, an op adds what it can, a branch or raw text loses it."""
+        from rocisa.code import Label, TextBlock
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.InstructionPredicates import _lgkmInFlightAfter as after
+
+        self._gfx950()
+        read = self._read("B MT=n tile=4 K=0 read=0")
+        assert after(None, read) is None
+        assert after(None, SWaitCnt(dscnt=3, comment="w")) == 3
+        assert after(1, SWaitCnt(dscnt=3, comment="w")) == 1
+        assert after(5, SWaitCnt(dscnt=0, comment="w")) == 0
+        assert after(2, SWaitCnt(vlcnt=0, comment="vm only")) == 2
+        assert after(0, read) == 1
+        assert after(1, Label("x", "")) is None
+        assert after(1, TextBlock("ds_read_b32 v1, v2\n")) is None
+        assert after(1, TextBlock("// comment\n")) == 1
+
     def test_dominated_lgkmcnt_is_dropped(self):
         from rocisa.code import Module
         from rocisa.container import DSModifiers, vgpr
@@ -5837,9 +5856,11 @@ class TestMxfp8BodyPasses:
 
         dropDominatedLgkmWaits(outer)
 
+        # Nothing is in flight behind "second", so the partial wait leaves
+        # nothing either, and the full drain behind it retires nothing.
         assert [inst.comment for inst in outer.flatitems()] == [
             "first", "B MT=n tile=4 K=0 read=0", "second",
-            "partial", "after-partial", "lgkm-and-vm",
+            "partial", "lgkm-and-vm",
         ]
         assert both.dscnt == -1
         assert both.vlcnt == 4
