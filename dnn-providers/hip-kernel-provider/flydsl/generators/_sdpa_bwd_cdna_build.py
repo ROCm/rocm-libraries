@@ -167,7 +167,7 @@ _OP_ARCHES = {
     for kernel in KERNELS
 }
 
-# `_extract_hsaco.extract_bin_attr` words a dump with two different objects this way.
+# Error-message marker used to classify dual-object compilation failures.
 _DUAL_OBJECT_MARK = "embedded objects are not identical"
 
 _RESULT_COLUMNS = (
@@ -1264,9 +1264,9 @@ def _compile_one(task: _Task) -> Outcome:
         geometry = geometry_of(built) or None
         dump_dir = Path(tempfile.mkdtemp(prefix=f"sdpa_bwd_{spec.hash()}_"))
         try:
-            # Cache mode, as the sweep built the pins: FlyDSL's IR-dump mode runs the pass pipeline stage by stage and
-            # changes the code generated for some fp32 dQ objects. The object is read back from the one artifact this
-            # compile wrote to a fresh cache directory.
+            # Cache mode without IR dump (FlyDSL's IR-dump mode runs the pass pipeline stage by stage and
+            # changes the code generated for some fp32 dQ objects). Isolating FLYDSL_RUNTIME_CACHE_DIR per
+            # compile prevents cache hits from suppressing print-after=greedy.
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(dump_dir / "cache")
             greedy = dump_dir / "greedy.txt"

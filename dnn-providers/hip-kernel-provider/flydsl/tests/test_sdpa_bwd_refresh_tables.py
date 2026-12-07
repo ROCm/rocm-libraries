@@ -306,3 +306,119 @@ def test_two_x_determinism_clean_and_varying(
     assert rows[0].hash == s1.hash()
     assert rows[0].pin_sha256 == _sha(b"same")
     assert rows[0].variant_sha256s == (_sha(b"diff"),)
+
+
+def test_rmir_strict_validation_run1(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    s1 = Spec.parse("prep,bf16,128,plain,bk,0,0,tail,0,1")
+    _write_baseline(data_dir, "gfx950", [(s1, b"old", {})])
+
+    for label, patch in (
+        ("missing_sha", lambda d: d.pop("pinned_sha256")),
+        ("matched_false", lambda d: d.__setitem__("matched", False)),
+        ("findings_bool", lambda d: d.__setitem__("n_spill_findings", False)),
+    ):
+        sweep = _write_sweep(tmp_path / label, "gfx950", [(s1, b"new", {})])
+        rmir_path = sweep / "objs" / s1.hash() / "rmir.json"
+        doc = json.loads(rmir_path.read_text(encoding="utf-8"))
+        patch(doc)
+        rmir_path.write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(refresh_tool.RefreshError):
+            refresh_tool.refresh({"gfx950": sweep}, data_dir=data_dir)
+
+
+def test_second_sweep_strict_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pins_data, "function_sha256", lambda blob: _sha(b"fn:" + blob))
+    data_dir = tmp_path / "data"
+    s1 = Spec.parse("prep,bf16,128,plain,bk,0,0,tail,0,1")
+    _write_baseline(data_dir, "gfx950", [(s1, b"old", {"vgpr_spill": 1})])
+    run1 = _write_sweep(tmp_path / "r1", "gfx950", [(s1, b"same", {"vgpr_spill": 1})])
+
+    run2_rmir = _write_sweep(
+        tmp_path / "r2_rmir",
+        "gfx950",
+        [(s1, b"same", {"vgpr_spill": 1})],
+        rmir_findings=1,
+    )
+    with pytest.raises(refresh_tool.RefreshError, match="spill findings"):
+        refresh_tool.refresh(
+            {"gfx950": run1}, second_sweeps={"gfx950": run2_rmir}, data_dir=data_dir
+        )
+
+    run2_spill = _write_sweep(
+        tmp_path / "r2_spill", "gfx950", [(s1, b"same", {"vgpr_spill": 2})]
+    )
+    with pytest.raises(
+        refresh_tool.RefreshError, match="second-sweep VGPR spill regression"
+    ):
+        refresh_tool.refresh(
+            {"gfx950": run1}, second_sweeps={"gfx950": run2_spill}, data_dir=data_dir
+        )
+
+    run2_spec = _write_sweep(
+        tmp_path / "r2_spec", "gfx950", [(s1, b"same", {"vgpr_spill": 1})]
+    )
+    mpath = run2_spec / "manifest.csv"
+    with mpath.open(newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    rows[0]["spec"] = "prep,f16,128,plain,bk,0,0,tail,0,1"
+    with mpath.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=MANIFEST_COLUMNS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    with pytest.raises(refresh_tool.RefreshError, match="second-sweep spec mismatch"):
+        refresh_tool.refresh(
+            {"gfx950": run1}, second_sweeps={"gfx950": run2_spec}, data_dir=data_dir
+        )
+
+
+def test_reference_dir_nonempty_precheck_atomic_and_dry_run(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "gfx950").mkdir(parents=True)
+    (ref_dir / "gfx950" / "stale.hsaco").write_bytes(b"stale")
+
+    s1 = Spec.parse("prep,bf16,128,plain,bk,0,0,tail,0,1")
+    _write_baseline(data_dir, "gfx950", [(s1, b"old", {})])
+    csv_path = data_dir / ARCH_OUTPUTS["gfx950"].reference_csv
+    before_csv = csv_path.read_text(encoding="utf-8")
+
+    sweep = _write_sweep(tmp_path / "s950", "gfx950", [(s1, b"new", {})])
+    with pytest.raises(refresh_tool.RefreshError, match="non-empty"):
+        refresh_tool.refresh(
+            {"gfx950": sweep}, data_dir=data_dir, reference_dir=ref_dir, dry_run=True
+        )
+    with pytest.raises(refresh_tool.RefreshError, match="non-empty"):
+        refresh_tool.refresh(
+            {"gfx950": sweep}, data_dir=data_dir, reference_dir=ref_dir, dry_run=False
+        )
+    assert csv_path.read_text(encoding="utf-8") == before_csv
+
+
+def test_stale_nondet_csv_without_second_sweep_fails(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    nondet_csv = data_dir / "sdpa_bwd_nondeterministic.csv"
+    s1 = Spec.parse("prep,bf16,128,plain,bk,0,0,tail,0,1")
+    _write_baseline(data_dir, "gfx950", [(s1, b"old", {})])
+    nondet.write(
+        [
+            nondet.Row(
+                arch="gfx950",
+                hash=s1.hash(),
+                spec=s1.key(),
+                kind="variants",
+                pin_sha256=_sha(b"old"),
+                variant_sha256s=(_sha(b"old_var"),),
+                variant_function_sha256s=(),
+                evidence="prior",
+            )
+        ],
+        nondet_csv,
+    )
+    sweep = _write_sweep(tmp_path / "s950", "gfx950", [(s1, b"new", {})])
+    with pytest.raises(refresh_tool.RefreshError, match="stale pin_sha256"):
+        refresh_tool.refresh(
+            {"gfx950": sweep}, data_dir=data_dir, nondet_csv=nondet_csv
+        )

@@ -97,15 +97,19 @@ def _validate_rmir(obj_dir: Path, arch: str, h: str, expected_sha: str) -> None:
         raise RefreshError(
             f"{arch} {h}: R-MIR status is {doc.get('status')!r}, expected 'ok'"
         )
-    findings = doc.get("n_spill_findings")
-    if findings != 0:
+    if doc.get("matched") is not True:
         raise RefreshError(
-            f"{arch} {h}: R-MIR reported {findings!r} spill findings (expected 0)"
+            f"{arch} {h}: R-MIR matched is {doc.get('matched')!r}, expected True"
         )
     pinned_sha = doc.get("pinned_sha256")
-    if pinned_sha and pinned_sha != expected_sha:
+    if pinned_sha != expected_sha:
         raise RefreshError(
-            f"{arch} {h}: rmir.json pinned_sha256 {pinned_sha} != {expected_sha}"
+            f"{arch} {h}: rmir.json pinned_sha256 {pinned_sha!r} != {expected_sha!r}"
+        )
+    findings = doc.get("n_spill_findings")
+    if type(findings) is not int or findings != 0:
+        raise RefreshError(
+            f"{arch} {h}: R-MIR reported {findings!r} spill findings (expected int 0)"
         )
 
 
@@ -248,6 +252,7 @@ def refresh(
 
     all_ref_rows: dict[str, dict[str, dict[str, str]]] = {}
     all_obj_paths: dict[str, dict[str, Path]] = {}
+    baselines: dict[str, dict[str, dict[str, str]]] = {}
 
     for arch, sweep_dir in sorted(sweeps.items()):
         baseline_path = data_dir / ARCH_OUTPUTS[arch].reference_csv
@@ -258,6 +263,7 @@ def refresh(
             baseline,
             allow_spill_regression=allow_spill_regression,
         )
+        baselines[arch] = baseline
         all_ref_rows[arch] = ref_rows
         all_obj_paths[arch] = obj_paths
 
@@ -312,6 +318,11 @@ def refresh(
                     raise RefreshError(
                         f"{arch} {h}: second-sweep status is {r2.get('status')!r}"
                     )
+                if r2.get("spec") != r1["spec"]:
+                    raise RefreshError(
+                        f"{arch} {h}: second-sweep spec mismatch "
+                        f"({r2.get('spec')!r} != {r1['spec']!r})"
+                    )
                 obj2 = second_dir / "objs" / h / "obj.hsaco"
                 if not obj2.is_file():
                     raise RefreshError(
@@ -321,6 +332,16 @@ def refresh(
                     raise RefreshError(
                         f"{arch} {h}: second-sweep sha256 mismatch for {obj2}"
                     )
+                if arch in RMIR_ARCHES:
+                    _validate_rmir(second_dir / "objs" / h, arch, h, r2["sha256"])
+                if not allow_spill_regression:
+                    old_spill = _spill_count(baselines[arch][h])
+                    new_spill = _spill_count(r2)
+                    if new_spill > old_spill:
+                        raise RefreshError(
+                            f"{arch} {h}: second-sweep VGPR spill regression "
+                            f"({old_spill} -> {new_spill})"
+                        )
                 if r1["sha256"] != r2["sha256"]:
                     spec = Spec.parse(r1["spec"])
                     is_combined = family(
@@ -350,6 +371,27 @@ def refresh(
             [*kept_nondet, *new_nondet], key=lambda r: (r.arch, r.hash)
         )
 
+    if reference_dir is not None:
+        for arch in sorted(all_ref_rows):
+            target_dir = reference_dir / arch
+            if target_dir.exists() and not target_dir.is_dir():
+                raise RefreshError(
+                    f"reference dir {target_dir} exists and is not a directory"
+                )
+            if target_dir.is_dir() and any(target_dir.iterdir()):
+                raise RefreshError(
+                    f"reference dir {target_dir} already exists and is non-empty"
+                )
+
+    if nondet_csv.is_file():
+        for row in nondet.read_rows(nondet_csv):
+            if row.arch in all_ref_rows and row.arch not in second_sweeps:
+                ref_row = all_ref_rows[row.arch].get(row.hash)
+                if ref_row is None or row.pin_sha256 != ref_row["sha256"]:
+                    raise RefreshError(
+                        f"{row.arch}: {nondet_csv} has stale pin_sha256 for {row.hash}; "
+                        "--second-sweep is required to refresh it"
+                    )
     if not dry_run:
         for arch, ref_rows in sorted(all_ref_rows.items()):
             write_csv(

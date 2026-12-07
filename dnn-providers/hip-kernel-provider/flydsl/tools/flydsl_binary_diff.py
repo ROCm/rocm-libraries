@@ -89,6 +89,7 @@ class EntryRef:
     mfma_rows: int | None
     tile: int | None
     hsaco_path: Path
+    pin_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def _extract_dtype(entry: dict[str, Any]) -> str:
     if "," in spec:
         parts = spec.split(",")
         if len(parts) >= 2 and parts[1]:
-            return parts[1].lower()
+            return parts[1].split(";", 1)[0].strip().lower()
     name = str(entry.get("name") or "")
     for dt in ("bf16", "fp32", "f32", "f16", "fp16"):
         if f"_{dt}_" in name or name.endswith(f"_{dt}"):
@@ -140,11 +141,15 @@ def _extract_dtype(entry: dict[str, Any]) -> str:
 def _extract_mfma_rows(entry: dict[str, Any]) -> int | None:
     knobs = entry.get("knobs")
     if isinstance(knobs, dict) and knobs.get("mfma_rows") is not None:
-        return int(knobs["mfma_rows"])
+        val = int(knobs["mfma_rows"])
+        if val > 0:
+            return val
     spec = str(entry.get("spec") or "")
     m = re.search(r"(?:^|;)mfma_rows=(\d+)(?:;|$)", spec)
     if m:
-        return int(m.group(1))
+        val = int(m.group(1))
+        if val > 0:
+            return val
     return None
 
 
@@ -153,17 +158,22 @@ def _extract_tile(entry: dict[str, Any]) -> int | None:
     if isinstance(knobs, dict):
         for key in ("tile", "head_dim"):
             if knobs.get(key) is not None:
-                return int(knobs[key])
+                val = int(knobs[key])
+                if val > 0:
+                    return val
     spec = str(entry.get("spec") or "")
     parts = spec.split(",")
     if len(parts) >= 3 and parts[2].isdigit():
-        return int(parts[2])
+        val = int(parts[2])
+        if val > 0:
+            return val
     return None
 
 
 def _extract_hash(entry: dict[str, Any]) -> str:
-    if entry.get("hash"):
-        return str(entry["hash"])
+    raw = entry.get("spec_hash") or entry.get("hash")
+    if raw:
+        return str(raw)
     file_name = str(entry.get("file") or "")
     stem = Path(file_name).stem
     if re.fullmatch(r"[0-9a-f]{12}", stem):
@@ -189,16 +199,27 @@ def load_manifest_entries(
         if arches is not None and arch not in arches:
             continue
         doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for record in (*doc.get("instances", ()), *doc.get("companions", ())):
+        for is_companion, record in (
+            *((False, r) for r in doc.get("instances", ())),
+            *((True, r) for r in doc.get("companions", ())),
+        ):
             rel_file = record.get("file")
             if not rel_file:
                 continue
+            if is_companion and str(rel_file).startswith("../"):
+                continue
+            effective_op = op
+            if is_companion and (
+                record.get("role") in ("tailzero", "tailzero_hv")
+                or str(record.get("spec") or "").startswith("tailzero")
+            ):
+                effective_op = "sdpa_bwd_tailzero"
             instance = str(
                 record.get("name") or record.get("spec") or Path(rel_file).stem
             )
-            key = (op, arch, instance)
+            key = (effective_op, arch, instance)
             entries[key] = EntryRef(
-                op=op,
+                op=effective_op,
                 arch=arch,
                 instance=instance,
                 hash_id=_extract_hash(record),
@@ -206,6 +227,7 @@ def load_manifest_entries(
                 mfma_rows=_extract_mfma_rows(record),
                 tile=_extract_tile(record),
                 hsaco_path=manifest_path.parent / rel_file,
+                pin_reason=str(record.get("pin_reason") or "").strip(),
             )
     return entries
 
@@ -272,6 +294,7 @@ def classify_symbol(
     pinned_exceptions: set[str],
     nondet_pairs: set[tuple[str, str]],
     nondet_hashes: set[str],
+    baseline_pin_reason: str = "",
 ) -> tuple[str, list[str], float, bool, bool]:
     """Return ``(tier, reasons, inst_delta_pct, spill_regression, structural_error)``."""
     reasons: list[str] = []
@@ -303,9 +326,13 @@ def classify_symbol(
         reasons.append("source_migrated:bf16_bwd_dkdv_m16")
 
     # (b) workaround_retired
-    if hash_id and hash_id in pinned_exceptions:
+    if (
+        hash_id and hash_id in pinned_exceptions
+    ) or baseline_pin_reason == "known-bad-fresh-build":
         reasons.append("workaround_retired:pinned_exception")
-    if hash_id and ((arch, hash_id) in nondet_pairs or hash_id in nondet_hashes):
+    if (
+        hash_id and ((arch, hash_id) in nondet_pairs or hash_id in nondet_hashes)
+    ) or baseline_pin_reason == "nondeterministic":
         reasons.append("workaround_retired:formerly_nondeterministic")
     if arch == "gfx950" and dtype in ("f32", "fp32") and op.startswith("sdpa_"):
         reasons.append("workaround_retired:gfx950_fp32_op_sel")
@@ -352,9 +379,13 @@ def classify_symbol(
         return "T0", ["text_and_metadata_identical"], inst_delta_pct, False, False
 
     if text_identical:
+        if before.vgpr == after.vgpr and before.vgpr_spill == after.vgpr_spill:
+            reason = "text_identical_sgpr_metadata_shift"
+        else:
+            reason = "text_identical_non_sgpr_metadata_shift"
         return (
             "T1",
-            ["text_identical_sgpr_metadata_shift"],
+            [reason],
             inst_delta_pct,
             False,
             False,
@@ -479,6 +510,7 @@ def diff_directories(
                 pinned_exceptions=pinned_exceptions,
                 nondet_pairs=nondet_pairs,
                 nondet_hashes=nondet_hashes,
+                baseline_pin_reason=b_ref.pin_reason,
             )
             rows.append(
                 {
@@ -644,6 +676,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if not args.baseline_dir.is_dir():
+        print(
+            f"flydsl_binary_diff: baseline directory does not exist: {args.baseline_dir}",
+            file=sys.stderr,
+        )
+        return 1
+    if not args.candidate_dir.is_dir():
+        print(
+            f"flydsl_binary_diff: candidate directory does not exist: {args.candidate_dir}",
+            file=sys.stderr,
+        )
+        return 1
+
     rows = diff_directories(
         args.baseline_dir,
         args.candidate_dir,
@@ -654,6 +699,12 @@ def main(argv: list[str] | None = None) -> int:
         always_disasm=args.always_disasm,
         workers=args.workers,
     )
+    if not rows:
+        print(
+            "flydsl_binary_diff: zero symbols compared",
+            file=sys.stderr,
+        )
+        return 1
     if args.ledger_csv is not None:
         write_ledger_csv(rows, args.ledger_csv)
     if args.summary_md is not None:

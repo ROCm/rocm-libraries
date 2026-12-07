@@ -375,8 +375,8 @@ def geometry_of(built: cdna.Built) -> dict:
 def _compile_one(task: tuple[str, ...]) -> cdna.Outcome:
     """Compile one spec. Never raises for a build failure.
 
-    @p task is ``(spec key,)`` or ``(spec key, scan)``. Cache mode, as the sweep built the pins: no IR dump is requested (FlyDSL skips
-    its disk cache when one is), and the object is read back from the one artifact this compile wrote to a fresh cache directory.
+    @p task is ``(spec key,)`` or ``(spec key, scan)``. Compiled in cache mode (no IR dump) with an isolated
+    ``FLYDSL_RUNTIME_CACHE_DIR`` so cache hits do not suppress ``print-after=greedy``; the object is extracted from ``cf``.
 
     R-MIR: a row of ``GATED_ARCHES`` is built with the SGPR greedy dump captured and goes through the CDNA gates (``Outcome.gate``).
     On another arch the dump is captured only when @p task asks to ``scan`` (a non-empty second element), and ``Outcome.gate`` then holds the

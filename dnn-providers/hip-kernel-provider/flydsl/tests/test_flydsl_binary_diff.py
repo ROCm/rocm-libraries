@@ -77,6 +77,23 @@ def test_t1_text_identical_sgpr_only_shift() -> None:
     assert not struct_err
 
 
+def test_t1_text_identical_non_sgpr_metadata_shift() -> None:
+    tier, reasons, _, spill_reg, struct_err = _classify(after=_sym_metrics(vgpr=34))
+    assert tier == "T1"
+    assert reasons == ["text_identical_non_sgpr_metadata_shift"]
+    assert not spill_reg
+    assert not struct_err
+
+    tier2, reasons2, _, spill_reg2, struct_err2 = _classify(
+        before=_sym_metrics(vgpr_spill=2),
+        after=_sym_metrics(vgpr_spill=1),
+    )
+    assert tier2 == "T1"
+    assert reasons2 == ["text_identical_non_sgpr_metadata_shift"]
+    assert not spill_reg2
+    assert not struct_err2
+
+
 def test_t1_minor_codegen_within_bounds() -> None:
     tier, reasons, delta, spill_reg, struct_err = _classify(
         after=_sym_metrics(text_sha256="b" * 64, vgpr=40),
@@ -306,3 +323,270 @@ def test_end_to_end_diff_ledger_and_summary(
     assert rows[0]["tier"] == "T1"
     assert rows[0]["tier_label"] == "MINOR-CODEGEN"
     assert "MINOR-CODEGEN" in summary.read_text(encoding="utf-8")
+
+
+def _mock_identical_hsaco(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        analyze,
+        "amdgpu_metadata",
+        lambda blob: {
+            "amdhsa.kernels": [
+                {
+                    ".name": "k0",
+                    ".vgpr_count": 32,
+                    ".agpr_count": 0,
+                    ".sgpr_count": 40,
+                    ".vgpr_spill_count": 0,
+                    ".sgpr_spill_count": 0,
+                    ".group_segment_fixed_size": 4096,
+                    ".max_flat_workgroup_size": 256,
+                    ".kernarg_segment_size": 128,
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(analyze, "function_bytes", lambda blob, sym: b"same_text")
+    monkeypatch.setattr(
+        analyze,
+        "isa_text",
+        lambda path, symbol=None: "\ts_endpgm\n",
+    )
+
+
+def test_end_to_end_spec_hash_real_backward_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_identical_hsaco(monkeypatch)
+    base_dir = tmp_path / "base"
+    cand_dir = tmp_path / "cand"
+    ledger = tmp_path / "ledger.csv"
+    empty_exc = tmp_path / "empty_exc.csv"
+    empty_nd = tmp_path / "empty_nd.csv"
+    empty_exc.write_text("hash\n", encoding="utf-8")
+    empty_nd.write_text("arch,hash\n", encoding="utf-8")
+
+    for root in (base_dir, cand_dir):
+        op_dir = root / "sdpa_bwd_merged" / "gfx950"
+        op_dir.mkdir(parents=True)
+        (op_dir / "sdpa_bwd_merged_f16_d64.hsaco").write_bytes(b"\x7fELF")
+        (op_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "op": "sdpa_bwd_merged",
+                    "arch": "gfx950",
+                    "instances": [
+                        {
+                            "name": "sdpa_bwd_merged_f16_d64",
+                            "file": "sdpa_bwd_merged_f16_d64.hsaco",
+                            "spec_hash": "2aba73ab641a",
+                            "knobs": {"dtype": "f16", "head_dim": 64, "mfma_rows": -1},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    rc = bdiff.main(
+        [
+            "--baseline-dir",
+            str(base_dir),
+            "--candidate-dir",
+            str(cand_dir),
+            "--pinned-exceptions-csv",
+            str(empty_exc),
+            "--nondet-csv",
+            str(empty_nd),
+            "--ledger-csv",
+            str(ledger),
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc == 0
+    with ledger.open(newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 1
+    assert rows[0]["hash"] == "2aba73ab641a"
+    assert rows[0]["tier"] == "T2"
+    assert "workaround_retired:pinned_exception" in rows[0]["reasons"]
+
+
+def test_baseline_pin_reason_triggers_t2_with_empty_csvs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_identical_hsaco(monkeypatch)
+    base_dir = tmp_path / "base"
+    cand_dir = tmp_path / "cand"
+    ledger = tmp_path / "ledger.csv"
+    empty_exc = tmp_path / "empty_exc.csv"
+    empty_nd = tmp_path / "empty_nd.csv"
+    empty_exc.write_text("hash\n", encoding="utf-8")
+    empty_nd.write_text("arch,hash\n", encoding="utf-8")
+
+    for root, is_base in ((base_dir, True), (cand_dir, False)):
+        op_dir = root / "sdpa_bwd_prep" / "gfx950"
+        op_dir.mkdir(parents=True)
+        (op_dir / "a.hsaco").write_bytes(b"\x7fELF")
+        (op_dir / "b.hsaco").write_bytes(b"\x7fELF")
+        instances = [
+            {
+                "name": "inst_nondet",
+                "file": "a.hsaco",
+                "spec_hash": "111111111111",
+                "knobs": {"dtype": "f16"},
+                **({"pin_reason": "nondeterministic"} if is_base else {}),
+            },
+            {
+                "name": "inst_known_bad",
+                "file": "b.hsaco",
+                "spec_hash": "222222222222",
+                "knobs": {"dtype": "f16"},
+                **({"pin_reason": "known-bad-fresh-build"} if is_base else {}),
+            },
+        ]
+        (op_dir / "manifest.json").write_text(
+            json.dumps({"instances": instances}), encoding="utf-8"
+        )
+
+    rc = bdiff.main(
+        [
+            "--baseline-dir",
+            str(base_dir),
+            "--candidate-dir",
+            str(cand_dir),
+            "--pinned-exceptions-csv",
+            str(empty_exc),
+            "--nondet-csv",
+            str(empty_nd),
+            "--ledger-csv",
+            str(ledger),
+            "--workers",
+            "1",
+        ]
+    )
+    assert rc == 0
+    with ledger.open(newline="", encoding="utf-8") as fh:
+        rows = {r["instance"]: r for r in csv.DictReader(fh)}
+    assert rows["inst_nondet"]["tier"] == "T2"
+    assert (
+        "workaround_retired:formerly_nondeterministic" in rows["inst_nondet"]["reasons"]
+    )
+    assert rows["inst_known_bad"]["tier"] == "T2"
+    assert "workaround_retired:pinned_exception" in rows["inst_known_bad"]["reasons"]
+
+
+def test_unset_mfma_rows_in_manifest_triggers_bwd_m16(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_identical_hsaco(monkeypatch)
+    base_dir = tmp_path / "base"
+    cand_dir = tmp_path / "cand"
+    for root in (base_dir, cand_dir):
+        op_dir = root / "sdpa_bwd_merged" / "gfx950"
+        op_dir.mkdir(parents=True)
+        (op_dir / "m224.hsaco").write_bytes(b"\x7fELF")
+        (op_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "instances": [
+                        {
+                            "name": "sdpa_bwd_merged_bf16_d224",
+                            "file": "m224.hsaco",
+                            "spec_hash": "333333333333",
+                            "knobs": {
+                                "dtype": "bf16",
+                                "mfma_rows": -1,
+                                "head_dim": 224,
+                            },
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+    rows = bdiff.diff_directories(base_dir, cand_dir, workers=1)
+    assert len(rows) == 1
+    assert rows[0]["tier"] == "T2"
+    assert "source_migrated:bf16_bwd_dkdv_m16" in rows[0]["reasons"]
+
+
+def test_extract_dtype_strips_arch_suffix() -> None:
+    assert bdiff._extract_dtype({"spec": "tailzero,bf16;arch=gfx11-generic"}) == "bf16"
+
+
+def test_tailzero_companions_op_and_cross_ref_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mock_identical_hsaco(monkeypatch)
+    base_dir = tmp_path / "base"
+    cand_dir = tmp_path / "cand"
+    for root in (base_dir, cand_dir):
+        dq_dir = root / "sdpa_bwd_dq" / "gfx950"
+        dq_dir.mkdir(parents=True)
+        (dq_dir / "tz.hsaco").write_bytes(b"\x7fELF")
+        (dq_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "instances": [],
+                    "companions": [
+                        {
+                            "role": "tailzero",
+                            "spec": "tailzero,bf16",
+                            "hash": "444444444444",
+                            "file": "tz.hsaco",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        merged_dir = root / "sdpa_bwd_merged" / "gfx950"
+        merged_dir.mkdir(parents=True)
+        (merged_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "instances": [],
+                    "companions": [
+                        {
+                            "role": "tailzero",
+                            "spec": "tailzero,bf16",
+                            "hash": "444444444444",
+                            "file": "../../sdpa_bwd_dq/gfx950/tz.hsaco",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    rows = bdiff.diff_directories(base_dir, cand_dir, workers=1)
+    assert len(rows) == 1
+    assert rows[0]["op"] == "sdpa_bwd_tailzero"
+    assert rows[0]["tier"] == "T0"
+    assert "source_migrated:bf16_cdna_bwd" not in rows[0]["reasons"]
+
+
+def test_main_fails_on_missing_or_empty_dirs(tmp_path: Path) -> None:
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    missing_dir = tmp_path / "missing"
+
+    assert (
+        bdiff.main(
+            ["--baseline-dir", str(missing_dir), "--candidate-dir", str(empty_dir)]
+        )
+        == 1
+    )
+    assert (
+        bdiff.main(
+            ["--baseline-dir", str(empty_dir), "--candidate-dir", str(missing_dir)]
+        )
+        == 1
+    )
+    assert (
+        bdiff.main(
+            ["--baseline-dir", str(empty_dir), "--candidate-dir", str(empty_dir)]
+        )
+        == 1
+    )

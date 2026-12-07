@@ -200,8 +200,8 @@ def _run_gate(
 def _compile_one(task: tuple[str, str, bool]) -> cdna.Outcome:
     """Compile one object (and gate it on a gated arch, ``_gated``). Never raises for a build failure.
 
-    Cache mode, as every backward object is built: no IR dump is requested, and the object is read back from the one artifact this
-    compile wrote to a fresh cache directory.
+    Compiled in cache mode (no IR dump) with an isolated ``FLYDSL_RUNTIME_CACHE_DIR`` so cache hits do not suppress
+    ``print-after=greedy``; the object is extracted from the compiled artifact.
     """
     arch, dtype, hv = task
     try:
