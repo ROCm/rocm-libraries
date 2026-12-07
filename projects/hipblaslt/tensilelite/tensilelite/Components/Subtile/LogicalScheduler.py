@@ -5918,6 +5918,7 @@ class LogicalScheduler:
             instructionScheduleHalf,
             issueSaluFirst,
             keepValuBehindLeader,
+            mxFollowerSlots,
             lateScaleReadsPrecedeSecondHalf,
             readInOpeningBarrierGap,
             dropDominatedLgkmWaits,
@@ -5939,6 +5940,8 @@ class LogicalScheduler:
         minGapDsReadToWait = (_MIN_MFMA_GAP_DS_READ_TO_WAIT_GFX1250
                               if isGfx1250
                               else _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT)
+        followerSlots = (mxFollowerSlots(writer.states.miLatencyLeft)
+                         if self.halfDisjoint else None)
 
         module = Module(label)
         self._regionLabels.add(label)
@@ -6042,7 +6045,8 @@ class LogicalScheduler:
                             mfmaBase=body_mfma_base,
                             scaleShadows=(
                                 shadow_entries if pi in shadow_tail else None),
-                            cellComments=markers.items()))
+                            cellComments=markers.items(),
+                            followerSlots=followerSlots))
                         body_mfma_base += sum(
                             len(em.instructions)
                             for group_list in group_lists
@@ -6056,7 +6060,8 @@ class LogicalScheduler:
                         mfmaBase=body_mfma_base,
                         halfDisjoint=self.halfDisjoint,
                         scaleShadows=(
-                            shadow_entries if pi in shadow_tail else None))
+                            shadow_entries if pi in shadow_tail else None),
+                        followerSlots=followerSlots)
                     body_mfma_base += current_mfmas
                     partModule.add(scheduled)
                 else:
@@ -6141,7 +6146,7 @@ class LogicalScheduler:
             placed = appendC1ScaleShadowReads(
                 module,
                 self._scaleShadowPlan["entry"],
-                finalPartitionMfmas)
+                finalPartitionMfmas, followerSlots)
             assert placed is not None, \
                 "scale shadowing could not place C1 tail refreshes"
             leftovers = placed
@@ -6172,7 +6177,8 @@ class LogicalScheduler:
                     (r['A'][1] - r['A'][0]) * (r['B'][1] - r['B'][0])
                     * self.config.numSubIterK
                     for r in map(self._partition_tile_range, shadow_tail))
-                placed = appendC1ScaleShadowReads(module, entries, finalPartitionMfmas)
+                placed = appendC1ScaleShadowReads(
+                    module, entries, finalPartitionMfmas, followerSlots)
                 if placed is not None:
                     entries = placed
                 self._entryScalesRefreshedBefore["NLL_C0"] = {
@@ -6263,7 +6269,8 @@ class LogicalScheduler:
             # partition-0 prefix; kept there they are slower than no balance.
             # An exit body that refuses keeps the prefix, as it had before.
             if (balanced_reads and not deferBalancedCurrentCellWait(
-                    module, balanced_reads, minGapDsReadToWait)
+                    module, balanced_reads, minGapDsReadToWait,
+                    followerSlots=followerSlots)
                     and label.startswith("MAINLOOP")):
                 raise RuntimeError(
                     f"{label}: the balanced current-cell reads could not leave "
@@ -6278,15 +6285,15 @@ class LogicalScheduler:
             if barrier_gap_reads:
                 readInOpeningBarrierGap(module, lr_reads(is_data_lr))
             issueSaluFirst(module)
-            keepValuBehindLeader(module)
+            keepValuBehindLeader(module, followerSlots)
             # C1 still places scale refreshes in C0, so C0 is final only here.
             if barrier_gap_reads:
                 readInOpeningBarrierGap(self._mainloopC0Schedule, self._mainloopC0DataReads)
-                keepValuBehindLeader(self._mainloopC0Schedule)
+                keepValuBehindLeader(self._mainloopC0Schedule, followerSlots)
         if label == "NGLL_C1" and self._ngllC1Spill is not None:
             self._placeNgllC1Spill(module, self._ngllC1Spill)
             if self.halfDisjoint:
-                keepValuBehindLeader(module)
+                keepValuBehindLeader(module, followerSlots)
         return module
 
     def _placeNgllC1Spill(self, module, leftovers):

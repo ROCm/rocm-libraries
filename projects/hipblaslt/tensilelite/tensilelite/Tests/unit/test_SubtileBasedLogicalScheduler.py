@@ -37,7 +37,11 @@ from tensilelite.Components.Subtile.LogicalScheduler import (
     fmt_mt,
 )
 from unittest.mock import MagicMock
+from tensilelite.Components.Subtile.InstructionScheduler import mxFollowerSlots
 from rocisa.code import Module, TextBlock
+
+# KernelWriter leaves states.miLatencyLeft = 6 quad-cycles for a gfx950 MXFP8 MFMA.
+MX_FOLLOWER_SLOTS = mxFollowerSlots(6)
 
 
 def makeTileInfo(tc, kernel):
@@ -5216,7 +5220,8 @@ class TestDeferBalancedCurrentCellWait:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             deferBalancedCurrentCellWait)
         module, balanced = self._body()
-        assert deferBalancedCurrentCellWait(module, balanced)
+        assert deferBalancedCurrentCellWait(
+            module, balanced, followerSlots=MX_FOLLOWER_SLOTS)
         assert _labels(module) == [
             "head drain", "M0", "top vmcnt", "top barrier", "M1", "next 2", "M2",
             "A tile 3 low", "next 3", "M3",
@@ -5230,7 +5235,8 @@ class TestDeferBalancedCurrentCellWait:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             deferBalancedCurrentCellWait)
         module, balanced = self._body(other_prefix_read=True)
-        assert deferBalancedCurrentCellWait(module, balanced)
+        assert deferBalancedCurrentCellWait(
+            module, balanced, followerSlots=MX_FOLLOWER_SLOTS)
         labels = _labels(module)
         assert labels[:6] == ["head drain", "top vmcnt", "top barrier", "B current",
                               "prefix drain", "M0"]
@@ -5254,7 +5260,8 @@ class TestDeferBalancedCurrentCellWait:
         for inst in items:
             rebuilt.add(inst)
         before = _labels(rebuilt)
-        assert not deferBalancedCurrentCellWait(rebuilt, balanced)
+        assert not deferBalancedCurrentCellWait(
+            rebuilt, balanced, followerSlots=MX_FOLLOWER_SLOTS)
         assert _labels(rebuilt) == before
 
     def test_unlisted_reads_are_a_no_op(self):
@@ -5267,7 +5274,8 @@ class TestDeferBalancedCurrentCellWait:
                      drain("d"), mfma(108, "M0")]:
             module.add(inst)
         before = _labels(module)
-        assert not deferBalancedCurrentCellWait(module, [])
+        assert not deferBalancedCurrentCellWait(
+            module, [], followerSlots=MX_FOLLOWER_SLOTS)
         assert _labels(module) == before
 
     def test_reads_stay_ahead_of_an_address_write(self):
@@ -5284,7 +5292,8 @@ class TestDeferBalancedCurrentCellWait:
         rebuilt = Module("MAINLOOP")
         for inst in items:
             rebuilt.add(inst)
-        assert deferBalancedCurrentCellWait(rebuilt, balanced)
+        assert deferBalancedCurrentCellWait(
+            rebuilt, balanced, followerSlots=MX_FOLLOWER_SLOTS)
         labels = _labels(rebuilt)
         assert labels.index("A tile 3 low") < labels.index("swap A")
 
@@ -5301,7 +5310,8 @@ class TestDeferBalancedCurrentCellWait:
         rebuilt = Module("MAINLOOP")
         for inst in items:
             rebuilt.add(inst)
-        assert deferBalancedCurrentCellWait(rebuilt, balanced)
+        assert deferBalancedCurrentCellWait(
+            rebuilt, balanced, followerSlots=MX_FOLLOWER_SLOTS)
         waits = [x for x in rebuilt.flatitems()
                  if getattr(x, "comment", "") == "Wait for balanced current-cell LR"]
         return _labels(rebuilt), waits
@@ -5466,11 +5476,11 @@ class TestMxfp8BodyPasses:
         from rocisa.container import sgpr, vgpr
         from rocisa.instruction import BufferLoadB128, VMovB32
         from tensilelite.Components.Subtile.InstructionScheduler import (
-            _MXFP8_FOLLOWER_SLOTS, _SchedulingRules, _SlotPlacer)
+            _SchedulingRules, _SlotPlacer)
 
         placer = _SlotPlacer(
             intervals=2, numModules=1, pathOrders=[],
-            slotsPerInterval=_MXFP8_FOLLOWER_SLOTS, maxPerSlot=1,
+            slotsPerInterval=MX_FOLLOWER_SLOTS, maxPerSlot=1,
             dataDsReadCap=(2, 3))
         rules = _SchedulingRules(totalSlots=placer.totalSlots)
         read = self._read("r")
@@ -5540,7 +5550,7 @@ class TestMxfp8BodyPasses:
             held.add(mfma(sa=18 if index == 0 else 20))
             if index == 6:
                 held.add(SBarrier(comment="final barrier"))
-        placed = appendC1ScaleShadowReads(held, [entry(18, "SA", 0)], 4)
+        placed = appendC1ScaleShadowReads(held, [entry(18, "SA", 0)], 4, MX_FOLLOWER_SLOTS)
         assert placed == []
         held_items = items(held)
         refresh_at = next(
@@ -5555,7 +5565,7 @@ class TestMxfp8BodyPasses:
             if index == 6:
                 stale.add(SBarrier(comment="final barrier"))
         with pytest.raises(RuntimeError, match="precedes its reader M9"):
-            appendC1ScaleShadowReads(stale, [entry(18, "SA", 0)], 4)
+            appendC1ScaleShadowReads(stale, [entry(18, "SA", 0)], 4, MX_FOLLOWER_SLOTS)
 
         # No room behind the last reader: the entry is handed back.
         short = Module("C1-short")
@@ -5566,7 +5576,7 @@ class TestMxfp8BodyPasses:
             if index >= 2:
                 for _ in range(5):
                     short.add(SNop(waitState=0, comment="full"))
-        missed = appendC1ScaleShadowReads(short, [entry(18, "SA", 3)], 2)
+        missed = appendC1ScaleShadowReads(short, [entry(18, "SA", 3)], 2, MX_FOLLOWER_SLOTS)
         assert missed
 
         c0 = Module("C0")
@@ -6540,7 +6550,7 @@ class TestC1ScaleShadowReads:
                 body.add(DSLoadB128(dst=vgpr(100, 4), src=vgpr(7),
                                     ds=DSModifiers(offset=0), comment="data"))
         placed = appendC1ScaleShadowReads(
-            body, entries, self.MFMAS - self.BARRIER)
+            body, entries, self.MFMAS - self.BARRIER, MX_FOLLOWER_SLOTS)
         assert placed is not None
         gap, where = -1, []
         for inst in body.flatitems():
@@ -6579,7 +6589,8 @@ class TestC1ScaleShadowReads:
                 body.add(SBarrier(comment="barrier"))
         with pytest.raises(RuntimeError, match="precedes its reader M20"):
             appendC1ScaleShadowReads(
-                body, [self._entry(17, "SA", 5, 0)], self.MFMAS - self.BARRIER)
+                body, [self._entry(17, "SA", 5, 0)], self.MFMAS - self.BARRIER,
+                MX_FOLLOWER_SLOTS)
 
     def test_refreshes_go_in_first_c0_use_order(self):
         # Both floors are behind gap 13, the first after the barrier, which
@@ -6777,7 +6788,7 @@ class TestHalfDisjointCell:
         pre = orders[:len(preMfma)]
         return _scheduleHalfDisjointCell(
             modules, orders[len(preMfma):], pre, mfmas, 4,
-            mfmaBase, scaleShadows)
+            mfmaBase, scaleShadows, followerSlots=MX_FOLLOWER_SLOTS)
 
     @staticmethod
     def _gaps(module):
@@ -6921,7 +6932,8 @@ class TestHalfDisjointCell:
         from tensilelite.Components.Subtile.InstructionScheduler import (
             keepValuBehindLeader)
         path = self._opener() + [self._swap(), self._data_read(4)]
-        scheduled = keepValuBehindLeader(self._schedule([path], self._mfmas(8)))
+        scheduled = keepValuBehindLeader(
+            self._schedule([path], self._mfmas(8)), MX_FOLLOWER_SLOTS)
         _prefix, gaps = self._gaps(scheduled)
         swap = next(i for i, gap in enumerate(gaps) if "swap B LR" in gap)
         assert gaps[swap] == ["B MT=n tile=4 K=0 read=0", "swap B LR"]
@@ -6937,7 +6949,8 @@ class TestHalfDisjointCell:
                 dst=vgpr(240, 4), src=vgpr(9), ds=DSModifiers(offset=0),
                 comment="B MT=n tile=6 K=0 read=0")])
         path = self._opener() + [self._swap(), dependent]
-        scheduled = keepValuBehindLeader(self._schedule([path], self._mfmas(8)))
+        scheduled = keepValuBehindLeader(
+            self._schedule([path], self._mfmas(8)), MX_FOLLOWER_SLOTS)
         flat = [c for gap in self._gaps(scheduled)[1] for c in gap]
         assert flat.index("swap B LR") < flat.index("B MT=n tile=6 K=0 read=0")
 
@@ -7101,7 +7114,7 @@ class TestHalfDisjointHalf:
         return _scheduleHalfDisjointHalf(
             cells, 4, 0, scaleShadows,
             [self._marker(f"cell {c}") for c in range(1, len(cells))],
-            crossCellReads)
+            crossCellReads, followerSlots=MX_FOLLOWER_SLOTS)
 
     @staticmethod
     def _read_into(register, comment):
@@ -7242,7 +7255,8 @@ class TestHalfDisjointHalf:
         scheduled = self._half(cells)
         assert scheduled is not None
         _prefix, gaps = self._gaps(scheduled)
-        alone = _scheduleHalfDisjointCell(*self._twoCells(6, 2, 6)[0], 4, 0)
+        alone = _scheduleHalfDisjointCell(
+            *self._twoCells(6, 2, 6)[0], 4, 0, followerSlots=MX_FOLLOWER_SLOTS)
         _p, aloneGaps = self._gaps(alone)
         reads = lambda gs: [[c for c in g if c.startswith("B MT=n tile")] for g in gs]
         assert reads(gaps)[:5] == reads(aloneGaps)[:5]
@@ -7280,8 +7294,10 @@ class TestHalfDisjointHalf:
         for c, cell in enumerate(self._twoCells(reads=6, loads=3, mfmas=6)):
             if c:
                 cellwise.add(self._marker("cell 1"))
-            cellwise.add(IS._scheduleHalfDisjointCell(*cell, 4, 6 * c))
-        chosen = IS.instructionScheduleHalf(emittedLists, 4, 0, None, markers)
+            cellwise.add(IS._scheduleHalfDisjointCell(
+                *cell, 4, 6 * c, followerSlots=MX_FOLLOWER_SLOTS))
+        chosen = IS.instructionScheduleHalf(
+            emittedLists, 4, 0, None, markers, followerSlots=MX_FOLLOWER_SLOTS)
         costs = [IS._issueExcess(IS._moduleGaps(m)) for m in (joint, cellwise, chosen)]
         assert costs[2] <= min(costs[:2]), costs
         assert str(chosen).count("A MT=n+2") == 6
@@ -7317,12 +7333,13 @@ class TestHalfDisjointHalf:
                 IS, "extractPathsFromBeforeDeps", lambda em: shapes[id(em)])
             markers = [self._marker("cell 1")]
             half = IS.instructionScheduleHalf(
-                [c[0] for c in cells], 4, 0, None, markers)
+                [c[0] for c in cells], 4, 0, None, markers,
+                followerSlots=MX_FOLLOWER_SLOTS)
             alone = Module()
             for c, (modules, paths, preMfma) in enumerate(emittedLists()):
                 alone.add(IS._scheduleHalfDisjointCell(
                     modules[:-1], paths, preMfma, modules[-1].instructions,
-                    4, c * mfmas))
+                    4, c * mfmas, followerSlots=MX_FOLLOWER_SLOTS))
             cost = lambda m: IS._issueExcess(IS._moduleGaps(m))
             assert cost(half) <= cost(alone), (reads, loads, mfmas)
 
@@ -7457,7 +7474,8 @@ class TestKeepValuBehindLeader:
     def _run(module):
         from tensilelite.Components.Subtile.InstructionScheduler import (
             keepValuBehindLeader)
-        return TestHalfDisjointCell._gaps(keepValuBehindLeader(module))[1]
+        return TestHalfDisjointCell._gaps(
+            keepValuBehindLeader(module, MX_FOLLOWER_SLOTS))[1]
 
     def test_valu_moves_back_behind_the_previous_gap_leader(self):
         gaps = self._run(self._body([self._read(7)], [self._xor(9, "V")]))
@@ -7826,7 +7844,8 @@ class TestHalfDisjointClumping:
             _scheduleHalfDisjointHalf)
         return _scheduleHalfDisjointHalf(
             self._firstHalf(comments), 4, 0, None,
-            [TestHalfDisjointHalf._marker("cell 1")], True)
+            [TestHalfDisjointHalf._marker("cell 1")], True,
+            followerSlots=MX_FOLLOWER_SLOTS)
 
     def _body(self):
         from tensilelite.Components.Subtile.InstructionScheduler import (
@@ -7837,7 +7856,7 @@ class TestHalfDisjointClumping:
         body.add(first)
         body.add(self._secondHalf())
         issueSaluFirst(body)
-        keepValuBehindLeader(body)
+        keepValuBehindLeader(body, MX_FOLLOWER_SLOTS)
         return body
 
     @staticmethod
@@ -8047,4 +8066,15 @@ class TestSccClassification:
         assert not any(_readsScc(inst) for inst in writers + neutral)
         assert all(_writesScc(inst) for inst in writers)
         assert not any(_writesScc(inst) for inst in branches + neutral)
+
+
+class TestMxFollowerSlots:
+    def test_slots_are_the_latency_left_less_the_scale_load(self):
+        assert mxFollowerSlots(6) == 5
+        # ExtraMiLatencyLeft widens miLatencyLeft, and the slots with it.
+        assert mxFollowerSlots(8) == 7
+
+    def test_an_interval_with_no_slot_is_refused(self):
+        with pytest.raises(ValueError, match="no follower slot"):
+            mxFollowerSlots(1)
 
