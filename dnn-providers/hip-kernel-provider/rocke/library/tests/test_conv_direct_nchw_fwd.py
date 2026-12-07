@@ -132,7 +132,9 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
     if not ok:
         raise AssertionError(f"invalid spec {spec.kernel_name()}: {why}")
     if artifact is None:
-        artifact = compile_kernel(build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch)
+        artifact = compile_kernel(
+            build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch
+        )
     td, X, W, ref = _data(p)
     out = _launch(
         artifact,
@@ -148,7 +150,7 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
 
 
 def dgrad_as_fwd_problem(p: DirectConvProblem) -> DirectConvProblem:
-    """The stride-1 forward ``p`` as the dgrad prototype's problem: the dgrad
+    """The stride-1 forward ``p`` as the native dgrad kernel's problem: the dgrad
     ``dX`` is ``Y`` (``K`` channels), ``dY`` is ``X`` (``C``), pad
     ``KH-1-PAD``."""
     return DirectConvProblem(
@@ -167,7 +169,7 @@ def dgrad_as_fwd_problem(p: DirectConvProblem) -> DirectConvProblem:
 
 
 def dgrad_as_fwd_weights(W_kcyx):
-    """Forward KCYX weights in the dgrad prototype's ``[C_d][KH][KW][K_d]`` order
+    """Forward KCYX weights in the native dgrad kernel's ``[C_d][KH][KW][K_d]`` order
     for :func:`dgrad_as_fwd_problem`: flipped taps, ``[K][KH][KW][C]``."""
     return W_kcyx.flip(2, 3).permute(0, 2, 3, 1).contiguous()
 
@@ -196,7 +198,7 @@ def _spec(p, **kw):
     return DirectNchwFwdSpec(problem=p, **base)
 
 
-class TestFwdNchwProtoHost(unittest.TestCase):
+class TestFwdNchwHost(unittest.TestCase):
     def test_validation(self):
         ok, _ = is_valid_direct_nchw_fwd_spec(_spec(_problem(1, 16, 16, 64, 64)))
         self.assertTrue(ok)
@@ -254,7 +256,7 @@ class TestFwdNchwProtoHost(unittest.TestCase):
 
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
-class TestFwdNchwProtoGpu(unittest.TestCase):
+class TestFwdNchwGpu(unittest.TestCase):
     """On silicon: Y against torch's native-NCHW ``conv2d``."""
 
     def _check(self, p, **kw):
@@ -341,7 +343,7 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
                     self.assertTrue(ok, f"rel_err {rel:.3e}")
 
     def test_dgrad_kernel_as_stride1_forward(self):
-        """The dgrad prototype computes a stride-1 forward conv given the
+        """The native dgrad kernel computes a stride-1 forward conv given the
         flipped, transposed weights and pad ``KH-1-PAD``."""
         from kernels.common.conv_direct_nchw_dgrad import (
             DirectNchwDgradSpec,

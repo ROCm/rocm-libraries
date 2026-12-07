@@ -1,8 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Research spike: native-NCHW dgrad vs. transpose + NHWC dgrad + transpose.
+"""Native-NCHW dgrad vs. transpose + NHWC dgrad + transpose.
 
-:mod:`kernels.common.conv_direct_nchw_dgrad` is an experimental dgrad kernel
+:mod:`kernels.common.conv_direct_nchw_dgrad` is the native-NCHW dgrad kernel
 that reads ``dY`` in NKHW and writes ``dX`` in NCHW. An NCHW caller's only
 alternative today is the pipeline
 
@@ -13,9 +13,9 @@ alternative today is the pipeline
 3. transpose ``dX`` NHWC -> NCHW (per-image ``[H*W, C]`` matrix).
 
 Weights are repacked once at plan time for both arms (KCYX -> KYXC for the
-NHWC kernel, KCYX -> CYXK for the prototype) and the repack is not part of
+NHWC kernel, KCYX -> CYXK for the native kernel) and the repack is not part of
 either timed path; its per-call on-device cost (``permute_nd``, and the
-prototype's repack as a plain 2D ``batched_transpose2d`` too) is reported
+native kernel's repack as a plain 2D ``batched_transpose2d`` too) is reported
 separately.
 
 Fair tuning
@@ -28,7 +28,7 @@ Fair tuning
   covers, every pipeline / epilogue / tile / warp geometry of the cache grid.
   The ungrouped variant of each is built (the cache ships the grouped one,
   which also serves ``groups == 1``; ungrouped is the faster of the two here).
-* **Native prototype**: a grid over its knobs (tile, ``ck``, waves, atom,
+* **Native kernel**: a grid over its knobs (tile, ``ck``, waves, atom,
   staging group).
 
 Each candidate is first screened with back-to-back timing
@@ -41,8 +41,8 @@ stage by stage and as one three-launch sample.
 
 Usage (from ``library/``)::
 
-    python -m benchmarks.common.benchmark_dgrad_nchw_proto_vs_transpose --compile-only
-    python -m benchmarks.common.benchmark_dgrad_nchw_proto_vs_transpose --shapes 0,1
+    python -m benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose --compile-only
+    python -m benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose --shapes 0,1
 
 Compiled candidates are cached under ``--cache-dir`` (default: a folder in
 the system temp directory) so GPU runs can be split per shape.
@@ -61,7 +61,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from benchmarks.common.benchmark_nchw_proto_vs_transpose import (
+from benchmarks.common.batched_timing import add_timing_arg
+from benchmarks.common.nchw_transpose_common import (
     _TRANSPOSE_TILE,
     Shape,
     _bind_transpose,
@@ -668,6 +669,7 @@ def _run_case(
                 def run_f(fenced=fenced):
                     rt.memset(dXh_dev, 0, nbytes[2])
                     fenced()
+
             else:
                 run, run_f = bound, fenced
             label = f"{name}|sk{sk}|{job.caps}"
@@ -891,9 +893,9 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=0)
     ap.add_argument(
         "--cache-dir",
-        default=str(Path(tempfile.gettempdir()) / "rocke_dgrad_nchw_spike"),
+        default=str(Path(tempfile.gettempdir()) / "rocke_dgrad_nchw_bench"),
     )
-    ap.add_argument("--timing", choices=("staged", "block"), default="staged")
+    add_timing_arg(ap)
     ap.add_argument("--warmup", type=int, default=5)
     ap.add_argument("--iters", type=int, default=20)
     ap.add_argument("--screen-iters", type=int, default=3)
