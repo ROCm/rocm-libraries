@@ -41,8 +41,9 @@ def girFrameSupports(state, decoupled) -> bool:
   which derives the waits, and the token barrier planner, which strips the barriers
   StinkyTofu fences instead. Tokens equal buffer indices only on the plain rotation, so
   split halves, decoupled sides, the PAP bank bit and sparse metadata are out; MX scales
-  rotate with their data tiles and are declared like them. The ring advances once per
-  trip only with one emitted loop body.
+  rotate with their data tiles and are declared like them. Split-K waves (LocalSplitU,
+  WaveSplitK) reduce through LDS, which the contract does not model. The ring advances
+  once per trip only with one emitted loop body.
   """
   problemType = state["ProblemType"]
   return tuple(state["ISA"]) == (12, 5, 0) \
@@ -50,6 +51,7 @@ def girFrameSupports(state, decoupled) -> bool:
     and state["PrefetchGlobalRead"] == 2 \
     and state["enableTDMA"] and state["enableTDMB"] \
     and state["NumThreads"] > state["WavefrontSize"] \
+    and state["LocalSplitU"] == 1 and not state.get("WaveSplitK") \
     and not decoupled and not state["TDMSplit"] \
     and not state["PrefetchAcrossPersistent"] and state["1LDSBuffer"] != 1 \
     and not problemType["Sparse"] \

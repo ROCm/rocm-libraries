@@ -7811,6 +7811,9 @@ class Solution(collections.abc.Mapping):
     # -1 (auto) is still unresolved after this; the MaxLDS check below settles it.
     if state["TDMPlusLdsBuf"] != 0 and not girFrameSupports(state, decouplePGR):
       state["TDMPlusLdsBuf"] = 0
+    # A requested LDSSegmentInterleave=1 pairs 2 buffers; auto gives way instead of rejecting it.
+    if state["TDMPlusLdsBuf"] == -1 and state["LDSSegmentInterleave"] == 1:
+      state["TDMPlusLdsBuf"] = 0
 
     if decouplePGR and state["1LDSBuffer"] == -1:
       # Resolve before a later rule can force 1LDSBuffer=1 over the per-tensor layout.
