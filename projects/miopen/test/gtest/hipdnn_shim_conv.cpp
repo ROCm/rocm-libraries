@@ -164,17 +164,30 @@ class GPU_HipdnnShimConvSolutionApi_FP32 : public HipdnnShimConvFwd
 class GPU_HipdnnShimConvDeclined_FP32 : public HipdnnShimConvFwd
 {
 protected:
-    // Runs the fused entry point on the fixture's problem. z is always passed because the
-    // entry point needs a valid descriptor, even when alpha2 = 0 drops it.
+    // The tensors of one fused call: the fixture's own problem unless a test names others.
+    struct FusedTensors
+    {
+        tensor<float>& in;
+        tensor<float>& weights;
+        tensor<float>& out;
+    };
+
+    // Runs the fused entry point on the fixture's problem, or on `problem`. z is always passed
+    // because the entry point needs a valid descriptor, even when alpha2 = 0 drops it.
     void RunFused(const float* alpha2,
                   miopenActivationMode_t mode,
                   CallResult& result,
-                  miopenConvolutionDescriptor_t conv_desc = nullptr)
+                  miopenConvolutionDescriptor_t conv_desc = nullptr,
+                  const FusedTensors* problem             = nullptr)
     {
-        tensor<float> bias{1, 4, 1, 1};
-        tensor<float> z{y.desc.GetLengths()};
-        auto bias_dev = handle_deref.Write(bias.data);
-        auto z_dev    = handle_deref.Write(z.data);
+        const FusedTensors tensors = problem != nullptr ? *problem : FusedTensors{x, w, y};
+        tensor<float> bias{std::vector<std::size_t>{1, tensors.out.desc.GetLengths()[1], 1, 1}};
+        tensor<float> z{tensors.out.desc.GetLengths()};
+        auto in_dev      = handle_deref.Write(tensors.in.data);
+        auto weights_dev = handle_deref.Write(tensors.weights.data);
+        auto out_dev     = handle_deref.Write(tensors.out.data);
+        auto bias_dev    = handle_deref.Write(bias.data);
+        auto z_dev       = handle_deref.Write(z.data);
 
         OwnedActivationDescriptor activation;
         ASSERT_EQ(miopenCreateActivationDescriptor(&activation.handle), miopenStatusSuccess);
@@ -184,10 +197,10 @@ protected:
         result = CaptureCall([&] {
             return miopenConvolutionBiasActivationForward(handle,
                                                           &kOne,
-                                                          &x.desc,
-                                                          x_dev.get(),
-                                                          &w.desc,
-                                                          w_dev.get(),
+                                                          &tensors.in.desc,
+                                                          in_dev.get(),
+                                                          &tensors.weights.desc,
+                                                          weights_dev.get(),
                                                           conv_desc != nullptr ? conv_desc
                                                                                : conv.handle,
                                                           miopenConvolutionFwdAlgoImplicitGEMM,
@@ -199,8 +212,8 @@ protected:
                                                           &bias.desc,
                                                           bias_dev.get(),
                                                           activation.handle,
-                                                          &y.desc,
-                                                          y_dev.get());
+                                                          &tensors.out.desc,
+                                                          out_dev.get());
         });
     }
 };
@@ -1056,6 +1069,20 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
                 run_direction(direction, grouped.handle, sliced_x, grouped_w, grouped_y),
                 "No engine configurations available");
         }
+
+        // A batch-1 output that is a channel slice of an 8-channel tensor looks packed, because a
+        // size-1 axis adds nothing to the span. The naive forward solver reads its batch stride
+        // as the group stride and writes past the tensor.
+        for(const auto direction : kAllDirections)
+        {
+            tensor<float> single_x{std::vector<std::size_t>{1, 4, 6, 6}};
+            tensor<float> single_w{std::vector<std::size_t>{4, 2, 3, 3}};
+            tensor<float> sliced_y{std::vector<std::size_t>{1, 4, 6, 6},
+                                   std::vector<std::size_t>{288, 36, 6, 1}};
+            expect_declined_because(
+                run_direction(direction, grouped.handle, single_x, single_w, sliced_y),
+                "No engine configurations available");
+        }
     }
 
     {
@@ -1096,14 +1123,27 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
     }
 
     {
-        // The fixture's weights have 4 channels, so 2 groups do not fit its 4 input channels.
+        // MIOpen's fused direct kernel ignores the group count, so a valid grouped call is
+        // declined, not run on it.
         OwnedConvDescriptor grouped;
         ASSERT_NO_FATAL_FAILURE(InitConvDescriptor(
             grouped, miopenConvolution, ConvGeometry{{1, 1}, {1, 1}, {1, 1}, 2}));
+        tensor<float> grouped_w{std::vector<std::size_t>{4, 2, 3, 3}};
+        const FusedTensors problem{x, grouped_w, y};
         CallResult grouped_fused;
         ASSERT_NO_FATAL_FAILURE(
-            RunFused(&kZero, miopenActivationRELU, grouped_fused, grouped.handle));
-        expect_declined_because(grouped_fused, "channel counts do not fit the group count");
+            RunFused(&kZero, miopenActivationRELU, grouped_fused, grouped.handle, &problem));
+        expect_declined_because(grouped_fused, "grouped fused convolution");
+    }
+
+    {
+        // The weights have 3 channels, so an ungrouped call does not fit the 4 input channels.
+        tensor<float> narrow_w{std::vector<std::size_t>{4, 3, 3, 3}};
+        const FusedTensors problem{x, narrow_w, y};
+        CallResult mismatched_fused;
+        ASSERT_NO_FATAL_FAILURE(
+            RunFused(&kZero, miopenActivationRELU, mismatched_fused, nullptr, &problem));
+        expect_declined_because(mismatched_fused, "channel counts do not fit the group count");
     }
 
     struct AttributeCase

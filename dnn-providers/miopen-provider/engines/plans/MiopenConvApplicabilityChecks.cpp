@@ -708,8 +708,11 @@ bool hasDisjointElements(const std::vector<int64_t>& dims, const std::vector<int
 // tested correctly (padded rows, channel and batch slices, an output written into a wider buffer),
 // also next to a packed problem of the same shape in either order. The declined cases:
 // - grouped: ConvDirectNaiveConvFwd and ConvHipImplicitGemm3DGroupFwdXdlops return wrong output
-//   and write outside the logical output tensor. Workaround tracked by ALMIOPEN-3018; remove it
-//   when the MIOpen defect ALMIOPEN-3013 is fixed.
+//   and write outside the logical output tensor. The naive solver takes the group stride from the
+//   batch stride, so a tensor must also have the canonical strides of a layout, extent-1 dims
+//   included: a size-1 axis adds nothing to the span, so a batch-1 slice of a wider tensor counts
+//   as packed, and checkForwardLayout accepts it on purpose. Remove the rule when MIOpen's naive
+//   solvers are fixed.
 // - 3D channels-last: a plane-padded problem is wrong on its own, and any padded problem reuses
 //   the invoker of a same-shape packed problem run before it in the process, and the packed one
 //   reuses its invoker when it runs first: MIOpen's invoker cache key leaves out the strides
@@ -729,9 +732,15 @@ void checkForwardPacking(const TensorInfo& x, const TensorInfo& w, const TensorI
     for(const TensorInfo* tensor : {&x, &w, &y})
     {
         const std::string prefix = std::string(FWD_OPERATION) + ": tensor " + tensor->name;
-        if(!tensor->packed && grouped)
+        if(grouped && !tensor->packed)
         {
             decline(prefix + " is not packed; a grouped convolution needs x, w and y packed");
+        }
+        if(grouped && tensor->layoutMask == 0U)
+        {
+            decline(prefix
+                    + " has strides that are not canonical; a grouped convolution needs x, w and "
+                      "y packed with canonical strides");
         }
         if(!tensor->packed && channelsLast3d)
         {
@@ -764,6 +773,17 @@ void checkConvFwdBiasActivLayouts(
 {
     const auto& input = miopen_utils::findTensorAttributes(tensorMap, convAttr.x_tensor_uid());
     const auto& convOutput = miopen_utils::findTensorAttributes(tensorMap, convAttr.y_tensor_uid());
+
+    // The fused direct kernel (ConvHipDirectFwdFused) has no group handling, and the other fused
+    // solvers decline groups, so no MIOpen fused solver computes a grouped convolution correctly.
+    const auto inputDims = toVector(input.dims());
+    const auto weightDims
+        = toVector(miopen_utils::findTensorAttributes(tensorMap, convAttr.w_tensor_uid()).dims());
+    if(inputDims.size() > 1 && weightDims.size() > 1 && inputDims[1] != weightDims[1])
+    {
+        decline("Convolution forward with bias and activation: a grouped convolution is not "
+                "supported");
+    }
 
     if(biasAttr != nullptr)
     {
