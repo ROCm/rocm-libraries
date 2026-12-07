@@ -160,7 +160,7 @@ repos:
         # two lists in sync.
         exclude: |
           (?x)
-          projects/hipblaslt/.*|
+          projects/hipblaslt/(?!python/).*|
           projects/hipsparse/.*|
           projects/rocsparse/.*|
           shared/tensile/.*|
