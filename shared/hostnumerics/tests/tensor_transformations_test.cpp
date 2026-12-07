@@ -8,10 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <stdexcept>
 #include <utility>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "test_support.hpp"
 

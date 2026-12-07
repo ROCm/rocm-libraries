@@ -10,18 +10,19 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/scalar_storage.hpp>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/storage_size.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/storage_size.hpp>
 
 namespace roc::hostnumerics {
 namespace detail {

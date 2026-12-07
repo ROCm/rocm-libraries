@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+
 #include <roc/hostnumerics/storage_size.hpp>
 
 #include "test_support.hpp"

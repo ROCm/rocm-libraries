@@ -11,11 +11,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
+#include <type_traits>
+
 #include <roc/hostnumerics/detail/small_float.hpp>
 #include <roc/hostnumerics/integer_conversion.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
-#include <span>
-#include <type_traits>
 
 namespace roc::hostnumerics {
 enum class FloatingRounding : uint8_t {

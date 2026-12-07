@@ -9,9 +9,10 @@
 #include <cstdint>
 #include <limits>
 #include <ranges>
+#include <type_traits>
+
 #include <roc/hostnumerics/layout.hpp>
 #include <roc/hostnumerics/permutation.hpp>
-#include <type_traits>
 
 namespace roc::hostnumerics::detail {
 inline bool hasContiguousStrides(const Layout& layout,

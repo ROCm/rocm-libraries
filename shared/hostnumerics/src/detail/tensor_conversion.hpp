@@ -4,9 +4,10 @@
 #pragma once
 
 #include <cstddef>
+#include <span>
+
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/tensor.hpp>
-#include <span>
 
 namespace roc::hostnumerics::detail {
 // Copies or converts encoded elements between two layouts, one block at a time.

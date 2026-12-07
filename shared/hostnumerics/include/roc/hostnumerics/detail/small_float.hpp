@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+
 #include <roc/hostnumerics/scalar_type.hpp>
 
 namespace roc::hostnumerics::detail {

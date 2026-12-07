@@ -5,11 +5,12 @@
 #include <cassert>
 #include <cstddef>
 #include <cstring>
-#include <roc/hostnumerics/reshape_permutation.hpp>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/reshape_permutation.hpp>
 
 #include "parallel_chunks.hpp"
 

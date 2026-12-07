@@ -8,9 +8,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <vector>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 // Tensor tutorials. Run these examples with --gtest_filter=TensorTutorial.*.
 

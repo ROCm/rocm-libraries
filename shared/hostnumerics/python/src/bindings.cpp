@@ -4,9 +4,10 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 
+#include <string>
+
 #include <roc/hostnumerics/scalar_type.hpp>
 #include <roc/hostnumerics/version.hpp>
-#include <string>
 
 namespace nb = nanobind;
 using namespace nb::literals;
