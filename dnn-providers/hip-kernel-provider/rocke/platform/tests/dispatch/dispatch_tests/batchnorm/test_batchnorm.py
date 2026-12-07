@@ -437,6 +437,240 @@ class TestBatchNorm2DSpecRefusals(unittest.TestCase):
         self.assertTrue(ok, msg=why)
 
 
+# Every refusal both validators make, with Python's exact text. The C++ engine
+# refuses the same specs with the same texts
+# (tests/instances/batchnorm2d_spec_guards.cpp mirrors these tables case for
+# case), so the two engines agree on failure modes, not only on emitted bytes.
+# (label, arch, spec overrides, reason; "" means accepted)
+_BN_BASE = dict(n=2, c=8, h=16, w=16, block_size=64, vec=2)
+SPEC_REFUSALS = (
+    ("accepted", "gfx950", {}, ""),
+    ("nonpositive", "gfx950", dict(n=0), "n, c, h, w must all be positive"),
+    (
+        "i32 bound",
+        "gfx950",
+        dict(n=1024, c=1024, h=64, w=64),
+        "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
+    ),
+    (
+        "i32 bound, dynamic exempt",
+        "gfx950",
+        dict(n=1024, c=1024, h=64, w=64, dynamic=True),
+        "",
+    ),
+    (
+        "save stats in inference",
+        "gfx950",
+        dict(training=False, save_mean_invstd=True),
+        "save_mean_invstd requires training=True (inference has no batch mean/var to save)",
+    ),
+    (
+        "cpb 0",
+        "gfx950",
+        dict(channels_per_block=0),
+        "channels_per_block must be positive",
+    ),
+    (
+        "cpb not dividing c",
+        "gfx950",
+        dict(channels_per_block=3),
+        "c 8 not divisible by channels_per_block 3",
+    ),
+    (
+        "cpb not dividing c, dynamic",
+        "gfx950",
+        dict(channels_per_block=3, dynamic=True),
+        "",
+    ),
+    ("ng 0", "gfx950", dict(n_groups=0), "n_groups must be positive"),
+    (
+        "ng not dividing block",
+        "gfx950",
+        dict(n_groups=3),
+        "block_size 64 not divisible by n_groups 3",
+    ),
+    (
+        "ng not dividing n",
+        "gfx950",
+        dict(n_groups=4),
+        "n 2 not divisible by n_groups 4",
+    ),
+    (
+        "fast_reduce in inference",
+        "gfx950",
+        dict(training=False, fast_reduce=True),
+        "fast_reduce requires training=True (inference has no reduction to speed up)",
+    ),
+    (
+        "wave 0",
+        "gfx950",
+        dict(wave_size=0),
+        "wave_size 0 must be a positive power of two",
+    ),
+    (
+        "wave 48",
+        "gfx950",
+        dict(wave_size=48),
+        "wave_size 48 must be a positive power of two",
+    ),
+    (
+        "wave64 on wave32",
+        "gfx1100",
+        dict(wave_size=64),
+        "wave_size 64 does not match gfx1100's real wave size 32",
+    ),
+    ("wave32 on wave32", "gfx1100", dict(wave_size=32), ""),
+    (
+        "fast_reduce partial wave",
+        "gfx950",
+        dict(block_size=96, fast_reduce=True),
+        "fast_reduce requires block_size 96 divisible by wave_size 64",
+    ),
+    ("block outside set", "gfx950", dict(block_size=32), "block_size 32 not in"),
+    ("unknown arch", "gfx000", {}, "unknown gfx target 'gfx000'"),
+)
+_SPLIT_BASE = dict(n=1, c=16, h=32, w=32, split_hw=4, block_size=64, vec=2)
+SPLIT_SPEC_REFUSALS = (
+    ("accepted", "gfx950", {}, ""),
+    (
+        "i32 bound",
+        "gfx950",
+        dict(c=1024, h=2048, w=2048),
+        "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
+    ),
+    (
+        "split_hw 1",
+        "gfx950",
+        dict(split_hw=1),
+        "split_hw must be > 1 (use the single-kernel path otherwise)",
+    ),
+    (
+        "cpb not dividing c",
+        "gfx950",
+        dict(channels_per_block=3),
+        "c 16 not divisible by channels_per_block 3",
+    ),
+    (
+        "split_hw over block",
+        "gfx950",
+        dict(split_hw=128),
+        "split_hw 128 > block_size 64: the combine kernel gives each thread at most "
+        "one workspace slot",
+    ),
+    (
+        "wave64 on wave32",
+        "gfx1100",
+        dict(wave_size=64),
+        "wave_size 64 does not match gfx1100's real wave size 32",
+    ),
+    (
+        "fast_reduce partial wave",
+        "gfx950",
+        dict(block_size=96, fast_reduce=True),
+        "fast_reduce requires block_size 96 divisible by wave_size 64",
+    ),
+)
+
+
+class TestBatchNorm2DRefusalTexts(unittest.TestCase):
+    def _check(self, table, validate, make):
+        for label, arch, overrides, want in table:
+            with self.subTest(label=label):
+                ok, why = validate(make(overrides), arch=arch)
+                if want:
+                    self.assertFalse(ok)
+                    if label in ("block outside set", "unknown arch"):
+                        self.assertIn(want, why)
+                    else:
+                        self.assertEqual(why, want)
+                else:
+                    self.assertTrue(ok, msg=why)
+
+    def test_single_kernel_refusals(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        self._check(
+            SPEC_REFUSALS,
+            _bn.is_valid_spec,
+            lambda o: _bn.BatchNorm2DSpec(**{**_BN_BASE, **o}),
+        )
+
+    def test_split_refusals(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        self._check(
+            SPLIT_SPEC_REFUSALS,
+            _bn.is_valid_split_spec,
+            lambda o: _bn.BatchNorm2DSplitSpec(**{**_SPLIT_BASE, **o}),
+        )
+
+
+class TestBatchNormTrustBoundary(unittest.TestCase):
+    """Request and spec values of the wrong type are refused, never coerced:
+    int(2.7) == 2 would dispatch another shape, and training="false" is
+    truthy and would select the training kernel (which overwrites the
+    running statistics)."""
+
+    def test_request_refuses_non_int_dims(self):
+        from rocke.dispatch.families.batchnorm import _request_errors
+
+        for value, tname in ((2.7, "float"), ("4", "str"), (True, "bool")):
+            with self.subTest(value=value):
+                req = _req(value, 8, 16, 16, "gfx950")
+                self.assertIn(f"n must be an int, got {tname}", _request_errors(req))
+                with self.assertRaises(ValueError):
+                    dispatch_batchnorm(req)
+
+    def test_request_refuses_non_bool_training(self):
+        from rocke.dispatch.families.batchnorm import _request_errors
+
+        for value in ("false", 0, 1, None):
+            with self.subTest(value=value):
+                req = _req(2, 8, 16, 16, "gfx950", training=value)
+                self.assertIn(
+                    f"training must be a bool, got {type(value).__name__}",
+                    _request_errors(req),
+                )
+                with self.assertRaises(ValueError):
+                    dispatch_batchnorm(req)
+
+    def test_request_refuses_numpy_integers(self):
+        # The request is JSON-hashed into the kernel id, which cannot encode a
+        # numpy integer; refuse it here with its type instead of failing there.
+        import numpy as np
+
+        from rocke.dispatch.families.batchnorm import _request_errors
+
+        req = _req(np.int64(2), 8, 16, 16, "gfx950")
+        self.assertIn("n must be an int, got int64", _request_errors(req))
+
+    def test_spec_refuses_wrong_field_types(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        cases = (
+            (dict(training="false"), "training must be a bool, got str"),
+            (dict(save_mean_invstd=1), "save_mean_invstd must be a bool, got int"),
+            (dict(dynamic=None), "dynamic must be a bool, got NoneType"),
+            (dict(n=2.7), "n must be an int, got float"),
+            (dict(block_size=True), "block_size must be an int, got bool"),
+        )
+        for overrides, want in cases:
+            with self.subTest(overrides=overrides):
+                spec = _bn.BatchNorm2DSpec(**{**_BN_BASE, **overrides})
+                self.assertEqual(_bn.is_valid_spec(spec), (False, want))
+                with self.assertRaisesRegex(ValueError, want):
+                    _bn.build_batchnorm2d(spec)
+
+    def test_split_spec_refuses_wrong_field_types(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        spec = _bn.BatchNorm2DSplitSpec(**{**_SPLIT_BASE, "fast_reduce": "yes"})
+        self.assertEqual(
+            _bn.is_valid_split_spec(spec),
+            (False, "fast_reduce must be a bool, got str"),
+        )
+
+
 class TestBatchNormBuildsForDispatchedArch(unittest.TestCase):
     """The builders check the arch-bound rules (wave_size, thread and LDS
     limits) against the arch they are given. A spec the dispatcher picks for

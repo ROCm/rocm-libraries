@@ -216,6 +216,103 @@ class BatchNorm2DSpec:
         )
 
 
+_INT_FIELDS = (
+    "n",
+    "c",
+    "h",
+    "w",
+    "block_size",
+    "vec",
+    "channels_per_block",
+    "wave_size",
+)
+_I32_MAX = 2**31 - 1
+
+
+def _field_type_reason(
+    spec, int_fields: Tuple[str, ...], bool_fields: Tuple[str, ...]
+) -> str:
+    """Refuse a spec field of the wrong type instead of coercing it.
+
+    A spec is a trust boundary too (direct-spec callers bypass the
+    dispatcher's request check): ``training="false"`` is truthy and would
+    select the training kernel, and ``n=2.7`` would build a different shape,
+    so every int field must be exactly an ``int`` (not a bool, float, string
+    or numpy integer -- the spec is JSON-hashed into the kernel id) and every
+    flag a real ``bool``. The C++ spec struct is typed, so it has no twin of this
+    check.
+    """
+    for field in bool_fields:
+        value = getattr(spec, field)
+        if type(value) is not bool:
+            return f"{field} must be a bool, got {type(value).__name__}"
+    for field in int_fields:
+        value = getattr(spec, field)
+        if type(value) is not int:
+            return f"{field} must be an int, got {type(value).__name__}"
+    return ""
+
+
+def _shape_reason(spec, *, bounded: bool) -> str:
+    """Positive ``n, c, h, w``; with ``bounded``, at most ``2**31 - 1``
+    elements, because every address the kernels compute is i32 and past that
+    the index wraps onto the wrong rows. Shared by both validators (the C++
+    twin is ``bn_shape_reason``)."""
+    if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
+        return "n, c, h, w must all be positive"
+    elems = spec.n * spec.c * spec.h * spec.w
+    if bounded and elems > _I32_MAX:
+        return f"n*c*h*w {elems} > 2**31-1; i32 addressing would wrap"
+    return ""
+
+
+def _channels_reason(spec, *, divisible: bool) -> str:
+    """Positive ``channels_per_block``; with ``divisible``, dividing ``c``
+    (otherwise the last channels are never normalized)."""
+    if spec.channels_per_block <= 0:
+        return "channels_per_block must be positive"
+    if divisible and spec.c % spec.channels_per_block != 0:
+        return (
+            f"c {spec.c} not divisible by channels_per_block "
+            f"{spec.channels_per_block}"
+        )
+    return ""
+
+
+def _wave_reason(spec, target, arch: str) -> str:
+    """``wave_size`` a positive power of two equal to the target's, and, for
+    ``fast_reduce``, ``block_size`` a whole number of waves (the wave
+    prologue's own geometry rule). Shared by both validators."""
+    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
+        return f"wave_size {spec.wave_size} must be a positive power of two"
+    if spec.wave_size != target.wave_size:
+        return (
+            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
+            f"size {target.wave_size}"
+        )
+    if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
+        return (
+            f"fast_reduce requires block_size {spec.block_size} divisible by "
+            f"wave_size {spec.wave_size}"
+        )
+    return ""
+
+
+def _launch_reason(spec, target, arch: str, *, needs_lds: bool) -> str:
+    """``block_size`` within the target's thread limit and, when the kernel
+    reduces, the three f32 Welford LDS buffers within its LDS."""
+    if spec.block_size > target.max_threads_per_block:
+        return (
+            f"block_size {spec.block_size} > max_threads_per_block "
+            f"{target.max_threads_per_block} on {arch}"
+        )
+    if needs_lds:
+        bytes_lds = 3 * spec.block_size * 4
+        if not target.fits_lds(bytes_lds):
+            return f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
+    return ""
+
+
 def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one BatchNorm2D config on ``arch``.
 
@@ -245,22 +342,21 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     except KeyError as e:
         return False, str(e)
 
-    if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
-        return False, "n, c, h, w must all be positive"
+    why = _field_type_reason(
+        spec,
+        _INT_FIELDS + ("n_groups",),
+        ("training", "save_mean_invstd", "fast_reduce", "dynamic"),
+    )
+    if why:
+        return False, why
 
-    # Every address this kernel computes (row/flat index math) is i32. Past
-    # 2^31-1 total elements the index wraps and the kernel reads/writes the
-    # wrong rows; refuse the shape here rather than silently corrupting data.
     # In dynamic mode n/h/w are compile-time capacity placeholders, not the
-    # real shape (see the channels_per_block note below), so this static
-    # bound does not apply -- the dispatcher is responsible for never
-    # admitting a dynamic candidate against a runtime shape that overflows
-    # i32 addressing either.
-    if not spec.dynamic and spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
-        return False, (
-            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
-            "i32 addressing would wrap"
-        )
+    # real shape (see the channels_per_block note below), so the i32 element
+    # bound does not apply here -- the dispatcher's dynamic candidates refuse
+    # a runtime shape that would overflow i32 addressing instead.
+    why = _shape_reason(spec, bounded=not spec.dynamic)
+    if why:
+        return False, why
 
     if spec.save_mean_invstd and not spec.training:
         return (
@@ -268,13 +364,9 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             "save_mean_invstd requires training=True (inference has no batch mean/var to save)",
         )
 
-    if spec.channels_per_block <= 0:
-        return False, "channels_per_block must be positive"
-    if not spec.dynamic and spec.c % spec.channels_per_block != 0:
-        return False, (
-            f"c {spec.c} not divisible by channels_per_block "
-            f"{spec.channels_per_block}"
-        )
+    why = _channels_reason(spec, divisible=not spec.dynamic)
+    if why:
+        return False, why
     # In dynamic mode spec.c is a capacity placeholder, not the real shape:
     # CPB needs no kernel-body change (C is never read in-kernel, only for
     # host-side grid sizing), so "CPB divides C" moves from a build-time
@@ -298,24 +390,14 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     # body's og-loop (N // NG, computed at runtime) needs no masking for
     # it, it just must never be dispatched against an N it doesn't divide.
 
-    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
-        return False, f"wave_size {spec.wave_size} must be a positive power of two"
-    if spec.wave_size != target.wave_size:
-        return False, (
-            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
-            f"size {target.wave_size}"
-        )
-
     if spec.fast_reduce and not spec.training:
         return (
             False,
             "fast_reduce requires training=True (inference has no reduction to speed up)",
         )
-    if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
-        return False, (
-            f"fast_reduce requires block_size {spec.block_size} divisible by "
-            f"wave_size {spec.wave_size}"
-        )
+    why = _wave_reason(spec, target, arch)
+    if why:
+        return False, why
 
     # ``block_size`` is the real launch parameter (one CTA's thread count),
     # so it alone -- not ``hw_threads`` -- is what must come from the
@@ -355,21 +437,12 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
                 "pick a larger block_size or a multi-pass kernel"
             )
 
-    if spec.block_size > target.max_threads_per_block:
-        return False, (
-            f"block_size {spec.block_size} > max_threads_per_block "
-            f"{target.max_threads_per_block} on {arch}"
-        )
-
-    if spec.training:
-        # Three f32 Welford reduction buffers (mean + M2 + count),
-        # ``block_size`` words each. Inference does no reduction, so it
-        # allocates none of this and is exempt from the budget check.
-        bytes_lds = 3 * spec.block_size * 4
-        if not target.fits_lds(bytes_lds):
-            return False, (
-                f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
-            )
+    # Training reduces through three f32 Welford LDS buffers (mean + M2 +
+    # count), ``block_size`` words each. Inference does no reduction, so it
+    # allocates none of this and is exempt from the budget check.
+    why = _launch_reason(spec, target, arch, needs_lds=spec.training)
+    if why:
+        return False, why
 
     return True, ""
 
@@ -1716,41 +1789,25 @@ def is_valid_split_spec(
     except KeyError as e:
         return False, str(e)
 
-    if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
-        return False, "n, c, h, w must all be positive"
-    # Same i32-addressing bound as BatchNorm2DSpec.is_valid_spec (see its
-    # matching comment).
-    if spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
-        return False, (
-            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
-            "i32 addressing would wrap"
-        )
+    why = _field_type_reason(spec, _INT_FIELDS + ("split_hw",), ("fast_reduce",))
+    if why:
+        return False, why
+    why = _shape_reason(spec, bounded=True)
+    if why:
+        return False, why
     if spec.split_hw <= 1:
         return False, "split_hw must be > 1 (use the single-kernel path otherwise)"
-    if spec.channels_per_block <= 0:
-        return False, "channels_per_block must be positive"
-    if spec.c % spec.channels_per_block != 0:
-        return False, (
-            f"c {spec.c} not divisible by channels_per_block "
-            f"{spec.channels_per_block}"
-        )
+    why = _channels_reason(spec, divisible=True)
+    if why:
+        return False, why
     if spec.split_hw > spec.block_size:
         return False, (
             f"split_hw {spec.split_hw} > block_size {spec.block_size}: the "
             "combine kernel gives each thread at most one workspace slot"
         )
-    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
-        return False, f"wave_size {spec.wave_size} must be a positive power of two"
-    if spec.wave_size != target.wave_size:
-        return False, (
-            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
-            f"size {target.wave_size}"
-        )
-    if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
-        return False, (
-            f"fast_reduce requires block_size {spec.block_size} divisible by "
-            f"wave_size {spec.wave_size}"
-        )
+    why = _wave_reason(spec, target, arch)
+    if why:
+        return False, why
 
     ok, why = validate_io(
         IOSpecRule(
@@ -1763,17 +1820,9 @@ def is_valid_split_spec(
     if not ok:
         return False, why
 
-    if spec.block_size > target.max_threads_per_block:
-        return False, (
-            f"block_size {spec.block_size} > max_threads_per_block "
-            f"{target.max_threads_per_block} on {arch}"
-        )
-
-    bytes_lds = 3 * spec.block_size * 4
-    if not target.fits_lds(bytes_lds):
-        return False, (
-            f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
-        )
+    why = _launch_reason(spec, target, arch, needs_lds=True)
+    if why:
+        return False, why
 
     return True, ""
 

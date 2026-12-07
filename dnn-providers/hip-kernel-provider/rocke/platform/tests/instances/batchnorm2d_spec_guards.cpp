@@ -1,0 +1,244 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+/*
+ * Host-only spec-validation test for batchnorm2d: every refusal of
+ * rocke_batchnorm2d_is_valid_spec and rocke_batchnorm2d_is_valid_split_spec,
+ * with its reason string. The byte-identity gate only compares specs both
+ * engines accept, so it cannot see an accept/reject or reason-text drift.
+ *
+ * The cases mirror SPEC_REFUSALS / SPLIT_SPEC_REFUSALS in
+ * tests/dispatch/dispatch_tests/batchnorm/test_batchnorm.py case for case:
+ * each reason below is the one batchnorm2d.is_valid_spec /
+ * is_valid_split_spec returns for the same spec. The Python-only field-type
+ * refusals have no twin here: the C struct's fields are typed.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include <functional>
+#include <vector>
+
+#include "rocke/instance_batchnorm2d.h"
+
+namespace
+{
+
+int g_failures = 0;
+
+template <class Spec>
+struct Case
+{
+    const char* label;
+    const char* arch;
+    std::function<void(Spec&)> mutate;
+    const char* reason; /* "" => must be accepted */
+    bool substring; /* reason is a prefix/substring (validate_io set order, arch list) */
+};
+
+template <class Spec, class Validate>
+void run(const char* table,
+         const Spec& base,
+         const std::vector<Case<Spec>>& cases,
+         Validate validate)
+{
+    for(const auto& c : cases)
+    {
+        Spec s = base;
+        c.mutate(s);
+        char why[512] = "unset";
+        bool ok = validate(&s, c.arch, why, sizeof why);
+        bool want_ok = c.reason[0] == '\0';
+        bool text_ok = want_ok ? why[0] == '\0'
+                               : (c.substring ? strstr(why, c.reason) != nullptr
+                                              : strcmp(why, c.reason) == 0);
+        if(ok != want_ok || !text_ok)
+        {
+            fprintf(stderr,
+                    "FAIL %s/%s: ok=%d (want %d) reason '%s' (want '%s')\n",
+                    table,
+                    c.label,
+                    ok,
+                    want_ok,
+                    why,
+                    c.reason);
+            ++g_failures;
+        }
+    }
+}
+
+} // namespace
+
+int main()
+{
+    using S = rocke_batchnorm2d_spec_t;
+    S base = rocke_batchnorm2d_spec_default();
+    base.n = 2;
+    base.c = 8;
+    base.h = 16;
+    base.w = 16;
+    base.block_size = 64;
+    base.vec = 2;
+
+    const std::vector<Case<S>> spec_cases = {
+        {"accepted", "gfx950", [](S&) {}, "", false},
+        {"nonpositive", "gfx950", [](S& s) { s.n = 0; }, "n, c, h, w must all be positive", false},
+        {"i32 bound",
+         "gfx950",
+         [](S& s) {
+             s.n = 1024;
+             s.c = 1024;
+             s.h = 64;
+             s.w = 64;
+         },
+         "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
+         false},
+        {"i32 bound, dynamic exempt",
+         "gfx950",
+         [](S& s) {
+             s.n = 1024;
+             s.c = 1024;
+             s.h = 64;
+             s.w = 64;
+             s.dynamic = true;
+         },
+         "",
+         false},
+        {"save stats in inference",
+         "gfx950",
+         [](S& s) {
+             s.training = false;
+             s.save_mean_invstd = true;
+         },
+         "save_mean_invstd requires training=True (inference has no batch mean/var to save)",
+         false},
+        {"cpb 0",
+         "gfx950",
+         [](S& s) { s.channels_per_block = 0; },
+         "channels_per_block must be positive",
+         false},
+        {"cpb not dividing c",
+         "gfx950",
+         [](S& s) { s.channels_per_block = 3; },
+         "c 8 not divisible by channels_per_block 3",
+         false},
+        {"cpb not dividing c, dynamic",
+         "gfx950",
+         [](S& s) {
+             s.channels_per_block = 3;
+             s.dynamic = true;
+         },
+         "",
+         false},
+        {"ng 0", "gfx950", [](S& s) { s.n_groups = 0; }, "n_groups must be positive", false},
+        {"ng not dividing block",
+         "gfx950",
+         [](S& s) { s.n_groups = 3; },
+         "block_size 64 not divisible by n_groups 3",
+         false},
+        {"ng not dividing n",
+         "gfx950",
+         [](S& s) { s.n_groups = 4; },
+         "n 2 not divisible by n_groups 4",
+         false},
+        {"fast_reduce in inference",
+         "gfx950",
+         [](S& s) {
+             s.training = false;
+             s.fast_reduce = true;
+         },
+         "fast_reduce requires training=True (inference has no reduction to speed up)",
+         false},
+        {"wave 0",
+         "gfx950",
+         [](S& s) { s.wave_size = 0; },
+         "wave_size 0 must be a positive power of two",
+         false},
+        {"wave 48",
+         "gfx950",
+         [](S& s) { s.wave_size = 48; },
+         "wave_size 48 must be a positive power of two",
+         false},
+        {"wave64 on wave32",
+         "gfx1100",
+         [](S& s) { s.wave_size = 64; },
+         "wave_size 64 does not match gfx1100's real wave size 32",
+         false},
+        {"wave32 on wave32", "gfx1100", [](S& s) { s.wave_size = 32; }, "", false},
+        {"fast_reduce partial wave",
+         "gfx950",
+         [](S& s) {
+             s.block_size = 96;
+             s.fast_reduce = true;
+         },
+         "fast_reduce requires block_size 96 divisible by wave_size 64",
+         false},
+        {"block outside set",
+         "gfx950",
+         [](S& s) { s.block_size = 32; },
+         "block_size 32 not in",
+         true},
+        {"unknown arch", "gfx000", [](S&) {}, "unknown gfx target 'gfx000'", true},
+    };
+    run("spec", base, spec_cases, rocke_batchnorm2d_is_valid_spec);
+
+    using T = rocke_batchnorm2d_split_spec_t;
+    T sbase = rocke_batchnorm2d_split_spec_default();
+    sbase.n = 1;
+    sbase.c = 16;
+    sbase.h = 32;
+    sbase.w = 32;
+    sbase.split_hw = 4;
+    sbase.block_size = 64;
+    sbase.vec = 2;
+
+    const std::vector<Case<T>> split_cases = {
+        {"accepted", "gfx950", [](T&) {}, "", false},
+        {"i32 bound",
+         "gfx950",
+         [](T& s) {
+             s.c = 1024;
+             s.h = 2048;
+             s.w = 2048;
+         },
+         "n*c*h*w 4294967296 > 2**31-1; i32 addressing would wrap",
+         false},
+        {"split_hw 1",
+         "gfx950",
+         [](T& s) { s.split_hw = 1; },
+         "split_hw must be > 1 (use the single-kernel path otherwise)",
+         false},
+        {"cpb not dividing c",
+         "gfx950",
+         [](T& s) { s.channels_per_block = 3; },
+         "c 16 not divisible by channels_per_block 3",
+         false},
+        {"split_hw over block",
+         "gfx950",
+         [](T& s) { s.split_hw = 128; },
+         "split_hw 128 > block_size 64: the combine kernel gives each thread at most one "
+         "workspace slot",
+         false},
+        {"wave64 on wave32",
+         "gfx1100",
+         [](T& s) { s.wave_size = 64; },
+         "wave_size 64 does not match gfx1100's real wave size 32",
+         false},
+        {"fast_reduce partial wave",
+         "gfx950",
+         [](T& s) {
+             s.block_size = 96;
+             s.fast_reduce = true;
+         },
+         "fast_reduce requires block_size 96 divisible by wave_size 64",
+         false},
+    };
+    run("split", sbase, split_cases, rocke_batchnorm2d_is_valid_split_spec);
+
+    if(g_failures != 0)
+    {
+        fprintf(stderr, "%d failure(s)\n", g_failures);
+        return 1;
+    }
+    printf("OK\n");
+    return 0;
+}

@@ -152,19 +152,176 @@ static void bn_set_reason(char* reason, size_t reason_cap, const char* msg)
     rocke_spec_set_reason(reason, reason_cap, msg);
 }
 
+/* Rule helpers shared by rocke_batchnorm2d_is_valid_spec and
+ * rocke_batchnorm2d_is_valid_split_spec, mirroring batchnorm2d.py's
+ * _shape_reason / _channels_reason / _wave_reason / _launch_reason. Each
+ * writes Python's text, values included, and returns false on a refusal. */
+
+/* Positive n, c, h, w; with `bounded`, at most 2**31-1 elements: every
+ * address the kernels compute is i32, and past that the index wraps onto the
+ * wrong rows. */
+static bool bn_shape_ok(int n, int c, int h, int w, bool bounded, char* reason, size_t reason_cap)
+{
+    long long elems;
+    if(n <= 0 || c <= 0 || h <= 0 || w <= 0)
+    {
+        bn_set_reason(reason, reason_cap, "n, c, h, w must all be positive");
+        return false;
+    }
+    elems = (long long)n * (long long)c * (long long)h * (long long)w;
+    if(bounded && elems > 2147483647LL)
+    {
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "n*c*h*w %lld > 2**31-1; i32 addressing would wrap", elems);
+        return false;
+    }
+    return true;
+}
+
+/* Positive channels_per_block; with `divisible`, dividing c (otherwise the
+ * last channels are never normalized). */
+static bool bn_channels_ok(int c, int cpb, bool divisible, char* reason, size_t reason_cap)
+{
+    if(cpb <= 0)
+    {
+        bn_set_reason(reason, reason_cap, "channels_per_block must be positive");
+        return false;
+    }
+    if(divisible && c % cpb != 0)
+    {
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "c %d not divisible by channels_per_block %d", c, cpb);
+        return false;
+    }
+    return true;
+}
+
+/* wave_size a positive power of two equal to the target's, and, for
+ * fast_reduce, block_size a whole number of waves. */
+static bool bn_wave_ok(int wave_size,
+                       int block_size,
+                       bool fast_reduce,
+                       const rocke_archtarget_t* target,
+                       const char* arch,
+                       char* reason,
+                       size_t reason_cap)
+{
+    if(wave_size <= 0 || (wave_size & (wave_size - 1)) != 0)
+    {
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "wave_size %d must be a positive power of two", wave_size);
+        return false;
+    }
+    if(wave_size != target->wave_size)
+    {
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "wave_size %d does not match %s's real wave size %d",
+                               wave_size,
+                               arch,
+                               target->wave_size);
+        return false;
+    }
+    if(fast_reduce && block_size % wave_size != 0)
+    {
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "fast_reduce requires block_size %d divisible by wave_size %d",
+                               block_size,
+                               wave_size);
+        return false;
+    }
+    return true;
+}
+
+/* validate_io(IOSpecRule(dtype, block_size, vec)) with no n_per_block rule:
+ * the H*W tail is masked, never exact-fit. */
+static bool bn_io_ok(const char* dtype, int block_size, int vec, char* reason, size_t reason_cap)
+{
+    rocke_io_spec_rule_t rule;
+    rocke_arena_t arena;
+    const char* why = NULL;
+    int io_ok;
+
+    /* init leaves n_per_block and max_elems_per_thread unset (None); the
+     * static path checks its per-thread cap separately. */
+    rocke_io_spec_rule_init(&rule, dtype, block_size, vec);
+    if(rocke_arena_init(&arena, 4096) != ROCKE_OK)
+    {
+        bn_set_reason(reason, reason_cap, "arena init failed");
+        return false;
+    }
+    io_ok = rocke_validate_io(&arena, &rule, &why);
+    if(!io_ok)
+    {
+        bn_set_reason(reason, reason_cap, why != NULL ? why : "validate_io failed");
+    }
+    rocke_arena_destroy(&arena);
+    return io_ok != 0;
+}
+
+/* block_size within the target's thread limit and, when the kernel reduces,
+ * the three f32 Welford LDS buffers within its LDS. */
+static bool bn_launch_ok(int block_size,
+                         bool needs_lds,
+                         const rocke_archtarget_t* target,
+                         const char* arch,
+                         char* reason,
+                         size_t reason_cap)
+{
+    int max_thr = rocke_archtarget_max_threads_per_block(target);
+    long bytes_lds;
+    if(block_size > max_thr)
+    {
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "block_size %d > max_threads_per_block %d on %s",
+                               block_size,
+                               max_thr,
+                               arch);
+        return false;
+    }
+    if(needs_lds)
+    {
+        bytes_lds = (long)3 * (long)block_size * 4L;
+        if(!rocke_archtarget_fits_lds(target, bytes_lds))
+        {
+            rocke_spec_set_reasonf(reason,
+                                   reason_cap,
+                                   "LDS budget %ld > %d cap on %s",
+                                   bytes_lds,
+                                   target->lds_capacity_bytes,
+                                   arch);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Resolve `arch` (NULL => "gfx950") to its target, or write Python's
+ * unknown-target text. */
+static const rocke_archtarget_t* bn_target(const char** arch, char* reason, size_t reason_cap)
+{
+    const rocke_archtarget_t* target;
+    if(*arch == NULL)
+    {
+        *arch = "gfx950";
+    }
+    target = rocke_archtarget_from_gfx(*arch);
+    if(target == NULL)
+    {
+        rocke_spec_set_reasonf(reason, reason_cap, "unknown gfx target '%s'", *arch);
+    }
+    return target;
+}
+
 bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
                                      const char* arch,
                                      char* reason,
                                      size_t reason_cap)
 {
     const rocke_archtarget_t* target;
-    rocke_io_spec_rule_t rule;
-    rocke_arena_t arena;
-    const char* why = NULL;
-    int io_ok;
     int elems;
-    int max_thr;
-    long bytes_lds;
     bool two_pass;
 
     if(reason != NULL && reason_cap > 0)
@@ -176,60 +333,36 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         bn_set_reason(reason, reason_cap, "null spec");
         return false;
     }
-    if(arch == NULL)
-    {
-        arch = "gfx950";
-    }
-
-    target = rocke_archtarget_from_gfx(arch);
+    target = bn_target(&arch, reason, reason_cap);
     if(target == NULL)
     {
-        bn_set_reason(reason, reason_cap, "unknown arch");
         return false;
     }
 
-    if(spec->n <= 0 || spec->c <= 0 || spec->h <= 0 || spec->w <= 0)
+    /* In dynamic mode n/h/w are compile-time capacity placeholders, not the
+     * real shape, so the i32 element bound does not apply here -- the
+     * dispatcher's dynamic candidates refuse a runtime shape that would
+     * overflow i32 addressing instead. */
+    if(!bn_shape_ok(spec->n, spec->c, spec->h, spec->w, !spec->dynamic, reason, reason_cap))
     {
-        bn_set_reason(reason, reason_cap, "n, c, h, w must all be positive");
-        return false;
-    }
-
-    /* Every address this kernel computes (row/flat index math) is i32. Past
-     * 2^31-1 total elements the index wraps and the kernel reads/writes the
-     * wrong rows; refuse the shape here rather than silently corrupting
-     * data. In dynamic mode n/h/w are compile-time capacity placeholders,
-     * not the real shape, so this static bound does not apply -- the
-     * dispatcher is responsible for never admitting a dynamic candidate
-     * against a runtime shape that overflows i32 addressing either. */
-    if(!spec->dynamic
-       && (long long)spec->n * (long long)spec->c * (long long)spec->h * (long long)spec->w
-              > 2147483647LL)
-    {
-        bn_set_reason(reason, reason_cap, "n*c*h*w > 2**31-1; i32 addressing would wrap");
         return false;
     }
 
     if(spec->save_mean_invstd && !spec->training)
     {
-        bn_set_reason(reason, reason_cap, "save_mean_invstd requires training=True");
+        bn_set_reason(
+            reason,
+            reason_cap,
+            "save_mean_invstd requires training=True (inference has no batch mean/var to save)");
         return false;
     }
 
-    if(spec->channels_per_block <= 0)
+    /* In dynamic mode spec->c is a capacity placeholder: "CPB divides C"
+     * moves to a dispatch-time admission check against the REAL runtime C. */
+    if(!bn_channels_ok(spec->c, spec->channels_per_block, !spec->dynamic, reason, reason_cap))
     {
-        bn_set_reason(reason, reason_cap, "channels_per_block must be positive");
         return false;
     }
-    if(!spec->dynamic && spec->c % spec->channels_per_block != 0)
-    {
-        bn_set_reason(reason, reason_cap, "c not divisible by channels_per_block");
-        return false;
-    }
-    /* In dynamic mode spec->c is a capacity placeholder, not the real
-     * shape: CPB needs no kernel-body change (C is never read in-kernel,
-     * only for host-side grid sizing), so "CPB divides C" moves from a
-     * build-time check here to a dispatch-time admission check against
-     * the REAL runtime C. */
 
     if(spec->n_groups <= 0)
     {
@@ -238,64 +371,41 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
     }
     if(spec->block_size % spec->n_groups != 0)
     {
-        bn_set_reason(reason, reason_cap, "block_size not divisible by n_groups");
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "block_size %d not divisible by n_groups %d",
+                               spec->block_size,
+                               spec->n_groups);
         return false;
     }
     if(!spec->dynamic && spec->n % spec->n_groups != 0)
     {
-        bn_set_reason(reason, reason_cap, "n not divisible by n_groups");
-        return false;
-    }
-
-    if(spec->wave_size <= 0 || (spec->wave_size & (spec->wave_size - 1)) != 0)
-    {
-        bn_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
-        return false;
-    }
-    if(spec->wave_size != target->wave_size)
-    {
-        bn_set_reason(reason, reason_cap, "wave_size does not match arch's real wave size");
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "n %d not divisible by n_groups %d", spec->n, spec->n_groups);
         return false;
     }
 
     if(spec->fast_reduce && !spec->training)
     {
-        bn_set_reason(reason, reason_cap, "fast_reduce requires training=True");
+        bn_set_reason(
+            reason,
+            reason_cap,
+            "fast_reduce requires training=True (inference has no reduction to speed up)");
         return false;
     }
-    if(spec->fast_reduce && spec->block_size % spec->wave_size != 0)
+    if(!bn_wave_ok(
+           spec->wave_size, spec->block_size, spec->fast_reduce, target, arch, reason, reason_cap))
     {
-        bn_set_reason(reason, reason_cap, "fast_reduce requires block_size divisible by wave_size");
         return false;
     }
 
-    /* block_size is the real launch parameter (one CTA's thread count), so
-     * it alone -- not hw_threads = block_size/n_groups -- is what must come
-     * from the hardware-meaningful allowed-block-sizes set; dtype/vec are
-     * independent of n_groups. n_groups==1's row sweep handles a
-     * non-divisible HW with an in-kernel scalar tail (rocke_build_batchnorm2d's
-     * tail_chunks block); n_groups>1 reuses the SAME masked-tail idiom
-     * scoped to hw_threads (that function's tail_chunks_ng block), so
-     * hw_threads is a kernel-internal sub-group thread count, not a real
-     * launch parameter -- no n_per_block divisibility check needed for it
-     * either. */
-    rocke_io_spec_rule_init(&rule, spec->dtype, spec->block_size, spec->vec);
-    rule.n_per_block_set = 0;
-    rule.max_elems_per_thread_set = 0; /* checked separately below */
-
-    if(rocke_arena_init(&arena, 4096) != ROCKE_OK)
+    /* block_size is the real launch parameter (one CTA's thread count), so it
+     * alone -- not hw_threads = block_size/n_groups -- must come from the
+     * allowed-block-sizes set; both n_groups paths mask their H*W tail. */
+    if(!bn_io_ok(spec->dtype, spec->block_size, spec->vec, reason, reason_cap))
     {
-        bn_set_reason(reason, reason_cap, "arena init failed");
         return false;
     }
-    io_ok = rocke_validate_io(&arena, &rule, &why);
-    if(!io_ok)
-    {
-        bn_set_reason(reason, reason_cap, why != NULL ? why : "validate_io failed");
-        rocke_arena_destroy(&arena);
-        return false;
-    }
-    rocke_arena_destroy(&arena);
 
     if(!spec->dynamic)
     {
@@ -306,29 +416,19 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         two_pass = rocke_row_norm_needs_two_pass(elems, ROCKE_REGISTER_TILE_MAX_ELEMS_PER_THREAD);
         if(!two_pass && elems > ROCKE_REGISTER_TILE_MAX_ELEMS_PER_THREAD)
         {
-            bn_set_reason(reason, reason_cap, "elems_per_thread exceeds register-tile cap");
+            rocke_spec_set_reasonf(
+                reason,
+                reason_cap,
+                "elems_per_thread %d > %d; pick a larger block_size or a multi-pass kernel",
+                elems,
+                ROCKE_REGISTER_TILE_MAX_ELEMS_PER_THREAD);
             return false;
         }
     }
 
-    max_thr = rocke_archtarget_max_threads_per_block(target);
-    if(spec->block_size > max_thr)
-    {
-        bn_set_reason(reason, reason_cap, "block_size > max_threads_per_block");
-        return false;
-    }
-
-    if(spec->training)
-    {
-        bytes_lds = (long)3 * (long)spec->block_size * 4L;
-        if(!rocke_archtarget_fits_lds(target, bytes_lds))
-        {
-            bn_set_reason(reason, reason_cap, "LDS budget exceeds cap");
-            return false;
-        }
-    }
-
-    return true;
+    /* Inference does no reduction, so it allocates no Welford LDS and is
+     * exempt from the budget check. */
+    return bn_launch_ok(spec->block_size, spec->training, target, arch, reason, reason_cap);
 }
 
 /* ------------------------------------------------------------------ *
@@ -2307,23 +2407,12 @@ static rocke_status_t bn_split_kernel_name(const rocke_batchnorm2d_split_spec_t*
     }
 }
 
-static void bn_split_set_reason(char* reason, size_t reason_cap, const char* msg)
-{
-    rocke_spec_set_reason(reason, reason_cap, msg);
-}
-
 bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t* spec,
                                            const char* arch,
                                            char* reason,
                                            size_t reason_cap)
 {
     const rocke_archtarget_t* target;
-    rocke_io_spec_rule_t rule;
-    rocke_arena_t arena;
-    const char* why = NULL;
-    int io_ok;
-    int max_thr;
-    long bytes_lds;
 
     if(reason != NULL && reason_cap > 0)
     {
@@ -2331,107 +2420,50 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
     }
     if(spec == NULL)
     {
-        bn_split_set_reason(reason, reason_cap, "null spec");
+        bn_set_reason(reason, reason_cap, "null spec");
         return false;
     }
-    if(arch == NULL)
-    {
-        arch = "gfx950";
-    }
-
-    target = rocke_archtarget_from_gfx(arch);
+    target = bn_target(&arch, reason, reason_cap);
     if(target == NULL)
     {
-        bn_split_set_reason(reason, reason_cap, "unknown arch");
         return false;
     }
 
-    if(spec->n <= 0 || spec->c <= 0 || spec->h <= 0 || spec->w <= 0)
+    if(!bn_shape_ok(spec->n, spec->c, spec->h, spec->w, true, reason, reason_cap))
     {
-        bn_split_set_reason(reason, reason_cap, "n, c, h, w must all be positive");
-        return false;
-    }
-    /* Same i32-addressing bound as rocke_batchnorm2d_is_valid_spec (see its
-     * matching comment). */
-    if((long long)spec->n * (long long)spec->c * (long long)spec->h * (long long)spec->w
-       > 2147483647LL)
-    {
-        bn_split_set_reason(reason, reason_cap, "n*c*h*w > 2**31-1; i32 addressing would wrap");
         return false;
     }
     if(spec->split_hw <= 1)
     {
-        bn_split_set_reason(
+        bn_set_reason(
             reason, reason_cap, "split_hw must be > 1 (use the single-kernel path otherwise)");
         return false;
     }
-    if(spec->channels_per_block <= 0)
+    if(!bn_channels_ok(spec->c, spec->channels_per_block, true, reason, reason_cap))
     {
-        bn_split_set_reason(reason, reason_cap, "channels_per_block must be positive");
-        return false;
-    }
-    if(spec->c % spec->channels_per_block != 0)
-    {
-        bn_split_set_reason(reason, reason_cap, "c not divisible by channels_per_block");
         return false;
     }
     if(spec->split_hw > spec->block_size)
     {
-        bn_split_set_reason(reason,
-                            reason_cap,
-                            "split_hw > block_size: the combine kernel gives each thread "
-                            "at most one workspace slot");
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "split_hw %d > block_size %d: the combine kernel gives each "
+                               "thread at most one workspace slot",
+                               spec->split_hw,
+                               spec->block_size);
         return false;
     }
-    if(spec->wave_size <= 0 || (spec->wave_size & (spec->wave_size - 1)) != 0)
+    if(!bn_wave_ok(
+           spec->wave_size, spec->block_size, spec->fast_reduce, target, arch, reason, reason_cap))
     {
-        bn_split_set_reason(reason, reason_cap, "wave_size must be a positive power of two");
         return false;
     }
-    if(spec->wave_size != target->wave_size)
+    /* every HW chunk is masked, not exact-fit */
+    if(!bn_io_ok(spec->dtype, spec->block_size, spec->vec, reason, reason_cap))
     {
-        bn_split_set_reason(reason, reason_cap, "wave_size does not match arch's real wave size");
         return false;
     }
-    if(spec->fast_reduce && spec->block_size % spec->wave_size != 0)
-    {
-        bn_split_set_reason(
-            reason, reason_cap, "fast_reduce requires block_size divisible by wave_size");
-        return false;
-    }
-
-    rocke_io_spec_rule_init(&rule, spec->dtype, spec->block_size, spec->vec);
-    rule.n_per_block_set = 0; /* every HW chunk is masked, not exact-fit */
-
-    if(rocke_arena_init(&arena, 4096) != ROCKE_OK)
-    {
-        bn_split_set_reason(reason, reason_cap, "arena init failed");
-        return false;
-    }
-    io_ok = rocke_validate_io(&arena, &rule, &why);
-    if(!io_ok)
-    {
-        bn_split_set_reason(reason, reason_cap, why != NULL ? why : "validate_io failed");
-        rocke_arena_destroy(&arena);
-        return false;
-    }
-    rocke_arena_destroy(&arena);
-
-    max_thr = rocke_archtarget_max_threads_per_block(target);
-    if(spec->block_size > max_thr)
-    {
-        bn_split_set_reason(reason, reason_cap, "block_size > max_threads_per_block");
-        return false;
-    }
-
-    bytes_lds = (long)3 * (long)spec->block_size * 4L;
-    if(!rocke_archtarget_fits_lds(target, bytes_lds))
-    {
-        bn_split_set_reason(reason, reason_cap, "LDS budget exceeds cap");
-        return false;
-    }
-
-    return true;
+    return bn_launch_ok(spec->block_size, true, target, arch, reason, reason_cap);
 }
 
 rocke_status_t rocke_batchnorm2d_reduce_partial_grid(int c,

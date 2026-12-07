@@ -103,12 +103,11 @@ class BatchNormRequest(OperatorRequest):
         return d
 
     def dims(self) -> dict[str, int]:
-        return {
-            "n": int(self.n),
-            "c": int(self.c),
-            "h": int(self.h),
-            "w": int(self.w),
-        }
+        # The capability prefilter reads these before the candidate's own
+        # check runs, so a value of the wrong type must neither be coerced
+        # (int(2.7) == 2) nor raise here: it maps to 0, and
+        # ``_request_errors`` then refuses the request with its type.
+        return {k: _as_dim(getattr(self, k)) for k in ("n", "c", "h", "w")}
 
 
 BATCHNORM_DIM_VOCABULARY = ("n", "c", "h", "w")
@@ -118,6 +117,16 @@ BATCHNORM_DIM_VOCABULARY = ("n", "c", "h", "w")
 # so every candidate declares every known target and the per-arch LDS /
 # max-threads checks in ``is_valid_spec`` do the narrowing.
 _BATCHNORM_ARCHES = arches_with_own_facts()
+
+
+def _is_int(value) -> bool:
+    """Exactly a Python ``int``: not a bool, float or string, and not a numpy
+    integer either, which the request's JSON hash cannot serialize."""
+    return type(value) is int
+
+
+def _as_dim(value) -> int:
+    return int(value) if _is_int(value) else 0
 
 
 def _bn_dtype(dtype: str) -> str:
@@ -133,10 +142,17 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     errors: list[str] = []
     if req.op != "batchnorm":
         errors.append(f"unsupported op {req.op!r}")
-    if not isinstance(req.training, bool):
+    # The request is a trust boundary: refuse a value of the wrong type rather
+    # than coerce it. training switches the kernel ABI (running-stat update
+    # vs read-only stats), so "false" (truthy) must not select training; and
+    # int(2.7) / int("4") / int(True) would silently dispatch another shape.
+    if type(req.training) is not bool:
         errors.append(f"training must be a bool, got {type(req.training).__name__}")
     for field in ("n", "c", "h", "w"):
-        if int(getattr(req, field)) <= 0:
+        value = getattr(req, field)
+        if not _is_int(value):
+            errors.append(f"{field} must be an int, got {type(value).__name__}")
+        elif value <= 0:
             errors.append(f"{field} must be positive")
     if _bn_dtype(req.dtype) not in ("f16", "bf16"):
         errors.append(f"unsupported dtype {req.dtype!r}; f16/bf16 only")
