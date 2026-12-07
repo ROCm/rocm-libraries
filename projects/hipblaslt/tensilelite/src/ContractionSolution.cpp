@@ -1609,6 +1609,11 @@ namespace TensileLite
                                           static_cast<size_t>(sizeMapping.depthU)},
                         .cache_hints_a = sizeMapping.cacheHintA(),
                         .cache_hints_b = sizeMapping.cacheHintB(),
+                        .cluster_dim   = {sizeMapping.clusterDim.x,
+                                          sizeMapping.clusterDim.y,
+                                          sizeMapping.clusterDim.z},
+                        .backend       = origami::tensile_params_t{
+                                             .persistent = sizeMapping.isPersistent()},
                     };
 
                     origami::workgroup_mapping_t prediction_results

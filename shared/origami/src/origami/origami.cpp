@@ -58,6 +58,11 @@ std::vector<prediction_result_t> select_topk_configs(const problem_t& problem,
 static workgroup_mapping_t select_workgroup_mapping_gfx1250(const problem_t& problem,
                                                             const hardware_t& hardware,
                                                             const config_t& config) {
+  // A cluster tiles the grid in Cs x Ck blocks and so acts as the workgroup mapping: no WGM is
+  // selected for clustered kernels.
+  if (std::max<size_t>(config.cluster_dim.m, 1) * std::max<size_t>(config.cluster_dim.n, 1) > 1)
+    return {0, 0, 1, 1};
+
   // predict_workgroup_mapping on gfx1250 runs this selector for a StreamK auto mapping, and the
   // context constructor calls it.  The context therefore gets a config with a fixed mapping (which
   // predict_workgroup_mapping returns as is, no nested pick); nothing else of the context reads

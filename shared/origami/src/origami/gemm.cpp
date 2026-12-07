@@ -339,7 +339,7 @@ static workgroup_mapping_t predict_workgroup_mapping_cdna5(const problem_t& prob
   const bool grid_nonzero = grid_m * grid_n * splitting_factor * problem.batch != 0;
   const bool selected     = !config.has_tensile_params() ||
                         (config.workgroup_mapping == 0 && tp.workgroup_mapping_xcc == -1 &&
-                         config.stream_k > 0 && grid_nonzero);
+                         tp.persistent && grid_nonzero);
   if (selected) {
     config_t host;
     host.mt                 = config.mt;
