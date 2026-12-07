@@ -252,9 +252,30 @@ _SELECTOR_PART = {0x05040100: "real", 0x07060302: "imag"}
 _SIGN_FLIP = 2147516416   # 0x80008000: sign bits of both packed 16-bit halves
 _NEG_ACC = "neg_lo:[0,0,1]"
 _REUSE_HINTS = {"matrix_a_reuse", "matrix_b_reuse"}
-# Besides the main loop, the two no-load loops and the tail loop each emit one
-# more iteration of the same code.
-_EXTRA_EMISSIONS = 3
+# The scheduler appends "<This is N-cycle>" to instruction comments; the decoders read the
+# comments as the kernel writer wrote them.
+_CYCLE_NOTE_RE = re.compile(r" <This is \d+-cycle>$", re.M)
+
+
+def _tail_folded(assembly):
+    """Whether the kernel folds its K tail into the unroll loop (TailFolding): it then emits no
+    tail loop."""
+    return "TailFolding:" in assembly
+
+
+def _extra_emissions(assembly):
+    """Emissions of the loop body besides the main loop: the two no-load loops, and the tail
+    loop unless the kernel folds its K tail."""
+    return 2 + (not _tail_folded(assembly))
+
+
+def _kernel_totals(assembly, packs, negating):
+    """Whole-kernel (v_perm_b32, accumulator negate) counts from the counts of one emission of the
+    loop body: the main loop's iterations and every other emission pack and negate the same."""
+    emissions = _main_loop(assembly)[1] + _extra_emissions(assembly)
+    return emissions * packs, emissions * negating
+
+
 _LOOP_RE = re.compile(r"^label_LoopBeginL:\n(.*?)^label_LoopEndL", re.M | re.S)
 _LABEL_RE = re.compile(r"^label_\w+:")
 _WMMA_RE = re.compile(r"^(v_wmma_\S+) v\[([^\]]+)\], v\[([^\]]+)\], v\[([^\]]+)\], "
@@ -330,7 +351,7 @@ def _emit_one_kernel(config, directory):
     results = emit_kernels_from_config(path, limit=1, arch=arch, canonical=False)
     assert len(results) == 1
     _, assembly, error = results[0]
-    return assembly, error
+    return (_CYCLE_NOTE_RE.sub("", assembly) if assembly else assembly), error
 
 
 @pytest.fixture(scope="module")
@@ -566,7 +587,7 @@ def _assert_whole_kernel(assembly, conj_a, conj_b, tiles_a, tiles_b, hoisted):
     """
     lines = assembly.splitlines()
     subtiles = tiles_a * tiles_b
-    emissions = _main_loop(assembly)[1] + _EXTRA_EMISSIONS
+    emissions = _main_loop(assembly)[1] + _extra_emissions(assembly)
     products, packs = _decode(lines, tiles_a, tiles_b)
     assert sum(line.startswith("v_wmma") for line in lines) == len(products) == emissions * 4 * subtiles
     assert sum(line.startswith("v_perm_b32") for line in lines) == len(packs)
@@ -606,7 +627,8 @@ def test_wmma_main_loop_packs_each_operand_once(lowp_wmma_kernel, dtype):
         assert reads == {(tile, part): iterations * 2 * readers
                          for tile in range(tiles) for part in _SELECTOR_PART.values()}
     # The no-load loops and the tail loop pack the same way.
-    assert _assert_whole_kernel(assembly, False, False, tiles_a, tiles_b, hoisted=True) == (880, 300)
+    assert _assert_whole_kernel(assembly, False, False, tiles_a, tiles_b, hoisted=True) == \
+        _kernel_totals(assembly, 176, 60)
 
 
 def test_wmma_main_loop_packs_per_subtile_when_registers_run_out(lowp_wmma_kernel):
@@ -625,7 +647,8 @@ def test_wmma_main_loop_packs_per_subtile_when_registers_run_out(lowp_wmma_kerne
     assert sum(product.neg_acc for product in products) == iterations * 2 * subtiles
     assert _operand_negations(lines) == 0
     _assert_complex_products(products, False, False, iterations, tiles_a, tiles_b)
-    assert _assert_whole_kernel(assembly, False, False, tiles_a, tiles_b, hoisted=False) == (6400, 400)
+    assert _assert_whole_kernel(assembly, False, False, tiles_a, tiles_b, hoisted=False) == \
+        _kernel_totals(assembly, 1280, 80)
 
 
 @pytest.mark.parametrize("dtype", ["CH", "CBF"])
@@ -656,7 +679,8 @@ def test_wmma_main_loop_accumulator_negate_pairs(lowp_wmma_kernel, dtype, conj_a
     _assert_complex_products(products, conj_a, conj_b, iterations, tiles_a, tiles_b)
 
     # Every other emission of the loop body follows the same rules.
-    assert _assert_whole_kernel(assembly, conj_a, conj_b, tiles_a, tiles_b, hoisted=True) == (880, 300)
+    assert _assert_whole_kernel(assembly, conj_a, conj_b, tiles_a, tiles_b, hoisted=True) == \
+        _kernel_totals(assembly, 176, 60)
 
 
 @pytest.mark.parametrize("conj_a,conj_b,copies", [
@@ -697,7 +721,7 @@ def test_wmma_main_loop_register_estimate_counts_negated_operand_copies(
     half = _PERMS_PER_OPERAND // 2
     assert held == (tiles_a + tiles_b) * 2 * half + tiles_a * copies * half
     # One estimate per emission of the loop body, each equal to what is held.
-    assert len(estimates) == iterations + _EXTRA_EMISSIONS
+    assert len(estimates) == iterations + _extra_emissions(assembly)
     assert set(estimates) == {held}
 
 
@@ -939,13 +963,16 @@ def _assert_c32_whole_kernel(assembly, conj_a, conj_b, tiles_a, tiles_b, hoisted
     Returns the matrix steps of each emission.
     """
     blocks = _c32_emissions(assembly)
-    assert blocks[0][0] == "label_LoopBeginL:" and blocks[-1][0] == "label_TailLoopBeginL:"
+    tail = not _tail_folded(assembly)
+    assert blocks[0][0] == "label_LoopBeginL:"
+    assert (blocks[-1][0] == "label_TailLoopBeginL:") == tail
     counts = [_assert_c32_emission(block, conj_a, conj_b, tiles_a, tiles_b, hoisted) for block in blocks]
     steps = [count[2] for count in counts]
-    # The main loop, at least two no-load loops of one loop body each, and the tail loop, whose
-    # matrix steps are the ones read from its block.
+    # The main loop, at least two no-load loops of one loop body each, and the tail loop (unless
+    # the K tail is folded), whose matrix steps are the ones read from its block.
     assert steps[0] == _main_loop(assembly)[1] * _C32_STEPS
-    assert len(steps) >= 4 and set(steps[1:-1]) == {_C32_STEPS}
+    no_load = steps[1:-1] if tail else steps[1:]
+    assert len(no_load) >= 2 and set(no_load) == {_C32_STEPS}
     # No matrix instruction, split or negation outside these blocks.
     lines = [re.sub(r" <This is \d+-cycle>$", "", line) for line in assembly.splitlines()]
     assert sum(line.startswith("v_wmma") for line in lines) == sum(steps) * 4 * tiles_a * tiles_b
@@ -995,8 +1022,10 @@ def test_single_complex_wmma_library_shape_splits_each_operand_once(tmp_path, ar
     assert _main_loop(assembly)[1] == 1
     splits, negations = _assert_c32_main_loop(assembly, False, False, tiles_a, tiles_b, hoisted=True)
     assert (splits, negations) == (_C32_STEPS * 12, 0)
-    # The main loop, the no-load loops (one more with this prefetch) and the tail loop.
-    assert len(_assert_c32_whole_kernel(assembly, False, False, tiles_a, tiles_b, hoisted=True)) == 5
+    # The main loop, the no-load loops (one more with this prefetch) and the tail loop, unless the
+    # K tail is folded.
+    assert len(_assert_c32_whole_kernel(assembly, False, False, tiles_a, tiles_b, hoisted=True)) == \
+        4 + (not _tail_folded(assembly))
 
 
 @pytest.mark.parametrize("arch", _C32_ARCHS)

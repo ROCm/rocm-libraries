@@ -6140,7 +6140,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if self.isStreamKConstantsToVgprEnabled(kernel):
       idx = self.sgprPool.checkOut(1, name, preventOverflow=False)
       if idx + 1 > self.states.regCaps["MaxSgpr"]:
-        self.states.overflowedResources = 2
+        self.setOverflowedResources(kernel, 2)
       return idx
     return name
 

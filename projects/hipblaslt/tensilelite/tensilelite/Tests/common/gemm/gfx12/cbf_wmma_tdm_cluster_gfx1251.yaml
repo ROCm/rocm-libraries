@@ -6,7 +6,6 @@ TestParameters:
 
 GlobalParameters:
   Architecture: gfx1251
-  CpuThreads: 1
   PrintSolutionRejectionReason: True
   SyncsPerBenchmark: 0
   NumElementsToValidate: -1

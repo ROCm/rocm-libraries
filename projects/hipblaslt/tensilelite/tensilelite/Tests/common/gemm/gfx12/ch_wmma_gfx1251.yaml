@@ -9,7 +9,6 @@ TestParameters:
     skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, emu_full]
 GlobalParameters:
   Architecture: gfx1251
-  CpuThreads: 1
   PrintSolutionRejectionReason: true
   SyncsPerBenchmark: 0
   NumElementsToValidate: -1

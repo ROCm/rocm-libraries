@@ -71,7 +71,7 @@ def _component(wave_tile_a, width_a, source_swap, contiguous, store_width=None, 
     if store_width is not None:
         kernel["StoreVectorWidth"] = store_width
     writer = SimpleNamespace(
-        states=SimpleNamespace(kernel=kernel, subtileRecomputeCoords=False),
+        states=SimpleNamespace(kernel=kernel, subtileRecomputeCoords=False, asmCaps={}),
         vgprs=SimpleNamespace(), vgprPool=RegisterPool(0, RegisterType.Vgpr, False),
         allocTmpSgpr=_temporary_scalar, maxGwvw=lambda _: float("inf"),
     )

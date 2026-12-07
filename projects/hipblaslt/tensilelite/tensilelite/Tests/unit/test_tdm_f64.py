@@ -22,10 +22,10 @@ import copy
 
 import pytest
 
-from Tensile.Common.DataType import DataType
-from Tensile.Common.GlobalParameters import defaultSolution
-from Tensile.Components.TensorDataMover import TensorDataMoverLoad
-from Tensile.SolutionStructs.Solution import Solution
+from tensilelite.Common.DataType import DataType
+from tensilelite.Common.GlobalParameters import defaultSolution
+from tensilelite.Components.TensorDataMover import TensorDataMoverLoad
+from tensilelite.SolutionStructs.Solution import Solution
 
 pytestmark = pytest.mark.unit
 
@@ -67,9 +67,9 @@ _GFX = "gfx1251"
 
 @pytest.fixture(scope="module")
 def gfx1251_iim():
-    from Tensile.Common.Architectures import gfxToIsa
-    from Tensile.Common.Capabilities import makeIsaInfoMap
-    from Tensile.Toolchain.Validators import validateToolchain
+    from tensilelite.Common.Architectures import gfxToIsa
+    from tensilelite.Common.Capabilities import makeIsaInfoMap
+    from tensilelite.Toolchain.Validators import validateToolchain
 
     cxx = validateToolchain("amdclang++")
     isa = gfxToIsa(_GFX)
@@ -83,8 +83,8 @@ def gfx1251_iim():
 
 @pytest.fixture(scope="module")
 def assembler():
-    from Tensile.Toolchain.Assembly import makeAssemblyToolchain
-    from Tensile.Toolchain.Validators import ToolchainDefaults, validateToolchain
+    from tensilelite.Toolchain.Assembly import makeAssemblyToolchain
+    from tensilelite.Toolchain.Validators import ToolchainDefaults, validateToolchain
 
     cxx = validateToolchain("amdclang++")
     bundler = validateToolchain(ToolchainDefaults.OFFLOAD_BUNDLER)
@@ -94,8 +94,8 @@ def assembler():
 @pytest.fixture(scope="module")
 def _gp_gfx1251(gfx1251_iim):
     """Assign process-global parameters for gfx1251; restore after module."""
-    from Tensile.Common.GlobalParameters import assignGlobalParameters, globalParameters
-    from Tensile.Common.ValidParameters import validParameters
+    from tensilelite.Common.GlobalParameters import assignGlobalParameters, globalParameters
+    from tensilelite.Common.ValidParameters import validParameters
 
     saved_gp = copy.deepcopy(dict(globalParameters))
     saved_vp = copy.deepcopy(dict(validParameters))
@@ -119,8 +119,8 @@ _MI_2WAVE = [16, 16, 4, 1, 1, 2, 1, 2, 1]
 
 
 def _make_params(iim, transA, transB, mi=_MI_4WAVE, **overrides):
-    from Tensile.Common.Architectures import gfxToIsa
-    from Tensile.SolutionStructs.Validators.MatrixInstruction import (
+    from tensilelite.Common.Architectures import gfxToIsa
+    from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
         matrixInstructionToMIParameters,
     )
 

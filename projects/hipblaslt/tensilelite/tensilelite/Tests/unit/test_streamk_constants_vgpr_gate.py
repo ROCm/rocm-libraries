@@ -16,14 +16,16 @@ from types import SimpleNamespace
 import pytest
 
 # Prime the component registry before StreamK imports (avoids circular import).
-from Tensile.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
-from Tensile.Common import IsaVersion
-from Tensile.Components.StreamK import streamKVariantClass
-from Tensile.KernelWriter import KernelWriter
+from tensilelite.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
+from tensilelite.Common import IsaVersion
+from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
+from tensilelite.KernelWriter import KernelWriter
 
 pytestmark = pytest.mark.unit
 
 GFX125X = [(12, 5, 0), (12, 5, 1)]
+# StreamK mode -> its tile-processing class.
+STREAMK_VARIANTS = {3: StreamKTwoTileDPFirst, 4: StreamKDynamic, 5: StreamKHybrid}
 OTHER_ISAS = [(9, 4, 2), (9, 5, 0), (11, 0, 0), (12, 0, 1)]
 
 
@@ -49,5 +51,5 @@ def test_other_archs_never_cache_constants(isa, keeps):
 @pytest.mark.parametrize("isa", GFX125X)
 @pytest.mark.parametrize("mode, expected", [(3, True), (4, False), (5, False)])
 def test_streamk_variants_on_gfx125x(isa, mode, expected):
-   keeps = streamKVariantClass(mode).keepsConstantsInSgpr
+   keeps = STREAMK_VARIANTS[mode].keepsConstantsInSgpr
    assert _gate(isa, keeps) is expected
