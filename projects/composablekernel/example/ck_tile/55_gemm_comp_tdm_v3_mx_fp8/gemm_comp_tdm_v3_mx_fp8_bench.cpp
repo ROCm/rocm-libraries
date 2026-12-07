@@ -285,9 +285,17 @@ struct HostOperand
 {
     std::vector<ADataType> q;       // rows x K, fp8
     std::vector<float> v;           // rows x K, decoded fp8 values
-    std::vector<int8_t> e;          // rows x (K / 32), scale exponents
-    std::vector<ScaleDataType> raw; // padded_rows x (K / 32), E8M0 (natural layout)
+    std::vector<int8_t> e;          // rows x ceil(K / 32), scale exponents
+    std::vector<ScaleDataType> raw; // padded_rows x ScaleRowBytes(K), E8M0 (natural layout)
 };
+
+// Scale blocks of a row (the last one partial when K is not a multiple of 32), and the bytes of a
+// natural scale row: whole 128-K packs of four, the padding E8M0 1.0.
+ck_tile::index_t ScaleBlocks(ck_tile::index_t K) { return ck_tile::integer_divide_ceil(K, kScale); }
+ck_tile::index_t ScaleRowBytes(ck_tile::index_t K)
+{
+    return ck_tile::integer_least_multiple(ScaleBlocks(K), 4);
+}
 
 HostOperand make_operand(ck_tile::index_t rows,
                          ck_tile::index_t padded_rows,
@@ -297,12 +305,13 @@ HostOperand make_operand(ck_tile::index_t rows,
                          uint64_t seed,
                          uint64_t id)
 {
-    const ck_tile::index_t ks = K / kScale;
+    const ck_tile::index_t ks  = ScaleBlocks(K);
+    const ck_tile::index_t ksr = ScaleRowBytes(K);
     HostOperand o;
     o.q.resize(static_cast<size_t>(rows) * K);
     o.v.resize(o.q.size());
     o.e.resize(static_cast<size_t>(rows) * ks);
-    o.raw.assign(static_cast<size_t>(padded_rows) * ks, ScaleDataType{static_cast<uint8_t>(127)});
+    o.raw.assign(static_cast<size_t>(padded_rows) * ksr, ScaleDataType{static_cast<uint8_t>(127)});
     const double density = std::min(1.0, std::sqrt(16.0 / static_cast<double>(K)));
     parallel_for(static_cast<size_t>(rows), [&](size_t r) {
         std::mt19937_64 g(splitmix64(seed ^ splitmix64(id * 0x100000000ull + r)));
@@ -320,9 +329,9 @@ HostOperand make_operand(ck_tile::index_t rows,
         }
         for(ck_tile::index_t b = 0; b < ks; ++b)
         {
-            const int ex      = de(g);
-            o.e[r * ks + b]   = static_cast<int8_t>(ex);
-            o.raw[r * ks + b] = ScaleDataType{static_cast<uint8_t>(127 + ex)};
+            const int ex       = de(g);
+            o.e[r * ks + b]    = static_cast<int8_t>(ex);
+            o.raw[r * ksr + b] = ScaleDataType{static_cast<uint8_t>(127 + ex)};
         }
     });
     return o;
@@ -346,10 +355,14 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
                     mode.c_str());
         return 2;
     }
-    if(p.M <= 0 || p.N <= 0 || p.K <= 0 || p.K % 128 != 0 || k_batch < 1)
+    // (the swizzled scale layouts take any K, a partial last K tile included; the gfx1250
+    // pre-shuffle of the other scale paths needs whole 128-K packs)
+    constexpr bool kAnyK = Inst::Pipeline::kMxScaleSwizzled;
+    if(p.M <= 0 || p.N <= 0 || p.K <= 0 || (!kAnyK && p.K % 128 != 0) || k_batch < 1)
     {
         std::printf(
-            "need M, N > 0, K a positive multiple of 128 and k_batch >= 1; got %d %d %d %d\n",
+            "need M, N > 0, K > 0 (a multiple of 128 without swizzled scales) and k_batch >= 1; "
+            "got %d %d %d %d\n",
             p.M,
             p.N,
             p.K,
@@ -383,7 +396,8 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
 
     // Scales: natural (rows, K / 32) E8M0, rows padded as the gtests do, then pre-shuffled into
     // the device layout.
-    const ck_tile::index_t ks = p.K / kScale;
+    const ck_tile::index_t ks  = ScaleBlocks(p.K);
+    const ck_tile::index_t ksr = ScaleRowBytes(p.K);
     const ck_tile::index_t pad_m =
         ck_tile::integer_least_multiple(p.M, std::max<ck_tile::index_t>(Inst::kTileM, 32));
     const ck_tile::index_t pad_n =
@@ -398,7 +412,7 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
         using BW = typename Inst::TileShape::BlockWarps;
         sa_dev   = ck_tile::mx_scale_swizzle_comp_tdm_v3(a.raw.data(),
                                                        pad_m,
-                                                       ks,
+                                                       ksr,
                                                        Inst::kTileM,
                                                        BW::at(ck_tile::number<0>{}),
                                                        Inst::kWarpM,
@@ -406,7 +420,7 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
                                                        Inst::Pipeline::kMxScaleLdsActive);
         sb_dev   = ck_tile::mx_scale_swizzle_comp_tdm_v3(b.raw.data(),
                                                        pad_n,
-                                                       ks,
+                                                       ksr,
                                                        Inst::kTileN,
                                                        BW::at(ck_tile::number<1>{}),
                                                        Inst::kWarpN,
@@ -416,9 +430,9 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
     else
     {
         ck_tile::preShuffleScaleBuffer_gfx1250<ScaleDataType, kScale, true>(
-            a.raw.data(), sa_dev.data(), pad_m, ks, Inst::kWarpM);
+            a.raw.data(), sa_dev.data(), pad_m, ksr, Inst::kWarpM);
         ck_tile::preShuffleScaleBuffer_gfx1250<ScaleDataType, kScale, true>(
-            b.raw.data(), sb_dev.data(), pad_n, ks, Inst::kWarpN);
+            b.raw.data(), sb_dev.data(), pad_n, ksr, Inst::kWarpN);
     }
     std::printf("host fill (%s, seed %llu): %.1f s\n",
                 sparse ? "sparse" : "rand",
@@ -542,7 +556,8 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
             for(ck_tile::index_t blk = 0; blk < ks; ++blk)
             {
                 double part = 0, part_abs = 0;
-                for(int j = 0; j < kScale; ++j)
+                const int len = std::min<ck_tile::index_t>(kScale, p.K - blk * kScale);
+                for(int j = 0; j < len; ++j)
                 {
                     const double prod = static_cast<double>(pa[blk * kScale + j]) *
                                         static_cast<double>(pb[blk * kScale + j]);

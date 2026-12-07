@@ -147,13 +147,11 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                kMxScaleThreadWordsB % 4 == 0;
     static constexpr bool kMxScaleSwizzled = kMxScaleLdsActive || kMxScaleWideActive;
     // The swizzled scale layout holds whole K tiles of scale packs per row block: with a partial
-    // last K tile (kReadAhead with kReadAheadAnyK) a row block is this many packs wider than
+    // last K tile (a K tail, any K loop) a row block is this many packs wider than
     // ceil(K / 128) rounds to. A kernel that shifts the scale pointer per M tile rounds the
     // row's pack count up to a multiple of it (MxGemmKernel). 1: no rounding.
     static constexpr index_t kScalePacksKAlign =
-        (kMxScaleSwizzled && Policy::kReadAhead && Policy::kReadAheadAnyK)
-            ? Problem::BlockGemmShape::kK / 128
-            : 1;
+        kMxScaleSwizzled ? Problem::BlockGemmShape::kK / 128 : 1;
 
     // kMxScaleLds: one K tile of scales per operand per stage, KPerBlock / 128 int32 per row.
     static constexpr index_t kMxScaleRingBytes =
@@ -852,17 +850,10 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         // the block's scale rows: layout [block][K tile][words of one K tile]
                         const auto a_org = a_tmp.get_window_origin();
                         const auto b_org = b_tmp.get_window_origin();
-                        // (K tiles per block: a partial last K tile, kReadAheadAnyK, has a whole
-                        // K tile of scale words, so round up)
+                        // (K tiles per block: a partial last K tile has a whole K tile of scale
+                        // words in the swizzled layout, so round up, in every K loop)
                         auto kt_count = [](index_t packs) {
-                            if constexpr(Policy::kReadAhead && Policy::kReadAheadAnyK)
-                            {
-                                return integer_divide_ceil(packs, kScaleK);
-                            }
-                            else
-                            {
-                                return packs / kScaleK;
-                            }
+                            return integer_divide_ceil(packs, kScaleK);
                         };
                         const index_t a_kt_total = kt_count(a_tmp.get_bottom_tensor_view()
                                                                 .get_tensor_descriptor()
@@ -1456,9 +1447,15 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 ? reinterpret_cast<const char*>(b_view.get_buffer_view().p_data_)
                                 : reinterpret_cast<const char*>(a_view.get_buffer_view().p_data_);
                         const index_t n_op = is_b ? kRowsB : kRowsA;
+                        // (the last M or N tile may be partial: keep the rows inside the tensor,
+                        // a prefetch past its end can fault)
+                        const index_t row_end =
+                            (is_b ? b_view.get_tensor_descriptor().get_lengths()[I0{}]
+                                  : a_view.get_tensor_descriptor().get_lengths()[I0{}]) -
+                            1;
                         static_for<0, (kNLines + kLanes - 1) / kLanes, 1>{}([&](auto r) {
                             const index_t li  = (li0 + r.value * kLanes) % n_op;
-                            const index_t row = row0 + li / kLpr;
+                            const index_t row = min(row0 + li / kLpr, row_end);
                             if constexpr(Policy::kReadAheadAnyK)
                             {
                                 // a partial last K tile: stay inside the row (A and B rows are
@@ -1493,14 +1490,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             const index_t kt_total = [&] {
                                 const index_t packs =
                                     sa_view.get_tensor_descriptor().get_lengths()[I1{}];
-                                if constexpr(Policy::kReadAheadAnyK)
-                                {
-                                    return integer_divide_ceil(packs, kSK);
-                                }
-                                else
-                                {
-                                    return packs / kSK;
-                                }
+                                return integer_divide_ceil(packs, kSK);
                             }();
                             const index_t kt =
                                 scale_windows.a[I0{}].get_window_origin()[I1{}] / kSK + t_ahead;
