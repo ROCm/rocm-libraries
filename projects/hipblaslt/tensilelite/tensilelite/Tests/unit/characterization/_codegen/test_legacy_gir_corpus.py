@@ -37,9 +37,10 @@ def test_every_family_and_tile_loop_is_covered(manifest):
     assert set(Families.ROLLOUT_ORDER) - {Families.TDM3} <= families
     persistence = {kernel["persistence"] for kernel in digest["kernels"]}
     assert {Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STREAM_K} <= persistence
-    production = {kernel["persistence"] for kernel in digest["kernels"]
-                  if kernel["family"] == Families.TDM2_PGR2}
-    assert {Families.NOT_PERSISTENT, Families.STREAM_K} <= production
+    for family in (Families.TDM2_PGR2, Families.TDM2_PGR1):
+        tileLoops = {kernel["persistence"] for kernel in digest["kernels"]
+                     if kernel["family"] == family}
+        assert {Families.NOT_PERSISTENT, Families.STREAM_K} <= tileLoops, family
 
 
 def test_inventory_counts_what_the_dumps_hold(manifest):

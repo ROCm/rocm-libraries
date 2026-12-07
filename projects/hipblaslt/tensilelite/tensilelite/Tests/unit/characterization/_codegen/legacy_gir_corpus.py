@@ -65,8 +65,9 @@ _NONE, _DP, _SK = Families.NOT_PERSISTENT, Families.DATA_PARALLEL, Families.STRE
 #: shipped configs give the common shapes; `CORPUS_CONFIG` adds the production shape, persistent
 #: StreamK at PGR2, the families no shipped config reaches in its first fork permutations, and a
 #: kernel without TDM, whose token writes move to the recorder although it is in no family.
-#: Problem 2 asks for TDMPlusLdsBuf 1, which falls back to two LDS buffers without the loop model,
-#: so it gives a tdm2_pgr2 kernel rather than a tdm3 one.
+#: tdm2_pgr1 comes with one and four waves and PGR0, and tdm2_pgr2 with fp32. Problems 2 and 6,
+#: the second with MX, ask for TDMPlusLdsBuf 1, which falls back to two LDS buffers without the
+#: loop model, so they give tdm2_pgr2 kernels rather than tdm3 ones.
 MANIFEST = (
     Entry(_COMMON + "bf16_gfx1250.yaml", 0, 3, {(Families.TDM2_PGR2, _NONE)}),
     Entry(_COMMON + "f8f8s_gfx1250.yaml", 0, 1, {(Families.TDM2_PGR2, _NONE)}),
@@ -85,6 +86,12 @@ MANIFEST = (
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
+    Entry(_COMMON + "tdmpluslds_tdm_gfx1250.yaml", 0, 8,
+          {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
+    Entry(_COMMON + "tdm_advanced.yaml", 3, 2, {(Families.TDM2_PGR2, _NONE)}),
+    Entry(_COMMON + "cgemm_gfx1250.yaml", 0, 4,
+          {(Families.TDM2_PGR1, _NONE), (Families.TDM2_PGR2, _NONE)}),
+    Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM2_PGR2, _NONE)}),
 )
 
 
