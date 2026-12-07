@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .bench_timing import BENCH_OPTION_COLUMNS
 from .correctness import (
     REASON,
     VERDICT,
@@ -66,6 +67,9 @@ _LEAKED_FIELDS = frozenset(
 #: RFC 0019.13 §11.2: a `calibrated: true` score MUST train on `avgTimeMs`, and L1 always
 #: declares calibrated (`validate_model`), so the label is the arithmetic mean.
 LABEL_STATISTIC = "avgTimeMs"
+
+#: hipdnn_bench's `timing_quality` values for an immediate measurement.
+TIMING_QUALITIES = frozenset({"device_only", "unstalled"})
 
 #: Envelope-only exemption from `_LEAKED_FIELDS`; `validate_signature` still rejects these
 #: names in features, so no L1 feature can read its own label.
@@ -333,7 +337,7 @@ def normalize_row(value: dict) -> dict:
                 raise ValueError(
                     f"supplied tflops differs from graph.flops/({LABEL_STATISTIC}*1e9)"
                 )
-    return {
+    row = {
         "benchmark": graph,
         "device": device,
         "arch": arch,
@@ -353,6 +357,32 @@ def normalize_row(value: dict) -> dict:
         "tflops": tflops,
         **features,
     }
+    # hipdnn_bench's `timing_quality`: `device_only` (stalled, kernel time) or `unstalled`
+    # (the stall could not hold, so host dispatch is in the label). Carried so a label on
+    # the other basis is visible in the data; a source that never reported it adds nothing.
+    quality = value.get("timingQuality", value.get("timing_quality"))
+    if not _missing(quality):
+        if quality not in TIMING_QUALITIES:
+            raise ValueError(
+                f"timing_quality must be one of {sorted(TIMING_QUALITIES)}, not {quality!r}"
+            )
+        row["timingQuality"] = quality
+    # What the label was timed under, so training can record it (`bench_timing.training_bases`):
+    # the --bench-* options a collection recorded on its rows and, under a floor, the sum of
+    # the timings (`timed_total_ms` in a bench response).
+    carried = {"timedTotalMs": value.get("timedTotalMs", value.get("timed_total_ms"))}
+    carried.update({column: value.get(column) for column in BENCH_OPTION_COLUMNS})
+    for column, item in carried.items():
+        if not _missing(item):
+            if (
+                isinstance(item, bool)
+                or not isinstance(item, (int, float))
+                or not math.isfinite(item)
+                or item < 0
+            ):
+                raise ValueError(f"{column} must be a finite number >= 0")
+            row[column] = item
+    return row
 
 
 def normalize_corpus(frame: pd.DataFrame, *, repeats: bool = False) -> pd.DataFrame:

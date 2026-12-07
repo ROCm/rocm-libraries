@@ -25,7 +25,8 @@ pytest.importorskip("pandas")
 # fails every graph a --graph-list process measures after it, as a broken device or handle
 # would; one naming "bad" fails on its own. Every process start is appended to calls.txt
 # beside the script, and its arguments, as a JSON line, to argv.jsonl. Under --min-timed-ms
-# a response reports timed_total_ms as hipdnn_bench does.
+# a response reports timed_total_ms as hipdnn_bench does. A graph naming "host" is timed
+# unstalled (timing_quality "unstalled": the stall could not hold), any other device-only.
 _BENCH = r"""
 import json, os, subprocess, sys, time
 from pathlib import Path
@@ -98,6 +99,7 @@ def answer(path, listed):
         "features": {"graph.flops": 2e9 * (graph["size"] + 1), "device.cu_count": 120},
         "avgTimeMs": average, "robustMeanMs": average * 0.9, "stddevMs": 0.01, "iters": 30,
         "is_valid": True, "selection_mode": "immediate", "timing_statistic": "robustMeanMs",
+        "timing_quality": "unstalled" if "host" in graph["id"] else "device_only",
     }
     if "--min-timed-ms" in argv:
         line["min_timed_ms"] = float(argv[argv.index("--min-timed-ms") + 1])
@@ -540,7 +542,7 @@ def test_bench_timing_options_reach_the_bench_and_every_record_of_it(
     recorded on each row and in the manifest, so collections measured under different
     settings can be told apart."""
     monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
-    world = _world(tmp_path, ["g0", "g1"])
+    world = _world(tmp_path, ["g0", "g1-host"])
     output = tmp_path / "out"
     given = [
         "--bench-min-timed-ms",
@@ -579,6 +581,11 @@ def test_bench_timing_options_reach_the_bench_and_every_record_of_it(
             row["benchMaxIterations"],
             row["timedTotalMs"],
         ) == (5.0, 20, 0.02, 200, 5.25)
+    # The timing quality each label ended on, so an unstalled (host-inclusive) one shows.
+    assert {row["benchmark"]: row["timingQuality"] for row in corpus} == {
+        "g0": "device_only",
+        "g1-host": "unstalled",
+    }
 
 
 def test_without_bench_timing_options_the_bench_command_is_unchanged(

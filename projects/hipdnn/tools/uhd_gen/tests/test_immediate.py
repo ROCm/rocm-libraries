@@ -121,6 +121,43 @@ def test_import_derives_physical_throughput_from_full_graph_and_mean_timing():
     assert normalize_row(row)["tflops"] == row["tflops"]
 
 
+def test_a_label_keeps_what_it_was_timed_under_through_every_normalization():
+    """The bench's timing quality and floor total, and the --bench-* columns a collection
+    wrote, survive normalizing a response and normalizing the stored row again, which is
+    how training reads a corpus; a response without them adds none."""
+    response = {
+        **measurement(),
+        "timing_quality": "unstalled",
+        "timed_total_ms": 5.25,
+        "benchMinTimedMs": 5.0,
+        "benchWarmup": 20,
+    }
+    recorded = {
+        "timingQuality": "unstalled",
+        "timedTotalMs": 5.25,
+        "benchMinTimedMs": 5.0,
+        "benchWarmup": 20,
+    }
+    row = normalize_row(response)
+    assert {key: row[key] for key in recorded} == recorded
+    assert {key: normalize_row(row)[key] for key in recorded} == recorded
+    assert not set(normalize_row(measurement())) & set(recorded)
+
+
+@pytest.mark.parametrize(
+    "field, bad",
+    [
+        ("timing_quality", "stalled"),
+        ("timed_total_ms", -1.0),
+        ("timed_total_ms", float("inf")),
+        ("benchMinTimedMs", "5"),
+    ],
+)
+def test_a_timing_record_the_bench_could_not_have_written_is_refused(field, bad):
+    with pytest.raises(ValueError):
+        normalize_row({**measurement(), field: bad})
+
+
 @pytest.mark.parametrize("bad", [0, -1, float("nan"), float("inf"), True])
 def test_invalid_timing_cannot_become_a_training_label(bad):
     row = measurement(elapsed=bad)

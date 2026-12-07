@@ -1267,9 +1267,6 @@ def _immediate_rows(
     row = normalize_row(response)
     if str(row["engine"]) != engine_id:
         raise ValueError("immediate measurement returned another engine")
-    if response.get("timed_total_ms") is not None:
-        # Under --min-timed-ms: how long the timings that make the label add up to.
-        row["timedTotalMs"] = response["timed_total_ms"]
     return [row], set(json.loads(row["features"]))
 
 

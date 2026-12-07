@@ -194,6 +194,38 @@ def test_contributions_built_by_different_compilers_join_one_dataset_with_a_warn
         store.add(dataset, *store.from_collection(built_by("c", "cg-A", selector="s")))
 
 
+def test_contributions_timed_under_different_bench_options_join_with_a_warning(
+    tmp_path, capsys
+):
+    """A dataset may mix hipdnn_bench timing bases, but adding one says so, naming each
+    basis and its count, and each contribution keeps the options it was measured under.
+    Options the bench's defaults already are, or none recorded, are the defaults' basis.
+    """
+    dataset = tmp_path / "ds"
+    for name, recorded in (
+        ("unrecorded", {}),
+        ("explicit", {"bench_options": {"warmup": 10, "min_timed_ms": 0}}),
+    ):
+        collection = _collection(tmp_path, name, **recorded)
+        assert (
+            store.main(["--into", str(dataset), "--collection", str(collection)]) == 0
+        )
+        assert json.loads(capsys.readouterr().out)["warnings"] == []
+    floored = _collection(tmp_path, "floored", bench_options={"min_timed_ms": 5.0})
+
+    assert store.main(["--into", str(dataset), "--collection", str(floored)]) == 0
+
+    printed = capsys.readouterr()
+    (warning,) = json.loads(printed.out)["warnings"]
+    assert "min_timed_ms=5.0 (1 contribution)" in warning
+    assert "the bench's defaults (2 contributions)" in warning
+    assert warning in printed.err
+    assert [
+        c.get("bench_options") for c in store.read_manifest(dataset)["contributions"]
+    ] == [None, {"warmup": 10, "min_timed_ms": 0}, {"min_timed_ms": 5.0}]
+    assert len(store.read_rows(dataset)) == 9, "warned, not refused"
+
+
 def test_a_holdout_from_another_compiler_does_not_warn_about_training(tmp_path, capsys):
     """The warning is over the training contributions, as `load_dataset` decides the
     model's `codegen_revision` over them: a holdout from another compiler leaves it, and a

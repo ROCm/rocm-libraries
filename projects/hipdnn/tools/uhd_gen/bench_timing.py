@@ -1,9 +1,12 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The hipdnn_bench timing options `generate` forwards (`--bench-*`) and the limits the bench
-puts on them."""
+"""The hipdnn_bench timing options `generate` forwards (`--bench-*`), the limits the bench
+puts on them, and the timing basis a collection's recorded `bench_options` stand for."""
 
 from __future__ import annotations
+
+from collections import Counter
+from typing import Any, Iterable
 
 #: The hipdnn_bench timing options generate forwards: (generate attribute, hipdnn_bench flag,
 #: collection-manifest `bench_options` key, per-row column). Each is passed only when given,
@@ -19,6 +22,9 @@ BENCH_OPTIONS = (
         "benchMaxIterations",
     ),
 )
+
+#: The per-row columns `bench_option_columns` writes.
+BENCH_OPTION_COLUMNS = tuple(column for _, _, _, column in BENCH_OPTIONS)
 
 #: hipdnn_bench's defaults for those options (HipdnnBench.cpp `Options`), so recorded options
 #: compare by what the bench ran: `{}` and `{"warmup": 10}` are one basis.
@@ -88,3 +94,57 @@ def check_immediate_options(options: dict) -> None:
             "pass)"
         )
 
+
+def timing_basis(options: dict | None) -> dict:
+    """What the bench ran under recorded `bench_options`, defaults filled in. Unrecorded
+    (None) is the defaults: before `bench_options` was recorded, generate passed none.
+    """
+    return {**BENCH_DEFAULTS, **(options or {})}
+
+
+def training_bases(frame) -> list[dict]:
+    """The timing bases of `frame`'s rows (a pandas DataFrame) by their `bench*` columns, each
+    with defaults filled in and how many rows have it, so a model records what its labels
+    were timed under. A row without the columns ran the bench's defaults."""
+    columns = {
+        column: key for _, _, key, column in BENCH_OPTIONS if column in frame.columns
+    }
+    counts: Counter = Counter()
+    for values in frame[list(columns)].itertuples(index=False, name=None):
+        options = {
+            key: type(BENCH_DEFAULTS[key])(value)
+            for key, value in zip(columns.values(), values)
+            if value is not None and value == value  # NaN: a row without the option
+        }
+        counts[tuple(sorted(timing_basis(options).items()))] += 1
+    return [
+        {"bench_options": dict(basis), "rows": rows}
+        for basis, rows in sorted(counts.items())
+    ]
+
+
+def _describe(basis: dict) -> str:
+    changed = {k: v for k, v in basis.items() if v != BENCH_DEFAULTS.get(k)}
+    if not changed:
+        return "the bench's defaults"
+    return ", ".join(f"{key}={value}" for key, value in sorted(changed.items()))
+
+
+def timing_basis_warning(contributions: Iterable[dict[str, Any]]) -> str | None:
+    """Why `contributions` were measured under different hipdnn_bench timing options, naming
+    each basis and how many contributions have it, or None when they share one."""
+    counts = Counter(
+        _describe(timing_basis(c.get("bench_options"))) for c in contributions
+    )
+    if len(counts) < 2:
+        return None
+    named = "; ".join(
+        f"{basis} ({count} contribution{'s' if count > 1 else ''})"
+        for basis, count in sorted(counts.items())
+    )
+    return (
+        f"contributions were measured under different hipdnn_bench timing options: {named}. "
+        "Training keeps each shape's lowest avgTimeMs across them, so the labels mix timing "
+        "bases; keep collections measured under different options in separate datasets "
+        "unless that is intended"
+    )

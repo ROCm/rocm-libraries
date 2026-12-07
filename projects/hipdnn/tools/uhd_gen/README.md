@@ -1195,11 +1195,18 @@ milliseconds (`hipdnn_bench --min-timed-ms`, at most `--max-timed-iterations` ti
 default 10000); every timing counts toward the statistics, and the response reports their
 sum as `timed_total_ms`. `--bench-warmup`, `--bench-stability` and `--bench-max-iterations`
 pass the bench's `--warmup`, `--stability` and `--max-iterations`. Each is passed only
-when given, and the options given are recorded as `bench_options` in
-`collection_manifest.json` (`{}` for the bench's defaults; a dataset's contribution keeps
-it) and as `benchMinTimedMs`, `benchWarmup`, `benchStability` and `benchMaxIterations` on
-every row (with `timedTotalMs` under a floor), so measurements taken under different
-settings can be told apart.
+when given; for L1, values the bench refuses for immediate collection (warmup 0, stability
+outside (0, 1), max-iterations below the stability window of 3, or above 10000 under a
+floor) are refused before anything is measured. The options given are recorded as
+`bench_options` in `collection_manifest.json` and `generation_manifest.json` (`{}` for the
+bench's defaults) and as `benchMinTimedMs`, `benchWarmup`, `benchStability` and
+`benchMaxIterations` on every row (with `timedTotalMs` under a floor). Each L1 row also
+carries the bench's `timingQuality`: `device_only`, or `unstalled` when the stall could not
+hold and the label includes host dispatch time. Two things act on the record:
+`dataset add` keeps each contribution's `bench_options` in `dataset_manifest.json` and warns
+when a dataset's training contributions were measured under different options (below), and
+a model's `train_manifest.json` records the options (`bench_timing`) and timing qualities
+(`timing_quality`) of the rows it trained on, with counts.
 
 Generation preserves supplied graph UUIDs and assigns reproducible IDs to ID-less
 JSON inputs. It records the physical device ID, selector revision, commands,
@@ -1353,7 +1360,13 @@ python -m uhd_gen generate --dataset store/sdpa_fwd --descriptor-tree tree ... -
 
 A dataset is `dataset.parquet` plus `dataset_manifest.json`, one entry per contribution
 (collection, one-shot `generate` folder via `--generation`, or §8.3 CSVs via `--csv` with the
-binding stated). Every contribution must share one engine binding. A contribution is stored
+binding stated). Every contribution must share one engine binding. Bench timing options
+(`bench_options`) are not part of the binding: a contribution measured under other options
+joins with a warning that names each set of options and how many contributions have it.
+Mixing them is discouraged, because training keeps the lowest `avgTimeMs` of a shape's
+repeats across them (below), so for a short kernel the label is whichever timing basis read
+lower, not one basis throughout; keep differently timed collections in separate datasets
+unless that is intended. A contribution is stored
 under an id derived from its binding and rows, so the same measurements are added once
 whatever they are called; `--label` names it. `add` only appends: `python -m uhd_gen.dataset
 remove`, `add --replace` and `retag` correct what is stored, each recorded in the manifest's
