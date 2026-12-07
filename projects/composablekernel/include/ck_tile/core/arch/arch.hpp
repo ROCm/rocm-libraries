@@ -1697,11 +1697,10 @@ CK_TILE_DEVICE void block_sync_lds()
 // can return while a DS store still waits in the write queue, and a tensor or asynchronous copy
 // does not wait for that queue: it would read the bytes from before the store, or have its own
 // write overwritten by it. Six lanes OR 0 into one dword (lds_ptr: any LDS address of the
-// workgroup, the contents stay) and the wait then completes the queued writes, those of other
-// waves and of the workgroup that had the LDS before included. Call it ahead of a wave's
-// first tensor or asynchronous copy, ahead of one into or out of LDS that was written since
-// (by a DS store or by a transfer that was waited for), and ahead of the end of a kernel that
-// wrote to LDS, for the kernels that take the LDS next without a flush of their own.
+// workgroup, the contents stay) and the wait then completes the queued writes. Call it ahead
+// of a wave's first tensor or asynchronous copy (the LDS can arrive with writes of its last
+// owner still queued), ahead of one into or out of LDS that was written since (by a DS store
+// or by a transfer that was waited for), and ahead of the end of a kernel that wrote to LDS.
 // Only where lanes 0 to 5 of the wave are active (no divergent control flow, a workgroup of
 // whole waves): the address and the zero are set up under the caller's EXEC.
 #ifndef CK_TILE_GFX125_LDS_FLUSH

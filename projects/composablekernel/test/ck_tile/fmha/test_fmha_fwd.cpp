@@ -3988,6 +3988,8 @@ struct VectorizedKVCase
     // the splits a workgroup cluster combines in the split kernel, 0 for the combine kernel;
     // -1: not checked
     int cluster_splits = -1;
+    // the splits the launch takes, when not num_splits; -1: not checked
+    int splits_taken = -1;
 };
 
 // The cluster_splits the api printed for the first launch; -1 without one.
@@ -3998,7 +4000,15 @@ static int PrintedClusterSplits(const std::string& out)
     return pos == std::string::npos ? -1 : std::atoi(out.c_str() + pos + key.size());
 }
 
-// Whether the device takes a full cluster: fewer workgroups fall back to the combine kernel.
+// The M of the "cluster_splits:N of M" the api printed for the first launch; -1 without one.
+static int PrintedSplitsTaken(const std::string& out)
+{
+    const std::string key = " of ";
+    const auto pos        = out.find(key, out.find("cluster_splits:"));
+    return pos == std::string::npos ? -1 : std::atoi(out.c_str() + pos + key.size());
+}
+
+// Whether the device takes a full cluster, which the expected cluster_splits assume.
 static bool HasFullCluster()
 {
     return ck_tile::kMaxClusterWorkgroups <= ck_tile::get_max_cluster_size();
@@ -4104,7 +4114,11 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
         // one q head a kv head is a head group of one row, combined in the kernel as well
         With(VectorizedKV("hk16_ns16_causal", 2, 16, {3000, 700}, 16, causal), clusters(16)),
         // 25 splits: no cluster size divides them, so the launch takes 24, as 2 x 12
-        With(VectorizedKV("ctx9000_ns25_causal", 1, 1, {9000}, 25, causal), clusters(12)),
+        With(VectorizedKV("ctx9000_ns25_causal", 1, 1, {9000}, 25, causal),
+             [](auto& c) {
+                 c.cluster_splits = 12;
+                 c.splits_taken   = 24;
+             }),
         With(VectorizedKV("b2_gqa32_ns64_causal", 2, 1, {5000, 3000}, 64, causal),
              [](auto& c) {
                  c.cluster_splits = 16;
@@ -4206,6 +4220,8 @@ TEST_P(SplitKVVectorizedKV, DataTypeConfig)
     EXPECT_NE(out.find("_pagedkv_nsink_pertensor_vectorized"), std::string::npos) << out;
     if(0 <= c.cluster_splits && HasFullCluster())
         EXPECT_EQ(PrintedClusterSplits(out), c.cluster_splits) << out;
+    if(0 <= c.splits_taken && HasFullCluster())
+        EXPECT_EQ(PrintedSplitsTaken(out), c.splits_taken) << out;
     if(c.kv.diff_linear)
     {
         EXPECT_NE(out.find("_npagedkv_nsink_pertensor, "), std::string::npos) << out;

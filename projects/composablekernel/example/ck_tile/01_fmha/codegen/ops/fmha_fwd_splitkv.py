@@ -420,11 +420,13 @@ float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a
             return 0 < num_splits && a.num_splits - num_splits < a.num_splits / 8 &&
                    0 < fmha_fwd_splitkv_cluster_splits_<fmha_fwd_splitkv_traits_, Arch>(fewer);
         }};
-        int num_splits = a.num_splits - a.num_splits % ck_tile::kMaxClusterWorkgroups;
+        // the counts within that eighth
+        const int lowest = a.num_splits - a.num_splits / 8 + 1;
+        int num_splits   = a.num_splits - a.num_splits % ck_tile::kMaxClusterWorkgroups;
         if(!combines(num_splits))
-            for(num_splits = a.num_splits - 1; 0 < num_splits && !combines(num_splits);)
+            for(num_splits = a.num_splits - 1; lowest <= num_splits && !combines(num_splits);)
                 --num_splits;
-        if(0 < num_splits)
+        if(lowest <= num_splits && combines(num_splits))
             a.num_splits = num_splits;
     }}
     if(s.log_level_ > 0)
@@ -442,6 +444,9 @@ float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a
         return ck_tile::launch_kernel(s,
             [=](const ck_tile::stream_config& s_){{ fmha_fwd_splitkv_oneshot_<fmha_fwd_splitkv_traits_, Arch>(s_, a); }});
 
+    // the combine kernel has instances for 128 splits at most
+    if(128 < a.num_splits)
+        return -1.f;
     return ck_tile::launch_kernel(s,
         [=](const ck_tile::stream_config& s_){{ fmha_fwd_splitkv_oneshot_<fmha_fwd_splitkv_traits_, Arch>(s_, a); }},
         [=](const ck_tile::stream_config& s_){{ fmha_fwd_splitkv_combine_oneshot_<fmha_fwd_splitkv_combine_traits_, Arch>(s_, a); }}

@@ -1179,9 +1179,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                       p_drop,
                                                       num_splits);
         // The fp8bf16 d128 decode instances combine up to a cluster of splits themselves
-        // (FmhaFwdSplitKVKernel::kClusterCombine), so they take a power of two of splits, a
-        // cluster of them at most, or several clusters on very long ranges. With S the splits of
-        // a 256-workgroup grid, the paged instances take:
+        // (FmhaFwdSplitKVKernel::kClusterCombine), so they take a cluster of splits at most, or
+        // several whole clusters on very long ranges. With S the splits of a 256-workgroup grid
+        // (a power of two), the paged instances take:
         // - up to S tiles: a split a tile from four tiles on (fewer run faster as one split,
         //   which writes the output itself), rounded up to a power of two (the splits past
         //   the last tile are empty);

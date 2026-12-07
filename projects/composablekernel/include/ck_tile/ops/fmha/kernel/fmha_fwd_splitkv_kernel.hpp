@@ -373,7 +373,7 @@ struct FmhaFwdSplitKVKernel
         ck_tile::index_t nhead_stride_lse = 0;
         ck_tile::index_t batch_stride_lse = 0;
         // Splits of a cluster when the tile has several of them (the SeveralClusters entry):
-        // kMaxClusterSplits, and num_splits is a multiple of it. 0: one cluster.
+        // more than half of kMaxClusterSplits, and num_splits is a multiple of it. 0: one cluster.
         ck_tile::index_t group_splits = 0;
         // Several clusters only. counters_ptr: one int32 per (batch, grid y, m tile, split of a
         // cluster), which fits in batch * nhead_q * kMaxClusterSplits; zero before the launch,
@@ -989,7 +989,8 @@ struct FmhaFwdSplitKVKernel
         alignas(256) __shared__ char smem_ptr[GetSmemSize()];
 
         RunTile<kSeveralClusters, kPreloaded>(kargs, smem_ptr);
-        // every exit: the next workgroup takes this LDS (see lds_flush)
+        // every exit: the next workgroup takes this LDS (see lds_flush). The pipelines return
+        // with their transfers retired.
         lds_flush(smem_ptr);
     }
 
