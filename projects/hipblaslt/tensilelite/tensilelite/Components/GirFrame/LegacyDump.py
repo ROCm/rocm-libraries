@@ -77,7 +77,10 @@ def _untagged(body):
     from rocisa.instruction import (DSBPermuteB32, DSLoadInstruction, DSStoreInstruction,
                                     TensorLoadToLds, TensorStoreFromLds)
     kinds = (DSLoadInstruction, DSStoreInstruction, TensorLoadToLds, TensorStoreFromLds)
-    span = {id(item) for item in Finalize.analysedSpan(body)}
+    # An id names an item only while its wrapper lives: once the span's wrappers are freed, a
+    # wrapper made for an item outside the span can take one of their ids.
+    spanItems = Finalize.analysedSpan(body)
+    span = {id(item) for item in spanItems}
     return [(names[-1] if names else "-", type(item).__name__)
             for item, names in Finalize._walk(body)
             if id(item) in span and isinstance(item, kinds)
