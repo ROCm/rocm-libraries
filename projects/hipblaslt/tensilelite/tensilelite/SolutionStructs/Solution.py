@@ -3643,6 +3643,15 @@ class Solution(collections.abc.Mapping):
         if tuple(state["MatrixInstruction"])[:3] in ((16, 16, 8), (16, 16, 16), (32, 32, 4)):
           reject(state, printRejectionReason, "tf32 emulation currently only supports mfma MI 16x16x32 and 32x32x16")
           return
+        # F32X emulation needs two tiles per wave to interleave its WMMAs.
+        if isaInfoMap[isa].asmCaps["HasWMMA_V3"] \
+           and not state["ProblemType"]["DataType"].isComplex() \
+           and not state["ProblemType"]["Sparse"] \
+           and state["MIWaveTile"][0] * state["MIWaveTile"][1] < 2:
+          reject(state, printRejectionReason,
+                 "F32X emulation with WMMA v3 interleaves its WMMAs across tiles and requires "
+                 "at least two tiles per wave, got MIWaveTile %s" % state["MIWaveTile"])
+          return
 
     else:
       if not state["ProblemType"]["HighPrecisionAccumulate"] \
