@@ -77,11 +77,6 @@ Tests:
   device_memory_gb: 1
 
 # Pre-checkin
-- name: gtsv_interleaved_batch_bad_arg
-  category: pre_checkin
-  function: gtsv_interleaved_batch_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gtsv_interleaved_batch
   category: pre_checkin
   function: gtsv_interleaved_batch

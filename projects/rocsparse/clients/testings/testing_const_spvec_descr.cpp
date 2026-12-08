@@ -24,89 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename T>
-void testing_const_spvec_descr_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    rocsparse_const_spvec_descr local_descr{};
-    int64_t                     local_size     = safe_size;
-    int64_t                     local_nnz      = safe_size;
-    rocsparse_index_base        local_idx_base = rocsparse_index_base_zero;
-
-    rocsparse_indextype local_idx_type  = get_indextype<I>();
-    rocsparse_datatype  local_data_type = get_datatype<T>();
-
-    {
-        rocsparse_const_spvec_descr* descr     = &local_descr;
-        int64_t                      size      = local_size;
-        int64_t                      nnz       = local_nnz;
-        const void*                  values    = (const void*)0x4;
-        const void*                  indices   = (const void*)0x4;
-        rocsparse_index_base         idx_base  = local_idx_base;
-        rocsparse_indextype          idx_type  = local_idx_type;
-        rocsparse_datatype           data_type = local_data_type;
-
-#define PARAMS_CREATE descr, size, nnz, indices, values, idx_type, idx_base, data_type
-        bad_arg_analysis(rocsparse_create_const_spvec_descr, PARAMS_CREATE);
-#undef PARAMS_CREATE
-
-        // size < nnz
-        EXPECT_ROCSPARSE_STATUS(
-            rocsparse_create_const_spvec_descr(
-                descr, size, (size + 1), indices, values, idx_type, idx_base, data_type),
-            rocsparse_status_invalid_size);
-
-        // rocsparse_destroy_spvec_descr_ex
-        EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_spvec_descr(nullptr),
-                                rocsparse_status_invalid_pointer);
-
-        // Check valid descriptor creations
-        EXPECT_ROCSPARSE_STATUS(rocsparse_create_const_spvec_descr(
-                                    descr, 0, 0, nullptr, nullptr, idx_type, idx_base, data_type),
-                                rocsparse_status_success);
-        EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_spvec_descr(local_descr),
-                                rocsparse_status_success);
-        EXPECT_ROCSPARSE_STATUS(
-            rocsparse_create_const_spvec_descr(
-                descr, size, 0, nullptr, nullptr, idx_type, idx_base, data_type),
-            rocsparse_status_success);
-        EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_spvec_descr(local_descr),
-                                rocsparse_status_success);
-
-        // Create valid descriptor
-        EXPECT_ROCSPARSE_STATUS(
-            rocsparse_create_const_spvec_descr(
-                descr, size, nnz, indices, values, idx_type, idx_base, data_type),
-            rocsparse_status_success);
-    }
-
-    {
-        rocsparse_const_spvec_descr descr     = local_descr;
-        int64_t*                    size      = &local_size;
-        int64_t*                    nnz       = &local_nnz;
-        const void**                values    = (const void**)0x4;
-        const void**                indices   = (const void**)0x4;
-        rocsparse_index_base*       idx_base  = &local_idx_base;
-        rocsparse_indextype*        idx_type  = &local_idx_type;
-        rocsparse_datatype*         data_type = &local_data_type;
-
-#define PARAMS_GET descr, size, nnz, indices, values, idx_type, idx_base, data_type
-        bad_arg_analysis(rocsparse_const_spvec_get, PARAMS_GET);
-#undef PARAMS_GET
-
-#define PARAMS_GET_INDEX_BASE descr, idx_base
-        bad_arg_analysis(rocsparse_spvec_get_index_base, PARAMS_GET_INDEX_BASE);
-#undef PARAMS_GET_INDEX_BASE
-
-#define PARAMS_GET_VALUES descr, values
-        bad_arg_analysis(rocsparse_const_spvec_get_values, PARAMS_GET_VALUES);
-#undef PARAMS_GET_VALUES
-    }
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_destroy_spvec_descr(local_descr), rocsparse_status_success);
-}
-
-template <typename I, typename T>
 void testing_const_spvec_descr(const Arguments& arg)
 {
     int64_t              m     = arg.M;
@@ -168,7 +85,6 @@ void testing_const_spvec_descr(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                                        \
-    template void testing_const_spvec_descr_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_const_spvec_descr<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

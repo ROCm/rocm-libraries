@@ -191,11 +191,6 @@ Tests:
   matrix: [rocsparse_matrix_random]
 
 # Pre_checkin
-- name: gebsrmv_bad_arg
-  category: pre_checkin
-  function: gebsrmv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gebsrmv
   category: pre_checkin
   function: gebsrmv

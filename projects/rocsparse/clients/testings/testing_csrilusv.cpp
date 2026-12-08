@@ -24,11 +24,6 @@
 
 #include "testing.hpp"
 template <typename T>
-void testing_csrilusv_bad_arg(const Arguments& arg)
-{
-}
-
-template <typename T>
 void testing_csrilusv(const Arguments& arg)
 {
     const bool                  to_int    = arg.timing ? false : true;
@@ -505,8 +500,7 @@ void testing_csrilusv(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                       \
-    template void testing_csrilusv<TYPE>(const Arguments& arg); \
-    template void testing_csrilusv_bad_arg<TYPE>(const Arguments& arg)
+    template void testing_csrilusv<TYPE>(const Arguments& arg)
 
 INSTANTIATE(float);
 INSTANTIATE(double);

@@ -48,11 +48,6 @@ Definitions:
     - { M: 1200, N: 1200 }
 
 Tests:
-- name: csric0_bad_arg
-  category: pre_checkin
-  function: csric0_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csric0_extra
   category: pre_checkin
   M_N: *M_N_range_extra

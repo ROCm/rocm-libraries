@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: bsrpad_value_bad_arg
-  category: pre_checkin
-  function: bsrpad_value_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrpad_value
   category: pre_checkin
   function: bsrpad_value

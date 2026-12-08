@@ -25,8 +25,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename X, typename Y, typename T>
-void testing_axpby_bad_arg(const Arguments& arg);
 void testing_axpby_extra(const Arguments& arg);
 template <typename I, typename X, typename Y, typename T>
 void testing_axpby(const Arguments& arg);

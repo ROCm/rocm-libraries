@@ -50,67 +50,6 @@ bool solution_is_finite(int64_t n, const T* x)
 }
 
 template <typename T>
-void testing_gtsv_no_pivot_strided_batch_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle handle       = local_handle;
-    rocsparse_int    m            = safe_size;
-    rocsparse_int    batch_count  = safe_size;
-    rocsparse_int    batch_stride = safe_size;
-    const T*         dl           = (const T*)0x4;
-    const T*         d            = (const T*)0x4;
-    const T*         du           = (const T*)0x4;
-    T*               x            = (T*)0x4;
-    size_t*          buffer_size  = (size_t*)0x4;
-    void*            temp_buffer  = (void*)0x4;
-
-    int       nargs_to_exclude_solve   = 1;
-    const int args_to_exclude_solve[1] = {8};
-
-#define PARAMS_BUFFER_SIZE handle, m, dl, d, du, x, batch_count, batch_stride, buffer_size
-#define PARAMS_SOLVE handle, m, dl, d, du, x, batch_count, batch_stride, temp_buffer
-
-    bad_arg_analysis(rocsparse_gtsv_no_pivot_strided_batch_buffer_size<T>, PARAMS_BUFFER_SIZE);
-    select_bad_arg_analysis(rocsparse_gtsv_no_pivot_strided_batch<T>,
-                            nargs_to_exclude_solve,
-                            args_to_exclude_solve,
-                            PARAMS_SOLVE);
-
-    // m > 1024
-    batch_stride = m = 1025;
-    temp_buffer      = (void*)nullptr;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot_strided_batch<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_pointer);
-    batch_stride = m = safe_size;
-    temp_buffer      = (void*)0x4;
-
-    // m <= 1
-    m = 1;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_gtsv_no_pivot_strided_batch_buffer_size<T>(PARAMS_BUFFER_SIZE),
-        rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot_strided_batch<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_size);
-    m = safe_size;
-
-    // batch_stride < m
-    m            = 4;
-    batch_stride = 2;
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_gtsv_no_pivot_strided_batch_buffer_size<T>(PARAMS_BUFFER_SIZE),
-        rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_no_pivot_strided_batch<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_size);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_SOLVE
-}
-
-template <typename T>
 void testing_gtsv_no_pivot_strided_batch(const Arguments& arg)
 {
     rocsparse_int m            = arg.M;
@@ -255,7 +194,6 @@ void testing_gtsv_no_pivot_strided_batch(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                                  \
-    template void testing_gtsv_no_pivot_strided_batch_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gtsv_no_pivot_strided_batch<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

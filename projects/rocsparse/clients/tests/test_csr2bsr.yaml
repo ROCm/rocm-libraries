@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: csr2bsr_bad_arg
-  category: pre_checkin
-  function: csr2bsr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csr2bsr
   category: quick
   function: csr2bsr

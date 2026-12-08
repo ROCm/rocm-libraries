@@ -25,12 +25,6 @@
 #include "testing_spmv.hpp"
 
 template <typename I, typename J, typename A, typename X, typename Y, typename T>
-void testing_spmv_csr_bad_arg(const Arguments& arg)
-{
-    testing_spmv_dispatch<rocsparse_format_csr, I, J, A, X, Y, T>::testing_spmv_bad_arg(arg);
-}
-
-template <typename I, typename J, typename A, typename X, typename Y, typename T>
 void testing_spmv_csr(const Arguments& arg)
 {
     testing_spmv_dispatch<rocsparse_format_csr, I, J, A, X, Y, T>::testing_spmv(arg);
@@ -43,16 +37,12 @@ void testing_spmv_csr_analysis(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                               \
-    template void testing_spmv_csr_bad_arg<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(  \
-        const Arguments& arg);                                                         \
     template void testing_spmv_csr<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(          \
         const Arguments& arg);                                                         \
     template void testing_spmv_csr_analysis<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
         const Arguments& arg)
 
 #define INSTANTIATE_MIXED(ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE)                    \
-    template void testing_spmv_csr_bad_arg<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>(  \
-        const Arguments& arg);                                                         \
     template void testing_spmv_csr<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>(          \
         const Arguments& arg);                                                         \
     template void testing_spmv_csr_analysis<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>( \

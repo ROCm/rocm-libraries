@@ -24,68 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename X, typename Y, typename T>
-void testing_spvv_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle = local_handle;
-    I                    size   = safe_size;
-    I                    nnz    = safe_size;
-    void*                x_ind  = (void*)0x4;
-    void*                x_val  = (void*)0x4;
-    void*                py     = (void*)0x4;
-    void*                result = (void*)0x4;
-    rocsparse_operation  trans  = rocsparse_operation_none;
-    rocsparse_index_base base   = rocsparse_index_base_zero;
-
-    rocsparse_indextype itype        = get_indextype<I>();
-    rocsparse_datatype  compute_type = get_datatype<T>();
-
-    // Structures
-    rocsparse_local_spvec local_vec_x(size, nnz, x_ind, x_val, itype, base, compute_type);
-    rocsparse_local_dnvec local_vec_y(size, py, compute_type);
-
-    rocsparse_spvec_descr x = local_vec_x;
-    rocsparse_dnvec_descr y = local_vec_y;
-
-    int       nargs_to_exclude   = 2;
-    const int args_to_exclude[2] = {6, 7};
-
-#define PARAMS handle, trans, x, y, result, compute_type, buffer_size, temp_buffer
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(rocsparse_spvv, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(rocsparse_spvv, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(rocsparse_spvv, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(rocsparse_spvv, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-#undef PARAMS
-
-    EXPECT_ROCSPARSE_STATUS(
-        rocsparse_spvv(handle, trans, x, y, result, compute_type, nullptr, nullptr),
-        rocsparse_status_invalid_pointer);
-}
-
-template <typename I, typename X, typename Y, typename T>
 void testing_spvv(const Arguments& arg)
 {
     I size = arg.M;
@@ -207,7 +145,6 @@ void testing_spvv(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                                         \
-    template void testing_spvv_bad_arg<ITYPE, TTYPE, TTYPE, TTYPE>(const Arguments& arg); \
     template void testing_spvv<ITYPE, TTYPE, TTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);
@@ -220,7 +157,6 @@ INSTANTIATE(int64_t, rocsparse_float_complex);
 INSTANTIATE(int64_t, rocsparse_double_complex);
 
 #define INSTANTIATE_MIXED(ITYPE, XTYPE, YTYPE, TTYPE)                                     \
-    template void testing_spvv_bad_arg<ITYPE, XTYPE, YTYPE, TTYPE>(const Arguments& arg); \
     template void testing_spvv<ITYPE, XTYPE, YTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE_MIXED(int32_t, int8_t, int8_t, int32_t);

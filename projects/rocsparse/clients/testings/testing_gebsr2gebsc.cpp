@@ -26,105 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_gebsr2gebsc_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle        = local_handle;
-    rocsparse_int        mb            = safe_size;
-    rocsparse_int        nb            = safe_size;
-    rocsparse_int        nnzb          = safe_size;
-    const T*             bsr_val       = (const T*)0x4;
-    const rocsparse_int* bsr_row_ptr   = (const rocsparse_int*)0x4;
-    const rocsparse_int* bsr_col_ind   = (const rocsparse_int*)0x4;
-    rocsparse_int        row_block_dim = safe_size;
-    rocsparse_int        col_block_dim = safe_size;
-    T*                   bsc_val       = (T*)0x4;
-    rocsparse_int*       bsc_row_ind   = (rocsparse_int*)0x4;
-    rocsparse_int*       bsc_col_ptr   = (rocsparse_int*)0x4;
-    rocsparse_action     copy_values   = rocsparse_action_numeric;
-    rocsparse_index_base idx_base      = rocsparse_index_base_zero;
-    size_t*              p_buffer_size = (size_t*)0x4;
-    void*                temp_buffer   = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE                                                                 \
-    handle, mb, nb, nnzb, bsr_val, bsr_row_ptr, bsr_col_ind, row_block_dim, col_block_dim, \
-        p_buffer_size
-#define PARAMS                                                                             \
-    handle, mb, nb, nnzb, bsr_val, bsr_row_ptr, bsr_col_ind, row_block_dim, col_block_dim, \
-        bsc_val, bsc_row_ind, bsc_col_ptr, copy_values, idx_base, temp_buffer
-    bad_arg_analysis(rocsparse_gebsr2gebsc_buffer_size<T>, PARAMS_BUFFER_SIZE);
-    bad_arg_analysis(rocsparse_gebsr2gebsc<T>, PARAMS);
-
-    // Check row_block_dim == 0
-    row_block_dim = 0;
-    col_block_dim = safe_size;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc<T>(PARAMS), rocsparse_status_invalid_size);
-
-    // Check col_block_dim == 0
-    row_block_dim = safe_size;
-    col_block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc<T>(PARAMS), rocsparse_status_invalid_size);
-
-#undef PARAMS
-#undef PARAMS_BUFFER_SIZE
-
-    // Additional tests for invalid zero matrices
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc_buffer_size<T>(handle,
-                                                                 safe_size,
-                                                                 safe_size,
-                                                                 safe_size,
-                                                                 nullptr,
-                                                                 bsr_row_ptr,
-                                                                 nullptr,
-                                                                 safe_size,
-                                                                 safe_size,
-                                                                 p_buffer_size),
-                            rocsparse_status_invalid_pointer);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc<T>(handle,
-                                                     safe_size,
-                                                     safe_size,
-                                                     safe_size,
-                                                     nullptr,
-                                                     bsr_row_ptr,
-                                                     nullptr,
-                                                     safe_size,
-                                                     safe_size,
-                                                     bsc_val,
-                                                     bsc_row_ind,
-                                                     bsc_col_ptr,
-                                                     rocsparse_action_numeric,
-                                                     rocsparse_index_base_zero,
-                                                     temp_buffer),
-                            rocsparse_status_invalid_pointer);
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsr2gebsc<T>(handle,
-                                                     safe_size,
-                                                     safe_size,
-                                                     safe_size,
-                                                     bsr_val,
-                                                     bsr_row_ptr,
-                                                     bsr_col_ind,
-                                                     safe_size,
-                                                     safe_size,
-                                                     nullptr,
-                                                     nullptr,
-                                                     bsc_col_ptr,
-                                                     rocsparse_action_numeric,
-                                                     rocsparse_index_base_zero,
-                                                     temp_buffer),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename T>
 void testing_gebsr2gebsc(const Arguments& arg)
 {
     rocsparse_action action = arg.action;
@@ -281,7 +182,6 @@ void testing_gebsr2gebsc(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                  \
-    template void testing_gebsr2gebsc_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gebsr2gebsc<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

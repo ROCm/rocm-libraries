@@ -161,11 +161,6 @@ Tests:
   matrix: [rocsparse_matrix_tridiagonal]
 
 # Pre_checkin
-- name: bsrsm_bad_arg
-  category: pre_checkin
-  function: bsrsm_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrsm
   category: pre_checkin
   function: bsrsm

@@ -85,11 +85,6 @@ Tests:
   baseA: [rocsparse_index_base_zero]
 
 # Pre-checkin
-- name: gemvi_bad_arg
-  category: pre_checkin
-  function: gemvi_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gemvi
   category: pre_checkin
   function: gemvi

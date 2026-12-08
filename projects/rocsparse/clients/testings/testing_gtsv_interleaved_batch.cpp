@@ -26,52 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_gtsv_interleaved_batch_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle               handle       = local_handle;
-    rocsparse_gtsv_interleaved_alg alg          = rocsparse_gtsv_interleaved_alg_default;
-    rocsparse_int                  m            = safe_size;
-    rocsparse_int                  batch_count  = safe_size;
-    rocsparse_int                  batch_stride = safe_size;
-    T*                             dl           = (T*)0x4;
-    T*                             d            = (T*)0x4;
-    T*                             du           = (T*)0x4;
-    T*                             x            = (T*)0x4;
-    size_t*                        buffer_size  = (size_t*)0x4;
-    void*                          temp_buffer  = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE handle, alg, m, dl, d, du, x, batch_count, batch_stride, buffer_size
-#define PARAMS_SOLVE handle, alg, m, dl, d, du, x, batch_count, batch_stride, temp_buffer
-
-    bad_arg_analysis(rocsparse_gtsv_interleaved_batch_buffer_size<T>, PARAMS_BUFFER_SIZE);
-    bad_arg_analysis(rocsparse_gtsv_interleaved_batch<T>, PARAMS_SOLVE);
-
-    // m <= 1
-    m = 1;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_interleaved_batch_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_interleaved_batch<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_size);
-    m = safe_size;
-
-    // batch_stride < batch_count
-    batch_count  = 4;
-    batch_stride = 2;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_interleaved_batch_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gtsv_interleaved_batch<T>(PARAMS_SOLVE),
-                            rocsparse_status_invalid_size);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_SOLVE
-}
-
-template <typename T>
 void testing_gtsv_interleaved_batch(const Arguments& arg)
 {
     rocsparse_int                  m            = arg.M;
@@ -250,7 +204,6 @@ void testing_gtsv_interleaved_batch(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                             \
-    template void testing_gtsv_interleaved_batch_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gtsv_interleaved_batch<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

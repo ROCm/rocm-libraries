@@ -27,18 +27,12 @@
 #include "testing_dense2csx.hpp"
 
 template <typename T>
-void testing_dense2csc_bad_arg(const Arguments& arg)
-{
-    testing_dense2csx_bad_arg<rocsparse_direction_column, T>(arg);
-}
-template <typename T>
 void testing_dense2csc(const Arguments& arg)
 {
     testing_dense2csx<rocsparse_direction_column, T>(arg, rocsparse_dense2csc<T>);
 }
 
 #define INSTANTIATE(TYPE)                                                \
-    template void testing_dense2csc_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_dense2csc<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

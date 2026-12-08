@@ -24,75 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename J, typename T>
-void testing_spitsv_csr_bad_arg(const Arguments& arg)
-{
-
-    J                         m             = 100;
-    J                         n             = 100;
-    I                         nnz           = 100;
-    const T                   local_alpha   = T(0.6);
-    const T*                  alpha         = &local_alpha;
-    rocsparse_int*            host_nmaxiter = (rocsparse_int*)0x4;
-    const floating_data_t<T>* host_tol      = (const floating_data_t<T>*)0x4;
-    floating_data_t<T>*       host_history  = (floating_data_t<T>*)0x4;
-
-    rocsparse_operation  trans = rocsparse_operation_none;
-    rocsparse_index_base base  = rocsparse_index_base_zero;
-    rocsparse_spitsv_alg alg   = rocsparse_spitsv_alg_default;
-
-    // Index and data type
-    rocsparse_indextype itype        = get_indextype<I>();
-    rocsparse_indextype jtype        = get_indextype<J>();
-    rocsparse_datatype  compute_type = get_datatype<T>();
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Spitsv structures
-    rocsparse_local_spmat local_A(
-        m, n, nnz, (void*)0x4, (void*)0x4, (void*)0x4, itype, jtype, base, compute_type);
-
-    rocsparse_local_dnvec local_x(m, (void*)0x4, compute_type);
-    rocsparse_local_dnvec local_y(m, (void*)0x4, compute_type);
-
-    int       nargs_to_exclude   = 4;
-    const int args_to_exclude[4] = {2, 3, 12, 13};
-
-    rocsparse_handle      handle = local_handle;
-    rocsparse_spmat_descr mat    = local_A;
-    rocsparse_dnvec_descr x      = local_x;
-    rocsparse_dnvec_descr y      = local_y;
-
-    size_t  local_buffer_size;
-    size_t* buffer_size = &local_buffer_size;
-    void*   temp_buffer = (void*)0x4;
-
-#define PARAMS_BUFFER_SIZE                                                                     \
-    handle, host_nmaxiter, host_tol, host_history, trans, alpha, mat, x, y, compute_type, alg, \
-        stage, buffer_size, temp_buffer
-
-#define PARAMS_ANALYSIS                                                                        \
-    handle, host_nmaxiter, host_tol, host_history, trans, alpha, mat, x, y, compute_type, alg, \
-        stage, buffer_size, temp_buffer
-
-#define PARAMS_SOLVE                                                                           \
-    handle, host_nmaxiter, host_tol, host_history, trans, alpha, mat, x, y, compute_type, alg, \
-        stage, buffer_size, temp_buffer
-
-    rocsparse_spitsv_stage stage = rocsparse_spitsv_stage_buffer_size;
-    select_bad_arg_analysis(
-        rocsparse_spitsv, nargs_to_exclude, args_to_exclude, PARAMS_BUFFER_SIZE);
-    stage = rocsparse_spitsv_stage_preprocess;
-    select_bad_arg_analysis(rocsparse_spitsv, nargs_to_exclude, args_to_exclude, PARAMS_ANALYSIS);
-    stage = rocsparse_spitsv_stage_compute;
-    select_bad_arg_analysis(rocsparse_spitsv, nargs_to_exclude, args_to_exclude, PARAMS_SOLVE);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS_SOLVE
-}
-
-template <typename I, typename J, typename T>
 void testing_spitsv_csr(const Arguments& arg)
 {
     auto tol = get_near_check_tol<T>(arg);
@@ -415,7 +346,6 @@ void testing_spitsv_csr(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                 \
-    template void testing_spitsv_csr_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_spitsv_csr<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

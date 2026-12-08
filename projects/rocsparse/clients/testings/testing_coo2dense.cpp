@@ -24,37 +24,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_coo2dense_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create rocsparse descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             n           = safe_size;
-    rocsparse_int             nnz         = safe_size;
-    const rocsparse_mat_descr descr       = local_descr;
-    const T*                  coo_val     = (const T*)0x4;
-    const rocsparse_int*      coo_row_ind = (const rocsparse_int*)0x4;
-    const rocsparse_int*      coo_col_ind = (const rocsparse_int*)0x4;
-    T*                        A           = (T*)0x4;
-    rocsparse_int             lda         = safe_size;
-
-#define PARAMS handle, m, n, nnz, descr, coo_val, coo_row_ind, coo_col_ind, A, lda
-    bad_arg_analysis(rocsparse_coo2dense<T>, PARAMS);
-
-    // Check lda < m
-    lda = m / 2;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_coo2dense<T>(PARAMS), rocsparse_status_invalid_size);
-#undef PARAMS
-}
-
-template <typename T>
 void testing_coo2dense(const Arguments& arg)
 {
     rocsparse_int             M  = arg.M;
@@ -189,7 +158,6 @@ void testing_coo2dense(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                \
-    template void testing_coo2dense_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_coo2dense<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

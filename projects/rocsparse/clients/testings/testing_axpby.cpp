@@ -24,18 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename X, typename Y, typename T>
-void testing_axpby_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle      local_handle;
-    rocsparse_handle            handle = local_handle;
-    rocsparse_const_spvec_descr x      = (rocsparse_const_spvec_descr)0x4;
-    rocsparse_dnvec_descr       y      = (rocsparse_dnvec_descr)0x4;
-    const void*                 alpha  = (const void*)0x4;
-    const void*                 beta   = (const void*)0x4;
-    bad_arg_analysis(rocsparse_axpby, handle, alpha, x, beta, y);
-}
-
-template <typename I, typename X, typename Y, typename T>
 void testing_axpby(const Arguments& arg)
 {
     I size = arg.M;
@@ -148,7 +136,6 @@ void testing_axpby(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, XTYPE, YTYPE, TTYPE)                                            \
-    template void testing_axpby_bad_arg<ITYPE, XTYPE, YTYPE, TTYPE>(const Arguments& arg); \
     template void testing_axpby<ITYPE, XTYPE, YTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, rocsparse_bfloat16, rocsparse_bfloat16, float);

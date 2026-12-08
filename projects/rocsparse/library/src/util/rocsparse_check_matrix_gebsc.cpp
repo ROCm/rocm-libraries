@@ -81,9 +81,9 @@ namespace rocsparse
                                                            I                      nnzb,
                                                            J                      row_block_dim,
                                                            J                      col_block_dim,
-                                                           const T*               bsr_val,
-                                                           const I*               bsr_col_ptr,
-                                                           const J*               bsr_row_ind,
+                                                           const T*               bsc_val,
+                                                           const I*               bsc_col_ptr,
+                                                           const J*               bsc_row_ind,
                                                            rocsparse_index_base   idx_base,
                                                            rocsparse_matrix_type  matrix_type,
                                                            rocsparse_fill_mode    uplo,
@@ -105,9 +105,9 @@ rocsparse_status rocsparse::check_matrix_gebsc_checkarg(rocsparse_handle       h
                                                         I                      nnzb, //4
                                                         J                      row_block_dim, //5
                                                         J                      col_block_dim, //6
-                                                        const T*               bsr_val, //7
-                                                        const I*               bsr_col_ptr, //8
-                                                        const J*               bsr_row_ind, //9
+                                                        const T*               bsc_val, //7
+                                                        const I*               bsc_col_ptr, //8
+                                                        const J*               bsc_row_ind, //9
                                                         rocsparse_index_base   idx_base, //10
                                                         rocsparse_matrix_type  matrix_type, //11
                                                         rocsparse_fill_mode    uplo, //12
@@ -129,9 +129,9 @@ rocsparse_status rocsparse::check_matrix_gebsc_checkarg(rocsparse_handle       h
     ROCSPARSE_CHECKARG_SIZE(6, col_block_dim);
     ROCSPARSE_CHECKARG(6, col_block_dim, (col_block_dim == 0), rocsparse_status_invalid_size);
 
-    ROCSPARSE_CHECKARG_ARRAY(7, nnzb, bsr_val);
-    ROCSPARSE_CHECKARG_ARRAY(8, nb, bsr_col_ptr);
-    ROCSPARSE_CHECKARG_ARRAY(9, nnzb, bsr_row_ind);
+    ROCSPARSE_CHECKARG_ARRAY(7, nnzb, bsc_val);
+    ROCSPARSE_CHECKARG_ARRAY(8, nb, bsc_col_ptr);
+    ROCSPARSE_CHECKARG_ARRAY(9, nnzb, bsc_row_ind);
     ROCSPARSE_CHECKARG_ENUM(10, idx_base);
     ROCSPARSE_CHECKARG_ENUM(11, matrix_type);
     ROCSPARSE_CHECKARG_ENUM(12, uplo);
@@ -163,9 +163,9 @@ rocsparse_status rocsparse::check_matrix_gebsc_checkarg(rocsparse_handle       h
                                                                               nnzb,
                                                                               row_block_dim,
                                                                               col_block_dim,
-                                                                              bsr_val,
-                                                                              bsr_col_ptr,
-                                                                              bsr_row_ind,
+                                                                              bsc_val,
+                                                                              bsc_col_ptr,
+                                                                              bsc_row_ind,
                                                                               idx_base,
                                                                               matrix_type,
                                                                               uplo,

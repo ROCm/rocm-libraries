@@ -25,8 +25,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename J, typename T>
-void testing_spgemm_bsr_bad_arg(const Arguments& arg);
 void testing_spgemm_bsr_extra(const Arguments& arg);
 template <typename I, typename J, typename T>
 void testing_spgemm_bsr(const Arguments& arg);

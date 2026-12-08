@@ -26,12 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: spvv_bad_arg
-  category: pre_checkin
-  function: spvv_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 - name: spvv
   category: quick
   function: spvv

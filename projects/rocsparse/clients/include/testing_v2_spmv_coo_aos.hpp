@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename A, typename X, typename Y, typename T>
-void testing_v2_spmv_coo_aos_bad_arg(const Arguments& arg);
 void testing_v2_spmv_coo_aos_extra(const Arguments& arg);
 template <typename I, typename A, typename X, typename Y, typename T>
 void testing_v2_spmv_coo_aos(const Arguments& arg);

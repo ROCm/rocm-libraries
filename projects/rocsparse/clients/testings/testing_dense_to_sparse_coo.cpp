@@ -25,75 +25,6 @@
 #include "testing.hpp"
 
 template <typename I, typename T>
-void testing_dense_to_sparse_coo_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle              handle      = local_handle;
-    I                             m           = safe_size;
-    I                             n           = safe_size;
-    int64_t                       nnz         = safe_size;
-    int64_t                       ld          = safe_size;
-    void*                         dense_val   = (void*)0x4;
-    void*                         coo_val     = (void*)0x4;
-    void*                         coo_row_ind = (void*)0x4;
-    void*                         coo_col_ind = (void*)0x4;
-    rocsparse_index_base          base        = rocsparse_index_base_zero;
-    rocsparse_order               order       = rocsparse_order_column;
-    rocsparse_dense_to_sparse_alg alg         = rocsparse_dense_to_sparse_alg_default;
-
-    rocsparse_indextype itype = get_indextype<I>();
-    rocsparse_datatype  ttype = get_datatype<T>();
-
-    // Dense and sparse matrix structures
-    rocsparse_local_dnmat local_mat_A(m, n, ld, dense_val, ttype, order);
-    rocsparse_local_spmat local_mat_B(
-        m, n, nnz, coo_row_ind, coo_col_ind, coo_val, itype, base, ttype);
-
-    rocsparse_dnmat_descr mat_A = local_mat_A;
-    rocsparse_spmat_descr mat_B = local_mat_B;
-
-    int       nargs_to_exclude   = 2;
-    const int args_to_exclude[2] = {4, 5};
-
-#define PARAMS handle, mat_A, mat_B, alg, buffer_size, temp_buffer
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(
-            rocsparse_dense_to_sparse, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(
-            rocsparse_dense_to_sparse, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(
-            rocsparse_dense_to_sparse, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(
-            rocsparse_dense_to_sparse, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-#undef PARAMS
-
-    EXPECT_ROCSPARSE_STATUS(rocsparse_dense_to_sparse(handle, mat_A, mat_B, alg, nullptr, nullptr),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename I, typename T>
 void testing_dense_to_sparse_coo(const Arguments& arg)
 {
     I                             m     = arg.M;
@@ -309,7 +240,6 @@ void testing_dense_to_sparse_coo(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TYPE)                                                          \
-    template void testing_dense_to_sparse_coo_bad_arg<ITYPE, TYPE>(const Arguments& arg); \
     template void testing_dense_to_sparse_coo<ITYPE, TYPE>(const Arguments& arg)
 INSTANTIATE(int32_t, _Float16);
 INSTANTIATE(int32_t, rocsparse_bfloat16);

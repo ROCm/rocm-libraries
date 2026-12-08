@@ -163,11 +163,6 @@ Tests:
   matrix: [rocsparse_matrix_random]
 
 # Pre_checkin
-- name: bsrilu0_bad_arg
-  category: pre_checkin
-  function: bsrilu0_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrilu0
   category: pre_checkin
   function: bsrilu0

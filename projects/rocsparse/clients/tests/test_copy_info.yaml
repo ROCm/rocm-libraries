@@ -55,30 +55,6 @@ Definitions:
     - { M: 102894, N: 102894 }
 
 Tests:
-- name: copy_info_bad_arg
-  category: pre_checkin
-  function: copy_info_bad_arg
-  precision: *single_double_precisions_complex_real
-  M_N: *M_N_range_quick
-  transA: [rocsparse_operation_none, rocsparse_operation_transpose]
-  matrix: [rocsparse_matrix_random]
-
-- name: copy_info_bad_arg
-  category: pre_checkin
-  function: copy_info_bad_arg
-  precision: *single_double_precisions_complex_real
-  M_N: *M_N_range_checkin
-  transA: [rocsparse_operation_none, rocsparse_operation_transpose]
-  matrix: [rocsparse_matrix_random]
-
-- name: copy_info_bad_arg
-  category: pre_checkin
-  function: copy_info_bad_arg
-  precision: *single_double_precisions_complex_real
-  M_N: *M_N_range_nightly
-  transA: [rocsparse_operation_none, rocsparse_operation_transpose]
-  matrix: [rocsparse_matrix_random]
-
 - name: copy_info
   category: quick
   function: copy_info

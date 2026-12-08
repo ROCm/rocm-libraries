@@ -25,8 +25,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename J, typename T>
-void testing_spgeam_reuse_csr_2_bad_arg(const Arguments& arg);
 void testing_spgeam_reuse_csr_2_extra(const Arguments& arg);
 template <typename I, typename J, typename T>
 void testing_spgeam_reuse_csr_2(const Arguments& arg);

@@ -37,11 +37,6 @@ Definitions:
     - { M:  74217, N:  74217 }
 
 Tests:
-- name: check_matrix_csr_bad_arg
-  category: pre_checkin
-  function: check_matrix_csr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 # m = 0: a valid empty CSR matrix, including (0, n) and (0, 0).
 - name: check_matrix_csr_empty
   category: quick

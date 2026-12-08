@@ -56,28 +56,14 @@ namespace
                 {
                     call_t::template testing<P...>(arg);
                 }
+                else if(const std::string extra_name = std::string(name_ROUTINE) + "_extra";
+                        !strcmp(arg.function, extra_name.c_str()))
+                {
+                    call_t::testing_extra(arg);
+                }
                 else
                 {
-                    std::string s(name_ROUTINE);
-                    s += "_bad_arg";
-                    if(!strcmp(arg.function, s.c_str()))
-                    {
-                        call_t::template testing_bad_arg<P...>(arg);
-                    }
-                    else
-                    {
-                        std::string s1(name_ROUTINE);
-                        s1 += "_extra";
-                        if(!strcmp(arg.function, s1.c_str()))
-                        {
-                            call_t::testing_extra(arg);
-                        }
-                        else
-                        {
-                            FAIL() << "Internal error: Test called with unknown function: "
-                                   << arg.function;
-                        }
-                    }
+                    FAIL() << "Internal error: Test called with unknown function: " << arg.function;
                 }
             }
         };
@@ -96,7 +82,7 @@ namespace
                 // silently dropped from the test suite. Register it anyway so that it
                 // FAILs loudly at run time (via rocsparse_test_invalid) instead of
                 // disappearing without a trace. Rows that do not name this routine
-                // (e.g. _bad_arg / _extra, or rows meant for other routines) keep the
+                // (e.g. _extra, or rows meant for other routines) keep the
                 // normal filtering behavior.
                 if(!supported && !strcmp(arg.function, rocsparse_test_enum::to_string(ROUTINE)))
                 {
@@ -109,12 +95,9 @@ namespace
             static bool function_filter(const Arguments& arg)
             {
                 const char* name = rocsparse_test_enum::to_string(ROUTINE);
-                std::string s(name);
-                s += "_bad_arg";
                 std::string s1(name);
                 s1 += "_extra";
-                return !strcmp(arg.function, name) || !strcmp(arg.function, s.c_str())
-                       || !strcmp(arg.function, s1.c_str());
+                return !strcmp(arg.function, name) || !strcmp(arg.function, s1.c_str());
             }
 
             static bool arch_filter(const Arguments& arg)
@@ -308,31 +291,17 @@ namespace
                 }
                 }
 
-                //
-                // Check if this is bad_arg
-                //
+                const std::string suffix = functors_t::name_suffix(arg);
+                if(suffix.size() > 0)
                 {
-                    const char* name = rocsparse_test_enum::to_string(ROUTINE);
-                    std::string s1(name);
-                    s1 += "_bad_arg";
-                    if(!strcmp(arg.function, s1.c_str()))
-                    {
-                        s << "_bad_arg";
-                    }
-                    else
-                    {
-                        const std::string suffix = functors_t::name_suffix(arg);
-                        if(suffix.size() > 0)
-                        {
-                            s << '_' << suffix;
-                        }
-
-                        if(from_file)
-                        {
-                            s << '_' << rocsparse_filename2string(arg.filename);
-                        }
-                    }
+                    s << '_' << suffix;
                 }
+
+                if(from_file)
+                {
+                    s << '_' << rocsparse_filename2string(arg.filename);
+                }
+
                 return RocSPARSE_TestName<PROXY>{} << s.str();
             }
         };

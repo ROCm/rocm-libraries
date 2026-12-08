@@ -25,8 +25,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename J, typename A, typename B, typename C, typename T>
-void testing_sddmm_batched_csr_bad_arg(const Arguments& arg);
 void testing_sddmm_batched_csr_extra(const Arguments& arg);
 template <typename I, typename J, typename A, typename B, typename C, typename T>
 void testing_sddmm_batched_csr(const Arguments& arg);

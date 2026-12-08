@@ -24,100 +24,6 @@
 #include "rocsparse_enum.hpp"
 #include "testing.hpp"
 
-#include "auto_testing_bad_arg.hpp"
-
-template <typename T>
-void testing_bsrgeam_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 1;
-    T                   h_alpha   = 0.6;
-    T                   h_beta    = 0.2;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptors
-    rocsparse_local_mat_descr local_descr_A;
-    rocsparse_local_mat_descr local_descr_B;
-    rocsparse_local_mat_descr local_descr_C;
-
-    rocsparse_handle          handle        = local_handle;
-    rocsparse_direction       dir           = rocsparse_direction_row;
-    rocsparse_int             mb            = safe_size;
-    rocsparse_int             nb            = safe_size;
-    rocsparse_int             block_dim     = safe_size;
-    const T*                  alpha         = &h_alpha;
-    const rocsparse_mat_descr descr_A       = local_descr_A;
-    rocsparse_int             nnzb_A        = safe_size;
-    const T*                  bsr_val_A     = (const T*)0x4;
-    const rocsparse_int*      bsr_row_ptr_A = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_col_ind_A = (const rocsparse_int*)0x4;
-    const T*                  beta          = &h_beta;
-    const rocsparse_mat_descr descr_B       = local_descr_B;
-    rocsparse_int             nnzb_B        = safe_size;
-    const T*                  bsr_val_B     = (const T*)0x4;
-    const rocsparse_int*      bsr_row_ptr_B = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_col_ind_B = (const rocsparse_int*)0x4;
-    const rocsparse_mat_descr descr_C       = local_descr_C;
-    T*                        bsr_val_C     = (T*)0x4;
-
-    host_dense_vector<rocsparse_int> hbsr_row_ptr_C(safe_size + 1);
-    hbsr_row_ptr_C[0] = 0;
-    hbsr_row_ptr_C[1] = 1;
-    device_dense_vector<rocsparse_int> dbsr_row_ptr_C(hbsr_row_ptr_C);
-
-    rocsparse_int* bsr_row_ptr_C = (rocsparse_int*)dbsr_row_ptr_C;
-    rocsparse_int* bsr_col_ind_C = (rocsparse_int*)0x4;
-    rocsparse_int* nnzb_C        = (rocsparse_int*)0x4;
-
-#define PARAMS_NNZB                                                                         \
-    handle, dir, mb, nb, block_dim, descr_A, nnzb_A, bsr_row_ptr_A, bsr_col_ind_A, descr_B, \
-        nnzb_B, bsr_row_ptr_B, bsr_col_ind_B, descr_C, bsr_row_ptr_C, nnzb_C
-
-#define PARAMS                                                                                  \
-    handle, dir, mb, nb, block_dim, alpha, descr_A, nnzb_A, bsr_val_A, bsr_row_ptr_A,           \
-        bsr_col_ind_A, beta, descr_B, nnzb_B, bsr_val_B, bsr_row_ptr_B, bsr_col_ind_B, descr_C, \
-        bsr_val_C, bsr_row_ptr_C, bsr_col_ind_C
-
-    bad_arg_analysis(rocsparse_bsrgeam_nnzb, PARAMS_NNZB);
-    bad_arg_analysis(rocsparse_bsrgeam<T>, PARAMS);
-    for(auto val : rocsparse_matrix_type_t::values)
-    {
-        if(val != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_A, val));
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_B, val));
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_C, val));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_bsrgeam_nnzb(PARAMS_NNZB),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_bsrgeam<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_A, rocsparse_matrix_type_general));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_B, rocsparse_matrix_type_general));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_C, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_A, rocsparse_matrix_type_general));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_B, rocsparse_matrix_type_general));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_C, rocsparse_matrix_type_general));
-
-    // Check block_dim == 0
-    block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrgeam_nnzb(PARAMS_NNZB), rocsparse_status_invalid_size);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrgeam<T>(PARAMS), rocsparse_status_invalid_size);
-    block_dim = safe_size;
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr_A, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr_B, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr_C, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrgeam_nnzb(PARAMS_NNZB),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsrgeam<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-
-#undef PARAMS
-#undef PARAMS_NNZB
-}
 
 template <typename T>
 void testing_bsrgeam(const Arguments& arg)
@@ -498,7 +404,6 @@ void testing_bsrgeam(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_bsrgeam_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_bsrgeam<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

@@ -89,9 +89,10 @@ def runTestCommand (platform, project, gfilter, boolean rocmExamples=false, Stri
                 export LD_LIBRARY_PATH=/opt/rocm/lib/
                 # Same shell step as rocsparse-test. Groovy calls before this
                 # script are not executed by Math CI.
-                cmake --build . --target rocsparse-unit-test rocsparse-unit-test-device
+                cmake --build . --target rocsparse-unit-test rocsparse-unit-test-device rocsparse-unit-test-bad-args
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test --gtest_output=xml:test_detail_unit.xml --gtest_color=yes
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-device --gtest_output=xml:test_detail_unit_device.xml --gtest_color=yes
+                GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-bad-args --gtest_output=xml:test_detail_unit_bad_args.xml --gtest_color=yes
                 cd clients/staging
                 ${hmmTestCommand}
             """
@@ -195,9 +196,10 @@ def runCoverageCommand (platform, project, gfilter, String dirmode = "release")
                 # Same shell step as coverage. Groovy calls before this
                 # script are not executed, so a unit-test failure must be
                 # raised here, before make coverage ignores it.
-                cmake --build . --target rocsparse-unit-test rocsparse-unit-test-device
+                cmake --build . --target rocsparse-unit-test rocsparse-unit-test-device rocsparse-unit-test-bad-args
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test --gtest_output=xml:test_detail_unit.xml --gtest_color=yes
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-device --gtest_output=xml:test_detail_unit_device.xml --gtest_color=yes
+                GTEST_LISTENER=NO_PASS_LINE_IN_LOG ./clients/staging/rocsparse-unit-test-bad-args --gtest_output=xml:test_detail_unit_bad_args.xml --gtest_color=yes
                 GTEST_LISTENER=NO_PASS_LINE_IN_LOG make coverage_cleanup coverage GTEST_FILTER=${gfilter}-*known_bug*
                 # A failed coverage_split must not leave a unit report behind for the merge.
                 if ! make coverage_split; then

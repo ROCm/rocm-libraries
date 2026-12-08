@@ -163,17 +163,6 @@ Tests:
             rocsparse_format_ell]
 
 # Pre_checkin
-- name: sddmm_bad_arg
-  category: pre_checkin
-  function: sddmm_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-  formatC: [rocsparse_format_coo, 
-            rocsparse_format_coo_aos,
-            rocsparse_format_csr,
-            rocsparse_format_csc,
-            rocsparse_format_ell]
-
 - name: sddmm
   category: pre_checkin
   function: sddmm

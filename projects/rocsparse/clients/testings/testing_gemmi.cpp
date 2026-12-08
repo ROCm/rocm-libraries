@@ -25,57 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_gemmi_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create rocsparse mat descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    T h_alpha = static_cast<T>(1);
-    T h_beta  = static_cast<T>(1);
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_operation       trans_A     = rocsparse_operation_none;
-    rocsparse_operation       trans_B     = rocsparse_operation_transpose;
-    rocsparse_int             m           = safe_size;
-    rocsparse_int             n           = safe_size;
-    rocsparse_int             k           = safe_size;
-    rocsparse_int             nnz         = safe_size;
-    const T*                  alpha       = &h_alpha;
-    const T*                  A           = (const T*)0x4;
-    rocsparse_int             lda         = safe_size;
-    const rocsparse_mat_descr descr       = local_descr;
-    const T*                  csr_val     = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind = (const rocsparse_int*)0x4;
-    const T*                  beta        = &h_beta;
-    T*                        C           = (T*)0x4;
-    rocsparse_int             ldc         = safe_size;
-
-#define PARAMS                                                                          \
-    handle, trans_A, trans_B, m, n, k, nnz, alpha, A, lda, descr, csr_val, csr_row_ptr, \
-        csr_col_ind, beta, C, ldc
-
-    bad_arg_analysis(rocsparse_gemmi<T>, PARAMS);
-
-    {
-        auto tmp = trans_A;
-        trans_A  = rocsparse_operation_transpose;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_gemmi<T>(PARAMS), rocsparse_status_not_implemented);
-        trans_A = tmp;
-    }
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_symmetric));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gemmi<T>(PARAMS), rocsparse_status_not_implemented);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-#undef PARAMS
-}
-
-template <typename T>
 void testing_gemmi(const Arguments& arg)
 {
     rocsparse_int               M       = arg.M;
@@ -221,7 +170,6 @@ void testing_gemmi(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_gemmi_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gemmi<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

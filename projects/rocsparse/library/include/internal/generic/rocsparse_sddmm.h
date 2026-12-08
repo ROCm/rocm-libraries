@@ -116,12 +116,13 @@ rocsparse_status rocsparse_sddmm_buffer_size(rocsparse_handle            handle,
 *  @param[in]
 *  temp_buffer  temporary storage buffer allocated by the user.
 *  The size must be greater or equal to the size obtained with \ref rocsparse_sddmm_buffer_size.
+*  It is not used by this routine and can be \p nullptr.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA or \p opB is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
-*          \p mat_A, \p mat_B, \p mat_C, or \p temp_buffer pointer is invalid.
+*          \p mat_A, \p mat_B, or \p mat_C pointer is invalid.
 *  \retval rocsparse_status_not_implemented
 *          \p opA == \ref rocsparse_operation_conjugate_transpose or
 *          \p opB == \ref rocsparse_operation_conjugate_transpose.
@@ -318,12 +319,15 @@ rocsparse_status rocsparse_sddmm_preprocess(rocsparse_handle            handle,
 *  @param[in]
 *  temp_buffer  temporary storage buffer allocated by the user.
 *  The size must be greater or equal to the size obtained with \ref rocsparse_sddmm_buffer_size.
+*  It is only required by the deprecated algorithm \ref rocsparse_sddmm_alg_dense, for which the size
+*  is not zero when \f$C\f$ has nonzero entries. It can be \p nullptr otherwise.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_value the value of \p opA, \p opB, \p compute\_type, or \p alg is incorrect.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
-*          \p mat_A, \p mat_B, \p mat_C, or \p temp_buffer pointer is invalid.
+*          \p mat_A, \p mat_B, or \p mat_C pointer is invalid, or \p temp_buffer is \p nullptr
+*          with \ref rocsparse_sddmm_alg_dense and a \f$C\f$ with nonzero entries.
 *  \retval rocsparse_status_not_implemented
 *          \p opA == \ref rocsparse_operation_conjugate_transpose or
 *          \p opB == \ref rocsparse_operation_conjugate_transpose.

@@ -26,41 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_nnz_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle                 = local_handle;
-    rocsparse_direction       dir                    = rocsparse_direction_row;
-    rocsparse_int             m                      = safe_size;
-    rocsparse_int             n                      = safe_size;
-    const rocsparse_mat_descr descr                  = local_descr;
-    const T*                  A                      = (const T*)0x4;
-    rocsparse_int             ld                     = safe_size;
-    rocsparse_int*            nnz_per_row_columns    = (rocsparse_int*)0x4;
-    rocsparse_int*            nnz_total_dev_host_ptr = (rocsparse_int*)0x4;
-
-#define PARAMS handle, dir, m, n, descr, A, ld, nnz_per_row_columns, nnz_total_dev_host_ptr
-    bad_arg_analysis(rocsparse_nnz<T>, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_nnz<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-    // ld < m
-    m  = 4;
-    ld = 2;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_nnz<T>(PARAMS), rocsparse_status_invalid_size);
-#undef PARAMS
-}
-
-template <typename T>
 void testing_nnz(const Arguments& arg)
 {
     rocsparse_int       M    = arg.M;
@@ -213,7 +178,6 @@ void testing_nnz(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                          \
-    template void testing_nnz_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_nnz<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

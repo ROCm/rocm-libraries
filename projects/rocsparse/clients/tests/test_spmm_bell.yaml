@@ -116,12 +116,6 @@ Tests:
 
 
 # Pre-checkin
-- name: spmm_bell_bad_arg
-  category: pre_checkin
-  function: spmm_bell_bad_arg
-  indextype: *i32
-  precision: *single_double_precisions_complex_real
-
 - name: spmm_bell
   category: pre_checkin
   function: spmm_bell

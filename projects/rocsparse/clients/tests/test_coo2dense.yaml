@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: coo2dense_bad_arg
-  category: pre_checkin
-  function: coo2dense_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: coo2dense
   category: quick
   function: coo2dense

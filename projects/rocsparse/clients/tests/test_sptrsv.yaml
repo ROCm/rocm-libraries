@@ -163,12 +163,6 @@ Tests:
   batch_count: [1]
 
 # Pre_checkin
-- name: sptrsv_bad_arg
-  category: pre_checkin
-  function: sptrsv_bad_arg
-  precision: *single_double_precisions_complex_real
-  formatA: [rocsparse_format_csr]
-
 - name: sptrsv
   category: pre_checkin
   function: sptrsv

@@ -112,11 +112,6 @@ Tests:
   filename: [nos5]
 
 # Pre-checkin
-- name: gebsr2gebsc_bad_arg
-  category: pre_checkin
-  function: gebsr2gebsc_bad_arg
-  precision: *single_double_precisions_complex_real
-  
 - name: gebsr2gebsc
   category: pre_checkin
   function: gebsr2gebsc

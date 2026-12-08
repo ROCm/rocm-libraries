@@ -26,93 +26,6 @@
 #include <tuple>
 
 template <typename I, typename J, typename A, typename B, typename C, typename T>
-void testing_spmm_csc_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle      = local_handle;
-    J                    m           = safe_size;
-    J                    n           = safe_size;
-    J                    k           = safe_size;
-    I                    nnz         = safe_size;
-    const T*             alpha       = (const T*)0x4;
-    const T*             beta        = (const T*)0x4;
-    void*                csc_val     = (void*)0x4;
-    void*                csc_col_ptr = (void*)0x4;
-    void*                csc_row_ind = (void*)0x4;
-    void*                dense_B     = (void*)0x4;
-    void*                dense_C     = (void*)0x4;
-    rocsparse_operation  trans_A     = rocsparse_operation_none;
-    rocsparse_operation  trans_B     = rocsparse_operation_none;
-    rocsparse_index_base base        = rocsparse_index_base_zero;
-    rocsparse_order      order_B     = rocsparse_order_column;
-    rocsparse_order      order_C     = rocsparse_order_column;
-    rocsparse_spmm_alg   alg         = rocsparse_spmm_alg_default;
-    rocsparse_spmm_stage stage       = rocsparse_spmm_stage_compute;
-
-    rocsparse_indextype itype        = get_indextype<I>();
-    rocsparse_indextype jtype        = get_indextype<J>();
-    rocsparse_datatype  atype        = get_datatype<A>();
-    rocsparse_datatype  btype        = get_datatype<B>();
-    rocsparse_datatype  ctype        = get_datatype<C>();
-    rocsparse_datatype  compute_type = get_datatype<T>();
-
-    // SpMM structures
-    static const bool     csc_format_required = true;
-    rocsparse_local_spmat local_mat_A(m,
-                                      k,
-                                      nnz,
-                                      csc_col_ptr,
-                                      csc_row_ind,
-                                      csc_val,
-                                      itype,
-                                      jtype,
-                                      base,
-                                      atype,
-                                      csc_format_required);
-    rocsparse_local_dnmat local_mat_B(k, n, k, dense_B, btype, order_B);
-    rocsparse_local_dnmat local_mat_C(m, n, m, dense_C, ctype, order_C);
-
-    rocsparse_spmat_descr mat_A = local_mat_A;
-    rocsparse_dnmat_descr mat_B = local_mat_B;
-    rocsparse_dnmat_descr mat_C = local_mat_C;
-
-    int       nargs_to_exclude   = 2;
-    const int args_to_exclude[2] = {11, 12};
-
-#define PARAMS                                                                            \
-    handle, trans_A, trans_B, alpha, mat_A, mat_B, beta, mat_C, compute_type, alg, stage, \
-        buffer_size, temp_buffer
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(rocsparse_spmm, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = (size_t*)0x4;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(rocsparse_spmm, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = (void*)0x4;
-        select_bad_arg_analysis(rocsparse_spmm, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-
-    {
-        size_t* buffer_size = nullptr;
-        void*   temp_buffer = nullptr;
-        select_bad_arg_analysis(rocsparse_spmm, nargs_to_exclude, args_to_exclude, PARAMS);
-    }
-#undef PARAMS
-}
-
-template <typename I, typename J, typename A, typename B, typename C, typename T>
 void testing_spmm_csc(const Arguments& arg)
 {
     J                    M               = arg.M;
@@ -403,12 +316,8 @@ void testing_spmm_csc(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                              \
-    template void testing_spmm_csc_bad_arg<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
-        const Arguments& arg);                                                        \
     template void testing_spmm_csc<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(const Arguments& arg)
 #define INSTANTIATE_MIXED(ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE)                   \
-    template void testing_spmm_csc_bad_arg<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>( \
-        const Arguments& arg);                                                        \
     template void testing_spmm_csc<ITYPE, JTYPE, ATYPE, XTYPE, YTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

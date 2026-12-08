@@ -458,6 +458,7 @@ if(BUILD_CODE_COVERAGE)
     # unit-test failure from aborting the coverage upload.
     COMMAND sh -c "env -u GTEST_FILTER LLVM_PROFILE_FILE=./coverage-report/profraw/rocsparse-coverage_unit_%m.profraw ./clients/staging/rocsparse-unit-test --gtest_filter='*' || true"
     COMMAND sh -c "env -u GTEST_FILTER LLVM_PROFILE_FILE=./coverage-report/profraw/rocsparse-coverage_unit_%m.profraw ./clients/staging/rocsparse-unit-test-device --gtest_filter='*' || true"
+    COMMAND sh -c "env -u GTEST_FILTER LLVM_PROFILE_FILE=./coverage-report/profraw/rocsparse-coverage_unit_%m.profraw ./clients/staging/rocsparse-unit-test-bad-args --gtest_filter='*' || true"
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     )
 
@@ -469,6 +470,9 @@ if(BUILD_CODE_COVERAGE)
   endif()
   if(TARGET rocsparse-unit-test-device)
     add_dependencies(coverage_analysis rocsparse-unit-test-device)
+  endif()
+  if(TARGET rocsparse-unit-test-bad-args)
+    add_dependencies(coverage_analysis rocsparse-unit-test-bad-args)
   endif()
 
   find_program(
@@ -499,6 +503,9 @@ if(BUILD_CODE_COVERAGE)
   endif()
   if(TARGET rocsparse-unit-test-device)
     list(APPEND COVERAGE_OBJECTS -object ./clients/staging/rocsparse-unit-test-device)
+  endif()
+  if(TARGET rocsparse-unit-test-bad-args)
+    list(APPEND COVERAGE_OBJECTS -object ./clients/staging/rocsparse-unit-test-bad-args)
   endif()
 
   # Python script to filter coverage exclusion markers (LCOV_EXCL_START/LCOV_EXCL_STOP)

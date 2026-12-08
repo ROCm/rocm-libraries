@@ -24,14 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename T>
-void testing_sptrsm_coo_bad_arg(const Arguments& arg)
-{
-    //
-    // Bad args of sptrsm is already tested in testing_sptrsm_csr_bad_arg
-    //
-}
-
-template <typename I, typename T>
 void testing_sptrsm_coo(const Arguments& arg)
 {
     I M = arg.M;
@@ -561,7 +553,6 @@ void testing_sptrsm_coo(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                                 \
-    template void testing_sptrsm_coo_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_sptrsm_coo<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

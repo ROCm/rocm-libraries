@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_csrcolor_bad_arg(const Arguments& arg);
 void testing_csrcolor_extra(const Arguments& arg);
 template <typename T>
 void testing_csrcolor(const Arguments& arg);

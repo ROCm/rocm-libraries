@@ -52,11 +52,6 @@ Definitions:
     - { alpha:   2.0, alphai:  1.0 }
 
 Tests:
-- name: bsrsv_bad_arg
-  category: pre_checkin
-  function: bsrsv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrsv
   category: pre_checkin
   function: bsrsv

@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: axpyi_bad_arg
-  category: pre_checkin
-  function: axpyi_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: axpyi
   category: quick
   function: axpyi

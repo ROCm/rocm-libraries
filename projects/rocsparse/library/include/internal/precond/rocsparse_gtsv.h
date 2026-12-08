@@ -350,13 +350,16 @@ rocsparse_status rocsparse_zgtsv_no_pivot_buffer_size(rocsparse_handle          
 *  @param[in]
 *  ldb         leading dimension of B. Must satisfy \p ldb >= max(1, m).
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user.
+*  temp_buffer temporary storage buffer allocated by the user. It is only used, and only
+*              required to be non-null, when \p m > 1024. When \p m <= 1024 the systems are
+*              solved without it and it can be \p nullptr.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_size \p m, \p n, or \p ldb is invalid.
 *  \retval     rocsparse_status_invalid_pointer \p dl, \p d,
-*              \p du, \p B, or \p temp_buffer pointer is invalid.
+*              \p du, or \p B pointer is invalid, or \p temp_buffer is \p nullptr
+*              while \p m > 1024.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *
 *  \par Example
@@ -574,13 +577,16 @@ rocsparse_status
 *  @param[in]
 *  batch_stride the number of elements that separate each system. Must satisfy \p batch_stride >= \p m.
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user.
+*  temp_buffer temporary storage buffer allocated by the user. It is only used, and only
+*              required to be non-null, when \p m > 1024. When \p m <= 1024 the systems are
+*              solved without it and it can be \p nullptr.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_size \p m, \p batch_count, or \p batch_stride is invalid.
 *  \retval     rocsparse_status_invalid_pointer \p dl, \p d,
-*              \p du, \p x, or \p temp_buffer pointer is invalid.
+*              \p du, or \p x pointer is invalid, or \p temp_buffer is \p nullptr
+*              while \p m > 1024.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *
 *  \par Example

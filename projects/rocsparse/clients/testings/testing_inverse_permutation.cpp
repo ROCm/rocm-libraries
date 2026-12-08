@@ -25,18 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_inverse_permutation_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle local_handle;
-    rocsparse_handle       handle = local_handle;
-    rocsparse_int          n      = 1;
-    rocsparse_int*         p      = (rocsparse_int*)0x4;
-    rocsparse_int*         q      = (rocsparse_int*)0x4;
-    rocsparse_index_base   base   = rocsparse_index_base_zero;
-    bad_arg_analysis(rocsparse_inverse_permutation, handle, n, p, q, base);
-}
-
-template <typename T>
 void testing_inverse_permutation(const Arguments& arg)
 {
     rocsparse_int        N    = arg.N;
@@ -96,7 +84,6 @@ void testing_inverse_permutation(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                          \
-    template void testing_inverse_permutation_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_inverse_permutation<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

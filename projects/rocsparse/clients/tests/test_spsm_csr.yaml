@@ -185,11 +185,6 @@ Tests:
   function: spsm_csr_extra
 
 # Pre_checkin
-- name: spsm_csr_bad_arg
-  category: pre_checkin
-  function: spsm_csr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: spsm_csr
   category: pre_checkin
   function: spsm_csr

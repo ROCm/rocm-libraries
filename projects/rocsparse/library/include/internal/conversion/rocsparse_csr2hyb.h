@@ -77,8 +77,12 @@ extern "C" {
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m, \p n, or \p user_ell_width is invalid.
-*  \retval     rocsparse_status_invalid_value \p partition_type is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p n is invalid.
+*  \retval     rocsparse_status_invalid_value \p partition_type is invalid, or
+*              \p partition_type == \ref rocsparse_hyb_partition_user and \p user_ell_width
+*              is negative or larger than twice the average number of nonzeros per row
+*              (more precisely, larger than 2 * (nnz - 1) / \p m + 1). A width of 0 is valid:
+*              all the nonzeros then go to the COO part.
 *  \retval     rocsparse_status_invalid_pointer \p descr, \p hyb, \p csr_val,
 *              \p csr_row_ptr, or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_memory_error the buffer for the HYB matrix could not be
@@ -86,6 +90,8 @@ extern "C" {
 *  \retval     rocsparse_status_internal_error an internal error occurred.
 *  \retval     rocsparse_status_not_implemented
 *              \ref rocsparse_matrix_type != \ref rocsparse_matrix_type_general.
+*  \retval     rocsparse_status_requires_sorted_storage the storage mode of \p descr is not
+*              \ref rocsparse_storage_mode_sorted.
 *
 *  \par Example
 *  This example converts a CSR matrix into a HYB matrix using user-defined partitioning.

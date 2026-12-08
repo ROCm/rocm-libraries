@@ -26,7 +26,6 @@
 
 #include "rocsparse.hpp"
 
-#include "auto_testing_bad_arg.hpp"
 #include "gbyte.hpp"
 #include "rocsparse_check.hpp"
 #include "rocsparse_host.hpp"
@@ -38,73 +37,6 @@
 #include "utility.hpp"
 #include <chrono>
 #include <thread>
-
-template <rocsparse_direction DIRA, typename T>
-void testing_dense2csx_bad_arg(const Arguments& arg)
-{
-
-    rocsparse_local_handle         local_handle;
-    rocsparse_local_mat_descr      local_descr;
-    rocsparse_handle               handle = local_handle;
-    static constexpr rocsparse_int m      = 10;
-    static constexpr rocsparse_int n      = 10;
-    rocsparse_mat_descr            descr  = local_descr;
-    static constexpr rocsparse_int lda    = m;
-    const T*                       A      = (T*)0x4;
-    switch(DIRA)
-    {
-    case rocsparse_direction_row:
-    {
-
-        T*                   csr_val      = (T*)0x4;
-        rocsparse_int*       csr_row_ptr  = (rocsparse_int*)0x4;
-        rocsparse_int*       csr_col_ind  = (rocsparse_int*)0x4;
-        const rocsparse_int* nnz_per_rows = (const rocsparse_int*)0x4;
-
-        bad_arg_analysis(rocsparse_dense2csr<T>,
-                         handle,
-                         m,
-                         n,
-                         descr,
-                         A,
-                         lda,
-                         nnz_per_rows,
-                         csr_val,
-                         csr_row_ptr,
-                         csr_col_ind);
-        EXPECT_ROCSPARSE_STATUS(
-            rocsparse_dense2csr<T>(
-                handle, m, n, descr, A, m - 1, nnz_per_rows, csr_val, csr_row_ptr, csr_col_ind),
-            rocsparse_status_invalid_size);
-        break;
-    }
-
-    case rocsparse_direction_column:
-    {
-        T*                   csc_val         = (T*)0x4;
-        rocsparse_int*       csc_col_ptr     = (rocsparse_int*)0x4;
-        rocsparse_int*       csc_row_ind     = (rocsparse_int*)0x4;
-        const rocsparse_int* nnz_per_columns = (const rocsparse_int*)0x4;
-
-        bad_arg_analysis(rocsparse_dense2csc<T>,
-                         handle,
-                         m,
-                         n,
-                         descr,
-                         A,
-                         lda,
-                         nnz_per_columns,
-                         csc_val,
-                         csc_col_ptr,
-                         csc_row_ind);
-        EXPECT_ROCSPARSE_STATUS(
-            rocsparse_dense2csc<T>(
-                handle, m, n, descr, A, m - 1, nnz_per_columns, csc_val, csc_col_ptr, csc_row_ind),
-            rocsparse_status_invalid_size);
-        break;
-    }
-    }
-}
 
 template <rocsparse_direction DIRA, typename T, typename FUNC>
 void testing_dense2csx(const Arguments& arg, FUNC& dense2csx)

@@ -25,43 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csr2hyb_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptors
-    rocsparse_local_mat_descr local_descr;
-
-    // Create hyb matrix
-    rocsparse_local_hyb_mat local_hyb;
-
-    rocsparse_handle          handle         = local_handle;
-    rocsparse_int             m              = safe_size;
-    rocsparse_int             n              = safe_size;
-    const rocsparse_mat_descr descr          = local_descr;
-    const T*                  csr_val        = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr    = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind    = (const rocsparse_int*)0x4;
-    rocsparse_hyb_mat         hyb            = local_hyb;
-    rocsparse_hyb_partition   partition_type = rocsparse_hyb_partition_auto;
-
-    int           nargs_to_exclude   = 1;
-    const int     args_to_exclude[1] = {8};
-    rocsparse_int user_ell_width     = 0;
-
-#define PARAMS \
-    handle, m, n, descr, csr_val, csr_row_ptr, csr_col_ind, hyb, user_ell_width, partition_type
-    select_bad_arg_analysis(rocsparse_csr2hyb<T>, nargs_to_exclude, args_to_exclude, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csr2hyb<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-#undef PARAMS
-}
-
-template <typename T>
 void testing_csr2hyb(const Arguments& arg)
 {
 
@@ -283,7 +246,6 @@ void testing_csr2hyb(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_csr2hyb_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csr2hyb<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

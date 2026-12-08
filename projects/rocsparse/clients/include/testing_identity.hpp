@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_identity_bad_arg(const Arguments& arg);
 void testing_identity_extra(const Arguments& arg);
 template <typename T>
 void testing_identity(const Arguments& arg);

@@ -42,11 +42,6 @@ Tests:
   direction: *all_rocsparse_direction
 
 # Pre_checkin
-- name: dnmat_copy_data_bad_arg
-  category: pre_checkin
-  function: dnmat_copy_data_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: dnmat_copy_data
   category: pre_checkin
   function: dnmat_copy_data

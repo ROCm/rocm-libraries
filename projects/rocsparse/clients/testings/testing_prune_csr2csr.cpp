@@ -26,86 +26,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_prune_csr2csr_bad_arg(const Arguments& arg)
-{
-    static const size_t  safe_size                = 1;
-    static rocsparse_int h_nnz_total_dev_host_ptr = 1;
-    static size_t        h_buffer_size            = 1;
-    static T             h_threshold              = static_cast<T>(1);
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create descriptors
-    rocsparse_local_mat_descr local_csr_descr_A;
-    rocsparse_local_mat_descr local_csr_descr_C;
-
-    host_dense_vector<rocsparse_int> hptr(safe_size + 1);
-    hptr[0] = 0;
-    hptr[1] = 1;
-    device_dense_vector<rocsparse_int> dcsr_row_ptr_C(hptr);
-
-    rocsparse_handle          handle                 = local_handle;
-    rocsparse_int             m                      = safe_size;
-    rocsparse_int             n                      = safe_size;
-    rocsparse_int             nnz_A                  = safe_size;
-    const rocsparse_mat_descr csr_descr_A            = local_csr_descr_A;
-    const T*                  csr_val_A              = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr_A          = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind_A          = (const rocsparse_int*)0x4;
-    const rocsparse_mat_descr csr_descr_C            = local_csr_descr_C;
-    T*                        csr_val_C              = (T*)0x4;
-    rocsparse_int*            csr_row_ptr_C          = (rocsparse_int*)dcsr_row_ptr_C;
-    rocsparse_int*            csr_col_ind_C          = (rocsparse_int*)0x4;
-    rocsparse_int*            nnz_total_dev_host_ptr = &h_nnz_total_dev_host_ptr;
-    size_t*                   buffer_size            = &h_buffer_size;
-    void*                     temp_buffer            = (void*)0x4;
-
-    static constexpr int nargs_to_exclude_buffer_size                              = 3;
-    const int            args_to_exclude_buffer_size[nargs_to_exclude_buffer_size] = {8, 10, 12};
-
-    static constexpr int nargs_to_exclude_nnz                      = 2;
-    const int            args_to_exclude_nnz[nargs_to_exclude_nnz] = {8, 12};
-
-    static constexpr int nargs_to_exclude_solve                        = 4;
-    const int            args_to_exclude_solve[nargs_to_exclude_solve] = {8, 10, 12, 13};
-
-    const T* threshold = &h_threshold;
-
-#define PARAMS_BUFFER_SIZE                                                                \
-    handle, m, n, nnz_A, csr_descr_A, csr_val_A, csr_row_ptr_A, csr_col_ind_A, threshold, \
-        csr_descr_C, csr_val_C, csr_row_ptr_C, csr_col_ind_C, buffer_size
-#define PARAMS_NNZ                                                                        \
-    handle, m, n, nnz_A, csr_descr_A, csr_val_A, csr_row_ptr_A, csr_col_ind_A, threshold, \
-        csr_descr_C, csr_row_ptr_C, nnz_total_dev_host_ptr, temp_buffer
-#define PARAMS                                                                            \
-    handle, m, n, nnz_A, csr_descr_A, csr_val_A, csr_row_ptr_A, csr_col_ind_A, threshold, \
-        csr_descr_C, csr_val_C, csr_row_ptr_C, csr_col_ind_C, temp_buffer
-    select_bad_arg_analysis(rocsparse_prune_csr2csr_buffer_size<T>,
-                            nargs_to_exclude_buffer_size,
-                            args_to_exclude_buffer_size,
-                            PARAMS_BUFFER_SIZE);
-    select_bad_arg_analysis(
-        rocsparse_prune_csr2csr_nnz<T>, nargs_to_exclude_nnz, args_to_exclude_nnz, PARAMS_NNZ);
-    select_bad_arg_analysis(
-        rocsparse_prune_csr2csr<T>, nargs_to_exclude_solve, args_to_exclude_solve, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(
-        rocsparse_set_mat_storage_mode(csr_descr_A, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(
-        rocsparse_set_mat_storage_mode(csr_descr_C, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_csr2csr_buffer_size<T>(PARAMS_BUFFER_SIZE),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_csr2csr_nnz<T>(PARAMS_NNZ),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_prune_csr2csr<T>(PARAMS),
-                            rocsparse_status_requires_sorted_storage);
-#undef PARAMS
-#undef PARAMS_NNZ
-#undef PARAMS_BUFFER_SIZE
-}
-
-template <typename T>
 void testing_prune_csr2csr(const Arguments& arg)
 {
     rocsparse_matrix_factory<T> matrix_factory(arg);
@@ -319,7 +239,6 @@ void testing_prune_csr2csr(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                    \
-    template void testing_prune_csr2csr_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_prune_csr2csr<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

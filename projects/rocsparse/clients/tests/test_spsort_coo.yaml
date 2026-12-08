@@ -127,12 +127,6 @@ Tests:
   filename: [nos1]
 
 # pre_checkin
-- name: spsort_coo_bad_arg
-  category: pre_checkin
-  function: spsort_coo_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 - name: spsort_coo
   category: pre_checkin
   function: spsort_coo

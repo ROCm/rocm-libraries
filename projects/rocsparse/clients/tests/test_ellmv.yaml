@@ -48,11 +48,6 @@ Definitions:
     - { alpha:   2.0, beta: -1.2, alphai:  0.0, betai: 0.0 }
 
 Tests:
-- name: ellmv_bad_arg
-  category: pre_checkin
-  function: ellmv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: ellmv_extra
   category: nightly
   hardware: [gfx908, gfx90a]

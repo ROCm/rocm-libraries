@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: csr2hyb_bad_arg
-  category: pre_checkin
-  function: csr2hyb_bad_arg
-  precision: *single_double_precisions_complex_real
-
 # half-dense conversion whose padded ELL size ell_width * m overflows
 # a 32-bit product (40000 * 53688 > 2^31) while csr_nnz stays under 2^31. Reproduces
 # the pre-fix silent ELL under-allocation / out-of-bounds write. Needs ~26 GB device

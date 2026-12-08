@@ -591,6 +591,53 @@ set(ROCSPARSE_UNIT_TEST_CI_LABELS quick standard comprehensive full)
 set_tests_properties(rocsparse-unit-test PROPERTIES LABELS "${ROCSPARSE_UNIT_TEST_CI_LABELS}")
 set_tests_properties(rocsparse-unit-test-device PROPERTIES LABELS "gpu;${ROCSPARSE_UNIT_TEST_CI_LABELS}")
 
+# ---------------------------------------------------------------------------
+# rocsparse-unit-test-bad-args : bad-argument tests of the public API.
+#
+# A third binary, separate from rocsparse-unit-test-device. The device binary
+# compiles library translation units into itself, including
+# rocsparse_argdescr.cpp, so it holds its own copy of the argument-record state.
+# These tests call the public API in librocsparse and read back the argument name
+# and position that the library blames, so they must read the state of the
+# shared library. This binary therefore links only roc::rocsparse and compiles no
+# library sources. A few tests allocate device memory, so it needs a GPU.
+# ---------------------------------------------------------------------------
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/unit_tests_bad_args.cmake)
+
+add_executable(rocsparse-unit-test-bad-args ${ROCSPARSE_UNIT_TEST_BAD_ARGS_SOURCES})
+
+target_compile_definitions(rocsparse-unit-test-bad-args PRIVATE GOOGLE_TEST)
+target_compile_options(rocsparse-unit-test-bad-args PRIVATE
+  -Wno-deprecated
+  -Wno-unused-command-line-argument
+)
+
+# The tests include the clients' utility headers (clients/include/utility.hpp), which
+# in turn include some private library headers from library/src/include.
+target_include_directories(rocsparse-unit-test-bad-args PRIVATE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/include>
+)
+
+target_link_libraries(rocsparse-unit-test-bad-args PRIVATE
+  GTest::gtest
+  roc::rocsparse
+  hip::host
+  hip::device
+)
+
+apply_omp_settings(rocsparse-unit-test-bad-args)
+
+set_target_properties(rocsparse-unit-test-bad-args PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/staging"
+)
+
+add_test(NAME rocsparse-unit-test-bad-args COMMAND rocsparse-unit-test-bad-args)
+set_tests_properties(rocsparse-unit-test-bad-args PROPERTIES
+  LABELS "gpu;${ROCSPARSE_UNIT_TEST_CI_LABELS}")
+
+rocsparse_install_unit_test(rocsparse-unit-test-bad-args)
+
 if(ROCSPARSE_CTEST_INSTALL_FILE)
   file(APPEND "${ROCSPARSE_CTEST_INSTALL_FILE}" [=[
 # rocSPARSE unit-test binaries (quick, standard, comprehensive, full).
@@ -619,6 +666,12 @@ set_tests_properties(rocsparse-unit-test-device PROPERTIES LABELS "gpu;quick;sta
 add_test(rocsparse-unit-test-device_gfx1151 "./rocsparse-unit-test-device")
 set_tests_properties(rocsparse-unit-test-device_gfx1151 PROPERTIES LABELS "gpu;quick;standard;comprehensive;full;ex_gpu_gfx1151")
 
+add_test(rocsparse-unit-test-bad-args "./rocsparse-unit-test-bad-args")
+set_tests_properties(rocsparse-unit-test-bad-args PROPERTIES LABELS "gpu;quick;standard;comprehensive;full")
+
+add_test(rocsparse-unit-test-bad-args_gfx1151 "./rocsparse-unit-test-bad-args")
+set_tests_properties(rocsparse-unit-test-bad-args_gfx1151 PROPERTIES LABELS "gpu;quick;standard;comprehensive;full;ex_gpu_gfx1151")
+
 ]=])
   else()
     # ctest's working directory is bin/rocsparse/, so ".." is bin/.
@@ -642,7 +695,7 @@ endif()
 # nothing. Matches the flags applied to the rocsparse library target.
 # ---------------------------------------------------------------------------
 if(BUILD_CODE_COVERAGE)
-  foreach(_cov_tgt rocsparse-unit-test rocsparse-unit-test-device)
+  foreach(_cov_tgt rocsparse-unit-test rocsparse-unit-test-device rocsparse-unit-test-bad-args)
     if(TARGET ${_cov_tgt})
       # Host-only instrumentation, as for the library target. -Xarch_host keeps
       # it off the device image (AISPARSE-778). ccache < 4.12.1 drops -Xarch_*

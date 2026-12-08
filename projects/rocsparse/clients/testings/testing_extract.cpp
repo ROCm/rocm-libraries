@@ -21,7 +21,6 @@
  * THE SOFTWARE.
  *
  * ************************************************************************ */
-#include "auto_testing_bad_arg.hpp"
 #include "testing.hpp"
 
 //
@@ -93,58 +92,6 @@ static void test_extract_compute_csx(const host_csx_matrix<DIRECTION, T, I, J>& 
     for(J i = 0; i <= size; ++i)
     {
         T_.ptr[i] += T_.base;
-    }
-}
-
-//
-// Testing bad arguments.
-//
-template <typename I, typename J, typename T>
-void testing_extract_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle  local_handle;
-    rocsparse_spmat_descr   source            = (rocsparse_spmat_descr)0x4;
-    rocsparse_spmat_descr   target            = (rocsparse_spmat_descr)0x4;
-    rocsparse_handle        handle            = local_handle;
-    rocsparse_extract_alg   alg               = rocsparse_extract_alg_default;
-    rocsparse_extract_stage stage             = rocsparse_extract_stage_analysis;
-    size_t                  local_buffer_size = 100;
-    void*                   buffer            = (void*)0x4;
-    {
-        rocsparse_extract_descr* descr = (rocsparse_extract_descr*)0x4;
-        bad_arg_analysis(rocsparse_create_extract_descr, descr, source, target, alg);
-    }
-
-    {
-        rocsparse_extract_descr descr = (rocsparse_extract_descr)0x4;
-
-        {
-            size_t* buffer_size_in_bytes = &local_buffer_size;
-            bad_arg_analysis(rocsparse_extract_buffer_size,
-                             handle,
-                             descr,
-                             source,
-                             target,
-                             stage,
-                             buffer_size_in_bytes);
-        }
-
-        {
-            size_t               buffer_size_in_bytes              = local_buffer_size;
-            static constexpr int nargs_to_exclude                  = 1;
-            static constexpr int args_to_exclude[nargs_to_exclude] = {5};
-
-            select_bad_arg_analysis(rocsparse_extract,
-                                    nargs_to_exclude,
-                                    args_to_exclude,
-                                    handle,
-                                    descr,
-                                    source,
-                                    target,
-                                    stage,
-                                    buffer_size_in_bytes,
-                                    buffer);
-        }
     }
 }
 
@@ -413,7 +360,6 @@ void testing_extract(const Arguments& arg)
 void testing_extract_extra(const Arguments& arg) {}
 
 #define INSTANTIATE(ITYPE, JTYPE, TYPE)                                              \
-    template void testing_extract_bad_arg<ITYPE, JTYPE, TYPE>(const Arguments& arg); \
     template void testing_extract<ITYPE, JTYPE, TYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

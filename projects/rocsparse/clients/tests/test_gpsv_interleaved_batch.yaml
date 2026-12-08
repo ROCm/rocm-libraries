@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: gpsv_interleaved_batch_bad_arg
-  category: pre_checkin
-  function: gpsv_interleaved_batch_bad_arg
-  precision: *single_double_precisions_complex_real
-
 # Smallest accepted order. The complex QR back-substitution must not update row m - 4.
 - name: gpsv_interleaved_batch
   category: quick

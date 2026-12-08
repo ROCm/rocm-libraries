@@ -26,12 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: rot_bad_arg
-  category: pre_checkin
-  function: rot_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 # rot with a 64-bit index type and nnz just past 2^32. Needs a large-memory
 # device (~64 GiB of device data); skipped elsewhere.
 - name: rot_extra

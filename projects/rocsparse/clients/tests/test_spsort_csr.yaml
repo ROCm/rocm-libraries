@@ -104,12 +104,6 @@ Tests:
   precision: *single_precision
 
 # pre_checkin
-- name: spsort_csr_bad_arg
-  category: pre_checkin
-  function: spsort_csr_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 - name: spsort_csr
   category: pre_checkin
   function: spsort_csr

@@ -124,11 +124,6 @@ Tests:
   filename: [nos3, qc2534, mplate]
 
 # Pre_checkin
-- name: csr2gebsr_bad_arg
-  category: pre_checkin
-  function: csr2gebsr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csr2gebsr
   category: pre_checkin
   function: csr2gebsr

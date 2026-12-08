@@ -25,106 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_gemvi_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    T h_alpha = static_cast<T>(1);
-    T h_beta  = static_cast<T>(1);
-
-    rocsparse_handle     handle            = local_handle;
-    rocsparse_operation  trans             = rocsparse_operation_none;
-    rocsparse_index_base idx_base          = rocsparse_index_base_zero;
-    rocsparse_int        m                 = safe_size;
-    rocsparse_int        n                 = safe_size;
-    rocsparse_int        nnz               = safe_size;
-    const T*             alpha_device_host = &h_alpha;
-    const T*             A                 = (const T*)0x4;
-    rocsparse_int        lda               = safe_size;
-    const rocsparse_int* x_ind             = (const rocsparse_int*)0x4;
-    const T*             x_val             = (const T*)0x4;
-    const T*             beta_device_host  = &h_beta;
-    T*                   y                 = (T*)0x4;
-    void*                buffer            = (void*)0x4;
-
-    int       nargs_to_exclude   = 1;
-    const int args_to_exclude[1] = {13};
-
-#define PARAMS                                                                              \
-    handle, trans, m, n, alpha_device_host, A, lda, nnz, x_val, x_ind, beta_device_host, y, \
-        idx_base, buffer
-
-    select_bad_arg_analysis(rocsparse_gemvi<T>, nargs_to_exclude, args_to_exclude, PARAMS);
-
-    // buffer_size is required by the buffer-size query.
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gemvi_buffer_size<T>(handle, trans, m, n, nnz, nullptr),
-                            rocsparse_status_invalid_pointer);
-
-    // temp_buffer is required when the corresponding buffer-size query reports
-    // nonzero workspace.
-    rocsparse_int m_requires_workspace   = 1;
-    rocsparse_int n_requires_workspace   = 1024;
-    rocsparse_int lda_requires_workspace = 1;
-    rocsparse_int nnz_requires_workspace = 1024;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gemvi<T>(handle,
-                                               trans,
-                                               m_requires_workspace,
-                                               n_requires_workspace,
-                                               alpha_device_host,
-                                               A,
-                                               lda_requires_workspace,
-                                               nnz_requires_workspace,
-                                               x_val,
-                                               x_ind,
-                                               beta_device_host,
-                                               y,
-                                               idx_base,
-                                               nullptr),
-                            rocsparse_status_invalid_pointer);
-
-    {
-        auto tmp = trans;
-        trans    = rocsparse_operation_transpose;
-        size_t buffer_size;
-        EXPECT_ROCSPARSE_STATUS(
-            rocsparse_gemvi_buffer_size<T>(handle, trans, m, n, nnz, &buffer_size),
-            rocsparse_status_not_implemented);
-        EXPECT_ROCSPARSE_STATUS(rocsparse_gemvi<T>(PARAMS), rocsparse_status_not_implemented);
-        trans = tmp;
-    }
-
-    // nnz cannot be larger than n
-    {
-        auto tmp = nnz;
-        nnz      = n + 1;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_gemvi<T>(PARAMS), rocsparse_status_invalid_size);
-        nnz = tmp;
-    }
-
-    // lda cannot be lesser than m in non transposed case
-    {
-        auto tmp = lda;
-        lda      = m - 1;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_gemvi<T>(PARAMS), rocsparse_status_invalid_size);
-        lda = tmp;
-    }
-
-    // lda cannot be lesser than n in transposed case
-    {
-        auto tmp1 = lda;
-        auto tmp2 = trans;
-        lda       = n - 1;
-        trans     = rocsparse_operation_transpose;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_gemvi<T>(PARAMS), rocsparse_status_invalid_size);
-        lda   = tmp1;
-        trans = tmp2;
-    }
-}
-
-template <typename T>
 void testing_gemvi(const Arguments& arg)
 {
     rocsparse_int M = arg.M;
@@ -294,7 +194,6 @@ void testing_gemvi(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                            \
-    template void testing_gemvi_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gemvi<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

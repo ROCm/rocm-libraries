@@ -26,12 +26,6 @@
 #include "testing_csx2dense.hpp"
 
 template <typename T>
-void testing_csr2dense_bad_arg(const Arguments& arg)
-{
-    testing_csx2dense_bad_arg<rocsparse_direction_row, T>(arg);
-}
-
-template <typename T>
 void testing_csr2dense(const Arguments& arg)
 {
     testing_csx2dense<rocsparse_direction_row, T>(
@@ -49,7 +43,6 @@ void testing_csr2dense(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                \
-    template void testing_csr2dense_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csr2dense<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

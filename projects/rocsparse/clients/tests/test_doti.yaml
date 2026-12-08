@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: doti_bad_arg
-  category: pre_checkin
-  function: doti_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: doti
   category: quick
   function: doti

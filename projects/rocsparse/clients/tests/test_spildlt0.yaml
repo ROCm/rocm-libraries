@@ -134,13 +134,6 @@ Tests:
   batch_count: [1]
 
 # Pre_checkin
-- name: spildlt0_bad_arg
-  category: pre_checkin
-  function: spildlt0_bad_arg
-  precision: *single_double_precisions_complex_real
-  formatA: [rocsparse_format_csr]
-  indextype: *i32
-
 - name: spildlt0_extra
   category: pre_checkin
   M_N: *M_N_range_extra

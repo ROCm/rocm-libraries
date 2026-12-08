@@ -114,8 +114,6 @@ static constexpr std::size_t countof2(T (&)[N])
   TRANSFORM_ROCSPARSE_TEST_ENUM(dense_to_sparse_coo)	        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(dense_to_sparse_csc)	        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(dense_to_sparse_csr)	        \
-  TRANSFORM_ROCSPARSE_TEST_ENUM(dnmat_descr)			        \
-  TRANSFORM_ROCSPARSE_TEST_ENUM(dnvec_descr)			        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(dotci)					        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(doti)					        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(ell2csr)				        \
@@ -167,7 +165,6 @@ static constexpr std::size_t countof2(T (&)[N])
   TRANSFORM_ROCSPARSE_TEST_ENUM(spgeam_csr_2)				    \
   TRANSFORM_ROCSPARSE_TEST_ENUM(spgeam_reuse_csr_2)				\
   TRANSFORM_ROCSPARSE_TEST_ENUM(spmat_scale)				    \
-  TRANSFORM_ROCSPARSE_TEST_ENUM(spmat_descr)				    \
   TRANSFORM_ROCSPARSE_TEST_ENUM(spmm_bell)				        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(spmm_bsr)				        \
   TRANSFORM_ROCSPARSE_TEST_ENUM(spmm_coo)				        \
@@ -209,7 +206,6 @@ static constexpr std::size_t countof2(T (&)[N])
   TRANSFORM_ROCSPARSE_TEST_ENUM(sptrsv_csc)				\
   TRANSFORM_ROCSPARSE_TEST_ENUM(sptrsv_csr)				\
   TRANSFORM_ROCSPARSE_TEST_ENUM(spitsv_csr)				\
-  TRANSFORM_ROCSPARSE_TEST_ENUM(spvec_descr)				\
   TRANSFORM_ROCSPARSE_TEST_ENUM(spvv)					\
   TRANSFORM_ROCSPARSE_TEST_ENUM(sptrsm)					\
   TRANSFORM_ROCSPARSE_TEST_ENUM(dnmat_copy_data)			\

@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_dnmat_transpose_bad_arg(const Arguments& arg);
 void testing_dnmat_transpose_extra(const Arguments& arg);
 template <typename T>
 void testing_dnmat_transpose(const Arguments& arg);

@@ -25,50 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_check_matrix_hyb_bad_arg(const Arguments& arg)
-{
-    rocsparse_index_base   idx_base    = rocsparse_index_base_zero;
-    rocsparse_matrix_type  matrix_type = rocsparse_matrix_type_general;
-    rocsparse_fill_mode    uplo        = rocsparse_fill_mode_lower;
-    rocsparse_storage_mode storage     = rocsparse_storage_mode_sorted;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_hyb_mat local_hyb;
-
-    rocsparse_handle        handle      = local_handle;
-    const rocsparse_hyb_mat hyb         = local_hyb;
-    void*                   temp_buffer = (void*)0x4;
-    size_t*                 buffer_size = (size_t*)0x4;
-    rocsparse_data_status*  data_status = (rocsparse_data_status*)0x4;
-
-    bad_arg_analysis(rocsparse_check_matrix_hyb_buffer_size,
-                     handle,
-                     hyb,
-                     idx_base,
-                     matrix_type,
-                     uplo,
-                     storage,
-                     buffer_size);
-
-    int       nargs_to_exclude   = 1;
-    const int args_to_exclude[1] = {7};
-    select_bad_arg_analysis(rocsparse_check_matrix_hyb,
-                            nargs_to_exclude,
-                            args_to_exclude,
-                            handle,
-                            hyb,
-                            idx_base,
-                            matrix_type,
-                            uplo,
-                            storage,
-                            data_status,
-                            temp_buffer);
-}
-
-template <typename T>
 void testing_check_matrix_hyb(const Arguments& arg)
 {
     rocsparse_int          m           = arg.M;
@@ -146,7 +102,6 @@ void testing_check_matrix_hyb(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                       \
-    template void testing_check_matrix_hyb_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_check_matrix_hyb<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

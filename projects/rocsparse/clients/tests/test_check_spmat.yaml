@@ -75,17 +75,6 @@ Tests:
   formatA: [rocsparse_format_bsr]
 
 # Pre-checkin
-- name: check_spmat_bad_arg
-  category: pre_checkin
-  function: check_spmat_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-  formatA: [rocsparse_format_coo,
-            rocsparse_format_csr,
-            rocsparse_format_csc,
-            rocsparse_format_ell,
-            rocsparse_format_bsr]
-
 - name: check_spmat
   category: pre_checkin
   function: check_spmat

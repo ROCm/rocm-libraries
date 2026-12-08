@@ -40,12 +40,6 @@ Definitions:
     - { alpha:   1.0, beta:  0.0, alphai:  0.0, betai:  0.0 }
 
 Tests:
-- name: spmm_csc_bad_arg
-  category: pre_checkin
-  function: spmm_csc_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 # Default-algorithm auto-selection (CSC). Drives the full buffer_size ->
 # preprocess -> compute pipeline on an extremely column-skewed and an extremely
 # uniform matrix and checks the default result against the analytic product and

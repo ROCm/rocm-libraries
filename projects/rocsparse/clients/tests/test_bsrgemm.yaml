@@ -71,11 +71,6 @@ Tests:
   matrix: [rocsparse_matrix_random]
 
   # Pre-checkin
-- name: bsrgemm_bad_arg
-  category: pre_checkin
-  function: bsrgemm_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrgemm_mult_file
   category: pre_checkin
   function: bsrgemm

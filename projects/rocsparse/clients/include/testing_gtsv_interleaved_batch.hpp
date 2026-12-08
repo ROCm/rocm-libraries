@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename T>
-void testing_gtsv_interleaved_batch_bad_arg(const Arguments& arg);
 void testing_gtsv_interleaved_batch_extra(const Arguments& arg);
 template <typename T>
 void testing_gtsv_interleaved_batch(const Arguments& arg);

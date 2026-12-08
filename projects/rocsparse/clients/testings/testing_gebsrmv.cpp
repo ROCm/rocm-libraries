@@ -26,120 +26,6 @@
 #include "rocsparse_enum.hpp"
 
 template <typename T>
-void testing_gebsrmv_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 10;
-    const T             h_alpha   = static_cast<T>(1);
-    const T             h_beta    = static_cast<T>(1);
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptor
-    rocsparse_local_mat_descr local_descr;
-
-    rocsparse_handle          handle        = local_handle;
-    rocsparse_direction       dir           = rocsparse_direction_column;
-    rocsparse_operation       trans         = rocsparse_operation_none;
-    rocsparse_int             mb            = safe_size;
-    rocsparse_int             nb            = safe_size;
-    rocsparse_int             nnzb          = safe_size;
-    const T*                  alpha         = (const T*)&h_alpha;
-    const rocsparse_mat_descr descr         = local_descr;
-    const T*                  bsr_val       = (const T*)0x4;
-    const rocsparse_int*      bsr_row_ptr   = (const rocsparse_int*)0x4;
-    const rocsparse_int*      bsr_col_ind   = (const rocsparse_int*)0x4;
-    rocsparse_int             row_block_dim = safe_size;
-    rocsparse_int             col_block_dim = safe_size;
-    const T*                  x             = (const T*)0x4;
-    const T*                  beta          = (const T*)&h_beta;
-    T*                        y             = (T*)0x4;
-
-#define PARAMS                                                                         \
-    handle, dir, trans, mb, nb, nnzb, alpha, descr, bsr_val, bsr_row_ptr, bsr_col_ind, \
-        row_block_dim, col_block_dim, x, beta, y
-
-    bad_arg_analysis(rocsparse_gebsrmv<T>, PARAMS);
-
-    //
-    // operation different from rocsparse_operation_none is not implemented.
-    //
-    for(auto operation : rocsparse_operation_t::values)
-    {
-        if(operation != rocsparse_operation_none)
-        {
-            {
-                auto tmp = trans;
-                trans    = operation;
-                for(rocsparse_int i = 1; i <= 17; ++i)
-                {
-                    row_block_dim = i;
-                    col_block_dim = i + 1;
-                    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(PARAMS),
-                                            rocsparse_status_not_implemented);
-                }
-                row_block_dim = safe_size;
-                col_block_dim = safe_size;
-                trans         = tmp;
-            }
-        }
-    }
-
-    //
-    // Matrix types different from general.
-    //
-    for(auto matrix_type : rocsparse_matrix_type_t::values)
-    {
-        if(matrix_type != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, matrix_type));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr, rocsparse_storage_mode_sorted));
-
-    // row_block_dim == 0
-    row_block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(PARAMS), rocsparse_status_invalid_size);
-    row_block_dim = safe_size;
-
-    // col_block_dim == 0
-    col_block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(PARAMS), rocsparse_status_invalid_size);
-    col_block_dim = safe_size;
-
-    // row_block_dim == 0 && col_block_dim == 0
-    row_block_dim = 0;
-    col_block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(PARAMS), rocsparse_status_invalid_size);
-    row_block_dim = safe_size;
-    col_block_dim = safe_size;
-#undef PARAMS
-
-    // Additional tests for invalid zero matrices
-    EXPECT_ROCSPARSE_STATUS(rocsparse_gebsrmv<T>(handle,
-                                                 dir,
-                                                 trans,
-                                                 mb,
-                                                 nb,
-                                                 nnzb,
-                                                 alpha,
-                                                 descr,
-                                                 nullptr,
-                                                 bsr_row_ptr,
-                                                 nullptr,
-                                                 row_block_dim,
-                                                 col_block_dim,
-                                                 x,
-                                                 beta,
-                                                 y),
-                            rocsparse_status_invalid_pointer);
-}
-
-template <typename T>
 void testing_gebsrmv(const Arguments& arg)
 {
     auto                 tol   = get_near_check_tol<T>(arg);
@@ -297,7 +183,6 @@ void testing_gebsrmv(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_gebsrmv_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_gebsrmv<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

@@ -26,12 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: sparse_to_dense_csc_bad_arg
-  category: pre_checkin
-  function: sparse_to_dense_csc_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 - name: sparse_to_dense_csc
   category: quick
   function: sparse_to_dense_csc

@@ -54,11 +54,6 @@ Definitions:
     - { beta:  -0.5, betai:  1.0 }
 
 Tests:
-- name: csrgeam_bad_arg
-  category: pre_checkin
-  function: csrgeam_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrgeam
   category: quick
   function: csrgeam

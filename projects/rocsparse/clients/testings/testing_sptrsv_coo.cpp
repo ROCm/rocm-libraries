@@ -92,14 +92,6 @@ void rocsparse_clients::sptrsv_compute(rocsparse_handle       handle,
 }
 
 template <typename I, typename T>
-void testing_sptrsv_coo_bad_arg(const Arguments& arg)
-{
-    //
-    // Bad args of sptrsm is already tested in testing_sptrsv_csr_bad_arg
-    //
-}
-
-template <typename I, typename T>
 void testing_sptrsv_coo(const Arguments& arg)
 {
     if(arg.M != arg.N)
@@ -319,7 +311,6 @@ void testing_sptrsv_coo(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, TTYPE)                                                 \
-    template void testing_sptrsv_coo_bad_arg<ITYPE, TTYPE>(const Arguments& arg); \
     template void testing_sptrsv_coo<ITYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, float);

@@ -36,12 +36,6 @@ Definitions:
     - { alpha:  -0.5, beta:  -0.2, alphai:  1.0, betai: 1.9 }
 
 Tests:
-- name: spgemm_csr_bad_arg
-  category: pre_checkin
-  function: spgemm_csr_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 # C = alpha * A * B
 - name: spgemm_mult_csr
   category: quick

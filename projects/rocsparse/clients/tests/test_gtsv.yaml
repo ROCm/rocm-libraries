@@ -109,11 +109,6 @@ Tests:
   matrix: [rocsparse_matrix_random]
 
 # Pre_checkin
-- name: gtsv_bad_arg
-  category: pre_checkin
-  function: gtsv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gtsv
   category: pre_checkin
   function: gtsv

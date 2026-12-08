@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: identity_bad_arg
-  category: pre_checkin
-  function: identity_bad_arg
-  precision: *single_precision
-
 - name: identity
   category: quick
   function: identity

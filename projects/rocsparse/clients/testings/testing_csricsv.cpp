@@ -25,11 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csricsv_bad_arg(const Arguments& arg)
-{
-}
-
-template <typename T>
 void testing_csricsv(const Arguments& arg)
 {
     rocsparse_int             M         = arg.M;
@@ -488,8 +483,7 @@ void testing_csricsv(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                      \
-    template void testing_csricsv<TYPE>(const Arguments& arg); \
-    template void testing_csricsv_bad_arg<TYPE>(const Arguments& arg)
+    template void testing_csricsv<TYPE>(const Arguments& arg)
 
 INSTANTIATE(float);
 INSTANTIATE(double);

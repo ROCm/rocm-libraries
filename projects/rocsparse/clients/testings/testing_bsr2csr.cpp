@@ -25,58 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_bsr2csr_bad_arg(const Arguments& arg)
-{
-    static const size_t              safe_size = 1;
-    host_dense_vector<rocsparse_int> hbsr_row_ptr(safe_size + 1);
-    hbsr_row_ptr[0] = 0;
-    hbsr_row_ptr[1] = 1;
-    device_dense_vector<rocsparse_int> dbsr_row_ptr(hbsr_row_ptr);
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create rocsparse descriptors
-    rocsparse_local_mat_descr local_bsr_descr;
-    rocsparse_local_mat_descr local_csr_descr;
-
-    rocsparse_handle          handle      = local_handle;
-    rocsparse_direction       dir         = rocsparse_direction_row;
-    rocsparse_int             mb          = safe_size;
-    rocsparse_int             nb          = safe_size;
-    const rocsparse_mat_descr bsr_descr   = local_bsr_descr;
-    const T*                  bsr_val     = (const T*)0x4;
-    const rocsparse_int*      bsr_row_ptr = (const rocsparse_int*)dbsr_row_ptr;
-
-    const rocsparse_int*      bsr_col_ind = (const rocsparse_int*)0x4;
-    rocsparse_int             block_dim   = safe_size;
-    const rocsparse_mat_descr csr_descr   = local_csr_descr;
-    T*                        csr_val     = (T*)0x4;
-    rocsparse_int*            csr_row_ptr = (rocsparse_int*)0x4;
-    rocsparse_int*            csr_col_ind = (rocsparse_int*)0x4;
-
-#define PARAMS                                                                               \
-    handle, dir, mb, nb, bsr_descr, bsr_val, bsr_row_ptr, bsr_col_ind, block_dim, csr_descr, \
-        csr_val, csr_row_ptr, csr_col_ind
-
-    bad_arg_analysis(rocsparse_bsr2csr<T>, PARAMS);
-
-    CHECK_ROCSPARSE_ERROR(
-        rocsparse_set_mat_storage_mode(bsr_descr, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(
-        rocsparse_set_mat_storage_mode(csr_descr, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsr2csr<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(bsr_descr, rocsparse_storage_mode_sorted));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(csr_descr, rocsparse_storage_mode_sorted));
-
-    // Check block_dim == 0
-    block_dim = 0;
-    EXPECT_ROCSPARSE_STATUS(rocsparse_bsr2csr<T>(PARAMS), rocsparse_status_invalid_size);
-
-#undef PARAMS
-}
-
-template <typename T>
 void testing_bsr2csr(const Arguments& arg)
 {
     rocsparse_int        M         = arg.M;
@@ -193,7 +141,6 @@ void testing_bsr2csr(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_bsr2csr_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_bsr2csr<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

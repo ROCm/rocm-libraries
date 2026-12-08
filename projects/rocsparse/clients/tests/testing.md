@@ -77,8 +77,8 @@ The functional suites that read `.csr` inputs need the SuiteSparse test matrices
 | Something PR-scoped | `./clients/staging/rocsparse-test --gtest_filter='*quick*:*pre_checkin*-*known_bug*'` | Yes |
 | Host-pure util / enum / type helper | `ctest -R '^rocsparse-unit-test$'` (or `./clients/staging/rocsparse-unit-test`) | No |
 | Internal primitive / kernel / info struct | `ctest -R '^rocsparse-unit-test-device$'`, or `HIP_VISIBLE_DEVICES=0 gpu-run ./clients/staging/rocsparse-unit-test-device` | Yes |
-| The PR tier, including both unit binaries | `ctest -L standard` | Yes (the device unit binary needs a GPU; the CPU binary does not) |
-| Argument/format validation only | `./clients/staging/rocsparse-test --gtest_filter='*bad_arg*'` | No (bad-arg cases are host-side) |
+| The PR tier, including the three unit binaries | `ctest -L standard` | Yes (the device and bad-args unit binaries need a GPU; the CPU binary does not) |
+| Argument/format validation only | `ctest -R '^rocsparse-unit-test-bad-args$'`, or `./clients/staging/rocsparse-unit-test-bad-args` | Yes (every test creates a rocSPARSE handle, so all of them fail when no GPU is visible, although most cases launch no kernel) |
 
 On the single-GPU container, run through the serializer pinned to device 0:
 
@@ -92,8 +92,8 @@ HIP_VISIBLE_DEVICES=0 gpu-run ./clients/staging/rocsparse-test --gtest_filter='*
 **3. Add the right kind of test:** See [Choosing the Right Test Type](#choosing-the-right-test-type).
 
 **4. Open the PR targeting `develop`:** The merge gate is the TheRock CTest `standard` category.
-That is `quick` + `pre_checkin` on `rocsparse-test` (excluding `*known_bug*`), plus both unit-test
-binaries, which are CTest tests labeled `standard`. Internal Jenkins `precheckin` launches both
+That is `quick` + `pre_checkin` on `rocsparse-test` (excluding `*known_bug*`), plus the three unit-test
+binaries, which are CTest tests labeled `standard`. Internal Jenkins `precheckin` launches all three
 binaries directly inside `runTestCommand` before the integration filter. Another rocSPARSE team
 member reviews and approves.
 
@@ -104,8 +104,10 @@ member reviews and approves.
 ### Unit Testing Strategy
 
 **Purpose:** validate individual library components in isolation — host-pure utilities, internal
-building blocks (primitives, algorithm-selection logic, info structs), and hardware-independent logic
-such as argument validation, error-code propagation, and type/format bookkeeping.
+building blocks (primitives, algorithm-selection logic, info structs), and logic that does not depend
+on a computed result, such as argument validation, error-code propagation, and type/format
+bookkeeping. Only the host-pure `rocsparse-unit-test` runs without a GPU: the argument-validation tests
+still create a rocSPARSE handle, which needs a device.
 
 rocSPARSE has a dedicated unit-test layer under `clients/unittests/`, kept
 deliberately separate from the YAML/Arguments-driven integration suite (`rocsparse-test`). It does
@@ -114,8 +116,8 @@ directly into the test binaries — because `librocsparse` is built with hidden 
 internal (non-exported) symbols under test are not reachable by linking `roc::rocsparse`, so the
 `.cpp` files are compiled in without any library source changes. Because it reaches into private
 headers/sources under `library/src`, this layer only builds **in-tree** (it is skipped under
-`BUILD_CLIENTS_ONLY`). `./install.sh -c` (i.e. `BUILD_CLIENTS_TESTS=ON`) builds both binaries. It is
-split into two binaries:
+`BUILD_CLIENTS_ONLY`). `./install.sh -c` (i.e. `BUILD_CLIENTS_TESTS=ON`) builds all three binaries. It is
+split into three binaries:
 
 * **`rocsparse-unit-test`** — fast, **GPU-independent** (CPU-only) unit tests with a minimal gtest
   main. Exercises host-pure components (e.g., enum-trait, index-type and data-type utilities, the
@@ -132,16 +134,42 @@ split into two binaries:
   `quick`, `standard`, `comprehensive`, and `full`, so the same `ctest -L <tier>` run includes it.
   gfx1151 uses twin entries (`rocsparse-unit-test_gfx1151`,
   `rocsparse-unit-test-device_gfx1151`) that also carry `ex_gpu_gfx1151`.
+* **`rocsparse-unit-test-bad-args`** — bad-argument tests of the public API: plain GoogleTest typed
+  tests in `clients/unittests/bad_args/` (`unit_test_device_<category>_<routine>_bad_arg.cpp`, listed
+  by category in `clients/unittests/cmake/unit_tests_bad_args.cmake`), registered as `<Routine>BadArg`
+  suites. They are not driven by YAML. Each test corrupts one argument and checks the status and,
+  through `bad_arg_ut::bad_arg_recorder`, the argument name and 0-based index the library blames. They
+  validate null-pointer handling, invalid sizes, unsupported types, and status-code propagation.
+  **They need a GPU.** Every test creates a rocSPARSE handle, so with no visible GPU all of them fail
+  (the CPU-only `rocsparse-unit-test` does not need one). Most cases are rejected during argument
+  validation, before any kernel launch, and pass fake addresses. Not all of them: 21 of the files pass
+  real device arrays (`hipMalloc`), and some tests run real library work that can launch kernels, such
+  as the `rocsparse_spsort` analysis and compute stages and `copy_info`, which runs
+  `rocsparse_csrmv_analysis` and `rocsparse_csr2hyb`.
+  Every check is fatal (`ASSERT_*`), so the first failure ends that test, and a HIP error in a helper
+  throws, which gtest also reports as a failed, stopped test (see
+  [ROCm/rocm-libraries#4633](https://github.com/ROCm/rocm-libraries/issues/4633)). Descriptors and
+  device buffers are RAII objects, so a test that stops early does not leak them.
+  It is a separate binary because it links only `roc::rocsparse` and compiles no library sources. The
+  device unit binary compiles `rocsparse_argdescr.cpp` in, so it holds its own copy of the
+  argument-record state, and the name/index check would read that copy instead of the one in
+  `librocsparse`. The files keep the `unit_test_device_` prefix, but they are **not** part of
+  `rocsparse-unit-test-device`: that target never builds `bad_args/`. A new bad-arg test is added to
+  `unit_tests_bad_args.cmake`. The suites are instantiated with the `pre_checkin` prefix, kept from when
+  they were part of `rocsparse-test`, so `--gtest_filter='*pre_checkin*'` still selects them in this
+  binary, but the `rocsparse-test` filters no longer include them. Registered with CTest as
+  `rocsparse-unit-test-bad-args` with the `gpu` label plus `quick`, `standard`, `comprehensive`, and
+  `full`; gfx1151 uses the `rocsparse-unit-test-bad-args_gfx1151` twin. Like the device binary it is
+  not registered on Windows. It is built only in-tree, not with `BUILD_CLIENTS_ONLY`, so a
+  clients-only build has no bad-arg coverage. `ctest -L <tier>` selects it by label; note that
+  `ctest -R quick` matches test names, not labels, and does not select it. Run one routine with
+  `./clients/staging/rocsparse-unit-test-bad-args --gtest_filter='*CsrmvBadArg*'`.
 
-In addition, the integration binary `rocsparse-test` carries the hardware-independent cases that are
-naturally expressed through its YAML pipeline rather than as standalone units:
+In addition, the integration binary `rocsparse-test` carries a case that launches no kernel and is
+naturally expressed as a plain GoogleTest rather than a standalone unit:
 
-* **Bad-argument tests:** routines in the YAML suite have a `testing_<routine>_bad_arg`
-  implementation (`clients/testings/testing_<routine>.cpp`) exercised through YAML
-  `function: <routine>_bad_arg` entries. These validate null-pointer handling, invalid sizes,
-  unsupported types, and status-code propagation, and do not require a kernel launch.
 * **Auxiliary API tests:** `clients/tests/test_auxiliary.cpp` (`TEST(auxiliary_pre_checkin, ...)`)
-  covers handle create/destroy and descriptor management directly.
+  covers handle create/destroy and descriptor management directly (it creates a handle, so it needs a GPU).
 
 **Framework:** GoogleTest (1.11.0 or later, found with `find_package(GTest)` in
 `cmake/rocsparse_gtest.cmake`; otherwise built from `FETCHCONTENT_SOURCE_DIR_GOOGLETEST`, or `v1.15.2`
@@ -149,19 +177,20 @@ is downloaded with `-DALLOW_FETCH_DEPS=ON`).
 
 **Location / structure:** unit tests live in `clients/unittests/` (`unit_test_*.cpp` +
 `rocsparse_unit_test_main.cpp`), with the internal library `.cpp` files under test compiled directly
-into the two binaries. This is distinct from the integration suite's three-layer per-routine pattern
+into the CPU and device binaries (`rocsparse-unit-test-bad-args` compiles no library sources and links
+`roc::rocsparse`; its sources are in `clients/unittests/bad_args/`). This is distinct from the integration suite's three-layer per-routine pattern
 (`clients/tests/test_<routine>.yaml` → `test_<routine>.cpp` → `clients/testings/testing_<routine>.cpp`,
 expanded by `clients/common/rocsparse_gentest.py` into `rocsparse_test.data`), which drives the
-`_bad_arg` and numerical cases.
+numerical cases. The bad-argument tests are not part of this pipeline.
 
-**How to run:** `ctest -L standard` runs both unit binaries together with the `standard`
-integration category (the device binary still needs a GPU). To run one binary,
+**How to run:** `ctest -L standard` runs all three unit binaries together with the `standard`
+integration category (the device and bad-args binaries still need a GPU). To run one binary,
 `ctest -R '^rocsparse-unit-test$'` (or `./clients/staging/rocsparse-unit-test`) is the CPU-only
 unit binary, and `ctest -R '^rocsparse-unit-test-device$'` (or
 `HIP_VISIBLE_DEVICES=0 gpu-run ./clients/staging/rocsparse-unit-test-device`) is the device unit
-binary. The same labels exist for `quick`, `comprehensive`, and `full`. The integration binary's
-host-side subset runs via `./clients/staging/rocsparse-test --gtest_filter='*bad_arg*'` (a
-device/driver may be initialized, but no compute kernel is launched).
+binary, and `ctest -R '^rocsparse-unit-test-bad-args$'` (or
+`./clients/staging/rocsparse-unit-test-bad-args`) is the bad-argument binary. The same labels exist
+for `quick`, `comprehensive`, and `full`.
 
 **What is NOT covered by the CPU-only unit binary:** numerical correctness of routines, kernel
 selection, and device-side conversions — these require a GPU and are exercised by
@@ -170,7 +199,7 @@ selection, and device-side conversions — these require a GPU and are exercised
 **Coverage expectation:** the long-term ROCm-wide goal is >95% line coverage of hardware-independent
 paths; this is not mandated initially and will be pursued in phases. The Codecov `rocSPARSE-unit`
 flag is held to 80% (see [Coverage](#coverage)). A useful property of the unit
-layer is that library sources compiled into the two binaries are instrumented under
+layer is that library sources compiled into the unit binaries are instrumented under
 `BUILD_CODE_COVERAGE` (`-Xarch_host -fprofile-instr-generate -fcoverage-mapping`). That instruments
 host code only, including internal primitives and the host side of the translation units compiled
 into `rocsparse-unit-test-device`. The device kernels themselves are not instrumented. See
@@ -233,8 +262,9 @@ directory is set with `--matrices-dir` or `ROCSPARSE_CLIENTS_MATRICES_DIR`.
 
 **What requires GPU hardware:** all numerical-correctness and conversion cases.
 
-**What runs without
-a compute kernel:** `*bad_arg*` and auxiliary API cases.
+**What runs without a compute kernel:** most `rocsparse-unit-test-bad-args` cases (the library rejects the call
+during argument validation) and the auxiliary API cases. Both still need a GPU, because every test creates a
+handle, and some bad-arg tests do run real library work (see the `rocsparse-unit-test-bad-args` bullet above).
 
 **Managed-memory (HMM) coverage:** on gfx90a/gfx942 the legacy Jenkins lane executes the entire
 pre-checkin filter twice — once with `HSA_XNACK=0` and once with `HSA_XNACK=1` — to cover managed
@@ -243,8 +273,8 @@ memory. `rtest.xml` also defines a dedicated `hmm` set (`--gtest_filter=*csrmv_m
 
 **What runs on PRs:** the CTest `standard` category on changed projects, via TheRock CI (default
 `test_type: standard`). For `rocsparse-test` that is `quick` + `pre_checkin`, excluding
-`*known_bug*`. `rocsparse-unit-test` and `rocsparse-unit-test-device` are included because those
-CTest tests are labeled `standard`.
+`*known_bug*`. `rocsparse-unit-test`, `rocsparse-unit-test-device` and `rocsparse-unit-test-bad-args` are included
+because those CTest tests are labeled `standard`.
 
 **What runs nightly:** the `comprehensive` category (adds the `nightly` tier) via the TheRock nightly
 workflows; the legacy Jenkins `extended.groovy` mirrors this with `*nightly*` (timeout ~600 min).
@@ -294,9 +324,10 @@ visible or reproducible from this repository.
 
 rocSPARSE owns its kernels, but nearly all numerical behavior is only observable on real AMD
 hardware, so the strategy is still integration-dominant: a large YAML-driven GoogleTest suite runs
-each routine on-device and validates against a host reference. The hardware-independent surface
-(argument validation, handle/descriptor lifecycle, auxiliary API) is exercised by the `*bad_arg*`
-and auxiliary cases inside that integration binary. Alongside this, a dedicated unit-test layer
+each routine on-device and validates against a host reference. The surface that does not
+depend on a computed result (argument validation, handle/descriptor lifecycle, auxiliary API) is exercised by
+the `rocsparse-unit-test-bad-args` binary and the auxiliary cases inside the integration binary; both need a
+GPU to create a handle. Alongside this, a dedicated unit-test layer
 (`clients/unittests/`) tests individual components in isolation: a fast CPU-only
 `rocsparse-unit-test` for host-pure logic and a `rocsparse-unit-test-device` that launches
 single kernels/primitives (or public C-API host paths) on the GPU, reaching internal code that the
@@ -316,8 +347,8 @@ The presubmit gate is the monorepo **TheRock CI** GitHub Actions workflow
 (`.github/scripts/therock_configure_ci.py`). It builds and tests only the projects whose files
 changed and, by default, runs the CTest **`standard`** category. For `rocsparse-test` that is
 `quick` + `pre_checkin`, excluding `*known_bug*` (see `clients/tests/test_categories.yaml`). Those
-GTest patterns apply only to `rocsparse-test`. `rocsparse-unit-test` and
-`rocsparse-unit-test-device` are separate CTest tests labeled `quick`, `standard`,
+GTest patterns apply only to `rocsparse-test`. `rocsparse-unit-test`,
+`rocsparse-unit-test-device` and `rocsparse-unit-test-bad-args` are separate CTest tests labeled `quick`, `standard`,
 `comprehensive`, and `full` (`clients/unittests/CMakeLists.txt`), so `ctest -L standard` runs them
 with that category. TheRock selects them from the installed `bin/rocsparse/CTestTestfile.cmake`
 with `-L <tier>`; gfx1151 also selects the `*_gfx1151` entries with `-L ex_gpu_gfx1151`. The scope
@@ -332,11 +363,11 @@ either one builds and tests both. Broader tiers run in the TheRock nightly workf
 
 Internal AMD **Jenkins** pipelines (`.jenkins/`) also exist but are legacy: they run across a range
 of GPUs (gfx908 / gfx90a / gfx942 / gfx950 / gfx1201) on cron/nightly triggers and mirror the same GTest filters —
-`precheckin.groovy` calls `runTestCommand`, which launches `rocsparse-unit-test` and
-`rocsparse-unit-test-device` directly (not via `ctest -L`) and then runs `*quick*:*pre_checkin*`
+`precheckin.groovy` calls `runTestCommand`, which launches `rocsparse-unit-test`,
+`rocsparse-unit-test-device` and `rocsparse-unit-test-bad-args` directly (not via `ctest -L`) and then runs `*quick*:*pre_checkin*`
 on `rocsparse-test`. `extended.groovy` runs `*nightly*`. `asan.groovy` runs `*quick*:*pre_checkin*`
 under AddressSanitizer on the integration binary only; it does not run the unit-test binaries.
-`codecov.groovy` launches both unit binaries before `make coverage`, then uploads coverage. All
+`codecov.groovy` launches the unit binaries before `make coverage`, then uploads coverage. All
 Jenkins `rocsparse-test` filters exclude `*known_bug*`. The device unit binary is part of
 `precheckin`'s `runTestCommand`. It is not invoked by `asan`.
 
@@ -345,8 +376,8 @@ Jenkins `rocsparse-test` filters exclude `*known_bug*`. The device unit binary i
 | Validation Area | Required Before Merge | Owner | Notes |
 |---|---|---|---|
 | Build (Linux; changed projects) | Yes | CI / DevOps | TheRock CI; Jenkins `precheckin`/`static`/`debug` (legacy) |
-| Dedicated unit tests (`rocsparse-unit-test*`) | Yes | Component team | Both binaries are CTest tests labeled `quick` / `standard` / `comprehensive` / `full`, so TheRock `ctest -L standard` runs them. Jenkins `precheckin` also launches both inside `runTestCommand`. |
-| Bad-arg / auxiliary tests | Yes | Component team | Inside `rocsparse-test`, CTest `standard` (`quick`+`pre_checkin`) |
+| Dedicated unit tests (`rocsparse-unit-test*`) | Yes | Component team | All three binaries are CTest tests labeled `quick` / `standard` / `comprehensive` / `full`, so TheRock `ctest -L standard` runs them. Jenkins `precheckin` also launches all three inside `runTestCommand`. |
+| Bad-arg / auxiliary tests | Yes | Component team | Bad-arg tests in `rocsparse-unit-test-bad-args` (CTest `standard`); auxiliary tests inside `rocsparse-test`, CTest `standard` (`quick`+`pre_checkin`) |
 | Integration tests | Yes | Component team | `standard` category, excluding `*known_bug*` |
 | Formatting | Yes | CI / DevOps | Repo-wide `pre-commit` |
 | Static analysis | Yes | CI / DevOps | `clang-format`, `clang-tidy`, `codeql`, Jenkins `staticanalysis.groovy` |
@@ -368,7 +399,7 @@ Jenkins first runs `dvc pull -R projects/rocsparse/clients/matrices` (`pullMatri
 
 | Status | Applies to |
 |---|---|
-| Trusted gate | TheRock CI `standard` category on changed projects: `quick`+`pre_checkin` on `rocsparse-test` (excluding `*known_bug*`) and both unit-test binaries via their `standard` CTest label. Jenkins `precheckin` launches both unit binaries directly |
+| Trusted gate | TheRock CI `standard` category on changed projects: `quick`+`pre_checkin` on `rocsparse-test` (excluding `*known_bug*`) and the three unit-test binaries via their `standard` CTest label. Jenkins `precheckin` launches the unit binaries directly |
 | Codecov project status | `rocSPARSE` and `rocSPARSE-unit` fail when coverage is under the 80% target in `codecov.yml`. TheRock does not run this status, and `develop` branch protection has not been confirmed to require it. |
 | Informational | Unit-test failures inside `coverage_analysis` (ignored so the upload continues); nightly `*nightly*` / comprehensive results; ASAN lane |
 | Unstable / flaky | `known_bug`-tagged cases (excluded from gating) |
@@ -400,8 +431,8 @@ make coverage_cleanup coverage GTEST_FILTER='*quick*:*pre_checkin*-*known_bug*'
 
 The report is generated under `coverage-report/`, with exclusions applied by
 `scripts/filter_lcov_exclusions.py`. The `coverage_analysis` target also runs
-`rocsparse-unit-test` and `rocsparse-unit-test-device` on a best-effort basis; test failures are ignored (`|| true`) so they
-do not abort the coverage run. Both binaries are passed as extra `llvm-cov` `-object`s, to
+`rocsparse-unit-test`, `rocsparse-unit-test-device` and `rocsparse-unit-test-bad-args` on a best-effort basis; test failures are ignored (`|| true`) so they
+do not abort the coverage run. The unit binaries are passed as extra `llvm-cov` `-object`s, to
 attribute coverage to library translation units compiled into the test executables. `make coverage`
 also writes `coverage-report/coverage-upload.info`. It has the same records as `coverage.info`,
 with each `SF:` path rewritten by `scripts/merge_coverage_info.py` so it starts at
@@ -409,7 +440,7 @@ with each `SF:` path rewritten by `scripts/merge_coverage_info.py` so it starts 
 `coverage.info` keeps absolute paths so `genhtml` can still open the sources.
 
 `make coverage_split` (run after `make coverage`) does not rerun any test. It merges the unit-test
-profiles (`rocsparse-unit-test` and `rocsparse-unit-test-device`) and the `rocsparse-test` profiles
+profiles (`rocsparse-unit-test`, `rocsparse-unit-test-device` and `rocsparse-unit-test-bad-args`) and the `rocsparse-test` profiles
 separately and writes `coverage-report/coverage-unit.info` and
 `coverage-report/coverage-integration.info`, plus path-normalized
 `coverage-unit-upload.info` and `coverage-integration-upload.info`.
@@ -539,7 +570,7 @@ device configurations are not ASAN-covered.
 | New host-pure utility or internal building block (no GPU) | A unit test in `clients/unittests/` built into `rocsparse-unit-test`; compile the internal `.cpp` under test directly into the binary |
 | New internal kernel/primitive / info struct to test in isolation | A unit test built into `rocsparse-unit-test-device` (runs on GPU via the serializer) |
 | New public C-API host-path coverage that needs a device but not a YAML matrix | A unit test in `rocsparse-unit-test-device` that links `roc::rocsparse` (no compile-in TU) |
-| New argument/format validation or status-code path | A `testing_<routine>_bad_arg` case (host-side, no kernel) |
+| New argument/format validation or status-code path | A bad-arg unit test in `clients/unittests/bad_args/`, listed in `clients/unittests/cmake/unit_tests_bad_args.cmake` and built into `rocsparse-unit-test-bad-args` (needs a GPU for the handle; most cases launch no kernel) |
 | New or changed on-device routine behavior | A YAML case in `test_<routine>.yaml` at the appropriate tier, validated against the host reference |
 | New data type or index type | Extend the typed config (`rocsparse_test_config*`); the parameterized suite picks up the combinations |
 | Bug fix | A regression case that fails before the fix; if it exposes a still-open defect, tag `category: known_bug` with a tracking issue |

@@ -163,13 +163,15 @@ rocsparse_status rocsparse_dprune_csr2csr_buffer_size(rocsparse_handle          
  *  @param[out]
  *  temp_buffer            buffer allocated by the user. Its size is determined by calling
  *                         \ref rocsparse_sprune_csr2csr_buffer_size "rocsparse_Xprune_csr2csr_buffer_size()".
+ *                         The buffer is not used at the moment: its size is 0 and \p nullptr is valid. A null pointer is
+ *                         only invalid when the buffer size is greater than 0.
  *
  *  \retval     rocsparse_status_success the operation completed successfully.
  *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
  *  \retval     rocsparse_status_invalid_size \p m, \p n, or \p nnz_A is invalid.
  *  \retval     rocsparse_status_invalid_pointer \p threshold, \p csr_descr_A, \p csr_descr_C, \p csr_val_A,
- *              \p csr_row_ptr_A, \p csr_col_ind_A, \p csr_row_ptr_C, \p nnz_total_dev_host_ptr,
- *              or \p temp_buffer pointer is invalid.
+ *              \p csr_row_ptr_A, \p csr_col_ind_A, \p csr_row_ptr_C, or \p nnz_total_dev_host_ptr pointer is
+ *              invalid, or \p temp_buffer is \p nullptr while the buffer size is greater than 0.
  *
  */
 /**@{*/
@@ -261,13 +263,15 @@ rocsparse_status rocsparse_dprune_csr2csr_nnz(rocsparse_handle          handle,
  *  @param[in]
  *  temp_buffer   buffer allocated by the user. Its size is determined by calling
  *                \ref rocsparse_sprune_csr2csr_buffer_size "rocsparse_Xprune_csr2csr_buffer_size()".
+ *                The buffer is not used at the moment: its size is 0 and \p nullptr is valid. A null pointer is
+ *                only invalid when the buffer size is greater than 0.
  *
  *  \retval     rocsparse_status_success the operation completed successfully.
  *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
  *  \retval     rocsparse_status_invalid_size \p m, \p n, or \p nnz_A is invalid.
  *  \retval     rocsparse_status_invalid_pointer \p threshold, \p csr_descr_A, \p csr_descr_C, \p csr_val_A,
- *              \p csr_row_ptr_A, \p csr_col_ind_A, \p csr_val_C, \p csr_row_ptr_C, \p csr_col_ind_C,
- *              or \p temp_buffer pointer is invalid.
+ *              \p csr_row_ptr_A, \p csr_col_ind_A, \p csr_val_C, \p csr_row_ptr_C, or \p csr_col_ind_C
+ *              pointer is invalid, or \p temp_buffer is \p nullptr while the buffer size is greater than 0.
  *
  *  \par Example
  *  \snippet example_rocsparse_prune_csr2csr.cpp doc example

@@ -120,11 +120,6 @@ Tests:
   filename: [nos4]
 
 # Pre-checkin
-- name: bsrmv_bad_arg
-  category: pre_checkin
-  function: bsrmv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrmv
   category: pre_checkin
   function: bsrmv

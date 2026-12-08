@@ -186,12 +186,14 @@ rocsparse_status rocsparse_zcsr2gebsr_buffer_size(rocsparse_handle              
 *  @param[in]
 *  temp_buffer      buffer allocated by the user. Its size is determined by calling
 *                   \ref rocsparse_scsr2gebsr_buffer_size "rocsparse_Xcsr2gebsr_buffer_size()".
+*                   The buffer is not used at the moment: its size is 0 and \p nullptr is valid. A null pointer is
+*                   only invalid when the buffer size is greater than 0.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_size \p m, \p n, \p row_block_dim, or \p col_block_dim is invalid.
 *  \retval     rocsparse_status_invalid_pointer \p csr_row_ptr, \p csr_col_ind, \p bsr_row_ptr, or \p bsr_nnz_devhost
-*              pointer is invalid.
+*              pointer is invalid, or \p temp_buffer is \p nullptr while the buffer size is greater than 0.
 */
 /**@{*/
 
@@ -276,13 +278,16 @@ rocsparse_status rocsparse_csr2gebsr_nnz(rocsparse_handle          handle,
 *  @param[in]
 *  temp_buffer    buffer allocated by the user. Its size is determined by calling
 *                 \ref rocsparse_scsr2gebsr_buffer_size "rocsparse_Xcsr2gebsr_buffer_size()".
+*                 The buffer is not used at the moment: its size is 0 and \p nullptr is valid. A null pointer is
+*                 only invalid when the buffer size is greater than 0.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_size \p m, \p n, \p row_block_dim, or \p col_block_dim is invalid.
 *  \retval     rocsparse_status_invalid_pointer \p bsr_val,
 *              \p bsr_row_ptr, \p bsr_col_ind, \p csr_val, \p csr_row_ptr, or
-*              \p csr_col_ind pointer is invalid.
+*              \p csr_col_ind pointer is invalid, or \p temp_buffer is \p nullptr while the buffer size is
+*              greater than 0.
 *
 *  \par Example
 *  This example converts a CSR matrix into an BSR matrix.

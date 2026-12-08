@@ -38,12 +38,6 @@ Definitions:
     - { alpha:   2.0, beta:  0.67, alphai:  0.0, betai:  1.5 }
 
 Tests:
-- name: spmv_ell_bad_arg
-  category: pre_checkin
-  function: spmv_ell_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 - name: spmv_ell
   category: quick
   function: spmv_ell

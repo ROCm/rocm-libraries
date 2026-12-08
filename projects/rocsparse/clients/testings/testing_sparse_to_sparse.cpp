@@ -21,7 +21,6 @@
  * THE SOFTWARE.
  *
  * ************************************************************************ */
-#include "auto_testing_bad_arg.hpp"
 #include "rocsparse_clients_log.hpp"
 #include "testing.hpp"
 
@@ -1541,56 +1540,6 @@ void testing_sparse_to_sparse_extra(const Arguments& arg)
     CHECK_ROCSPARSE_ERROR(rocsparse_destroy_handle(handle));
 }
 
-template <typename I, typename J, typename T>
-void testing_sparse_to_sparse_bad_arg(const Arguments& arg)
-{
-    rocsparse_local_handle           local_handle;
-    rocsparse_spmat_descr            source            = (rocsparse_spmat_descr)0x4;
-    rocsparse_spmat_descr            target            = (rocsparse_spmat_descr)0x4;
-    rocsparse_handle                 handle            = local_handle;
-    rocsparse_sparse_to_sparse_alg   alg               = rocsparse_sparse_to_sparse_alg_default;
-    rocsparse_sparse_to_sparse_stage stage             = rocsparse_sparse_to_sparse_stage_analysis;
-    size_t                           local_buffer_size = 100;
-    void*                            buffer            = (void*)0x4;
-    {
-        rocsparse_sparse_to_sparse_descr* descr = (rocsparse_sparse_to_sparse_descr*)0x4;
-        bad_arg_analysis(rocsparse_create_sparse_to_sparse_descr, descr, source, target, alg);
-    }
-
-    {
-        rocsparse_sparse_to_sparse_descr descr = (rocsparse_sparse_to_sparse_descr)0x4;
-        bad_arg_analysis(rocsparse_sparse_to_sparse_permissive, descr);
-
-        {
-            size_t* buffer_size_in_bytes = &local_buffer_size;
-            bad_arg_analysis(rocsparse_sparse_to_sparse_buffer_size,
-                             handle,
-                             descr,
-                             source,
-                             target,
-                             stage,
-                             buffer_size_in_bytes);
-        }
-
-        {
-            size_t               buffer_size_in_bytes              = local_buffer_size;
-            static constexpr int nargs_to_exclude                  = 1;
-            static constexpr int args_to_exclude[nargs_to_exclude] = {5};
-
-            select_bad_arg_analysis(rocsparse_sparse_to_sparse,
-                                    nargs_to_exclude,
-                                    args_to_exclude,
-                                    handle,
-                                    descr,
-                                    source,
-                                    target,
-                                    stage,
-                                    buffer_size_in_bytes,
-                                    buffer);
-        }
-    }
-}
-
 void spmat_check(rocsparse_handle handle, spmat& A)
 {
     rocsparse_format format_A;
@@ -2023,7 +1972,6 @@ void testing_sparse_to_sparse(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TYPE)                                                       \
-    template void testing_sparse_to_sparse_bad_arg<ITYPE, JTYPE, TYPE>(const Arguments& arg); \
     template void testing_sparse_to_sparse<ITYPE, JTYPE, TYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, _Float16);

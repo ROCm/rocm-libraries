@@ -26,8 +26,6 @@
 
 #include "rocsparse_arguments.hpp"
 
-template <typename I, typename J, typename T>
-void testing_check_spmat_bad_arg(const Arguments& arg);
 void testing_check_spmat_extra(const Arguments& arg);
 template <typename I, typename J, typename T>
 void testing_check_spmat(const Arguments& arg);

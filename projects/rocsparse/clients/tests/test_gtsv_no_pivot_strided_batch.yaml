@@ -73,11 +73,6 @@ Tests:
   matrix: [rocsparse_matrix_zero]
 
 # Pre-checkin
-- name: gtsv_no_pivot_strided_batch_bad_arg
-  category: pre_checkin
-  function: gtsv_no_pivot_strided_batch_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gtsv_no_pivot_strided_batch
   category: pre_checkin
   function: gtsv_no_pivot_strided_batch

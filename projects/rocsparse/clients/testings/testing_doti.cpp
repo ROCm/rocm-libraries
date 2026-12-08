@@ -25,29 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_doti_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 100;
-
-    T h_result;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    rocsparse_handle     handle   = local_handle;
-    rocsparse_int        nnz      = safe_size;
-    const T*             x_val    = (const T*)0x4;
-    const rocsparse_int* x_ind    = (const rocsparse_int*)0x4;
-    const T*             y        = (const T*)0x4;
-    T*                   result   = &h_result;
-    rocsparse_index_base idx_base = rocsparse_index_base_zero;
-
-#define PARAMS handle, nnz, x_val, x_ind, y, result, idx_base
-    bad_arg_analysis(rocsparse_doti<T>, PARAMS);
-#undef PARAMS
-}
-
-template <typename T>
 void testing_doti(const Arguments& arg)
 {
     rocsparse_int        M    = arg.M;
@@ -140,7 +117,6 @@ void testing_doti(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                           \
-    template void testing_doti_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_doti<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

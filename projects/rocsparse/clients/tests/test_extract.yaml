@@ -26,12 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: extract_bad_arg
-  category: pre_checkin
-  function: extract_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 
 - name: extract
   category: quick

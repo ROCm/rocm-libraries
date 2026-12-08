@@ -26,62 +26,6 @@
 #include "testing_sddmm_dispatch.hpp"
 
 template <typename I, typename J, typename A, typename B, typename C, typename T>
-void testing_sddmm_bad_arg(const Arguments& arg)
-{
-
-    switch(arg.formatC)
-    {
-    case rocsparse_format_coo:
-    {
-        testing_sddmm_dispatch<rocsparse_format_coo, I, I, A, B, C, T>::testing_sddmm_bad_arg(arg);
-        return;
-    }
-
-    case rocsparse_format_coo_aos:
-    {
-        testing_sddmm_dispatch<rocsparse_format_coo_aos, I, I, A, B, C, T>::testing_sddmm_bad_arg(
-            arg);
-        return;
-    }
-
-    case rocsparse_format_csr:
-    {
-        testing_sddmm_dispatch<rocsparse_format_csr, I, J, A, B, C, T>::testing_sddmm_bad_arg(arg);
-        return;
-    }
-
-    case rocsparse_format_csc:
-    {
-        testing_sddmm_dispatch<rocsparse_format_csc, I, J, A, B, C, T>::testing_sddmm_bad_arg(arg);
-        return;
-    }
-    case rocsparse_format_ell:
-    {
-        testing_sddmm_dispatch<rocsparse_format_ell, I, I, A, B, C, T>::testing_sddmm_bad_arg(arg);
-        return;
-    }
-    case rocsparse_format_bell:
-    {
-        std::cerr << "testing_sddmm not_implemented for bell format." << std::endl;
-        exit(1);
-        return;
-    }
-    case rocsparse_format_sell:
-    {
-        std::cerr << "testing_sddmm not_implemented for sell format." << std::endl;
-        exit(1);
-        return;
-    }
-    case rocsparse_format_bsr:
-    {
-        std::cerr << "testing_sddmm not_implemented for bsr format." << std::endl;
-        exit(1);
-        return;
-    }
-    }
-}
-
-template <typename I, typename J, typename A, typename B, typename C, typename T>
 void testing_sddmm(const Arguments& arg)
 {
 
@@ -142,13 +86,9 @@ void testing_sddmm(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                           \
-    template void testing_sddmm_bad_arg<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>( \
-        const Arguments& arg);                                                     \
     template void testing_sddmm<ITYPE, JTYPE, TTYPE, TTYPE, TTYPE, TTYPE>(const Arguments& arg)
 
 #define INSTANTIATE_MIXED(ITYPE, JTYPE, ATYPE, BTYPE, CTYPE, TTYPE)                \
-    template void testing_sddmm_bad_arg<ITYPE, JTYPE, ATYPE, BTYPE, CTYPE, TTYPE>( \
-        const Arguments& arg);                                                     \
     template void testing_sddmm<ITYPE, JTYPE, ATYPE, BTYPE, CTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, _Float16);

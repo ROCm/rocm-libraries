@@ -24,80 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename J, typename T>
-void testing_spsv_csc_bad_arg(const Arguments& arg)
-{
-    J        m           = 100;
-    J        n           = 100;
-    I        nnz         = 100;
-    const T  local_alpha = T(0.6);
-    const T* alpha       = &local_alpha;
-
-    rocsparse_operation  trans = rocsparse_operation_none;
-    rocsparse_index_base base  = rocsparse_index_base_zero;
-    rocsparse_spsv_alg   alg   = rocsparse_spsv_alg_default;
-
-    // Index and data type
-    rocsparse_indextype itype        = get_indextype<I>();
-    rocsparse_indextype jtype        = get_indextype<J>();
-    rocsparse_datatype  compute_type = get_datatype<T>();
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // SpSV structures — CSC format: col_ptr (length n+1), row_ind (length nnz)
-    static const bool     csc_format = true;
-    rocsparse_local_spmat local_A(m,
-                                  n,
-                                  nnz,
-                                  (void*)0x4,
-                                  (void*)0x4,
-                                  (void*)0x4,
-                                  itype,
-                                  jtype,
-                                  base,
-                                  compute_type,
-                                  csc_format);
-    rocsparse_local_dnvec local_x(m, (void*)0x4, compute_type);
-    rocsparse_local_dnvec local_y(m, (void*)0x4, compute_type);
-
-    int       nargs_to_exclude   = 2;
-    const int args_to_exclude[2] = {9, 10};
-
-    rocsparse_handle      handle = local_handle;
-    rocsparse_spmat_descr mat    = local_A;
-    rocsparse_dnvec_descr x      = local_x;
-    rocsparse_dnvec_descr y      = local_y;
-
-    size_t  local_buffer_size = 100;
-    size_t* buffer_size       = &local_buffer_size;
-    void*   temp_buffer       = (void*)0x4;
-
-    rocsparse_spsv_stage stage;
-
-#define PARAMS_BUFFER_SIZE \
-    handle, trans, alpha, mat, x, y, compute_type, alg, stage, buffer_size, temp_buffer
-
-#define PARAMS_ANALYSIS \
-    handle, trans, alpha, mat, x, y, compute_type, alg, stage, buffer_size, temp_buffer
-
-#define PARAMS_SOLVE \
-    handle, trans, alpha, mat, x, y, compute_type, alg, stage, buffer_size, temp_buffer
-
-    stage = rocsparse_spsv_stage_buffer_size;
-    select_bad_arg_analysis(rocsparse_spsv, nargs_to_exclude, args_to_exclude, PARAMS_BUFFER_SIZE);
-
-    stage = rocsparse_spsv_stage_preprocess;
-    select_bad_arg_analysis(rocsparse_spsv, nargs_to_exclude, args_to_exclude, PARAMS_ANALYSIS);
-
-    stage = rocsparse_spsv_stage_compute;
-    select_bad_arg_analysis(rocsparse_spsv, nargs_to_exclude, args_to_exclude, PARAMS_SOLVE);
-
-#undef PARAMS_BUFFER_SIZE
-#undef PARAMS_ANALYSIS
-#undef PARAMS_SOLVE
-}
-
-template <typename I, typename J, typename T>
 void testing_spsv_csc(const Arguments& arg)
 {
     J                     M           = arg.M;
@@ -311,7 +237,6 @@ void testing_spsv_csc(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                               \
-    template void testing_spsv_csc_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_spsv_csc<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

@@ -109,11 +109,6 @@ void testing_hip_debug_task(void* usr)
 }
 
 template <typename T>
-void testing_hip_debug_bad_arg(const Arguments& arg)
-{
-}
-
-template <typename T>
 void testing_hip_debug(const Arguments& arg)
 {
     const int32_t            num_threads = 32;
@@ -132,7 +127,6 @@ void testing_hip_debug(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                                \
-    template void testing_hip_debug_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_hip_debug<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

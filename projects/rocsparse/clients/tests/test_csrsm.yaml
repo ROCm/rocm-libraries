@@ -141,11 +141,6 @@ Tests:
 # CATEGORY: PRE_CHECKIN
 #
 
-- name: csrsm_bad_arg
-  category: pre_checkin
-  function: csrsm_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrsm
   category: pre_checkin
   function: csrsm

@@ -26,11 +26,6 @@ include: rocsparse_common.yaml
 
 
 Tests:
-- name: cscsort_bad_arg
-  category: pre_checkin
-  function: cscsort_bad_arg
-  precision: *single_precision
-
 - name: cscsort
   category: quick
   function: cscsort

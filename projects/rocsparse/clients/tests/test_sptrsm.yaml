@@ -156,11 +156,6 @@ Tests:
   direction: [rocsparse_direction_row]
 
 # Pre-checkin
-- name: sptrsm_bad_arg
-  category: pre_checkin
-  function: sptrsm_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: sptrsm
   category: pre_checkin
   function: sptrsm

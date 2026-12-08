@@ -25,87 +25,6 @@
 #include "testing.hpp"
 
 template <typename T>
-void testing_csrgeam_bad_arg(const Arguments& arg)
-{
-    static const size_t safe_size = 1;
-    T                   h_alpha   = 0.6;
-    T                   h_beta    = 0.2;
-
-    // Create rocsparse handle
-    rocsparse_local_handle local_handle;
-
-    // Create matrix descriptors
-    rocsparse_local_mat_descr local_descr_A;
-    rocsparse_local_mat_descr local_descr_B;
-    rocsparse_local_mat_descr local_descr_C;
-
-    rocsparse_handle          handle        = local_handle;
-    rocsparse_int             m             = safe_size;
-    rocsparse_int             n             = safe_size;
-    const T*                  alpha         = &h_alpha;
-    const rocsparse_mat_descr descr_A       = local_descr_A;
-    rocsparse_int             nnz_A         = safe_size;
-    const T*                  csr_val_A     = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr_A = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind_A = (const rocsparse_int*)0x4;
-    const T*                  beta          = &h_beta;
-    const rocsparse_mat_descr descr_B       = local_descr_B;
-    rocsparse_int             nnz_B         = safe_size;
-    const T*                  csr_val_B     = (const T*)0x4;
-    const rocsparse_int*      csr_row_ptr_B = (const rocsparse_int*)0x4;
-    const rocsparse_int*      csr_col_ind_B = (const rocsparse_int*)0x4;
-    const rocsparse_mat_descr descr_C       = local_descr_C;
-    T*                        csr_val_C     = (T*)0x4;
-
-    host_dense_vector<rocsparse_int> hcsr_row_ptr_C(safe_size + 1);
-    hcsr_row_ptr_C[0] = 0;
-    hcsr_row_ptr_C[1] = 1;
-    device_dense_vector<rocsparse_int> dcsr_row_ptr_C(hcsr_row_ptr_C);
-
-    rocsparse_int* csr_row_ptr_C = (rocsparse_int*)dcsr_row_ptr_C;
-    rocsparse_int* csr_col_ind_C = (rocsparse_int*)0x4;
-    rocsparse_int* nnz_C         = (rocsparse_int*)0x4;
-
-#define PARAMS_NNZ                                                                             \
-    handle, m, n, descr_A, nnz_A, csr_row_ptr_A, csr_col_ind_A, descr_B, nnz_B, csr_row_ptr_B, \
-        csr_col_ind_B, descr_C, csr_row_ptr_C, nnz_C
-
-#define PARAMS                                                                                   \
-    handle, m, n, alpha, descr_A, nnz_A, csr_val_A, csr_row_ptr_A, csr_col_ind_A, beta, descr_B, \
-        nnz_B, csr_val_B, csr_row_ptr_B, csr_col_ind_B, descr_C, csr_val_C, csr_row_ptr_C,       \
-        csr_col_ind_C
-
-    bad_arg_analysis(rocsparse_csrgeam_nnz, PARAMS_NNZ);
-    bad_arg_analysis(rocsparse_csrgeam<T>, PARAMS);
-
-    for(auto val : rocsparse_matrix_type_t::values)
-    {
-        if(val != rocsparse_matrix_type_general)
-        {
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_A, val));
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_B, val));
-            CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_C, val));
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrgeam_nnz(PARAMS_NNZ),
-                                    rocsparse_status_not_implemented);
-            EXPECT_ROCSPARSE_STATUS(rocsparse_csrgeam<T>(PARAMS), rocsparse_status_not_implemented);
-        }
-    }
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_A, rocsparse_matrix_type_general));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_B, rocsparse_matrix_type_general));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_type(descr_C, rocsparse_matrix_type_general));
-
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr_A, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr_B, rocsparse_storage_mode_unsorted));
-    CHECK_ROCSPARSE_ERROR(rocsparse_set_mat_storage_mode(descr_C, rocsparse_storage_mode_unsorted));
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrgeam_nnz(PARAMS_NNZ),
-                            rocsparse_status_requires_sorted_storage);
-    EXPECT_ROCSPARSE_STATUS(rocsparse_csrgeam<T>(PARAMS), rocsparse_status_requires_sorted_storage);
-
-#undef PARAMS
-#undef PARAMS_NNZ
-}
-
-template <typename T>
 void testing_csrgeam(const Arguments& arg)
 {
     rocsparse_int                      M         = arg.M;
@@ -454,7 +373,6 @@ void testing_csrgeam(const Arguments& arg)
 }
 
 #define INSTANTIATE(TYPE)                                              \
-    template void testing_csrgeam_bad_arg<TYPE>(const Arguments& arg); \
     template void testing_csrgeam<TYPE>(const Arguments& arg)
 INSTANTIATE(float);
 INSTANTIATE(double);

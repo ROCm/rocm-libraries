@@ -24,11 +24,6 @@
 #include "testing.hpp"
 
 template <typename I, typename J, typename T>
-void testing_spgeam_csr_2_bad_arg(const Arguments& arg)
-{
-}
-
-template <typename I, typename J, typename T>
 void testing_spgeam_csr_2(const Arguments& arg)
 {
     J                    M       = arg.M;
@@ -358,7 +353,6 @@ void testing_spgeam_csr_2(const Arguments& arg)
 }
 
 #define INSTANTIATE(ITYPE, JTYPE, TTYPE)                                                   \
-    template void testing_spgeam_csr_2_bad_arg<ITYPE, JTYPE, TTYPE>(const Arguments& arg); \
     template void testing_spgeam_csr_2<ITYPE, JTYPE, TTYPE>(const Arguments& arg)
 
 INSTANTIATE(int32_t, int32_t, float);

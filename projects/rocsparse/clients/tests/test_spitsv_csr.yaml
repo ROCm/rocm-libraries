@@ -51,11 +51,6 @@ Definitions:
     - { alpha:  -0.75, alphai:  0.25 }
 
 Tests:
-- name: spitsv_csr_bad_arg
-  category: pre_checkin
-  function: spitsv_csr_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: spitsv_csr
   category: pre_checkin
   function: spitsv_csr

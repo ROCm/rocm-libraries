@@ -161,7 +161,7 @@ namespace rocsparse
                                rocsparse_status_not_implemented);
             if(info_C->csrgemm_info->is_initialized)
             {
-                ROCSPARSE_CHECKARG_ARRAY(23, info_C->csrgemm_info->buffer_size, temp_buffer);
+                ROCSPARSE_CHECKARG_ARRAY(24, info_C->csrgemm_info->buffer_size, temp_buffer);
             }
             else
             {
@@ -289,7 +289,7 @@ namespace rocsparse
                 return rocsparse_status_success;
             }
 
-            ROCSPARSE_CHECKARG_ARRAY(23, info_C->csrgemm_info->buffer_size, temp_buffer);
+            ROCSPARSE_CHECKARG_ARRAY(24, info_C->csrgemm_info->buffer_size, temp_buffer);
             return rocsparse_status_continue;
         }
         else

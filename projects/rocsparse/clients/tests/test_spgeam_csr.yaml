@@ -101,12 +101,6 @@ Tests:
   filename: [mplate]
 
 # Pre-checkin
-- name: spgeam_csr_bad_arg
-  category: pre_checkin
-  function: spgeam_csr_bad_arg
-  indextype: *i32i32_i64i32_i64i64
-  precision: *single_double_precisions_complex_real
-
 - name: spgeam_csr_extra
   category: pre_checkin
   baseA: *all_rocsparse_index_base
