@@ -46,7 +46,9 @@ class Phase:
     raises prints no end line. `clock` (seconds since the epoch) stamps each line; `ticker`
     (a monotonic clock, so a wall-clock step cannot hold lines back) spaces the lines
     `advance` prints, `interval` apart (INTERVAL_SECONDS when None); `stream` defaults to
-    the current `sys.stderr`."""
+    the current `sys.stderr`. A phase made with `enabled=False` prints nothing, so a caller
+    drives it the same whether it reports or not; `advance` and `end` print nothing before
+    `start()`."""
 
     def __init__(
         self,
@@ -58,6 +60,7 @@ class Phase:
         ticker: Callable[[], float] = time.monotonic,
         stream: TextIO | None = None,
         interval: float | None = None,
+        enabled: bool = True,
     ) -> None:
         if not _WORD.match(stage) or not _WORD.match(unit):
             raise ValueError(
@@ -70,6 +73,7 @@ class Phase:
         self._clock, self._ticker, self._stream = clock, ticker, stream
         self._interval = INTERVAL_SECONDS if interval is None else interval
         self._printed: tuple[int, float] | None = None
+        self._enabled = enabled
 
     def _emit(self) -> None:
         global _silenced
@@ -93,12 +97,12 @@ class Phase:
 
     def start(self) -> Phase:
         self.done = 0
-        self._emit()
+        if self._enabled:
+            self._emit()
         return self
 
     def advance(self, done: int) -> None:
-        """Record `done`; print it if it moved and `interval` passed since the last line.
-        Before `start()` nothing is printed."""
+        """Record `done`; print it if it moved and `interval` passed since the last line."""
         self.done = max(self.done, int(done))
         if self._printed is None:
             return
@@ -109,7 +113,8 @@ class Phase:
     def end(self, done: int | None = None) -> None:
         if done is not None:
             self.done = max(self.done, int(done))
-        self._emit()
+        if self._printed is not None:
+            self._emit()
 
     def __enter__(self) -> Phase:
         return self.start()

@@ -169,20 +169,21 @@ def train_model(
         cv_kwargs = {"nfold": n_splits, "stratified": False}
         logger.info("Using standard KFold with %d splits", n_splits)
 
-    cv_progress = Phase("train", num_boost_round, "cv-round")
-    callbacks = [lgb.early_stopping(early_stopping_rounds)]
-    if report_progress:
-        callbacks.append(_RoundProgress(cv_progress.start()))
+    cv_progress = Phase(
+        "train", num_boost_round, "cv-round", enabled=report_progress
+    ).start()
     cv_results = lgb.cv(
         params,
         train_data,
         num_boost_round=num_boost_round,
-        callbacks=callbacks,
+        callbacks=[
+            lgb.early_stopping(early_stopping_rounds),
+            _RoundProgress(cv_progress),
+        ],
         return_cvbooster=cross_validation is not None,
         **cv_kwargs,
     )
-    if report_progress:
-        cv_progress.end()
+    cv_progress.end()
     cvbooster = cv_results.pop("cvbooster", None)
 
     metric_key = "valid rmse-mean"
@@ -192,15 +193,14 @@ def train_model(
     best_rmse = cv_results[metric_key][-1]
     logger.info("Best iteration: %d, RMSE: %.4f", best_iter, best_rmse)
 
-    fit_progress = Phase("train", best_iter, "round")
+    fit_progress = Phase("train", best_iter, "round", enabled=report_progress).start()
     model = lgb.train(
         params,
         train_data,
         num_boost_round=best_iter,
-        callbacks=[_RoundProgress(fit_progress.start())] if report_progress else None,
+        callbacks=[_RoundProgress(fit_progress)],
     )
-    if report_progress:
-        fit_progress.end()
+    fit_progress.end()
     logger.info("Trained model with %d trees", model.num_trees())
     if cross_validation is not None:
         cross_validation.append(

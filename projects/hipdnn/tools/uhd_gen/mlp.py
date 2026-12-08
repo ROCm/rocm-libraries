@@ -368,9 +368,9 @@ def fit_mlp(
     standardized = ((y_log - target_mean) / target_scale).astype(np.float32)
 
     summaries = []
-    progress = Phase("train", members * epochs, "epoch")
-    if report_progress:
-        progress.start()
+    progress = Phase(
+        "train", members * epochs, "epoch", enabled=report_progress
+    ).start()
     for member in range(members):
         layers, summary = _fit_member(
             network_input,
@@ -379,16 +379,11 @@ def fit_mlp(
             epochs,
             seed + member,
             groups,
-            on_epoch=(
-                (lambda run, base=member * epochs: progress.advance(base + run))
-                if report_progress
-                else None
-            ),
+            on_epoch=lambda run, base=member * epochs: progress.advance(base + run),
         )
         ensemble.networks.append(layers)
         summaries.append(summary)
-        if report_progress:
-            progress.advance((member + 1) * epochs)
+        progress.advance((member + 1) * epochs)
         logger.info(
             "mlp member %d (seed %d): %d epochs, best %d, validation L1 %.4f (log units %.4f)",
             member,
@@ -398,8 +393,7 @@ def fit_mlp(
             summary["validation_l1"],
             summary["validation_l1"] * target_scale,
         )
-    if report_progress:
-        progress.end()
+    progress.end()
     return ensemble, {
         "adapter": "mlp_data",
         "hidden": list(hidden),
