@@ -255,10 +255,12 @@ static bool rocke__page_copies(const rocke_gfx950_attn2d_build_ctx_t* ctx)
 static rocke_value_t*
     rocke__tile_page_id(rocke_gfx950_attn2d_build_ctx_t* ctx, rocke_value_t* kv_tile_idx, int blk)
 {
+    rocke_value_t* seq_base = rocke__seq_base(ctx);
+    rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
     return rocke_kv_tile_page_id(ctx->b,
                                  ctx->block_tables,
-                                 rocke__seq_base(ctx),
-                                 rocke__block_table_max_idx(ctx),
+                                 seq_base,
+                                 max_idx,
                                  kv_tile_idx,
                                  blk,
                                  NULL,
@@ -305,13 +307,11 @@ static bool rocke__tile_copy_pages(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                    rocke_value_t* kv_tile_idx,
                                    rocke_kv_tile_pages_t* out)
 {
-    return rocke_kv_page_copies_tile_pages(&ctx->page_copies,
-                                           ctx->block_tables,
-                                           rocke__seq_base(ctx),
-                                           rocke__block_table_max_idx(ctx),
-                                           kv_tile_idx,
-                                           rocke__carried_pages(ctx, kv_tile_idx),
-                                           out);
+    rocke_value_t* seq_base = rocke__seq_base(ctx);
+    rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
+    rocke_value_t* const* carried = rocke__carried_pages(ctx, kv_tile_idx);
+    return rocke_kv_page_copies_tile_pages(
+        &ctx->page_copies, ctx->block_tables, seq_base, max_idx, kv_tile_idx, carried, out);
 }
 
 /* ==========================================================================
@@ -469,13 +469,10 @@ void rocke_gfx950_attn2d_fast_paged_kv_blocks(rocke_gfx950_attn2d_build_ctx_t* c
                                               rocke_value_t** out_block0,
                                               rocke_value_t** out_block1)
 {
-    rocke_attn_tiled_fast_paged_kv_blocks(ctx->b,
-                                          kv_tile_idx,
-                                          ctx->block_tables,
-                                          rocke__seq_base(ctx),
-                                          rocke__block_table_max_idx(ctx),
-                                          out_block0,
-                                          out_block1);
+    rocke_value_t* seq_base = rocke__seq_base(ctx);
+    rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
+    rocke_attn_tiled_fast_paged_kv_blocks(
+        ctx->b, kv_tile_idx, ctx->block_tables, seq_base, max_idx, out_block0, out_block1);
 }
 
 /* Internal: the full Python tuple return of _fast_paged_kv_voff
@@ -556,8 +553,8 @@ static bool rocke__desc_copy(rocke_gfx950_attn2d_build_ctx_t* ctx,
         if(!rocke_transforms_descriptor_offset_i64_split(
                b, ctx->kv_desc, "physical_block", in_names, in_values, 3, &base_i64, voff, &valid))
             return false;
-        *rsrc = rocke_b_buffer_rsrc(
-            b, rocke_b_global_ptr_add(b, src, base_i64), rocke__kv_block_bytes_c(ctx));
+        rocke_value_t* kv_block_bytes_c = rocke__kv_block_bytes_c(ctx);
+        *rsrc = rocke_b_buffer_rsrc(b, rocke_b_global_ptr_add(b, src, base_i64), kv_block_bytes_c);
         return true;
     }
     return rocke_transforms_descriptor_offset(

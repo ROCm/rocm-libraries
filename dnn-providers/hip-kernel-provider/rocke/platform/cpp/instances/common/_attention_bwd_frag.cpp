@@ -356,11 +356,13 @@ static bool contig(const Ev& ev, char role)
     for(int lane = 0; lane < ev.ws; ++lane)
     {
         int mn0, k0;
-        mn_k(role, ev.at(lane, 0, 0), ev.at(lane, 0, 1), &mn0, &k0);
+        int mn_in0 = ev.at(lane, 0, 0), k_in0 = ev.at(lane, 0, 1);
+        mn_k(role, mn_in0, k_in0, &mn0, &k0);
         for(int s = 0; s < ev.fl; ++s)
         {
             int mn, k;
-            mn_k(role, ev.at(lane, s, 0), ev.at(lane, s, 1), &mn, &k);
+            int mn_in = ev.at(lane, s, 0), k_in = ev.at(lane, s, 1);
+            mn_k(role, mn_in, k_in, &mn, &k);
             if(mn != mn0 || k != k0 + s)
                 return false;
         }
@@ -447,7 +449,8 @@ static bool simulate(const rocke_attn_bwd_relabel_plan_t* plan,
             {
                 int t = plan->slot_src[s][0], cs = plan->slot_src[s][1];
                 int r, k;
-                logical_a(c.at(lane, cs, 0), c.at(lane, cs, 1), t, plan->c_tile_rows, &r, &k);
+                int c_row = c.at(lane, cs, 0), c_k = c.at(lane, cs, 1);
+                logical_a(c_row, c_k, t, plan->c_tile_rows, &r, &k);
                 out->push_back(r);
                 out->push_back(k);
             }
@@ -464,9 +467,10 @@ static bool simulate(const rocke_attn_bwd_relabel_plan_t* plan,
     int nvals = c.fl;
     auto dwords = [&](int lane, int j, Byte d[4]) {
         int r0, k0, r1, k1;
-        logical_a(c.at(lane, 2 * j, 0), c.at(lane, 2 * j, 1), 0, plan->c_tile_rows, &r0, &k0);
-        logical_a(
-            c.at(lane, 2 * j + 1, 0), c.at(lane, 2 * j + 1, 1), 0, plan->c_tile_rows, &r1, &k1);
+        int c0_row = c.at(lane, 2 * j, 0), c0_k = c.at(lane, 2 * j, 1);
+        logical_a(c0_row, c0_k, 0, plan->c_tile_rows, &r0, &k0);
+        int c1_row = c.at(lane, 2 * j + 1, 0), c1_k = c.at(lane, 2 * j + 1, 1);
+        logical_a(c1_row, c1_k, 0, plan->c_tile_rows, &r1, &k1);
         d[0] = {r0, k0, 0};
         d[1] = {r0, k0, 1};
         d[2] = {r1, k1, 0};
@@ -559,7 +563,8 @@ static bool try_direct(const rocke_mma_op_t* c_op,
         {
             int t = plan->slot_src[s][0], cs = plan->slot_src[s][1];
             int row, k_log;
-            logical_a(c.at(lane, cs, 0), c.at(lane, cs, 1), t, c_op->m, &row, &k_log);
+            int c_row = c.at(lane, cs, 0), c_k = c.at(lane, cs, 1);
+            logical_a(c_row, c_k, t, c_op->m, &row, &k_log);
             int a_row = a.at(lane, s, 0), a_k = a.at(lane, s, 1);
             if(row != a_row)
                 return false;
@@ -617,7 +622,8 @@ static bool try_xlane16(const rocke_mma_op_t* c_op,
         for(int cs = 0; cs < c_op->dst.frag_len; ++cs)
         {
             int r, kk;
-            logical_a(c.at(lane, cs, 0), c.at(lane, cs, 1), 0, c_op->m, &r, &kk);
+            int c_row = c.at(lane, cs, 0), c_k = c.at(lane, cs, 1);
+            logical_a(c_row, c_k, 0, c_op->m, &r, &kk);
             if(r == row && kk == k)
                 found = cs;
         }
@@ -1059,11 +1065,14 @@ bool rocke_attn_bwd_operand_coords(rocke_ir_builder_t* b,
     std::vector<int> per_lane((size_t)ev.ws * ev.fl * 2);
     for(int lane = 0; lane < ev.ws; ++lane)
         for(int s = 0; s < ev.fl; ++s)
+        {
+            int mn_in = ev.at(lane, s, 0), k_in = ev.at(lane, s, 1);
             mn_k(role,
-                 ev.at(lane, s, 0),
-                 ev.at(lane, s, 1),
+                 mn_in,
+                 k_in,
                  &per_lane[((size_t)lane * ev.fl + s) * 2],
                  &per_lane[((size_t)lane * ev.fl + s) * 2 + 1]);
+        }
     if(!deltas_of(b, per_lane, ev.ws, ev.fl, out))
         return false;
     out->role = role;
