@@ -963,5 +963,46 @@ class TestBatchNormChannelLoopBarrier(unittest.TestCase):
                         self.assertEqual(count(cpb), cpb * one + cpb - 1)
 
 
+class TestBatchNormGoldenCoversEveryConfig(unittest.TestCase):
+    """Every batchnorm2d parity config builds, so each must have a blessed
+    hash in every section of the differential golden. The bless harness skips
+    a config that exits with no output (that is how a family's deliberate
+    refusal configs stay out of the golden), so a config that started failing
+    to build would otherwise drop out of the golden without a word; and the
+    golden check only sees configs that produce output. This pins the full
+    index range for both batchnorm2d emitters."""
+
+    _FAMILIES = ("batchnorm2d", "batchnorm2d_split")
+
+    def test_every_config_is_blessed_in_every_section(self):
+        import json
+        import subprocess
+        import sys
+
+        from rocke.assets import platform_instances_dir, platform_parity_dir
+
+        golden_file = (
+            platform_instances_dir() / "differential" / "golden" / "llvm_gfx_all.json"
+        )
+        golden = json.loads(golden_file.read_text(encoding="utf-8"))
+        sections = {f"ll[{flavor}]": s for flavor, s in golden["ll"].items()}
+        sections["ir_canonical"] = golden["ir_canonical"]
+        self.assertGreater(len(sections), 1)
+        for family in self._FAMILIES:
+            emitter = platform_parity_dir() / f"{family}_emit.py"
+            count = int(
+                subprocess.run(
+                    [sys.executable, str(emitter), "--count"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+            )
+            want = {str(i) for i in range(count)}
+            for name, section in sections.items():
+                with self.subTest(family=family, section=name):
+                    self.assertEqual(set(section.get(family, {})), want)
+
+
 if __name__ == "__main__":
     unittest.main()
