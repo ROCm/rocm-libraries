@@ -1046,7 +1046,6 @@ def tailFoldable(state):
     # PGR1 without a NoLoadLoop and without HalfPLR's TDM disable loads one k-tile past K (its TDM kernel does
     # not assemble on develop either: the last-iteration SrdA/SrdB limit write)
     or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
-    or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
     or du & (du - 1) != 0
     # one wave holds one descriptor per tensor (MX scales fold on the wave-separated sets only)
     or (not tdmWaveSeparated(state) and (state.get("NumWaves", 1) != 1 or isMX))
@@ -4770,6 +4769,9 @@ class Solution(collections.abc.Mapping):
     # tensor with K in dim1 (NN / NT / TT) counts rows and MX scales count MatrixInstK groups; both step
     # (GSUC ? 1 : GSU) k-tiles (tailFoldScaleKDim). Members of one descriptor set that step differently
     # update on their own waves (tailFoldSplitPair, tailFoldMixedSet).
+    # Persistent DataParallel / StreamK fold too: the host already counts ceil(K/DU) iterations per tile
+    # (getItersPerTile), each tile re-initializes its descriptors, and a StreamK work unit's K dim starts at
+    # K - StreamKLocalStart * DU (KernelWriterAssembly.tailFoldSkStart).
     if not state["ReuseAcrossPersistent"]:
       state.pop("_TailFolding", None)
       if tailFoldable(state):

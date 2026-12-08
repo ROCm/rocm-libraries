@@ -616,7 +616,7 @@ class KernelWriterAssembly(KernelWriter):
     A scale counts K in MatrixInstK groups (dim1, ceil(K/MatrixInstK)), a data tensor with K in dim1 counts
     rows (DU per k-tile). Its address increment is (GSUC ? 1 : GSU) k-tiles of a run-time row pitch, so the
     step is not derived from the increment but from sgprGSU (fromInc=False for data rows: the scale's
-    shortcut tailFoldScaleStepFromInc reads the K-contiguous data increment). kTiles: None = one step, (GSUC ? 1 : GSU) k-tiles; ("gsu*", operand) = that
+    shortcut tailFoldScaleStepFromInc reads the K-contiguous data increment). kTiles: None = one step, (GSUC ? 1 : GSU) k-tiles (persistent kernels, GSU 0: one k-tile); ("gsu*", operand) = that
     many steps; an operand = that many k-tiles (a GSU split start). The 32-bit field (bit 16 of the dword
     pair) is extracted, reduced, clamped at zero -- a K-split wave starts DU/numComp into its k-tile and can
     run out of K before its last issue -- and put back, so the neighbouring fields stay intact.
@@ -643,6 +643,13 @@ class KernelWriterAssembly(KernelWriter):
                                    comment="TailFolding: scale step = data increment / (MatrixInstK * bpe)"))
         src = kt
         groups = 1
+      elif (kTiles is None or isinstance(kTiles, tuple)) and not self.tailFoldGsu(kernel):
+        # persistent (GSU 0): every step is one k-tile
+        if kTiles is None:
+          src = groups   # one k-tile in the field's units, a constant
+          groups = 1
+        else:
+          src = kTiles[1]
       elif kTiles is None or isinstance(kTiles, tuple):
         module.add(SAndB32(dst=kt, src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="TailFolding: GSU"))
         module.add(SBitcmp1B32(src0=sgpr("GSU"), src1=15, comment="TailFolding: GSUC?"))
@@ -794,6 +801,16 @@ class KernelWriterAssembly(KernelWriter):
     """The kernel carries runtime GSU (GSUSumIdx / GSU args): GlobalSplitU > 0 or -1."""
     return kernel["GlobalSplitU"] > 0 or kernel["GlobalSplitU"] == -1
 
+  def tailFoldSkStart(self, kernel) -> bool:
+    """TailFolding on a StreamK kernel: a work unit starts StreamKLocalStart k-tiles into its tile
+    (persistent kernels have GSU 0; DataParallel units start at 0)."""
+    return kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and isStreamK(kernel)
+
+  def tailFoldMidKStart(self, kernel) -> bool:
+    """TailFolding: a GSU split or a StreamK work unit can start past k-tile 0, so the descriptor's K dim
+    starts shorter by its start k-tile."""
+    return self.tailFoldGsu(kernel) or self.tailFoldSkStart(kernel)
+
   def tailFoldStepShift(self, kernel):
     """Shift that turns the per-wave TDM address increment tdmABIncs (bytes along K) into the K dim step in
     the field's position (bit 16 of the low dword), or None when the step cannot be derived from it.
@@ -836,8 +853,9 @@ class KernelWriterAssembly(KernelWriter):
     """Tail folding (fixed at codegen): the partial last k-tile is one more unroll iteration, the kernel has no
     tail loop. loop count = ceil(K / DU) (+0 when K % DU == 0), before the zero-iteration test (K < DU runs one
     iteration) and before GSU distributes the count."""
-    # Solution folds only non-persistent kernels (runtime GSU) whose K dim step derives from the TDM address
-    # increment; a gap between its gate and the writer is an error, never a silent fold
+    # the ordinary count of a folding kernel (runtime GSU; persistent kernels count ItersPerTile or a StreamK work
+    # unit in their TileProcessingStrategy component) whose K dim step derives from the TDM address increment; a gap
+    # between Solution's gate and the writer is an error, never a silent fold
     if not self.tailFoldGsu(kernel) or not all(self.tailFoldKDimSupported(kernel, tc) for tc in ("A", "B")):
       raise RuntimeError("tail folding: a K dim step cannot be derived")
     du = kernel["DepthU"]
@@ -26040,7 +26058,7 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(SCMovB32(dst=sgpr(f"{descSgprName(0)}+0"), src=0,
                        comment="odd wave: NULL metadata descriptor (count = 0)"))
 
-    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldGsu(kernel) \
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldMidKStart(kernel) \
         and not isMetadata:
       # one wave, one descriptor per tensor: its K dim starts at K - this split's start k-tile * DU
       mod.add(self._tailFoldSplitStartInline(kernel, descSgprName(1), tdmTailFoldKDimField(kernel, tc), tc))
@@ -26429,19 +26447,21 @@ class KernelWriterAssembly(KernelWriter):
     # Multi-wave TDMSplit recomputes the LDS/global split increments transiently at
     # point of use (see _tdmSplitMultiWaveInc); nothing is initialized here.
 
-    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldGsu(kernel) \
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldMidKStart(kernel) \
         and tc not in tdmStashedMembers(kernel):
-      # tail folding with GSU: this split starts at k-tile S (GSUC == 0: GSUSumIdx, interleaved; GSUC == 1: the
-      # k-tiles of the lower splits, contiguous, from the folded count ceil(K/DU)), so its K dim starts at
-      # K - S * DU (in the field's units: S * DU/2 bytes for F4, S * DU*3/4 for F6, S * DU/MatrixInstK groups for an
-      # MX scale). The split owning the partial last k-tile reaches K dim = r there. K % DU == 0: unchanged
-      # (the K dim then only stays >= what the split still reads).
+      # tail folding with GSU or StreamK: this GSU split / StreamK work unit starts at k-tile S (GSUC == 0:
+      # GSUSumIdx, interleaved; GSUC == 1: the k-tiles of the lower splits, contiguous, from the folded count
+      # ceil(K/DU); StreamK: StreamKLocalStart), so its K dim starts at K - S * DU (in the field's units: S * DU/2
+      # bytes for F4, S * DU*3/4 for F6, S * DU/MatrixInstK groups for an MX scale). The split / unit owning the
+      # partial last k-tile reaches K dim = r there. GSU with K % DU == 0: unchanged (the K dim then only stays >=
+      # what the split still reads).
       field = tdmTailFoldKDimField(kernel, tc)
       if field is None:
         raise RuntimeError("tail folding: %s keeps K in no single descriptor field" % tc)
       if self._tfSplitDefer is not None:
         # paired parity init: both tensors of the pair hold the same SGPRs and K field, so the split start is
-        # applied once after the pair (initTDMDescriptorWaveSeparated), sharing one GSU offset with the scales
+        # applied once after the pair (initTDMDescriptorWaveSeparated), sharing one start k-tile (GSU offset or
+        # StreamKLocalStart) with the scales
         self._tfSplitDefer.append((descSgprName(1), field, tc))
         return mod
       mod.add(self._tailFoldSplitStartInline(kernel, descSgprName(1), field, tc))
@@ -26449,7 +26469,10 @@ class KernelWriterAssembly(KernelWriter):
     return mod
 
   def _tailFoldSplitStartInline(self, kernel, group1, field, tc) -> Module:
-    """TailFolding with GSU: tc's K dim -= its split's start k-tile, skipped when K % DU == 0."""
+    """TailFolding with GSU: tc's K dim -= its split's start k-tile, skipped when K % DU == 0.
+    StreamK: tc's K dim -= the work unit's start k-tile (StreamKLocalStart), always (exact for K % DU == 0 too)."""
+    if self.tailFoldSkStart(kernel):
+      return self._tailFoldApplySplitStart(kernel, group1, field, tc, "StreamKLocalStart")
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     mod = Module("TailFolding: split start %s (inline)" % tc)
     splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
@@ -26462,7 +26485,13 @@ class KernelWriterAssembly(KernelWriter):
     return mod
 
   def _tailFoldApplySplitStart(self, kernel, group1, field, tc, startIdx) -> Module:
-    """TailFolding: K dim of one descriptor set -= this GSU split's start k-tile (sgpr startIdx, left unchanged)."""
+    """TailFolding: K dim of one descriptor set -= this GSU split's / StreamK work unit's start k-tile (sgpr startIdx,
+    left unchanged).
+
+    A K-contiguous K dim is not clamped: an empty StreamK work unit (StreamKLocalStart * DU >= K) leaves it negative,
+    and the borrow reaches the next field of the dword pair. That unit runs no iteration and issues no TDM load (the
+    zero-iteration edge skips the prologue loads, PrefetchAcrossPersistent skips them with PapSkipZeroIterLoads), and
+    the next unit re-initializes the descriptor; test_tail_folding_persistent pins that no load reads it."""
     mod = Module("TailFolding: split start %s" % tc)
     if tdmTailFoldKDimInRows(kernel, tc):
       # a dim1 K dim is clamped at zero (a K-split wave can start past K, see tailFoldScaleKDim)
@@ -26487,8 +26516,8 @@ class KernelWriterAssembly(KernelWriter):
     return mod
 
   def _tailFoldSplitShareable(self, kernel, tcEven, tcOdd) -> bool:
-    """Both tensors of a paired-parity descriptor set take the GSU split start in the same K field."""
-    if not (kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldGsu(kernel)):
+    """Both tensors of a paired-parity descriptor set take the GSU split / StreamK unit start in the same K field."""
+    if not (kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"] and self.tailFoldMidKStart(kernel)):
       return False
     if kernel.get("TDMFuse", 0):   # fused sets keep their per-member split starts
       return False
@@ -26499,10 +26528,16 @@ class KernelWriterAssembly(KernelWriter):
       and tdmTailFoldKDimInRows(kernel, tcEven) == tdmTailFoldKDimInRows(kernel, tcOdd)
 
   def _tailFoldSplitFlush(self, kernel) -> Module:
-    """TailFolding: apply the deferred GSU split starts of the paired descriptor sets with one GSU offset."""
+    """TailFolding: apply the deferred split starts of the paired descriptor sets with one start k-tile (one GSU
+    offset, or StreamKLocalStart)."""
     mod = Module("TailFolding: shared split start")
     pend, self._tfSplitPending = self._tfSplitPending, []
     if not pend:
+      return mod
+    if self.tailFoldSkStart(kernel):
+      # StreamK: every set starts at the work unit's start k-tile
+      for group1, field, tc in pend:
+        mod.add(self._tailFoldApplySplitStart(kernel, group1, field, tc, "StreamKLocalStart"))
       return mod
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     splitDone = Label(self.labels.getNameInc("TailFoldSplitKDone"), "")
