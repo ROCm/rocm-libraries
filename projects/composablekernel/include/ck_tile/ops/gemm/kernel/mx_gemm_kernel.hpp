@@ -458,9 +458,9 @@ struct MxGemmKernel
     static_assert(!kOffsetPtrsByTileCoords || NumATensor == 1,
                   "MX GEMM: the per-M-tile base-pointer shift assumes a single RowMajor A.");
 
-    // A scales are laid out [packs_m][packs_k][MThreadPerXdl], so shifting by
-    // (block_idx_m / MXdlPackEff) * packs_k lands on the tile only if it starts a whole
-    // MThreadPerXdl row group.
+    // A scales are laid out [packs_m][row stride][MThreadPerXdl], so shifting by
+    // (block_idx_m / MXdlPackEff) * GetScalePacksKRowStride(K) lands on the tile only if it
+    // starts a whole MThreadPerXdl row group.
     static_assert(!kOffsetPtrsByTileCoords ||
                       (TilePartitioner::MPerBlock / MXdlPackEff) % MThreadPerXdl == 0,
                   "MX GEMM: the per-M-tile A-scale shift needs MPerBlock / MXdlPackEff to be a "
@@ -490,9 +490,9 @@ struct MxGemmKernel
     static_assert(!kOffsetBPtrsByTileCoords || NumBTensor == 1,
                   "MX GEMM: the per-N-tile base-pointer shift assumes a single ColumnMajor B.");
 
-    // B scales are laid out [packs_n][packs_k][NThreadPerXdl], so shifting by
-    // (block_idx_n / NXdlPackEff) * packs_k lands on the tile only if it starts a whole
-    // NThreadPerXdl row group.
+    // B scales are laid out [packs_n][row stride][NThreadPerXdl], so shifting by
+    // (block_idx_n / NXdlPackEff) * GetScalePacksKRowStride(K) lands on the tile only if it
+    // starts a whole NThreadPerXdl row group.
     static_assert(!kOffsetBPtrsByTileCoords ||
                       (TilePartitioner::NPerBlock / NXdlPackEff) % NThreadPerXdl == 0,
                   "MX GEMM: the per-N-tile B-scale shift needs NPerBlock / NXdlPackEff to be a "
@@ -1023,7 +1023,7 @@ struct MxGemmKernel
                 bs_ptr_[i] = bs_ptr[i] + static_cast<std::ptrdiff_t>(block_idx_n) *
                                              kargs.stride_Bs[i] / BPackedSize;
                 bs_scale_ptr[i] += static_cast<std::ptrdiff_t>(block_idx_n / NXdlPackEff) *
-                                   GetScalePacksK(kargs.K);
+                                   GetScalePacksKRowStride(kargs.K);
             });
             kargs_b_.N   = BaseKernel::ClampNToOffsettedTile(kargs.N, block_idx_n);
             block_idx_n_ = 0;
