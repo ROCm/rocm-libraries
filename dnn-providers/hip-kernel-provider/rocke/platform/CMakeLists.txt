@@ -708,8 +708,10 @@ if(ROCKE_INSTALL_TESTS)
     # rocke.tests.toolchain_pins and their allowlists (they list the source
     # checkout), the compliance-pattern test (reads rocke/tools/ and lists the
     # source checkout), the registration checks of rocke_pending_lanes_check
-    # (they configure the source tree), and the arch-domain artifact/probe unit
-    # tests. The host-only support-policy units are installed with the rest of
+    # (they configure the source tree), the emission-order checker test (it
+    # scans cpp/ and library/cpp/ with a script from tools/), and the arch-domain
+    # artifact/probe unit tests. The host-only support-policy units are
+    # installed with the rest of
     # tests/tools; the full regeneration sweep has its own CTest timeout and
     # resource policy.
     # Include run_all.py: installed runner unit tests import it as a dependency.
@@ -733,6 +735,7 @@ if(ROCKE_INSTALL_TESTS)
               PATTERN "test_wavescope_sidecar.py" EXCLUDE
               PATTERN "test_lds_analyzer.py" EXCLUDE
               PATTERN "test_dsl_probes.py" EXCLUDE
+              PATTERN "test_check_emission_order.py" EXCLUDE
               PATTERN "test_arch_domain_artifact.py" EXCLUDE
               PATTERN "test_arch_table_engine_parity.py" EXCLUDE
               PATTERN "test_lds_profile_engine_parity.py" EXCLUDE
