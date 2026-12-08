@@ -1,6 +1,7 @@
 # OOB BBS TN exact tuning, category 3 (gfx1250, BF16 in/out, FP32 compute, TN)
 
-Three variants (`pure_LdaPadded/`, `fused_ldaPadded/`, `fused_ldaK/`), each in its own directory with a logic file and tuning configs. Both logic files hold only the 10 sizes of this
+Only `fused_ldaPadded/` is kept (logic + tuning configs). `pure_LdaPadded/` and `fused_ldaK/` were removed on 2026-12-08;
+the sections below that describe them are history (last version: commit 8b3eaa0a327). The logic file holds only the 10 sizes of this
 category, use the fused problem type (Bias + ScaleAlphaVec, ActivationFuncCall true on every solution), and key
 ExactLogic on [M, N, 1, K] only (no strides).
 
