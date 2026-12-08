@@ -324,18 +324,17 @@ no ring kernel that runs none of the problems, and times each ring kernel on its
 beside the other kernels, so a search over a problem's kernels sees the ring wherever it
 runs. The config `comp_tdm_ring_fp6_tuning_gfx1250.json` sweeps the four tiles, the 11
 clusters of x 1, 2, 4 or 8 by y 1, 2 or 4 workgroups (at most 16), GL2 prefetch distances 0,
-2 and 4, and K tails (264 kernels); it holds the ring instances example 56 times on 3072 x 4096
-x 65536 and 4096 x 4096 x 65536 (256 x 256 x 256, cluster 4 x 4, GL2 prefetch distance 4) and
-on 2048 x 2048 x 65536 (cluster 2 x 4). The ring and the tile pipeline's compute-bound FP6
-kernels side by
-side, with `maf_med.json` holding `{"problems": [{"M": 3072, "N": 4096, "K": 65536}, {"M": 4096,
-"N": 4096, "K": 65536}, {"M": 2048, "N": 2048, "K": 65536}]}`:
+2 and 4, and K tails (264 kernels); it holds the ring instance example 56 times on 3072 x 4096
+x 65536, 4096 x 4096 x 65536 and 2048 x 2048 x 65536 (256 x 256 x 256, cluster 4 x 4, GL2
+prefetch distance 4). The ring and the tile pipeline's compute-bound FP6 kernels side by side,
+with `ring_problems.json` holding `{"problems": [{"M": 3072, "N": 4096, "K": 65536}, {"M":
+4096, "N": 4096, "K": 65536}, {"M": 2048, "N": 2048, "K": 65536}]}`:
 
 ```bash
 python3 mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_comp_gfx1250.json \
     comp_tdm_ring_fp6_tuning_gfx1250.json \
     --arch gfx1250 --dtype fp6 --c-dtype bf16 --init random \
-    --problems maf_med.json --csv maf_med_fp6.csv
+    --problems ring_problems.json --csv ring_fp6.csv
 ```
 
 ## Run the bridge

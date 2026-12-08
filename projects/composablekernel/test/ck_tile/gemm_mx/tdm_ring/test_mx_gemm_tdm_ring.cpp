@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // comp_tdm_ring on gfx1250 against reference_mx_gemm_tdm_scheduled, bit for bit on the sparse
-// check inputs: the MAF and MED clusters on grids of several clusters and several periods of K,
+// check inputs: the 4x4 and 2x4 clusters on grids of several clusters and several periods of K,
 // every E type, scales far from 2^0, K tails, the 128 tiles, and GL2 prefetch distances 0 and 2.
 // Needs a gfx1250 device.
 
@@ -16,10 +16,10 @@ using ck_tile::bf16_t;
 using ck_tile::fp8_t;
 using ck_tile::half_t;
 
-// The MAF cluster: 2x2 clusters of 4x4 tiles, three periods of K.
+// The 4x4 cluster: 2x2 clusters of 4x4 tiles, three periods of K.
 TEST(MxGemmTdmRing, Cluster4x4) { check_ring<Ring<bf16_t, 4, 4>>(2048, 2048, 3 * 2048); }
 
-// The MED cluster: 2x2 clusters of 4 M tiles by 2 N tiles, four periods.
+// The 2x4 cluster: 2x2 clusters of 4 M tiles by 2 N tiles, four periods.
 TEST(MxGemmTdmRing, Cluster2x4) { check_ring<Ring<bf16_t, 2, 4>>(2048, 1024, 4 * 2048); }
 
 // No cluster, 3x2 tiles, five periods.

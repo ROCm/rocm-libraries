@@ -51,9 +51,9 @@ T256X256 = _tile(256, 256)
 T256X128 = _tile(256, 128)
 T128X128 = _tile(128, 128)
 T128X256 = _tile(128, 256)
-#: The tunings of the MAF (4x4 cluster) and MED (2x4) instances, and one without a cluster.
+#: The tunings of example 56's MAF instance (4x4 cluster), a 2x4 cluster and one without a cluster.
 MAF = {"cluster_dim": (4, 4)}
-MED = {"cluster_dim": (2, 4)}
+C2X4 = {"cluster_dim": (2, 4)}
 NO_CLUSTER = {"cluster_dim": (1, 1)}
 TAIL = {**NO_CLUSTER, "tail_steps": 1}
 WIDE_A = {**NO_CLUSTER, "wide_a": True}
@@ -89,7 +89,7 @@ PARITY_CASES = [
     # Instances: each ring tile, each E type, the traits and a GL2 prefetch distance the ring
     # takes, then one instance per rule of GetReason.
     _row("t256x256_c4x4", T256X256, "ok", tuning=MAF),
-    _row("t256x128_c2x4", T256X128, "ok", tuning=MED),
+    _row("t256x128_c2x4", T256X128, "ok", tuning=C2X4),
     _row("t128x128_fp16", T128X128, "ok", out="fp16"),
     _row("t128x256_fp8", T128X256, "ok", out="fp8e4m3"),
     _row("tail", T256X256, "ok", tuning=TAIL),
@@ -107,11 +107,11 @@ PARITY_CASES = [
     _row("gl2_9", T256X256, "gl2_distance", tuning={"gl2_prefetch_distance": 9}),
     _row("cluster_1x0", T256X256, "cluster_dim", tuning={"cluster_dim": (1, 0)}),
     _row("cluster_8x4", T256X256, "cluster_size", tuning={"cluster_dim": (8, 4)}),
-    # Problems: the MAF and MED shapes on their instances, then one problem per rule of
-    # GetUnsupportedReason, and each rule a trait lifts.
+    # Problems: the MAF shapes on their instance and 2048 x 2048 x 65536 on the 2x4 cluster,
+    # then one problem per rule of GetUnsupportedReason, and each rule a trait lifts.
     _row("maf_3072", T256X256, "ok", tuning=MAF, mnk=(3072, 4096, 65536)),
     _row("maf_4096", T256X256, "ok", tuning=MAF, mnk=(4096, 4096, 65536)),
-    _row("med", T256X256, "ok", tuning=MED, mnk=(2048, 2048, 65536)),
+    _row("c2x4_2048", T256X256, "ok", tuning=C2X4, mnk=(2048, 2048, 65536)),
     _row("t128_256x256x2048", T128X128, "ok", tuning=NO_CLUSTER, mnk=(256, 256, 2048)),
     _row("m_0", T256X256, "shape", tuning=NO_CLUSTER, mnk=(0, 256, 2048)),
     _row("k_negative", T256X256, "shape", tuning=NO_CLUSTER, mnk=(256, 256, -2048)),

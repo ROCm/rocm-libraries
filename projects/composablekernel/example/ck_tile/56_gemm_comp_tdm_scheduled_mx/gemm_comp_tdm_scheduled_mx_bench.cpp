@@ -873,11 +873,6 @@ const std::map<std::string, std::pair<const char*, std::function<int(const Optio
                            Whole>>}},
             {"maf_fp6_ring",
              {"mxfp6 ring t256x256x256 c4x4, bf16 out (MAF)", run<RingPipeline<bf16_t, 4, 4>>}},
-            {"med_fp6_ring",
-             {"mxfp6 ring t256x256x256 c2x4, bf16 out (MED)", run<RingPipeline<bf16_t, 2, 4>>}},
-            {"ring_fp6",
-             {"mxfp6 ring t256x256x256 without a cluster, bf16 out",
-              run<RingPipeline<bf16_t, 1, 1>>}},
         };
     return m;
 }

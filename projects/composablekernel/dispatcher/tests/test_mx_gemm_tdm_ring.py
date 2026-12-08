@@ -63,7 +63,8 @@ BASE = (
     "mx_gemm_fp6_rcr_comp_tdm_ring_tdm_intrawave_False_False_False_False_"
     "256x256x256_2x2x1_16x16x128"
 )
-#: The FP6 problems of the tuning work: SM, the two MAB, MED and the two MAF.
+#: The FP6 problems of the tuning work: 256 x 2048 x 2048, the two MAB, 2048 x 2048 x 65536 and
+#: the two MAF.
 FP6_PROBLEMS = [
     {"M": 256, "N": 2048, "K": 2048},
     {"M": 49152, "N": 16, "K": 32768},
@@ -833,9 +834,10 @@ class TestSweepDriver(unittest.TestCase):
             }
             for shape, idx in zip(shapes, measured["pairs"])
         }
-        # MAF and MED on the tile kernels and both ring kernels (both clusters divide their tile
-        # grids); SM and the MAB shapes on the tile kernels only: 256 x 2048 has one M tile, which
-        # neither cluster divides, and N 16 is not a whole ring tile.
+        # MAF and 2048 x 2048 x 65536 on the tile kernels and both ring kernels (both clusters
+        # divide their tile grids); 256 x 2048 x 2048 and the MAB shapes on the tile kernels
+        # only: 256 x 2048 has one M tile, which neither cluster divides, and N 16 is not a whole
+        # ring tile.
         self.assertEqual(ran[(3072, 4096, 65536)], {"tile", "c4x4", "c2x4"})
         self.assertEqual(ran[(4096, 4096, 65536)], {"tile", "c4x4", "c2x4"})
         self.assertEqual(ran[(2048, 2048, 65536)], {"tile", "c4x4", "c2x4"})
