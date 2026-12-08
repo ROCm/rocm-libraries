@@ -15556,6 +15556,7 @@ class KernelWriterAssembly(KernelWriter):
                 ccInsts[arrayIndex] = _negateOperand(ccVgprs[arrayIndex], srcBase, srcMinus, cmt)
                 zgemmVaddSrcCheck[arrayIndex].append(src)
             variant = [kernel["MIBlock"][0], kernel["MIBlock"][1], kernel["MatrixInstK"], kernel["MatrixInstB"]]
+            cwmmas = []  # the four WMMAs of the tile: the real pair, then the imaginary pair
             def _cwmma(dstOff, srcOffStart, srcOffEnd, opA, opB, comment, negAcc=False):
               (s0, s1) = (opB, opA) if kernel["SourceSwap"] else (opA, opB)
               inst = MFMAInstruction(instType=miInInstType, accType=miOutInstType, variant=variant, mfma1k=False, \
@@ -15563,7 +15564,7 @@ class KernelWriterAssembly(KernelWriter):
                        acc2=self.accVgprReadWriteIndex(kernel, srcOffStart, (srcOffEnd-srcOffStart+1)), comment=comment)
               if negAcc:
                 inst.negAcc = True
-              imod.add(inst)
+              cwmmas.append(inst)
             for inst in ccInsts:
               if inst is not None:
                 imod.add(inst)
@@ -15588,6 +15589,16 @@ class KernelWriterAssembly(KernelWriter):
             else:
               _cwmma(accStart+accImOffset, accStartSrcImg, accEndSrcImg, aiI, br, "Ci += %sAi*Br"%("-" if ccVgprs[1] is not None else ""))
               _cwmma(accStart+accImOffset+accStoreCIdx, accStartSrcImg, accEndSrcImg, arI, bi, "Ci += %sAr*Bi"%("-" if ccVgprs[2] is not None else ""))
+            # Pass each pair's first sum through the second accumulator; addition order is unchanged.
+            if self.states.startVgprWmmaSecondAcc >= 0:
+              second = vgpr(self.states.startVgprWmmaSecondAcc, accs_per_wave)
+              for first, last in (cwmmas[0:2], cwmmas[2:4]):
+                first.acc = second
+                last.acc2 = second
+                first.comment += ", into the second accumulator"
+                last.comment += ", from the second accumulator"
+            for inst in cwmmas:
+              imod.add(inst)
             for v in ccVgprs:
               if v is not None and v not in hoistRegs: self.vgprPool.checkIn(v)
             for v in deintTmps:
