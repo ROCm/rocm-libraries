@@ -556,9 +556,20 @@ std::vector<cluster_dim_score_t> rank_cluster_dims(const problem_t& problem,
   // Early Exit: only static StreamK and non-persistent kernels have a cluster schedule
   if (config.stream_k != 0 && config.stream_k != 3) return ranked;
 
+  // The leading dimensions of A and B are taken as the default (K for TN), so K is their stride.
+  // On a stride that is not a multiple of 8 B a multicast cluster is far slower than 1x1
+  // (measured: 2 to 5 times at 4 B, 3 to 20 times at an odd stride), and 1x1 is the only
+  // candidate.  Strides from 8 B to 128 B are ranked as aligned ones (256 B): there a cluster
+  // loses less, and less the smaller DepthU is (measured regret of the pick 1.07, against 1.01).
+  const size_t stride_bits =
+      problem.size.k * static_cast<size_t>(datatype_to_bits(problem.a_dtype));
+  const bool misaligned =
+      stride_bits % (8 * heuristic_defaults_t::GFX1250_CLUSTER_DIM_MIN_STRIDE) != 0;
+
   for (size_t cm : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES)
     for (size_t cn : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES)
-      ranked.push_back(score_cluster_dim_gfx1250(problem, hardware, config, {cm, cn, 1}));
+      if (!misaligned || cm * cn == 1)
+        ranked.push_back(score_cluster_dim_gfx1250(problem, hardware, config, {cm, cn, 1}));
 
   // Lowest score first; ties go to the smaller [Cm, Cn].
   std::sort(

@@ -76,6 +76,8 @@ ORIGAMI_EXPORT workgroup_mapping_t select_workgroup_mapping(const problem_t& pro
  * two (SIZE_MAX) and the config_t defaults (0) take K splits from the 1x1 candidate and change
  * picks on small grids.  PrefetchGL2 is read from config.tensile(); a config without TensileLite
  * params counts as PrefetchGL2 0.  The config's own cluster_dim is not read.
+ * The leading dimensions of A and B are taken as the default, so K is their stride: when it is
+ * not a multiple of 8 B (K not a multiple of 4 for BF16) only 1x1 is ranked.
  * Not covered: a problem.num_cus cap (or a hardware) that leaves fewer WGPs per shader engine
  * than a candidate cluster has workgroups; such a cluster is scored with one worker per wave.
  *

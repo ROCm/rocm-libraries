@@ -594,6 +594,21 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     REQUIRE(ranked[0].split == 0.0);
   }
 
+  SECTION("a stride of A and B that is not a multiple of 8 B leaves only 1x1") {
+    // Default leading dimensions: K is the stride.  Measured at K = 4033: 4x4 is 5 times slower.
+    for (size_t k : {4033, 4098}) {
+      const auto problem = make_problem(4096, 4096, k);
+      const auto ranked  = origami::rank_cluster_dims(problem, hardware, kernel(256, 256, 2));
+      REQUIRE(ranked.size() == 1);
+      REQUIRE(ranked[0].cluster_dim == dim3_t{1, 1, 1});
+      REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(256, 256, 2)) ==
+              dim3_t{1, 1, 1});
+    }
+    // 8 B and more are ranked as aligned strides.
+    REQUIRE(rank(make_problem(4096, 4096, 4100), kernel(256, 256, 2))[0].cluster_dim ==
+            dim3_t{4, 4, 1});
+  }
+
   SECTION("the pick is deterministic and does not read config.cluster_dim") {
     const auto problem = make_problem(4352, 4352, 4096);
     auto config        = kernel(128, 256, 0, 2);

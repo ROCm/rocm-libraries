@@ -189,6 +189,9 @@ struct heuristic_defaults_t {
   static constexpr double GFX1250_CLUSTER_DIM_REQUEST_SHARE        = 0.4;
   static constexpr double GFX1250_CLUSTER_DIM_SPLIT_COST           = 28.0;
   static constexpr double GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK = 12.0;
+  /// Stride of A and B in bytes that a multicast cluster needs a multiple of; below it only 1x1
+  /// is a candidate (measured on strides aligned to 2 B up to 256 B).
+  static constexpr size_t GFX1250_CLUSTER_DIM_MIN_STRIDE = 8;
   /// L2 requests of a kernel with PrefetchGL2 over those of one without (a ratio): the prefetch
   /// issues about as many requests again (counted, not fitted).
   static constexpr double GFX1250_CLUSTER_DIM_PREFETCH_REQUESTS = 2.0;
