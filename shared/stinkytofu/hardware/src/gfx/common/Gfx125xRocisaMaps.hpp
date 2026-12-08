@@ -320,6 +320,7 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         {"VFmaF64", "v_fma_f64"},
         {"VMadI32I24", "v_mad_i32_i24"},
         {"VFmaMixF32", "v_fma_mix_f32"},
+        {"VMixMacF32", "v_fma_mix_f32"},
         {"VMadU32U24", "v_mad_u32_u24"},
         {"VExpF16", "v_exp_f16"},
         {"VExpF32", "v_exp_f32"},
