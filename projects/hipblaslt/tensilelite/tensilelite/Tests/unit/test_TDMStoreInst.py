@@ -1192,7 +1192,8 @@ def test_compact_loop_store_tdm_block_outside_the_loop(gp_gfx1250, gfx1250_iim, 
   on: each TDM block runs its stores in the CompactLoopStore loop. It sets up the
   staged tile (and loads C) before the loop label, stages every element inside the loop, steps the staged tile's base
   once an iteration when the loop runs more than once, and stores the tile once, after the loop exits; no D
-  buffer_store is left in any TDM block."""
+  buffer_store is left in any TDM block. A workspace tile staged in segments stores each segment but the last when the
+  loop has staged it and branches back to the loop, and stores the last after the loop exits."""
   tdm = 1
   setup = dict(_AUX_E_SOLUTION, ProblemType=_AUX_E) if problem == "aux_e" else {}
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, **dict(setup, CompactLoopStore=True))
@@ -1212,7 +1213,14 @@ def test_compact_loop_store_tdm_block_outside_the_loop(gp_gfx1250, gfx1250_iim, 
     stage = [n for n, l in enumerate(v) if "stage D element" in l]
     step = [n for n, l in enumerate(v) if "next iteration's rows of the staged tile" in l]
     store = [n for n, l in enumerate(v) if l.startswith("tensor_store_from_lds ")]
-    assert len(count) == 1 and setup < label[0] < min(stage) and max(stage) < branch < min(store), k
+    # The MB block stores the workspace tile; the OptNLL_MB block of this kernel stores D.
+    segments = sol.get("_TDMStoreWorkspaceSegments", 0) if re.search(r"(?<!OptNLL)_MB_", k) else 0
+    if segments > 1:
+      backs = [n for n, l in enumerate(v) if name in l and n > max(stage)]
+      assert len(count) == 1 and setup < label[0] < min(stage) and max(stage) < min(backs) < min(store), k
+      assert len(store) == segments and all(any(s < n for n in backs) for s in store[:-1]) and store[-1] > branch, k
+    else:
+      assert len(count) == 1 and setup < label[0] < min(stage) and max(stage) < branch < min(store), k
     assert len(step) == int(count[0] > 1) and all(max(stage) < n < branch for n in step), k
     iterated.append(count[0] > 1)
   assert any(iterated), "no TDM block loops more than once"
