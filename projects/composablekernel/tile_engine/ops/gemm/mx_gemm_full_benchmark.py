@@ -30,6 +30,14 @@ Examples:
     python mx_gemm_full_benchmark.py mx_gemm/configs/default_config.json \\
         --dtype fp8 --verify --devices 4 --csv mx_out.csv
 
+    # Adaptive search instead of the full sweep (see README), then a re-check
+    # of its confirmed winners:
+    python mx_gemm_full_benchmark.py my_sweep.json --arch gfx1250 --problems p.json \\
+        --search-config mx_gemm/configs/search_settings_gfx1250_mx_tdm_scheduled.json \\
+        --search-output-dir runs/mx-search-001
+    python mx_gemm_full_benchmark.py my_sweep.json --arch gfx1250 --problems p.json \\
+        --pairs runs/mx-search-001/winners.json --verify
+
 A bare config file name is looked up in mx_gemm/configs/. When no config is
 given the driver uses bridge_ci_config_<arch>.json, a small sweep covering every
 MX pipeline of the arch; default_config[_<arch>].json is the Old-TE full sweep.
@@ -153,6 +161,56 @@ def select_pairs(path, problems, configs, config_pairs):
     )
 
 
+def run_search(
+    args, settings, arch, config_paths, problems, configs, config_pairs, devices, worker
+):
+    """Search mode: the adaptive search over each problem's pairs instead of the
+    full build and measurement (mx_gemm_search.run_mx_gemm_search). Kernels are
+    built into ``--output-dir`` when given (reused as is, and locked against
+    other search runs), else into build/ under ``--search-output-dir``."""
+    from mx_gemm_search import DriverHooks, mx_record, run_mx_gemm_search
+
+    build_dir = args.output_dir or Path(args.search_output_dir) / "build"
+
+    def build(cfgs, verbose=True, max_workers=None, errors=None, build_timeout=None):
+        return setup_multiple_mx_gemm_dispatchers(
+            cfgs,
+            output_dir=build_dir,
+            gfx_arch=arch,
+            max_workers=max_workers,
+            errors=errors,
+            build_timeout=build_timeout,
+        )
+
+    hooks = DriverHooks(
+        build=build,
+        measure=gfb.benchmark_on_devices,
+        record=mx_record,
+        problem_key=gfb.problem_key,
+        load_pairs=gfb.load_pair_list,
+        build_reason=gfb.build_failure_summary,
+        build_dir=args.output_dir,
+    )
+    context = {
+        "arch": arch,
+        "layout": "rcr",
+        "configs": [str(p) for p in config_paths],
+        "build_dir": str(build_dir),
+    }
+    eligible = [[configs[i].name for i in idx] for idx in config_pairs]
+    return run_mx_gemm_search(
+        args,
+        settings,
+        hooks,
+        problems=problems,
+        configs=configs,
+        eligible=eligible,
+        devices=devices,
+        worker=worker,
+        context=context,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="MX GEMM Benchmark Sweep (via Dispatcher)"
@@ -257,7 +315,35 @@ def main():
         'names, or "*" for every kernel paired with that problem (a search\'s '
         "winners.json is accepted). Only the listed kernels are built",
     )
+    parser.add_argument(
+        "--search-config",
+        default=None,
+        metavar="PATH",
+        help="Adaptive search instead of measuring every pair: a search settings "
+        "JSON (see README, e.g. mx_gemm/configs/search_settings_gfx1250_mx_tdm_"
+        "scheduled.json). Builds and measures only the kernels the search proposes, "
+        "re-verifies the best and writes the confirmed winners as a --pairs file. "
+        "Needs --search-output-dir",
+    )
+    parser.add_argument(
+        "--search-output-dir",
+        default=None,
+        metavar="DIR",
+        help="Output of --search-config (winners.json, run.json, trials.jsonl, "
+        "summary.json, rounds/, artifacts/, and build/ unless --output-dir is "
+        "given); must not hold an earlier run",
+    )
     args = parser.parse_args()
+
+    search_settings = None
+    if args.search_config is not None or args.search_output_dir is not None:
+        # Imported only in search mode, so a run without it loads nothing new.
+        from mx_gemm_search import SettingsError, check_search_options
+
+        try:
+            search_settings = check_search_options(args)
+        except SettingsError as e:
+            parser.error(str(e))
 
     arch = normalize_arch(args.arch) if args.arch else _get_arch()
     config_paths = resolve_configs(args.configs, arch)
@@ -318,8 +404,8 @@ def main():
     problems, config_pairs = None, None
     build_configs = all_configs
     dropped = []
-    # --pairs names each problem's kernels, so it needs the pairing too.
-    listed = args.pairs is not None
+    # --pairs and a search name each problem's kernels, so they need the pairing too.
+    listed = args.pairs is not None or search_settings is not None
     if specialize or listed:
         problems = gfb.load_problems(args.problems, gfb.DEFAULT_VARIANT)
         if not specialize:
@@ -376,6 +462,24 @@ def main():
                 else ""
             )
         )
+
+    base_env = os.environ.copy()
+    base_env["GEMM_PYPATH"] = os.pathsep.join(
+        [str(gfb._DISPATCHER_ROOT / "python"), str(_THIS_DIR)]
+    )
+    worker = (_THIS_DIR / "run_one_mx_gemm_kernel.py", base_env)
+    if search_settings is not None:
+        return run_search(
+            args,
+            search_settings,
+            arch,
+            config_paths,
+            problems,
+            build_configs,
+            config_pairs,
+            devices,
+            worker,
+        )
     print(f"  Build workers: {args.workers}")
 
     t0 = time.perf_counter()
@@ -428,10 +532,6 @@ def main():
             f"{len(built_kernels) * len(problems)}"
         )
 
-    base_env = os.environ.copy()
-    base_env["GEMM_PYPATH"] = os.pathsep.join(
-        [str(gfb._DISPATCHER_ROOT / "python"), str(_THIS_DIR)]
-    )
     csv_path = Path(args.csv)
     stats = gfb.benchmark_on_devices(
         problems,
@@ -439,8 +539,7 @@ def main():
         built_kernels,
         devices,
         args,
-        _THIS_DIR / "run_one_mx_gemm_kernel.py",
-        base_env,
+        *worker,
         csv_path,
         extra={"dtype": args.dtype, "arch": arch, "init": args.init},
     )
