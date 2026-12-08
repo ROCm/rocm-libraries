@@ -48,6 +48,11 @@ namespace TensileLite
         return MessagePackLoadLibraryMapping(filename);
     }
 
+    std::map<uint64_t, int> LoadUidMapping(std::string const& filename)
+    {
+        return MessagePackLoadUidMapping(filename);
+    }
+
     template <typename MyProblem, typename MySolution>
     std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>
         LoadLibraryFilePreload(std::string const&                  filename,
@@ -95,7 +100,7 @@ namespace TensileLite
                 }
                 case msgpack::type::object_type::POSITIVE_INTEGER:
                 {
-                    auto iKey = element.key.as<uint32_t>();
+                    auto iKey = element.key.as<uint64_t>();
                     key       = std::to_string(iKey);
                     break;
                 }
@@ -376,6 +381,14 @@ namespace TensileLite
             filename,
             "library mapping",
             [](msgpack::object const& object, std::string& value) { object.convert(value); });
+    }
+
+    std::map<uint64_t, int> MessagePackLoadUidMapping(std::string const& filename)
+    {
+        return messagePackLoadStringKeyMapping<uint64_t, int>(
+            filename, "UID mapping", [](msgpack::object const& object, int& value) {
+                object.convert(value);
+            });
     }
 
     template <typename MyProblem, typename MySolution>
