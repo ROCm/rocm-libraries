@@ -14,9 +14,13 @@ Never the real GPU:
   - HSA_ENABLE_DXG_DETECTION=0, so ROCr does not take the WSL path to the host GPU (/dev/dxg);
   - ROCR_VISIBLE_DEVICES, HIP_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES are removed (they would hide the emulated
     device too);
-  - where a real GPU device node exists (/dev/kfd, /dev/dxg), the command runs in a private user and mount
-    namespace with those nodes replaced by an empty file and /dev/dri by an empty directory. Without unshare(1)
-    or user namespaces it refuses to run.
+  - where /dev/dxg exists (WSL), or /dev/kfd exists and this process can open it (a real GPU is reachable), the
+    command runs in a private user and mount namespace with those nodes replaced by an empty file and /dev/dri by
+    an empty directory; without unshare(1) or user namespaces it refuses to run;
+  - where /dev/kfd exists but cannot be opened (a CPU-only Slurm allocation: the device cgroup denies it), no
+    real GPU is reachable: it runs without hiding and logs the failed open as the evidence.
+`emu_run.py --self-check gfx1250` checks, in a session, that HIP sees exactly one gfx1250 device and that it is
+rocjitsu's (its device files are rocjitsu memfds, none is /dev/kfd, /dev/dri or /dev/dxg); exit 1 otherwise. Run it before trusting a machine.
 jitkc-tools run does not take the GPU lock (JITKC_GPU_LOCK_HELD): the emulated device is the run's own. The
 command sees JITKC_EMULATED=<profile>.
 
@@ -58,9 +62,33 @@ def find_mirage(given):
     sys.exit("emu_run.py: no mirage (set JITKC_MIRAGE, or put TheRock's bin on PATH)")
 
 
+def kfd_denied():
+    """Why this process cannot open /dev/kfd (the evidence), or None when it can: a real GPU is reachable."""
+    try:
+        fd = os.open("/dev/kfd", os.O_RDWR | os.O_CLOEXEC)
+    except OSError as e:
+        return "open(/dev/kfd) failed: %s" % e
+    os.close(fd)
+    return None
+
+
 def guard_prefix():
-    """The command prefix that hides real GPU device nodes, or [] when the machine has none."""
+    """The command prefix that keeps the command off real GPUs, or [] when there is none it could reach.
+
+    /dev/dxg (WSL's path to the host GPU): always hidden (with HSA_ENABLE_DXG_DETECTION=0 as well).
+    /dev/kfd: if this process cannot open it (a CPU-only Slurm allocation, whose device cgroup denies it), the run
+    needs no hiding and the evidence is logged; if it can, the node is hidden or the run refused.
+    """
     present = [d for d in REAL_NODES if os.path.exists(d)]
+    if "/dev/kfd" in present and "/dev/dxg" not in present:
+        why = kfd_denied()
+        if why is not None:
+            print(
+                "emu_run.py: /dev/kfd present but not usable by this process (%s): no real GPU reachable; "
+                "running on the emulator's KFD" % why,
+                file=sys.stderr,
+            )
+            return []
     if not present:
         return []
     if not shutil.which("unshare"):
@@ -117,6 +145,94 @@ def child_env(profile):
     return env
 
 
+def probe(arch):
+    """Runs inside the session (--self-check): exit 0 only if HIP sees exactly one device, of arch, served by
+    rocjitsu's emulated KFD (its device files are rocjitsu memfds, none a real GPU node).
+    """
+    import ctypes
+
+    lib = None
+    for name in (
+        "libamdhip64.so",
+        os.path.join(os.environ.get("ROCM_PATH", ""), "lib", "libamdhip64.so"),
+    ):
+        try:
+            lib = ctypes.CDLL(name)
+            break
+        except OSError:
+            continue
+    if lib is None:
+        print("emu_run.py self-check: FAIL: libamdhip64.so not found")
+        return 1
+    n = ctypes.c_int(0)
+    rc = lib.hipGetDeviceCount(ctypes.byref(n))
+    # hipDeviceProp_t's layout varies by HIP version; its gcnArchName is the one "gfx..." string in it.
+    props = ctypes.create_string_buffer(16384)
+    getp = (
+        getattr(lib, "hipGetDevicePropertiesR0600", None) or lib.hipGetDeviceProperties
+    )
+    prc = getp(props, 0) if n.value > 0 else -1
+    m = re.search(rb"gfx[0-9a-z]+", props.raw)
+    got = m.group(0).decode() if m else None
+    # The runtime maps the KFD once it allocates device memory.
+    ptr = ctypes.c_void_p()
+    if n.value > 0 and lib.hipMalloc(ctypes.byref(ptr), ctypes.c_size_t(1 << 20)) == 0:
+        lib.hipFree(ptr)
+    # The runtime's device files are rocjitsu's memfds (rocjitsu_drm, rocjitsu_alloc_renderD128, ...); on a real
+    # GPU they would be /dev/kfd and /dev/dri/renderD*.
+    fds = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            fds.append(os.readlink("/proc/self/fd/" + fd))
+        except OSError:
+            pass
+    real = sorted(
+        {x for x in fds if x.startswith(("/dev/kfd", "/dev/dri", "/dev/dxg"))}
+    )
+    emu = sorted({x.split()[0] for x in fds if x.startswith("/memfd:rocjitsu")})
+    kfd = emu if not real else []
+    ok = rc == 0 and n.value == 1 and prc == 0 and got == arch and bool(kfd)
+    print(
+        "emu_run.py self-check: %s: devices %d (rc %d), arch %s (want %s), rocjitsu device files %s, real GPU files %s, pid %d"
+        % (
+            "PASS" if ok else "FAIL",
+            n.value,
+            rc,
+            got,
+            arch,
+            " ".join(emu) or "none",
+            " ".join(real) or "none",
+            os.getpid(),
+        )
+    )
+    return 0 if ok else 1
+
+
+def inner(cmd):
+    """Runs inside the session, before the command: refuse unless this process is in a mirage session with
+    rocjitsu preloaded and the WSL GPU path off; then mark that the command started (the outer side requires the
+    mark, so a session that never ran the command fails) and exec it."""
+    with open("/proc/self/maps", encoding="utf-8") as f:
+        preloaded = any(l.rstrip().endswith("/librocjitsu.so") for l in f)
+    bad = []
+    if not os.environ.get("MIRAGE_SESSION"):
+        bad.append("no MIRAGE_SESSION")
+    if not preloaded:
+        bad.append("librocjitsu.so not loaded")
+    if os.environ.get("HSA_ENABLE_DXG_DETECTION") != "0":
+        bad.append("HSA_ENABLE_DXG_DETECTION is not 0")
+    if bad:
+        print(
+            "emu_run.py: FAIL: not on the emulator (%s)" % ", ".join(bad),
+            file=sys.stderr,
+        )
+        return 1
+    with open(os.environ["JITKC_EMU_MARK"], "w", encoding="utf-8", newline="\n") as f:
+        f.write("%s %d\n" % (os.environ["MIRAGE_SESSION"], os.getpid()))
+    sys.stdout.flush()
+    os.execvp(cmd[0], cmd)
+
+
 def pump(src, dst, reports):
     for line in iter(src.readline, b""):
         dst.buffer.write(line)
@@ -133,11 +249,26 @@ def main():
     ap.add_argument("--profile", default=os.environ.get("JITKC_EMU_PROFILE", "mi450x"))
     ap.add_argument("--threads", default=os.environ.get("JITKC_EMU_THREADS", "2"))
     ap.add_argument("--mirage")
+    ap.add_argument(
+        "--self-check",
+        metavar="ARCH",
+        help="instead of a command: check that a session's HIP sees one ARCH device on rocjitsu's KFD",
+    )
+    ap.add_argument("--probe", metavar="ARCH", help=argparse.SUPPRESS)
+    ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("command", nargs=argparse.REMAINDER)
     a = ap.parse_args()
+    if a.probe:
+        return probe(a.probe)
     cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if a.self_check:
+        cmd = [sys.executable, os.path.abspath(__file__), "--probe", a.self_check]
     if not cmd:
         ap.error("no command")
+    if a.inner:
+        return inner(cmd)
+    me = os.path.abspath(__file__)
+    cmd = [sys.executable, me, "--inner", "--"] + cmd
     soft, _ = resource.getrlimit(resource.RLIMIT_AS)
     if soft != resource.RLIM_INFINITY and soft < (1 << 40):
         print(
@@ -157,6 +288,10 @@ def main():
     sys.stdout.flush()
     env = child_env(a.profile)
     own_rt = env["XDG_RUNTIME_DIR"] != os.environ.get("XDG_RUNTIME_DIR")
+    mark_fd, mark = tempfile.mkstemp(prefix="jitkc-emu-mark-")
+    os.close(mark_fd)
+    os.unlink(mark)
+    env["JITKC_EMU_MARK"] = mark
     p = subprocess.Popen(full, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     reports = []
     threads = [
@@ -175,6 +310,15 @@ def main():
             file=sys.stderr,
         )
         rc = 1
+    if not os.path.exists(mark):
+        print(
+            "emu_run.py: FAIL: the command never started inside an emulator session (exit %d)"
+            % rc,
+            file=sys.stderr,
+        )
+        rc = rc or 1
+    else:
+        os.unlink(mark)
     if own_rt:
         shutil.rmtree(env["XDG_RUNTIME_DIR"], ignore_errors=True)
     return rc
