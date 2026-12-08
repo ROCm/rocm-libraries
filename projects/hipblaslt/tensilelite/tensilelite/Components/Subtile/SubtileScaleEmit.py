@@ -31,6 +31,7 @@ from rocisa.instruction import (
     VLShiftLeftAddU32, VLShiftLeftB32, VLShiftRightB32,
 )
 from ...Common import isMxf4SubtilePath
+from ...Common.MxScaleLayout import isMxScaleLimitTracked
 from ...Common.ScaleAlphaVec import scaleAlphaVectorMode
 from .SubtileGeometry import GRTag_TLU1
 
@@ -285,8 +286,6 @@ def isModSlot(writer, dim: int, coordOffset: int) -> bool:
 from .SubtileLsu import (
     emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled, wavesPerLsuGroup,
 )
-
-from ...Common.MxScaleLayout import isMxScaleLimitTracked
 
 
 # ---------------------------------------------------------------------------
