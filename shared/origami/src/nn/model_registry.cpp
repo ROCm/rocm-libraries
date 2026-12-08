@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -261,7 +262,9 @@ std::string index_weights_path(const std::string& logic_stem,
   const char* backend_str = backend_name(backend);
   if (dir.empty() || backend_str == nullptr) return {};
   const std::string weights_file = find_in_origami_nn_index(dir, logic_stem, backend_str);
-  return weights_file.empty() ? std::string{} : dir + "/" + weights_file;
+  // Joined as a path so the separator is the platform's (the caller compares and caches by it).
+  return weights_file.empty() ? std::string{}
+                              : (std::filesystem::path(dir) / weights_file).string();
 }
 
 #if ORIGAMI_ENABLE_OLC

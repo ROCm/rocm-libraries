@@ -133,9 +133,10 @@ class rerank_source_t {
   }
 };
 
-/// Training-data capture: with ORIGAMI_OLC_DUMP_FEATURES=<file>, every re-rank whose features were all
-/// computed appends one "F" row per candidate (problem, Origami latency, all extractor columns), and the
-/// caller appends the candidates' kernel names through feature_dump_write. Off when the variable is unset.
+/// Training-data capture (developer tooling; README, "Origami Learned Correction"): with
+/// ORIGAMI_OLC_DUMP_FEATURES=<file>, every re-rank whose features were all computed appends one "F"
+/// row per candidate (problem, Origami latency, all extractor columns), and the caller appends the
+/// candidates' kernel names through feature_dump_write. Off when the variable is unset.
 ORIGAMI_EXPORT bool feature_dump_enabled();
 ORIGAMI_EXPORT void feature_dump_write(const std::string& text);
 

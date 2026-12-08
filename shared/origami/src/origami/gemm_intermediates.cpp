@@ -207,7 +207,16 @@ streamk::launch_t compute_context_launch(const problem_t&  problem,
     L.sk_split = L.final_grid / L.tiles;
     L.sk_tiles = L.sk_split;
   } else {
-    L.sk_tiles = streamk::static_split(L.tiles, L.iters_per_tile, L.final_grid, 1, false).sk_tiles;
+    // A grid kept below the tile count under uniform summation order packs no Stream-K tiles.
+    const bool whole_tiles =
+        streamk::uniform_order_data_parallel(problem.uniform_summation_order,
+                                             config.stream_k == 3 || config.stream_k == 5,
+                                             L.reduction,
+                                             cluster_size(hardware, config),
+                                             L.final_grid,
+                                             L.tiles);
+    L.sk_tiles =
+        streamk::static_split(L.tiles, L.iters_per_tile, L.final_grid, 1, whole_tiles).sk_tiles;
     L.sk_split = 1;
   }
   return L;

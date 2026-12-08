@@ -530,7 +530,7 @@ workgroup_mapping_t predict_workgroup_mapping(const problem_t& problem,
 }
 
 // Workgroups per cluster (Cs along M by Ck along N); 1 where the hardware has no clusters.
-static size_t cluster_size(const hardware_t& hardware, const config_t& config) {
+size_t cluster_size(const hardware_t& hardware, const config_t& config) {
   if (!hardware.is_cdna5()) return 1;
   return std::max<size_t>(config.cluster_dim.m, 1) * std::max<size_t>(config.cluster_dim.n, 1);
 }
@@ -613,16 +613,19 @@ std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_launch_parameter
 
     // hipBLASLt's launch of the selected grid (ContractionSolution::getPersistentGridImpl and
     // resolveStreamKSettings): under uniform summation order, a static two-tile launch
-    // (StreamK=3, or StreamK=5 resolving to its static sub-mode) runs a row-uniform grid; and
-    // parallel reduction needs two workgroups per tile.  Cluster launches keep their own
-    // schedule (spatial_streamk_launch).
+    // (StreamK=3, or StreamK=5 resolving to its static sub-mode) keeps a grid below the tile
+    // count, every tile run whole (streamk::uniform_order_data_parallel), and otherwise runs a
+    // row-uniform grid; and parallel reduction needs two workgroups per tile.  Cluster launches
+    // keep their own schedule (spatial_streamk_launch).
     if (cluster_size(hardware, config) == 1) {
       const bool static_two_tile =
           config.stream_k == 3 ||
           (config.stream_k == 5 &&
            streamk::select_hybrid_mode(problem, hardware, config, problem.num_cus) ==
                hybrid_mode_t::static_);
-      if (problem.uniform_summation_order && static_two_tile) {
+      if (problem.uniform_summation_order && static_two_tile &&
+          !streamk::uniform_order_data_parallel(
+              true, true, reduction_strategy, 1, num_wgs, num_mts)) {
         const size_t iters =
             std::max<size_t>(math::safe_ceil_div(problem.size.k, config.mt.k), 1);
         // Non-atomic kernels: tree-reduced partial grids use the flag region.

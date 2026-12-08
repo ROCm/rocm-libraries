@@ -806,6 +806,23 @@ TEST_CASE("Origami streamk: reduction, straddling and workspace rules",
   REQUIRE(origami::streamk::partial_tile_bytes(256, 128, 4, 512) == size_t{256} * 128 * 4 * 512);
 }
 
+TEST_CASE("Origami streamk: uniform_order_data_parallel keeps a grid below the tile count",
+          "[streamk]") {
+  using origami::reduction_t;
+  using origami::streamk::uniform_order_data_parallel;
+  REQUIRE(uniform_order_data_parallel(true, true, reduction_t::tree, 1, 400, 600));
+  REQUIRE(uniform_order_data_parallel(true, true, reduction_t::parallel, 1, 400, 600));
+  // Not without uniform summation order, for a dynamic launch, an atomic kernel or a cluster.
+  REQUIRE_FALSE(uniform_order_data_parallel(false, true, reduction_t::tree, 1, 400, 600));
+  REQUIRE_FALSE(uniform_order_data_parallel(true, false, reduction_t::tree, 1, 400, 600));
+  REQUIRE_FALSE(uniform_order_data_parallel(true, true, reduction_t::atomic, 1, 400, 600));
+  REQUIRE_FALSE(uniform_order_data_parallel(true, true, reduction_t::tree, 4, 400, 600));
+  // Not at or above the tile count, nor for an empty grid.
+  REQUIRE_FALSE(uniform_order_data_parallel(true, true, reduction_t::tree, 1, 600, 600));
+  REQUIRE_FALSE(uniform_order_data_parallel(true, true, reduction_t::tree, 1, 1200, 600));
+  REQUIRE_FALSE(uniform_order_data_parallel(true, true, reduction_t::tree, 1, 0, 600));
+}
+
 TEST_CASE("Origami streamk: uniform_grid picks the largest admissible split",
           "[origami][streamk][launch]") {
   using origami::reduction_t;
@@ -885,11 +902,12 @@ TEST_CASE("Origami streamk: launch_terms of a launch", "[origami][streamk][launc
 TEST_CASE("Origami streamk: context_t launches hipBLASLt's uniform-summation-order grid",
           "[origami][streamk][launch]") {
   // The grid rank_configs models is the one hipBLASLt launches: select_grid_size, then under
-  // uniform summation order the row-uniform snap, then parallel reduction only at two or more
-  // workgroups per tile.
+  // uniform summation order a grid below the tile count kept (every tile run whole) and any
+  // other snapped onto a row-uniform one, then parallel reduction only at two or more workgroups
+  // per tile.
   const auto hw = make_hardware(950);
   using origami::reduction_t;
-  int snapped = 0, unchanged = 0;
+  int snapped = 0, unchanged = 0, kept_below = 0;
   lcg_t rnd{5};
   for (int i = 0; i < 4000; ++i) {
     const size_t mt = size_t{32} << rnd(4), mt_k = size_t{32} << rnd(2);
@@ -910,21 +928,41 @@ TEST_CASE("Origami streamk: context_t launches hipBLASLt's uniform-summation-ord
     const size_t g0      = origami::streamk::select_grid_size(p, hw, sel, c.grid_selection);
     const size_t tiles   = on.num_output_tiles;
     const size_t iters   = std::max<size_t>((p.size.k + mt_k - 1) / mt_k, 1);
-    const size_t want    = origami::streamk::uniform_grid(
-        g0, tiles, iters, sel.reduction_strategy, 1, c.tensile().stream_k_per_tile_extra_iters,
-        mt * mt * 4, c.workspace_size,
-        sel.reduction_strategy == reduction_t::parallel ? 0 : origami::streamk::FLAG_ELEMENTS);
+    const bool static_two_tile =
+        c.stream_k == 3 || origami::streamk::select_hybrid_mode(p, hw, c, p.num_cus) ==
+                               origami::hybrid_mode_t::static_;
+    const bool below = static_two_tile && g0 > 0 && g0 < tiles;
+    const size_t want =
+        below || !static_two_tile
+            ? g0
+            : origami::streamk::uniform_grid(g0,
+                                             tiles,
+                                             iters,
+                                             sel.reduction_strategy,
+                                             1,
+                                             c.tensile().stream_k_per_tile_extra_iters,
+                                             mt * mt * 4,
+                                             c.workspace_size,
+                                             sel.reduction_strategy == reduction_t::parallel
+                                                 ? 0
+                                                 : origami::streamk::FLAG_ELEMENTS);
     REQUIRE(off.num_wgs == g0);
     REQUIRE(on.num_wgs == want);
     REQUIRE(on.reduction_strategy ==
             origami::streamk::reconcile_reduction(sel.reduction_strategy, want, tiles));
-    // Never fewer workgroups than tiles under uniform summation order.
-    REQUIRE(on.num_wgs >= tiles);
+    // A static grid below the tile count packs no Stream-K tiles: every tile runs whole.
+    if (below) {
+      REQUIRE(origami::gemm::compute_context_launch(p, hw, c, on).sk_tiles == 0);
+    } else if (static_two_tile) {
+      REQUIRE(on.num_wgs >= tiles);
+    }
     snapped += on.num_wgs != g0;
     unchanged += on.num_wgs == g0;
+    kept_below += below;
   }
-  REQUIRE(snapped > 100);
+  REQUIRE(snapped > 10);
   REQUIRE(unchanged > 100);
+  REQUIRE(kept_below > 100);
 }
 
 TEST_CASE("Origami streamk: launch_partials", "[origami][streamk][launch]") {
@@ -1003,7 +1041,7 @@ TEST_CASE("Origami streamk: launch_partials", "[origami][streamk][launch]") {
 TEST_CASE("Origami streamk: compute_context_launch packs the context's launch",
           "[origami][streamk][launch]") {
   const auto hw = make_hardware(950);
-  int parallel = 0, tree = 0, not_streamk = 0;
+  int parallel = 0, tree = 0, not_streamk = 0, whole = 0;
   for (const auto& s : std::vector<std::array<size_t, 4>>{
            {4096, 4224, 512, 1}, {512, 512, 16384, 1}, {1024, 1024, 8192, 1}, {3072, 3200, 1024, 2}})
     for (int sk : {0, 3, 5}) {
@@ -1030,13 +1068,17 @@ TEST_CASE("Origami streamk: compute_context_launch packs the context's launch",
         REQUIRE(L.sk_split >= 2);
         ++parallel;
       } else {
-        REQUIRE(L.sk_tiles ==
-                origami::streamk::static_split(L.tiles, L.iters_per_tile, L.final_grid, 1, false)
-                    .sk_tiles);
+        // Uniform summation order is on: a grid kept below the tile count runs every tile whole.
+        const bool whole_tiles = L.final_grid < L.tiles;
+        REQUIRE(L.sk_tiles == origami::streamk::static_split(
+                                  L.tiles, L.iters_per_tile, L.final_grid, 1, whole_tiles)
+                                  .sk_tiles);
+        whole += whole_tiles;
         ++tree;
       }
     }
   REQUIRE(parallel > 0);
   REQUIRE(tree > 0);
+  REQUIRE(whole > 0);
   REQUIRE(not_streamk > 0);
 }

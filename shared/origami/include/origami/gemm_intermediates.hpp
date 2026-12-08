@@ -147,9 +147,10 @@ struct ORIGAMI_EXPORT gemm_intermediates_t {
  * reduction_strategy. The split is packed as hipBLASLt packs it: dynamic (StreamK=4, or StreamK=5
  * resolving dynamic by streamk::select_hybrid_mode) streamk::dynamic_items without overrides;
  * parallel reduction sk_split = sk_tiles = num_wgs / tiles; otherwise streamk::static_split with
- * one full tile per workgroup. iters_per_tile = max(ceil(K / MT_K), 1); dp_only is false and the
- * K granularity 1 (no host-preswizzled MX scales). Not Stream-K (config.stream_k == 0): only valid
- * is set.
+ * one full tile per workgroup, and no Stream-K tiles for a grid kept below the tile count under
+ * uniform summation order (streamk::uniform_order_data_parallel). iters_per_tile = max(ceil(K /
+ * MT_K), 1); dp_only is false and the K granularity 1 (no host-preswizzled MX scales). Not Stream-K
+ * (config.stream_k == 0): only valid is set.
  */
 ORIGAMI_EXPORT streamk::launch_t compute_context_launch(const problem_t&  problem,
                                                         const hardware_t& hardware,

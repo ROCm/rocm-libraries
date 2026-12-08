@@ -778,6 +778,16 @@ size_t partial_tile_bytes(size_t mt_m, size_t mt_n, size_t workspace_size_per_el
   return mt_m * mt_n * workspace_size_per_elem_c * grid;
 }
 
+bool uniform_order_data_parallel(bool uniform_summation_order,
+                                 bool static_two_tile,
+                                 reduction_t reduction,
+                                 size_t cluster_width,
+                                 size_t grid,
+                                 size_t tiles) {
+  return uniform_summation_order && static_two_tile && reduction != reduction_t::atomic &&
+         cluster_width == 1 && grid > 0 && grid < tiles;
+}
+
 size_t uniform_grid(size_t grid,
                     size_t tiles,
                     size_t iters_per_tile,

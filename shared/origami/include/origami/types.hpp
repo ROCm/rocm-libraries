@@ -816,7 +816,8 @@ struct problem_t {
   std::size_t b_mx_block_size = 0;
 
   /// The launch keeps a uniform summation order (hipBLASLt's default): a static Stream-K grid
-  /// is snapped onto a row-uniform one (streamk::uniform_grid).
+  /// below the tile count runs every tile whole (streamk::uniform_order_data_parallel), and any
+  /// other is snapped onto a row-uniform one (streamk::uniform_grid).
   bool uniform_summation_order = false;
 };
 

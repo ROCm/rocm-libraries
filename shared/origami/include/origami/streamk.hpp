@@ -238,6 +238,24 @@ ORIGAMI_EXPORT size_t partial_tile_bytes(size_t mt_m,
                                          size_t grid);
 
 /**
+ * @brief Whether a launch keeps a selected grid below the tile count under uniform summation
+ *        order (hipBLASLt's ContractionSolution::streamKUniformOrderDataParallel).
+ *
+ * A static two-tile launch of a generated, non-atomic kernel outside a cluster then packs no
+ * Stream-K tiles: every tile is computed whole by one workgroup, and each workgroup loops over
+ * about tiles / grid tiles.  Any other grid below tiles is raised to tiles (uniform_grid).
+ *
+ * @param static_two_tile StreamK=3, or StreamK=5 resolving to its static sub-mode.
+ * @param cluster_width   Workgroups per cluster, 1 outside a cluster.
+ */
+ORIGAMI_EXPORT bool uniform_order_data_parallel(bool uniform_summation_order,
+                                                bool static_two_tile,
+                                                reduction_t reduction,
+                                                size_t cluster_width,
+                                                size_t grid,
+                                                size_t tiles);
+
+/**
  * @brief Snap a selected grid onto a row-uniform one (uniform summation order with static
  *        two-tile packing).
  *

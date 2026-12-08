@@ -208,6 +208,12 @@ ORIGAMI_EXPORT std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_l
     grid_selection_t grid_selection);
 
 /**
+ * @brief Workgroups per cluster of a kernel (Cs along M by Ck along N); 1 where the hardware
+ *        has no clusters.
+ */
+ORIGAMI_EXPORT size_t cluster_size(const hardware_t& hardware, const config_t& config);
+
+/**
  * @brief Data type operand A has in LDS
  *
  * The type of A in global memory, unless the kernel converts A before writing it to LDS (a
