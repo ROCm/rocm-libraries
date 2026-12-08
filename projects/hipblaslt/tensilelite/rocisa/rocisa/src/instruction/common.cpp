@@ -1689,6 +1689,23 @@ void common_inst(nb::module_ m_common)
             return new rocisa::VFmaMixF32(self);
         });
 
+    nb::class_<rocisa::VMixMacF32, rocisa::CommonInstruction>(m_common, "VMixMacF32")
+        .def(nb::init<const std::shared_ptr<rocisa::Container>&,
+                      const InstructionInput&,
+                      const InstructionInput&,
+                      const InstructionInput&,
+                      std::optional<rocisa::VOP3PModifiers>,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("src0"),
+             nb::arg("src1"),
+             nb::arg("src2"),
+             nb::arg("vop3")    = std::nullopt,
+             nb::arg("comment") = "")
+        .def("__deepcopy__", [](const rocisa::VMixMacF32& self, nb::dict&) {
+            return new rocisa::VMixMacF32(self);
+        });
+
     nb::class_<rocisa::VMadI32I24, rocisa::CommonInstruction>(m_common, "VMadI32I24")
         .def(nb::init<const std::shared_ptr<rocisa::Container>&,
                       const InstructionInput&,
