@@ -1860,7 +1860,7 @@ struct FmhaFwdKernel
             // a head a team
             if constexpr(detail::is_head_teams_v<FmhaPipeline>)
             {
-                if(kargs.num_head_q != FmhaPipeline::kTeams)
+                if(kargs.num_head_q < 1 || kargs.num_head_q > FmhaPipeline::kTeams)
                     return false;
                 // (a team's head is the workgroup's team, not a grid index: the grid of
                 // padded key lengths, which takes the head from it, has no such kernel)
@@ -2067,6 +2067,13 @@ struct FmhaFwdKernel
             norm.layernorm_bias   = head(kargs.layernorm_bias_ptr, kargs.hdim_q);
             norm.rms_norm_eps     = kargs.rms_norm_eps;
             norm.layernorm_eps    = kargs.layernorm_eps;
+            // a row is num_head_q heads: 1 / num_head_q (picked, not divided: a scalar), and
+            // the teams past the heads count for nothing
+            norm.inv_heads = 1.f / FmhaPipeline::kTeams;
+            for(index_t heads = 1; heads < FmhaPipeline::kTeams; ++heads)
+                if(kargs.num_head_q == heads)
+                    norm.inv_heads = 1.f / static_cast<float>(heads);
+            norm.head_counts = get_warp_team_id() < kargs.num_head_q;
             if(kargs.norm_residual_ptr != nullptr)
                 norm.residual = static_cast<const ODataType*>(kargs.norm_residual_ptr) +
                                 (o_ptr - static_cast<const ODataType*>(kargs.o_ptr)) +
@@ -2185,10 +2192,14 @@ struct FmhaFwdKernel
                 const index_t linear_id =
                     blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
                 const index_t rest = linear_id / num_head;
-                // (a head a team: one head in the grid, a wave's head its team)
+                // (a head a team: one head in the grid, a wave's head its team; a team past the
+                // heads runs head 0 again, and the norms leave it out: RowNormArgs)
                 const index_t i_nhead = [&]() -> index_t {
                     if constexpr(detail::is_head_teams_v<FmhaPipeline>)
-                        return get_warp_team_id();
+                    {
+                        const index_t team = get_warp_team_id();
+                        return team < kargs.num_head_q ? team : 0;
+                    }
                     else
                         return linear_id - rest * num_head;
                 }();

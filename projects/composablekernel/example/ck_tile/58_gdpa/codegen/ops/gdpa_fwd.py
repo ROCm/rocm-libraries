@@ -51,14 +51,14 @@ GFX125_GDPA_O_LAYOUT = (
 )
 
 # The mega kernel (BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy): the resident workgroup with a
-# head a team, so nhead_q is its three teams; it normalizes each query row over its heads.
+# head a team, so nhead_q is up to its three teams; it normalizes each query row over its heads.
 # A team keeps up to GFX125_GDPA_MEGA_STAGED_KEYS keys of a batch staged; the kStreamKV
 # instances stream longer batches' keys through the same LDS. The kAffine instances take the
 # norms' arguments: weights, bias and the residual past the RMS norm.
 GFX125_GDPA_MEGA_OCCUPANCY = 1
 GFX125_GDPA_MEGA_HEADS = 3
 GFX125_GDPA_MEGA_STAGED_KEYS = 128
-GFX125_GDPA_MEGA = f"a.nhead_q == {GFX125_GDPA_MEGA_HEADS}"
+GFX125_GDPA_MEGA = f"a.nhead_q >= 1 && a.nhead_q <= {GFX125_GDPA_MEGA_HEADS}"
 GFX125_GDPA_MEGA_STAGED = f"a.max_seqlen_k <= {GFX125_GDPA_MEGA_STAGED_KEYS}"
 GFX125_GDPA_MEGA_AFFINE = (
     "(a.rms_norm_weight_ptr != nullptr || a.layernorm_weight_ptr != nullptr || "

@@ -226,6 +226,11 @@ struct QrTdmGdpaRowNormArgs
     index_t residual_rows   = 0;
     float rms_norm_eps      = 1e-5f;
     float layernorm_eps     = 1e-5f;
+    // A row's heads may be fewer than the teams: 1 / heads, and whether this wave's team has
+    // one of them (a team past the heads runs head 0 once more and adds nothing to the rows'
+    // sums).
+    float inv_heads  = 1.f / 3;
+    bool head_counts = true;
 };
 
 namespace detail {
@@ -502,19 +507,20 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // from each team's own. A team passes in its head's mean of a row and the sum of the squares
     // of the head's values less that mean (`css`); the teams exchange the two as ExchangeRowSums
     // does, and `mean` becomes the row's mean, `css` the row's sum of squares about it. With
-    // d_team a team's mean less team 0's:
+    // d_team a team's mean less team 0's, over the row's heads (inv_heads: 1 / heads):
     //
-    //     mean_row = mean_0 + sum(d_team) / kTeams
-    //     css_row  = sum(css_team) + kN1 * (sum(d_team^2) - sum(d_team)^2 / kTeams)
+    //     mean_row = mean_0 + sum(d_team) / heads
+    //     css_row  = sum(css_team) + kN1 * (sum(d_team^2) - sum(d_team)^2 / heads)
     //
     // The teams' sums of squares are sums of squares, and what the last term takes off is at
-    // most the kTeams-th part short of what it is taken from (team 0's mean is one of the
+    // most a heads-th part short of what it is taken from (team 0's mean is one of the
     // means), so the variance is above 0 and keeps its accuracy on rows whose values are large
     // and differ little: nothing is the difference of two nearly equal sums, as
     // E[x^2] - E[x]^2 is.
+    // A team past the heads has head 0's values (its d_team is 0) and passes in a css of 0.
     template <typename Sum>
-    CK_TILE_DEVICE static void
-    ExchangeRowMoments(char* arena, index_t team, index_t event, Sum& mean, Sum& css)
+    CK_TILE_DEVICE static void ExchangeRowMoments(
+        char* arena, index_t team, index_t event, Sum& mean, Sum& css, float inv_heads)
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
         static_assert(Layout::kNormSums >= 2 && kTeams == 3);
@@ -544,12 +550,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             d0             = own;
         }
         tile_elementwise_inout(
-            [](auto& m, auto& a, auto& b, auto& c, const auto& ca, const auto& cb) {
+            [&](auto& m, auto& a, auto& b, auto& c, const auto& ca, const auto& cb) {
                 a -= m;
                 b -= m;
                 const auto d = a + b;
-                m += d * (1.f / kTeams);
-                c += ca + cb + (a * a + b * b - d * d * (1.f / kTeams)) * static_cast<float>(kN1);
+                m += d * inv_heads;
+                c += ca + cb + (a * a + b * b - d * d * inv_heads) * static_cast<float>(kN1);
             },
             mean,
             d0,
@@ -679,7 +685,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
 #endif
     }
     // one of the norm arguments parked (volatile: a read each time, never the value parked).
-    // The two eps are not read here: scalars no address is derived from, they stay in registers.
+    // The scalars no address is derived from (the two eps, inv_heads, head_counts) are not read
+    // here: they stay in registers.
     template <typename T>
     CK_TILE_DEVICE static T NormArgOf(char* arena, index_t team, T QrTdmGdpaRowNormArgs::*arg)
     {
@@ -825,15 +832,22 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // its Q residual, o_factor of O still to take) takes the RMS norm over the row's every
     // head (its weight: MegaSwapQO). The factor goes into a row's 1 / rms, not over the tile.
     template <typename OAccTile>
-    CK_TILE_DEVICE static void MegaRmsNorm(
-        OAccTile& o_acc, char* arena, index_t team, index_t event, float o_factor, float eps)
+    CK_TILE_DEVICE static void MegaRmsNorm(OAccTile& o_acc,
+                                           char* arena,
+                                           index_t team,
+                                           index_t event,
+                                           float o_factor,
+                                           const QrTdmGdpaRowNormArgs& norm)
     {
-        constexpr float kInvN  = 1.f / (kTeams * kN1);
         constexpr auto o_spans = OAccTile::get_distributed_spans();
         auto sum_sq            = RowSum(o_acc, [](auto x) { return x * x; });
+        // (a team past the heads adds nothing)
+        if(!norm.head_counts)
+            clear_tile(sum_sq);
         ExchangeRowSums(arena, team, event, sum_sq);
         // a row's 1 / rms
-        const float mean_factor = o_factor * o_factor * kInvN;
+        const float eps         = norm.rms_norm_eps;
+        const float mean_factor = o_factor * o_factor * norm.inv_heads * (1.f / kN1);
         tile_elementwise_inout(
             [&](auto& r) { r = __builtin_amdgcn_rsqf(r * mean_factor + eps) * o_factor; }, sum_sq);
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
@@ -853,10 +867,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                              char* arena,
                                              index_t team,
                                              index_t event,
-                                             float eps)
+                                             const QrTdmGdpaRowNormArgs& norm)
     {
-        constexpr float kInvN = 1.f / (kTeams * kN1);
-        const auto f_sum      = [](auto e0, auto e1) { return e0 + e1; };
+        const auto f_sum = [](auto e0, auto e1) { return e0 + e1; };
         // this team's head of a row: its sum and sum of squares, a slice at a time
         auto sum    = block_tile_reduce<float>(o_acc, sequence<1>{}, f_sum, 0.f);
         auto sum_sq = sum;
@@ -906,12 +919,17 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             AddRowPairs(sum_sq, pair_sum);
             Base::ReduceRowSync(sum_sq, f_sum);
         }
-        ExchangeRowMoments(arena, team, event, sum, sum_sq);
+        // (a team past the heads adds nothing)
+        if(!norm.head_counts)
+            clear_tile(sum_sq);
+        ExchangeRowMoments(arena, team, event, sum, sum_sq, norm.inv_heads);
+        const float eps   = norm.layernorm_eps;
+        const float inv_n = norm.inv_heads * (1.f / kN1);
         // a row's 1 / std (sum_sq) and -mean / std (sum), and (x - mean) / std a fused
         // multiply-add an element
         tile_elementwise_inout(
             [&](auto& m, auto& r) {
-                r = __builtin_amdgcn_rsqf(r * kInvN + eps);
+                r = __builtin_amdgcn_rsqf(r * inv_n + eps);
                 m *= -r;
             },
             sum,
@@ -1200,7 +1218,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                               char* arena,
                                               index_t team,
                                               float o_factor,
-                                              float eps)
+                                              const QrTdmGdpaRowNormArgs& norm)
     {
         const float start = [&]() {
             if constexpr(Policy::kQResidual)
@@ -1254,8 +1272,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             s_wait_dscnt<0>();
             return;
         }
-        constexpr float kInvN = 1.f / (kTeams * kN1);
-        const auto f_sum      = [](auto e0, auto e1) { return e0 + e1; };
+        const auto f_sum = [](auto e0, auto e1) { return e0 + e1; };
         static_for<0, kN1 / kNormSliceN, 1>{}([&](auto s) {
             auto window = slice_window(s);
             set_slice(s, TileAsFloat(load_tile(window), true));
@@ -1291,10 +1308,14 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             AddRowPairs(sum_sq, pair_sum);
             Base::ReduceRowSync(sum_sq, f_sum);
         }
-        ExchangeRowMoments(arena, team, 0, sum, sum_sq);
+        if(!norm.head_counts)
+            clear_tile(sum_sq);
+        ExchangeRowMoments(arena, team, 0, sum, sum_sq, norm.inv_heads);
+        const float eps   = norm.layernorm_eps;
+        const float inv_n = norm.inv_heads * (1.f / kN1);
         tile_elementwise_inout(
             [&](auto& m, auto& r) {
-                r = __builtin_amdgcn_rsqf(r * kInvN + eps);
+                r = __builtin_amdgcn_rsqf(r * inv_n + eps);
                 m *= -r;
             },
             sum,
@@ -1823,7 +1844,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // (the norms take the two buffers of row sums in turn: ExchangeRowSums)
             const auto begin_tile = [&]() {
                 if constexpr(Policy::kLayerNorm)
-                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0, norm.layernorm_eps);
+                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0, norm);
                 q_tile = load_tile(q_lds_read_window);
                 s_wait_dscnt<0>();
             };
@@ -1832,12 +1853,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // that is the next tile's, in buffer 0; without one, the tiles' RMS norms
             // alternate.)
             const auto end_tile = [&](index_t i_q) {
-                MegaRmsNorm(o_acc,
-                            arena,
-                            team,
-                            Policy::kLayerNorm ? 1 : (i_q & 1),
-                            o_factor,
-                            norm.rms_norm_eps);
+                MegaRmsNorm(o_acc, arena, team, Policy::kLayerNorm ? 1 : (i_q & 1), o_factor, norm);
             };
             if constexpr(!stream)
             {
@@ -1917,8 +1933,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_v(v_slot(0));
                     issue_k(k_slot(0));
                     s_wait_tensorcnt_barrier<0>();
-                    MegaBeginOverQ(
-                        o_acc, q_tile, x_region(0), arena, team, o_factor, norm.layernorm_eps);
+                    MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, o_factor, norm);
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
                         const bool next = i_q + 1 < num_q_tiles;
@@ -1956,13 +1971,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         if(next)
                         {
                             s_wait_tensorcnt<0>(); // this wave's next Q rows
-                            MegaBeginOverQ(o_acc,
-                                           q_tile,
-                                           x_region(i_q + 1),
-                                           arena,
-                                           team,
-                                           o_factor,
-                                           norm.layernorm_eps);
+                            MegaBeginOverQ(
+                                o_acc, q_tile, x_region(i_q + 1), arena, team, o_factor, norm);
                         }
                     }
                     s_wait_tensorcnt<0>();
