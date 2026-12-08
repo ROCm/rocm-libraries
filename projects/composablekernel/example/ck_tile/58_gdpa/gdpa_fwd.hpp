@@ -129,6 +129,11 @@ struct gdpa_fwd_args
     const void* norm_residual_ptr    = nullptr;
     float rms_norm_eps               = 1e-5f;
     float layernorm_eps              = 1e-5f;
+    // The activation, a ck_tile::AttentionActivationId (3: fast_gelu), or one a query head (a
+    // device array of nhead_q int32), which takes its place.
+    int32_t activation_id              = 3;
+    const int32_t* head_activation_ptr = nullptr;
+
     // The fused norms on more than three query heads: scratch memory of
     // gdpa_fwd_norm_scratch_floats() floats, whatever its contents (the workgroups of a row's
     // heads tell each other their sums through it).
@@ -277,6 +282,11 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         }
     }();
 
+    if constexpr(Kernel::kHasActivationKargs)
+    {
+        kargs.activation          = args.activation_id;
+        kargs.head_activation_ptr = args.head_activation_ptr;
+    }
     if constexpr(Kernel::kHasRowNormKargs)
     {
         kargs.rms_norm_weight_ptr  = args.rms_norm_weight_ptr;

@@ -4,6 +4,10 @@
 #include "gdpa_common.hpp"
 #include "gdpa_fwd.hpp"
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 namespace ck_tile::gdpa::torch_api {
 
 namespace {
@@ -37,7 +41,31 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                       float rms_norm_eps,
                       float layernorm_eps)
 {
-    TORCH_CHECK(activation == "fast_gelu", "activation must be fast_gelu, got ", activation);
+    // a name, or one a query head, comma-separated (ck_tile::AttentionActivationId's)
+    std::vector<int32_t> activation_ids;
+    for(std::size_t at = 0; at <= activation.size();)
+    {
+        static const char* const names[] = {"raw",
+                                            "gelu",
+                                            "gelu_approx",
+                                            "fast_gelu",
+                                            "leaky_relu",
+                                            "relu",
+                                            "fast_gelu_bf16",
+                                            "silu",
+                                            "fast_silu",
+                                            "hardswish",
+                                            "relu_square"};
+        const std::size_t comma          = std::min(activation.find(',', at), activation.size());
+        const std::string name           = activation.substr(at, comma - at);
+        int32_t id                       = -1;
+        for(int32_t i = 0; i < ck_tile::kAttentionActivationIds; ++i)
+            if(name == names[i])
+                id = i;
+        TORCH_CHECK(id >= 0, "activation must be a GDPA activation, got ", name);
+        activation_ids.push_back(id);
+        at = comma + 1;
+    }
     const auto q_dtype = q.scalar_type();
     TORCH_CHECK_NOT_IMPLEMENTED(q_dtype == at::ScalarType::Half ||
                                     q_dtype == at::ScalarType::BFloat16,
@@ -136,6 +164,11 @@ at::Tensor varlen_fwd(const at::Tensor& q,
                            q_dtype == at::ScalarType::Half ? "fp16" : "bf16",
                            true,
                            ck_tile::BlockAttentionActivationEnum::FAST_GELU};
+    TORCH_CHECK(activation_ids.size() == 1 || static_cast<int>(activation_ids.size()) == num_heads,
+                "an activation a query head: ",
+                num_heads,
+                " of them, got ",
+                activation_ids.size());
     gdpa_fwd_args args{};
     args.q_ptr                  = q.data_ptr();
     args.k_ptr                  = k.data_ptr();
@@ -173,6 +206,15 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     args.norm_residual_ptr    = data_ptr(residual);
     args.rms_norm_eps         = rms_norm_eps;
     args.layernorm_eps        = layernorm_eps;
+    // (an activation a head: the kernel reads them from the device)
+    at::Tensor head_activations;
+    args.activation_id = activation_ids[0];
+    if(activation_ids.size() > 1)
+    {
+        head_activations =
+            at::tensor(activation_ids, at::TensorOptions().dtype(at::kInt)).to(q.device());
+        args.head_activation_ptr = static_cast<const int32_t*>(head_activations.data_ptr());
+    }
     // (the fused norms on more than three heads: the kernel's scratch)
     at::Tensor norm_scratch;
     if(fused_rms_norm)

@@ -8,8 +8,13 @@ P = act(S)          (elementwise, no row max, no row sum)
 O = P V             (no normalization)
 ```
 
-`act` is `fast_gelu`, GELU with the tanh approximation:
-`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`. Since `act(0) = 0`, a key past a batch's
+`act` is `fast_gelu` by default, GELU with the tanh approximation:
+`0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`. It is a run-time argument
+(`gdpa_fwd_args::activation_id`, a `ck_tile::AttentionActivationId`): `raw`, `gelu`,
+`gelu_approx`, `fast_gelu`, `leaky_relu`, `relu`, `fast_gelu_bf16`, `silu`, `fast_silu`,
+`hardswish` or `relu_square`, and `head_activation_ptr` gives each query head its own. Every
+kernel takes any of them; their code is written around the tanh GELU, whose constant factor
+and scaled K / V the others do not have. Since `act(0) = 0` for each, a key past a batch's
 length contributes nothing. There is no LSE output.
 
 The kernels are `FmhaFwdKernel` running the GDPA pipeline
@@ -21,7 +26,7 @@ has its own code generator, API and runner, separate from `01_fmha`'s.
 
 - gfx1250 (gfx125x targets only; on other targets the directory builds nothing);
 - fp16 and bf16, head dim 128 for Q, K and V;
-- `fast_gelu` only; no mask, bias, dropout or LSE;
+- no mask, bias, dropout or LSE;
 - batch mode (equal lengths) and group mode (per-batch lengths, packed rows);
 - MHA, and GQA/MQA (`nhead_q` a multiple of `nhead_k`);
 - layout `[rows, nhead, 128]` with rows of a head `stride` elements apart. O has to suit the

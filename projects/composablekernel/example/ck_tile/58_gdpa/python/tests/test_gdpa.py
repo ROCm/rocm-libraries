@@ -23,7 +23,23 @@ def offsets(lengths, device):
     )
 
 
-def gdpa_ref(q, k, v, q_lens, k_lens, scale):
+ACTIVATIONS = {
+    "raw": lambda x: x,
+    "gelu": F.gelu,
+    "gelu_approx": lambda x: F.gelu(x, approximate="tanh"),
+    "fast_gelu": lambda x: F.gelu(x, approximate="tanh"),
+    "leaky_relu": lambda x: F.leaky_relu(x, 0.01),
+    "relu": F.relu,
+    "fast_gelu_bf16": lambda x: 0.5 * x * (1 + torch.tanh(0.796875 * (x + 0.044715 * x**3))),
+    "silu": F.silu,
+    "fast_silu": F.silu,
+    "hardswish": F.hardswish,
+    "relu_square": lambda x: F.relu(x) ** 2,
+}
+
+
+# (activations: one for every head, or one a query head)
+def gdpa_ref(q, k, v, q_lens, k_lens, scale, activations=("fast_gelu",)):
     """fp32 act(scale q k^T) v per batch, P rounded to q's dtype as the kernel rounds it."""
     out = torch.zeros(q.shape, dtype=torch.float32, device=q.device)
     group = q.shape[1] // k.shape[1]
@@ -33,7 +49,10 @@ def gdpa_ref(q, k, v, q_lens, k_lens, scale):
             qb = q[qs : qs + lq].float().transpose(0, 1)
             kb = k[ks : ks + lk].float().transpose(0, 1).repeat_interleave(group, 0)
             vb = v[ks : ks + lk].float().transpose(0, 1).repeat_interleave(group, 0)
-            p = F.gelu(scale * qb @ kb.transpose(-1, -2), approximate="tanh").to(q.dtype).float()
+            s = scale * qb @ kb.transpose(-1, -2)
+            acts = list(activations) * (q.shape[1] if len(activations) == 1 else 1)
+            p = torch.stack([ACTIVATIONS[a](s[h]) for h, a in enumerate(acts)])
+            p = p.to(q.dtype).float()
             out[qs : qs + lq] = (p @ vb).transpose(0, 1)
         qs, ks = qs + lq, ks + lk
     return out
@@ -147,11 +166,67 @@ def test_gdpa_other_head_dims_raise(d):
         gdpa_varlen_func(q, q, q, qo, qo, 10, 10)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("activation", [a for a in ACTIVATIONS if a != "fast_gelu"])
+def test_gdpa_activations(activation, dtype):
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 1, 130], [200, 64, 129]
+    q, k, v = jagged(q_lens, k_lens, 4, 2, dtype)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    out = gdpa_varlen_func(q, k, v, qo, ko, 300, 200, scale=1 / 16, activation=activation)
+    ref = gdpa_ref(q, k, v, q_lens, k_lens, 1 / 16, (activation,))
+    assert rel_l2(out, ref) < tolerance(dtype)
+    assert torch.equal(
+        gdpa_infer(q, k, v, qo, ko, 300, 200, scale=1 / 16, activation=activation), out
+    )
+
+
+def test_gdpa_ensemble_activation_list():
+    # the first heads take the list's activations (ids or names), the others `activation`
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 130], [200, 129]
+    q, k, v = jagged(q_lens, k_lens, 4, 4, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    out = gdpa_varlen_func(
+        q, k, v, qo, ko, 300, 200, scale=1 / 16, ensemble_activation_list=[5, "silu", 1]
+    )
+    ref = gdpa_ref(q, k, v, q_lens, k_lens, 1 / 16, ("relu", "silu", "gelu", "fast_gelu"))
+    assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+
+
+def test_gdpa_fused_norms_with_an_activation_a_head():
+    torch.random.manual_seed(0)
+    q_lens, k_lens = [300, 130], [200, 129]
+    q, k, v = jagged(q_lens, k_lens, 5, 5, torch.bfloat16)
+    qo, ko = offsets(q_lens, "cuda"), offsets(k_lens, "cuda")
+    acts = ("relu", "fast_gelu", "silu", "gelu", "hardswish")
+    out = gdpa_varlen_func(
+        q,
+        k,
+        v,
+        qo,
+        ko,
+        300,
+        200,
+        scale=1 / 16,
+        activation="hardswish",
+        ensemble_activation_list=list(acts[:4]),
+        fused_rms_norm=True,
+        fused_q_residual_add=True,
+        fused_layernorm=True,
+    )
+    n, c = q.shape[0], 5 * 128
+    qn = F.layer_norm(q.view(n, c).float(), [c]).to(q.dtype).view(q.shape)
+    x = gdpa_ref(qn, k, v, q_lens, k_lens, 1 / 16, acts).view(n, c) + qn.view(n, c).float()
+    ref = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-5)).view(q.shape)
+    assert rel_l2(out, ref) < tolerance(torch.bfloat16)
+
+
 def test_gdpa_rejects_unknown_activation():
     q = torch.randn(64, 2, 128, device="cuda", dtype=torch.bfloat16)
     lens = offsets([64], "cuda")
     with pytest.raises(RuntimeError, match="activation must be"):
-        gdpa_varlen_func(q, q, q, lens, lens, 64, 64, activation="relu")
+        gdpa_varlen_func(q, q, q, lens, lens, 64, 64, activation="tanh")
     with pytest.raises(ValueError, match="softmax is the fmha_"):
         gdpa_varlen_func(q, q, q, lens, lens, 64, 64, activation="softmax")
     with pytest.raises(ValueError, match="softmax is the fmha_"):

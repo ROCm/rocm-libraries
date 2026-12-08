@@ -209,6 +209,34 @@ def _needs_grad(tensors):
     )
 
 
+# the activations, by their id in ensemble_activation_list
+GDPA_ACTIVATIONS = (
+    "raw",
+    "gelu",
+    "gelu_approx",
+    "fast_gelu",
+    "leaky_relu",
+    "relu",
+    "fast_gelu_bf16",
+    "silu",
+    "fast_silu",
+    "hardswish",
+    "relu_square",
+)
+
+
+def _gdpa_activation(activation, ensemble_activation_list, nheads):
+    """The activation as the binding takes it: a name, or one a query head, comma-separated.
+    ensemble_activation_list (ids into GDPA_ACTIVATIONS, or names) gives the first heads
+    theirs; the heads past it take `activation`."""
+    if not ensemble_activation_list:
+        return activation
+    names = [
+        GDPA_ACTIVATIONS[a] if isinstance(a, int) else a for a in ensemble_activation_list
+    ][:nheads]
+    return ",".join(names + [activation] * (nheads - len(names)))
+
+
 def _gdpa_check(name, q, k, v, activation, norm_tensors=()):
     if activation == "softmax":
         raise ValueError(
@@ -237,14 +265,17 @@ def gdpa_varlen_func(
     residual=None,
     rms_norm_eps=1e-5,
     layernorm_eps=1e-5,
+    ensemble_activation_list=None,
 ):
     """Generalized dot-product attention over jagged batches (group mode), forward only
     (gfx1250); the GDPA counterpart of ck_tile_fmha's
     fmha_varlen_func.
 
     out = act(scale * q k^T) v per batch and head, with no softmax, no normalization and
-    no LSE. act is ``fast_gelu``, gelu with the tanh approximation (the hardware tanh); P
-    is rounded to q's dtype before the second gemm.
+    no LSE. act is ``fast_gelu`` by default, gelu with the tanh approximation (the hardware
+    tanh), or another of GDPA_ACTIVATIONS; ensemble_activation_list gives the first query
+    heads an activation each (ids into GDPA_ACTIVATIONS, or names). P is rounded to q's
+    dtype before the second gemm.
 
     q: [total_q, nheads, d], k/v: [total_k, nheads_k, d] (nheads % nheads_k == 0),
     cu_seqlens_q/k: GPU int32 [batch + 1]. FP16/BF16, d 128 (the only head dim with
@@ -264,6 +295,7 @@ def gdpa_varlen_func(
     max_seqlen_k bounds the batches' keys. The fused norms on up to 128 keys keep to it: of a
     batch with more keys than it says, the keys past them are left out.
     """
+    activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[1])
     _gdpa_check(
         "gdpa_varlen_func",
         q,
@@ -333,12 +365,14 @@ def gdpa_func(
     residual=None,
     rms_norm_eps=1e-5,
     layernorm_eps=1e-5,
+    ensemble_activation_list=None,
 ):
     """Generalized dot-product attention (batch mode), forward only (gfx1250); the GDPA
     counterpart of ck_tile_fmha's fmha_func.
 
     q: [b, s_q, nheads, d], k/v: [b, s_k, nheads_k, d]; otherwise as gdpa_varlen_func.
     """
+    activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[2])
     _gdpa_check(
         "gdpa_func",
         q,
@@ -393,6 +427,7 @@ def gdpa_infer(
     residual=None,
     rms_norm_eps=1e-5,
     layernorm_eps=1e-5,
+    ensemble_activation_list=None,
 ):
     """GDPA for inference with the least host work per call; the GDPA counterpart of
     ck_tile_fmha's fmha_infer.
@@ -403,6 +438,7 @@ def gdpa_infer(
     no memory with the inputs), q's
     shape and dtype. Otherwise as gdpa_varlen_func.
     """
+    activation = _gdpa_activation(activation, ensemble_activation_list, q.shape[-2])
     group = cu_seqlens_q is not None
     if group != (cu_seqlens_k is not None):
         raise ValueError("gdpa_infer takes both cu_seqlens_q and cu_seqlens_k, or neither")

@@ -16,6 +16,8 @@ API_FILENAME = "gdpa_fwd_api.cpp"
 
 GDPA_HDIM = 128
 GDPA_DTYPES = ("fp16", "bf16")
+# (the kernels' activation as their code is written; every kernel takes any of
+# ck_tile::AttentionActivationId at run time)
 GDPA_ACTIVATIONS = ("fast_gelu",)
 
 # Every GDPA instance runs BlockFmhaPipelineQRKSVSTdmGdpaQLoop on this tile:

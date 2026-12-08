@@ -238,6 +238,8 @@ struct QrTdmGdpaRowNormArgs
     // floats a row and exchange_group_stride a workgroup apart, the first workgroup's first.
     // group: this workgroup; heads_share: its heads over the row's; inv_row_heads: 1 / the
     // row's heads.
+    // this wave's head's activation, an AttentionActivationId (3: fast_gelu)
+    int32_t activation            = 3;
     bool clustered                = false;
     float* exchange               = nullptr;
     index_t exchange_stride       = 0;
@@ -461,6 +463,16 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // tile, instead of on every score; P is then 2 / scale_s times larger, which a bf16 P holds
     // (fp16 would overflow at much smaller scores, so it takes the factor on P).
     static constexpr bool kActFactorOnO = std::is_same_v<typename Problem::PDataType, bf16_t>;
+    // The activation is a kernel argument (QrTdmGdpaRowNormArgs::activation, an
+    // AttentionActivationId). The kernels are written around the tanh GELU: its constant
+    // factor on O and its scaled K / V are for it alone (TanhGelu), the others are computed as
+    // they are (attention_activation_selected).
+    static constexpr bool kSelectableActivation = true;
+    CK_TILE_DEVICE static bool TanhGelu(int32_t id)
+    {
+        return id == static_cast<int32_t>(AttentionActivationId::FAST_GELU) ||
+               id == static_cast<int32_t>(AttentionActivationId::GELU_APPROX);
+    }
     // Resident K / V are scaled as they are staged, once a workgroup: K by
     // attention_activation_prescale (the activation then takes a packed operation less a pair
     // of scores) and V by the output factor (no pass over O at a query tile's end). Each is
@@ -1013,15 +1025,16 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     {
         constexpr auto o_spans = OAccTile::get_distributed_spans();
         auto sum_sq            = RowSum(o_acc, [](auto x) { return x * x; });
-        // (a team past the heads adds nothing)
-        if(!norm.head_counts)
-            clear_tile(sum_sq);
+        // (O's factor in this team's sums: the teams' may differ, as their activations may; a
+        // team past the heads adds nothing)
+        const float in_o = norm.head_counts ? o_factor * o_factor : 0.f;
+        tile_elementwise_inout([&](auto& r) { r *= in_o; }, sum_sq);
         ExchangeRowSums(arena, team, event, sum_sq);
         if(norm.clustered)
             ClusterExchangeSum(arena, team, row0, sum_sq);
         // a row's 1 / rms
         const float eps         = norm.rms_norm_eps;
-        const float mean_factor = o_factor * o_factor * norm.inv_heads * (1.f / kN1);
+        const float mean_factor = norm.inv_heads * (1.f / kN1);
         tile_elementwise_inout(
             [&](auto& r) { r = __builtin_amdgcn_rsqf(r * mean_factor + eps) * o_factor; }, sum_sq);
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
@@ -1720,7 +1733,21 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 return false;
         }();
-        constexpr bool prescaled = kPrescaleKV && !stream;
+        // (the tanh GELU's own arithmetic: TanhGelu)
+        const bool tanh_gelu = TanhGelu(norm.activation);
+        const bool prescaled = kPrescaleKV && !stream && tanh_gelu;
+        // what O takes of the activation past a tile's trips instead of every score (0: nothing)
+        const float act_o_factor = [&]() {
+            if constexpr(!kActFactorOnO)
+                return 0.f;
+            else if(prescaled)
+                return 0.f;
+            else if(tanh_gelu)
+                return attention_activation_out_factor<Base::Activation>(scale_s);
+            else
+                return attention_activation_selected_factor(norm.activation, scale_s);
+        }();
+        const bool act_on_o = act_o_factor != 0.f;
         // ... and whose tiles keep their Q for O's residual (kQKept)
         constexpr bool kept = detail::qr_tdm_gdpa_q_kept<Policy>::value;
         // query tile i_q of this team, of the workgroup's
@@ -1854,16 +1881,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // P = act(scale_s S), without its constant factor where O takes it
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
-            if constexpr(kPrescaleKV && kHeadTeams)
-            {
-                if(prescaled)
-                    attention_activation_prescaled_x2<Base::Activation>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
-                else
-                    attention_activation_x2<Base::Activation, kActFactorOnO>(
-                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
-            }
-            else if constexpr(kPrescaleKV)
+            if(!tanh_gelu)
+                attention_activation_selected(s_acc.get_thread_buffer(),
+                                              p_compute.get_thread_buffer(),
+                                              scale_s,
+                                              norm.activation,
+                                              act_on_o);
+            else if(prescaled)
                 attention_activation_prescaled_x2<Base::Activation>(s_acc.get_thread_buffer(),
                                                                     p_compute.get_thread_buffer());
             else
@@ -1999,13 +2023,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             if constexpr(Policy::kAffine)
                 ParkRmsWeights(arena, team, norm.rms_norm_weight);
             // what O takes past a tile's trips (a Q residual starts o_acc without it)
-            const float o_factor = [&]() {
-                if constexpr(kActFactorOnO)
-                    return prescaled ? 1.f
-                                     : attention_activation_out_factor<Base::Activation>(scale_s);
-                else
-                    return 1.f;
-            }();
+            const float o_factor = [&]() { return act_on_o ? act_o_factor : 1.f; }();
             // a tile done: staged over its Q rows (MegaSwapQO), copied out
             const auto store_tile_o = [&](index_t i_q, bool next) {
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, i_q * kM0, true, next);
@@ -2039,9 +2057,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 stage_tiles(nk);
                 issue_q();
                 s_wait_tensorcnt_barrier<0>();
-                if(prescaled)
+                // (the barrier whatever the activation: the teams' may differ)
+                if constexpr(kPrescaleKV)
                 {
-                    prescale_tiles(nk);
+                    if(prescaled)
+                        prescale_tiles(nk);
                     block_sync_lds<0>();
                 }
                 begin_tile(0);
@@ -2298,11 +2318,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     if(mine)
                     {
                         if constexpr(kActFactorOnO && !kPrescaleKV)
-                        {
-                            const float f =
-                                attention_activation_out_factor<Base::Activation>(scale_s);
-                            tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
-                        }
+                            if(act_on_o)
+                            {
+                                const float f = act_o_factor;
+                                tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
+                            }
                         s_wait_dscnt<0>(); // Q read: its rows take this wave's O
                         store_o_tile(o_acc, i_q);
                     }
@@ -2324,7 +2344,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             s_wait_tensorcnt_barrier<0>();
             if constexpr(kPrescaleKV)
             {
-                prescale_tiles(nk);
+                if(prescaled)
+                    prescale_tiles(nk);
                 block_sync_lds<0>();
             }
             if(num_q_tiles <= 0)
@@ -2401,10 +2422,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     }
                 }
                 if constexpr(kActFactorOnO && !kPrescaleKV)
-                {
-                    const float f = attention_activation_out_factor<Base::Activation>(scale_s);
-                    tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
-                }
+                    if(act_on_o)
+                    {
+                        const float f = act_o_factor;
+                        tile_elementwise_inout([&](auto& o) { o *= f; }, o_acc);
+                    }
                 store_o_tile(o_acc, i_q);
                 clear_tile(o_acc);
                 ++i_q;

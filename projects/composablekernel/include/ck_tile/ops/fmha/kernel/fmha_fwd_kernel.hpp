@@ -68,6 +68,19 @@ struct is_head_teams<Pipeline, std::void_t<decltype(Pipeline::kHeadTeams)>>
 template <typename Pipeline>
 inline constexpr bool is_head_teams_v = is_head_teams<Pipeline>::value;
 
+// Pipelines that take their GDPA activation at run time (an AttentionActivationId)
+template <typename Pipeline, typename = void>
+struct selectable_activation : std::false_type
+{
+};
+template <typename Pipeline>
+struct selectable_activation<Pipeline, std::void_t<decltype(Pipeline::kSelectableActivation)>>
+    : std::bool_constant<Pipeline::kSelectableActivation>
+{
+};
+template <typename Pipeline>
+inline constexpr bool selectable_activation_v = selectable_activation<Pipeline>::value;
+
 // Persistent pipelines: a grid of a few workgroups a CU, each running RunItems over the
 // (batch, head) items first, first + grid size, ...
 template <typename Pipeline, typename = void>
@@ -657,6 +670,15 @@ struct FmhaFwdKernel
         void* norm_scratch_ptr = nullptr;
     };
     static constexpr bool kHasRowNormKargs = detail::is_head_teams_v<FmhaPipeline>;
+    // GDPA with its activation picked at run time (a pipeline's kSelectableActivation): an
+    // AttentionActivationId, and optionally one a query head (num_head_q of them), which then
+    // takes its place.
+    struct FmhaFwdActivationKargs
+    {
+        int32_t activation                 = 3;
+        const int32_t* head_activation_ptr = nullptr;
+    };
+    static constexpr bool kHasActivationKargs = detail::selectable_activation_v<FmhaPipeline>;
 
     struct FmhaFwdBatchModeKargs
         : FmhaFwdCommonKargs,
@@ -683,7 +705,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<7>>,
-          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<8>>
+          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<8>>,
+          std::conditional_t<kHasActivationKargs, FmhaFwdActivationKargs, FmhaFwdEmptyKargs<9>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -725,7 +748,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasPingPongGroupKargs,
                              FmhaFwdPingPongGroupKargs,
                              FmhaFwdEmptyKargs<9>>,
-          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<10>>
+          std::conditional_t<kHasRowNormKargs, FmhaFwdRowNormKargs, FmhaFwdEmptyKargs<10>>,
+          std::conditional_t<kHasActivationKargs, FmhaFwdActivationKargs, FmhaFwdEmptyKargs<11>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -846,6 +870,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for max_logits
                     {},               // placeholder for split-kv
                     {},               // placeholder for the GDPA row norms
+                    {},               // placeholder for the GDPA activation
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
@@ -1323,6 +1348,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for split-kv
                     {},               // placeholder for qr_tdm_pingpong's group hints
                     {},               // placeholder for the GDPA row norms
+                    {},               // placeholder for the GDPA activation
                     reinterpret_cast<const int32_t*>(seqstart_q_ptr),
                     reinterpret_cast<const int32_t*>(seqstart_k_ptr),
                     reinterpret_cast<const int32_t*>(seqlen_q_ptr),
@@ -2068,6 +2094,10 @@ struct FmhaFwdKernel
                                            [[maybe_unused]] long_index_t row_base)
     {
         typename FmhaPipeline::NormArgs norm{};
+        if constexpr(kHasActivationKargs)
+            norm.activation = kargs.head_activation_ptr != nullptr
+                                  ? kargs.head_activation_ptr[i_nhead]
+                                  : kargs.activation;
         if constexpr(kHasRowNormKargs)
         {
             const auto head = [&](const void* ptr, index_t hdim) -> const void* {
