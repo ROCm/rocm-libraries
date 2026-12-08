@@ -427,6 +427,243 @@ TEST_CASE("Origami: select_workgroup_mapping keeps the XCC remap off gfx1250", "
   }
 }
 
+// Expected picks, terms and scores are those of the Python reference of the score (cdpick.py),
+// which agrees with Origami's launch on every case below.
+TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
+  using origami::dim3_t;
+  const auto hardware = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  // A BF16 TN kernel as hipBLASLt launches it: static StreamK (3) or non-persistent (0), the
+  // 128 MiB workspace and 4 B per partial-tile element.
+  auto kernel =
+      [](size_t mt_m, size_t mt_n, int prefetch_gl2 = 0, int occupancy = 1, int stream_k = 3) {
+        auto config = make_config(mt_m, mt_n, 64, 16, 16, 32, false, 1, occupancy, 0, 0, stream_k);
+        config.workspace_size            = size_t{128} << 20;
+        config.workspace_size_per_elem_c = 4;
+        config.tensile().prefetch_gl2    = prefetch_gl2;
+        return config;
+      };
+  const double split_cost    = origami::heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST;
+  const double request_share = origami::heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE;
+  auto rank = [&](const origami::problem_t& problem, const origami::config_t& config) {
+    const auto ranked = origami::rank_cluster_dims(problem, hardware, config);
+    REQUIRE(ranked.size() == 9);
+    REQUIRE(ranked.front().cluster_dim == origami::select_cluster_dim(problem, hardware, config));
+    for (size_t i = 1; i < ranked.size(); ++i) {
+      const auto& a = ranked[i - 1];
+      const auto& b = ranked[i];
+      REQUIRE(a.score <= b.score);
+      // Ties go to the smaller [Cm, Cn].
+      if (a.score == b.score)
+        REQUIRE(std::make_pair(a.cluster_dim.m, a.cluster_dim.n) <
+                std::make_pair(b.cluster_dim.m, b.cluster_dim.n));
+    }
+    for (const auto& r : ranked) {
+      REQUIRE(r.cluster_dim.k == 1);
+      REQUIRE(r.score ==
+              Approx(r.rounds + split_cost * r.split + r.phantoms + request_share * r.loads));
+    }
+    return ranked;
+  };
+
+  SECTION("an aligned 16 x 16 tile grid picks 4x4") {
+    const auto ranked = rank(make_problem(4096, 4096, 4096), kernel(256, 256));
+    REQUIRE(ranked[0].cluster_dim == dim3_t{4, 4, 1});
+    REQUIRE(ranked[0].rounds == 1.0);
+    REQUIRE(ranked[0].split == 0.0);
+    REQUIRE(ranked[0].phantoms == 0.0);
+    REQUIRE(ranked[0].loads == 0.25);
+    REQUIRE(ranked[0].score == Approx(1.1));
+    // 2x4 and 4x2 tie on a square problem and tile.
+    REQUIRE(ranked[1].cluster_dim == dim3_t{2, 4, 1});
+    REQUIRE(ranked[2].cluster_dim == dim3_t{4, 2, 1});
+    REQUIRE(ranked[1].score == ranked[2].score);
+    REQUIRE(ranked[1].score == Approx(1.15));
+  }
+
+  SECTION("a padded 17 x 17 tile grid does not pick 4x4") {
+    const auto ranked = rank(make_problem(4352, 4352, 4096), kernel(256, 256));
+    REQUIRE(ranked[0].cluster_dim == dim3_t{2, 2, 1});
+    REQUIRE(ranked[0].rounds == 2.0);
+    REQUIRE(ranked[0].phantoms == 35.0 / 256.0);
+    REQUIRE(ranked[0].score == Approx(2.37578125));
+    REQUIRE(ranked[1].cluster_dim == dim3_t{1, 2, 1});
+    REQUIRE(ranked[2].cluster_dim == dim3_t{2, 1, 1});
+    REQUIRE(ranked[1].score == ranked[2].score);
+    REQUIRE(ranked[3].cluster_dim == dim3_t{1, 1, 1});
+    REQUIRE(ranked[3].phantoms == 0.0);
+  }
+
+  SECTION("a lopsided 3 x 32 tile grid clusters along N only") {
+    const auto ranked = rank(make_problem(768, 8192, 4096), kernel(256, 256));
+    REQUIRE(ranked[0].cluster_dim == dim3_t{1, 4, 1});
+    // 96 tiles on 256 WGPs: K is split in two, and 1x4 keeps the split of 1x1.
+    REQUIRE(ranked[0].rounds == 0.5);
+    REQUIRE(ranked[0].split == 1.0 / 64.0);
+    REQUIRE(ranked[0].phantoms == 0.0);
+    REQUIRE(ranked[0].loads == 0.234375);
+    REQUIRE(ranked[0].score == Approx(1.03125));
+    REQUIRE(ranked[1].cluster_dim == dim3_t{1, 2, 1});
+    REQUIRE(ranked[2].cluster_dim == dim3_t{1, 1, 1});
+    // A cluster along M pads the three tile rows to four and loses the K split.
+    REQUIRE(ranked[3].cluster_dim == dim3_t{4, 4, 1});
+    REQUIRE(ranked[3].rounds == 1.0);
+    REQUIRE(ranked[3].split == 0.0);
+    REQUIRE(ranked[3].phantoms == 0.125);
+  }
+
+  SECTION("PrefetchGL2 doubles the loads and moves the pick to the larger cluster") {
+    const auto off = rank(make_problem(768, 8192, 4096), kernel(256, 256, 0));
+    const auto on  = rank(make_problem(768, 8192, 4096), kernel(256, 256, 2));
+    REQUIRE(on[0].cluster_dim == off[0].cluster_dim);
+    REQUIRE(on[0].loads == 2.0 * off[0].loads);
+    REQUIRE(on[0].rounds == off[0].rounds);
+    REQUIRE(on[0].score == Approx(1.125));
+    // With the requests doubled, 4x4 passes 1x1.
+    REQUIRE(off[2].cluster_dim == dim3_t{1, 1, 1});
+    REQUIRE(on[2].cluster_dim == dim3_t{4, 4, 1});
+
+    const auto problem = make_problem(768, 7936, 4096);
+    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(256, 256, 0)) == dim3_t{1, 1, 1});
+    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(256, 256, 2)) == dim3_t{1, 4, 1});
+    // A config without TensileLite params has no PrefetchGL2.
+    auto plain                      = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+    plain.workspace_size            = size_t{128} << 20;
+    plain.workspace_size_per_elem_c = 4;
+    REQUIRE(!plain.has_tensile_params());
+    REQUIRE(origami::select_cluster_dim(problem, hardware, plain) == dim3_t{1, 1, 1});
+  }
+
+  SECTION("the launch's workspace decides the K split of the 1x1 candidate") {
+    // 5 x 5 tiles: the idle WGPs split K when the partial tiles fit the workspace.
+    const auto problem = make_problem(1280, 1280, 8192);
+    const auto ranked  = rank(problem, kernel(256, 256));
+    REQUIRE(ranked[0].cluster_dim == dim3_t{1, 1, 1});
+    REQUIRE(ranked[0].rounds == 13.0 / 128.0);
+    REQUIRE(ranked[0].split == 1.0 / 128.0);
+    REQUIRE(ranked[0].score == Approx(0.359375));
+    // config_t's default workspace (0) takes the K split from 1x1 only, and the pick moves.
+    auto no_workspace           = kernel(256, 256);
+    no_workspace.workspace_size = 0;
+    const auto whole            = rank(problem, no_workspace);
+    REQUIRE(whole[0].cluster_dim == dim3_t{1, 2, 1});
+    REQUIRE(whole[0].score == ranked[1].score);
+    const auto single = std::find_if(
+        whole.begin(), whole.end(), [](const auto& r) { return r.cluster_dim == dim3_t{1, 1, 1}; });
+    REQUIRE(single->rounds == 1.0);
+    REQUIRE(single->split == 0.0);
+  }
+
+  SECTION("two workgroups per WGP: clusters past one wave wait a round") {
+    // 34 x 17 tiles of MT128x256 at CUOccupancy 2 launch 384 workgroups for every ClusterDim.
+    const auto ranked = rank(make_problem(4352, 4352, 4096), kernel(128, 256, 0, 2));
+    REQUIRE(ranked[0].cluster_dim == dim3_t{2, 2, 1});
+    REQUIRE(ranked[1].cluster_dim == dim3_t{4, 1, 1});
+    REQUIRE(ranked[0].score == ranked[1].score);
+    for (const auto& r : ranked) {
+      const bool waits = r.cluster_dim.m * r.cluster_dim.n >= 8 || r.cluster_dim == dim3_t{1, 4, 1};
+      REQUIRE(r.rounds == (waits ? 4.0 : 3.0));
+    }
+  }
+
+  SECTION("a non-persistent kernel runs one cluster per block") {
+    REQUIRE(origami::select_cluster_dim(make_problem(4096, 4096, 4096),
+                                        hardware,
+                                        kernel(256, 256, 0, 1, 0)) == dim3_t{4, 4, 1});
+    const auto ranked = rank(make_problem(4352, 4352, 4096), kernel(256, 256, 0, 1, 0));
+    REQUIRE(ranked[0].cluster_dim == dim3_t{2, 2, 1});
+    REQUIRE(ranked[0].rounds == 2.0);
+    REQUIRE(ranked[0].split == 0.0);
+  }
+
+  SECTION("the pick is deterministic and does not read config.cluster_dim") {
+    const auto problem = make_problem(4352, 4352, 4096);
+    auto config        = kernel(128, 256, 0, 2);
+    const auto first   = origami::rank_cluster_dims(problem, hardware, config);
+    config.cluster_dim = {4, 4, 1};
+    const auto second  = origami::rank_cluster_dims(problem, hardware, config);
+    REQUIRE(first.size() == second.size());
+    for (size_t i = 0; i < first.size(); ++i) {
+      REQUIRE(first[i].cluster_dim == second[i].cluster_dim);
+      REQUIRE(first[i].score == second[i].score);
+    }
+  }
+
+  SECTION("nothing to rank: {1, 1, 1}") {
+    const auto problem = make_problem(4096, 4096, 4096);
+    // Only static StreamK (3) and non-persistent kernels (0) have a cluster schedule.
+    for (int stream_k : {1, 2, 4, 5}) {
+      const auto config = kernel(256, 256, 0, 1, stream_k);
+      REQUIRE(origami::rank_cluster_dims(problem, hardware, config).empty());
+      REQUIRE(origami::select_cluster_dim(problem, hardware, config) == dim3_t{1, 1, 1});
+    }
+    // Invalid sizes.
+    REQUIRE(origami::select_cluster_dim(make_problem(0, 4096, 4096), hardware, kernel(256, 256)) ==
+            dim3_t{1, 1, 1});
+    REQUIRE(origami::select_cluster_dim(problem, hardware, kernel(0, 256)) == dim3_t{1, 1, 1});
+  }
+}
+
+// Kernel times measured on MI450 (256 WGPs, BF16 TN, static StreamK): for each problem and tile
+// below one of the nine ClusterDims was the fastest by 4 % or more, and it is the one picked.
+TEST_CASE("Origami: gfx1250 select_cluster_dim picks the measured fastest ClusterDim",
+          "[origami][cluster_dim]") {
+  using origami::dim3_t;
+  const auto hardware = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2'400'000);
+  struct measured_t {
+    dim3_t size;
+    size_t batch;
+    dim3_t mt;
+    int prefetch_gl2;
+    int occupancy;
+    dim3_t fastest;
+  };
+  const measured_t cases[] = {
+      {{1100, 1100, 16384}, 1, {128, 128, 128}, 0, 1, {1, 1, 1}},
+      {{6400, 1280, 4096}, 1, {256, 128, 64}, 2, 2, {1, 2, 1}},
+      {{128, 16384, 4096}, 1, {256, 128, 64}, 2, 2, {1, 4, 1}},
+      {{1280, 1280, 8192}, 1, {128, 256, 64}, 2, 2, {2, 1, 1}},
+      {{1100, 1100, 16384}, 1, {128, 384, 64}, 2, 1, {2, 1, 1}},
+      {{6400, 1280, 4096}, 1, {128, 128, 128}, 2, 1, {2, 2, 1}},
+      {{1024, 1024, 131072}, 1, {192, 256, 64}, 2, 2, {2, 4, 1}},
+      {{6400, 1280, 4096}, 1, {64, 256, 64}, 2, 3, {4, 1, 1}},
+      {{9000, 2500, 3072}, 1, {128, 384, 64}, 2, 1, {4, 1, 1}},
+      {{4500, 4500, 8192}, 1, {192, 256, 64}, 2, 2, {4, 2, 1}},
+      {{6144, 6144, 3072}, 1, {64, 256, 64}, 0, 3, {4, 4, 1}},
+      {{6144, 6144, 3072}, 1, {64, 256, 64}, 2, 3, {4, 4, 1}},
+      {{256, 256, 4096}, 256, {256, 256, 64}, 0, 1, {1, 1, 1}},
+      {{512, 512, 4096}, 64, {256, 256, 64}, 2, 1, {2, 2, 1}},
+      {{1024, 1024, 2048}, 64, {256, 256, 64}, 0, 1, {4, 4, 1}},
+  };
+  for (const auto& c : cases) {
+    DYNAMIC_SECTION(c.size.m << " x " << c.size.n << " x " << c.size.k << ", batch " << c.batch
+                             << ", MT" << c.mt.m << "x" << c.mt.n << "x" << c.mt.k
+                             << ", PrefetchGL2 " << c.prefetch_gl2) {
+      auto config = make_config(c.mt.m, c.mt.n, c.mt.k, 16, 16, 32, false, 1, c.occupancy, 0, 0, 3);
+      config.workspace_size            = size_t{128} << 20;
+      config.workspace_size_per_elem_c = 4;
+      config.tensile().prefetch_gl2    = c.prefetch_gl2;
+      const auto problem               = make_problem(
+          c.size.m, c.size.n, c.size.k, origami::transpose_t::T, origami::transpose_t::N, c.batch);
+      REQUIRE(origami::select_cluster_dim(problem, hardware, config) == c.fastest);
+    }
+  }
+}
+
+TEST_CASE("Origami: select_cluster_dim keeps ClusterDim 1x1 off gfx1250",
+          "[origami][cluster_dim]") {
+  for (int gpu_arch : {942, 950}) {
+    DYNAMIC_SECTION("gfx" << gpu_arch) {
+      const auto hardware = make_hardware(gpu_arch);
+      const auto problem  = make_problem(4096, 4096, 4096);
+      auto config         = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+      REQUIRE(origami::rank_cluster_dims(problem, hardware, config).empty());
+      REQUIRE(origami::select_cluster_dim(problem, hardware, config) == origami::dim3_t{1, 1, 1});
+    }
+  }
+}
+
 TEST_CASE("origami: negative_occupancy", "[origami]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - test negative occupancy") {

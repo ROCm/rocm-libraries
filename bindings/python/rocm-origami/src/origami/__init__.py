@@ -30,6 +30,7 @@ try:
         config_t,
         prediction_result_t,
         workgroup_mapping_t,
+        cluster_dim_score_t,
         staggerU_t,
         problem_t,
         hardware_t,
@@ -72,6 +73,8 @@ try:
         select_grid_size,
         select_reduction,
         select_workgroup_mapping,
+        rank_cluster_dims,
+        select_cluster_dim,
         compute_number_of_output_tiles,
         # Reduction functions
         int_to_reduction_t,
@@ -122,6 +125,7 @@ __all__ = [
     "config_t",
     "prediction_result_t",
     "workgroup_mapping_t",
+    "cluster_dim_score_t",
     "problem_t",
     "hardware_t",
     "context_t",
@@ -162,6 +166,8 @@ __all__ = [
     "select_grid_size",
     "select_reduction",
     "select_workgroup_mapping",
+    "rank_cluster_dims",
+    "select_cluster_dim",
     "compute_number_of_output_tiles",
     # Reduction functions
     "int_to_reduction_t",

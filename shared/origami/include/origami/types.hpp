@@ -845,6 +845,31 @@ struct staggerU_t {
 };
 
 /**
+ * @brief Score of one ClusterDim candidate (@see origami::rank_cluster_dims).
+ *
+ * The terms are in rounds: one round is every usable WGP running all K-iterations of a tile once.
+ */
+struct cluster_dim_score_t {
+  /// ClusterDim {Cm, Cn, 1}.
+  dim3_t cluster_dim{1, 1, 1};
+
+  /// K-iterations of the longest worker over the K-iterations of a tile.
+  double rounds = 0.0;
+
+  /// One over the K-iterations of a tile when the launch splits K, else 0.
+  double split = 0.0;
+
+  /// Tiles past the grid edge that pad the boundary clusters, per usable WGP.
+  double phantoms = 0.0;
+
+  /// Tile loads of A and B that no cluster peer shares, per usable WGP.
+  double loads = 0.0;
+
+  /// Weighted sum of the four terms; the lowest is the best.
+  double score = 0.0;
+};
+
+/**
  * @brief How rank_configs chooses between analytical and ML inference.
  *
  * Only `from_env` reads ORIGAMI_INFERENCE_MODE. The other three values are explicit requests
