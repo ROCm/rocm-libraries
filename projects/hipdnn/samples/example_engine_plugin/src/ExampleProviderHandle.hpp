@@ -61,11 +61,13 @@ public:
     //
     // The storeEngineDetailsDetachedBuffer() and removeEngineDetailsDetachedBuffer()
     // functions below are provided to assist with managing the lifetime of these
-    // FlatBuffer engine detail objects. These functions can be copied/used as-is.
+    // FlatBuffer engine detail objects. They can be copied as-is, together with
+    // _engineDetailsBuffers and _engineDetailsBuffersMutex.
     //
-    // The engine-details map is shared by every thread querying engine details through this
-    // handle (get_knobs_for_engine takes no handle, so threads that each own a handle still
-    // reach the handle of the graph), so every access takes _engineDetailsBuffersMutex.
+    // Every access to the engine-details map takes _engineDetailsBuffersMutex because
+    // several threads can reach one handle at once: the backend shares one plugin handle
+    // per engine across threads, and get_knobs_for_engine takes no handle, so threads that
+    // each own a handle still reach the handle of the graph.
     void storeEngineDetailsDetachedBuffer(const void* ptr,
                                           std::unique_ptr<flatbuffers::DetachedBuffer> buffer)
     {
