@@ -203,6 +203,50 @@ TEST(RocprimConfigDispatchTests, DeviceIdFromStream)
 }
 #endif
 
+namespace
+{
+struct dummy_wavefront_config
+{};
+
+struct dummy_wavefront_selector
+{
+    using targets    = rocprim::detail::comp_targets<
+        rocprim::detail::comp_target<rocprim::detail::gen::cdna4>,
+        rocprim::detail::comp_target<rocprim::detail::gen::cdna5>,
+        rocprim::detail::comp_target<rocprim::detail::gen::unknown>>;
+    using param_type = dummy_wavefront_config;
+};
+
+__global__
+void check_target_wavefront_size_pass_independent()
+{
+    using rocprim::detail::comp_target;
+    using rocprim::detail::gen;
+    using rocprim::detail::target_config;
+
+    static_assert(target_config<dummy_wavefront_config,
+                                dummy_wavefront_selector,
+                                comp_target<gen::cdna4>>::wavefront
+                  == rocprim::arch::wavefront::target::size64);
+    static_assert(target_config<dummy_wavefront_config,
+                                dummy_wavefront_selector,
+                                comp_target<gen::cdna5>>::wavefront
+                  == rocprim::arch::wavefront::target::size32);
+    static_assert(target_config<dummy_wavefront_config,
+                                dummy_wavefront_selector,
+                                comp_target<gen::unknown>>::wavefront
+                  == rocprim::arch::wavefront::target::dynamic);
+
+    constexpr int visited = []()
+    {
+        int n = 0;
+        dummy_wavefront_selector::targets::for_each([&](auto) { ++n; });
+        return n;
+    }();
+    static_assert(visited == 3);
+}
+} // namespace
+
 namespace rocprim
 {
 namespace detail
