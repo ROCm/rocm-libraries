@@ -9768,6 +9768,14 @@ class KernelWriterAssembly(KernelWriter):
                                        comment=f"re-enable {ownSets[name]} on its own waves"))
               else:
                 module.add(SMovB32(dst=sgpr(name), src=1, comment=""))
+            if kernel["enableTDMMetadata"]:
+              module.add(SMovB32(dst=sgpr("tdmMetadataGroup0+0"), src=1, comment="re-enable metadata"))
+              if self.isTdmWaveSeparated(kernel):
+                # Restore initTDMDescriptor's NULL metadata descriptor on the odd waves.
+                self._emitTdmWaveParitySCCAuto(module, kernel, comment="metadata WaveSeparated: odd wave carries no metadata",
+                                               tmpTag="tdmMetadataNullParityHplr")
+                module.add(SCMovB32(dst=sgpr("tdmMetadataGroup0+0"), src=0,
+                                    comment="odd wave: NULL metadata descriptor (count = 0)"))
             # The write descriptor is one LDS buffer ahead of the local reads here, so
             # advance the reads to meet it instead of moving the writes back.
             # localReadSwapOffsets rotates modulo numLDSBlk for 3+ buffers and xors
@@ -15395,6 +15403,8 @@ class KernelWriterAssembly(KernelWriter):
                 imod.header.add(SCMovB32(dst=sgpr("tdmMXSAGroup0+0"), src=0, comment=""))
               if kernel["ProblemType"]["MXBlockB"]:
                 imod.header.add(SCMovB32(dst=sgpr("tdmMXSBGroup0+0"), src=0, comment=""))
+            if kernel["HalfPLR"] and kernel["enableTDMMetadata"]:
+              imod.header.add(SCMovB32(dst=sgpr("tdmMetadataGroup0+0"), src=0, comment=""))
         else:
           imod.header.add(SCmpLeI32(
                 src0=self.loopCounter(kernel, loopIdx), \
@@ -27472,31 +27482,50 @@ class KernelWriterAssembly(KernelWriter):
 
     if (kernel["ProblemType"]["Sparse"] == 1 and tP["isA"]) or \
        (kernel["ProblemType"]["Sparse"] == 2 and tP["isB"]):
-      if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
-        with self.allocTmpSgpr(2, tag="tdmIncrementAB_tmpSgprInfo2") as tmpSgprInfo:
-          incTmpLo = tmpSgprInfo.idx
-          incTmpHi = tmpSgprInfo.idx + 1
-
-          if prefetchIndex:
-            mod.add(SAddU32(dst=sgpr(incTmpLo), src0=self.loopCounter(kernel, self.states.unrollIdx), \
-                    src1=prefetchIndex, comment="remove pf(%u)"%prefetchIndex))
-            mod.add(SCmpEQU32(src0=sgpr("StaggerUIter"), src1=sgpr(incTmpLo), comment="Is this wrapIter? (metadata pf)"))
-          else:
-            mod.add(SCmpEQU32(src0=self.loopCounter(kernel, self.states.unrollIdx), \
-                      src1=sgpr("StaggerUIter"), comment="Is this the wrapIter? (metadata)"))
-          mod.add(SCSelectB32(dst=sgpr(incTmpLo), src0=sgpr("WrapUMetadata+0"), src1=sgpr("GlobalReadIncsMetadata"), \
-                  comment="select WrapUMetadata or normal inc (lo)"))
-          mod.add(SCSelectB32(dst=sgpr(incTmpHi), src0=sgpr("WrapUMetadata+1"), src1=0, \
-                  comment="select WrapUMetadata or normal inc (hi)"))
-
-          mod.add(SAddU32(dst=sgpr("tdmMetadataGroup0+2"), src0=sgpr("tdmMetadataGroup0+2"), \
-                  src1=sgpr(incTmpLo), comment="TDM metadata addr += inc (with wrap, lo)"))
-          mod.add(SAddCU32(dst=sgpr("tdmMetadataGroup0+3"), src0=sgpr("tdmMetadataGroup0+3"), \
-                  src1=sgpr(incTmpHi), comment="TDM metadata addr += inc (with wrap, hi)"))
-      else:
-        mod.add(comp.incrementGlobalAddr(self, "tdmMetadataGroup0", "GlobalReadIncsMetadata"))
+      self._tdmIncrementMetadata(mod, kernel, loopIdx, prefetchIndex)
 
     return mod
+
+  def _tdmIncrementMetadata(self, mod, kernel, loopIdx, prefetchIndex):
+    """Advance tdmMetadataGroup0 by one unroll step.
+
+    Wave-uniform: all waves update tdmMetadataGroup0; only sparse-side waves actually
+    issue loads via this SRD. HalfPLR stops the A/B descriptors one step short of the
+    K tail, so the metadata step is dropped on the same last iteration.
+    """
+    comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
+    maskLastIter = self.hplrMasksMetadataIncrement(kernel, prefetchIndex)
+    if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
+      with self.allocTmpSgpr(3 if maskLastIter else 2, tag="tdmIncrementMetadata_tmpSgprInfo") as tmpSgprInfo:
+        incTmpLo = tmpSgprInfo.idx
+        incTmpHi = tmpSgprInfo.idx + 1
+        incSrc = sgpr("GlobalReadIncsMetadata")
+        if maskLastIter:
+          mod.add(self.hplrMaskedIncrement(kernel, "Metadata", tmpSgprInfo.idx + 2))
+          incSrc = sgpr(tmpSgprInfo.idx + 2)
+
+        if prefetchIndex:
+          mod.add(SAddU32(dst=sgpr(incTmpLo), src0=self.loopCounter(kernel, self.states.unrollIdx), \
+                  src1=prefetchIndex, comment="remove pf(%u)"%prefetchIndex))
+          mod.add(SCmpEQU32(src0=sgpr("StaggerUIter"), src1=sgpr(incTmpLo), comment="Is this wrapIter? (metadata pf)"))
+        else:
+          mod.add(SCmpEQU32(src0=self.loopCounter(kernel, self.states.unrollIdx), \
+                    src1=sgpr("StaggerUIter"), comment="Is this the wrapIter? (metadata)"))
+        mod.add(SCSelectB32(dst=sgpr(incTmpLo), src0=sgpr("WrapUMetadata+0"), src1=incSrc, \
+                comment="select WrapUMetadata or normal inc (lo)"))
+        mod.add(SCSelectB32(dst=sgpr(incTmpHi), src0=sgpr("WrapUMetadata+1"), src1=0, \
+                comment="select WrapUMetadata or normal inc (hi)"))
+
+        mod.add(SAddU32(dst=sgpr("tdmMetadataGroup0+2"), src0=sgpr("tdmMetadataGroup0+2"), \
+                src1=sgpr(incTmpLo), comment="TDM metadata addr += inc (with wrap, lo)"))
+        mod.add(SAddCU32(dst=sgpr("tdmMetadataGroup0+3"), src0=sgpr("tdmMetadataGroup0+3"), \
+                src1=sgpr(incTmpHi), comment="TDM metadata addr += inc (with wrap, hi)"))
+    elif maskLastIter:
+      with self.allocTmpSgpr(1, tag="tdmIncrementMetadata_maskedInc") as tmpSgprInfo:
+        mod.add(self.hplrMaskedIncrement(kernel, "Metadata", tmpSgprInfo.idx))
+        mod.add(comp.incrementGlobalAddr(self, "tdmMetadataGroup0", tmpSgprInfo.idx))
+    else:
+      mod.add(comp.incrementGlobalAddr(self, "tdmMetadataGroup0", "GlobalReadIncsMetadata"))
 
   def tdmWrapUSelHoisted(self, kernel) -> bool:
     """True when hoistWaveParityWrapUSel folds the wave-parity WrapU choice into WrapU{tcEven}.
@@ -27813,35 +27842,9 @@ class KernelWriterAssembly(KernelWriter):
     Keyed on the data tensors' is_sparse, not on tcA/tcB, which the shared-set arm reorders.
     A scale's parameters are never sparse, so the scale call adds nothing.
     """
-    comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     if kernel["ProblemType"]["Sparse"] == 1 and tPA["is_sparse"] \
       or kernel["ProblemType"]["Sparse"] == 2 and tPB["is_sparse"]:
-      if loopIdx is not None and loopIdx == self.states.unrollIdx and self.states.staggerUCode:
-        # Wave-uniform: all waves update tdmMetadataGroup0; only sparse-side waves actually
-        # issue loads via this SRD. Mirrors the non-stagger metadata path above which is also
-        # emitted wave-uniformly.
-        with self.allocTmpSgpr(2, tag="tdmIncrementABWaveSperated_tmpSgprInfo3") as tmpSgprInfo:
-          incTmpLo = tmpSgprInfo.idx
-          incTmpHi = tmpSgprInfo.idx + 1
-
-          if prefetchIndex:
-            mod.add(SAddU32(dst=sgpr(incTmpLo), src0=self.loopCounter(kernel, self.states.unrollIdx), \
-                    src1=prefetchIndex, comment="remove pf(%u)"%prefetchIndex))
-            mod.add(SCmpEQU32(src0=sgpr("StaggerUIter"), src1=sgpr(incTmpLo), comment="Is this wrapIter? (metadata pf)"))
-          else:
-            mod.add(SCmpEQU32(src0=self.loopCounter(kernel, self.states.unrollIdx), \
-                      src1=sgpr("StaggerUIter"), comment="Is this the wrapIter? (metadata)"))
-          mod.add(SCSelectB32(dst=sgpr(incTmpLo), src0=sgpr("WrapUMetadata+0"), src1=sgpr("GlobalReadIncsMetadata"), \
-                  comment="select WrapUMetadata or normal inc (lo)"))
-          mod.add(SCSelectB32(dst=sgpr(incTmpHi), src0=sgpr("WrapUMetadata+1"), src1=0, \
-                  comment="select WrapUMetadata or normal inc (hi)"))
-
-          mod.add(SAddU32(dst=sgpr("tdmMetadataGroup0+2"), src0=sgpr("tdmMetadataGroup0+2"), \
-                  src1=sgpr(incTmpLo), comment="TDM metadata addr += inc (with wrap, lo)"))
-          mod.add(SAddCU32(dst=sgpr("tdmMetadataGroup0+3"), src0=sgpr("tdmMetadataGroup0+3"), \
-                  src1=sgpr(incTmpHi), comment="TDM metadata addr += inc (with wrap, hi)"))
-      else:
-        mod.add(comp.incrementGlobalAddr(self, "tdmMetadataGroup0", "GlobalReadIncsMetadata"))
+      self._tdmIncrementMetadata(mod, kernel, loopIdx, prefetchIndex)
 
     return mod
 
@@ -28268,6 +28271,16 @@ class KernelWriterAssembly(KernelWriter):
     masked in a temporary instead of being cleared in place.
     """
     return bool(kernel["HalfPLR"]) and prefetchIndex == 0 and kernel["NumWaves"] == 1 \
+      and not kernel.get("UseSubtileImpl")
+
+  def hplrMasksMetadataIncrement(self, kernel, prefetchIndex) -> bool:
+    """True when the TDM metadata increment drops its last-iteration step.
+
+    Metadata advances its own descriptor from GlobalReadIncsMetadata for every wave
+    count. The stagger removal and the StreamK K-offset read that increment after the
+    unrolled loop, so the step is always masked in a temporary.
+    """
+    return bool(kernel["HalfPLR"]) and prefetchIndex == 0 and kernel["enableTDMMetadata"] \
       and not kernel.get("UseSubtileImpl")
 
   def hplrLastIterCompare(self, kernel, tmpSgpr: Optional[int]) -> Module:
