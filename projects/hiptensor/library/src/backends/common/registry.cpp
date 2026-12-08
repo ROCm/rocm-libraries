@@ -87,15 +87,17 @@ namespace hiptensor
 
             // Prepares `problem` on the first backend of `order` that serves it. A backend that
             // is not built, or that declines the problem, passes it on; any other failure ends
-            // the search. Returns the status of the last backend tried.
+            // the search. Returns the status of the last backend tried. `shadow` is true for the
+            // A/B shadow backend: its failure does not fail hiptensorCreatePlan (the plan still
+            // runs the primary backend alone), so it must not reach users who log errors only.
             hiptensorStatus_t prepareFirst(std::vector<std::string> const& order,
                                            Problem const&                  problem,
                                            PlanContext const&              context,
                                            std::unique_ptr<IPrepared>&     out,
-                                           std::string&                    servedBy)
+                                           std::string&                    servedBy,
+                                           bool                            shadow = false)
             {
                 auto& logger = Logger::instance();
-                char  msg[512];
 
                 auto status = HIPTENSOR_STATUS_NOT_SUPPORTED;
                 for(std::size_t i = 0; i < order.size(); i++)
@@ -115,6 +117,7 @@ namespace hiptensor
                         if(status == HIPTENSOR_STATUS_SUCCESS && out == nullptr)
                         {
                             status = HIPTENSOR_STATUS_INTERNAL_ERROR;
+                            reason = "the backend reported success without a prepared kernel";
                         }
                     }
 
@@ -123,20 +126,30 @@ namespace hiptensor
                         servedBy = name;
                         return status;
                     }
-                    if(!isDecline(status))
+
+                    // std::string, not a fixed buffer: reasons can carry long model-file paths.
+                    bool const        decline = isDecline(status);
+                    std::string const msg
+                        = "Backend " + name + (decline ? " declined" : " failed") + " the "
+                          + opKindName(problem.kind) + " problem: " + reason + " ("
+                          + hiptensorGetErrorString(status) + ")"
+                          + (decline && i + 1 < order.size() ? ", trying the next backend" : "");
+
+                    // A decline is routine (the next backend may serve the problem); a failure of
+                    // the primary backend ends the search, so it must reach users who log errors
+                    // only. A failure of the shadow backend does not fail hiptensorCreatePlan.
+                    if(decline || shadow)
+                    {
+                        logger->logHeuristics("hiptensorCreatePlan", msg.c_str());
+                    }
+                    else
+                    {
+                        logger->logError("hiptensorCreatePlan", msg.c_str());
+                    }
+                    if(!decline)
                     {
                         return status;
                     }
-
-                    snprintf(msg,
-                             sizeof(msg),
-                             "Backend %s declined the %s problem: %s (%s)%s",
-                             name.c_str(),
-                             opKindName(problem.kind),
-                             reason.c_str(),
-                             hiptensorGetErrorString(status),
-                             i + 1 < order.size() ? ", trying the next backend" : "");
-                    logger->logHeuristics("hiptensorCreatePlan", msg);
                 }
                 return status;
             }
@@ -596,7 +609,8 @@ namespace hiptensor
             if(!policy.shadow.empty())
             {
                 std::string shadowName;
-                if(prepareFirst({policy.shadow}, state->problem, context, state->shadow, shadowName)
+                if(prepareFirst(
+                       {policy.shadow}, state->problem, context, state->shadow, shadowName, true)
                    == HIPTENSOR_STATUS_SUCCESS)
                 {
                     auto const& output = state->problem.output();

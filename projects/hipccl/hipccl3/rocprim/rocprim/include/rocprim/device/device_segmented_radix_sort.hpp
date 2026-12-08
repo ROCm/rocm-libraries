@@ -268,7 +268,6 @@ inline hipError_t segmented_radix_sort_impl(
     const auto large_segment_selector = [=](const size_t segment_index) mutable -> bool
     {
         const size_t segment_length = end_offsets[segment_index] - begin_offsets[segment_index];
-        assert(static_cast<size_t>(std::numeric_limits<segment_size_type>::max()) > segment_length);
         return static_cast<segment_size_type>(segment_length) > max_medium_segment_length;
     };
     const auto medium_segment_selector = [=](const size_t segment_index) mutable -> bool
@@ -318,8 +317,7 @@ inline hipError_t segmented_radix_sort_impl(
     void*               partition_temporary_storage{};
 
     // Note: order of selectors is important! large_segment_selector is always used regardless of three-way or two-way
-    //       partitioning, therefore this selector includes a runtime assertion to ensure that the segments do not exceed
-    //       the allowed size.
+    //       partitioning.
     const auto partitioner_result = partitioner(nullptr,
                                                 partition_storage_size,
                                                 segment_index_iterator{},

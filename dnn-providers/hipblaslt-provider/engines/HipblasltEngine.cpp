@@ -56,14 +56,23 @@ size_t HipblasltEngine::getWorkspaceSize(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
 {
+    bool anyApplicable = false;
     size_t workspaceSize = 0;
     for(const auto& planBuilder : _planBuilders)
     {
         if(planBuilder->isApplicable(handle, opGraph))
         {
+            anyApplicable = true;
             workspaceSize = std::max(workspaceSize, planBuilder->getWorkspaceSize(handle, opGraph));
         }
     }
+
+    if(!anyApplicable)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "No hipBLASLt plan builder applies to the graph");
+    }
+
     return workspaceSize;
 }
 

@@ -10,8 +10,10 @@ add_library(hipdnn_corpus_gen INTERFACE)
 target_include_directories(hipdnn_corpus_gen
     INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 
-# Reuses the shared §6.2 expression parser/interpreter rather than a second evaluator.
-target_link_libraries(hipdnn_corpus_gen INTERFACE hipdnn_plugin_sdk hipdnn_flatbuffers_sdk hipdnn_tools_common)
+# Reuses the shared §6.2 expression parser/interpreter rather than a second evaluator. The
+# search runs on threads of its own (exploreProblemSpace, `--threads`).
+find_package(Threads REQUIRED)
+target_link_libraries(hipdnn_corpus_gen INTERFACE hipdnn_plugin_sdk hipdnn_flatbuffers_sdk hipdnn_tools_common Threads::Threads)
 
 if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
     add_executable(hipdnn_corpus_gen_tool CorpusGen.cpp)
@@ -54,10 +56,25 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             "restarts_zero|--without-engine,--operations,.,--restarts,0|1|--restarts needs a number of at least 1"
             "share_negative|--without-engine,--operations,.,--model-share,-0.5|1|--model-share needs a number of at least 0"
             "seed_negative|--without-engine,--operations,.,--seed,-1|1|--seed needs a number of at least 0"
+            "threads_zero|--without-engine,--operations,.,--threads,0|1|--threads needs a number of at least 1"
+            "threads_too_many|--without-engine,--operations,.,--threads,257|1|--threads needs a number of at most 256, not '257'"
             "kdp_root_missing|--without-engine,--operations,${CMAKE_CURRENT_SOURCE_DIR}/operations,--operation,matmul,--kdp-root,no-such-dir|1|does not exist"
             "model_shapes_missing|--without-engine,--operations,${CMAKE_CURRENT_SOURCE_DIR}/operations,--operation,matmul,--model-shapes,no-such.csv|1|cannot be read"
             "engine_id_unsigned|--engine-id,17768770578713086094,--help|0|Usage:"
             "engine_id_past_int64|--engine-id,18446744073709551616,--help|1|--engine-id needs a number")
+
+        # Two host-only test plugins, one engine each, in one directory, so a run that asks one
+        # engine has another to leave out of the load. Copied, not linked, so it builds on
+        # Windows too.
+        set(_two_plugins_dir "${CMAKE_CURRENT_BINARY_DIR}/two_test_plugins")
+        add_custom_target(hipdnn_corpus_gen_two_test_plugins ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_two_plugins_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:${TEST_GOOD_DEFAULT_PLUGIN_NAME}>"
+                    "$<TARGET_FILE:${TEST_HASHED_NAME_PLUGIN_NAME}>" "${_two_plugins_dir}"
+            DEPENDS ${TEST_GOOD_DEFAULT_PLUGIN_NAME} ${TEST_HASHED_NAME_PLUGIN_NAME}
+            COMMENT "Staging two test plugins for hipdnn_corpus_gen's engine runs"
+            VERBATIM)
 
         # A whole run: what it writes, and exit 2 when it generates nothing.
         set(_operations_dir "${CMAKE_CURRENT_SOURCE_DIR}/operations")
@@ -190,7 +207,12 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 "model_shapes|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--model-shapes,${_model_shapes},--count,1,--model-share,1,--sweep-share,0|0|1|||reports.model_shapes.0.rows=1,reports.model_shapes.0.defaulted.layout=1,reports.model_shapes.0.defaulted.scale=1,reports.model_shapes.0.defaulted.window=1,reports.model_shapes.0.defaulted.value_head_dim=1"
                 # The engine path, host-only: every problem is offered to the test plugin's
                 # engine, which serves matmul without a device.
-                "engine|--plugin-dir,${HIPDNN_TEST_PLUGIN_DIR}/default,--engine-name,TEST_GOOD_DEFAULT_ENGINE,--operations,${_operations_dir},--operation,matmul,--count,3|0|3")
+                "engine|--plugin-dir,${HIPDNN_TEST_PLUGIN_DIR}/default,--engine-name,TEST_GOOD_DEFAULT_ENGINE,--operations,${_operations_dir},--operation,matmul,--count,3|0|3"
+                # The same beside a second plugin's engine, which the run leaves out of the
+                # load: it reloads the plugins with TEST_HASHED_NAME_ENGINE in
+                # HIPDNN_DISABLE_ENGINES (which test plugins do not read), and the asked engine
+                # must still be there to serve.
+                "engine_beside_another_plugin|--plugin-dir,${_two_plugins_dir},--engine-name,TEST_GOOD_DEFAULT_ENGINE,--operations,${_operations_dir},--operation,matmul,--count,3|0|3")
             string(REPLACE "|" ";" _fields "${_run}")
             list(GET _fields 0 _name)
             list(GET _fields 1 _args)
@@ -225,18 +247,32 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             _apply_hipdnn_test_category_labels(${_test})
         endforeach()
 
-        # The engine run needs no device: the engine's applicability is asked of the plugin, not
-        # of a device-ranked list, so it must pass where none is visible.
-        set_property(TEST hipdnn_corpus_gen_cli_run_engine APPEND PROPERTY
-            ENVIRONMENT_MODIFICATION "HIP_VISIBLE_DEVICES=set:-1")
+        # The engine runs need no device: the engine's applicability is asked of the plugin,
+        # not of a device-ranked list, so they must pass where none is visible.
+        foreach(_test IN ITEMS hipdnn_corpus_gen_cli_run_engine
+                               hipdnn_corpus_gen_cli_run_engine_beside_another_plugin)
+            set_property(TEST ${_test} APPEND PROPERTY
+                ENVIRONMENT_MODIFICATION "HIP_VISIBLE_DEVICES=set:-1")
+        endforeach()
 
         # Corpora compared by content key: an excluded corpus shares no graph with the one
-        # excluding it, and a seed reproduces its corpus.
-        foreach(_mode IN ITEMS exclude seed)
-            set(_test hipdnn_corpus_gen_cli_${_mode})
+        # excluding it, and a seed reproduces its corpus. And compared byte for byte: one
+        # search at --threads 1 and 4, without an engine (sdpa_fwd's many combinations) and
+        # with the test plugin's (a handle per thread).
+        set(_matmul_args "--without-engine,--operations,${_operations_dir},--operation,matmul,--count,6")
+        foreach(_pair IN ITEMS
+                "exclude|exclude|${_matmul_args}"
+                "seed|seed|${_matmul_args}"
+                "threads_without_engine|threads|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,40"
+                "threads_engine|threads|--plugin-dir,${HIPDNN_TEST_PLUGIN_DIR}/default,--engine-name,TEST_GOOD_DEFAULT_ENGINE,--operations,${_operations_dir},--operation,matmul,--budget,200,--count,40")
+            string(REPLACE "|" ";" _fields "${_pair}")
+            list(GET _fields 0 _name)
+            list(GET _fields 1 _mode)
+            list(GET _fields 2 _args)
+            set(_test hipdnn_corpus_gen_cli_${_name})
             add_test(NAME ${_test}
                 COMMAND ${CMAKE_COMMAND} "-DTOOL=$<TARGET_FILE:hipdnn_corpus_gen_tool>"
-                        "-DCLI_ARGS=--without-engine,--operations,${_operations_dir},--operation,matmul,--count,6"
+                        "-DCLI_ARGS=${_args}"
                         "-DMODE=${_mode}"
                         "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/${_test}"
                         -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CorpusGenPair.cmake")
@@ -247,12 +283,15 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
             endif()
             _apply_hipdnn_test_category_labels(${_test})
         endforeach()
+        set_property(TEST hipdnn_corpus_gen_cli_threads_engine APPEND PROPERTY
+            ENVIRONMENT_MODIFICATION "HIP_VISIBLE_DEVICES=set:-1")
 
         # These tests run CMake driver scripts, not a gtest executable, so add_hipdnn_test()
-        # does not track their run-time prerequisites: the tool and, for the engine run, the
-        # test plugin whose engine it is offered. Build-tree only, as hipdnn_list_engines_smoke.
+        # does not track their run-time prerequisites: the tool and, for the engine runs, the
+        # test plugins whose engines it is offered. Build-tree only, as
+        # hipdnn_list_engines_smoke.
         set(CHECK_DEPENDS_GLOBAL ${CHECK_DEPENDS_GLOBAL} hipdnn_corpus_gen_tool
-            ${TEST_GOOD_DEFAULT_PLUGIN_NAME}
+            ${TEST_GOOD_DEFAULT_PLUGIN_NAME} hipdnn_corpus_gen_two_test_plugins
             CACHE INTERNAL "Accumulated global dependencies for test name validation" FORCE
         )
     endif()
