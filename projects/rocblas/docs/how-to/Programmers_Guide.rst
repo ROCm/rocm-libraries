@@ -1545,7 +1545,7 @@ Level 2 functions, ``syrk``, and ``herk``.
 rocblas-bench clock frequencies
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-GPU clocks vary with power and thermal limits, which affects the measured performance.
+GPU clocks vary with power and thermal limits, which can affect the measured performance.
 rocblas-bench can sample the clocks with AMD SMI every 50 ms while the timed iterations of each function run
 and report them with each result, in MHz. The first sample is taken 5 ms after the timed iterations start,
 so a result whose timed iterations take less than that reports 0:
