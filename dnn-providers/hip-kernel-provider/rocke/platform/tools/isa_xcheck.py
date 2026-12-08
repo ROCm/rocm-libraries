@@ -490,7 +490,7 @@ def render12(
     if fmt == "Global" and text.endswith(" glc"):
         # gfx11's GLC on an atomic returns the old value.
         text = text.removesuffix(" glc") + " th:TH_ATOMIC_RETURN"
-    if v.name in {"GAtomicAddU32", "GAtomicAddU32Rtn"}:
+    if v.name in {"GAtomicAddU32", "GAtomicAddU32Rtn", "GAtomicAddF32", "GAtomicAddF32Rtn"}:
         text += " scope:SCOPE_SYS"
     if v.name in GFX12_VOP2:
         # VOP3-only on gfx11; gfx12 has a VOP2 form, which llvm-mc prefers.

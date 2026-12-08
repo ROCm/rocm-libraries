@@ -11,9 +11,45 @@ use crate::rir::analysis::preorder;
 use crate::rir::ast::{Kernel, Op, OpKind, Scalar, Type};
 use crate::rir::mir::{MInst, Opc};
 
-const SE: i64 = 1;
-const DEV: i64 = 2;
-const SYS: i64 = 3;
+/// GFX12 VGLOBAL memory scope field (word 1 bits 19:18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Scope {
+    /// Workgroup in WGP mode (can span two CUs).
+    Se = 1,
+    /// Agent / device.
+    Dev = 2,
+    /// System.
+    Sys = 3,
+}
+
+impl Scope {
+    pub const fn imm(self) -> i64 {
+        self as u32 as i64
+    }
+
+    pub const fn word1_bits(self) -> u32 {
+        (self as u32) << 18
+    }
+
+    pub fn from_imm(imm: i64) -> Option<Self> {
+        match imm {
+            1 => Some(Self::Se),
+            2 => Some(Self::Dev),
+            3 => Some(Self::Sys),
+            _ => None,
+        }
+    }
+
+    pub fn parse(name: &str) -> Result<Self, CompileError> {
+        match name {
+            "workgroup" => Ok(Self::Se),
+            "agent" => Ok(Self::Dev),
+            "system" => Ok(Self::Sys),
+            _ => Err(CompileError::new("ROCKE_DIRECT_UNSUPPORTED", format!("gfx12 fence scope {name}"))),
+        }
+    }
+}
 
 pub fn workgroup_barrier(op: &Op) -> bool {
     matches!(op.kind, OpKind::Sync | OpKind::SyncLdsOnly | OpKind::BarrierBare) && op.str_attr("fence") == Some("workgroup")
@@ -48,12 +84,7 @@ pub fn check_kernel(k: &Kernel) -> Result<bool, CompileError> {
 /// acquire. The release already drained this wave; the rendezvous is not
 /// itself a memory fence and does not replace the invalidate.
 pub fn emit(scope: &str, order: &str, barrier: Option<Opc>, mut push: impl FnMut(MInst)) -> Result<(), CompileError> {
-    let scope = match scope {
-        "workgroup" => SE, // A workgroup in WGP mode can span two CUs.
-        "agent" => DEV,
-        "system" => SYS,
-        _ => return Err(CompileError::new("ROCKE_DIRECT_UNSUPPORTED", format!("gfx12 fence scope {scope}"))),
-    };
+    let scope = Scope::parse(scope)?;
     let (release, acquire) = match order {
         "acquire" => (false, true),
         "release" => (true, false),
@@ -61,8 +92,8 @@ pub fn emit(scope: &str, order: &str, barrier: Option<Opc>, mut push: impl FnMut
         "acq_rel" | "seq_cst" => (true, true),
         _ => return Err(CompileError::new("ROCKE_DIRECT_UNSUPPORTED", format!("gfx12 fence ordering {order}"))),
     };
-    if release && scope == SYS {
-        push(inst(Gfx12Op::GlobalWb, SYS)); // STOREcnt includes the write-back.
+    if release && scope == Scope::Sys {
+        push(inst(Gfx12Op::GlobalWb, Scope::Sys.imm())); // STOREcnt includes the write-back.
     }
     // These are all the mutable memory pipelines this target can issue:
     // VMEM load/store and LDS. No image/sample/BVH instructions or opaque
@@ -73,7 +104,7 @@ pub fn emit(scope: &str, order: &str, barrier: Option<Opc>, mut push: impl FnMut
         push(MInst::new(op, [], []));
     }
     if acquire {
-        push(inst(Gfx12Op::GlobalInv, scope));
+        push(inst(Gfx12Op::GlobalInv, scope.imm()));
     }
     Ok(())
 }
