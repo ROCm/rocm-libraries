@@ -22,16 +22,20 @@
  * ************************************************************************ */
 #pragma once
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <iostream>  // TODO: don't use iostream.
 #include <map>
+#include <memory>
 #include <queue>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
+#include "stinkytofu/ir/asm/VgprMsbEncoding.hpp"
 #include "stinkytofu/support/LoopDetection.hpp"
 #include "stinkytofu/transforms/asm/BuildDefUseChain.hpp"
 
@@ -48,21 +52,39 @@ struct RegionDAG;
 // prefetch lead, so the block runs as if PrefetchLeadWmmas = 0. A single-stage lead only
 // groups the prefetches in the tensor_load's window and needs no room, so a short stage keeps
 // it. Blocks without WMMAs or tensor_loads keep any lead.
+//
+// A lead given in cycles (PrefetchLeadCycles) becomes windows of the block's first WMMA
+// (its latency after the operand-format override), minus kLeadPlacementWindows, at least
+// kSingleStageLeadBelow. A block without WMMAs keeps the lead in windows.
 struct StageWmmaCounter {
     // A lead below this marks a single-stage loop body (tensilelite: no HalfPLR).
     static constexpr int kSingleStageLeadBelow = 8;
+    // The first prefetch of a group lands about this many windows beyond its lead: the
+    // tensor_load issues after the stage barrier whose planned window stands in for it.
+    // NOTE: this is a correction for that mismatch between the lead the placement is given and
+    // where the prefetch actually lands, not part of the lead model. The value is measured
+    // (+2.0 to +2.8 windows on the gfx1250 MAF kernels). If the placement measures the lead from
+    // the tensor_load's own window, this should become 0.
+    static constexpr int kLeadPlacementWindows = 2;
     int wmmas = 0;
     int groups = 0;
+    int wmmaCycles = 0;
     bool wmmaSinceTensorLoad = true;
     void add(const StinkyInstruction& inst) {
         if (inst.getHwInstDesc() == nullptr) return;
         if (isMatrixInstruction(inst)) {
+            if (wmmas == 0) wmmaCycles = inst.latencyCycles;
             ++wmmas;
             wmmaSinceTensorLoad = true;
         } else if (isTensorLoad(inst)) {
             if (wmmaSinceTensorLoad) ++groups;
             wmmaSinceTensorLoad = false;
         }
+    }
+    int requestedLead(int leadWmmas, int leadCycles) const {
+        if (leadCycles <= 0 || wmmaCycles <= 0) return leadWmmas;
+        const int windows = (leadCycles + wmmaCycles - 1) / wmmaCycles - kLeadPlacementWindows;
+        return std::max(windows, kSingleStageLeadBelow);
     }
     int effectiveLead(int lead, int minStageWmmas) const {
         const bool shortStage = groups > 0 && wmmas > 0 && wmmas < minStageWmmas * groups;
@@ -88,13 +110,15 @@ struct DAGNode {
     unsigned dsFirstMatrixConsumer = UINT_MAX;
     // The consumer is reached through a parent VALU, so that VALU must be ready before the WMMA.
     bool dsConsumerThroughValu = false;
+    // A ds_read whose matrix consumers are all in a later loop trip (dag::findNextTripPrefetches).
+    bool dsNextTripPrefetch = false;
     // True when this VALU/transcendental has a direct matrix DAG successor.
     // CDNA5ReadyQueue holds these behind the WMMA two before their first consumer.
     // Set by the pre-scan in scheduleRegionWithMovableSideEffects.
     bool feedsWmma = false;
-    // Packed s_set_vgpr_msb immediate this op needs (computeRequiredMsb); -1 = no MSB
+    // The s_set_vgpr_msb word this op needs (requiredVgprMsb); not needed() = no MSB
     // opinion. Filled by the pre-scan; drives the MSB-affinity tiebreak in pickFreeBest.
-    int requiredMsb = -1;
+    VgprMsbRequirement msbRequirement;
     // --- Cluster-barrier SCC (ClusterBarrier kernels; see cluster-barrier.md) ---
     bool handshakeBarrier = false;
     unsigned sccChainId = 0;
@@ -124,6 +148,10 @@ struct RegionDependencies {
     // and drops any that would close a cycle. Writable through a const RegionDependencies&:
     // the constness is the struct's, not the vector's.
     std::vector<HardSchedulingConstraint>& requestedConstraints;
+
+    // IN: `GirFrameAnalysis::Result::storageRing` -- which ring (operand) each LDS memtoken is a
+    // slot of, so a rule can ask whether two barriers name one buffer set. Null without GIR.
+    const std::unordered_map<int, int>* storageRing = nullptr;
 };
 
 // A Layer 2 overlap is only safe to publish after every ordering requested for
@@ -215,6 +243,21 @@ class ReadyQueue {
     virtual void push(DAGNode* node) = 0;
 
     virtual bool empty() const = 0;
+
+    // Fixed-order issue timing, used by EstimateAsmCyclesPass to replay the final instruction
+    // order. A queue that models timing overrides modelsIssueTiming() and replayIssue(). The
+    // base has no model, so replayIssue does nothing and elapsedCycles stays 0.
+    virtual void replayIssue(const StinkyInstruction& inst) {
+        (void)inst;
+    }
+
+    virtual bool modelsIssueTiming() const {
+        return false;
+    }
+
+    virtual int elapsedCycles() const {
+        return 0;
+    }
 
     // Hook for derived classes to do something when the first group of instructions are ready to
     // issue.
@@ -349,6 +392,10 @@ inline DAGNode* ReadyQueueByDAGid::pickOne() {
     queue.pop();
     return node;
 }
+
+// Arch switch shared by the scheduler and EstimateAsmCyclesPass. Defined in
+// StinkyDAGSchedulerPass.cpp, the only TU that includes each CDNA*.hpp.
+std::unique_ptr<ReadyQueue> chooseReadyQueue(const PassContext& passCtx);
 
 struct MFMAIssueConfig {
     int latency = 0;                // original mfma latency

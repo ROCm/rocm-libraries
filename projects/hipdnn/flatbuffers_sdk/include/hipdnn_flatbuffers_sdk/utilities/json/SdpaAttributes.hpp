@@ -8,14 +8,14 @@
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
 
-NLOHMANN_JSON_SERIALIZE_ENUM(DiagonalAlignment,
-                             {{DiagonalAlignment::TOP_LEFT, "TOP_LEFT"},
-                              {DiagonalAlignment::BOTTOM_RIGHT, "BOTTOM_RIGHT"}})
+HIPDNN_JSON_SERIALIZE_ENUM(DiagonalAlignment,
+                           {{DiagonalAlignment::TOP_LEFT, "TOP_LEFT"},
+                            {DiagonalAlignment::BOTTOM_RIGHT, "BOTTOM_RIGHT"}})
 
-NLOHMANN_JSON_SERIALIZE_ENUM(AttentionImplementation,
-                             {{AttentionImplementation::AUTO, "AUTO"},
-                              {AttentionImplementation::COMPOSITE, "COMPOSITE"},
-                              {AttentionImplementation::UNIFIED, "UNIFIED"}})
+HIPDNN_JSON_SERIALIZE_ENUM(AttentionImplementation,
+                           {{AttentionImplementation::AUTO, "AUTO"},
+                            {AttentionImplementation::COMPOSITE, "COMPOSITE"},
+                            {AttentionImplementation::UNIFIED, "UNIFIED"}})
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline void to_json(nlohmann::json& sdpaJson, const SdpaAttributes& sdpa)
@@ -98,7 +98,7 @@ inline auto to<data_objects::SdpaAttributes>(flatbuffers::FlatBufferBuilder& bui
     auto& attributes = entry.at("attributes");
 
     // Lenient read: serialized graphs written before cu_seq_len existed omit these keys.
-    auto optionalInput = [&inputs](const char* key) -> std::optional<int64_t> {
+    const auto optionalInput = [&inputs](const char* key) -> std::optional<int64_t> {
         return inputs.contains(key) ? inputs.at(key).get<std::optional<int64_t>>()
                                     : std::optional<int64_t>{};
     };

@@ -48,6 +48,7 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -337,6 +338,19 @@ inline void sort_keys_empty_data()
     }
 }
 
+// Radix bits of the config, or 0 if they are not known at compile time (e.g. default_config).
+template<class Config, class = void>
+struct config_radix_bits
+{
+    static constexpr unsigned int value = 0;
+};
+
+template<class Config>
+struct config_radix_bits<Config, std::void_t<decltype(Config::radix_bits)>>
+{
+    static constexpr unsigned int value = Config::radix_bits;
+};
+
 template<typename TestFixture>
 inline void sort_keys_large_segments()
 {
@@ -352,6 +366,21 @@ inline void sort_keys_large_segments()
     static constexpr bool  use_graphs = TestFixture::params::use_graph;
     constexpr std::size_t  uint_max   = ::std::numeric_limits<unsigned int>::max();
 
+    // A large segment is sorted by a single block, so the runtime is proportional to the number of
+    // radix passes and can be quite long. To keep it reasonable, we only sort as many bits as
+    // needed to keep the parity of the number of passes, and with that every transition between
+    // the input, output and temporary buffers of the full bit range: 3 passes if it is odd, 4 if
+    // it is even. The last pass sorts as many bits as the last pass of the full bit range, which
+    // may be fewer than radix_bits. Sorting the full bit range is covered by the other tests.
+    constexpr unsigned int radix_bits = config_radix_bits<config>::value;
+    constexpr unsigned int bits       = end_bit - start_bit;
+    constexpr unsigned int passes     = radix_bits == 0 ? 0 : (bits + radix_bits - 1) / radix_bits;
+    constexpr unsigned int sort_passes
+        = passes % 2 == 1 ? std::min(passes, 3u) : std::min(passes, 4u);
+    constexpr unsigned int sort_end_bit = passes == 0 ? end_bit
+                                                      : start_bit + (sort_passes - 1) * radix_bits
+                                                            + (bits - (passes - 1) * radix_bits);
+
     using offset_type = size_t;
 
     hipStream_t stream = 0;
@@ -363,8 +392,13 @@ inline void sort_keys_large_segments()
     constexpr size_t size           = uint_max + 1;
     constexpr size_t segments_count = 1;
     constexpr size_t offsets_count  = segments_count + 1;
+    // Generating the whole input on the host is slow and needs a lot of host memory. Instead,
+    // a random tile is generated and repeated on the device.
+    constexpr size_t tile_size = std::min(size_t{1} << 20, size);
 
     SCOPED_TRACE(testing::Message() << "with size= " << size);
+    SCOPED_TRACE(testing::Message()
+                 << "with sorted bits= [" << start_bit << ", " << sort_end_bit << ")");
 
     for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
     {
@@ -373,8 +407,8 @@ inline void sort_keys_large_segments()
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
 
         // Generate data
-        std::vector<key_type> keys_input = test_utils::get_random_data_wrapped<key_type>(
-            size,
+        std::vector<key_type> keys_tile = test_utils::get_random_data_wrapped<key_type>(
+            tile_size,
             common::generate_limits<key_type>::min(),
             common::generate_limits<key_type>::max(),
             seed_value);
@@ -394,7 +428,19 @@ inline void sort_keys_large_segments()
             std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
             break;
         }
-        d_keys_input.store(keys_input);
+        d_keys_input.store(keys_tile);
+        for(size_t filled = tile_size; filled < size; filled *= 2)
+        {
+            HIP_CHECK(hipMemcpy(d_keys_input.get() + filled,
+                                d_keys_input.get(),
+                                std::min(filled, size - filled) * sizeof(key_type),
+                                hipMemcpyDeviceToDevice));
+        }
+        // Fill the output with the unsorted input, so a sort that writes nothing is always detected
+        HIP_CHECK(hipMemcpy(d_keys_output.get(),
+                            d_keys_input.get(),
+                            size * sizeof(key_type),
+                            hipMemcpyDeviceToDevice));
         d_offsets.store(offsets);
 
         test_utils::test_kernel_wrapper(
@@ -411,7 +457,7 @@ inline void sort_keys_large_segments()
                                                                            d_offsets.get(),
                                                                            d_offsets.get() + 1,
                                                                            start_bit,
-                                                                           end_bit,
+                                                                           sort_end_bit,
                                                                            stream);
                 }
                 else
@@ -425,7 +471,7 @@ inline void sort_keys_large_segments()
                                                                       d_offsets.get(),
                                                                       d_offsets.get() + 1,
                                                                       start_bit,
-                                                                      end_bit,
+                                                                      sort_end_bit,
                                                                       stream);
                 }
             },
@@ -438,7 +484,7 @@ inline void sort_keys_large_segments()
             all_blocks_sorted &= test_utils::device_sort_check(
                 d_keys_output.get() + offsets[s],
                 offsets[s + 1] - offsets[s],
-                test_utils::key_comparator<key_type, descending, start_bit, end_bit>());
+                test_utils::key_comparator<key_type, descending, start_bit, sort_end_bit>());
         }
         ASSERT_TRUE(all_blocks_sorted);
     }

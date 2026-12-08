@@ -34,9 +34,10 @@ from .correctness import (
 from .bench_env import bench_environment
 from .corpus_io import graph_key, write_json
 from .coverage import device_field_coverage, enforce_device_coverage, propose_features
-from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments, search_seeds
+from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments
 from .evaluate import (
     BENCHMARK_COLUMN,
+    SOURCE_COLUMN,
     finite_values,
     problem_keys,
     resolve_grouping,
@@ -49,11 +50,19 @@ from .features import (
 )
 from .dataset.training_table import best_per_shape, slot_training_rows
 from .knobs import graph_bound_twins
-from .provenance import ROLES, descriptor_id, snapshot_provenance
+from .provenance import (
+    CODEGEN_REVISION,
+    ROLES,
+    descriptor_id,
+    hard_provenance,
+    shared_provenance,
+    snapshot_provenance,
+)
 from .immediate import (
     LABEL_STATISTIC,
     ROLE,
     binding_identity,
+    measured_provenance,
     parse_engine_id,
     normalize_row,
     normalize_corpus,
@@ -200,14 +209,14 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--feature-search",
         action="store_true",
-        help="Search the feature recipe (padding, ratio, grid and tier expressions over "
-        "the published columns) on the training rows instead of proposing one; the report "
-        "is written beside the model and summarised in generation_manifest.json. The "
-        "search is scored for one metric's label and for the --adapter tree_data or "
-        "mlp_data model, over the seeds --seed to --seed + 2, so it takes one --metric and "
-        "not --adapter linear_data. Edit feature_search/recipe.json and pass it as "
-        "--feature-signature to choose a subset. Not with --features, --feature-signature "
-        "or --dim-tile",
+        help="Search what to add to the proposed recipe (padding, ratio, grid, tier and, for "
+        "a catalog ranker, kernel tile expressions over the published columns) on the "
+        "training rows, scored by the role's own loss (top-1 regret, or the relative error "
+        "of an engine estimate). The additions are kept only if the --adapter tree_data or "
+        "mlp_data model beats the proposal on a gate fold of the training graphs the "
+        "selection never saw; otherwise the proposal is used. The report is written beside "
+        "the model and summarised in generation_manifest.json. One --metric, not "
+        "--adapter linear_data, and not with --features or --feature-signature",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(
@@ -216,8 +225,7 @@ def add_generate_arguments(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="DIMENSION=KERNEL_FIELD",
         help="Author-declared dimension-to-tile pair used to propose ceil_div/remainder "
-        "features (not with --feature-search, whose grid and tier templates take the "
-        "catalog's own fields)",
+        "features (with --feature-search they are part of the proposal the search adds to)",
     )
     parser.add_argument(
         "--feature-evaluator", help="Shared hipdnn_uhd_features executable"
@@ -356,6 +364,51 @@ def _eval_benchmarks(path: str) -> set[str]:
     return set(listed)
 
 
+def _join_provenance(
+    provenance: dict | None, collections: list
+) -> tuple[dict, str | None]:
+    """The provenance a run's immediate metric collections were measured under, and a
+    warning when their code objects come from different compilers.
+
+    `collections` holds what `training_binding` returns for each collection. Each
+    keeps the hard provenance (`hard_provenance`) of the first and of `provenance`, a
+    dataset's when the rows come from one (`load_dataset`), whose contributions have
+    already decided its `codegen_revision`. Otherwise every row decides it at once
+    (`measured_provenance`).
+    """
+    first = (
+        provenance if provenance is not None else collections[0][1]["trained_against"]
+    )
+    if any(
+        hard_provenance(binding["trained_against"]) != hard_provenance(first)
+        for _, binding, _ in collections
+    ):
+        raise ValueError(
+            "the engine's descriptor provenance changed between metric collections"
+        )
+    if provenance is not None:
+        return provenance, None
+    return measured_provenance(pd.concat([frame for frame, _, _ in collections]))
+
+
+def _as_trained(frame: pd.DataFrame, provenance: dict) -> pd.DataFrame:
+    """`frame` with every row's binding recording the `codegen_revision` of `provenance`,
+    the run's, so the model `train` fits on these rows records what the run does."""
+    codegen = provenance.get(CODEGEN_REVISION)
+
+    def recorded(text: str) -> str:
+        binding = json.loads(text)
+        trained = hard_provenance(binding["trained_against"])
+        binding["trained_against"] = (
+            trained if codegen is None else {**trained, CODEGEN_REVISION: codegen}
+        )
+        return json.dumps(binding)
+
+    # Rows share a handful of bindings: rewrite each distinct one once.
+    rewritten = {text: recorded(text) for text in frame["binding"].unique()}
+    return frame.assign(binding=frame["binding"].map(rewritten))
+
+
 def write_collection(
     stage: Path,
     *,
@@ -383,16 +436,17 @@ def write_collection(
     """
     immediate = role == ROLE
     selector_revision = None
+    if immediate:
+        collections = [
+            training_binding(normalize_corpus(pd.DataFrame(rows[source]), repeats=True))
+            for source in sources
+        ]
+        provenance, warning = _join_provenance(provenance, collections)
+        if warning:
+            logger.warning("%s", warning)
+        selector_revision = collections[-1][1]["selector_revision"]
     for source in sources:
         frame = pd.DataFrame(rows[source])
-        if immediate:
-            _, binding = training_binding(normalize_corpus(frame, repeats=True))
-            if provenance is not None and binding["trained_against"] != provenance:
-                raise ValueError(
-                    "the engine's descriptor provenance changed between metric collections"
-                )
-            provenance = binding["trained_against"]
-            selector_revision = binding["selector_revision"]
         name = _corpus_name(sources, source)
         frame.to_csv(stage / f"{name}.csv", index=False, lineterminator="\n")
         write_json(stage / f"{name}.json", _absent_as_null(rows[source]))
@@ -597,6 +651,10 @@ def load_dataset(
     Contributions are read oldest to newest by `collected_at`, only those whose purpose is in
     `purposes`; the counts of repeats set aside and of rows removed are returned. Binding mismatches are refused when a contribution is added; this refuses
     another role, an unmeasured metric, or contradicting knob addressing.
+
+    `provenance` records a `codegen_revision` only when every chosen contribution records
+    the same one; contributions measured with different compilers train together, and
+    `warnings` says so.
     """
     directory, chosen = dataset_contributions(
         directory, role=role, purposes=purposes, only=only
@@ -625,12 +683,15 @@ def load_dataset(
     for contribution in chosen:
         published.update(contribution["published"])
     first = chosen[0]
+    # The binding is the one every contribution shares; their code objects may differ.
+    provenance, warning = shared_provenance(c["trained_against"] for c in chosen)
     return {
         "rows": rows,
         "published": published,
         "superseded_rows": superseded,
         "excluded_rows": excluded,
-        "provenance": first["trained_against"],
+        "provenance": provenance,
+        "warnings": [warning] if warning else [],
         "knob_encodings": knob_encodings,
         "shipping_knobs": first["shipping_knobs"],
         "collection_knobs": first["collection_knobs"],
@@ -1251,7 +1312,8 @@ def read_regime_manifest(manifest: Path) -> dict:
     """benchmark -> its regime columns, from one `hipdnn_corpus_gen` manifest.csv.
 
     Facet columns run from after `regime` up to `source`; they become envelope columns
-    (`regime`, `regime.<facet>`, `regime.operation`), never features.
+    (`regime`, `regime.<facet>`, `regime.operation`, and `source` as `SOURCE_COLUMN`),
+    never features.
     """
     labels: dict = {}
     with Path(manifest).open(newline="", encoding="utf-8") as handle:
@@ -1271,6 +1333,8 @@ def read_regime_manifest(manifest: Path) -> dict:
                 **{f"regime.{facet}": record[facet] for facet in facets},
                 # Two operations may share a regime label, so record which one.
                 **({"regime.operation": record["op"]} if record.get("op") else {}),
+                # Model-sourced vs synthetic shapes, for `evaluate`'s per-source table.
+                **({SOURCE_COLUMN: record["source"]} if record.get("source") else {}),
             }
     return labels
 
@@ -1278,7 +1342,7 @@ def read_regime_manifest(manifest: Path) -> dict:
 def corpus_regimes(graph_paths) -> dict:
     """Each graph's regime, from its corpus's `manifest.csv`: benchmark -> columns.
 
-    Feeds `evaluate`'s per-regime table (RFC 0019.13 §11.2).
+    Feeds `evaluate`'s per-regime and per-source tables (RFC 0019.13 §11.2).
     """
     labels: dict = {}
     for directory in sorted(
@@ -1998,11 +2062,6 @@ def _check_generate_arguments(
             "pass one or the other"
         )
     if args.feature_search:
-        if args.dim_tile:
-            raise ValueError(
-                "--feature-search searches for a recipe and --dim-tile asks a proposal for "
-                "the ceil_div/remainder features of a tile; pass one or the other"
-            )
         if args.adapter not in SEARCH_ADAPTERS:
             raise ValueError(
                 f"--feature-search scores its candidates for a {' or '.join(SEARCH_ADAPTERS)} "
@@ -2174,14 +2233,14 @@ def _split_for_training(
 
 
 def _mlp_options(args: argparse.Namespace) -> dict:
-    """The `fit_mlp` options the caller gave `--mlp-*`, for the search's MLP pass; the pass
-    always fits one member, and seeds each fit itself."""
+    """The `fit_mlp` options the caller gave `--mlp-*`, for the search's gate, which fits the
+    ensemble the model will be (its members included) and seeds each fit itself."""
     from .__main__ import mlp_fit_options
 
     return {
         option: value
         for option, value in mlp_fit_options(args).items()
-        if option not in ("members", "seed")
+        if option != "seed"
     }
 
 
@@ -2206,10 +2265,18 @@ def _search_recipe(
     grouping,
     tree: Path,
     stage: Path,
+    proposal: list,
+    proposal_omitted: list,
+    immediate: bool,
 ) -> dict:
-    """The recipe `--feature-search` finds on the training rows (never the evaluation slice),
-    for the label of the run's one metric: the recipe, the proposals omitted, and the summary
-    the manifest records. The report and `recipe.json` are written under `stage`."""
+    """What `--feature-search` adds to `proposal` on the training rows (never the evaluation
+    slice), for the label of the run's one metric: the recipe, the proposals omitted, and the
+    summary the manifest records. The search reads the proposal as `train` reads it (its
+    optional features guarded for the metric) and records the proposal's omissions: it reads
+    no column the proposal does not, and the recipe keeps every proposal entry, so an entry
+    the search alone leaves out (an `optional_categorical` column the proposal reads) would
+    name a column the recipe reads. The report and `recipe.json` are written under `stage`.
+    """
     from .feature_search import (
         catalog_values_from_tree,
         search_features,
@@ -2218,7 +2285,7 @@ def _search_recipe(
     )
 
     declared, target = label[0], label[1]
-    columns, identifiers, guards, omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         train_frame, published, kmd_fields, knobs, declared, args.feature_evaluator
     )
     report = search_features(
@@ -2231,15 +2298,20 @@ def _search_recipe(
         # Folds hold whole graphs, as `train` validates: a graph's rows on several devices
         # stay on one side.
         groups=train_frame[grouping.columns[0]].astype(str),
+        # A catalog ranker is judged by the regret within each problem, as `evaluate`
+        # groups one; an engine estimate by its error.
+        problems=None if immediate else problem_keys(train_frame, grouping),
+        baseline=proposal,
         catalog_values=catalog_values_from_tree(tree, args.engine),
         catalog_source=str(tree),
-        seeds=search_seeds(args.seed),
+        seed=args.seed,
         max_candidates=args.max_candidates,
-        omitted=omitted,
+        omitted=proposal_omitted,
         feature_evaluator=args.feature_evaluator,
-        adapter=SEARCH_ADAPTERS[args.adapter],
-        adapter_pass_budget=args.adapter_pass_budget,
+        adapter=args.adapter,
+        boost_rounds=args.num_boost_round,
         mlp_options=_mlp_options(args),
+        metric=declared,
     )
     paths = write_search(report, stage / "feature_search")
     return {
@@ -2294,6 +2366,47 @@ def _feature_signature(
             f"features are not published by this engine: {sorted(unknown)}"
         )
     return signature, omitted, withheld
+
+
+def _recipe(
+    args: argparse.Namespace,
+    train_frame: pd.DataFrame,
+    published: set,
+    kmd_fields: list | None,
+    knobs: list,
+    immediate: bool,
+    label: tuple,
+    grouping,
+    tree: Path,
+    stage: Path,
+) -> tuple[list, list, list, dict | None]:
+    """The recipe the run trains, the proposals omitted, the KMD fields withheld, and the
+    search (None without `--feature-search`). The search adds to the proposal, `--dim-tile`
+    pairs included, records the proposal's omissions, and keeps the proposal whenever the
+    gate does not pass."""
+    search = None
+    if args.feature_search:
+        proposal, proposal_omitted, _ = _feature_signature(
+            args, train_frame, published, kmd_fields, knobs, immediate
+        )
+        search = _search_recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            label,
+            grouping,
+            tree,
+            stage,
+            proposal,
+            proposal_omitted,
+            immediate,
+        )
+    signature, omitted, withheld = _feature_signature(
+        args, train_frame, published, kmd_fields, knobs, immediate, search
+    )
+    return signature, omitted, withheld, search
 
 
 def _promote_all(
@@ -2459,6 +2572,8 @@ def run_generate(args: argparse.Namespace) -> int:
                 sum(excluded.values()),
                 excluded,
             )
+            for warning in measured["warnings"]:
+                logger.warning("%s", warning)
         rows, published, commands = (
             measured["rows"],
             measured["published"],
@@ -2505,22 +2620,28 @@ def run_generate(args: argparse.Namespace) -> int:
                 )
         if any(not rows[source] for source in sources):
             raise ValueError("the benchmark produced no successful valid timings")
+        warnings = list(measured.get("warnings", []))
+        if immediate:
+            measured_bindings = {
+                source: training_binding(normalize_corpus(pd.DataFrame(rows[source])))
+                for source in sources
+            }
+            provenance, warning = _join_provenance(
+                provenance, list(measured_bindings.values())
+            )
+            if warning:
+                logger.warning("%s", warning)
+                warnings.append(warning)
+            if args.engine and any(
+                args.engine
+                not in (binding["engine"], provenance.get("ued", {}).get("id"))
+                for _, binding, _ in measured_bindings.values()
+            ):
+                raise ValueError("--engine does not match the collected engine binding")
         for source in sources:
             frame = pd.DataFrame(rows[source])
             if immediate:
-                frame, binding = training_binding(normalize_corpus(frame))
-                if provenance is not None and binding["trained_against"] != provenance:
-                    raise ValueError(
-                        "the engine's descriptor provenance changed between metric collections"
-                    )
-                provenance = binding["trained_against"]
-                if args.engine and args.engine not in (
-                    binding["engine"],
-                    provenance.get("ued", {}).get("id"),
-                ):
-                    raise ValueError(
-                        "--engine does not match the collected engine binding"
-                    )
+                frame = _as_trained(measured_bindings[source][0], provenance)
             elif frame.duplicated(["benchmark", "device", "kernel"]).any():
                 raise ValueError(
                     "the graph/device corpus contains duplicate candidate measurements"
@@ -2576,23 +2697,17 @@ def run_generate(args: argparse.Namespace) -> int:
             raise ValueError(
                 "multiple observed architectures require an explicit --arch promotion target"
             )
-        search = (
-            _search_recipe(
-                args,
-                train_frame,
-                published,
-                kmd_fields,
-                knobs,
-                labels[0],
-                grouping,
-                tree,
-                stage,
-            )
-            if args.feature_search
-            else None
-        )
-        signature, omitted, withheld = _feature_signature(
-            args, train_frame, published, kmd_fields, knobs, immediate, search
+        signature, omitted, withheld, search = _recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            immediate,
+            labels[0],
+            grouping,
+            tree,
+            stage,
         )
         enforce_device_coverage(signature, coverage)
         write_json(stage / "features.json", signature)
@@ -2716,6 +2831,9 @@ def run_generate(args: argparse.Namespace) -> int:
             )
             if not args.recall:
                 _drop_slice_warning(report)
+            # What the measurements, or the dataset's contributions, say about how they
+            # were measured.
+            report["warnings"] = [*report.get("warnings", []), *warnings]
             write_json(report_path, report)
             models.append(
                 {
