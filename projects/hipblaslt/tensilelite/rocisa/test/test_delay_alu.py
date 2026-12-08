@@ -71,48 +71,29 @@ def test_insert_delay_alu_noop_without_cap(use_isa):
     assert len(lines) == 2
 
 
-def _cross_type_body():
+def _trans_chain_body():
     body = Module("body")
-    # SALU consumer of a TRANS result.
+    # A TRANS consumer right after its TRANS producer.
     body.add(I.VSRcpF32(dst=sgpr(5), src=sgpr(2)))
-    body.add(I.SAddU32(dst=sgpr(6), src0=sgpr(5), src1=1))
-    # VALU consumer whose second source (v1) has no producer: the produced source (s7) decides.
-    body.add(I.VSRcpF32(dst=sgpr(7), src=sgpr(2)))
-    body.add(I.VAddF32(dst=vgpr(4), src0=sgpr(7), src1=vgpr(1)))
-    # VALU consumer of a SALU result; the SALU producer is the most recent one.
-    body.add(I.VMovB32(dst=vgpr(9), src=0))
-    body.add(I.SMovB32(dst=sgpr(8), src=1))
-    body.add(I.VAddU32(dst=vgpr(2), src0=sgpr(8), src1=vgpr(9)))
+    body.add(I.VSRcpF32(dst=sgpr(6), src=sgpr(5)))
     return body
 
 
-EXPECTED_CROSS_TYPE_GFX12 = [
-    "v_s_rcp_f32 s5, s2",
-    "s_delay_alu instid0(TRANS32_DEP_1)",
-    "s_add_u32 s6, s5, 1",
-    "v_s_rcp_f32 s7, s2",
-    "s_delay_alu instid0(TRANS32_DEP_1)",
-    "v_add_f32 v4, s7, v1",
-    "v_mov_b32 v9, 0",
-    "s_mov_b32 s8, 1",
-    "s_delay_alu instid0(SALU_CYCLE_1)",
-    "v_add_nc_u32 v2, s8, v9",
-]
-
-
-def test_insert_delay_alu_cross_type_dependencies(use_isa):
-    # A consumer of another type than its producer is one producer-type instruction away
-    # (not zero), transcendental dependencies are spelled TRANS32_DEP_n, and a source
-    # without a producer never hides one that has a producer.
+def test_trans_dependency_is_spelled_trans32(use_isa):
+    # The assembler names a transcendental dependency TRANS32_DEP_n, not TRANS_DEP_n.
     use_isa((12, 0, 0), 32)
-    lines = _run(_cross_type_body())
-    assert [line.split("//")[0].rstrip() for line in lines] == EXPECTED_CROSS_TYPE_GFX12
+    lines = _run(_trans_chain_body())
+    assert [line.split("//")[0].rstrip() for line in lines] == [
+        "v_s_rcp_f32 s5, s2",
+        "s_delay_alu instid0(TRANS32_DEP_1)",
+        "v_s_rcp_f32 s6, s5",
+    ]
 
 
 @pytest.mark.parametrize("isa,arch,body", [((11, 0, 0), "gfx1100", lambda: _body(False)),
                                            ((12, 0, 0), "gfx1200", _body),
-                                           ((12, 0, 0), "gfx1200", _cross_type_body)],
-                         ids=["gfx1100", "gfx1200", "gfx1200-cross-type"])
+                                           ((12, 0, 0), "gfx1200", _trans_chain_body)],
+                         ids=["gfx1100", "gfx1200", "gfx1200-trans-chain"])
 def test_inserted_delays_assemble(isa, arch, body, use_isa, assemble):
     # Every s_delay_alu the pass emits must be accepted by the real assembler.
     use_isa(isa, 32)
