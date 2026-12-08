@@ -65,6 +65,7 @@
 #include "utility.hpp"
 #include "w4a16_datagen.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -81,6 +82,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -1258,6 +1260,31 @@ inline bool integer_exact_mx_element_type(hipDataType t)
     return t == HIP_R_8F_E4M3 || t == HIP_R_8F_E5M2 || t == HIP_R_6F_E2M3 || t == HIP_R_6F_E3M2;
 }
 
+inline std::string mx_initialization_unsupported_reason(hipblaslt_initialization init,
+                                                        hipDataType              elementType)
+{
+    using Init = hipblaslt_initialization;
+    static constexpr std::array modes{Init::hpl,
+                                      Init::trig_float,
+                                      Init::uniform_01,
+                                      Init::zero,
+                                      Init::norm_dist,
+                                      Init::rand_int,
+                                      Init::uniform_low_precision,
+                                      Init::maf1_0,
+                                      Init::maf2_0,
+                                      Init::maf2_0_unit_scale};
+    if(std::find(modes.begin(), modes.end(), init) != modes.end()
+       || (init == Init::integer_exact && integer_exact_mx_element_type(elementType)))
+        return {};
+
+    std::string reason = "Initialization of microscaling data only allows ";
+    for(auto mode : modes)
+        reason.append(hipblaslt_initialization2string(mode)).append(", ");
+    return reason + "or integer_exact with fp8 or fp6 elements, not "
+           + hipblaslt_initialization2string(init);
+}
+
 // Returns why fast_check cannot verify this configuration, or an empty string when it can.
 inline std::string fast_check_unsupported_reason(const Arguments&     arg,
                                                  hipblasLtBatchMode_t batchMode,
@@ -1581,11 +1608,7 @@ inline bool
         const std::string message
             = "skip_launch_solution: " + solution_description(handle, algo, sol, count, true) + " "
               + error;
-#ifdef GOOGLE_TEST
-        ADD_FAILURE() << message;
-#else
-        hipblaslt_cerr << message << std::endl;
-#endif
+        HIPBLASLT_REPORT_FAILURE(message);
     }
     return skipped;
 }
@@ -2080,12 +2103,7 @@ void testing_matmul(const Arguments& arg)
         {
             std::string why = std::string("unknown integer_exact_pattern '")
                               + arg.integer_exact_pattern + "'; use ternary or sparse_k";
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
         // sparse_k keeps every result below 2 * 17 * 4 + 4 = 140 whatever K is, as long as alpha
         // and beta are at most 2 and nothing else scales the result.
@@ -2111,12 +2129,7 @@ void testing_matmul(const Arguments& arg)
                                       + " bounds |alpha * D| by " + std::to_string(bound)
                                       + ", which is not below 2^24, so the exact host check "
                                         "does not hold";
-#ifdef GOOGLE_TEST
-                    FAIL() << why;
-#else
-                    hipblaslt_cerr << why << std::endl;
-                    return;
-#endif
+                    HIPBLASLT_FAIL(why);
                 }
             }
         }
@@ -2217,12 +2230,7 @@ void testing_matmul(const Arguments& arg)
             why = "requires K to be a multiple of 8 (one dword of int4 per global load)";
         if(why)
         {
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << "w4a16 " << why;
-#else
-            hipblaslt_cout << "Skipping w4a16: " << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("Skipping w4a16: " << why);
         }
     }
 
@@ -2231,12 +2239,7 @@ void testing_matmul(const Arguments& arg)
         const std::string reason = partitioned_unsupported_reason(arg, arg.a_type, arg.b_type, arg.c_type);
         if(!reason.empty())
         {
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << reason;
-#else
-            hipblaslt_cout << "Skipping partitions: " << reason << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("Skipping partitions: " << reason);
         }
     }
 
@@ -3301,12 +3304,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3334,12 +3332,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             why = "placing scale_a or scale_b requires MX block scales";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3356,23 +3349,13 @@ void testing_matmul_with_bias(const Arguments& arg,
             why = "fast_check_inject must name an iteration below fast_check_repeat";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
     if(arg.uniform_check_inject && arg.uniform_check == hipblaslt_uniform_check::none)
     {
-#ifdef GOOGLE_TEST
-        FAIL() << "uniform_check_inject requires uniform_check";
-#else
-        hipblaslt_cerr << "uniform_check_inject requires uniform_check" << std::endl;
-        return;
-#endif
+        HIPBLASLT_FAIL("uniform_check_inject requires uniform_check");
     }
 
     // The self-test counts the allclose failures that check() reports per solution: unit_check
@@ -3391,12 +3374,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             why = "skip_launch_solution supports only the C API with strided batches";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3501,12 +3479,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                   + "'; use ternary or sparse_k";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -4359,40 +4332,12 @@ void testing_matmul_with_bias(const Arguments& arg,
         else if(isBlockScaling(arg.scaleA))
         {
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
-            if(arg.initialization != hipblaslt_initialization::hpl
-               && arg.initialization != hipblaslt_initialization::trig_float
-               && arg.initialization != hipblaslt_initialization::uniform_01
-               && arg.initialization != hipblaslt_initialization::zero
-               && arg.initialization != hipblaslt_initialization::norm_dist
-               && arg.initialization != hipblaslt_initialization::rand_int
-               && arg.initialization != hipblaslt_initialization::uniform_low_precision
-               && arg.initialization != hipblaslt_initialization::maf1_0
-               && arg.initialization != hipblaslt_initialization::maf2_0
-               && arg.initialization != hipblaslt_initialization::maf2_0_unit_scale
-               && !(arg.initialization == hipblaslt_initialization::integer_exact
-                    && integer_exact_mx_element_type(TiA)))
-            {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "unsupported MX initialization: "
-                             << hipblaslt_initialization2string(arg.initialization);
-#else
-                hipblaslt_cout
-                    << "Initialization of microscaling data only allows hpl, trig_float, "
-                       "uniform_01, zero, norm_dist, rand_int, uniform_low_precision, "
-                       "maf1_0, maf2_0, maf2_0_unit_scale, "
-                       "or integer_exact with fp8 or fp6 elements, not "
-                    << hipblaslt_initialization2string(arg.initialization) << std::endl;
-                return;
-#endif
-            }
+            if(auto reason = mx_initialization_unsupported_reason(arg.initialization, TiA);
+               !reason.empty())
+                HIPBLASLT_SKIP(reason);
             if(arg.algo_method == 1)
             {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "MX data types do not support algorithm \"all\"";
-#else
-                hipblaslt_cout << "MX data types do not support algorithm \"all\"" << std::endl;
-                return;
-#endif
+                HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
             }
             MXScaleLayout const scaleLayoutA
                 = mxScaleLayoutForFormat(arg.scaleA, mxProp.gcnArchName);
@@ -4454,13 +4399,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             CHECK_HIP_ERROR(synchronize(dA[i], hA[i], block_count));
             CHECK_HIP_ERROR(synchronize(dScaleA[i], hScaleA[i], block_count));
 #else
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time";
-#else
-            hipblaslt_cout << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time"
-                           << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at "
+                           "build time");
 #endif
         }
         else
@@ -4506,40 +4446,12 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
             // MX B always goes through mxDataGenerator (mirrors the A side above).
-            if(arg.initialization != hipblaslt_initialization::hpl
-               && arg.initialization != hipblaslt_initialization::trig_float
-               && arg.initialization != hipblaslt_initialization::uniform_01
-               && arg.initialization != hipblaslt_initialization::zero
-               && arg.initialization != hipblaslt_initialization::norm_dist
-               && arg.initialization != hipblaslt_initialization::rand_int
-               && arg.initialization != hipblaslt_initialization::uniform_low_precision
-               && arg.initialization != hipblaslt_initialization::maf1_0
-               && arg.initialization != hipblaslt_initialization::maf2_0
-               && arg.initialization != hipblaslt_initialization::maf2_0_unit_scale
-               && !(arg.initialization == hipblaslt_initialization::integer_exact
-                    && integer_exact_mx_element_type(TiB)))
-            {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "unsupported MX initialization: "
-                             << hipblaslt_initialization2string(arg.initialization);
-#else
-                hipblaslt_cout
-                    << "Initialization of microscaling data only allows hpl, trig_float, "
-                       "uniform_01, zero, norm_dist, rand_int, uniform_low_precision, "
-                       "maf1_0, maf2_0, maf2_0_unit_scale, "
-                       "or integer_exact with fp8 or fp6 elements, not "
-                    << hipblaslt_initialization2string(arg.initialization) << std::endl;
-                return;
-#endif
-            }
+            if(auto reason = mx_initialization_unsupported_reason(arg.initialization, TiB);
+               !reason.empty())
+                HIPBLASLT_SKIP(reason);
             if(arg.algo_method == 1)
             {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "MX data types do not support algorithm \"all\"";
-#else
-                hipblaslt_cout << "MX data types do not support algorithm \"all\"" << std::endl;
-                return;
-#endif
+                HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
             }
             MXScaleLayout const scaleLayoutB
                 = mxScaleLayoutForFormat(arg.scaleB, mxProp.gcnArchName);
@@ -4577,13 +4489,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             CHECK_HIP_ERROR(synchronize(dB[i], hB[i], block_count));
             CHECK_HIP_ERROR(synchronize(dScaleB[i], hScaleB[i], block_count));
 #else
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time";
-#else
-            hipblaslt_cout << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time"
-                           << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at "
+                           "build time");
 #endif
         }
         else
@@ -6908,12 +6815,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
     if(arg.allow_no_solution && !requireSolution && returnedAlgoCount == 0)
     {
-#ifdef GOOGLE_TEST
-        GTEST_SKIP() << "the library offers no solution for this shape";
-#else
-        hipblaslt_cout << "the library offers no solution for this shape" << std::endl;
-        return;
-#endif
+        HIPBLASLT_SKIP("the library offers no solution for this shape");
     }
     CHECK_SOLUTION_FOUND(returnedAlgoCount);
 
@@ -6929,12 +6831,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             const std::string why = "none of the " + std::to_string(heuristicResult.size())
                                     + " solutions for this case is a Stream-K kernel";
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << why;
-#else
-            hipblaslt_cout << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP(why);
         }
     }
 
@@ -6944,12 +6841,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                 + " needs at least " + std::to_string(arg.skip_launch_solution + 1)
                                 + " solutions, and this case has "
                                 + std::to_string(heuristicResult.size());
-#ifdef GOOGLE_TEST
-        GTEST_SKIP() << why;
-#else
-        hipblaslt_cout << why << std::endl;
-        return;
-#endif
+        HIPBLASLT_SKIP(why);
     }
 
     // A placed workspace replaces the normal one, which placement runs never use: placement
@@ -7674,11 +7566,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 msg << " in GEMM " << failedGemm;
             msg << " at " << (ucCols ? "column " : "row ") << h.first_pos()
                 << (ucCols ? ", row " : ", column ") << h.first_line();
-#ifdef GOOGLE_TEST
-            ADD_FAILURE() << msg.str();
-#else
-            hipblaslt_cerr << msg.str() << std::endl;
-#endif
+            HIPBLASLT_REPORT_FAILURE(msg.str());
             if(ucUso)
                 hipblaslt_bench_options::verification_failures()++;
         }
@@ -7764,12 +7652,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                     : fcExpected[i].status;
                 if(!status.passed)
                 {
-#ifdef GOOGLE_TEST
-                    FAIL() << status.message;
-#else
-                    hipblaslt_cerr << status.message << std::endl;
-                    return;
-#endif
+                    HIPBLASLT_FAIL(status.message);
                 }
             }
         for(size_t run = 0; run < heuristicResult.size() * fcIterations; run++)
@@ -8037,11 +7920,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                     iterReport += report;
                     if(fcInjecting)
                         return;
-#ifdef GOOGLE_TEST
-                    ADD_FAILURE() << report;
-#else
-                    hipblaslt_cerr << report << std::endl;
-#endif
+                    HIPBLASLT_REPORT_FAILURE(report);
                 };
 
                 for(int i = 0; i < gemm_count; i++)
@@ -8165,11 +8044,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                         = std::string("fast_check placement: ") + arg.placement
                           + " was to cross a 4 GiB boundary but "
                           + (placed ? "this solution's range does not" : "no buffer was placed");
-#ifdef GOOGLE_TEST
-                    ADD_FAILURE() << report;
-#else
-                    hipblaslt_cerr << report << std::endl;
-#endif
+                    HIPBLASLT_REPORT_FAILURE(report);
                 }
                 if(placed)
                 {
@@ -8208,11 +8083,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                         + " was not corrupted but failed:\n" + iterReport;
                     if(!selfTestError.empty())
                     {
-#ifdef GOOGLE_TEST
-                        ADD_FAILURE() << selfTestError;
-#else
-                        hipblaslt_cerr << selfTestError << std::endl;
-#endif
+                        HIPBLASLT_REPORT_FAILURE(selfTestError);
                     }
                 }
             }
@@ -8222,11 +8093,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         const std::string fcSummary = fcInjecting ? std::string() : fcLog.summary(fcIterations);
         if(!fcSummary.empty())
         {
-#ifdef GOOGLE_TEST
-            ADD_FAILURE() << fcSummary;
-#else
-            hipblaslt_cerr << fcSummary << std::endl;
-#endif
+            HIPBLASLT_REPORT_FAILURE(fcSummary);
         }
     }
     else
@@ -8654,6 +8521,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                      || (arg.print_solution_found && arg.print_kernel_info))
                                             ? hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo)
                                             : -1;
+            uint64_t    solutionUid   = 0;
             std::string solutionName  = "";
             std::string kernelName    = "";
             std::string archName      = "";
@@ -8700,12 +8568,15 @@ void testing_matmul_with_bias(const Arguments& arg,
                         kernelName = hipblaslt_ext::getKernelNameFromAlgo(
                             handle, heuristicResult[sol].algo);
                     }
+                    solutionUid = hipblaslt_ext::getUidFromAlgo(
+                        handle, heuristicResult[sol].algo);
                 }
                 ArgumentModel<argument_param>{}.log_args(
                     Talpha,
                     hipblaslt_cout,
                     sol,
                     solutionIndex,
+                    solutionUid,
                     solutionName,
                     kernelName,
                     archName,
@@ -9039,6 +8910,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 = (tuningEnv || arg.print_kernel_info)
                       ? hipblaslt_ext::getIndexFromAlgo(heuristicResult[best_sol].algo)
                       : -1;
+            uint64_t    solutionUid  = 0;
             std::string solutionName = "";
             std::string kernelName   = "";
             std::string archName     = "";
@@ -9054,6 +8926,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             {
                 solutionName = best.s_name;
                 kernelName   = best.k_name;
+                solutionUid  = hipblaslt_ext::getUidFromAlgo(
+                    handle, heuristicResult[best_sol].algo);
             }
 
             hipblaslt_cout << "Winner: " << std::endl;
@@ -9062,6 +8936,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 hipblaslt_cout,
                 best_sol,
                 solutionIndex,
+                solutionUid,
                 solutionName,
                 kernelName,
                 archName,
@@ -9087,11 +8962,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     {
         const std::string error = "skip_launch_solution: solution "
                                   + std::to_string(arg.skip_launch_solution) + " was never checked";
-#ifdef GOOGLE_TEST
-        ADD_FAILURE() << error;
-#else
-        hipblaslt_cerr << error << std::endl;
-#endif
+        HIPBLASLT_REPORT_FAILURE(error);
     }
 
     for(auto it : ptrs)
