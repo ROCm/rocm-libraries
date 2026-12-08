@@ -3277,13 +3277,17 @@ static double tile_latency_impl(const problem_t&      problem,
   // mainloop-bound ones.
   const double cu_occ_epi = wgs_per_cu;
   // gfx1250 has no such factor; the refit moves the base model's saturation S_dev to S_fit, applied as the ratio.
+  // W4A16 (gfx1150, gfx1151): none either.  With MI, LDS, dequantize VALU and global loads removed
+  // (DebugDisableInstrMask 59, 2200 MHz), the time that does not grow with K is the same per tile at 0.5, 1
+  // and 2-4.5 workgroups per CU.
   const double epi_occ_exposure =
       hardware.is_cdna5()
           ? (cu_occ_epi > 0.0
                  ? std::max(1.0, heuristic_defaults_t::GFX1250_FIT_EPILOGUE_OCC_SATURATION / cu_occ_epi) /
                        std::max(1.0, heuristic_defaults_t::GFX1250_FIT_EPILOGUE_OCC_SATURATION_DEV / cu_occ_epi)
                  : 1.0)
-          : std::max(1.0, heuristic_defaults_t::EPILOGUE_OCC_SATURATION / cu_occ_epi);
+      : w4 ? 1.0
+           : std::max(1.0, heuristic_defaults_t::EPILOGUE_OCC_SATURATION / cu_occ_epi);
   double scalar_store_fraction = 0.0;
   double L_epilogue =
       compute_epilogue_latency(problem, hardware, config, context, &scalar_store_fraction) *

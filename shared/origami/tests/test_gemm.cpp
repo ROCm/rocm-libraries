@@ -265,6 +265,30 @@ TEST_CASE("GEMM: W4A16 compute does not grow with fewer resident waves", "[gemm]
   CHECK(lone > shared);
 }
 
+TEST_CASE("GEMM: W4A16 epilogue does not depend on the resident workgroups", "[gemm][w4a16][gfx1151]") {
+  // Only the per-K-iteration bookkeeping separates a lone workgroup from four sharing the CU,
+  // so the difference grows with K from zero; a bf16 tile also exposes a lone workgroup's stores.
+  const auto gfx1151 = with_fast_mall_and_dram(make_w4a16_gfx1151_hardware());
+  auto gap           = [&](origami::data_type_t a_dtype, size_t k) {
+    auto tile = [&](int occupancy) {
+      auto problem    = make_problem(4096, 4096, k);
+      problem.a_dtype = a_dtype;
+      problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+      problem.num_cus = 40;
+      auto config     = make_config(64, 64, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+      origami::gemm::context_t ctx(problem, gfx1151, config);
+      return origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx);
+    };
+    return tile(1) - tile(4);
+  };
+  const double w4_short = gap(origami::data_type_t::Int4, 1024), w4_long = gap(origami::data_type_t::Int4, 4096);
+  const double bf_short = gap(origami::data_type_t::BFloat16, 1024), bf_long = gap(origami::data_type_t::BFloat16, 4096);
+  CAPTURE(w4_short, w4_long, bf_short, bf_long);
+  // 16 and 64 K-iterations.
+  CHECK(w4_long / w4_short == Approx(64.0 / 16.0).epsilon(0.05));
+  CHECK(bf_short - (bf_long - bf_short) / 3.0 > 0.0);
+}
+
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
   auto config = make_config(64, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
   auto tile   = [&](const origami::hardware_t& hardware, origami::data_type_t mi_dtype) {
