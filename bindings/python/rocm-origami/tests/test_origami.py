@@ -334,6 +334,7 @@ def test_select_cluster_dim():
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx942"], config)
     assert sides(selected) == (1, 1, 1)
 
+
 @pytest.mark.integration
 def test_gfx950_bfloat16_recommended_matrix_instruction():
     """Test that gfx950 recommends 16x16x32 matrix instruction for bfloat16."""
