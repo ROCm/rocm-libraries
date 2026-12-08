@@ -382,6 +382,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
       requiredParametersTemp.discard("PrefetchGL2SAddr")
+    # PrefetchGL2FixedG=False (minimum instruction count) is the default; naming it would rename every kernel.
+    if not state.get("PrefetchGL2FixedG", False):
+      requiredParametersTemp.discard("PrefetchGL2FixedG")
 
     for key in sorted(requiredParametersTemp):
       if key not in state or key == "CustomKernel":

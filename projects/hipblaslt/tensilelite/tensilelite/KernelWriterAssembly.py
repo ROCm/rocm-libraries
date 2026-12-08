@@ -28243,8 +28243,10 @@ class KernelWriterAssembly(KernelWriter):
   
   def gl2PrefetchInit(self, kernel, tPA, tPB):
     comp = GL2PrefetchLoad.find(self)
-    for tp in mxIssueTpList(kernel, tPA, tPB, includeMetadata=True):
+    tpList = mxIssueTpList(kernel, tPA, tPB, includeMetadata=True)
+    for tp in tpList:
       comp.init(self, kernel, tp)
+    comp.padNumInst(kernel, tpList)
 
   def allocGL2PrefetchAddrVgprs(self, kernel, tPA, tPB, vgprIdx: int) -> int:
     """Place the GL2PrefetchAddr vgprs of every prefetched tensor from vgprIdx; returns the next free index."""

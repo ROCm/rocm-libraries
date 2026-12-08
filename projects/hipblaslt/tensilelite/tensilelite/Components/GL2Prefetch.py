@@ -14,6 +14,7 @@ from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
 from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
+from ..Common.GL2PrefetchFixedG import fixedG
 
 # Bit 15 of the packed GSU kernel argument selects how the summation loop is cut
 # up between the GSU groups, and the two layouts need different start offsets and
@@ -89,6 +90,30 @@ class GL2PrefetchLoad(GL2Prefetch):
         tp["gl2ncc"] = max(1, (coalescedBytes + globalPrefetchSize - 1) // globalPrefetchSize)
         tp["gl2nc"] = tp["gl2ncp"] * tp["gl2ncc"]
         tp["gl2nl"] = max(1, ceil(tp["gl2nc"] / numCooperativeThreads))
+        tp["gl2Padded"] = False
+
+    @staticmethod
+    def padNumInst(kernel: Mapping, tpList) -> None:
+        """PrefetchGL2FixedG: raise the instruction counts of tpList (after init) to a fixed total G.
+
+        G is the sum of gl2nl over the tensors, fixedG() for the datatypes. Each extra instruction
+        goes to the tensor whose instructions currently cover the most chunks (ceil(nc / nl)), which
+        keeps the per-instruction load level; ties go to the earlier tensor. A padded tensor splits
+        its chunks over more, smaller instructions, and the ones past the last chunk repeat it
+        (calculateStartAddr clamps every index), so G no longer depends on the ClusterDim.
+        """
+        if not kernel.get("PrefetchGL2FixedG", False):
+            return
+        target: int = fixedG(kernel["ProblemType"])
+        total: int = sum(tp["gl2nl"] for tp in tpList)
+        assert target > 0, "PrefetchGL2FixedG has no fixed G for these datatypes"
+        assert total <= target, \
+            f"PrefetchGL2FixedG: kernel needs {total} prefetch instructions, more than the fixed G {target}"
+        while total < target:
+            tp = max(tpList, key=lambda t: ceil(t["gl2nc"] / t["gl2nl"]))
+            tp["gl2nl"] += 1
+            tp["gl2Padded"] = True
+            total += 1
 
     # Prefetch lead model for a multi-stage (HalfPLR) loop. A workgroup's GL2 prefetch requests
     # (one per GlobalPrefetchSize chunk) leave through the same request path as the tensor_load
@@ -111,6 +136,9 @@ class GL2PrefetchLoad(GL2Prefetch):
         nc: int = tp["gl2nc"]
         nl: int = tp["gl2nl"]
         ncPerInst: int = ceil(nc / nl)
+        if tp.get("gl2Padded"):
+            # an instruction past the last chunk repeats it: it still takes a request slot
+            return [max(1, ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs)) for i in range(nl)]
         return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)]
 
     @classmethod
@@ -332,6 +360,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         nl: int = tp["gl2nl"]
         ncPerInst: int = ceil(nc / tp["gl2nl"])
         inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
+        padded: bool = bool(tp.get("gl2Padded"))
         useSAddr: bool = self.useSAddr(kernel)
         numTmpSgpr = 4
         # TailFolding's K-index clamp: an MX scale keeps its perp stride in idx2, so its clamp limit goes to idx3
@@ -371,18 +400,22 @@ class GL2PrefetchLoad(GL2Prefetch):
             mod.add(VAddU32(vgpr(vgprAddrName0), vgpr("Serial"), sgpr(tmpSgprIdx0), \
                 comment="cooperative thread idx"))
             if inactiveShiftBits > 0:
-                assert nl == 1, "Should only have one inst if inactiveShiftBits > 0"
+                assert nl == 1 or padded, "Should only have one inst if inactiveShiftBits > 0"
                 mod.add(VLShiftRightB32(vgpr(vgprAddrName0), inactiveShiftBits, vgpr(vgprAddrName0), \
                     comment="shift inactive index"))
-            else:
+            # PrefetchGL2FixedG: the shifted threads of one instruction can run past the next
+            # instruction's start, so the instructions of a padded tensor chain after the shift
+            if inactiveShiftBits == 0 or padded:
                 for i in range(1, nl):
                     src = f"{vgprAddrBaseName}_{i-1}"
                     dst = f"{vgprAddrBaseName}_{i}"
                     mod.add(VAddU32(vgpr(dst), vgpr(src), ncPerInst, comment="inst index"))
-            # the last inst may contain overflow address, we need to mask it
-            vgprAddrNameLast = f"{vgprAddrBaseName}_{(nl-1)}"
-            mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameLast), nc-1, comment="overflow number of needed cachelines?"))
-            mod.add(VCndMaskB32(vgpr(vgprAddrNameLast), vgpr(vgprAddrNameLast), nc-1, VCC()))
+            # the last inst may contain overflow address, we need to mask it; a padded tensor
+            # can overflow on any of them
+            for i in (range(nl) if padded else [nl - 1]):
+                vgprAddrNameClamp = f"{vgprAddrBaseName}_{i}"
+                mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameClamp), nc-1, comment="overflow number of needed cachelines?"))
+                mod.add(VCndMaskB32(vgpr(vgprAddrNameClamp), vgpr(vgprAddrNameClamp), nc-1, VCC()))
 
             # MT offset & edge limit (in units of elements). The offset is the
             # cluster's base macro-tile (WorkGroup{tIdx} floored to the cluster,

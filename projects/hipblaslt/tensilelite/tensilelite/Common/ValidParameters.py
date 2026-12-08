@@ -380,6 +380,12 @@ validParameters = { # we need to make sure this matches develop
     # from the base (within one prefetch tile) must fit in 32 bits.
     # Forced off when PrefetchGL2 == 0.
     "PrefetchGL2SAddr": [False, True],
+    # Issue a fixed number of global_prefetch_b8 per prefetch group instead of the
+    # minimum the ClusterDim needs. True: the total over A, B and the MX scales is
+    # Common/GL2PrefetchFixedG.py's value for the datatypes (the worst case over
+    # ClusterDim); instructions beyond the minimum are spread over the tensors and
+    # re-prefetch lines the others already cover. Forced off when PrefetchGL2 == 0.
+    "PrefetchGL2FixedG": [False, True],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
     # So we can schedule these localReads to the front of the loop

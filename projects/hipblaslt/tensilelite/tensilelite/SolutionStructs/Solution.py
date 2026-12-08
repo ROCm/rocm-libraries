@@ -45,6 +45,7 @@ from ..Common import assignParameterWithDefault, IsaInfo, \
                     deriveWaveParams, \
                     swizzleGeometry
 from ..Common.DataType import DataType
+from ..Common.GL2PrefetchFixedG import fixedG, fixedGKey
 from ..Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from ..Common.LdsPaddingLimits import B128_PAD_STEP_BYTES, LDS_PAD_STEP_BYTES, \
                                        ldsBlockError, ldsPadError
@@ -8568,6 +8569,7 @@ class Solution(collections.abc.Mapping):
     if state["PrefetchGL2"] == 0:
       state["PrefetchGL2Inc64Bit"] = False
       state["PrefetchGL2SAddr"] = False
+      state["PrefetchGL2FixedG"] = False
     if state["PrefetchGL2"] > 0:
       if not isaInfoMap[isa].asmCaps["HasGlobalPrefetch"]:
         reject(state, printRejectionReason, "ISA %s does not support global prefetch" % isa)
@@ -8607,6 +8609,13 @@ class Solution(collections.abc.Mapping):
       if state["ProblemType"]["Sparse"]:
         if state["DirectToVgprSparseMetadata"]:
           reject(state, printRejectionReason, "PrefetchGL2 with Sparse requires DirectToVgprSparseMetadata=0 (TDM metadata path)")
+          return
+      if state["PrefetchGL2FixedG"]:
+        if state["ProblemType"]["Sparse"]:
+          reject(state, printRejectionReason, "PrefetchGL2FixedG does not cover the sparse metadata prefetch")
+          return
+        if fixedG(state["ProblemType"]) == 0:
+          reject(state, printRejectionReason, "PrefetchGL2FixedG has no fixed G for datatypes %s" % (fixedGKey(state["ProblemType"]),))
           return
       
 

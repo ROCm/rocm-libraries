@@ -604,6 +604,7 @@ defaultBenchmarkCommonParameters = [
     {"PrefetchGL2": [0]},
     {"PrefetchGL2Inc64Bit": [False]},
     {"PrefetchGL2SAddr": [False]},
+    {"PrefetchGL2FixedG": [False]},
     {"ClusterLocalRead": [1]},
     {"SuppressNoLoadLoop": [False]},
     {"ExpandPointerSwap": [True]},
