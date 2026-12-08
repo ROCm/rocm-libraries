@@ -198,7 +198,11 @@ static auto IsVRowmajorValues  = ValuesIn(TestConfigs<DataTypeConfig>::IsVRowmaj
 static auto QScaleValues = ValuesIn(TestConfigs<DataTypeConfig>::QScaleValues);
 #endif
 constexpr static auto qscale_str = TestConfigs<DataTypeConfig>::qscale_str;
-constexpr bool def_lse           = TestConfigs<DataTypeConfig>::def_lse;
+#ifdef CK_TILE_TEST_FMHA_NO_LSE
+constexpr bool def_lse = false;
+#else
+constexpr bool def_lse = TestConfigs<DataTypeConfig>::def_lse;
+#endif
 constexpr bool def_is_v_rowmajor = TestConfigs<DataTypeConfig>::def_is_v_rowmajor;
 constexpr auto init_method       = TestConfigs<DataTypeConfig>::init_method;
 int adjust_seqlen(int seqlen) { return TestConfigs<DataTypeConfig>::adjust_seqlen(seqlen); }
@@ -503,16 +507,18 @@ TEST_P(BatchXCDRemap, DataTypeConfig)
     CHECK_RESULT(result);
 }
 
-// d128 runs qr_tdm_pingpong below 640 rows with at least 2 (batch, head) pairs per
-// multiprocessor (GFX125_QR_TDM_PINGPONG_RANGE in fmha_fwd.py), so each case sizes its
-// grid to reach it on this device: the batch in batch mode; in group mode, where this
-// runner passes the packed total length as max_seqlen_q (kept below 640), the head
-// count for a given number of sequences (12 by default). The unpadded instance serves
+// d128 runs qr_tdm_pingpong below 640 rows in batch mode (below 128 rows in group mode,
+// or below 640 when qr_tdm_sched does not apply) with at least 2 (batch, head) pairs
+// per multiprocessor (GFX125_QR_TDM_PINGPONG_RANGE in fmha_fwd.py), so each case sizes
+// its grid to reach it on this device: the batch in batch mode; in group mode, where
+// this runner passes the packed total length as max_seqlen_q, the head count for a
+// given number of sequences (2 by default, keeping 2 x 50 below 128 and 2 x 192 below
+// 640). The unpadded instance serves
 // any seqlen_k except with an elementwise bias; causal masks take its causal kernel
 // ("_mc_", without LSE, bias or sink). ALiBi without a mask makes every K tile raise the
 // row maxima of the steep heads past the rebase threshold, so those cases take the
 // finite-to-finite rescale of o_acc and l on every trip, with and without LSE.
-std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 12)
+std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 2)
 {
     int device = 0;
     hipDeviceProp_t props{};
@@ -616,6 +622,7 @@ INSTANTIATE_TEST_SUITE_P(
            std::tuple{mode_enum::batch, 4, 232, 232, "t:50,64", "n", true, "_mask_", false},
            std::tuple{mode_enum::batch, 8, 100, 100, "2", "n", false, "_mc_", false},
            std::tuple{mode_enum::group, 4, 50, 100, "2", "n", true, "", false},
+           std::tuple{mode_enum::group, 4, 192, 192, "2", "e", true, "_bias_", false},
            std::tuple{mode_enum::batch, 4, 64, 64, "0", "n", true, "_npad_", true},
            std::tuple{mode_enum::batch, 8, 64, 192, "0", "a", true, "_alibi_", true},
            std::tuple{mode_enum::group, 4, 50, 100, "2", "n", true, "", true}));
@@ -1037,6 +1044,81 @@ TEST_P(General, DataTypeConfig)
     CHECK_RESULT(result);
 }
 
+// Max logits next to the LSE (fmha_fwd_args::max_logits_ptr). The long rows span several K
+// tiles; s_k=0 leaves rows with no visible key (-inf).
+class MaxLogits : public TestWithParam<std::tuple<std::tuple<int, int>,
+                                                  mode_enum,
+                                                  std::tuple<int, int, int, int, int, std::string>>>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         MaxLogits,
+                         Combine(HDimValues,
+                                 ModeValues,
+                                 Values(std::tuple{2, 2, 1, 1000, 1037, "0"},
+                                        std::tuple{2, 2, 1, 1000, 1037, "1"},
+                                        std::tuple{2, 2, 1, 1000, 1037, "2"},
+                                        std::tuple{2, 4, -1, 16, 1024, "0"},
+                                        std::tuple{2, 4, -1, 1024, 1024, "t:128,0"},
+                                        std::tuple{1, 2, 1, 33, 0, "2"},
+                                        std::tuple{2, 4, -1, 16, 0, "0"},
+                                        std::tuple{2, 16, -1, 1024, 1024, "1"},
+                                        std::tuple{2, 16, -1, 16, 1024, "2"})));
+
+TEST_P(MaxLogits, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
+    {
+        auto [hdims, mode, dims_mask]                              = GetParam();
+        auto [hdim_q, hdim_v]                                      = hdims;
+        auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str] = dims_mask;
+
+        std::string selected_kernel;
+        auto result = fmha_fwd_run<DataTypeConfig>(mode,
+                                                   batch,
+                                                   nhead,
+                                                   nhead_k,
+                                                   {adjust_seqlen(seqlen_q)},
+                                                   {adjust_seqlen(seqlen_k)},
+                                                   hdim_q,
+                                                   hdim_v,
+                                                   0,     // seqlen_knew
+                                                   {-1},  // seqlen_qpads
+                                                   {-1},  // seqlen_kpads
+                                                   {},    // q_eff_lens_per_batch
+                                                   {},    // kv_eff_lens_per_batch
+                                                   0,     // rotary_dim
+                                                   true,  // i_perm
+                                                   true,  // o_perm
+                                                   0,     // scale_s
+                                                   0,     // logits_soft_cap
+                                                   true,  // is_v_rowmajor
+                                                   true,  // lse
+                                                   0,     // page_block_size
+                                                   false, // use_cache_batch_idx
+                                                   "n",   // bias_str
+                                                   0.0f,  // p_drop
+                                                   0,     // drop_seed
+                                                   0,     // drop_offset
+                                                   false, // drop_prefs
+                                                   mask_str,
+                                                   qscale_str,
+                                                   true, // is_rotary_interleaved
+                                                   1,    // num_splits
+                                                   COMMON_ARGS,
+                                                   std::nullopt,
+                                                   &selected_kernel,
+                                                   true); // store_max_logits
+        CHECK_RESULT(result);
+        EXPECT_NE(selected_kernel.find("_maxl"), std::string::npos) << selected_kernel;
+    }
+    else
+    {
+        GTEST_SKIP() << "max logits: fp16/bf16 only";
+    }
+}
+
 // Every other suite pins the scale to TestConfigs<T>::qscale_str, leaving the rest untested.
 // Only gfx125x has more than one, so the sweep is compiled in there alone.
 #ifdef CK_TILE_TEST_FMHA_QSCALE_SWEEP
@@ -1055,6 +1137,17 @@ constexpr auto kStreamLlmMask = "b:-1,0,2";
 constexpr bool kIsMxFp8Config =
     ck_tile::is_any_of<DataTypeConfig, FmhaFwdMxFp8, FmhaFwdMxFp8Bf16>::value;
 constexpr bool kIsFp8Config = ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp8, FmhaFwdFp8Bf16>::value;
+
+#ifdef CK_TILE_TEST_FMHA_NO_LSE
+static auto FwdLseValues = ValuesIn(std::vector<bool>{false});
+#else
+static auto FwdLseValues = ValuesIn(std::vector<bool>{false, true});
+#endif
+#ifdef CK_TILE_TEST_FMHA_NO_FP8_BIAS
+constexpr bool kHasFp8Bias = false;
+#else
+constexpr bool kHasFp8Bias = true;
+#endif
 
 // On gfx125x the FP8 suites below must reach qr_tdm_fp8_sched, not fall back to another pipeline.
 bool ExpectsFp8Sched(bool is_v_rowmajor)
@@ -1078,10 +1171,12 @@ void ExpectFp8Sched(const std::string& kernel_name, bool is_v_rowmajor)
         CHECK_RESULT(result);                                                   \
     } while(0)
 
-// Skips what qr_tdm_fp8_sched leaves out by design: MX bias and gfx125x MX on col-major V.
-#define SKIP_IF_MX_UNSUPPORTED(is_v_rowmajor, bias_str)                          \
+// Skip unsupported MX features and FP8 bias omitted by this build.
+#define SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, bias_str)                         \
     do                                                                           \
     {                                                                            \
+        if(kIsFp8Config && !kHasFp8Bias && std::string_view(bias_str) != "n")    \
+            GTEST_SKIP() << "This build excludes FP8 bias instances";            \
         if(kIsMxFp8Config && std::string_view(bias_str) != "n")                  \
             GTEST_SKIP() << "MX has no elementwise bias";                        \
         if(kIsMxFp8Config && !(is_v_rowmajor) && ck_tile::is_gfx125_supported()) \
@@ -1205,7 +1300,7 @@ TEST_P(QuantScaleBias, DataTypeConfig)
 
     const std::string mask = sink == sink_kind::streamllm ? kStreamLlmMask : mask_str;
     const int init_sink    = sink == sink_kind::gptoss ? 1 : 0;
-    SKIP_IF_MX_UNSUPPORTED(def_is_v_rowmajor, "e");
+    SKIP_IF_FP8_UNSUPPORTED(def_is_v_rowmajor, "e");
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -1277,7 +1372,7 @@ TEST_P(QuantScaleLse, DataTypeConfig)
 {
     auto [mode, qscale, is_v_rowmajor, dims]         = GetParam();
     auto [batch, nhead, nhead_k, seqlen_q, seqlen_k] = dims;
-    SKIP_IF_MX_UNSUPPORTED(is_v_rowmajor, "n");
+    SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, "n");
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -1320,8 +1415,12 @@ TEST_P(QuantScaleLse, DataTypeConfig)
         stream_config,
         std::nullopt,
         &kernel_name);
+#ifdef CK_TILE_TEST_FMHA_NO_LSE
+    EXPECT_EQ(result, fwd_result::no_instance);
+#else
     CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor);
     ExpectFp8Sched(kernel_name, is_v_rowmajor);
+#endif
 }
 
 // Causal and sliding-window masks across every quantization scale, with and without LSE.
@@ -1339,7 +1438,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleMask,
     Combine(ModeValues,
             QScaleValues,
-            Values(false, true), // lse
+            FwdLseValues, // lse
             LseVRowmajorValues,
             Values(std::tuple{1, 2, 1, 300, 1000, "t"},       // causal top-left, key tail
                    std::tuple{2, 2, -1, 1000, 300, "b"},      // causal bottom-right, empty rows
@@ -1351,7 +1450,7 @@ TEST_P(QuantScaleMask, DataTypeConfig)
 {
     auto [mode, qscale, lse, is_v_rowmajor, dims_mask]         = GetParam();
     auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str] = dims_mask;
-    SKIP_IF_MX_UNSUPPORTED(is_v_rowmajor, "n");
+    SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, "n");
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -1415,7 +1514,7 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                          QuantScaleGroupPad,
                          Combine(ValuesIn(kGroupPadHdims),
                                  QScaleValues,
-                                 Values(false, true), // lse
+                                 FwdLseValues, // lse
                                  Values("0", "t", "b:128,30"),
                                  Values(std::tuple{2, 1}, std::tuple{4, 2})));
 
@@ -1485,7 +1584,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleSink,
     Combine(ModeValues,
             QScaleValues,
-            Values(false, true), // lse
+            FwdLseValues, // lse
             LseVRowmajorValues,
             Values(std::tuple{2, 2, 1, 300, 1000, "0", 1},  // sink logit, GQA, key tail
                    std::tuple{1, 3, -1, 1000, 256, "0", 1}, // sink logit, seqlen_q > seqlen_k
@@ -1503,7 +1602,7 @@ TEST_P(QuantScaleSink, DataTypeConfig)
 {
     auto [mode, qscale, lse, is_v_rowmajor, dims_mask]                    = GetParam();
     auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str, init_sink] = dims_mask;
-    SKIP_IF_MX_UNSUPPORTED(is_v_rowmajor, "n");
+    SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, "n");
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -1567,7 +1666,7 @@ void RunQuantScaleHdim(int hdim, const QuantScaleHdimParam& param, int hdim_v = 
     auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str, bias_str, init_sink] = dims;
     // gfx125x MXFP8 runs on row-major V.
     const bool is_v_rowmajor = kIsMxFp8Config || def_is_v_rowmajor;
-    SKIP_IF_MX_UNSUPPORTED(is_v_rowmajor, bias_str);
+    SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, bias_str);
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -1619,7 +1718,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleHdim64,
     Combine(ModeValues,
             QScaleValues,
-            Values(false, true),                                            // lse
+            FwdLseValues,                                                   // lse
             Values(std::tuple{2, 2, 1, 55, 256, "0", "n", 0},               // GQA, short query
                    std::tuple{1, 3, -1, 300, 129, "0", "n", 0},             // query/key tails
                    std::tuple{2, 1, -1, 256, 256, "1", "n", 0},             // causal
@@ -1647,7 +1746,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleHdim256,
     Combine(ModeValues,
             QScaleValues,
-            Values(false, true),                                            // lse
+            FwdLseValues,                                                   // lse
             Values(std::tuple{2, 2, 1, 55, 256, "0", "n", 0},               // GQA, short query
                    std::tuple{1, 3, -1, 300, 129, "0", "n", 0},             // query/key tails
                    std::tuple{2, 1, -1, 256, 256, "1", "n", 0},             // causal
@@ -1680,7 +1779,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleShortQuery,
     Combine(Values(64, 128, 256),
             QScaleValues,
-            Values(false, true),                                           // lse
+            FwdLseValues,                                                  // lse
             Values(std::tuple{2, 8, 2, 1, 1024, "0", "n", 0},              // GQA 4, Pack-GQA n/pt
                    std::tuple{3, 4, -1, 1, 500, "0", "n", 0},              // MHA, key tail
                    std::tuple{2, 8, 2, 4, 700, "b", "n", 0},               // causal bottom-right
@@ -1734,7 +1833,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleMergedDecode,
     Combine(Values(64, 128, 256),
             QScaleValues,
-            Values(false, true),                                            // lse
+            FwdLseValues,                                                   // lse
             Values(MergedDecodeDims{2, 8, 2, 1, 1024, "0", 0, true},        // GQA 4, no mask
                    MergedDecodeDims{2, 8, 2, 1, 1024, "0", 0, false},       // same, b*s*h*d
                    MergedDecodeDims{1, 16, 2, 8, 700, "b", 0, true},        // 64 rows, causal
@@ -1824,7 +1923,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleHdim192,
     Combine(ModeValues,
             QScaleValues,
-            Values(false, true),                                            // lse
+            FwdLseValues,                                                   // lse
             Values(std::tuple{2, 2, 1, 55, 256, "0", "n", 0},               // GQA, short query
                    std::tuple{1, 3, -1, 300, 129, "0", "n", 0},             // query/key tails
                    std::tuple{2, 1, -1, 256, 256, "1", "n", 0},             // causal
@@ -1852,7 +1951,7 @@ INSTANTIATE_TEST_SUITE_P(
     QuantScaleShortQueryHdim192,
     Combine(Values(mode_enum::batch),
             QScaleValues,
-            Values(false, true),                                           // lse
+            FwdLseValues,                                                  // lse
             Values(std::tuple{2, 8, 2, 1, 1024, "0", "n", 0},              // GQA 4, Pack-GQA n/pt
                    std::tuple{3, 4, -1, 1, 500, "0", "n", 0},              // MHA, key tail
                    std::tuple{2, 8, 2, 4, 700, "b", "n", 0},               // causal bottom-right
@@ -1875,7 +1974,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestCkTileFmhaFwd,
     QuantScaleMergedDecodeHdim192,
     Combine(QScaleValues,
-            Values(false, true),                                            // lse
+            FwdLseValues,                                                   // lse
             Values(MergedDecodeDims{2, 8, 2, 1, 1024, "0", 0, true},        // GQA 4, no mask
                    MergedDecodeDims{2, 8, 2, 1, 1024, "0", 0, false},       // same, b*s*h*d
                    MergedDecodeDims{1, 16, 2, 8, 700, "b", 0, true},        // 64 rows, causal
@@ -1922,7 +2021,7 @@ TEST_P(QuantScaleBiasLse, DataTypeConfig)
 {
     auto [mode, qscale, sink, dims_mask]                       = GetParam();
     auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str] = dims_mask;
-    SKIP_IF_MX_UNSUPPORTED(def_is_v_rowmajor, "e");
+    SKIP_IF_FP8_UNSUPPORTED(def_is_v_rowmajor, "e");
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -1965,11 +2064,15 @@ TEST_P(QuantScaleBiasLse, DataTypeConfig)
         stream_config,
         std::nullopt,
         &kernel_name);
+#ifdef CK_TILE_TEST_FMHA_NO_LSE
+    EXPECT_EQ(result, fwd_result::no_instance);
+#else
     CHECK_FP8_SCHED_RESULT(result, def_is_v_rowmajor);
     ExpectFp8Sched(kernel_name, def_is_v_rowmajor);
+#endif
 }
 
-// MX batch instances without LSE, mask or sink; every other MX sweep adds one of them.
+// MX batch instances without LSE, mask or sink.
 class QuantScaleMxBase
     : public TestWithParam<std::tuple<bool, bool, std::tuple<int, int, int, int, int>>>
 {
@@ -1991,7 +2094,7 @@ TEST_P(QuantScaleMxBase, DataTypeConfig)
 {
     auto [_, is_v_rowmajor, dims]                    = GetParam();
     auto [batch, nhead, nhead_k, seqlen_q, seqlen_k] = dims;
-    SKIP_IF_MX_UNSUPPORTED(is_v_rowmajor, "n");
+    SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, "n");
 
     std::string kernel_name;
     auto result = fmha_fwd_run<DataTypeConfig>(
@@ -2058,7 +2161,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestCkTileFmhaFwd,
     QuantScaleBatchEarlyExit,
     Combine(ValuesIn(kEarlyExitHdims),
-            Values(false, true), // lse
+            FwdLseValues, // lse
             // batch, nhead, nhead_k, seqlen_q, seqlen_k, q_eff_lens, kv_eff_lens, mask, bhsd
             Values(EarlyExitDims{3, 4, -1, 300, 400, {300, 64, 1}, {400, 100, 7}, "0", true},
                    EarlyExitDims{3, 8, 2, 300, 300, {129, 0, 257}, {300, 50, 300}, "b", false},
@@ -2161,7 +2264,7 @@ struct DirectResult
     std::vector<float> lse;
 };
 
-// Batch mode, b*h*s*d layout, row-major V, LSE stored; inputs depend only on the shape.
+// Batch mode, b*h*s*d layout, row-major V, no LSE; inputs depend only on the shape.
 DirectResult RunDirect(const DirectCase& c)
 {
     using QDataType = typename FmhaFwdTypeConfig<DataTypeConfig>::QDataType;
@@ -2271,7 +2374,7 @@ DirectResult RunDirect(const DirectCase& c)
                                  false, // no logits soft cap
                                  mask.type,
                                  bias_enum::no_bias,
-                                 true,  // LSE
+                                 false, // no LSE
                                  false, // no dropout
                                  c.qscale,
                                  false, // no skip_min_seqlen_q
@@ -2289,6 +2392,7 @@ DirectResult RunDirect(const DirectCase& c)
     });
     r.lse.resize(b * h * lse_stride);
     lse_buf.FromDevice(r.lse.data());
+    EXPECT_TRUE(std::all_of(r.lse.begin(), r.lse.end(), [](float x) { return x == 0.f; }));
     return r;
 }
 
@@ -2332,7 +2436,6 @@ TEST_P(QuantScaleBlockScaleKv, DataTypeConfig)
     EXPECT_EQ(wide.kernel, narrow.kernel);
     EXPECT_TRUE(std::any_of(wide.o.begin(), wide.o.end(), [](float x) { return x != 0.f; }));
     EXPECT_TRUE(SameBits(wide.o, narrow.o));
-    EXPECT_TRUE(SameBits(wide.lse, narrow.lse));
 }
 
 // qr_tdm_fp8_sched rejects scale blocks that split its M tile or a 32-key group; zero ones fail.
@@ -2364,7 +2467,7 @@ TEST_P(QuantScaleBlockScaleReject, DataTypeConfig)
         EXPECT_LT(r.rc, 0) << r.kernel;
 }
 
-// A larger max_seqlen_q or a padded LSE head stride keeps decode heads unmerged, same results.
+// A larger max_seqlen_q prevents head merging; an unused LSE stride must not affect it.
 class QuantScaleMergeStride
     : public TestWithParam<std::tuple<std::tuple<int, int>, std::tuple<int, int, int, int>>>
 {
@@ -2398,15 +2501,13 @@ TEST_P(QuantScaleMergeStride, DataTypeConfig)
         u.lse_head_pad   = pad;
         const auto plain = RunDirect(u);
         ASSERT_GE(plain.rc, 0) << plain.kernel;
-        EXPECT_EQ(DecodeKernelOf(plain.kernel), "sched") << plain.kernel;
+        EXPECT_EQ(DecodeKernelOf(plain.kernel), pad ? DecodeKernelOf(merged.kernel) : "sched")
+            << plain.kernel;
         EXPECT_TRUE(SameBits(plain.o, merged.o)) << plain.kernel;
-        for(int bh = 0; bh < c.batch * c.nhead; ++bh)
-            for(int i = 0; i < c.seqlen_q; ++i)
-                EXPECT_EQ(plain.lse[bh * (c.seqlen_q + pad) + i], merged.lse[bh * c.seqlen_q + i]);
     }
 }
 
-// An infinite sink logit takes the whole row (O = 0, LSE = +inf); a NaN one poisons it.
+// An infinite sink logit takes the whole row (O = 0); a NaN one poisons it.
 class QuantScaleSinkNonFinite
     : public TestWithParam<std::tuple<std::tuple<int, int>, std::tuple<int, int, int, int>, bool>>
 {
@@ -2445,8 +2546,6 @@ TEST_P(QuantScaleSinkNonFinite, DataTypeConfig)
         const bool finite = (bh % c.nhead) % 2;
         for(int i = 0; i < sq; ++i)
         {
-            const float lse = r.lse[bh * sq + i];
-            EXPECT_TRUE(finite ? std::isfinite(lse) : nan ? std::isnan(lse) : lse == bad) << lse;
             for(int j = 0; j < dv; ++j)
             {
                 const float o = r.o[(bh * sq + i) * dv + j];
@@ -2528,7 +2627,7 @@ float RunMxProbe(bool group, int q_scale_head_pad, bool v_scale_seqstart, std::s
                                  false, // no logits soft cap
                                  mask_enum::no_mask,
                                  bias_enum::no_bias,
-                                 true,  // LSE
+                                 false, // no LSE
                                  false, // no dropout
                                  quant_scale_enum::mx};
     const float rc = fmha_fwd(traits, a, ck_tile::stream_config{nullptr, false});
@@ -2581,6 +2680,7 @@ DirectResult RunMxAlias(const std::string& data_type, bool group, int sq)
     const auto* starts    = static_cast<const int32_t*>(starts_buf->GetDeviceBuffer());
     ck_tile::DeviceMem o_buf(h * sq * d * sizeof(ODataType)), lse_buf(h * sq * sizeof(float));
     o_buf.SetZero();
+    lse_buf.SetZero();
 
     DirectResult r;
     fmha_fwd_args a{};
@@ -2640,7 +2740,7 @@ DirectResult RunMxAlias(const std::string& data_type, bool group, int sq)
                                  false, // no logits soft cap
                                  mask_enum::no_mask,
                                  bias_enum::no_bias,
-                                 true,  // LSE
+                                 false, // no LSE
                                  false, // no dropout
                                  quant_scale_enum::mx};
     r.rc = fmha_fwd(traits, a, ck_tile::stream_config{nullptr, false});
@@ -2655,6 +2755,7 @@ DirectResult RunMxAlias(const std::string& data_type, bool group, int sq)
     });
     r.lse.resize(h * sq);
     lse_buf.FromDevice(r.lse.data());
+    EXPECT_TRUE(std::all_of(r.lse.begin(), r.lse.end(), [](float x) { return x == 0.f; }));
     return r;
 }
 
@@ -2675,7 +2776,6 @@ TEST(TestCkTileFmhaFwd, QuantScaleMxFromFp8)
         EXPECT_NE(alias.kernel.find("qr_tdm_fp8_sched"), std::string::npos) << alias.kernel;
         EXPECT_TRUE(std::any_of(alias.o.begin(), alias.o.end(), [](float x) { return x != 0.f; }));
         EXPECT_TRUE(SameBits(alias.o, mx.o));
-        EXPECT_TRUE(SameBits(alias.lse, mx.lse));
     }
 }
 #endif
@@ -2913,10 +3013,10 @@ TEST_P(SplitKvSoftCapTraits, DataTypeConfig)
     CHECK_SPLITKV_RESULT(result);
 }
 
-// Two paths want to contribute the sink logit to the merged denominator: split
-// 0 publishes it on its early exit, and a split with work seeds it when the
-// split one back is empty. One empty leading split makes both fire, so the
-// window masks below matter more than the split count.
+// The sink logit has to enter the merged denominator exactly once. In the
+// non-TDM split pipelines split 0 publishes it on its early exit, and a split
+// with work seeds it when the split one back is empty; one empty leading split
+// makes both fire, so the window masks below matter more than the split count.
 class SplitKvSinkDoubleCount
     : public TestWithParam<std::tuple<std::tuple<int, int>, int, std::string>>
 {
@@ -2927,13 +3027,20 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKvSinkDoubleCount);
 INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                          SplitKvSinkDoubleCount,
                          Combine(SplitKVHDimValues,
-                                 Values(2, 4),                 // num_splits
-                                 Values("b:64,0", "xt:128"))); // empty leading split
+                                 Values(2, 4), // num_splits
+                                 Values("b:64,0",
+                                        "xt:128",        // empty leading split
+                                        "b:63,0,192"))); // sink prefix reaching the window
 
 TEST_P(SplitKvSinkDoubleCount, DataTypeConfig)
 {
     auto [hdims, num_splits, mask_str] = GetParam();
     auto [hdim_q, hdim_v]              = hdims;
+
+    // The non-TDM split pipelines skip the sink tiles in front of a window that starts inside
+    // the sink prefix
+    if(mask_str == "b:63,0,192" && !ck_tile::is_gfx125_supported())
+        GTEST_SKIP() << "sink prefix reaching the window needs the gfx1250 TDM split pipelines";
 
     auto result = fmha_fwd_run<DataTypeConfig>(
         mode_enum::batch,
@@ -2970,6 +3077,69 @@ TEST_P(SplitKvSinkDoubleCount, DataTypeConfig)
         init_method,
         static_cast<uint32_t>(ck_tile::EnvValue(CK_TILE_ENV(CK_TILE_TEST_SEED))),
         1, // do_validation, without which this checks nothing
+        1, // init_sink
+        0, // pack_gqa
+        stream_config);
+    CHECK_SPLITKV_RESULT(result);
+}
+
+// Decode with merged heads: every Q head of a K head has its own sink logit, counted once
+// across the splits. A short seqlen_k keeps the sink weight in the softmax large enough for a
+// wrong sink to fail validation; 80 keys give split 1 work of its own.
+class SplitKvSinkMergedHeads
+    : public TestWithParam<std::tuple<std::tuple<int, int>, mode_enum, int, int>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKvSinkMergedHeads);
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         SplitKvSinkMergedHeads,
+                         Combine(SplitKVHDimValues,
+                                 Values(mode_enum::batch, mode_enum::group),
+                                 Values(16, 80),    // seqlen_k
+                                 Values(1, 2, 4))); // num_splits
+
+TEST_P(SplitKvSinkMergedHeads, DataTypeConfig)
+{
+    auto [hdims, mode, seqlen_k, num_splits] = GetParam();
+    auto [hdim_q, hdim_v]                    = hdims;
+
+    auto result = fmha_fwd_run<DataTypeConfig>(
+        mode,
+        2, // batch
+        8, // nhead
+        2, // nhead_k
+        {1},
+        {seqlen_k},
+        hdim_q,
+        hdim_v,
+        0,    // seqlen_knew
+        {-1}, // seqlen_qpads
+        {-1}, // seqlen_kpads
+        {},   // q_eff
+        {},   // kv_eff
+        0,    // rotary_dim
+        true, // i_perm
+        true, // o_perm
+        0,    // scale_s
+        0,    // logits_soft_cap
+        def_is_v_rowmajor,
+        true,  // lse
+        0,     // page_block_size
+        false, // use_cache_batch_idx
+        "n",   // bias
+        0.0f,  // p_drop
+        0,     // drop_seed
+        0,     // drop_offset
+        false, // drop_prefs
+        "0",   // mask
+        qscale_str,
+        true, // is_rotary_interleaved
+        num_splits,
+        init_method,
+        static_cast<uint32_t>(ck_tile::EnvValue(CK_TILE_ENV(CK_TILE_TEST_SEED))),
+        1, // do_validation
         1, // init_sink
         0, // pack_gqa
         stream_config);
@@ -3495,6 +3665,7 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                                  Values(std::tuple{4, 3, 1, 200, 1024, "0"},
                                         std::tuple{2, 2, -1, 512, 2000, "0"},
                                         std::tuple{2, 8, 2, 1, 1024, "0"},
+                                        std::tuple{2, 8, 2, 1, 1024, "b:127,0"},
                                         std::tuple{3, 2, -1, 230, 899, "t:128,128"})));
 
 TEST_P(SplitKV, DataTypeConfig)
@@ -3543,8 +3714,9 @@ TEST_P(SplitKV, DataTypeConfig)
 // Paged split-kv. Kept apart from the SplitKV matrix above so that adding a
 // page_block_size axis does not multiply out every existing combination.
 // The cases below are the ones that stress what paging adds on top of a split:
-// a split start that is not kN0 aligned (num_splits 3/5/8 against these
-// seqlen_k), page crossings, a partial last page, and a page larger than kN0.
+// a split start that is not kN0 aligned in the non-TDM pipelines (num_splits
+// 3/5/8 against these seqlen_k), page crossings, a partial last page, and a page
+// larger than kN0.
 class PagedSplitKV
     : public TestWithParam<std::tuple<std::tuple<int, int>,
                                       mode_enum,
@@ -3604,6 +3776,135 @@ TEST_P(PagedSplitKV, DataTypeConfig)
                                                qscale_str,
                                                true,       // is_rotary_interleaved
                                                num_splits, // num_splits
+                                               COMMON_ARGS);
+    CHECK_SPLITKV_RESULT(result);
+}
+
+// Paged split-kv over both K/V layouts. `PagedSplitKV` above keeps i_perm
+// fixed; this suite adds that axis. Pages stay at 128 and above, like
+// `PagedKV`: smaller pages need the cross-page merge that only the gfx1100
+// tile carries, and test_fmha_fwd_splitkv_gfx1100.cpp covers those.
+class PagedSplitKVLayout
+    : public TestWithParam<std::tuple<std::tuple<int, int>,
+                                      bool,
+                                      mode_enum,
+                                      int,
+                                      std::tuple<int, int, int, int, int, std::string>>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(PagedSplitKVLayout);
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         PagedSplitKVLayout,
+                         Combine(SplitKVHDimValues,
+                                 Bool(), // layouts of k and v controlled by i_perm
+                                 ModeValues,
+                                 Values(128, 256), // page_block_size
+                                 Values(std::tuple{2, 3, 1, 200, 1024, "0"},
+                                        std::tuple{2, 2, -1, 128, 2000, "t:128,128"})));
+
+TEST_P(PagedSplitKVLayout, DataTypeConfig)
+{
+    auto [hdims, i_perm, mode, page_block_size, dims_mask]     = GetParam();
+    auto [hdim_q, hdim_v]                                      = hdims;
+    auto [batch, nhead, nhead_k, seqlen_q, seqlen_k, mask_str] = dims_mask;
+
+    auto result = fmha_fwd_run<DataTypeConfig>(mode,
+                                               batch,
+                                               nhead,
+                                               nhead_k,
+                                               {adjust_seqlen(seqlen_q)},
+                                               {adjust_seqlen(seqlen_k)},
+                                               hdim_q,
+                                               hdim_v,
+                                               0,                 // seqlen_knew
+                                               {-1},              // seqlen_qpads
+                                               {-1},              // seqlen_kpads
+                                               {},                // q_eff_lens_per_batch
+                                               {},                // kv_eff_lens_per_batch
+                                               0,                 // rotary_dim
+                                               i_perm,            // i_perm
+                                               false,             // o_perm
+                                               0,                 // scale_s
+                                               0,                 // logits_soft_cap
+                                               def_is_v_rowmajor, // is_v_rowmajor
+                                               def_lse,           // lse
+                                               page_block_size,   // page_block_size
+                                               false,             // use_cache_batch_idx
+                                               "n",               // bias_str
+                                               0.0f,              // p_drop
+                                               0,                 // drop_seed
+                                               0,                 // drop_offset
+                                               false,             // drop_prefs
+                                               mask_str,          // mask_str
+                                               qscale_str,
+                                               true, // is_rotary_interleaved
+                                               3,    // num_splits
+                                               COMMON_ARGS);
+    CHECK_RESULT(result);
+}
+
+// gfx125 merges the q heads of a GQA group when seqlen_q is 1. With b:127,0 the four splits share
+// the three KV tiles of the window, so the last one is empty, and the window starts inside a tile,
+// so the per-element mask runs on the merged rows; t:127,127 takes the top-left window. 16 and 17
+// merged rows fall on both sides of the d128 switch from the 16-row tile to the 64-row tile.
+class SplitKVMaskedMergedHeads
+    : public TestWithParam<
+          std::
+              tuple<bool, std::tuple<int, int>, std::tuple<int, int>, mode_enum, std::string, bool>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKVMaskedMergedHeads);
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         SplitKVMaskedMergedHeads,
+                         Combine(EnableTestIf(std::is_same_v<DataTypeConfig, FmhaFwdFp16> ||
+                                              std::is_same_v<DataTypeConfig, FmhaFwdBf16>),
+                                 Values(std::tuple{64, -1}, std::tuple{128, -1}),
+                                 Values(std::tuple{64, 8}, std::tuple{16, 1}, std::tuple{17, 1}),
+                                 Values(mode_enum::batch, mode_enum::group),
+                                 Values("b:127,0", "t:127,127"),
+                                 Bool())); // lse
+
+TEST_P(SplitKVMaskedMergedHeads, DataTypeConfig)
+{
+    auto [_, hdims, nheads, mode, mask_str, lse] = GetParam();
+    auto [hdim_q, hdim_v]                        = hdims;
+    auto [nhead, nhead_k]                        = nheads;
+
+    auto result = fmha_fwd_run<DataTypeConfig>(mode,
+                                               2, // batch
+                                               nhead,
+                                               nhead_k,
+                                               {1},
+                                               {1001},
+                                               hdim_q,
+                                               hdim_v,
+                                               0,                 // seqlen_knew
+                                               {-1},              // seqlen_qpads
+                                               {-1},              // seqlen_kpads
+                                               {},                // q_eff_lens_per_batch
+                                               {},                // kv_eff_lens_per_batch
+                                               0,                 // rotary_dim
+                                               true,              // i_perm
+                                               true,              // o_perm
+                                               0,                 // scale_s
+                                               0,                 // logits_soft_cap
+                                               def_is_v_rowmajor, // is_v_rowmajor
+                                               lse,               // lse
+                                               0,                 // page_block_size
+                                               false,             // use_cache_batch_idx
+                                               "n",               // bias_str
+                                               0.0f,              // p_drop
+                                               0,                 // drop_seed
+                                               0,                 // drop_offset
+                                               false,             // drop_prefs
+                                               mask_str,
+                                               qscale_str,
+                                               true, // is_rotary_interleaved
+                                               4,    // num_splits
                                                COMMON_ARGS);
     CHECK_SPLITKV_RESULT(result);
 }

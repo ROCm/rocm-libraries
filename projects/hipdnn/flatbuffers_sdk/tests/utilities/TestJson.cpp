@@ -32,7 +32,7 @@ void toJsonAndBackTestSuite(const hipdnn_flatbuffers_sdk::data_objects::Graph* g
     const nlohmann::json graphJson = *graph;
 
     flatbuffers::FlatBufferBuilder builder;
-    auto newGraphBuilder = hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson);
+    const auto newGraphBuilder = hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson);
     builder.Finish(newGraphBuilder);
     auto newGraph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer());
 
@@ -47,13 +47,13 @@ void toJsonAndBackTestSuite(const hipdnn_flatbuffers_sdk::data_objects::Graph* g
 
 TEST(TestJson, GraphUuidRoundTripsAsCanonicalString)
 {
-    auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
     auto graph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(builder.GetBufferPointer());
     const auto id
         = hipdnn_flatbuffers_sdk::utilities::parseUuid("01234567-89AB-4DEF-8123-456789ABCDEF");
     const auto uuid = hipdnn_flatbuffers_sdk::utilities::toFlatbufferUuid(id);
 
-    auto graphT = std::unique_ptr<GraphT>(graph->UnPack());
+    const auto graphT = std::unique_ptr<GraphT>(graph->UnPack());
     graphT->id = std::make_unique<Uuid>(uuid);
     flatbuffers::FlatBufferBuilder identifiedBuilder;
     identifiedBuilder.Finish(Graph::Pack(identifiedBuilder, graphT.get()));
@@ -72,7 +72,7 @@ TEST(TestJson, GraphUuidRoundTripsAsCanonicalString)
 
 TEST(TestJson, LegacyGraphOmitsUuidAndStillRoundTrips)
 {
-    auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
     const auto* graph = GetGraph(builder.GetBufferPointer());
     const nlohmann::json graphJson = *graph;
     EXPECT_FALSE(graphJson.contains("id"));
@@ -84,7 +84,7 @@ TEST(TestJson, LegacyGraphOmitsUuidAndStillRoundTrips)
 
 TEST(TestJson, RejectsInvalidGraphUuid)
 {
-    auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createEmptyValidGraph();
     const auto* graph = GetGraph(builder.GetBufferPointer());
     auto graphJson = nlohmann::json(*graph);
 
@@ -103,11 +103,11 @@ TEST(TestJson, RejectsInvalidGraphUuid)
 TEST(TestJson, GraphToJsonAndBack)
 {
     auto nodeAttributeValues = EnumValuesNodeAttributes();
-    auto maxEnumValue
+    const auto maxEnumValue
         = static_cast<size_t>(hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::MAX);
     for(size_t i = 0; i <= maxEnumValue; i++)
     {
-        auto enumValue = nodeAttributeValues[i];
+        const auto enumValue = nodeAttributeValues[i];
         flatbuffers::FlatBufferBuilder graphBuilder;
         const hipdnn_flatbuffers_sdk::data_objects::Graph* graph = nullptr;
         std::string context;
@@ -213,7 +213,7 @@ TEST(TestJson, GraphToJsonAndBack)
             context = "(valid custom op graph)";
             break;
         case hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ReductionAttributes:
-            graphBuilder = hipdnn_test_sdk::utilities::createValidReductionGraph();
+            graphBuilder = hipdnn_test_sdk::utilities::createReductionGraph();
             graph = hipdnn_flatbuffers_sdk::data_objects::GetGraph(graphBuilder.GetBufferPointer());
             context = "(valid reduction graph)";
             break;
@@ -267,25 +267,26 @@ TEST(TestJson, SdpaCuSeqLenRoundTripsPerSide)
     {
         const bool qSide = sides == CuSeqLenSides::Q;
         SCOPED_TRACE(qSide ? "cu_seq_len_q" : "cu_seq_len_kv");
-        auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(dims,
-                                                                                strides,
-                                                                                dims,
-                                                                                strides,
-                                                                                dims,
-                                                                                strides,
-                                                                                dims,
-                                                                                strides,
-                                                                                DataType::HALF,
-                                                                                DataType::FLOAT,
-                                                                                false,
-                                                                                false,
-                                                                                false,
-                                                                                false,
-                                                                                true,
-                                                                                false,
-                                                                                false,
-                                                                                DataType::UNSET,
-                                                                                sides);
+        const auto graphBuilder
+            = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph(dims,
+                                                                  strides,
+                                                                  dims,
+                                                                  strides,
+                                                                  dims,
+                                                                  strides,
+                                                                  dims,
+                                                                  strides,
+                                                                  DataType::HALF,
+                                                                  DataType::FLOAT,
+                                                                  false,
+                                                                  false,
+                                                                  false,
+                                                                  false,
+                                                                  true,
+                                                                  false,
+                                                                  false,
+                                                                  DataType::UNSET,
+                                                                  sides);
         const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
         const auto* sdpa = graph->nodes()->Get(0)->attributes_as_SdpaAttributes();
         ASSERT_NE(sdpa, nullptr);
@@ -299,7 +300,7 @@ TEST(TestJson, SdpaCuSeqLenRoundTripsPerSide)
 // Graphs serialized before cu_seq_len existed omit both keys; the reader must treat them as absent.
 TEST(TestJson, SdpaGraphWithoutCuSeqLenKeysStillLoads)
 {
-    auto sourceBuilder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph();
+    const auto sourceBuilder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph();
     const auto* source = GetGraph(sourceBuilder.GetBufferPointer());
     nlohmann::json graphJson = *source;
 
@@ -319,6 +320,33 @@ TEST(TestJson, SdpaGraphWithoutCuSeqLenKeysStillLoads)
     const auto* sourceSdpa = source->nodes()->Get(0)->attributes_as_SdpaAttributes();
     EXPECT_EQ(sdpa->q_tensor_uid(), sourceSdpa->q_tensor_uid());
     EXPECT_EQ(sdpa->o_tensor_uid(), sourceSdpa->o_tensor_uid());
+}
+
+TEST(TestJson, CustomOpDeclaredFlopsRoundTrips)
+{
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph(int64_t{4096});
+    const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
+    const nlohmann::json graphJson = *graph;
+    EXPECT_EQ(graphJson.at("nodes").at(0).at("declared_flops"), 4096);
+
+    toJsonAndBackTestSuite(graph, "(custom op with declared FLOPs)");
+}
+
+// Graphs serialized before declared_flops existed omit the key; the reader must treat it as
+// absent, so the node's work stays unknown rather than failing to load.
+TEST(TestJson, CustomOpGraphWithoutDeclaredFlopsKeyStillLoads)
+{
+    const auto sourceBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    nlohmann::json graphJson = *GetGraph(sourceBuilder.GetBufferPointer());
+    ASSERT_EQ(graphJson.at("nodes").at(0).erase("declared_flops"), 1U);
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson));
+    const auto* custom
+        = GetGraph(builder.GetBufferPointer())->nodes()->Get(0)->attributes_as_CustomOpAttributes();
+    ASSERT_NE(custom, nullptr);
+    EXPECT_FALSE(custom->declared_flops().has_value());
+    EXPECT_EQ(custom->custom_op_id()->str(), "my_plugin_op");
 }
 
 TEST(TestJson, GraphVersionSerializesToJson)
@@ -393,7 +421,7 @@ TEST(TestJson, GraphWithoutVersionRoundTripsWithVersionAbsent)
 }
 TEST(TestJson, MoeGroupedMatmulDefaultsRoundTrip)
 {
-    auto graphBuilder
+    const auto graphBuilder
         = hipdnn_test_sdk::utilities::createValidMoeGroupedMatmulGraph(MoeGroupedMatmulMode::NONE);
     const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
     const nlohmann::json graphJson = *graph;
@@ -411,7 +439,7 @@ TEST(TestJson, MoeGroupedMatmulDefaultsRoundTrip)
 
 TEST(TestJson, MoeGroupedMatmulBwdRoundTrip)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidMoeGroupedMatmulBwdGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidMoeGroupedMatmulBwdGraph();
     const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
     const nlohmann::json graphJson = *graph;
     const auto& nodeJson = graphJson.at("nodes").at(0);
@@ -427,17 +455,119 @@ TEST(TestJson, MoeGroupedMatmulBwdRoundTrip)
     toJsonAndBackTestSuite(graph, "(MoE grouped matmul backward)");
 }
 
+namespace
+{
+
+// The default backward graph with the six ALMIOPEN-3184 fields set, repacked.
+flatbuffers::FlatBufferBuilder makeSdpaBwdGraphWithSinkRngDumpAndHints()
+{
+    const auto source = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
+    const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+    auto* attrs = graphT->nodes.at(0)->attributes.AsSdpaBackwardAttributes();
+    attrs->sink_token_tensor_uid = 110;
+    attrs->dsink_token_tensor_uid = 111;
+    attrs->rng_dump_tensor_uid = 112;
+    attrs->is_deterministic_algorithm = true;
+    attrs->max_total_seq_len_q = 4096;
+    attrs->max_total_seq_len_kv = 8192;
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, graphT.get()));
+    return builder;
+}
+
+} // namespace
+
+TEST(TestJson, SdpaBackwardSinkRngDumpDeterministicAndSeqLenHintsRoundTrip)
+{
+    const auto graphBuilder = makeSdpaBwdGraphWithSinkRngDumpAndHints();
+    const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
+    const nlohmann::json graphJson = *graph;
+    const auto& nodeJson = graphJson.at("nodes").at(0);
+
+    EXPECT_EQ(nodeJson.at("inputs").at("sink_token_tensor_uid").get<int64_t>(), 110);
+    EXPECT_EQ(nodeJson.at("outputs").at("dsink_token_tensor_uid").get<int64_t>(), 111);
+    EXPECT_EQ(nodeJson.at("outputs").at("rng_dump_tensor_uid").get<int64_t>(), 112);
+    EXPECT_TRUE(nodeJson.at("parameters").at("is_deterministic_algorithm").get<bool>());
+    EXPECT_EQ(nodeJson.at("parameters").at("max_total_seq_len_q").get<int64_t>(), 4096);
+    EXPECT_EQ(nodeJson.at("parameters").at("max_total_seq_len_kv").get<int64_t>(), 8192);
+
+    // toJsonAndBackTestSuite compares the unpacked graphs, so a dropped field fails it.
+    toJsonAndBackTestSuite(graph, "(sdpa backward with sink, rng dump, deterministic, hints)");
+}
+
+TEST(TestJson, SdpaBackwardJsonWritesAllNewKeysEvenWhenUnset)
+{
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
+    const nlohmann::json graphJson = *GetGraph(graphBuilder.GetBufferPointer());
+    const auto& nodeJson = graphJson.at("nodes").at(0);
+
+    EXPECT_TRUE(nodeJson.at("inputs").at("sink_token_tensor_uid").is_null());
+    EXPECT_TRUE(nodeJson.at("outputs").at("dsink_token_tensor_uid").is_null());
+    EXPECT_TRUE(nodeJson.at("outputs").at("rng_dump_tensor_uid").is_null());
+    EXPECT_FALSE(nodeJson.at("parameters").at("is_deterministic_algorithm").get<bool>());
+    EXPECT_TRUE(nodeJson.at("parameters").at("max_total_seq_len_q").is_null());
+    EXPECT_TRUE(nodeJson.at("parameters").at("max_total_seq_len_kv").is_null());
+}
+
+TEST(TestJson, SdpaBackwardJsonWithoutNewKeysReadsAsNullAndFalse)
+{
+    // A bundle JSON written before sink, rng dump, determinism and the sequence-length hints.
+    const auto graphBuilder = makeSdpaBwdGraphWithSinkRngDumpAndHints();
+    nlohmann::json graphJson = *GetGraph(graphBuilder.GetBufferPointer());
+    auto& nodeJson = graphJson.at("nodes").at(0);
+    nodeJson.at("inputs").erase("sink_token_tensor_uid");
+    nodeJson.at("outputs").erase("dsink_token_tensor_uid");
+    nodeJson.at("outputs").erase("rng_dump_tensor_uid");
+    nodeJson.at("parameters").erase("is_deterministic_algorithm");
+    nodeJson.at("parameters").erase("max_total_seq_len_q");
+    nodeJson.at("parameters").erase("max_total_seq_len_kv");
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson));
+    const auto* graph = GetGraph(builder.GetBufferPointer());
+    const auto* attrs = graph->nodes()->Get(0)->attributes_as_SdpaBackwardAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    EXPECT_FALSE(attrs->sink_token_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->dsink_token_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->rng_dump_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->is_deterministic_algorithm());
+    EXPECT_FALSE(attrs->max_total_seq_len_q().has_value());
+    EXPECT_FALSE(attrs->max_total_seq_len_kv().has_value());
+}
+
+TEST(TestJson, SdpaBackwardBufferWithNewFieldsUnsetReadsAsNullAndFalse)
+{
+    // A buffer built with none of the new fields set reads them back as null / false. This
+    // checks the accessors' defaults only; it cannot detect a vtable slot shift against a buffer
+    // written by an older schema.
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph();
+    const auto* attrs = GetGraph(graphBuilder.GetBufferPointer())
+                            ->nodes()
+                            ->Get(0)
+                            ->attributes_as_SdpaBackwardAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    EXPECT_FALSE(attrs->sink_token_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->dsink_token_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->rng_dump_tensor_uid().has_value());
+    EXPECT_FALSE(attrs->is_deterministic_algorithm());
+    EXPECT_FALSE(attrs->max_total_seq_len_q().has_value());
+    EXPECT_FALSE(attrs->max_total_seq_len_kv().has_value());
+}
+
 // GraphToJsonAndBack covers one graph per node type; these cover the second
 // GDN and KDA graphs, whose flag values differ from the first ones.
 TEST(TestJson, GdnSafeGateRoundTrip)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidGdnSafeGateGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidGdnSafeGateGraph();
     toJsonAndBackTestSuite(GetGraph(graphBuilder.GetBufferPointer()), "(GDN safe-gate graph)");
 }
 
 TEST(TestJson, KdaStatePoolRoundTrip)
 {
-    auto graphBuilder = hipdnn_test_sdk::utilities::createValidKdaStatePoolGraph();
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidKdaStatePoolGraph();
     toJsonAndBackTestSuite(GetGraph(graphBuilder.GetBufferPointer()), "(KDA state-pool graph)");
 }
 
@@ -485,7 +615,7 @@ void vectorTestSuite(const std::vector<int>& vec, const std::string& context)
 template <class T>
 void enumTestSuite(T value, const std::string& stringRep, const std::string& context)
 {
-    auto jsonStringRep = "\"" + stringRep + "\"";
+    const auto jsonStringRep = "\"" + stringRep + "\"";
     const nlohmann::json jsonValue = value;
     EXPECT_EQ(value, jsonValue.get<T>()) << context;
     EXPECT_EQ(jsonValue.dump(), std::string{jsonStringRep}) << context;
@@ -513,8 +643,8 @@ TEST(TestJson, Enum)
 TEST(TestJson, FlatbufferStringToJson)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto strOffset = builder.CreateString("hello_world");
-    auto svOffset = CreateStringValue(builder, strOffset);
+    const auto strOffset = builder.CreateString("hello_world");
+    const auto svOffset = CreateStringValue(builder, strOffset);
     builder.Finish(svOffset);
 
     auto sv = flatbuffers::GetRoot<StringValue>(builder.GetBufferPointer());
@@ -528,8 +658,8 @@ TEST(TestJson, FlatbufferStringToJson)
 TEST(TestJson, FlatbufferStringToJsonImplicit)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto strOffset = builder.CreateString("implicit_test");
-    auto svOffset = CreateStringValue(builder, strOffset);
+    const auto strOffset = builder.CreateString("implicit_test");
+    const auto svOffset = CreateStringValue(builder, strOffset);
     builder.Finish(svOffset);
 
     auto sv = flatbuffers::GetRoot<StringValue>(builder.GetBufferPointer());
@@ -542,7 +672,7 @@ TEST(TestJson, FlatbufferStringToJsonImplicit)
 TEST(TestJson, FlatbufferNullStringToJson)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto svOffset = CreateStringValue(builder);
+    const auto svOffset = CreateStringValue(builder);
     builder.Finish(svOffset);
 
     auto sv = flatbuffers::GetRoot<StringValue>(builder.GetBufferPointer());
@@ -556,8 +686,8 @@ TEST(TestJson, FlatbufferNullStringToJson)
 TEST(TestJson, FlatbufferEmptyStringToJson)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto strOffset = builder.CreateString("");
-    auto svOffset = CreateStringValue(builder, strOffset);
+    const auto strOffset = builder.CreateString("");
+    const auto svOffset = CreateStringValue(builder, strOffset);
     builder.Finish(svOffset);
 
     auto sv = flatbuffers::GetRoot<StringValue>(builder.GetBufferPointer());
@@ -575,9 +705,9 @@ TEST(TestJson, FlatbufferStringVectorToJson)
     stringOffsets.push_back(builder.CreateString("alpha"));
     stringOffsets.push_back(builder.CreateString("beta"));
     stringOffsets.push_back(builder.CreateString("gamma"));
-    auto vecOffset = builder.CreateVector(stringOffsets);
+    const auto vecOffset = builder.CreateVector(stringOffsets);
 
-    auto scOffset = CreateStringConstraint(builder, 100, vecOffset);
+    const auto scOffset = CreateStringConstraint(builder, 100, vecOffset);
     builder.Finish(scOffset);
 
     auto sc = flatbuffers::GetRoot<StringConstraint>(builder.GetBufferPointer());
@@ -595,9 +725,9 @@ TEST(TestJson, FlatbufferEmptyStringVectorToJson)
 {
     flatbuffers::FlatBufferBuilder builder;
     const std::vector<flatbuffers::Offset<flatbuffers::String>> emptyOffsets;
-    auto vecOffset = builder.CreateVector(emptyOffsets);
+    const auto vecOffset = builder.CreateVector(emptyOffsets);
 
-    auto scOffset = CreateStringConstraint(builder, 0, vecOffset);
+    const auto scOffset = CreateStringConstraint(builder, 0, vecOffset);
     builder.Finish(scOffset);
 
     auto sc = flatbuffers::GetRoot<StringConstraint>(builder.GetBufferPointer());
@@ -611,7 +741,7 @@ TEST(TestJson, FlatbufferEmptyStringVectorToJson)
 TEST(TestJson, FlatbufferNullStringVectorToJson)
 {
     flatbuffers::FlatBufferBuilder builder;
-    auto scOffset = CreateStringConstraint(builder);
+    const auto scOffset = CreateStringConstraint(builder);
     builder.Finish(scOffset);
 
     auto sc = flatbuffers::GetRoot<StringConstraint>(builder.GetBufferPointer());
@@ -630,16 +760,16 @@ TEST(TestJson, TensorAttributesBoolValueRoundTrip)
         const std::vector<int64_t> dims = {1};
         const std::vector<int64_t> strides = {1};
         const BoolValue value(boolVal);
-        auto valueOffset = builder.CreateStruct(value).Union();
-        auto attrOffset = CreateTensorAttributesDirect(builder,
-                                                       /*uid*/ 7,
-                                                       /*name*/ "boolean_attr",
-                                                       DataType::BOOLEAN,
-                                                       &strides,
-                                                       &dims,
-                                                       /*virtual*/ false,
-                                                       TensorValue::BoolValue,
-                                                       valueOffset);
+        const auto valueOffset = builder.CreateStruct(value).Union();
+        const auto attrOffset = CreateTensorAttributesDirect(builder,
+                                                             /*uid*/ 7,
+                                                             /*name*/ "boolean_attr",
+                                                             DataType::BOOLEAN,
+                                                             &strides,
+                                                             &dims,
+                                                             /*virtual*/ false,
+                                                             TensorValue::BoolValue,
+                                                             valueOffset);
         builder.Finish(attrOffset);
 
         auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
@@ -650,7 +780,7 @@ TEST(TestJson, TensorAttributesBoolValueRoundTrip)
         EXPECT_EQ(attrJson.at("value").get<bool>(), boolVal);
 
         flatbuffers::FlatBufferBuilder roundTripBuilder;
-        auto newAttrOffset
+        const auto newAttrOffset
             = hipdnn_flatbuffers_sdk::json::to<TensorAttributes>(roundTripBuilder, attrJson);
         roundTripBuilder.Finish(newAttrOffset);
 
@@ -672,19 +802,20 @@ TEST(TestJson, TensorAttributesRaggedOffsetAndAlignmentRoundTrip)
     const std::vector<int64_t> strides = {8, 1, 1, 1};
 
     flatbuffers::FlatBufferBuilder builder;
-    auto attrOffset = CreateTensorAttributesDirect(builder,
-                                                   uid,
-                                                   "ragged_primary",
-                                                   DataType::FLOAT,
-                                                   &strides,
-                                                   &dims,
-                                                   /*virtual*/ false,
-                                                   TensorValue::NONE,
-                                                   /*value*/ 0,
-                                                   false,
-                                                   flatbuffers::Optional<int64_t>(raggedOffsetUid),
-                                                   alignment,
-                                                   raggedOffsetMultiplier);
+    const auto attrOffset
+        = CreateTensorAttributesDirect(builder,
+                                       uid,
+                                       "ragged_primary",
+                                       DataType::FLOAT,
+                                       &strides,
+                                       &dims,
+                                       /*virtual*/ false,
+                                       TensorValue::NONE,
+                                       /*value*/ 0,
+                                       false,
+                                       flatbuffers::Optional<int64_t>(raggedOffsetUid),
+                                       alignment,
+                                       raggedOffsetMultiplier);
     builder.Finish(attrOffset);
 
     auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
@@ -702,7 +833,7 @@ TEST(TestJson, TensorAttributesRaggedOffsetAndAlignmentRoundTrip)
     EXPECT_EQ(attrJson.at("ragged_offset_multiplier").get<int64_t>(), raggedOffsetMultiplier);
 
     flatbuffers::FlatBufferBuilder roundTripBuilder;
-    auto newAttrOffset
+    const auto newAttrOffset
         = hipdnn_flatbuffers_sdk::json::to<TensorAttributes>(roundTripBuilder, attrJson);
     roundTripBuilder.Finish(newAttrOffset);
 
@@ -725,7 +856,7 @@ TEST(TestJson, TensorAttributesOmittedRaggedOffsetMultiplierDefaultsToOne)
                                      {"virtual", false}};
 
     flatbuffers::FlatBufferBuilder builder;
-    auto attrOffset = hipdnn_flatbuffers_sdk::json::to<TensorAttributes>(builder, attrJson);
+    const auto attrOffset = hipdnn_flatbuffers_sdk::json::to<TensorAttributes>(builder, attrJson);
     builder.Finish(attrOffset);
 
     auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
@@ -738,7 +869,7 @@ TEST(TestJson, TensorAttributesDefaultAlignmentAndNoRaggedOffset)
     const std::vector<int64_t> strides = {1, 1, 1, 1};
 
     flatbuffers::FlatBufferBuilder builder;
-    auto attrOffset = CreateTensorAttributesDirect(
+    const auto attrOffset = CreateTensorAttributesDirect(
         builder, 1, "plain", DataType::FLOAT, &strides, &dims, false);
     builder.Finish(attrOffset);
 
@@ -762,7 +893,7 @@ TEST(TestJson, TensorAttributesLegacyJsonMissingAlignmentDefaultsTo16)
                                        {"virtual", false}};
 
     flatbuffers::FlatBufferBuilder builder;
-    auto attrOffset = hipdnn_flatbuffers_sdk::json::to<TensorAttributes>(builder, legacyJson);
+    const auto attrOffset = hipdnn_flatbuffers_sdk::json::to<TensorAttributes>(builder, legacyJson);
     builder.Finish(attrOffset);
 
     auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());

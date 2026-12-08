@@ -1,8 +1,20 @@
 # gtest conventions
 
 Full test-naming rules live on the wiki: https://github.com/ROCm/MIOpen/wiki/GTest-development#naming
-(`Smoke`/`Standard`/`Full`/`Perf`/`Unit` prefixes, `CPU`/`GPU` hardware token, datatype
-suffix). `check_names.py` enforces that schema against `miopen_gtest --gtest_list_tests`.
+(tier prefix, `CPU`/`GPU` hardware token, datatype suffix). `check_names.py` enforces that
+schema against `miopen_gtest --gtest_list_tests`.
+
+The prefix of a parameterized instantiation names the `test_categories.yaml` tier that first
+selects it: `Quick` (quick), `Standard` (standard), `Comprehensive` (comprehensive) or `Full`
+(full, or excluded from every tier). A variant instantiation of the same fixture keeps a suffix
+after the tier word, e.g. `StandardNhwc`. The tiers select by prefix (`Quick*/*`,
+`Standard*/*`, ...), so a new test needs only the right prefix; to move it to another tier,
+rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture on
+`::testing::TestWithParam<int>` (or a `using Suite = ::testing::TestWithParam<int>;` alias) and
+`INSTANTIATE_TEST_SUITE_P(<Tier>, Suite, ::testing::Values(0))`, so its full name is
+`<Tier>/Suite.Test/0`. A plain `TEST`/`TEST_F` has no prefix and runs in no tier, so
+`test/utils/gtest_formating_checks.py` rejects it except for the hipDNN shim surface below.
+`-DMIOPEN_TEST_ALL=Off` builds run only the `Quick*` instantiations.
 
 ## GPU-free database synchronization
 
@@ -12,19 +24,61 @@ Ninja, matching the MIOpen component CI naming check. Missing build tools,
 including `ninja-build`, are installed through `sudo apt-get`; the environment
 needs passwordless sudo and network access to the package repositories and GitHub.
 
-With matching non-ASAN artifacts unpacked into `build`, run:
+With matching non-ASAN artifacts unpacked into `build`, run once per family:
 
 ```sh
 AMDGPU_FAMILIES=gfx94X-dcgpu TEST_TYPE=standard \
   python3 build/share/miopen/bin/run_dbsync_rocjitsu.py
 ```
 
-Run separately with `AMDGPU_FAMILIES=gfx950-dcgpu` and that family's artifacts.
-The gfx942 run covers 304 and 228 CUs; the gfx950 run covers 256 CUs. Each artifact
-tree must contain `miopen_gtest`, the matching CK grouped-convolution plugin, and
-the SystemDBs. Require non-skipped `StaticFDBSync` results for every CU count:
-exit status zero alone does not prove coverage. The `quick` tier intentionally
-skips this runner.
+The artifact tree of a family must contain `miopen_gtest`, the SystemDBs, and the CK
+grouped-convolution plugin (`libMIOpenCKGroupedConv_<arch>.so`) of every target in its
+rows below. The runner stops if a plugin is missing. It emulates each target under
+rocjitsu at the CU count in the table. Before each run it checks that the compiled
+`miopen_gtest` lists the named param in `--gtest_list_tests`, then it requires that
+exactly that `StaticFDBSync` param ran and opened the named SystemDB:
+
+| `AMDGPU_FAMILIES` | CK plugin | CU | `StaticFDBSync` param | SystemDB |
+| --- | --- | --- | --- | --- |
+| `gfx94X-dcgpu` | `gfx942` | 304 | `gfx942_304` | `gfx942130` |
+| `gfx94X-dcgpu` | `gfx942` | 228 | `gfx942_228` | `gfx942e4` |
+| `gfx950-dcgpu` | `gfx950` | 256 | `gfx950_256` | `gfx950100` |
+| `gfx90a` | `gfx90a` | 104 | `gfx90a_104` | `gfx90a68` |
+| `gfx110X-all` | `gfx1100` | 96 | `gfx1100_0` | `gfx110060` |
+| `gfx110X-all` | `gfx1101` | 54 | `gfx1101_27` | `gfx110136` |
+| `gfx110X-all` | `gfx1102` | 32 | `gfx1102_0` | `gfx110220` |
+| `gfx120X-all` | `gfx1200` | 32 | `gfx1200_0` | `gfx120020` |
+| `gfx120X-all` | `gfx1201` | 64 | `gfx1201_32` | `gfx120140` |
+| `gfx125X-dcgpu` | `gfx1250` | 256 | `gfx1250_256` | `gfx1250100` |
+
+The CU column is the physical CU count that the SystemDB name encodes. HIP reports
+WGPs on gfx11 and gfx12, so the gfx1101 and gfx1201 params carry half of it. The
+`gfx1100_0`, `gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
+why the runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
+
+One shipped Navi SystemDB is left out on purpose, and the runner prints
+`Not validating gfx1151` for it:
+
+- `gfx1151` (`gfx115128`, family `gfx1151`): `StaticFDBSync` still reports wrong
+  workspace sizes for `GemmWrwUniversal` and `ConvWinoFuryRxS<2-3>`. The `gfx1151`
+  family therefore validates nothing and exits 0.
+
+Exit status zero alone does not prove coverage. The runner also exits 0 for a family
+that has no target and for the `quick` tier, which intentionally skips it. The JSON
+check only runs after the runner has selected a target, so look for one line per row
+of the family in the log:
+
+```
+StaticFDBSync gfx942 @ 228 CU: checked StaticFDBSync/gfx942_228 ("gfx942", 228) on gfx942e4.HIP.fdb.txt
+```
+
+A job whose `TEST_TYPE` is `quick` skips the runner and prints
+`TEST_TYPE=quick: skipping GPU-free dbsync`. Do not count such a job as coverage.
+
+The runner's own checks are tested without rocjitsu or a GPU by
+`dbsync/test_run_dbsync_rocjitsu.py`, which pre-commit runs when the runner or
+`db_sync.cpp` changes. That test reads `db_sync.cpp` as text. Which params the build
+registers is checked by the runner against the binary itself.
 
 ## hipDNN shim surface
 
@@ -32,8 +86,8 @@ A test belongs to the hipDNN backend-swap surface if its full gtest name contain
 token `HipdnnShim`. Parameterized tests get it from the instantiation prefix, e.g.
 `INSTANTIATE_TEST_SUITE_P(HipdnnShim, GPU_ConvFwdApi_FP32, ...)`. Non-parameterized tests
 carry it directly in the suite name instead, e.g. `TEST_F(GPU_HipdnnShimConvFwdApi_FP32, ...)`,
-since `check_names.py`'s prefix check only applies to the `Smoke`/`Standard`/`Full`/`Perf`/
-`Unit` token used by parameterized instantiations.
+since `check_names.py`'s prefix check only applies to the `Quick`/`Standard`/`Comprehensive`/
+`Full` token used by parameterized instantiations.
 
 The token is deliberately specific: it is a filter, so a generic word like `Forwarding`
 would sooner or later pull in an unrelated test and silently double its runtime.
@@ -47,9 +101,9 @@ Two consequences of that being the only entry path, both easy to "fix" in the wr
 direction:
 
 - **Shim-surface tests stay out of `test_categories.yaml` on purpose.** The categorized
-  smoke/standard/full entries turn those patterns into a `--gtest_filter`, so a matching
-  pattern would register a third run of tests the parity entries already run twice. Absence
-  from that file is the design, not a gap.
+  quick/standard/comprehensive/full entries turn those patterns into a `--gtest_filter`, so
+  a matching pattern would register a third run of tests the parity entries already run
+  twice. Absence from that file is the design, not a gap.
 - **Excluding a shim-surface test means narrowing the parity filter,** not calling
   `add_gtest_negative_filter`. That function feeds the shard filter, which the parity entries
   do not use, so disabling a shim test through it looks like it worked and changes nothing.
@@ -366,18 +420,19 @@ hipDNN. The wrapper fails that call with `miopenStatusInternalError` instead of 
 again (`ScopedHipdnnCall` and `RejectReentrantCall` in `src/private/hipdnn_graph.cpp`, checked in
 `MIOPEN_WRAPPER_FORWARD`); the full account is in RFC 0001 section 4.7. These tests cover it:
 
-- `CPU_WrapperRoutingReentry_NONE.*` in `wrapper_routing.cpp` test the per-thread guard, the
-  failure it records, the trace line, and the build and run steps (`AcquireGraphWith`,
+- `Quick/CPU_WrapperRoutingReentry_NONE.*` in `wrapper_routing.cpp` test the per-thread guard,
+  the failure it records, the trace line, and the build and run steps (`AcquireGraphWith`,
   `RunGraphWith`) against a stand-in for hipDNN. A re-entry fails the call even when hipDNN
   succeeded, outranks hipDNN's own failure, and is never cached. Like every `CPU_` test in
   `miopen_gtest`, they need a visible device.
-- `CPU_HipdnnEraseOutsideLock_NONE.*` test the two helpers that create and release a handle's
-  hipDNN state without holding the map lock. The plugin's handle destructor takes that lock again
-  (when the plugin is built against the public library), which would deadlock `miopenDestroy`.
-- `CPU_WrapperRoutingReentryMacro_NONE.*` run the dispatch macro itself, through a stub named
-  like an entry point. The route is read from `MIOPEN_HIPDNN_FORWARDING` once per process, so the
-  tests skip unless it enables forwarding. The `wrapper_reentry_macro` ctest entry sets it and
-  fails when a test skips: gtest exits 0 for a skip, and a stray `MIOPEN_DISABLE_HIPDNN_FOR`
+- `Quick/CPU_HipdnnEraseOutsideLock_NONE.*` test the two helpers that create and release a
+  handle's hipDNN state without holding the map lock. The plugin's handle destructor takes that
+  lock again (when the plugin is built against the public library), which would deadlock
+  `miopenDestroy`.
+- `Quick/CPU_WrapperRoutingReentryMacro_NONE.*` run the dispatch macro itself, through a stub
+  named like an entry point. The route is read from `MIOPEN_HIPDNN_FORWARDING` once per process,
+  so the tests skip unless it enables forwarding. The `wrapper_reentry_macro` ctest entry sets it
+  and fails when a test skips: gtest exits 0 for a skip, and a stray `MIOPEN_DISABLE_HIPDNN_FOR`
   would otherwise leave an entry that checks nothing. It needs a visible device (without one,
   `miopen_gtest` aborts at start-up) but no compute, and no hipDNN install: with hipDNN missing
   the route is still hipDNN, so the tests do not skip. It is registered for the build tree and, in
@@ -386,9 +441,9 @@ again (`ScopedHipdnnCall` and `RejectReentrantCall` in `src/private/hipdnn_graph
   The flag-on workflow does not run it because its runner has no device.
 - `miopen-provider-plugin-reentry-guard` (registered by `dnn-providers/miopen-provider` in a
   superbuild that has both) runs `script/check_plugin_reentry.py`, which runs
-  `GPU_HipdnnReentry_FP32.RejectedCallThenDestroyReturns` (`hipdnn_reentry.cpp`): one forwarded
-  convolution on a fresh handle, then `miopenDestroy`. The script makes a stand-in plugin (the
-  provider's own sources built against the public library) the only engine through
+  `Full/GPU_HipdnnReentry_FP32.RejectedCallThenDestroyReturns/0` (`hipdnn_reentry.cpp`): one
+  forwarded convolution on a fresh handle, then `miopenDestroy`. The script makes a stand-in
+  plugin (the provider's own sources built against the public library) the only engine through
   `HIPDNN_PLUGIN_DIR` and sets `MIOPEN_TEST_EXPECT_REENTRY_REJECTION=1`. The test then passes only
   if the convolution failed with `miopenStatusInternalError`, `miopenGetLastForwardedError` agrees,
   the error string has the `[hipDNN-forwarded]` prefix and `miopenDestroy` returned within 30 s.

@@ -46,6 +46,7 @@
 #include "stinkytofu/transforms/asm/EpilogueStoreSinkPass.hpp"
 #include "stinkytofu/transforms/asm/FlattenCFGPass.hpp"
 #include "stinkytofu/transforms/asm/Gfx1250XnackHazardPass.hpp"
+#include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
@@ -129,12 +130,15 @@ const std::vector<PassInfo> availablePasses = {
          return createStinkyRemoveWaitCntPass(options);
      }},
     {"StinkyRemoveNopPass", [](const auto&) { return createStinkyRemoveNopPass(); }},
+    {"GirFencePlacementPass", [](const auto&) { return createGirFencePlacementPass(); }},
     {"RemoveDscntPass", [](const auto&) { return createRemoveDscntPass(); }},
     {"StinkyWaitCntInsertionPass",
      [](const std::vector<std::string>& args) {
          WaitCntInsertionOptions options;
          options.enableLoopCarriedTokenDeps = hasPassArg(args, "enableLoopCarriedTokenDeps");
          options.mergeWaitsInWmmaRuns = hasPassArg(args, "mergeWaitsInWmmaRuns");
+         options.disableTensorcntInsertion = hasPassArg(args, "disableTensorcntInsertion");
+         options.girFrameWaits = hasPassArg(args, "girFrameWaits");
          return createStinkyWaitCntInsertionPass(options);
      }},
     // Gfx1250XnackHazardPass accepts:
@@ -209,8 +213,15 @@ const std::vector<PassInfo> availablePasses = {
     //                       a ceiling, before the free blocks; hold keeps the
     //                       register the producer chose; auto (default) tries
     //                       allocate and falls back to hold
-    //   quadrant=any|prefer — prefer searches the VGPR bank the producer used
-    //                       for each block before the rest of the file
+    //   matrix=pin|accumulators|shape|auto — how matrix operands are placed.
+    //                       pin (default) keeps the producer's registers; shape
+    //                       keeps its grouping and lets the tuples move;
+    //                       accumulators pins the accumulators and moves A and B
+    //                       by shape; auto tries shape and falls back to pin
+    //   quadrant=any|prefer|plan — prefer searches the VGPR bank the producer
+    //                       used for each block before the rest of the file;
+    //                       plan chooses that bank for each block used in a
+    //                       loop, to cut predicted s_set_vgpr_msb
     //   report            — emit the shadow comparison (peak, highest, regionPeak)
     //   emitRegisterMap   — after apply, insert a producer→allocated TEXTBLOCK
     //   emitSymbolBreadcrumbs — after apply, append "// s18 was sgprTmp" comments
@@ -307,9 +318,15 @@ const std::vector<PassInfo> availablePasses = {
          return createInsertWaitAluPass(
              {hasPassArg(args, "enableESM2TrackValuVsrc"),
               hasPassArg(args, "sharedOrderCountFollowers"),
-              hasPassArg(args, "xdlCountFromNextWmma")});
+              hasPassArg(args, "xdlCountFromNextWmma"), hasPassArg(args, "ignoreWaitHide")});
      }},
-    {"InsertCoexecHazardPass", [](const auto&) { return createInsertCoexecHazardPass(); }},
+    // InsertCoexecHazardPass accepts:
+    //   checkInPlaceAccumulation — enable the opt-in in-place WMMA accumulation check
+    {"InsertCoexecHazardPass",
+     [](const std::vector<std::string>& args) {
+         return createInsertCoexecHazardPass(
+             /*checkInPlaceAccumulation=*/hasPassArg(args, "checkInPlaceAccumulation"));
+     }},
     {"RegionClonePass",
      [](const auto&) {
          return createRegionClonePass({CloneSpec{"InitCIterWmma", "label_LoopBeginL"}});

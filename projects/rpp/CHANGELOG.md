@@ -8,11 +8,17 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 - rocFFT acceleration for the HIP audio spectrogram, with plan caching. rocFFT is loaded at runtime with `dlopen` and is not a build dependency. It is packaged as a soft dependency (`Recommends` on Debian, `Suggests` on RPM). If `librocfft.so.0` cannot be loaded, the HIP spectrogram returns `RPP_ERROR_NOT_IMPLEMENTED`. All other functions are unaffected.
 - An in-house CPU FFT for the audio spectrogram. This replaces the FFTS dependency.
+- Support for gfx1251
 
 ### Changed
 
 - Audio augmentations are now always enabled. The `RPP_AUDIO_SUPPORT` CMake option has been removed.
 - `rppt_spectrogram` returns `RPP_ERROR_INVALID_ARGUMENTS` when `power` is not 1 or 2, when `windowLength` or `windowStep` is not positive, or when `nfft` is nonzero and smaller than `windowLength`.
+
+### Resolved issues
+
+- HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.
+- HIP `rppt_audio_tensor_add_tensor` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
 
 ### Removed
 
@@ -37,6 +43,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - Fixed HOST backend I8 Resize Mirror Normalize scalar path to use proper rounding and avoid intermediate type conversions, ensuring consistency with SIMD path and reference implementation.
 - Corrected `rppt_log` to return `RPP_ERROR_INVALID_SRC_DATATYPE` instead of the misleading `RPP_ERROR_INVALID_DST_DATATYPE` for unsupported source datatypes.
 - Fixed error propagation through the HIP kernel dispatcher: kernel launch failures now return `RPP_ERROR_HIP_LAUNCH` instead of `RPP_SUCCESS`, which previously masked launch errors as pixel mismatches on GPUs with no matching kernel binary.
+- Fixes Image tensor ops whose destination must have the same channel count as the source now return `RPP_ERROR_INVALID_DST_CHANNELS` when `srcDescPtr->c != dstDescPtr->c`.
 
 ## RPP 3.2.0 ROCm 10.1.0
 

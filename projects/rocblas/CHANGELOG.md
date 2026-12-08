@@ -3,6 +3,8 @@
 rocBLAS documentation is available at
 [https://rocm.docs.amd.com/projects/rocBLAS/en/latest/index.html](https://rocm.docs.amd.com/projects/rocBLAS/en/latest/index.html).
 
+## (Unreleased) rocBLAS 5.10.0
+
 ## (Unreleased) rocBLAS 5.9.0
 
 ### Added
@@ -19,6 +21,7 @@ rocBLAS documentation is available at
 
 ### Resolved issues
 
+* Fix `rocblas_set_workspace(handle, NULL, 0)` and `rocblas_set_device_memory_size(handle, 0)` leaving the handle with 0 bytes of device memory. The handle stayed rocBLAS-managed, but GEMM treated that empty pool as a permanent workspace budget, so hipBLASLt could no longer select split-K. Both calls now restore a rocBLAS-managed pool at the architecture default size. `ROCBLAS_DEVICE_MEMORY_SIZE` still applies only to newly created handles.
 * Fix wrong results from `gemm_strided_batched_ex` when `batch_count > 1` and a batch stride is 2^32 elements or more (for example `int8` with `m = n = 65536` and `stride_c = m * n`). Tensile and hipBLASLt kernels receive batch strides as 32-bit values, so every batch after the first was read from or written to the wrong place while the call returned `rocblas_status_success`. Such problems are now issued one batch at a time.
 * Fix trace and bench logging of `alpha` for `axpy_ex` and `scal_ex`, including batched and strided-batched forms, when `alpha_type` is `bf16_r`. The trace log wrote an empty `alpha` field, and the bench log omitted `--alpha`, so replaying the logged command with `rocblas-bench` ran with the default `alpha` of 1. Logging-helper failures in the `_ex` functions are now reported on `stderr` rather than silently discarded.
 * Fix the hipBLASLt backend ignoring the `rocblas_xf32_xdl_math_op` math mode for real `f32_r` Level 3 `gemm` and `gemm_ex`. The hipBLASLt compute type was always derived from the compute precision alone, so the backend ran full single precision while `rocblas_get_math_mode` still reported xf32, whereas the Tensile path applied `setF32XdlMathOp(XFloat32)` for the same problem. The hipBLASLt path now selects `HIPBLAS_COMPUTE_32F_FAST_TF32` when the handle requests xf32. This is newly reachable because `f32_r` now defaults to hipBLASLt on the MI300A.
@@ -29,6 +32,10 @@ rocBLAS documentation is available at
 * Fix Level 2 transposed `gemv` (`TransA != N`) failing its kernel launch when `n` is large enough that `grid.x * blockDim.x` reaches 2^32. HIP rejects that launch because the AQL grid size is 32 bits. The grid is now clamped to that limit, and the kernel walks the remaining columns in strides of `gridDim.x` using 64-bit indices.
 * Fix a crash on Windows when rocBLAS cannot find its Tensile library file and the deployment directory name contains a regex escape, such as `x-deploy`. The diagnostic that lists the library files built a `std::regex` from that path and threw `std::regex_error` instead of returning a status. Library filenames are now matched directly, and a missing directory no longer throws from the diagnostic itself.
 * Fix the rocBLAS library build on Python 3.12 when setuptools is not installed. `library/src/merge_archives.py` imported `distutils.spawn`, which that Python release removed from the standard library, so the archive merge step failed before parsing its arguments. The script now locates `ar` with `shutil.which`.
+* Fix Level 3 `trsm`, including batched and strided-batched forms, returning `rocblas_status_success` when an internal kernel launch fails, for example with `hipErrorInvalidKernelFile` when rocBLAS cannot load its own device code. `B` was left unchanged or partly updated. The left-side `n` = 1 path discarded the status of the internal `trsv` substitution, and the blocked solver for large problems discarded the status of its `gemm_ex` updates; both now return it.
+* Fix incorrect results from pointer-batched Level 3 `gemm` and `gemm_ex` (`gemm_batched`, `gemm_batched_ex`) when a leading dimension and `k` are large enough that a column offset overflows a signed 32-bit value inside Tensile or hipBLASLt. Non-batched and strided-batched GEMM already split `k` to stay under that limit. The pointer-batched path issued the whole `k` in one launch. It now uses the same split, and chunks after the first accumulate into `D` with `beta = 1`.
+* Fix Level 3 `dgmm`, including batched and strided-batched forms, failing its kernel launch on gfx942 when `n` or `batch_count` exceeds the 16-bit grid limit (65535). The gfx942 kernel, used for `f32_r` and for `f64_r` and `f32_c` above an `m` threshold, launched with `grid.y = (n - 1) / 32 + 1` and `grid.z = batch_count`. HIP rejects a Y or Z dimension above 65535, so `n` above 2,097,120 or `batch_count` above 65535 never ran. Both dimensions are now capped, and the kernel strides the remaining rows and batches. The general `dgmm` kernel already did this.
+* Fix the hipBLASLt backend treating a workspace as almost unlimited when the extra allocation a solution needs is larger than the workspace still available on the handle. The limit passed to the heuristic was `available - extra`, and that subtraction wrapped. The heuristic could then select an algorithm the workspace cannot hold. The call now returns `rocblas_status_memory_error`, or `rocblas_status_invalid_value` when querying solutions.
 
 ## rocBLAS 5.8.0 for ROCm 10.2.0
 
