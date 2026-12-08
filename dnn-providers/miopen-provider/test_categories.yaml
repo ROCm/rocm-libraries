@@ -32,8 +32,10 @@
 # IntegrationGpuKnobQueryConcurrency (16 threads x 3000 knob queries on one GPU
 # graph), IntegrationGpuPluginEagerUnload (loads and unloads the real plugin in
 # a child process) and
-# TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers (needs
-# a device for its MIOpen handle; quick holds only host-side basic unit tests).
+# TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers (8
+# threads x 2000 store/remove pairs on one handle). All three are multi-threaded
+# or process-level stress tests rather than basic unit tests; the other
+# TestMiopenHipdnnMiopenHandle cases stay in quick.
 # Both tiers use the _quick_excludes list.
 #
 # These categories apply to miopen_plugin_tests and miopen_plugin_integration_tests.
