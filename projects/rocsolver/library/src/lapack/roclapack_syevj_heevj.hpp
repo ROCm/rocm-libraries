@@ -125,6 +125,15 @@ __device__ S syevj_scale_on_overflow(const rocblas_int tid,
     return scl;
 }
 
+/** SYEVJ_TOLERANCE returns the convergence tolerance (res + diag) * abstol^2, or NaN, which
+    fails every convergence test, when res + diag is not finite (an Inf entry, or a NaN). **/
+template <typename S>
+__device__ S syevj_tolerance(const S res, const S diag, const S abstol)
+{
+    S norm2 = res + diag;
+    return std::isfinite(norm2) ? norm2 * abstol * abstol : std::numeric_limits<S>::quiet_NaN();
+}
+
 /** SYEVJ_SMALL_KERNEL/RUN_SYEVJ applies the Jacobi eigenvalue algorithm to matrices of size
     n <= SYEVJ_BLOCKED_SWITCH. For each off-diagonal element A[i,j], a Jacobi rotation J is
     calculated so that (J'AJ)[i,j] = 0. J only affects rows i and j, and J' only affects
@@ -256,7 +265,7 @@ __device__ void run_syevj(const rocblas_int dimx,
 
     S scl = syevj_scale_on_overflow(tix, dimx, tiy == 0, n, Acpy, cosines_res, local_res, local_diag);
 
-    S tolerance = (local_res + local_diag) * abstol * abstol;
+    S tolerance = syevj_tolerance(local_res, local_diag, abstol);
     S small_num = get_safemin<S>() / eps;
 
     // execute sweeps
@@ -423,8 +432,8 @@ __device__ void run_syevj(const rocblas_int dimx,
             *residual = sqrt(local_res) / scl;
             *n_sweeps = sweeps;
 
-            // 1 when the cap ended the loop or the residual is NaN or Inf, as on the blocked path;
-            // callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
+            // 1 when the cap ended the loop, the residual is NaN or Inf, or the norm is not finite
+            // (NaN tolerance); STEDCJ passes nullptr for its info
             if(info)
                 *info = (std::isfinite(local_res) && local_res <= tolerance) ? 0 : 1;
         }
@@ -661,7 +670,7 @@ ROCSOLVER_KERNEL void syevj_init(const rocblas_evect evect,
     if(tid == 0)
     {
         scales[bid] = scl;
-        norms[bid] = (local_res + local_diag) * abstol * abstol;
+        norms[bid] = syevj_tolerance(local_res, local_diag, abstol);
         residual[bid] = local_res;
         if(local_res < norms[bid])
         {

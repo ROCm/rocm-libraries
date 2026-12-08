@@ -66,7 +66,8 @@ void run_syevj(syevj_result<T>& r,
                const vector<T>& hA,
                rocblas_int bc = 1,
                rocblas_int max_sweeps = 100,
-               rocblas_fill uplo = rocblas_fill_upper)
+               rocblas_fill uplo = rocblas_fill_upper,
+               real_of<T> reltol = 0)
 {
     using S = real_of<T>;
     const rocblas_stride stA = rocblas_stride(n) * n;
@@ -87,7 +88,7 @@ void run_syevj(syevj_result<T>& r,
 
     CHECK_ROCBLAS_ERROR(rocsolver_syevj_heevj(true, handle, rocblas_esort_ascending,
                                               rocblas_evect_original, uplo, n, dA.data(), n, stA,
-                                              S(0), dres.data(), max_sweeps, dsweeps.data(),
+                                              reltol, dres.data(), max_sweeps, dsweeps.data(),
                                               dW.data(), rocblas_stride(n), dinfo.data(), bc));
 
     r.W.resize(size_t(n) * bc);
@@ -242,6 +243,32 @@ TEST(checkin_lapack, SYEVJ_nonfinite_reports_non_convergence)
             run_syevj(r, n, hA);
             EXPECT_EQ(r.info[0], 1) << "n = " << n << ", entry " << bad;
         }
+}
+
+/* An Inf diagonal entry cannot be scaled away, so it reports non-convergence on both paths. */
+TEST(checkin_lapack, SYEVJ_inf_diagonal_reports_non_convergence)
+{
+    for(rocblas_int n : {8, 58, 59})
+    {
+        auto hA = hilbert(n);
+        hA[0] = std::numeric_limits<float>::infinity();
+        syevj_result<float> r;
+        run_syevj(r, n, hA);
+        EXPECT_EQ(r.info[0], 1) << "n = " << n;
+    }
+}
+
+/* A finite matrix whose ||A||_F^2 * reltol^2 overflows converges at once: reltol >= 1
+   accepts A as it is. */
+TEST(checkin_lapack, SYEVJ_large_reltol_converges)
+{
+    for(rocblas_int n : {8, 58, 59})
+    {
+        syevj_result<float> r;
+        run_syevj(r, n, hilbert(n), 1, 100, rocblas_fill_upper, 1e30f);
+        EXPECT_EQ(r.info[0], 0) << "n = " << n;
+        EXPECT_EQ(r.n_sweeps[0], 0) << "n = " << n;
+    }
 }
 
 /* Input whose squared Frobenius norm overflows still converges to the right eigenpairs.
