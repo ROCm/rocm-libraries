@@ -349,9 +349,7 @@ def patch_wip_jobs(dtype):
             i.tile_m, i.tile_n, i.tile_k, i.warp_m, i.warp_n, i.warp_tile_n,
             i.pipeline,
         )  # fmt: skip
-        if i.split_k > 1:
-            out.append(("splitk", job))  # none ship (CACHE_DGRAD_PATCH_SPLIT_KS)
-        elif i.chiplet_swizzle:
+        if i.chiplet_swizzle:
             out.append(("chiplet", job))
         elif (
             geometry in aj.CACHE_DGRAD_PATCH_GEOMETRIES_V8

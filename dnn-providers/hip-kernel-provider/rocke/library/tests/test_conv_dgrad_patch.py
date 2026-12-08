@@ -413,9 +413,7 @@ class TestPatchAotGrid(unittest.TestCase):
             self.assertIn(geometry, listed)
             self.assertFalse(i.grouped)
             self.assertEqual(i.epilogue, "cshuffle")
-            # No split-K patch dgrad ships: they return wrong dX on a K that
-            # is not a multiple of tile_k * split_k (see aot_jobs).
-            self.assertEqual(aj.CACHE_DGRAD_PATCH_SPLIT_KS, ())
+            # No split-K patch dgrad ships: both validators refuse it.
             self.assertEqual(i.split_k, 1)
             self.assertEqual(i.vector_size_b, i.vector_size_c)
             if i.chiplet_swizzle:
