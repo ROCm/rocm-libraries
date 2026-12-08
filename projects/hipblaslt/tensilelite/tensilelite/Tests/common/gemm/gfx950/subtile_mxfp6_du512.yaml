@@ -4,8 +4,8 @@
 # MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 at DepthU 512, where a
 # canonical B row's K is three whole 128 B lines and B is loaded and kept in
 # LDS as line planes (SubtileFp6Planes).  A is c0c1
-# (HIPBLASLT_ORDER_COL256_R128_EXT); B is c0c1 in the first problem type and
-# canonical in the second.  The K sizes run the mainloop zero to seven times;
+# (HIPBLASLT_ORDER_COL256_R128_EXT); B is canonical in the first problem type
+# and c0c1 in the second, whose N must be a multiple of 256.  The K sizes run the mainloop zero to seven times;
 # with AssertSummationElementMultiple 128 the PGR1 kernels also take K that
 # is not a whole DepthU, the rest in a tail of one to three K steps.
 # No library phases: the LibraryClient's default problem has M=128, which no
@@ -39,7 +39,7 @@ GlobalParameters:
 
 BenchmarkProblems:
   -
-    - # c0c1 B
+    - # canonical B
       OperationType: GEMM
       DataType: F6
       DestDataType: S
@@ -52,7 +52,6 @@ BenchmarkProblems:
       UseBeta: True
       Batched: True
       SwizzleTensorA: True
-      SwizzleTensorB: True
 
     - &mt256_fork
       InitialSolutionParameters:
@@ -90,7 +89,7 @@ BenchmarkProblems:
           - Exact: [256, 512, 1, 2304]   # K % 512 = 256
 
   -
-    - # canonical B
+    - # c0c1 B
       OperationType: GEMM
       DataType: F6
       DestDataType: S
@@ -103,5 +102,19 @@ BenchmarkProblems:
       UseBeta: True
       Batched: True
       SwizzleTensorA: True
+      SwizzleTensorB: True
 
-    - *mt256_fork
+    - <<: *mt256_fork
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 1536]
+          - Exact: [256, 256, 1, 2048]
+          - Exact: [512, 256, 1, 2560]
+          - Exact: [256, 512, 1, 4096]
+          - Exact: [256, 256, 1, 128]   # K % 512 = 128
+          - Exact: [256, 256, 1, 384]   # K % 512 = 384
+          - Exact: [256, 256, 1, 640]   # K % 512 = 128
+          - Exact: [512, 256, 1, 1408]   # K % 512 = 384
+          - Exact: [256, 512, 1, 2304]   # K % 512 = 256

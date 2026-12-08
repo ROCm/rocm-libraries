@@ -112,12 +112,6 @@ namespace TensileLite
                 return entries.back();
             }
 
-            void clear()
-            {
-                entryMap.clear();
-                entries.clear();
-            }
-
         private:
             EntryMap entryMap;
             Entries  entries;
@@ -3422,16 +3416,12 @@ namespace TensileLite
 
                 void* ptr{};
 
-                if(needSwizzle && detail::isTiled128x4Fp6(desc.dataType())
-                   && !detail::canTile128x4Fp6(desc))
+                if(needSwizzle && detail::isTiled128x4Fp6(desc.dataType()))
                 {
-                    // No kernel reading COL256_R128 accepts this shape, so the layout is moot.
-                    // The GPU copy is no longer the last staged image the cache vouches for.
-                    g_swizzleCache.clear();
-                    ptr = uploadValidToGPU(desc, p, p.maxElements);
-                }
-                else if(needSwizzle && detail::isTiled128x4Fp6(desc.dataType()))
-                {
+                    if(!detail::canTile128x4Fp6(desc))
+                        throw std::runtime_error(
+                            "HIPBLASLT_ORDER_COL256_R128_EXT needs rows % 256 == 0 and K % 128 == 0: "
+                            + desc.getName());
                     using Tensor = Tensor::Manipulation::Tensor;
                     // padUnitK 0 marks the c0c1 image in the shared cache key.
                     auto swizzleKey = std::make_tuple(i,
@@ -3544,9 +3534,13 @@ namespace TensileLite
                         ptr = uploadValidToGPU(desc, p, p.maxElements);
                     }
                     else if(kernelMxScaleFormat
-                                == static_cast<int>(MXScaleFormat::HostPreSwizzle128x4)
-                            && detail::canShuffleScales128x4(desc, unrollMajor))
+                            == static_cast<int>(MXScaleFormat::HostPreSwizzle128x4))
                     {
+                        if(!detail::canShuffleScales128x4(desc, unrollMajor))
+                            throw std::runtime_error(
+                                "HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT needs rows % 128 "
+                                "== 0 and K blocks % 4 == 0: "
+                                + desc.getName());
                         // gpuInput.valid will no longer hold the GFX950 layout, so drop the
                         // state that says it does, as the NoSwizzle branch above does.
                         m_mxSwizzledDescriptor.erase(i);
