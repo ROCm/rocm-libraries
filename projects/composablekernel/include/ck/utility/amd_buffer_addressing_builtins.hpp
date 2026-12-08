@@ -1295,7 +1295,7 @@ __device__ void amd_async_load_global_to_lds(const T* global_base_ptr,
                    "n"(static_cast<uint32_t>(static_dst_offset_ * sizeof(T))),                   \
                    "v"(static_cast<uint32_t>(is_src_valid ? 1 : 0)),                             \
                    "v"(dst_vector_t(0))                                                          \
-                 : "memory")
+                 : "memory", "scc")
 
 // Selects the assembly by the number of bytes per thread (bytes_per_thread)
 #define CK_ASYNC_LOAD_BY_SIZE(ASM)                                                               \
