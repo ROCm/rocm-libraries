@@ -8447,6 +8447,16 @@ class TestSplitBalancedCells:
         assert first[4].before == 3
         assert self._kinds(second) == [("wait_lr", 1), ("mfma", 3)]
 
+    @pytest.mark.parametrize("rank, moved", [(4, True), (5, False)])
+    def test_later_reads_move_when_more_mfmas_than_the_gap_follow_the_consumer(
+            self, rank, moved):
+        """Eight MFMAs and a read-to-wait gap of two: cut at MFMA 4, three
+        follow the consumer and the later read moves; cut at 5, two do and
+        it stays."""
+        (first, second), = LogicalScheduler._splitBalancedCells([[self._cell(rank=rank)]], 2)
+        assert [em.moduleId for em in second if em.opType == "lr"] == ([4] if moved else [])
+        assert [em.moduleId for em in first if em.opType == "lr"] == ([3] if moved else [3, 4])
+
     def test_a_chain_of_later_reads_moves_whole(self):
         """Only the read directly behind the balanced one starts a path;
         the ones behind it keep their order."""
