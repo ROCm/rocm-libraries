@@ -7,13 +7,15 @@
 // registries name, to verify end-to-end packing + loading for each supported
 // architecture and kernel variant.
 //
-// The tests use the kpack C API directly (not AsmKpackArchive singleton) so
-// they are independent of the plugin directory resolution.
+// Most tests use the kpack C API directly (not the AsmKpackArchive singleton) so
+// they are independent of the plugin directory resolution. The AsmKpackArchive*
+// tests construct their own AsmKpackArchive on a scratch copy of an archive.
 
 #include <rocm_kpack/kpack.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -25,11 +27,14 @@
 #include <hip/hip_runtime.h>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "AsmSdpaTestSupport.hpp"
 #include "asm_fmha_v3_bwd_configs.hpp"
 #include "engines/asm_sdpa_engine/asm/AsmKernelPath.hpp"
+#include "engines/asm_sdpa_engine/asm/AsmKpackArchive.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaKernelUtils.hpp"
 #include "hip_kernel_provider_common/HipDeviceUtils.hpp"
 
@@ -309,6 +314,112 @@ TEST(TestAsmKpackLoading, MissingTocKeyReturnsError)
     EXPECT_EQ(data, nullptr);
 
     kpack_close(archive);
+}
+
+// =============================================================================
+// AsmKpackArchive: a damaged or incomplete archive names itself in the error
+// =============================================================================
+//
+// The kpack archives are built for every ASM SDPA arch whatever GPU_TARGETS is, so
+// these host-only tests use the gfx942 archive on any machine.
+
+constexpr const char* DAMAGE_TOC_KEY = "fmha_v3_fwd/MI300/fwd_hd128_bf16_rtne.co";
+
+/// Copies the gfx942 archive to <root>/gfx942/, the layout AsmKpackArchive resolves, and
+/// makes the copy writable whatever the source's permissions.
+std::filesystem::path stageGfx942Archive(const std::filesystem::path& root)
+{
+    const auto copy = root / "gfx942" / "hip_kernel_provider_sdpa_gfx942.kpack";
+    std::filesystem::create_directories(copy.parent_path());
+    std::filesystem::copy_file(kpackPath("gfx942"), copy);
+    std::filesystem::permissions(
+        copy, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+    return copy;
+}
+
+/// The intact copy serves DAMAGE_TOC_KEY, so a later failure is the damage, not the layout.
+void expectIntactArchiveServes(const std::filesystem::path& root)
+{
+    AsmKpackArchive intact(root);
+    const auto kernel = intact.getKernel(DAMAGE_TOC_KEY, "gfx942");
+    ASSERT_NE(kernel.data, nullptr);
+    ASSERT_GT(kernel.size, 0u);
+}
+
+/// getKernel throws HipdnnPluginException(INTERNAL_ERROR) whose message names @p archive.
+/// Returns the message, or "" when nothing was thrown, so a caller can check which call failed.
+std::string expectGetKernelNamesArchive(const std::filesystem::path& root,
+                                        const std::string& tocKey,
+                                        const std::filesystem::path& archive)
+{
+    AsmKpackArchive damaged(root);
+    try
+    {
+        damaged.getKernel(tocKey, "gfx942");
+        ADD_FAILURE() << "getKernel returned for '" << tocKey << "' from " << archive;
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+        EXPECT_NE(std::string(e.what()).find(archive.string()), std::string::npos) << e.what();
+        return e.what();
+    }
+    return {};
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveNamesATruncatedArchive)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto copy = stageGfx942Archive(scratch.path());
+    ASSERT_NO_FATAL_FAILURE(expectIntactArchiveServes(scratch.path()));
+
+    // Keep the header only.
+    std::filesystem::resize_file(copy, 16);
+
+    expectGetKernelNamesArchive(scratch.path(), DAMAGE_TOC_KEY, copy);
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveNamesAZeroFilledArchive)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto copy = stageGfx942Archive(scratch.path());
+    ASSERT_NO_FATAL_FAILURE(expectIntactArchiveServes(scratch.path()));
+
+    const auto size = std::filesystem::file_size(copy);
+    {
+        std::ofstream zeroed(copy, std::ios::binary | std::ios::trunc);
+        zeroed << std::string(size, '\0');
+    }
+    ASSERT_EQ(std::filesystem::file_size(copy), size);
+
+    expectGetKernelNamesArchive(scratch.path(), DAMAGE_TOC_KEY, copy);
+}
+
+// The only case that reaches getKernel's own throw: the damage cases fail in kpack_open.
+TEST(TestAsmKpackLoading, AsmKpackArchiveNamesTheArchiveForAMissingTocKey)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto copy = stageGfx942Archive(scratch.path());
+
+    const std::string missingTocKey = "fmha_v3_fwd/MI300/no_such_object.co";
+    const auto message = expectGetKernelNamesArchive(scratch.path(), missingTocKey, copy);
+
+    // kpack_open also throws naming the archive, so pin the failure to getKernel's own throw.
+    EXPECT_NE(message.find("kpack_get_kernel failed for tocKey='" + missingTocKey + "'"),
+              std::string::npos)
+        << message;
 }
 
 // =============================================================================

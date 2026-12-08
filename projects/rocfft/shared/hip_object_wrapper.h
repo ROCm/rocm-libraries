@@ -25,6 +25,7 @@
 
 #include "rocfft_hip.h"
 #include <type_traits>
+#include <utility>
 
 // RAII wrapper around HIP objects (or rocfft objects if TSuccess == rocfft_status_success)
 template <typename T, auto TCreate, auto TDestroy, auto TSuccess = hipSuccess, auto Tinit = nullptr>
@@ -110,6 +111,12 @@ struct hip_object_wrapper_t
     const T get_raw() const
     {
         return obj;
+    }
+
+    // relinquish the object, which the caller becomes responsible for
+    T release()
+    {
+        return std::exchange(obj, Tinit);
     }
 
 private:
