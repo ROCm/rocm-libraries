@@ -10073,10 +10073,12 @@ namespace
     }
 
     // Fails unless `gpu`, the handle's device, is of the class of the Hardware
-    // that hipBLASLt gives every query on its architecture name. Exact
-    // matches are found under that Hardware's class, but a device's mappings
-    // are made and saved under its own, so on a device of another class they
-    // would never be selected.
+    // that hipBLASLt gives queries on that device. Exact matches are found
+    // under that Hardware's class, but a device's mappings are made and saved
+    // under its own, so if the two differed they would never be selected.
+    // Each device is described by its own Hardware, so they are the same for
+    // every real device, also when devices of one architecture name differ in
+    // compute unit count or chip ID.
     //
     // In a build with HIPBLASLT_ENABLE_LOCAL_KERNEL_TEST, which is for tests
     // only, HIPBLASLT_LOCAL_KERNEL_TEST_CU=<device>=<count> gives one device's
@@ -10102,7 +10104,7 @@ namespace
         log_error(__func__,
                   "local kernels are not supported on this device: it is a",
                   localDeviceClassName(kind),
-                  "but hipBLASLt describes its architecture by another device, a",
+                  "but queries on it are answered for a",
                   localDeviceClassName(queriedKind));
         return rocblaslt_status_arch_mismatch;
     }
