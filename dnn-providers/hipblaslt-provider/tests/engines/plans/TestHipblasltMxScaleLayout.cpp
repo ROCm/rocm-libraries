@@ -16,6 +16,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "HipblasltUtils.hpp"
+#include "compilation/Program.hpp"
 #include "engines/plans/HipblasltMxScaleLayout.hpp"
 #include "engines/plans/MxTestUtils.hpp"
 
@@ -136,6 +137,145 @@ TEST(TestMxScaleLayout, NaturalVectorScaleIsPassThrough)
     const MxScalePrep prep(
         MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS, MxScaleFormat::NATURAL, 64, 1);
     EXPECT_TRUE(prep.isPassThrough());
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesNaturalPassThrough)
+{
+    for(const auto order : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
+    {
+        const MxScalePrep prep(order, order, MxScaleFormat::NATURAL, 64, 8);
+        EXPECT_EQ(mxScalePrepWorkspaceBytes(order, order, MxScaleFormat::NATURAL, 64, 8), 0u);
+        EXPECT_EQ(mxScalePrepWorkspaceBytes(order, order, MxScaleFormat::NATURAL, 64, 8),
+                  prep.workspaceSize());
+
+        const auto operandOrder
+            = order == MxOrder::K_CONTIGUOUS ? MxOrder::MN_CONTIGUOUS : MxOrder::K_CONTIGUOUS;
+        const std::array<std::array<int64_t, 2>, 2> vectorCases{{{1, 8}, {64, 1}}};
+        for(const auto [mn, kBlocks] : vectorCases)
+        {
+            const MxScalePrep vecPrep(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks);
+            EXPECT_EQ(
+                mxScalePrepWorkspaceBytes(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks),
+                0u);
+            EXPECT_EQ(
+                mxScalePrepWorkspaceBytes(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks),
+                vecPrep.workspaceSize());
+        }
+    }
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesNaturalTranspose)
+{
+    EXPECT_EQ(mxScalePrepWorkspaceBytes(
+                  MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS, MxScaleFormat::NATURAL, 16, 8),
+              hipblaslt_utils::WORKSPACE_ALIGNMENT);
+    EXPECT_EQ(mxScalePrepWorkspaceBytes(
+                  MxOrder::MN_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, 48, 5),
+              hipblaslt_utils::WORKSPACE_ALIGNMENT);
+
+    for(const auto order : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
+    {
+        const auto operandOrder
+            = order == MxOrder::K_CONTIGUOUS ? MxOrder::MN_CONTIGUOUS : MxOrder::K_CONTIGUOUS;
+        const std::array<std::array<int64_t, 2>, 2> cases{{{48, 4}, {16, 8}}};
+        for(const auto [mn, kBlocks] : cases)
+        {
+            const MxScalePrep prep(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks);
+            EXPECT_EQ(
+                mxScalePrepWorkspaceBytes(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks),
+                prep.workspaceSize());
+        }
+    }
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesSwizzledMatchesScaleBytes)
+{
+    const auto initialCompileCount = compilation::compileCount();
+    const auto initialModuleLoadCount = compilation::moduleLoadCount();
+
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        for(const auto sourceOrder : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
+        {
+            const size_t bytes48x5
+                = mxScalePrepWorkspaceBytes(sourceOrder, MxOrder::K_CONTIGUOUS, format, 48, 5);
+            EXPECT_EQ(bytes48x5,
+                      alignUp(mxScaleBytes(format, 48, 5), hipblaslt_utils::WORKSPACE_ALIGNMENT))
+                << toString(format);
+            EXPECT_EQ(bytes48x5, 512u) << toString(format);
+
+            const size_t bytes64x16
+                = mxScalePrepWorkspaceBytes(sourceOrder, MxOrder::K_CONTIGUOUS, format, 64, 16);
+            EXPECT_EQ(bytes64x16,
+                      alignUp(mxScaleBytes(format, 64, 16), hipblaslt_utils::WORKSPACE_ALIGNMENT))
+                << toString(format);
+            EXPECT_EQ(bytes64x16, 1024u) << toString(format);
+        }
+    }
+
+    EXPECT_EQ(compilation::compileCount(), initialCompileCount);
+    EXPECT_EQ(compilation::moduleLoadCount(), initialModuleLoadCount);
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesRejectsInvalidInputs)
+{
+    const auto expectBadParam = [](MxOrder sourceOrder,
+                                   MxOrder operandOrder,
+                                   MxScaleFormat format,
+                                   int64_t mn,
+                                   int64_t kBlocks) {
+        try
+        {
+            static_cast<void>(
+                mxScalePrepWorkspaceBytes(sourceOrder, operandOrder, format, mn, kBlocks));
+            ADD_FAILURE() << "expected HIPDNN_PLUGIN_STATUS_BAD_PARAM";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        }
+    };
+
+    expectBadParam(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, 0, 8);
+    expectBadParam(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, 64, 0);
+    expectBadParam(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, -1, 8);
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        expectBadParam(MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS, format, 64, 8);
+    }
+    expectBadParam(
+        MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, static_cast<MxScaleFormat>(99), 64, 8);
+}
+
+TEST(TestMxScaleLayout, PrepWorkspaceBytesRejectsOverflow)
+{
+    constexpr int64_t LARGE_DIM = int64_t{1} << 40;
+    const auto expectOverflow = [](MxOrder sourceOrder,
+                                   MxOrder operandOrder,
+                                   MxScaleFormat format,
+                                   int64_t mn,
+                                   int64_t kBlocks) {
+        try
+        {
+            static_cast<void>(
+                mxScalePrepWorkspaceBytes(sourceOrder, operandOrder, format, mn, kBlocks));
+            ADD_FAILURE() << "expected HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+        }
+    };
+
+    expectOverflow(MxOrder::MN_CONTIGUOUS,
+                   MxOrder::K_CONTIGUOUS,
+                   MxScaleFormat::NATURAL,
+                   LARGE_DIM,
+                   LARGE_DIM);
+    for(const auto format : {MxScaleFormat::SWIZZLED_GFX950, MxScaleFormat::SWIZZLED_GFX1250})
+    {
+        expectOverflow(MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS, format, LARGE_DIM, LARGE_DIM);
+    }
 }
 
 // The swizzled formats are Tensile's, and Tensile only has K-contiguous (TN) MX

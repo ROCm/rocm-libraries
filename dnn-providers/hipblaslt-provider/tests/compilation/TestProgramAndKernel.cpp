@@ -64,12 +64,51 @@ TEST(TestProgram, UnknownSourceThrows)
     EXPECT_THROW(Program("NoSuchKernel.cpp", {}), hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+TEST(TestProgram, CompileCountIncrementsOnCompileAndScopedFailureThrows)
+{
+    const std::vector<std::string> options{"-std=c++17", "--offload-arch=gfx950"};
+    const auto initialCompileCount = compileCount();
+    const auto initialModuleLoadCount = moduleLoadCount();
+
+    EXPECT_FALSE(compileKernelSource(relayout::SOURCE_NAME, options).empty());
+    EXPECT_EQ(compileCount(), initialCompileCount + 1);
+    EXPECT_EQ(moduleLoadCount(), initialModuleLoadCount);
+
+    {
+        const ScopedCompileFailureForTesting guard;
+        try
+        {
+            static_cast<void>(compileKernelSource(relayout::SOURCE_NAME, options));
+            ADD_FAILURE()
+                << "expected compileKernelSource to throw under ScopedCompileFailureForTesting";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+        }
+        EXPECT_EQ(compileCount(), initialCompileCount + 2);
+    }
+
+    EXPECT_FALSE(compileKernelSource(relayout::SOURCE_NAME, options).empty());
+    EXPECT_EQ(compileCount(), initialCompileCount + 3);
+}
+
 TEST(TestGpuProgram, CompilesTheEmbeddedSource)
 {
     SKIP_IF_NO_DEVICES();
     const Program program(relayout::SOURCE_NAME, optionsForCurrentDevice());
     EXPECT_NE(program.getKernel(relayout::GFX950_KERNEL), nullptr);
     EXPECT_NE(program.getKernel(relayout::GFX1250_KERNEL), nullptr);
+}
+
+TEST(TestGpuProgram, ModuleLoadCountIncrementsOnProgramConstruct)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto initialCompileCount = compileCount();
+    const auto initialModuleLoadCount = moduleLoadCount();
+    const Program program(relayout::SOURCE_NAME, optionsForCurrentDevice());
+    EXPECT_EQ(compileCount(), initialCompileCount + 1);
+    EXPECT_EQ(moduleLoadCount(), initialModuleLoadCount + 1);
 }
 
 TEST(TestGpuProgram, UnknownKernelThrows)

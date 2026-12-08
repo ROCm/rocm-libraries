@@ -1,6 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +21,8 @@
 #include "HipblasltUtils.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
 #include "TestWorkarounds.hpp"
+#include "compilation/Program.hpp"
+#include "engines/plans/HipblasltMxMatmulPlan.hpp"
 #include "engines/plans/HipblasltMxMatmulPlanBuilder.hpp"
 #include "engines/plans/MxArchSupport.hpp"
 #include "engines/plans/MxTestUtils.hpp"
@@ -231,6 +235,26 @@ bool onArch(const char* arch)
 bool onGfx1250()
 {
     return hipblaslt_plugin_test::isGfx1250Target(hipdnn_test_sdk::utilities::currentDeviceArch());
+}
+
+MxScaleFormat probeResolvedScaleFormat(const HipdnnEnginePluginHandle& handle,
+                                       const GraphWrapper& graph)
+{
+    const auto& deqA
+        = graph.getNodeWrapper(0)
+              .attributesAs<hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes>();
+    const auto& deqB
+        = graph.getNodeWrapper(1)
+              .attributesAs<hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes>();
+    const auto& matmul
+        = graph.getNodeWrapper(2)
+              .attributesAs<hipdnn_flatbuffers_sdk::data_objects::MatmulAttributes>();
+    const auto& tensorMap = graph.getTensorMap();
+    const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqA.x_tensor_uid());
+    const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqB.x_tensor_uid());
+    return resolveMxPlanScaleFormat(
+               handle, deqA, deqB, matmul, tensorMap, selectMxScaleFormat(handle, tXA, tXB))
+        .scaleFormat;
 }
 
 } // namespace
@@ -1203,4 +1227,191 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, BuildPlanThrowsOnInvalidGraph)
     HipdnnEnginePluginExecutionContext ctx;
     EXPECT_THROW(_builder.buildPlan(_handle, graph, ctx), HipdnnPluginException);
     EXPECT_FALSE(ctx.hasValidPlan());
+}
+
+class TestGpuHipblasltMxMatmulPlanBuilderDeath : public MxGpuPlanBuilderTestBase
+{
+protected:
+    void runWorkspaceNoCompileChild(const GraphWrapper& graph, MxScaleFormat expectedFormat)
+    {
+        EXPECT_EQ(compilation::compileCount(), 0u);
+        EXPECT_EQ(compilation::moduleLoadCount(), 0u);
+
+        const auto ws = _builder.getWorkspaceSize(_handle, graph);
+        EXPECT_GT(ws, 0u);
+        EXPECT_EQ(compilation::compileCount(), 0u);
+        EXPECT_EQ(compilation::moduleLoadCount(), 0u);
+
+        HipdnnEnginePluginExecutionContext ctx;
+        _builder.buildPlan(_handle, graph, ctx);
+        EXPECT_TRUE(ctx.hasValidPlan());
+        if(ctx.hasValidPlan())
+        {
+            EXPECT_EQ(ctx.plan().getWorkspaceSize(_handle), ws);
+            EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(), expectedFormat);
+        }
+        EXPECT_EQ(compilation::compileCount(), 1u);
+        EXPECT_EQ(compilation::moduleLoadCount(), 1u);
+
+        if(::testing::Test::HasFailure())
+        {
+            std::_Exit(1);
+        }
+        std::fprintf(stderr, "workspace_no_compile_ok\n");
+        std::_Exit(0);
+    }
+
+    void runBuildPlanCompileFailureChild(const GraphWrapper& graph, MxScaleFormat expectedFormat)
+    {
+        size_t ws = 0;
+        {
+            const compilation::ScopedCompileFailureForTesting failCompile;
+            EXPECT_TRUE(_builder.isApplicable(_handle, graph));
+            EXPECT_EQ(compilation::compileCount(), 0u);
+
+            try
+            {
+                ws = _builder.getWorkspaceSize(_handle, graph);
+            }
+            catch(...)
+            {
+                ADD_FAILURE() << "getWorkspaceSize threw";
+            }
+            EXPECT_GT(ws, 0u);
+            EXPECT_EQ(compilation::compileCount(), 0u);
+
+            HipdnnEnginePluginExecutionContext ctx;
+            try
+            {
+                _builder.buildPlan(_handle, graph, ctx);
+                ADD_FAILURE() << "buildPlan did not throw on relayout compile failure";
+            }
+            catch(const HipdnnPluginException& e)
+            {
+                EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+            }
+            EXPECT_FALSE(ctx.hasValidPlan());
+        }
+
+        HipdnnEnginePluginExecutionContext ctx;
+        _builder.buildPlan(_handle, graph, ctx);
+        EXPECT_TRUE(ctx.hasValidPlan());
+        if(ctx.hasValidPlan())
+        {
+            EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(), expectedFormat);
+            EXPECT_EQ(ctx.plan().getWorkspaceSize(_handle), ws);
+        }
+
+        if(::testing::Test::HasFailure())
+        {
+            std::_Exit(1);
+        }
+        std::fprintf(stderr, "build_plan_compile_failure_ok\n");
+        std::_Exit(0);
+    }
+};
+
+TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, GetWorkspaceSizeDoesNotCompileOrLoadModule)
+{
+    SKIP_IF_WORKAROUND_ISSUE_13715();
+    const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
+    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+
+    const auto expectedFormat = probeResolvedScaleFormat(_handle, graph);
+    if(expectedFormat == MxScaleFormat::NATURAL)
+    {
+        GTEST_SKIP() << "no swizzled MX kernel selected on this device";
+    }
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+    EXPECT_EXIT(runWorkspaceNoCompileChild(graph, expectedFormat),
+                ::testing::ExitedWithCode(0),
+                "workspace_no_compile_ok");
+#pragma clang diagnostic pop
+}
+
+TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
+{
+    SKIP_IF_WORKAROUND_ISSUE_13715();
+
+    const auto checkParity = [this](const flatbuffers::FlatBufferBuilder& fb) {
+        const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+        const auto builderWs = _builder.getWorkspaceSize(_handle, graph);
+        HipdnnEnginePluginExecutionContext ctx;
+        _builder.buildPlan(_handle, graph, ctx);
+        ASSERT_TRUE(ctx.hasValidPlan());
+        EXPECT_EQ(builderWs, ctx.plan().getWorkspaceSize(_handle));
+    };
+
+    if(!onGfx1250())
+    {
+        for(const bool mnContiguous : {false, true})
+        {
+            checkParity(createMxGraphWithLayout(
+                MxOperandLayout::K_K, DT::FP8_E4M3, DT::HALF, DT::UNSET, mnContiguous));
+            checkParity(createMxGraphWithLayout(
+                MxOperandLayout::K_K, DT::FP4_E2M1, DT::HALF, DT::UNSET, mnContiguous));
+            checkParity(createMxGraphWithLayout(
+                MxOperandLayout::K_K, DT::FP8_E5M2, DT::HALF, DT::UNSET, mnContiguous));
+        }
+        checkParity(createMxGraphWithLayout(MxOperandLayout::MN_MN, DT::FP8_E4M3, DT::HALF));
+        checkParity(createMxGraphWithLayout(MxOperandLayout::K_MN, DT::FP8_E4M3, DT::HALF));
+        checkParity(createMxGraphWithLayout(MxOperandLayout::MN_K, DT::FP8_E4M3, DT::HALF));
+    }
+    else
+    {
+        for(const bool mnContiguous : {false, true})
+        {
+            checkParity(createMxGraphWithLayout(
+                MxOperandLayout::K_K, DT::FP8_E4M3, DT::BFLOAT16, DT::UNSET, mnContiguous));
+            checkParity(createMxGraphWithLayout(
+                MxOperandLayout::K_K, DT::FP4_E2M1, DT::BFLOAT16, DT::UNSET, mnContiguous));
+        }
+    }
+
+    const auto largeKFb = hipdnn_test_sdk::utilities::createValidMxMatmulGraph({16, 8192},
+                                                                               {8192, 1},
+                                                                               {8192, 16},
+                                                                               {1, 8192},
+                                                                               {16, 16},
+                                                                               {16, 1},
+                                                                               {16, 256},
+                                                                               {256, 16},
+                                                                               DT::FP8_E4M3,
+                                                                               DT::FLOAT,
+                                                                               DT::FP8_E8M0,
+                                                                               DT::FP8_E8M0,
+                                                                               DT::FLOAT,
+                                                                               32,
+                                                                               false,
+                                                                               false,
+                                                                               DT::UNSET,
+                                                                               {256, 1},
+                                                                               {1, 256});
+    checkParity(largeKFb);
+}
+
+TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, BuildPlanThrowsOnRelayoutCompileFailure)
+{
+    SKIP_IF_WORKAROUND_ISSUE_13715();
+    const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
+    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+
+    const auto expectedFormat = probeResolvedScaleFormat(_handle, graph);
+    if(expectedFormat == MxScaleFormat::NATURAL)
+    {
+        GTEST_SKIP() << "no swizzled MX kernel selected on this device";
+    }
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+    EXPECT_EXIT(runBuildPlanCompileFailureChild(graph, expectedFormat),
+                ::testing::ExitedWithCode(0),
+                "build_plan_compile_failure_ok");
+#pragma clang diagnostic pop
 }
