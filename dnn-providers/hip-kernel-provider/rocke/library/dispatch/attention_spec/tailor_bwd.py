@@ -15,7 +15,8 @@ the one place that converts them:
 - **Window.** The spec's ``mask.left = L`` keeps ``L`` keys ending at the
   diagonal (hipDNN's meaning). Both backward requests take FlashAttention's
   window, where ``left_bound = W`` keeps ``W + 1`` keys, so they get ``L - 1``
-  (as :func:`rocke.numeric.sdpa_reference.hipdnn_left_to_window` converts it).
+  from :func:`rocke.numeric.sdpa_reference.hipdnn_left_to_window`, the one
+  conversion point.
 - **Strides.** A request without strides assumes dense BHSD, while the spec's
   default layout is ``bshd``. Every tensor's strides are therefore written
   explicitly. The gradients take their primal's layout: ``dq`` is laid out as
@@ -31,6 +32,8 @@ from __future__ import annotations
 
 import math
 from typing import Any
+
+from rocke.numeric.sdpa_reference import hipdnn_left_to_window
 
 from .spec import AttentionSpec, Mask, SpecError, Target
 
@@ -75,7 +78,7 @@ def bwd_band_fields(mask: Mask) -> dict[str, Any]:
     if mask.type == "causal":
         return {"left_bound": -1, "right_bound": 0, "bottom_right": bottom_right}
     return {
-        "left_bound": -1 if mask.left is None else mask.left - 1,
+        "left_bound": hipdnn_left_to_window(-1 if mask.left is None else mask.left),
         "right_bound": -1 if mask.right is None else mask.right,
         "bottom_right": bottom_right,
     }

@@ -16,7 +16,7 @@ import re
 import pytest
 
 from dispatch.attention_spec import Bias, Mask, Strides, load_spec
-from dispatch.attention_spec.explain import explain_bwd
+from dispatch.attention_spec.explain import explain_bwd, explain_hipdnn_bwd
 from dispatch.attention_spec.from_hipdnn import (
     BWD_INPUT_KEYS,
     BWD_NODE_KEYS,
@@ -325,6 +325,10 @@ class TestBias:
             ((B, HQ, SQ, 1), "float"),
             ((3, HQ, SQ, SKV), "float"),
             ((B, HQ, SQ, SKV), "bfloat16"),
+            # Neither 1 nor HQ heads: not per_batch.
+            ((B, 2, SQ, SKV), "float"),
+            # Rank 3.
+            ((B, SQ, SKV), "float"),
         ],
     )
     def test_shapes_and_dtypes_the_spec_cannot_hold(self, dims, data_type):
@@ -333,6 +337,61 @@ class TestBias:
         )
         assert spec.bias is None
         assert [u.split(":")[0] for u in unsupported] == ["attn_mask_tensor_uid"]
+
+    @pytest.mark.parametrize(
+        "strides",
+        [
+            # A broadcast view: full dims, zero batch and head strides.
+            [0, 0, SKV, 1],
+            # Padded rows.
+            [HQ * SQ * (SKV + 4), SQ * (SKV + 4), SKV + 4, 1],
+        ],
+    )
+    def test_bias_that_is_not_packed(self, strides):
+        spec, unsupported = _translate(
+            inputs={"attn_mask_tensor_uid": 10},
+            outputs={"dbias_tensor_uid": 11},
+            tensors=[
+                _tensor(10, (B, HQ, SQ, SKV), "float", strides=strides),
+                _tensor(11, (B, HQ, SQ, SKV), "float"),
+            ],
+        )
+        assert (spec.bias, spec.bwd.dbias) == (None, False)
+        assert [u.split(":")[0] for u in unsupported] == ["attn_mask_tensor_uid"]
+
+    def test_a_size_one_dim_may_have_any_stride(self):
+        spec, unsupported = _translate(
+            inputs={"attn_mask_tensor_uid": 10},
+            tensors=[_tensor(10, (1, 1, SQ, SKV), "float", strides=[0, 7, SKV, 1])],
+        )
+        assert (spec.bias, unsupported) == (Bias("shared", "fp32"), ())
+
+    @pytest.mark.parametrize(
+        "dbias, field",
+        [
+            (_tensor(11, (1, 1, SQ, SKV), "float"), "dims"),
+            (_tensor(11, (B, HQ, SQ, SKV), "half"), "dtype"),
+            (
+                _tensor(
+                    11,
+                    (B, HQ, SQ, SKV),
+                    "float",
+                    strides=[HQ * SQ * (SKV + 4), SQ * (SKV + 4), SKV + 4, 1],
+                ),
+                "strides",
+            ),
+        ],
+    )
+    def test_dbias_in_another_layout_is_unsupported(self, dbias, field):
+        spec, unsupported = _translate(
+            inputs={"attn_mask_tensor_uid": 10},
+            outputs={"dbias_tensor_uid": 11},
+            tensors=[_tensor(10, (B, HQ, SQ, SKV), "float"), dbias],
+        )
+        assert spec.bias == Bias("full", "fp32")
+        assert spec.bwd.dbias is False
+        assert len(unsupported) == 1
+        assert unsupported[0].startswith(f"dbias_tensor_uid: {field} ")
 
     def test_dbias_without_bias(self):
         spec, unsupported = _translate(
@@ -459,6 +518,25 @@ class TestOtherFields:
             _translate(graph)
 
 
+class TestExplainHipdnn:
+    def test_matches_explain_of_the_translated_spec(self):
+        graph = _graph()
+        spec, unsupported = _translate(graph)
+        info = explain_hipdnn_bwd(graph, "gfx950")
+        assert info.pop("spec") == spec.to_json()
+        assert info == explain_bwd(spec, unsupported=unsupported)
+
+    def test_a_field_the_spec_cannot_hold_is_a_decline(self):
+        """``explain_bwd(spec)`` alone would call this node supported."""
+        graph = _graph(parameters={"padding_mask": True})
+        spec, _ = _translate(graph)
+        assert explain_bwd(spec)["supported"] is True
+        info = explain_hipdnn_bwd(graph, "gfx950")
+        assert info["supported"] is False
+        assert info["unsupported"][0].startswith("padding_mask: ")
+        assert json.loads(json.dumps(info)) == info
+
+
 def _drop(group, key):
     def edit(g):
         del g["nodes"][0][group][key]
@@ -542,6 +620,7 @@ _BUNDLES = hipdnn_assets.golden_bundle_root()
 def test_hipdnn_assets_are_present_when_required(request):
     if not request.config.getoption("--rocke-require-hipdnn-assets"):
         pytest.skip("--rocke-require-hipdnn-assets not given")
+    assert _HELPER is not None, hipdnn_assets.SKIP_REASON
     assert _TEMPLATES, hipdnn_assets.SKIP_REASON
     assert _GRAPHS, hipdnn_assets.SKIP_REASON
 

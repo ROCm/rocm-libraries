@@ -443,6 +443,15 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # because library/tests/conftest.py puts the library root ahead of the test
 # root on sys.path; importlib import mode alone does not prevent it
 # (checked by tests/dispatch/attention/test_import_resolution.py).
+# The rocKE umbrella sets ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS when it
+# stages the optional hipDNN assets (the SdpaFwd and SdpaBackward bundles, the
+# forward graph template and the backward node's JSON helper); the attention and
+# SDPA entries then fail instead of skipping when an asset is missing.
+# Standalone platform builds leave it disabled.
+set(_ROCKE_SDPA_PYTEST_ARGS "")
+if(ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS)
+  set(_ROCKE_SDPA_PYTEST_ARGS " --rocke-require-hipdnn-assets")
+endif()
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "add_test(rocke_library_attention_pytest ${_ROCKE_INSTALLED_PYTEST}"
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/test_wmma_fmha_fwd_v2_spec.py\""
@@ -451,7 +460,7 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/dispatch/attention\""
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/dispatch/attention_spec\""
        " --ignore \"${ROCKE_TEST_CTEST_REL}tests/library/tests/dispatch/attention/test_gfx1151_attention_dispatch_numeric.py\""
-       " -v -rs --timeout=60)\n")
+       "${_ROCKE_SDPA_PYTEST_ARGS} -v -rs --timeout=60)\n")
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "set_tests_properties(rocke_library_attention_pytest PROPERTIES\n"
        "  LABELS \"ckc\\;python\\;attention\\;dispatch\\;host\\;quick\"\n"
@@ -463,13 +472,8 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
 # case tables. Pointed at the DIRECTORY so a new file there runs automatically;
 # a GPU test added there must be --ignore'd here and enrolled in the GPU lane.
 # Distinct from rocke_sdpa_reference_unit_pytest below, which runs only
-# tests/test_sdpa_reference_contract.py. The rocKE umbrella sets the requirement
-# when it stages the optional hipDNN assets; standalone platform builds leave it
-# disabled.
-set(_ROCKE_SDPA_PYTEST_ARGS "")
-if(ROCKE_REQUIRE_INSTALLED_HIPDNN_SDPA_ASSETS)
-  set(_ROCKE_SDPA_PYTEST_ARGS " --rocke-require-hipdnn-assets")
-endif()
+# tests/test_sdpa_reference_contract.py. Takes the same hipDNN-asset requirement
+# as the attention entry above.
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "add_test(rocke_library_sdpa_pytest ${_ROCKE_INSTALLED_PYTEST}"
        " \"${ROCKE_TEST_CTEST_REL}tests/library/tests/sdpa\""

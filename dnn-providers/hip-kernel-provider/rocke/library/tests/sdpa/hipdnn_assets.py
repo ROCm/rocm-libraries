@@ -3,7 +3,8 @@
 
 """Locate the hipDNN sources the SDPA contract tests cross-check against.
 
-The SDPA graph template and the golden bundles live in the hipDNN part of the
+The SDPA graph template, the backward node's JSON helper and the golden
+bundles live in the hipDNN part of the
 monorepo, outside rocke. An installed test tree carries a copy under ``hipdnn/``
 beside this module (the rocKE umbrella ``CMakeLists.txt`` installs it for an
 embedded build); a source checkout reads the monorepo. The tests that
@@ -86,7 +87,10 @@ _SDPA_BWD_JSON_HELPER = (
 
 def sdpa_bwd_json_helper() -> Path | None:
     """hipDNN's ``SdpaBackwardAttributes`` JSON helper, the authority on the
-    backward node's keys. Source checkouts only (not in the installed copy)."""
+    backward node's keys."""
+    installed = _INSTALLED / Path(_SDPA_BWD_JSON_HELPER).name
+    if installed.is_file():
+        return installed
     root = repo_root()
     path = None if root is None else root / _SDPA_BWD_JSON_HELPER
     return path if path is not None and path.is_file() else None

@@ -14,7 +14,12 @@ import pytest
 
 from dispatch.attention_bwd.registry import AttentionBwdRequest, dispatch_attention_bwd
 from dispatch.attention_spec import SpecError, load_spec
-from dispatch.attention_spec.tailor_bwd import bwd_band_fields, tailor_bwd
+from dispatch.attention_spec.tailor_bwd import (
+    bwd_band_fields,
+    general_request,
+    tailor_bwd,
+    unified_request,
+)
 from kernels.common.attention_bwd_plan import AttnBwdRequest
 from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
 from rocke.numeric.sdpa_reference import keep
@@ -318,6 +323,13 @@ class TestPaged:
     def test_paged_needs_token_major_q(self):
         with pytest.raises(SpecError, match=r"^layout: "):
             tailor_bwd(_spec(kv_cache={"paged": True}, layout="bhsd"))
+
+    def test_each_request_builder_takes_only_its_own_kind_of_spec(self):
+        """Called directly, neither builder turns the other's spec into a request."""
+        with pytest.raises(SpecError, match=r"^kv_cache: "):
+            general_request(_spec(kv_cache={"paged": True}))
+        with pytest.raises(SpecError, match=r"^kv_cache: "):
+            unified_request(_spec())
 
 
 class TestTarget:

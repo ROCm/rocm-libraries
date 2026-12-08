@@ -29,7 +29,7 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 | `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
 | `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
 | `tailor_bwd.py` | `tailor_bwd(spec)`: the backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
-| `explain.py` | `explain_bwd(spec)` / `supports_bwd(spec)`: the candidate, route and kernel id the backward dispatcher picks, or why every candidate declines. CPU only. |
+| `explain.py` | `explain_bwd(spec)` / `supports_bwd(spec)` (and `explain_hipdnn_bwd(graph, arch)`): the candidate, route and kernel id the backward dispatcher picks, or why every candidate declines. CPU only. |
 | `from_hipdnn.py` | `spec_from_hipdnn_bwd(node, tensors, arch)`: a hipDNN `SdpaBackwardAttributes` node as a spec (see [From hipDNN](#from-hipdnn)). |
 | `examples/` | Example specs; every one is loaded by the tests. |
 
@@ -233,8 +233,10 @@ and takes the mask through hipDNN's own resolver. `unsupported` lists, as
 `key: reason`, each node field the spec cannot hold: run-time sequence lengths
 (`padding_mask`, `seq_len_*`, ragged offsets), a run-time scale tensor,
 caller-provided dropout tensors, the RNG dump, V heads different from K heads,
-mixed dtypes, a non-packed LSE. Pass it on with `explain_bwd(spec,
-unsupported=...)`, which then declines. A key hipDNN does not write, or a node
+mixed dtypes, a non-packed LSE, a bias that is not packed, a dBias in another
+layout than the bias. Pass it on with `explain_bwd(spec, unsupported=...)`,
+which then declines; `explain_hipdnn_bwd(graph, arch)` does both steps in one
+call. A key hipDNN does not write, or a node
 hipDNN's frontend would reject, raises `ValueError`.
 
 ## Changing the format

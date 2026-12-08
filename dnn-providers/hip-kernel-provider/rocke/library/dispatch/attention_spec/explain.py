@@ -13,13 +13,13 @@ but no device.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .spec import AttentionSpec, SpecError
 from .tailor_bwd import tailor_bwd
 
-__all__ = ["explain_bwd", "supports_bwd"]
+__all__ = ["explain_bwd", "explain_hipdnn_bwd", "supports_bwd"]
 
 
 def _bwd_arches() -> tuple[str, ...]:
@@ -49,7 +49,9 @@ def explain_bwd(
     ``unsupported`` is the ``key: reason`` list a translation into the spec
     returned (:func:`.from_hipdnn.spec_from_hipdnn_bwd`): fields of the source
     the spec could not hold. A non-empty list is a decline, reported as
-    ``unsupported`` and in ``reason``; the candidates are still listed.
+    ``unsupported`` and in ``reason``; the candidates are still listed. For a
+    hipDNN node, :func:`explain_hipdnn_bwd` does the translation and passes
+    the list on, so it cannot be forgotten.
 
     A spec the request cannot carry raises :class:`SpecError`; a spec the
     kernels decline is reported, not raised.
@@ -124,3 +126,21 @@ def supports_bwd(
     except SpecError as ex:
         return False, str(ex)
     return info["supported"], info["reason"]
+
+
+def explain_hipdnn_bwd(
+    graph_json: Mapping[str, Any], arch: str, *, num_cus: int | None = None
+) -> dict[str, Any]:
+    """:func:`explain_bwd` of a hipDNN graph's ``SdpaBackwardAttributes`` node.
+
+    Translates the node (:func:`.from_hipdnn.spec_from_hipdnn_bwd_graph`) and
+    passes its ``unsupported`` list on, so a node field the spec cannot hold is
+    a decline rather than a silently different problem. The result also carries
+    the translated ``spec`` (its JSON form).
+    """
+    from .from_hipdnn import spec_from_hipdnn_bwd_graph
+
+    spec, unsupported = spec_from_hipdnn_bwd_graph(graph_json, arch)
+    info = explain_bwd(spec, num_cus=num_cus, unsupported=unsupported)
+    info["spec"] = spec.to_json()
+    return info

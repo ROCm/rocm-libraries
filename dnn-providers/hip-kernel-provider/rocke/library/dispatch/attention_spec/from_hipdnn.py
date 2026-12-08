@@ -11,7 +11,7 @@
 - ``spec`` has only a ``bwd`` block and ``target.arch``;
 - ``unsupported`` lists, as ``key: reason``, every node field the spec cannot
   hold (run-time sequence lengths, a run-time scale tensor, user dropout masks,
-  ...). Nothing is dropped silently: a caller that needs the exact node declines
+  a bias that is not packed, a dBias in another layout, ...). Nothing is dropped silently: a caller that needs the exact node declines
   when the list is not empty.
 
 The mask, dtype and tensor parsing reuse :mod:`dispatch.sdpa.hipdnn`, so a key
@@ -26,12 +26,16 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from dispatch.sdpa.hipdnn import (
-    _dtype,
-    _flag,
-    _reject_unknown_keys,
-    _resolve_band,
-    _sdpa_tensor,
-    _tensor_table,
+    BWD_INPUT_KEYS,
+    BWD_NODE_KEYS,
+    BWD_OUTPUT_KEYS,
+    BWD_PARAMETER_KEYS,
+    hipdnn_dtype,
+    json_flag,
+    reject_unknown_keys,
+    resolve_band,
+    sdpa_tensor,
+    tensor_table,
 )
 
 from .spec import (
@@ -50,57 +54,6 @@ from .spec import (
 __all__ = ["spec_from_hipdnn_bwd", "spec_from_hipdnn_bwd_graph"]
 
 BWD_NODE_TYPE = "SdpaBackwardAttributes"
-
-# Every key SdpaBackwardAttributes.hpp writes (sdpa_backward_attributes.fbs).
-BWD_NODE_KEYS = frozenset(
-    {"name", "type", "compute_data_type", "inputs", "outputs", "parameters"}
-)
-BWD_INPUT_KEYS = frozenset(
-    {
-        "q_tensor_uid",
-        "k_tensor_uid",
-        "v_tensor_uid",
-        "o_tensor_uid",
-        "do_tensor_uid",
-        "stats_tensor_uid",
-        "scale_tensor_uid",
-        "attn_mask_tensor_uid",
-        "seq_len_q_tensor_uid",
-        "seq_len_kv_tensor_uid",
-        "seed_tensor_uid",
-        "offset_tensor_uid",
-        "dropout_mask_tensor_uid",
-        "dropout_scale_tensor_uid",
-        "dropout_scale_inv_tensor_uid",
-        "sink_token_tensor_uid",
-    }
-)
-BWD_OUTPUT_KEYS = frozenset(
-    {
-        "dq_tensor_uid",
-        "dk_tensor_uid",
-        "dv_tensor_uid",
-        "dbias_tensor_uid",
-        "dsink_token_tensor_uid",
-        "rng_dump_tensor_uid",
-    }
-)
-BWD_PARAMETER_KEYS = frozenset(
-    {
-        "alibi_mask",
-        "padding_mask",
-        "causal_mask",
-        "causal_mask_bottom_right",
-        "is_deterministic_algorithm",
-        "dropout_probability",
-        "attn_scale_value",
-        "left_bound",
-        "right_bound",
-        "max_total_seq_len_q",
-        "max_total_seq_len_kv",
-        "diagonal_alignment",
-    }
-)
 
 _REQUIRED_INPUTS = ("q", "k", "v", "o", "do", "stats")
 _REQUIRED_OUTPUTS = ("dq", "dk", "dv")
@@ -128,6 +81,18 @@ def _layout(tensors: Mapping[str, Any]) -> str | Strides:
     return Strides(**{n: tensors[n].strides for n in ("q", "k", "v", "o")})
 
 
+def _is_packed(dims: tuple[int, ...], strides: tuple[int, ...]) -> bool:
+    """Row-major and dense. A size-1 dim's stride is never used to address an
+    element, so it may be anything; a zero stride on a longer dim (a broadcast
+    view) is not packed."""
+    expect = 1
+    for dim, stride in zip(reversed(dims), reversed(strides)):
+        if dim != 1 and stride != expect:
+            return False
+        expect *= dim
+    return True
+
+
 def _bias(
     entry, b: int, h: int, s_q: int, s_kv: int, dtype: str, unsupported: list[str]
 ) -> Bias | None:
@@ -147,6 +112,12 @@ def _bias(
     if entry.dtype not in ("fp32", dtype):
         unsupported.append(
             f"{key}: bias dtype {entry.dtype}; the spec takes fp32 or {dtype}"
+        )
+        return None
+    if not _is_packed(entry.dims, entry.strides):
+        unsupported.append(
+            f"{key}: bias strides {list(entry.strides)}; the spec takes a packed "
+            f"bias of dims {list(entry.dims)}"
         )
         return None
     per_batch = bb == b or b == 1
@@ -180,11 +151,11 @@ def spec_from_hipdnn_bwd(
     outputs = node_json.get("outputs") or {}
     params = node_json.get("parameters") or {}
     where = "SDPA backward node"
-    _reject_unknown_keys(where, node_json, BWD_NODE_KEYS)
-    _reject_unknown_keys(f"{where} inputs", inputs, BWD_INPUT_KEYS)
-    _reject_unknown_keys(f"{where} outputs", outputs, BWD_OUTPUT_KEYS)
-    _reject_unknown_keys(f"{where} parameters", params, BWD_PARAMETER_KEYS)
-    table = _tensor_table(tensors_json)
+    reject_unknown_keys(where, node_json, BWD_NODE_KEYS)
+    reject_unknown_keys(f"{where} inputs", inputs, BWD_INPUT_KEYS)
+    reject_unknown_keys(f"{where} outputs", outputs, BWD_OUTPUT_KEYS)
+    reject_unknown_keys(f"{where} parameters", params, BWD_PARAMETER_KEYS)
+    table = tensor_table(tensors_json)
     unsupported: list[str] = []
 
     def entry(group: Mapping, key: str):
@@ -196,7 +167,7 @@ def spec_from_hipdnn_bwd(
                 f"node references tensor uid {uid}, which is not in the graph"
             )
         raw = table[int(uid)]
-        return raw, _sdpa_tensor(raw, table)
+        return raw, sdpa_tensor(raw, table)
 
     t: dict[str, Any] = {}
     for name in _REQUIRED_INPUTS + _REQUIRED_OUTPUTS:
@@ -243,7 +214,7 @@ def spec_from_hipdnn_bwd(
             unsupported.append(
                 f"{name}_tensor_uid: dtype {t[name].dtype} != Q's {dtype}"
             )
-    compute = _dtype(node_json.get("compute_data_type", "float")) or "fp32"
+    compute = hipdnn_dtype(node_json.get("compute_data_type", "float")) or "fp32"
     if compute != "fp32":
         unsupported.append(
             f"compute_data_type: {compute}; the kernels accumulate in fp32"
@@ -294,7 +265,7 @@ def spec_from_hipdnn_bwd(
     elif scale_value is not None:
         scale = float(scale_value)
 
-    diagonal, left, right = _resolve_band(params)
+    diagonal, left, right = resolve_band(params)
     if left == -1 and right == -1:
         mask = Mask()
     else:
@@ -309,11 +280,26 @@ def spec_from_hipdnn_bwd(
     _, bias_tensor = entry(inputs, "attn_mask_tensor_uid")
     if bias_tensor is not None:
         bias = _bias(bias_tensor, b, h_q, s_q, s_kv, dtype, unsupported)
-    dbias = outputs.get("dbias_tensor_uid") is not None
+    _, dbias_tensor = entry(outputs, "dbias_tensor_uid")
+    dbias = dbias_tensor is not None
     if dbias and bias is None:
         if bias_tensor is None:
             unsupported.append("dbias_tensor_uid: dBias without a bias input")
         dbias = False
+    elif dbias:
+        # The kernels write dBias in the bias's own layout and dtype.
+        mismatch = [
+            f"{what} {got} != the bias's {want}"
+            for what, got, want in (
+                ("dims", list(dbias_tensor.dims), list(bias_tensor.dims)),
+                ("dtype", dbias_tensor.dtype, bias_tensor.dtype),
+                ("strides", list(dbias_tensor.strides), list(bias_tensor.strides)),
+            )
+            if got != want
+        ]
+        if mismatch:
+            unsupported.append(f"dbias_tensor_uid: {'; '.join(mismatch)}")
+            dbias = False
 
     dropout = None
     probability = params.get("dropout_probability")
@@ -341,7 +327,7 @@ def spec_from_hipdnn_bwd(
             "dsink_token_tensor_uid: a sink gradient without a sink input"
         )
 
-    if _flag(params, "padding_mask", where):
+    if json_flag(params, "padding_mask", where):
         unsupported.append(
             "padding_mask: per-batch lengths are run-time data (give them as varlen)"
         )
@@ -362,11 +348,11 @@ def spec_from_hipdnn_bwd(
         scale=scale,
         mask=mask,
         bias=bias,
-        alibi=_flag(params, "alibi_mask", where),
+        alibi=json_flag(params, "alibi_mask", where),
         sinks=sinks,
         dropout=dropout,
         bwd=BwdBlock(
-            deterministic=_flag(params, "is_deterministic_algorithm", where),
+            deterministic=json_flag(params, "is_deterministic_algorithm", where),
             dbias=dbias,
         ),
         target=Target(arch=arch),
