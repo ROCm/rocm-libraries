@@ -661,6 +661,9 @@ auto compare_nan_sensitive(const T& a, const T& b) ->
     //
     // Map the sign-magnitude bits to two's complement: a negative key becomes minus its magnitude.
     // -0.0 and +0.0 both become 0, and every other bit pattern (NaNs included) keeps its order.
+    // The integer bit path (fold -0.0, invert negative keys and set the sign bit, compare unsigned)
+    // orders keys the same way, but on gfx1201 it was 1-6% slower than this form in
+    // benchmark_device_radix_sort and no faster in benchmark_device_segmented_radix_sort.
     const auto to_signed_bits = [](const T& key)
     {
         const bit_key_type bits = ::rocprim::detail::bit_cast<bit_key_type>(key);
