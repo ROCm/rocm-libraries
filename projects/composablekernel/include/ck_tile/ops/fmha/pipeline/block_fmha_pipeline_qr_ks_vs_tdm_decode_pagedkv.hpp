@@ -627,12 +627,13 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             MaskScores(
                 s_acc, mask, q_origin, kv_tile_start, i_tile == num_total_loop - 1, seqlen_k_end);
             const SMPLComputeDataType s_scale = [&]() {
-                // a zero row has scale 0, and 0 times a masked score (-inf) would be NaN
+                // a zero row, or a zero descale, has scale 0, and 0 times a masked score (-inf)
+                // would be NaN
                 if constexpr(kDynamicQ)
                     return max(row_scale.get_thread_buffer()[0],
                                numeric<SMPLComputeDataType>::min());
                 else
-                    return scale_s;
+                    return max(scale_s, numeric<SMPLComputeDataType>::min());
             }();
 
             // STAGE 3, softmax
@@ -1150,7 +1151,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
                         return max(row_scale.get_thread_buffer()[0],
                                    numeric<SMPLComputeDataType>::min());
                     else
-                        return scale_s;
+                        return max(scale_s, numeric<SMPLComputeDataType>::min());
                 }();
                 MaskScores(s_acc,
                            mask,

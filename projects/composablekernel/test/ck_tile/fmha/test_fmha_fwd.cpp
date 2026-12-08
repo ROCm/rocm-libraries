@@ -4943,6 +4943,88 @@ TEST_P(SplitKVFp8ZeroScale, DataTypeConfig)
         EXPECT_NEAR(row_lse, std::log(static_cast<double>(kSeqlenK)), 1e-3) << r.out;
 }
 
+// The zero Q descale of SplitKVFp8ZeroScale on vectorized pages, where the last page holds keys
+// past seqlen_k: 65 keys take the decode pipeline's cooperative loop and 257 its wave-split loop.
+// K and V share a pool of one value, so O is that value whatever the layout inside a page.
+class SplitKVFp8ZeroScaleVectorized : public TestWithParam<std::tuple<bool, int>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKVFp8ZeroScaleVectorized);
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         SplitKVFp8ZeroScaleVectorized,
+                         Combine(EnableTestIf(std::is_same_v<DataTypeConfig, FmhaFwdFp8Bf16>),
+                                 Values(65, 257))); // seqlen_k
+
+TEST_P(SplitKVFp8ZeroScaleVectorized, DataTypeConfig)
+{
+    auto [_, seqlen_k] = GetParam();
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP() << "fp8 split-kv instances exist only on gfx1250";
+    using TypeConfig  = FmhaFwdTypeConfig<FmhaFwdFp8Bf16>;
+    using ODataType   = TypeConfig::ODataType;
+    using LSEDataType = TypeConfig::LSEDataType;
+
+    auto api                 = MakeVectorizedKVApi();
+    auto& a                  = api.args;
+    const auto nhead         = static_cast<std::size_t>(a.nhead_q);
+    const auto hdim          = static_cast<std::size_t>(a.hdim_q);
+    const int num_pages      = (seqlen_k + a.page_block_size - 1) / a.page_block_size;
+    const auto device_buffer = [&](std::size_t bytes, const void* host) {
+        api.buffers.push_back(std::make_unique<ck_tile::DeviceMem>(bytes));
+        api.buffers.back()->ToDevice(host);
+        return api.buffers.back()->GetDeviceBuffer();
+    };
+
+    constexpr float kValue = 0.5f;
+    const std::vector<ck_tile::fp8_t> q(nhead * hdim, ck_tile::type_convert<ck_tile::fp8_t>(1.f));
+    const std::vector<ck_tile::fp8_t> pool(num_pages * a.page_block_size * hdim,
+                                           ck_tile::type_convert<ck_tile::fp8_t>(kValue));
+    std::vector<int32_t> block_table(num_pages);
+    for(int i = 0; i < num_pages; ++i)
+        block_table[i] = i;
+    const int32_t seqlen_k_host[1] = {seqlen_k};
+    const float descale[3]         = {0.f, 1.f, 1.f}; // q, k, v
+
+    a.q_ptr                    = device_buffer(q.size() * sizeof(ck_tile::fp8_t), q.data());
+    a.k_ptr                    = device_buffer(pool.size() * sizeof(ck_tile::fp8_t), pool.data());
+    a.v_ptr                    = a.k_ptr;
+    a.block_table_ptr          = device_buffer(num_pages * sizeof(int32_t), block_table.data());
+    a.batch_stride_block_table = num_pages;
+    a.seqlen_k_ptr             = device_buffer(sizeof(seqlen_k_host), seqlen_k_host);
+    a.seqlen_k                 = seqlen_k;
+    const auto* descale_dev    = static_cast<const float*>(device_buffer(sizeof(descale), descale));
+    a.q_descale_ptr            = descale_dev;
+    a.k_descale_ptr            = descale_dev + 1;
+    a.v_descale_ptr            = descale_dev + 2;
+    // NaN until the kernel writes them
+    ck_tile::DeviceMem o_buf(nhead * hdim * sizeof(ODataType));
+    ck_tile::DeviceMem lse_buf(nhead * sizeof(LSEDataType));
+    o_buf.SetBytePattern(0xff);
+    lse_buf.SetBytePattern(0xff);
+    a.o_ptr   = o_buf.GetDeviceBuffer();
+    a.lse_ptr = lse_buf.GetDeviceBuffer();
+
+    testing::internal::CaptureStdout();
+    const float rc = fmha_fwd_splitkv(api.traits, a, ck_tile::stream_config{nullptr, false, 1});
+    const std::string out = testing::internal::GetCapturedStdout();
+    HIP_CHECK_ERROR(hipDeviceSynchronize());
+    ASSERT_GE(rc, 0) << out;
+    EXPECT_NE(out.find("_pertensor_vectorized"), std::string::npos) << out;
+
+    std::vector<ODataType> o(nhead * hdim);
+    std::vector<LSEDataType> lse(nhead);
+    o_buf.FromDevice(o.data());
+    lse_buf.FromDevice(lse.data());
+    const auto bad_o = std::count_if(o.begin(), o.end(), [](ODataType x) {
+        return !(std::abs(ck_tile::type_convert<float>(x) - kValue) < 1e-2f);
+    });
+    EXPECT_EQ(bad_o, 0) << "O[0] = " << ck_tile::type_convert<float>(o[0]) << out;
+    for(const LSEDataType row_lse : lse)
+        EXPECT_NEAR(row_lse, std::log(static_cast<double>(seqlen_k)), 1e-3) << out;
+}
+
 #endif // CK_TILE_FMHA_FWD_SPLITKV_API
 
 #if CK_TILE_FMHA_FWD_APPENDKV_API
