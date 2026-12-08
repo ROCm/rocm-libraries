@@ -671,8 +671,10 @@ try
          "once per partition (SPX: correct results, only for checking them, not for speed). The time "
          "is the full span, first launch to last partition done. Data placement follows "
          "--part_place_a/b/c/d: shared (one copy in the first partition's buffers, which the other "
-         "partitions read over peer access) or replicated (a copy per partition). Needs plain GEMM "
-         "and the heuristic solution selection; 1 = off.")
+         "partitions read over peer access) or replicated (a copy per partition); the epilogue "
+         "tensors follow A (scaleA), B (scaleB), D (aux, a bias gradient) or C (the others), and "
+         "amaxD is one per partition, reduced to the largest. Needs the heuristic solution "
+         "selection; a split PartitionedGemm cannot slice is skipped. 1 = off.")
 
         ("split_dim",
          value<std::string>(&split_dim_str)->default_value("N"),
@@ -748,9 +750,10 @@ try
 
         ("streamk_tile_scheduling",
          value<std::string>(&hipblaslt_bench_options::streamk_tile_scheduling_mode_str())->default_value(""),
-         "Legacy alias for hybrid_assignment_policy for API methods c, mix, and cpp. "
+         "Legacy alias for hybrid_assignment_policy via the "
+         "HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT extension attribute. "
          "Accepts off|0, on|1, auto|2 (case-insensitive). When omitted the bench "
-         "leaves the mode unset so the library default applies.")
+         "leaves the attribute unset so the library default applies.")
 
         ("hybrid_assignment_policy",
          value<std::string>(&hipblaslt_bench_options::hybrid_assignment_policy_str())->default_value(""),

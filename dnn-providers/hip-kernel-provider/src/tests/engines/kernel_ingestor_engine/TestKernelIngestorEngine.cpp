@@ -647,6 +647,17 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     const std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
+        "hipkernel.batchnorm_inference_pointwise.dispatch",
+        // The HIP MLOps engines, one pack table row each.
+        "hipkernel.resample_fwd.dispatch",
+        "hipkernel.resample_bwd.dispatch",
+        "hipkernel.layernorm_fwd.dispatch",
+        "hipkernel.layernorm_bwd.dispatch",
+        "hipkernel.rms_norm_fwd.dispatch",
+        "hipkernel.rms_norm_bwd.dispatch",
+        "hipkernel.batchnorm_inference.dispatch",
+        "hipkernel.batchnorm_training.dispatch",
+        "hipkernel.batchnorm_backward.dispatch",
         "hipkernel.conv_fwd.dispatch",
         "hipkernel.gfx950_conv_dgrad_aot.dispatch",
         "hipkernel.gfx942_conv_dgrad_aot.dispatch",

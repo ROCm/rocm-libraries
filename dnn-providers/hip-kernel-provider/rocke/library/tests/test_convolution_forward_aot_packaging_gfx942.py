@@ -60,7 +60,7 @@ from dispatch.grouped_convolution import (
 )
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_implicit_gemm import implicit_gemm_conv_grid
-from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.core.lower_llvm import lower_kernel_to_llvm
 
 _SEED = 942
 _ARCH = "gfx942"
@@ -333,8 +333,8 @@ def test_packaged_ir_is_the_sweep_kernel_up_to_its_symbol(catalog, dtype):
         ours = build_gfx942_conv_fwd_aot(spec)
         assert ours.name.startswith(spec.kernel_symbol_prefix())
         assert ours.name == spec.kernel_name()
-        ours_ir = _lower_kernel_to_llvm_python(ours, arch=_ARCH, llvm_flavor=flavor)
-        theirs_ir = _lower_kernel_to_llvm_python(theirs, arch=_ARCH, llvm_flavor=flavor)
+        ours_ir = lower_kernel_to_llvm(ours, arch=_ARCH, llvm_flavor=flavor)
+        theirs_ir = lower_kernel_to_llvm(theirs, arch=_ARCH, llvm_flavor=flavor)
         assert ours_ir.replace(ours.name, "@K") == theirs_ir.replace(
             theirs.name, "@K"
         ), identity.label()
@@ -357,9 +357,9 @@ def test_a_merged_instance_is_not_its_unmerged_twin(merged):
     flavor = kernel_sweep.current_llvm_flavor()
     ours = build_gfx942_conv_fwd_aot(spec)
     unmerged = build_gfx942_conv_fwd_aot(twin)
-    assert _lower_kernel_to_llvm_python(ours, arch=_ARCH, llvm_flavor=flavor).replace(
+    assert lower_kernel_to_llvm(ours, arch=_ARCH, llvm_flavor=flavor).replace(
         ours.name, "@K"
-    ) != _lower_kernel_to_llvm_python(unmerged, arch=_ARCH, llvm_flavor=flavor).replace(
+    ) != lower_kernel_to_llvm(unmerged, arch=_ARCH, llvm_flavor=flavor).replace(
         unmerged.name, "@K"
     )
 

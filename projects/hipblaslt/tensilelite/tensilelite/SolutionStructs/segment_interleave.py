@@ -20,8 +20,9 @@ The ordinary order in one buffer is [A0][A1][B0][B1]. Interleaving uses:
   [4,1]        VWA == WaveTileA        [A0][B whole][A1]
   [1,4]        VWB == WaveTileB        [B0][A whole][B1]
 
-* WaveTileContiguousA assigns one M half per wave, with consecutive A rows
-  across lanes. VWA only needs to divide WaveTileA.
+* _WaveTileContiguousA assigns one M half per wave, with consecutive A rows
+  across lanes. Solution derives it for gfx1250 non-TDMSplit [2,2] interleave when
+  final VWA < WaveTileA; it is not a tuning input.
 
 For [2,2], B stays whole when splitting it would make a read cross a component
 boundary; an odd WaveTileB can cause this. For [4,1]/[1,4], only the operand
@@ -33,7 +34,7 @@ The component sizes and LDS base determine which of two layouts applies:
 
   Needs a gap to reach another segment ("aligned"):
     Insert a gap before component 1 to reach a 64 KiB boundary. Buffers are
-    paired with WaveTileContiguousA; otherwise ping/pong remain separate.
+    paired with _WaveTileContiguousA; otherwise ping/pong remain separate.
 
   Packed order already reaches another segment ("tight"):
     Place each group's ping/pong copies together:
@@ -54,6 +55,8 @@ StreamK and Persistent DataParallel use paired placement when supported and keep
 separate ping/pong blocks otherwise, including when prefetching across persistent
 tiles. Persistent MX kernels with shadow init keep separate blocks to avoid extra
 SGPRs (see persistent_keeps_unpaired()).
+For WTCA, unpaired fallback is rejected in forced mode; auto instead selects
+an ordinary solution with interleave and WTCA off.
 
 Without MXSA M splitting, buffer placement for both MX scales is:
   With supported pairing:
@@ -191,7 +194,7 @@ def _mxsa_half_layout(state, paired=False):
             or state.get("MXScaleFormat") != "InMemorySwizzle"
             or state.get("TDMFuse") or state.get("TDMSplit")
             or state.get("DirectToVgprMXSA")
-            or not (state.get("WaveTileContiguousA") or _coarse(state, "A"))):
+            or not (state.get("_WaveTileContiguousA") or _coarse(state, "A"))):
         return None
     # The TDM component IDs must map directly to the two reserved M-half slots.
     if tdmWaveComponents(state, "MXSA")[0] != 2:
@@ -319,7 +322,7 @@ def read_immediate_component_reach(state, tc):
     o = state.get("LDSSegInterleaveOffsets") or {}
     if state.get("LDSSegmentInterleave") != 1 or not o.get("footprintPacked"):
         return 0
-    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("WaveTileContiguousA")):
+    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("_WaveTileContiguousA")):
         return 0
     if o.get("portSplit" + tc) or (o.get("componentSplit") and o.get("activeTC") == tc):
         return 0
@@ -528,7 +531,7 @@ def evaluate(state):
 
     # [2,2]: A uses adjacent rows, coarse tiles, or TDMSplit port-split tiles.
     _portSplit = _port_split_a(state)
-    if not (_coarse(state, "A") or _portSplit or state.get("WaveTileContiguousA")):               return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
+    if not (_coarse(state, "A") or _portSplit or state.get("_WaveTileContiguousA")):               return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
     # Swizzle-B: either B spans its whole LDS component (the read's wtid0*strideWaveN term is a pure
     # REPLACE by wtid0*writeStrideBytes), or the vIdx groups split evenly over the components (the read
     # adds the component jump per vIdx, like the normal reader). portSplit needs TDMSplit; defer.
@@ -559,7 +562,7 @@ def evaluate(state):
             "blockSpan": end if aligned else 0, "reason": reason}
 
 
-def b_rotate_reason(state, persistent=False):
+def b_rotate_reason(state):
     """LDSSegmentBRotate gate. Returns None when B-rotate can be applied, else the reject reason.
 
     Validate the logical [2,2] split layout used by aligned and paired tight kernels.
@@ -627,7 +630,6 @@ def b_rotate_reason(state, persistent=False):
         if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
     if state.get("LocalSplitU", 1) > 1:                       return "LocalSplitU>1 not supported"
     if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
-    if persistent:                                            return "persistent / StreamK not supported"
     return None
 
 

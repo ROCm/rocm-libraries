@@ -52,6 +52,23 @@ using namespace hip_kernel_provider::core;
 static_assert(hipdnn_plugin_sdk::HasGetEngineName<Container>::value,
               "Container::getEngineName must match the signature the plugin SDK calls");
 
+#ifdef HKP_HIP_MLOPS_SHIPPED
+/// The HIP MLOps operations on the ingestor: one engine per primary operation, each under its
+/// own name and id. Offered when this build's production root ships the HipMlops bundles
+/// (HKP_HIP_MLOPS_SHIPPED, tests/CMakeLists.txt). Literals, as the ingestor names below are.
+constexpr std::array<const char*, 9> HIP_MLOPS_INGESTOR_ENGINE_NAMES = {
+    "hipkernel:ResampleFwd",
+    "hipkernel:ResampleBwd",
+    "hipkernel:LayernormFwd",
+    "hipkernel:LayernormBwd",
+    "hipkernel:RmsNormFwd",
+    "hipkernel:RmsNormBwd",
+    "hipkernel:BatchnormInference",
+    "hipkernel:BatchnormTraining",
+    "hipkernel:BatchnormBackward",
+};
+#endif
+
 /// Engines this build configuration exposes: every compiled-in native engine, plus every
 /// shipped descriptor set. Spelled out here rather than read from the provider inventory,
 /// so an engine that disappears from that inventory fails these tests.
@@ -61,16 +78,13 @@ static_assert(hipdnn_plugin_sdk::HasGetEngineName<Container>::value,
 ///
 /// The ingestor names are literals where the others are shared constants, and must stay
 /// that way. The others are declared in C++ and read here from the same constant as
-/// production, so a rename moves both sides together and goes undetected. These two are
+/// production, so a rename moves both sides together and goes undetected. These are
 /// declared in descriptor JSON, so restating them here is an independent check.
 static std::vector<std::string> expectedEngineNames()
 {
     std::vector<std::string> names;
 #ifdef HIPDNN_ENGINE_ASM_SDPA
     names.emplace_back(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME);
-#endif
-#ifdef HIPDNN_ENGINE_HIP_MLOPS
-    names.emplace_back(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_NAME);
 #endif
 #ifdef HIPDNN_ENGINE_HIP_FLASH2
     names.emplace_back(hipdnn_data_sdk::utilities::HIP_FLASH2_ENGINE_NAME);
@@ -79,12 +93,18 @@ static std::vector<std::string> expectedEngineNames()
     names.emplace_back("hipkernel:ConvFwd");
     names.emplace_back("hipkernel:Pointwise");
 #endif
+#ifdef HKP_HIP_MLOPS_SHIPPED
+    names.insert(names.end(),
+                 HIP_MLOPS_INGESTOR_ENGINE_NAMES.begin(),
+                 HIP_MLOPS_INGESTOR_ENGINE_NAMES.end());
+#endif
     return names;
 }
 
 /// Upper bound for the fixed-size buffers below. Raise it when a configuration exposes
-/// more engines than this. FlyDSL alone adds one engine per kernel family.
-constexpr uint32_t MAX_EXPECTED_ENGINES = 32;
+/// more engines than this. FlyDSL alone adds one engine per kernel family, and the HIP MLOps
+/// operations on the ingestor nine.
+constexpr uint32_t MAX_EXPECTED_ENGINES = 48;
 
 TEST(TestContainer, ConstructsSuccessfully)
 {
@@ -128,24 +148,53 @@ TEST(TestContainer, CopyEngineIdsReportsTheSameCountWithAndWithoutABuffer)
     EXPECT_EQ(copiedEngines, std::min(totalFromCount, MAX_EXPECTED_ENGINES));
 }
 
-TEST(TestContainer, CopyEngineIdsWithBufferContainsHipMlopsEngineId)
+// HIP_MLOPS_ENGINE's name and id stay registered (EngineNames.hpp; ids are never reused), but
+// the hand-written engine was removed (ALMIOPEN-3078) and no engine is offered under its id.
+TEST(TestContainer, OffersNoEngineUnderTheRetiredHipMlopsEngineId)
 {
-#ifndef HIPDNN_ENGINE_HIP_MLOPS
-    GTEST_SKIP();
+    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    uint32_t numEngines = 0;
+    const auto totalEngines
+        = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
+
+    const auto last = engineIds.begin() + static_cast<std::ptrdiff_t>(numEngines);
+    EXPECT_EQ(std::find(engineIds.begin(), last, hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID),
+              last)
+        << "an engine is advertised under the retired HIP_MLOPS_ENGINE id";
+
+    const char* advertised = nullptr;
+    EXPECT_EQ(
+        Container::getEngineName(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID, &advertised),
+        HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
+// The HIP MLOps operations are served by the ingestor's engines, each offered under its own
+// name and id.
+TEST(TestContainer, OffersEachHipMlopsEngineUnderItsOwnId)
+{
+#ifndef HKP_HIP_MLOPS_SHIPPED
+    GTEST_SKIP() << "this build's production descriptor root ships no HipMlops bundle, so no "
+                    "HIP MLOps engine is offered";
 #else
     std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
     uint32_t numEngines = 0;
     const auto totalEngines
         = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
 
-    EXPECT_EQ(numEngines, totalEngines);
-
-    bool containsHipMlopsEngine = false;
-    for(const int64_t engine : engineIds)
+    const auto last = engineIds.begin() + static_cast<std::ptrdiff_t>(numEngines);
+    for(const auto* name : HIP_MLOPS_INGESTOR_ENGINE_NAMES)
     {
-        containsHipMlopsEngine |= (engine == hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID);
+        const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(name);
+        EXPECT_NE(std::find(engineIds.begin(), last, engineId), last)
+            << "engine '" << name << "' is not advertised";
+
+        const char* advertised = nullptr;
+        ASSERT_EQ(Container::getEngineName(engineId, &advertised), HIPDNN_PLUGIN_STATUS_SUCCESS)
+            << name;
+        EXPECT_EQ(std::string(advertised), name);
     }
-    EXPECT_EQ(containsHipMlopsEngine, true);
 #endif
 }
 
@@ -441,18 +490,18 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
 
-// The provider's schema guard's opt-in list (GraphSchema.hpp): the HIP MLOps and HIP Flash2
-// engines claim graph schema 1.4.0 (each of them gates ragged tensors, declared alignments and
-// offset multipliers), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim 1.6.0,
-// the SDK's newest (their forward matchers also gate cu_seq_len), and the two FlyDSL SDPA
-// backward engines claim 1.4.0 (their UEDs' sdk_version; their matchers reviewed against every field
-// up to it, and a backward graph never carries cu_seq_len). So does the RDNA WMMA prefill engine,
-// whose matcher gates paged K/V, ragged Q / O and their offset multipliers, and every declared
-// alignment. The three rocKE conv dgrad engines (gfx950, gfx942, gfx1250) claim 1.3.0: their
-// shared graph matcher (ConvDgradAotNative.cpp) gates alignment (multiples of 16 bytes) and
-// declines ragged tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged,
-// aligned and multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with
-// that engine's matchers.
+// The provider's schema guard's opt-in list (GraphSchema.hpp): the HIP Flash2 engine claims
+// graph schema 1.4.0 (it gates ragged tensors, declared alignments and offset multipliers), and
+// so do the nine HIP MLOps engines on the ingestor (their UEDs' sdk_version; their graph matches
+// gate the same fields), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim
+// 1.6.0 (their forward matchers also gate cu_seq_len). The two FlyDSL SDPA backward engines
+// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
+// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
+// and every declared alignment. The three rocKE conv dgrad engines (gfx950, gfx942, gfx1250)
+// claim 1.3.0: their shared graph matcher (ConvDgradAotNative.cpp) gates alignment (multiples
+// of 16 bytes) and declines ragged tensors. Every other engine stays at or below the 1.2.0
+// baseline, so ragged, aligned and multiplier graphs never reach it. Opting an engine in is an
+// edit here, reviewed with that engine's matchers.
 TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
 {
     const std::map<std::string, std::string> optedIn{
@@ -461,7 +510,15 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:Gfx1250ConvDgradAot", "1.3.0"},
         {"hipkernel:Gfx1151WmmaAttention", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_NAME), "1.6.0"},
-        {std::string(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_NAME), "1.4.0"},
+        {"hipkernel:ResampleFwd", "1.4.0"},
+        {"hipkernel:ResampleBwd", "1.4.0"},
+        {"hipkernel:LayernormFwd", "1.4.0"},
+        {"hipkernel:LayernormBwd", "1.4.0"},
+        {"hipkernel:RmsNormFwd", "1.4.0"},
+        {"hipkernel:RmsNormBwd", "1.4.0"},
+        {"hipkernel:BatchnormInference", "1.4.0"},
+        {"hipkernel:BatchnormTraining", "1.4.0"},
+        {"hipkernel:BatchnormBackward", "1.4.0"},
         {std::string(hipdnn_data_sdk::utilities::HIP_FLASH2_ENGINE_NAME), "1.4.0"},
         {"hipkernel:flydsl_sdpa_rdna", "1.6.0"},
         {"hipkernel:flydsl_sdpa_rdna_decode", "1.6.0"},
@@ -469,8 +526,8 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_bwd_merged", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.4.0"}};
+        {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
     Container container;
     const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();
