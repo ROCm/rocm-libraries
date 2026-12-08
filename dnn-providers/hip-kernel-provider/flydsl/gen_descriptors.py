@@ -102,6 +102,7 @@ from generators._instances import GFX1250_BWD_D128_DQ_TDM_POLICY  # noqa: E402
 from generators._instances import GFX1250_BWD_D64_MQA_MERGES  # noqa: E402
 from generators._instances import GFX1250_BWD_DIRECT_SCHEDULES  # noqa: E402
 from generators._instances import GFX1250_BWD_FP16_D256_MQA_MERGES  # noqa: E402
+from generators._instances import GFX1250_BWD_FP32_HEAD_MERGES  # noqa: E402
 from generators._sdpa_bwd_spec import U2_SYMBOLS, Spec, knobs_of  # noqa: E402
 
 # Descriptor schema version, as the loader spells it: UKD_VERSION_MAJOR = 1,
@@ -934,7 +935,7 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 row_companions["merge"] = merge
             role = GFX1250_BWD_FP16_D256_MQA_MERGES.get(
                 split_policy
-            ) or GFX1250_BWD_D64_MQA_MERGES.get(split_policy)
+            ) or GFX1250_BWD_D64_MQA_MERGES.get(split_policy) or GFX1250_BWD_FP32_HEAD_MERGES.get(split_policy)
             if op == "sdpa_bwd_dkdv" and role is not None:
                 merge = by_key.get((role, record["dtype"]))
                 if merge is None or not backward:

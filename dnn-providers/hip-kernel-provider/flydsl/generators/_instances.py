@@ -7398,6 +7398,10 @@ GFX1250_BWD_DIRECT_SCHEDULES = {
     55: ("f16", 256, 203, 0),
 }
 
+GFX1250_BWD_FP32_WMMA = {1102: 32, 1100: 64, 1101: 128, 1103: 256}
+GFX1250_BWD_FP32_HEAD_MERGES = {1103: "c5_d203_fp32_merge"}
+GFX1250_BWD_FP32_RUNTIME_WMMA = {1110: 32, 1111: 64, 1112: 128, 1113: 256}
+
 
 # Exact head-width objects can still consume per-batch sequence lengths.
 GFX1250_BWD_LENGTH_MASK_SCHEDULES = (
@@ -8198,6 +8202,64 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
             instances.append(
                 replace(base, knobs=base.knobs | {"gfx1250_long_causal_bshd": policy})
             )
+        runtime_priority = min(row.priority for row in instances) - 1
+        for policy, width in GFX1250_BWD_FP32_WMMA.items():
+            if kind == "dq" and width == 128:
+                continue
+            base = next(
+                row for row in instances
+                if row.dtype == "fp32" and row.knobs["head_dim"] == width
+                and row.knobs["floor"] == "g1"
+                and not any(row.knobs[key] for key in ("causal", "has_bias", "has_dropout"))
+            )
+            waves = 1 if kind == "dq" and width == 64 else 2
+            geometry = (
+                dict(block_q=32, block_kv=32) if kind == "dkdv"
+                else dict(block_m=waves * 16, block_n=32 if width == 32 else 16)
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs | geometry | dict(
+                        padded=int(width == 256),
+                        floor="g1" if width == 256 else "tail",
+                        num_waves=waves,
+                        block_threads=waves * 32,
+                        gfx1250_long_causal_bshd=policy,
+                    ),
+                )
+            )
+        for policy, width in GFX1250_BWD_FP32_RUNTIME_WMMA.items():
+            for causal in (0, 1):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == "fp32"
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and not any(row.knobs[key] for key in ("has_bias", "has_dropout"))
+                )
+                waves = 1 if kind == "dq" and width == 64 else 2
+                geometry = (
+                    dict(block_q=32, block_kv=32)
+                    if kind == "dkdv"
+                    else dict(block_m=waves * 16, block_n=32 if width == 32 else 16)
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=runtime_priority,
+                        knobs=base.knobs
+                        | geometry
+                        | dict(
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=policy,
+                        ),
+                    )
+                )
     return instances
 
 

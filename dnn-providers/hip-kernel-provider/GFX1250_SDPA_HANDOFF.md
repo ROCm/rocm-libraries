@@ -646,6 +646,42 @@ explicitly. See `phase2-odd-fwd-paired.TMmP30/installed-gpu1.egDqqu/`
 and `phase2-empty-row.7tcDav/installed-gpu1.zHdJcy/`. These fallback
 latencies do not replace the unbounded census ratios.
 
+### Phase 3: full-precision WMMA backward
+
+The strict AOTriton-OFF build used the relocated November SDK
+(`/data1/sgundabo/rocm-10.3.0a202611277`). Its clang revision and
+bitcode/compiler digest match the pinned device-codegen manifest.
+GPU1 seeds 2 and 3 used the installed provider, not raw launches.
+
+| Witness | Stock / provider (seeds 2 / 3) | Replay (µs, seeds 2 / 3) | Workspace |
+|---|---:|---:|---:|
+| `1a25a7a7`, D32 S128 | 1.257× / 1.262× | 49.2 / 50.9 | 262,144 B |
+| `012ea342`, D64 S256 B64 | 1.676× / 1.683× | 255.9 / 256.2 | 1,048,576 B |
+| `2c924f7f`, D64 S256 B16 | 1.594× / 1.553× | 132.8 / 136.0 | 524,288 B |
+| `99186237`, D203 GQA | 1.506× / 1.682× | 973.1 / 871.4 | 18,028,624 B |
+| `b25f0a6b`, D128 S512 | 2.288× / 2.289× | 1,821.7 / 1,822.1 | 2,097,152 B |
+
+The D64/D128 producer uses TDM to stage aligned tiles; D128 keeps
+the existing prep and dQ. D203 splits dK/dV per query head and merges
+five ordered FP32 partials per KV head. One byte below exact fit it
+uses the unsplit producer, retaining the tuned dQ at 8,625,664 B.
+The installed panel passed paired-stock and sampled FP64 gradients
+and poisoned eager/dirty replay. Both saved-plan formats passed for
+D203. See `phase3-fp32-wmma.GdhvT0/november-gpu1.WCEs8N/` and
+`november-runtime-sha256.txt` in the same campaign root.
+
+The runtime WMMA rows extend dense FP32 coverage to tight pitches
+and arbitrary widths through 256, including rectangular plain and
+top-left causal graphs. They rank behind compatible incumbent rows.
+The four synthetic odd-width fixtures (D29/D59/D111/D219) pass
+installed dispatch, paired stock and FP64 gradients, exact cap
+and cap-minus-one checks, guard bands and dirty replay on both
+seeds. They are coverage, not wins: all four trail stock in the
+tested geometries. The causal D256 producer bucket spills; its
+latency is not evidence for the planned native long-sequence path.
+Final receipts: `phase3-fp32-wmma.GdhvT0/runtime-ranked-gpu1.oKyNMF/`
+(10 target arms and 16 runtime coverage arms).
+
 For each passing source census seed the audit attributed all 645
 archived stage uses: 257 byte-identical, 189 differing only in the
 linker comment, and 199 selecting a different executable. Meeting the
@@ -695,8 +731,8 @@ Before an approved push or PR:
 | DVC target relative to the descriptor root | HSACOs / payload files |
 |---|---:|
 | `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
-| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 316 / 324 |
-| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 280 / 286 |
+| `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 329 / 337 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 291 / 297 |
 | `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 86 / 88 |
 | `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 239 / 241 |
 | `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
@@ -706,11 +742,13 @@ Before an approved push or PR:
 | `AOTriton/sdpa_gfx1250/direct_tail/gfx1250.dvc` | 20 / 22 |
 | `AOTriton/sdpa_bwd_gfx1250/gfx1250.dvc` | 167 / 169 |
 
-The four backward FlyDSL pointers and the general gfx1250 forward pointer
-match the verified local DVC cache and recovery mirror
-(`phase2-generic-q1.HvuKAQ/dvc-local.tsv`). The forward provenance fix records the
-prefill TDM helper dependency. The 236 regenerated forward objects contain
-one byte-identical object and 235 with only ELF linker-comment differences.
+The four backward pointers and both forward pointers match the verified
+local DVC cache and recovery mirror
+(`phase3-fp32-wmma.GdhvT0/runtime-ranked.a0iTzz/dvc-local.tsv` for
+backward and `phase3-forward-deps.65NDdQ/dvc-local.tsv` for forward).
+The FP32 TDM dependency rebuild preserved all 239 general forward
+objects byte-for-byte. Of the 76 prefill objects, two are byte-identical
+and 74 differ only in the ELF linker comment.
 No DVC objects have been published and no CMake default changed.
 
 ## GPU3 landing receipts

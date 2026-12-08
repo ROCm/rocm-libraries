@@ -480,7 +480,7 @@ def _tdm_load_views(
             num_warps=num_warps,
         )
         lds_iter = fx.inttoptr(
-            lds_ptr_ty, lds_base + fx.Int32(c0 * _width_params(elem_dtype)[0])
+            lds_ptr_ty, lds_base + fx.Int32(c0 * (elem_dtype.width // 8))
         )
         lds_view = fx.Tensor(
             fx.make_view(lds_iter, fx.make_layout((tile, 1), (lds_strides, 0)))

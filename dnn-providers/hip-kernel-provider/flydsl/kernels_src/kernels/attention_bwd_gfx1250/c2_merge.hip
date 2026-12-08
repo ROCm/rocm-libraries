@@ -6,6 +6,8 @@
 #if defined(HIPDNN_BWD_D256_MQA_MERGE)
 #include <hip/hip_fp16.h>
 using GradientElement = __half;
+#elif defined(HIPDNN_BWD_D203_FP32_MERGE)
+using GradientElement = float;
 #else
 using GradientElement = hip_bfloat16;
 #endif
@@ -20,6 +22,8 @@ static_assert(HIPDNN_BWD_GRADIENT_SPLITS == 2 || HIPDNN_BWD_GRADIENT_SPLITS == 4
               || HIPDNN_BWD_GRADIENT_SPLITS == 8);
 #elif defined(HIPDNN_BWD_D256_MQA_MERGE)
 static_assert(HIPDNN_BWD_GRADIENT_SPLITS == 4 || HIPDNN_BWD_GRADIENT_SPLITS == 8);
+#elif defined(HIPDNN_BWD_D203_FP32_MERGE)
+static_assert(HIPDNN_BWD_GRADIENT_SPLITS == 5);
 #else
 static_assert(HIPDNN_BWD_GRADIENT_SPLITS >= 2 && HIPDNN_BWD_GRADIENT_SPLITS <= 4);
 #endif
@@ -37,11 +41,18 @@ extern "C" __global__ __launch_bounds__(128) void fmha_bwd_c2_merge_gfx1250(
 #elif defined(HIPDNN_BWD_D256_MQA_MERGE)
     constexpr int64_t width = 256;
     constexpr int64_t heads = 1;
+#elif defined(HIPDNN_BWD_D203_FP32_MERGE)
+    constexpr int64_t width = 203;
+    constexpr int64_t heads = 2;
 #else
     constexpr int64_t width = 128;
     constexpr int64_t heads = 4;
 #endif
+#if defined(HIPDNN_BWD_D203_FP32_MERGE)
+    constexpr int64_t rows = 8;
+#else
     constexpr int64_t rows = 64;
+#endif
     constexpr int64_t threads = 128;
     const int64_t batch = blockIdx.z;
     const int64_t head = blockIdx.y;
@@ -54,14 +65,14 @@ extern "C" __global__ __launch_bounds__(128) void fmha_bwd_c2_merge_gfx1250(
     for(int64_t i = threadIdx.x / width; i < rows && firstRow + i < length;
         i += threads / width)
 #else
-#if !defined(HIPDNN_BWD_D256_MQA_MERGE)
+#if !defined(HIPDNN_BWD_D256_MQA_MERGE) && !defined(HIPDNN_BWD_D203_FP32_MERGE)
     const int64_t lane = threadIdx.x;
 #endif
     for(int64_t i = 0; i < rows && firstRow + i < length; ++i)
 #endif
     {
         const auto row = firstRow + i;
-#if defined(HIPDNN_BWD_D256_MQA_MERGE)
+#if defined(HIPDNN_BWD_D256_MQA_MERGE) || defined(HIPDNN_BWD_D203_FP32_MERGE)
         for(int64_t lane = threadIdx.x; lane < width; lane += threads)
         {
 #endif
@@ -77,7 +88,7 @@ extern "C" __global__ __launch_bounds__(128) void fmha_bwd_c2_merge_gfx1250(
         }
         dk[batch * batchK + head * headK + row * rowK + lane] = GradientElement(k * scale);
         dv[batch * batchV + head * headV + row * rowV + lane] = GradientElement(v);
-#if defined(HIPDNN_BWD_D256_MQA_MERGE)
+#if defined(HIPDNN_BWD_D256_MQA_MERGE) || defined(HIPDNN_BWD_D203_FP32_MERGE)
         }
 #endif
     }

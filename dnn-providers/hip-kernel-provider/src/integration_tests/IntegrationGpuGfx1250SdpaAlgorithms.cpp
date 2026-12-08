@@ -1003,6 +1003,56 @@ INSTANTIATE_TEST_SUITE_P(Native,
                          IntegrationGpuGfx1250SdpaMqaC4,
                          ::testing::Values(WorkspaceMode::Default));
 
+using IntegrationGpuGfx1250SdpaFp32HeadSplit = IntegrationGpuGfx1250SdpaGroupedBackward;
+
+TEST_P(IntegrationGpuGfx1250SdpaFp32HeadSplit, OddWidthPartialPlanesSurviveSaveLoad)
+{
+    constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
+    constexpr auto TYPE = DataType::FLOAT;
+    constexpr int64_t H = 10, HK = 2, Q = 143, K = 579, D = 203;
+    constexpr int64_t REPACK = 8625664;
+    constexpr int64_t PARTIALS = 2 * H * K * D * static_cast<int64_t>(sizeof(float));
+    constexpr int64_t EXACT = REPACK + PARTIALS;
+    const std::vector<int64_t> qDims{1, H, Q, D}, kvDims{1, HK, K, D};
+    const auto makeGraph = [&](Graph& graph) {
+        graph.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(TYPE);
+        auto [dq, dk, dv] = graph.sdpa_backward(
+            makeTensor(Q_UID, "Q", TYPE, qDims),
+            makeTensor(K_UID, "K", TYPE, kvDims),
+            makeTensor(V_UID, "V", TYPE, kvDims),
+            makeTensor(O_UID, "O", TYPE, qDims),
+            makeTensor(DO_UID, "dO", TYPE, qDims),
+            makeTensor(STATS_UID, "Stats", TYPE, {1, H, Q, 1}),
+            SdpaBackwardAttributes().set_attn_scale(SCALE));
+        setOutput(dq, TYPE, qDims);
+        setOutput(dk, TYPE, kvDims);
+        setOutput(dv, TYPE, kvDims);
+        return std::array{dq, dk, dv};
+    };
+    Graph capped;
+    makeGraph(capped);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(capped, ENGINE, EXACT - 1));
+    int64_t bytes = 0;
+    ASSERT_TRUE(capped.get_workspace_size(bytes).is_good());
+    EXPECT_EQ(bytes, REPACK);
+
+    Graph source;
+    const auto gradients = makeGraph(source);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, EXACT));
+    ASSERT_TRUE(source.get_workspace_size(bytes).is_good());
+    ASSERT_EQ(bytes, EXACT);
+    GraphVerificationContext context(source);
+    for(const auto& grad : gradients)
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 5e-5f, 5e-4f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, EXACT));
+}
+
+INSTANTIATE_TEST_SUITE_P(Fp32HeadSplit,
+                         IntegrationGpuGfx1250SdpaFp32HeadSplit,
+                         ::testing::Values(WorkspaceMode::Default));
+
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithPrivateWorkspace)
 {
     if(GetParam() == WorkspaceMode::Zero)

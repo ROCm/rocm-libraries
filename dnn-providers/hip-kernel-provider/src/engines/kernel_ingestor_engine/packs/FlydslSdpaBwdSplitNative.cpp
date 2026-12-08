@@ -536,6 +536,7 @@ std::optional<PitchRepack> oddPitchLayout(bwd::SdpaBwdProblem& problem)
     const int64_t pitch = (d + 7) / 8 * 8;
     PitchRepack repack{
         static_cast<int32_t>(d * problem.elementBytes / 2), layout.scratchOffset, {}};
+    std::array<bwd::Strides, roles.size()> packedStrides{};
     for(size_t i = 0; i < roles.size(); ++i)
     {
         const auto& [stride, uid, heads, seq] = roles[i];
@@ -549,11 +550,19 @@ std::optional<PitchRepack> oddPitchLayout(bwd::SdpaBwdProblem& problem)
         repack.regions[i] = {static_cast<int32_t>(rows), repack.sharedBytes, uid};
         repack.sharedBytes = native::alignedUp(
             repack.sharedBytes + static_cast<size_t>(rows * pitch * problem.elementBytes));
-        stride = {b == 1 ? 0 : heads * seq * pitch,
-                  heads == 1 ? 0 : (bshd ? pitch : seq * pitch),
-                  bshd ? heads * pitch : pitch};
+        packedStrides[i] = {b == 1 ? 0 : heads * seq * pitch,
+                            heads == 1 ? 0 : (bshd ? pitch : seq * pitch),
+                            bshd ? heads * pitch : pitch};
     }
-    return repack.sharedBytes <= size_t{256} * 1024 * 1024 ? std::optional{repack} : std::nullopt;
+    if(repack.sharedBytes > size_t{256} * 1024 * 1024)
+    {
+        return std::nullopt;
+    }
+    for(size_t i = 0; i < roles.size(); ++i)
+    {
+        roles[i].strides = packedStrides[i];
+    }
+    return repack;
 }
 
 void launchPitchCopy(const PitchRepack& repack,
@@ -597,26 +606,61 @@ void launchPitchCopy(const PitchRepack& repack,
 }
 #endif
 
+constexpr std::string_view FP32_RUNTIME_TOKEN = "fp32_wmma.runtime";
+constexpr std::string_view FP32_TIGHT_TOKEN = "fp32_wmma.tight";
+
+bool matchesRuntimeFp32Wmma(const MatchContext& context, const bwd::SdpaBwdProblem& p)
+{
+    if(p.dtype != data_objects::DataType::FLOAT || p.headDimQk != p.headDimV || p.headDimQk > 256
+       || p.numHeads > 128 || p.numVHeads != p.numKvHeads || p.seqLenQ < 128 || p.seqLenKv < 128
+       || p.seqLenQ > 131072 || p.seqLenKv > 131072 || p.paddingMask || p.ragged.any()
+       || p.dropoutP != 0.0F || p.biasUid != bwd::NO_UID || p.dbiasUid != bwd::NO_UID
+       || p.scaleSource != bwd::ScaleSource::VALUE || context.deviceProperties.warpSize != 32
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
+    {
+        return false;
+    }
+    const auto& a
+        = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    return !a.alibi_mask() && !a.causal_mask_bottom_right()
+           && a.diagonal_alignment() == data_objects::DiagonalAlignment::TOP_LEFT
+           && a.left_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW
+           && (p.masked ? a.right_bound().value_or(0) == 0
+                        : a.right_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW);
+}
+
 std::variant<bwd::SdpaBwdProblem, bwd::Decline>
-    matchSplitProblem(const MatchContext& context, std::optional<PitchRepack>& repack)
+    matchSplitProblem(const MatchContext& context,
+                      std::optional<PitchRepack>& repack,
+                      bool* tightFp32 = nullptr)
 {
     auto options = splitMatchOptions(context);
     auto matched = bwd::matchSdpaBackward(context, options);
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
     if(const auto* decline = std::get_if<bwd::Decline>(&matched);
        options.acceptPerSequenceBottomRightWindow && decline && decline->cause == "layout")
     {
         options.acceptUnalignedDataStrides = true;
         auto tight = bwd::matchSdpaBackward(context, options);
-        if(auto* problem = std::get_if<bwd::SdpaBwdProblem>(&tight);
-           problem != nullptr && (repack = oddPitchLayout(*problem)))
+        if(auto* problem = std::get_if<bwd::SdpaBwdProblem>(&tight))
         {
-            return tight;
+#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+            if((repack = oddPitchLayout(*problem)))
+            {
+                return tight;
+            }
+#else
+            static_cast<void>(repack);
+#endif
+            if(matchesRuntimeFp32Wmma(context, *problem))
+            {
+                if(tightFp32)
+                {
+                    *tightFp32 = true;
+                }
+                return tight;
+            }
         }
     }
-#else
-    static_cast<void>(repack);
-#endif
     return matched;
 }
 
@@ -764,7 +808,9 @@ std::optional<BoundTokens> matchSplitGraph(const MatchContext& context, bool dir
         return std::nullopt;
     }
     std::optional<PitchRepack> repack;
-    const auto matched = direct ? matchDirectProblem(context) : matchSplitProblem(context, repack);
+    bool tightFp32 = false;
+    const auto matched
+        = direct ? matchDirectProblem(context) : matchSplitProblem(context, repack, &tightFp32);
     if(const auto* decline = std::get_if<bwd::Decline>(&matched))
     {
         if(!direct)
@@ -838,6 +884,14 @@ std::optional<BoundTokens> matchSplitGraph(const MatchContext& context, bool dir
     if(direct)
     {
         bound[std::string(DIRECT_WIDTH_TOKEN)] = problem.headDimQk;
+    }
+    if(matchesRuntimeFp32Wmma(context, problem))
+    {
+        bound[std::string(FP32_RUNTIME_TOKEN)] = int64_t{1};
+        if(tightFp32)
+        {
+            bound[std::string(FP32_TIGHT_TOKEN)] = int64_t{1};
+        }
     }
     bound[std::string(DROPOUT_TOKEN)] = int64_t{problem.dropoutP > 0.0F ? 1 : 0};
     bound[std::string(VARIABLE_WINDOW_TOKEN)] = int64_t{perSequenceWindow(problem) ? 1 : 0};
@@ -1823,16 +1877,33 @@ bool matchesFp16D256PairedRelay(const MatchContext& context, const GraphFacts& f
     return packed(a.stats_tensor_uid(), h, sq, true);
 }
 
-bool matchesFp32Wmma(const MatchContext& context, const GraphFacts& facts, int64_t width)
+constexpr int64_t FP32_WMMA_D64_POLICY = 1100;
+constexpr int64_t FP32_WMMA_D128_POLICY = 1101;
+constexpr int64_t FP32_WMMA_D32_POLICY = 1102;
+constexpr int64_t FP32_WMMA_D203_POLICY = 1103;
+constexpr int64_t FP32_WMMA_RUNTIME_FIRST = 1110;
+constexpr int64_t FP32_WMMA_RUNTIME_WIDE = 1113;
+constexpr unsigned FP32_WMMA_CHANNEL_SLICES = 4;
+constexpr unsigned FP32_WMMA_D203_CHANNELS = 4;
+constexpr unsigned FP32_WMMA_D203_HEADS_PER_KV = 5;
+constexpr unsigned FP32_WMMA_D203_MERGE_ROWS = 8;
+
+bool matchesFp32Wmma(const MatchContext& context,
+                     const GraphFacts& facts,
+                     int64_t width,
+                     bool tileAligned = false)
 {
     const auto batch = facts.batch;
     const auto seq = facts.seqLenQ;
     const auto heads = facts.numHeads;
-    const bool qualified = (batch == 64 && seq == 512 && heads == (width == 128 ? 8 : 16))
-                           || (width == 32 && batch == 256 && heads == 16 && seq == 256)
-                           || (width == 64 && seq == 256
-                               && ((batch == 64 && heads == 8) || (batch == 16 && heads == 16)))
-                           || (width == 128 && batch == 64 && heads == 8 && seq == 64);
+    const bool qualified = tileAligned
+                               ? seq >= 128 && seq % 32 == 0
+                               : ((batch == 64 && seq == 512 && heads == (width == 128 ? 8 : 16))
+                                  || (width == 32 && batch == 256 && heads == 16 && seq == 256)
+                                  || (width == 64 && seq == 256
+                                      && ((batch == 64 && heads == 8)
+                                          || (batch == 16 && heads == 16)))
+                                  || (width == 128 && batch == 64 && heads == 8 && seq == 64));
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.dtype != "fp32" || facts.graphClass != CLASS_PLAIN || facts.dropout || facts.dbias
        || !qualified || facts.numKvHeads != heads || facts.seqLenKv != seq
@@ -1920,6 +1991,26 @@ bool matchesPackedBackward(const MatchContext& context,
         }
     }
     return packed(a.stats_tensor_uid(), facts.numHeads, facts.seqLenQ, true);
+}
+
+bool matchesFp32D203Wmma(const MatchContext& context, const GraphFacts& facts)
+{
+    if(context.graph.nodeCount() != 1 || context.deviceProperties.warpSize != 32
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || facts.graphClass != CLASS_PLAIN || facts.dtype != "fp32" || facts.dropout || facts.dbias
+       || facts.batch != 1 || facts.numHeads != 10 || facts.numKvHeads != 2 || facts.numVHeads != 2
+       || facts.seqLenQ != 143 || facts.seqLenKv != 579 || facts.headDimQk != 203
+       || facts.headDimV != 203)
+    {
+        return false;
+    }
+    const auto& a
+        = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    return !a.padding_mask() && !a.alibi_mask() && !a.attn_mask_tensor_uid().has_value()
+           && !a.scale_tensor_uid().has_value() && !a.causal_mask() && !a.causal_mask_bottom_right()
+           && a.left_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW
+           && a.right_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW
+           && matchesPackedBackward(context, facts, a, data_objects::DataType::FLOAT, true);
 }
 
 bool matchesPackedBshdBackward(const MatchContext& context,
@@ -2470,6 +2561,16 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
     {
         return false;
     }
+    if(facts->dtype == "fp32" && tryGetBoundInt(bound, FP32_TIGHT_TOKEN) == 1)
+    {
+        const auto policy = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd");
+        const bool runtimeRow = policy && *policy >= FP32_WMMA_RUNTIME_FIRST
+                                && *policy <= FP32_WMMA_RUNTIME_WIDE;
+        if(SLOT == Slot::PREP ? row->padded != 1 : !runtimeRow)
+        {
+            return false;
+        }
+    }
     static const std::string s_longCausalField = "gfx1250_long_causal_bshd";
     if(const auto it = kernel.metadata.find(s_longCausalField); it != kernel.metadata.end())
     {
@@ -2642,6 +2743,55 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                             || flydsl_sdpa::integerMetadata(kernel, "block_n")
                                                    != (width == 128 ? 16 : 32))
                || !matchesFp32Wmma(context, *facts, width))
+            {
+                return false;
+            }
+            break;
+        }
+        case FP32_WMMA_D32_POLICY:
+        case FP32_WMMA_D64_POLICY:
+        case FP32_WMMA_D128_POLICY:
+        case FP32_WMMA_D203_POLICY:
+        {
+            const bool wide = *policy == FP32_WMMA_D203_POLICY;
+            const int64_t width = wide ? 256
+                                       : *policy == FP32_WMMA_D32_POLICY  ? 32
+                                       : *policy == FP32_WMMA_D64_POLICY  ? 64
+                                                                          : 128;
+            const auto threads = SLOT == Slot::DQ && width == 64 ? 32 : 64;
+            if(SLOT == Slot::PREP || row->tile != width || row->padded != static_cast<int>(wide)
+               || blockThreadsOf(SLOT, *row) != threads
+               || (SLOT == Slot::DKDV ? row->blockQ != 32 || row->blockKv != 32
+                                      : row->blockM != threads / 2
+                                            || flydsl_sdpa::integerMetadata(kernel, "block_n")
+                                                   != (width == 32 ? 32 : 16)))
+            {
+                return false;
+            }
+            if(wide ? !matchesFp32D203Wmma(context, *facts)
+                    : (width == 128 && (SLOT != Slot::DKDV || facts->seqLenQ != 512))
+                          || !matchesFp32Wmma(context, *facts, width, width != 128))
+            {
+                return false;
+            }
+            break;
+        }
+        case FP32_WMMA_RUNTIME_FIRST:
+        case FP32_WMMA_RUNTIME_FIRST + 1:
+        case FP32_WMMA_RUNTIME_FIRST + 2:
+        case FP32_WMMA_RUNTIME_WIDE:
+        {
+            const int64_t width = int64_t{32} << (*policy - FP32_WMMA_RUNTIME_FIRST);
+            const int64_t floor = width == 32 ? 0 : width / 2;
+            const auto threads = SLOT == Slot::DQ && width == 64 ? 32 : 64;
+            if(SLOT == Slot::PREP || tryGetBoundInt(bound, FP32_RUNTIME_TOKEN) != 1
+               || row->padded != 1 || row->tile != width || facts->headDimQk <= floor
+               || (SLOT == Slot::DQ && width == 128 && matchesFp32Wmma(context, *facts, width))
+               || blockThreadsOf(SLOT, *row) != threads
+               || (SLOT == Slot::DKDV ? row->blockQ != 32 || row->blockKv != 32
+                                      : row->blockM != threads / 2
+                                            || flydsl_sdpa::integerMetadata(kernel, "block_n")
+                                                   != (width == 32 ? 32 : 16)))
             {
                 return false;
             }
@@ -2943,6 +3093,7 @@ struct SplitPlan : native::BwdPlanCommon
     size_t c2Bytes = 0;
     int32_t prefixKeys = 0;
     bool c2NeedsClear = false;
+    bool fp32HeadSplit = false;
     int32_t dkdvKeyLimit = 0;
     size_t kvTailOffset = 0;
     size_t kvTailBytes = 0;
@@ -3028,6 +3179,16 @@ SplitPlan planFor(Slot slot,
     }
     plan.blockThreads = static_cast<unsigned int>(blockThreadsOf(slot, *row));
     plan.grid = *grid;
+    if(slot == Slot::DQ
+       && flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd") == FP32_WMMA_D203_POLICY)
+    {
+        plan.grid.y *= FP32_WMMA_D203_CHANNELS;
+    }
+    if(flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd") == FP32_WMMA_RUNTIME_WIDE)
+    {
+        auto& tiledAxis = slot == Slot::DKDV ? plan.grid.x : plan.grid.y;
+        tiledAxis *= FP32_WMMA_CHANNEL_SLICES;
+    }
     if(slot == Slot::DKDV && isD128ShortVisiblePrefix(*facts)
        && flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd") == D128_Q64_DKDV_POLICY)
     {
@@ -3856,6 +4017,17 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
                   int64_t policy)
 {
     const auto length = problem.seqLenKv;
+    if(policy == FP32_WMMA_D203_POLICY)
+    {
+        if(problem.batch != 1 || problem.numHeads != 10 || problem.numKvHeads != 2
+           || length != 579 || problem.headDimQk != 203)
+        {
+            native::failBadParam(ERROR_SCOPE, "FP32 head-split workspace outside contract");
+        }
+        const auto plane
+            = static_cast<size_t>(problem.numHeads * length * problem.headDimQk) * sizeof(float);
+        return {shared.scratchOffset, shared.scratchOffset + plane, 2 * plane};
+    }
     const auto splits = gradientSplits(policy);
     const bool wideMqa = isFp16D256MqaSplitPolicy(policy);
     if(isD64MqaSplitPolicy(policy) || wideMqa)
@@ -3943,10 +4115,12 @@ public:
             std::optional<PitchRepack> repack;
             const auto problem = problemOf(context, repack);
             const auto policy = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd");
-            return c2Layout(problem,
-                            native::workspaceLayout(problem, requestFor(problem)),
-                            policy.value_or(0))
-                .bytes;
+            auto shared = native::workspaceLayout(problem, requestFor(problem));
+            if(repack)
+            {
+                shared.scratchOffset = repack->sharedBytes;
+            }
+            return c2Layout(problem, shared, policy.value_or(0)).bytes;
         }
         if constexpr(SLOT == Slot::DQ)
         {
@@ -4176,14 +4350,15 @@ private:
             const auto row = readRow(kernel, SLOT);
             const auto policy
                 = flydsl_sdpa::integerMetadata(kernel, "gfx1250_long_causal_bshd").value_or(0);
-            const auto splits = gradientSplits(policy);
+            const bool fp32HeadSplit = policy == FP32_WMMA_D203_POLICY;
+            const auto splits = fp32HeadSplit ? FP32_WMMA_D203_HEADS_PER_KV : gradientSplits(policy);
             const bool d64 = isD64MqaSplitPolicy(policy);
             const bool wide = isFp16D256MqaSplitPolicy(policy);
             const bool mqa = d64 || wide;
             if(!flydslSdpaBwdSplitKernelMatches<SLOT>(context, bound, kernel) || !row || splits == 0
-               || row->blockQ != (wide ? 16 : 32) || row->blockKv != (mqa ? 32 : 64)
-               || plan.blockThreads != (d64 ? 128 : 256) || (!d64 && plan.grid.z != 1)
-               || plan.repack || plan.u2)
+               || row->blockQ != (wide ? 16 : 32) || row->blockKv != (mqa || fp32HeadSplit ? 32 : 64)
+               || plan.blockThreads != (fp32HeadSplit ? 64 : d64 ? 128 : 256)
+               || (!d64 && plan.grid.z != 1) || (!fp32HeadSplit && plan.repack) || plan.u2)
             {
                 native::failBadParam(ERROR_SCOPE, "C2 invocation outside contract");
             }
@@ -4193,19 +4368,26 @@ private:
             plan.c2PartK = layout.partK;
             plan.c2PartV = layout.partV;
             plan.c2Bytes = layout.bytes;
-            plan.c2NeedsClear = !mqa && prefixTiles == 0;
+            plan.c2NeedsClear = !mqa && !fp32HeadSplit && prefixTiles == 0;
+            plan.fp32HeadSplit = fp32HeadSplit;
             auto producer = codeFor("producer",
                                     launchKernelDefinition(kernel, "producer"),
-                                    native::signatureOf<C2ProducerArgs>());
+                                    fp32HeadSplit ? native::signatureOf<DkdvKernargs>()
+                                                  : native::signatureOf<C2ProducerArgs>());
             producer.setBlockSize(plan.blockThreads, 1, 1);
-            producer.setGridSize(plan.grid.x + static_cast<unsigned>(prefixTiles),
+            producer.setGridSize(fp32HeadSplit ? plan.grid.x * FP32_WMMA_D203_CHANNELS
+                                               : plan.grid.x + static_cast<unsigned>(prefixTiles),
                                  plan.grid.y,
                                  prefixTiles ? 1 : plan.grid.z * splits);
             auto merge = codeFor("merge",
                                  launchKernelDefinition(kernel, "merge"),
                                  native::signatureOf<C2MergeArgs>());
             merge.setBlockSize(128, 1, 1);
-            const auto mergeRows = mqa ? (plan.grid.x + 1) / 2 : plan.grid.x;
+            const auto mergeRows = fp32HeadSplit
+                                       ? static_cast<unsigned>(
+                                             (plan.problem.seqLenKv + FP32_WMMA_D203_MERGE_ROWS - 1)
+                                             / FP32_WMMA_D203_MERGE_ROWS)
+                                       : mqa ? (plan.grid.x + 1) / 2 : plan.grid.x;
             merge.setGridSize(prefixTiles ? static_cast<unsigned>(prefixTiles) : mergeRows,
                               plan.grid.y,
                               plan.grid.z);
@@ -4375,19 +4557,31 @@ public:
             {
                 native::failBadParam(ERROR_SCOPE, "C2 workspace initialization failed");
             }
-            const C2ProducerArgs producer{d, partK, partV};
-            std::apply(
-                [&](const auto&... args) {
-                    preparedSplit.kernelForStream(stream).launch(stream, args...);
-                },
-                producer.tie());
+            const auto launch = [&](const auto&... args) {
+                preparedSplit.kernelForStream(stream).launch(stream, args...);
+            };
+            if(plan.fp32HeadSplit)
+            {
+                auto producer = d;
+                producer.dK = partK;
+                producer.dV = partV;
+                const auto dim = plan.problem.headDimQk;
+                const auto pitch = plan.problem.seqLenKv * dim;
+                producer.strideDK = {plan.problem.numHeads * pitch, pitch, dim};
+                producer.strideDV = producer.strideDK;
+                std::apply(launch, producer.tie());
+            }
+            else
+            {
+                std::apply(launch, C2ProducerArgs{d, partK, partV}.tie());
+            }
             const C2MergeArgs merge{partK,
                                     partV,
                                     d.dK,
                                     d.dV,
                                     d.strideDK,
                                     d.strideDV,
-                                    d.smScale,
+                                    plan.fp32HeadSplit ? 1.0F : d.smScale,
                                     plan.prefixKeys ? plan.prefixKeys : d.maxSeqlenK};
             std::apply(
                 [&](const auto&... args) {

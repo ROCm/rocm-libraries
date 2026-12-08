@@ -56,6 +56,9 @@ from ._instances import (
     GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
     GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
     GFX1250_BWD_FP16_D64_RELAY_POLICY,
+    GFX1250_BWD_FP32_HEAD_MERGES,
+    GFX1250_BWD_FP32_RUNTIME_WMMA,
+    GFX1250_BWD_FP32_WMMA,
     GFX1250_BWD_FP16_TRANSPOSE_POLICY,
     GFX1250_BWD_LENGTH_MASK_SCHEDULES,
     SDPA_BWD_GFX11_TARGET,
@@ -106,6 +109,7 @@ _SYMBOLS = {
     "c4_merge": "fmha_bwd_c2_merge_gfx1250",
     **dict.fromkeys(GFX1250_BWD_D64_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
     **dict.fromkeys(GFX1250_BWD_FP16_D256_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
+    **dict.fromkeys(GFX1250_BWD_FP32_HEAD_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
 }
 SPLIT_PRODUCER_POLICIES = (
     2,
@@ -121,7 +125,10 @@ SPLIT_MERGE_KINDS = (
     "c4_merge",
     *dict.fromkeys(GFX1250_BWD_D64_MQA_MERGES.values()),
     *GFX1250_BWD_FP16_D256_MQA_MERGES.values(),
+    *GFX1250_BWD_FP32_HEAD_MERGES.values(),
 )
+TUNED_FP32_WMMA = GFX1250_BWD_FP32_WMMA | GFX1250_BWD_FP32_RUNTIME_WMMA
+FP32_WMMA_POLICIES = {1000, 1001, 1002, 1010, 1011, 1012, *TUNED_FP32_WMMA}
 D256_MQA_POLICIES = {
     policy for rows in GFX1250_BWD_D256_MQA_SCHEDULES.values() for policy, _, _ in rows
 }
@@ -162,7 +169,7 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
     rows = []
     for instance in instances_for(op, env.TARGET):
         policy = instance.knobs.get("gfx1250_long_causal_bshd", 0)
-        fp32_wmma = policy in (1000, 1001, 1002, 1010, 1011, 1012)
+        fp32_wmma = policy in FP32_WMMA_POLICIES
         guarded = fp32_wmma or policy in (
             1,
             2,
@@ -208,7 +215,8 @@ def _rows(op: str) -> list[tuple[Instance, donor.Spec]]:
         )
         spec = pins[_functional_key(lookup, min(instance.knobs["head_dim"], 256))]
         if guarded:
-            spec = replace(spec, padded=0, floor="tail")
+            if policy not in GFX1250_BWD_FP32_HEAD_MERGES and policy not in GFX1250_BWD_FP32_RUNTIME_WMMA:
+                spec = replace(spec, padded=0, floor="tail")
             if fp32_wmma:
                 tiling = (
                     dict(
@@ -461,6 +469,11 @@ def _threads(kind: str, knobs: dict) -> int:
         )
     if kind in ("dkdv", "dq"):
         threads = knobs.get("block_threads")
+        if knobs.get("gfx1250_long_causal_bshd") in TUNED_FP32_WMMA:
+            allowed_threads = 32 if kind == "dq" and knobs["head_dim"] == 64 else 64
+            if threads != allowed_threads:
+                raise GeneratorError(f"{kind}: invalid FP32 WMMA block size {threads!r}")
+            return allowed_threads
         allowed = (
             (64,)
             if knobs.get("gfx1250_long_causal_bshd")
@@ -596,15 +609,28 @@ def _launcher(
             knobs = replace(knobs, block_dmodel=tile, block_dmodel_v=tile)
         else:
             knobs = replace(knobs, tile=tile)
-        fp32_wmma = policy in (1000, 1001, 1002, 1010, 1011, 1012)
+        tuned = TUNED_FP32_WMMA.get(policy)
+        runtime = policy in GFX1250_BWD_FP32_RUNTIME_WMMA
+        fp32_wmma = policy in FP32_WMMA_POLICIES
         if fp32_wmma:
-            knobs = replace(knobs, num_waves=2)
+            knobs = replace(knobs, num_waves=1 if tuned == 64 and kind == "dq" else 2)
+        options = {}
+        if tuned:
+            options = dict(wmma_tail=runtime or tuned == 256, wmma_channel_splits=4 if tuned == 256 else 1,
+                           wmma_pair_read=True)
+            if kind == "dkdv":
+                options.update(
+                    wmma_tdm=not runtime and tuned in (64, 128),
+                    wmma_head_split=not runtime and tuned == 256,
+                    wmma_query_rows=16 if tuned != 32 else 0,
+                )
         return (
             builder(
                 meta,
                 knobs,
                 fp32_wmma=fp32_wmma,
-                wmma_runtime_seq=policy in (1010, 1011, 1012),
+                wmma_runtime_seq=runtime or policy in (1010, 1011, 1012) or tuned in (32, 64, 256),
+                **options,
             ),
             built.hints,
             knobs,
@@ -828,11 +854,14 @@ def _launcher(
 
 
 def _merge_dtype(kind: str) -> str:
+    if kind in GFX1250_BWD_FP32_HEAD_MERGES.values():
+        return "fp32"
     return "f16" if kind.endswith("_f16_merge") else "bf16"
 
 
-def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
-    sdk = Path(os.environ["ROCM_PATH"])
+def _compile_c2_merge(kind: str, sdk: Path | None = None) -> tuple[bytes, dict]:
+    run_env = _device_codegen_env(sdk) if sdk is not None else None
+    sdk = sdk or Path(os.environ["ROCM_PATH"])
     src = env.KERNELS_SRC_DIR / "kernels/attention_bwd_gfx1250/c2_merge.hip"
     with tempfile.TemporaryDirectory(prefix="flydsl-c2-merge-") as scratch:
         bundle = Path(scratch) / "merge.bundle"
@@ -859,12 +888,18 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
                     if _merge_dtype(kind) == "f16"
                     else []
                 ),
+                *(
+                    ["-DHIPDNN_BWD_D203_FP32_MERGE"]
+                    if _merge_dtype(kind) == "fp32"
+                    else []
+                ),
                 # HIP's default unit ID hashes the source and temporary output paths.
                 f"-cuid=hipdnn_flydsl_gfx1250_bwd_{kind}",
                 str(src),
                 "-o",
                 str(bundle),
             ],
+            env=run_env,
             check=True,
         )
         subprocess.run(
@@ -877,6 +912,7 @@ def _compile_c2_merge(kind: str) -> tuple[bytes, dict]:
                 "--unbundle",
             ],
             check=True,
+            env=run_env,
         )
         blob = obj.read_bytes()
     _, size, args = _expected_arguments("c2_merge")
@@ -981,13 +1017,16 @@ def _compile_device_ir(dump: Path, sdk: Path, llvm_options: dict) -> bytes:
 def _compile(
     task: tuple, *, device_codegen_rocm: Path | None = None
 ) -> tuple[bytes, dict]:
+    kind, dtype, instance, spec = task
+    if kind in SPLIT_MERGE_KINDS:
+        return _compile_c2_merge(
+            kind,
+            device_codegen_rocm if kind in GFX1250_BWD_FP32_HEAD_MERGES.values() else None,
+        )
     import flydsl.compiler as flyc
     from flydsl.compiler.jit_function import JitFunction
     from flydsl.compiler.kernel_function import CompilationContext
 
-    kind, dtype, instance, spec = task
-    if kind in SPLIT_MERGE_KINDS:
-        return _compile_c2_merge(kind)
     policy = instance.knobs.get("gfx1250_long_causal_bshd", 0) if instance else 0
     split_kv = policy in SPLIT_PRODUCER_POLICIES
     label = instance.name if instance else f"{kind},{dtype};arch={env.TARGET}"

@@ -56,6 +56,7 @@ from generators import _arch_families as families  # noqa: E402
 from generators._instances import (  # noqa: E402
     GFX1250_BWD_D64_MQA_MERGES,
     GFX1250_BWD_FP16_D256_MQA_MERGES,
+    GFX1250_BWD_FP32_HEAD_MERGES,
 )
 from generators._sdpa_bwd_spec import Spec  # noqa: E402
 from hkp_pack import provenance_sidecar  # noqa: E402
@@ -94,6 +95,7 @@ DKDV_SPLIT_MERGES = {
     9: "c2_merge",
     **GFX1250_BWD_D64_MQA_MERGES,
     **GFX1250_BWD_FP16_D256_MQA_MERGES,
+    **GFX1250_BWD_FP32_HEAD_MERGES,
 }
 REDUCE_ROLE = "dbias_reduce"
 TAILZERO_ROLE = "tailzero"

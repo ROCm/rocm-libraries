@@ -91,7 +91,15 @@ _COMPILE_HINTS = {
 
 
 def build_fmha_bwd_dq_f32_gfx11_module_primary(
-    meta, knobs, runtime_axes=(), *, fp32_wmma=False, wmma_runtime_seq=False
+    meta,
+    knobs,
+    runtime_axes=(),
+    *,
+    fp32_wmma=False,
+    wmma_runtime_seq=False,
+    wmma_tail=False,
+    wmma_channel_splits=1,
+    wmma_pair_read=False,
 ):
     """Build the concrete gfx1250 fp32 dQ kernel for `meta` (`variant_gfx11.Meta`) and its resolved knob record (`bwd_dq_knobs`); returns the host launch function
     closing over the one `JitFunction`."""
@@ -128,14 +136,16 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
     NUM_WAVES = knobs.num_waves
     T = NUM_WAVES * WARP_SIZE
     if fp32_wmma and (
-        meta.padded
-        or meta.dropout
-        or meta.cls != "plain"
+        meta.dropout
+        or (meta.padded and not wmma_tail)
+        or meta.cls not in (("plain", "causal") if wmma_tail else ("plain",))
         or knobs.dump
-        or (HD, BM, BN, knobs.num_waves)
-        not in ((32, 32, 32, 2), (64, 32, 32, 2), (128, 32, 16, 2))
+        or HD not in ((32, 64, 128, 256) if wmma_tail else (32, 64, 128))
+        or BM != NUM_WAVES * 16
+        or BN not in (16, 32)
+        or HD % (16 * wmma_channel_splits) != 0
     ):
-        raise ValueError("FP32 WMMA requires a qualified plain exact two-wave tile")
+        raise ValueError("FP32 WMMA requires plain attention and whole wave-owned tiles")
     DC = knobs.d_chunk
     DCP = DC + 1
     NCH = HD // DC
@@ -210,7 +220,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
             ptr,
         )
 
-    LDS_PAD = 2 if HD in (64, 128) else 0
+    LDS_PAD = 2 if HD in (64, 128, 256) else 0
 
     @fx.struct
     class WmmaStorage:
@@ -224,13 +234,20 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         half = (tide // fx.Int32(16)) % fx.Int32(2)
         wave = tide // fx.Int32(32)
         q_local = wave * fx.Int32(16) + lane
-        q0 = fx.Int32(gpu.block_idx.y) * fx.Int32(BM)
+        by = fx.Int32(gpu.block_idx.y)
+        q0 = (by // fx.Int32(wmma_channel_splits)) * fx.Int32(BM)
+        col0 = (by % fx.Int32(wmma_channel_splits)) * fx.Int32(HD // wmma_channel_splits)
         h = fx.Int64(gpu.block_idx.x)
         b = fx.Int64(gpu.block_idx.z)
+        hk = (
+            h // fx.Int64(a.num_head_q // a.num_head_k)
+            if const_expr(wmma_tail)
+            else h
+        )
         base_q = b * a.stride_q_batch + h * a.stride_q_head
         base_do = b * a.stride_do_batch + h * a.stride_do_head
-        base_k = b * a.stride_k_batch + h * a.stride_k_head
-        base_v = b * a.stride_v_batch + h * a.stride_v_head
+        base_k = b * a.stride_k_batch + hk * a.stride_k_head
+        base_v = b * a.stride_v_batch + hk * a.stride_v_head
         base_dq = b * a.stride_dq_batch + h * a.stride_dq_head
         q_ptr, do_ptr = _gptr(a.Q), _gptr(a.DO)
         k_ptr, v_ptr = _gptr(a.K), _gptr(a.V)
@@ -241,24 +258,28 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         def physical(index):
             return index + (index // fx.Int32(HD)) * fx.Int32(LDS_PAD)
 
-        def stage(ptr, base, stride, first, offset, rows):
+        def stage(ptr, base, stride, first, offset, rows, length, dim):
             for it in range_constexpr(rows * HD // T):
                 item = tide + fx.Int32(it * T)
                 rr = item // fx.Int32(HD)
                 cc = item % fx.Int32(HD)
-                value = fx.ptr_load(
-                    ptr
-                    + base
-                    + (fx.Int64(first) + fx.Int64(rr)) * stride
-                    + fx.Int64(cc),
-                    fx.Float32,
-                )
+                address = base + (fx.Int64(first) + fx.Int64(rr)) * stride + fx.Int64(cc)
+                if const_expr(wmma_tail):
+                    valid = (fx.Int32(first) + rr < length) & (cc < dim)
+                    addr = valid.select(address, base)
+                    value = valid.select(fx.ptr_load(ptr + addr, fx.Float32), fx.Float32(0))
+                else:
+                    value = fx.ptr_load(ptr + address, fx.Float32)
                 fx.ptr_store(value, lds + physical(fx.Int32(offset) + item))
 
         def ld(offset):
             return fx.ptr_load(lds + physical(fx.Int32(offset)), fx.Float32)
 
         def pair(offset):
+            if const_expr(wmma_pair_read):
+                return fx.ptr_load(
+                    lds + physical(fx.Int32(offset)), Vec.make_type(2, fx.Float32)
+                )
             return Vec.from_elements([ld(offset), ld(offset + fx.Int32(1))], fx.Float32)
 
         atom = fx.make_mma_atom(fx.rocdl.WMMA(16, 16, 4, fx.Float32, fx.Float32))
@@ -276,22 +297,26 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
         def peer(x):
             return fx.Float32(x).shuffle_xor(fx.Int32(16), fx.Int32(32))
 
-        stage(q_ptr, base_q, a.stride_q_seq, q0, QL, BM)
-        stage(do_ptr, base_do, a.stride_do_seq, q0, DOL, BM)
+        stage(q_ptr, base_q, a.stride_q_seq, q0, QL, BM, a.max_seqlen_q, a.hdim_qk)
+        stage(do_ptr, base_do, a.stride_do_seq, q0, DOL, BM, a.max_seqlen_q, a.hdim_vo)
         gpu.barrier()
         seq_q = a.max_seqlen_q if const_expr(wmma_runtime_seq) else fx.Int32(512)
         seq_k = a.max_seqlen_k if const_expr(wmma_runtime_seq) else fx.Int32(512)
-        offset = (b * fx.Int64(a.num_head_q) + h) * fx.Int64(seq_q) + fx.Int64(
-            q0 + q_local
-        )
+        q_row = q0 + q_local
+        if const_expr(wmma_tail):
+            q_live = q_row < seq_q
+            q_row = q_live.select(q_row, fx.Int32(0))
+        offset = (b * fx.Int64(a.num_head_q) + h) * fx.Int64(seq_q) + fx.Int64(q_row)
         lse = fx.ptr_load(_gptr(a.LSE) + offset, fx.Float32) * fx.Float32(_LOG2E)
         delta = fx.ptr_load(_gptr(a.Delta) + offset, fx.Float32)
         scale_log2 = a.sm_scale * fx.Float32(_LOG2E)
         zero = Vec.filled(8, 0.0, fx.Float32)
-        result = [zero.ir_value() for _ in range_constexpr(HD // 16)]
-        for k0, prior in range(fx.Int32(0), seq_k, BN, init=result):
-            stage(k_ptr, base_k, a.stride_k_seq, k0, KL, BN)
-            stage(v_ptr, base_v, a.stride_v_seq, k0, VL, BN)
+        chunks = HD // (16 * wmma_channel_splits)
+        result = [zero.ir_value() for _ in range_constexpr(chunks)]
+        last_key = fx.min(seq_k, q0 + fx.Int32(BM)) if const_expr(CAUSAL) else seq_k
+        for k0, prior in range(fx.Int32(0), last_key, BN, init=result):
+            stage(k_ptr, base_k, a.stride_k_seq, k0, KL, BN, last_key, a.hdim_qk)
+            stage(v_ptr, base_v, a.stride_v_seq, k0, VL, BN, last_key, a.hdim_vo)
             gpu.barrier()
             scores = [zero for _ in range_constexpr(BN // 16)]
             dscores = [zero for _ in range_constexpr(BN // 16)]
@@ -314,8 +339,17 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
                     probability = fx.Float32(
                         rocdl.exp2(ir.F32Type.get(), fx.as_ir_value(exponent))
                     )
-                    ds.append(probability * (fx.Float32(dscores[group][j]) - delta))
-            accum = [Vec(prior[d]) for d in range_constexpr(HD // 16)]
+                    if const_expr(wmma_tail):
+                        key_row = fx.Int32(k0) + fx.Int32(16 * group + j) + half * fx.Int32(8)
+                        visible = q_live & (key_row < seq_k)
+                        if const_expr(CAUSAL):
+                            visible = visible & (key_row <= q_row)
+                        probability = visible.select(probability, fx.Float32(0))
+                    derivative = probability * (fx.Float32(dscores[group][j]) - delta)
+                    if const_expr(CAUSAL):
+                        derivative = visible.select(derivative, fx.Float32(0))
+                    ds.append(derivative)
+            accum = [Vec(prior[d]) for d in range_constexpr(chunks)]
             for kstep in range_constexpr(BN // 4):
                 key = 4 * kstep
                 index = (key // 16) * 8 + key % 8
@@ -331,21 +365,48 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(
                     fx.Float32,
                 )
                 kr = (fx.Int32(key) + half * fx.Int32(2)) * fx.Int32(HD) + fx.Int32(KL)
-                for d in range_constexpr(HD // 16):
-                    ix = kr + lane + fx.Int32(16 * d)
-                    kval = Vec.from_elements(
-                        [ld(ix), ld(ix + fx.Int32(HD))], fx.Float32
-                    )
-                    accum[d] = dot(kval, weights, accum[d])
+                diagonal = (
+                    fx.Int32(k0) + fx.Int32(key + 3) > q0
+                    if const_expr(CAUSAL)
+                    else False
+                )
+                for d in range_constexpr(chunks):
+                    current = accum[d]
+                    if diagonal:
+                        values = []
+                        for j in range_constexpr(8):
+                            col = col0 + fx.Int32(16 * d + j) + half * fx.Int32(8)
+                            value = fx.Float32(accum[d][j])
+                            for kr0 in range_constexpr(key, key + 4):
+                                i0 = (kr0 // 16) * 8 + kr0 % 8
+                                h0 = (kr0 // 8) % 2
+                                ds0 = (half == fx.Int32(h0)).select(ds[i0], peer(ds[i0]))
+                                kk = fx.Int32(k0) + fx.Int32(kr0)
+                                visible = q_live & (kk <= q_row) & (kk < seq_k)
+                                term = ld(fx.Int32(KL + kr0 * HD) + col) * ds0
+                                value = value + visible.select(term, fx.Float32(0))
+                            values.append(value)
+                        current = Vec.from_elements(values, fx.Float32)
+                    else:
+                        ix = kr + lane + col0 + fx.Int32(16 * d)
+                        kval = Vec.from_elements(
+                            [ld(ix), ld(ix + fx.Int32(HD))], fx.Float32
+                        )
+                        current = dot(kval, weights, accum[d])
+                    accum[d] = current
             # No workgroup may overwrite the resident K/V tile while a peer reads it.
             gpu.barrier()
             result = yield [v.ir_value() for v in accum]
         dq_row = base_dq + fx.Int64(q0 + q_local) * a.stride_dq_seq
-        for d in range_constexpr(HD // 16):
+        for d in range_constexpr(chunks):
             tile = Vec(result[d])
             for j in range_constexpr(8):
-                col = fx.Int64(16 * d + j) + fx.Int64(half) * fx.Int64(8)
-                fx.ptr_store(fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col)
+                col = fx.Int64(col0) + fx.Int64(16 * d + j) + fx.Int64(half) * fx.Int64(8)
+                if const_expr(wmma_tail):
+                    if q_live & (col < fx.Int64(a.hdim_qk)):
+                        fx.ptr_store(fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col)
+                else:
+                    fx.ptr_store(fx.Float32(tile[j]) * a.sm_scale, dq_ptr + dq_row + col)
 
     @flyc.jit
     def emit_dq_valu(a):
