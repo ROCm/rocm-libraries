@@ -258,7 +258,7 @@ def gdpa_varlen_func(
         out = rms_norm(gdpa(q', k, v) + q') * rms_norm_weight + residual
 
     with the ``+ q'`` under ``fused_q_residual_add``. The weights and the bias are contiguous
-    tensors of nheads * d values, residual one of out's size (added to the rounded RMS norm),
+    tensors of nheads * d values, residual one of out's size (added to the RMS norm in fp32),
     all of q's dtype; None leaves them out.
 
     max_seqlen_k bounds the batches' keys. The fused norms on up to 128 keys keep to it: of a

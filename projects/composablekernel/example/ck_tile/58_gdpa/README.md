@@ -51,7 +51,7 @@ Q' = LayerNorm(Q) * w_ln + b_ln                        (fused_layernorm; else Q'
 O  = RMSNorm(GDPA(Q', K, V) + Q') * w_rms + residual   (the + Q' with fused_q_residual_add)
 ```
 
-The weights, the bias, the residual (a tensor of O's layout, added to the rounded RMS norm)
+The weights, the bias, the residual (a tensor of O's layout, added to the RMS norm in fp32)
 and the eps of each norm are `gdpa_fwd_args` (`rms_norm_weight_ptr`, `layernorm_weight_ptr`,
 `layernorm_bias_ptr`, `norm_residual_ptr`, `rms_norm_eps`, `layernorm_eps`; null pointers: 1,
 0 and no residual). The Q residual and the layer norm come with the RMS norm only.

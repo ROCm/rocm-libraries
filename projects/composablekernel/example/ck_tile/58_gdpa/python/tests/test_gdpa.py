@@ -247,7 +247,7 @@ def norms_ref(
     if rms_w is not None:
         y = y * rms_w.float().view(c)
     if residual is not None:
-        y = y.to(q.dtype).float() + residual.float().view(n, c)
+        y = y + residual.float().view(n, c)
     return y.view(q.shape)
 
 

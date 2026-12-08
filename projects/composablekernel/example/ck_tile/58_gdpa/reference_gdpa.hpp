@@ -52,8 +52,8 @@ std::vector<DataType> reference_gdpa_layernorm(const DataType* x,
 }
 
 // The fused epilogue on o [rows, n] (fp32): o += q_residual (when not null), the RMS norm of
-// each row over its n values with weight [n] (null: 1), then, with post_residual, rounded to
-// DataType and post_residual added.
+// each row over its n values with weight [n] (null: 1), then post_residual added (in fp32:
+// the result is rounded once, by the caller).
 template <typename DataType>
 void reference_gdpa_rms_norm(float* o,
                              const DataType* q_residual,
@@ -78,9 +78,7 @@ void reference_gdpa_rms_norm(float* o,
             const double w = weight ? ck_tile::type_convert<float>(weight[i]) : 1.0;
             o[r * n + i]   = static_cast<float>(o[r * n + i] * rrms * w);
             if(post_residual != nullptr)
-                o[r * n + i] =
-                    ck_tile::type_convert<float>(ck_tile::type_convert<DataType>(o[r * n + i])) +
-                    ck_tile::type_convert<float>(post_residual[r * n + i]);
+                o[r * n + i] += ck_tile::type_convert<float>(post_residual[r * n + i]);
         }
     }
 }

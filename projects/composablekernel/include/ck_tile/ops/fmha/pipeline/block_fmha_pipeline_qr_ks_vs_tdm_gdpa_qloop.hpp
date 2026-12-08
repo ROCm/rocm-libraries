@@ -1161,8 +1161,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     }
 
     // A head a team: this wave's rows of Q's region hold the next tile's Q' (have_next) and take
-    // the tile done (store_o: o_acc with its norm's weight, rounded to O's type, plus the
-    // residual of its rows, row0 on of the workgroup's; staged for StoreOTile's copy), while
+    // the tile done (store_o: o_acc with its norm's weight plus the residual of its rows, in
+    // fp32, rounded to O's type; row0 on of the workgroup's; staged for StoreOTile's copy), while
     // o_acc starts the next tile: at its Q residual (kQResidual: Q' / o_factor, o_factor what
     // O takes past its trips) or at 0. A slice at a time, each O slice written once its Q is
     // read.
@@ -1252,16 +1252,12 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             });
                         });
                     }
-                    // O = round(round(O) + residual), as an add after the kernel
+                    // O = round(O + residual): the residual added in fp32
                     if constexpr(!std::is_null_pointer_v<std::decay_t<decltype(r)>>)
                     {
                         const auto r_f32 = TileAsFloat(r);
                         tile_elementwise_inout(
-                            [](auto& o, const auto& e) {
-                                o = type_convert<float>(type_convert<ODataType>(o)) + e;
-                            },
-                            o_slice,
-                            r_f32);
+                            [](auto& o, const auto& e) { o += e; }, o_slice, r_f32);
                     }
                 }
                 store_tile(window, cast_tile<QDataType>(o_slice));
@@ -1333,7 +1329,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             }
     }
 
-    // Q kept, a tile's trips and RMS norm done: O = round(round(o_acc * weight) + Q), each
+    // Q kept, a tile's trips and RMS norm done: O = round(o_acc * weight + Q), each
     // slice over this wave's rows of the tile's Q (x: its region), staged there for
     // StoreOTile's copy. Without a residual, O = round(o_acc * weight).
     template <typename OAccTile>
@@ -1365,12 +1361,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 if constexpr(with_residual)
                 {
                     const auto r = TileAsFloat(load_tile(window));
-                    tile_elementwise_inout(
-                        [](auto& o, const auto& e) {
-                            o = type_convert<float>(type_convert<ODataType>(o)) + e;
-                        },
-                        o_slice,
-                        r);
+                    tile_elementwise_inout([](auto& o, const auto& e) { o += e; }, o_slice, r);
                 }
                 store_tile(window, cast_tile<QDataType>(o_slice));
             });
