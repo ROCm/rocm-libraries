@@ -29,14 +29,22 @@ TEST(TestHipblasltEngine, ConstructorAndId)
     EXPECT_EQ(engine.id(), 42);
 }
 
-TEST(TestHipblasltEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilders)
+TEST(TestHipblasltEngine, WorkspaceSizeThrowsInternalErrorIfNoPlanBuilders)
 {
     const HipblasltEngine engine(1);
 
     const MockGraph mockGraph;
 
     const HipdnnEnginePluginHandle dummyHandle;
-    EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 0u);
+    try
+    {
+        static_cast<void>(engine.getWorkspaceSize(dummyHandle, mockGraph));
+        FAIL() << "getWorkspaceSize must fail when no plan builders are registered";
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
 }
 
 TEST(TestHipblasltEngine, WorkspaceSizeReturnsPlanBuilderWorkspace)
@@ -80,11 +88,43 @@ TEST(TestHipblasltEngine, WorkspaceSizeReturnsMaxPlanBuilderWorkspace)
     EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 45000u);
 }
 
-TEST(TestHipblasltEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
+TEST(TestHipblasltEngine, WorkspaceSizeThrowsInternalErrorIfNoApplicableBuilders)
+{
+    auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+
+    EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder1, getWorkspaceSize(::testing::_, ::testing::_)).Times(0);
+    EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder2, getWorkspaceSize(::testing::_, ::testing::_)).Times(0);
+
+    HipblasltEngine engine(1);
+    engine.addPlanBuilder(std::move(mockPlanBuilder1));
+    engine.addPlanBuilder(std::move(mockPlanBuilder2));
+
+    const MockGraph mockGraph;
+
+    const HipdnnEnginePluginHandle dummyHandle;
+    try
+    {
+        static_cast<void>(engine.getWorkspaceSize(dummyHandle, mockGraph));
+        FAIL() << "getWorkspaceSize must fail when no plan builder applies";
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
+}
+
+TEST(TestHipblasltEngine, WorkspaceSizeReturnsZeroWhenApplicablePlanBuilderReturnsZero)
 {
     auto mockPlanBuilder = std::make_unique<MockPlanBuilder>();
     EXPECT_CALL(*mockPlanBuilder, isApplicable(::testing::_, ::testing::_))
-        .WillOnce(::testing::Return(false));
+        .WillOnce(::testing::Return(true));
+    EXPECT_CALL(*mockPlanBuilder, getWorkspaceSize(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(0u));
 
     HipblasltEngine engine(1);
     engine.addPlanBuilder(std::move(mockPlanBuilder));
@@ -93,6 +133,29 @@ TEST(TestHipblasltEngine, WorkspaceSizeReturnsZeroIfNoPlanBuilderApplicable)
 
     const HipdnnEnginePluginHandle dummyHandle;
     EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 0u);
+}
+
+TEST(TestHipblasltEngine, WorkspaceSizeSkipsNonApplicableBuilders)
+{
+    auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+
+    EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder1, getWorkspaceSize(::testing::_, ::testing::_)).Times(0);
+    EXPECT_CALL(*mockPlanBuilder2, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(true));
+    EXPECT_CALL(*mockPlanBuilder2, getWorkspaceSize(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(45000u));
+
+    HipblasltEngine engine(1);
+    engine.addPlanBuilder(std::move(mockPlanBuilder1));
+    engine.addPlanBuilder(std::move(mockPlanBuilder2));
+
+    const MockGraph mockGraph;
+
+    const HipdnnEnginePluginHandle dummyHandle;
+    EXPECT_EQ(engine.getWorkspaceSize(dummyHandle, mockGraph), 45000u);
 }
 
 TEST(TestHipblasltEngine, IsApplicableReturnsTrueIfAnyPlanBuilderApplicable)
@@ -281,6 +344,28 @@ TEST(TestHipblasltEngine, InitializeExecutionContextThrowsInternalErrorForUnserv
     {
         engine.initializeExecutionContext(dummyHandle, graph, ctx);
         FAIL() << "initializeExecutionContext must not return a planless context";
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
+}
+
+// A legal graph the real plan builder does not serve (batchnorm) must fail
+// the workspace query rather than returning 0 as if workspace were known.
+TEST(TestHipblasltEngine, WorkspaceSizeThrowsInternalErrorForUnservedGraph)
+{
+    HipblasltEngine engine(1);
+    engine.addPlanBuilder(std::make_unique<HipblasltMatmulPlanBuilder>());
+
+    const auto builder = createValidBatchnormFwdTrainingGraph();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    const HipdnnEnginePluginHandle dummyHandle;
+
+    try
+    {
+        static_cast<void>(engine.getWorkspaceSize(dummyHandle, graph));
+        FAIL() << "getWorkspaceSize must fail when no plan builder serves the graph";
     }
     catch(const HipdnnPluginException& e)
     {
