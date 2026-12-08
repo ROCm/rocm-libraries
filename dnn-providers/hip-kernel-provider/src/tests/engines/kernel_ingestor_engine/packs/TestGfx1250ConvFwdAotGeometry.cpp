@@ -47,6 +47,15 @@ static_assert(port::SMALL_WMMA_VGPR_BUDGET == pinned::SMALL_WMMA_VGPR_BUDGET);
 static_assert(port::SMALLC_MAX_C == pinned::SMALLC_MAX_C);
 static_assert(port::SMALLK_MAX_K == pinned::SMALLK_MAX_K);
 static_assert(port::MAX_GRID_DIM == pinned::DW_FWD_WMMA_MAX_GRID_DIM);
+static_assert(port::MAX_GRID_DIM == pinned::SMALL_WMMA_MAX_GRID_DIM);
+static_assert(port::MAX_GRID_DIM == pinned::DIRECT_MAX_GRID_DIM);
+static_assert(port::I32_MAX == pinned::I32_MAX);
+static_assert(port::depthwise_detail::MAX_FILTER == pinned::DW_MAX_KH);
+static_assert(port::depthwise_detail::MAX_FILTER == pinned::DW_MAX_KW);
+static_assert(port::depthwise_detail::MAX_PRELOAD_TAPS == pinned::DW_MAX_PRELOAD_TAPS);
+static_assert(port::depthwise_detail::CPL_MAX_ACC == pinned::DW_CPL_MAX_ACC);
+static_assert(port::depthwise_detail::TILED_REG_BUDGET == pinned::DW_TILED_REG_BUDGET);
+static_assert(port::depthwise_detail::TILED_UNROLL_MAX_FMAS == pinned::DW_TILED_UNROLL_MAX_FMAS);
 
 namespace
 {

@@ -247,6 +247,7 @@ def _arch_facts(args) -> list[tuple[str, int, str]]:
     source): arch limits from arch_specs.json, kernel budgets from the builder modules.
     The unit test static_asserts the port's constants against them."""
     from kernels.common import conv_direct_dw_fwd_wmma as dw_wmma
+    from kernels.common import conv_direct_grouped as grouped
     from kernels.common import conv_direct_fwd_gstream_wmma as gstream
     from kernels.common import conv_direct_fwd_tapouter_wmma as tapouter
     from kernels.common import conv_direct_fwd_wmma as fwd_wmma
@@ -273,6 +274,27 @@ def _arch_facts(args) -> list[tuple[str, int, str]]:
         ("SMALLC_MAX_C", small.SMALLC_MAX_C, "small_wmma"),
         ("SMALLK_MAX_K", small.SMALLK_MAX_K, "small_wmma"),
         ("DW_FWD_WMMA_MAX_GRID_DIM", dw_wmma.DW_FWD_WMMA_MAX_GRID_DIM, "dw_fwd_wmma"),
+        (
+            "SMALL_WMMA_MAX_GRID_DIM",
+            small.SMALL_WMMA_MAX_GRID_DIM,
+            "small_wmma",
+        ),
+        ("DIRECT_MAX_GRID_DIM", grouped.DIRECT_MAX_GRID_DIM, "conv_direct_grouped"),
+        ("I32_MAX", grouped.I32_MAX, "conv_direct_grouped"),
+        ("DW_MAX_KH", grouped._DW_MAX_KH, "conv_direct_grouped"),
+        ("DW_MAX_KW", grouped._DW_MAX_KW, "conv_direct_grouped"),
+        (
+            "DW_MAX_PRELOAD_TAPS",
+            grouped._DW_MAX_PRELOAD_TAPS,
+            "conv_direct_grouped",
+        ),
+        ("DW_CPL_MAX_ACC", grouped._DW_CPL_MAX_ACC, "conv_direct_grouped"),
+        ("DW_TILED_REG_BUDGET", grouped._DW_TILED_REG_BUDGET, "conv_direct_grouped"),
+        (
+            "DW_TILED_UNROLL_MAX_FMAS",
+            grouped._DW_TILED_UNROLL_MAX_FMAS,
+            "conv_direct_grouped",
+        ),
     ]
 
 

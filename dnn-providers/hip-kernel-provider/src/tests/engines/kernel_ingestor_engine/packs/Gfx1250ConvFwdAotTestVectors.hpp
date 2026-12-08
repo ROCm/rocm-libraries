@@ -30,6 +30,15 @@ inline constexpr int64_t SMALL_WMMA_VGPR_BUDGET = 448; ///< small_wmma
 inline constexpr int64_t SMALLC_MAX_C = 4; ///< small_wmma
 inline constexpr int64_t SMALLK_MAX_K = 8; ///< small_wmma
 inline constexpr int64_t DW_FWD_WMMA_MAX_GRID_DIM = 65535; ///< dw_fwd_wmma
+inline constexpr int64_t SMALL_WMMA_MAX_GRID_DIM = 65535; ///< small_wmma
+inline constexpr int64_t DIRECT_MAX_GRID_DIM = 65535; ///< conv_direct_grouped
+inline constexpr int64_t I32_MAX = 2147483647; ///< conv_direct_grouped
+inline constexpr int64_t DW_MAX_KH = 32; ///< conv_direct_grouped
+inline constexpr int64_t DW_MAX_KW = 32; ///< conv_direct_grouped
+inline constexpr int64_t DW_MAX_PRELOAD_TAPS = 200; ///< conv_direct_grouped
+inline constexpr int64_t DW_CPL_MAX_ACC = 192; ///< conv_direct_grouped
+inline constexpr int64_t DW_TILED_REG_BUDGET = 256; ///< conv_direct_grouped
+inline constexpr int64_t DW_TILED_UNROLL_MAX_FMAS = 6144; ///< conv_direct_grouped
 
 /// N, C, K, H, W, Y, X, groups, stride h/w, pad h/w, dilation h/w, bf16.
 inline constexpr std::array<std::array<int32_t, 15>, 4082> PROBLEMS = {{

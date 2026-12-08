@@ -25,7 +25,8 @@
  * Neither validator checks for an empty output; a zero padded tile grid is the
  * efficiency's ZeroDivisionError, a refusal too.
  *
- * SMALL_WMMA_VGPR_BUDGET, SMALLC_MAX_C and SMALLK_MAX_K are pinned by static_assert in
+ * SMALL_WMMA_VGPR_BUDGET, SMALLC_MAX_C, SMALLK_MAX_K and the small-C grid Y cap
+ * (SMALL_WMMA_MAX_GRID_DIM, as the shared MAX_GRID_DIM) are pinned by static_assert in
  * TestGfx1250ConvFwdAotGeometry against the generated vector header, as are the gfx1250
  * limits listed in Gfx1250ConvFwdGstreamWmma.hpp.
  *
@@ -219,7 +220,17 @@ inline Refusal smallcReason(const SmallcWmmaSpec& s)
     {
         return "~" + std::to_string(vgprs) + " VGPRs of accumulators and fragments";
     }
-    return schedulerReason(k.sched);
+    if(auto why = schedulerReason(k.sched))
+    {
+        return why;
+    }
+    // Grid Y = ceil(totalK / blockK) must not exceed the hardware cap
+    // (SMALL_WMMA_MAX_GRID_DIM).
+    if(s.grid()[1] > MAX_GRID_DIM)
+    {
+        return "grid Y exceeds the hardware cap";
+    }
+    return std::nullopt;
 }
 
 inline Refusal refuse(const SmallcWmmaKernel& kernel, const Problem& problem)
@@ -246,12 +257,6 @@ inline Refusal refuse(const SmallcWmmaKernel& kernel, const Problem& problem)
     {
         return "block_k " + std::to_string(s.blockK()) + " is over twice the "
                + std::to_string(p.kpg) + " output channels";
-    }
-    // Grid Y = ceil(totalK / blockK) must not exceed the hardware cap.
-    // Not a rule of rocKE's validator: servedPlan() bounds the same grid.
-    if(s.grid()[1] > MAX_GRID_DIM)
-    {
-        return "grid Y exceeds the hardware cap";
     }
     return std::nullopt;
 }
