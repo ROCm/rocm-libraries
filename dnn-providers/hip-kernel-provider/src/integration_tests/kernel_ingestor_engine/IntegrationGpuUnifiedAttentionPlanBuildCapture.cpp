@@ -61,8 +61,10 @@ using namespace hipdnn_frontend::graph;
  *
  *     hip_kernel_provider_integration_tests --gtest_filter='*UnifiedAttentionPlanBuildCapture*Gfx942Unified3d*'
  *
- * The cases of the other engines have no such history (they were capture-safe), so for them
- * this is a guard rather than a red test.
+ * The cases of the other engines had no such history while they copied a host image, and now
+ * share the gfx942 Unified3d case's exposure: all four compile the fill kernel with hipRTC and
+ * load it inside the window when their case is the first plan build of the process. Run each
+ * alone, in a fresh process, to put that cold compile in the window.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {

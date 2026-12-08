@@ -171,10 +171,11 @@ TEST(TestMetadataFillSections, Gfx942Unified3dRefusesValuesPastInt32)
         ws, std::numeric_limits<int32_t>::max() - 1, std::numeric_limits<int32_t>::max())));
 }
 
-// U1 for the other three engines, whose images this fill will replace in a later change. The
-// identity image is the one the gfx942 and gfx950 2D engines and the gfx950 3D engine copy:
+// U1 for the other three engines. The identity image is the one the gfx942 and gfx950 2D engines
+// and the gfx950 3D engine used to copy from the host:
 //   block_tables[b][j] = b * blocksPerSeq + j, seq_lens[b] = Skv, query_start_len[b] = b * Sq.
-// The image builders stay the oracle; the sections are the production function's.
+// No engine copies it any more; the image builders stay as the oracle, and the sections are the
+// production function's.
 TEST(TestMetadataFillSections, IdentityImageMatchesUnifiedAttentionWorkspaceImage)
 {
     for(const auto& c : IDENTITY_CASES)

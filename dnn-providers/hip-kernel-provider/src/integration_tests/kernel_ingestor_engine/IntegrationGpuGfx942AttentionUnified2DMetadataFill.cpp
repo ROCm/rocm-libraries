@@ -14,7 +14,8 @@
  * @file IntegrationGpuGfx942AttentionUnified2DMetadataFill.cpp
  * @brief hipkernel:Gfx942AttentionUnified2D end to end through the frontend on a gfx942
  *        device: the block table, sequence lengths and query offsets it writes into the
- *        caller's workspace on every execute(), and a captured execute() that replays.
+ *        caller's workspace on every execute(), and a captured execute() that replays, while
+ *        the plan is alive and after the plan and the handle that built it are destroyed.
  *
  * The scenarios are UnifiedAttentionMetadataFillSupport.hpp's. The graph is 300 sequences of
  * 16 query tokens against 64 keys, GQA 8 / 2 at D128: the identity block table has
@@ -71,6 +72,12 @@ TEST_P(IntegrationGpuGfx942AttentionUnified2DMetadataFill,
 TEST_P(IntegrationGpuGfx942AttentionUnified2DMetadataFillCapture, ReplaysWhileThePlanIsAlive)
 {
     expectCapturedReplaysWhileThePlanIsAlive();
+}
+
+TEST_P(IntegrationGpuGfx942AttentionUnified2DMetadataFillCapture,
+       ReplaysAfterThePlanAndTheHandleAreDestroyed)
+{
+    expectCapturedReplaysSurviveThePlanAndTheHandle();
 }
 
 namespace

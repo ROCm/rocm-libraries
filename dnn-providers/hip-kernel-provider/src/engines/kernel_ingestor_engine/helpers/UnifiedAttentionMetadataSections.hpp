@@ -22,11 +22,11 @@
  * @brief Which workspace arrays each unified-attention engine has the fill kernel write, as
  *        MetadataFillSections: where each starts, how many entries, and its progression.
  *
- * One function per workspace layout. Each restates the image its engines copy from the host, or,
- * for the gfx942 unified 3D engine, used to copy: that engine now has the fill kernel write
- * these sections, while the other unified engines' image builders stay the reference the tests
- * compare against until they switch too. The offsets come from the engine's own workspace
- * layout, so the sections cannot drift from where the attention kernels read.
+ * One function per workspace layout. Each restates the image its engines used to copy from the
+ * host: every unified engine now has the fill kernel write these sections, and the image
+ * builders stay only as the reference the tests compare against. The offsets come from the
+ * engine's own workspace layout, so the sections cannot drift from where the attention kernels
+ * read.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -141,6 +141,31 @@ inline std::array<MetadataFillSection, 3> unifiedAttentionIdentityMetadataSectio
                               0,
                               detail::narrowForFill(seqLenQ, "the query length")};
     return sections;
+}
+
+/// The fill plan for the identity sections of @p layout, or a BAD_PARAM refusal worded
+/// "<refusalPrefix>cannot stage paged-KV metadata for this graph: <reason>". The reason is
+/// whichever check refused: a non-positive extent, a value that does not fit int32, or a
+/// section longer than one fill launch writes.
+inline MetadataFillPlan
+    unifiedAttentionIdentityFillPlan(const UnifiedAttentionWorkspaceLayout& layout,
+                                     int64_t batch,
+                                     int64_t seqLenQ,
+                                     int64_t seqLenKv,
+                                     const std::string& refusalPrefix)
+{
+    try
+    {
+        const auto sections
+            = unifiedAttentionIdentityMetadataSections(layout, batch, seqLenQ, seqLenKv);
+        return makeMetadataFillPlan(sections.data(), sections.size());
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& refusal)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            refusalPrefix + "cannot stage paged-KV metadata for this graph: " + refusal.what());
+    }
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

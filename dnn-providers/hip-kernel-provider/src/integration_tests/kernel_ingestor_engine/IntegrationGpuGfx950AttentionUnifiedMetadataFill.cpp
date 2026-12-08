@@ -15,7 +15,8 @@
  * @brief hipkernel:Gfx950AttentionUnified2D and hipkernel:Gfx950AttentionUnified3D end to end
  *        through the frontend on a gfx950 device: the block table, sequence lengths and query
  *        offsets each writes into the caller's workspace on every execute(), and a captured
- *        execute() that replays.
+ *        execute() that replays, while the plan is alive and after the plan and the handle
+ *        that built it are destroyed.
  *
  * The scenarios are UnifiedAttentionMetadataFillSupport.hpp's. Both graphs are 300 sequences,
  * GQA 8 / 2 at D128, so the identity block table has 300 * Skv / block_size entries: at least
@@ -85,6 +86,12 @@ TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFill,
 TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFillCapture, ReplaysWhileThePlanIsAlive)
 {
     expectCapturedReplaysWhileThePlanIsAlive();
+}
+
+TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFillCapture,
+       ReplaysAfterThePlanAndTheHandleAreDestroyed)
+{
+    expectCapturedReplaysSurviveThePlanAndTheHandle();
 }
 
 namespace

@@ -27,9 +27,9 @@
  * @brief The fixture and the scenarios the unified attention engines' metadata tests share.
  *
  * Each unified attention engine writes int32 metadata arrays (block tables, sequence lengths,
- * query offsets) into the workspace the caller hands to execute(). The first two scenarios pin
- * what that must mean for a caller, whichever way the engine writes them, so they hold before
- * and after the way changes:
+ * query offsets) into the workspace the caller hands to execute(). These scenarios pin what
+ * that must mean for a caller, whichever way the engine writes them, so they hold before and
+ * after the way changes:
  *
  *  - Every execute() writes them. One workspace is reused for two executes and filled with
  *    0xFF (-1 in every int the engine writes, NaN in an f32 scratch) before each, so an
@@ -39,13 +39,14 @@
  *    enqueued is baked into the graph at capture, so the graph is replayed twice with the
  *    workspace and the output poisoned before each replay.
  *
- * A third scenario, expectCapturedReplaysSurviveThePlanAndTheHandle, adds replays after the plan,
- * its graph objects and the handle that built it are destroyed. It holds only for an engine that
- * enqueues nothing that reads memory the plan owns, and no test calls it yet: an engine that
- * still copies a plan-owned host image with a captured copy fails it, because the replay reads
- * freed memory. An engine's tests call it once that engine writes its metadata on the stream.
+ *  - A captured execute() keeps replaying after the plan, its graph objects and the handle that
+ *    built it are destroyed (expectCapturedReplaysSurviveThePlanAndTheHandle). It holds only for
+ *    an engine that enqueues nothing that reads memory the plan owns: an engine that copies a
+ *    plan-owned host image with a captured copy fails it, because the replay reads freed memory.
+ *    Every unified engine's tests run it, since every one writes its metadata on the stream (the
+ *    gfx942 3D example carries its own copy).
  *
- * Both compare with the CPU reference the harness computes from the same inputs. The
+ * All three compare with the CPU reference the harness computes from the same inputs. The
  * including test file chooses the shapes: each is large enough that the identity block table
  * has more than 256 entries, which is more than one workgroup of a fill launch.
  */
@@ -190,8 +191,7 @@ protected:
         replayCaptured(/*thenDestroyThePlan=*/false);
     }
 
-    /// Not called by any test yet (see the file comment): an engine that copies a plan-owned
-    /// host image fails it.
+    /// An engine that copies a plan-owned host image fails it.
     ///
     /// An execute captured into a HIP graph keeps working with nothing of the plan left:
     /// instantiate once, replay twice with the workspace and the output poisoned before each

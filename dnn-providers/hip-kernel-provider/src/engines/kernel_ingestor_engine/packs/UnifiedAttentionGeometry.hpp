@@ -292,7 +292,8 @@ inline std::optional<UnifiedAttentionWorkspaceLayout>
 }
 
 /**
- * @brief The bytes launch() copies into the workspace: the identity paged-KV metadata.
+ * @brief The reference image: what the fill sections must reproduce in the workspace, the
+ *        identity paged-KV metadata. No engine copies it; the tests compare against it.
  *
  *   block_tables[b][j] = b * blocksPerSeq + j        (the cache IS the K/V tensor)
  *   seq_lens[b]        = seqLenKv
@@ -414,9 +415,9 @@ struct UnifiedAttention3DWorkspaceLayout
  *     segm_expsum      f32   [total_q, Hq, num_segments]
  *
  * The reduce kernel's descriptors index the scratch exactly so
- * (`build_unified_attention_reduce_tiled`). Only the identity prefix is host-written; the
- * segment kernel writes every scratch element the reduce reads, including a neutral entry
- * for a segment past the sequence's end, so the scratch needs no initialisation.
+ * (`build_unified_attention_reduce_tiled`). Only the identity prefix is written by the fill
+ * kernel; the segment kernel writes every scratch element the reduce reads, including a neutral
+ * entry for a segment past the sequence's end, so the scratch needs no initialisation.
  *
  * nullopt whenever unifiedAttentionWorkspaceLayout() is, for a non-positive scratch
  * dimension, and for a scratch the kernels' 32-bit element indexing cannot address.

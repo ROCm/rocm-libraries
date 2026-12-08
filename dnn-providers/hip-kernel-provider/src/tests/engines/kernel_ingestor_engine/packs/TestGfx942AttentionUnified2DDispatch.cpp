@@ -33,11 +33,12 @@
  *
  * The launch itself is not reachable here. prepare() loads a code object after these checks
  * and hands the grid to a PreparedDispatch subclass in the pack's anonymous namespace, so a
- * prepared dispatch is opaque to a test. The grid and the bytes launch() copies are pure
- * functions of the same inputs prepare() passes them, pinned exactly by
+ * prepared dispatch is opaque to a test. The grid and the reference image the fill sections
+ * must reproduce are pure functions of the same inputs prepare() passes them, pinned exactly by
  * TestGfx942AttentionUnified2DGeometry.cpp (the identity block table, seq_lens and
  * query_start_len for a batch above one with seqlen_q != seqlen_kv); what prepare() passes
- * them needs a real archive and a real gfx942.
+ * them needs a real archive and a real gfx942. The fill sections are checked before the
+ * loader, so a graph they cannot describe is refused here with their reason.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -486,6 +487,32 @@ TEST(TestGfx942AttentionUnified2DDispatch, RefusesToPrepareABlockSizeThatDoesNot
     const std::string failure = prepareFailureFor(block64, spec);
     ASSERT_FALSE(failure.empty());
     EXPECT_NE(failure.find(BLOCK_MARKER), std::string::npos) << failure;
+}
+
+/// A graph whose last query offset, batch * seqlen_q, does not fit int32 cannot be described by
+/// the fill sections, so prepare() refuses it with their reason before it reaches the loader:
+/// the failure names the metadata and not the archive that does not exist here. Pins the
+/// refusal and its place ahead of the code object, which is what keeps a host-only caller from
+/// touching an archive for a graph the engine cannot serve.
+TEST(TestGfx942AttentionUnified2DDispatch, RefusesToPrepareAGraphWhoseQueryOffsetsDoNotFitInt32)
+{
+    GraphSpec spec;
+    spec.batch = 2;
+    spec.seqLenQ = (int64_t{1} << 30) + 1;
+    spec.seqLenKv = 16;
+    const Graph graph(spec);
+    // graph_match declines this graph (its seqlen_q exceeds seqlen_kv), so bind the tokens from
+    // the default graph: its uids are the ones this graph's tensors carry. prepare() is the
+    // defence in depth for a caller that reaches it without a match.
+    const auto good = matchGraph(Graph{});
+    ASSERT_TRUE(good.has_value());
+
+    const std::string failure
+        = prepareFailure(graph, *good, makeKpackKernel(KernelSpec{}, pythonAbi()));
+    ASSERT_FALSE(failure.empty()) << "prepare() did not fail at all";
+    EXPECT_NE(failure.find("cannot stage paged-KV metadata"), std::string::npos) << failure;
+    EXPECT_NE(failure.find("does not fit int32"), std::string::npos) << failure;
+    EXPECT_EQ(failure.find("does not exist"), std::string::npos) << failure;
 }
 
 /// This pack supplies nothing to compile from source with, so a candidate that would be

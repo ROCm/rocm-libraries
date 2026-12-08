@@ -317,10 +317,10 @@ TEST(TestGfx950AttentionUnified2DGeometry, NoLayoutExistsForATableTheKernelCanno
         gfx950Unified2DWorkspaceLayout(std::numeric_limits<int64_t>::max(), 16, 16).has_value());
 }
 
-/// The exact bytes launch() copies, for a batch of 3 with Sq != Skv: Sq 32 over Skv 64 at
-/// block 16, so 4 blocks a sequence. A wrong identity table gives wrong numerics with no
-/// fault: sequence 1 would read sequence 0's keys, or a query_start_len stepping by Skv would
-/// hand sequence 1 the wrong query rows.
+/// The exact reference image the fill sections must reproduce, for a batch of 3 with Sq != Skv:
+/// Sq 32 over Skv 64 at block 16, so 4 blocks a sequence. A wrong identity table gives wrong
+/// numerics with no fault: sequence 1 would read sequence 0's keys, or a query_start_len
+/// stepping by Skv would hand sequence 1 the wrong query rows.
 TEST(TestGfx950AttentionUnified2DGeometry, TheImageIsTheIdentityBlockTableAndPerSequenceLengths)
 {
     const auto image = gfx950Unified2DWorkspaceImage(3, 32, 64, 16);
