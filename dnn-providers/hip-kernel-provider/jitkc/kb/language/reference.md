@@ -61,7 +61,14 @@ xnack "any".
 | gfx1030-gfx1036 | 32 | 65536 | **no** | no | yes | no | 10 | `""` |
 | gfx1100-gfx1103, gfx1150-gfx1153, gfx11-generic | 32 | 65536 | yes | no | yes | no | 11 | `"gfx11"` |
 | gfx1200, gfx1201, gfx12-generic | 32 | 65536 | yes | no | yes | no | 12 | `"gfx12"` |
-| gfx1250 | 32 | 327680 | yes | no | **no** | **no** (datacenter, but no MFMA, wave32; key gfx1250 rules on `wmma_layout`) | 12 | `"gfx1250"` |
+| gfx1250 | 32 | 327680 | yes | no | **no** | **no** | 12 | `"gfx1250"` |
+
+`is_cdna` is the gfx9 CDNA ISA family (wave64, MFMA, AGPRs) and `is_rdna` the consumer RDNA family (gfx10-gfx12).
+gfx1250 is neither: a datacenter GPU (MI455X class) from the converging RDNA / CDNA line, not a continuation of
+gfx942 / gfx950. Its ISA heritage is gfx12 (wave32, WMMA, gfx12-style waits), so gfx12 code paths are the natural
+starting point; its resources are datacenter-scale (320 KiB LDS, up to 1024 VGPRs a wave, CUs not WGPs), so no
+consumer-RDNA sizing rule may reach it. Key a gfx1250 rule on `wmma_layout == "gfx1250"`, `wave_size`, `lds_bytes`
+or the `std.target` facts (kb/gpu/gfx1250.md).
 
 Register-file facts, for occupancy as a constraint (LLVM's occupancy model, measured with clang 23; gfx1250 is
 the model only). Waves per SIMD at `v` registers per lane are `min(max_waves, vgpr_file / align_up(v,

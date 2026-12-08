@@ -1189,9 +1189,13 @@ namespace
 // One row per supported target. Wave size is the compiler default (RDNA and gfx1250 run wave32).
 // LDS is the per-workgroup allocation limit. Sources: LLVM AMDGPUUsage processor table; the gfx1250
 // row (wave32 WMMA, 320 KB LDS) is derived from rocKE platform/python/rocke/core/arch/data/arch_specs.json.
-// gfx1250 is neither is_rdna nor is_cdna: it is a datacenter part, but every CDNA rule means wave64 / MFMA
-// (buffer -> LDS DMA, dx10_clamp, MFMA packing), none of which it has; a rule about gfx1250 keys on its own facts
-// (wmma_layout "gfx1250", wave_size, lds_bytes, std.target facts).
+// is_cdna is the gfx9 CDNA ISA family (wave64, MFMA, AGPRs); is_rdna the consumer RDNA family (gfx10-gfx12).
+// gfx1250 is neither: a datacenter GPU (MI455X class) from the converging RDNA / CDNA line, not a continuation of
+// gfx942 / gfx950. Its ISA heritage is gfx12 (wave32, WMMA, gfx12-style split wait counters and encodings), so gfx12
+// code paths are its natural starting point; its resources are datacenter-scale (320 KiB LDS a workgroup, up to
+// 1024 VGPRs a wave, HIP reports CUs not WGPs, many units), so consumer-RDNA sizing rules (256-VGPR waves,
+// 64 KiB LDS, WGP units) must not reach it. A gfx1250 rule keys on wmma_layout "gfx1250", wave_size, lds_bytes or
+// the std.target facts.
 // Generic targets carry the facts every member of the family shares. gfx is the ISA major
 // generation (gfx9 / gfx10 / gfx11 / gfx12). wmma layout is the WMMA operand/result lane layout family:
 // gfx11 (RDNA3/3.5: A/B lanes 16-31 replicate lanes 0-15, result row 2r + lane/16), gfx12 (RDNA4:
