@@ -1548,7 +1548,7 @@ rocblas-bench clock frequencies
 GPU clocks vary with power and thermal limits, which can affect the measured performance.
 rocblas-bench can use AMD SMI to sample clock frequencies every 50 ms during the timed iterations of each function 
 and report the results in MHz. The first sample is taken 5 ms after the timed iterations start,
-so a result whose timed iterations take less than that reports 0:
+so results with timed iterations lasting less than 5 ms report 0:
 
 *  ``ROCBLAS_BENCH_FREQ=1``: ``lowest-avg-freq`` and ``lowest-median-freq``, the average and median engine clock of the slowest XCD,
    and ``avg-MCLK`` and ``median-MCLK``, the average and median memory clock.
