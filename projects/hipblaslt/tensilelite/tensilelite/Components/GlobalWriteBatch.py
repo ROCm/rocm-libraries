@@ -57,7 +57,7 @@ from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
-from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
+from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32, ECvtFP8toF32, ECvtBF8toF32
 # Width-neutral wave-mask ops (W2): rocisa ctor picks b32/b64 from the wave size,
 # so the front-end no longer hard-selects by WavefrontSize.
 from rocisa.instruction import SMovMask, SOrMask, SAndMask, SOrSaveExecMask, SBfmMask
@@ -6525,15 +6525,9 @@ class GlobalWriteBatchWriter:
           # Generate single f32 code if edge is detected.
           isPK = False
           if ((vi + 1) == self.gwvw) and ((self.gwvw % 2) == 1):
-            if self.parentWriter.states.archCaps["VOP3ByteSel"]:
-              sb = 0 if self.gwvw == 1 else 1
-              if not self.amdClangVersion.major >= 19:
-                module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(op_sel=[0,sb])))
-              else:
-                module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(byte_sel=[sb])))
-            else:
-              sb = SelectBit.BYTE_0 if self.gwvw == 1 else SelectBit.BYTE_2
-              module.add(VCvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), sdwa=SDWAModifiers(src0_sel=sb)))
+            module.add(ECvtFP8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal),
+                                    hiByte=(self.gwvw != 1),
+                                    byteSelSyntax=(self.amdClangVersion.major >= 19)))
           # Original packed route
           elif vi%2 == 1:
             continue
@@ -6553,15 +6547,9 @@ class GlobalWriteBatchWriter:
           # Generate single f32 code if edge is detected.
           isPK = False
           if ((vi + 1) == self.gwvw) and ((self.gwvw % 2) == 1):
-            if self.parentWriter.states.archCaps["VOP3ByteSel"]:
-              sb = 0 if self.gwvw == 1 else 1
-              if not self.amdClangVersion.major >= 19:
-                module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(op_sel=[0,sb])))
-              else:
-                module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), vop3=VOP3PModifiers(byte_sel=[sb])))
-            else:
-              sb = SelectBit.BYTE_0 if self.gwvw == 1 else SelectBit.BYTE_2
-              module.add(VCvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal), sdwa=SDWAModifiers(src0_sel=sb)))
+            module.add(ECvtBF8toF32(dst=vgpr(tmpVgpr), src=vgpr(dataCExternal),
+                                    hiByte=(self.gwvw != 1),
+                                    byteSelSyntax=(self.amdClangVersion.major >= 19)))
           # Original packed route
           elif vi%2 == 1:
             continue

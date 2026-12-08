@@ -634,6 +634,60 @@ namespace rocisa
             dst, src, sdwa, std::nullopt, comment);
     }
 
+    /// Convert one FP8 byte of `src` → F32, picking the byte-select encoding by
+    /// the `VOP3ByteSel` arch cap: VOP3 `byte_sel`/`op_sel` when supported,
+    /// else SDWA `src0_sel`. `hiByte` selects byte 2 (vs byte 0); within the
+    /// VOP3 form `byteSelSyntax` chooses `byte_sel` (clang>=19) vs `op_sel`
+    /// (older assembler) — a toolchain concern, not a hardware cap.
+    inline std::shared_ptr<Item>
+        ECvtFP8toF32(const std::shared_ptr<RegisterContainer>& dst,
+                     const InstructionInput&                   src,
+                     bool                                      hiByte,
+                     bool                                      byteSelSyntax,
+                     const std::string&                        comment = "")
+    {
+        rocIsa& instance = rocIsa::getInstance();
+        if(capOrDefault(instance.getArchCaps(), "VOP3ByteSel"))
+        {
+            VOP3PModifiers vop;
+            if(byteSelSyntax)
+                vop.byte_sel = std::vector<int>{hiByte ? 1 : 0};
+            else
+                vop.op_sel = std::vector<int>{0, hiByte ? 1 : 0};
+            return std::make_shared<VCvtFP8toF32>(
+                dst, src, std::nullopt, vop, comment);
+        }
+
+        SDWAModifiers sdwa;
+        sdwa.src0_sel = hiByte ? SelectBit::BYTE_2 : SelectBit::BYTE_0;
+        return std::make_shared<VCvtFP8toF32>(dst, src, sdwa, std::nullopt, comment);
+    }
+
+    /// BF8 counterpart of `ECvtFP8toF32` (see it for semantics).
+    inline std::shared_ptr<Item>
+        ECvtBF8toF32(const std::shared_ptr<RegisterContainer>& dst,
+                     const InstructionInput&                   src,
+                     bool                                      hiByte,
+                     bool                                      byteSelSyntax,
+                     const std::string&                        comment = "")
+    {
+        rocIsa& instance = rocIsa::getInstance();
+        if(capOrDefault(instance.getArchCaps(), "VOP3ByteSel"))
+        {
+            VOP3PModifiers vop;
+            if(byteSelSyntax)
+                vop.byte_sel = std::vector<int>{hiByte ? 1 : 0};
+            else
+                vop.op_sel = std::vector<int>{0, hiByte ? 1 : 0};
+            return std::make_shared<VCvtBF8toF32>(
+                dst, src, std::nullopt, vop, comment);
+        }
+
+        SDWAModifiers sdwa;
+        sdwa.src0_sel = hiByte ? SelectBit::BYTE_2 : SelectBit::BYTE_0;
+        return std::make_shared<VCvtBF8toF32>(dst, src, sdwa, std::nullopt, comment);
+    }
+
     inline std::shared_ptr<Item>
         VCvtBF16toFP32(const std::shared_ptr<RegisterContainer>&         dst,
                        const std::shared_ptr<RegisterContainer>&         src,
