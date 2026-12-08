@@ -535,3 +535,7 @@ add_custom_target(docs DEPENDS sphinx_docs)
 if (DOXYGEN_FOUND)
     add_dependencies(docs doxygen_docs)
 endif()
+
+# DO NOT MERGE: no-op touch so CI sees a rocBLAS change and exercises
+# test selection against an explicit test:rccl label (expected: the label
+# falls outside rocBLAS's scope, so it becomes the whole selection).
