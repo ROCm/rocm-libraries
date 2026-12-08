@@ -56,7 +56,7 @@ from ..AsmStoreState import StoreState
 from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
-  hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
+  hasEpilogueSideEffects, storeRemapVectorWidth, tdmStagedBpe, tdmStagedPitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
@@ -414,6 +414,9 @@ class GlobalWriteBatchWriter:
     self.direct_next_rowInc = direct_next_rowInc
     # VGPR holding this thread's LDS byte address in the staged D tile; None = buffer_store.
     self.tdmStoreLdsBase = tdmStoreLdsBase
+    # The segment of a workspace tile staged in segments that this batch stages (TDMStoreSegment), and its first column.
+    self.tdmStoreSegment = getattr(parentWriter.states, "tdmStoreSegment", None) if tdmStoreLdsBase is not None else None
+    self.tdmSegmentColumn = self.tdmStoreSegment.index * self.tdmStoreSegment.columns if self.tdmStoreSegment else 0
     # With beta != 0 the TDM block loads the C tile into the staged tile and reads C from there, unless it is
     # generated as the edge block, which keeps the edge block's C loads: generateBetaModules hands a TDM block
     # edge=True only then (hasEpilogueSideEffects).
@@ -804,16 +807,44 @@ class GlobalWriteBatchWriter:
           # The staged offsets are the first iteration's; the next iteration starts at the last element's row plus
           # the look-ahead's row advance.
           rows = self.ss.elementAddr[len(self.batchElements) - 1].coordOffset1 + self.direct_next_rowInc
-          module.add(VAddU32(dst=vgpr(self.tdmStoreLdsBase), src1=vgpr(self.tdmStoreLdsBase),
-                             src0=rows * tdmStorePitch(self.kernel) * self.parentWriter.states.bpeCexternalGSU1,
+          step = rows * tdmStagedPitch(self) * tdmStagedBpe(self)
+          module.add(VAddU32(dst=vgpr(self.tdmStoreLdsBase), src1=vgpr(self.tdmStoreLdsBase), src0=step,
                              comment="next iteration's rows of the staged tile"))
         module.add(SSubI32(dst=sgpr("CLSLoopCounter"), src0=sgpr("CLSLoopCounter"), src1=1))
         module.add(SCmpEQU32(src0=sgpr("CLSLoopCounter"), src1=0))
-        # 32-bit-offset backward branch: the replay hazard protection 7bfd03f
-        # can overflow simm16 ("branch size exceeds simm16"). longBranchScc0 emits a
-        # getpc/setpc sequence that handles the full 32-bit distance.
-        module.add(self.parentWriter.longBranchScc0(clsLabel, posNeg=-1, comment="loop while counter != 0"))
-        if self.tdmStoreLdsBase is not None:
+        segment = self.tdmStoreSegment
+        if segment is None:
+          # 32-bit-offset backward branch: the replay hazard protection 7bfd03f
+          # can overflow simm16 ("branch size exceeds simm16"). longBranchScc0 emits a
+          # getpc/setpc sequence that handles the full 32-bit distance.
+          module.add(self.parentWriter.longBranchScc0(clsLabel, posNeg=-1, comment="loop while counter != 0"))
+          if self.tdmStoreLdsBase is not None:
+            module.add(emitTDMStoreFlush(self))
+        else:
+          # A segment of the staged workspace tile is a whole number of iterations: after the last iteration of each
+          # segment but the last, the block stores it, every wave waits for its store and the waves meet at a barrier,
+          # and the loop goes on staging the next segment from the start of the region.
+          from rocisa.instruction import SCBranchSCC1
+          iterations = self._computeCLSIterCount()
+          perSegment = segment.columns // rows
+          assert perSegment * rows == segment.columns and (segment.count - 1) * perSegment < iterations \
+            <= segment.count * perSegment, "a segment of the staged workspace tile is a whole number of iterations"
+          done = Label(self.parentWriter.labels.getNameInc("TDMStoreSegmentsDone"), "every segment staged")
+          flushes = [Label(self.parentWriter.labels.getNameInc("TDMStoreSegment"), "segment %u staged" % index)
+                     for index in range(segment.count - 1)]
+          module.add(SCBranchSCC1(labelName=done.getLabelName(), comment="every segment staged"))
+          for index, label in enumerate(flushes):
+            module.add(SCmpEQU32(src0=sgpr("CLSLoopCounter"), src1=iterations - (index + 1) * perSegment))
+            module.add(SCBranchSCC1(labelName=label.getLabelName(), comment="segment %u staged" % index))
+          module.add(self.parentWriter.longBranchScc0(clsLabel, posNeg=-1, comment="loop within the segment"))
+          for index, label in enumerate(flushes):
+            module.add(label)
+            module.add(emitTDMStoreFlush(self, index))
+            module.add(VAddU32(dst=vgpr(self.tdmStoreLdsBase), src1=vgpr(self.tdmStoreLdsBase),
+                               src0=hex((-perSegment * step) & 0xFFFFFFFF), comment="back to the start of the region"))
+            module.add(SCmpEQU32(src0=sgpr("CLSLoopCounter"), src1=0, comment="SCC 0: iterations are left"))
+            module.add(self.parentWriter.longBranchScc0(clsLabel, posNeg=-1, comment="stage the next segment"))
+          module.add(done)
           module.add(emitTDMStoreFlush(self))
         # if not hasStaticAssignment(self.kernel):
         #   module.add(SEndpgm(comment="stop here after CLS loop"))
@@ -3096,8 +3127,12 @@ class GlobalWriteBatchWriter:
 
     if tdmStore:
       module.add(emitTDMStoreStaging(self, tdmStagedElements))
-      if self.batchIdx == self.numBatches - 1 and getattr(self.ss, "_clsLoopLabel", None) is None:
-        module.add(emitTDMStoreFlush(self))
+      segment = self.tdmStoreSegment
+      if getattr(self.ss, "_clsLoopLabel", None) is None:
+        if segment is not None and segment.last and segment.index < segment.count - 1:
+          module.add(emitTDMStoreFlush(self, segment.index))
+        elif self.batchIdx == self.numBatches - 1:
+          module.add(emitTDMStoreFlush(self))
 
     if self.parentWriter.db["CheckStoreC"]>=0:
       useBuffer = self.kernel["BufferStore"]

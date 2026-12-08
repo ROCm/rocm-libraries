@@ -34,9 +34,24 @@ def ResourceOverflowException(Exception):
 
 def tmpGprStart(pool: RegisterPool, num: int, alignment: Optional[int]=None) -> int:
   """Index allocTmpGpr(pool, num, alignment) would return, without changing the pool."""
+  return _tmpGprStartIn([reg.status == RegisterPool.Status.Available for reg in pool.getPool()], num, alignment)
+
+def tmpGprListFits(pool: RegisterPool, allocations, upperLimit: int) -> bool:
+  """Whether allocTmpGpr calls of the (num, alignment) pairs in allocations, made in order and held together, would all
+  stay under upperLimit, without changing the pool."""
+  free = [reg.status == RegisterPool.Status.Available for reg in pool.getPool()]
+  for num, alignment in allocations:
+    start = _tmpGprStartIn(free, num, alignment)
+    if start + num > upperLimit:
+      return False
+    free.extend([True] * (start + num - len(free)))
+    free[start:start + num] = [False] * num
+  return True
+
+def _tmpGprStartIn(free: List[bool], num: int, alignment: Optional[int]=None) -> int:
+  """tmpGprStart for a pool whose registers are free where free is True."""
   if alignment is None:
     alignment = 1 if num == 1 else 2
-  free = [reg.status == RegisterPool.Status.Available for reg in pool.getPool()]
   size = len(free)
   # first aligned free run inside the pool
   for i in range(0, size - num + 1, alignment):

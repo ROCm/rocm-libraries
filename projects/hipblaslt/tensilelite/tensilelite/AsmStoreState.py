@@ -29,6 +29,53 @@ from math import ceil, trunc, modf
 from dataclasses import dataclass, field
 from typing import Optional
 
+def storeSgprUsage(kernel, edge, atomic):
+  """The optSGPRUsage of a store batch: a buffer store keeps the masks of an edge batch in per-batch SGPRs and needs
+  none without edge; any other store takes a mask per element."""
+  if kernel["BufferStore"] and (not atomic):
+    return 'BufferLoad_Edge_Mask' if edge else 'BufferLoad_Mask'
+  return None
+
+
+def batchSgprCounts(kernelWriter, kernel, optSGPRUsage):
+  """(numTempSgprPerBatch, numMaskSgprPerBatch, numMaskSgprPerElement) of a store batch with optSGPRUsage."""
+  laneSGPRCount = kernelWriter.states.laneSGPRCount
+  if optSGPRUsage == 'BufferLoad_Mask':
+    # CLS needs a second temp SGPR so the primer is not clobbered.
+    return (2 if getattr(kernelWriter.states, 'storeAlign8', False) or kernel["CompactLoopStore"] else 1) \
+      * laneSGPRCount, 0, 0
+  if optSGPRUsage == 'BufferLoad_Edge_Mask':
+    return 2 * laneSGPRCount, laneSGPRCount, 0
+  return 2 * laneSGPRCount, 0, laneSGPRCount
+
+
+def valueCopyVgprs(kernelWriter):
+  """The VGPRs of one accumulator value of a store element where the store copies it from the VGPR pool
+  (serializedStore); otherwise the value stays in the kernel's own VGPRs and takes none."""
+  if kernelWriter.states.serializedStore:
+    return kernelWriter.states.bpeCinternal // kernelWriter.states.bpr
+  return 0
+
+
+def addressVgprsPerElement(kernelWriter, kernel, singleColVgpr):
+  """The address VGPRs of a store element: none where one VGPR addresses the columns of a row with the store's offsets
+  (optSingleColVgpr), else those of a buffer store or of a global store."""
+  if singleColVgpr:
+    return 0
+  return kernelWriter.states.rpgo if kernel["BufferStore"] else kernelWriter.states.rpga
+
+
+def elementVgprAlign(addressVgprs, valueVgprs, dataVgprs):
+  """The alignment of a store element's VGPRs: the largest of its address, value-copy and data VGPRs, at least 1."""
+  return max(1, addressVgprs, valueVgprs, dataVgprs)
+
+
+def batchSgprTotal(counts, numElements, floor=0):
+  """The SGPRs of a store batch of numElements elements, from its batchSgprCounts counts, at least floor."""
+  tempSgprs, maskSgprs, elementMaskSgprs = counts
+  return max(tempSgprs + maskSgprs + elementMaskSgprs * numElements, floor)
+
+
 @dataclass
 class VectorUnit:
   dataType: Optional[DataType] = None
@@ -74,26 +121,11 @@ class StoreState:
             self.gwvw = gwvw
             self.lsu = kernel["LocalSplitU"]
 
-            if ss.optSingleColVgpr:
-                # use one vgpr (allocated in ss.sharedColDVgprs) for all addressing
-                # - need 0 additional vgpr per element.
-                self.numVgprsPerAddr = 0
-            else:
-                self.numVgprsPerAddr = kernelWriter.states.rpgo if kernel["BufferStore"] else kernelWriter.states.rpga
+            # With optSingleColVgpr one vgpr (allocated in ss.sharedColDVgprs) addresses every element.
+            self.numVgprsPerAddr = addressVgprsPerElement(kernelWriter, kernel, ss.optSingleColVgpr)
 
-            if ss.optSGPRUsage == 'BufferLoad_Mask':
-                self.numMaskSgprPerElement = 0
-                self.numMaskSgprPerBatch   = 0
-                # CLS needs a second temp SGPR so the primer is not clobbered.
-                self.numTempSgprPerBatch = (2 if getattr(kernelWriter.states, 'storeAlign8', False) or kernel["CompactLoopStore"] else 1) * kernelWriter.states.laneSGPRCount
-            elif ss.optSGPRUsage == 'BufferLoad_Edge_Mask':
-                self.numMaskSgprPerElement = 0
-                self.numMaskSgprPerBatch   = kernelWriter.states.laneSGPRCount
-                self.numTempSgprPerBatch   = 2 * kernelWriter.states.laneSGPRCount
-            else:
-                self.numMaskSgprPerElement = kernelWriter.states.laneSGPRCount
-                self.numMaskSgprPerBatch   = 0
-                self.numTempSgprPerBatch   = 2 * kernelWriter.states.laneSGPRCount
+            self.numTempSgprPerBatch, self.numMaskSgprPerBatch, self.numMaskSgprPerElement = \
+                batchSgprCounts(kernelWriter, kernel, ss.optSGPRUsage)
 
             if self.numMaskSgprPerElement:
                 numSgprAvailable = kernelWriter.states.regCaps["MaxSgpr"] - kernelWriter.sgprPool.size() + kernelWriter.sgprPool.availableBlockAtEnd()
@@ -123,11 +155,9 @@ class StoreState:
             else:
                 self.numVgprsPerDataPerVI = 0.0
 
-            if kernelWriter.states.serializedStore:
-                #self.numVgprPerValuC = kernel["MIRegPerOut"]
-                self.numVgprPerValuC = kernelWriter.states.bpeCinternal//kernelWriter.states.bpr # vgpr needed from register pool
-            else:
-                self.numVgprPerValuC = 0 # null since they are already declared in macro part of assembly kernel
+            # vgpr needed from register pool; null without serializedStore, since they are already declared in macro
+            # part of assembly kernel
+            self.numVgprPerValuC = valueCopyVgprs(kernelWriter)
 
             # indicates each vector element is actually half -
             # changes vgpr allocation so two elements share a data vgpr
@@ -204,9 +234,7 @@ class StoreState:
             self.optSingleColVgpr = 0 # BOZO, hack to disable this
             self.optSharedColVgpr = 0# BOZO, hack to disable this
 
-        self.optSGPRUsage = None
-        if kernel["BufferStore"] and (not atomic):
-            self.optSGPRUsage = 'BufferLoad_Edge_Mask' if edge else 'BufferLoad_Mask'
+        self.optSGPRUsage = storeSgprUsage(kernel, edge, atomic)
 
         # can't have both of these enabled:
         assert (not (self.optSingleColVgpr and self.optSharedColVgpr))
@@ -410,14 +438,8 @@ class StoreState:
             self.numVgprsPerElement += self.cfg.numVgprsPerAddr   # addrGSUSyncVgprs
 
         # Calculate align
-        self.align = 1
-        # align adjustment
-        if self.cfg.numVgprsPerAddr > 1:
-            self.align = max(self.align, self.cfg.numVgprsPerAddr)
-        if self.cfg.numVgprPerValuC*gwvw > 1:
-            self.align = max(self.align, self.cfg.numVgprPerValuC*gwvw)
-        if int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)) > 1:
-            self.align = max(self.align, int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)))
+        self.align = elementVgprAlign(self.cfg.numVgprsPerAddr, self.cfg.numVgprPerValuC*gwvw,
+                                      int(ceil(self.cfg.numVgprsPerDataPerVI * gwvw)))
 
     ##############################################################################
     # Setup data structures to feed store loops:

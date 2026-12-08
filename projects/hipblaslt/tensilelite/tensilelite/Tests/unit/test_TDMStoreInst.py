@@ -170,6 +170,15 @@ def test_disabled_is_not_validated():
 _OUTPUT = "TDMStoreInst supports fp32 D, fp64, complex float and complex double D from accumulators of their type, " \
   "int32 and int8 D from int32 accumulators, and bf16, fp16, fp8 and bf8 D converted from fp32 accumulators"
 _STREAMK = {"TileProcessingStrategy": "StreamK", "GlobalSplitU": 0}
+# A buffer_store of an MBSK slot of an AdaptiveGemmGSUA kernel, which goes to SrdTD.
+_TD_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdTD", re.M)
+# A buffer_store of a MultipleBufferSingleKernel workspace slot, which TDMStoreInst keeps.
+_SLOT_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*store WS", re.M)
+# A buffer_store of a StreamK partial tile, to SrdWS.
+_PARTIAL_STORE = re.compile(r"^\s*buffer_store\S* [^\n]*sgprSrdWS", re.M)
+_STATIC_ATOMIC_GSU = "TDMStoreInst does not support GlobalSplitUAlgorithm %s with a static GlobalSplitU > 1. This is a " \
+  "policy, not a limit of the block: the GlobalSplitU=-1 kernel of the same name, whose GSU>1 pass adds the slices " \
+  "atomically on buffer_store, is accepted"
 _TILE = "TDMStoreInst requires the staged tile's tile_dim0 (data_size units) and tile_dim1 (columns per wave) to fit 16 bits"
 _ADAPTIVE = "TDMStoreInst does not support AdaptiveGemm=1 without per-element outputs beyond C and D: such a kernel " \
   "stores each beta through one TDM block, with no store-width cascade for AdaptiveGemm=1 to extend"
@@ -191,7 +200,8 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"DestDataType": DataType("d")}, _OUTPUT),
   ({"DestDataType": DataType("c")}, _OUTPUT),
   ({"DestDataType": DataType("z")}, _OUTPUT),
-  ({"GlobalSplitU": 2}, "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "SingleBuffer"}, _STATIC_ATOMIC_GSU % "SingleBuffer"),
+  ({"GlobalSplitU": 2, "GlobalSplitUAlgorithm": "AtomicDest"}, _STATIC_ATOMIC_GSU % "AtomicDest"),
   ({"UseSubtileImpl": True}, "TDMStoreInst does not support UseSubtileImpl"),
   ({"FusedA2A": "GemmA2A"}, "TDMStoreInst does not support FusedA2A"),
   ({"OutputPeerD": True}, "TDMStoreInst does not support OutputPeerD"),
@@ -664,21 +674,31 @@ def _params(gfx1250_iim, mi=None, **overrides):
   return params
 
 
-def _emit_asm(gfx1250_iim, assembler, mi=None, **overrides):
-  """(solution, assembly text or None) of the kernel of _params. CPU-only; no GPU is touched."""
-  return emit_asm(gfx1250_iim, assembler, _params(gfx1250_iim, mi, **overrides))
+def _emit_asm(gfx1250_iim, assembler, mi=None, printReasons=None, **overrides):
+  """(solution, assembly text or None) of the kernel of _params, with PrintSolutionRejectionReason as emit_asm sets
+  it for printReasons. CPU-only; no GPU is touched."""
+  return emit_asm(gfx1250_iim, assembler, _params(gfx1250_iim, mi, **overrides), print_reasons=printReasons)
+
+
+# SingleBuffer adds the GSU>1 partials atomically and keeps them on buffer_store, so the TDM blocks and the staged tile
+# of its kernel are D's alone; a MultipleBuffer kernel, at any GlobalSplitU, also stages its workspace tile.
+_D_ONLY = {"GlobalSplitUAlgorithm": "SingleBuffer"}
 
 
 # The store blocks of a GlobalSplitU=1 kernel are labelled by write path: GSU1 stores D directly,
 # MB copies the GSU>1 partials to the workspace and OptNLL_MB is the store of the optimized NLL.
 _LABEL = re.compile(r"^label_GW_B(\d)_FD0_VW(\d+)_(\w+?)_(Then|NonEdge):")
+# The partial tiles of a StreamK kernel and the end of the global write follow the last store block.
+_CLOSE = re.compile(r"^label_GW_(Partials|End)\w*:")
 _STORE = re.compile(r"^\s*buffer_store\S* ")
 _STORE_D = re.compile(r"^\s*buffer_store\S* [^\n]*s\[sgprSrdD:")
 
 
 def _stores(asm):
   """{(path, beta): Then vector widths, slots of the TDM stores of the Then blocks, NonEdge label, TDM stores
-  and D buffer_stores of the NonEdge block, D buffer_store count, buffer_store count}."""
+  and D buffer_stores of the NonEdge block, D buffer_store count, buffer_store count}. A block ends at the next one
+  or at a label_GW_Partials* or label_GW_End* label, so the stores after those, such as a partial tile's, count in
+  no block."""
   paths = defaultdict(lambda: {"then": [], "tdm": [], "nonEdge": False, "nonEdgeTdm": 0, "nonEdgeBuffer": 0,
                                "buffer": 0, "stores": 0})
   block = part = None
@@ -690,6 +710,8 @@ def _stores(asm):
         block["then"].append(slot)
       else:
         block["nonEdge"] = True
+    elif _CLOSE.match(line):
+      block = part = None
     elif block is not None and "tensor_store_from_lds " in line:
       if part == "Then":
         block["tdm"].append(slot)
@@ -726,8 +748,10 @@ _TDM_TDMINST = [(False, 3)] + [(True, tdmInst) for tdmInst in (0, 3)]
 def test_emitted_paths_of_the_switch(gp_gfx1250, gfx1250_iim, assembler, capsys, tdm, tdmInst, sourceSwap):
   """With the switch off every block of the store-width cascade keeps its buffer_store. With it on, each beta of the
   direct store is one TDM block of the store vector width in place of the NonEdge, EdgeN and EdgeM blocks, which
-  reads C from the staged tile, so no buffer_store of D is left; the GSU>1 copy of the partials keeps its cascade and
-  buffer_store. The block drains tensor_load_to_lds before it reuses the main-loop LDS only when A or B is a TDM load."""
+  reads C from the staged tile, so no buffer_store of D is left. The GSU>1 copy of the partials, which a GlobalSplitU=1
+  kernel holds like the GlobalSplitU=-1 kernel of its name, keeps its cascade and buffer_store with the switch off and
+  is one TDM block of the workspace with it on. The block drains tensor_load_to_lds before it reuses the main-loop LDS
+  only when A or B is a TDM load."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, TDMInst=tdmInst, SourceSwap=sourceSwap)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["StoreVectorWidth"] == 8
@@ -741,8 +765,12 @@ def test_emitted_paths_of_the_switch(gp_gfx1250, gfx1250_iim, assembler, capsys,
       assert sorted(direct["then"], reverse=True) == cascade and not direct["tdm"], (beta, direct)
       assert direct["nonEdge"] and not direct["nonEdgeTdm"] and direct["nonEdgeBuffer"], (beta, direct)
   partials = stores[("MB", "0")]
-  assert sorted(partials["then"], reverse=True) == cascade and partials["nonEdge"] and not partials["tdm"]
-  assert not partials["nonEdgeTdm"]
+  if tdm:
+    assert sol.get("_TDMStoreWorkspace") and partials["then"] == partials["tdm"] == [8], partials
+    assert not partials["nonEdge"] and not partials["stores"], partials
+  else:
+    assert sorted(partials["then"], reverse=True) == cascade and partials["nonEdge"] and not partials["tdm"]
+    assert not partials["nonEdgeTdm"]
   if tdm:
     block = _tdmBlock(asm, "1", 8)
     assert not re.search(r"^\s*buffer_load\S* [^\n]*s\[sgprSrdC:", block, re.M)
@@ -766,14 +794,15 @@ def test_optnll_store_goes_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assemb
 
 
 def test_turning_it_on_collapses_only_the_direct_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """In a kernel without MultipleBufferSingleKernel, TDMStoreInst replaces the store-width cascade of each beta of the
+  """In a kernel whose GSU>1 partials keep buffer_store (SingleBuffer adds them atomically), TDMStoreInst replaces the
+  store-width cascade of each beta of the
   direct store with one TDM block: the NonEdge, EdgeN and EdgeM blocks, their labels and the edge checks that branch
   to them go, and the block keeps the Then label of the store vector width, like the OptNLL store, so it never checks
   the alignment of the columns. Every other global-write label, and every branch to one, stays as in the
   switched-off kernel: the GSU>1 partials keep their cascade and the OptNLL store its block."""
   asms = {}
   for tdm in (False, True):
-    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, **_D_ONLY)
     assert sol.get("Valid"), capsys.readouterr().out
     asms[tdm] = asm
   assert _withoutDirectCascade(asms[True], 8) == _withoutDirectCascade(asms[False], 8)
@@ -933,7 +962,7 @@ def test_one_byte_d_stages_with_ds_store_b8_at_vw1(gp_gfx1250, gfx1250_iim, asse
   VGPR, where readInput's byte load puts it. bf8 and int8 D stage and read back their 1-byte elements the same way."""
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=tdm,
-                       StoreVectorWidth=1, ProblemType={"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8",
+                       StoreVectorWidth=1, **_D_ONLY, ProblemType={"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8",
                                                        "DestDataType": "F8", "ComputeDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
   assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"]
@@ -1034,8 +1063,9 @@ def test_complex_double_stride_fills_the_48_bit_field(gp_gfx1250, gfx1250_iim, a
 def test_dynamic_gsu_with_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, capsys, algorithm, aga):
   """GlobalSplitU=-1 with bias and ScaleAlphaVec, for every algorithm and AdaptiveGemmGSUA: the GSU == 1 branch,
   the OptNLL store and, with MultipleBufferSingleKernel and MbskPrefetchMethod 0, the TDM copy of the reduced tile
-  go through the TDM block, beside the buffer_store copy of the reduced tile; the partials and atomics of the
-  GSU > 1 branch keep buffer_store or buffer atomics. AtomicDest runs without the vectors, which develop rejects with it (the
+  go through the TDM block, beside the buffer_store copy of the reduced tile. The MultipleBuffer slice of the GSU > 1
+  branch goes through it as well, as one block, also the MB store an AdaptiveGemmGSUA kernel compiled with
+  MultipleBufferSingleKernel holds; the other partials and atomics of that branch keep buffer_store or buffer atomics. AtomicDest runs without the vectors, which develop rejects with it (the
   epilogue would run per GSU slice), and with the even AssertFree0ElementMultiple of packed bf16 atomics."""
   extra = {"AssertFree0ElementMultiple": 2} if algorithm == "AtomicDest" else \
     {"ProblemType": {"UseBias": 1, "UseScaleAlphaVec": 1}}
@@ -1058,9 +1088,13 @@ def test_dynamic_gsu_with_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, c
   assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in copies), copies
   partials = [path for path in stores if not path[0].startswith(("GSU1", "OptNLL", "MBSK"))]
   assert reduced or partials
-  assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in partials), partials
+  workspace = [path for path in partials if path[0] == "MB"] if sol.get("_TDMStoreWorkspace") else []
+  assert bool(workspace) == (algorithm == "MultipleBuffer" or aga == 1), (workspace, partials)
+  assert all(stores[path]["tdm"] == stores[path]["then"] and len(stores[path]["then"]) == 1 for path in workspace)
+  assert not any(stores[path]["tdm"] or stores[path]["nonEdgeTdm"] for path in partials if path not in workspace), partials
   assert sum(len(stores[path]["tdm"]) + stores[path]["nonEdgeTdm"] for path in stores) == asm.count("tensor_store_from_lds ")
-  assert reduced or any(stores[path]["stores"] for path in partials) or re.search(r"^\s*buffer_atomic\S* ", asm, re.M)
+  assert reduced or workspace or any(stores[path]["stores"] for path in partials) \
+    or re.search(r"^\s*buffer_atomic\S* ", asm, re.M)
 
 
 def test_mbsk_reduced_tile_with_the_switch_on(gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -1137,8 +1171,8 @@ def test_e_kernel_tdm_blocks_keep_the_masked_side_effects(gp_gfx1250, gfx1250_ii
   and keeps the E stores of the switched-off block; an edge TDM block is that edge block, with its vector width, its masks
   and its C loads, so no element outside D reaches E or the epilogue."""
   tdm = 1
-  _, base = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=False, ProblemType=_AUX_E, **_AUX_E_SOLUTION)
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, ProblemType=_AUX_E, **_AUX_E_SOLUTION)
+  _, base = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=False, ProblemType=_AUX_E, **_AUX_E_SOLUTION, **_D_ONLY)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, ProblemType=_AUX_E, **_AUX_E_SOLUTION, **_D_ONLY)
   assert base and sol.get("Valid"), capsys.readouterr().out
   ref, blocks = _storeBlocks(base), _storeBlocks(asm)
   tdm = {k: v for k, v in blocks.items() if any(l.startswith("tensor_store_from_lds ") for l in v)}
@@ -1158,7 +1192,8 @@ def test_compact_loop_store_tdm_block_outside_the_loop(gp_gfx1250, gfx1250_iim, 
   on: each TDM block runs its stores in the CompactLoopStore loop. It sets up the
   staged tile (and loads C) before the loop label, stages every element inside the loop, steps the staged tile's base
   once an iteration when the loop runs more than once, and stores the tile once, after the loop exits; no D
-  buffer_store is left in any TDM block."""
+  buffer_store is left in any TDM block. A workspace tile staged in segments stores each segment but the last when the
+  loop has staged it and branches back to the loop, and stores the last after the loop exits."""
   tdm = 1
   setup = dict(_AUX_E_SOLUTION, ProblemType=_AUX_E) if problem == "aux_e" else {}
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, **dict(setup, CompactLoopStore=True))
@@ -1178,7 +1213,14 @@ def test_compact_loop_store_tdm_block_outside_the_loop(gp_gfx1250, gfx1250_iim, 
     stage = [n for n, l in enumerate(v) if "stage D element" in l]
     step = [n for n, l in enumerate(v) if "next iteration's rows of the staged tile" in l]
     store = [n for n, l in enumerate(v) if l.startswith("tensor_store_from_lds ")]
-    assert len(count) == 1 and setup < label[0] < min(stage) and max(stage) < branch < min(store), k
+    # The MB block stores the workspace tile; the OptNLL_MB block of this kernel stores D.
+    segments = sol.get("_TDMStoreWorkspaceSegments", 0) if re.search(r"(?<!OptNLL)_MB_", k) else 0
+    if segments > 1:
+      backs = [n for n, l in enumerate(v) if name in l and n > max(stage)]
+      assert len(count) == 1 and setup < label[0] < min(stage) and max(stage) < min(backs) < min(store), k
+      assert len(store) == segments and all(any(s < n for n in backs) for s in store[:-1]) and store[-1] > branch, k
+    else:
+      assert len(count) == 1 and setup < label[0] < min(stage) and max(stage) < branch < min(store), k
     assert len(step) == int(count[0] > 1) and all(max(stage) < n < branch for n in step), k
     iterated.append(count[0] > 1)
   assert any(iterated), "no TDM block loops more than once"
@@ -1256,7 +1298,7 @@ def test_mt1_not_a_multiple_of_the_waves(gp_gfx1250, gfx1250_iim, assembler, cap
   tdm_store yamls."""
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 1, 3, 8, 1], TDMStoreInst=tdm,
-                       WorkGroup=[16, 16, 4], DepthU=128)
+                       WorkGroup=[16, 16, 4], DepthU=128, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   waves = sol["NumThreads"] // sol["WavefrontSize"]
   assert sol["MacroTile1"] % waves
@@ -1490,14 +1532,38 @@ def test_tdm_waits_survive_stinkytofu(gp_gfx1250, gfx1250_iim, assembler, capsys
   _checkStoreWaits(lines, persistent=streamk == 3)
 
 
+def _partialTileLines(lines):
+  """The indices of the lines of the StreamK partial-tile stores, from each label_GW_Partials* label to the
+  s_wait_tensorcnt after its tensor_store_from_lds, or to the end of the global write: a partial tile stages in LDS
+  and its flush waits for the store before the release that publishes the tile, so that wait, not the tile handoff,
+  fences its LDS writes."""
+  inside, stored, out = False, False, set()
+  for i, line in enumerate(lines):
+    if re.match(r"label_GW_Partials\w*:", line):
+      inside, stored = True, False
+    elif inside and re.match(r"label_GW_End\w*:", line):
+      inside = False
+    if inside:
+      out.add(i)
+      code = _code(line)
+      stored = stored or code.startswith("tensor_store_from_lds")
+      inside = not (stored and code.startswith("s_wait_tensorcnt"))
+  return out
+
+
 def _checkStoreWaits(lines, persistent):
-  """Each tensor_store_from_lds follows an s_wait_dscnt after the last staging ds_store, and is waited for before its
-  skip label exactly when the kernel is persistent."""
+  """Each tensor_store_from_lds follows an s_wait_dscnt after the last staging ds_store. The store of a TDM block is
+  waited for before its skip label exactly when the kernel is persistent; a StreamK partial tile's store is always
+  waited for, before the release that publishes the tile."""
   stores = [i for i, line in enumerate(lines) if _code(line).startswith("tensor_store_from_lds")]
   assert stores
+  partial = _partialTileLines(lines)
   for store in stores:
     staged = max(i for i in range(store) if _code(lines[i]).startswith("ds_store"))
     assert any(_code(line).startswith("s_wait_dscnt") for line in lines[staged + 1:store]), lines[staged:store + 1]
+    if store in partial:
+      assert _nextLine(lines, store, ("s_wait_tensorcnt",)) is not None, lines[store]
+      continue
     skip = _nextLine(lines, store, ("label_TDMStoreSkip",))
     assert skip is not None, lines[store]
     waited = any(_code(line).startswith("s_wait_tensorcnt") for line in lines[store + 1:skip])
@@ -1534,6 +1600,17 @@ _FLUSH_BARRIER = "every TDM store is done with the staged tile before the next t
 _MT128 = [16, 16, 32, 1, 1, 4, 4, 2, 2]
 
 
+def _endsProgram(lines, end):
+  """Whether the store section ending at `end` leaves the kernel: before the next label the code after its end label
+  branches to label_KernelEnd, as the StreamK parallel-reduction copy does."""
+  for line in lines[end + 1:]:
+    if line.startswith("label_"):
+      return False
+    if "label_KernelEnd" in line and _code(line).startswith(("s_branch", "s_setpc_b64")):
+      return True
+  return False
+
+
 @pytest.mark.parametrize("mi, policy", [(None, {"StreamK": 3}), (None, {"StreamK": 3, "StreamKForceDPOnly": 1}),
                                         (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]})],
                          ids=["sk3", "dp", "sk4", "sk3_cluster"])
@@ -1546,8 +1623,10 @@ def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, asse
   assert _FLUSH_BARRIER not in asm and "tensor_store_from_lds " in asm
   lines = asm.splitlines()
   ends = [i for i, line in enumerate(lines) if re.match(r"label_GW_End\w*:", line)]
-  # The GlobalSplitU MultipleBuffer section ends at its own label and stores with buffer_store only.
-  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])]
+  # Each store section ends at its own label. The StreamK parallel-reduction copy, a MultipleBuffer section with a TDM
+  # store, ends the program, so no handoff follows it.
+  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])
+          and not _endsProgram(lines, end)]
   assert ends
   for end in ends:
     handoff = next((i for i in range(end, len(lines)) if any(tag in lines[i] for tag in _HANDOFF)), None)
@@ -1569,7 +1648,8 @@ def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembl
   assert "tensor_store_from_lds " in asm
   lines = asm.splitlines()
   ends = [i for i, line in enumerate(lines) if re.match(r"label_GW_End\w*:", line)]
-  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])]
+  ends = [end for start, end in zip([0] + ends, ends) if any("tensor_store_from_lds " in x for x in lines[start:end])
+          and not _endsProgram(lines, end)]
   assert ends
   for end in ends:
     handoff = next((i for i in range(end, len(lines)) if any(tag in lines[i] for tag in _HANDOFF)), None)
@@ -1594,6 +1674,27 @@ def test_persistent_kernels_stage_and_fence(gp_gfx1250, gfx1250_iim, assembler, 
     barrier = _nextLine(lines, wait, ("s_barrier",))
     load = _nextLine(lines, wait, ("tensor_load_to_lds",))
     assert barrier is not None and (load is None or barrier < load), lines[store]
+
+
+_EXIT = ("s_endpgm", "s_branch", "s_setpc_b64")
+
+
+@pytest.mark.parametrize("policy, endsWave", [({}, True), ({"StreamK": 3}, False)], ids=["static_grid", "sk3"])
+def test_tdm_store_block_ends_the_wave(gp_gfx1250, gfx1250_iim, assembler, capsys, policy, endsWave):
+  """Without a persistent loop a TDM store block ends the wave with s_endpgm: its end label sits past the later store
+  blocks, and only labels and branches lead from there to the s_endpgm of label_KernelEnd. A persistent kernel keeps
+  the branch after every TDM store, the StreamK parallel-reduction copy, generated under a non-persistent policy,
+  included."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **policy)
+  assert sol.get("Valid"), capsys.readouterr().out
+  lines = asm.splitlines()
+  stores = [i for i, line in enumerate(lines) if _code(line).startswith("tensor_store_from_lds")]
+  assert stores
+  exits = [_code(lines[_nextLine(lines, store, _EXIT)]).split()[0] for store in stores]
+  assert all((op == "s_endpgm") == endsWave for op in exits), exits
+  end = next(i for i, line in enumerate(lines) if _code(line) == "label_KernelEnd:")
+  after = [code for code in map(_code, lines[end + 1:]) if code and not code.startswith("s_prefetch_inst")]
+  assert after[0] == "s_endpgm", after[:3]
 
 
 @pytest.mark.parametrize("useBias, factorDim", [(1, 0), (2, 1)], ids=["along_m", "along_n"])
@@ -1671,7 +1772,7 @@ def test_store_vector_width_1_stores_one_tdm_block(gp_gfx1250, gfx1250_iim, asse
   and keeps the rest of the global write. With bias and ScaleAlphaVec the vectors keep LDS offset 0."""
   kernels = {}
   for tdm in (False, True):
-    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, StoreVectorWidth=1,
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, StoreVectorWidth=1, **_D_ONLY,
                          **({"ProblemType": {"UseBias": 1, "UseScaleAlphaVec": 1}} if vectors else {}))
     assert sol.get("Valid"), capsys.readouterr().out
     assert sol["StoreVectorWidth"] == 1
@@ -1703,13 +1804,13 @@ def _descriptorTile0(lines):
   return tile0
 
 
-@pytest.mark.parametrize("policy", [{}, dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
+@pytest.mark.parametrize("policy", [dict(_D_ONLY), dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
 def test_pad_lays_out_the_staged_tile_at_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys, policy):
   """With the pad it derives a bf16 kernel stages D and reads C back at a pitch of MacroTile0 + pad elements: the
   thread's base and every wave's LDS address at that pitch, every element below 64 KiB at DS offset
   (column * pitch + row) * 2, every descriptor of D and C with tile0 the pitch and tensor_dim0 at most MT0, so that the
   pad rows lie outside the tensor, and the staged tile pitch x MacroTile1 x 2 bytes in LDS, for MT256x256 at
-  GlobalSplitU 1 and MT128x128 with data-parallel StreamK 3."""
+  GlobalSplitU 1, whose SingleBuffer partials keep buffer_store, and MT128x128 with data-parallel StreamK 3."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   pad = sol["_TDMStoreLdsPad"]
@@ -1755,7 +1856,7 @@ def test_pad_steps_the_compact_loop_store_by_the_padded_pitch(gp_gfx1250, gfx125
       if unpadded:
         patch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
       sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, ProblemType=_AUX_E,
-                           **dict(_AUX_E_SOLUTION, CompactLoopStore=True))
+                           **dict(_AUX_E_SOLUTION, CompactLoopStore=True, **_D_ONLY))
     assert sol.get("Valid") and sol["CompactLoopStore"], capsys.readouterr().out
     code = [_code(line) for line in asm.splitlines() if "next iteration's rows of the staged tile" in line]
     assert code, "no TDM block loops more than once"
@@ -1779,7 +1880,7 @@ def test_no_pad_keeps_the_unpadded_tile(gp_gfx1250, gfx1250_iim, assembler, caps
   solution = importlib.import_module("tensilelite.SolutionStructs.Solution")
   if not swap:
     monkeypatch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["_TDMStoreLdsPad"] == 0
   tile0 = _descriptorTile0(asm.splitlines())
@@ -1792,7 +1893,7 @@ def test_source_swap_0_derives_8_bytes_per_column(gp_gfx1250, gfx1250_iim, assem
   """The bf16 kernel without SourceSwap derives a pad of 4 elements, 8 bytes per column, which the solution keeps:
   every descriptor of D and C has tile0 MacroTile0 + 4 and clamps tensor_dim0 to MacroTile0, and the kernel name
   carries no pad token."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["_TDMStoreLdsPad"] == 4 and tdmStorePitch(sol) == sol["MacroTile0"] + 4
   tile0 = _descriptorTile0(asm.splitlines())
@@ -1811,7 +1912,7 @@ def test_vector_width_b_selects_the_derived_pad(gp_gfx1250, gfx1250_iim, assembl
   with SourceSwap it derives 0 at every VectorWidthB. Every descriptor of D and C has tile0 MacroTile0 + pad, and the
   kernel name carries no pad token."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, VectorWidthA=1, VectorWidthB=vwb,
-                       StoreVectorWidth=svw)
+                       StoreVectorWidth=svw, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   assert sol["VectorWidthB"] == vwb and sol["StoreVectorWidth"] == svw and sol["_TDMStoreLdsPad"] == pad
   tile0 = _descriptorTile0(asm.splitlines())
@@ -1849,9 +1950,9 @@ def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, g
 
 
 def test_solution_rejects_with_the_reason(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, GlobalSplitU=2, GlobalSplitUAlgorithm="SingleBuffer")
   assert not sol.get("Valid") and asm is None
-  assert "TDMStoreInst requires GlobalSplitU=1 or -1, or MultipleBufferSingleKernel" in capsys.readouterr().out
+  assert _STATIC_ATOMIC_GSU % "SingleBuffer" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("sourceSwap", [False, True])
@@ -2201,9 +2302,9 @@ def test_one_byte_d_has_no_size_terms(gp_gfx1250, gfx1250_iim, assembler, capsys
   the staged tile by bpe. bf16 D, the control, has each of them."""
   if dest == "fp8":
     sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=True,
-                         StoreVectorWidth=1, ProblemType=_FP8_D)
+                         StoreVectorWidth=1, ProblemType=_FP8_D, **_D_ONLY)
   else:
-    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+    sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **_D_ONLY)
   assert sol.get("Valid"), capsys.readouterr().out
   lines = asm.splitlines()
   # The TDM loads of A and B set data_size too, so only the lines that open each descriptor of the block are read.
@@ -2785,7 +2886,7 @@ def test_ds_writes_reach_tensor_accesses_only_through_noop_atomics(gp_gfx1250, g
   """In persistent TDMStoreInst kernels with tensor loads no DS write reaches a tensor access of LDS without a no-op
   atomic and a later s_wait_dscnt 0 in between, over the kernel's control flow: within a tile, through the tile handoff
   and the persistent loop's back-edge into the next tile's tensor loads, and on the StreamK partial-tile path, which
-  ends without a TDM store. Each kernel has a tile-handoff no-op atomic besides its work-item mailboxes."""
+  ends without a TDM store of D. Each kernel has a tile-handoff no-op atomic besides its work-item mailboxes."""
   sol, raw = _emitReentry(gfx1250_iim, assembler, capsys, path)
   lines = [_code(line) for line in raw]
   assert "label_PersistentLoopStart:" in lines
@@ -2801,8 +2902,8 @@ def test_ds_writes_reach_tensor_accesses_only_through_noop_atomics(gp_gfx1250, g
 
 def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
   """Mutation controls for test_ds_writes_reach_tensor_accesses_only_through_noop_atomics: its check fails when the
-  tile-handoff no-op atomic is dropped, on the bias staging stores of a partial tile, and when the store-side no-op
-  atomic is dropped."""
+  tile-handoff no-op atomic is dropped, on the bias staging stores of a partial tile, whose TDM store, where the partial
+  tile takes one, loses its no-op atomic as well, and when the store-side no-op atomic is dropped."""
   import tensilelite.Components.TDMStoreInst as tdmStoreInst
   import tensilelite.Components.WorkAssignment as workAssignment
   from rocisa.code import Module
@@ -2812,6 +2913,7 @@ def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, ca
 
   assert not _dsWritesReachingTensorAccesses(emit())
   monkeypatch.setattr(workAssignment, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  monkeypatch.setattr(tdmStoreInst, "_partialsNoopAtomic", lambda *args, **kwargs: Module("dropped"))
   lines = emit()
   bias = set(_biasStagingStores(lines))
   assert any(bias & writes for _, writes in _dsWritesReachingTensorAccesses(lines))

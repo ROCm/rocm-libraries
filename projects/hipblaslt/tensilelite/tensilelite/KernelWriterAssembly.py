@@ -101,9 +101,11 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartne
                                 tdmMemberIsLive, tdmPairOnEveryWave, tdmRidesEveryWave, \
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
-from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmStoreSinglePath
+from .Components.TDMStoreInst import storeRemapVectorWidth, storesWorkspace, tdmStoreBlocks, tdmStorePersistentFlush, \
+  tdmStoreSinglePath, tdmStoreWorkspaceBatchSegments, TDMStoreSegment, TDM_STORE_FLUSH_SGPRS
 from .SolutionStructs import isPackedIndex
-from .AsmStoreState import StoreState, VectorDataTypes
+from .AsmStoreState import StoreState, VectorDataTypes, batchSgprTotal
+from .Common.Utilities import ldsLimitedWorkgroups
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelFilepath, getCustomKernelSource, supportsUserSgprKernargPreload
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
@@ -433,16 +435,7 @@ class KernelWriterAssembly(KernelWriter):
     occupies a whole number of granules, so the rounding can cost a workgroup at a
     boundary.
     """
-    if ldsSize == 0:
-      # No LDS usage: LDS is not the binding constraint.
-      # Return a large sentinel so other limits (VGPR, wave cap) win in min().
-      return deviceLdsSize // granularity
-    # As ldsSize gets large, rounding might push us slightly higher than deviceLdsSize.
-    # Clamp at deviceLdsSize
-    ldsSize = min(ldsSize + granularity - 1, deviceLdsSize) & ~(granularity - 1)
-
-    ldsLimitedOccupancy = deviceLdsSize//ldsSize
-    return ldsLimitedOccupancy
+    return ldsLimitedWorkgroups(deviceLdsSize, ldsSize, granularity)
 
   @staticmethod
   def getLdsSize(kernel):
@@ -21281,6 +21274,10 @@ class KernelWriterAssembly(KernelWriter):
     gsuPasses = [(idx, False) for idx in range(gsuLimit)] # generate GSU1 and GSUM label
     if pureTerms:
       gsuPasses.append((gsuLimit - 1, True))
+    # The GSU variant of a persistent kernel is generated with a non-persistent policy, so decide
+    # here, with the kernel's own policy, whether a TDM store block may end the wave.
+    self.states.tdmStoreEndsKernel = self.kernelEndIsOnlyEndpgm(kernel)
+    self.states.tdmStoreCopyFlush = None
     for gsuLimitIdx, isPurePass in gsuPasses:
       # Redirect GSU0 output to deferred module, keeping original label as stub
       if deferGSU0 and gsuLimitIdx == 0:
@@ -21316,6 +21313,10 @@ class KernelWriterAssembly(KernelWriter):
           kernel["GlobalSplitU"] = 2
           kernel["_GlobalAccumulation"] = kernel["_GlobalAccumulation"]
           if isPersistent(kernel):
+            # The StreamK parallel-reduction copy: a workspace TDM flush in it waits for its store and fences the
+            # staged tile as the tile handoff of this persistent kernel needs, which the static grid below no longer
+            # shows.
+            self.states.tdmStoreCopyFlush = tdmStorePersistentFlush(kernel)
             kernel["TileProcessingStrategy"] = "None"
             kernel["WorkAssignment"] = "StaticGrid"
             kernel["_PersistentLoop"] = False
@@ -21326,6 +21327,7 @@ class KernelWriterAssembly(KernelWriter):
           if not isPurePass:
             module.add(gsuLabel)
           self.states.bpeCexternal = self.states.bpeCexternalGSU1
+          self.states.tdmStoreCopyFlush = None
           self.states.useBias = useBiasBackup
           kernel["LdsOffsetBias"] = kernel["LdsOffsetBiasNonGSU"]
           kernel["ActivationFuncCall"] = afcBackup
@@ -22543,10 +22545,8 @@ class KernelWriterAssembly(KernelWriter):
     # numVgprAvailable = self.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
     # print("Available vgprs =", numVgprAvailable, "pool size =", self.vgprPool.size())
 
-    numSgprs = ss.cfg.numTempSgprPerBatch + ss.cfg.numMaskSgprPerBatch + ss.cfg.numMaskSgprPerElement * numElementsPerBatch
-
-    if actPCMaxTempSgpr:
-      numSgprs = max(actPCMaxTempSgpr, numSgprs)
+    numSgprs = batchSgprTotal((ss.cfg.numTempSgprPerBatch, ss.cfg.numMaskSgprPerBatch, ss.cfg.numMaskSgprPerElement),
+                              numElementsPerBatch, actPCMaxTempSgpr or 0)
 
     self.sgprPool.resetOccupancyLimit()
     self.sgprPool.checkIn(self.sgprPool.checkOutAligned(numSgprs, 2, tag="refineOccupancy_numSgprs", preventOverflow=False))
@@ -22636,6 +22636,16 @@ class KernelWriterAssembly(KernelWriter):
 
     maxVgprs, occupancy = self.setOccupancy(kernel)
 
+    # The flushes of a workspace tile staged in segments share one descriptor: the first builds it and each later one
+    # moves it on by a segment, so its SGPRs stay checked out until the last flush, and the batches are sized without
+    # them.
+    segments, perSegment = tdmStoreWorkspaceBatchSegments(kernel, atomic, tdmStoreLdsBase, len(element))
+    self.states.tdmSegmentDescriptor = None
+    if segments > 1:
+      self.states.tdmSegmentDescriptor = tuple(ContinuousRegister(idx=self.sgprPool.checkOutAligned(
+        count, align or 2, tag="TDMStoreInst segment descriptor", preventOverflow=False), size=count)
+        for count, align in TDM_STORE_FLUSH_SGPRS)
+
     ss = StoreState(self, kernel, gwvw, edge, beta, atomic, element,
                     vectorDataTypes, dim=factorDim,
                     emitGateResidual=emitGateResidual)
@@ -22653,6 +22663,13 @@ class KernelWriterAssembly(KernelWriter):
 
     numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
                                                                                        storeRemap)
+    # A batch stages the elements of one segment of a workspace tile staged in segments, so the flush of each segment
+    # follows its last batch; a CompactLoopStore loop ends a segment at a whole iteration instead.
+    if segments > 1 and not kernel["CompactLoopStore"]:
+      from math import gcd
+      unit = gcd(perSegment, len(element) - (segments - 1) * perSegment)
+      numElementsPerBatch = next(n for n in range(min(numElementsPerBatch, unit), 0, -1) if unit % n == 0)
+      numBatches = len(element) // numElementsPerBatch
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -22800,6 +22817,10 @@ class KernelWriterAssembly(KernelWriter):
             elementStartIdx = batchIdx * numElementsPerBatch
             elementStopIdx = min( elementStartIdx + numElementsPerBatch, len(element) )
             elementsThisBatch = element[elementStartIdx:elementStopIdx]
+            self.states.tdmStoreSegment = None if segments <= 1 else TDMStoreSegment(
+              0 if kernel["CompactLoopStore"] else elementStartIdx // perSegment, segments,
+              kernel["MacroTile1"] * perSegment // len(element),
+              not kernel["CompactLoopStore"] and (elementStopIdx % perSegment == 0 or elementStopIdx == len(element)))
             #print("BATCH[%u/%u]: element[%u:%u] VGPRs=%u" % (batchIdx, numBatches, elementStartIdx, elementStopIdx,ss.numVgprsPerElement ))
             # elementVgprs can be large and should be perfectly tuned to the number of available
             # VGPRS.  We do not want to accidentally overflow and grow the pool here:
@@ -22892,6 +22913,10 @@ class KernelWriterAssembly(KernelWriter):
 
     if tmpVgprDynamic:
       self.vgprPool.checkIn(tmpVgprDynamic.idx)
+    if self.states.tdmSegmentDescriptor:
+      for register in self.states.tdmSegmentDescriptor:
+        self.sgprPool.checkIn(register.idx)
+      self.states.tdmSegmentDescriptor = None
 
     if len(actLoopLabelModules) > 1:
       actInstCounter = 0
@@ -22926,7 +22951,11 @@ class KernelWriterAssembly(KernelWriter):
     isDeferredReturn = "Deferred" in endLabel.getLabelName()
     needsEndPlaceholder = emitGateResidual or hasMultipleGlobalWriteModes
     if isDeferredReturn or (len(factorDims) == 1 and not needsEndPlaceholder):
-      if currentInstLength >= self.states.asmCaps["ShortBranchMaxLength"] or isDeferredReturn:
+      if tdmStoreLdsBase is not None and not isDeferredReturn and self.states.tdmStoreEndsKernel:
+        # The end label sits past every store block emitted after this one, so the
+        # first wave on a WGP would fetch a cold line there just to reach s_endpgm.
+        edgeModule.add(SEndpgm(comment="TDM store done"))
+      elif currentInstLength >= self.states.asmCaps["ShortBranchMaxLength"] or isDeferredReturn:
         posLabel = self.labels.getNameInc("DeferredReturnDir")
         with self.allocTmpSgpr(3, tag="globalWriteElementBatch_tmpSgprInfo2") as tmpSgprInfo:
           edgeModule.add(SLongBranch(endLabel, tmpSgprInfo, posLabel, comment="jump to end"))
@@ -24728,6 +24757,13 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Function End
   ##############################################################################
+  def kernelEndIsOnlyEndpgm(self, kernel):
+    """True when a store block that branches to its end label reaches only labels,
+    unconditional branches and the s_endpgm of the kernel end (both forms of
+    functionEnd and the deferred-block epilogue in KernelWriter)."""
+    return not isPersistent(kernel) and not kernel["ProblemType"]["OutputAmaxD"] \
+      and kernel["ProblemType"]["FusedA2A"] != "A2AGemm"
+
   def functionEnd(self, kernel, addLabel=True):
     imod = Module()
     loopComponent = Component.PersistentLoop.find(self)

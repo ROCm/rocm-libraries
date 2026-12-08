@@ -55,6 +55,7 @@ sizeMapping.streamKAtomic=1
 sizeMapping.synchronizerSizePerWG=50176
 sizeMapping.TDMInst=0
 sizeMapping.TDMFuse=0
+sizeMapping.tdmStoreInst=false
 sizeMapping.temporalHintA=0
 sizeMapping.temporalHintB=0
 sizeMapping.temporalHintD=0

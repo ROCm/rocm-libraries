@@ -223,6 +223,7 @@ namespace
         add("sizeMapping.PrefetchGL2", jsonNumber(size.PrefetchGL2));
         add("sizeMapping.TDMInst", jsonNumber(size.TDMInst));
         add("sizeMapping.TDMFuse", jsonNumber(size.TDMFuse));
+        add("sizeMapping.tdmStoreInst", jsonBool(size.tdmStoreInst));
         add("sizeMapping.Multicast", jsonNumber(size.Multicast));
 
         auto const& args = solution.internalArgsSupport;

@@ -134,15 +134,15 @@ def initHelperKernelObjects(solution, kernelHelperType, cxxCompiler, isaInfoMap)
     return sorted(result, key=sortByEnum, reverse=True) # Ensure that we write Enum kernel helpers are first in list
 
 
-# Every solution field initHelperKernelObjects reads, directly or through isStreamK
-# (TileProcessingStrategy ... StreamKForceDPOnly). HelperKernelObjectsMemo keys on them, so a
-# field read by the init* functions below must be listed here (test_KernelHelperNaming_memo.py
-# checks it).
+# Every solution field initHelperKernelObjects reads, directly, through isStreamK
+# (TileProcessingStrategy ... StreamKForceDPOnly) or through _tdmStoreInst (TDMStoreInst).
+# HelperKernelObjectsMemo keys on them, so a field read by the init* functions below must be
+# listed here (test_KernelHelperNaming_memo.py checks it).
 HELPER_KERNEL_SOLUTION_FIELDS = ("ProblemType", "GlobalSplitU", "GlobalSplitUAlgorithm",
                                  "StreamKAtomic", "_GlobalAccumulation", "AdaptiveGemmGSUA",
                                  "ActivationFused", "WavefrontSize", "ISA",
                                  "TileProcessingStrategy", "WorkAssignment", "_PersistentLoop",
-                                 "StreamK", "StreamKForceDPOnly")
+                                 "StreamK", "StreamKForceDPOnly", "TDMStoreInst")
 
 
 class HelperKernelObjectsMemo:
@@ -223,6 +223,15 @@ def initBetaOnlyKernelObjects(solution):
   return betaOnlyKernelObjects
 
 
+def _tdmStoreInst(solution):
+  """TDMStoreInst covers every store of the final D, so the PostGSU kernels of a TDMStoreInst solution store D through
+  TDM and carry the name KernelWriterConversion.kernelName gives them from the solution."""
+  try:
+    return bool(solution["TDMStoreInst"])
+  except KeyError:
+    return False
+
+
 def initConversionKernelObjects(solution, isaInfoMap):
   conversionKernelObjects = []
   loadVectorWidth = [1] if solution["ProblemType"]["DataType"].numBytes() > 8 else \
@@ -263,6 +272,7 @@ def initConversionKernelObjects(solution, isaInfoMap):
           state["UnrollOnly"] = unrollOnly
           state["_GlobalAccumulation"] = solution["_GlobalAccumulation"]
           state["ActivationFused"] = solution["ActivationFused"]
+          state["TDMStoreInst"] = _tdmStoreInst(solution)
           appendConversionKernel(state, vw)
         for btype in typeList:
           state = {}
@@ -276,6 +286,7 @@ def initConversionKernelObjects(solution, isaInfoMap):
           state["UnrollOnly"] = unrollOnly
           state["_GlobalAccumulation"] = solution["_GlobalAccumulation"]
           state["ActivationFused"] = solution["ActivationFused"]
+          state["TDMStoreInst"] = _tdmStoreInst(solution)
           appendConversionKernel(state, vw)
       else:
         state = {}
@@ -287,6 +298,7 @@ def initConversionKernelObjects(solution, isaInfoMap):
         state["UnrollOnly"] = unrollOnly
         state["_GlobalAccumulation"] = solution["_GlobalAccumulation"]
         state["ActivationFused"] = solution["ActivationFused"]
+        state["TDMStoreInst"] = _tdmStoreInst(solution)
         appendConversionKernel(state, vw)
   return conversionKernelObjects
 

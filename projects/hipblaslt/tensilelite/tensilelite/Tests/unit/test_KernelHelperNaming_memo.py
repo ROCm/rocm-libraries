@@ -173,3 +173,17 @@ def test_memo_key_includes_global_split_u_pgr(toolchain, variants, monkeypatch):
     assert names(second) == names(KHN.initHelperKernelObjects(
         variants["base"], KHN.KernelHelperEnum.All, cxx, isaInfoMap))
     assert names(second) != names(first)
+
+
+def test_memo_key_includes_tdm_store_inst(toolchain, variants):
+    """TDMStoreInst gives the PostGSU kernels of a solution the _TDMStoreInst name and the TDM store of D, so a
+    TDMStoreInst solution must not get the helpers built for the same solution without it."""
+    cxx, isaInfoMap, _ = toolchain
+    memo = KHN.HelperKernelObjectsMemo(KHN.KernelHelperEnum.All, cxx, isaInfoMap)
+    off = variants["gsu4"]
+    on = copy.deepcopy(off)
+    on["TDMStoreInst"] = True
+    offNames = [o.getKernelName() for o in memo(off)]
+    onNames = [o.getKernelName() for o in memo(on)]
+    assert not [n for n in offNames if n.endswith("_TDMStoreInst")], offNames
+    assert [n for n in onNames if n.endswith("_TDMStoreInst")], onNames
