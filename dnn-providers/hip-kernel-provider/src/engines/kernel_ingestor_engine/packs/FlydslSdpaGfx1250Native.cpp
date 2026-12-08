@@ -210,26 +210,35 @@ struct PreparedMaterialized final : PreparedDispatch
 };
 #endif
 
-bool matchesWideTransport(const MatchContext& context, const BoundTokens& bound)
+bool matchesWideTransport(const MatchContext& context,
+                          const FlydslSdpaRdnaBinding& binding,
+                          const SdpaProblem& p)
 {
-    const auto binding = flydslSdpaRdnaBinding(bound);
-    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
     const auto q = p.seqLenQ;
     const auto kv = p.seqLenKv;
     const auto scaleBits = static_cast<int32_t>(binding.scale);
     float scale = 0.0F;
     std::memcpy(&scale, &scaleBits, sizeof(scale));
     namespace local = flydsl_sdpa_local_schedule;
-    return p.dataType == data_objects::DataType::BFLOAT16
-           && ((q == 2048 && kv == 3072) || (q == 8192 && kv == 8192)) && !binding.padded()
-           && !binding.packed() && !binding.dropsOut() && binding.bias == NO_BIAS
-           && binding.sink == NO_SINK && binding.stats != NO_STATS
-           && binding.scaleSource == ScaleSource::BAKED && scale == 0.0625F
+    const auto width = p.headDim;
+    const bool bf16 = p.dataType == data_objects::DataType::BFLOAT16;
+    const bool f16 = p.dataType == data_objects::DataType::HALF;
+    const bool small
+        = width == 64 && q >= 512 && q <= 1024 && kv >= 1024 && kv <= 1152 && scale == 0.125F;
+    const bool mixed = width == 192 && q >= 768 && q <= 1024 && q % 128 == 0 && kv == 3 * q / 2
+                       && scale == 0.07216878364870323F;
+    const bool large = width == 256 && bf16 && q >= 2048 && q <= 8192 && q % 128 == 0
+                       && (kv == q || kv == 3 * q / 2) && scale == 0.0625F;
+    const auto valueWidth = mixed ? 128 : width;
+    return (bf16 || f16) && (small || mixed || large) && !binding.padded() && !binding.packed()
+           && !binding.dropsOut() && binding.bias == NO_BIAS && binding.sink == NO_SINK
+           && binding.stats != NO_STATS && binding.scaleSource == ScaleSource::BAKED
            && binding.alignBottomRight == 0 && binding.leftBound == UNBOUNDED
-           && binding.rightBound == 0 && local::matchesOperand(context, binding.q, 16, q, 256)
-           && local::matchesOperand(context, binding.o, 16, q, 256)
-           && local::matchesOperand(context, binding.k, 4, kv, 256)
-           && local::matchesOperand(context, binding.v, 4, kv, 256)
+           && binding.rightBound == 0
+           && local::matchesOperand(context, binding.q, 16, q, width, p.dataType)
+           && local::matchesOperand(context, binding.o, 16, q, valueWidth, p.dataType)
+           && local::matchesOperand(context, binding.k, 4, kv, width, p.dataType)
+           && local::matchesOperand(context, binding.v, 4, kv, valueWidth, p.dataType)
            && local::matchesOperand(
                context, binding.stats, 16, q, 1, data_objects::DataType::FLOAT);
 }
@@ -237,6 +246,50 @@ bool matchesWideTransport(const MatchContext& context, const BoundTokens& bound)
 bool isDirectOdd(const KernelDefinition& kernel)
 {
     return integerMetadata(kernel, "direct_odd") == 1;
+}
+
+bool matchesDirectFp32Wmma(const MatchContext& context,
+                           const FlydslSdpaRdnaBinding& binding,
+                           const KernelDefinition& kernel)
+{
+    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    const auto tile = candidateTile(kernel);
+    if(p.dataType != data_objects::DataType::FLOAT || binding.rightBound != UNBOUNDED
+       || p.headDim < 193 || p.headDim > 232 || p.batch > 2 || p.numHeads < 8 || p.numHeads > 12
+       || p.seqLenQ < 96 || p.seqLenQ > 192 || p.seqLenKv < 512 || p.seqLenKv > 704
+       || p.numKvHeads <= 0 || (p.numHeads / p.numKvHeads != 4 && p.numHeads / p.numKvHeads != 5)
+       || !tile || tile->blockM != 64 || tile->blockN != 64 || tile->dvSplit != 2
+       || tile->wavesPerRowTile != 1 || integerMetadata(kernel, CAUSAL_FIELD) != 0
+       || integerMetadata(kernel, HEAD_DIM_FIELD) != GENERIC_HEAD_DIM
+       || integerMetadata(kernel, HEAD_DIM_V_FIELD) != GENERIC_HEAD_DIM
+       || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != 256
+       || integerMetadata(kernel, V_MASK_FIELD) != 1
+       || flydsl_sdpa::stringMetadata(kernel, "dtype") != "f32")
+    {
+        return false;
+    }
+    const auto packed = [&](int64_t uid, int64_t heads, int64_t seq, bool bshd) {
+        const auto& t = requireTensor(context, uid);
+        const auto width = p.headDim;
+        const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
+        const std::array<int64_t, 4> strides{
+            heads * seq * width, bshd ? width : seq * width, bshd ? heads * width : width, 1};
+        return t.data_type() == p.dataType && t.dims() && t.strides()
+               && std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
+               && std::equal(
+                   t.strides()->begin(), t.strides()->end(), strides.begin(), strides.end());
+    };
+    for(const auto bshd : {false, true})
+    {
+        if(packed(binding.q, p.numHeads, p.seqLenQ, bshd)
+           && packed(binding.o, p.numHeads, p.seqLenQ, bshd)
+           && packed(binding.k, p.numKvHeads, p.seqLenKv, bshd)
+           && packed(binding.v, p.numKvHeads, p.seqLenKv, bshd))
+        {
+            return candidateGrid(p, *tile).has_value();
+        }
+    }
+    return false;
 }
 
 bool matchesDirectOdd(const MatchContext& context,
@@ -247,10 +300,18 @@ bool matchesDirectOdd(const MatchContext& context,
     // original UIDs. Only the dimensions and strides of Q/K/V/O were padded.
     const auto binding = flydslSdpaRdnaBinding(bound);
     if(binding.packed() || binding.padded() || binding.dropsOut() || binding.bias != NO_BIAS
-       || binding.sink != NO_SINK || binding.stats == NO_STATS || binding.alignBottomRight != 0
-       || binding.leftBound != UNBOUNDED
+       || binding.sink != NO_SINK || binding.alignBottomRight != 0 || binding.leftBound != UNBOUNDED
        || (binding.rightBound != UNBOUNDED && binding.rightBound != 0)
        || binding.scaleSource != ScaleSource::BAKED)
+    {
+        return false;
+    }
+    const auto fp32Wmma = integerMetadata(kernel, "fp32_wmma").value_or(0);
+    if(fp32Wmma != 0)
+    {
+        return fp32Wmma == 1 && matchesDirectFp32Wmma(context, binding, kernel);
+    }
+    if(binding.stats == NO_STATS)
     {
         return false;
     }
@@ -337,7 +398,9 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
     }
     namespace local = flydsl_sdpa_local_schedule;
     const auto wideTransport = integerMetadata(kernel, "wide_transport").value_or(0);
-    if(wideTransport != 0 && (wideTransport != 1 || !matchesWideTransport(context, bound)))
+    if(wideTransport != 0
+       && (wideTransport != 1 || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != problem.headDim
+           || !matchesWideTransport(context, flydslSdpaRdnaBinding(bound), problem)))
     {
         return false;
     }
@@ -1047,10 +1110,18 @@ bool shouldPreferWideTransportGfx1250(const MatchContext& context,
                                       const std::vector<DescriptorSet>& sets)
 {
     const auto bound = flydslSdpaGfx1250GraphMatches(context);
-    if(!bound || !matchesWideTransport(context, *bound))
+    if(!bound)
     {
         return false;
     }
+    const auto binding = flydslSdpaRdnaBinding(*bound);
+    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    if(!matchesWideTransport(context, binding, p))
+    {
+        return false;
+    }
+    const auto dtype = kernelDataTypeName(p.dataType);
+    static const std::string s_headDimMax{HEAD_DIM_MAX_FIELD};
     for(const auto& set : sets)
     {
         if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250")
@@ -1065,8 +1136,20 @@ bool shouldPreferWideTransportGfx1250(const MatchContext& context,
                 const auto* value
                     = it == row.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
                 const auto& arch = row.arch.empty() ? pack.arch : row.arch;
-                if(value && *value == 1
-                   && std::find(arch.begin(), arch.end(), "gfx1250") != arch.end())
+                if(!value || *value != 1
+                   || std::find(arch.begin(), arch.end(), "gfx1250") == arch.end())
+                {
+                    continue;
+                }
+                const auto widthIt = row.metadata.find(s_headDimMax);
+                const auto typeIt = row.metadata.find("dtype");
+                const auto* width = widthIt == row.metadata.end()
+                                        ? nullptr
+                                        : std::get_if<int64_t>(&widthIt->second);
+                const auto* type = typeIt == row.metadata.end()
+                                       ? nullptr
+                                       : std::get_if<std::string>(&typeIt->second);
+                if(width && *width == p.headDim && type && dtype && *type == *dtype)
                 {
                     return true;
                 }

@@ -194,8 +194,8 @@ ForwardPreference
         return ForwardPreference::Unchanged;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(binding.packed() || binding.padded() || binding.stats != NO_STATS || binding.bias != NO_BIAS
-       || binding.sink != NO_SINK || binding.dropsOut() || binding.leftBound != UNBOUNDED
+    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
+       || binding.dropsOut() || binding.leftBound != UNBOUNDED
        || binding.scaleSource != ScaleSource::BAKED)
     {
         return ForwardPreference::Unchanged;
@@ -233,6 +233,26 @@ ForwardPreference
     const auto group = p.numHeads / p.numKvHeads;
     const auto masked = binding.rightBound == 0;
     const auto unmasked = binding.rightBound == UNBOUNDED;
+    // For these short MHA regions the smaller general grid is faster,
+    // including graphs that save Stats. Other Stats graphs keep their order.
+    const bool shortSquareD64
+        = p.headDim == 64 && p.dataType == fb::DataType::HALF && unmasked && p.seqLenQ == p.seqLenKv
+          && ((p.batch == 2 && p.numHeads == 20 && p.seqLenQ >= 224 && p.seqLenQ <= 320)
+              || (p.batch == 5 && p.numHeads == 6 && p.seqLenQ == 224));
+    const bool shortCausalD59 = p.headDim == 59 && masked && binding.alignBottomRight == 0
+                                && p.numHeads == 6 && p.seqLenQ <= p.seqLenKv && p.seqLenKv <= 512
+                                && ((p.dataType == fb::DataType::BFLOAT16 && p.batch == 4
+                                     && p.seqLenQ >= 128 && p.seqLenQ <= 192)
+                                    || (p.dataType == fb::DataType::HALF && p.batch == 5
+                                        && p.seqLenQ >= 224 && p.seqLenQ <= 288));
+    if(group == 1 && (shortSquareD64 || shortCausalD59))
+    {
+        return ForwardPreference::General;
+    }
+    if(binding.stats != NO_STATS)
+    {
+        return ForwardPreference::Unchanged;
+    }
     if((p.headDim == 59 || p.headDim == 64) && p.dataType == fb::DataType::HALF && masked
        && binding.alignBottomRight == 0 && group == 1 && p.seqLenQ <= 128)
     {

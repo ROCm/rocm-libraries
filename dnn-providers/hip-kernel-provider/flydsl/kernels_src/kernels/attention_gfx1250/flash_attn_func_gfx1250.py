@@ -422,8 +422,10 @@ def build_flash_attn_func_module(
         and not causal
         and not HAS_BIAS
         and not HAS_DROPOUT
-        and not GENERIC_D
-        and head_dim in (16, 32, 64, 128)
+        and (
+            (not GENERIC_D and head_dim in (16, 32, 64, 128))
+            or (direct_odd and V_MASK and head_dim == 256)
+        )
     )
     if F32:
         Q_RESIDENT = False
@@ -455,16 +457,20 @@ def build_flash_attn_func_module(
     LDS_PAD = 4
     if F32 and 2 * BLOCK_N * (HEAD_DIM + LDS_PAD) * ELEM_BYTES > 65536:
         LDS_PAD = 0
+    transport_width = (HEAD_DIM, HEAD_DIM_V)
     if wide_transport and (
-        dtype_str != "bf16"
-        or HEAD_DIM != 256
+        transport_width not in ((64, 64), (192, 128), (256, 256))
+        or dtype_str not in ("bf16", "f16")
+        or (HEAD_DIM == 256 and dtype_str != "bf16")
         or BLOCK_N != 32
         or not causal
         or has_bias
         or has_sink
         or has_dropout
+        or direct_odd
     ):
-        raise ValueError("wide transport requires a plain-input causal BF16 D256 tile")
+        raise ValueError("wide transport requires a qualified causal 16-bit tile")
+    TDM_WAVES = min(NUM_WAVES, 4)
     K_STRIDE = HEAD_DIM + (8 if wide_transport else LDS_PAD)
     V_STRIDE = DV_TILE if WIDE_F32 else HEAD_DIM + (16 if wide_transport else LDS_PAD)
 
@@ -798,33 +804,44 @@ def build_flash_attn_func_module(
             index = fx.Int64(base_idx)
             result = Vec.filled(width, 0.0, elem_dtype)
             if fx.Int64(first_col) + fx.Int64(width) <= fx.Int64(live_width):
-                # The complete allocation starts on a dword boundary. A
-                # shifted full vector reads one earlier halfword within that
-                # allocation and loads the final halfword separately.
-                shift = (
-                    fx.Int64(fx.ptrtoint(elem_ptr)).shrui(fx.Int64(1)) + index
-                ) & fx.Int64(1)
-                aligned = fx.add_offset(elem_ptr, index - shift)
-                word_ptr = fx.recast_iter(
-                    fx.PointerType.get(fx.Int32.ir_type, elem_ptr.address_space, alignment=4),
-                    aligned,
-                )
-                words = Vec(fx.ptr_load(word_ptr, Vec.make_type(width // 2, fx.Int32)))
-                if shift != fx.Int64(0):
-                    last = fx.ptr_load(
-                        fx.add_offset(elem_ptr, index + fx.Int64(width - 1)), elem_dtype
+                if const_expr(F32):
+                    result = _load_global_half_vec(elem_ptr, index, width)
+                else:
+                    # For a shifted halfword vector, read the previous aligned
+                    # dword and load the final halfword separately.
+                    shift = (
+                        fx.Int64(fx.ptrtoint(elem_ptr)).shrui(fx.Int64(1)) + index
+                    ) & fx.Int64(1)
+                    aligned = fx.add_offset(elem_ptr, index - shift)
+                    word_ptr = fx.recast_iter(
+                        fx.PointerType.get(
+                            fx.Int32.ir_type, elem_ptr.address_space, alignment=4
+                        ),
+                        aligned,
                     )
-                    suffix = last.bitcast(fx.Int16).to(fx.Int32)
-                    words = Vec.from_elements(
-                        [
-                            fx.Int32(words[j]).shrui(fx.Int32(16))
-                            | (fx.Int32(words[j + 1] if j + 1 < width // 2 else suffix)
-                               << fx.Int32(16))
-                            for j in range_constexpr(width // 2)
-                        ],
-                        fx.Int32,
+                    words = Vec(
+                        fx.ptr_load(word_ptr, Vec.make_type(width // 2, fx.Int32))
                     )
-                result = words.bitcast(elem_dtype)
+                    if shift != fx.Int64(0):
+                        last = fx.ptr_load(
+                            fx.add_offset(elem_ptr, index + fx.Int64(width - 1)),
+                            elem_dtype,
+                        )
+                        suffix = last.bitcast(fx.Int16).to(fx.Int32)
+                        words = Vec.from_elements(
+                            [
+                                fx.Int32(words[j]).shrui(fx.Int32(16))
+                                | (
+                                    fx.Int32(
+                                        words[j + 1] if j + 1 < width // 2 else suffix
+                                    )
+                                    << fx.Int32(16)
+                                )
+                                for j in range_constexpr(width // 2)
+                            ],
+                            fx.Int32,
+                        )
+                    result = words.bitcast(elem_dtype)
             else:
                 values = []
                 for j in range_constexpr(width):
@@ -840,7 +857,10 @@ def build_flash_attn_func_module(
         def _store_odd_vec(elem_ptr, base_idx, first_col, val, live_width):
             for j in range_constexpr(8):
                 if first_col + fx.Int64(j) < fx.Int64(live_width):
-                    fx.ptr_store(val[j], fx.add_offset(elem_ptr, fx.Int64(base_idx) + fx.Int64(j)))
+                    fx.ptr_store(
+                        val[j],
+                        fx.add_offset(elem_ptr, fx.Int64(base_idx) + fx.Int64(j)),
+                    )
 
         def _bitcast_i32(value):
             return fx.Float32(value).bitcast(fx.Int32)
@@ -1129,7 +1149,9 @@ def build_flash_attn_func_module(
                     col_ok = col_ok & (col < fx.Int64(hd_qk_rt))
                 safe = col_ok.select(col, fx.Int64(0))
                 if const_expr(direct_odd):
-                    raw = _load_odd_vec(q_elem_ptr, q_idx(q_row_safe, safe), safe, 8, hd_qk_rt)
+                    raw = _load_odd_vec(
+                        q_elem_ptr, q_idx(q_row_safe, safe), safe, 8, hd_qk_rt
+                    )
                 else:
                     raw = _load_global_half_vec(q_elem_ptr, q_idx(q_row_safe, safe), 8)
                 groups.append(col_ok.select(raw, Vec.filled(8, 0.0, elem_dtype)))
@@ -1197,8 +1219,14 @@ def build_flash_attn_func_module(
             for step in range_constexpr(HEAD_DIM // 4):
                 col = fx.Int64(4 * step) + klane * fx.Int64(2)
                 query = Vec.filled(2, 0.0, fx.Float32)
-                if q_load_ok:
-                    query = _load_global_half_vec(q_buf_ptr, q_row_off + col, 2)
+                if const_expr(direct_odd):
+                    if q_load_ok & (col < fx.Int64(hd_qk_rt)):
+                        query = _load_odd_vec(
+                            q_elem_ptr, q_idx(q_row_safe, col), col, 2, hd_qk_rt
+                        )
+                else:
+                    if q_load_ok:
+                        query = _load_global_half_vec(q_buf_ptr, q_row_off + col, 2)
                 for acc in range_constexpr(NUM_S_ACCS):
                     key = k_base + (lane16 + fx.Int64(16 * acc)) * K_STRIDE
                     scores[acc] = f32_wmma_acc(
@@ -1461,8 +1489,8 @@ def build_flash_attn_func_module(
                         elem_dtype.ir_type, fx.AddressSpace.Global, alignment=16
                     )
                     slab_ptr = fx.inttoptr(ptr_ty, k_slab)
-                    if fx.Int32(wave_id) < fx.Int32(4):
-                        band = BLOCK_N // 4
+                    if fx.Int32(wave_id) < fx.Int32(TDM_WAVES):
+                        band = BLOCK_N // TDM_WAVES
                         warp = fx.Int32(wave_id)
                         for view in _tdm_load_views(
                             ptr_x=slab_ptr,
@@ -1910,7 +1938,9 @@ def build_flash_attn_func_module(
                     o_trunc = o_trunc.to(elem_dtype)
                 d_col = dv_col_base + fx.Int64(dc * D_CHUNK) + klane * 8
                 if const_expr(direct_odd):
-                    _store_odd_vec(o_elem_ptr, o_idx(q_row, d_col), d_col, o_trunc, hd_v_rt)
+                    _store_odd_vec(
+                        o_elem_ptr, o_idx(q_row, d_col), d_col, o_trunc, hd_v_rt
+                    )
                 elif const_expr(GENERIC_V):
                     if d_col < fx.Int64(hd_v_rt):
                         _store_global_half(o_elem_ptr, o_idx(q_row, d_col), o_trunc)
@@ -1922,7 +1952,9 @@ def build_flash_attn_func_module(
             for dc in range_constexpr(O_CHUNKS):
                 d_col = dv_col_base + fx.Int64(dc * D_CHUNK) + klane * 8
                 if const_expr(direct_odd):
-                    _store_odd_vec(o_elem_ptr, o_idx(q_row, d_col), d_col, o_zero, hd_v_rt)
+                    _store_odd_vec(
+                        o_elem_ptr, o_idx(q_row, d_col), d_col, o_zero, hd_v_rt
+                    )
                 elif const_expr(GENERIC_V):
                     if d_col < fx.Int64(hd_v_rt):
                         _store_global_half(o_elem_ptr, o_idx(q_row, d_col), o_zero)

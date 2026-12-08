@@ -172,8 +172,9 @@ regardless of the physical KV length. Other inputs retain the streaming objects.
 
 The general FlyDSL engine uses FP32 WMMA for both attention products on
 dense, unmasked FP32 forward graphs with exact equal Q/K and V widths of
-16, 32, 64, or 128. Masked, head-padded, and other unsupported cases retain
-the existing FP32 kernels.
+16, 32, 64, or 128. It also uses FP32 WMMA without head padding on
+short, unmasked packed BHSD or BSHD GQA with matched widths near 203.
+Masked and other unsupported cases retain the existing FP32 kernels.
 
 See [gfx1250 forward/backward pairs](flydsl/COVERAGE.md#108-forwardbackward-pairs-on-gfx1250)
 for the training coverage and the combinations that remain forward-only.

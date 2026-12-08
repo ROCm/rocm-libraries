@@ -183,6 +183,36 @@ TEST(TestFlydslSdpaGfx1250Graph, WideTransportRetainsTheIncumbentForLayoutAndTai
     EXPECT_FALSE(prefers(strided));
 }
 
+TEST(TestFlydslSdpaGfx1250Graph, MixedTransportDeclinesOutsideShortCausalRegion)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1;
+    spec.heads = 16;
+    spec.kvHeads = 4;
+    spec.dataType = DataType::HALF;
+    spec.headDim = 192;
+    spec.valueHeadDim = 128;
+    spec.seqLenQ = 1024;
+    spec.seqLenKv = 1536;
+    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.statsSequenceMajor = true;
+    spec.scale = 0.07216878364870323F;
+    const auto fallback = generalCandidate(spec);
+    auto transport = fallback;
+    transport.metadata["head_dim"] = int64_t{192};
+    transport.metadata["head_dim_max"] = int64_t{192};
+    transport.metadata["head_dim_v"] = int64_t{128};
+    transport.metadata["v_mask"] = int64_t{0};
+    transport.metadata["dv_split"] = int64_t{1};
+    transport.metadata["wide_transport"] = int64_t{1};
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, transport));
+    spec.seqLenQ = 1536;
+    spec.seqLenKv = 2304;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, transport));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, fallback));
+}
+
 TEST(TestFlydslSdpaGfx1250Graph, Fp32WmmaDeclinesRowDependentMaskAndHeadPadding)
 {
     SdpaGraphSpec spec;
@@ -206,6 +236,42 @@ TEST(TestFlydslSdpaGfx1250Graph, Fp32WmmaDeclinesRowDependentMaskAndHeadPadding)
     spec.leftBound.reset();
     spec.headDim = 31;
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, DirectFp32WmmaRequiresPackedUnmaskedWideHeads)
+{
+    SdpaGraphSpec spec;
+    spec.dataType = DataType::FLOAT;
+    spec.mask = SdpaMask::NONE;
+    spec.batch = 2;
+    spec.heads = 12;
+    spec.kvHeads = 3;
+    spec.seqLenQ = 159;
+    spec.seqLenKv = 613;
+    spec.headDim = 219;
+    spec.stats = SdpaStats::LSE;
+    auto kernel = generalCandidate(spec);
+    kernel.metadata["direct_odd"] = int64_t{1};
+    kernel.metadata["fp32_wmma"] = int64_t{1};
+    kernel.metadata["block_m"] = int64_t{64};
+    kernel.metadata["block_n"] = int64_t{64};
+    kernel.metadata["dv_split"] = int64_t{2};
+
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
+    spec.layout = SdpaLayout::BHSD;
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
+    auto masked = spec;
+    masked.leftBound = 63;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, masked, kernel));
+    auto strided = spec;
+    strided.keySequenceStride = 224;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, strided, kernel));
+    auto differentValue = spec;
+    differentValue.valueHeadDim = 203;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, differentValue, kernel));
+    auto longKv = spec;
+    longKv.seqLenKv = 705;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, longKv, kernel));
 }
 
 TEST(TestFlydslSdpaGfx1250Graph, IndependentHeadsAndAllRuntimeHeadPairsRemainSupported)

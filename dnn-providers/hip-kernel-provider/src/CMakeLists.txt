@@ -162,6 +162,7 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND NOT WIN32 AND
                 -c "${_hkp_pitch_source}" -o "${_hkp_pitch_object}"
         DEPENDS "${_hkp_pitch_source}"
         DEPFILE "${_hkp_pitch_object}.d"
+        COMMENT "Compiling the gfx1250 FlyDSL SDPA pitch-copy kernels"
         VERBATIM)
     set_source_files_properties("${_hkp_pitch_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
     add_library(hkp_flydsl_bwd_pitch_copy STATIC "${_hkp_pitch_object}")
@@ -213,6 +214,7 @@ if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
                     -c "${_hkp_source}" -o "${_hkp_object}"
             DEPENDS "${_hkp_source}"
             DEPFILE "${_hkp_object}.d"
+            COMMENT "Compiling the gfx1250 ${_hkp_kernel} kernels"
             VERBATIM)
         set_source_files_properties("${_hkp_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
         list(APPEND _hkp_sdpa_objects "${_hkp_object}")

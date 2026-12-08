@@ -1,7 +1,13 @@
 # gfx1250 FlashAttention lessons: FlyDSL implementation handoff
 
+The [Phase 5 OFF qualification](GFX1250_SDPA_HANDOFF.md#phase-5-aotriton-off-forward-crossovers)
+supersedes the initial D256-only transport scope below. It records the
+D64 and mixed D192/D128 transport rows, the aligned D256 crossover,
+short D59/D64 ranking, and paired O/Stats verification. The six
+carry-zero holdouts did not justify expanding its default scope.
+
 See [GPU3 landing receipts](GFX1250_SDPA_HANDOFF.md#gpu3-landing-receipts) for standard-build verification. In the matched GPU3 replay, combined V-transpose/K-TDM passed eager and poisoned replay on all five BF16 fixtures and ran 1.05–1.36× as fast as the rebuilt incumbent (`landing-transport-gpu3.log`). The added FP16, broadcast FP32 bias, packed ragged, and nonfinite padded-K/V controls each selected its replaced code object and passed on seeds 2 and 4, at 1.29–1.30×, 1.15×, 1.17–1.18×, and 1.11× respectively (`landing-transport-controls-gpu3.log`, `transport-controls/{rebuild,combined}-{2,4}.json`).
-The product row is narrower than that control panel: BF16 causal D256, B1 H16/Hkv4, packed BSHD with Stats, baked scale 0.0625, and exact Q/K pairs (2048,3072) and (8192,8192). `wide_transport=1` opts in. K-TDM requires an aligned slab, a representable stride, and a full physical tile; it waits for the LDS transfer and otherwise uses the cooperative K loader. V still loads from global memory cooperatively; only the PV operand load from LDS changes. All other contracts retain their existing rows.
+The initial product row was narrower than that control panel: BF16 causal D256, B1 H16/Hkv4, packed BSHD with Stats, baked scale 0.0625, and exact Q/K pairs (2048,3072) and (8192,8192). `wide_transport=1` opts in. K-TDM requires an aligned slab, a representable stride, and a full physical tile; it waits for the LDS transfer and otherwise uses the cooperative K loader. V still loads from global memory cooperatively; only the PV operand load from LDS changes.
 
 Source commit: `26b154f2f3`. The matching code objects and descriptor shards are in the local recovery mirror, not in the unchanged DVC pointers. `landing-rank-transport-{ON,OFF}-{2,4}.log` records unforced selection of the same transport row in both builds and confirms that K3071 retained the incumbent.
 

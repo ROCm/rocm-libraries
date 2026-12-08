@@ -682,7 +682,7 @@ latency is not evidence for the planned native long-sequence path.
 Final receipts: `phase3-fp32-wmma.GdhvT0/runtime-ranked-gpu1.oKyNMF/`
 (10 target arms and 16 runtime coverage arms).
 
-### Phase 4: native BF16 D128 backward transport
+### Phase 4: native gfx1250 backward transport
 
 On packed B2/H64/Hkv8 S32768, separate producer waves prefetch Q and
 dO into a three-slot LDS ring in dK/dV and K and V into another ring
@@ -706,7 +706,76 @@ and D256 was slower with the larger ring, so neither changed dispatch.
 The existing shared-workspace saved-plan integration test also passed.
 Receipts: `phase4-native-tdm.k8i8sa/{source.Efdmp0,installed.6DCgnj}`.
 
-Four local code objects were added. No DVC payload was published.
+On four BF16 D192 Q/K and D128 V/O B2 MHA witnesses, policy 57 changes
+only dQ. It uses narrower V/dO staging and one contraction shard.
+Plain H64 uses two TDM slots; causal H128 retains cooperative staging
+because the TDM probes spilled. At S16384 and S32768 the matched raw
+stage races saved 0.726–0.739 s across the four whole calls.
+
+| Witness | Installed replay (ms, seeds 2 / 3) | Stock / installed (seeds 2 / 3) | Workspace |
+|---|---:|---:|---:|
+| `0b9b1b8d`, plain S16384 | 285.00 / 285.06 | 8.165× / 8.164× | 16,777,216 B |
+| `4a54a723`, causal S16384 | 329.90 / 328.44 | 6.548× / 6.552× | 33,554,432 B |
+| `73c72ce8`, plain S32768 | 1,126.40 / 1,124.21 | 7.444× / 7.459× | 33,554,432 B |
+| `7f905382`, causal S32768 | 1,284.18 / 1,280.16 | 6.470× / 6.489× | 67,108,864 B |
+
+Both GPU3 seeds passed unforced and exact-cap installed dispatch,
+cap-minus-one rejection, paired gradients, sampled FP64, and bitwise
+dirty replay. Prep and dK/dV selections did not change. See
+`phase4-mixed-dq.ftx5py/{gpu3.T8LfHU,missing-seed.Sea1q8,installed.kZgaGo,formatted.ZJboz9}`.
+Phase 4 is `50e00c9bac`. Six local code objects were added across
+D128 and D192. No DVC payload was published.
+
+### Phase 5: AOTriton-OFF forward crossovers
+
+The pre-Phase-5 OFF baseline attempted all 586 forward graphs on GPU3.
+After retrying only the Llama setup timeout, 399 paired graphs were
+comparable: **2.842× geomean**, **13.15097× aggregate** (20.139 s
+stock / 1.531 s FlyDSL), 37 below parity and 29 more than 5% slower.
+Non-comparable: 120 padded-output mismatches and 67 unsupported stock
+mappings. See `phase5-fwd-complete-baseline.xXeMzj/baseline-summary.json`.
+
+The general FlyDSL engine now has a four-wave M64/N64, two-column-split
+FP32 WMMA schedule for short unmasked packed BHSD/BSHD GQA near D203.
+Both attention products keep FP32 arithmetic. Loads zero missing
+columns and stores write only the physical width. No head-padding
+launch or workspace is needed; other contracts keep the prior paths.
+
+GPU3 source probes cut D203 from 84.39–84.56 µs to 43.34–43.68 µs
+versus the installed OFF incumbent. Three D197/D219/D225 holdouts
+improved 1.89–2.02× over the incumbent on both seeds. The installed GPU1
+panel selected the new object unforced at zero workspace on all four
+shapes. Paired O/Stats checks, sampled FP64, output guard bands and
+two bitwise dirty replays passed. These shapes still trail stock;
+the D203 installed replay was 43.03–43.20 µs versus 24.20–24.47 µs.
+The full forward generator preserved all 239 incumbent executables.
+See `phase5-forward-tails.ZlM6dH/{holdouts-gpu3.mpiLq4,installed.nZcpE4}`.
+
+The four new 16-bit transport objects extend K-TDM and V-transpose
+to dense top-left causal D64/D64 and mixed D192/D128. The existing
+D256 object is selected across its aligned packed region. On six held-out
+GPU3 shapes the new unforced routes used zero workspace, selected the
+expected object at cap zero, and ran 1.24–2.07× as fast as the previous
+default in same-device runs. Independent FP64, dirty replay and all
+12 paired-stock O/Stats comparisons passed. The longer D192 Q1536
+control retained prefill. See `phase5-forward-transport.Cgnqdg/installed.ivUorb/`.
+
+Short FP16 D64 squares and small causal D59 MHA now prefer the faster
+existing general schedule, including the qualified Stats variants.
+FP16 D64 Q256/K512 and plain BF16 D59 retain prefill. The new M64/N64
+D128 prototypes did not beat the existing general kernel. Bias,
+dropout, nonfinite padded and ragged transport probes passed independent
+numerical checks, but no default dispatch was changed for those features.
+The GPU3 FP32 proof selected at cap zero; K705 kept the padded path
+and rejected zero cap (`phase5-forward-tails.ZlM6dH/installed.nZcpE4/gpu3.n0NmQI`).
+
+Do not generalize carry-zero by width and group alone. On six GPU1
+BF16/FP16 D128 holdouts with different sequence lengths, GQA ratios,
+scale, and Stats, the best carry-zero arm was slower than the installed
+default on both seeds. The installed BF16 D111 route was also faster
+than the four tested direct-width schedules. Keep those incumbents.
+Receipts: `phase5-carry-holdout-gpu1.lZWt6H` and
+`phase5-forward-tails.ZlM6dH/screen-gpu3.BsErzN`.
 
 For each passing source census seed the audit attributed all 645
 archived stage uses: 257 byte-identical, 189 differing only in the
@@ -740,10 +809,8 @@ The standard AOTriton-ON rebuild in `d256-hosted-standard.8AYZe1/` includes the 
 Do not publish hosted removal on the strength of a private or forced run.
 Before an approved push or PR:
 
-1. Publish the verified local DVC objects and prepare the remaining payload
-   pointers below. `phase0-combined-standard.W0txhG/dvc-local.tsv` pins the
-   current backward payloads, the local cache and the recovery mirror.
-   `combined-dvc-inventory.t1BbEM.tsv` describes the earlier combined payloads.
+1. Publish the verified local DVC objects after the release gates pass
+   and the publication is approved. The current payload receipts are below.
 2. From a clean checkout, fetch the published objects, enable
    `HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON`, and configure, build,
    install and test the AOTriton-OFF build with native gfx1250 algorithms
@@ -758,9 +825,9 @@ Before an approved push or PR:
 |---|---:|
 | `FlyDSL/sdpa_bwd_prep/gfx1250.dvc` | 36 / 39 |
 | `FlyDSL/sdpa_bwd_dkdv/gfx1250.dvc` | 331 / 339 |
-| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 293 / 299 |
+| `FlyDSL/sdpa_bwd_dq/gfx1250.dvc` | 295 / 301 |
 | `FlyDSL/sdpa_bwd_decode/gfx1250.dvc` | 86 / 88 |
-| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 239 / 241 |
+| `FlyDSL/sdpa_gfx1250/gfx1250.dvc` | 244 / 246 |
 | `FlyDSL/sdpa_gfx1250_prefill/gfx1250.dvc` | 76 / 78 |
 | `FlyDSL/sdpa_gfx1250_dropout_mask/gfx1250.dvc` | 1 / 3 |
 | `FlyDSL/sdpa_gfx1250_head_pad/gfx1250.dvc` | 1 / 3 |
@@ -770,8 +837,9 @@ Before an approved push or PR:
 
 The four backward pointers and both forward pointers match the verified
 local DVC cache and recovery mirror
-(`phase4-native-tdm.k8i8sa/source.Efdmp0/dvc-local.tsv` for backward and
-`phase3-forward-deps.65NDdQ/dvc-local.tsv` for forward).
+(`phase4-mixed-dq.ftx5py/formatted.ZJboz9/stage.log` for backward,
+`phase5-forward-tails.ZlM6dH/transport-source.ONtqiV/dvc-local.tsv` for
+general forward, and `phase3-forward-deps.65NDdQ/dvc-local.tsv` for prefill).
 The FP32 TDM dependency rebuild preserved all 239 general forward
 objects byte-for-byte. Of the 76 prefill objects, two are byte-identical
 and 74 differ only in the ELF linker comment.

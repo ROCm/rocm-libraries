@@ -8541,6 +8541,31 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
             knobs=wide_transport.knobs | {"wide_transport": 1},
         )
     )
+    for dtype in DTYPES:
+        for width in (64, 192):
+            capacity = 256 if width == 192 else width
+            donor = next(
+                row
+                for row in instances
+                if row.dtype == dtype
+                and row.knobs["head_dim"] is None
+                and row.knobs["head_dim_max"] == capacity
+                and row.knobs["head_dim_v"] is None
+                and row.knobs["causal"]
+                and row.knobs["q_resident"] == int(width == 64 or dtype == "bf16")
+                and not any(
+                    row.knobs.get(k)
+                    for k in ("has_bias", "has_sink", "has_dropout", "wide_transport")
+                )
+            )
+            knobs = {"wide_transport": 1}
+            if width == 192:
+                knobs.update(
+                    head_dim=192, head_dim_max=192, head_dim_v=128, v_mask=0, dv_split=1
+                )
+            instances.append(
+                replace(donor, priority=donor.priority + 1, knobs=donor.knobs | knobs)
+            )
     # Keep the packed fast path first. These exact direct rows are the
     # workspace-cap fallback when head packing cannot fit.
     for dtype, width, causal in (("f16", 64, 0), ("bf16", 128, 1), ("f16", 256, 0)):
@@ -8615,6 +8640,31 @@ def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
                 },
             )
         )
+    instances.append(
+        Instance(
+            "sdpa_gfx1250",
+            "f32",
+            PRIORITY_SPECIALIZED,
+            {
+                "head_dim": None,
+                "causal": 0,
+                "block_m": 64,
+                "block_n": 64,
+                "dv_split": 2,
+                "has_bias": 0,
+                "head_dim_max": 256,
+                "hd_pair": 0,
+                "bias_q": 0,
+                "head_dim_v": None,
+                "has_sink": 0,
+                "has_dropout": 0,
+                "v_mask": 1,
+                "q_resident": 0,
+                "fp32_wmma": 1,
+                "direct_odd": 1,
+            },
+        )
+    )
     # Dense, unbiased FP32 only. Stream K to LDS and stage one 64-column V tile.
     for causal in SDPA_CAUSAL:
         instances.append(
