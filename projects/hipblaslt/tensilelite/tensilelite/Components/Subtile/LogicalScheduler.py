@@ -2662,6 +2662,7 @@ class LogicalScheduler:
         issues them ahead of that barrier, and _gr_sort_key orders them
         first so the vmcnt counts, computed before grouping, see that order.
         A tensor is marked as a whole so its GRs and gr_inc keep their order.
+        When no GR waits on the slot's LRs, all are early and need no gate.
         """
         def sameSlot(gr, dep):
             ref = dep.ref
@@ -2677,7 +2678,7 @@ class LogicalScheduler:
                     gr.spreadLoads = True
                 gated = {gr.tensor for gr in slot.grs
                          if any(sameSlot(gr, d) for d in gr.deps)}
-                if not gated or gated == {gr.tensor for gr in slot.grs}:
+                if gated == {gr.tensor for gr in slot.grs} or not slot.lrs:
                     continue
                 for gr in slot.grs:
                     gr.issueEarly = gr.tensor not in gated
@@ -3876,7 +3877,8 @@ class LogicalScheduler:
                     chain = early + gated
                     for gr in chain:
                         gr.preOps = noSync(gr.preOps)
-                    gated[0].preOps.insert(0, WaitLROp(has_sync=True))
+                    if gated:
+                        gated[0].preOps.insert(0, WaitLROp(has_sync=True))
                     chain[0].deps = [Dep(ref=last_lr, mt_offset=0)]
                     for i in range(1, len(chain)):
                         chain[i].deps = [Dep(ref=chain[i - 1], mt_offset=0)]

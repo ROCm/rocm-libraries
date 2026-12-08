@@ -2014,15 +2014,16 @@ def _scheduleHalfDisjointHalf(
 def _interleaveReadsAndLoads(pathInsts):
     """Interleave a split slot's ds_reads with its early buffer_loads.
 
-    Between the slot's opening barrier and the next waitcnt (the gate in
-    front of its remaining GRs) sit only the slot's LRs and the GRs issued
-    ahead of them (LogicalScheduler._markIssueEarly), which touch disjoint
-    LDS.  The loads, each with the SALU setup before it, are spread evenly
-    over the reads; both keep their own order, so wait counts hold.
-    Returns None if the path has no such section.
+    From the slot's first LR to the next waitcnt (the gate in front of its
+    remaining GRs, if any) sit only the slot's LRs and the GRs issued ahead
+    of them (LogicalScheduler._markIssueEarly), which touch disjoint LDS.
+    The loads, each with the SALU setup before it, are spread evenly over
+    the reads; both keep their own order, so wait counts hold.  What follows
+    the last load there (its SRD advance, say) stays at the end.  Returns
+    None if the path has no such section.
     """
     insts = [inst for _, inst in pathInsts]
-    start = next((i + 1 for i, x in enumerate(insts) if _isBarrier(x)), None)
+    start = next((i for i, x in enumerate(insts) if _isDsRead(x)), None)
     if start is None:
         return None
     end = next((i for i in range(start, len(insts)) if _isWaitCnt(insts[i])), len(insts))
@@ -2035,14 +2036,14 @@ def _interleaveReadsAndLoads(pathInsts):
         if _isBufferLoad(item[1]):
             units.append(unit)
             unit = []
-    if unit or not reads or len(units) < 2:
+    if len(units) < 2:
         return None
     # Unit u goes after read floor(u * len(reads) / len(units)).
     after = [[] for _ in reads]
     for u, unitItems in enumerate(units):
         after[u * len(reads) // len(units)].extend(unitItems)
     section = [item for r, tail in zip(reads, after) for item in [r] + tail]
-    return pathInsts[:start] + section + pathInsts[end:]
+    return pathInsts[:start] + section + unit + pathInsts[end:]
 
 
 def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], List[List[int]]]:
