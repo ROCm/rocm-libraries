@@ -450,13 +450,18 @@ struct radix_key_codec
     ROCPRIM_TRAITS_GENERATE_IS_DEFINE(radix_key_codec);
     template<typename Destination, typename Source>
     static ROCPRIM_HOST_DEVICE
+#if defined(__has_builtin) && __has_builtin(__builtin_bit_cast)
+    constexpr
+#endif
     auto bit_cast(const Source& source)
         -> std::enable_if_t<rocprim::detail::is_valid_bit_cast<Destination, Source>, Destination>
     {
     #if defined(__has_builtin) && __has_builtin(__builtin_bit_cast)
         return __builtin_bit_cast(Destination, source);
     #else
-        static_assert(std::is_trivially_constructable<Destination>::value,
+        // Not constexpr: memcpy is only constexpr since C++20, which rocprim does not target.
+        // Constant-expression use of bit_cast requires __builtin_bit_cast.
+        static_assert(std::is_trivially_constructible<Destination>::value,
                       "Fallback implementation of bit_cast requires Destination to be trivially "
                       "constructible");
         Destination dest;
