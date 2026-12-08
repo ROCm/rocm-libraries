@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,8 @@
 
 #define ROCBLAS_BETA_FEATURES_API
 #include "testing_common.hpp"
+
+#include "get_solutions_by_type_cached.hpp"
 
 template <typename Ti, typename To, typename Tc>
 void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
@@ -170,30 +172,14 @@ void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
     // CHECK_ROCBLAS_ERROR(rocblas_gemm_batched_exM(
     //     GEMM_B_EX_ARGS, c_rocblas_source_solution, rocblas_gemm_flags_check_solution_index));
 
-    // full set of solutions
-    CHECK_ROCBLAS_ERROR(rocblas_gemm_batched_ex_get_solutions(
-        GEMM_B_EX_ARGS, rocblas_gemm_flags_none, ary.data(), &size));
-
-    // Testing get solutions by type - should be superset of solutions that solve problem
-    rocblas_int size_type;
-    CHECK_ROCBLAS_ERROR(rocblas_gemm_batched_ex_get_solutions_by_type(handle,
-                                                                      arg.a_type,
-                                                                      arg.c_type,
-                                                                      arg.compute_type,
-                                                                      rocblas_gemm_flags_none,
-                                                                      nullptr,
-                                                                      &size_type));
-
-    std::vector<rocblas_int> ary_type(size_type);
-    CHECK_ROCBLAS_ERROR(rocblas_gemm_batched_ex_get_solutions_by_type(handle,
-                                                                      arg.a_type,
-                                                                      arg.c_type,
-                                                                      arg.compute_type,
-                                                                      rocblas_gemm_flags_none,
-                                                                      ary_type.data(),
-                                                                      &size_type));
-
-    sorted_unique_solutions(ary_type);
+    // Testing get solutions by type - should be superset of solutions that solve problem.
+    // The by-type list doesn't depend on the problem sizes, so it is queried once per
+    // type combination and reused across tests.
+    // TODO: workaround for ROCM-35853; query the by-type list in every test again once
+    // it's fixed.
+    std::vector<rocblas_int> ary_type;
+    CHECK_ROCBLAS_ERROR(get_solutions_by_type_cached(
+        handle, true, arg.a_type, arg.c_type, arg.compute_type, rocblas_gemm_flags_none, ary_type));
     sorted_unique_solutions(ary);
 
     bool ary_is_subset = std::includes(ary_type.begin(), ary_type.end(), ary.begin(), ary.end());

@@ -25,6 +25,8 @@
 #define ROCBLAS_BETA_FEATURES_API
 #include "testing_common.hpp"
 
+#include "get_solutions_by_type_cached.hpp"
+
 template <typename Ti, typename To, typename Tc>
 void testing_gemm_ex_get_solutions(const Arguments& arg)
 {
@@ -227,12 +229,18 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
     EXPECT_EQ(ary[size], 0); // one past last index
     EXPECT_EQ(ary[size_large - 1], 0);
 
-    // Execute a solution (flags_none) and compare its output against the CPU reference.
-    // rocblas_gemm_flags_check_solution_index is query-only (it returns success without
-    // launching the kernel), so a status check alone cannot detect a wrong-result solution.
-    // `launched` is set to false when the solution rejects the current arguments.
-    auto validate_solution = [&](int32_t sol, bool& launched) {
-        launched = false;
+    // Validate each solution. rocblas_gemm_flags_check_solution_index is query-only
+    // (it returns success without launching the kernel), so a status check alone
+    // cannot detect a wrong-result solution. When numeric checking is requested,
+    // actually execute the solution (flags_none) and compare against the CPU
+    // reference; otherwise fall back to the historical query-only status check.
+    auto check_solution = [&](int32_t sol) {
+        if(!check_results)
+        {
+            CHECK_ROCBLAS_ERROR(
+                rocblas_gemm_exM(GEMM_EX_ARGS, sol, rocblas_gemm_flags_check_solution_index));
+            return;
+        }
 
         // reset D (== C for in-place) before each launch, then run the solution
         CHECK_HIP_ERROR(dC.transfer_from(hC));
@@ -246,7 +254,6 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
         if(rocblas_gemm_exM(GEMM_EX_ARGS, sol, rocblas_gemm_flags_none) != rocblas_status_success)
             return;
 
-        launched = true;
         CHECK_HIP_ERROR(hD.transfer_from(dDref));
 
         // Compare against the CPU reference, ignoring small precision differences.
@@ -254,59 +261,33 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
     };
 
     // ary is padded to 2*size with trailing zeros; only the first `size` entries are
-    // real solutions.
-    // Every solution must pass the query-only index check. When numeric checking is
-    // requested, only the first solution that launches is also executed and validated:
-    // backends such as hipBLASLt can return hundreds of solutions per problem, and running
-    // every one of them multiplies the test time for little added coverage.
-    bool validated = false;
+    // real solutions. Running the padding zeros would launch a full GEMM per default
+    // solution for no added coverage.
     for(rocblas_int i = 0; i < size; i++)
     {
-        CHECK_ROCBLAS_ERROR(
-            rocblas_gemm_exM(GEMM_EX_ARGS, ary[i], rocblas_gemm_flags_check_solution_index));
-        if(check_results && !validated)
-            validate_solution(ary[i], validated);
+        check_solution(ary[i]);
     }
 
     // Testing 0 and -1 values work (uses default solution)
-    for(int32_t sol : {0, -1})
-    {
-        CHECK_ROCBLAS_ERROR(
-            rocblas_gemm_exM(GEMM_EX_ARGS, sol, rocblas_gemm_flags_check_solution_index));
-        if(check_results)
-        {
-            bool launched;
-            validate_solution(sol, launched);
-        }
-    }
+    check_solution(0);
+    check_solution(-1);
     // always have rocblas fallback
     // CHECK_ROCBLAS_ERROR(rocblas_gemm_exM(
     //     GEMM_EX_ARGS, c_rocblas_source_solution, rocblas_gemm_flags_check_solution_index));
 
-    // full set of solutions
-    CHECK_ROCBLAS_ERROR(
-        rocblas_gemm_ex_get_solutions(GEMM_EX_ARGS, rocblas_gemm_flags_none, ary.data(), &size));
-
-    // Testing get solutions by type - should be superset of solutions that solve problem
-    rocblas_int size_type;
-    CHECK_ROCBLAS_ERROR(rocblas_gemm_ex_get_solutions_by_type(handle,
-                                                              arg.a_type,
-                                                              arg.c_type,
-                                                              arg.compute_type,
-                                                              rocblas_gemm_flags_none,
-                                                              nullptr,
-                                                              &size_type));
-
-    std::vector<rocblas_int> ary_type(size_type);
-    CHECK_ROCBLAS_ERROR(rocblas_gemm_ex_get_solutions_by_type(handle,
-                                                              arg.a_type,
-                                                              arg.c_type,
-                                                              arg.compute_type,
-                                                              rocblas_gemm_flags_none,
-                                                              ary_type.data(),
-                                                              &size_type));
-
-    sorted_unique_solutions(ary_type);
+    // Testing get solutions by type - should be superset of solutions that solve problem.
+    // The by-type list doesn't depend on the problem sizes, so it is queried once per
+    // type combination and reused across tests.
+    // TODO: workaround for ROCM-35853; query the by-type list in every test again once
+    // it's fixed.
+    std::vector<rocblas_int> ary_type;
+    CHECK_ROCBLAS_ERROR(get_solutions_by_type_cached(handle,
+                                                     false,
+                                                     arg.a_type,
+                                                     arg.c_type,
+                                                     arg.compute_type,
+                                                     rocblas_gemm_flags_none,
+                                                     ary_type));
     sorted_unique_solutions(ary);
 
     bool ary_is_subset = std::includes(ary_type.begin(), ary_type.end(), ary.begin(), ary.end());
