@@ -3168,10 +3168,13 @@ static double tile_latency_impl(const problem_t&      problem,
   // W4A16 (gfx1150, gfx1151): a workgroup's bookkeeping is a wait the other resident workgroups
   // fill, so it costs once per CU, not once per workgroup.  With the global loads removed
   // (DebugDisableInstrMask, 2200 MHz), the kernels with two or more workgroups per CU ran this
-  // term at 0.2-0.3 of its charge (fit of time against the model's terms).
+  // term at 0.2-0.3 of its charge (fit of time against the model's terms).  A 16-wave workgroup
+  // (half a workgroup per CU) spans the CUs of its WGP and pays the bookkeeping of both: with the
+  // MI, LDS, dequantize and load instructions removed as well (DebugDisableInstrMask 59), its
+  // K-iteration took 2.0-2.1x that of the one-workgroup-per-CU tiles.
   const double pgr_loop_overlap =
       (pgr >= 3) ? (1.0 / static_cast<double>(pgr - 1)) : 1.0;
-  const double loop_sharing_wgs = w4 ? std::max(1.0, wgs_per_cu) : 1.0;
+  const double loop_sharing_wgs = (w4 && wgs_per_cu > 0.0) ? wgs_per_cu : 1.0;
   const double L_loop_overhead =
       hardware.is_cdna5()
           ? heuristic_defaults_t::GFX1250_KITER_FIXED_CLK * static_cast<double>(k_iters)
