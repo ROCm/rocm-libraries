@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  optional-args-regression:
-    name: Optional Argument Regression
+  shared-ctest-tests:
+    name: Shared CTest Tests
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -45,3 +45,9 @@ jobs:
           cmake -S shared/ctest/tests/optional_args_scope \
             -B build/shared-ctest-optional-args-scope-test \
             -DROCM_LIBRARIES_ROOT="$PWD"
+
+      - name: Configure shared/ctest tests
+        run: cmake -S shared/ctest/tests/ci -B build/shared-ctest-tests
+
+      - name: Run shared/ctest tests
+        run: ctest --test-dir build/shared-ctest-tests --output-on-failure

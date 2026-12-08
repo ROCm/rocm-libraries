@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -47,28 +48,63 @@ struct PluginLoadingConfig
 namespace detail
 {
 
-#if defined(__GLIBC__)
+/// Which side of an exit-hook handoff has released its interest in a registration.
+enum HookState : uint8_t
+{
+    LIVE = 0,
+    FIRED = 1,
+    ORPHANED = 2
+};
+
 /**
  * @brief One registration of the exit handler that sets a plugin type's shutdown flag.
  *
  * Its address is both the handler's argument and the identity the handler is registered
  * under, so retiring one registration never runs or removes another one's handler.
+ *
+ * Once registered, the exit handler and the retiring deleter can each be the last to use the
+ * registration, in either order. Each records that it is done with it in @c state
+ * (markFired, markOrphaned); whichever of the two does so second frees it, exactly once.
  */
 struct ExitHookRegistration
 {
     std::atomic<bool>* shutdownFlag = nullptr;
     std::atomic<bool> armed{false};
     bool registered = false;
+    std::atomic<uint8_t> state{HookState::LIVE};
 };
 
+/// Records that the exit handler is done with @p registration. Returns true when the retiring
+/// deleter already gave it up, so the caller must now free it.
+inline bool markFired(ExitHookRegistration& registration) noexcept
+{
+    return registration.state.exchange(HookState::FIRED, std::memory_order_acq_rel)
+           == HookState::ORPHANED;
+}
+
+/// Records that the retiring deleter gives up @p registration. Returns true when the exit
+/// handler already ran, so the caller must now free it.
+inline bool markOrphaned(ExitHookRegistration& registration) noexcept
+{
+    return registration.state.exchange(HookState::ORPHANED, std::memory_order_acq_rel)
+           == HookState::FIRED;
+}
+
+#if defined(__GLIBC__)
 // The signature is fixed by __cxa_atexit.
 // NOLINTNEXTLINE(readability-non-const-parameter)
 inline void setShutdownFlagIfArmed(void* registration) noexcept
 {
-    const auto* hook = static_cast<const ExitHookRegistration*>(registration);
+    auto* const hook = static_cast<ExitHookRegistration*>(registration);
     if(hook->armed.load(std::memory_order_acquire))
     {
         hook->shutdownFlag->store(true, std::memory_order_release);
+    }
+    // Last access: once the retiring deleter has given the registration up, the handler is its
+    // only remaining user and frees it.
+    if(markFired(*hook))
+    {
+        delete hook;
     }
 }
 
@@ -80,30 +116,39 @@ inline void registerExitHook(ExitHookRegistration& registration) noexcept
 }
 
 /**
- * @brief Retires and frees @p registration once the plugins loaded before it are unloaded.
+ * @brief Retires @p registration once the plugins loaded before it are unloaded.
  *
- * The handler is disarmed first, so __cxa_finalize runs it as a no-op while freeing its
- * exit-list slot. Once exit has begun the handler may still be due to run with the
- * registration as its argument, so both are left in place.
+ * @p registration must not be null. An unregistered registration has no handler and is freed at
+ * once. If exit has not begun, the handler is disarmed and __cxa_finalize runs it as a no-op
+ * while freeing its exit-list slot; the handler marks the registration fired. Once exit has
+ * begun, the handler may still be due to run or be running on the thread that called exit(),
+ * so its exit-list entry is left in place. In every registered case the registration is then
+ * handed off through markOrphaned: it is freed here if the handler already ran, otherwise by
+ * the handler when it runs, exactly once.
  */
 inline void retireExitHook(ExitHookRegistration* registration) noexcept
 {
-    if(registration == nullptr
-       || (registration->registered && registration->shutdownFlag->load(std::memory_order_acquire)))
+    if(!registration->registered)
     {
+        delete registration;
         return;
     }
 
-    const std::unique_ptr<ExitHookRegistration> owned(registration);
-    if(owned->registered)
+    if(!registration->shutdownFlag->load(std::memory_order_acquire))
     {
-        owned->armed.store(false, std::memory_order_release);
-        __cxa_finalize(owned.get());
+        registration->armed.store(false, std::memory_order_release);
+        __cxa_finalize(registration);
+    }
+
+    if(markOrphaned(*registration))
+    {
+        delete registration;
     }
 }
 
 /// Plugin manager deleter: unloads the plugins, then retires the exit handler registered after
-/// they were loaded, which the deleter owns.
+/// they were loaded. The deleter hands the registration off to the exit handler through
+/// retireExitHook; whichever of the two finishes second frees it.
 template <typename PluginManagerType>
 struct ExitHookRetiringDelete
 {

@@ -265,6 +265,7 @@ typedef enum {
    * overlapping (that is, greater or equal to ``HIPBLASLT_MATRIX_LAYOUT_ROWS`` in the case of ``HIPBLASLT_ORDER_COL``).
    * A matmul with a leading dimension of 2^32 elements or more is refused; see
    * ``hipblasLtMatrixLayoutAttribute_t``.
+   * A matmul with a negative leading dimension returns ``HIPBLAS_STATUS_INVALID_VALUE``.
    *
    * ``int64_t``
    */
