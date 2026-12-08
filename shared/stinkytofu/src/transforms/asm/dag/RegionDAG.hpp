@@ -101,7 +101,8 @@ RegionDAG buildRegisterDependencyDAG(IRList::iterator regionStart, IRList::itera
 /// that ownership, and is built once on the incoming order -- the order placement decided on.
 /// A cycle is a frame-model integration error, not an optional scheduler constraint.
 void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result& hazards,
-                            const GirPlanFenceCoverage& fenceCoverage);
+                            const GirPlanFenceCoverage& fenceCoverage,
+                            const GirFenceWindowConstraints& windowConstraints);
 
 /// Print each DAG node and its successor IDs. \p hardConstraintEdges, if given, marks which
 /// edges are scheduler-policy links (not real register dependencies) merged into \p dag by

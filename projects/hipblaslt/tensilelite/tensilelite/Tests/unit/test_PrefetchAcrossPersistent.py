@@ -33,6 +33,8 @@ from tensilelite.Contractions import SizeMapping
 from tensilelite.SolutionStructs.Solution import (
     Solution,
     _disableUnsupportedRuntimeStaggerU,
+    separateEpilogueLdsOverlap,
+    papBankGapEpilogueOffset,
     validateParameterTypes,
 )
 
@@ -1763,6 +1765,82 @@ def test_persistent_vector_scratch_is_separate_only_with_pap(
         assert sol["LdsNumBytes"] == baseline["LdsNumBytes"]
 
 
+
+# Shipped gfx1250 bf16 TN MT128x16x64: bank 0's data ends at 19584 in its
+# 32768-byte power-of-two stride, so the 1-2 KB scratch fits below bank 1 and
+# PAP1 keeps PAP0's 52352 bytes (6 WG/WGP under the 2 KB granule; appended it
+# was 53376 bytes, 5 WG/WGP).
+@pytest.mark.parametrize("bias,sav", [(1, 0), (0, 1), (1, 1)])
+def test_pap_vector_scratch_in_bank0_gap_keeps_bf16_mt128x16_lds(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, bias, sav):
+    sol, reason = _derive(gfx1250_iim, assembler, capsys,
+                          ProblemType=dict(_BF16_VECTOR_EPILOGUE, DestDataType="B",
+                                           UseBias=bias, UseScaleAlphaVec=sav),
+                          mi=[16, 16, 32, 1, 1, 2, 1, 4, 1], DepthU=64,
+                          PrefetchAcrossPersistent=1, SuppressNoLoadLoop=False)
+    assert sol.get("Valid"), reason
+    assert sol["_SeparateEpilogueLds"] and sol["LdsOffsetA_Blk"] == 32768
+    assert sol["LdsOffsetBias"] == sol["LdsOffsetBiasGSU"] == sol["LdsOffsetBiasNonGSU"] == 19584
+    assert sol["LdsNumBytes"] == 52352
+
+
+def _gap_state(**overrides):
+    """Two-bank [A|B] layout: A [0, 8192), B [8192, 12292), stride 16384."""
+    state = {
+        "1LDSBuffer": 0, "NumLdsBlk": 2, "PrefetchGlobalRead": 2, "LocalSplitU": 1,
+        "LDSSegmentInterleave": 0, "LDSSegInterleaveOffsets": {}, "TDMSplit": False,
+        "LDSSegmentBRotate": 0, "LdsOffsetA_Blk": 16384,
+        "LdsOffsetA": 0, "LdsNumElementsAlignedA": 8192,
+        "LdsOffsetMXSA": 8192, "LdsNumElementsAlignedMXSA": 0,
+        "LdsOffsetMXSB": 8192, "LdsNumElementsAlignedMXSB": 0,
+        "LdsOffsetMetadata": 8192, "LdsNumElementsAlignedMetadata": 0,
+        "LdsOffsetB": 8192, "LdsNumElementsAlignedB": 4100,
+    }
+    state.update(overrides)
+    return state
+
+
+@pytest.mark.parametrize("size,stride,expected", [
+    (16384 - 12304, 16384, 12304),      # ends exactly at bank 1
+    (16384 - 12304 + 1, 16384, None),   # one byte too many
+    (16, 12304, None),                  # unrounded stride: no gap
+])
+def test_bank_gap_offset_is_bank0_end_rounded_to_16_when_it_fits(size, stride, expected):
+    assert papBankGapEpilogueOffset(_gap_state(LdsOffsetA_Blk=stride), size) == expected
+
+
+@pytest.mark.parametrize("override", [
+    {"1LDSBuffer": 1}, {"NumLdsBlk": 3}, {"PrefetchGlobalRead": 0}, {"LocalSplitU": 2},
+    {"LDSSegmentInterleave": 1}, {"LDSSegInterleaveOffsets": {"pairedBuffers": True}},
+    {"TDMSplit": True}, {"LDSSegmentBRotate": 1},
+    {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1},
+])
+def test_bank_gap_offset_only_for_the_ordinary_two_bank_layout(override):
+    assert papBankGapEpilogueOffset(_gap_state(**override), 1024) is None
+
+
+def _guard_state(offset, **overrides):
+    """_gap_state with the scratch at `offset`; B writes 4096 bytes (aligned 4100)."""
+    return _gap_state(**dict(dict(LdsOffsetBias=offset, ldsNumBytesB=4096,
+                                  LdsBytesNoAmax=32768, LdsNumBytes=32768), **overrides))
+
+
+# 16384 + 12288: the append fallback may start in bank 1's never-written
+# round-up to LdsNumElementsAlignedB.
+@pytest.mark.parametrize("offset", [12304, 16384 + 12288])
+def test_separate_epilogue_guard_accepts_disjoint_scratch(offset):
+    assert separateEpilogueLdsOverlap(_guard_state(offset), 1024) is None
+
+
+@pytest.mark.parametrize("offset,overrides,region", [
+    (12288 - 16, {}, "compute bank 0 [0, 12288)"),
+    (16384 - 16, {}, "compute bank 1 [16384, 28672)"),
+    (29696, dict(LdsBytesNoAmax=30208, LdsNumBytes=30464), "AmaxD reduction [30208, 30464)"),
+])
+def test_separate_epilogue_guard_rejects_overlap(offset, overrides, region):
+    assert "overlaps " + region in separateEpilogueLdsOverlap(_guard_state(offset, **overrides), 1024)
+
+
 def _assert_lds_sync_at_barrier(asm, comment):
     """Comments locate boundaries; the emitted instructions prove the handoff."""
     instructions = []
@@ -2320,11 +2398,14 @@ def test_pap_local_split_u_reduction_follows_the_compute_banks(
 
 
 @pytest.mark.parametrize("assignment,tdma,tdmb,threads,drains,barriers", [
-    (StaticGrid, False, False, 64, 0, 0),
+    # Without TDM the next tile's local writes and DirectToLds loads reuse LDS too.
+    (StaticGrid, False, False, 32, 0, 0),
+    (StaticGrid, False, False, 64, 1, 1),
     (StaticGrid, True, False, 32, 0, 0),
     (StaticGrid, True, False, 64, 1, 1),
     (StaticGrid, False, True, 64, 1, 1),
-    (DynamicWorkQueue, False, False, 64, 0, 1),
+    (DynamicWorkQueue, False, False, 32, 0, 1),
+    (DynamicWorkQueue, False, False, 64, 1, 1),
 ])
 def test_persistent_handoff_scope(assignment, tdma, tdmb, threads, drains, barriers):
     from rocisa.instruction import SBarrier, SWaitCnt
@@ -2340,6 +2421,47 @@ def test_persistent_handoff_scope(assignment, tdma, tdmb, threads, drains, barri
     items = list(beforeReentry.flatitems())
     assert sum(isinstance(item, SWaitCnt) for item in items) == drains
     assert sum(isinstance(item, SBarrier) for item in items) == barriers
+
+
+@pytest.mark.parametrize("assignment,strategy", [
+    (StaticGrid, "DataParallel"),  # persistent data-parallel
+    (StaticGrid, "StreamK"),
+    (Hybrid, "StreamK"),           # static and dynamic closes
+])
+def test_every_multi_wave_persistent_back_edge_is_fenced(monkeypatch, assignment, strategy):
+    """A wave must not branch back to the next tile while other waves still read LDS."""
+    from rocisa.container import ContinuousRegister
+    from rocisa.instruction import SBarrier, SGetPCB64, SWaitCnt
+    from tensilelite.Component import Component
+    from tensilelite.Components.WorkAssignment import StaticPartition
+
+    partition = StaticPartition("PersistentIteration", "PersistentIterationEnd", "skGrid", "Rank")
+    monkeypatch.setattr(Component.TileProcessingStrategy, "find",
+                        lambda writer: SimpleNamespace(staticPartition=lambda: partition))
+    names = iter(range(1000))
+
+    @contextmanager
+    def alloc_tmp_sgpr(size, alignment=1, tag=""):
+        yield ContinuousRegister(100, size)
+
+    writer = SimpleNamespace(
+        labels=SimpleNamespace(getNameInc=lambda name: "%s%d" % (name, next(names))),
+        allocTmpSgpr=alloc_tmp_sgpr,
+        rapPersistentLoopEntryLabel=lambda kernel: "PersistentLoopStart",
+    )
+    kernel = dict(TileProcessingStrategy=strategy, WorkAssignment=assignment.__name__,
+                  ClusterDim=[1, 1], enableTDMA=False, enableTDMB=False,
+                  NumThreads=256, WavefrontSize=64, ReuseAcrossPersistent=0)
+    items = list(assignment().closeLoop(writer, kernel).flatitems())
+    backEdges = [i for i, item in enumerate(items) if isinstance(item, SGetPCB64)]
+    assert backEdges
+    previous = 0
+    for edge in backEdges:
+        handoff = items[previous:edge]
+        drain = max((i for i, item in enumerate(handoff) if isinstance(item, SWaitCnt)), default=-1)
+        barrier = max((i for i, item in enumerate(handoff) if isinstance(item, SBarrier)), default=-1)
+        assert -1 < drain < barrier, "back-edge %d lacks an LDS drain and barrier" % edge
+        previous = edge + 1
 
 
 # MT 64x512 F8: B's local reads span more than the 64 KB ds_load offset reach, so B has
@@ -2388,11 +2510,17 @@ def test_pap_bank_restore_moves_every_local_read_address(_gp_gfx1250, gfx1250_ii
         assert all(op == ("vgpr" + name, "vgpr" + name, bank) for op in shifts), (name, shifts)
 
 
-def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys):
+def test_pap_tail_bank_shift_moves_every_local_read_address(_gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                             monkeypatch):
     """The tail loop's move to the TDM write bank covers every base of B, all by one bank SGPR.
 
     K % DepthU != 0 at RAP 0 gives a separate tail loop, and its local reads go through B+1 too.
+    This kernel would tail-fold; a persistent PAP kernel that cannot fold (sparse, swizzled TDM, ...)
+    keeps the tail loop, so folding is turned off here to reach it.
     """
+    import importlib
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
     sol, asm = _emit_asm(gfx1250_iim, assembler, ReuseAcrossPersistent=0,
                          AssertSummationElementMultiple=128, **_WIDE_B_TILE)
     assert sol.get("Valid") and asm, capsys.readouterr().out

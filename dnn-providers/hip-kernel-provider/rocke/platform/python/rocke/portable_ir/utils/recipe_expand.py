@@ -377,6 +377,14 @@ class _Expander:
                 arm_expander.run(instr.get(key, []))
                 self._n = arm_expander._n
                 node[key] = arm_expander.out
+            # The values the arm that ran yields, bound after both arms.
+            results = []
+            for result in instr.get("results", []):
+                r = self._fresh("if")
+                self.env[self._subst(result["bind"])] = r
+                results.append({"bind": r, "type": self._eval_type(result["type"])})
+            if results:
+                node["results"] = results
             self.out.append(node)
             return
         if op == "emit":
@@ -568,9 +576,22 @@ class _Equiv:
         if op == "scf_if_else":
             if not self._use(a["cond"], b["cond"]):
                 return False
-            return self.lists(a.get("then", []), b.get("then", [])) and self.lists(
-                a.get("else", []), b.get("else", [])
-            )
+            if not (
+                self.lists(a.get("then", []), b.get("then", []))
+                and self.lists(a.get("else", []), b.get("else", []))
+            ):
+                return False
+            ra, rb = a.get("results", []), b.get("results", [])
+            if len(ra) != len(rb):
+                self.why = "scf_if_else result arity"
+                return False
+            for result_a, result_b in zip(ra, rb):
+                if result_a["type"] != result_b["type"]:
+                    self.why = "scf_if_else result type"
+                    return False
+                if not self._bind(result_a["bind"], result_b["bind"]):
+                    return False
+            return True
         self.why = f"unhandled op {op}"
         return False
 

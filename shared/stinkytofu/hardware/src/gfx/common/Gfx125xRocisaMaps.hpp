@@ -176,6 +176,7 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         {"DSStoreB8", "ds_store_b8"},
         {"DSStoreB16", "ds_store_b16"},
         {"DSStoreB32", "ds_store_b32"},
+        {"DSOrB32", "ds_or_b32"},
         {"DSStoreB64", "ds_store_b64"},
         {"DSStoreB96", "ds_store_b96"},
         {"DSStoreB128", "ds_store_b128"},

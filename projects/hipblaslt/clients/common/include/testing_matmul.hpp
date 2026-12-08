@@ -65,6 +65,7 @@
 #include "utility.hpp"
 #include "w4a16_datagen.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -81,17 +82,9 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
-
-#ifdef GOOGLE_TEST
-namespace hipblaslt_bench
-{
-    // Inspect the C++ problems after algorithm queries, including rejected candidates.
-    inline thread_local std::function<void(hipblaslt_ext::GemmInstance&)>
-        gemm_selection_observer_for_test;
-}
-#endif
 
 // Convert element count to byte count, accounting for sub-byte packing.
 // FP4 (4-bit) packs 2 elements per byte; all other types use realDataTypeSize.
@@ -1267,6 +1260,31 @@ inline bool integer_exact_mx_element_type(hipDataType t)
     return t == HIP_R_8F_E4M3 || t == HIP_R_8F_E5M2 || t == HIP_R_6F_E2M3 || t == HIP_R_6F_E3M2;
 }
 
+inline std::string mx_initialization_unsupported_reason(hipblaslt_initialization init,
+                                                        hipDataType              elementType)
+{
+    using Init = hipblaslt_initialization;
+    static constexpr std::array modes{Init::hpl,
+                                      Init::trig_float,
+                                      Init::uniform_01,
+                                      Init::zero,
+                                      Init::norm_dist,
+                                      Init::rand_int,
+                                      Init::uniform_low_precision,
+                                      Init::maf1_0,
+                                      Init::maf2_0,
+                                      Init::maf2_0_unit_scale};
+    if(std::find(modes.begin(), modes.end(), init) != modes.end()
+       || (init == Init::integer_exact && integer_exact_mx_element_type(elementType)))
+        return {};
+
+    std::string reason = "Initialization of microscaling data only allows ";
+    for(auto mode : modes)
+        reason.append(hipblaslt_initialization2string(mode)).append(", ");
+    return reason + "or integer_exact with fp8 or fp6 elements, not "
+           + hipblaslt_initialization2string(init);
+}
+
 // Returns why fast_check cannot verify this configuration, or an empty string when it can.
 inline std::string fast_check_unsupported_reason(const Arguments&     arg,
                                                  hipblasLtBatchMode_t batchMode,
@@ -1590,11 +1608,7 @@ inline bool
         const std::string message
             = "skip_launch_solution: " + solution_description(handle, algo, sol, count, true) + " "
               + error;
-#ifdef GOOGLE_TEST
-        ADD_FAILURE() << message;
-#else
-        hipblaslt_cerr << message << std::endl;
-#endif
+        HIPBLASLT_REPORT_FAILURE(message);
     }
     return skipped;
 }
@@ -2089,12 +2103,7 @@ void testing_matmul(const Arguments& arg)
         {
             std::string why = std::string("unknown integer_exact_pattern '")
                               + arg.integer_exact_pattern + "'; use ternary or sparse_k";
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
         // sparse_k keeps every result below 2 * 17 * 4 + 4 = 140 whatever K is, as long as alpha
         // and beta are at most 2 and nothing else scales the result.
@@ -2120,12 +2129,7 @@ void testing_matmul(const Arguments& arg)
                                       + " bounds |alpha * D| by " + std::to_string(bound)
                                       + ", which is not below 2^24, so the exact host check "
                                         "does not hold";
-#ifdef GOOGLE_TEST
-                    FAIL() << why;
-#else
-                    hipblaslt_cerr << why << std::endl;
-                    return;
-#endif
+                    HIPBLASLT_FAIL(why);
                 }
             }
         }
@@ -2226,12 +2230,7 @@ void testing_matmul(const Arguments& arg)
             why = "requires K to be a multiple of 8 (one dword of int4 per global load)";
         if(why)
         {
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << "w4a16 " << why;
-#else
-            hipblaslt_cout << "Skipping w4a16: " << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("Skipping w4a16: " << why);
         }
     }
 
@@ -2240,12 +2239,7 @@ void testing_matmul(const Arguments& arg)
         const std::string reason = partitioned_unsupported_reason(arg, arg.a_type, arg.b_type, arg.c_type);
         if(!reason.empty())
         {
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << reason;
-#else
-            hipblaslt_cout << "Skipping partitions: " << reason << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("Skipping partitions: " << reason);
         }
     }
 
@@ -2965,8 +2959,6 @@ void testing_matmul_with_bias(const Arguments& arg,
     gpu_time_used = cpu_time_used = gpu_mem_gbytes = 0.0;
     bool                   HMM                     = arg.HMM;
     hipblaslt_local_handle handle{arg};
-    CHECK_HIPBLASLT_ERROR(
-        hipblasLtSetSmCountTarget(handle, hipblaslt_bench_options::sm_count_target()));
     // The stream must be declared before every device buffer, including placedWorkspace. Locals
     // are destroyed in reverse order, so the buffers go first and ~PlacedRegion's
     // hipDeviceSynchronize() drains this stream before it is destroyed. Before ROCm 7.1,
@@ -3312,12 +3304,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3345,12 +3332,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             why = "placing scale_a or scale_b requires MX block scales";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3367,23 +3349,13 @@ void testing_matmul_with_bias(const Arguments& arg,
             why = "fast_check_inject must name an iteration below fast_check_repeat";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
     if(arg.uniform_check_inject && arg.uniform_check == hipblaslt_uniform_check::none)
     {
-#ifdef GOOGLE_TEST
-        FAIL() << "uniform_check_inject requires uniform_check";
-#else
-        hipblaslt_cerr << "uniform_check_inject requires uniform_check" << std::endl;
-        return;
-#endif
+        HIPBLASLT_FAIL("uniform_check_inject requires uniform_check");
     }
 
     // The self-test counts the allclose failures that check() reports per solution: unit_check
@@ -3402,12 +3374,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             why = "skip_launch_solution supports only the C API with strided batches";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3512,12 +3479,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                   + "'; use ternary or sparse_k";
         if(!why.empty())
         {
-#ifdef GOOGLE_TEST
-            FAIL() << why;
-#else
-            hipblaslt_cerr << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_FAIL(why);
         }
     }
 
@@ -3801,6 +3763,15 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         // Forward CLI knobs from hipblaslt-bench into the matmul descriptor.
         {
+            int32_t sm = hipblaslt_bench_options::sm_count_target();
+            if(sm != 0)
+            {
+                CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                    matmul[0][i],
+                    HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET,
+                    &sm,
+                    sizeof(sm)));
+            }
             int32_t dyn = hipblaslt_bench_options::streamk_tile_scheduling_mode();
             if(dyn >= 0)
             {
@@ -4361,40 +4332,12 @@ void testing_matmul_with_bias(const Arguments& arg,
         else if(isBlockScaling(arg.scaleA))
         {
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
-            if(arg.initialization != hipblaslt_initialization::hpl
-               && arg.initialization != hipblaslt_initialization::trig_float
-               && arg.initialization != hipblaslt_initialization::uniform_01
-               && arg.initialization != hipblaslt_initialization::zero
-               && arg.initialization != hipblaslt_initialization::norm_dist
-               && arg.initialization != hipblaslt_initialization::rand_int
-               && arg.initialization != hipblaslt_initialization::uniform_low_precision
-               && arg.initialization != hipblaslt_initialization::maf1_0
-               && arg.initialization != hipblaslt_initialization::maf2_0
-               && arg.initialization != hipblaslt_initialization::maf2_0_unit_scale
-               && !(arg.initialization == hipblaslt_initialization::integer_exact
-                    && integer_exact_mx_element_type(TiA)))
-            {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "unsupported MX initialization: "
-                             << hipblaslt_initialization2string(arg.initialization);
-#else
-                hipblaslt_cout
-                    << "Initialization of microscaling data only allows hpl, trig_float, "
-                       "uniform_01, zero, norm_dist, rand_int, uniform_low_precision, "
-                       "maf1_0, maf2_0, maf2_0_unit_scale, "
-                       "or integer_exact with fp8 or fp6 elements, not "
-                    << hipblaslt_initialization2string(arg.initialization) << std::endl;
-                return;
-#endif
-            }
+            if(auto reason = mx_initialization_unsupported_reason(arg.initialization, TiA);
+               !reason.empty())
+                HIPBLASLT_SKIP(reason);
             if(arg.algo_method == 1)
             {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "MX data types do not support algorithm \"all\"";
-#else
-                hipblaslt_cout << "MX data types do not support algorithm \"all\"" << std::endl;
-                return;
-#endif
+                HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
             }
             MXScaleLayout const scaleLayoutA
                 = mxScaleLayoutForFormat(arg.scaleA, mxProp.gcnArchName);
@@ -4456,13 +4399,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             CHECK_HIP_ERROR(synchronize(dA[i], hA[i], block_count));
             CHECK_HIP_ERROR(synchronize(dScaleA[i], hScaleA[i], block_count));
 #else
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time";
-#else
-            hipblaslt_cout << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time"
-                           << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at "
+                           "build time");
 #endif
         }
         else
@@ -4508,40 +4446,12 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
             // MX B always goes through mxDataGenerator (mirrors the A side above).
-            if(arg.initialization != hipblaslt_initialization::hpl
-               && arg.initialization != hipblaslt_initialization::trig_float
-               && arg.initialization != hipblaslt_initialization::uniform_01
-               && arg.initialization != hipblaslt_initialization::zero
-               && arg.initialization != hipblaslt_initialization::norm_dist
-               && arg.initialization != hipblaslt_initialization::rand_int
-               && arg.initialization != hipblaslt_initialization::uniform_low_precision
-               && arg.initialization != hipblaslt_initialization::maf1_0
-               && arg.initialization != hipblaslt_initialization::maf2_0
-               && arg.initialization != hipblaslt_initialization::maf2_0_unit_scale
-               && !(arg.initialization == hipblaslt_initialization::integer_exact
-                    && integer_exact_mx_element_type(TiB)))
-            {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "unsupported MX initialization: "
-                             << hipblaslt_initialization2string(arg.initialization);
-#else
-                hipblaslt_cout
-                    << "Initialization of microscaling data only allows hpl, trig_float, "
-                       "uniform_01, zero, norm_dist, rand_int, uniform_low_precision, "
-                       "maf1_0, maf2_0, maf2_0_unit_scale, "
-                       "or integer_exact with fp8 or fp6 elements, not "
-                    << hipblaslt_initialization2string(arg.initialization) << std::endl;
-                return;
-#endif
-            }
+            if(auto reason = mx_initialization_unsupported_reason(arg.initialization, TiB);
+               !reason.empty())
+                HIPBLASLT_SKIP(reason);
             if(arg.algo_method == 1)
             {
-#ifdef GOOGLE_TEST
-                GTEST_SKIP() << "MX data types do not support algorithm \"all\"";
-#else
-                hipblaslt_cout << "MX data types do not support algorithm \"all\"" << std::endl;
-                return;
-#endif
+                HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
             }
             MXScaleLayout const scaleLayoutB
                 = mxScaleLayoutForFormat(arg.scaleB, mxProp.gcnArchName);
@@ -4579,13 +4489,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             CHECK_HIP_ERROR(synchronize(dB[i], hB[i], block_count));
             CHECK_HIP_ERROR(synchronize(dScaleB[i], hScaleB[i], block_count));
 #else
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time";
-#else
-            hipblaslt_cout << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at build time"
-                           << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP("MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON at "
+                           "build time");
 #endif
         }
         else
@@ -5634,6 +5539,15 @@ void testing_matmul_with_bias(const Arguments& arg,
 
             // Forward CLI knobs from hipblaslt-bench into the matmul descriptor.
             {
+                int32_t sm = hipblaslt_bench_options::sm_count_target();
+                if(sm != 0)
+                {
+                    CHECK_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
+                        matmul[b][i],
+                        HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET,
+                        &sm,
+                        sizeof(sm)));
+                }
                 int32_t dyn = hipblaslt_bench_options::streamk_tile_scheduling_mode();
                 if(dyn >= 0)
                 {
@@ -5731,10 +5645,6 @@ void testing_matmul_with_bias(const Arguments& arg,
     // Cpp API
     hipblaslt_ext::GemmPreference gemmPref;
     gemmPref.setMaxWorkspaceBytes(max_workspace_size);
-    const int32_t schedulingMode = hipblaslt_bench_options::streamk_tile_scheduling_mode();
-    if(schedulingMode >= 0)
-        gemmPref.setStreamKTileSchedulingMode(
-            static_cast<hipblasLtStreamKTileSchedulingMode_t>(schedulingMode));
     std::vector<hipblaslt_ext::Gemm>                    gemmVec;
     std::vector<hipblaslt_ext::GroupedGemm>             groupedGemmVec;
     std::vector<std::vector<hipblaslt_ext::GemmInputs>> extinputs;
@@ -5772,7 +5682,6 @@ void testing_matmul_with_bias(const Arguments& arg,
     for(int32_t b = 0; b < block_count; b++)
     {
         if(!do_grouped_gemm)
-        {
             gemmVec.push_back(hipblaslt_ext::Gemm(handle,
                                                   transA,
                                                   transB,
@@ -5781,12 +5690,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                   arg.c_type,
                                                   arg.d_type,
                                                   arg.compute_type));
-            if(schedulingMode >= 0)
-                gemmVec.back().setStreamKTileSchedulingMode(
-                    static_cast<hipblasLtStreamKTileSchedulingMode_t>(schedulingMode));
-        }
         else
-        {
             groupedGemmVec.push_back(hipblaslt_ext::GroupedGemm(handle,
                                                                 transA,
                                                                 transB,
@@ -5795,23 +5699,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                                 arg.c_type,
                                                                 arg.d_type,
                                                                 arg.compute_type));
-            if(schedulingMode >= 0)
-                groupedGemmVec.back().setStreamKTileSchedulingMode(
-                    static_cast<hipblasLtStreamKTileSchedulingMode_t>(schedulingMode));
-        }
     }
-
-#ifdef GOOGLE_TEST
-    auto observeSelectionForTest = [&] {
-        if(hipblaslt_bench::gemm_selection_observer_for_test)
-        {
-            for(auto& gemm : gemmVec)
-                hipblaslt_bench::gemm_selection_observer_for_test(gemm);
-            for(auto& gemm : groupedGemmVec)
-                hipblaslt_bench::gemm_selection_observer_for_test(gemm);
-        }
-    };
-#endif
 
     std::vector<hipblaslt_ext::GemmEpilogue> extepilogue;
     hipblaslt_ext::GemmProblemType           extproblemtype;
@@ -5998,106 +5886,6 @@ void testing_matmul_with_bias(const Arguments& arg,
         tuningVec.push_back(hipblaslt_ext::GemmTuning());
     }
 
-    auto configureExtGemmForCurrentProblem = [&]() -> hipblasStatus_t {
-        if(arg.use_ext_setproblem)
-        {
-            for(int32_t b = 0; b < block_count; b++)
-            {
-                const auto status = gemmVec[b].setProblem(M[0],
-                                                          N[0],
-                                                          K[0],
-                                                          num_batches[0],
-                                                          lda[0],
-                                                          ldb[0],
-                                                          ldc[0],
-                                                          ldd[0],
-                                                          stride_da[0],
-                                                          stride_db[0],
-                                                          stride_c[0],
-                                                          stride_d[0],
-                                                          extepilogue[0],
-                                                          extinputs[b][0],
-                                                          extproblemtype);
-                if(status != HIPBLAS_STATUS_SUCCESS)
-                    return status;
-            }
-            return HIPBLAS_STATUS_SUCCESS;
-        }
-        for(int32_t b = 0; b < block_count; b++)
-        {
-            const auto status = gemmVec[b].setProblem(
-                matmul[b][0],
-                descriptorAlphaForBlock(b),
-                (dA[0].as<char>()) + b * size_dA[0] * realDataTypeSize(TiA),
-                matA[0],
-                (dB[0].as<char>()) + b * size_dB[0] * realDataTypeSize(TiB),
-                matB[0],
-                &h_beta[0],
-                (dC[0].as<char>()) + b * size_C[0] * realDataTypeSize(To),
-                matC[0],
-                ((*dDp)[0].as<char>()) + b * size_D[0] * realDataTypeSize(To),
-                matD[0]);
-            if(status != HIPBLAS_STATUS_SUCCESS)
-                return status;
-        }
-        return HIPBLAS_STATUS_SUCCESS;
-    };
-
-    auto configureGroupedGemmForCurrentProblem = [&]() -> hipblasStatus_t {
-        if(arg.use_ext_setproblem)
-        {
-            auto num_batches_64 = std::vector<int64_t>{num_batches.begin(), num_batches.end()};
-            for(int32_t b = 0; b < block_count; b++)
-            {
-                const auto status = groupedGemmVec[b].setProblem(M,
-                                                                 N,
-                                                                 K,
-                                                                 num_batches_64,
-                                                                 lda,
-                                                                 ldb,
-                                                                 ldc,
-                                                                 ldd,
-                                                                 stride_da,
-                                                                 stride_db,
-                                                                 stride_c,
-                                                                 stride_d,
-                                                                 extepilogue,
-                                                                 extinputs[b],
-                                                                 extproblemtype);
-                if(status != HIPBLAS_STATUS_SUCCESS)
-                    return status;
-            }
-            return HIPBLAS_STATUS_SUCCESS;
-        }
-        std::vector<void*> h_alpha_void, h_beta_void;
-        for(size_t i = 0; i < h_alpha.size(); i++)
-        {
-            h_alpha_void.push_back(&h_alpha[i]);
-            h_beta_void.push_back(&h_beta[i]);
-        }
-        for(int32_t b = 0; b < block_count; b++)
-        {
-            if(arg.device_scalar_alpha)
-                for(size_t i = 0; i < h_alpha.size(); ++i)
-                    h_alpha_void[i] = static_cast<char*>(dScaleAlphaVec[i].buf())
-                                      + b * size_scaleAlphaVec[i] * realDataTypeSize(Talpha);
-            const auto status = groupedGemmVec[b].setProblem(matmul[b],
-                                                             h_alpha_void,
-                                                             da[b],
-                                                             matA,
-                                                             db[b],
-                                                             matB,
-                                                             h_beta_void,
-                                                             dc[b],
-                                                             matC,
-                                                             dd[b],
-                                                             matD);
-            if(status != HIPBLAS_STATUS_SUCCESS)
-                return status;
-        }
-        return HIPBLAS_STATUS_SUCCESS;
-    };
-
     if(arg.algo_method == 2)
     {
         heuristicResult.clear();
@@ -6133,7 +5921,7 @@ void testing_matmul_with_bias(const Arguments& arg,
 
         bool selectionWasAttempted = false;
 
-        auto searchForSupportedAlgoViaIndexAPI = [&]() -> hipblasStatus_t {
+        auto searchForSupportedAlgoViaIndexAPI = [&]() {
             constexpr size_t batchSize        = 100;
             size_t           batchStart       = 0;
             bool             explicitConsumed = false;
@@ -6171,6 +5959,98 @@ void testing_matmul_with_bias(const Arguments& arg,
                           EXPECT_HIPBLAS_STATUS(status, HIPBLAS_STATUS_SUCCESS);
                       }
                   };
+
+            auto configureExtGemmForCurrentProblem = [&]() {
+                if(arg.use_ext_setproblem)
+                {
+                    for(int32_t b = 0; b < block_count; b++)
+                    {
+                        CHECK_HIPBLASLT_ERROR(gemmVec[b].setProblem(M[0],
+                                                                    N[0],
+                                                                    K[0],
+                                                                    num_batches[0],
+                                                                    lda[0],
+                                                                    ldb[0],
+                                                                    ldc[0],
+                                                                    ldd[0],
+                                                                    stride_da[0],
+                                                                    stride_db[0],
+                                                                    stride_c[0],
+                                                                    stride_d[0],
+                                                                    extepilogue[0],
+                                                                    extinputs[b][0],
+                                                                    extproblemtype));
+                    }
+                    return;
+                }
+                for(int32_t b = 0; b < block_count; b++)
+                {
+                    CHECK_HIPBLASLT_ERROR(gemmVec[b].setProblem(
+                        matmul[b][0],
+                        descriptorAlphaForBlock(b),
+                        (dA[0].as<char>()) + b * size_dA[0] * realDataTypeSize(TiA),
+                        matA[0],
+                        (dB[0].as<char>()) + b * size_dB[0] * realDataTypeSize(TiB),
+                        matB[0],
+                        &h_beta[0],
+                        (dC[0].as<char>()) + b * size_C[0] * realDataTypeSize(To),
+                        matC[0],
+                        ((*dDp)[0].as<char>()) + b * size_D[0] * realDataTypeSize(To),
+                        matD[0]));
+                }
+            };
+
+            auto configureGroupedGemmForCurrentProblem = [&]() {
+                if(arg.use_ext_setproblem)
+                {
+                    auto num_batches_64
+                        = std::vector<int64_t>{num_batches.begin(), num_batches.end()};
+                    for(int32_t b = 0; b < block_count; b++)
+                    {
+                        CHECK_HIPBLASLT_ERROR(groupedGemmVec[b].setProblem(M,
+                                                                           N,
+                                                                           K,
+                                                                           num_batches_64,
+                                                                           lda,
+                                                                           ldb,
+                                                                           ldc,
+                                                                           ldd,
+                                                                           stride_da,
+                                                                           stride_db,
+                                                                           stride_c,
+                                                                           stride_d,
+                                                                           extepilogue,
+                                                                           extinputs[b],
+                                                                           extproblemtype));
+                    }
+                    return;
+                }
+                std::vector<void*> h_alpha_void, h_beta_void;
+                for(size_t i = 0; i < h_alpha.size(); i++)
+                {
+                    h_alpha_void.push_back(&h_alpha[i]);
+                    h_beta_void.push_back(&h_beta[i]);
+                }
+                for(int32_t b = 0; b < block_count; b++)
+                {
+                    if(arg.device_scalar_alpha)
+                        for(size_t i = 0; i < h_alpha.size(); ++i)
+                            h_alpha_void[i]
+                                = static_cast<char*>(dScaleAlphaVec[i].buf())
+                                  + b * size_scaleAlphaVec[i] * realDataTypeSize(Talpha);
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[b].setProblem(matmul[b],
+                                                                       h_alpha_void,
+                                                                       da[b],
+                                                                       matA,
+                                                                       db[b],
+                                                                       matB,
+                                                                       h_beta_void,
+                                                                       dc[b],
+                                                                       matC,
+                                                                       dd[b],
+                                                                       matD));
+                }
+            };
 
             auto collectTuningsForFirstViableAlgo
                 = [&](std::vector<hipblasLtMatmulHeuristicResult_t>& candidates,
@@ -6234,29 +6114,26 @@ void testing_matmul_with_bias(const Arguments& arg,
                       }
                   };
 
-            auto trySelectFromBatch = [&](std::vector<hipblasLtMatmulHeuristicResult_t>& candidates,
-                                          bool& foundAlgo) -> hipblasStatus_t {
-                returnedAlgoCount = candidates.size();
-                foundAlgo         = false;
-                if(do_grouped_gemm)
-                {
-                    const auto status = configureGroupedGemmForCurrentProblem();
-                    if(status != HIPBLAS_STATUS_SUCCESS)
-                        return status;
-                    collectTuningsForFirstViableAlgo(candidates, groupedGemmVec[0], foundAlgo);
-                    return HIPBLAS_STATUS_SUCCESS;
-                }
-                if(arg.use_ext && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
-                {
-                    const auto status = configureExtGemmForCurrentProblem();
-                    if(status != HIPBLAS_STATUS_SUCCESS)
-                        return status;
-                    collectTuningsForFirstViableAlgo(candidates, gemmVec[0], foundAlgo);
-                    return HIPBLAS_STATUS_SUCCESS;
-                }
-                collectAllSupportedAlgosViaCAPI(candidates, foundAlgo);
-                return HIPBLAS_STATUS_SUCCESS;
-            };
+            auto trySelectFromBatch
+                = [&](std::vector<hipblasLtMatmulHeuristicResult_t>& candidates,
+                      bool&                                          foundAlgo) {
+                      returnedAlgoCount = candidates.size();
+                      foundAlgo         = false;
+                      if(do_grouped_gemm)
+                      {
+                          configureGroupedGemmForCurrentProblem();
+                          collectTuningsForFirstViableAlgo(
+                              candidates, groupedGemmVec[0], foundAlgo);
+                          return;
+                      }
+                      if(arg.use_ext && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
+                      {
+                          configureExtGemmForCurrentProblem();
+                          collectTuningsForFirstViableAlgo(candidates, gemmVec[0], foundAlgo);
+                          return;
+                      }
+                      collectAllSupportedAlgosViaCAPI(candidates, foundAlgo);
+                  };
 
             while(auto batch = nextBatchOfIndices())
             {
@@ -6268,15 +6145,12 @@ void testing_matmul_with_bias(const Arguments& arg,
                 }
                 selectionWasAttempted = true;
                 bool foundAlgo        = false;
-                const auto status           = trySelectFromBatch(candidates, foundAlgo);
-                if(status != HIPBLAS_STATUS_SUCCESS)
-                    return status;
+                trySelectFromBatch(candidates, foundAlgo);
                 if(foundAlgo)
                 {
                     break;
                 }
             }
-            return HIPBLAS_STATUS_SUCCESS;
         };
 
         auto verifyMixedValidityContract = [&]() {
@@ -6344,11 +6218,7 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
         };
 
-        CHECK_HIPBLASLT_ERROR(searchForSupportedAlgoViaIndexAPI());
-
-#ifdef GOOGLE_TEST
-        observeSelectionForTest();
-#endif
+        searchForSupportedAlgoViaIndexAPI();
 
         if(!indicesAreDiscovered)
         {
@@ -6416,7 +6286,41 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             if(arg.use_ext && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
             {
-                CHECK_HIPBLASLT_ERROR(configureExtGemmForCurrentProblem());
+                if(arg.use_ext_setproblem)
+                {
+                    for(int32_t b = 0; b < block_count; b++)
+                        CHECK_HIPBLASLT_ERROR(gemmVec[b].setProblem(M[0],
+                                                                    N[0],
+                                                                    K[0],
+                                                                    num_batches[0],
+                                                                    lda[0],
+                                                                    ldb[0],
+                                                                    ldc[0],
+                                                                    ldd[0],
+                                                                    stride_da[0],
+                                                                    stride_db[0],
+                                                                    stride_c[0],
+                                                                    stride_d[0],
+                                                                    extepilogue[0],
+                                                                    extinputs[b][0],
+                                                                    extproblemtype));
+                }
+                else
+                {
+                    for(int32_t b = 0; b < block_count; b++)
+                        CHECK_HIPBLASLT_ERROR(gemmVec[b].setProblem(
+                            matmul[b][0],
+                            descriptorAlphaForBlock(b),
+                            (dA[0].as<char>()) + b * size_dA[0] * realDataTypeSize(TiA),
+                            matA[0],
+                            (dB[0].as<char>()) + b * size_dB[0] * realDataTypeSize(TiB),
+                            matB[0],
+                            &h_beta[0],
+                            (dC[0].as<char>()) + b * size_C[0] * realDataTypeSize(To),
+                            matC[0],
+                            ((*dDp)[0].as<char>()) + b * size_D[0] * realDataTypeSize(To),
+                            matD[0]));
+                }
                 for(int j = 0; j < returnedAlgoCount; j++)
                 {
                     int addRequest = 0;
@@ -6485,7 +6389,55 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
         else
         {
-            CHECK_HIPBLASLT_ERROR(configureGroupedGemmForCurrentProblem());
+            if(arg.use_ext_setproblem)
+            {
+                auto num_batches_64 = std::vector<int64_t>{num_batches.begin(), num_batches.end()};
+                for(int32_t b = 0; b < block_count; b++)
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[b].setProblem(M,
+                                                                       N,
+                                                                       K,
+                                                                       num_batches_64,
+                                                                       lda,
+                                                                       ldb,
+                                                                       ldc,
+                                                                       ldd,
+                                                                       stride_da,
+                                                                       stride_db,
+                                                                       stride_c,
+                                                                       stride_d,
+                                                                       extepilogue,
+                                                                       extinputs[b],
+                                                                       extproblemtype));
+            }
+            else
+            {
+                std::vector<void*> h_alpha_void, h_beta_void;
+                for(size_t i = 0; i < h_alpha.size(); i++)
+                {
+                    h_alpha_void.push_back(&h_alpha[i]);
+                    h_beta_void.push_back(&h_beta[i]);
+                }
+
+                for(int32_t b = 0; b < block_count; b++)
+                {
+                    if(arg.device_scalar_alpha)
+                        for(size_t i = 0; i < h_alpha.size(); ++i)
+                            h_alpha_void[i]
+                                = static_cast<char*>(dScaleAlphaVec[i].buf())
+                                  + b * size_scaleAlphaVec[i] * realDataTypeSize(Talpha);
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[b].setProblem(matmul[b],
+                                                                       h_alpha_void,
+                                                                       da[b],
+                                                                       matA,
+                                                                       db[b],
+                                                                       matB,
+                                                                       h_beta_void,
+                                                                       dc[b],
+                                                                       matC,
+                                                                       dd[b],
+                                                                       matD));
+                }
+            }
 
             for(int j = 0; j < returnedAlgoCount; j++)
             {
@@ -6633,7 +6585,41 @@ void testing_matmul_with_bias(const Arguments& arg,
             }
             else if(arg.use_ext && batchMode != HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
             {
-                CHECK_HIPBLASLT_ERROR(configureExtGemmForCurrentProblem());
+                if(arg.use_ext_setproblem)
+                {
+                    for(int32_t b = 0; b < block_count; b++)
+                        CHECK_HIPBLASLT_ERROR(gemmVec[b].setProblem(M[0],
+                                                                    N[0],
+                                                                    K[0],
+                                                                    num_batches[0],
+                                                                    lda[0],
+                                                                    ldb[0],
+                                                                    ldc[0],
+                                                                    ldd[0],
+                                                                    stride_da[0],
+                                                                    stride_db[0],
+                                                                    stride_c[0],
+                                                                    stride_d[0],
+                                                                    extepilogue[0],
+                                                                    extinputs[b][0],
+                                                                    extproblemtype));
+                }
+                else
+                {
+                    for(int32_t b = 0; b < block_count; b++)
+                        CHECK_HIPBLASLT_ERROR(gemmVec[b].setProblem(
+                            matmul[b][0],
+                            descriptorAlphaForBlock(b),
+                            (dA[0].as<char>()) + b * size_dA[0] * realDataTypeSize(TiA),
+                            matA[0],
+                            (dB[0].as<char>()) + b * size_dB[0] * realDataTypeSize(TiB),
+                            matB[0],
+                            &h_beta[0],
+                            (dC[0].as<char>()) + b * size_C[0] * realDataTypeSize(To),
+                            matC[0],
+                            ((*dDp)[0].as<char>()) + b * size_D[0] * realDataTypeSize(To),
+                            matD[0]));
+                }
                 CHECK_HIPBLASLT_ERROR(
                     gemmVec[0].algoGetHeuristic(requestAlgoCount, gemmPref, tmpAlgo));
                 heuristicResult.clear();
@@ -6726,7 +6712,54 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
         else
         {
-            CHECK_HIPBLASLT_ERROR(configureGroupedGemmForCurrentProblem());
+            if(arg.use_ext_setproblem)
+            {
+                auto num_batches_64 = std::vector<int64_t>{num_batches.begin(), num_batches.end()};
+                for(int32_t b = 0; b < block_count; b++)
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[b].setProblem(M,
+                                                                       N,
+                                                                       K,
+                                                                       num_batches_64,
+                                                                       lda,
+                                                                       ldb,
+                                                                       ldc,
+                                                                       ldd,
+                                                                       stride_da,
+                                                                       stride_db,
+                                                                       stride_c,
+                                                                       stride_d,
+                                                                       extepilogue,
+                                                                       extinputs[b],
+                                                                       extproblemtype));
+            }
+            else
+            {
+                std::vector<void*> h_alpha_void, h_beta_void;
+                for(size_t i = 0; i < h_alpha.size(); i++)
+                {
+                    h_alpha_void.push_back(&h_alpha[i]);
+                    h_beta_void.push_back(&h_beta[i]);
+                }
+                for(int32_t b = 0; b < block_count; b++)
+                {
+                    if(arg.device_scalar_alpha)
+                        for(size_t i = 0; i < h_alpha.size(); ++i)
+                            h_alpha_void[i]
+                                = static_cast<char*>(dScaleAlphaVec[i].buf())
+                                  + b * size_scaleAlphaVec[i] * realDataTypeSize(Talpha);
+                    CHECK_HIPBLASLT_ERROR(groupedGemmVec[b].setProblem(matmul[b],
+                                                                       h_alpha_void,
+                                                                       da[b],
+                                                                       matA,
+                                                                       db[b],
+                                                                       matB,
+                                                                       h_beta_void,
+                                                                       dc[b],
+                                                                       matC,
+                                                                       dd[b],
+                                                                       matD));
+                }
+            }
 
             CHECK_HIPBLASLT_ERROR(
                 groupedGemmVec[0].algoGetHeuristic(requestAlgoCount, gemmPref, tmpAlgo));
@@ -6750,12 +6783,20 @@ void testing_matmul_with_bias(const Arguments& arg,
         }
     }
 
-#ifdef GOOGLE_TEST
-    if(arg.algo_method != 2)
-        observeSelectionForTest();
-#endif
-
     returnedAlgoCount = heuristicResult.size();
+
+    if(arg.expect_no_solution)
+    {
+#ifdef GOOGLE_TEST
+        EXPECT_EQ(returnedAlgoCount, 0)
+            << "the library offers a solution for a case expecting none";
+#else
+        if(returnedAlgoCount != 0)
+            hipblaslt_cerr << "the library offers a solution for a case expecting none"
+                           << std::endl;
+#endif
+        return;
+    }
 
     // A size-threshold sweep may reach shapes the library declines; that is a correct answer.
     // On a chip a case names in require_solution_chip_ids, a solution must exist.
@@ -6774,12 +6815,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     }
     if(arg.allow_no_solution && !requireSolution && returnedAlgoCount == 0)
     {
-#ifdef GOOGLE_TEST
-        GTEST_SKIP() << "the library offers no solution for this shape";
-#else
-        hipblaslt_cout << "the library offers no solution for this shape" << std::endl;
-        return;
-#endif
+        HIPBLASLT_SKIP("the library offers no solution for this shape");
     }
     CHECK_SOLUTION_FOUND(returnedAlgoCount);
 
@@ -6795,12 +6831,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             const std::string why = "none of the " + std::to_string(heuristicResult.size())
                                     + " solutions for this case is a Stream-K kernel";
-#ifdef GOOGLE_TEST
-            GTEST_SKIP() << why;
-#else
-            hipblaslt_cout << why << std::endl;
-            return;
-#endif
+            HIPBLASLT_SKIP(why);
         }
     }
 
@@ -6810,12 +6841,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                 + " needs at least " + std::to_string(arg.skip_launch_solution + 1)
                                 + " solutions, and this case has "
                                 + std::to_string(heuristicResult.size());
-#ifdef GOOGLE_TEST
-        GTEST_SKIP() << why;
-#else
-        hipblaslt_cout << why << std::endl;
-        return;
-#endif
+        HIPBLASLT_SKIP(why);
     }
 
     // A placed workspace replaces the normal one, which placement runs never use: placement
@@ -7540,11 +7566,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 msg << " in GEMM " << failedGemm;
             msg << " at " << (ucCols ? "column " : "row ") << h.first_pos()
                 << (ucCols ? ", row " : ", column ") << h.first_line();
-#ifdef GOOGLE_TEST
-            ADD_FAILURE() << msg.str();
-#else
-            hipblaslt_cerr << msg.str() << std::endl;
-#endif
+            HIPBLASLT_REPORT_FAILURE(msg.str());
             if(ucUso)
                 hipblaslt_bench_options::verification_failures()++;
         }
@@ -7630,12 +7652,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                                     : fcExpected[i].status;
                 if(!status.passed)
                 {
-#ifdef GOOGLE_TEST
-                    FAIL() << status.message;
-#else
-                    hipblaslt_cerr << status.message << std::endl;
-                    return;
-#endif
+                    HIPBLASLT_FAIL(status.message);
                 }
             }
         for(size_t run = 0; run < heuristicResult.size() * fcIterations; run++)
@@ -7903,11 +7920,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                     iterReport += report;
                     if(fcInjecting)
                         return;
-#ifdef GOOGLE_TEST
-                    ADD_FAILURE() << report;
-#else
-                    hipblaslt_cerr << report << std::endl;
-#endif
+                    HIPBLASLT_REPORT_FAILURE(report);
                 };
 
                 for(int i = 0; i < gemm_count; i++)
@@ -8031,11 +8044,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                         = std::string("fast_check placement: ") + arg.placement
                           + " was to cross a 4 GiB boundary but "
                           + (placed ? "this solution's range does not" : "no buffer was placed");
-#ifdef GOOGLE_TEST
-                    ADD_FAILURE() << report;
-#else
-                    hipblaslt_cerr << report << std::endl;
-#endif
+                    HIPBLASLT_REPORT_FAILURE(report);
                 }
                 if(placed)
                 {
@@ -8074,11 +8083,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                         + " was not corrupted but failed:\n" + iterReport;
                     if(!selfTestError.empty())
                     {
-#ifdef GOOGLE_TEST
-                        ADD_FAILURE() << selfTestError;
-#else
-                        hipblaslt_cerr << selfTestError << std::endl;
-#endif
+                        HIPBLASLT_REPORT_FAILURE(selfTestError);
                     }
                 }
             }
@@ -8088,11 +8093,7 @@ void testing_matmul_with_bias(const Arguments& arg,
         const std::string fcSummary = fcInjecting ? std::string() : fcLog.summary(fcIterations);
         if(!fcSummary.empty())
         {
-#ifdef GOOGLE_TEST
-            ADD_FAILURE() << fcSummary;
-#else
-            hipblaslt_cerr << fcSummary << std::endl;
-#endif
+            HIPBLASLT_REPORT_FAILURE(fcSummary);
         }
     }
     else
@@ -8520,6 +8521,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                                      || (arg.print_solution_found && arg.print_kernel_info))
                                             ? hipblaslt_ext::getIndexFromAlgo(heuristicResult[sol].algo)
                                             : -1;
+            uint64_t    solutionUid   = 0;
             std::string solutionName  = "";
             std::string kernelName    = "";
             std::string archName      = "";
@@ -8566,12 +8568,15 @@ void testing_matmul_with_bias(const Arguments& arg,
                         kernelName = hipblaslt_ext::getKernelNameFromAlgo(
                             handle, heuristicResult[sol].algo);
                     }
+                    solutionUid = hipblaslt_ext::getUidFromAlgo(
+                        handle, heuristicResult[sol].algo);
                 }
                 ArgumentModel<argument_param>{}.log_args(
                     Talpha,
                     hipblaslt_cout,
                     sol,
                     solutionIndex,
+                    solutionUid,
                     solutionName,
                     kernelName,
                     archName,
@@ -8905,6 +8910,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 = (tuningEnv || arg.print_kernel_info)
                       ? hipblaslt_ext::getIndexFromAlgo(heuristicResult[best_sol].algo)
                       : -1;
+            uint64_t    solutionUid  = 0;
             std::string solutionName = "";
             std::string kernelName   = "";
             std::string archName     = "";
@@ -8920,6 +8926,8 @@ void testing_matmul_with_bias(const Arguments& arg,
             {
                 solutionName = best.s_name;
                 kernelName   = best.k_name;
+                solutionUid  = hipblaslt_ext::getUidFromAlgo(
+                    handle, heuristicResult[best_sol].algo);
             }
 
             hipblaslt_cout << "Winner: " << std::endl;
@@ -8928,6 +8936,7 @@ void testing_matmul_with_bias(const Arguments& arg,
                 hipblaslt_cout,
                 best_sol,
                 solutionIndex,
+                solutionUid,
                 solutionName,
                 kernelName,
                 archName,
@@ -8953,11 +8962,7 @@ void testing_matmul_with_bias(const Arguments& arg,
     {
         const std::string error = "skip_launch_solution: solution "
                                   + std::to_string(arg.skip_launch_solution) + " was never checked";
-#ifdef GOOGLE_TEST
-        ADD_FAILURE() << error;
-#else
-        hipblaslt_cerr << error << std::endl;
-#endif
+        HIPBLASLT_REPORT_FAILURE(error);
     }
 
     for(auto it : ptrs)

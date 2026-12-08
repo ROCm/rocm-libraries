@@ -507,9 +507,11 @@ class GSUOn(GSU):
 
                 tcGR = tc if tc == "Metadata" else (tc + "GR")
 
-                # swizzle: resolve MI dimension to numeric value
+                # TDM swizzle uses the host block size; DTV swizzle uses the MI dimension.
                 mi_dim = 1
-                if tc == "A" and kernel["ProblemType"]["SwizzleTensorA"]:
+                if tP.get("isSwizzledTDM"):
+                    mi_dim = SWIZZLE_BLOCK_ROWS  # host blocks stay 16 rows for a 32-row WMMA too
+                elif tc == "A" and kernel["ProblemType"]["SwizzleTensorA"]:
                     mi_dim = kernel["MatrixInstM"]
                 elif tc == "B" and kernel["ProblemType"]["SwizzleTensorB"]:
                     mi_dim = kernel["MatrixInstN"]

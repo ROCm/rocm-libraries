@@ -434,7 +434,8 @@ static void scheduleRegionWithMovableSideEffects(
     const std::unordered_map<StinkyInstruction*, unsigned>& wmmaIndex,
     const std::unordered_set<StinkyInstruction*>& nextTripPrefetches,
     const GirFrameHazardAnalysis::Result& girHazards, const GirFrameAnalysis::Result& girFrames,
-    const GirPlanFenceCoverage& girFenceCoverage, int& fillerCount) {
+    const GirPlanFenceCoverage& girFenceCoverage,
+    const GirFenceWindowConstraints& girFenceWindowConstraints, int& fillerCount) {
     if (regionStart == regionEnd) {
         return;  // Empty region, nothing to schedule.
     }
@@ -449,7 +450,9 @@ static void scheduleRegionWithMovableSideEffects(
     // Map each instruction to an unique id [0..n-1] and build register deps.
     dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(regionStart, regionEnd);
     // Only GIR places the fences these edges order, so a region with no frames has none to order.
-    if (!girFrames.empty()) dag::addGirFrameHazardEdges(regionDag, girHazards, girFenceCoverage);
+    if (!girFrames.empty())
+        dag::addGirFrameHazardEdges(regionDag, girHazards, girFenceCoverage,
+                                    girFenceWindowConstraints);
     dag::DAGNodeList& dagNodes = regionDag.nodes;
     std::vector<std::unordered_set<unsigned>>& dagGraph = regionDag.graph;
     std::unordered_map<StinkyInstruction*, unsigned>& instToId = regionDag.instToId;
@@ -900,7 +903,8 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
                           const std::unordered_set<StinkyInstruction*>& nextTripPrefetches,
                           const GirFrameHazardAnalysis::Result& girHazards,
                           const GirFrameAnalysis::Result& girFrames,
-                          const GirPlanFenceCoverage& girFenceCoverage) {
+                          const GirPlanFenceCoverage& girFenceCoverage,
+                          const GirFenceWindowConstraints& girFenceWindowConstraints) {
     PASS_DEBUG(std::cerr << "*** Scheduling Instructions in DAG: ***\n");
 
     if (bb.empty()) return;
@@ -926,9 +930,9 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
         if (!instPtr) {
             // Non-instruction IR (e.g. AsmDirective): treat as non-movable
             // side-effect boundary so its position is strictly preserved.
-            scheduleRegionWithMovableSideEffects(regionStart, it, beginIt, scheduled, readyQueue,
-                                                 wmmaIndex, nextTripPrefetches, girHazards,
-                                                 girFrames, girFenceCoverage, fillerCount);
+            scheduleRegionWithMovableSideEffects(
+                regionStart, it, beginIt, scheduled, readyQueue, wmmaIndex, nextTripPrefetches,
+                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount);
             scheduled.push_back(irNode);
             regionStart = std::next(it);
             continue;
@@ -936,9 +940,9 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
 
         StinkyInstruction& inst = *instPtr;
         if (hasSideEffect(inst)) {
-            scheduleRegionWithMovableSideEffects(regionStart, it, beginIt, scheduled, readyQueue,
-                                                 wmmaIndex, nextTripPrefetches, girHazards,
-                                                 girFrames, girFenceCoverage, fillerCount);
+            scheduleRegionWithMovableSideEffects(
+                regionStart, it, beginIt, scheduled, readyQueue, wmmaIndex, nextTripPrefetches,
+                girHazards, girFrames, girFenceCoverage, girFenceWindowConstraints, fillerCount);
 
             scheduled.push_back(&inst);
             readyQueue.onScheduled(inst);
@@ -953,7 +957,7 @@ static void scheduleInDAG(BasicBlock& bb, ReadyQueue& readyQueue,
     // Flush the last region if it has not been flushed yet.
     scheduleRegionWithMovableSideEffects(regionStart, endIt, beginIt, scheduled, readyQueue,
                                          wmmaIndex, nextTripPrefetches, girHazards, girFrames,
-                                         girFenceCoverage, fillerCount);
+                                         girFenceCoverage, girFenceWindowConstraints, fillerCount);
 
     assert(scheduled.size() == bb.size() + static_cast<size_t>(fillerCount) &&
            "Scheduled instructions size must match original plus filler insts");
@@ -1090,6 +1094,10 @@ class StinkyDAGSchedulerPass : public StinkyInstPass {
         const GirPlanFenceCoverage girFenceCoverage =
             girHazards.empty() ? GirPlanFenceCoverage{}
                                : buildGirPlanFenceCoverage(girFrames, girHazards);
+        const GirFenceWindowConstraints girFenceWindowConstraints =
+            girHazards.empty()
+                ? GirFenceWindowConstraints{}
+                : buildGirFenceWindowConstraints(girFrames, girHazards, girFenceCoverage);
         validateGirFrameHazardOrder(girHazards, "incoming");
 
         PASS_DEBUG(for (const Loop& loop
@@ -1127,7 +1135,7 @@ class StinkyDAGSchedulerPass : public StinkyInstPass {
             AsmIRBuilder builder(*bb, archId);
             collapseExecMaskedRegions(*bb, builder, wavefrontSize);
             scheduleInDAG(*bb, rq, wmmaIndex, nextTripPrefetches, girHazards, girFrames,
-                          girFenceCoverage);
+                          girFenceCoverage, girFenceWindowConstraints);
             expandExecMaskedGroups(*bb);
             auto candidates = rq.takeLayer2BarrierOverlapCandidates();
             layer2BarrierOverlapCandidates.insert(layer2BarrierOverlapCandidates.end(),
