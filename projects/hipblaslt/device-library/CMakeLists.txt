@@ -53,9 +53,6 @@ endif()
 if(NOT DEFINED HIPBLASLT_ENABLE_LAZY_LOAD OR NOT HIPBLASLT_ENABLE_LAZY_LOAD)
     list(APPEND _codegen_product_args LAZY_LOAD "${HIPBLASLT_ENABLE_LAZY_LOAD}")
 endif()
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION)
-    list(APPEND _codegen_product_args GEMM_A2A_FUSION "${HIPBLASLT_ENABLE_GEMM_A2A_FUSION}")
-endif()
 
 create_device_library(
     TARGET tensilelite-device-libraries
