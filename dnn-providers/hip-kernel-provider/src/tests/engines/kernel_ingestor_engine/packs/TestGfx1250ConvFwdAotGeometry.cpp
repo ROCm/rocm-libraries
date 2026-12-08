@@ -133,6 +133,43 @@ TEST(TestGfx1250ConvFwdAotGeometry, EveryInstancePlansWhatTheAdapterPlans)
     }
 }
 
+// The adapter refuses a negative pH or pW (_problem_error), as the dispatcher does
+// (_request_errors). The direct view spells an equal column padding as the sentinel -1 and
+// an implicit-GEMM instance bakes no padding, so neither refuse() sees it: each instance's
+// first served problem with a padding of at least 1 is refused once either axis's padding
+// is made -1.
+TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceRefusesANegativePadding)
+{
+    int64_t directChecked = 0;
+    for(const auto& expected : vectors::KERNELS)
+    {
+        const auto geometry = instanceGeometry(expected);
+        const auto kernel = conv::CatalogKernel::parse(geometry);
+        for(size_t index = 0; index < vectors::PROBLEMS.size(); ++index)
+        {
+            const auto problem = problemAt(index);
+            if(problem.dtype != geometry.dtype() || problem.padH < 1 || problem.padW < 1
+               || !conv::servedPlan(kernel, problem))
+            {
+                continue;
+            }
+            auto negativeW = problem;
+            negativeW.padW = -1;
+            EXPECT_FALSE(conv::servedPlan(kernel, negativeW))
+                << "instance " << expected.instanceId << " serves pad_w=-1 (problem " << index
+                << ")";
+            auto negativeH = problem;
+            negativeH.padH = -1;
+            EXPECT_FALSE(conv::servedPlan(kernel, negativeH))
+                << "instance " << expected.instanceId << " serves pad_h=-1 (problem " << index
+                << ")";
+            directChecked += kernel.family() != "implicit_gemm";
+            break;
+        }
+    }
+    EXPECT_GT(directChecked, 0) << "no direct instance serves a padded problem";
+}
+
 TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceIsOneOfItsOwn)
 {
     std::set<std::string> ids;

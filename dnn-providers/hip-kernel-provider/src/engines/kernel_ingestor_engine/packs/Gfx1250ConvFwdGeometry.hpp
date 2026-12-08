@@ -152,12 +152,15 @@ inline bool fitsI32Bytes(std::initializer_list<int64_t> dims)
 
 /// The plan @p kernel runs @p problem with, or std::nullopt when it does not serve it:
 /// conv_fwd_aot_serves and ConvFwdAotSpec.launch_plan of the packaging adapter
-/// (rocke/library/builders/common/convolution_forward.py). Every tensor's bytes fit the i32
-/// launch ABI, the kernel admits the problem (refuse()), and a direct kernel's launch fits:
-/// grid x one 32-bit dispatch, y and z 65535.
+/// (rocke/library/builders/common/convolution_forward.py). The padding is non-negative (the
+/// adapter's `_problem_error`: an implicit-GEMM instance bakes no padding, so its refuse()
+/// would not see it), every tensor's bytes fit the i32 launch ABI, the kernel admits the
+/// problem (refuse()), and a direct kernel's launch fits: grid x one 32-bit dispatch, y and
+/// z 65535.
 inline std::optional<Plan> servedPlan(const CatalogKernel& kernel, const Problem& problem)
 {
-    if(!fitsI32Bytes({problem.n, problem.h, problem.w, problem.c})
+    if(problem.padH < 0 || problem.padW < 0
+       || !fitsI32Bytes({problem.n, problem.h, problem.w, problem.c})
        || !fitsI32Bytes({problem.k, problem.y, problem.x, problem.cpg()})
        || !fitsI32Bytes({problem.n, problem.ho(), problem.wo(), problem.k})
        || kernel.refuse(problem).has_value())

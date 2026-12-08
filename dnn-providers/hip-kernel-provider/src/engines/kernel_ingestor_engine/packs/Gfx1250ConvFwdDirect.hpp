@@ -83,8 +83,15 @@ inline bool takesColumnPadding(const std::string& family)
 }
 
 /// The direct view of @p p (`_direct_problem`), or the refusal of the shape outright.
+/// A negative padding is refused first, as the dispatcher's `_request_errors` refuses
+/// pad_h / pad_w below 0: the view spells an equal column padding as the sentinel -1, so a
+/// negative padW would otherwise read as padH.
 inline Refusal directProblem(const Problem& p, DirectProblem& out)
 {
+    if(p.padH < 0 || p.padW < 0)
+    {
+        return "padding must be non-negative";
+    }
     if(p.strideH != p.strideW)
     {
         return "direct conv takes one stride";
