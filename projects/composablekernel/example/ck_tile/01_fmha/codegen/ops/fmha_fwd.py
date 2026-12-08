@@ -2092,12 +2092,13 @@ GFX125_D64_N128_GENERIC_CAUSAL_CONSTRAINT = CppConstraint(
 )
 
 
-# Group-mode D128 calls with a finite local window touch only the K tiles around
-# their Q rows, while the grid is sized by max_seqlen_q. qr_tdm_pingpong's 64-row
-# tile runs them faster than qr_tdm_sched's 128-row tile; measured up to
+# Masked group-mode D128 calls with a finite local window touch only the K tiles
+# around their Q rows, while the grid is sized by max_seqlen_q. qr_tdm_pingpong's
+# 64-row tile runs them faster than qr_tdm_sched's 128-row tile; measured up to
 # window_size_left + window_size_right = 1024.
 GFX125_QR_TDM_LOCAL_WINDOW = (
-    "(t.is_group_mode && a.window_size_left >= 0 && a.window_size_right >= 0"
+    "(t.is_group_mode && t.mask_type != mask_enum::no_mask"
+    " && a.window_size_left >= 0 && a.window_size_right >= 0"
     " && a.window_size_left + a.window_size_right <= 1024)"
 )
 

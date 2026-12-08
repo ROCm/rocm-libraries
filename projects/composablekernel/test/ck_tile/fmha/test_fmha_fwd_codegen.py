@@ -3319,8 +3319,8 @@ int main() {
             self.assertIn("BlockFmhaPipelineQRKSVSTdmPingPong", kernel.render())
 
     def test_d128_group_local_window_dispatch(self):
-        # Group-mode d128 calls with a finite local window (both sides >= 0, total
-        # <= 1024) take qr_tdm_pingpong's bm0=64 tile instead of qr_tdm_sched.
+        # Masked group-mode d128 calls with a finite local window (both sides >= 0,
+        # total <= 1024) take qr_tdm_pingpong's bm0=64 tile instead of qr_tdm_sched.
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
             "fmha_fwd_d128_bf16_*_nlogits*_ndropout*_nskip*_nqscale*_ntrload*",
@@ -3374,6 +3374,8 @@ int main() {
                 (left, right),
             )
         self.assertIn(run(), sched)
+        # Window sizes without a mask do not select ping-pong.
+        self.assertIn(run(window_size_left=64, window_size_right=64), sched)
         # Batch mode is unchanged: a finite window on a small grid stays on qr_tdm_sched.
         self.assertIn(
             dispatch.run(
