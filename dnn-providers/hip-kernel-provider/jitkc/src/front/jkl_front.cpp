@@ -862,7 +862,8 @@ int bRepeatUntil(jkl_State* l)
 
 // Counter waits in the target generation's form. s_waitcnt layouts: gfx9 vm[3:0,15:14] exp[6:4]
 // lgkm[11:8]; gfx10 the same with lgkm[13:8]; gfx11 exp[2:0] lgkm[9:4] vm[15:10]; gfx12 and gfx1250 have
-// split counters (s_wait_loadcnt / storecnt / dscnt / kmcnt / expcnt). n < 0 = do not wait on it.
+// split counters (s_wait_loadcnt / storecnt / dscnt / kmcnt / expcnt; gfx1250 has no expcnt). n < 0 = do not
+// wait on it.
 // vs (vector stores): s_waitcnt_vscnt on gfx10/11, folded into vm on gfx9, storecnt on gfx12.
 void emitWait(jkl_State* l, int64_t vm, int64_t lgkm, int64_t exp, int64_t vs)
 {
@@ -906,7 +907,12 @@ void emitWait(jkl_State* l, int64_t vm, int64_t lgkm, int64_t exp, int64_t vs)
         w("storecnt", vs);
         w("dscnt", lgkm);
         w("kmcnt", lgkm);
-        w("expcnt", exp);
+        // gfx1250 has no export counter (s_wait_expcnt does not exist there; a compute kernel exports nothing),
+        // so an exp wait is satisfied as is.
+        if(std::string(t->wmmaLayout) != "gfx1250")
+        {
+            w("expcnt", exp);
+        }
         return;
     }
     if(g == 9 && vs >= 0)
