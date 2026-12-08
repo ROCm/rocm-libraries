@@ -25,6 +25,8 @@ SOFTWARE.
 #ifndef RPP_PIXEL_TRAITS_HPP
 #define RPP_PIXEL_TRAITS_HPP
 
+#include <cstddef>
+
 #include "rppdefs.h"  // RPP_HOST_DEVICE
 
 #if RPP_BACKEND_HIP
@@ -70,6 +72,19 @@ template <typename T>
 constexpr float intensity_scale() {
     return PixelTraits<T>::kMax / 255.0f;
 }
+
+// The N same-shaped source tensors of a pointwise op, offset together: one, or two for ops that
+// combine two images element by element.
+template <typename T, int N>
+struct Srcs {
+    static_assert(N == 1 || N == 2, "pointwise ops take one or two sources");
+    T* p[N];
+    RPP_HOST_DEVICE Srcs operator+(std::ptrdiff_t o) const {
+        Srcs s = *this;
+        for (int i = 0; i < N; i++) s.p[i] += o;
+        return s;
+    }
+};
 
 }  // namespace rpp
 

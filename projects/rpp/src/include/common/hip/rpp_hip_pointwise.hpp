@@ -77,16 +77,24 @@ __device__ __forceinline__ float4 from_working(float4 x) {
     return x - kOffset;
 }
 
-// Applies op to 8 pixels in T's working range: shift in, apply, clamp, shift out.
-template <typename T, typename Op>
-__device__ __forceinline__ void apply_op8(const Op& op, d_float8* v) {
-    for (int k = 0; k < 2; k++) v->f4[k] = from_working<T>(op(v->f4[k] + PixelTraits<T>::kOffset));
+// Applies op to 8 elements in T's working range: shift in, apply, clamp, shift out. a holds the
+// first source and receives the result; b is the second source when N is 2.
+template <typename T, int N, typename Op>
+__device__ __forceinline__ void apply_op8(const Op& op, d_float8* a, const d_float8* b) {
+    constexpr float kOffset = PixelTraits<T>::kOffset;
+    for (int k = 0; k < 2; k++) {
+        if constexpr (N == 1)
+            a->f4[k] = from_working<T>(op(a->f4[k] + kOffset));
+        else
+            a->f4[k] = from_working<T>(op(a->f4[k] + kOffset, b->f4[k] + kOffset));
+    }
 }
 
-// One thread handles 8 consecutive elements of one row (id_x) of one image (id_z).
-template <typename T, typename MakeOp>
-__global__ void pointwise_pkd3_hip(T* src, uint2 srcNH, T* dst, uint2 dstNH, const RpptROI* roi,
-                                   RpptRoiType roiType, MakeOp makeOp) {
+// One thread handles 8 consecutive elements of one row (id_x) of one image (id_z), from each of
+// the N sources.
+template <typename T, int N, typename MakeOp>
+__global__ void pointwise_pkd3_hip(Srcs<T, N> src, uint2 srcNH, T* dst, uint2 dstNH,
+                                   const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
@@ -96,14 +104,14 @@ __global__ void pointwise_pkd3_hip(T* src, uint2 srcNH, T* dst, uint2 dstNH, con
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + id_x + o.x * 3;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x;
-    d_float8 v;
-    rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
-    apply_op8<T>(makeOp(id_z), &v);
-    rpp_hip_pack_float8_and_store8(dst + dstIdx, &v);
+    d_float8 v[N];
+    for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
+    apply_op8<T, N>(makeOp(id_z), &v[0], &v[N - 1]);
+    rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
 }
 
-template <typename T, typename MakeOp>
-__global__ void pointwise_pln_hip(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, int planes,
+template <typename T, int N, typename MakeOp>
+__global__ void pointwise_pln_hip(Srcs<T, N> src, uint3 srcNCH, T* dst, uint3 dstNCH, int planes,
                                   const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
@@ -116,21 +124,21 @@ __global__ void pointwise_pln_hip(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, in
     uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
     // The first plane is loaded before makeOp so its load overlaps the op's parameter reads, which
     // may be in host memory.
-    d_float8 v;
-    rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
+    d_float8 v[N];
+    for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
     const auto op = makeOp(id_z);
     for (int p = 0;;) {
-        apply_op8<T>(op, &v);
-        rpp_hip_pack_float8_and_store8(dst + dstIdx, &v);
+        apply_op8<T, N>(op, &v[0], &v[N - 1]);
+        rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
         if (++p == planes) break;
         srcIdx += srcNCH.y;
         dstIdx += dstNCH.y;
-        rpp_hip_load8_and_unpack_to_float8(src + srcIdx, &v);
+        for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
     }
 }
 
-template <typename T, typename MakeOp>
-__global__ void pointwise_pkd3_pln3_hip(T* src, uint2 srcNH, T* dst, uint3 dstNCH,
+template <typename T, int N, typename MakeOp>
+__global__ void pointwise_pkd3_pln3_hip(Srcs<T, N> src, uint2 srcNH, T* dst, uint3 dstNCH,
                                         const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
@@ -141,15 +149,16 @@ __global__ void pointwise_pkd3_pln3_hip(T* src, uint2 srcNH, T* dst, uint3 dstNC
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + (id_x + o.x) * 3;
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
-    d_float24 v;
-    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(src + srcIdx, &v);
+    d_float24 v[N];
+    for (int i = 0; i < N; i++)
+        rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(src.p[i] + srcIdx, &v[i]);
     const auto op = makeOp(id_z);
-    for (int k = 0; k < 3; k++) apply_op8<T>(op, &v.f8[k]);
-    rpp_hip_pack_float24_pln3_and_store24_pln3(dst + dstIdx, dstNCH.y, &v);
+    for (int k = 0; k < 3; k++) apply_op8<T, N>(op, &v[0].f8[k], &v[N - 1].f8[k]);
+    rpp_hip_pack_float24_pln3_and_store24_pln3(dst + dstIdx, dstNCH.y, &v[0]);
 }
 
-template <typename T, typename MakeOp>
-__global__ void pointwise_pln3_pkd3_hip(T* src, uint3 srcNCH, T* dst, uint2 dstNH,
+template <typename T, int N, typename MakeOp>
+__global__ void pointwise_pln3_pkd3_hip(Srcs<T, N> src, uint3 srcNCH, T* dst, uint2 dstNH,
                                         const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
@@ -160,17 +169,18 @@ __global__ void pointwise_pln3_pkd3_hip(T* src, uint3 srcNCH, T* dst, uint2 dstN
 
     const uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x * 3;
-    d_float24 v;
-    rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(src + srcIdx, srcNCH.y, &v);
+    d_float24 v[N];
+    for (int i = 0; i < N; i++)
+        rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(src.p[i] + srcIdx, srcNCH.y, &v[i]);
     const auto op = makeOp(id_z);
-    for (int k = 0; k < 3; k++) apply_op8<T>(op, &v.f8[k]);
-    rpp_hip_pack_float24_pkd3_and_store24_pkd3(dst + dstIdx, &v);
+    for (int k = 0; k < 3; k++) apply_op8<T, N>(op, &v[0].f8[k], &v[N - 1].f8[k]);
+    rpp_hip_pack_float24_pkd3_and_store24_pkd3(dst + dstIdx, &v[0]);
 }
 
 // Picks and launches the kernel for the layout pair. One-channel images take the planar kernel
 // whatever their layout.
-template <typename T, typename MakeOp>
-RppStatus pointwise_hip_launch(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
+template <typename T, int N, typename MakeOp>
+RppStatus pointwise_hip_launch(Srcs<T, N> src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                                RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
     const bool srcPkd3 = srcDesc->c == 3 && srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
@@ -190,16 +200,16 @@ RppStatus pointwise_hip_launch(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr 
     hipStream_t stream = handle.GetStream();
 
     if (srcPkd3 && dstPkd3)
-        pointwise_pkd3_hip<T>
+        pointwise_pkd3_hip<T, N>
             <<<grid, block, 0, stream>>>(src, srcNH, dst, dstNH, roi, roiType, makeOp);
     else if (srcPkd3)
-        pointwise_pkd3_pln3_hip<T>
+        pointwise_pkd3_pln3_hip<T, N>
             <<<grid, block, 0, stream>>>(src, srcNH, dst, dstNCH, roi, roiType, makeOp);
     else if (dstPkd3)
-        pointwise_pln3_pkd3_hip<T>
+        pointwise_pln3_pkd3_hip<T, N>
             <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNH, roi, roiType, makeOp);
     else
-        pointwise_pln_hip<T><<<grid, block, 0, stream>>>(
+        pointwise_pln_hip<T, N><<<grid, block, 0, stream>>>(
             src, srcNCH, dst, dstNCH, static_cast<int>(srcDesc->c), roi, roiType, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
@@ -243,11 +253,21 @@ RppStatus pointwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc
         float* table = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
         fill_byte_lut_hip<T><<<dim3(1, dstDesc->n), 256, 0, handle.GetStream()>>>(table, makeOp);
         HIP_CHECK_LAUNCH_RETURN();
-        return pointwise_hip_launch(src, srcDesc, dst, dstDesc, roi, roiType, handle,
+        return pointwise_hip_launch(Srcs<T, 1>{{src}}, srcDesc, dst, dstDesc, roi, roiType, handle,
                                     ByteLutHipParams{table});
     } else {
-        return pointwise_hip_launch(src, srcDesc, dst, dstDesc, roi, roiType, handle, makeOp);
+        return pointwise_hip_launch(Srcs<T, 1>{{src}}, srcDesc, dst, dstDesc, roi, roiType, handle,
+                                    makeOp);
     }
+}
+
+// dst = makeOp(i)(src1, src2) over image i's ROI for every image of the batch; src1 and src2 share
+// srcDesc. The result is written at the dst origin.
+template <typename T, typename MakeOp>
+RppStatus pointwise_hip(T* src1, T* src2, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
+                        RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
+    return pointwise_hip_launch(Srcs<T, 2>{{src1, src2}}, srcDesc, dst, dstDesc, roi, roiType,
+                                handle, makeOp);
 }
 
 }  // namespace rpp
