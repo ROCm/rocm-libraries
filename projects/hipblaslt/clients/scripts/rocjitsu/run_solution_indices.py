@@ -20,6 +20,10 @@ exit or an unaccounted-for index fails the sweep. --known-failures can excuse
 a reported test failure for a specific device, kernel and reason until its
 review date. --max-multiply-adds records larger cases as EXCLUDED.
 
+With --no-race, cases still check their numerical results but not the race log,
+so neither races nor the one dispatch of the intended kernel are checked. Each
+entry's race_log_checked field records which kind of sweep produced it.
+
 Example, the third of eight shards of every gfx950 index::
 
     run_solution_indices.py --rocjitsu bin/rocjitsu --client bin/hipblaslt-test \\
@@ -621,6 +625,7 @@ def main():
         errors.append("final report does not contain exactly the selected indices")
     counts, reasons, new = {}, {}, 0
     for result in results.values():
+        result["race_log_checked"] = args.race
         if (
             args.max_multiply_adds is not None
             and result["outcome"] == "SKIPPED"
@@ -647,6 +652,8 @@ def main():
     report.write_text(json.dumps(results, indent=1, sort_keys=True))
     report.replace(summary_path)
     summary = f"{len(results)} cases: {counts}"
+    if not args.race:
+        summary += " without race or dispatch checks"
     if reasons:
         summary += f"; not passed: {reasons}; not in the known failures: {new}"
     print(summary)

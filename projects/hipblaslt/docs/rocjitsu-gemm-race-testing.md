@@ -142,6 +142,12 @@ directory under `--out`. If the emulator's exit status disagrees with a complete
 batch report, the affected entries record `PROCESS_ERROR` and retain the test
 verdict in `reported_outcome`.
 
+Use `--no-race` for targets that the race plugin does not support. The cases
+still check their numerical results, but they no longer read the race log, so
+they check neither for races nor for one dispatch of the intended kernel. Each
+entry's `race_log_checked` field records whether the sweep checked the race log,
+and the summary line notes when it did not.
+
 Use `--max-multiply-adds` to record cases above a work limit as `EXCLUDED`.
 The optional `--known-failures` file is a JSON array with
 `gfx_target_version`, `pci_id` (decimal), `cus`, `kernel`, `reason`,

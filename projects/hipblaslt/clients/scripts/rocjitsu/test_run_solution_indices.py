@@ -142,6 +142,7 @@ class SolutionIndexDriverTest(unittest.TestCase):
         first = self.run_driver("pass", "--range=1:3")
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+        self.assertTrue(self.results()["1"]["race_log_checked"])
         second = self.run_driver("startup-timeout", "--range=1:3", "--timeout=0.5")
         self.assertEqual(second.returncode, 1, second.stderr)
         self.assert_outcomes({"1": "NOT_RUN", "2": "NOT_RUN"})
@@ -208,6 +209,11 @@ class SolutionIndexDriverTest(unittest.TestCase):
         run = self.run_driver("no-race", "--no-race", env={"RJ_SINK_DIR": "old"})
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assert_outcomes({"1": "PASSED", "2": "PASSED"})
+        self.assertIn("without race or dispatch checks", run.stdout)
+        self.assertEqual(
+            {result["race_log_checked"] for result in self.results().values()},
+            {False},
+        )
         self.assertEqual(json.loads(self.config.read_text()), config)
 
     def test_known_failure_matches_only_its_device_reason_and_review_window(self):
