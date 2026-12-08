@@ -93,8 +93,8 @@ namespace
         std::string name(props.gcnArchName);
         name = name.substr(0, name.find(':'));
         if(name != "gfx1170" && name != "gfx1171" && name != "gfx1200" && name != "gfx1201"
-           && name != "gfx1250")
-            GTEST_SKIP() << "Requires gfx1170, gfx1171, gfx1200, gfx1201 or gfx1250";
+           && name != "gfx1250" && name != "gfx1251")
+            GTEST_SKIP() << "Requires gfx1170, gfx1171, gfx1200, gfx1201, gfx1250 or gfx1251";
         uint8_t* a = nullptr;
         uint8_t* b = nullptr;
         int32_t* d = nullptr;
