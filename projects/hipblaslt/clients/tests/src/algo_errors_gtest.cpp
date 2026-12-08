@@ -401,6 +401,31 @@ namespace
             "");
     }
 
+    TEST_F(AlgoErrors, smoke_IsSolutionSupportedChecksIndexZero)
+    {
+        hipblasLtMatmulHeuristicResult_t result    = {};
+        size_t                           workspace = 0;
+        int                              count     = 0;
+        const hipblasStatus_t            status    = hipblaslt_ext::isSolutionSupported(&result,
+                                                                          handle,
+                                                                          desc,
+                                                                          &alpha,
+                                                                          layout,
+                                                                          layout,
+                                                                          &beta,
+                                                                          layout,
+                                                                          layout,
+                                                                          &workspace,
+                                                                          &count);
+        EXPECT_EQ(count, status == HIPBLAS_STATUS_SUCCESS ? 1 : 0);
+
+        hipblasLtMatmulAlgo_t algo          = {};
+        size_t                algoWorkspace = 0;
+        const hipblasStatus_t direct        = hipblaslt_ext::matmulIsAlgoSupported(
+            handle, desc, &alpha, layout, layout, &beta, layout, layout, algo, algoWorkspace);
+        EXPECT_EQ(status == HIPBLAS_STATUS_SUCCESS, direct == HIPBLAS_STATUS_SUCCESS);
+    }
+
 #ifdef HIPBLASLT_USE_ROCROLLER
     // HIPBLASLT_USE_ROCROLLER=1 sends every problem down the rocRoller path, whose indices have
     // the top bit set. A non-negative index there belongs to a Tensile algo; decoded as a

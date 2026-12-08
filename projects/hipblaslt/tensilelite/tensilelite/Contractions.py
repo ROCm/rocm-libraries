@@ -30,6 +30,7 @@ from .Activation import ActivationType
 from . import Hardware
 from . import Properties
 from .Common import state, state_key_ordering, IsaInfo
+from .Common.Constants import SDMA_COPY_FIELD_BITS_GFX9, SDMA_COPY_FIELD_BITS_GFX1250
 from .Common.Architectures import gfxToIsa
 from .Common.DataType import DataType
 from .Common.GlobalParameters import internalParameters
@@ -806,7 +807,9 @@ class ProblemPredicate(Properties.Predicate):
         fusedA2A = state['ProblemType'].get('FusedA2A')
         fusedGemm = state['ProblemType'].get('FusedGemmA2A')
         if fusedA2A == 'GemmA2A' or fusedGemm is True:
-            rv += [cls('GemmA2AShape', value=state['MacroTile0'])]
+            fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
+                else SDMA_COPY_FIELD_BITS_GFX9
+            rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
 
         # A rocRoller custom kernel is a pre-assembled object captured at one tile.
         # It carries no generated edge handling in M and no partial-k-tile drain, so
@@ -1034,6 +1037,7 @@ class SizeMapping:
                  'streamKAtomic',
                  'synchronizerSizePerWG',
                  'TDMInst',
+                 'TDMFuse',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -1157,6 +1161,7 @@ class SizeMapping:
                    streamKAtomic            = d['StreamKAtomic'] if 'StreamKAtomic' in d else 0,
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
+                   TDMFuse                  = int(d.get('TDMFuse', 0)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),
@@ -1218,6 +1223,7 @@ class InternalArgsSupport:
                    arrivalFixup = isp.get('SupportStreamKArrivalFixup', False),
                    dynamicUnevenParts = isp.get('SupportStreamKDynamicUnevenParts', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
+                   pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1231,6 +1237,8 @@ class InternalArgsSupport:
             rv['arrivalFixup'] = True
         if getattr(self, 'dynamicUnevenParts', False):
             rv['dynamicUnevenParts'] = True
+        if getattr(self, 'pureGemmArgBit', False):
+            rv['pureGemmArgBit'] = True
         return rv
 
     def __init__(self, **kwargs):

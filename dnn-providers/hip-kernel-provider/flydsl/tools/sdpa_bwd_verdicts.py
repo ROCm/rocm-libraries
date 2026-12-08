@@ -427,12 +427,46 @@ def load_selection(path=SELECTION_CSV):
     return table
 
 
+# The largest query length a gfx11 small-Sq row serves per slot; mirrors SMALL_SQ_MAX_DQ and SMALL_SQ_MAX_DKDV in
+# src/engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSplitNative.cpp (``declinedBySmallSqGate``).
+SMALL_SQ_MAX = {"dq": 128, "dkdv": 128}
+
+
+def _small_sq(spec):
+    """Whether @p spec is a gfx11-generic small-Sq row: head-dim tile 16 with the 16-row query tile (``block_m`` of dQ,
+    ``block_q`` of dK/dV), which the engine selects only at short query lengths."""
+    if spec.arch != "gfx11-generic" or spec.tile != 16:
+        return False
+    return (spec.kernel == "dkdv" and spec.block_q == 16) or (
+        spec.kernel == "dq" and spec.block_m == 16
+    )
+
+
+def small_sq_from_reference(model):
+    """-> {(kernel, dtype, class, dropout): hash} of the small-Sq rows of @p model's reference CSV (empty off gfx11). Such a row
+    outranks the policy row of its slot while the graph's Sq is within ``SMALL_SQ_MAX``; a dQ bias row serves both dBias requests.
+    """
+    if model.arch != "gfx11-generic":
+        return {}
+    small = {}
+    with model.reference_csv.open(newline="") as fh:
+        for row in csv.DictReader(fh):
+            spec = Spec.parse(row["spec"])
+            if _small_sq(spec) and not (spec.bias_f32 or spec.u2):
+                key = (spec.kernel, spec.dtype, spec.cls, spec.dropout)
+                assert small.setdefault(key, row["hash"]) == row["hash"], (
+                    key,
+                    "two objects",
+                )
+    return small
+
+
 def selection_from_reference(rows, model):
     """The routing table (``load_selection``'s keys) of the pins in @p rows, the rows of the arch's reference CSV: a prep object serves
     every class and dropout of its rung; a dQ bias object serves both dBias requests unless a ``store_db=0`` object of its rung
     serves the "null" one; the standalone reduce objects serve both dropouts. The routing is keyed by the graph's class and dtype: a
-    feature row (``bias_f32`` or ``u2``) is a different object family chosen by the graph's bias dtype or head counts, so it holds
-    no routing entry and is not read as the plain object of its slot.
+    feature row (``bias_f32`` or ``u2``) is a different object family chosen by the graph's bias dtype or head counts, and a small-Sq
+    row (``_small_sq``) one chosen by the query length, so neither holds a routing entry nor is read as the plain object of its slot.
 
     A key served by an exact row (``padded`` 0) and a padded row of the same rung has ``default_hash`` of the exact row (the graph
     whose head dims equal the rung) and ``exact_false_hash`` of the padded row (every other graph); a key with one row has it in both.
@@ -448,13 +482,13 @@ def selection_from_reference(rows, model):
     for row in rows:
         spec = Spec.parse(row["spec"])
         assert spec.arch == model.arch, (row["spec"], model.arch)
-        if spec.bias_f32 or spec.u2:
+        if spec.bias_f32 or spec.u2 or _small_sq(spec):
             continue
         if spec.kernel == "dq" and spec.store_db == 0:
             nulls.add((spec.dtype, spec.tile, spec.dropout, spec.padded))
     for row in rows:
         spec, h = Spec.parse(row["spec"]), row["hash"]
-        if spec.bias_f32 or spec.u2:
+        if spec.bias_f32 or spec.u2 or _small_sq(spec):
             continue
         pad = spec.padded
         if spec.kernel == "prep":
@@ -529,7 +563,7 @@ def needs_reduce(r):
     )
 
 
-def expect(r, sel, model=GFX11):
+def expect(r, sel, model=GFX11, small=None):
     """-> (verdict, prep, dkdv, dq, reduce, rule, basis) of one graph spec on the arch of @p model."""
     ladders = model.ladders
     try:
@@ -569,6 +603,10 @@ def expect(r, sel, model=GFX11):
         ]
         for k in ("prep", "dkdv", "dq")
     ]
+    if tile == 16:
+        for i, k in ((1, "dkdv"), (2, "dq")):
+            if r["sq"] <= SMALL_SQ_MAX[k]:
+                hashes[i] = (small or {}).get((k, r["dtype"], cls, drop), hashes[i])
     # A dtype whose reduce kernel is inside the dQ object has no standalone reduce slot.
     reduce = (
         sel[("dbias_reduce", r["dtype"], 0, "bias", drop, "")][1]
@@ -690,6 +728,13 @@ def build_rows(model=GFX11):
             add(f"bnd-{dtype}-d{rung + 1}", "boundary", dtype=dtype, dqk=rung + 1)
         for d in (1, 255):
             add(f"bnd-{dtype}-d{d}", "boundary", dtype=dtype, dqk=d)
+        # gfx11 only (its small-Sq rows): head-dim tile 16 on both sides of the threshold SMALL_SQ_MAX; the default row sits at Sq 128, the selection rows at 256.
+        for sq in (
+            (SMALL_SQ_MAX["dq"] - 1, SMALL_SQ_MAX["dq"] + 1)
+            if model.arch == "gfx11-generic"
+            else ()
+        ):
+            add(f"bnd-{dtype}-d16-sq{sq}", "boundary", dtype=dtype, dqk=16, sq=sq)
     for dtype, (dqk, dv) in [(t, p) for t in ("f16", "fp32") for p in
                              ((64, 128), (128, 64), (16, 256), (256, 16), (80, 96), (33, 64), (100, 48), (192, 224), (64, 257), (300, 64))]:  # fmt: skip
         add(f"bnd-{dtype}-qk{dqk}-v{dv}", "boundary", dtype=dtype, dqk=dqk, dv=dv)
@@ -858,10 +903,11 @@ def generate(model=GFX11, selection=None, content=CONTENT):
     sel = load_selection(model.selection_csv if selection is None else selection)
     rows = build_rows(model)
     dedupe_check(rows)
+    small = small_sq_from_reference(model)
     have = in_tree_hashes(content, model.arch) if content is not None else None
     out = []
     for r in rows:
-        verdict, prep, dkdv, dq, reduce, rule, basis = expect(r, sel, model)
+        verdict, prep, dkdv, dq, reduce, rule, basis = expect(r, sel, model, small)
         r.update(
             verdict=verdict,
             prep=prep,

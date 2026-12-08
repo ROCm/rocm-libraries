@@ -1,9 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Tests for `uhd_gen feature-search`: the candidates, the search, and its recipe."""
+"""Tests for `uhd_gen feature-search`: the candidates, the search, its gate and its recipe."""
 import json
-import types
-import warnings
 
 import numpy as np
 import pytest
@@ -22,13 +20,8 @@ from uhd_gen.feature_search import (
 )
 from uhd_gen.tests.kdp_stub import kdp
 
-
-@pytest.fixture(scope="module", autouse=True)
-def _short_boosting():
-    """Enough trees for a synthetic frame; the search itself keeps its production count."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(feature_search, "BOOST_ROUNDS", 50)
-        yield
+#: Enough trees for the synthetic frames here; production fits take generate's count.
+ROUNDS = 100
 
 
 def _evaluator_path() -> str:
@@ -48,6 +41,8 @@ def _run_search(train, output, *options):
             str(train),
             "--output-dir",
             str(output),
+            "--num-boost-round",
+            str(ROUNDS),
             *map(str, options),
         ]
     )
@@ -97,55 +92,52 @@ def _rows(count=800, seed=7) -> pd.DataFrame:
 
 @pytest.fixture(scope="module")
 def searched(tmp_path_factory):
-    """The CLI run every assertion about the search reads: rows, output directory, report."""
+    """The CLI run every assertion about the search reads: rows, output directory, report.
+    One row per graph, so the loss is the estimate's relative error."""
     _evaluator_path()
     directory = tmp_path_factory.mktemp("search")
     frame = _rows()
     frame.to_csv(directory / "train.csv", index=False)
     output = directory / "out"
-    code, report = _run_search(directory / "train.csv", output)
+    code, report = _run_search(
+        directory / "train.csv", output, "--loss", "relative_error"
+    )
     assert code == 0
     return {"frame": frame, "directory": directory, "output": output, "report": report}
 
 
-def test_the_search_keeps_the_pad_and_grid_features_and_drops_the_noise(searched):
+def test_the_search_adds_the_pad_and_grid_features_time_depends_on(searched):
     report = searched["report"]
-    kept = report["final"]["features"]
-    names = {entry["feature"] for entry in kept}
-    # The padded head dim (or what it implies: the fill or the remainder) and a grid over
-    # the sequence length are what time depends on.
+    assert report["chosen"] == "searched", report["decision"]
+    assert report["loss"] == "relative_error"
+    added = report["final"]["added"]
+    # The padded head dim (or what it implies: the fill or the remainder) or a grid over
+    # the sequence length is what time depends on beyond the raw dims.
     assert any(
-        entry["template"] == "pad" and "$g.q.dims[3]" in entry["feature"]
-        for entry in kept
-    )
-    assert any(
-        entry["template"] == "grid"
-        and "ceil_div" in entry["feature"]
-        and "$g.q.dims[2]" in entry["feature"]
-        for entry in kept
-    )
-    assert "$g.noise" not in names
-    # Every kept feature costs more than the noise to remove.
-    noise = max(report["final"]["spread"], 0.002)
-    assert all(entry["removal_cost"] > noise for entry in kept), kept
+        entry["template"] in ("pad", "grid")
+        and ("$g.q.dims[3]" in entry["feature"] or "$g.q.dims[2]" in entry["feature"])
+        for entry in added
+    ), added
+    gate = report["gate"]
+    assert gate["passed"] and gate["gain"] > gate["z"] * gate["gain_se"]
+    assert gate["candidate_loss"] < gate["baseline_loss"]
     assert json.loads((searched["output"] / "recipe.json").read_text("utf-8")) == (
         report["recipe"]
     )
-    assert (searched["output"] / "feature_search_report.md").read_text("utf-8")
-    dropped = {entry["feature"]: entry["reason"] for entry in report["dropped"]}
-    assert "$g.noise" in dropped and dropped["$g.noise"]
+    assert "Gate" in (searched["output"] / "feature_search_report.md").read_text(
+        "utf-8"
+    )
 
 
-def test_columns_equal_on_the_rows_are_all_searched_and_listed_and_the_search_keeps_one(
-    searched,
-):
+def test_the_search_never_removes_a_baseline_feature(searched):
     report = searched["report"]
-    copy, original = "$g.q_copy.dims[0]", "$g.q.dims[0]"
-    assert [original, copy] in report["candidates"]["equal_candidates"]
-    assert {original, copy} <= set(report["rounds"][0]["kept"])
-    # Nothing in the rows tells the two apart, so the elimination keeps no more than one.
-    final = {entry["feature"] for entry in report["final"]["features"]}
-    assert len({original, copy} & final) <= 1
+    baseline = report["recipe"][: report["baseline"]["features"]]
+    # The default baseline is every column past the exclusion rules, the noise included.
+    assert "$g.noise" in baseline and "$g.q.dims[3]" in baseline
+    added = report["recipe"][report["baseline"]["features"] :]
+    assert [entry["feature"] for entry in report["final"]["added"]] == [
+        feature_search._canonical(entry) for entry in added
+    ]
 
 
 def test_excluded_columns_are_recorded_and_never_searched(searched):
@@ -165,33 +157,18 @@ def test_excluded_columns_are_recorded_and_never_searched(searched):
     assert "$g.q.numel" not in json.dumps(report["recipe"])
 
 
-def test_every_round_drops_a_correlated_cluster_whole(searched):
-    report = searched["report"]
-    clusters = report["candidates"]["correlated_clusters"]
-    assert clusters, "the frame must hold near-duplicates for this to test anything"
-    for round_ in report["rounds"]:
-        kept = set(round_["kept"])
-        for cluster in clusters:
-            assert len(kept & set(cluster)) in (0, len(cluster)), round_["round"]
-
-
-def test_a_later_round_never_holds_a_feature_an_earlier_one_dropped(searched):
-    rounds = searched["report"]["rounds"]
-    assert len(rounds) > 2
-    for before, after in zip(rounds, rounds[1:]):
-        assert set(after["kept"]) < set(before["kept"])
-
-
-def test_the_same_rows_and_seeds_give_the_same_recipe(searched, tmp_path):
+def test_the_same_rows_and_seed_give_the_same_recipe(searched, tmp_path):
     again = tmp_path / "again"
-    code, repeat = _run_search(searched["directory"] / "train.csv", again)
+    code, repeat = _run_search(
+        searched["directory"] / "train.csv", again, "--loss", "relative_error"
+    )
     assert code == 0
     assert (again / "recipe.json").read_bytes() == (
         searched["output"] / "recipe.json"
     ).read_bytes()
-    # Not only the recipe: every round scored the same.
-    assert repeat["rounds"] == searched["report"]["rounds"]
-    assert repeat["final"] == searched["report"]["final"]
+    # Not only the recipe: every score came out the same.
+    for key in ("ranking", "ladder", "gate"):
+        assert repeat[key] == searched["report"][key], key
 
 
 def test_the_recipe_evaluates_through_the_shared_evaluator_for_every_row(searched):
@@ -200,6 +177,84 @@ def test_the_recipe_evaluates_through_the_shared_evaluator_for_every_row(searche
     matrix = np.asarray(values)
     assert matrix.shape == (len(frame), len(recipe))
     assert np.isfinite(matrix).all()
+
+
+def _catalog_rows(graphs=300, seed=3) -> pd.DataFrame:
+    """A catalog: each graph (an extent M on one device) measured with four configurations,
+    tiles of 16 to 128. A tile does work for every element of its last tile, real or not,
+    and a bigger tile runs faster per element: which configuration wins depends on how full
+    its last tile is, which neither M nor the tile alone tells."""
+    rng = np.random.default_rng(seed)
+    extent = rng.integers(1, 1000, graphs)
+    speed = {16: 0.6, 32: 0.75, 64: 0.9, 128: 1.0}
+    rows = []
+    for graph in range(graphs):
+        for tile, rate in speed.items():
+            padded = np.ceil(extent[graph] / tile) * tile
+            time = padded / rate * np.exp(0.01 * rng.standard_normal())
+            rows.append(
+                {
+                    "benchmark": str(graph),
+                    "device": "0",
+                    "t.y.dims[0]": int(extent[graph]),
+                    "t.y.dims[1]": 1,
+                    "kernel.bm": tile,
+                    "tflops": extent[graph] / time,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def test_a_catalog_ranker_is_scored_by_regret_and_takes_the_tile_fill():
+    frame = _catalog_rows()
+    report = search_features(
+        frame,
+        columns=["t.y.dims[0]", "t.y.dims[1]", "kernel.bm"],
+        target="tflops",
+        objective="max",
+        groups=frame["benchmark"],
+        problems=frame["benchmark"] + "|" + frame["device"],
+        boost_rounds=ROUNDS,
+        feature_evaluator=_evaluator_path(),
+    )
+    assert report["loss"] == "regret"
+    assert report["candidates"]["tile_fields"] == ["kernel.bm"]
+    assert report["chosen"] == "searched", report["decision"]
+    assert any(
+        entry["template"] == "tile" and "$kernel.bm" in entry["feature"]
+        for entry in report["final"]["added"]
+    )
+    assert report["gate"]["candidate_loss"] < report["gate"]["baseline_loss"]
+
+
+def test_the_tile_template_pairs_extents_with_whole_kernel_fields_and_the_evaluator_agrees():
+    frame = _catalog_rows(graphs=60)
+    frame["t.y.dims[2]"] = np.tile([3, 5, 7, 9], 60)
+    # A field that takes 0 cannot divide; a field with one value above 1 tiles nothing.
+    frame["kernel.wm"] = np.tile([0, 1, 2, 4], 60)
+    frame["kernel.flag"] = np.tile([1, 2, 1, 1], 60)
+    columns = [
+        "t.y.dims[0]",
+        "t.y.dims[1]",
+        "t.y.dims[2]",
+        "kernel.bm",
+        "kernel.wm",
+        "kernel.flag",
+    ]
+    pool, details = build_candidates(frame, columns, [], None, 2000)
+    assert details["tile_fields"] == ["kernel.bm"]
+    tiles = [c for c in pool.candidates if c.template == "tile"]
+    entries = [c.entry for c in tiles]
+    assert "$kernel.wm" not in json.dumps(entries)
+    assert "$kernel.flag" not in json.dumps(entries)
+    # A dim on its own, and the product of all of y's dims but one (here, but dims[1]).
+    assert {"ceil_div": ["$t.y.dims[0]", "$kernel.bm"]} in entries
+    rest = {"*": ["$t.y.dims[0]", "$t.y.dims[2]"]}
+    assert {"ceil_div": [rest, "$kernel.bm"]} in entries
+    assert {
+        "/": [rest, {"*": [{"ceil_div": [rest, "$kernel.bm"]}, "$kernel.bm"]}]
+    } in entries
+    verify_recipe(entries, tiles, frame, _evaluator_path())
 
 
 def _catalog_frame(count=200) -> pd.DataFrame:
@@ -224,6 +279,7 @@ def _catalog_frame(count=200) -> pd.DataFrame:
     frame["t.q.strides[3]"] = 1
     frame["device"] = np.where(np.arange(count) % 2, "0", "1")
     frame["device.cu_count"] = np.where(frame["device"] == "0", 20, 40)
+    frame["kernel.tile"] = rng.choice([16, 32, 64], count)
     return frame
 
 
@@ -231,14 +287,23 @@ def test_every_template_computes_what_the_shared_evaluator_computes():
     """The search scores numpy arithmetic; the runtime evaluates the same expressions in
     C++. Each candidate of each template must agree row by row."""
     frame = _catalog_frame()
-    columns = [name for name in frame.columns if name.startswith(("t.", "device."))]
+    columns = [
+        name for name in frame.columns if name.startswith(("t.", "device.", "kernel."))
+    ]
     columns.remove("t.bias.uid")
     pool, details = build_candidates(
         frame, columns, ["t.bias.uid"], {"head_dim_max": [64.0, 128.0, 256.0]}, 2000
     )
-    assert {"base", "presence", "pad", "ratio", "stride_order", "grid", "tier"} == set(
-        pool.stats
-    )
+    assert {
+        "base",
+        "presence",
+        "pad",
+        "ratio",
+        "stride_order",
+        "grid",
+        "tier",
+        "tile",
+    } == set(pool.stats)
     assert all(stat["kept"] for stat in pool.stats.values())
     assert any(
         "device.cu_count" in candidate.name
@@ -253,6 +318,349 @@ def test_every_template_computes_what_the_shared_evaluator_computes():
     )
 
 
+def _losses(values):
+    return np.asarray(values, dtype=np.float64)
+
+
+def test_the_regret_picks_each_problems_best_predicted_row_and_averages_a_graphs_devices():
+    # Graph 0 on two devices (problems 0, 1); graph 1 on one device with a single row.
+    measured = _losses([10, 8, 5, 4, 2, 7])
+    problems = np.array([0, 0, 0, 1, 1, 2])
+    graphs = np.array([0, 0, 0, 0, 0, 1])
+    loss = feature_search._Loss("regret", measured, "max", graphs, problems)
+    # Problem 0 ranks the 8 first (regret 0.2); problem 1 ties, so its first row, the 4, is
+    # the pick (regret 0); problem 2 has one row and is not scored.
+    predicted = _losses([1, 3, 2, 5, 5, 9])
+    np.testing.assert_allclose(
+        loss.per_graph(np.arange(6), predicted), [(0.2 + 0.0) / 2]
+    )
+    # Under `min` the lowest prediction is the pick and the lowest measurement the oracle:
+    # the 10 against 5 in problem 0, the first of the tied rows, 4 against 2, in problem 1.
+    timed = feature_search._Loss("regret", measured, "min", graphs, problems)
+    np.testing.assert_allclose(
+        timed.per_graph(np.arange(6), predicted), [(10 / 5 - 1 + 4 / 2 - 1) / 2]
+    )
+
+
+def test_the_relative_error_reads_the_predicted_log_of_the_target():
+    measured = _losses([10, 20, 40])
+    loss = feature_search._Loss(
+        "relative_error", measured, "max", np.array([0, 0, 1]), None
+    )
+    predicted = np.log(_losses([12, 20, 30]))
+    np.testing.assert_allclose(loss.per_graph(np.arange(3), predicted), [0.1, 0.25])
+
+
+def test_one_graph_has_no_spread_so_no_gain_counts():
+    gain, error = feature_search._paired(_losses([0.5]), _losses([0.1]))
+    assert gain == pytest.approx(0.4) and error == np.inf
+
+
+def _scripted(monkeypatch, cv_gain, gate_gain, graphs=200):
+    """Script every score of a search: the cross-validated loss falls by `cv_gain` with each
+    added prefix, and on the gate the candidate's per-graph loss is the baseline's less the
+    gain plus noise of known spread (standard error 0.01 over the graphs). `gate_gain` is the
+    gain of every repeat, or a list with one per repeat. Returns the (adapter, seed) of each
+    gate fit."""
+    rng = np.random.default_rng(0)
+    noise = rng.standard_normal(graphs)
+    noise = (noise - noise.mean()) / noise.std(ddof=1) * 0.01 * np.sqrt(graphs)
+    gains = gate_gain if isinstance(gate_gain, list) else None
+
+    widths = []
+
+    def cross_validate(trainer, loss, matrix, label, fold_of):
+        # The baseline is scored first.
+        widths.append(matrix.shape[1])
+        return np.full(graphs, 0.5) - cv_gain * (matrix.shape[1] > widths[0])
+
+    fits = []
+
+    def predict(self, adapter, matrix, label, groups, train, test, seed=None):
+        fits.append((adapter, seed))
+        # The width and the repeat ride on the prediction to `per_graph`.
+        repeat = (seed - self.seed) // feature_search.GATE_SEED_STRIDE
+        return np.full(len(test), matrix.shape[1] + repeat / 10)
+
+    def per_graph(self, rows, predicted):
+        width, repeat = int(predicted[0]), round(10 * (predicted[0] % 1))
+        gain = gate_gain if gains is None else gains[repeat]
+        base = np.full(graphs, 0.5)
+        return base if width == widths[0] else base - gain - noise
+
+    monkeypatch.setattr(feature_search, "_cross_validate", cross_validate)
+    monkeypatch.setattr(feature_search._Trainer, "predict", predict)
+    monkeypatch.setattr(feature_search._Loss, "per_graph", per_graph)
+    return fits
+
+
+def _small_search(**options):
+    frame = _rows(count=300)
+    return search_features(
+        frame,
+        columns=["g.q.dims[2]", "g.q.dims[3]"],
+        target="tflops",
+        objective="max",
+        groups=frame["benchmark"],
+        boost_rounds=20,
+        feature_evaluator=_evaluator_path(),
+        **options,
+    )
+
+
+@pytest.mark.parametrize(
+    "gate_gain, chosen", [(-0.05, "baseline"), (0.015, "baseline"), (0.025, "searched")]
+)
+def test_the_gate_keeps_the_baseline_unless_the_candidate_wins_by_two_standard_errors(
+    monkeypatch, gate_gain, chosen
+):
+    """The regression test of the do-no-harm guarantee: cross-validation prefers the
+    candidate every time, and the recipe is the baseline unless the gate fold, which took
+    no part in the selection, finds it better by more than GATE_Z standard errors."""
+    _scripted(monkeypatch, cv_gain=0.1, gate_gain=gate_gain)
+    report = _small_search()
+    gate = report["gate"]
+    assert gate["gain_se"] == pytest.approx(0.01)
+    assert gate["gain"] == pytest.approx(gate_gain)
+    assert report["chosen"] == chosen
+    assert report["selected"] is not None
+    if chosen == "baseline":
+        assert report["recipe"] == ["$g.q.dims[2]", "$g.q.dims[3]"]
+        assert not report["final"]["added"]
+        assert "gate" in report["decision"]
+    else:
+        assert len(report["recipe"]) > 2
+        assert report["final"]["added"]
+
+
+@pytest.mark.parametrize(
+    "gains, chosen",
+    [
+        # The average clears two standard errors, but one refit loses: a fit's luck.
+        ([0.05, -0.001], "baseline"),
+        # The average clears two, but one refit carries it all: the other gains half an error.
+        ([0.05, 0.005], "baseline"),
+        # One refit alone falls short of two standard errors; their average clears it, and
+        # each refit shows the gain.
+        ([0.025, 0.019], "searched"),
+    ],
+)
+def test_the_gate_averages_the_refits_and_needs_every_one_to_show_the_gain(
+    monkeypatch, gains, chosen
+):
+    """A fit's own luck (an MLP's early stop) moves every graph at once, which the standard
+    error over graphs cannot see: the gate averages each recipe's losses over its refits, and
+    a refit that does not gain by GATE_REFIT_Z of its own standard errors vetoes it."""
+    _scripted(monkeypatch, cv_gain=0.1, gate_gain=gains)
+    report = _small_search()
+    gate = report["gate"]
+    assert [r["gain"] for r in gate["repeats"]] == pytest.approx(gains)
+    assert gate["gain"] == pytest.approx(sum(gains) / len(gains))
+    assert gate["gain_se"] == pytest.approx(0.01)
+    assert report["chosen"] == chosen
+
+
+def test_no_gate_is_run_when_cross_validation_finds_no_gain(monkeypatch):
+    fits = _scripted(monkeypatch, cv_gain=-0.01, gate_gain=1.0)
+    report = _small_search()
+    assert report["selected"] is None and report["gate"] is None
+    assert report["recipe"] == ["$g.q.dims[2]", "$g.q.dims[3]"]
+    assert fits == []
+    assert "cross-validation" in report["decision"]
+
+
+@pytest.mark.parametrize("adapter", ["tree_data", "mlp_data"])
+def test_the_gate_refits_the_adapter_the_recipe_will_train_with_each_seed(
+    monkeypatch, adapter
+):
+    fits = _scripted(monkeypatch, cv_gain=0.1, gate_gain=0.1)
+    report = _small_search(adapter=adapter, seed=3)
+    stride = feature_search.GATE_SEED_STRIDE
+    # Baseline and candidate, refitted once per repeat with the repeat's seed.
+    assert fits == [
+        (adapter, 3),
+        (adapter, 3),
+        (adapter, 3 + stride),
+        (adapter, 3 + stride),
+    ]
+    assert report["gate"]["model"] == adapter
+    assert report["model"]["gate"] == adapter
+
+
+def test_the_gate_folds_hold_whole_graphs_the_selection_never_saw(monkeypatch):
+    seen = []
+
+    def predict(self, adapter, matrix, label, groups, train, test, seed=None):
+        seen.append((adapter, groups[train], groups[test]))
+        # Scores that differ from fit to fit, so every comparison has a spread.
+        return np.random.default_rng(len(seen)).random(len(test))
+
+    monkeypatch.setattr(feature_search._Trainer, "predict", predict)
+    # Every prefix goes to the gate, and the gate never passes.
+    monkeypatch.setattr(feature_search, "SELECT_Z", -np.inf)
+    monkeypatch.setattr(feature_search, "GATE_Z", np.inf)
+    frame = pd.concat([_rows(count=150), _rows(count=150)], ignore_index=True)
+    frame["device"] = ["0"] * 150 + ["1"] * 150
+    report = search_features(
+        frame,
+        columns=["g.q.dims[2]", "g.q.dims[3]"],
+        target="tflops",
+        objective="max",
+        groups=frame["benchmark"],
+        boost_rounds=20,
+    )
+    assert report["gate"] is not None
+    gate = seen[-2 * feature_search.GATE_REPEATS :]
+    cross_validation = seen[: -len(gate)]
+    assert cross_validation and len(gate) == 2 * feature_search.GATE_REPEATS
+    gate_graphs = set(gate[0][2])
+    for _, train, test in cross_validation:
+        # No graph is on both sides of a split, and no selection fit sees a gate graph.
+        assert not set(train) & set(test)
+        assert not (set(train) | set(test)) & gate_graphs
+    for _, train, test in gate:
+        assert set(test) == gate_graphs and not set(train) & gate_graphs
+
+
+def test_the_search_needs_enough_graphs_for_its_folds():
+    frame = _rows(count=40)
+    with pytest.raises(ValueError, match="at least 5 training graphs"):
+        search_features(
+            frame,
+            columns=["g.q.dims[2]"],
+            target="tflops",
+            objective="max",
+            groups=pd.Series(["x"] * 20 + ["y"] * 20, index=frame.index),
+        )
+
+
+def _padded_rows(graphs: int, count: int = 400) -> pd.DataFrame:
+    """`count` rows dealt over `graphs` graphs; the target follows a dim padded to 64, which
+    the pad template explains, so cross-validation selects a prefix."""
+    rng = np.random.default_rng(0)
+    dim = rng.integers(1, 1000, count)
+    other = rng.integers(1, 1000, count)
+    return pd.DataFrame(
+        {
+            "benchmark": [f"b{i % graphs}" for i in range(count)],
+            "g.q.dims[2]": dim,
+            "g.q.dims[3]": other,
+            "tflops": np.ceil(dim / 64) * 64 * 0.01 + other * 0.001 + 1.0,
+        }
+    )
+
+
+def _padded_search(frame: pd.DataFrame) -> dict:
+    return search_features(
+        frame,
+        columns=["g.q.dims[2]", "g.q.dims[3]"],
+        target="tflops",
+        objective="max",
+        groups=frame["benchmark"],
+        boost_rounds=50,
+    )
+
+
+@pytest.mark.parametrize("graphs", [5, 9])
+def test_a_search_with_one_gate_graph_keeps_the_baseline_and_writes_its_report(
+    monkeypatch, tmp_path, graphs
+):
+    """The graphs are dealt round-robin into 5 folds, so 5 to 9 graphs put one graph in the
+    gate fold, where a gain has no standard error: the search keeps the baseline, says why,
+    and writes its whole report rather than an infinite standard error the JSON writer
+    refuses after `recipe.json`."""
+    frame = _padded_rows(graphs)
+    report = _padded_search(frame)
+    paths = feature_search.write_search(report, tmp_path / "out")
+    assert all(path.is_file() for path in paths.values())
+    assert report["scored_graphs"] == {"selection": graphs - 1, "gate": 1}
+    assert report["chosen"] == "baseline" and report["gate"] is None
+    assert report["decision"] == (
+        "baseline: the gate folds hold 1 graph(s) the loss scores; a gain needs at least 2"
+    )
+    assert report["recipe"] == ["$g.q.dims[2]", "$g.q.dims[3]"]
+    # These rows do reach the gate when one graph is allowed to score there: the case the
+    # minimum exists for.
+    monkeypatch.setattr(feature_search, "MIN_SCORED_GRAPHS", 1)
+    unguarded = _padded_search(frame)
+    assert unguarded["selected"] is not None
+    assert unguarded["gate"]["graphs"] == 1
+
+
+def test_a_catalog_graph_counts_for_the_gate_only_with_a_problem_of_two_rows():
+    measured = _losses([1, 2, 3, 4, 5])
+    # Graph 0 has a problem of two rows; graph 1 has two problems of one row each.
+    loss = feature_search._Loss(
+        "regret", measured, "max", np.array([0, 0, 1, 1, 2]), np.array([0, 0, 1, 2, 3])
+    )
+    assert loss.scored(np.arange(5)) == 1
+    estimate = feature_search._Loss(
+        "relative_error", measured, "max", np.array([0, 0, 1, 1, 2]), None
+    )
+    assert estimate.scored(np.arange(5)) == 3
+
+
+def test_the_gate_fits_the_mlp_ensemble_the_run_asked_for_on_whole_graphs(monkeypatch):
+    """The gate's MLP is the ensemble `generate` trains: the caller's options, members
+    included, the refit's own seed, and the graphs of its training rows for early stopping.
+    """
+    seen = {}
+
+    class Ensemble:
+        def predict(self, matrix):
+            return np.zeros(len(matrix))
+
+    def fit_mlp(matrix, label, **options):
+        seen.update(options, rows=len(matrix))
+        return Ensemble(), {}
+
+    monkeypatch.setattr("uhd_gen.mlp.fit_mlp", fit_mlp)
+    options = {"hidden": (8,), "epochs": 2, "members": 3}
+    trainer = feature_search._Trainer(10, options, seed=5)
+    groups = np.array([0, 0, 1, 1, 2, 2])
+    train, test = np.array([0, 1, 2, 3]), np.array([4, 5])
+    predicted = trainer.predict(
+        "mlp_data", np.ones((6, 2)), np.zeros(6), groups, train, test, seed=1005
+    )
+    assert len(predicted) == 2
+    assert {key: seen[key] for key in options} == options
+    assert seen["seed"] == 1005 and seen["rows"] == 4
+    np.testing.assert_array_equal(seen["groups"], groups[train])
+
+
+def test_the_gate_refits_lightgbm_with_each_refits_seed_and_rounds(monkeypatch):
+    import lightgbm
+
+    calls = []
+    real = lightgbm.train
+
+    def train(params, data, num_boost_round):
+        calls.append((params["seed"], num_boost_round))
+        return real(params, data, num_boost_round=num_boost_round)
+
+    monkeypatch.setattr(lightgbm, "train", train)
+    trainer = feature_search._Trainer(3, None, seed=7)
+    matrix = np.random.default_rng(0).random((40, 2))
+    label, groups = matrix.sum(axis=1), np.arange(40)
+    rows = np.arange(40)
+    trainer.predict("tree_data", matrix, label, groups, rows, rows, seed=1007)
+    trainer.predict("tree_data", matrix, label, groups, rows, rows)
+    assert calls == [(1007, 3), (7, 3)]
+
+
+def test_a_search_for_another_adapter_is_refused():
+    frame = _rows(count=40)
+    with pytest.raises(ValueError, match="linear_data"):
+        search_features(
+            frame,
+            columns=["g.q.dims[2]"],
+            target="tflops",
+            objective="max",
+            groups=frame["benchmark"],
+            adapter="linear_data",
+        )
+
+
 def test_stride_order_flags_compare_adjacent_strides_before_the_innermost():
     frame = _catalog_frame()
     columns = [name for name in frame.columns if "strides" in name]
@@ -262,115 +670,6 @@ def test_stride_order_flags_compare_adjacent_strides_before_the_innermost():
     assert ["$t.q.strides[1]", "$t.q.strides[2]"] in flags
     assert all("$t.q.strides[3]" not in flag for flag in flags)
     assert len(flags) == 2
-
-
-def test_the_search_keeps_a_stride_order_flag_when_time_depends_on_layout():
-    """A model sees raw strides, not which axis is outer; the order flag says it outright."""
-    rng = np.random.default_rng(11)
-    count = 700
-    heads = rng.choice([2, 4, 8, 16], count)
-    # Short sequences, so neither raw stride alone tells the layouts apart.
-    seq = rng.integers(1, 25, count)
-    dim = rng.choice([16, 32, 64, 128], count)
-    head_major = rng.random(count) < 0.5
-    frame = pd.DataFrame(
-        {
-            "t.q.dims[0]": rng.choice([1, 2, 4], count),
-            "t.q.dims[1]": heads,
-            "t.q.dims[2]": seq,
-            "t.q.dims[3]": dim,
-            "t.q.strides[0]": heads * seq * dim,
-            "t.q.strides[1]": np.where(head_major, seq * dim, dim),
-            "t.q.strides[2]": np.where(head_major, dim, heads * dim),
-            "t.q.strides[3]": 1,
-        }
-    )
-    frame["benchmark"] = [str(i) for i in range(count)]
-    log_time = (
-        0.8 * head_major
-        + 0.3 * np.log(frame["t.q.dims[2]"])
-        + 0.03 * rng.standard_normal(count)
-    )
-    frame["tflops"] = np.exp(-log_time)
-    report = search_features(
-        frame,
-        columns=[name for name in frame.columns if name.startswith("t.")],
-        target="tflops",
-        objective="max",
-        groups=frame["benchmark"],
-        seeds=[0, 1],
-        feature_evaluator=_evaluator_path(),
-    )
-    assert report["candidates"]["by_template"]["stride_order"]["kept"] == 1
-    assert {"feature": '{">":["$t.q.strides[1]","$t.q.strides[2]"]}'} in [
-        {"feature": entry["feature"]} for entry in report["final"]["features"]
-    ]
-
-
-def _signal_columns(count=400):
-    """One column time depends on and five it does not; no dim columns, so no templates."""
-    rng = np.random.default_rng(5)
-    frame = pd.DataFrame({"s.x": rng.random(count)})
-    for index in range(5):
-        frame[f"s.n{index}"] = rng.random(count)
-    return frame
-
-
-def _signal_search(**options):
-    options.setdefault("seeds", [0])
-    frame = _signal_columns()
-    count = len(frame)
-    frame["benchmark"] = [str(i) for i in range(count)]
-    frame["tflops"] = np.exp(-3 * frame["s.x"])
-    return search_features(
-        frame,
-        columns=[name for name in frame.columns if name.startswith("s.")],
-        target="tflops",
-        objective="max",
-        groups=frame["benchmark"],
-        feature_evaluator=_evaluator_path(),
-        **options,
-    )
-
-
-def test_the_prune_removes_a_feature_that_survives_elimination_but_costs_nothing():
-    report = _signal_search()
-    # Six features is under the floor, so the rounds stop at once with the noise columns
-    # still in; the prune is what leaves the signal alone.
-    assert len(report["rounds"]) == 1
-    assert report["recipe"] == ["$s.x"]
-    assert sum(step["removed"] for step in report["prune"]) == 5
-    assert all(step["cost"] <= 0.002 for step in report["prune"] if step["removed"])
-
-
-def test_a_round_drops_the_least_important_features_first():
-    report = _signal_search(floor=1)
-    assert len(report["rounds"]) > 2
-    for round_ in report["rounds"][:-1]:
-        assert "$s.x" in round_["kept"], round_["round"]
-
-
-def test_the_rounds_stop_after_two_worse_than_the_best():
-    rng = np.random.default_rng(9)
-    count = 500
-    frame = pd.DataFrame({f"s.x{i}": rng.random(count) for i in range(4)})
-    for index in range(4):
-        frame[f"s.n{index}"] = rng.random(count)
-    frame["benchmark"] = [str(i) for i in range(count)]
-    frame["tflops"] = np.exp(-sum(frame[f"s.x{i}"] for i in range(4)))
-    report = search_features(
-        frame,
-        columns=[name for name in frame.columns if name.startswith("s.")],
-        target="tflops",
-        objective="max",
-        groups=frame["benchmark"],
-        seeds=[0],
-        floor=1,
-        feature_evaluator=_evaluator_path(),
-    )
-    # 15% of eight is two, then one a round. Three left and two left are each worse than
-    # four, so the search stops there instead of going on to the floor of one.
-    assert [round_["features"] for round_ in report["rounds"]] == [8, 6, 5, 4, 3, 2]
 
 
 def test_grid_tiles_come_from_the_catalogs_tile_fields_else_64_and_128():
@@ -425,601 +724,6 @@ def test_the_contiguous_axis_is_the_one_with_stride_one_not_the_last_index():
     grids = [json.dumps(c.entry) for c in pool.candidates if c.template == "grid"]
     assert grids and not any("dims[1]" in grid for grid in grids)
     assert any('{"ceil_div": ["$t.q.dims[3]"' in grid for grid in grids)
-
-
-def _adapter_frame(count=300):
-    """Time depends on `x` alone; the head dim only has a remainder an MLP might want."""
-    rng = np.random.default_rng(4)
-    frame = pd.DataFrame(
-        {"s.x": rng.random(count), "g.q.dims[3]": rng.integers(1, 129, count)}
-    )
-    frame["benchmark"] = [str(i) for i in range(count)]
-    frame["tflops"] = np.exp(-3 * frame["s.x"])
-    return frame
-
-
-def _adapter_search(**options):
-    options.setdefault("seeds", [0, 1])
-    frame = _adapter_frame()
-    return frame, search_features(
-        frame,
-        columns=["s.x", "g.q.dims[3]"],
-        target="tflops",
-        objective="max",
-        groups=frame["benchmark"],
-        feature_evaluator=_evaluator_path(),
-        **options,
-    )
-
-
-def _noisy_cells(monkeypatch, wanted, gain):
-    """Stub `_MlpScorer.cells` with a known paired difference per (seed, fold) cell.
-
-    Cells are shaped (seeds, folds) as the real method's are: `0.5 + 1e-4 * len(columns)`,
-    less `gain(seed_index, fold)` when a column equals `wanted`. A set that adds a column
-    pays 1e-4 for it; every other difference between two sets is `gain` on the cells it
-    names, so a gain can differ by seed and fold. Returns the (columns, folds) of each
-    call."""
-    calls = []
-
-    def cells(self, columns, folds):
-        calls.append((tuple(columns), tuple(folds)))
-        useful = any(np.array_equal(self.scorer.matrix[:, c], wanted) for c in columns)
-        return np.array(
-            [
-                [
-                    0.5 + 1e-4 * len(columns) - (gain(seed, fold) if useful else 0.0)
-                    for fold in folds
-                ]
-                for seed in range(len(self.scorer.seeds))
-            ]
-        )
-
-    monkeypatch.setattr(feature_search._MlpScorer, "cells", cells)
-    return calls
-
-
-def _remainder_values():
-    """`dim % 8` of the adapter frame, the column the stub MLPs want."""
-    return (_adapter_frame()["g.q.dims[3]"] % 8).to_numpy(float)
-
-
-def _mlp_that_wants_the_remainder(monkeypatch):
-    """A constant stub: the MLP scores 0.1 better with `dim % 8` among its columns."""
-    _noisy_cells(monkeypatch, _remainder_values(), lambda seed, fold: 0.1)
-
-
-def test_the_adapter_pass_adds_what_the_mlp_scores_better_and_records_each_delta(
-    monkeypatch,
-):
-    _mlp_that_wants_the_remainder(monkeypatch)
-    _, tree = _adapter_search()
-    _, mlp = _adapter_search(adapter="mlp_data", adapter_pass_budget=40)
-    assert tree["adapter_pass"] is None and tree["recipe"] == ["$s.x"]
-    remainder_entry = {"%": ["$g.q.dims[3]", 8]}
-    assert mlp["recipe"] == ["$s.x", remainder_entry]
-    assert mlp["adapter_pass"]["added"] == [
-        json.dumps(remainder_entry, separators=(",", ":"))
-    ]
-    tried = {entry["feature"]: entry for entry in mlp["adapter_pass"]["candidates"]}
-    assert tried[json.dumps(remainder_entry, separators=(",", ":"))]["mlp_delta"] > 0.09
-    # Every other candidate was tried, scored, and left out.
-    assert all(
-        not entry["added"] and entry["mlp_delta"] < 0.002
-        for name, entry in tried.items()
-        if name != json.dumps(remainder_entry, separators=(",", ":"))
-    )
-    [added] = [f for f in mlp["final"]["features"] if f["mlp_removal_cost"]]
-    assert added["mlp_removal_cost"] > 0.09 and added["removal_cost"] is None
-
-
-def test_the_mlp_keeps_the_pre_prune_set_when_it_scores_better(monkeypatch, tmp_path):
-    """LightGBM sees `n0` as noise and the prune removes it; the stub MLP uses it."""
-    n0 = _signal_columns()["s.n0"].to_numpy()
-    _noisy_cells(monkeypatch, n0, lambda seed, fold: 0.1)
-    report = _signal_search(adapter="mlp_data")
-    choice = report["adapter_pass"]["set_choice"]
-    assert report["prune"] and sum(step["removed"] for step in report["prune"]) == 5
-    assert choice["chosen"] == "pre_prune"
-    assert choice["pre_prune_mlp_score"] < choice["pruned_mlp_score"]
-    assert choice["pruned_features"] == 1 and choice["pre_prune_features"] == 6
-    assert "$s.n0" in report["recipe"] and len(report["recipe"]) == 6
-    # The manifest summary describes the set that shipped, not the pruned one.
-    summary = feature_search.search_summary(
-        report, feature_search.write_search(report, tmp_path / "out")
-    )
-    assert summary["set_choice"]["chosen"] == "pre_prune"
-    assert summary["mlp_score"] == report["adapter_pass"]["final_score"]
-
-
-@pytest.mark.parametrize("budget", [0, 1, 6])
-def test_the_adapter_pass_tries_no_more_candidates_than_its_budget(monkeypatch, budget):
-    """Four templates compete for the budget: a budget of 6 is a round of four and a round
-    of two, not two rounds of four."""
-    frame = _catalog_frame()
-    frame["benchmark"] = [str(i) for i in range(len(frame))]
-    frame["tflops"] = np.exp(-0.3 * np.log(frame["t.q.dims[2]"]))
-    _noisy_cells(monkeypatch, np.full(len(frame), -1.0), lambda seed, fold: 0.0)
-    report = search_features(
-        frame,
-        columns=[name for name in frame.columns if ".dims[" in name],
-        target="tflops",
-        objective="max",
-        groups=frame["benchmark"],
-        catalog_values={"tile": [64.0, 128.0, 256.0]},
-        seeds=[0],
-        adapter="mlp_data",
-        adapter_pass_budget=budget,
-        feature_evaluator=_evaluator_path(),
-    )
-    tried = report["adapter_pass"]["candidates"]
-    assert report["adapter_pass"]["budget"] == budget
-    assert len(tried) == budget
-    # Dealt out across the templates in turn: no template has the whole of a short budget.
-    templates = [entry["template"] for entry in tried]
-    assert templates == list(feature_search.ADAPTER_TEMPLATES)[:budget] + templates[4:]
-
-
-def test_the_mlp_keeps_the_pruned_set_when_it_scores_better(monkeypatch):
-    def mlp_that_prefers_fewer_features(self, columns, folds):
-        return np.full((len(self.scorer.seeds), len(folds)), 0.5 + 0.01 * len(columns))
-
-    monkeypatch.setattr(
-        feature_search._MlpScorer, "cells", mlp_that_prefers_fewer_features
-    )
-    report = _signal_search(adapter="mlp_data")
-    choice = report["adapter_pass"]["set_choice"]
-    assert choice["chosen"] == "pruned"
-    assert choice["pruned_mlp_score"] < choice["pre_prune_mlp_score"]
-    assert report["recipe"] == ["$s.x"]
-    assert report["final"]["features"][0]["removal_cost"] is None
-
-
-def test_a_one_seed_adapter_pass_keeps_a_feature_the_removal_fold_says_is_needed(
-    monkeypatch,
-):
-    """One seed leaves the removal fold a single cell, which has no spread to estimate: its
-    standard error is 0 (the margin is the floor), not NaN, which kept nothing."""
-    _mlp_that_wants_the_remainder(monkeypatch)
-    _, report = _adapter_search(adapter="mlp_data", adapter_pass_budget=40, seeds=[0])
-    remainder = {"%": ["$g.q.dims[3]", 8]}
-    assert report["recipe"] == ["$s.x", remainder]
-    [check] = report["adapter_pass"]["removal_check"]
-    assert check["kept"] and np.isfinite(check["mlp_removal_cost"])
-    [added] = [f for f in report["final"]["features"] if f["mlp_removal_cost"]]
-    assert np.isfinite(added["mlp_removal_cost"]) and added["mlp_removal_cost"] > 0.09
-
-
-def test_paired_with_one_fold_has_zero_standard_error():
-    with warnings.catch_warnings():
-        # A standard error of one fold is not computed: no "degrees of freedom" warning.
-        warnings.simplefilter("error")
-        mean, error = feature_search._paired(
-            np.array([[0.5], [0.5]]), np.array([[0.25], [0.35]])
-        )
-    assert mean == pytest.approx(0.2) and error == 0.0
-
-
-def test_paired_takes_the_standard_error_over_the_folds_not_the_cells():
-    worse = np.full((3, 2), 0.5)
-    # The same fall of 0.01 on one fold and 0.03 on the other, whatever the seed.
-    mean, error = feature_search._paired(worse, worse - [[0.01, 0.03]] * 3)
-    assert mean == pytest.approx(0.02)
-    # Six independent cells would give 0.0045, a third of this.
-    assert error == pytest.approx(np.std([0.01, 0.03], ddof=1) / np.sqrt(2))
-
-
-def test_paired_averages_the_seeds_of_a_fold_before_the_error():
-    worse = np.full((3, 2), 0.5)
-    # The seeds disagree on each fold and agree on average: nothing is left to the error.
-    falls = np.array([[0.01, 0.03], [0.03, 0.01], [0.02, 0.02]])
-    mean, error = feature_search._paired(worse, worse - falls)
-    assert mean == pytest.approx(0.02)
-    assert error == pytest.approx(0.0, abs=1e-12)
-
-
-def _gain_by_fold(discovery=0.0, confirm=0.0, removal=0.0):
-    """`gain` for `_noisy_cells`: a level per stage (the folds 0-1, 2-3 and 4), or
-    (level, wobble) for a gain that swings by +-wobble from one fold to the next, the same
-    for every seed."""
-    stages = {0: discovery, 1: discovery, 2: confirm, 3: confirm, 4: removal}
-
-    def gain(seed, fold):
-        level, wobble = (
-            stages[fold] if isinstance(stages[fold], tuple) else (stages[fold], 0)
-        )
-        return level + wobble * (-1) ** fold
-
-    return gain
-
-
-def _fold_gains(gain, folds):
-    """The stub's gain on each of `folds`, averaged over the three seeds."""
-    return [np.mean([gain(seed, fold) for seed in range(3)]) for fold in folds]
-
-
-def _standard_error(values):
-    return np.std(values, ddof=1) / np.sqrt(len(values))
-
-
-_REMAINDER = json.dumps({"%": ["$g.q.dims[3]", 8]}, separators=(",", ":"))
-
-
-def _remainder_pass(monkeypatch, gain):
-    """The adapter pass over `_adapter_frame` with three seeds, the stub MLP gaining `gain`
-    from `dim % 8`: the report and the remainder's entry."""
-    calls = _noisy_cells(monkeypatch, _remainder_values(), gain)
-    _, report = _adapter_search(
-        adapter="mlp_data", adapter_pass_budget=40, seeds=[0, 1, 2]
-    )
-    [entry] = [
-        e for e in report["adapter_pass"]["candidates"] if e["feature"] == _REMAINDER
-    ]
-    return report, entry, calls
-
-
-def test_a_gain_inside_two_standard_errors_is_not_picked(monkeypatch):
-    # The folds swing between 0.05 and 0.01: the mean 0.03 clears the floor and one
-    # standard error (0.02), not two.
-    noisy = _gain_by_fold(discovery=(0.03, 0.02))
-    report, entry, _ = _remainder_pass(monkeypatch, noisy)
-    folds = _fold_gains(noisy, feature_search.ADAPTER_DISCOVERY)
-    assert entry["mlp_delta"] == pytest.approx(np.mean(folds) - 1e-4)
-    assert entry["mlp_delta_se"] == pytest.approx(_standard_error(folds))
-    assert entry["mlp_delta_se"] < entry["mlp_delta"] < 2 * entry["mlp_delta_se"]
-    assert not entry["picked"] and not entry["added"]
-    assert entry["confirm_delta"] is None
-    assert report["recipe"] == ["$s.x"]
-
-
-def test_a_gain_past_two_standard_errors_and_inside_three_is_picked(monkeypatch):
-    # The folds swing between 0.07 and 0.03: the mean 0.05 is 2.5 standard errors.
-    _, entry, _ = _remainder_pass(monkeypatch, _gain_by_fold(discovery=(0.05, 0.02)))
-    assert 2 * entry["mlp_delta_se"] < entry["mlp_delta"] < 3 * entry["mlp_delta_se"]
-    assert entry["picked"]
-
-
-def test_a_gain_past_two_standard_errors_is_picked_confirmed_and_kept(monkeypatch):
-    steady = (0.05, 0.001)
-    report, entry, _ = _remainder_pass(
-        monkeypatch, _gain_by_fold(discovery=steady, confirm=steady, removal=steady)
-    )
-    assert entry["mlp_delta"] > 2 * entry["mlp_delta_se"] > 0
-    assert entry["picked"] and entry["added"]
-    assert report["adapter_pass"]["removal_check"][0]["kept"]
-    assert json.dumps(report["recipe"][-1], separators=(",", ":")) == _REMAINDER
-
-
-def test_a_pick_the_confirm_folds_do_not_support_is_not_added(monkeypatch):
-    steady = (0.05, 0.001)
-    report, entry, calls = _remainder_pass(
-        monkeypatch, _gain_by_fold(discovery=steady, removal=steady)
-    )
-    assert entry["picked"] and not entry["added"]
-    assert entry["confirm_delta"] < feature_search.MIN_TOLERANCE
-    assert report["adapter_pass"]["removal_check"] == []
-    assert report["recipe"] == ["$s.x"]
-    # The confirmation reads the folds discovery did not.
-    assert feature_search.ADAPTER_CONFIRM in {folds for _, folds in calls}
-
-
-def test_a_pick_the_confirm_folds_support_inside_one_standard_error_is_not_added(
-    monkeypatch,
-):
-    steady = (0.05, 0.001)
-    # The folds swing between 0.04 and -0.02: the mean 0.01 clears the floor, not one error.
-    report, entry, _ = _remainder_pass(
-        monkeypatch,
-        _gain_by_fold(discovery=steady, confirm=(0.01, 0.03), removal=steady),
-    )
-    assert entry["picked"] and not entry["added"]
-    assert entry["confirm_delta"] > feature_search.MIN_TOLERANCE
-    assert report["recipe"] == ["$s.x"]
-
-
-def test_a_pick_the_confirm_folds_support_past_one_standard_error_is_added(monkeypatch):
-    steady = (0.05, 0.001)
-    # The folds swing between 0.025 and 0.005: the mean 0.015 is 1.5 standard errors.
-    confirm = (0.015, 0.01)
-    report, entry, _ = _remainder_pass(
-        monkeypatch, _gain_by_fold(discovery=steady, confirm=confirm, removal=steady)
-    )
-    error = _standard_error(_fold_gains(_gain_by_fold(confirm=confirm), (2, 3)))
-    assert error < entry["confirm_delta"] < 2 * error
-    assert entry["picked"] and entry["added"]
-
-
-def test_a_gain_only_on_the_confirm_folds_is_never_picked(monkeypatch):
-    steady = (0.05, 0.001)
-    report, entry, _ = _remainder_pass(
-        monkeypatch, _gain_by_fold(confirm=steady, removal=steady)
-    )
-    assert not entry["picked"] and not entry["added"]
-    assert entry["confirm_delta"] is None
-    assert report["recipe"] == ["$s.x"]
-
-
-def test_an_added_feature_the_removal_fold_does_not_need_is_dropped_again(monkeypatch):
-    steady = (0.05, 0.001)
-    report, entry, _ = _remainder_pass(
-        monkeypatch,
-        _gain_by_fold(discovery=steady, confirm=steady, removal=(0.0, 0.001)),
-    )
-    assert entry["picked"] and entry["added"]
-    [check] = report["adapter_pass"]["removal_check"]
-    assert check["feature"] == _REMAINDER and not check["kept"]
-    assert report["recipe"] == ["$s.x"]
-    assert report["adapter_pass"]["added"] == []
-
-
-#: A stage's gain with no spread, so its margin is the floor alone: a paired difference is
-#: the gain less the 1e-4 the extra column costs, 0.0014 or 0.0024 for these.
-BELOW_THE_FLOOR, ABOVE_THE_FLOOR = 0.0015, 0.0025
-
-
-@pytest.mark.parametrize(
-    "stage, level, passes",
-    [
-        ("discovery", BELOW_THE_FLOOR, False),
-        ("discovery", ABOVE_THE_FLOOR, True),
-        ("confirm", BELOW_THE_FLOOR, False),
-        ("confirm", ABOVE_THE_FLOOR, True),
-        ("removal", BELOW_THE_FLOOR, False),
-        ("removal", ABOVE_THE_FLOOR, True),
-    ],
-)
-def test_each_stage_needs_the_floor_when_its_gain_has_no_spread(
-    monkeypatch, stage, level, passes
-):
-    levels = {"discovery": 0.05, "confirm": 0.05, "removal": 0.05, stage: level}
-    report, entry, _ = _remainder_pass(monkeypatch, _gain_by_fold(**levels))
-    if stage == "removal":
-        [check] = report["adapter_pass"]["removal_check"]
-        assert check["kept"] == passes
-    else:
-        assert {"discovery": entry["picked"], "confirm": entry["added"]}[
-            stage
-        ] == passes
-
-
-def _pre_prune_choice(monkeypatch, gain):
-    """The set choice when the stub MLP gains `gain` from `n0`, which the prune removed."""
-    n0 = _signal_columns()["s.n0"].to_numpy()
-    _noisy_cells(monkeypatch, n0, gain)
-    report = _signal_search(adapter="mlp_data", seeds=[0, 1, 2])
-    assert sum(step["removed"] for step in report["prune"]) == 5
-    return report, report["adapter_pass"]["set_choice"]
-
-
-def test_the_pre_prune_set_needs_a_gain_past_two_standard_errors_to_replace_the_pruned(
-    monkeypatch,
-):
-    swinging = (0.02, 0.03)
-    report, choice = _pre_prune_choice(
-        monkeypatch, _gain_by_fold(confirm=swinging, removal=swinging)
-    )
-    # Ahead on average, by more than one standard error and by less than 2.
-    gain, error = choice["pre_prune_gain"], choice["pre_prune_gain_se"]
-    assert error < gain < 2 * error
-    assert choice["chosen"] == "pruned"
-    assert report["recipe"] == ["$s.x"]
-
-
-def test_the_pre_prune_set_replaces_the_pruned_with_a_gain_inside_three_errors(
-    monkeypatch,
-):
-    swinging = (0.015, 0.01)
-    report, choice = _pre_prune_choice(
-        monkeypatch, _gain_by_fold(confirm=swinging, removal=swinging)
-    )
-    gain, error = choice["pre_prune_gain"], choice["pre_prune_gain_se"]
-    assert 2 * error < gain < 3 * error
-    assert choice["chosen"] == "pre_prune"
-
-
-@pytest.mark.parametrize(
-    "level, chosen",
-    [
-        # The five extra columns cost 5e-4: the gain is 0.0019 and 0.003.
-        (0.0024, "pruned"),
-        (0.0035, "pre_prune"),
-    ],
-)
-def test_the_pre_prune_set_needs_the_floor_when_its_gain_has_no_spread(
-    monkeypatch, level, chosen
-):
-    _, choice = _pre_prune_choice(
-        monkeypatch, _gain_by_fold(confirm=level, removal=level)
-    )
-    assert choice["chosen"] == chosen
-
-
-def test_a_clear_gain_on_the_held_folds_chooses_the_pre_prune_set(monkeypatch):
-    steady = (0.05, 0.001)
-    # Folds 2-4 held: the stub's gain there, not on the discovery folds, decides.
-    report, choice = _pre_prune_choice(
-        monkeypatch, _gain_by_fold(confirm=steady, removal=steady)
-    )
-    assert choice["pre_prune_gain"] > 2 * choice["pre_prune_gain_se"] > 0
-    assert choice["chosen"] == "pre_prune"
-    assert "$s.n0" in report["recipe"]
-
-
-def test_a_gain_only_on_the_discovery_folds_does_not_choose_the_pre_prune_set(
-    monkeypatch,
-):
-    report, choice = _pre_prune_choice(
-        monkeypatch, _gain_by_fold(discovery=(0.05, 0.001))
-    )
-    assert choice["chosen"] == "pruned"
-    assert report["recipe"] == ["$s.x"]
-
-
-def _scripted_rounds(monkeypatch, errors, spread):
-    """Stub `_Scorer.score`: the held-out error of a set is `errors[its size]`, whatever it
-    holds, with `spread` over seeds and no importance to rank by."""
-
-    def score(self, columns, clusters=None):
-        importance = None if clusters is None else np.zeros(len(clusters))
-        return errors[len(columns)], spread, importance
-
-    monkeypatch.setattr(feature_search._Scorer, "score", score)
-
-
-def test_the_rounds_and_the_prune_tolerate_the_spread_over_seeds_when_it_is_wide(
-    monkeypatch,
-):
-    # Best at four features; three are 0.009 worse, inside the spread 0.01, not the floor.
-    _scripted_rounds(
-        monkeypatch,
-        {6: 0.507, 5: 0.504, 4: 0.500, 3: 0.509, 2: 0.512, 1: 0.515},
-        spread=0.01,
-    )
-    report = _signal_search(floor=1)
-    assert [r["features"] for r in report["rounds"]] == [6, 5, 4, 3, 2, 1]
-    assert report["selected"]["best_round"] == 2
-    assert report["selected"]["features"] == 3
-    # Removing one more costs 0.003: past the floor, within the spread.
-    assert [step["removed"] for step in report["prune"]] == [True, True]
-    assert all(0.002 < step["cost"] < 0.01 for step in report["prune"])
-
-
-def test_the_rounds_tolerate_the_floor_when_the_spread_over_seeds_is_narrower(
-    monkeypatch,
-):
-    # Three features are 0.0015 worse than four: no spread to cover it, the floor does.
-    _scripted_rounds(
-        monkeypatch,
-        {6: 0.510, 5: 0.505, 4: 0.500, 3: 0.5015, 2: 0.520, 1: 0.530},
-        spread=0.0,
-    )
-    report = _signal_search(floor=1)
-    assert [r["features"] for r in report["rounds"]] == [6, 5, 4, 3, 2, 1]
-    assert report["selected"]["best_round"] == 2
-    assert report["selected"]["features"] == 3
-
-
-def _scorer_over(columns, groups=None, count=400):
-    rng = np.random.default_rng(6)
-    matrix = rng.random((count, 3))
-    target = -3 * matrix[:, 0]
-    groups = np.arange(count) if groups is None else groups
-    return feature_search._Scorer(matrix, target, groups, [0, 1], 5), matrix
-
-
-def test_the_real_mlp_scores_the_column_time_depends_on_far_better():
-    scorer, _ = _scorer_over(None)
-    mlp = feature_search._MlpScorer(scorer)
-    signal, noise = mlp.cells([0], (0,)), mlp.cells([1], (0,))
-    # One cell per seed on the one fold.
-    assert signal.shape == noise.shape == (2, 1)
-    assert (noise - signal).min() > 0.1
-    delta, error = feature_search._paired(noise, signal)
-    assert delta > 0.1 and error >= 0
-
-
-def test_the_mlp_pass_fits_with_the_callers_options_and_whole_graphs(monkeypatch):
-    seen = []
-
-    def fit(matrix, target, **options):
-        seen.append(options)
-        return types.SimpleNamespace(predict=lambda rows: np.zeros(len(rows))), {}
-
-    monkeypatch.setattr("uhd_gen.mlp.fit_mlp", fit)
-    groups = np.arange(400) // 4
-    scorer, _ = _scorer_over(None, groups)
-    feature_search._MlpScorer(scorer, {"hidden": (8,), "epochs": 7}).cells([0], (0, 1))
-    assert len(seen) == 4
-    for options in seen:
-        assert options["hidden"] == (8,) and options["epochs"] == 7
-        assert options["members"] == 1
-    # Early stopping holds out whole graphs: the groups are the training rows' graphs.
-    assert np.array_equal(seen[0]["groups"], groups[scorer.adapter_fold_of != 0])
-
-
-def test_no_graph_falls_in_two_folds_even_across_devices(monkeypatch):
-    """Two boards measure each graph: the search groups by graph, so both rows are on one
-    side of every split (grouping by graph and device would split 'one graph's rows').
-    """
-    recorded = []
-    real = feature_search._folds
-
-    def spy(group_ids, seed, folds):
-        result = real(group_ids, seed, folds)
-        recorded.append((np.asarray(group_ids), result))
-        return result
-
-    monkeypatch.setattr(feature_search, "_folds", spy)
-    rng = np.random.default_rng(8)
-    count = 400
-    frame = pd.DataFrame({"s.x": np.repeat(rng.random(count // 2), 2)})
-    frame["s.n0"] = rng.random(count)
-    frame["benchmark"] = [str(i // 2) for i in range(count)]
-    frame["device"] = [str(i % 2) for i in range(count)]
-    frame["tflops"] = np.exp(-3 * frame["s.x"])
-    search_features(
-        frame,
-        columns=["s.x", "s.n0"],
-        target="tflops",
-        objective="max",
-        groups=frame["benchmark"],
-        seeds=[0, 1],
-        feature_evaluator=_evaluator_path(),
-    )
-    assert len(recorded) >= 2
-    for group_ids, folds in recorded:
-        assert len(set(folds)) == 5
-        for graph in np.unique(group_ids):
-            assert len(set(folds[group_ids == graph])) == 1
-
-
-def test_the_adapter_pass_scores_the_same_held_out_graphs_whatever_the_seed(
-    monkeypatch,
-):
-    """The discovery, confirm and removal folds are disjoint sets of graphs across all the
-    seeds, not only within one: a seed varies the model, not which graphs are held out.
-    """
-    count = 200
-    matrix = np.column_stack([np.arange(count), np.random.default_rng(3).random(count)])
-    held = []
-
-    def fit(train, target, **options):
-        held.append([])
-        return (
-            types.SimpleNamespace(
-                predict=lambda rows: (
-                    held[-1].extend(rows[:, 0].astype(int)),
-                    np.zeros(len(rows)),
-                )[1]
-            ),
-            {},
-        )
-
-    monkeypatch.setattr("uhd_gen.mlp.fit_mlp", fit)
-    scorer = feature_search._Scorer(
-        matrix, np.zeros(count), np.arange(count), [0, 1, 2], 5
-    )
-    mlp = feature_search._MlpScorer(scorer)
-    stages = {}
-    for name, folds in (
-        ("discovery", feature_search.ADAPTER_DISCOVERY),
-        ("confirm", feature_search.ADAPTER_CONFIRM),
-        ("removal", feature_search.ADAPTER_REMOVAL),
-    ):
-        held.clear()
-        mlp.cells([0, 1], folds)
-        # One fit per (seed, fold), seed-major.
-        assert len(held) == 3 * len(folds)
-        per_fold = [
-            {tuple(sorted(held[seed * len(folds) + k])) for seed in range(3)}
-            for k in range(len(folds))
-        ]
-        assert all(len(sets) == 1 for sets in per_fold), name
-        stages[name] = set().union(*(set(*sets) for sets in per_fold))
-    assert not stages["discovery"] & stages["confirm"]
-    assert not stages["discovery"] & stages["removal"]
-    assert not stages["confirm"] & stages["removal"]
-    assert len(stages["discovery"] | stages["confirm"] | stages["removal"]) == count
 
 
 def test_the_stride_order_flag_reads_the_stride_even_when_it_equals_a_dim():
@@ -1218,18 +922,6 @@ def test_an_expression_offered_twice_is_one_candidate():
     assert twice.equal_candidates() == once.equal_candidates()
 
 
-def test_the_search_needs_enough_problems_for_its_folds():
-    frame = _rows(count=40)
-    with pytest.raises(ValueError, match="at least 5 training problems"):
-        search_features(
-            frame,
-            columns=["g.q.dims[2]"],
-            target="tflops",
-            objective="max",
-            groups=pd.Series(["x"] * 20 + ["y"] * 20, index=frame.index),
-        )
-
-
 BIAS_UID = "graph.nodes[0].bias.uid"
 BIAS_DIM = "graph.nodes[0].bias.dims[1]"
 DROPOUT = "graph.nodes[0].dropout_probability"
@@ -1323,7 +1015,7 @@ def test_a_search_guards_every_optional_read_and_a_uid_stays_a_presence_flag():
         target="tflops",
         objective="max",
         groups=frame["benchmark"],
-        seeds=[0, 1],
+        boost_rounds=ROUNDS,
         feature_evaluator=_evaluator_path(),
     )
     recipe = report["recipe"]
@@ -1332,14 +1024,13 @@ def test_a_search_guards_every_optional_read_and_a_uid_stays_a_presence_flag():
     assert lint(recipe, "tflops", _evaluator_path()) == []
     text = json.dumps(recipe)
     assert "value_or_default" in text
-    # Each optional name is searched, and every read of one sits inside value_or_default,
+    # Each optional name is read, and every read of one sits inside value_or_default,
     # whatever template it is under.
     assert {name for name in guards if name in text} >= {DROPOUT, BIAS_DIM}
     assert all(_unguarded_reads(entry, set(guards)) == [] for entry in recipe), recipe
     # The uid is never read by value: the only entry that names it is the presence flag.
     uid_entries = [entry for entry in recipe if BIAS_UID in json.dumps(entry)]
-    assert uid_entries in ([], [presence_flag(BIAS_UID, -1)])
-    assert BIAS_UID not in [entry[1:] for entry in recipe if isinstance(entry, str)]
+    assert uid_entries == [presence_flag(BIAS_UID, -1)]
 
 
 def test_a_template_over_an_optional_dim_reads_it_guarded_and_matches_the_evaluator():
@@ -1397,14 +1088,16 @@ def test_the_standalone_search_publishes_the_columns_any_row_binds(tmp_path):
     frame.to_csv(tmp_path / "train.csv", index=False)
     output = tmp_path / "out"
     code, report = _run_search(
-        tmp_path / "train.csv", output, "--feature-evaluator", _evaluator_path()
+        tmp_path / "train.csv",
+        output,
+        *("--loss", "relative_error", "--feature-evaluator", _evaluator_path()),
     )
     assert code == 0
     # The columns only some rows bind reach the search, each read through value_or_default:
     # two bound columns and the bias dim and dropout probability.
     assert report["candidates"]["by_template"]["base"]["generated"] == 4
-    searched_text = json.dumps(report["rounds"][0]["kept"])
-    assert BIAS_DIM in searched_text and DROPOUT in searched_text
+    text = json.dumps(report["recipe"])
+    assert BIAS_DIM in text and DROPOUT in text
     assert all(
         _unguarded_reads(entry, {BIAS_DIM, DROPOUT}) == [] for entry in report["recipe"]
     ), report["recipe"]
@@ -1433,18 +1126,103 @@ def test_the_target_objective_columns_and_seed_options_reach_the_report(tmp_path
         _csv(tmp_path, frame),
         tmp_path / "out",
         *("--target", "score", "--objective", "min", "--seed", 5),
+        *("--loss", "relative_error"),
         *("--columns", "g.q.dims[1]", "g.q.dims[2]", "g.noise"),
     )
     assert code == 0
     assert (report["target"], report["objective"]) == ("score", "min")
-    assert report["seeds"] == [5, 6, 7]
+    assert report["seed"] == 5
     # Only the named columns are read; the other published ones are not searched.
-    assert {n for n in report["rounds"][0]["kept"] if n.startswith("$")} == {
+    assert report["recipe"][: report["baseline"]["features"]] == [
+        "$g.noise",
         "$g.q.dims[1]",
         "$g.q.dims[2]",
-        "$g.noise",
-    }
+    ]
     assert report["candidates"]["by_template"]["base"]["generated"] == 3
+
+
+def test_a_baseline_file_is_what_the_search_adds_to(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(["$g.q.dims[3]", "$g.q.dims[2]"]), "utf-8")
+    code, report = _run_search(
+        _csv(tmp_path, _rows(count=300)),
+        tmp_path / "out",
+        *("--loss", "relative_error", "--baseline", baseline),
+        "--feature-evaluator",
+        _evaluator_path(),
+    )
+    assert code == 0
+    assert report["baseline"]["features"] == 2
+    assert report["recipe"][:2] == ["$g.q.dims[3]", "$g.q.dims[2]"]
+
+
+def test_a_baseline_tile_feature_is_not_offered_again(monkeypatch):
+    """A `--dim-tile` pair puts a tile count in the proposal; the tile template must not
+    offer the same expression a second time."""
+    _scripted(monkeypatch, cv_gain=-0.01, gate_gain=1.0)
+    frame = _catalog_rows(graphs=60)
+    columns = ["t.y.dims[0]", "t.y.dims[1]", "kernel.bm"]
+    tile = {"ceil_div": ["$t.y.dims[0]", "$kernel.bm"]}
+
+    def offered(baseline):
+        return search_features(
+            frame,
+            columns=columns,
+            target="tflops",
+            objective="max",
+            groups=frame["benchmark"],
+            problems=frame["benchmark"] + "|" + frame["device"],
+            baseline=baseline,
+            boost_rounds=20,
+            feature_evaluator=_evaluator_path(),
+        )["candidates"]["offered"]
+
+    plain = ["$" + name for name in columns]
+    assert offered([*plain, tile]) == offered(plain) - 1
+
+
+def test_a_baseline_reading_an_optional_feature_bare_is_scored_through_its_default(
+    tmp_path,
+):
+    """`train` reads every optional feature of a recipe through value_or_default, so a
+    baseline that reads one bare is scored the same way: the rows that leave it unbound
+    take its default instead of failing the evaluator."""
+    frame = _optional_rows()
+    names = [c for c in frame.columns if c not in ("benchmark", "device", "tflops")]
+    frame["features"] = [
+        json.dumps({name: row[name] for name in names if pd.notna(row[name])})
+        for _, row in frame.iterrows()
+    ]
+    assert frame[DROPOUT].isna().any()
+    baseline = tmp_path / "baseline.json"
+    recipe = ["$graph.nodes[0].x.dims[0]", "$" + DROPOUT]
+    baseline.write_text(json.dumps(recipe), "utf-8")
+    code, report = _run_search(
+        _csv(tmp_path, frame),
+        tmp_path / "out",
+        *("--loss", "relative_error", "--baseline", baseline),
+        *("--feature-evaluator", _evaluator_path()),
+    )
+    assert code == 0
+    assert report["rows"] == len(frame)
+    # The recipe keeps the baseline as written; `train` guards it the same way.
+    assert report["recipe"][:2] == recipe
+
+
+def test_knobs_let_the_tile_template_read_a_kernel_field(tmp_path):
+    _evaluator_path()
+    frame = _catalog_rows(graphs=100)
+    names = ["t.y.dims[0]", "t.y.dims[1]", "kernel.bm"]
+    frame["features"] = [
+        json.dumps({name: int(row[name]) for name in names})
+        for _, row in frame.iterrows()
+    ]
+    train = _csv(tmp_path, frame)
+    code, without = _run_search(train, tmp_path / "without")
+    assert code == 0 and without["candidates"]["tile_fields"] == []
+    code, with_knob = _run_search(train, tmp_path / "with", "--knobs", "bm")
+    assert code == 0 and with_knob["candidates"]["tile_fields"] == ["kernel.bm"]
+    assert with_knob["loss"] == "regret"
 
 
 def _two_device_rows(count=100):
@@ -1463,13 +1241,15 @@ def test_group_by_names_the_columns_that_together_identify_a_graph(tmp_path):
         ("both", ["--group-by", "benchmark", "device"]),
         ("reversed", ["--group-by", "device", "benchmark"]),
     ):
-        code, reports[name] = _run_search(train, tmp_path / name, *columns)
+        code, reports[name] = _run_search(
+            train, tmp_path / name, "--loss", "relative_error", *columns
+        )
         assert code == 0, name
     # By default a graph is its benchmark; with both columns listed, a benchmark on each
     # board is a graph of its own, in whichever order they are listed.
-    assert reports["default"]["problems"] == 100
-    assert reports["both"]["problems"] == reports["reversed"]["problems"] == 200
-    assert reports["reversed"]["rounds"] == reports["both"]["rounds"]
+    assert reports["default"]["graphs"] == 100
+    assert reports["both"]["graphs"] == reports["reversed"]["graphs"] == 200
+    assert reports["reversed"]["ladder"] == reports["both"]["ladder"]
     assert reports["reversed"]["recipe"] == reports["both"]["recipe"]
 
 
@@ -1485,17 +1265,30 @@ def test_a_group_by_column_the_rows_lack_is_refused(tmp_path, caplog):
 
 def test_max_candidates_refuses_a_larger_search(tmp_path, caplog):
     train = _csv(tmp_path, _rows(count=300))
-    code, report = _run_search(train, tmp_path / "refused", "--max-candidates", 5)
+    code, report = _run_search(
+        train, tmp_path / "refused", "--max-candidates", 5, "--loss", "relative_error"
+    )
     assert code == 1 and report is None
     assert "refusing rather than sampling" in caplog.text
-    assert _run_search(train, tmp_path / "allowed", "--max-candidates", 2000)[0] == 0
+    assert (
+        _run_search(
+            train,
+            tmp_path / "allowed",
+            *("--max-candidates", 2000, "--loss", "relative_error"),
+        )[0]
+        == 0
+    )
 
 
 def test_catalog_values_feed_the_tier_template(tmp_path):
     train = _csv(tmp_path, _rows(count=300))
     values = tmp_path / "catalog.json"
     values.write_text(json.dumps({"tile": [64, 128, 256]}), "utf-8")
-    code, report = _run_search(train, tmp_path / "out", "--catalog-values", values)
+    code, report = _run_search(
+        train,
+        tmp_path / "out",
+        *("--catalog-values", values, "--loss", "relative_error"),
+    )
     assert code == 0
     assert report["catalog"]["tier_fields"] == {"tile": [64.0, 128.0, 256.0]}
     assert report["catalog"]["source"] == str(values.resolve())
@@ -1530,11 +1323,16 @@ def test_a_descriptor_tree_feeds_the_tier_template_with_the_kernels_of_one_engin
         train,
         tmp_path / "one",
         *("--descriptor-tree", tree, "--engine", "provider:a"),
+        *("--loss", "relative_error"),
     )
     assert code == 0
     assert report["catalog"]["tier_fields"] == {"tile": [64.0, 128.0]}
     assert report["catalog"]["source"] == str(tree.resolve())
-    code, report = _run_search(train, tmp_path / "all", "--descriptor-tree", tree)
+    code, report = _run_search(
+        train,
+        tmp_path / "all",
+        *("--descriptor-tree", tree, "--loss", "relative_error"),
+    )
     assert code == 0
     assert report["catalog"]["tier_fields"] == {"tile": [32.0, 64.0, 128.0, 256.0]}
 
@@ -1550,37 +1348,26 @@ def test_two_catalogs_are_refused(tmp_path):
     assert code == 1 and report is None
 
 
-def test_the_adapter_and_its_budget_reach_the_search(tmp_path, monkeypatch):
-    _noisy_cells(monkeypatch, np.full(300, -1.0), lambda seed, fold: 0.0)
+def test_the_adapter_reaches_the_gate(tmp_path, monkeypatch):
+    _evaluator_path()
+    fits = _scripted(monkeypatch, cv_gain=0.1, gate_gain=0.1)
     train = _csv(tmp_path, _rows(count=300))
-    code, tree = _run_search(train, tmp_path / "tree")
-    assert code == 0 and tree["adapter_pass"] is None
-    code, mlp = _run_search(
+    code, report = _run_search(
         train,
         tmp_path / "mlp",
-        *("--adapter", "mlp_data", "--adapter-pass-budget", 2),
+        *("--adapter", "mlp_data", "--loss", "relative_error"),
     )
     assert code == 0
-    assert mlp["adapter_pass"]["adapter"] == "mlp_data"
-    assert mlp["adapter_pass"]["budget"] == 2
-    assert len(mlp["adapter_pass"]["candidates"]) == 2
-    code, none = _run_search(
-        train,
-        tmp_path / "none",
-        *("--adapter", "mlp_data", "--adapter-pass-budget", 0),
-    )
-    assert code == 0 and none["adapter_pass"]["candidates"] == []
+    assert report["gate"]["model"] == "mlp_data"
+    assert {adapter for adapter, _ in fits} == {"mlp_data"}
+    assert len(fits) == 2 * feature_search.GATE_REPEATS
 
 
-def test_a_negative_adapter_pass_budget_is_refused(tmp_path, capsys):
-    with pytest.raises(SystemExit):
-        _run_search(
-            _csv(tmp_path, _rows(count=100)),
-            tmp_path / "out",
-            *("--adapter", "mlp_data", "--adapter-pass-budget", -1),
-        )
-    assert "must not be negative" in capsys.readouterr().err
-    assert not (tmp_path / "out").exists()
+def test_a_regret_needs_a_problem_with_two_rows_to_rank(tmp_path, caplog):
+    # One row per graph and device: an engine estimate's rows, which no regret ranks.
+    code, report = _run_search(_csv(tmp_path, _rows(count=100)), tmp_path / "out")
+    assert code == 1 and report is None
+    assert "no problem has two rows to rank" in caplog.text
 
 
 def test_an_existing_output_directory_is_refused(tmp_path):
