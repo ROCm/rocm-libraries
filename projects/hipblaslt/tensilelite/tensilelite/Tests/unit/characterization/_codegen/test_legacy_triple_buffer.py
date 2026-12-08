@@ -32,6 +32,13 @@ def test_a_legacy_kernel_gir_does_not_own_falls_back_to_two_buffers(monkeypatch,
     assert _tripleBuffered(monkeypatch, mode, families) == []
 
 
+@pytest.mark.parametrize("archName, kept", [("", True), ("gfx1250-strict", False)])
+def test_tdm3_keeps_the_third_buffer_by_default_except_for_gfx1250_strict(monkeypatch, archName,
+                                                                          kept):
+    monkeypatch.setitem(globalParameters, "StinkyTofuArchName", archName)
+    assert bool(_tripleBuffered(monkeypatch, "", None)) == kept
+
+
 def test_an_owned_tdm3_kernel_keeps_the_third_buffer(monkeypatch):
     states = _tripleBuffered(monkeypatch, "", ["tdm3"])
     assert states
