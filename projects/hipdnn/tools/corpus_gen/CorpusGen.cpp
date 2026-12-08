@@ -12,6 +12,7 @@
 #include <hipdnn_corpus_gen/CorpusManifest.hpp>
 #include <hipdnn_corpus_gen/CorpusOutput.hpp>
 #include <hipdnn_corpus_gen/EngineCoverage.hpp>
+#include <hipdnn_corpus_gen/EngineSelection.hpp>
 #include <hipdnn_corpus_gen/GraphIdentity.hpp>
 #include <hipdnn_corpus_gen/KernelCatalogSource.hpp>
 #include <hipdnn_corpus_gen/MetadataCorpus.hpp>
@@ -33,6 +34,7 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -44,6 +46,8 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -117,6 +121,10 @@ std::vector<std::pair<int64_t, std::string>> loadedEngines(hipdnnHandle_t handle
     return engines;
 }
 
+/// The most `--threads` takes: each thread holds a hipDNN handle and a stack, so a larger
+/// value is a typo rather than a host, and one far past it can exhaust memory before it runs.
+constexpr size_t MAX_SEARCH_THREADS = 256;
+
 struct Options
 {
     std::vector<std::string> pluginDirs;
@@ -183,6 +191,10 @@ struct Options
 
     /// Ceiling in bytes across a searched problem's tensors.
     int64_t maxBytes = 256LL * 1024 * 1024;
+
+    /// `--threads`: the search threads, each with its own hipDNN handle (and oracle), since a
+    /// handle's resource managers are not thread-safe. The corpus does not depend on it.
+    size_t threads = 1;
 };
 
 void printHelp(const char* program)
@@ -194,7 +206,10 @@ void printHelp(const char* program)
         << "  --engine-name <name>   REQUIRED. Engine to generate for, e.g.\n"
         << "                         hipkernel:ConvFwd. Every problem is offered to it,\n"
         << "                         so the corpus is what that engine actually serves.\n"
-        << "                         Needs a GPU and --plugin-dir.\n"
+        << "                         Needs a GPU and --plugin-dir. The engines the\n"
+        << "                         plugins load that neither this nor\n"
+        << "                         --also-engine-name names are added to\n"
+        << "                         HIPDNN_DISABLE_ENGINES for the run (not for --probe).\n"
         << "  --engine-id <id>       Same, by id; decimal or 0x-prefixed hex\n"
         << "  --also-engine-name <name>  Another engine that must ALSO serve every\n"
         << "                         problem (repeatable): the corpus is then the\n"
@@ -243,8 +258,8 @@ void printHelp(const char* program)
         << "  --model-shapes <csv>   Recorded shapes as q.<parameter> columns (repeatable). A\n"
         << "                         file with no column for a parameter the operation lists\n"
         << "                         in model_shape_defaults (form, layout, scale, window,\n"
-        << "                         value_head_dim) reads every row as the listed value\n"
-        << "                         (plain, bshd, ...)\n"
+        << "                         value_head_dim, sink_dtype) reads every row as the\n"
+        << "                         listed value (plain, bshd, ...)\n"
         << "  --model-share <f>      Share of the corpus per source; a share of 0\n"
         << "  --kernel-share <f>     excludes that source rather than deferring it. With\n"
         << "  --sweep-share <f>      --count, each served edge kept and one sweep graph\n"
@@ -302,7 +317,16 @@ void printHelp(const char* program)
         << "                         256 MiB). Pack and model shapes are exempt: they\n"
         << "                         are real workloads, not proposals.\n"
         << "  --max-skeleton <n>     Declared regime combinations to try (default 512)\n"
+        << "  --threads <n>          Search threads (default 1, at most 256). The first\n"
+        << "                         pass and each growth round search up to n\n"
+        << "                         categorical combinations at once, each thread asking\n"
+        << "                         the engine through a hipDNN handle of its own. The\n"
+        << "                         output is identical, byte for byte, for any n.\n"
+        << "                         Admission and the focused searches (quotas, floors)\n"
+        << "                         stay on one thread.\n"
         << "  --seed <n>             Reproducibility seed\n\n"
+        << "A search running past a minute says on stderr where it has got to, once a\n"
+        << "minute.\n\n"
         << "Exit status: 0 success; 1 bad arguments or an unregistered engine; 2 empty\n"
         << "corpus; 3 fewer than --count without the engine being shown to serve no more.\n";
 }
@@ -490,6 +514,16 @@ ParseOutcome parseArguments(const std::vector<std::string>& args, Options& optio
             // Non-negative, so the recorded (unsigned) seed passes back through --seed.
             reader.integer(options.exploration.seed, 0);
         }
+        else if(arg == "--threads")
+        {
+            reader.integer(options.threads, 1);
+            if(options.threads > MAX_SEARCH_THREADS)
+            {
+                std::cerr << "--threads needs a number of at most " << MAX_SEARCH_THREADS
+                          << ", not '" << options.threads << "'\n";
+                return ParseOutcome::INVALID;
+            }
+        }
         else
         {
             std::cerr << "Unknown argument: " << arg << "\n";
@@ -663,6 +697,7 @@ nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolE
                              {"refused_by_oracle", tally.refusedByOracle},
                              {"admitted", tally.admitted},
                              {"held", tally.held},
+                             {"repeated", tally.repeated},
                              {"delivered", deliveredOf[i]}};
     }
     return nlohmann::json{
@@ -689,7 +724,9 @@ std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
         = kept ? " (--keep may have left out every combination it fits)" : "";
     if(tally.drawn == 0)
     {
-        return "no explored combination it fits was given points" + keepNote;
+        return tally.repeated > 0
+                   ? std::string("every draw repeated a point its combination had already judged")
+                   : "no explored combination it fits was given points" + keepNote;
     }
     const auto constraintRefusals
         = tally.refusedByConstraints > 0
@@ -910,10 +947,14 @@ std::string shortQuotaLine(const std::string& operation,
     return line;
 }
 
-/// One line per operation searched against an engine: its queries, and their cost per query.
+/// One line per operation searched against an engine: its queries, the time spent in them
+/// against the wall time since @p searchStart, and their cost per query. When @p threads
+/// searched at once, the query time is every thread's added up, thread-seconds that can exceed
+/// the wall time, and the line says so.
 void printQueryTiming(const std::string& operation,
                       const hipdnn_corpus_gen::OracleTiming& timing,
-                      std::chrono::steady_clock::time_point searchStart)
+                      std::chrono::steady_clock::time_point searchStart,
+                      size_t threads)
 {
     if(timing.queries == 0)
     {
@@ -923,17 +964,286 @@ void printQueryTiming(const std::string& operation,
         = std::chrono::duration<double>(std::chrono::steady_clock::now() - searchStart).count();
     const auto perQuery
         = [&timing](double seconds) { return seconds * 1e6 / static_cast<double>(timing.queries); };
+    const auto spent = timing.buildSeconds + timing.loadSeconds + timing.askSeconds;
+    std::array<char, 64> spentText{};
+    if(threads > 1)
+    {
+        std::snprintf(spentText.data(),
+                      spentText.size(),
+                      "%.1f thread-seconds (%zu threads)",
+                      spent,
+                      threads);
+    }
+    else
+    {
+        std::snprintf(spentText.data(), spentText.size(), "%.1f s", spent);
+    }
     std::fprintf(stderr,
-                 "%s: %lld engine queries in %.1f s of %.1f s -- per query: build %.0f us, "
+                 "%s: %lld engine queries in %s of %.1f s -- per query: build %.0f us, "
                  "load %.0f us, ask %.0f us\n",
                  operation.c_str(),
                  static_cast<long long>(timing.queries),
-                 timing.buildSeconds + timing.loadSeconds + timing.askSeconds,
+                 spentText.data(),
                  wall,
                  perQuery(timing.buildSeconds),
                  perQuery(timing.loadSeconds),
                  perQuery(timing.askSeconds));
 }
+
+/// The progress report of @p operation, whose clock started at @p start: a line on stderr once
+/// it has run a minute, then at most once a minute, so a short run says nothing. Its searches
+/// report through it, and so do the loops that admit and write its problems. It says only what
+/// has finished, so it reads the same at any --threads but for the time; it writes nothing
+/// else.
+std::function<void(const hipdnn_corpus_gen::SearchProgress&)>
+    progressLine(const std::string& operation, std::chrono::steady_clock::time_point start)
+{
+    static constexpr std::chrono::minutes INTERVAL{1};
+    // Shared by the copies the searches' requests take, so every stage keeps the one pace.
+    const auto due = std::make_shared<std::chrono::steady_clock::time_point>(start + INTERVAL);
+    return [operation, start, due](const hipdnn_corpus_gen::SearchProgress& progress) {
+        const auto now = std::chrono::steady_clock::now();
+        if(now < *due)
+        {
+            return;
+        }
+        *due = now + INTERVAL;
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+        std::ostringstream line;
+        line << "corpus_gen: " << operation << ": " << progress.stage << " " << progress.done << "/"
+             << progress.total << " " << progress.unit << ", " << progress.queries
+             << " oracle queries, ";
+        const auto twoDigits
+            = [&line](long long value) { line << (value < 10 ? "0" : "") << value; };
+        if(seconds >= 3600)
+        {
+            line << seconds / 3600 << "h";
+            twoDigits(seconds / 60 % 60);
+        }
+        else
+        {
+            line << seconds / 60;
+        }
+        line << "m";
+        twoDigits(seconds % 60);
+        line << "s\n";
+        // One write, so the line is never split by another.
+        std::cerr << line.str();
+    };
+}
+
+/// Leaves the engines a run does not ask out of the plugins' load. A plugin answers one engine's
+/// applicability by evaluating every engine it registered, so the engines of @p engines that
+/// @p asked does not name go into HIPDNN_DISABLE_ENGINES (after the caller's own entries) and
+/// the plugins are reloaded: eager unloading releases them now that no handle holds them; lazy
+/// is the default. @p handle is then one made after the reload. False, having said why, when
+/// the reload fails or an asked engine is not registered after it.
+bool loadOnlyAskedEngines(hipdnnHandle_t& handle,
+                          const std::vector<std::pair<int64_t, std::string>>& engines,
+                          const std::vector<std::string>& asked)
+{
+    std::vector<std::string> loadedNames;
+    loadedNames.reserve(engines.size());
+    for(const auto& engine : engines)
+    {
+        loadedNames.push_back(engine.second);
+    }
+    const auto callerDisabled = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DISABLE_ENGINES", "");
+    const auto disabled = hipdnn_corpus_gen::disabledEngines(loadedNames, asked, callerDisabled);
+    if(disabled == callerDisabled)
+    {
+        return true;
+    }
+    hipdnnDestroy(handle);
+    handle = nullptr;
+    hipdnn_data_sdk::utilities::setEnv("HIPDNN_DISABLE_ENGINES", disabled.c_str());
+    if(hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_EAGER) != HIPDNN_STATUS_SUCCESS
+       || hipdnnSetPluginUnloadMode_ext(HIPDNN_PLUGIN_UNLOAD_LAZY) != HIPDNN_STATUS_SUCCESS
+       || hipdnnCreate(&handle) != HIPDNN_STATUS_SUCCESS)
+    {
+        std::cerr << "Failed to reload the engine plugins with only the asked engines\n";
+        return false;
+    }
+    const auto reloaded = loadedEngines(handle);
+    for(const auto& name : asked)
+    {
+        if(std::none_of(
+               reloaded.begin(), reloaded.end(), [&](const auto& e) { return e.second == name; }))
+        {
+            std::cerr << "Engine '" << name
+                      << "' is not registered once the plugins are reloaded; is it "
+                         "listed in HIPDNN_DISABLE_ENGINES?\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Adds a hipDNN handle per search thread past the first to @p handles, @p threads in all with
+/// the first's: a handle's resource managers are not thread-safe. False, having said why, when
+/// one cannot be made.
+bool createSearchHandles(size_t threads, std::vector<hipdnnHandle_t>& handles)
+{
+    for(size_t thread = 1; thread < threads; ++thread)
+    {
+        hipdnnHandle_t extra = nullptr;
+        if(hipdnnCreate(&extra) != HIPDNN_STATUS_SUCCESS)
+        {
+            std::cerr << "Failed to create a hipDNN handle for search thread " << thread << "\n";
+            return false;
+        }
+        handles.push_back(extra);
+    }
+    return true;
+}
+
+/// What a search thread past the first counts apart from the others. The first counts into the
+/// operation's own tallies, as admission and the focused searches do: it uses the main thread's
+/// handle, and the main thread only waits while the search runs.
+struct SearchTally
+{
+    int64_t buildFailures = 0;
+    std::string firstBuildError;
+    hipdnn_corpus_gen::OracleTiming timing;
+};
+
+/// Adds what the search threads past the first counted in @p tallies to @p result and
+/// @p timing, in thread order. The times become thread-seconds, more than the wall time.
+void addSearchTallies(const std::vector<SearchTally>& tallies,
+                      hipdnn_corpus_gen::MetadataOperationCorpus& result,
+                      hipdnn_corpus_gen::OracleTiming& timing)
+{
+    for(size_t thread = 1; thread < tallies.size(); ++thread)
+    {
+        const auto& apart = tallies[thread];
+        result.buildFailures += apart.buildFailures;
+        if(result.firstBuildError.empty())
+        {
+            result.firstBuildError = apart.firstBuildError;
+        }
+        timing += apart.timing;
+    }
+}
+
+/// The graphs of the excluded corpora (`--exclude-corpus`), asked about by point.
+///
+/// An excluded configuration is valid -- the engine serves it -- and only not returned: the
+/// search holds it, as it holds a point already pooled, and keeps walking through it. Refused
+/// instead, it fences the walk out of the region the excluded corpora cover, and a search that
+/// starts there finds nothing new however many problems are asked for. The key is the one the
+/// graph would be written under, computed exactly as emission computes it.
+class ExcludedGraphs
+{
+public:
+    using Declarations = std::vector<std::pair<std::string, hipdnn_corpus_gen::OperationMetadata>>;
+
+    ExcludedGraphs(std::set<std::string> keys, const Declarations& declarations)
+        : _keys(std::move(keys))
+        , _declarations(&declarations)
+    {
+    }
+
+    /// Whether an excluded corpus holds @p point's graph. It counts nothing, so the search may
+    /// ask from every thread, and about runs it discards (see ProblemCorpus::heldReached).
+    bool holds(const std::string& operation, const ProblemPoint& point)
+    {
+        return !keyOf(operation, point).empty();
+    }
+
+    /// The same, counting the graph as held out when one does.
+    bool holdOut(const std::string& operation, const ProblemPoint& point)
+    {
+        return holdOut(keyOf(operation, point));
+    }
+
+    /// Whether an excluded corpus holds the graph keyed @p key, counting it as held out when one
+    /// does.
+    bool holdOut(const std::string& key)
+    {
+        if(key.empty() || _keys.count(key) == 0)
+        {
+            return false;
+        }
+        _heldOut.insert(key);
+        return true;
+    }
+
+    /// Counts as held out what the search held of these: each point of @p reached
+    /// (ProblemCorpus::heldReached) that @p pooled, described, does not hold, and that an
+    /// excluded corpus does.
+    void holdOutReached(const std::string& operation,
+                        const std::vector<ProblemPoint>& reached,
+                        const std::set<std::string>& pooled)
+    {
+        for(const auto& point : reached)
+        {
+            if(pooled.count(hipdnn_corpus_gen::detail::describe(point)) == 0)
+            {
+                holdOut(operation, point);
+            }
+        }
+    }
+
+    /// The excluded graphs this run held out.
+    const std::set<std::string>& heldOut() const
+    {
+        return _heldOut;
+    }
+
+private:
+    /// The content key of @p point's graph when an excluded corpus holds it, else empty. The
+    /// memo is locked; the graph is built outside the lock, two threads racing on one point
+    /// computing the same key.
+    std::string keyOf(const std::string& operation, const ProblemPoint& point)
+    {
+        if(_keys.empty())
+        {
+            return {};
+        }
+        const auto described = operation + "|" + hipdnn_corpus_gen::detail::describe(point);
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            const auto known = _memo.find(described);
+            if(known != _memo.end())
+            {
+                return known->second;
+            }
+        }
+        std::string held;
+        const auto declaration
+            = std::find_if(_declarations->begin(), _declarations->end(), [&](const auto& entry) {
+                  return entry.second.operation == operation;
+              });
+        if(declaration != _declarations->end())
+        {
+            const auto graph = hipdnn_corpus_gen::buildGraphFor(declaration->second, point);
+            if(graph.ok())
+            {
+                auto key = hipdnn_corpus_gen::stampGraphIdentity(
+                               graph.bytes,
+                               hipdnn_corpus_gen::graphNameFor(
+                                   operation,
+                                   hipdnn_corpus_gen::regimeLabel(declaration->second, point),
+                                   point))
+                               .key;
+                if(_keys.count(key) > 0)
+                {
+                    held = std::move(key);
+                }
+            }
+        }
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _memo.emplace(described, held);
+        return held;
+    }
+
+    std::set<std::string> _keys;
+    const Declarations* _declarations;
+    /// Per `<operation>|<point>`, keyOf's answer.
+    std::map<std::string, std::string> _memo;
+    std::mutex _mutex;
+    std::set<std::string> _heldOut;
+};
 
 /// The search account's manifest report, also said on stderr.
 nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpus)
@@ -949,6 +1259,7 @@ nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpu
               << " found a foothold by drawing\n";
     return nlohmann::json{{"oracle_queries", corpus.constraintAdmissions},
                           {"searched", account.searched},
+                          {"pooled_shapes", account.pooledShapes},
                           {"seed_checks", account.seedChecks},
                           {"seeds_accepted", account.seedsAccepted},
                           {"draw_checks", account.drawChecks},
@@ -1145,7 +1456,18 @@ int runGenerator(const std::vector<std::string>& args)
         }
         if(selected.operations.empty())
         {
-            std::cerr << "no declaration for operation '" << options.onlyOperation << "'\n";
+            // Either this build predates the declaration, or nothing declares the operation:
+            // say which operations are declared and where a new one goes.
+            std::cerr << "no declaration for operation '" << options.onlyOperation << "' in "
+                      << options.operationsDir << "; declared:";
+            for(const auto& entry : declarations.operations)
+            {
+                std::cerr << " " << entry.second.operation;
+            }
+            std::cerr << "\nan operation none of these declares needs an <operation>.opmeta.json "
+                         "there and a graph builder in GraphBuilderRegistry.hpp before an "
+                         "engine for it can be measured (projects/hipdnn/docs/"
+                         "AddingNewOperations.md, Corpus Generation)\n";
             return 1;
         }
     }
@@ -1323,10 +1645,16 @@ int runGenerator(const std::vector<std::string>& args)
         std::cerr << "Failed to create a hipDNN handle\n";
         return 1;
     }
-    const auto release = [&handle]() {
+    /// The handles of the search threads past the first, which uses @ref handle.
+    std::vector<hipdnnHandle_t> searchHandles;
+    const auto release = [&handle, &searchHandles]() {
         if(handle != nullptr)
         {
             hipdnnDestroy(handle);
+        }
+        for(auto* extra : searchHandles)
+        {
+            hipdnnDestroy(extra);
         }
     };
 
@@ -1384,11 +1712,30 @@ int runGenerator(const std::vector<std::string>& args)
             }
             options.alsoEngineIds.push_back(also->first);
         }
+
+        // Ask only the named engines. A probe ranks every loaded engine, so it keeps them all.
+        std::vector<std::string> askedNames{resolvedEngine};
+        askedNames.insert(
+            askedNames.end(), options.alsoEngineNames.begin(), options.alsoEngineNames.end());
+        if(options.probe.empty() && !loadOnlyAskedEngines(handle, engines, askedNames))
+        {
+            release();
+            return 1;
+        }
     }
     else if(!options.alsoEngineNames.empty())
     {
         std::cerr << "--also-engine-name needs an engine to ask: it cannot be combined with "
                      "--without-engine\n";
+        release();
+        return 1;
+    }
+
+    // Made after the reload above, so each loads only the asked engines; past the first, a
+    // handle costs microseconds, the plugins being loaded already. A probe searches nothing.
+    if(handle != nullptr && options.probe.empty()
+       && !createSearchHandles(options.threads, searchHandles))
+    {
         release();
         return 1;
     }
@@ -1545,51 +1892,7 @@ int runGenerator(const std::vector<std::string>& args)
               return hipdnn_corpus_gen::keeps(keep, point);
           };
 
-    // An excluded configuration is valid -- the engine serves it -- and only not returned: the
-    // search holds it, as it holds a point already pooled, and keeps walking through it. Refused
-    // instead, it fences the walk out of the region the excluded corpora cover, and a search that
-    // starts there finds nothing new however many problems are asked for. The key is the one the
-    // graph would be written under, computed exactly as emission computes it.
-    std::set<std::string> heldOutIds;
-    std::map<std::string, bool> excludedByKey;
-    const auto excludedPoint = [&](const std::string& operation, const ProblemPoint& point) {
-        if(excluded.empty())
-        {
-            return false;
-        }
-        const auto key = operation + "|" + hipdnn_corpus_gen::detail::describe(point);
-        const auto known = excludedByKey.find(key);
-        if(known != excludedByKey.end())
-        {
-            return known->second;
-        }
-        bool held = false;
-        const auto declaration
-            = std::find_if(selected.operations.begin(),
-                           selected.operations.end(),
-                           [&](const auto& entry) { return entry.second.operation == operation; });
-        if(declaration != selected.operations.end())
-        {
-            const auto graph = hipdnn_corpus_gen::buildGraphFor(declaration->second, point);
-            if(graph.ok())
-            {
-                const auto id = hipdnn_corpus_gen::stampGraphIdentity(
-                                    graph.bytes,
-                                    hipdnn_corpus_gen::graphNameFor(
-                                        operation,
-                                        hipdnn_corpus_gen::regimeLabel(declaration->second, point),
-                                        point))
-                                    .key;
-                held = excluded.count(id) > 0;
-                if(held)
-                {
-                    heldOutIds.insert(id);
-                }
-            }
-        }
-        excludedByKey.emplace(key, held);
-        return held;
-    };
+    ExcludedGraphs excludedGraphs(std::move(excluded), selected.operations);
 
     const auto start = std::chrono::steady_clock::now();
 
@@ -1686,29 +1989,46 @@ int runGenerator(const std::vector<std::string>& args)
         result.operation = metadata.operation;
         addDeclaredWeights(categoricalWeights, metadata);
 
+        // The operation's progress line, once it has run a minute: its searches report through
+        // it, and so does each loop past them that admits or writes one problem at a time, so
+        // no stage of the run is silent for long.
+        const auto progress = progressLine(result.operation, searchStart);
+        const auto reportStep = [&](const char* stage, size_t done, size_t total) {
+            hipdnn_corpus_gen::SearchProgress step;
+            step.stage = stage;
+            step.done = static_cast<int64_t>(done);
+            step.total = static_cast<int64_t>(total);
+            step.unit = "problems";
+            step.queries = handle != nullptr ? timing.queries : result.corpus.constraintAdmissions;
+            progress(step);
+        };
+
         // Every source passes the same engine test; a problem is served only if every named
         // engine serves it. The byte ceiling applies only to the search: pack and model shapes
         // are real workloads.
         std::vector<int64_t> askedEngines{options.engineId};
         askedEngines.insert(
             askedEngines.end(), options.alsoEngineIds.begin(), options.alsoEngineIds.end());
-        const auto everyEngine = [&](int64_t maxBytes) {
-            std::vector<hipdnn_corpus_gen::ProblemOracle> each;
-            each.reserve(askedEngines.size());
-            for(const auto id : askedEngines)
-            {
-                each.push_back(hipdnn_corpus_gen::makeCorpusOracle(handle,
-                                                                   id,
-                                                                   metadata,
-                                                                   &result.buildFailures,
-                                                                   &result.firstBuildError,
-                                                                   maxBytes,
-                                                                   &timing));
-            }
-            return hipdnn_corpus_gen::allOf(std::move(each));
+        std::vector<SearchTally> searchTallies(options.threads);
+        const auto everyEngine = [&](int64_t maxBytes, size_t thread) {
+            const bool first = thread == 0;
+            auto& apart = searchTallies[thread];
+            return hipdnn_corpus_gen::makeCorpusOracle(
+                first || handle == nullptr ? handle : searchHandles[thread - 1],
+                askedEngines,
+                metadata,
+                first ? &result.buildFailures : &apart.buildFailures,
+                first ? &result.firstBuildError : &apart.firstBuildError,
+                maxBytes,
+                first ? &timing : &apart.timing);
         };
-        const auto oracle = everyEngine(/*maxBytes=*/0);
-        const auto searchOracle = everyEngine(options.maxBytes);
+        const auto oracle = everyEngine(/*maxBytes=*/0, 0);
+        std::vector<hipdnn_corpus_gen::ProblemOracle> searchOracles;
+        searchOracles.reserve(options.threads);
+        for(size_t thread = 0; thread < options.threads; ++thread)
+        {
+            searchOracles.push_back(everyEngine(options.maxBytes, thread));
+        }
 
         // Graphs are built and stamped at admission, before selection, so `--exclude-corpus`
         // filters by content key and `--count` is not left short afterwards.
@@ -1741,12 +2061,7 @@ int runGenerator(const std::vector<std::string>& args)
                                              result.operation, entry.regime, entry.point)))
                             .first;
             }
-            if(excluded.count(known->second.key) > 0)
-            {
-                heldOutIds.insert(known->second.key);
-                return false;
-            }
-            return true;
+            return !excludedGraphs.holdOut(known->second.key);
         };
 
         // Pack and model shapes are admitted first (finite and cheap); the search then fills
@@ -1761,6 +2076,7 @@ int runGenerator(const std::vector<std::string>& args)
         if(enabled("kernel"))
         {
             auto harvested = hipdnn_corpus_gen::collectPacks(metadata, packPaths, /*maxBytes=*/0);
+            size_t done = 0;
             for(auto& entry : harvested.first)
             {
                 if(admit(entry, false))
@@ -1768,6 +2084,7 @@ int runGenerator(const std::vector<std::string>& args)
                     pooled.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                     pools["kernel"].push_back(std::move(entry));
                 }
+                reportStep("pack shapes", ++done, harvested.first.size());
             }
             for(const auto& report : harvested.second)
             {
@@ -1787,6 +2104,7 @@ int runGenerator(const std::vector<std::string>& args)
             }
             hipdnn_corpus_gen::ModelShapeReport report;
             auto shapes = hipdnn_corpus_gen::readModelShapes(metadata, path, report);
+            size_t done = 0;
             for(auto& entry : shapes)
             {
                 if(admit(entry, false))
@@ -1794,6 +2112,7 @@ int runGenerator(const std::vector<std::string>& args)
                     pooled.insert(hipdnn_corpus_gen::detail::describe(entry.point));
                     pools["model"].push_back(std::move(entry));
                 }
+                reportStep("model shapes", ++done, shapes.size());
             }
             sourceReports["model_shapes"].push_back(
                 nlohmann::json{{"path", report.path.string()},
@@ -1806,6 +2125,7 @@ int runGenerator(const std::vector<std::string>& args)
         }
 
         auto request = options.exploration;
+        request.progress = progress;
         request.corpusTarget
             = options.count > 0
                   ? std::max<int64_t>(0, options.count - static_cast<int64_t>(pooled.size()))
@@ -1819,20 +2139,29 @@ int runGenerator(const std::vector<std::string>& args)
                 request.seedPoints.push_back(entry.point);
             }
         }
-        const hipdnn_corpus_gen::ProblemOracle admits = [&](const ProblemPoint& point) {
-            return searchFilter(result.operation, point) && searchOracle(point);
-        };
+        // One per search thread, each asking through its own oracle.
+        std::vector<hipdnn_corpus_gen::ProblemOracle> searchAdmits;
+        searchAdmits.reserve(searchOracles.size());
+        for(const auto& searchOracle : searchOracles)
+        {
+            searchAdmits.emplace_back([&, asks = &searchOracle](const ProblemPoint& point) {
+                return searchFilter(result.operation, point) && (*asks)(point);
+            });
+        }
+        const auto& admits = searchAdmits.front();
         const hipdnn_corpus_gen::ProblemOracle alreadyPooled = [&](const ProblemPoint& point) {
             return pooled.count(hipdnn_corpus_gen::detail::describe(point)) > 0
-                   || excludedPoint(result.operation, point);
+                   || excludedGraphs.holds(result.operation, point);
         };
         // A pack-coverage engine serves exactly its pack, so it is not searched; neither is a
         // sweep with no share.
         const bool searched = !coverageIsPack && enabled("sweep");
         if(searched)
         {
-            result.corpus
-                = hipdnn_corpus_gen::exploreProblemSpace(metadata, request, admits, alreadyPooled);
+            result.corpus = hipdnn_corpus_gen::exploreProblemSpace(
+                metadata, request, searchAdmits, alreadyPooled);
+            addSearchTallies(searchTallies, result, timing);
+            excludedGraphs.holdOutReached(result.operation, result.corpus.heldReached, pooled);
             categoricalCombinations[result.operation] = nlohmann::json{
                 {"total", static_cast<int64_t>(result.corpus.categoricalTotal)},
                 {"constraint_empty",
@@ -1846,7 +2175,7 @@ int runGenerator(const std::vector<std::string>& args)
         }
 
         const auto problems = result.corpus.problems();
-        printQueryTiming(result.operation, timing, searchStart);
+        printQueryTiming(result.operation, timing, searchStart, searched ? options.threads : 1);
         std::cerr << result.operation << ": " << problems.size() << " problems";
         if(result.buildFailures > 0)
         {
@@ -1884,6 +2213,7 @@ int runGenerator(const std::vector<std::string>& args)
             {
                 pools["sweep"].push_back(std::move(entry));
             }
+            reportStep("admission", i + 1, problems.size());
         }
 
         // Under-filled regimes are searched again with their declared equalities pinned, for
@@ -1923,17 +2253,20 @@ int runGenerator(const std::vector<std::string>& args)
                     anchors.push_back(entry.point);
                 }
             }
+            // The focused searches run on this thread alone, so their `held` counts directly.
             const hipdnn_corpus_gen::ProblemOracle alreadyHave = [&](const ProblemPoint& point) {
                 return everything.count(hipdnn_corpus_gen::detail::describe(point)) > 0
-                       || excludedPoint(result.operation, point);
+                       || excludedGraphs.holdOut(result.operation, point);
             };
+            auto focusRequest = options.exploration;
+            focusRequest.progress = request.progress;
             focused = searchShortRegimes(
                 metadata,
                 result.operation,
                 quotas->second,
                 byRegime,
                 coverageIsPack,
-                options.exploration,
+                focusRequest,
                 focusFor.at(result.operation),
                 admits,
                 alreadyHave,
@@ -2113,7 +2446,7 @@ int runGenerator(const std::vector<std::string>& args)
         // Maps problem id to q.* values without re-running the generator.
         std::ofstream index(root / (result.operation + ".problems.csv"));
         bool wroteHeader = false;
-
+        size_t written = 0;
         for(const auto& entry : chosen)
         {
             const auto& graph = stamped.at(result.operation + "|"
@@ -2162,6 +2495,7 @@ int runGenerator(const std::vector<std::string>& args)
                 (root / "results" / (graph.name + ".csv")).string())
                      << "\n";
             ++total;
+            reportStep("writing graphs", ++written, chosen.size());
         }
         index.close();
         if(!index)
@@ -2179,9 +2513,9 @@ int runGenerator(const std::vector<std::string>& args)
         throw std::runtime_error("Failed to write " + (root / "commands.txt").string());
     }
 
-    if(!heldOutIds.empty())
+    if(!excludedGraphs.heldOut().empty())
     {
-        std::cerr << "Held out " << heldOutIds.size()
+        std::cerr << "Held out " << excludedGraphs.heldOut().size()
                   << " problem(s) already in the excluded corpora" << "\n";
     }
 
@@ -2215,7 +2549,7 @@ int runGenerator(const std::vector<std::string>& args)
         {
             manifest.reports["also_engines"] = options.alsoEngineNames;
         }
-        manifest.reports["excluded"] = static_cast<int64_t>(heldOutIds.size());
+        manifest.reports["excluded"] = static_cast<int64_t>(excludedGraphs.heldOut().size());
         addReport(manifest.reports, "regime_quota", quotaReports);
         addReport(manifest.reports, "served_extent", servedExtent);
         addReport(manifest.reports, "anchored_share", anchoredShare);

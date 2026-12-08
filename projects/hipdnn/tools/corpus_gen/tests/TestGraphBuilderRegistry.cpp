@@ -707,7 +707,9 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionAdmitsARealLayer)
 TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
 {
     // Test SDK fixtures may ignore parameters (createValidLayernormFpropGraph ignores its
-    // dtypes), which is fatal for a corpus. Perturb each parameter and require the bytes change.
+    // dtypes), which is fatal for a corpus. Perturb each parameter and require the bytes change,
+    // at the baseline or, for a parameter another facet gates (an SDPA sink's type reaches only
+    // a sink form's graph), with one other categorical parameter at another of its values.
     for(const auto& entry :
         std::filesystem::directory_iterator(hipdnn_corpus_gen::test::operationsDir()))
     {
@@ -749,32 +751,50 @@ TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
             continue;
         }
 
-        for(const auto& parameter : metadata.parameters)
-        {
-            auto perturbed = baseline;
+        // @p point with @p parameter moved off its baseline value.
+        const auto perturb = [](ProblemPoint point, const Parameter& parameter) {
             if(parameter.type == ParameterType::ENUM)
             {
-                if(parameter.values.size() < 2)
-                {
-                    continue;
-                }
-                perturbed[parameter.name] = parameter.values.back();
+                point[parameter.name] = parameter.values.back();
             }
             else if(parameter.type == ParameterType::BOOL)
             {
-                perturbed[parameter.name] = true;
+                point[parameter.name] = true;
             }
             else
             {
-                perturbed[parameter.name] = int64_t{16};
+                point[parameter.name] = int64_t{16};
             }
+            return point;
+        };
 
-            const auto changed = buildGraphFor(metadata, perturbed);
+        for(const auto& parameter : metadata.parameters)
+        {
+            if(parameter.type == ParameterType::ENUM && parameter.values.size() < 2)
+            {
+                continue;
+            }
+            const auto changed = buildGraphFor(metadata, perturb(baseline, parameter));
             ASSERT_TRUE(changed.ok())
                 << metadata.operation << "." << parameter.name << ": " << changed.error;
-            EXPECT_NE(changed.bytes, reference.bytes)
-                << metadata.operation << " declares '" << parameter.name
-                << "' but changing it does not change the graph";
+            bool reached = changed.bytes != reference.bytes;
+            for(const auto& gate : metadata.parameters)
+            {
+                if(reached || gate.name == parameter.name || gate.type != ParameterType::ENUM)
+                {
+                    continue;
+                }
+                for(size_t i = 1; i < gate.values.size() && !reached; ++i)
+                {
+                    auto context = baseline;
+                    context[gate.name] = gate.values[i];
+                    const auto gated = buildGraphFor(metadata, context);
+                    const auto moved = buildGraphFor(metadata, perturb(context, parameter));
+                    reached = gated.ok() && moved.ok() && gated.bytes != moved.bytes;
+                }
+            }
+            EXPECT_TRUE(reached) << metadata.operation << " declares '" << parameter.name
+                                 << "' but changing it changes no graph";
         }
     }
 }

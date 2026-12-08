@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/knob_value_generated.h>
@@ -17,6 +18,9 @@
 #include <hipdnn_flatbuffers_sdk/utilities/json/TensorAttributes.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <initializer_list>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -320,6 +324,33 @@ TEST(TestJson, SdpaGraphWithoutCuSeqLenKeysStillLoads)
     const auto* sourceSdpa = source->nodes()->Get(0)->attributes_as_SdpaAttributes();
     EXPECT_EQ(sdpa->q_tensor_uid(), sourceSdpa->q_tensor_uid());
     EXPECT_EQ(sdpa->o_tensor_uid(), sourceSdpa->o_tensor_uid());
+}
+
+TEST(TestJson, CustomOpDeclaredFlopsRoundTrips)
+{
+    const auto graphBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph(int64_t{4096});
+    const auto* graph = GetGraph(graphBuilder.GetBufferPointer());
+    const nlohmann::json graphJson = *graph;
+    EXPECT_EQ(graphJson.at("nodes").at(0).at("declared_flops"), 4096);
+
+    toJsonAndBackTestSuite(graph, "(custom op with declared FLOPs)");
+}
+
+// Graphs serialized before declared_flops existed omit the key; the reader must treat it as
+// absent, so the node's work stays unknown rather than failing to load.
+TEST(TestJson, CustomOpGraphWithoutDeclaredFlopsKeyStillLoads)
+{
+    const auto sourceBuilder = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    nlohmann::json graphJson = *GetGraph(sourceBuilder.GetBufferPointer());
+    ASSERT_EQ(graphJson.at("nodes").at(0).erase("declared_flops"), 1U);
+
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson));
+    const auto* custom
+        = GetGraph(builder.GetBufferPointer())->nodes()->Get(0)->attributes_as_CustomOpAttributes();
+    ASSERT_NE(custom, nullptr);
+    EXPECT_FALSE(custom->declared_flops().has_value());
+    EXPECT_EQ(custom->custom_op_id()->str(), "my_plugin_op");
 }
 
 TEST(TestJson, GraphVersionSerializesToJson)
@@ -920,6 +951,392 @@ TEST(TestJson, TensorAttributesWithoutRuntimePassByValueDefaultsFalse)
 
     const auto* attr = flatbuffers::GetRoot<TensorAttributes>(builder.GetBufferPointer());
     EXPECT_FALSE(attr->is_runtime_pass_by_value());
+}
+
+namespace
+{
+void expectRequiredNodeGroups(const flatbuffers::FlatBufferBuilder& graphBuilder,
+                              NodeAttributes nodeType,
+                              std::initializer_list<const char*> requiredGroups)
+{
+    const nlohmann::json graph = *GetGraph(graphBuilder.GetBufferPointer());
+    const auto& node = graph.at("nodes").at(0);
+    SCOPED_TRACE(node.at("type").dump());
+
+    flatbuffers::FlatBufferBuilder controlBuilder;
+    controlBuilder.Finish(hipdnn_flatbuffers_sdk::json::to<Node>(controlBuilder, node));
+    EXPECT_EQ(flatbuffers::GetRoot<Node>(controlBuilder.GetBufferPointer())->attributes_type(),
+              nodeType);
+    for(const auto* group : requiredGroups)
+    {
+        SCOPED_TRACE(group);
+        auto missingGroup = node;
+        ASSERT_EQ(missingGroup.erase(group), 1u);
+        flatbuffers::FlatBufferBuilder builder;
+        try
+        {
+            (void)hipdnn_flatbuffers_sdk::json::to<Node>(builder, missingGroup);
+            ADD_FAILURE() << "Missing required group did not throw";
+        }
+        catch(const nlohmann::json::out_of_range& error)
+        {
+            EXPECT_EQ(error.id, 403);
+            EXPECT_NE(std::string{error.what()}.find(group), std::string::npos);
+        }
+    }
+}
+
+template <class Enum>
+void expectStrictEnum(Enum value, const char* token)
+{
+    SCOPED_TRACE(token);
+    EXPECT_EQ(nlohmann::json(value), token);
+    EXPECT_EQ(nlohmann::json(token).get<Enum>(), value);
+    const std::array<nlohmann::json, 4> invalid = {"unknown", 0, false, nullptr};
+    for(const auto& invalidValue : invalid)
+    {
+        SCOPED_TRACE(invalidValue.dump());
+        EXPECT_THROW((void)invalidValue.get<Enum>(), std::invalid_argument);
+    }
+}
+} // namespace
+
+TEST(TestJson, ConvolutionReadersRequireInputsOutputsAndParameters)
+{
+    using namespace hipdnn_test_sdk::utilities;
+    const std::initializer_list<const char*> groups = {"inputs", "outputs", "parameters"};
+    expectRequiredNodeGroups(
+        createValidConvFwdGraph(), NodeAttributes::ConvolutionFwdAttributes, groups);
+    expectRequiredNodeGroups(
+        createValidConvBwdGraph(), NodeAttributes::ConvolutionBwdAttributes, groups);
+    expectRequiredNodeGroups(
+        createValidConvWrwGraph(), NodeAttributes::ConvolutionWrwAttributes, groups);
+}
+
+TEST(TestJson, InferenceNormalizationAndBlockScaleReadersRequireInputsAndOutputs)
+{
+    using namespace hipdnn_test_sdk::utilities;
+    const std::initializer_list<const char*> groups = {"inputs", "outputs"};
+    expectRequiredNodeGroups(
+        createValidBatchnormInferenceGraph(), NodeAttributes::BatchnormInferenceAttributes, groups);
+    expectRequiredNodeGroups(createValidBatchnormWithVarianceInferenceGraph(),
+                             NodeAttributes::BatchnormInferenceAttributesVarianceExt,
+                             groups);
+    expectRequiredNodeGroups(createValidRMSNormGraph(), NodeAttributes::RMSNormAttributes, groups);
+    expectRequiredNodeGroups(createValidBlockScaleDequantizeGraph(),
+                             NodeAttributes::BlockScaleDequantizeAttributes,
+                             groups);
+    expectRequiredNodeGroups(
+        createValidBlockScaleQuantizeGraph(), NodeAttributes::BlockScaleQuantizeAttributes, groups);
+}
+
+TEST(TestJson, GraphEnumsKeepWireTokensAndRejectUnmappedValues)
+{
+    expectStrictEnum(DataType::UNSET, "unset");
+    expectStrictEnum(TensorValue::NONE, "NONE");
+    expectStrictEnum(NodeAttributes::NONE, "");
+    expectStrictEnum(ConvMode::UNSET, "UNSET");
+    enumTestSuite(ConvMode::CONVOLUTION, "CONVOLUTION", "convolution");
+    enumTestSuite(ConvMode::CROSS_CORRELATION, "CROSS_CORRELATION", "cross correlation");
+    expectStrictEnum(ResampleMode::NOT_SET, "not_set");
+    expectStrictEnum(PaddingMode::PADDING_NOT_SET, "padding_not_set");
+    expectStrictEnum(GateDomain::LOG, "log");
+    expectStrictEnum(PointwiseMode::MIN_OP, "min_op");
+    enumTestSuite(PointwiseMode::MAX_OP, "max_op", "pointwise maximum");
+    expectStrictEnum(ReductionMode::MIN_OP, "min");
+    enumTestSuite(ReductionMode::MAX_OP, "max", "reduction maximum");
+    expectStrictEnum(DiagonalAlignment::TOP_LEFT, "TOP_LEFT");
+    expectStrictEnum(AttentionImplementation::AUTO, "AUTO");
+    expectStrictEnum(MoeGroupedMatmulMode::NONE, "none");
+}
+
+TEST(TestJson, NormalizationPhasesKeepWireEncodingAndRejectInvalidValues)
+{
+    using namespace hipdnn_test_sdk::utilities;
+    const auto rmsBuilder = createValidRMSNormGraph();
+    const nlohmann::json rmsGraph = *GetGraph(rmsBuilder.GetBufferPointer());
+    auto rmsNode = rmsGraph.at("nodes").at(0);
+    const auto layerBuilder = createValidLayernormFpropGraph();
+    const nlohmann::json layerGraph = *GetGraph(layerBuilder.GetBufferPointer());
+    auto layerNode = layerGraph.at("nodes").at(0);
+
+    const auto decode = [](const nlohmann::json& node, flatbuffers::FlatBufferBuilder& builder) {
+        builder.Finish(hipdnn_flatbuffers_sdk::json::to<Node>(builder, node));
+        return flatbuffers::GetRoot<Node>(builder.GetBufferPointer());
+    };
+
+    for(const auto phase : EnumValuesNormFwdPhase())
+    {
+        SCOPED_TRACE(EnumNameNormFwdPhase(phase));
+        rmsNode["forward_phase"] = EnumNameNormFwdPhase(phase);
+        layerNode["forward_phase"] = static_cast<int>(phase);
+        flatbuffers::FlatBufferBuilder rmsDecoded;
+        flatbuffers::FlatBufferBuilder layerDecoded;
+        const auto* rms = decode(rmsNode, rmsDecoded)->attributes_as_RMSNormAttributes();
+        const auto* layer = decode(layerNode, layerDecoded)->attributes_as_LayernormAttributes();
+        ASSERT_NE(rms, nullptr);
+        ASSERT_NE(layer, nullptr);
+        EXPECT_EQ(rms->forward_phase(), phase);
+        EXPECT_EQ(layer->forward_phase(), phase);
+        const nlohmann::json rmsJson = *rms;
+        const nlohmann::json layerJson = *layer;
+        if(phase == NormFwdPhase::NOT_SET)
+        {
+            EXPECT_FALSE(rmsJson.contains("forward_phase"));
+        }
+        else
+        {
+            EXPECT_EQ(rmsJson.at("forward_phase"), EnumNameNormFwdPhase(phase));
+        }
+        EXPECT_EQ(layerJson.at("forward_phase"), static_cast<int>(phase));
+    }
+
+    rmsNode.erase("forward_phase");
+    layerNode.erase("forward_phase");
+    flatbuffers::FlatBufferBuilder rmsDefault;
+    flatbuffers::FlatBufferBuilder layerDefault;
+    EXPECT_EQ(decode(rmsNode, rmsDefault)->attributes_as_RMSNormAttributes()->forward_phase(),
+              NormFwdPhase::NOT_SET);
+    EXPECT_EQ(decode(layerNode, layerDefault)->attributes_as_LayernormAttributes()->forward_phase(),
+              NormFwdPhase::NOT_SET);
+
+    const std::array<nlohmann::json, 4> invalidRms = {"unknown", 1, true, nullptr};
+    for(const auto& phase : invalidRms)
+    {
+        SCOPED_TRACE(phase.dump());
+        rmsNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)decode(rmsNode, builder), std::invalid_argument);
+    }
+    const std::array<nlohmann::json, 7> invalidLayer
+        = {"INFERENCE", -1, 3, 256, 1.0, false, nullptr};
+    for(const auto& phase : invalidLayer)
+    {
+        SCOPED_TRACE(phase.dump());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)decode(layerNode, builder), std::invalid_argument);
+    }
+}
+
+TEST(TestJson, LayernormForwardPhaseReadsUnsignedIntegers)
+{
+    using Json = nlohmann::json;
+    using namespace hipdnn_test_sdk::utilities;
+    const auto layerBuilder = createValidLayernormFpropGraph();
+    const Json layerGraph = *GetGraph(layerBuilder.GetBufferPointer());
+    auto layerNode = layerGraph.at("nodes").at(0);
+
+    const auto decode = [](const Json& node, flatbuffers::FlatBufferBuilder& builder) {
+        builder.Finish(hipdnn_flatbuffers_sdk::json::to<Node>(builder, node));
+        return flatbuffers::GetRoot<Node>(builder.GetBufferPointer())
+            ->attributes_as_LayernormAttributes();
+    };
+
+    const std::array<std::pair<const char*, NormFwdPhase>, 3> validTexts
+        = {{{"0", NormFwdPhase::NOT_SET},
+            {"1", NormFwdPhase::INFERENCE},
+            {"2", NormFwdPhase::TRAINING}}};
+    for(const auto& [text, expected] : validTexts)
+    {
+        SCOPED_TRACE(text);
+        const auto phase = Json::parse(text);
+        ASSERT_TRUE(phase.is_number_unsigned());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        const auto* layer = decode(layerNode, builder);
+        ASSERT_NE(layer, nullptr);
+        EXPECT_EQ(layer->forward_phase(), expected);
+    }
+
+    for(const auto expected : EnumValuesNormFwdPhase())
+    {
+        SCOPED_TRACE(EnumNameNormFwdPhase(expected));
+        const Json phase = static_cast<uint64_t>(expected);
+        ASSERT_TRUE(phase.is_number_unsigned());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        const auto* layer = decode(layerNode, builder);
+        ASSERT_NE(layer, nullptr);
+        EXPECT_EQ(layer->forward_phase(), expected);
+    }
+
+    constexpr auto INT64_MAX_VALUE = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+    constexpr auto UINT64_MAX_VALUE = std::numeric_limits<uint64_t>::max();
+    const std::array<Json, 6> outOfRangeUnsigned = {Json(static_cast<uint64_t>(3)),
+                                                    Json(static_cast<uint64_t>(256)),
+                                                    Json(INT64_MAX_VALUE),
+                                                    Json(INT64_MAX_VALUE + 1),
+                                                    Json(UINT64_MAX_VALUE),
+                                                    Json::parse("9223372036854775808")};
+    for(const auto& phase : outOfRangeUnsigned)
+    {
+        SCOPED_TRACE(phase.dump());
+        ASSERT_TRUE(phase.is_number_unsigned());
+        layerNode["forward_phase"] = phase;
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)decode(layerNode, builder), std::invalid_argument);
+    }
+
+    const auto beyondUint64 = Json::parse("18446744073709551616");
+    ASSERT_FALSE(beyondUint64.is_number_integer());
+    layerNode["forward_phase"] = beyondUint64;
+    flatbuffers::FlatBufferBuilder beyondBuilder;
+    EXPECT_THROW((void)decode(layerNode, beyondBuilder), std::invalid_argument);
+}
+
+TEST(TestJson, GraphVersionRequiresAllThreeUint32ComponentsAndNonzeroMajor)
+{
+    using Json = nlohmann::json;
+    constexpr auto VERSION_KEY = "min_required_engine_api_version";
+    constexpr auto MAX_COMPONENT = std::numeric_limits<uint32_t>::max();
+    const auto source = hipdnn_test_sdk::utilities::createEmptyValidGraph();
+    Json graphJson = *GetGraph(source.GetBufferPointer());
+    const Json valid = {{"major", 1}, {"minor", 0}, {"patch", 0}};
+    const auto decode = [&graphJson](const Json& stamp, flatbuffers::FlatBufferBuilder& builder) {
+        graphJson[VERSION_KEY] = stamp;
+        builder.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graphJson));
+        return GetGraph(builder.GetBufferPointer())->min_required_engine_api_version();
+    };
+
+    const Json unsignedStamp
+        = {{"major", MAX_COMPONENT}, {"minor", MAX_COMPONENT}, {"patch", MAX_COMPONENT}};
+    flatbuffers::FlatBufferBuilder unsignedBuilder;
+    const auto* version = decode(unsignedStamp, unsignedBuilder);
+    ASSERT_NE(version, nullptr);
+    EXPECT_EQ(version->major(), MAX_COMPONENT);
+    EXPECT_EQ(version->minor(), MAX_COMPONENT);
+    EXPECT_EQ(version->patch(), MAX_COMPONENT);
+
+    for(const auto* key : {"major", "minor", "patch"})
+    {
+        SCOPED_TRACE(key);
+        auto missing = valid;
+        ASSERT_EQ(missing.erase(key), 1u);
+        flatbuffers::FlatBufferBuilder missingBuilder;
+        EXPECT_THROW((void)decode(missing, missingBuilder), Json::out_of_range);
+        const std::array<Json, 6> malformed
+            = {-1, 1.5, 1.0, false, "1", static_cast<uint64_t>(MAX_COMPONENT) + 1};
+        for(const auto& value : malformed)
+        {
+            SCOPED_TRACE(value.dump());
+            auto stamp = valid;
+            stamp[key] = value;
+            flatbuffers::FlatBufferBuilder builder;
+            EXPECT_THROW((void)decode(stamp, builder), std::invalid_argument);
+        }
+    }
+    auto zeroMajor = valid;
+    zeroMajor["major"] = 0;
+    flatbuffers::FlatBufferBuilder zeroBuilder;
+    EXPECT_THROW((void)decode(zeroMajor, zeroBuilder), std::invalid_argument);
+    for(const auto& nonObject : {Json{}, Json::array({1, 0, 0}), Json("1.0.0")})
+    {
+        SCOPED_TRACE(nonObject.dump());
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)decode(nonObject, builder), Json::type_error);
+    }
+}
+
+TEST(TestJson, GraphNamesAndCustomOpIdPreserveCountedBytes)
+{
+    using Json = nlohmann::json;
+    const auto source = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    auto native = UnPackGraph(source.GetBufferPointer());
+    const std::string graphName{"g\0raph\0", 7};
+    const std::string nodeName{"n\0ode\0", 6};
+    const std::string tensorName{"t\0ensor\0", 8};
+    const std::string opId{"\0op.id\0", 7};
+    native->name = graphName;
+    native->nodes.at(0)->name = nodeName;
+    native->nodes.at(0)->attributes.AsCustomOpAttributes()->custom_op_id = opId;
+    native->tensors.at(0)->name = tensorName;
+    native->tensors.at(1)->name = tensorName;
+    native->tensors.at(1)->value.Set(Float32Value(0.25f));
+    flatbuffers::FlatBufferBuilder binary;
+    binary.Finish(Graph::Pack(binary, native.get()));
+    const Json encoded = *GetGraph(binary.GetBufferPointer());
+    EXPECT_EQ(encoded.at("name").dump(), R"("g\u0000raph\u0000")");
+    EXPECT_EQ(encoded.at("nodes").at(0).at("name").dump(), R"("n\u0000ode\u0000")");
+    EXPECT_EQ(encoded.at("tensors").at(0).at("name").dump(), R"("t\u0000ensor\u0000")");
+    EXPECT_EQ(encoded.at("tensors").at(1).at("name").dump(), R"("t\u0000ensor\u0000")");
+    EXPECT_EQ(encoded.at("nodes").at(0).at("custom_op_id").dump(), R"("\u0000op.id\u0000")");
+
+    const auto input = Json::parse(encoded.dump());
+    flatbuffers::FlatBufferBuilder decoded;
+    decoded.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(decoded, input));
+    const auto restored = UnPackGraph(decoded.GetBufferPointer());
+    EXPECT_EQ(restored->name, graphName);
+    EXPECT_EQ(restored->nodes.at(0)->name, nodeName);
+    EXPECT_EQ(restored->nodes.at(0)->attributes.AsCustomOpAttributes()->custom_op_id, opId);
+    EXPECT_EQ(restored->tensors.at(0)->name, tensorName);
+    EXPECT_EQ(restored->tensors.at(1)->name, tensorName);
+}
+
+TEST(TestJson, AbsentGraphNodeAndTensorNamesEncodeAsEmptyStrings)
+{
+    const auto source = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    auto native = UnPackGraph(source.GetBufferPointer());
+    native->name.clear();
+    native->nodes.at(0)->name.clear();
+    native->tensors.at(0)->name.clear();
+    flatbuffers::FlatBufferBuilder binary;
+    binary.Finish(Graph::Pack(binary, native.get()));
+    const auto input = nlohmann::json(*GetGraph(binary.GetBufferPointer()));
+    EXPECT_EQ(input.at("name"), "");
+    EXPECT_EQ(input.at("nodes").at(0).at("name"), "");
+    EXPECT_EQ(input.at("tensors").at(0).at("name"), "");
+
+    flatbuffers::FlatBufferBuilder decoded;
+    decoded.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(decoded, input));
+    const auto restored = UnPackGraph(decoded.GetBufferPointer());
+    EXPECT_TRUE(restored->name.empty());
+    EXPECT_TRUE(restored->nodes.at(0)->name.empty());
+    EXPECT_TRUE(restored->tensors.at(0)->name.empty());
+}
+
+TEST(TestJson, GraphNodeAndTensorNamesAreRequiredKeys)
+{
+    using Json = nlohmann::json;
+    const auto source = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    const Json valid = *GetGraph(source.GetBufferPointer());
+    {
+        flatbuffers::FlatBufferBuilder control;
+        EXPECT_NO_THROW(control.Finish(hipdnn_flatbuffers_sdk::json::to<Graph>(control, valid)));
+    }
+
+    for(const char* pointer : {"", "/nodes/0", "/tensors/0"})
+    {
+        SCOPED_TRACE(pointer);
+        auto graph = valid;
+        ASSERT_EQ(graph[Json::json_pointer(pointer)].erase("name"), 1u);
+        flatbuffers::FlatBufferBuilder builder;
+        EXPECT_THROW((void)hipdnn_flatbuffers_sdk::json::to<Graph>(builder, graph),
+                     Json::out_of_range);
+    }
+}
+
+TEST(TestJson, CustomOpIdMustBePresentAndNonempty)
+{
+    using Json = nlohmann::json;
+    const auto source = hipdnn_test_sdk::utilities::createValidCustomOpGraph();
+    const Json graph = *GetGraph(source.GetBufferPointer());
+    auto node = graph.at("nodes").at(0);
+    ASSERT_EQ(node.erase("custom_op_id"), 1u);
+    flatbuffers::FlatBufferBuilder missing;
+    EXPECT_THROW((void)hipdnn_flatbuffers_sdk::json::to<Node>(missing, node), Json::out_of_range);
+    node["custom_op_id"] = "";
+    flatbuffers::FlatBufferBuilder empty;
+    EXPECT_THROW((void)hipdnn_flatbuffers_sdk::json::to<Node>(empty, node), std::invalid_argument);
+
+    for(const char* id : {static_cast<const char*>(nullptr), ""})
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(CreateCustomOpAttributesDirect(builder, id));
+        const auto* attributes
+            = flatbuffers::GetRoot<CustomOpAttributes>(builder.GetBufferPointer());
+        EXPECT_THROW((void)Json(*attributes), std::invalid_argument);
+    }
 }
 
 #endif // HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB

@@ -98,7 +98,9 @@ namespace TensileLite
                 iot::mapOptional(io, "workspaceSizePerElemC", s.workspaceSizePerElemC);
                 iot::mapOptional(io, "workspaceSizePerElemBias", s.workspaceSizePerElemBias);
                 iot::mapOptional(io, "generated", s.generated);
+                iot::mapOptional(io, "occupancy", s.occupancy);
                 iot::mapOptional(io, "uniformSummationOrder", s.uniformSummationOrder);
+                iot::mapOptional(io, "unroll", s.unroll);
             }
 
             const static bool flow = false;
@@ -256,6 +258,7 @@ namespace TensileLite
                 iot::mapOptional(io, "HalfPLR", s.HalfPLR);
                 iot::mapOptional(io, "PrefetchGL2", s.PrefetchGL2);
                 iot::mapOptional(io, "TDMInst", s.TDMInst);
+                iot::mapOptional(io, "TDMFuse", s.TDMFuse);
                 iot::mapOptional(io, "Multicast", s.Multicast);
                 iot::mapOptional(io, "a2aSubRounds", s.a2aSubRounds);
             }
@@ -277,7 +280,11 @@ namespace TensileLite
                 // Optional so older logic files that omit the field deserialize
                 // as false (no per-tile extra-iters capability).
                 iot::mapOptional(io, "perTileExtraIters", s.perTileExtraIters);
+                // Optional so older logic files deserialize as false.
+                iot::mapOptional(io, "arrivalFixup", s.arrivalFixup);
+                iot::mapOptional(io, "dynamicUnevenParts", s.dynamicUnevenParts);
                 iot::mapOptional(io, "occupancyProbe", s.occupancyProbe);
+                iot::mapOptional(io, "pureGemmArgBit", s.pureGemmArgBit);
                 iot::mapRequired(io, "useUniversalArgs", s.useUniversalArgs);
                 iot::mapRequired(io, "useSFC", s.useSFC);
             }
