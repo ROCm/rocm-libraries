@@ -8412,21 +8412,18 @@ class LogicalScheduler:
         """_exitPaths through the fused-store arms: NGLL_C<n>_INIT, then
         NLL_C<n>_FUSED and the store behind it. The store runs the MFMAs
         the arm moved out of its loop."""
-        from rocisa.code import Module
+        from .ScheduleChecks import _BodySequence
         paths = []
         for n in range(len(bodies)):
             arms = [self._fusedExitArms.get(label)
                     for label in (f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED")]
             if all(arms):
                 # One entry per arm: the store is part of the NLL arm's body,
-                # not the body after it.
-                entries = []
-                for label, modules in zip((f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED"), arms):
-                    arm = Module(label)
-                    for module in modules:
-                        for inst in module.flatitems():
-                            arm.add(inst)
-                    entries.append((label, arm))
+                # not the body after it. The arm's modules stay where the
+                # kernel has them.
+                entries = [
+                    (label, _BodySequence(label, modules))
+                    for label, modules in zip((f"NGLL_C{n}_INIT", f"NLL_C{n}_FUSED"), arms)]
                 paths.append(bodies * 2 + bodies[:n + 1] + entries)
         return paths
 

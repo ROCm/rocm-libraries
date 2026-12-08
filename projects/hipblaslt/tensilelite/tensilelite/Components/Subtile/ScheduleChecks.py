@@ -203,6 +203,22 @@ def readsBehindVmemWait(items, bound, landed=frozenset()) -> bool:
     return False
 
 
+class _BodySequence:
+    """Modules that run back to back, given to a check as one body.
+
+    The checks walk a body with _bodyLeaves, which asks only for items().
+    Adding the modules' instructions to a Module instead would make that
+    Module their parent.
+    """
+
+    def __init__(self, name, modules):
+        self.name = name
+        self._modules = list(modules)
+
+    def items(self):
+        return self._modules
+
+
 def _mainLoopLdsSequence(bodies, origins, repeats=2):
     """bodies run ``repeats`` times back to back, each A/B instruction tagged.
 

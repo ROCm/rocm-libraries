@@ -8236,6 +8236,49 @@ class TestCheckLocalReadsRetireBeforeMfmas:
                 SWaitCnt(dscnt=1, comment="partial"), self._mfma()))
 
 
+class TestBodySequence:
+    """_BodySequence gives a check several modules as one body."""
+
+    def test_the_modules_are_walked_in_order_and_keep_their_instructions(self):
+        from rocisa.code import Module
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.InstructionPredicates import _bodyLeaves
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            _BodySequence, checkLocalReadsRetireBeforeMfmas)
+        helper = TestCheckLocalReadsRetireBeforeMfmas
+        loop, store = Module("NLL_C0_FUSED"), Module("store")
+        inner = Module("inner")
+        read, drain, mfmas = helper._read(84), SWaitCnt(dscnt=0, comment="drain"), [
+            helper._mfma(), helper._mfma()]
+        loop.add(read)
+        inner.add(drain)
+        inner.add(mfmas[0])
+        loop.add(inner)
+        store.add(mfmas[1])
+        arm = _BodySequence("NLL_C0_FUSED", [loop, store])
+        assert arm.name == "NLL_C0_FUSED"
+        leaves = _bodyLeaves(arm)
+        assert [id(inst) for _c, inst in leaves] == [id(i) for i in (read, drain, *mfmas)]
+        # Each instruction is still in the module it was added to.
+        assert [container.name for container, _inst in leaves] == [
+            "NLL_C0_FUSED", "inner", "inner", "store"]
+        assert [len(module.items()) for module in (loop, inner, store)] == [2, 2, 1]
+        assert read.parent.name == "NLL_C0_FUSED" and mfmas[1].parent.name == "store"
+        assert checkLocalReadsRetireBeforeMfmas([("NLL_C0_FUSED", arm)]) == 2
+
+    def test_a_read_in_flight_across_the_arms_modules_is_found(self):
+        from rocisa.code import Module
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            _BodySequence, checkLocalReadsRetireBeforeMfmas)
+        helper = TestCheckLocalReadsRetireBeforeMfmas
+        loop, store = Module("NLL_C0_FUSED"), Module("store")
+        loop.add(helper._read(84))
+        store.add(helper._mfma())
+        with pytest.raises(RuntimeError, match="NLL_C0_FUSED: an MFMA reads v84"):
+            checkLocalReadsRetireBeforeMfmas(
+                [("NLL_C0_FUSED", _BodySequence("NLL_C0_FUSED", [loop, store]))])
+
+
 class TestCheckBarriersFollowLocalReadDrain:
     """checkBarriersFollowLocalReadDrain: no local read is in flight at a
     main-loop barrier, over the back edge."""
