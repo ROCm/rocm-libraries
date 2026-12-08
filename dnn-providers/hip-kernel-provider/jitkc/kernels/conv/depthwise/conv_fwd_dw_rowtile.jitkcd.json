@@ -1,0 +1,117 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_fwd_dw_rowtile",
+  "std": "1",
+  "kernel": "conv_fwd_dw_rowtile.jitkc",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "readonly": true,
+      "align": 16
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "readonly": true,
+      "align": 16
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "writeonly": true,
+      "align": 16
+    },
+    {
+      "name": "N",
+      "type": "i32"
+    },
+    {
+      "name": "C",
+      "type": "i32"
+    },
+    {
+      "name": "H",
+      "type": "i32"
+    },
+    {
+      "name": "W",
+      "type": "i32"
+    },
+    {
+      "name": "P",
+      "type": "i32"
+    },
+    {
+      "name": "Q",
+      "type": "i32"
+    },
+    {
+      "name": "R",
+      "type": "i32"
+    },
+    {
+      "name": "S",
+      "type": "i32"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32"
+    },
+    {
+      "name": "pad_w",
+      "type": "i32"
+    },
+    {
+      "name": "stride_h",
+      "type": "i32"
+    },
+    {
+      "name": "stride_w",
+      "type": "i32"
+    },
+    {
+      "name": "dil_h",
+      "type": "i32"
+    },
+    {
+      "name": "dil_w",
+      "type": "i32"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f16",
+        "bf16"
+      ],
+      "default": "f16",
+      "role": "semantic"
+    }
+  ],
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "ceil_div(N * P * ceil_div(Q, 4) * (C / 8), 256)",
+      "1",
+      "1"
+    ]
+  },
+  "doc": "Depthwise 2-D convolution forward (NHWC, channels-last, VEC=8, QW=4 row-tile) for f16/bf16 with f32 accumulation.",
+  "constraints": [
+    "target.wave_size == 32 || target.wave_size == 64"
+  ],
+  "applicability": [
+    "C % 8 == 0",
+    "N * H * W * C * 2 < 2147483648",
+    "N * P * Q * C * 2 < 2147483648",
+    "C * R * S * 2 < 2147483648"
+  ]
+}

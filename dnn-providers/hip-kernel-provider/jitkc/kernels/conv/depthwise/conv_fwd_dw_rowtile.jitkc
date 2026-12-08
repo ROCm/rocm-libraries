@@ -1,0 +1,69 @@
+kernel: conv_fwd_dw_rowtile
+language: jkl
+code:
+  local DT = knob.dtype
+  local VEC = 8
+  local VT = "vec<" .. DT .. "," .. VEC .. ">"
+  local VF = "vec<f32," .. VEC .. ">"
+  local EB = 2
+  local OOB = -2147483648
+  local QW = 4
+
+  local tid = jitkc.block_id(0) * 256 + jitkc.thread_id(0)
+  local c_vecs = C / VEC
+  local qw_blocks = (Q + (QW - 1)) / QW
+  local total = N * P * qw_blocks * c_vecs
+
+  jitkc.if_(tid:lt(total), function()
+    local cv = tid % c_vecs
+    local tmp = tid / c_vecs
+    local qb = tmp % qw_blocks
+    tmp = tmp / qw_blocks
+    local oh = tmp % P
+    local n = tmp / P
+    local c0 = cv * VEC
+    local ow0 = qb * QW
+
+    local xb = jitkc.buffer(x, N * H * W * C * EB)
+    local wb = jitkc.buffer(w, C * R * S * EB)
+    local yb = jitkc.buffer(y, N * P * Q * C * EB)
+
+    local acc = {}
+    for q = 0, QW - 1 do
+      acc[q] = jitkc.var(VF, jitkc.splat(jitkc.const("f32", 0.0), VEC))
+    end
+
+    jitkc.for_(0, R, 1, function(r)
+      local ih = oh * stride_h - pad_h + r * dil_h
+      jitkc.if_(ih:ult(H), function()
+        jitkc.for_(0, S, 1, function(s)
+          -- Load 8 channels of filter weight w[c0..c0+7, r, s]
+          local wv = jitkc.var(VF, jitkc.splat(jitkc.const("f32", 0.0), VEC))
+          local rs = r * S + s
+          local w_tmp = jitkc.splat(jitkc.const("f32", 0.0), VEC)
+          for j = 0, VEC - 1 do
+            local w_el = wb:load(((c0 + j) * (R * S) + rs) * EB, DT):cast("f32")
+            w_tmp = w_tmp:insert(j, w_el)
+          end
+          wv:set(w_tmp)
+          local wf = wv:get()
+
+          for q = 0, QW - 1 do
+            local ow = ow0 + q
+            local iw = ow * stride_w - pad_w + s * dil_w
+            local ok = jitkc.and_(ow:lt(Q), iw:ult(W))
+            local off = jitkc.select(ok, (((n * H + ih) * W + iw) * C + c0) * EB, OOB)
+            local xv = xb:load(off, VT):cast(VF)
+            acc[q]:set(acc[q]:get() + xv * wf)
+          end
+        end)
+      end)
+    end)
+
+    for q = 0, QW - 1 do
+      local ow = ow0 + q
+      jitkc.if_(ow:lt(Q), function()
+        yb:store((((n * P + oh) * Q + ow) * C + c0) * EB, acc[q]:get():cast(VT))
+      end)
+    end
+  end)

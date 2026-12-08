@@ -1,0 +1,330 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Implicit-GEMM convolution forward, channels-last, on gfx11 WMMA (wave32 16x16x16, f32 accumulate).
+# Port of the HIP k1ConvMma (CONV_IGEMM_FWD) on the wmma11 atoms: single LDS stage with the next
+# k-step's global loads in registers, optional XOR-swizzled LDS tiles, LDS-staged epilogue.
+#
+# GEMM view, per group g (grid z): y[m][g kg + n] = sum_k A[m][k] B[n][k] with m = (image, output
+# pixel z p q), n = output channel in the group, k = (tap t r s, input channel of the group), tap
+# outer. 2-D problems pass D = Z = T = 1. A k-step is BK channels of one tap, so a row's tap
+# offset is one add; A is never formed, each block gathers its A tile from x with per-row bounds.
+#
+# Block: waves_m x waves_n waves, tile bm x bn, each wave a (bm/waves_m) x (bn/waves_n) tile of
+# 16x16 accumulators. Staging: a thread moves `vec` channels of one row per pass (rows/pass =
+# threads / (bk/vec)); out-of-image taps, channel tails and rows past M read hardware zero
+# through buffer resources (offset past the records), so padding needs no branch.
+#
+# Fragment layout (gfx11): A lane l holds row l%16, all 16 k; B lane l holds column l%16; the
+# accumulator element r is row 2r + l/16, column l%16.
+kernel: conv_fwd_igemm_wmma_gfx12
+language: jkl
+code:
+  local index = jitkc.import("std.index")
+  local DT = knob.dtype                         -- (T is the filter depth param)
+  local BM, BN, BK, VEC = knob.bm, knob.bn, knob.bk, knob.vec
+  local WMn, WNn = knob.waves_m, knob.waves_n
+  local NT  = 32 * WMn * WNn                    -- threads
+  local WTM, WTN = BM // WMn, BN // WNn         -- wave tile
+  local FM, FN = WTM // 16, WTN // 16           -- 16x16 fragments per wave
+  local SWZ = knob.swz == 1
+  local LD  = SWZ and BK or BK + 8              -- LDS row stride (elements); +8 keeps rows 16-byte aligned
+  local RT  = BK // VEC                         -- threads per staged row
+  local RPP = NT // RT                          -- rows per pass
+  local AP  = BM // RPP                         -- A passes (constraint: whole passes)
+  local BP  = (BN + RPP - 1) // RPP             -- B passes (the last may be partial)
+  local EB  = 2                                 -- element bytes
+  local OOB = -2147483648                       -- buffer offset past every record count
+  local VT  = "vec<" .. DT .. "," .. VEC .. ">"
+  local V8, V16 = "vec<" .. DT .. ",8>", "vec<" .. DT .. ",16>"
+  local wmma = jitkc.import("std.wmma")
+  local WA = wmma.atom(DT)                     -- gfx11/gfx12 16x16x16, f32 accumulate
+  local sched = jitkc.import("std.sched")
+  if knob.wpe > 0 then jitkc.fn_attr("amdgpu-waves-per-eu", knob.wpe .. "," .. knob.wpe) end
+
+  local tid  = jitkc.thread_id(0)
+  local lane = tid % 32
+  local wave = tid / 32
+  local wm, wn = wave % WMn, wave / WMn
+  local l16, half = lane % 16, lane / 16
+  local ln = wmma.lanes(tid)
+  local k0 = WA:k0(ln)
+  local M  = N * Z * P * Q                      -- GEMM rows: output pixels (n, z, p, q)
+  local cg, kg = C / G, K / G                   -- channels per group (reduction / GEMM columns)
+  local SK = knob.split_k
+  if SK > 1 then
+    local hooks = jitkc.hooks()
+    if hooks and hooks.y and hooks.y.requested then
+      error("conv_fwd_igemm_wmma_gfx12: split_k > 1 does not support epilogue fusion on hook y")
+    end
+  end
+  local g  = (SK == 1) and jitkc.block_id(2) or (jitkc.block_id(2) / SK)  -- group
+  local sk = (SK == 1) and 0 or (jitkc.block_id(2) % SK)                  -- split-K slice
+  local bx, by = jitkc.block_id(0), jitkc.block_id(1)
+  if knob.gm > 1 then
+    local num_m = (M + (BM - 1)) / BM
+    local num_n = (kg + (BN - 1)) / BN
+    local lin = by * num_m + bx
+    local gsz = knob.gm * num_n
+    local gid = lin / gsz
+    local lid = lin % gsz
+    local first_m = gid * knob.gm
+    local rem_m = num_m - first_m
+    local gm_act = jitkc.select(rem_m:lt(knob.gm), rem_m, knob.gm)
+    bx = first_m + (lid % gm_act)
+    by = lid / gm_act
+  end
+  local m0 = bx * BM
+  local n0 = by * BN
+  local kv  = (tid % RT) * VEC                  -- this thread's channel offset in a k-step
+  local row = tid / RT                          -- this thread's row in pass 0
+
+  local xb = jitkc.buffer(x, N * D * H * W * C * EB)
+  local wb = jitkc.buffer(w, K * T * R * S * cg * EB)
+  local yb = jitkc.buffer(y, M * K * EB)
+
+  -- Per A pass: the output pixel's image and top-left input corner, decoded once.
+  local A = {}
+  for p = 0, AP - 1 do
+    local m = m0 + row + p * RPP
+    local ok = m:lt(M)
+    local q, pp, t = table.unpack(index.split(m, {Q, P}))      -- output pixel (img, z, pp, q)
+    local img = t / Z
+    local id0 = index.conv_origin(t % Z, {stride = stride_d, pad = pad_d})
+    -- Rows past M get a depth no tap reaches, so every load of theirs reads zero.
+    A[p] = {img = img, id0 = jitkc.select(ok, id0, -1073741824), ih0 = index.conv_origin(pp, {stride = stride_h, pad = pad_h}),
+            iw0 = index.conv_origin(q, {stride = stride_w, pad = pad_w})}
+    A[p].base = (((img * D + id0) * H + A[p].ih0) * W + A[p].iw0) * C + g * cg
+  end
+  -- Per B pass: the filter row (output channel); rows past K, or past the tile, load zeros.
+  local Bp = {}
+  for p = 0, BP - 1 do
+    local r = row + p * RPP
+    local nn = n0 + r
+    local inTile = nil
+    if BN % RPP ~= 0 then inTile = r:lt(BN) end
+    local ok = inTile and jitkc.and_(inTile, nn:lt(kg)) or nn:lt(kg)
+    Bp[p] = {ok = ok, inTile = inTile, base = (g * kg + nn) * (T * R * S * cg)}
+  end
+
+  -- Reduction cursor (tap qt qr qs, channel chunk c0), stepped by compare-and-wrap; qt == T marks
+  -- the end, where every load reads zero (so the last prefetch needs no branch).
+  local c_chunks = (cg + (BK - 1)) / BK
+  local total_iters = T * R * S * c_chunks
+  local iters = total_iters
+  local cC, cS, cR, cT
+  if SK == 1 then
+    cC, cS, cR, cT = jitkc.var("i32", 0), jitkc.var("i32", 0), jitkc.var("i32", 0), jitkc.var("i32", 0)
+  else
+    local per_sk = (total_iters + (SK - 1)) / SK
+    local step0 = sk * per_sk
+    local step1 = jitkc.select((step0 + per_sk):lt(total_iters), step0 + per_sk, total_iters)
+    iters = jitkc.select(step1:gt(step0), step1 - step0, 0)
+    local tap = step0 / c_chunks
+    local tap_r = tap / S
+    cC = jitkc.var("i32", (step0 % c_chunks) * BK)
+    cS = jitkc.var("i32", tap % S)
+    cR = jitkc.var("i32", tap_r % R)
+    cT = jitkc.var("i32", tap_r / R)
+  end
+  local rA, rB = {}, {}
+  for p = 0, AP - 1 do rA[p] = jitkc.var(VT) end
+  for p = 0, BP - 1 do rB[p] = jitkc.var(VT) end
+
+  local function gload()
+    local c0, qs, qr, qt = cC:get(), cS:get(), cR:get(), cT:get()
+    local nc = c0 + BK
+    local wrapC = nc:ge(cg)
+    cC:set(jitkc.select(wrapC, 0, nc))
+    local ns = qs + jitkc.select(wrapC, 1, 0)
+    local wrapS = ns:ge(S)
+    cS:set(jitkc.select(wrapS, 0, ns))
+    local nr = qr + jitkc.select(wrapS, 1, 0)
+    local wrapR = nr:ge(R)
+    cR:set(jitkc.select(wrapR, 0, nr))
+    cT:set(qt + jitkc.select(wrapR, 1, 0))
+    local td, th, tw = qt * dil_d, qr * dil_h, qs * dil_w
+    local delta = ((td * H + th) * W + tw) * C
+    local c = c0 + kv
+    local cOk = jitkc.and_(c:lt(cg), qt:lt(T))
+    local function inside(i, n) return i:ult(n) end  -- 0 <= i < n, one unsigned compare
+    for p = 0, AP - 1 do
+      local id, ih, iw = A[p].id0 + td, A[p].ih0 + th, A[p].iw0 + tw
+      local ok = jitkc.and_(cOk, jitkc.and_(inside(id, D), jitkc.and_(inside(ih, H), inside(iw, W))))
+      local v = xb:load(jitkc.select(ok, (A[p].base + delta + c) * EB, OOB), VT)
+      rA[p]:set(jitkc.prologue("x", v, {n = A[p].img, d = id, h = ih, w = iw, c = g * cg + c}, ok))
+    end
+    local toff = ((qt * R + qr) * S + qs) * cg + c
+    for p = 0, BP - 1 do
+      local ok = jitkc.and_(cOk, Bp[p].ok)
+      rB[p]:set(wb:load(jitkc.select(ok, (Bp[p].base + toff) * EB, OOB), VT))
+    end
+  end
+
+  -- LDS: A tile [BM][LD] then B tile [BN][LD]; reused by the epilogue strips.
+  local OLD = WTN + 8                           -- epilogue strip row stride
+  local ST  = knob.stages                       -- LDS stages: 2 = double buffer, one barrier per k-step
+  local STAGE = (BM + BN) * LD                  -- elements per stage
+  local MAIN = ST * STAGE
+  local OUT = knob.epi == 1 and WMn * WNn * 16 * OLD or 0
+  local lds = jitkc.lds(DT, math.max(MAIN, OUT))
+  local BOFF = BM * LD
+
+  -- Swizzled rows: the 16-byte chunk k/8 of row r moves to chunk (k/8) ^ key(r); the key changes
+  -- every 128 bytes of rows, so the 8 rows a 16-byte LDS access serves hit distinct banks.
+  local CPR = BK // 8
+  local RPL = CPR >= 8 and 1 or 8 // CPR
+  local function key(r) return (r / RPL) % CPR end
+  local function at(r, k, kr) -- element offset of (row r, k) with k a multiple of 8, kr = key(r)
+    if SWZ then return r * BK + ((type(k) == "number" and k // 8 or k / 8) ~ kr) * 8 end
+    return r * LD + k
+  end
+
+  local function sstore(sb)                     -- sb: element offset of the stage written
+    for p = 0, AP - 1 do
+      local r = row + p * RPP
+      local kr = SWZ and key(r) or nil
+      lds:store(sb + at(r, kv, kr), rA[p]:get(), 16)
+    end
+    for p = 0, BP - 1 do
+      local r = row + p * RPP
+      local kr = SWZ and key(r) or nil
+      local function st() lds:store(sb + BOFF + at(r, kv, kr), rB[p]:get(), 16) end
+      if Bp[p].inTile then jitkc.if_(Bp[p].inTile, st) else st() end
+    end
+  end
+
+  -- Accumulators and the fragment rows this lane reads.
+  local acc = {}
+  for i = 0, FM - 1 do
+    acc[i] = {}
+    for j = 0, FN - 1 do acc[i][j] = jitkc.var("vec<f32,8>", jitkc.splat(jitkc.const("f32", 0.0), 8)) end
+  end
+  local arow, brow, akey, bkey = {}, {}, {}, {}
+  for i = 0, FM - 1 do
+    arow[i] = wm * WTM + i * 16 + l16
+    if SWZ then akey[i] = key(arow[i]) end
+  end
+  for j = 0, FN - 1 do
+    brow[j] = wn * WTN + j * 16 + l16
+    if SWZ then bkey[j] = key(brow[j]) end
+  end
+  local function frag(base, r, kr, kk)
+    local v
+    if WA.family == "gfx12" then
+      if SWZ then
+        v = lds:load(base + at(r, kk + k0, kr), V8, 16)
+      else
+        v = lds:load(base + r * LD + kk + k0, V8, 16)
+      end
+    else
+      if SWZ then
+        -- Two 16-byte chunks, each at its swizzled place, joined into the 16-element fragment.
+        local lo = lds:load(base + at(r, kk, kr), V8, 16)
+        local hi = lds:load(base + at(r, kk + 8, kr), V8, 16)
+        local e = {}
+        for l = 0, 7 do e[l + 1], e[l + 9] = lo:extract(l), hi:extract(l) end
+        v = jitkc.vec(table.unpack(e))
+      else
+        v = lds:load(base + r * LD + kk, V16, 16)
+      end
+    end
+    return WA:operand(v)
+  end
+  local function multiply(sb)                   -- sb: element offset of the stage read
+    for kk = 0, BK - 1, 16 do
+      local af, bf = {}, {}
+      for i = 0, FM - 1 do af[i] = frag(sb, arow[i], akey[i], kk) end
+      for j = 0, FN - 1 do bf[j] = frag(sb + BOFF, brow[j], bkey[j], kk) end
+      for i = 0, FM - 1 do
+        for j = 0, FN - 1 do
+          acc[i][j]:set(WA:mma(af[i], bf[j], acc[i][j]:get()))
+        end
+      end
+    end
+  end
+
+  -- Main loop: store the registers' k-step, load the next one, multiply this one.
+  -- iters computed above (full total_iters for split_k == 1, slice for split_k > 1)
+  gload()
+  if ST == 1 then
+    jitkc.for_(0, iters, 1, function(it)
+      jitkc.barrier("lds")
+      sstore(0)
+      jitkc.barrier("lds")
+      gload()
+      -- Keep the next k-step's global loads ahead of the WMMAs (LLVM otherwise sinks them to the
+      -- loop end, exposing their latency at the next iteration's LDS store).
+      sched.fence()
+      multiply(0)
+    end)
+  else
+    -- Two stages: k-step it is read from stage it % 2 while step it + 1 (in registers since the
+    -- previous iteration) goes to the other stage, then step it + 2 is loaded; its latency hides
+    -- behind the next iteration's WMMAs. One barrier per k-step: it orders this iteration's
+    -- stage writes before the next reads, and this iteration's reads before the overwrite.
+    -- The loop is unrolled by two so each stage offset is a constant (folded into the ds offsets).
+    local function step(cur)
+      multiply(cur)
+      sched.fence()
+      sstore(STAGE - cur)
+      gload()
+      jitkc.barrier("lds")
+    end
+    sstore(0)
+    gload()
+    jitkc.barrier("lds")
+    jitkc.for_(0, iters / 2, 1, function() step(0); step(STAGE) end)
+    jitkc.if_((iters & 1):eq(1), function() step(0) end)
+  end
+
+  -- Epilogue. The hook runs on each f32 accumulator before the single rounding to dtype.
+  local mw, nw = m0 + wm * WTM, n0 + wn * WTN
+  if knob.epi == 0 then
+    -- Straight from the accumulators: one element per store, past-the-edge stores dropped.
+    for i = 0, FM - 1 do
+      for j = 0, FN - 1 do
+        local d = acc[i][j]:get()
+        local col = nw + j * 16 + l16
+        for r = 0, 7 do
+          local m = mw + i * 16 + WA:c_row(ln, r)
+          local ok = jitkc.and_(m:lt(M), col:lt(kg))
+          if SK == 1 then
+            local v = jitkc.epilogue("y", d:extract(r), {m = m, k = g * kg + col}, ok)
+            yb:store(jitkc.select(ok, (m * K + g * kg + col) * EB, OOB), v:cast(DT))
+          else
+            jitkc.if_(ok, function()
+              jitkc.atomic("add", y:at(m * K + g * kg + col), d:extract(r):cast(DT), {md = {"no_fine_grained", "no_remote"}})
+            end)
+          end
+        end
+      end
+    end
+  else
+    -- Per 16-row slab: the wave writes its accumulators to its own LDS strip, then stores rows of
+    -- `vec` columns (K/G % vec == 0, so a vector never straddles two pixels or groups).
+    jitkc.barrier("lds")
+    local strip = wave * (16 * OLD)
+    local RV = WTN // VEC                       -- vectors per strip row
+    for i = 0, FM - 1 do
+      for j = 0, FN - 1 do
+        local d = acc[i][j]:get()
+        local col = nw + j * 16 + l16
+        for r = 0, 7 do
+          local row_in_tile = WA:c_row(ln, r)
+          local m = mw + i * 16 + row_in_tile
+          local v = jitkc.epilogue("y", d:extract(r), {m = m, k = g * kg + col}, jitkc.and_(m:lt(M), col:lt(kg)))
+          lds:store(strip + row_in_tile * OLD + j * 16 + l16, v:cast(DT))
+        end
+      end
+      jitkc.barrier("wave")
+      for s = 0, (16 * RV) // 32 - 1 do
+        local v = lane + s * 32
+        local r, cv = v / RV, (v % RV) * VEC
+        local m, nn = mw + i * 16 + r, nw + cv
+        local ok = jitkc.and_(m:lt(M), nn:lt(kg))
+        yb:store(jitkc.select(ok, (m * K + g * kg + nn) * EB, OOB), lds:load(strip + r * OLD + cv, VT, 16))
+      end
+      jitkc.barrier("wave")
+    end
+  end
