@@ -794,10 +794,9 @@ try
     }
 
     // Before the first GEMM sets up the device, which is when the library reads it.
+    // The results carry the count in their icache_rotate column; HIPBLASLT_LOG_LEVEL=4
+    // also has the library log it.
     hipblaslt_bench_options::apply_icache_rotate();
-    if(hipblaslt_bench_options::icache_rotate() > 0)
-        hipblaslt_cout << "Code object rotation: " << hipblaslt_bench_options::icache_rotate()
-                       << " extra copies of each code object" << std::endl;
 
     // Reject misuse rather than silently ignore, so a misconfigured run never
     // reports mislabeled numbers. The --adaptive_* options require --adaptive;
