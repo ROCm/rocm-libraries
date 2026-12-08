@@ -1554,6 +1554,88 @@ TEST(DataInitializationMXFastPath, Gfx950MXStaysOnSlowPath)
     dataInit.postProblem();
 }
 
+// When a solution changes useSubtileImpl, the K-padding of the swizzled
+// Float4 tensor layout changes (32 B vs 64 B).  The fast path must be
+// skipped so copySwizzledToGPUBuffer restages with the correct padding.
+// This applies to non-MX tensor-swizzle on every architecture.
+TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Non-MX config with tensor swizzle enabled (K-fastest: TN layout).
+    auto args = makeMXLaunchArgs({{48, 40, 1, 100}});
+    setOption(args, "mx-a-block", 0);
+    setOption(args, "mx-b-block", 0);
+    setOption(args, "mx-scale-format", 0);
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "swizzle-tensor-a", true);
+    setOption(args, "swizzle-tensor-b", true);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              dataInit(args, factory);
+    auto* problem = factory.problems()[0].get();
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // Solution without subtile (padTo64Bytes = true for Float4).
+    ContractionSolution noSubtile;
+    noSubtile.sizeMapping.useSubtileImpl = false;
+
+    // Solution with subtile (padTo64Bytes = false for Float4).
+    ContractionSolution withSubtile;
+    withSubtile.sizeMapping.useSubtileImpl = true;
+
+    // First eval: always slow path (m_gpuInit is false).
+    dataInit.preProblem(problem);
+    dataInit.preSolution(&noSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
+    dataInit.postSolution();
+
+    // Second eval, same subtile setting: fast path.
+    dataInit.preSolution(&noSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath())
+        << "same useSubtileImpl should take the fast path";
+    dataInit.postSolution();
+
+    // Third eval, subtile changed: must take slow path.
+    dataInit.preSolution(&withSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "useSubtileImpl change should force the slow path";
+    dataInit.postSolution();
+
+    // Fourth eval, same subtile: fast path again.
+    dataInit.preSolution(&withSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath())
+        << "stable useSubtileImpl should take the fast path";
+    dataInit.postSolution();
+
+    // Fifth eval, subtile changed back: slow path.
+    dataInit.preSolution(&noSubtile);
+    TensileLite::Client::g_timingBuffer.clear();
+    dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath())
+        << "useSubtileImpl change back should force the slow path";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
 namespace
 {
     // Exposes the host-side source of each tensor so the staged upload can be checked.

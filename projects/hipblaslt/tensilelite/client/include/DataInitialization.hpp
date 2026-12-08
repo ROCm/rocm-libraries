@@ -45,6 +45,7 @@
 #include <stdexcept>
 
 #include "RunListener.hpp"
+#include "SwizzleStaging.hpp"
 #include "TimingInstrumentation.hpp"
 
 namespace TensileLite
@@ -410,8 +411,11 @@ namespace TensileLite
                 // Two mutually exclusive cases:
                 //  - swizzled (tensor-swizzle or MX scales): reusable within the
                 //    same problem after the first slow-path pass, provided the MX
-                //    scale layout is not solution-dependent (gfx950 excluded) and
-                //    the solution's mxScaleFormat has not changed.
+                //    scale layout is not solution-dependent (gfx950 excluded),
+                //    the solution's mxScaleFormat has not changed, and the tensor-
+                //    swizzle K-padding has not changed (useSubtileImpl controls
+                //    whether Float4 K pads to 32 B or 64 B; see
+                //    swizzledKPadsTo64Bytes).
                 //  - non-swizzled: reusable whenever the data is problem-independent.
                 //
                 // m_gpuSwizzledReadyForProblem (reset in preProblem()) ensures the
@@ -425,9 +429,26 @@ namespace TensileLite
                           ? m_currentSolution->problemType.mxScaleFormat : -1;
                 bool formatUnchanged
                     = !needMXSwizzle || (currentMxScaleFormat == m_gpuMxScaleFormat);
+                bool currentSwizzlePadTo64
+                    = !m_currentSolution
+                      || detail::swizzledKPadsTo64Bytes(
+                             rocisa::DataType::Float4,
+                             m_currentSolution->sizeMapping.useSubtileImpl);
+                bool swizzlePadUnchanged
+                    = !needSwizzle || (currentSwizzlePadTo64 == m_gpuSwizzlePadTo64);
 
                 bool inputsUnchanged = swizzled
-                    ? (mxInputsReusable && m_gpuSwizzledReadyForProblem && formatUnchanged)
+                    ? (mxInputsReusable && m_gpuSwizzledReadyForProblem
+                       && formatUnchanged && swizzlePadUnchanged)
+                    // Note: the non-swizzled branch does not consult the
+                    // per-problem latch. If a swizzled problem preceded a
+                    // plain one in the same session, m_gpuInit would still be
+                    // true and the plain problem could reuse the swizzled
+                    // buffers. This cannot happen in practice: swizzleTensorA/B
+                    // and mxBlock are ProblemType-level settings, global for
+                    // the entire client invocation (set once in
+                    // ClientProblemFactory from the YAML/CLI config), so every
+                    // problem in a session is either swizzled or not.
                     : !m_problemDependentData;
 
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
@@ -518,6 +539,7 @@ namespace TensileLite
                     m_gpuInit                    = true;
                     m_gpuSwizzledReadyForProblem = true;
                     m_gpuMxScaleFormat           = currentMxScaleFormat;
+                    m_gpuSwizzlePadTo64          = currentSwizzlePadTo64;
                 }
                 {
                     ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
@@ -1062,6 +1084,7 @@ namespace TensileLite
                 m_cpuInputsReadyForProblem   = false;
                 m_gpuSwizzledReadyForProblem = false;
                 m_gpuMxScaleFormat           = -1;
+                m_gpuSwizzlePadTo64          = true;
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
@@ -1458,6 +1481,12 @@ namespace TensileLite
             // format, the fast path must be skipped so copySwizzledToGPUBuffer
             // can upload the correct layout.
             int                           m_gpuMxScaleFormat           = -1;
+            // The swizzledKPadsTo64Bytes value the slow path last used for
+            // tensor swizzle (swizzleTensorA/B). If the next solution's
+            // useSubtileImpl changes the padding (32 B vs 64 B for Float4),
+            // the fast path must be skipped so copySwizzledToGPUBuffer
+            // can restage with the correct layout.
+            bool                          m_gpuSwizzlePadTo64          = true;
 
             int m_mxScaleFormat = 0;
             /// A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator
