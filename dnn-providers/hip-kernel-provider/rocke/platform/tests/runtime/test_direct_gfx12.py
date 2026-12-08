@@ -21,6 +21,7 @@ import dataclasses
 import struct
 
 import pytest
+from rocke.core.arch import generic_arch_from_target_id
 from rocke.dispatch import GemmRequest, dispatch_gemm_fp16
 from rocke.helpers import compile_kernel
 from rocke.instances.common.gemm_universal import build_universal_gemm
@@ -28,9 +29,6 @@ from rocke.instances.gfx1201.wmma_gemm import WmmaGemmSpec, build_wmma_gemm
 from rocke.runtime import code_object
 from rocke.runtime.code_object import CodeObjectError
 from rocke.runtime.hip_module import HipError, Runtime, get_device_arch
-
-# Devices that load each requested processor's code objects.
-_DEVICES = {"gfx1201": ("gfx1201",), "gfx12-generic": ("gfx1200", "gfx1201")}
 
 # Elements past the output that must stay as prefilled.
 _GUARD = 64
@@ -70,8 +68,8 @@ def _require_device(arch: str) -> None:
         device = get_device_arch()
     except (HipError, OSError) as error:
         pytest.skip(f"HIP device is unavailable: {error}")
-    if device not in _DEVICES[arch]:
-        pytest.skip(f"{arch} code objects need one of {_DEVICES[arch]}, found {device}")
+    if device is None or (device != arch and generic_arch_from_target_id(device) != arch):
+        pytest.skip(f"{arch} code objects do not run on {device}")
     pytest.importorskip("numpy")
 
 

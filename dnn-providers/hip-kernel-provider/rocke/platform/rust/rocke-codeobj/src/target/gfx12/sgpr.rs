@@ -16,7 +16,7 @@
 //! wait reads a stale register; an extra one only stalls.
 
 use super::Gfx12Op;
-use crate::rir::gen_isa::is_valu;
+use crate::rir::gen_isa::{is_valu, REG_VCC_LO};
 use crate::rir::mir::{Fmt, MFunc, MInst, Opc, Opnd, Phys, F_USE_VCC};
 
 /// `s_wait_alu` waiting for nothing: every field at its maximum.
@@ -27,7 +27,7 @@ pub const VA_VCC: i64 = 1 << 1;
 pub const VA_SDST: i64 = 0x7 << 9;
 
 /// VCC's SGPR number.
-const VCC: u16 = 106;
+const VCC: u16 = REG_VCC_LO as u16;
 
 const BY_SALU: u8 = 1;
 const BY_VALU: u8 = 2;

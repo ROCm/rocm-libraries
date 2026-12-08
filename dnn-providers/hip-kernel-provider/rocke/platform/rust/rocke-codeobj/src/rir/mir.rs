@@ -490,7 +490,9 @@ impl MFunc {
 pub fn phys_name(phys: Phys, n: u8) -> String {
     match phys {
         // The trap temporaries follow the SGPRs (gfx12's workgroup ids).
-        Phys::S(i @ 108..=123) if n == 1 => format!("ttmp{}", i - 108),
+        Phys::S(i @ crate::target::gfx12::TTMP0..=crate::target::gfx12::TTMP15) if n == 1 => {
+            format!("ttmp{}", i - crate::target::gfx12::TTMP0)
+        }
         Phys::S(i) if n == 1 => format!("s{i}"),
         Phys::S(i) => format!("s[{}:{}]", i, i + n as u16 - 1),
         Phys::V(i) if n == 1 => format!("v{i}"),

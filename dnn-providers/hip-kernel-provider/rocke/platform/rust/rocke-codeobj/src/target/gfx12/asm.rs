@@ -19,14 +19,12 @@
 
 use super::{removed, Gfx12Op};
 use crate::error::CompileError;
+use crate::rir::gen_isa::{REG_EXEC_LO, REG_M0, REG_NULL, REG_VCC_LO};
 use crate::rir::mir::{Fmt, MInst, Opc, Opnd, Phys, F_VMEM_STORE, M_GLC, M_SADDR};
 
 fn bad(message: impl Into<String>) -> CompileError {
     CompileError::new("ROCKE_DIRECT_ENCODE", message)
 }
-
-/// The register field value of "no register".
-const NULL: u32 = 0x7c;
 
 /// `TH_ATOMIC_RETURN` in a memory instruction's temporal hint (bits 22:20
 /// of the second word).
@@ -42,7 +40,7 @@ fn vgpr(o: Option<&Opnd>) -> Result<u32, CompileError> {
 fn sgpr(o: Option<&Opnd>) -> Result<u32, CompileError> {
     match o {
         Some(&Opnd::P(Phys::S(r), _)) => Ok(r as u32),
-        Some(&Opnd::P(Phys::VccLo, _)) => Ok(106),
+        Some(&Opnd::P(Phys::VccLo, _)) => Ok(REG_VCC_LO),
         other => Err(bad(format!("{other:?} is not an SGPR"))),
     }
 }
@@ -138,13 +136,13 @@ pub fn encode(
     match op.fmt() {
         Fmt::Smem => {
             let sdata = match defs.first() {
-                Some(Opnd::P(Phys::Null, _)) => NULL,
+                Some(Opnd::P(Phys::Null, _)) => REG_NULL,
                 d => sgpr(d)?,
             };
             let sbase = sgpr(uses.first())? >> 1;
             out.push(0xF400_0000 | code << 13 | sdata << 6 | sbase);
             // gfx11's 21-bit range: beyond it gfx11 reads the same number as a negative offset.
-            out.push(NULL << 25 | offset24("scalar load", inst.imm, -(1 << 20)..1 << 20)?);
+            out.push(REG_NULL << 25 | offset24("scalar load", inst.imm, -(1 << 20)..1 << 20)?);
         }
         Fmt::Mubuf => {
             let (vdata, rest) = match defs.first() {
@@ -155,9 +153,9 @@ pub fn encode(
             let srsrc = sgpr(rest.get(1))?;
             // gfx11's inline constant 0 as the offset register is null here.
             let soffset = match rest.get(2) {
-                Some(Opnd::Imm(0) | Opnd::P(Phys::Null, _)) => NULL,
-                Some(Opnd::P(Phys::M0, _)) => 0x7d,
-                Some(Opnd::P(Phys::ExecLo, _)) => 0x7e,
+                Some(Opnd::Imm(0) | Opnd::P(Phys::Null, _)) => REG_NULL,
+                Some(Opnd::P(Phys::M0, _)) => REG_M0,
+                Some(Opnd::P(Phys::ExecLo, _)) => REG_EXEC_LO,
                 other => sgpr(other)?,
             };
             out.push(0xC400_0000 | code << 14 | soffset);
@@ -170,14 +168,14 @@ pub fn encode(
                 Some(d) => (vgpr(Some(d))?, 0),
                 None => (0, vgpr(uses.first())?),
             };
-            out.push(0xED00_0000 | code << 14 | NULL);
+            out.push(0xED00_0000 | code << 14 | REG_NULL);
             out.push(data << 23 | vdst);
             out.push(offset24("scratch", inst.imm, -(1 << 23)..1 << 23)? << 8);
         }
         Fmt::Global => {
             let saddr_mode = inst.mods & M_SADDR != 0;
             let addr = vgpr(uses.first())?;
-            let saddr = if saddr_mode { sgpr(uses.get(1))? } else { NULL };
+            let saddr = if saddr_mode { sgpr(uses.get(1))? } else { REG_NULL };
             let next = if saddr_mode { 2 } else { 1 };
             let returns = inst.mods & M_GLC != 0;
             let (vdst, data) = match defs.first() {

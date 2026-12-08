@@ -1,16 +1,15 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-//! Kernels that state a wave wider than gfx12's.
+//! Kernels that state a wave wider than the target's.
 //!
 //! A kernel written for a 64-lane wave can say so in its IR: it permutes
-//! across the wave with `tile.ds_bpermute` from the lane
-//! `tile.lane_id() ^ 32` (or `+ 32`, `| 32`), the other half of a wave64.
-//! A wave32 has no such lane, so the code would compute something else than
-//! the kernel means. `check` refuses exactly that: a `ds_bpermute` whose
-//! source lane is the reader's own lane id combined with a constant that
-//! puts it at or past the wave size. Any other `ds_bpermute` address is the
-//! kernel's business.
+//! across the wave with `tile.ds_bpermute` from a lane computed by combining
+//! `tile.lane_id()` or `gpu.thread_id` with `^ 32` (or `+ 32`, `| 32`), the
+//! other half of a wave64. A wave32 has no such lane, so the code would compute
+//! something else than the kernel means. `check` refuses those recognized
+//! patterns whenever the constant puts the lane at or past `kernel.wave`. Any
+//! other `ds_bpermute` address is the kernel's business.
 
 use crate::error::CompileError;
 use crate::rir::analysis::preorder;
@@ -45,7 +44,7 @@ pub fn check(kernel: &Kernel) -> Result<(), CompileError> {
         };
         let [a, b] = lane.operands[..] else { continue };
         for (id, other) in [(a, b), (b, a)] {
-            let own_lane = def(id).is_some_and(|op| op.kind == OpKind::LaneId);
+            let own_lane = def(id).is_some_and(|op| matches!(op.kind, OpKind::LaneId | OpKind::ThreadId));
             let past = match (lane.kind, constant(other)) {
                 // Lane ids are below the wave size, a power of two.
                 (OpKind::Xor | OpKind::Or, Some(k)) => k > 0 && k & !(wave - 1) != 0,
@@ -72,6 +71,7 @@ mod tests {
             "ckdsl.ir v1\nkernel @probe {{\n  attrs {{ max_workgroup_size = i:64 }}\n  params {{\n    %Y : ptr<f32,global>\n  }}\n  \
              region @entry {{\n    %tid : i32 = gpu.thread_id (  ) {{ axis = s:\"x\" }}\n    %l : i32 = tile.lane_id (  )\n    \
              %c32 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:32 }}\n    \
+             %c64 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:64 }}\n    \
              %c1 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:1 }}\n    \
              %c2 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:2 }}\n    {lane}\n    \
              %a : i32 = arith.shl ( %s, %c2 )\n    %p : i32 = tile.ds_bpermute ( %a, %tid )\n    \
@@ -81,10 +81,17 @@ mod tests {
     }
 
     #[test]
-    fn a_permute_from_the_other_half_of_a_wave64_is_refused_on_gfx12() {
+    fn a_permute_from_the_other_half_of_a_wave64_is_refused_on_wave32() {
         let compile = |lane: &str, target| crate::rir::compile_any_target(&kernel(lane), target);
-        for other_half in ["%s : i32 = arith.xor ( %l, %c32 )", "%s : i32 = arith.add ( %c32, %l )", "%s : i32 = arith.or ( %l, %c32 )"] {
-            for target in [Target::Gfx1201, Target::Gfx12Generic] {
+        for other_half in [
+            "%s : i32 = arith.xor ( %l, %c32 )",
+            "%s : i32 = arith.add ( %c32, %l )",
+            "%s : i32 = arith.or ( %l, %c32 )",
+            "%s : i32 = arith.xor ( %tid, %c32 )",
+            "%s : i32 = arith.add ( %c32, %tid )",
+            "%s : i32 = arith.or ( %tid, %c32 )",
+        ] {
+            for target in [Target::Gfx1151, Target::Gfx1201, Target::Gfx12Generic] {
                 let error = compile(other_half, target).err().unwrap_or_else(|| panic!("{target:?} accepted {other_half}"));
                 assert_eq!(error.kind, "ROCKE_DIRECT_UNSUPPORTED", "{error}");
                 assert!(error.message.contains("wider wave"), "{error}");
@@ -92,10 +99,16 @@ mod tests {
             // gfx950's wave has that half.
             compile(other_half, Target::Gfx950).unwrap_or_else(|e| panic!("{e}"));
         }
-        // Permutes within the wave, and by anything that is not the lane id
-        // plus a constant, compile.
-        for within in ["%s : i32 = arith.xor ( %l, %c1 )", "%s : i32 = arith.add ( %l, %c1 )", "%s : i32 = arith.xor ( %tid, %c32 )"] {
-            for target in [Target::Gfx1201, Target::Gfx12Generic] {
+        // Past 64 lanes is refused on wave64 too.
+        let error = compile("%s : i32 = arith.xor ( %l, %c64 )", Target::Gfx950).err().unwrap();
+        assert_eq!(error.kind, "ROCKE_DIRECT_UNSUPPORTED", "{error}");
+        // Permutes within the wave compile on every wave32 target.
+        for within in [
+            "%s : i32 = arith.xor ( %l, %c1 )",
+            "%s : i32 = arith.add ( %l, %c1 )",
+            "%s : i32 = arith.xor ( %tid, %c1 )",
+        ] {
+            for target in [Target::Gfx1151, Target::Gfx1201, Target::Gfx12Generic] {
                 compile(within, target).unwrap_or_else(|e| panic!("{target:?}: {within}: {e}"));
             }
         }

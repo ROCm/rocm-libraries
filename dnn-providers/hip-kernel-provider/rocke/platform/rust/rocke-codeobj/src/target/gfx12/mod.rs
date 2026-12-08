@@ -142,8 +142,10 @@ pub const M_WAIT_NO_SMEM: u32 = 1 << 1;
 /// The trap temporaries the hardware delivers the workgroup ids in, as
 /// SGPR numbers: x in ttmp9, y in the low half of ttmp7 and z in its high
 /// half (zero unless the kernel descriptor enables z).
-pub const TTMP7: u16 = 108 + 7;
-pub const TTMP9: u16 = 108 + 9;
+pub const TTMP0: u16 = 108;
+pub const TTMP15: u16 = TTMP0 + 15;
+pub const TTMP7: u16 = TTMP0 + 7;
+pub const TTMP9: u16 = TTMP0 + 9;
 
 /// `compute_pgm_rsrc1` and `compute_pgm_rsrc3` of a gfx12 kernel, from
 /// gfx11's `rsrc1`: gfx12 has no DX10 clamp or IEEE mode (their bits are
@@ -165,7 +167,8 @@ fn inst(op: Gfx12Op, imm: i64) -> MInst {
 /// The gfx12 waits of a gfx11 wait word (`vm << 10 | lgkm << 4 | exp`, 63:
 /// no wait on that counter) with the `M_WAIT_NO_*` of `idle`. gfx11's lgkm
 /// counter is gfx12's dscnt for LDS and kmcnt for scalar loads; scalar
-/// loads return out of order, so the model only ever waits for all of them.
+/// loads return out of order, so any lgkm wait without `M_WAIT_NO_SMEM`
+/// conservatively drains scalar loads with `s_wait_kmcnt 0`.
 fn waits(out: &mut Vec<MInst>, word: i64, idle: u32) {
     let (vm, lgkm) = ((word >> 10) & 0x3f, (word >> 4) & 0x3f);
     let ds = lgkm < 0x3f && !(lgkm == 0 && idle & M_WAIT_NO_DS != 0);
@@ -175,7 +178,7 @@ fn waits(out: &mut Vec<MInst>, word: i64, idle: u32) {
         (false, true) => out.push(inst(Gfx12Op::SWaitDscnt, lgkm)),
         (false, false) => {}
     }
-    if lgkm == 0 && idle & M_WAIT_NO_SMEM == 0 {
+    if lgkm < 0x3f && idle & M_WAIT_NO_SMEM == 0 {
         out.push(inst(Gfx12Op::SWaitKmcnt, 0));
     }
 }
@@ -192,7 +195,7 @@ pub fn lower_sync(f: &mut MFunc) -> Result<(), CompileError> {
         for i in std::mem::take(&mut block.insts) {
             match i.op {
                 Opc::SWaitcnt => waits(&mut out, i.imm, i.mods),
-                // An explicit lgkmcnt(0) settles LDS and scalar loads.
+                // An explicit lgkmcnt wait conservatively drains scalar loads as well as LDS.
                 Opc::SWaitcntExplicit => waits(&mut out, i.imm, 0),
                 Opc::SWaitcntVscnt => {
                     if !matches!(i.defs.first(), Some(Opnd::P(crate::rir::mir::Phys::Null, _))) {
@@ -286,9 +289,12 @@ mod tests {
         assert_eq!(idle(0), [g(SWaitDscnt, 0), g(SWaitKmcnt, 0)]);
         let both = wait(1, 0).with_mods(M_WAIT_NO_DS);
         assert_eq!(lowered(vec![both]), [g(SWaitLoadcnt, 1), g(SWaitKmcnt, 0)]);
-        // An explicit wait knows neither.
-        let explicit = MInst::new(Opc::SWaitcntExplicit, [], []).with_imm(7);
-        assert_eq!(lowered(vec![explicit]), [g(SWaitLoadcntDscnt, 0), g(SWaitKmcnt, 0)]);
+        // An explicit wait knows neither: nonzero lgkmcnt also constrains scalar loads.
+        let explicit = |vm: i64, lgkm: i64| MInst::new(Opc::SWaitcntExplicit, [], []).with_imm(vm << 10 | lgkm << 4 | 7);
+        assert_eq!(lowered(vec![explicit(0, 0)]), [g(SWaitLoadcntDscnt, 0), g(SWaitKmcnt, 0)]);
+        assert_eq!(lowered(vec![explicit(63, 1)]), [g(SWaitDscnt, 1), g(SWaitKmcnt, 0)]);
+        assert_eq!(lowered(vec![explicit(2, 1)]), [g(SWaitLoadcntDscnt, 0x201), g(SWaitKmcnt, 0)]);
+        assert_eq!(lowered(vec![explicit(63, 63)]), []);
     }
 
     #[test]

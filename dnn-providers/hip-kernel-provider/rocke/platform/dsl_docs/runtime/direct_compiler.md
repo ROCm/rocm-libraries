@@ -58,10 +58,12 @@ set and requires code object version 6, which every direct code object is. The
 compiler runs the same passes for both names and writes the same instructions
 and kernel descriptor; the two objects differ only in the processor that the
 ELF flags and the `amdhsa.target` note state. What this page says about
-gfx1201 holds for gfx12-generic. gfx1200, the other processor the generic name
-covers, is no target: a request for it fails with a `request` diagnostic
-(`DirectUnsupported` in Python), because no direct code object is verified on
-that device.
+gfx1201 holds for gfx12-generic. `gfx1200` is also a member of `gfx12-generic`,
+so a `gfx12-generic` code object will load on `gfx1200` hardware, but no direct
+code object — concrete or generic — is verified on `gfx1200`. Direct requests
+for `gfx1200` itself fail with a `request` diagnostic (`DirectUnsupported` in
+Python) for that reason; both `gfx1201` and `gfx12-generic` direct objects are
+verified on `gfx1201` only.
 
 gfx1201 (the gfx12 ISA) goes through the gfx1151 pipeline, and `target/gfx12`
 supplies what gfx12 changed:
@@ -92,12 +94,12 @@ supplies what gfx12 changed:
 
 Not lowered on gfx1201: memory fences (gfx12 has no `buffer_gl0_inv` /
 `buffer_gl1_inv`), the integer WMMA atoms, and the always-false and always-true
-compares, which gfx12 dropped. A kernel written for a 64-lane wave is refused
-where its IR says so: a `tile.ds_bpermute` whose source lane is
-`tile.lane_id()` combined (`^`, `+` or `|`) with a constant that puts it at or
-past the wave size reads a lane a 32-lane wave does not have
-(`target/gfx12/lanes.rs`). gfx1201's SGPR spill and LDS swizzle models are
-gfx1151's.
+compares, which gfx12 dropped. On any target, a kernel written for a wider wave
+is refused where its IR uses a recognized pattern: a `tile.ds_bpermute` whose
+source lane combines `tile.lane_id()` or `gpu.thread_id` (`^`, `+` or `|`) with
+a constant at or past the target's wave size (`target/gfx12/lanes.rs`); other
+computed `ds_bpermute` addresses are not statically analyzed. gfx1201's SGPR
+spill and LDS swizzle models are gfx1151's.
 
 ## Using it
 
