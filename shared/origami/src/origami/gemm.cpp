@@ -3075,9 +3075,12 @@ static double tile_latency_impl(const problem_t&      problem,
 
   // L_main — steady-state main iters with load + compute overlap.  Falls
   // back to additive (non-overlapped) mode when pgr <= 1.  On gfx1151 a PGR 1 kernel was
-  // measured to overlap as well (full kernel time about max(compute-only, memory-only)).
-  const bool additive_iter =
-      pgr <= 0 || (pgr == 1 && hardware.arch != hardware_t::architecture_t::gfx1151);
+  // measured to overlap as well (full kernel time about max(compute-only, memory-only)), and so
+  // were the gfx1150 PGR 1 W4A16 kernels (full / max(no loads, pure memory) 1.01-1.18, no worse
+  // than their PGR 2 neighbours).
+  const bool pgr1_overlaps = hardware.arch == hardware_t::architecture_t::gfx1151 ||
+                             (w4 && hardware.arch == hardware_t::architecture_t::gfx1150);
+  const bool additive_iter = pgr <= 0 || (pgr == 1 && !pgr1_overlaps);
   const double L_mem_stream         = L_mem * static_cast<double>(num_main_iters);
   const double L_compute_stream     = L_compute * static_cast<double>(num_main_iters);
   const double L_compute_stream_eff = L_compute_stream * compute_tile_penalty;

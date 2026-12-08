@@ -3915,6 +3915,28 @@ TEST_CASE("GEMM: gfx1151 PGR 1 overlaps loads and compute", "[gemm][gfx1151]") {
   REQUIRE(tile(arch_t::gfx1150, 1) > 1.2 * tile(arch_t::gfx1150, 2));
 }
 
+TEST_CASE("GEMM: gfx1150 W4A16 PGR 1 overlaps loads and compute", "[gemm][w4a16][gfx1150]") {
+  // The gfx1150 PGR 1 W4A16 kernels run at 1.01-1.18 x max(no-load, pure-memory) time
+  // (DebugDisableInstrMask 2 and 57), like their PGR 2 neighbours, not at the sum.
+  using arch_t  = origami::hardware_t::architecture_t;
+  const auto hw = origami::hardware_t::get_hardware_for_arch(arch_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2200000);
+  auto tile     = [&](origami::data_type_t a_dtype, int pgr) {
+    auto problem    = make_problem(4096, 512, 4096);
+    problem.a_dtype = a_dtype;
+    problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+    auto config     = make_config(128, 96, 128, 16, 16, 16, false, 1, 2, 0, 0, 0);
+    config.tensile().prefetch_global_read = pgr;
+    origami::gemm::context_t ctx(problem, hw, config);
+    return origami::gemm::compute_tile_latency(problem, hw, config, ctx);
+  };
+  CAPTURE(tile(origami::data_type_t::Int4, 1), tile(origami::data_type_t::Int4, 2),
+          tile(origami::data_type_t::BFloat16, 1), tile(origami::data_type_t::BFloat16, 2));
+  // PGR 1 and PGR 2 differ only by the one drain iteration PGR 2 charges compute alone.
+  REQUIRE(tile(origami::data_type_t::Int4, 1) == Approx(tile(origami::data_type_t::Int4, 2)).epsilon(0.05));
+  // bf16 on gfx1150 was not measured and stays additive.
+  REQUIRE(tile(origami::data_type_t::BFloat16, 1) > 1.2 * tile(origami::data_type_t::BFloat16, 2));
+}
+
 TEST_CASE("GEMM: gfx115x charges DRAM channel camping by row stride", "[gemm][camping]") {
   using arch_t       = origami::hardware_t::architecture_t;
   const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
