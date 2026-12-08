@@ -30,6 +30,14 @@ lock-free threshold refinement has no primitive to stand on. It also keeps the
 on-chip working set to the histogram and one scan buffer, a few KB, rather than
 the ~16 KB per query a streaming best-of-k set would hold against the 64 KB cap.
 
+Numerics: scores are finite by contract, and the kernel neither rejects nor
+keeps NaN (it runs no ``fcmp uno`` test, see ``dsl_docs/numerics/datatype_f32.md``).
+The order-preserving key ranks a positive NaN above every real score, where the
+host oracle ranks any NaN last, so a NaN reaching this kernel fails the
+exact-match gate rather than passing silently. That divergence is the intended
+safety property, not an oversight: NaN is an upstream defect and this stage
+makes it visible.
+
 Scope: this is the standalone form. It reads the score matrix the indexer already
 writes to memory. Fusing the selection onto the indexer's score loop, so the
 score row never reaches memory, is a later phase and the reason the indexer keeps
@@ -256,7 +264,13 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
     # select among the keys at or before it, capped by the row length. k_eff is
     # the count this row can actually fill -- a row early in the sequence has
     # fewer than k candidates and selects all of them.
-    n_valid = b.smin(seqlen_k, b.add(b.add(q_pos_base, q), c_one))
+    # The floor at zero is load-bearing, not defensive tidiness: q_pos_base is a
+    # runtime argument that nothing in dispatch validates (it is a launch
+    # offset, not a selection dimension), and a negative one would otherwise
+    # make k_eff negative. topk_count is read downstream as a gather length, so
+    # a negative value there is a memory-safety hazard rather than a wrong
+    # answer. Clamped, the row selects nothing and reports a count of zero.
+    n_valid = b.smax(c_zero, b.smin(seqlen_k, b.add(b.add(q_pos_base, q), c_one)))
     k_eff = b.smin(k, n_valid)
 
     row_base = b.mul(q, seqlen_k)

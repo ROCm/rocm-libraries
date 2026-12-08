@@ -165,7 +165,11 @@ def f32_to_sortable_u32(x: np.ndarray) -> np.ndarray:
     falls through to the position-order rule the compaction pass applies.
 
     NaN is out of contract: indexer scores are finite, and a NaN would already
-    have broken the ranking upstream.
+    have broken the ranking upstream. The two sides deliberately disagree about
+    it rather than both guessing. This mapping ranks a positive NaN above every
+    real score, exactly as the kernel's key does, while :func:`ref_topk_select`
+    sorts on the floats, where numpy puts any NaN last. So a NaN in the scores
+    makes the exact-match gate fail instead of passing silently.
     """
     normalised = x.astype(np.float32) + np.float32(0.0)
     u = normalised.view(np.uint32)

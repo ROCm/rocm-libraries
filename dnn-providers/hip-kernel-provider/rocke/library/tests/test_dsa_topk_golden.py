@@ -1,155 +1,190 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Golden LLVM-IR stability test for the DSA top-k kernel (both arches).
+"""Golden LLVM-IR byte-stability test for the DSA top-k kernel (gfx942 / gfx950).
 
-Pins the Python-lowered LLVM IR for a few representative top-k specs on gfx942
-and gfx950. The kernel is arch-neutral, but the lowered IR carries the arch
-target, so the SHAs differ per arch; one arch-keyed golden holds both. CPU-only:
-no GPU, no comgr. This is the byte-identity anchor for the DSA top-k family (the
-same golden-sha tier the indexer takes; there is no hand-written C++ mirror).
+Hashes the Python-lowered LLVM IR (SHA256) of representative top-k specs and
+compares against a checked-in per-flavor golden fixture, catching unintended
+codegen drift. Pure text lowering -- no GPU / no comgr required. Every flavor in
+``LLVM_FLAVORS`` is checked from any host, through the shared
+``rocke.core.ir_golden`` comparator, so a newly added flavor fails here until
+the fixture is re-recorded.
 
-Run or re-bless from ``rocke/library``::
+The kernel is arch-neutral, but the lowered IR carries the arch target, so each
+case is recorded once per arch and the arch is part of the case id.
 
-    python tests/test_dsa_topk_golden.py --write
+This golden is library-owned rather than a family of the platform parity
+harness: the harness lives in ``platform/`` and may not grow a new import of a
+library kernel (``platform/tests/test_library_reach.py``). There is no C++
+*builder* mirror for this family, but the C++ lowerer is family-agnostic:
+``test_attention_ir_cpp_parity.py`` lowers these same cases through both engines
+and requires byte-identical IR.
 
-Review the IR change before re-blessing the hashes.
+Re-record, from the rocke directory::
+
+    python tools/golden.py rerecord dsa_topk
+
+Re-recording is a deliberate act, never a way to turn red green: a hash that
+moved without a matching, explained emission change is a defect, not a stale
+fixture.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
-import pytest
-
-_TESTS = Path(__file__).resolve().parent
-_LIBRARY = _TESTS.parent
-_PLATFORM_PYTHON = _LIBRARY.parent / "platform" / "python"
-_GOLDEN = _TESTS / "golden" / "dsa_topk_ir_sha256.json"
-_SCHEMA = "dsa_topk.ir_golden_sha256/v1"
+_GOLDEN = Path(__file__).resolve().parent / "golden" / "dsa_topk_ir_sha256.json"
+# This golden's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "dsa_topk"
+_SCHEMA = "dsa_topk.ir_golden_sha256/v2"
 _ARCHES = ("gfx942", "gfx950")
 
-for _path in (str(_LIBRARY), str(_PLATFORM_PYTHON)):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+# Pin the ``library/`` root ahead of everything on sys.path. When this file is
+# run directly Python puts ``tests/`` on sys.path[0], where ``tests/dispatch/``
+# would shadow the real ``library/dispatch`` package. Harmless under pytest.
+_LIB_ROOT = str(Path(__file__).resolve().parent.parent)
+if sys.path and sys.path[0] != _LIB_ROOT:
+    sys.path.insert(0, _LIB_ROOT)
 
-from rocke.core.ir_golden import (  # noqa: E402
-    GOLDEN_ALIASES,
-    GOLDEN_FLAVORS,
-    GOLDEN_PROFILE_FLAVORS,
-)
+# (block_size, bits_per_pass). seqlen_q, seqlen_k and k are runtime kernel
+# arguments, so they do not change the emitted IR and are kept small. What does
+# change it is the tile: the digit width sets the pass count and the bin count,
+# and the block size sets the scan width. The cases cover the shipped 8-bit
+# tile, the narrower 4-bit tile (twice the passes, a sixteenth of the bins), a
+# single-wave block, and the widest block the validator admits.
+_TILES = {
+    "radix8_b256": (256, 8),
+    "radix4_b256": (256, 4),
+    "radix4_b64": (64, 4),
+    "radix8_b1024": (1024, 8),
+}
 
 
-def _cases() -> dict[str, Callable]:
-    """Representative builders, arch-neutral (the arch is applied at lower time).
-
-    seqlen_q, seqlen_k and k are runtime kernel arguments, so they do not change
-    the emitted IR and are kept small. What does change it is the tile: the
-    digit width sets the pass count and the bin count, and the block size sets
-    the scan width, so the cases cover the shipped 8-bit tile, the narrower
-    4-bit tile (twice the passes, a sixteenth of the bins), and a single-wave
-    block.
-    """
+def _cases() -> dict[str, tuple[str, Callable]]:
+    """``cid -> (arch, zero-arg builder)``."""
     from kernels.common.dsa_topk import TopkSpec, TopkTileSpec, build_dsa_topk
 
-    def case(block: int, bits: int):
+    def case(arch: str, block: int, bits: int):
         return lambda: build_dsa_topk(
             TopkSpec(
                 seqlen_q=8,
                 seqlen_k=1024,
                 k=64,
                 tile=TopkTileSpec(block_size=block, bits_per_pass=bits),
-            )
+            ),
+            arch=arch,
         )
 
     return {
-        "radix8_b256": case(256, 8),
-        "radix4_b256": case(256, 4),
-        "radix4_b64": case(64, 4),
-        "radix8_b1024": case(1024, 8),
+        f"dsa_topk/{arch}/{name}": (arch, case(arch, block, bits))
+        for arch in _ARCHES
+        for name, (block, bits) in _TILES.items()
     }
 
 
-def _sha_for(build: Callable, arch: str, flavor: str) -> tuple[str, int]:
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+@contextmanager
+def _flavor_env(flavor: str):
+    """Build and lower under one flavor: both engines resolve the flavor from
+    the environment, so the cross-engine parity test sets it per flavor."""
+    old = os.environ.get("ROCKE_LLVM_FLAVOR")
+    os.environ["ROCKE_LLVM_FLAVOR"] = flavor
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("ROCKE_LLVM_FLAVOR", None)
+        else:
+            os.environ["ROCKE_LLVM_FLAVOR"] = old
 
-    llvm = _lower_kernel_to_llvm_python(build(), arch=arch, llvm_flavor=flavor)
-    data = llvm.encode("utf-8")
-    return hashlib.sha256(data).hexdigest(), len(data)
+
+def _run(flavor: str) -> dict:
+    """One flavor's golden sub-document. A build or lowering error propagates
+    with its traceback, in the test and under ``--write`` alike, so a fixture is
+    never recorded with a case that fails to lower."""
+    # Naming the backend rather than calling lower_llvm's private Python entry
+    # point. Both pin the Python lowering, but the private name is a toolchain
+    # pin the gate refuses for a new file, and the allowlist only shrinks. The
+    # flavor rides in on the env, so the lowering has to sit inside the context
+    # manager, not after it.
+    from rocke.helpers.compile import _lower_llvm_via_backend
+
+    cases = {}
+    for cid, (arch, build) in _cases().items():
+        with _flavor_env(flavor):
+            kernel = build()
+            llvm = _lower_llvm_via_backend(
+                kernel, arch=arch, backend="python", spec=None
+            )
+        data = llvm.encode("utf-8")
+        cases[cid] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    return {"cases": cases}
 
 
 def _build_doc() -> dict:
-    cases = _cases()
+    from rocke.core.ir_golden import GOLDEN_ALIASES, GOLDEN_PROFILE_FLAVORS
+
     return {
         "schema": _SCHEMA,
         "aliases": GOLDEN_ALIASES,
-        "arches": {
-            arch: {
-                "flavors": {
-                    flavor: {
-                        "cases": {
-                            cid: {"sha256": sha, "bytes": nbytes}
-                            for cid, build in cases.items()
-                            for sha, nbytes in [_sha_for(build, arch, flavor)]
-                        }
-                    }
-                    for flavor in GOLDEN_PROFILE_FLAVORS
-                }
-            }
-            for arch in _ARCHES
-        },
+        "flavors": {fl: _run(fl) for fl in GOLDEN_PROFILE_FLAVORS},
     }
 
 
-@pytest.mark.parametrize("flavor", GOLDEN_FLAVORS)
-@pytest.mark.parametrize("arch", _ARCHES)
-def test_dsa_topk_ir_matches_golden(arch: str, flavor: str):
+def _golden() -> dict:
     assert _GOLDEN.exists(), (
-        f"missing top-k golden fixture; generate it with "
-        f"`python {Path(__file__).name} --write`"
+        f"missing top-k golden fixture {_GOLDEN.name}; record it from the rocke "
+        f"directory with `python tools/golden.py rerecord {_GOLDEN_NAME}`"
     )
     golden = json.loads(_GOLDEN.read_text())
     assert golden.get("schema") == _SCHEMA
-    assert arch in golden.get("arches", {}), f"no golden recorded for arch {arch!r}"
+    return golden
 
-    assert golden.get("aliases", {}) == GOLDEN_ALIASES
-    golden_flavor = golden.get("aliases", {}).get(flavor, flavor)
-    arch_doc = golden["arches"][arch]
-    assert set(arch_doc.get("flavors", {})) == set(GOLDEN_PROFILE_FLAVORS)
-    assert golden_flavor in arch_doc.get("flavors", {}), (
-        f"no {arch} top-k golden recorded for LLVM flavor {flavor!r}; "
-        "review and re-bless the fixture"
+
+def test_dsa_topk_golden_covers_every_case():
+    """Every flavor holds exactly the case table. Without this, a case added to
+    ``_cases()`` but never recorded would be silently skipped rather than
+    failing, and a stale case id would keep pinning nothing."""
+    from rocke.core.ir_golden import GOLDEN_FLAVORS, golden_subdocument
+
+    golden = _golden()
+    want = set(_cases())
+    for flavor in GOLDEN_FLAVORS:
+        sub = golden_subdocument(golden, flavor)
+        assert sub is not None, flavor
+        recorded = set(sub["cases"])
+        assert recorded == want, (
+            f"{flavor}: golden case set differs from the case table; "
+            f"missing={sorted(want - recorded)} stale={sorted(recorded - want)}"
+        )
+
+
+def test_dsa_topk_ir_matches_golden():
+    from rocke.core.golden_file import rerecord_hint
+    from rocke.core.ir_golden import check_golden
+
+    _golden()
+    drift = check_golden(_GOLDEN, _run)
+    assert not drift, (
+        "DSA top-k IR drift vs golden:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
     )
-
-    cases = _cases()
-    recorded = arch_doc["flavors"][golden_flavor]["cases"]
-    assert set(recorded) == set(cases), (
-        f"{arch} top-k golden case set drifted: "
-        f"recorded={sorted(recorded)}, current={sorted(cases)}"
-    )
-
-    drift = []
-    for cid, build in cases.items():
-        want = recorded[cid]["sha256"]
-        got, nbytes = _sha_for(build, arch, flavor)
-        if got != want:
-            drift.append(
-                f"{cid}: {want} -> {got} ({recorded[cid]['bytes']} -> {nbytes} bytes)"
-            )
-    assert not drift, f"{arch} top-k LLVM IR drift vs golden:\n  " + "\n  ".join(drift)
 
 
 if __name__ == "__main__":
     if "--write" in sys.argv:
-        _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
+        from rocke.core.golden_file import write_golden_json
+
+        write_golden_json(_GOLDEN, _build_doc())
         print(f"wrote {_GOLDEN}")
     else:
-        for _arch in _ARCHES:
-            for _flavor in GOLDEN_FLAVORS:
-                test_dsa_topk_ir_matches_golden(_arch, _flavor)
+        test_dsa_topk_golden_covers_every_case()
+        test_dsa_topk_ir_matches_golden()
         print("PASS")

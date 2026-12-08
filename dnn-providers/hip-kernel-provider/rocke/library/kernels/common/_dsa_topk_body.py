@@ -141,8 +141,10 @@ def emit_radix_select(
         lds_zero_i32(b, lds_hist, tid=tid, block_size=block_size, length=num_bins)
 
         # Stride the row: lane `tid` visits positions tid, tid+bs, tid+2bs, ...
-        # The trip count is uniform across the workgroup (n_valid depends only
-        # on the block id), so the barriers after this loop are safe.
+        # Lanes differ by at most one iteration when n_valid is not a multiple
+        # of the block, so the loop is NOT uniform. That is fine because the
+        # barrier below is outside it: every lane reaches the same barrier once,
+        # which is what a block barrier requires. Never put one inside this loop.
         loop = b.scf_for(tid, n_valid, c_block, iv_name="s")
         with loop as s:
             key = _emit_row_key(b, scores, row_base, s, n_valid)
@@ -184,8 +186,13 @@ def emit_radix_select(
         split_digit = b.vec_extract(b.smem_load_vN(lds_misc, c_zero, dtype=I32, n=1), 0)
         need = b.vec_extract(b.smem_load_vN(lds_misc, c_one, dtype=I32, n=1), 0)
         prefix = b.lor(prefix, b.shl(split_digit, b.const_i32(shift)))
-        # The next pass refills the histogram, and reads lds_misc only after its
-        # own store, so one barrier here covers both buffers.
+        # Strictly redundant today, and kept on purpose. The next pass's first
+        # LDS write is lds_zero_i32 over lds_hist, a different buffer from the
+        # lds_misc read above, and its trailing sync already separates the next
+        # lds_misc write. So this could go -- but removing it (and its twin in
+        # the compaction) measured no change at all, which is the evidence that
+        # this kernel is not barrier-bound. At zero cost it is worth keeping as
+        # the guard for the next person who adds an LDS write to this loop.
         b.sync()
 
     return prefix, need
@@ -275,6 +282,9 @@ def emit_compaction(
             b.smem_store_vN(lds_misc, [c_zero], b.add(scanned, packed), 1)
         b.sync()
         totals = b.vec_extract(b.smem_load_vN(lds_misc, c_zero, dtype=I32, n=1), 0)
+        # The twin of the radix loop's closing barrier: redundant (the next
+        # chunk writes lds_scan first, behind its own sync) and kept for the
+        # same reason, having measured as free.
         b.sync()
         b.scf_yield(
             b.add(base_gt, b.land(totals, c_pack_mask)),
