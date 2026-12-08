@@ -304,3 +304,18 @@ def test_the_local_split_u_tail_clamp_is_what_keeps_the_a_scale_limit_from_wrapp
     asm = _lsuKernel(tmp_path_factory, case, 1)
     assert "MXSA: no tail K for this group -> read zeros" in asm
     assert _wrappingLoads(asm, case[4][2], case[2], checkEveryTail=True)
+
+
+def _tailClampAndFirstLoad(asm):
+    tail = asm[asm.index("label_SkipToEnd:"):asm.index("label_SkipTailLoopL:")]
+    clamp = re.search(r"^s_cselect_b32 s\[sgprSrdMXSA\+2\], 0, s\[sgprSrdMXSA\+2\] +// MXSA: no tail K for this group", tail, re.M)
+    load = re.search(r"^buffer_load_dword v\d+, s\[sgprSrdMXSA:", tail, re.M)
+    assert clamp and load, "the tail region has the scale A clamp and a scale A load"
+    return clamp.start(), load.start()
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("case", _LSU_CASES, ids=lambda c: c[0])
+def test_the_local_split_u_tail_clamp_precedes_the_first_tail_scale_a_load(case, pgr, tmp_path_factory):
+    clamp, load = _tailClampAndFirstLoad(_lsuKernel(tmp_path_factory, case, pgr))
+    assert clamp < load
