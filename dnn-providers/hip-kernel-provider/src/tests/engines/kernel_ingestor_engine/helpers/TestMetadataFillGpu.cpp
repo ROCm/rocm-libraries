@@ -148,11 +148,11 @@ void expectNoDeviceError(const char* when)
 
 } // namespace
 
-class TestMetadataFillGpu : public ::testing::TestWithParam<FillCase>
+class TestGpuMetadataFill : public ::testing::TestWithParam<FillCase>
 {
 };
 
-TEST_P(TestMetadataFillGpu, WritesExactlyTheSectionsAndLeavesEverythingElseAlone)
+TEST_P(TestGpuMetadataFill, WritesExactlyTheSectionsAndLeavesEverythingElseAlone)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -244,7 +244,7 @@ std::vector<FillCase> fillCases()
 } // namespace
 
 INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestMetadataFillGpu,
+                         TestGpuMetadataFill,
                          ::testing::ValuesIn(fillCases()),
                          [](const ::testing::TestParamInfo<FillCase>& info) {
                              return std::string(info.param.name);

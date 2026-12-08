@@ -11,6 +11,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified3DGeometry.hpp"
+#include "tests/engines/kernel_ingestor_engine/helpers/UnifiedAttentionWorkspaceImageOracle.hpp"
 
 /**
  * @file TestGfx950AttentionUnified3DGeometry.cpp

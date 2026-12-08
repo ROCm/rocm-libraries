@@ -20,6 +20,7 @@
 #include <hipdnn_frontend/Graph.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "CapturedGraphNodes.hpp"
 #include "IngestorIntegrationSupport.hpp"
 
 using namespace hipdnn_frontend;
@@ -36,13 +37,15 @@ using namespace hip_kernel_provider::test_utilities;
  *
  *  - The fill runs on EVERY execute. One workspace is reused for two executes and filled with
  *    0xFF (-1 in every int the fill writes) before each, so an execute that left the arrays
- *    to a previous execute reads -1 lengths. Batch 1 and batch 257 are run: 257 is the first
- *    batch past the 256 entries the retired pinned query-offset buffer started with.
+ *    to a previous execute reads -1 lengths. Batch 1 and batch 257 are run: at 257 the
+ *    seqused_k and cu_seqlens_q arrays are longer than one 256-thread workgroup of the fill.
  *
- *  - A captured execute() replays correctly. The fill's arguments are baked into the graph
- *    at capture, so the graph is replayed twice with the workspace and the output poisoned
- *    before each replay, then again after the plan, the graph objects and the handle that
- *    built it are destroyed. The same flow runs under a global and a thread-local capture.
+ *  - A captured execute() replays correctly. The captured graph holds no memcpy node and no
+ *    memset node, so the metadata is written by the fill kernel and not copied from the host.
+ *    The fill's arguments are baked into the graph at capture, so the graph is replayed twice
+ *    with the workspace and the output poisoned before each replay, then again after the plan,
+ *    the graph objects and the handle that built it are destroyed. The same flow runs under a
+ *    global and a thread-local capture.
  *
  * A third group needs two or more devices of this architecture and skips otherwise. The fill
  * kernel's module is loaded once per device ordinal, because a module belongs to the device
@@ -447,6 +450,7 @@ TEST_P(IntegrationGpuGfx942AttentionUnified3dMetadataFillCapture,
     ASSERT_EQ(executed.code, ErrorCode::OK) << executed.err_msg;
     ASSERT_EQ(ended, hipSuccess) << hipGetErrorString(ended);
     ASSERT_NE(captured, nullptr);
+    ASSERT_NO_FATAL_FAILURE(expectCapturedGraphHasNoMemcpyOrMemsetNode(captured));
     hipGraphExec_t rawInstance = nullptr;
     ASSERT_EQ(hipGraphInstantiate(&rawInstance, captured, nullptr, nullptr, 0), hipSuccess);
     const Owned<hipGraphExec_t, hipError_t (*)(hipGraphExec_t)> instance(rawInstance,

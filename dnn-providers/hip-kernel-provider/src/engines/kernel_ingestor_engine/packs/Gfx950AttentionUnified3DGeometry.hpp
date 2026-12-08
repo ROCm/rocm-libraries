@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
@@ -195,22 +194,6 @@ inline std::optional<Gfx950Unified3DWorkspaceLayout>
 {
     return unifiedAttention3DWorkspaceLayout(
         batch, seqLenQ, seqLenKv, blockSize, numQueryHeads, headSize, numSegments);
-}
-
-/**
- * @brief The reference image of the head of the workspace: the identity paged-KV metadata,
- *        exactly as gfx950Unified2DWorkspaceImage() builds it. What the fill sections must
- *        reproduce; no engine copies it.
- *
- * Its size is `layout.identity.totalBytes`, which is `layout.segmOutputOffset`: the scratch
- * after it is not part of it.
- */
-inline std::optional<std::vector<unsigned char>> gfx950Unified3DWorkspaceImage(int64_t batch,
-                                                                               int64_t seqLenQ,
-                                                                               int64_t seqLenKv,
-                                                                               int64_t blockSize)
-{
-    return gfx950Unified2DWorkspaceImage(batch, seqLenQ, seqLenKv, blockSize);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

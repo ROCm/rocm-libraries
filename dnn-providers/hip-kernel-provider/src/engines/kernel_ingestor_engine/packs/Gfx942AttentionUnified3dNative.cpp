@@ -1136,6 +1136,16 @@ public:
                     + " segments (i32 offsets)");
         }
 
+        // seqused_k and cu_seqlens_q are written on the stream by the metadata fill kernel. Its
+        // sections are checked before either code object is loaded, so a graph the fill cannot
+        // describe is refused by name without touching an archive. Their offsets come from the
+        // same workspace layout the kernels read, so none can lie outside the workspace.
+        const auto workspace = gfx942AttentionUnified3dWorkspace(
+            problem.batch, problem.numQueryHeads, traits->numSegments, problem.headSize);
+        const auto fillSections
+            = gfx942Unified3dMetadataSections(workspace, problem.batch, problem.seqLenKv);
+        const auto fillPlan = makeMetadataFillPlan(fillSections.data(), fillSections.size());
+
         // Both launches' recorded argument lists are compared before either is loaded:
         // buildIngestorKernelCode compares each one only on its own way to the load, so a
         // wrong reduce list would otherwise surface only after the segment's module loaded.
@@ -1176,17 +1186,12 @@ public:
                                               binding.scale,
                                               stridedKvArguments(*k),
                                               stridedKvArguments(*v));
-        state.workspace = gfx942AttentionUnified3dWorkspace(state.problem.batch,
-                                                            state.problem.numQueryHeads,
-                                                            traits->numSegments,
-                                                            state.problem.headSize);
+        state.workspace = workspace;
+        state.fillPlan = fillPlan;
 
-        // seqused_k and cu_seqlens_q are written on the stream by the metadata fill kernel.
-        // It is compiled and loaded here, at plan build, so launch() never compiles and
-        // never allocates; a build that cannot compile it is refused with the reason.
-        const auto fillSections = gfx942Unified3dMetadataSections(
-            state.workspace, state.problem.batch, state.problem.seqLenKv);
-        state.fillPlan = makeMetadataFillPlan(fillSections.data(), fillSections.size());
+        // The fill kernel is compiled and loaded here, at plan build, after both attention
+        // kernels' loaders, so launch() never compiles and never allocates; a build that
+        // cannot compile it is refused with the reason.
         state.fillArch = context.deviceProperties.gcnArchName;
         static_cast<void>(metadataFillPrograms().prepare(context.deviceId, state.fillArch));
 

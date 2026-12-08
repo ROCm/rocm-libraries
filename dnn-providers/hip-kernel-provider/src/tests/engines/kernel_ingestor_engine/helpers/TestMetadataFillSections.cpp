@@ -16,6 +16,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "MetadataFillTestSupport.hpp"
+#include "UnifiedAttentionWorkspaceImageOracle.hpp"
 #include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
 #include "engines/kernel_ingestor_engine/helpers/UnifiedAttentionMetadataSections.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
@@ -24,10 +25,10 @@
 
 /**
  * @file TestMetadataFillSections.cpp
- * @brief The fill kernel's sections against the images the engines used to copy from the host.
+ * @brief The fill kernel's sections against the reference images the workspace head must hold.
  *
  * Each case expands the sections the way the kernel does (expandSections) and compares them
- * with the real builder's bytes, so a section that is mis-sized, mis-placed or mis-stepped
+ * with the reference image's bytes, so a section that is mis-sized, mis-placed or mis-stepped
  * shows up as a byte difference. Only bytes a section covers are compared, plus that the image
  * holds nothing else: the fill does not write the padding between arrays, and the attention
  * kernels never read it. No device, no compile, no launch.
@@ -53,8 +54,8 @@ struct Gfx942Case
     int64_t seqLenKv;
 };
 
-/// B = 1 (two cu_seqlens_q entries), a small batch, and the batch just past the old arange's
-/// 256-entry minimum block (B + 1 = 258 entries), where the host buffer had to grow.
+/// B = 1 (two cu_seqlens_q entries), a small batch, and the batches around 256, where
+/// cu_seqlens_q passes 256 entries (B + 1 = 258 at B = 257).
 constexpr std::array GFX942_CASES = {Gfx942Case{1, 8, 4, 64, 16},
                                      Gfx942Case{3, 1, 3, 64, 100},
                                      Gfx942Case{32, 8, 16, 128, 4096},
@@ -115,9 +116,9 @@ TEST(TestMetadataFillSections, Gfx942Unified3dWorkedExample)
     }
 }
 
-// U1: the gfx942 3D sections against what launch() used to do: a 32-bit memset of the key length
-// and the offsets 0..batch.
-TEST(TestMetadataFillSections, Gfx942Unified3dMatchesTheOldMemsetAndCopy)
+// The gfx942 3D sections against the reference image: seqused_k holds the key length in every
+// one of its `batch` entries, and cu_seqlens_q holds the offsets 0..batch.
+TEST(TestMetadataFillSections, Gfx942Unified3dMatchesTheReferenceImage)
 {
     for(const auto& c : GFX942_CASES)
     {
@@ -127,7 +128,7 @@ TEST(TestMetadataFillSections, Gfx942Unified3dMatchesTheOldMemsetAndCopy)
         const auto sections = gfx942Unified3dMetadataSections(ws, c.batch, c.seqLenKv);
         const auto plan = makeMetadataFillPlan(sections.data(), sections.size());
 
-        const auto image = gfx942Unified3dOldImage(ws, c.batch, c.seqLenKv);
+        const auto image = gfx942Unified3dReferenceImage(ws, c.batch, c.seqLenKv);
         const auto expanded = expandSections(plan, image.size());
         EXPECT_TRUE(sectionBytesMatchImage(plan, expanded, image));
     }
@@ -171,10 +172,10 @@ TEST(TestMetadataFillSections, Gfx942Unified3dRefusesValuesPastInt32)
         ws, std::numeric_limits<int32_t>::max() - 1, std::numeric_limits<int32_t>::max())));
 }
 
-// U1 for the other three engines. The identity image is the one the gfx942 and gfx950 2D engines
-// and the gfx950 3D engine used to copy from the host:
+// The identity sections of the gfx942 and gfx950 2D engines and the gfx950 3D engine against
+// the reference image:
 //   block_tables[b][j] = b * blocksPerSeq + j, seq_lens[b] = Skv, query_start_len[b] = b * Sq.
-// No engine copies it any more; the image builders stay as the oracle, and the sections are the
+// No engine builds the image; the oracle builds it on the host, and the sections are the
 // production function's.
 TEST(TestMetadataFillSections, IdentityImageMatchesUnifiedAttentionWorkspaceImage)
 {
@@ -196,8 +197,8 @@ TEST(TestMetadataFillSections, IdentityImageMatchesUnifiedAttentionWorkspaceImag
     }
 }
 
-// gfx950Unified3DWorkspaceImage is the 2D builder under another name today; this keeps the 3D
-// engine's own entry point covered if the two ever stop being the same function.
+// gfx950Unified3DWorkspaceImage is the 2D oracle under another name today; this keeps the 3D
+// entry point covered if the two ever stop being the same function.
 TEST(TestMetadataFillSections, IdentityImageMatchesGfx950Unified3DWorkspaceImage)
 {
     for(const auto& c : IDENTITY_CASES)
@@ -269,7 +270,7 @@ TEST(TestMetadataFillSections, IdentityWorkedExample)
     }
 }
 
-// What the image builder refuses, the identity sections refuse too: a dimension that is not
+// What the oracle refuses, the identity sections refuse too: a dimension that is not
 // positive, a count past int32, and a batch * Sq past int32 (the last value of query_start_len),
 // which the plan refuses. The reverse does not hold: the plan also caps a section at
 // MAX_SECTION_ENTRIES, a little below INT32_MAX, so the one-block case below (a batch of

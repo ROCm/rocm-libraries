@@ -19,8 +19,8 @@
 
 /**
  * @file MetadataFillTestSupport.hpp
- * @brief Host-side stand-ins for the fill kernel and for the images it replaces, so a test can
- *        compare the two without a device.
+ * @brief Host-side stand-ins for the fill kernel and for the reference images its sections
+ *        must reproduce, so a test can compare the two without a device.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -58,7 +58,7 @@ inline std::vector<unsigned char> expandSections(const MetadataFillPlan& plan,
 
 /// Passes when @p expanded and @p image agree on every byte a section of @p plan covers, and
 /// the image holds only zero outside them. The second half is what shows the sections are
-/// complete: the image builders zero the padding between arrays, so a non-zero byte outside
+/// complete: the reference images zero the padding between arrays, so a non-zero byte outside
 /// every section is data the fill would not write.
 inline ::testing::AssertionResult sectionBytesMatchImage(const MetadataFillPlan& plan,
                                                          const std::vector<unsigned char>& expanded,
@@ -100,10 +100,10 @@ inline ::testing::AssertionResult sectionBytesMatchImage(const MetadataFillPlan&
     return ::testing::AssertionSuccess();
 }
 
-/// What the gfx942 3D engine's launch() used to leave in the workspace: seqused_k = the key
-/// length over `batch` entries, and cu_seqlens_q = 0, 1, ..., batch (`batch + 1` entries).
-/// Padding is zero.
-inline std::vector<unsigned char> gfx942Unified3dOldImage(
+/// The reference image the gfx942 3D fill sections must reproduce: seqused_k = the key length
+/// over `batch` entries, and cu_seqlens_q = 0, 1, ..., batch (`batch + 1` entries). Padding is
+/// zero.
+inline std::vector<unsigned char> gfx942Unified3dReferenceImage(
     const Gfx942AttentionUnified3dWorkspace& ws, int64_t batch, int64_t seqLenKv)
 {
     std::vector<unsigned char> image(static_cast<std::size_t>(ws.totalBytes), 0);

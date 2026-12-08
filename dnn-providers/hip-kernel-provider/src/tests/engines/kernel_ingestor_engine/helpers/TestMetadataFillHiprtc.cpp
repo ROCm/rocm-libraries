@@ -13,6 +13,8 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+
 #include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
 #include "kernel_includes.hpp"
 #include "kernel_sources.hpp"
@@ -22,9 +24,11 @@
  * @brief The embedded fill kernel compiles with hipRTC for every architecture the unified
  *        engines run on.
  *
- * Compiling for an explicit --offload-arch needs hipRTC and comgr but no device, so these run
- * on a host with no GPU. A plan build is where a compiler failure would surface, and nothing
- * else runs this source on a host, so a typo in it would otherwise be found on a GPU node.
+ * Compiling for an explicit --offload-arch needs hipRTC and comgr, and a lane without a GPU
+ * may have neither the comgr nor the device bitcode they need, so the cases that call hipRTC
+ * skip when no device is present, as the other hipRTC tests do. A plan build is where a
+ * compiler failure would surface, so a typo in the source would otherwise be found on the first
+ * plan build of a GPU run.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -57,11 +61,15 @@ void expectCompiles(const std::string& arch)
 
 TEST(TestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx942)
 {
+    SKIP_IF_NO_DEVICES();
+
     expectCompiles("gfx942");
 }
 
 TEST(TestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx950)
 {
+    SKIP_IF_NO_DEVICES();
+
     expectCompiles("gfx950");
 }
 
@@ -83,6 +91,8 @@ TEST(TestMetadataFillHiprtc, EmbeddedSourceAndContractAreRegistered)
 // into the refusal that names the kernel, the status and the log.
 TEST(TestMetadataFillHiprtc, ACompilerFailureComesBackAsAStatusNotAnException)
 {
+    SKIP_IF_NO_DEVICES();
+
     MetadataFillCompileResult result;
     ASSERT_NO_THROW(result = compileMetadataFillWithHiprtc("gfx0000-not-an-architecture"));
 

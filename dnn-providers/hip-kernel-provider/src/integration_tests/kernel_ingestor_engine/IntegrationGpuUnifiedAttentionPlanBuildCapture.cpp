@@ -53,18 +53,19 @@ using namespace hipdnn_frontend::graph;
  *                     the window can see an invalidation at all: without it a harness that
  *                     never captured anything would pass the treatment.
  *
- * RED ON THE OLD CODE: the gfx942 Unified3d case failed before the metadata fill, because its
- * first plan build allocated the pinned query-offset buffer with hipHostMalloc, which a
- * global-mode capture refuses and is invalidated by. That allocation happened once per process
- * (the buffer only grew), so the property holds only when this case is the FIRST plan build of
- * the process. Run it alone to see it:
+ * What the cases can see. A capture-unsafe call inside plan build (an allocation, or a compile
+ * or the loading of a module that makes one) invalidates the capture. The fill kernel's module
+ * and each engine's attention modules are cached per process, so the compile and the loading
+ * of the modules happen on the first plan build of the engine in a process only (the fill
+ * module once per device). A case therefore detects a compile, the loading of a module or an
+ * allocation in plan build only when it is the FIRST plan build of its process: run it alone,
+ * in a fresh process, so that its cold build is inside the window:
  *
- *     hip_kernel_provider_integration_tests --gtest_filter='*UnifiedAttentionPlanBuildCapture*Gfx942Unified3d*'
+ *     hip_kernel_provider_integration_tests --gtest_filter='*UnifiedAttentionPlanBuildCapture*<case>'
  *
- * The cases of the other engines had no such history while they copied a host image, and now
- * share the gfx942 Unified3d case's exposure: all four compile the fill kernel with hipRTC and
- * load it inside the window when their case is the first plan build of the process. Run each
- * alone, in a fresh process, to put that cold compile in the window.
+ * In a process that has already built a plan of that engine on that device, the case is a
+ * guard: it still catches a capture-unsafe call that every plan build makes (an allocation
+ * made per build, a synchronization), but not one a warm cache skips.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {

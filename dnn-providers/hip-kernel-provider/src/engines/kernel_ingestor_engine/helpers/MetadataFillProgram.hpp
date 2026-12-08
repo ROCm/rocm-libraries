@@ -25,20 +25,22 @@
  * @brief The small device kernel that writes a unified-attention engine's metadata arrays
  *        into its workspace, and the process-wide cache that compiles and loads it.
  *
- * Why a kernel at all: these engines used to copy plan-owned host memory into the workspace
- * on every execute(), and a pageable source makes that copy wait on the host. Each array is
- * an arithmetic progression (value[i] = start + i * step), so one launch on the handle's
- * stream writes them all with nothing staged on the host.
+ * Why a kernel at all: the engines copy no plan-owned host memory into the workspace. A host
+ * copy on every execute() waits on the host when its source is pageable, and a captured
+ * execute would keep pointing at that host memory. Each array is an arithmetic progression
+ * (value[i] = start + i * step), so one launch on the handle's stream writes them all with
+ * nothing staged on the host.
  *
  * Why hipRTC and not a packaged kernel: a packaged helper would be one more kernel in every
  * engine's descriptor set, which changes the engines' selector revisions. The source is
  * embedded in the provider instead (UnifiedAttentionMetadataFill.cpp) and compiled for the
  * device's architecture when a plan is prepared.
  *
- * Lifetime rule: a module loaded here is NEVER unloaded. Unloading a module on one thread
- * invalidates a stream capture another thread has open in global mode, and a captured graph
- * keeps pointing at the function. The cache therefore lives in a leaked singleton and holds
- * each loaded module for the life of the process (about 5 KB per device).
+ * Lifetime rule: a module that has been cached here is NEVER unloaded. Unloading a module on
+ * one thread invalidates a stream capture another thread has open in global mode, and a
+ * captured graph keeps pointing at the function. The cache therefore lives in a leaked
+ * singleton and holds each cached module for the life of the process (about 5 KB per device).
+ * A code object that lacks the symbol is unloaded by the loader before it is cached.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -123,7 +125,8 @@ struct MetadataFillCompileResult
 using MetadataFillCompileFn = std::function<MetadataFillCompileResult(const std::string&)>;
 
 /// Loads @p codeObject on @p deviceOrdinal and returns the kernel function. Throws when the
-/// device refuses it. The module it loads must never be unloaded.
+/// device refuses it. The module it returns the function of must never be unloaded; a code
+/// object without the symbol is unloaded before this throws.
 using MetadataFillLoadFn = std::function<hipFunction_t(const std::vector<uint8_t>&, int)>;
 
 /**

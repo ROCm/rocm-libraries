@@ -20,6 +20,7 @@
 #include <hipdnn_frontend/Graph.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "CapturedGraphNodes.hpp"
 #include "IngestorIntegrationSupport.hpp"
 
 /**
@@ -28,8 +29,7 @@
  *
  * Each unified attention engine writes int32 metadata arrays (block tables, sequence lengths,
  * query offsets) into the workspace the caller hands to execute(). These scenarios pin what
- * that must mean for a caller, whichever way the engine writes them, so they hold before and
- * after the way changes:
+ * that must mean for a caller, whichever way the engine writes them:
  *
  *  - Every execute() writes them. One workspace is reused for two executes and filled with
  *    0xFF (-1 in every int the engine writes, NaN in an f32 scratch) before each, so an
@@ -37,7 +37,10 @@
  *
  *  - A captured execute() replays correctly while the plan is alive. Whatever the engine
  *    enqueued is baked into the graph at capture, so the graph is replayed twice with the
- *    workspace and the output poisoned before each replay.
+ *    workspace and the output poisoned before each replay. The captured graph holds no memcpy
+ *    node and no memset node (expectCapturedGraphHasNoMemcpyOrMemsetNode): the metadata is
+ *    written by a kernel, not copied from the host, and that holds whether or not the outputs
+ *    happen to compare equal.
  *
  *  - A captured execute() keeps replaying after the plan, its graph objects and the handle that
  *    built it are destroyed (expectCapturedReplaysSurviveThePlanAndTheHandle). It holds only for
@@ -238,6 +241,7 @@ private:
         ASSERT_EQ(executed.code, hipdnn_frontend::ErrorCode::OK) << executed.err_msg;
         ASSERT_EQ(ended, hipSuccess) << hipGetErrorString(ended);
         ASSERT_NE(captured, nullptr);
+        ASSERT_NO_FATAL_FAILURE(expectCapturedGraphHasNoMemcpyOrMemsetNode(captured));
         hipGraphExec_t rawInstance = nullptr;
         ASSERT_EQ(hipGraphInstantiate(&rawInstance, captured, nullptr, nullptr, 0), hipSuccess);
         const OwnedHandle<hipGraphExec_t, hipError_t (*)(hipGraphExec_t)> instance(

@@ -22,11 +22,11 @@
  * @brief Which workspace arrays each unified-attention engine has the fill kernel write, as
  *        MetadataFillSections: where each starts, how many entries, and its progression.
  *
- * One function per workspace layout. Each restates the image its engines used to copy from the
- * host: every unified engine now has the fill kernel write these sections, and the image
- * builders stay only as the reference the tests compare against. The offsets come from the
- * engine's own workspace layout, so the sections cannot drift from where the attention kernels
- * read.
+ * One function per workspace layout. Each states the int32 arrays the attention kernels read
+ * from the head of the workspace, which the fill kernel writes on every execute. The tests
+ * compare the sections with reference images built independently on the host. The offsets come
+ * from the engine's own workspace layout, so the sections cannot drift from where the attention
+ * kernels read.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -103,8 +103,8 @@ inline std::array<MetadataFillSection, 2> gfx942Unified3dMetadataSections(
  * padding between them is not written.
  *
  * The last query_start_len value is batch * seqLenQ. That product is not checked here:
- * makeMetadataFillPlan refuses a section whose last value does not fit int32, which is the
- * refusal the image builder made for a batch * seqLenQ past int32.
+ * makeMetadataFillPlan refuses a section whose last value does not fit int32, so a
+ * batch * seqLenQ past int32 is refused when the plan is built.
  *
  * @throws HipdnnPluginException (BAD_PARAM) for a non-positive @p batch, @p seqLenQ or
  *         @p seqLenKv, or when batch * blocksPerSeq, batch + 1, @p seqLenQ or @p seqLenKv does

@@ -422,15 +422,19 @@ hipFunction_t loadMetadataFillOnDevice(const std::vector<uint8_t>& codeObject, i
         auto loaded = compilation::loadCodeObjectOnDevice(
             codeObject, METADATA_FILL_SYMBOL, deviceOrdinal, KERNEL_LABEL);
 
-        // Never unloaded: dropping the program would hipModuleUnload the module, which
-        // invalidates another thread's stream capture and any graph that captured this
-        // function. The program is retained here, before anything below can throw.
+        // Once the module is cached it is never unloaded: dropping the program would
+        // hipModuleUnload the module, which invalidates another thread's stream capture and any
+        // graph that captured this function. The program is retained here, before anything
+        // below can throw. (A code object that lacks the symbol never reaches this point:
+        // loadCodeObjectOnDevice owns the module before its own symbol lookup, so that failure
+        // unloads the module before anything is cached.)
         //
         // The loaded kernel hides its function handle and the program holds the module, so the
         // function is asked of the module again.
         //
-        // If that lookup fails, the module stays retained: about 5 KB per failed attempt,
-        // deliberately never unloaded (an unload here would be the very call this file avoids).
+        // If that second lookup fails, the module stays retained: about 5 KB per failed
+        // attempt, deliberately never unloaded (an unload here would be the very call this file
+        // avoids).
         const auto* program = dynamic_cast<const compilation::KpackProgram*>(loaded.program.get());
         retainForever(std::move(loaded.program));
 
