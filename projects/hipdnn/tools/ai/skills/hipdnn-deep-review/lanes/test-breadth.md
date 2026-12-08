@@ -25,8 +25,8 @@ Map the behavior the change adds or alters to the tests that exercise it, and re
 - **Execution state.** For each engine that gains or keeps `SUPPORTS_GRAPH_CAPTURE`, a test exists for each case below
   ([../policy.md](../policy.md) *Review rules*, execution state). A capture made after an eager verified run of the same plan is
   warm-capture evidence only and covers none of the first-execute cases. Each missing case is its own `test-gap` at `IMPORTANT`.
-  - A first-execute capture (the plan's first `execute()` runs inside the capture, with no eager run before it) in each
-    capture mode: Global, ThreadLocal and Relaxed.
+  - A first-execute capture (the plan's first `execute()` runs inside the capture, with no eager run before it), once per
+    capture mode: Global, ThreadLocal and Relaxed are three cases, each its own finding when missing.
   - A first-execute capture of a deserialized (restored) plan.
   - A plan build or destroy on a second thread while a Global capture is open.
   - For a process-lifetime or grow-only structure on the execute path (a cache, table or pool that only grows), a fresh-process
