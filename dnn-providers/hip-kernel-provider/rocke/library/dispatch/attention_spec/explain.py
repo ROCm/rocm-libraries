@@ -3,23 +3,42 @@
 
 """Ask whether rocKE runs a spec, and which kernel it picks, without a GPU.
 
-``supports_bwd`` / ``explain_bwd`` tailor the spec's backward problem
-(:func:`.tailor_bwd.tailor_bwd`) and run the backward dispatcher on it
-(:func:`dispatch.attention_bwd.registry.dispatch_attention_bwd`). Dispatch only
-plans launches, so it needs the target's arch (``target.arch`` or ``arch=``)
-but no device.
+``explain(spec)`` / ``supports(spec)`` cover every direction the spec runs;
+``explain_fwd`` / ``explain_bwd`` (and ``supports_*``) one each. Each tailors
+the direction's request (:mod:`.tailor_fwd`, :mod:`.tailor_bwd`) and runs that
+direction's dispatcher on it (``dispatch_attention`` /
+``dispatch_attention_bwd``). Dispatch only plans, so it needs the target's
+arch (``target.arch``, ``arch=``, or the device) but no GPU.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .spec import AttentionSpec, SpecError
 from .tailor_bwd import tailor_bwd
+from .tailor_fwd import fwd_declines, tailor_fwd
 
-__all__ = ["explain_bwd", "explain_hipdnn_bwd", "supports_bwd"]
+
+def _plain(value: Any) -> Any:
+    """``value`` as plain JSON (lists, not tuples), so an explain dict compares
+    equal to itself after a JSON round trip."""
+    return json.loads(json.dumps(value, default=str))
+
+
+__all__ = [
+    "explain",
+    "explain_bwd",
+    "explain_fwd",
+    "explain_hipdnn_bwd",
+    "explain_hipdnn_fwd",
+    "supports",
+    "supports_bwd",
+    "supports_fwd",
+]
 
 
 def _bwd_arches() -> tuple[str, ...]:
@@ -65,7 +84,7 @@ def explain_bwd(
     out: dict[str, Any] = {
         "direction": "bwd",
         "target": {"arch": req.arch, "num_cus": req.problem.num_cus},
-        "request": req.normalized(),
+        "request": _plain(req.normalized()),
     }
     declared = ATTENTION_BWD_REGISTRY.for_arch(req.arch)
     out["candidates"] = [
@@ -104,7 +123,7 @@ def explain_bwd(
             "route": plan.route,
             "route_tag": plan.route_tag,
             "perf_status": plan.perf_status,
-            "kernel_id": dataclasses.asdict(result.kernel_id),
+            "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
             "explanation": list(result.explanation),
         },
     )
@@ -144,3 +163,172 @@ def explain_hipdnn_bwd(
     info = explain_bwd(spec, num_cus=num_cus, unsupported=unsupported)
     info["spec"] = spec.to_json()
     return info
+
+
+def explain_hipdnn_fwd(
+    graph_json: Mapping[str, Any], arch: str, *, num_cus: int | None = None
+) -> dict[str, Any]:
+    """:func:`explain_fwd` of a hipDNN graph's ``SdpaAttributes`` node, with the
+    translation's ``unsupported`` list passed on (see :func:`explain_hipdnn_bwd`)."""
+    from .from_hipdnn import spec_from_hipdnn_graph
+
+    spec, unsupported = spec_from_hipdnn_graph(graph_json, arch)
+    info = explain_fwd(spec, num_cus=num_cus, unsupported=unsupported)
+    info["spec"] = spec.to_json()
+    return info
+
+
+def _fwd_arches() -> tuple[str, ...]:
+    from dispatch.attention import ATTENTION_REGISTRY
+
+    return tuple(
+        sorted(
+            {
+                a
+                for c in ATTENTION_REGISTRY.candidates()
+                if c.capability
+                for a in c.capability.arches
+            }
+        )
+    )
+
+
+def _kernel_name(request, spec, path: str) -> str:
+    """The launched kernel's name: the unified route's instance name (see
+    :func:`dispatch.attention.common.unified_kernel_name`), else the selected
+    spec's own ``kernel_name()`` or ``name``."""
+    from dispatch.attention.common import attention_problem, unified_kernel_name
+
+    if path in ("2d", "3d") and not getattr(spec, "kernel_name_override", ""):
+        return unified_kernel_name(attention_problem(request), path, request.arch)
+    name = getattr(spec, "kernel_name", None)
+    if callable(name):
+        try:
+            return str(name())
+        except TypeError:
+            pass
+    return str(getattr(spec, "name", type(spec).__name__))
+
+
+def explain_fwd(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> dict[str, Any]:
+    """How the forward dispatcher treats ``spec``, as a JSON-ready dict.
+
+    The keys of :func:`explain_bwd`, plus ``declines`` (spec features no
+    forward request carries, e.g. ``dropout``). ``selected`` holds the
+    candidate, algorithm, ``spec_id``, the unified ``path`` (``"2d"`` / ``"3d"``,
+    ``""`` for a standalone kernel), the launched kernel's name, the kernel id
+    and the dispatcher's explanation lines. ``unsupported`` is the list a
+    translation into the spec returned (:func:`.from_hipdnn.spec_from_hipdnn`).
+    """
+    from dispatch.attention import ATTENTION_REGISTRY, dispatch_attention
+
+    req = tailor_fwd(spec, arch=arch, num_cus=num_cus)
+    declines = list(fwd_declines(spec))
+    out: dict[str, Any] = {
+        "direction": "fwd",
+        "target": {"arch": req.arch, "num_cus": req.num_cus},
+        "request": _plain(req.normalized()),
+        "declines": declines,
+    }
+    declared = ATTENTION_REGISTRY.for_arch(req.arch)
+    out["candidates"] = [
+        {"name": c.name, "admits": ok, "reason": why}
+        for c in declared
+        for ok, why in (c.admits(req),)
+    ]
+    if unsupported:
+        out.update(
+            supported=False,
+            unsupported=list(unsupported),
+            reason="not representable as a spec: " + "; ".join(unsupported),
+        )
+        return out
+    if declines:
+        out.update(supported=False, reason="; ".join(declines))
+        return out
+    if not declared:
+        out.update(
+            supported=False,
+            reason=(
+                f"target.arch: {req.arch} has no forward kernel (forward targets: "
+                f"{', '.join(_fwd_arches())})"
+            ),
+        )
+        return out
+    try:
+        result = dispatch_attention(req)
+    except ValueError as ex:
+        out.update(supported=False, reason=str(ex))
+        return out
+    path = str(getattr(result.spec, "path", "") or "")
+    out.update(
+        supported=True,
+        reason="ok",
+        selected={
+            "candidate": result.candidate.name,
+            "algorithm": result.candidate.algorithm,
+            "spec_id": result.candidate.spec_id,
+            "path": path,
+            "kernel": _kernel_name(result.request, result.spec, path),
+            "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
+            "explanation": list(result.explanation),
+        },
+    )
+    return out
+
+
+def supports_fwd(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """``(True, "ok")`` when a forward kernel serves ``spec``, else
+    ``(False, reason)``."""
+    try:
+        info = explain_fwd(spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
+    except SpecError as ex:
+        return False, str(ex)
+    return info["supported"], info["reason"]
+
+
+_EXPLAIN = {"fwd": explain_fwd, "bwd": explain_bwd}
+
+
+def explain(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """``{"fwd": ..., "bwd": ...}``: :func:`explain_fwd` / :func:`explain_bwd`
+    of each direction ``spec`` runs."""
+    return {
+        d: _EXPLAIN[d](spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
+        for d in spec.directions
+    }
+
+
+def supports(
+    spec: AttentionSpec,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    unsupported: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """``(True, "ok")`` when a kernel serves every direction ``spec`` runs, else
+    ``(False, "<direction>: <reason>")`` for the first that is declined."""
+    for d in spec.directions:
+        check = supports_fwd if d == "fwd" else supports_bwd
+        ok, why = check(spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
+        if not ok:
+            return False, f"{d}: {why}"
+    return True, "ok"

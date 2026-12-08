@@ -28,13 +28,15 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 |---|---|
 | `spec.py` | `AttentionSpec` and its parts, defaults, validation, `load_spec`, `load_spec_list`, `spec_identity`. Imports only the standard library and the shipped `rocke` package (for the arch canonicalizer), so it can move into `rocke` later. |
 | `schema_v1.json` | The same format as a JSON Schema (draft 2020-12), for editors and other languages. `spec.py` is the authority; a test checks that the schema's field names, required fields, enums, constants and defaults match it. |
-| `tailor_bwd.py` | `tailor_bwd(spec)`: the backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
-| `explain.py` | `explain_bwd(spec)` / `supports_bwd(spec)` (and `explain_hipdnn_bwd(graph, arch)`): the candidate, route and kernel id the backward dispatcher picks, or why every candidate declines. CPU only. |
-| `from_hipdnn.py` | `spec_from_hipdnn_bwd(node, tensors, arch)`: a hipDNN `SdpaBackwardAttributes` node as a spec (see [From hipDNN](#from-hipdnn)). |
+| `target.py` | The arch and CU count: an argument, else `target`, else the device. |
+| `tailor.py` | `tailor(spec)` -> `{"fwd": Tailored, "bwd": Tailored}` (request, scale, declines). |
+| `tailor_fwd.py` | The forward problem as an `AttentionRequest` (see [Forward](#forward)). |
+| `tailor_bwd.py` | The backward problem as an `AttentionBwdRequest` (see [Backward](#backward)). |
+| `explain.py` | `explain(spec)` / `supports(spec)` (and `_fwd` / `_bwd`, and `explain_hipdnn_fwd` / `explain_hipdnn_bwd` for a hipDNN graph): the candidate, path, kernel and kernel id each dispatcher picks, or why every candidate declines. CPU only. |
+| `from_hipdnn.py` | hipDNN `SdpaAttributes` / `SdpaBackwardAttributes` nodes as specs (see [From hipDNN](#from-hipdnn)). |
 | `examples/` | Example specs; every one is loaded by the tests. |
 
-Forward tailoring, `run`, the CLI and the attention benchmark harness build on
-this package too.
+`run`, the CLI and the attention benchmark harness build on this package too.
 
 ## Fields
 
@@ -69,7 +71,7 @@ this package too.
 | `fp8` | `{"kv": true}` = K and V stored as FP8; FNUZ vs OCP follows the arch | off |
 | `fwd` | `{"lse": true}` also writes the row log-sum-exp | `lse` false |
 | `bwd` | `{"deterministic": bool, "dbias": bool}`; `dbias` needs a `bias` | both false |
-| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | detected by `run()`; required for GPU-less `explain`, CPU tests and benchmarks |
+| `target` | `{"arch": "gfx950", "num_cus": 256}`; `arch` is stored canonical, as `canonical_arch` stores it (`GFX950:sramecc+` → `gfx950`) | detected from the device (`target.py`); give it for GPU-less `explain`, CPU tests and benchmarks |
 | `expert` | `{"algorithm", "spec_id", "tuning_id", "knobs"}`: kernel pins, for benchmarks only | none |
 | `id`, `label` | Free text | none |
 | `labels` | Free-form object (`model`, `variant`, `suite`, `priority`, `requires_arch`, ...) | none |
@@ -198,6 +200,38 @@ A spec feature that no kernel implements (today: `dropout` on forward,
 `packed_qkv` on forward) is accepted by the format and declined by `supports()`
 with a `field: reason` message, never silently dropped.
 
+## Forward
+
+```python
+from dispatch.attention_spec.tailor import tailor
+from dispatch.attention_spec.explain import explain
+
+tailor(spec)["fwd"].request   # AttentionRequest
+explain(spec, arch="gfx950")  # {"fwd": {"supported", "selected": {"candidate", "path", "kernel", ...}, ...}}
+```
+
+The request is the one today's callers build, so dispatch picks the same kernel
+(for every hipDNN forward golden the spec can hold, the spec selects the
+candidate and path hipDNN's own lowering selects).
+
+| Spec | `AttentionRequest` |
+|---|---|
+| shape | `batch`, `nhead_q/k`, `seqlen_q/k` (varlen: the maxima), `hdim_q/v` |
+| layout, gfx942 / gfx950 / gfx1250 | always `layout="auto"`: the production unified candidates' own ABI (packed Q, paged K/V), which dense and varlen tensors reach through the unified binding. Paged adds `kv_block_size`. An explicit layout would decline those candidates. |
+| layout, RDNA | `dense` (+ `tensor_layout` `bshd` / `bhsd`), `ragged`, or `paged` |
+| mask, gfx942 / gfx950 / gfx1250 | `mask_type` + `sliding_window = left`, `right_bound`, `diagonal_alignment`, as hipDNN's lowering does |
+| mask, RDNA | `mask_type`, or a window as `window_left = left - 1` (FlashAttention's window), `window_right`, `window_bottom_right`: the only band fields the RDNA kernels read |
+| `fp8.kv` | `use_fp8`, `fp8_fnuz` from the arch (gfx942 FNUZ, others OCP) |
+| `softcap`, `alibi`, `sinks`, `bias` | `use_softcap`, `use_alibi`, `use_sinks`, `use_attn_bias` + `attn_bias_dtype` |
+| `fwd.lse`, or a `bwd` block | `emit_lse` |
+| `target` | `arch`, `num_cus`: never 0; unset, it is the count dispatch would resolve |
+| `expert` | `algorithm`, `spec_id`, `tuning_id`, `tuning_knobs` |
+| `dropout`, `packed_qkv` | no field: a `field: reason` decline |
+
+The production unified route on gfx942 / gfx950 / gfx1250 declares neither
+softcap, ALiBi nor an additive bias, so those specs are declined there (RDNA
+serves them).
+
 ## Backward
 
 ```python
@@ -226,7 +260,14 @@ stride means BHSD, so tailoring always writes them.
 
 ## From hipDNN
 
-`spec_from_hipdnn_bwd(node, tensors, arch)` (or `spec_from_hipdnn_bwd_graph(graph,
+Forward: `spec_from_hipdnn(node, tensors, arch)` (or `spec_from_hipdnn_graph`)
+reads an `SdpaAttributes` node through `dispatch.sdpa.from_hipdnn` and returns
+`(spec, unsupported)` with only a `fwd` block (`spec_from_sdpa_request` maps an
+`SdpaRequest` directly). hipDNN's page tables, block masks, FP8 scale tensors,
+max / sum-exp outputs and implementation hints are listed as unsupported, as are
+the run-time lengths and scale tensors below.
+
+Backward: `spec_from_hipdnn_bwd(node, tensors, arch)` (or `spec_from_hipdnn_bwd_graph(graph,
 arch)`) returns `(spec, unsupported)`. The spec has only a `bwd` block and
 `target.arch`, always carries `scale` (hipDNN's default is 1.0, not 1/sqrt(d)),
 and takes the mask through hipDNN's own resolver. `unsupported` lists, as

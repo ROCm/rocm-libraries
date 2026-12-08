@@ -7,14 +7,17 @@ A user-facing entry point beside the internal requests (``dispatch.attention``,
 ``dispatch.attention_bwd``) and the hipDNN translation (``dispatch.sdpa``). Like
 ``dispatch.sdpa`` it registers no candidates. See ``README.md`` for the format.
 
-- :mod:`.spec`: the spec itself (stdlib only), re-exported here.
-- :mod:`.tailor_bwd`: spec -> ``AttentionBwdRequest``.
-- :mod:`.explain`: ``explain_bwd`` / ``supports_bwd`` (and ``explain_hipdnn_bwd``),
-  without a GPU.
-- :mod:`.from_hipdnn`: a hipDNN ``SdpaBackwardAttributes`` node -> spec.
+- :mod:`.spec`: the spec itself (stdlib and ``rocke`` only), re-exported here.
+- :mod:`.tailor`: ``tailor(spec)``, one tailored request per direction, built by
+  :mod:`.tailor_fwd` (``AttentionRequest``) and :mod:`.tailor_bwd`
+  (``AttentionBwdRequest``) on the target :mod:`.target` resolves.
+- :mod:`.explain`: ``explain`` / ``supports`` (and per direction, and
+  ``explain_hipdnn_fwd`` / ``explain_hipdnn_bwd`` for a hipDNN graph), without a GPU.
+- :mod:`.from_hipdnn`: hipDNN ``SdpaAttributes`` / ``SdpaBackwardAttributes``
+  nodes -> spec.
 
-Import the last three from their modules: they pull in the dispatch and kernel
-packages, which loading a spec does not need.
+Import those from their modules: they pull in the dispatch and kernel packages,
+which loading a spec does not need.
 """
 
 from .spec import (

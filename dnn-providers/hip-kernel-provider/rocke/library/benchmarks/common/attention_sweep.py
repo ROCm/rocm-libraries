@@ -191,19 +191,14 @@ def run_sweep(
 
 def _sweep_kernel_name(problem, run_backend, arch: str):
     """Launched-kernel name for a swept path (mirrors ``_run_prod``'s
-    ``instance_name`` so a sweep entry can be joined against a prod entry)."""
-    if run_backend == "tiled":
-        from kernels import supports_native_unified_attention_tiled
-        from kernels.common.attention_unified import _tiled_spec_from_problem
+    ``instance_name`` so a sweep entry can be joined against a prod entry);
+    ``run_backend`` ``"tiled"`` is the 2D path. See
+    :func:`dispatch.attention.common.unified_kernel_name`."""
+    from dispatch.attention.common import unified_kernel_name
 
-        ok, _ = supports_native_unified_attention_tiled(problem, arch)
-        return _tiled_spec_from_problem(problem, arch).kernel_name() if ok else "scalar"
-    if run_backend == "3d":
-        from kernels import supports_native_unified_attention_3d_tiled
-
-        ok, _ = supports_native_unified_attention_3d_tiled(problem, arch)
-        return "3d" if ok else "scalar"
-    return "scalar"
+    return unified_kernel_name(
+        problem, "2d" if run_backend == "tiled" else run_backend, arch
+    )
 
 
 def record_sweep_entries(rec, sweep_entries, *, tri_out, tri_ms, tol, compare, best):
