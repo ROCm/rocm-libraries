@@ -127,10 +127,8 @@ pub fn prepare(f: &mut MFunc) {
     if f.lever_anywhere("smemsink") {
         smem_sink::run(f);
     }
-    // rust-compiler-v2 lever `sgb`: `tile.sched_group_barrier` pipelines order the blocks that have them.
-    if f.lever_anywhere("sgb") {
-        sched_groups::run(f);
-    }
+    // `tile.sched_group_barrier` (lever `sgb`) and `tile.iglp_opt` markers: group pipelines order the blocks that have them.
+    sched_groups::run(f);
 }
 
 /// The passes after register allocation on gfx950: pseudos become moves

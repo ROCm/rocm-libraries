@@ -1976,8 +1976,7 @@ impl<'a> Isel<'a> {
             // barriers, which this scheduler does not model.
             SchedBarrier => self.sched_barrier(op),
             SchedGroupBarrier => self.sched_group_barrier(op),
-            // It only orders instructions, so emitting nothing is correct.
-            IglpOpt => {}
+            IglpOpt => self.iglp_opt(op),
             LAtomicAdd => self.lds_atomic_add(op)?,
             DppXor | QuadPerm | DppRowMirror | MovDpp8 => {
                 let (opc, ctrl) = match op.kind {
@@ -5089,6 +5088,17 @@ impl<'a> Isel<'a> {
             self.emit(MInst::new(Opc::SchedBarrier, [], []));
         } else if mask != 0 && mask & 0x70 == 0 && !super::lever("novmfence") {
             self.emit(MInst::new(Opc::SchedBarrier, [], []).with_imm(mask));
+        }
+    }
+
+    /// `tile.iglp_opt`: under rust-compiler-v2 lever `iglp`, level 1 leaves a marker that `target::gfx9::sched_groups`
+    /// expands into the strategy's groups over the scheduling region the op starts. Otherwise (and for the other levels)
+    /// the op orders nothing here.
+    #[inline(never)]
+    fn iglp_opt(&mut self, op: &Op) {
+        let level = op.int_attr("level").unwrap_or(0);
+        if level == 1 && self.t.target == Target::Gfx950 && super::lever("iglp") {
+            self.emit(crate::target::gfx9::sched_groups::iglp_marker(level));
         }
     }
 

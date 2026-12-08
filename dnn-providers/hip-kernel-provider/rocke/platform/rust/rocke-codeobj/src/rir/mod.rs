@@ -158,6 +158,9 @@ pub(crate) fn debug_flag(name: &str) -> bool {
 ///   the most in flight.
 /// - `cmpreassoc`: both sides of an i32 compare in a loop become (leaf sum) + constant before LICM, so a row of
 ///   compares against distinct constants (a causal mask) shares one base per iteration (`rir::reassoc`).
+/// - `iglp`: `tile.iglp_opt` level 1 (LLVM's `MFMASmallGemmSingleWaveOpt`) orders the region it starts: each LDS read
+///   issues next to an MFMA instead of in a burst ahead of them, the first `IGLP_LEAD` reads first (`target::gfx9::
+///   sched_groups`). Off by default: it helps the unified 2D loop and slows the dense loop.
 /// - `packtuple`: two f32 VALU instructions (`packfar`'s too) whose results are the two halves of one tuple pack
 ///   into one `v_pk_*` that writes the tuple (a `vec<f32x2>` operation; `target::gfx9::pack`).
 /// - `rematv`: spilling also recomputes at their uses single-definition VGPR values computed from VGPRs defined once
@@ -204,7 +207,7 @@ pub(crate) fn kernel_lever(name: &str) -> bool {
 pub const LEVERS: &[&str] = &[
     "acqfence", "addrfold", "bitop3", "bufoffany", "cmpreassoc", "devfn", "dmafree", "dmamanual", "dmamanualring",
     "dmamanualringw", "dppcombine", "dppcombinef", "dppcombinei", "dppmirror", "ds128", "dsb96",
-    "dsfold", "dshoist", "dsrebase", "fmac", "fmax3", "fp6pass", "i16vec", "ldsalias", "ldsduos", "ldsgroup", "ldspairs",
+    "dsfold", "dshoist", "dsrebase", "fmac", "fmax3", "fp6pass", "i16vec", "iglp", "ldsalias", "ldsduos", "ldsgroup", "ldspairs",
     "ldspairsfar", "ldsquads", "licm", "litreuse", "litshare", "loadfirst", "loadorder", "loopalign", "m0cse",
     "m0fill", "m0share", "masksall", "minmax", "minmax3", "nofence", "nopause", "novmfence", "packfar", "packtuple",
     "rematv", "scalesep", "selxor", "sgb", "smemfree", "smemsink", "soffshare", "soffsharek", "sreassoc", "storewait",

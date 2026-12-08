@@ -422,6 +422,7 @@ on the same inputs in these ways:
 | `rematv` | Spilling also recomputes at their uses single-definition VGPR values computed from VGPRs defined once outside every loop (at least three sharing a source) instead of storing them. | `rir/spill.rs` |
 | `valcoal` | Allocation coalesces a copy of a dword defined once earlier in its block into its source's register while the source is still live (both hold one value), when the copy dies in the block. | `rir/regalloc.rs` |
 | `packtuple` | Two adjacent f32 VALU instructions whose results are the two halves of one tuple pack into one `v_pk_*` that writes the tuple. | `target/gfx9/pack.rs` |
+| `iglp` | `tile.iglp_opt {level = 1}` orders the scheduling region it starts as LLVM's `MFMASmallGemmSingleWaveOpt` does: the first four LDS reads issue ahead of the MFMAs, the rest alternate with them. Without the lever the op orders nothing. Not requested by any builder: it helps the unified 2D loop and slows the dense loop. | `target/gfx9/sched_groups.rs` |
 
 ## Debug controls
 
