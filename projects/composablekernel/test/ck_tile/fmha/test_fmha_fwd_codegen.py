@@ -443,6 +443,126 @@ class _CompiledDispatcher:
 
 
 class TestGfx125TdmCrCodegen(unittest.TestCase):
+    def test_dense_fp16_m128_priority_when_grid_covers_device(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"], "*qr_tdm_[cs]*", 0, [64, 128], "simplified"
+        )
+        dispatches = (
+            _CompiledDispatcher(self, pool, kernels),
+            _CompiledDispatcher(
+                self, pool, kernels, filter_fn=lambda t: t.pipeline_tag == "qr_tdm_cr"
+            ),
+        )
+        for dispatch in dispatches:
+            for dimension in (64, 128):
+                for length, key_length, heads, cus, dtype, mask, expected_m in (
+                    (2047, 2047, 8, 256, "fp16", 0, 64),
+                    (2048, 2048, 8, 256, "fp16", 0, 128),
+                    (2048, 1024, 8, 256, "fp16", 0, 64),
+                    (1024, 1024, 8, 256, "fp16", 0, 64),
+                    (2048, 2048, 4, 256, "fp16", 0, 64),
+                    (2048, 2048, 8, 512, "fp16", 0, 64),
+                    (2048, 2048, 8, 256, "fp16", 2, 64),
+                    (2048, 2048, 8, 256, "bf16", 0, 64),
+                ):
+                    with self.subTest(
+                        dimension=dimension,
+                        length=length,
+                        key_length=key_length,
+                        heads=heads,
+                        cus=cus,
+                        dtype=dtype,
+                        mask=mask,
+                    ):
+                        selected = dispatch.run(
+                            dtype=dtype,
+                            hdim_q=dimension,
+                            hdim_v=dimension,
+                            group=0,
+                            batch=2,
+                            nhead_q=heads,
+                            nhead_k=heads,
+                            seqlen_q=length,
+                            seqlen_k=key_length,
+                            max_seqlen_q=length,
+                            mask=mask,
+                            window_size_left=-1,
+                            window_size_right=0 if mask else -1,
+                            bshd=2,
+                            layout=1,
+                            has_seqstart=0,
+                            num_cus=cus,
+                            scale_s=0.125,
+                        )[0]
+                        self.assertGreater(selected, 0)
+                        kernel = next(
+                            k for k, i in dispatch.kernel_ids if i == selected
+                        )
+                        self.assertEqual(kernel.F_pipeline.tag, "qr_tdm_cr")
+                        self.assertEqual(kernel.F_tile.F_bm0, expected_m)
+                        self.assertEqual(kernel.F_tile.F_bn0, expected_m)
+
+    def test_dense_fp16_m128_preference_preserves_other_views(self):
+        pool, kernels = get_fwd_blobs(
+            ["gfx1250"], "*qr_tdm_[cs]*", 0, [64, 128], "simplified"
+        )
+        for filter_fn in (None, lambda t: t.pipeline_tag == "qr_tdm_cr"):
+            dispatch = _CompiledDispatcher(self, pool, kernels, filter_fn=filter_fn)
+            with patch(
+                "codegen.ops.fmha_fwd.qr_tdm_cr_dense_2k_preference",
+                return_value=CppConstraint("false"),
+            ):
+                original = _CompiledDispatcher(self, pool, kernels, filter_fn=filter_fn)
+            names = {i: k.name for k, i in dispatch.kernel_ids}
+            original_names = {i: k.name for k, i in original.kernel_ids}
+            for dimension in (64, 128):
+                case = dict(
+                    dtype="fp16",
+                    hdim_q=dimension,
+                    hdim_v=dimension,
+                    group=0,
+                    batch=2,
+                    nhead_q=8,
+                    nhead_k=8,
+                    seqlen_q=2048,
+                    seqlen_k=2048,
+                    max_seqlen_q=2048,
+                    mask=0,
+                    bshd=2,
+                    layout=1,
+                    num_cus=256,
+                    scale_s=0.125,
+                )
+                selected = dispatch.run(**case)[0]
+                previous = original.run(**case)[0]
+                self.assertIn(selected, names)
+                self.assertIn(previous, original_names)
+                self.assertNotEqual(names[selected], original_names[previous])
+                self.assertIn("_batch_b128x128x", names[selected])
+                self.assertIn("_qr_tdm_cr_", names[selected])
+                self.assertIn("_batch_b64x64x", original_names[previous])
+                self.assertIn("_qr_tdm_cr_", original_names[previous])
+                for changes in (
+                    dict(nhead_k=2),
+                    dict(has_cu_sq=1),
+                    dict(has_cu_sk=1),
+                    dict(has_cu_sq=1, has_cu_sk=1),
+                    dict(bshd=1, layout=0),
+                    dict(scale_s=0.0),
+                    dict(scale_s=-0.125),
+                    dict(has_sink_ptr=1),
+                    dict(group=1, has_seqstart=1),
+                ):
+                    with self.subTest(
+                        dimension=dimension, cr_only=filter_fn is not None, **changes
+                    ):
+                        selected = dispatch.run(**(case | changes))[0]
+                        previous = original.run(**(case | changes))[0]
+                        self.assertIn(selected, names)
+                        self.assertIn(previous, original_names)
+                        # Rendering order may change IDs; compare the actual kernels.
+                        self.assertEqual(names[selected], original_names[previous])
+
     def test_lse_keeps_original_dispatch_including_python_receipt(self):
         for receipt in (0, 5):
             with self.subTest(receipt=receipt):

@@ -57,8 +57,6 @@ pipelines pending forward/backward numerical qualification.
 See [codegen](codegen/ops/fmha_fwd.py) for supported configurations and dispatch selection, and
 [argument validation](../../../include/ck_tile/ops/fmha/detail/fmha_fwd_cr_args.hpp)
 for tensor layout requirements.
-See the [performance report](docs/qr_tdm_cr_performance.md) for mask-aware
-TFLOPS comparisons, measurement provenance, and numerical validation limits.
 
 ### Basic TDM forward feature coverage
 

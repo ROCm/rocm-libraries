@@ -334,6 +334,21 @@ class CppConstraint:
         return CppConstraint(f"({str(self)}) && ({str(other)})")
 
 
+def qr_tdm_cr_dense_2k_preference() -> CppConstraint:
+    """Measured square 2K BHSD views whose M128 grid covers the device."""
+    return CppConstraint(
+        "!t.is_group_mode && a.mask_type == 0 && "
+        "a.seqlen_q == 2048 && a.seqlen_k == 2048 && "
+        "a.nhead_q == a.nhead_k && "
+        "a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr && "
+        "int64_t{a.batch} * a.nhead_q <= 32 && "
+        "a.sink_ptr == nullptr && a.scale_s > 0 && fmha_fwd_cr_preferred_args(a) && "
+        "a.stride_q == a.hdim_q && a.stride_k == a.hdim_q && "
+        "a.stride_v == a.hdim_v && a.stride_o == a.hdim_v && "
+        "get_num_blocks(128) >= num_cus"
+    )
+
+
 def qr_tdm_cr_m64_preference(dtype, hdim, hdim_v) -> CppConstraint:
     """Shapes for which measured M64 CR performance takes default priority."""
     small = (
@@ -941,6 +956,31 @@ class FmhaFwdApiPool:
                         and trait.spad == "f"
                         and trait.skpad == "f"
                     ]
+                    if dtype == "fp16" and (int(hdim), int(hdim_v)) in (
+                        (64, 64),
+                        (128, 128),
+                    ):
+                        # Preserve CR priority in both the common and CR-only
+                        # dispatchers while selecting the measured wider tile.
+                        preferred_cr.extend(
+                            replace(
+                                trait,
+                                constraint=trait.constraint
+                                & qr_tdm_cr_dense_2k_preference(),
+                            )
+                            for trait in traits
+                            if trait.pipeline_tag == "qr_tdm_cr"
+                            and trait.bm0 == trait.bn0 == 128
+                            and trait.mode == "batch"
+                            and trait.mask in ("no", "s_no")
+                            and trait.dpad == trait.dvpad == "f"
+                            and trait.logits
+                            == trait.sink
+                            == trait.skip
+                            == trait.lse
+                            == "f"
+                            and trait.bias == "no"
+                        )
                     if dtype == "bf16" and (int(hdim), int(hdim_v)) == (64, 64):
                         preferred_cr.extend(
                             trait

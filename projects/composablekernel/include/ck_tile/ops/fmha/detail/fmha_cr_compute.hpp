@@ -176,7 +176,8 @@ template <bool Causal,
           bool PreferNonempty            = false,
           bool LateValue                 = false,
           int PrefixUnroll               = LoopUnroll,
-          bool CooperativeNativePrefetch = false>
+          bool CooperativeNativePrefetch = false,
+          bool OptimizeNativeFp16        = false>
 CK_TILE_DEVICE void run(Args a)
 {
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
@@ -199,7 +200,13 @@ CK_TILE_DEVICE void run(Args a)
     static_assert(!LateValue || (Causal && DQ == 64 && DV == 64 && BM == 128 && BN == 64 &&
                                  (std::is_same_v<Args, StridedArguments> ||
                                   std::is_same_v<Args, GeneralArguments>)));
-    constexpr bool SoftmaxV = (DeferredValueWait && BM == 128) || LateValue;
+    // Reuse the first score fragment's registers before reading V. Keeping V
+    // live across both softmax fragments pushes the native FP16 D128 kernel
+    // above 512 VGPRs and halves its resident waves on gfx1250.
+    constexpr bool DelayNativeFp16Value =
+        OptimizeNativeFp16 && std::is_same_v<Args, StridedArguments> &&
+        std::is_same_v<T, _Float16> && DQ == 128 && DV == 128 && BM == 128 && BN == 128;
+    constexpr bool SoftmaxV = (DeferredValueWait && BM == 128) || LateValue || DelayNativeFp16Value;
     // Wide causal ALiBi tiles rescale often enough to favor a maximum before
     // every exponentiation. A finite base also avoids per-lane reinitialization
     // while a row is fully masked; those tiles still contribute zero weight.
@@ -946,8 +953,10 @@ CK_TILE_DEVICE void run(Args a)
                 if constexpr(decltype(mask_last)::value)
                     if(mask.IsEdgeTile(tile * BM, start, number<BM>{}, number<BN>{}))
                     {
-                        if constexpr(std::is_same_v<T, __bf16> && !HeadPadded &&
-                                     (DQ == 64 || DQ == 128) &&
+                        // Share row bounds across native FP16 D128 score columns too.
+                        if constexpr((std::is_same_v<T, __bf16> ||
+                                      (DelayNativeFp16Value && Causal)) &&
+                                     !HeadPadded && (DQ == 64 || DQ == 128) &&
                                      Args::BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                                      !Args::kHasLogitsSoftCap && !Args::kHasSink &&
                                      !Args::kVirtualSink)

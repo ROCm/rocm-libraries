@@ -356,6 +356,8 @@ struct BlockFmhaPipelineQRKSVSTdmCr
             // General and head-padded variants.
             constexpr bool cooperative_native_prefetch =
                 kIsGroupMode && kHeadDim == 192 && kM0 == 128;
+            // Grouped and LSE paths keep their original schedule.
+            constexpr bool optimize_native_fp16 = !kIsGroupMode && !kStoreLSE;
             detail::fmha_cr::run<kCausal,
                                  true,
                                  false,
@@ -381,7 +383,8 @@ struct BlockFmhaPipelineQRKSVSTdmCr
                                  std::is_same_v<Tuning, FmhaTdmCrCausalSinkTuning>,
                                  Tuning::kLateValue,
                                  prefix_unroll,
-                                 cooperative_native_prefetch>(a);
+                                 cooperative_native_prefetch,
+                                 optimize_native_fp16>(a);
         }
         else
         {

@@ -1939,6 +1939,55 @@ TEST_F(CrForward, GroupAndEmptyKeys)
     CheckForward<ck_tile::half_t, 64, true, false, 64>(129, 257, 2);
 }
 #else
+TEST_F(CrForward, NativeFp16NoLseDenseTail)
+{
+    ForwardTestOptions options;
+    options.fixed_tolerance = true;
+    options.check_all_rows  = true;
+    options.general_tuning  = false;
+    for(auto pattern : {InputPattern::Random, InputPattern::Rescaling})
+    {
+        options.input_pattern = pattern;
+        CheckForward<ck_tile::half_t, 128, false, false, 128, true, 2, false>(
+            257, 515, 2, 0, -1, options);
+    }
+}
+
+TEST_F(CrForward, NativeFp16NoLseWindowTail)
+{
+    ForwardTestOptions options;
+    options.input_pattern   = InputPattern::Random;
+    options.fixed_tolerance = true;
+    options.check_all_rows  = true;
+    options.general_tuning  = false;
+    CheckForward<ck_tile::half_t, 128, false, true, 128, true, 2, false>(
+        257, 130, 2, 2, 31, options);
+}
+
+TEST_F(CrForward, NativeFp16NoLseCausalTail)
+{
+    ForwardTestOptions options;
+    options.input_pattern   = InputPattern::Random;
+    options.fixed_tolerance = true;
+    options.check_all_rows  = true;
+    options.general_tuning  = false;
+    CheckForward<ck_tile::half_t, 128, false, true, 128, true, 2, false>(
+        257, 515, 2, 1, -1, options);
+}
+
+TEST_F(CrForward, NativeFp16NoLseMaskedRescaling)
+{
+    ForwardTestOptions options;
+    options.input_pattern   = InputPattern::MaskedRescaling;
+    options.scale_s         = 1.f;
+    options.fixed_tolerance = true;
+    options.check_all_rows  = true;
+    options.general_tuning  = false;
+    // Exercise rescaling beside fully masked rows in the no-LSE native kernel.
+    CheckForward<ck_tile::half_t, 128, false, true, 128, true, 2, false>(
+        176, 130, 2, 1, 33, options);
+}
+
 TEST_F(CrForward, RescalingPreservesFullyMaskedRows)
 {
     ForwardTestOptions options;
