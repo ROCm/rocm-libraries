@@ -21,6 +21,7 @@ from collections import Counter
 from typing import Any
 
 from .. import addressing
+from ..correctness import VERDICT
 
 #: The statistic a repeat is judged by, lowest kept.
 BEST_STATISTIC = "avgTimeMs"
@@ -33,6 +34,27 @@ SLOT_REFERENCE = "slot_reference"
 #: They describe the engine's own buffer layout, not the problem, so no training row carries
 #: them (RFC 0021 §6).
 WORKSPACE_PREFIX = "ws."
+
+#: The prefix of a published row's configuration fields (`kernel.<field>`).
+PUBLISHED_PREFIX = "kernel."
+
+#: Every field `measurement_key`, `measurement_error` and `best_per_shape` read, besides the
+#: `PUBLISHED_PREFIX` fields: a row narrowed to these is kept or removed exactly as the whole
+#: row is, which is how the store builds its training view without reading every column. A
+#: field any of them starts reading belongs here.
+DECISION_FIELDS = (
+    "benchmark",
+    "arch",
+    "device",
+    "kernel",
+    "knob_settings",
+    "binding",
+    VERDICT,
+    "is_valid",
+    "succeeded",
+    "error",
+    BEST_STATISTIC,
+)
 
 
 def slot_kernels(identity: object) -> dict[str, str]:
@@ -125,7 +147,9 @@ def measurement_key(row: dict) -> tuple:
     `kernel.*` fields. An L1 row carries no configuration, so its key is the graph and device.
     """
     published = tuple(
-        (name, str(row[name])) for name in sorted(row) if name.startswith("kernel.")
+        (name, str(row[name]))
+        for name in sorted(row)
+        if name.startswith(PUBLISHED_PREFIX)
     )
     return (
         str(row["benchmark"]),
