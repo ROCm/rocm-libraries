@@ -17,6 +17,7 @@
 //!   gfx12's `*_num_*` instructions, under other opcodes; `v_add_f64`,
 //!   `v_mul_f64` and `v_lshlrev_b64` keep their names under other opcodes.
 
+use super::fence::Scope;
 use super::{removed, Gfx12Op};
 use crate::error::CompileError;
 use crate::rir::gen_isa::{REG_EXEC_LO, REG_M0, REG_NULL, REG_VCC_LO};
@@ -118,10 +119,10 @@ pub fn encode(
     if let Opc::Gfx12(g) = op {
         if matches!(g, Gfx12Op::GlobalInv | Gfx12Op::GlobalWb) {
             // Operandless VGLOBAL: SADDR=null, SCOPE in word 1 bits 19:18.
-            if !matches!((g, inst.imm), (Gfx12Op::GlobalInv, 1..=3) | (Gfx12Op::GlobalWb, 3)) {
-                return Err(bad(format!("unsupported {} scope {}", g.mnemonic(), inst.imm)));
-            }
-            out.extend([0xee00_0000 | u32::from(g.code()) << 14 | REG_NULL, (inst.imm as u32) << 18, 0]);
+            let scope = Scope::from_imm(inst.imm)
+                .filter(|&s| g == Gfx12Op::GlobalInv || s == Scope::Sys)
+                .ok_or_else(|| bad(format!("unsupported {} scope {}", g.mnemonic(), inst.imm)))?;
+            out.extend([0xee00_0000 | u32::from(g.code()) << 14 | REG_NULL, scope.word1_bits(), 0]);
             return Ok(true);
         }
         out.push(match g {
@@ -203,9 +204,16 @@ pub fn encode(
                 return Err(bad("a return hint on an access that returns nothing"));
             }
             out.push(0xEE00_0000 | code << 14 | saddr);
-            // The i32 atomic add's LLVM atomicrmw has default (system) scope,
+            // Global atomic adds match LLVM's default (system) scope,
             // independently of any preceding release or following acquire.
-            let scope = if matches!(op, Opc::GAtomicAddU32 | Opc::GAtomicAddU32Rtn) { 3 << 18 } else { 0 };
+            let scope = if matches!(
+                op,
+                Opc::GAtomicAddU32 | Opc::GAtomicAddU32Rtn | Opc::GAtomicAddF32 | Opc::GAtomicAddF32Rtn
+            ) {
+                Scope::Sys.word1_bits()
+            } else {
+                0
+            };
             out.push(data << 23 | u32::from(returns) * TH_ATOMIC_RETURN | scope | vdst);
             out.push(offset24("global", inst.imm, -(1 << 23)..1 << 23)? << 8 | addr);
         }
@@ -295,6 +303,12 @@ mod tests {
         // global_atomic_add_u32 v5, v[0:1], v9, off th:TH_ATOMIC_RETURN scope:SCOPE_SYS
         let rtn = MInst::new(Opc::GAtomicAddU32Rtn, [v(5, 1)], [v(0, 2), v(9, 1)]).with_mods(M_GLC);
         assert_eq!(words(rtn), [0xee0d_407c, 0x049c_0005, 0x0000_0000]);
+        // global_atomic_add_f32 v[0:1], v9, off scope:SCOPE_SYS
+        let fadd = MInst::new(Opc::GAtomicAddF32, [], [v(0, 2), v(9, 1)]);
+        assert_eq!(words(fadd), [0xee15_807c, 0x048c_0000, 0x0000_0000]);
+        // global_atomic_add_f32 v5, v[0:1], v9, off th:TH_ATOMIC_RETURN scope:SCOPE_SYS
+        let frtn = MInst::new(Opc::GAtomicAddF32Rtn, [v(5, 1)], [v(0, 2), v(9, 1)]).with_mods(M_GLC);
+        assert_eq!(words(frtn), [0xee15_807c, 0x049c_0005, 0x0000_0000]);
         // scratch_load_b32 v255, off, off offset:-1
         let load = MInst::new(Opc::ScratchLoadB32, [v(255, 1)], []).with_imm(-1);
         assert_eq!(words(load), [0xed05_007c, 0x0000_00ff, 0xffff_ff00]);

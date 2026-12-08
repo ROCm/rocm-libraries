@@ -4610,7 +4610,7 @@ impl<'a> Isel<'a> {
             Type::Vec(e, n) => e.bytes() * n,
             other => other.elem().bytes(),
         };
-        let uniform_vmem = self.uni(v) && self.k.external_writes && op.bool_attr("invariant") != Some(true);
+        let uniform_vmem = self.uni(v) && super::analysis::vmem_required_load(self.k, op);
         if self.uni(v) && !uniform_vmem {
             let (lo, hi) = self.d(op.operands[0])?;
             let dwords = bytes.div_ceil(4) as u8;
