@@ -308,29 +308,10 @@ def _mi_base_is_16x16(entry: Dict[str, ForkParameter]) -> bool:
     return mi[0] == 16 and mi[1] == 16
 
 
-def _mi_lsu_is_one(entry: Dict[str, ForkParameter]) -> bool:
-    """True if the MI group uses LocalSplitU == 1.
-
-    LSU>1 subtile candidates fail codegen because kernelBodySubtile
-    skips the LSU component (writeReadReduction / globalWriteIndices).
-    """
-    mi_param = entry.get("MatrixInstruction")
-    if mi_param is not None and isinstance(getattr(mi_param, "metadata", None), dict):
-        lsu = mi_param.metadata.get("LSU")
-        if lsu is not None:
-            return int(lsu) == 1
-    wg_param = entry.get("WorkGroup")
-    if wg_param is not None:
-        wg_values = getattr(wg_param, "values", wg_param)
-        if isinstance(wg_values, (list, tuple)) and len(wg_values) >= 3:
-            return int(wg_values[2]) == 1
-    return True
-
-
 class GFX950SubtilePostProcessor(BasePostProcessor):
     """GFX950 subtile post-processor.
 
-    Filters MI groups to 16x16 base with LSU=1, deactivates fork params
+    Filters MI groups to 16x16 base, deactivates fork params
     not in the subtile allowlist, and pins CMS off.
     """
 
@@ -341,11 +322,8 @@ class GFX950SubtilePostProcessor(BasePostProcessor):
         mi_groups: GroupDimension,
         ctx: SizeContext,
     ) -> Tuple[Dict[str, ForkParameter], GroupDimension]:
-        """Keep only MI16x16-base groups with LSU=1."""
-        mi_groups = [
-            e for e in mi_groups
-            if _mi_base_is_16x16(e) and _mi_lsu_is_one(e)
-        ]
+        """Keep only MI16x16-base groups."""
+        mi_groups = [e for e in mi_groups if _mi_base_is_16x16(e)]
         return fork_params, mi_groups
 
     @mark_post_process
@@ -404,7 +382,7 @@ class GFX950SubtilePostProcessor(BasePostProcessor):
         mi_groups = [
             entry for entry in mi_groups
             if _mi_matches_mt(entry, fixed_MT0, fixed_MT1)
-            and _mi_base_is_16x16(entry) and _mi_lsu_is_one(entry)
+            and _mi_base_is_16x16(entry)
         ]
 
         return fork_params, mi_groups

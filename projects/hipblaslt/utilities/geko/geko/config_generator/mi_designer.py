@@ -27,6 +27,12 @@ from geko.config_generator.shared_utils import ForkParameter, GroupDimension
 
 logger = logging.getLogger("GEKO")
 
+# Data types whose A and B are both 8-bit float.
+F8_DATA_TYPES = ("F8", "F8N", "F8B8", "B8F8")
+
+# K covered by one HostPreSwizzle scale swizzle tile, TL's dual-period scale period.
+MX_SCALE_SWIZZLE_K = 256
+
 
 @dataclass(frozen=True)
 class MFMA:
@@ -279,10 +285,11 @@ class MIDesign:
             if ((mfma_params.MT0 > 16 and mfma_params.MT0 // coe > size[0] and size[0] >= smallest_M_in_MFMA) or (mfma_params.MT1 > 16 and mfma_params.MT1 // coe > size[1] and size[1] >= smallest_N_in_MFMA)):
                 continue
 
-        # reject0: UseSubtileImpl=1 with MX datatype requires even MIWaveTile
-        if self._mx_enabled and self._subtile_enabled:
+        # reject0: only mxfp8 has the odd-scale schemes that serve an odd MIWaveTile,
+        # so the other MX types need an even one.
+        if self._mx_enabled and self._subtile_enabled and self._gt.data_type not in F8_DATA_TYPES:
             if mfma.waveTileM % 2 != 0 or mfma.waveTileN % 2 != 0:
-                logger.debug("reject0: MX+subtile requires even MIWaveTile, filtered MI: %s (WaveTileM=%d, WaveTileN=%d)", mfma, mfma.waveTileM, mfma.waveTileN)
+                logger.debug("reject0: MX+subtile requires even MIWaveTile for non-F8 types, filtered MI: %s (WaveTileM=%d, WaveTileN=%d)", mfma, mfma.waveTileM, mfma.waveTileN)
                 continue
 
         for LSU in range(1, max_possible_LSU+1):
@@ -476,6 +483,119 @@ class MIDesign:
     # TODO: match the name with the lib name convention
     return self.outputfile / (GEMM_type + catName + '.log')
 
+  def _subtile_num_threads(self, mfma_cand: MFMACandidate, wavefront_size: int) -> int:
+    """NumThreads of the workgroup, matching the SubGroup0/SubGroup1 logic of Solution.py."""
+    mfma = mfma_cand.mfma
+    block_m = min(mfma_cand.WG0 // mfma.M, mfma.B)
+    block_n = mfma.B // block_m
+
+    waves = mfma.waveM * mfma.waveN
+    wave_group_0 = min((mfma_cand.WG0 // mfma.M) // block_m, waves)
+    wave_group_1 = waves // wave_group_0
+    output_vector_width = 1 if self._gt.data_type in ("D", "Z") else 4
+
+    if mfma.M == 4:
+      sub_group_0 = wave_group_0 * mfma.M * block_m // output_vector_width
+      sub_group_1 = wave_group_1 * mfma.N * block_n
+    else:
+      sub_group_0 = wave_group_0 * (wavefront_size // mfma.N)
+      sub_group_1 = wave_group_1 * mfma.N
+    return int(sub_group_0 * sub_group_1 * mfma_cand.LSU)
+
+  def _is_dual_period(self, mfma_cand: MFMACandidate, depthu: int) -> bool:
+    """Whether TL takes the mxfp8 dual-period path (the scale period is a fixed 256 K) at this DepthU.
+
+    Necessary conditions of TL's _DualPeriodMXFP8 (Solution.py), which also needs PrefetchGlobalRead 2,
+    pinned by the caller. DepthU 256 is not dual-period: TL's legacy multi-DU path decides it.
+    """
+    mfma = mfma_cand.mfma
+    return (self._mx_enabled
+            and self.config["ARCH"] == "gfx950"
+            and self._gt.data_type in F8_DATA_TYPES
+            and self._gt.transA == "T" and self._gt.transB == "N"
+            and mfma.M == 16 and mfma.N == 16
+            and max(mfma.waveTileM, mfma.waveTileN) >= 3
+            and mfma_cand.LSU == 1
+            and MX_SCALE_SWIZZLE_K % depthu == 0
+            and MX_SCALE_SWIZZLE_K // depthu >= 2)
+
+  @staticmethod
+  def _mx_scale_bytes(period: int, mx_block: int, mt: int) -> int:
+    """Bytes of one operand's 1D MX scales over a scale period, in 32-row groups as TL loads them."""
+    return (period // mx_block) * (-(-mt // 32) * 32)
+
+  def _get_valid_depthu(
+      self,
+      mfma_cand: MFMACandidate,
+      depthu_values: Sequence[int],
+      wavefront_size: int,
+  ) -> List[Tuple[int, bool]]:
+    """Return the valid (DepthU, pin_pgr2) pairs of one MFMA candidate.
+
+    Validates the subtile LocalSplitU thread rules (reject4), the DepthU unit (reject3) and the
+    MXSA/MXSB scale loading (reject1/reject2). pin_pgr2 marks the dual-period DepthU, which TL
+    only accepts with PrefetchGlobalRead 2.
+    """
+    if not depthu_values:
+      raise ValueError("No valid DepthU values available for MX/subtile validation.")
+
+    mfma = mfma_cand.mfma
+    logger.debug("Validating DepthU for mfma=%s, LSU=%d, MT0=%d, MT1=%d, WG=(%d,%d)",
+                 mfma, mfma_cand.LSU, mfma_cand.MT0, mfma_cand.MT1, mfma_cand.WG0, mfma_cand.WG1)
+
+    num_threads = self._subtile_num_threads(mfma_cand, wavefront_size)
+    if self._subtile_enabled and mfma_cand.LSU > 1:
+      mt_area = mfma_cand.MT0 * mfma_cand.MT1
+      if num_threads % mfma_cand.MT0 != 0 or mt_area % num_threads != 0 or mt_area < num_threads:
+        logger.debug("reject4: LSU=%d: NumThreads=%d incompatible with MT0=%d, MT1=%d for mfma=%s",
+                     mfma_cand.LSU, num_threads, mfma_cand.MT0, mfma_cand.MT1, mfma)
+        return []
+
+    valid_depthu_list = []
+    for depthu in depthu_values:
+      dual_period = self._is_dual_period(mfma_cand, depthu)
+
+      if self._subtile_enabled:
+        # Keeps the LSU=1 space unchanged: DepthU 1024 is only searched with LSU>1.
+        if depthu == 1024 and mfma_cand.LSU == 1:
+          logger.debug("DepthU=1024 skipped for LSU=1, mfma=%s", mfma)
+          continue
+
+        # reject3: DepthU must be a multiple of numSubIterK * MatrixInstK * LSU.
+        if self._mx_enabled:
+          num_sub_iter_k = 1 if dual_period else 2
+        else:
+          num_sub_iter_k = 1 if self._gt.data_type in F8_DATA_TYPES else 2
+        depthu_unit = num_sub_iter_k * mfma.K * mfma_cand.LSU
+        if depthu % depthu_unit != 0:
+          logger.debug("reject3: DepthU=%d not multiple of %d for MI mfma=%s, LSU=%d",
+                       depthu, depthu_unit, mfma, mfma_cand.LSU)
+          continue
+
+      # reject1/reject2: bytesLoaded >= required bytes for MXSA/MXSB.
+      if self._mx_enabled:
+        period = MX_SCALE_SWIZZLE_K if dual_period else depthu
+        bytes_loaded_b = num_threads * 16
+        # The A scales share the B load size; a 2D A scale layout would load num_threads * 4 bytes
+        # and use one row per group in the byte count here.
+        bytes_loaded_a = bytes_loaded_b
+
+        bytes_a = self._mx_scale_bytes(period, self._mx_block[0], mfma_cand.MT0)
+        if bytes_loaded_a < bytes_a:
+          logger.debug("reject1: DepthU=%d: bytesLoaded=%d < numBytesMXSA=%d (MT0=%d, MXBlockA=%d, WG=(%d,%d), LSU=%d)",
+                       depthu, bytes_loaded_a, bytes_a, mfma_cand.MT0, self._mx_block[0], mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
+          continue
+
+        bytes_b = self._mx_scale_bytes(period, self._mx_block[1], mfma_cand.MT1)
+        if bytes_loaded_b < bytes_b:
+          logger.debug("reject2: DepthU=%d: bytesLoaded=%d < numBytesMXSB=%d (MT1=%d, MXBlockB=%d, WG=(%d,%d), LSU=%d)",
+                       depthu, bytes_loaded_b, bytes_b, mfma_cand.MT1, self._mx_block[1], mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
+          continue
+
+      valid_depthu_list.append((depthu, dual_period))
+
+    return valid_depthu_list
+
   def _create_mi_groups(
       self,
       size: Tuple[int, int, int, int],
@@ -500,86 +620,6 @@ class MIDesign:
         (mi_groups, comments, metadata) — parallel lists of group dicts, comment strings, and metadata dicts.
     """
 
-    def _get_valid_depthu_for_mfma(mfma_cand: MFMACandidate) -> List[int]:
-      """Return list of valid DepthU values for a single MFMA candidate.
-
-      Validates reject3 (DepthU divisibility for subtile) and reject1/reject2
-      (MXSA/MXSB scale loading).
-
-      Args:
-          mfma_cand: MFMACandidate with MFMA configuration and derived metrics.
-
-      Returns:
-          List of valid DepthU values for this MFMA, or empty list if none pass validation.
-      """
-      if depthu_values is None or not depthu_values:
-        raise ValueError("No valid DepthU values available for MX/subtile validation.")
-
-      mfma = mfma_cand.mfma
-      MatrixInstK = mfma.K
-      valid_depthu_list = []
-
-      logger.debug("Validating DepthU for mfma=%s, LSU=%d, MT0=%d, MT1=%d, WG=(%d,%d)",
-                   mfma, mfma_cand.LSU, mfma_cand.MT0, mfma_cand.MT1, mfma_cand.WG0, mfma_cand.WG1)
-
-      for depthu in depthu_values:
-        # reject3: DepthU must be multiple of (numSubIterK * MatrixInstK * LSU) for subtile
-        if self._subtile_enabled:
-          # numSubIterK=1 for F8 variants, 2 for others
-          numSubIterK = 1 if self._gt.data_type in ("F8", "F8N", "F8B8", "B8F8") else 2
-          depthu_unit = numSubIterK * MatrixInstK * mfma_cand.LSU
-          if depthu % depthu_unit != 0:
-            logger.debug("reject3: DepthU=%d not multiple of %d for MI mfma=%s, LSU=%d",
-                        depthu, depthu_unit, mfma, mfma_cand.LSU)
-            continue
-
-        # reject1/reject2: bytesLoaded >= required bytes for MXSA/MXSB
-        if self._mx_enabled:
-          # Compute SubGroup sizes matching Solution.py logic
-          # From Solution.py: SubGroup0/SubGroup1 derived from MatrixInst dims, MIWaveGroup, and wavefront size
-          MatrixInstM = mfma.M
-          MatrixInstN = mfma.N
-          MatrixInstBM = min(mfma_cand.WG0 // mfma.M, mfma.B)
-          MatrixInstBN = mfma.B // MatrixInstBM
-
-          waves = mfma.waveM * mfma.waveN
-          miwg0 = min((mfma_cand.WG0 // MatrixInstM) // MatrixInstBM, waves)
-          MIWaveGroup = [miwg0, waves // miwg0]
-          MIOutputVectorWidth = 1 if self._gt.data_type in ("D", "Z") else 4
-
-          # Solution.py: if MIBlock[0] == 4 (which is mfma.M in our notation - the MI M dimension)
-          if mfma.M == 4:
-            # For MI4x4: SubGroup0 = MIWaveGroup[0] * MatrixInstM * MatrixInstBM // MIOutputVectorWidth
-            SG0 = MIWaveGroup[0] * MatrixInstM * MatrixInstBM // MIOutputVectorWidth
-            SG1 = MIWaveGroup[1] * MatrixInstN * MatrixInstBN
-          else:
-            # For non-MI4x4: SubGroup0 = MIWaveGroup[0] * (WavefrontSize // MatrixInstN)
-            SG0 = MIWaveGroup[0] * (wavefront_size // MatrixInstN)
-            SG1 = MIWaveGroup[1] * MatrixInstN
-
-          NumThreads = int(SG0 * SG1 * mfma_cand.LSU)
-          bytesLoaded = NumThreads * 16
-
-          # reject1: MXSA
-          MXBlockA = self._mx_block[0]
-          numBytesMXSA = (depthu // MXBlockA) * mfma_cand.MT0
-          if bytesLoaded < numBytesMXSA:
-            logger.debug("reject1: DepthU=%d: bytesLoaded=%d < numBytesMXSA=%d (MT0=%d, MXBlockA=%d, WG=(%d,%d), LSU=%d)",
-                        depthu, bytesLoaded, numBytesMXSA, mfma_cand.MT0, MXBlockA, mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
-            continue
-
-          # reject2: MXSB
-          MXBlockB = self._mx_block[1]
-          numBytesMXSB = (depthu // MXBlockB) * mfma_cand.MT1
-          if bytesLoaded < numBytesMXSB:
-            logger.debug("reject2: DepthU=%d: bytesLoaded=%d < numBytesMXSB=%d (MT1=%d, MXBlockB=%d, WG=(%d,%d), LSU=%d)",
-                          depthu, bytesLoaded, numBytesMXSB, mfma_cand.MT1, MXBlockB, mfma_cand.WG0, mfma_cand.WG1, mfma_cand.LSU)
-            continue
-
-        valid_depthu_list.append(depthu)
-
-      return valid_depthu_list
-
     mi_groups: List[Dict[str, Any]]  = []
     comments: List[str] = []
     metadata: List[Dict[str, Any]] = []
@@ -599,18 +639,20 @@ class MIDesign:
         if mfma_cand.GSU > 1 and self._per_mi_gsu:
             base_mfma_dict["GlobalSplitU"] = [mfma_cand.GSU]
 
-        # Determine which DepthU values to emit
+        # Determine which (DepthU, pin PrefetchGlobalRead 2) pairs to emit.
         if mx_or_subtile:
-            valid_depthu_list = _get_valid_depthu_for_mfma(mfma_cand)
-            depthu_to_emit = valid_depthu_list if valid_depthu_list else []
+            depthu_to_emit = self._get_valid_depthu(mfma_cand, depthu_values, wavefront_size)
         else:
-            depthu_to_emit = [None]
+            depthu_to_emit = [(None, False)]
 
-        for depthu in depthu_to_emit:
+        for depthu, pin_pgr in depthu_to_emit:
             mfma_dict = dict(base_mfma_dict)  # Copy base dict
 
             if depthu is not None:
                 mfma_dict["DepthU"] = [depthu]
+            # A group key replaces the global fork parameter of the same name, so the other groups keep the global PGR values.
+            if pin_pgr:
+                mfma_dict["PrefetchGlobalRead"] = [2]
 
             log_output += "# - MatrixInstruction: [{:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}, {:2}] # {}\n".format(mfma_cand.mfma.M, mfma_cand.mfma.N, mfma_cand.mfma.K, mfma_cand.mfma.B, mfma_cand.mfma.MIBlockM, mfma_cand.mfma.waveTileM, mfma_cand.mfma.waveTileN, mfma_cand.mfma.waveM, mfma_cand.mfma.waveN, comment)
             if mfma_cand.LSU > 1:
@@ -619,6 +661,8 @@ class MIDesign:
                 log_output += f"#   GlobalSplitU: [{mfma_cand.GSU}]\n"
             if depthu is not None:
                 log_output += f"#   DepthU: [{depthu}]\n"
+            if pin_pgr:
+                log_output += "#   PrefetchGlobalRead: [2]\n"
 
             if mfma_dict not in mi_groups: # This is to avoid duplicate MIs in StreamK.
                 mi_groups.append(mfma_dict)
@@ -631,6 +675,8 @@ class MIDesign:
                 }
                 if depthu is not None:
                     meta["DepthU"] = depthu
+                if pin_pgr:
+                    meta["PrefetchGlobalRead"] = 2
                 metadata.append(meta)
 
     with open(mi_log_path,'w') as out:

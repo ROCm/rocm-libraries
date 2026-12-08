@@ -534,7 +534,8 @@ class GFX950SubtileParams(BaseOptimizationParams):
     """GFX950 subtile profile — UseSubtileImpl=1 variants.
 
     Flat parameter set for subtile macro-tile tuning. MI filtering
-    (16x16 base, LSU=1) is handled by GFX950SubtilePostProcessor.
+    (16x16 base, any LSU) is handled by GFX950SubtilePostProcessor.
+    DepthU 1024 is only kept by MIDesign for LSU>1.
     """
 
     @param
@@ -543,7 +544,7 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def depth_u(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("DepthU", [64, 128, 256, 512])
+        return self._make_param("DepthU", [64, 128, 256, 512, 1024])
 
     @param
     def global_read_vector_width_a(self, ctx: SizeContext) -> ForkParameter:
