@@ -18,6 +18,8 @@
 #include "stinkytofu/core/BasicBlock.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/IRBase.hpp"
+#include "stinkytofu/hardware/HwReg.hpp"
+#include "stinkytofu/hardware/HwRegHelpers.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/CFGTraversal.hpp"
@@ -1339,6 +1341,24 @@ int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t window
             at = it;
             break;
         }
+    }
+
+    const HwReg::SubField prefetchEn = HwReg::modeScalarPrefetchEn(archId);
+    for (BasicBlock& bb : func) {
+        bool hasRealInst = false;
+        for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
+            if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+            const StinkyInstruction& inst = getStinkyInst(it);
+            if (inst.getUnifiedOpcode() == GFX::LABEL) continue;
+            hasRealInst = true;
+            if (HwReg::isSetregTo(inst, HwReg::ID_MODE, prefetchEn)) {
+                target = &bb;
+                at = it;
+                ++at;
+                break;
+            }
+        }
+        if (hasRealInst) break;
     }
 
     for (IRList::iterator it = at; it != target->end(); ++it) {
