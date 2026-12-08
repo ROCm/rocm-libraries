@@ -35,6 +35,7 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "core/Handle.hpp"
@@ -53,6 +54,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDump.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRngDumpTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaShared.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestFlydslSdpaCdnaEngine.cpp
@@ -137,6 +139,7 @@ constexpr const char* CDNA_STATS_TOKEN = "flydsl_sdpa_cdna.stats.uid";
 constexpr const char* CDNA_DIAG_OFFSET_TOKEN = "flydsl_sdpa_cdna.diag_offset";
 constexpr const char* CDNA_WINDOW_TOKEN = "flydsl_sdpa_cdna.window_lo";
 constexpr const char* CDNA_SINK_STRIDE_TOKEN = "flydsl_sdpa_cdna.sink.stride";
+constexpr const char* CDNA_SINK_FLOAT_TOKEN = "flydsl_sdpa_cdna.sink.float";
 constexpr int64_t CDNA_NO_WINDOW = -(int64_t{1} << 30);
 
 constexpr const char* CDNA_DTYPE_FIELD = "dtype";
@@ -302,6 +305,21 @@ std::vector<CdnaCase> acceptedCases()
     limitSink.kvHeads = 8;
     limitSink.sinkHeadStride = int64_t{1} << 24;
     cases.push_back({"SinkHeadOffsetsAtTheInt32Limit", limitSink});
+    // A 16-bit sink in the query's dtype (vendored-kernel modification 41's sink_on 1): one
+    // half an element, so the same bound is 2^25 per head over 64 heads.
+    auto querySink = cdnaSpec();
+    querySink.withSink = true;
+    querySink.sinkDataType = querySink.dataType;
+    cases.push_back({"SinkInTheQueryDtype", querySink});
+    querySink.sinkRank4 = true;
+    cases.push_back({"SinkInTheQueryDtypeRank4", querySink});
+    querySink.sinkRank4 = false;
+    querySink.sinkHeadStride = 3;
+    cases.push_back({"SinkInTheQueryDtypeStridedAcrossHeads", querySink});
+    auto limitQuerySink = limitSink;
+    limitQuerySink.sinkDataType = limitQuerySink.dataType;
+    limitQuerySink.sinkHeadStride = int64_t{1} << 25;
+    cases.push_back({"SinkInTheQueryDtypeHeadOffsetsAtTheInt32Limit", limitQuerySink});
     // Multi-head latent attention, un-absorbed: V narrower than Q and K.
     auto mla = cdnaSpec();
     mla.headDim = 192;
@@ -894,7 +912,7 @@ TEST_P(TestFlydslSdpaCdnaGraphDeclines, DeclinesTheGraph)
 std::vector<CdnaCase> declinedCases()
 {
     std::vector<CdnaCase> cases;
-    // A sink that is not FLOAT (SEM-022), 16-bit ones too, though the kernels could read them.
+    // A sink that is neither FLOAT nor 16-bit in the query's dtype (SEM-022).
     auto fp8Sink = cdnaSpec();
     fp8Sink.withSink = true;
     fp8Sink.sinkDataType = DataType::FP8_E4M3;
@@ -903,10 +921,6 @@ std::vector<CdnaCase> declinedCases()
     doubleSink.withSink = true;
     doubleSink.sinkDataType = DataType::DOUBLE;
     cases.push_back({"SinkInDouble", doubleSink});
-    auto querySink = cdnaSpec();
-    querySink.withSink = true;
-    querySink.sinkDataType = querySink.dataType;
-    cases.push_back({"SinkInTheQueryDtype", querySink});
     auto otherSink = cdnaSpec();
     otherSink.withSink = true;
     otherSink.sinkDataType
@@ -924,6 +938,12 @@ std::vector<CdnaCase> declinedCases()
     cases.push_back({"SinkHeadOffsetsPastInt32", wideSinkStride});
     wideSinkStride.sinkHeadStride = int64_t{1} << 25;
     cases.push_back({"FloatSinkHeadOffsetsPastInt32", wideSinkStride});
+    // A 16-bit sink is one half an element: at 2^26 per head over 64 heads head 32 and up
+    // would read another head's logit.
+    auto wideQuerySink = wideSinkStride;
+    wideQuerySink.sinkDataType = wideQuerySink.dataType;
+    wideQuerySink.sinkHeadStride = int64_t{1} << 26;
+    cases.push_back({"SinkInTheQueryDtypeHeadOffsetsPastInt32", wideQuerySink});
     // A bias in neither the query's dtype nor f32.
     auto f16Bias = cdnaSpec();
     f16Bias.withBias = true;
@@ -1611,6 +1631,91 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsABiasTheVectorizedObjectsCannotReadOnThe
 }
 
 // ---------------------------------------------------------------------------
+// The decline log: a bias graph the matcher declines says why at INFO. The size message
+// appears only where the (batch, head) view's bytes are what failed.
+// ---------------------------------------------------------------------------
+
+/// An f32 bias [1, 1, seq, seq] laid out with queries contiguous and keys @p keyPitch
+/// elements apart (a transposed, padded view), over a one-head bf16 graph.
+SdpaGraphSpec permutedF32BiasSpec(int64_t seq, int64_t keyPitch)
+{
+    auto spec = cdnaSpec();
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = seq;
+    spec.seqLenKv = seq;
+    spec.withBias = true;
+    spec.biasDataType = DataType::FLOAT;
+    spec.biasDims = {1, 1, seq, seq};
+    spec.biasStrides = {seq * keyPitch, seq * keyPitch, 1, keyPitch};
+    return spec;
+}
+
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheViewBytesWhereThe32BitSizeCheckFailed)
+{
+    // 8999 * 65536 + 9000 f32 elements = 2.36e9 bytes, past 2^31 - 1. The same graph with a
+    // packed bias is served, so the bias view's size is the only cause.
+    auto packed = permutedF32BiasSpec(9000, 9000);
+    packed.biasStrides.clear();
+    ASSERT_TRUE(cdnaGraphMatch(packed).has_value());
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(cdnaGraphMatch(permutedF32BiasSpec(9000, 65536)).has_value());
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
+    // (8999 * 1 + 8999 * 65536 + 1) elements of 4 bytes.
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                          "one (batch, head) view spans 2359069856 bytes"));
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit limit of 2147483647 bytes"));
+}
+
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, GivesAGenericReasonForABiasThatFailsAnotherCheck)
+{
+    // A key extent that is neither 1 nor Skv: no object reads it, whatever its size.
+    auto spec = cdnaSpec();
+    spec.withBias = true;
+    spec.biasDataType = DataType::BFLOAT16;
+    spec.biasDims = {1, 1, 256, 255};
+    spec.biasStrides = {65280, 65280, 255, 1};
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(cdnaGraphMatch(spec).has_value());
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "bias (uid "));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "is not one the kernels read"));
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit limit"));
+}
+
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, LogsNoBiasDeclineForAViewWithinThe32BitLimit)
+{
+    // 8191 * 57344 + 8192 f32 elements = 1.88e9 bytes: served, so nothing is logged.
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_TRUE(cdnaGraphMatch(permutedF32BiasSpec(8192, 57344)).has_value());
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+}
+
+TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
+{
+    auto spec = cdnaSpec();
+    spec.extraAttributes = [](hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesBuilder& b) {
+        b.add_attn_mask_tensor_uid(42);
+    };
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_FALSE(cdnaGraphMatch(spec).has_value());
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "bias tensor (uid 42) is not in the graph"));
+}
+
+// ---------------------------------------------------------------------------
 // The softmax scale: any finite one up to 2^20 in magnitude, zero and negative included. The
 // CDNA objects without a bias keep raw scores, so a scale that needs scaled scores runs on the
 // bias objects with a zero bias, where a [1, 1, 1, Skv] bias in the query's dtype would.
@@ -2147,37 +2252,84 @@ TEST(TestFlydslSdpaCdnaKernelMatch, ServesAFloatSinkOnTheSinkObjects)
     EXPECT_EQ(flydsl_sdpa_cdna::SINK_FLOAT, 2);
 }
 
-TEST(TestFlydslSdpaCdnaGraphMatch, DeclinesASixteenBitSink)
+TEST(TestFlydslSdpaCdnaGraphMatch, ServesASixteenBitSinkOnlyInTheQueryDtype)
 {
-    // hipDNN's sink is FLOAT, as cuDNN's (SEM-022): a BFLOAT16 or HALF sink, in the query's
-    // dtype or the other one, declines on the generic, dual-wave and decode engines, though the
-    // kernels could read it. The FLOAT sink is the control.
+    // A BFLOAT16 or HALF sink equal to the query's dtype is served wherever a FLOAT sink is (the
+    // kernels read it with sink_on SINK_QUERY_DTYPE); the 16-bit dtype the query is not
+    // declines on the generic, dual-wave and decode engines.
     for(const auto query : {DataType::HALF, DataType::BFLOAT16})
     {
-        for(const auto sinkType : {DataType::HALF, DataType::BFLOAT16, DataType::FLOAT})
+        for(const auto sinkType : {DataType::HALF, DataType::BFLOAT16})
         {
             auto spec = cdnaSpec();
             spec.dataType = query;
             spec.withSink = true;
             spec.sinkDataType = sinkType;
+            auto floatSink = spec;
+            floatSink.sinkDataType = DataType::FLOAT;
             const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+            const GraphFixture floatFixture(buildFlydslSdpaRdnaGraph(floatSink));
             for(const auto* engine :
                 {&FLYDSL_SDPA_CDNA, &FLYDSL_SDPA_CDNA_DUALWAVE, &FLYDSL_SDPA_CDNA_DECODE})
             {
                 const bool matched = matchesGraph(*engine, fixture.context()).has_value();
-                if(sinkType != DataType::FLOAT)
+                const bool floatMatched = matchesGraph(*engine, floatFixture.context()).has_value();
+                if(sinkType != query)
                 {
                     EXPECT_FALSE(matched)
                         << engine->engineName << " query " << EnumNameDataType(query) << " sink "
                         << EnumNameDataType(sinkType);
                 }
-                else if(engine == &FLYDSL_SDPA_CDNA)
+                else
                 {
-                    EXPECT_TRUE(matched) << "the FLOAT control, query " << EnumNameDataType(query);
+                    EXPECT_EQ(matched, floatMatched)
+                        << engine->engineName << " query " << EnumNameDataType(query);
+                    if(engine == &FLYDSL_SDPA_CDNA)
+                    {
+                        EXPECT_TRUE(matched) << "query " << EnumNameDataType(query);
+                    }
                 }
             }
         }
     }
+}
+
+TEST(TestFlydslSdpaCdnaKernelMatch, ServesASixteenBitSinkOnTheSinkObjectsWithSinkOnQueryDtype)
+{
+    // A sink in the query's dtype binds its head stride in 16-bit elements, is marked not
+    // FLOAT, and runs on the sink objects; the native passes sink_on SINK_QUERY_DTYPE (a FLOAT
+    // sink SINK_FLOAT, no sink SINK_OFF).
+    auto spec = cdnaSpec();
+    spec.withSink = true;
+    spec.sinkDataType = spec.dataType;
+    spec.sinkHeadStride = 3;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(tryGetBoundInt(*bound, CDNA_SINK_STRIDE_TOKEN), std::optional<int64_t>(3));
+    EXPECT_EQ(tryGetBoundInt(*bound, CDNA_SINK_FLOAT_TOKEN), std::optional<int64_t>(0));
+    EXPECT_EQ(flydsl_sdpa_cdna::flydslSdpaCdnaBinding(*bound).sinkOn(),
+              flydsl_sdpa_cdna::SINK_QUERY_DTYPE);
+    auto withSink = makeCdnaKernel("generic", 128, 0, "bf16", 64);
+    withSink.metadata["has_sink"] = int64_t{1};
+    EXPECT_TRUE(matchesCdnaKernel(fixture.context(), withSink, *bound));
+    EXPECT_FALSE(matchesCdnaKernel(
+        fixture.context(), makeCdnaKernel("generic", 128, 0, "bf16", 64), *bound));
+
+    spec.sinkDataType = DataType::FLOAT;
+    const GraphFixture floatFixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto floatBound = matchesGraph(FLYDSL_SDPA_CDNA, floatFixture.context());
+    ASSERT_TRUE(floatBound.has_value());
+    EXPECT_EQ(tryGetBoundInt(*floatBound, CDNA_SINK_FLOAT_TOKEN), std::optional<int64_t>(1));
+    EXPECT_EQ(flydsl_sdpa_cdna::flydslSdpaCdnaBinding(*floatBound).sinkOn(),
+              flydsl_sdpa_cdna::SINK_FLOAT);
+
+    const GraphFixture plain(buildFlydslSdpaRdnaGraph(cdnaSpec()));
+    const auto plainBound = matchesGraph(FLYDSL_SDPA_CDNA, plain.context());
+    ASSERT_TRUE(plainBound.has_value());
+    EXPECT_EQ(flydsl_sdpa_cdna::flydslSdpaCdnaBinding(*plainBound).sinkOn(),
+              flydsl_sdpa_cdna::SINK_OFF);
+    EXPECT_EQ(flydsl_sdpa_cdna::SINK_QUERY_DTYPE, 1);
 }
 
 TEST(TestFlydslSdpaCdnaKernelMatch, ReadsVThroughItsOwnStridesOnlyOnTheMaskedPath)
@@ -2824,8 +2976,8 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RunsADumpOnlyBesideTheWriter)
         EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_CDNA, dumping.context(), kernel, *dumpBound))
             << kernel.name;
         auto moved = kernel;
-        moved.originDirectory = std::filesystem::path("/nonexistent") / "FlyDSL" / "sdpa_cdna"
-                                / kernel.originDirectory.filename();
+        moved.originDirectory
+            = emptyDescriptorTree() / "FlyDSL" / "sdpa_cdna" / kernel.originDirectory.filename();
         EXPECT_FALSE(matchesKernel(FLYDSL_SDPA_CDNA, dumping.context(), moved, *dumpBound))
             << kernel.name;
         EXPECT_TRUE(matchesKernel(FLYDSL_SDPA_CDNA, dropping.context(), moved, *dropBound))
@@ -3256,18 +3408,29 @@ void writeCdnaBiasNans(const SdpaGraphSpec& spec,
     }
 }
 
-/// The FLOAT sink logits a CDNA case binds, one per query head (none without a sink): random
-/// values in the query's dtype plus low bits no 16-bit dtype holds (vendored-kernel modification
-/// 36), so a sink read as 16-bit is caught; or every one the spec's value, or -inf.
+/// Whether a CDNA case's sink is 16-bit, in the query's dtype (vendored-kernel modification 41's
+/// sink_on 1) rather than FLOAT.
+inline bool cdnaSinkIsInTheQueryDtype(const SdpaGraphSpec& spec)
+{
+    return spec.sinkDataType.has_value() && *spec.sinkDataType == spec.dataType;
+}
+
+/// The sink logits a CDNA case binds, one per query head (none without a sink): random values
+/// in the query's dtype plus, for a FLOAT sink, low bits no 16-bit dtype holds (vendored-kernel
+/// modification 36), so a sink read as 16-bit is caught; or every one the spec's value, or -inf.
+/// A sink in the query's dtype holds the values already rounded to it, so the reference sees
+/// what the device reads.
 template <typename T>
 std::vector<float> cdnaSinkLogits(const SdpaGraphSpec& spec)
 {
+    const bool narrow = cdnaSinkIsInTheQueryDtype(spec);
     const auto values
         = spec.withSink ? fillValues<T>(static_cast<size_t>(spec.heads), 5U) : std::vector<T>{};
     std::vector<float> logits(values.size());
     for(size_t hi = 0; hi < values.size(); ++hi)
     {
-        logits[hi] = static_cast<float>(values[hi]) + static_cast<float>((hi % 7) + 1) * 1.0e-3F;
+        logits[hi] = static_cast<float>(values[hi])
+                     + (narrow ? 0.0F : static_cast<float>((hi % 7) + 1) * 1.0e-3F);
     }
     if(spec.sinkValue)
     {
@@ -3277,7 +3440,45 @@ std::vector<float> cdnaSinkLogits(const SdpaGraphSpec& spec)
     {
         std::fill(logits.begin(), logits.end(), -std::numeric_limits<float>::infinity());
     }
+    if(narrow)
+    {
+        for(auto& logit : logits)
+        {
+            logit = static_cast<float>(T(logit));
+        }
+    }
     return logits;
+}
+
+/// Uploads a CDNA case's sink logits (cdnaSinkLogits): FLOAT, or narrowed to the query's 16-bit
+/// dtype when the spec's sink is in that dtype (vendored-kernel modification 41). Leaves
+/// @p sinkDevice null without a sink.
+template <typename T>
+void uploadCdnaSink(const SdpaGraphSpec& spec,
+                    const std::vector<float>& sinkLogits,
+                    std::vector<void*>& allocations,
+                    void*& sinkDevice)
+{
+    sinkDevice = nullptr;
+    if(!spec.withSink)
+    {
+        return;
+    }
+    std::vector<T> narrowed;
+    if(cdnaSinkIsInTheQueryDtype(spec))
+    {
+        for(const auto logit : sinkLogits)
+        {
+            narrowed.push_back(T(logit));
+        }
+    }
+    const void* sinkHost = narrowed.empty() ? static_cast<const void*>(sinkLogits.data())
+                                            : static_cast<const void*>(narrowed.data());
+    const size_t sinkBytes
+        = static_cast<size_t>(spec.heads) * (narrowed.empty() ? sizeof(float) : sizeof(T));
+    ASSERT_EQ(hipSuccess, hipMalloc(&sinkDevice, sinkBytes));
+    allocations.push_back(sinkDevice);
+    ASSERT_EQ(hipSuccess, hipMemcpy(sinkDevice, sinkHost, sinkBytes, hipMemcpyHostToDevice));
 }
 
 /// A CDNA sink case's O and LSE against hipDNN's CPU reference (FLOAT [1, Hq, 1, 1], SEM-022;
@@ -3325,6 +3526,12 @@ struct CdnaPackedOutputs
     int64_t tokensQ = 0;
     size_t oCount = 0;
     size_t statsCount = 0;
+    /// The tokens the sequences span (at least one), without the guard rows past the last
+    /// region: what a head-major LSE's head stride must cover.
+    int64_t rawTokensQ = 1;
+    /// 0 for the token-major [T, H] LSE over tokensQ tokens; else the element stride between
+    /// heads of the head-major (H, T) one, headStride * heads elements long.
+    int64_t statsHeadStride = 0;
     void* oDevice = nullptr;
     void* statsDevice = nullptr;
     /// exactPackedBuffers: the operands' end-guarded allocations, freed with the outputs.
@@ -3393,7 +3600,15 @@ void stageCdnaPacked(const SdpaGraphSpec& spec,
     const int64_t tokensKv
         = sdpaPackedTokens(offsetsKv, spec.packedSeqLensKv) + (exact ? 0 : spec.seqLenKv);
     packed.oCount = static_cast<size_t>(packed.tokensQ * h * dv);
-    packed.statsCount = static_cast<size_t>(packed.tokensQ * h);
+    packed.rawTokensQ
+        = std::max<int64_t>(sdpaPackedTokens(packed.offsetsQ, spec.packedSeqLensQ), 1);
+    if(!spec.statsSequenceMajor)
+    {
+        packed.statsHeadStride = spec.statsHeadStride.value_or(packed.rawTokensQ);
+        ASSERT_GE(packed.statsHeadStride, packed.rawTokensQ);
+    }
+    packed.statsCount = static_cast<size_t>(packed.statsHeadStride > 0 ? packed.statsHeadStride * h
+                                                                       : packed.tokensQ * h);
     const auto allocate = [&](void*& device, size_t bytes) {
         if(exact)
         {
@@ -3448,14 +3663,29 @@ void refillCdnaPackedRows(const SdpaGraphSpec& spec, const CdnaPackedOutputs& pa
     const auto dvBytes = static_cast<size_t>(spec.valueHeadDim.value_or(spec.headDim)) * sizeof(T);
     for(int64_t bi = 0; bi < spec.batch; ++bi)
     {
-        const auto first = static_cast<size_t>(packed.offsetsQ[static_cast<size_t>(bi)] * h);
-        const auto rows = static_cast<size_t>(sdpaPackedQueryRows(spec, bi) * h);
+        const auto firstToken = static_cast<size_t>(packed.offsetsQ[static_cast<size_t>(bi)]);
+        const auto first = firstToken * static_cast<size_t>(h);
+        const auto rowCount = static_cast<size_t>(sdpaPackedQueryRows(spec, bi));
+        const auto rows = rowCount * static_cast<size_t>(h);
         ASSERT_EQ(
             hipSuccess,
             hipMemset(static_cast<char*>(packed.oDevice) + first * dvBytes, fill, rows * dvBytes));
-        ASSERT_EQ(
-            hipSuccess,
-            hipMemset(static_cast<float*>(packed.statsDevice) + first, fill, rows * sizeof(float)));
+        if(packed.statsHeadStride == 0)
+        {
+            ASSERT_EQ(hipSuccess,
+                      hipMemset(static_cast<float*>(packed.statsDevice) + first,
+                                fill,
+                                rows * sizeof(float)));
+            continue;
+        }
+        for(int64_t hi = 0; hi < h; ++hi)
+        {
+            ASSERT_EQ(hipSuccess,
+                      hipMemset(static_cast<float*>(packed.statsDevice)
+                                    + static_cast<size_t>(hi * packed.statsHeadStride) + firstToken,
+                                fill,
+                                rowCount * sizeof(float)));
+        }
     }
 }
 
@@ -3511,7 +3741,7 @@ void unpackCdnaPackedOutputs(const SdpaGraphSpec& spec,
     const int64_t s = spec.seqLenQ;
     const int64_t dv = spec.valueHeadDim.value_or(spec.headDim);
     const auto packedOCount = static_cast<size_t>(tokensQ * h * dv);
-    const auto packedStatsCount = static_cast<size_t>(tokensQ * h);
+    const auto packedStatsCount = packed.statsCount;
     std::vector<T> packedO(packedOCount);
     std::vector<float> packedStats(packedStatsCount);
     ASSERT_EQ(
@@ -3547,8 +3777,11 @@ void unpackCdnaPackedOutputs(const SdpaGraphSpec& spec,
                 {
                     const auto statsIndex
                         = spec.statsSequenceMajor ? (bi * s + si) * h + hi : (bi * h + hi) * s + si;
+                    const auto packedStatsIndex = packed.statsHeadStride > 0
+                                                      ? hi * packed.statsHeadStride + first + si
+                                                      : (first + si) * h + hi;
                     stats[static_cast<size_t>(statsIndex)]
-                        = ownedRow ? packedStats[static_cast<size_t>((first + si) * h + hi)]
+                        = ownedRow ? packedStats[static_cast<size_t>(packedStatsIndex)]
                                    : -std::numeric_limits<float>::infinity();
                 }
             }
@@ -3571,7 +3804,26 @@ void unpackCdnaPackedOutputs(const SdpaGraphSpec& spec,
                                    ? 0
                                    : 1;
             }
-            strayWrites += std::isnan(packedStats[static_cast<size_t>(t * h + hi)]) ? 0 : 1;
+            if(packed.statsHeadStride == 0)
+            {
+                strayWrites += std::isnan(packedStats[static_cast<size_t>(t * h + hi)]) ? 0 : 1;
+            }
+        }
+    }
+    // A head-major LSE: every element of each head's run of headStride the sequences do not own,
+    // the gap past the last token included.
+    for(int64_t hi = 0; hi < (packed.statsHeadStride > 0 ? h : 0); ++hi)
+    {
+        for(int64_t t = 0; t < packed.statsHeadStride; ++t)
+        {
+            if(t < tokensQ && owned[static_cast<size_t>(t)])
+            {
+                continue;
+            }
+            strayWrites
+                += std::isnan(packedStats[static_cast<size_t>(hi * packed.statsHeadStride + t)])
+                       ? 0
+                       : 1;
         }
     }
     EXPECT_EQ(strayWrites, 0) << "packed O or LSE written at a token no sequence owns";
@@ -3785,6 +4037,65 @@ std::vector<int32_t> sequenceLengths(int64_t batch, const Length& length)
     return lengths;
 }
 
+/// Fills the workspace with NaN (0xFF bytes) on the launch's own stream when @p spec asks, so
+/// what a rebase or split reads before writing shows in the answer.
+void poisonWorkspaceWithNan(const SdpaGraphSpec& spec,
+                            bool readsZeroBias,
+                            const GuardedWorkspace& workspace,
+                            size_t workspaceBytes,
+                            const Handle& handle)
+{
+    if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
+    {
+        ASSERT_EQ(hipSuccess,
+                  hipMemsetAsync(workspace.get(), 0xFF, workspaceBytes, handle.getStream()));
+        ASSERT_EQ(hipSuccess, hipGetLastError());
+    }
+}
+
+/// Writes the masked bias values the spec asks for into @p biasValues: every third row at
+/// @p biasLowest, as a padding mask writes it (the row's scores stay finite, so its softmax is
+/// uniform over its keys rather than keyless), and leading keys or whole rows at -inf.
+template <typename BiasOffset>
+void writeCdnaBiasMasks(const SdpaGraphSpec& spec,
+                        const std::array<int64_t, 4>& extents,
+                        float biasLowest,
+                        BiasOffset biasOffset,
+                        std::vector<float>& biasValues)
+{
+    if(!spec.withBias
+       || (!spec.biasMasksRows && spec.biasNegativeInfinityLeadingKeys <= 0
+           && !spec.biasNegativeInfinityRows))
+    {
+        return;
+    }
+    const auto [b, h, s, skv] = extents;
+    const float negativeInfinity = -std::numeric_limits<float>::infinity();
+    for(int64_t bi = 0; bi < b; ++bi)
+    {
+        for(int64_t hi = 0; hi < h; ++hi)
+        {
+            for(int64_t si = 0; si < s; ++si)
+            {
+                if(spec.biasMasksRows && si % 3 == 0)
+                {
+                    for(int64_t j = 0; j < skv; ++j)
+                    {
+                        biasValues[biasOffset(bi, hi, si, j)] = biasLowest;
+                    }
+                }
+                const int64_t masked = spec.biasNegativeInfinityRows && si % 3 == 0
+                                           ? skv
+                                           : std::min(spec.biasNegativeInfinityLeadingKeys, skv);
+                for(int64_t j = 0; j < masked; ++j)
+                {
+                    biasValues[biasOffset(bi, hi, si, j)] = negativeInfinity;
+                }
+            }
+        }
+    }
+}
+
 template <typename T>
 void expectCandidatesMatchReference(const MatchContext& context,
                                     const BoundTokens& bound,
@@ -3959,39 +4270,7 @@ void expectCandidatesMatchReference(const MatchContext& context,
     }
     const float biasLowest = biasF32 ? std::numeric_limits<float>::lowest()
                                      : static_cast<float>(std::numeric_limits<T>::lowest());
-    if(spec.withBias
-       && (spec.biasMasksRows || spec.biasNegativeInfinityLeadingKeys > 0
-           || spec.biasNegativeInfinityRows))
-    {
-        const float negativeInfinity = -std::numeric_limits<float>::infinity();
-        for(int64_t bi = 0; bi < b; ++bi)
-        {
-            for(int64_t hi = 0; hi < h; ++hi)
-            {
-                for(int64_t si = 0; si < s; ++si)
-                {
-                    // Every third row at the dtype's lowest finite value, as a padding mask
-                    // writes it: the row's scores stay finite, so its softmax is uniform over
-                    // its keys rather than keyless.
-                    if(spec.biasMasksRows && si % 3 == 0)
-                    {
-                        for(int64_t j = 0; j < skv; ++j)
-                        {
-                            biasValues[biasOffset(bi, hi, si, j)] = biasLowest;
-                        }
-                    }
-                    const int64_t masked
-                        = spec.biasNegativeInfinityRows && si % 3 == 0
-                              ? skv
-                              : std::min(spec.biasNegativeInfinityLeadingKeys, skv);
-                    for(int64_t j = 0; j < masked; ++j)
-                    {
-                        biasValues[biasOffset(bi, hi, si, j)] = negativeInfinity;
-                    }
-                }
-            }
-        }
-    }
+    writeCdnaBiasMasks(spec, {b, h, s, skv}, biasLowest, biasOffset, biasValues);
     if(spec.withBias && (spec.biasNanRows || spec.biasNanPastKeys))
     {
         writeCdnaBiasNans(spec, biasDims, {b, h, s, skv}, biasOffset, biasValues);
@@ -4032,15 +4311,12 @@ void expectCandidatesMatchReference(const MatchContext& context,
     // The attention sink: one FLOAT logit per query head (vendored-kernel modification 36),
     // with low bits no 16-bit dtype holds, so a sink read as 16-bit is caught; or every one the
     // spec's value.
+    // A spec whose sinkDataType is the query's binds a 16-bit sink instead (modification 41).
     const auto sinkLogits = cdnaSinkLogits<T>(spec);
     void* sinkDevice = nullptr;
+    ASSERT_NO_FATAL_FAILURE(uploadCdnaSink<T>(spec, sinkLogits, allocations, sinkDevice));
     if(spec.withSink)
     {
-        const size_t sinkBytes = static_cast<size_t>(h) * sizeof(float);
-        ASSERT_EQ(hipSuccess, hipMalloc(&sinkDevice, sinkBytes));
-        allocations.push_back(sinkDevice);
-        ASSERT_EQ(hipSuccess,
-                  hipMemcpy(sinkDevice, sinkLogits.data(), sinkBytes, hipMemcpyHostToDevice));
         buffers.push_back({FLYDSL_SDPA_RDNA_SINK_UID, sinkDevice});
     }
     // A runtime scale arrives with the buffers, as a host scalar.
@@ -4346,6 +4622,8 @@ void expectCandidatesMatchReference(const MatchContext& context,
         }
         workspace.poisonForTheZeroBias(readsZeroBias);
         const Handle handle;
+        ASSERT_NO_FATAL_FAILURE(
+            poisonWorkspaceWithNan(spec, readsZeroBias, workspace, workspaceBytes, handle));
         handler.launch(handle,
                        *prepared,
                        buffers.data(),
@@ -4526,8 +4804,8 @@ void expectCandidatesMatchReference(const MatchContext& context,
                         else if(rowKind[row] == Row::KEYLESS && spec.withSink
                                 && static_cast<float>(lse) != static_cast<float>(expectedLse[row]))
                         {
-                            // The sink itself: the f32 sink's bits exactly, so one read as
-                            // 16-bit is a full miss.
+                            // The sink itself, exactly (a FLOAT sink's bits, so one read as
+                            // 16-bit is a full miss; a 16-bit sink widened).
                             lseError = 1e30;
                         }
                         if(!(lseError <= LSE_TOLERANCE))
@@ -7242,6 +7520,48 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, AddsAFloatSink)
     }
 }
 
+TEST(TestGpuFlydslSdpaCdnaDispatch, AddsASixteenBitSinkInTheQueryDtype)
+{
+    // A BFLOAT16 or HALF sink equal to the query's dtype (vendored-kernel modification 41's
+    // sink_on 1), rank 1 with a bf16 query and rank 4 over rows no key reaches (LSE = the
+    // sink, widened exactly) with an f16 query, then with a bias and padding; against the
+    // harness's reference and hipDNN's CPU reference. The FLOAT sink's cases are above.
+    auto spec = cdnaSpec();
+    spec.headDim = 64;
+    spec.heads = 16;
+    spec.kvHeads = 2;
+    spec.withSink = true;
+    spec.sinkDataType = spec.dataType;
+    spec.stats = SdpaStats::LSE;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.seqLenQ = 300;
+    spec.seqLenKv = 300;
+    {
+        SCOPED_TRACE("bf16 query and sink, rank 1");
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+    }
+    {
+        SCOPED_TRACE("f16 query and sink, rank 4, rows no key reaches");
+        auto rank4 = spec;
+        rank4.dataType = DataType::HALF;
+        rank4.sinkDataType = DataType::HALF;
+        rank4.sinkRank4 = true;
+        rank4.seqLenKv = 64;
+        expectCdnaMatchesReference(rank4, BF16_TOLERANCE);
+    }
+    {
+        SCOPED_TRACE("a bias and a sink far above the scores, padding");
+        auto biased = spec;
+        biased.withBias = true;
+        biased.biasMasksRows = true;
+        biased.sinkValue = 6.0e4F;
+        biased.seqLenQ = 96;
+        biased.seqLenKv = 96;
+        setPadding(biased, {96, 33, 5}, {64, 96, 17});
+        expectCdnaMatchesReference(biased, BF16_TOLERANCE);
+    }
+}
+
 TEST_P(TestGpuFlydslSdpaCdnaComprehensiveTier, AddsAFloatSinkWithEitherQueryDtypeABiasAndPadding)
 {
     // A FLOAT sink (vendored-kernel modification 36) with a bf16 query, rank 1, and an f16
@@ -8865,6 +9185,361 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, ServesHeadDimsOffEightPaddedAndPacked)
             = cdnaOddHeadDimSpec(headDim, DataType::BFLOAT16, SdpaMask::BOTTOM_RIGHT_CAUSAL);
         setPacked(packed, {67, 19}, {143, 40});
         expectCdnaMatchesReference(packed, BF16_TOLERANCE);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gapped packed origins over the head-dim padding copies (FlydslSdpaHeadPad.hpp): the copies
+// hold each sequence at b * S, so a sequence whose origin lies past the B * S tokens of the
+// padded operands is rebased onto compact origins on the way in, and O and the LSE are copied
+// back through the graph's own origins.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// Three packed sequences of 40, 17 and 25 query and 40, 30 and 12 key tokens at head dim
+/// @p headDim, with the LSE. Q's origins {200, 0, 100} and K's {300, 40, 150} put two query and
+/// two key sequences past the B * S = 120 tokens the padded copies hold, out of order, with
+/// gaps between the regions.
+SdpaGraphSpec
+    cdnaGappedForm2Spec(int64_t headDim, DataType dataType, int64_t heads, int64_t kvHeads)
+{
+    auto spec = cdnaSpec();
+    spec.dataType = dataType;
+    spec.batch = 3;
+    spec.heads = heads;
+    spec.kvHeads = kvHeads;
+    spec.headDim = headDim;
+    spec.seqLenQ = 40;
+    spec.seqLenKv = 40;
+    spec.stats = SdpaStats::LSE;
+    spec.crossCheckWithCpuReference = true;
+    setPacked(spec, {40, 17, 25}, {40, 40, 40});
+    setPadding(spec, {40, 17, 25}, {40, 30, 12});
+    spec.packedOriginsQ = {200, 0, 100};
+    spec.packedOriginsKv = {300, 40, 150};
+    return spec;
+}
+
+constexpr std::array<SdpaMask, 2> CDNA_GAPPED_MASKS{SdpaMask::NONE, SdpaMask::BOTTOM_RIGHT_CAUSAL};
+
+} // namespace
+
+// The 3317 graph: the padded copies hold each sequence at b * S, not at its origin, so origins
+// past B * S neither write outside the workspace nor read the wrong tokens. Controls: compact
+// origins at the same head dim, and head dim 8, which runs on the attention object without
+// copies, at the same gapped origins.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    struct Case
+    {
+        const char* name;
+        int64_t headDim;
+        std::vector<int32_t> origins;
+    };
+    for(const auto& [name, headDim, origins] : {Case{"gapped origins, head dim 7", 7, {16, 0}},
+                                                Case{"compact origins, head dim 7", 7, {}},
+                                                Case{"gapped origins, head dim 8", 8, {16, 0}}})
+    {
+        SCOPED_TRACE(name);
+        auto spec = sdpaGappedOriginsSpec(headDim, origins);
+        for(const auto mask : CDNA_GAPPED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+        }
+    }
+}
+
+// A batch of 300 sequences (head dim 7, four heads over two key heads, the LSE) at gapped origins
+// past B * S, with lengths on both sides: the compact tables hold 301 entries, more than the 256
+// threads that write them.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsInABatchOf300AtAHeadDimOffEight)
+{
+    auto spec = sdpaGappedBatchSpec(300, 4, 2, 7);
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+    }
+}
+
+// Q, K, V, O and the LSE (head dim 53, four heads over two key heads) at origins past B * S:
+// every sequence's copies and its O and LSE land at its own origin.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsPastTheTokenCountWithLengthsOnBothSides)
+{
+    auto spec = cdnaGappedForm2Spec(53, DataType::BFLOAT16, 4, 2);
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+    }
+}
+
+// seq_len_kv alone (seqused_k): only K and V are rebased; Q, O and the LSE keep their own table.
+// K's sequences end at tokens 340, 70 and 162, past B * S = 120, with NaN in the slot tails.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedKeyOriginsPastTheTokenCountAtAHeadDimOffEight)
+{
+    auto spec = cdnaGappedForm2Spec(53, DataType::BFLOAT16, 4, 2);
+    spec.omitSeqLenQ = true;
+    spec.packedOriginsQ.clear();
+    spec.slotTailNan = true;
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+    }
+}
+
+// Exact f32 at head dims 4 mod 8, PyTorch's nested mem-efficient varlen path: packed with
+// lengths on both sides at gapped origins.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsInF32AtAHeadDimFourModEight)
+{
+    for(const int64_t headDim : {int64_t{60}, int64_t{68}})
+    {
+        SCOPED_TRACE("head_dim " + std::to_string(headDim));
+        auto spec = cdnaGappedForm2Spec(headDim, DataType::FLOAT, 4, 2);
+        for(const auto mask : CDNA_GAPPED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectCdnaMatchesReference(spec, F32_TOLERANCE);
+        }
+    }
+}
+
+// The rebased Q's LSE is held in a scratch tensor at token-major strides {S*H, 1, H, 1} and
+// copied out through Q's own gapped table: at two and four heads (one head cannot tell the
+// layouts apart), with and without grouped keys, a real kernel writes and the copy reads those
+// strides.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksGappedOriginsWithTwoAndFourHeadsAndTheLse)
+{
+    for(const auto& [heads, kvHeads] : {std::pair<int64_t, int64_t>{2, 2}, {4, 4}, {4, 2}})
+    {
+        SCOPED_TRACE("heads " + std::to_string(heads) + ", key heads " + std::to_string(kvHeads));
+        auto spec = cdnaGappedForm2Spec(53, DataType::BFLOAT16, heads, kvHeads);
+        for(const auto mask : CDNA_GAPPED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packed (THD) operands on the CDNA graph matcher: the LSE in either layout, batch strides no
+// kernel reads, the packed bias decline's reason, and output uids that alias nothing.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/// cdnaPackedSpec() at one query row per sequence, where a packed LSE's sequence stride is the
+/// only thing that places a token.
+SdpaGraphSpec cdnaOneQueryRowPackedSpec()
+{
+    auto spec = cdnaPackedSpec();
+    spec.seqLenQ = 1;
+    setPacked(spec, {1, 1}, {200, 256});
+    return spec;
+}
+
+TEST(TestFlydslSdpaCdnaPackedLse, AcceptsTheHeadMajorLayoutThroughQsTable)
+{
+    // [H, T]: a head's tokens one run apart, the sequence stride 1; with the sequences'
+    // token count as the head stride, or a gap past it, with or without per-batch lengths.
+    for(const bool withLengths : {false, true})
+    {
+        for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{400}})
+        {
+            auto spec = cdnaPackedSpec();
+            spec.statsSequenceMajor = false;
+            spec.statsHeadStride = headStride;
+            if(withLengths)
+            {
+                padThePackedSlots(spec);
+            }
+            const auto bound = cdnaGraphMatch(spec);
+            ASSERT_TRUE(bound.has_value()) << withLengths;
+            EXPECT_EQ(tryGetBoundInt(*bound, CDNA_STATS_TOKEN),
+                      std::optional<int64_t>(FLYDSL_SDPA_RDNA_STATS_UID));
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaPackedLse, DeclinesANonPositiveSequenceStrideAtOneQueryRow)
+{
+    // At one query row the sequence extent is 1, but a packed LSE steps tokens by its sequence
+    // stride, which must be positive in either layout.
+    for(const bool sequenceMajor : {true, false})
+    {
+        SCOPED_TRACE(sequenceMajor ? "token-major" : "head-major");
+        auto spec = cdnaOneQueryRowPackedSpec();
+        spec.statsSequenceMajor = sequenceMajor;
+        EXPECT_TRUE(cdnaGraphMatch(spec).has_value());
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            spec.statsSequenceStride = stride;
+            EXPECT_FALSE(cdnaGraphMatch(spec).has_value()) << stride;
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
+{
+    // A packed sequence starts at its table entry, so a batch stride of zero, a negative one
+    // or one off the vector alignment places nothing: the LSE's and every operand's.
+    using Edit = std::function<void(SdpaGraphSpec&, int64_t)>;
+    const std::vector<std::pair<const char*, Edit>> operands{
+        {"query", [](SdpaGraphSpec& s, int64_t v) { s.queryBatchStride = v; }},
+        {"key", [](SdpaGraphSpec& s, int64_t v) { s.keyBatchStride = v; }},
+        {"value", [](SdpaGraphSpec& s, int64_t v) { s.valueBatchStride = v; }},
+        {"output", [](SdpaGraphSpec& s, int64_t v) { s.outputBatchStride = v; }},
+        {"stats", [](SdpaGraphSpec& s, int64_t v) { s.statsBatchStride = v; }}};
+    for(const auto& [name, edit] : operands)
+    {
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}, int64_t{7}})
+        {
+            auto spec = cdnaPackedSpec();
+            edit(spec, stride);
+            EXPECT_TRUE(cdnaGraphMatch(spec).has_value()) << name << " " << stride;
+        }
+    }
+    // A dense operand's batch stride places its batches: zero or negative declines.
+    auto dense = cdnaSpec();
+    dense.batch = 2;
+    dense.stats = SdpaStats::LSE;
+    ASSERT_TRUE(cdnaGraphMatch(dense).has_value());
+    for(const auto& [name, edit] : operands)
+    {
+        for(const int64_t stride : {int64_t{0}, int64_t{-1}})
+        {
+            auto spec = dense;
+            edit(spec, stride);
+            EXPECT_FALSE(cdnaGraphMatch(spec).has_value()) << name << " " << stride;
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaPackedBiasDeclineLog, NamesPackedSequencesAsTheCause)
+{
+    // The same bias is served over dense operands, so the packing is the only cause.
+    auto dense = cdnaSpec();
+    dense.withBias = true;
+    dense.biasDataType = DataType::BFLOAT16;
+    auto packed = cdnaPackedSpec();
+    packed.withBias = true;
+    packed.biasDataType = DataType::BFLOAT16;
+
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_TRUE(cdnaGraphMatch(dense).has_value());
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "declined the graph [bias]"));
+
+    EXPECT_FALSE(cdnaGraphMatch(packed).has_value());
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                          "packed sequences do not support an additive bias"));
+}
+
+TEST(TestFlydslSdpaCdnaOutputUids, DeclinesAnOutputBoundToAnInputsUid)
+{
+    // O named by Q's uid is one buffer the kernels read and write at once; the graph is
+    // otherwise a servable one (O has Q's shape).
+    EXPECT_TRUE(cdnaGraphMatch(cdnaSpec()).has_value());
+    auto aliased = cdnaSpec();
+    aliased.outputTensorUid = FLYDSL_SDPA_RDNA_Q_UID;
+    EXPECT_FALSE(cdnaGraphMatch(aliased).has_value());
+}
+
+TEST(TestFlydslSdpaCdnaOutputUids, KeepsAKeyAndAValueSharingAUid)
+{
+    // Both are only read.
+    auto shared = cdnaSpec();
+    shared.valueTensorUid = FLYDSL_SDPA_RDNA_K_UID;
+    EXPECT_TRUE(cdnaGraphMatch(shared).has_value());
+}
+
+/// Two heads (where the LSE's two layouts differ) of @p spec, packed with the LSE head-major.
+SdpaGraphSpec cdnaHeadMajorLse(SdpaGraphSpec spec, std::optional<int64_t> headStride = std::nullopt)
+{
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.statsSequenceMajor = false;
+    spec.statsHeadStride = headStride;
+    return spec;
+}
+
+} // namespace
+
+// Head dim 7 pads to 8 on copies, and gapped origins rebase the sequences onto compact ones:
+// the first sequence has no query rows (LEN_q = 0) and the second two. The workspace holds NaN
+// when the launch starts, so a copy that reads a token it never wrote shows in O or the LSE.
+TEST(TestGpuFlydslSdpaCdnaDispatch, PacksAnEmptyQuerySequenceOverRebasedOperandsInANanWorkspace)
+{
+    auto spec = sdpaGappedOriginsSpec(7, {16, 0});
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.seqLensQ = {0, 2};
+    spec.crossCheckWithCpuReference = false;
+    spec.nanWorkspace = true;
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+    }
+}
+
+// 1025 batches of 64 heads at head dim 7: 65600 (batch, head) planes of the padded copies, past
+// the 65535 one grid axis holds, with the LSE.
+TEST(TestGpuFlydslSdpaCdnaDispatch, ComputesMoreThan65535BatchHeadPlanesAtAHeadDimOffEight)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1025;
+    spec.heads = 64;
+    spec.kvHeads = 64;
+    spec.seqLenQ = 2;
+    spec.seqLenKv = 2;
+    spec.headDim = 7;
+    spec.stats = SdpaStats::LSE;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+}
+
+// Head dim 64, compact packed with per-batch lengths: the LSE head-major (H, T) at the token
+// count as its head stride, and at a stride with a gap past it, no element outside a sequence's
+// rows written.
+TEST(TestGpuFlydslSdpaCdnaDispatch, WritesAHeadMajorLseOfCompactPackedSequencesWithLengths)
+{
+    for(const auto headStride : {std::optional<int64_t>{}, std::optional<int64_t>{9}})
+    {
+        auto spec = cdnaHeadMajorLse(sdpaGappedOriginsSpec(64, {}), headStride);
+        for(const auto mask : CDNA_GAPPED_MASKS)
+        {
+            SCOPED_TRACE(static_cast<int>(mask));
+            spec.mask = mask;
+            expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+        }
+    }
+}
+
+// Head dim 7 with Q's origins gapped past the token count: the rebased Q's LSE is held in a
+// scratch tensor and copied out head-major through Q's own table.
+TEST(TestGpuFlydslSdpaCdnaDispatch, WritesAHeadMajorLseThroughGappedQueryOriginsAtAHeadDimOffEight)
+{
+    auto spec = cdnaHeadMajorLse(sdpaGappedOriginsSpec(7, {16, 0}));
+    for(const auto mask : CDNA_GAPPED_MASKS)
+    {
+        SCOPED_TRACE(static_cast<int>(mask));
+        spec.mask = mask;
+        expectCdnaMatchesReference(spec, BF16_TOLERANCE);
     }
 }
 

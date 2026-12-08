@@ -133,6 +133,8 @@ execution_settings:
   - Use values like `1.5`, `1.75`, `2` to extend timeouts where needed
 - `category_timeouts`: Timeouts for specific categories (before multiplier is applied)
 
+**Slow test runners (`ROCM_TEST_TIMEOUT_MULTIPLIER`):** The timeouts above are fixed when the project is built. A runner that runs the installed tests many times slower than a GPU, such as a GPU emulator, sets `ROCM_TEST_TIMEOUT_MULTIPLIER` to a positive integer of up to 4 digits, and every installed category suite's timeout is multiplied by it when ctest runs. The install-tree test file computes each timeout from the environment; an unset or invalid value (including a leading zero or more than 4 digits) leaves the timeout unchanged. Build-tree tests keep the fixed value. A test with its own internal deadline should multiply that deadline by the same variable.
+
 **Environment (optional):** Under `execution_settings`, an `environment` map sets env vars for all category tests (e.g. `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`). Keys and values are strings; they are passed to CTest as `ENVIRONMENT "VAR1=val1;VAR2=val2"`.
 
 **Test YAML (optional, per-category):** A category may set `test_yaml` to a basename (e.g. `rocblas_smoke.yaml`). For direct gtest invocations, the parser injects `--yaml <file>` **before** `--gtest_filter=...`. A category may define `test_yaml` only, `test_patterns` only, or both. When `--use-rtest-driver` is enabled, the project's rtest XML must still define matching `--yaml` / filter behavior for `ctest_<category>` suites.
@@ -315,7 +317,7 @@ Exclusions are applied using gtest's negative filter syntax (`positive_patterns-
 **Exclusion order:**
 
 1. **Base exclusions** (`exclude`) - Applied to that category
-2. **OS-specific exclusions** (`exclude_windows`, `exclude_linux`) - Added based on detected OS at build time
+2. **OS-specific exclusions** (`exclude_windows`, `exclude_linux`) - Added based on detected OS at build time; both lists are validated on every host
 3. **GPU exclusions** (`exclude_gpu`) - Appended for GPU-specific test variants
 
 **Example filters:**
@@ -626,6 +628,17 @@ Each test gets labels that enable flexible CTest filtering:
 | `parser_extra`      | No       | Extra argument(s) forwarded to `parse_test_categories.py` (for example `--use-rtest-driver`).      |
 
 **Validation:** The function validates all inputs before execution and emits `WARNING` messages if any check fails, returning early without generating tests.
+
+**Invalid configuration:** When a parser rejects the YAML or its arguments (an invalid pattern, label or
+category in any list including the OS-specific excludes, a pattern, tag or label list that holds a string or a number instead of a list, a YAML syntax error, an empty file or a top level that is not a mapping), it exits with status 2 and the CMake function stops the configure
+with a `FATAL_ERROR` that quotes the parser's message. This applies to `apply_test_category_labels()`,
+`apply_catch2_test_category_labels()`, `apply_ctest_category_labels()` and
+`get_ctest_category_names()`. Carrying on would register the tests without their category labels, and no
+tier would select them. Any other parser failure (a missing or unreadable file, a Python error such as
+a missing PyYAML) exits with status 1 and stays a `WARNING`.
+
+A list-valued key (`test_patterns`, `test_tags`, `exclude`, `labels` and the like) that is absent, null
+or an empty string reads as an empty list, as it always has.
 
 ### Optional rtest driver (`--use-rtest-driver`)
 

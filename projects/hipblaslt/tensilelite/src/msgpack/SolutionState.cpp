@@ -586,8 +586,8 @@ namespace TensileLite
         // Tensile/ExecutionPolicy.py.
         struct ExecutionPolicy
         {
-            TileProcessingStrategy strategy   = TileProcessingStrategy::None;
-            WorkAssignment         assignment = WorkAssignment::StaticGrid;
+            TileProcessingStrategy  strategy   = TileProcessingStrategy::None;
+            StreamK::WorkAssignment assignment = StreamK::WorkAssignment::StaticGrid;
 
             bool persistent() const
             {
@@ -633,9 +633,9 @@ namespace TensileLite
                     "WorkAssignment must be StaticGrid, DynamicWorkQueue, or Hybrid");
             }
             if(policy.strategy == TileProcessingStrategy::None)
-                policy.assignment = WorkAssignment::StaticGrid;
+                policy.assignment = StreamK::WorkAssignment::StaticGrid;
             else if(policy.persistentDataParallel()
-                    && policy.assignment != WorkAssignment::StaticGrid)
+                    && policy.assignment != StreamK::WorkAssignment::StaticGrid)
                 throw std::runtime_error(std::string(toString(policy.strategy))
                                          + " supports WorkAssignment=StaticGrid only");
             if(selectors.persistentLoop
@@ -1455,8 +1455,14 @@ namespace TensileLite
             if(problemType.record.mxBlockA || problemType.record.mxBlockB)
                 rv.push_back(withValue<MXScaleFormatEquals>(mxScaleFormatId(state)));
 
+            // SDMA_COPY_FIELD_BITS_* in Tensile/Common/Constants.py.
             if(problemType.record.fusedA2A == FusedA2A::GemmA2A)
-                rv.push_back(withValue<GemmA2AShape>(state.integer("MacroTile0")));
+            {
+                auto const isa     = state["ISA"].list();
+                bool const gfx1250 = isa[0].integer() == 12 && isa[1].integer() == 5;
+                rv.push_back(withValue<GemmA2AShape>(std::array<int64_t, 3>{
+                    state.integer("MacroTile0"), gfx1250 ? 16 : 19, gfx1250 ? 16 : 14}));
+            }
 
             // Exact-size custom kernels record the M/N/K window they won.
             if(auto const* bounds = state.find("CustomKernelSizePredicate"))
@@ -1741,6 +1747,7 @@ namespace TensileLite
             s.HalfPLR              = int(d.integer("HalfPLR", 0));
             s.PrefetchGL2          = int(d.integer("PrefetchGL2", 0));
             s.TDMInst              = int(d.integer("TDMInst", 0));
+            s.TDMFuse              = int(d.integer("TDMFuse", 0));
             s.Multicast            = int(d.truthy("Multicast", false));
             assignSequence(d["ClusterDim"], s.clusterDim);
             // Rejects the StreamKAtomic of a state that is not StreamK.
@@ -1761,7 +1768,10 @@ namespace TensileLite
             rv.wgm                       = isp.truthy("SupportCustomWGM");
             rv.staggerU                  = isp.truthy("SupportCustomStaggerU");
             rv.perTileExtraIters         = isp.truthy("SupportStreamKPerTileExtraIters", false);
+            rv.arrivalFixup              = isp.truthy("SupportStreamKArrivalFixup", false);
+            rv.dynamicUnevenParts        = isp.truthy("SupportStreamKDynamicUnevenParts", false);
             rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
+            rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
             rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
             rv.useSFC                    = useSFC;
             return rv;
@@ -1786,6 +1796,39 @@ namespace TensileLite
             }
             if(!io.error.empty())
                 value.fail("a custom kernel the library can read: " + io.error.front());
+            return rv;
+        }
+
+        // SolutionIdGen.decode_solution_uid: 0u or 0U, then base62 digits
+        // (0-9, A-Z, a-z) with no leading zero, in uint64 range.
+        uint64_t solutionUidFromState(Value const& value)
+        {
+            char const* form = "a SolutionUID: 0u and base62 digits without a leading zero";
+            if(value.object().type != object_type::STR)
+                value.fail(form);
+            auto const text = view(value.object());
+            if(text.size() < 3 || text[0] != '0' || (text[1] != 'u' && text[1] != 'U'))
+                value.fail(form);
+            auto const digits = text.substr(2);
+            if(digits.size() > 1 && digits[0] == '0')
+                value.fail(form);
+
+            uint64_t rv = 0;
+            for(char c : digits)
+            {
+                uint64_t digit = 0;
+                if(c >= '0' && c <= '9')
+                    digit = uint64_t(c - '0');
+                else if(c >= 'A' && c <= 'Z')
+                    digit = uint64_t(c - 'A') + 10;
+                else if(c >= 'a' && c <= 'z')
+                    digit = uint64_t(c - 'a') + 36;
+                else
+                    value.fail(form);
+                if(rv > (std::numeric_limits<uint64_t>::max() - digit) / 62)
+                    value.fail("a SolutionUID in uint64 range");
+                rv = rv * 62 + digit;
+            }
             return rv;
         }
     } // namespace
@@ -1815,6 +1858,9 @@ namespace TensileLite
             rv->index = d.integer("SolutionIndex");
 
         rv->libraryLogicIndex = d.integer("SolutionIndex", -1);
+
+        if(auto const* uid = d.find("SolutionUID"))
+            rv->solutionUid = solutionUidFromState(*uid);
 
         rv->sizeMapping = sizeMappingFromState(d, rv->sizeMapping);
         if(d.has("CustomKernel"))
