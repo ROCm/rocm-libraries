@@ -672,6 +672,7 @@ class TileInfo:
     self.kRingSlots = 0        # set by _initLdsImage
     self.c0c1Linear = False    # set by _initLdsImage
     self.grLoadsPerAtom = None # buffer_loads per scheduler GR atom when not 1/loadRatioGR
+    self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit._grLoadAddress)
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth

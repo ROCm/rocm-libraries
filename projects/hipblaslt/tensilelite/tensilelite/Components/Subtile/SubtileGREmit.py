@@ -245,6 +245,10 @@ def _allocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
   tile.sharedVgprGROffset = []
   for i in range(ti.numGRPerSubtile):
     tile.sharedVgprGROffset.append(writer.vgprPool.checkOut(1, tag="_allocGROffsetRegs_TLU0_sharedVgprGROffset"))
+  # A load whose offset varies per load takes it in a VGPR rather than an
+  # SGPR soffset, which costs the load issue cycles (see _grLoadAddress).
+  ti.grAddrVgpr = (writer.vgprPool.checkOut(1, tag="_allocGROffsetRegs_grAddrVgpr")
+                   if ti.c0c1Linear or ti.isLinePlanes else None)
 
   # Per-subtile-row soffset registers.
   # perpDimSize = how many GR subtile shapes tile the perpendicular (M) dimension
@@ -295,6 +299,9 @@ def _deallocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
     for rl in ti.localSubtilesRegister:
       rl.dealloc()
     ti.localSubtilesRegister = []
+  if getattr(ti, "grAddrVgpr", None) is not None:
+    writer.vgprPool.checkIn(ti.grAddrVgpr)
+    ti.grAddrVgpr = None
 
 
 def _globalKBytes(ti, sId1):
@@ -1856,20 +1863,19 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
   if tileInfo.c0c1Linear:
-    # One atom per K step: the wave's loads of the block image, the load's
-    # place in it and the K step in soffset.
-    soff = writer.sgprPool.checkOut(1, tag="grC0C1Linear%s" % tc, preventOverflow=False)
+    # One atom per K step: the wave's loads of the block image, each at its
+    # place in it plus the K step, an address built per load in a VGPR.
     stride = _c0c1LinearWaveBytes(tileInfo)
     base = tileInfo.ldsSubtileOffset(0, sId1)
     mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
     for i in range(tileInfo.grLoadsPerAtom):
-      module.add(SMovB32(dst=sgpr(soff), src=hex(offsetK + i * stride),
+      module.add(VAddU32(dst=vgpr(tileInfo.grAddrVgpr), src0=hex(offsetK + i * stride),
+                         src1=vgpr(tileInfo.sharedVgprGROffset[0]),
                          comment="%s: K block %u, load %u" % (tc, sId1, i)))
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=base + i * stride))
-      module.add(BufferLoadB128(dst=None, vaddr=vgpr(tileInfo.sharedVgprGROffset[0]),
-                                saddr=sgpr("Srd%s" % tc, 4), soffset=sgpr(soff), mubuf=mubuf,
+      module.add(BufferLoadB128(dst=None, vaddr=vgpr(tileInfo.grAddrVgpr),
+                                saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
                                 comment="c0c1 linear K %u load %u" % (sId1, i)))
-    writer.sgprPool.checkIn(soff)
     return module
   if isC0C1 and sId1 > 0:
     assert writer is not None, "c0c1 K-window GR load needs writer for an soffset SGPR"
@@ -1888,6 +1894,14 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     # read applies the same pad. See SubtileTLUSwizzle.
     if padBytes:
       m0Offset += i * padBytes
+    voff = tileInfo.sharedVgprGROffset[i] if useSgpr or len(regList) == 0 else regList.indices[i]
+    # An SGPR soffset costs the load issue cycles; where a VGPR is set aside
+    # for it, the row offset goes into the address instead.
+    soffsetInVgpr = (tileInfo.grAddrVgpr is not None and not isTLU1 and not isC0C1
+                     and not isinstance(baseSoffset, int))
+    if soffsetInVgpr:
+      module.add(VAddU32(dst=vgpr(tileInfo.grAddrVgpr), src0=baseSoffset, src1=vgpr(voff),
+                         comment="%s: + subtile-row offset" % tc))
     if isTLU1 or isC0C1:
       # LDS m0 already carries the window placement; the K-window global step
       # rides on soffset, so no offset12 immediate is needed here.
@@ -1898,7 +1912,8 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
       mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
       soffset = baseSoffset
-    voff = tileInfo.sharedVgprGROffset[i] if useSgpr or len(regList) == 0 else regList.indices[i]
+    if soffsetInVgpr:
+      voff, soffset = tileInfo.grAddrVgpr, 0
     if mt is None:
       loadComment = "grBaseId = %u, i= %u" % (grBaseId, i)
     else:
