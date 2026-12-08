@@ -1,5 +1,5 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
-# SPDX-License-Identifier:  MIT
+# SPDX-License-Identifier: MIT
 
 add_executable(hipblaslt-bench)
 add_library(hipblaslt-clients-common STATIC)
@@ -164,7 +164,7 @@ target_link_libraries(hipblaslt-bench-extop-softmax PRIVATE hipblaslt-clients-co
 add_executable(hipblaslt-bench-extop-amax "${CMAKE_CURRENT_SOURCE_DIR}/bench/src/client_extop_amax.cpp")
 target_link_libraries(hipblaslt-bench-extop-amax PRIVATE hipblaslt-clients-common hip::device)
 
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     find_package(NUMA REQUIRED)
     find_package(hsa-runtime64 REQUIRED)
     find_package(hsakmt REQUIRED)
@@ -221,11 +221,12 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
             ${CMAKE_DL_LIBS}
     )
     target_compile_definitions(hipblaslt-test PRIVATE GOOGLE_TEST)
-    if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+    if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
         target_include_directories(hipblaslt-test
             PRIVATE "${HIPBLASLT_SDMA_QUEUE_INCLUDE_DIR}")
         target_link_libraries(hipblaslt-test
             PRIVATE hsakmt::hsakmt hsa-runtime64::hsa-runtime64)
+        target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     endif()
     if(HIPBLASLT_ENABLE_ROCROLLER)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_USE_ROCROLLER)
@@ -264,6 +265,13 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
         endif()
     endif()
 
+    # Pull in the fixed-point emulation (FP32/FP64) object files directly
+    # (same objects the hipblaslt shared library is built from) so the test
+    # can call the internal entry points without them being exported from the
+    # release ABI.
+    if(HIPBLASLT_ENABLE_HOST)
+        target_link_libraries(hipblaslt-test PRIVATE hipblaslt-fixed-point-emulation)
+    endif()
     # The tuning file's row format and store, tested on their own: no device,
     # no solution library and no test hooks, so they run wherever the tests
     # build. CI runs the same cases inside hipblaslt-test. Don't register this
@@ -272,6 +280,8 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
     # on no shard.
     add_executable(hipblaslt-test-tuning-store
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/src/tuning_store_test.cpp")
+    target_include_directories(hipblaslt-test-tuning-store
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common/include")
     target_link_libraries(hipblaslt-test-tuning-store
         PRIVATE
             hipblaslt-tuning-store

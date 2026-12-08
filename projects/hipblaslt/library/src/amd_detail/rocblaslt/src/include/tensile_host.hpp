@@ -300,6 +300,16 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
                                   std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
                                   bool* layoutRuledOut = nullptr);
 
+// Whether this problem is served by rocRoller. Declared here so callers do not
+// put the declaration inside an extern "C" block.
+bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+// Object-API counterpart: the gemm object was created from a problem useRocRoller
+// would route. False when gemmData holds no such problem.
+bool rocblaslt_routed_to_rocroller(rocblaslt_handle handle, const std::shared_ptr<void>& gemmData);
+#endif
+
 /**
  * Tops heuristicResultsArray up to requestedAlgoCount from the size-independent
  * libraries, as hipblasLtMatmulAlgoGetHeuristic does when the ranked libraries
@@ -373,7 +383,8 @@ int tuningLastLaunchedIndexForTest();
  * enumeration, 3 throws after the first measured candidate, 4 stops the search
  * after the first measured candidate the way an expiring budget does, 5 makes
  * a configured budget read as already spent, 6 makes the device refuse the
- * scratch allocation; 0 restores normal behaviour.
+ * scratch allocation, 7 fails seeding the rotation blocks, 8 fails timing the
+ * instruction cache flush; 0 restores normal behaviour.
  */
 void tuningInjectFailureForTest(int stage);
 

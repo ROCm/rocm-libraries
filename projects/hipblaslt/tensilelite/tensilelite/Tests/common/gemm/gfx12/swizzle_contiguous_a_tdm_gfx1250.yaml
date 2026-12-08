@@ -1,0 +1,62 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Swizzled A with WTA > VWA derives WTCA. Include WTA == VWA as an ordinary-layout control.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950,
+    skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200,
+    skip-gfx1201]
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: false
+  BoundsCheck: 0
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: false
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeD: 2
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  NumWarmups: 0
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: false
+  Architecture: gfx1250
+  PrintLevel: 2
+  CodeObjectVersion: '4'
+BenchmarkProblems:
+- - {OperationType: GEMM, DataType: F8, DestDataType: B, ComputeDataType: S, HighPrecisionAccumulate: true, TransposeA: true,
+    TransposeB: false, UseBeta: true, Batched: true, SupportUserArgs: true, UseBias: 0, SwizzleTensorA: true}
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - MatrixInstruction:
+      - [16, 16, 128, 1, 1, 2, 2, 2, 2]
+      - [16, 16, 128, 1, 1, 4, 2, 2, 2]
+    - VectorWidthA: [1, 2]
+    - SourceSwap: [false, true]
+    - HalfPLR: [0, 3]
+    - UseSgprForGRO: [0]
+    - ForceDisableShadowInit: [true]
+    - DepthU: [256]
+    - TDMInst: [3]
+    - TDMIterateMode: [0]
+    - PrefetchGL2: [0]
+    - TransposeLDS: [-1]
+    - LdsPadA: [0]
+    - LdsBlockSizePerPadA: [0]
+    - LDSTrInst: [false]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - PrefetchGlobalRead: [2]
+    - StoreRemapVectorWidth: [0]
+    - GlobalSplitU: [1]
+    - VectorWidthB: [1]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    - LDSSegmentInterleave: [1]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [128, 128, 1, 512]
+      - Exact: {sizes: [131, 133, 2, 544], stridesA: [1, 544, 82944]}
+      - Exact: [16, 16, 1, 8192]

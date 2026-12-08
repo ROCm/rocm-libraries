@@ -27,6 +27,7 @@ from kernels.gfx950.gdn_decode import (
     is_valid_spec,
     norm_gate_once_applies,
     out_lds_applies,
+    register_error,
     row_loads_applies,
     row_loads_overrides,
     stream_rows_applies,
@@ -151,6 +152,23 @@ def _restates_auto(kernel: GdnDecodeSpec) -> bool:
     return kernel.row_loads != default and not row_loads_overrides(kernel)
 
 
+def is_dispatchable_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> tuple[bool, str]:
+    """Whether dispatch runs ``spec`` on ``arch``: the kernel builds it
+    (:func:`~kernels.gfx950.gdn_decode.is_valid_spec`) and its registers fit a
+    wave (:func:`~kernels.gfx950.gdn_decode.register_error`).
+
+    The register rule is this layer's policy, not a kernel limit: a spec over its
+    budget builds and runs, spilling, but the compiler can spend minutes evicting
+    the registers it cannot fit, so dispatch never selects, sweeps or pins one.
+    Returns ``(ok, reason)``.
+    """
+    ok, why = is_valid_spec(spec, arch=arch)
+    if not ok:
+        return ok, why
+    why = register_error(spec, arch)
+    return why is None, why or ""
+
+
 def out_of_scope_knobs(
     base: GdnDecodeSpec, knobs, arch: str = "gfx950"
 ) -> Tuple[str, ...]:
@@ -175,7 +193,7 @@ def out_of_scope_knobs(
             {k: v for k, v in known.items() if k not in dropped}, _axes_of(base)
         )
         spec = dc.replace(base, **kept, waves_per_eu=outer)
-        if is_valid_spec(spec, arch=arch)[0] and _restates_auto(spec):
+        if is_dispatchable_spec(spec, arch=arch)[0] and _restates_auto(spec):
             dropped.add("row_loads")
     return tuple(sorted(dropped))
 
@@ -208,9 +226,10 @@ class GdnDecodeSpace(WavesPerEuSpace):
     A value outside its knob's axis (``state_load_hint="nt"``,
     ``dpp_reduce="true"``) is refused whether or not the knob is in scope, and
     so is a ``waves_per_eu`` that is not an ``int`` (``True``, ``None``,
-    ``4.0``). Within scope the kernel validator (``is_valid_spec``) is the
-    legality check: ``norm_gate_once`` without ``conv_once`` is refused, as is
-    any value the kernel cannot build.
+    ``4.0``). Within scope :func:`is_dispatchable_spec` is the check: the kernel
+    validator (``is_valid_spec``) refuses ``norm_gate_once`` without
+    ``conv_once`` and any value the kernel cannot build, and the register
+    policy a configuration that would spill.
 
     ``waves_per_eu`` is the outer knob and shows in the id stem
     (:class:`~rocke.dispatch.tuning.WavesPerEuSpace`):
@@ -266,7 +285,7 @@ class GdnDecodeSpace(WavesPerEuSpace):
         return {}
 
     def validate(self, base, kernel):
-        return is_valid_spec(kernel, arch=self.arch)
+        return is_dispatchable_spec(kernel, arch=self.arch)
 
     def defaults(self, base, kernel):
         return dict(_SPEC_DEFAULTS)
