@@ -197,13 +197,13 @@ pack-coverage engine adds its entry there on its branch.
 - Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
   coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
   context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
-  filter on every axis, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`)
-  and rank (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or
-  N of 16 or less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS
-  norms by rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`);
-  batchnorm by rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
-  `local`); pointwise by size; reductions by rows and columns. An unlabelled corpus is one
-  regime, which sizing skips and a floor cannot spread.
+  filter and the dilation is 1 on every axis, `small` up to 3, `large`), grouping (`depthwise`,
+  `grouped`, `dense`) and rank (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by
+  shape (`skinny` with M or N of 16 or less, `deep_k` with K four times the larger or more,
+  `regular`); the layer and RMS norms by rows (`few`, 64 or fewer) and width (`narrow` to 512,
+  `wide` from 8192, `mid`); batchnorm by rank and plane (`small`, 196 points or fewer); pooling
+  by rank and window (`global`, `local`); pointwise by size; reductions by rows and columns. An
+  unlabelled corpus is one regime, which sizing skips and a floor cannot spread.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
   quotas use these); `--regime-floor n` asks n in every regime the operation declares and
   reports a regime the engine does not serve as short, without failing. A regime is reported
@@ -246,11 +246,12 @@ pack-coverage engine adds its entry there on its branch.
   MIOpen and the AOT engines decline asymmetric padding, `CONVOLUTION` and `half` compute.
   MIOpen's `conv_fwd`, `conv_bwd_data` and `conv_bwd_weights` also decline
   `filter_other_layout`, and `channel_slice` in a backward graph with a channels-last
-  non-packed tensor and in a forward graph that is grouped or 3-D channels-last. Its fused
-  builder declines `channel_slice` always, every fusion but `bias_activation` and
-  `activation`, and the activations `LEAKY_RELU`, `GELU_FWD`, `GELU_APPROX_TANH_FWD` and
-  `SWISH_FWD`; MIOpen's fusion solvers decide the others. A corpus they draw files those
-  combinations empty, as it does any combination the engine does not serve.
+  non-packed tensor and in a forward graph with more than one group (depthwise included) or
+  3-D channels-last. Its fused builder declines `channel_slice` always, every fusion but
+  `bias_activation` and `activation`, and the activations `LEAKY_RELU`, `GELU_FWD`,
+  `GELU_APPROX_TANH_FWD` and `SWISH_FWD`; MIOpen's fusion solvers decide the others. A corpus
+  they draw files those combinations empty, as it does any combination the engine does not
+  serve.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
   `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
   then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its

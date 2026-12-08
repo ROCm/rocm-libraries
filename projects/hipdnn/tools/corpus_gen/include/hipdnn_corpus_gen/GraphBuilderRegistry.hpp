@@ -373,11 +373,14 @@ inline int64_t integer(const ArgumentResolution& resolved, const char* name, int
 /// A pointwise node's mode (by FlatBuffers enumerator name) and its activation scalars. Two
 /// parameterised activations networks use are spelled as one name, because a corpus draws
 /// them as one choice: RELU6 (RELU_FWD with an upper clip of 6, MobileNetV2) and LEAKY_RELU
-/// (RELU_FWD with a 0.1 slope below zero, YOLO); each sets only its own scalar.
+/// (RELU_FWD with a 0.1 slope below zero, YOLO); each sets only its own scalar. A backward or
+/// binary node cannot carry those scalars, so its reader names itself in @p refusingReader and
+/// either name is refused rather than built as plain RELU_FWD.
 inline bool pointwiseModeAndScalars(const ArgumentResolution& resolved,
                                     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode& mode,
                                     builders::PointwiseScalars& scalars,
-                                    std::string& error)
+                                    std::string& error,
+                                    const char* refusingReader = nullptr)
 {
     // An absent argument leaves its field null, as the schema intends.
     const auto optional = [&resolved](const char* name) -> flatbuffers::Optional<float> {
@@ -394,16 +397,23 @@ inline bool pointwiseModeAndScalars(const ArgumentResolution& resolved,
     scalars.eluAlpha = optional("eluAlpha");
     scalars.softplusBeta = optional("softplusBeta");
     const auto declared = enumName(resolved, "mode");
-    if(declared == "RELU6")
+    if(declared == "RELU6" || declared == "LEAKY_RELU")
     {
+        if(refusingReader != nullptr)
+        {
+            error
+                = std::string(refusingReader) + ": mode '" + declared + "' is a forward activation";
+            return false;
+        }
         mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-        scalars.reluUpperClip = 6.0F;
-        return true;
-    }
-    if(declared == "LEAKY_RELU")
-    {
-        mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD;
-        scalars.reluLowerClipSlope = 0.1F;
+        if(declared == "RELU6")
+        {
+            scalars.reluUpperClip = 6.0F;
+        }
+        else
+        {
+            scalars.reluLowerClipSlope = 0.1F;
+        }
         return true;
     }
     if(!declared.empty())
@@ -425,18 +435,6 @@ inline bool pointwiseModeAndScalars(const ArgumentResolution& resolved,
         }
     }
     return true;
-}
-
-/// The error a reader gives @p reader's `mode` when it names RELU6 or LEAKY_RELU: forward
-/// activations a backward or binary node cannot carry. Empty when `mode` names neither.
-inline std::string forwardActivationRefusal(const ArgumentResolution& resolved, const char* reader)
-{
-    const auto declared = enumName(resolved, "mode");
-    if(declared == "RELU6" || declared == "LEAKY_RELU")
-    {
-        return std::string(reader) + ": mode '" + declared + "' is a forward activation";
-    }
-    return {};
 }
 
 /// The activation a fused graph ends with, when `fusion` declares one: read from `mode` like any
@@ -1508,9 +1506,9 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              }
              auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD;
              builders::PointwiseScalars unused;
-             auto error = detail::forwardActivationRefusal(resolved,
-                                                           "batchnormInferenceActivationBackward");
-             if(!error.empty() || !detail::pointwiseModeAndScalars(resolved, mode, unused, error))
+             std::string error;
+             if(!detail::pointwiseModeAndScalars(
+                    resolved, mode, unused, error, "batchnormInferenceActivationBackward"))
              {
                  return {{}, error};
              }
@@ -1850,8 +1848,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              }
              auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD;
              builders::PointwiseScalars scalars;
-             auto error = detail::forwardActivationRefusal(resolved, "pointwiseBinary");
-             if(!error.empty() || !detail::pointwiseModeAndScalars(resolved, mode, scalars, error))
+             std::string error;
+             if(!detail::pointwiseModeAndScalars(resolved, mode, scalars, error, "pointwiseBinary"))
              {
                  return {{}, error};
              }

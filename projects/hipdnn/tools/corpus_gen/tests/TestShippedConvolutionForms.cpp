@@ -17,6 +17,8 @@
 #include <hipdnn_corpus_gen/GraphBuilderRegistry.hpp>
 #include <hipdnn_corpus_gen/ModelShapeSource.hpp>
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
+#include <hipdnn_corpus_gen/RegimeFocus.hpp>
+#include <hipdnn_corpus_gen/RegimeLabel.hpp>
 #include <hipdnn_corpus_gen/WorkloadSampling.hpp>
 
 #include "OperationsDir.hpp"
@@ -28,6 +30,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -170,27 +173,34 @@ TEST_P(TestShippedConvolutionForms, AnAsymmetricConvolutionPadsOneMoreAfterWhere
     EXPECT_EQ(tensors.at(roles.output),
               (DimsAndStrides{{2, K, ROWS, SIDE}, {K * ROWS * SIDE, ROWS * SIDE, SIDE, 1}}));
 
-    // Each axis pads after on its own: room on W alone, and on D alone in 3-D (16 deep, a
-    // 3-deep filter at depth stride 2).
-    const auto paddingOf = [&metadata](const ProblemPoint& overrides) {
+    // Each axis pads after on its own, and its output extent counts that pad: room on W alone
+    // (ceil((56 + 0 + 1 - 2) / 2) = 28 columns, 27 without it), and on D alone in 3-D (16
+    // deep, a 3-deep filter at depth stride 2: 8 planes, 7 without it).
+    const auto paddingOf = [&metadata, &roles](const ProblemPoint& overrides) {
         auto asymmetric = overrides;
         asymmetric["padding"] = std::string("asymmetric");
         const auto onAxis = test::convolutionPoint(metadata, asymmetric);
         EXPECT_TRUE(detail::satisfiesConstraints(metadata, onAxis)) << detail::describe(onAxis);
         const auto graph = buildGraphFor(metadata, onAxis);
         EXPECT_TRUE(graph.ok()) << graph.error;
-        const auto conv = graph.ok() ? convNode(graph.bytes) : ConvNode{};
-        return std::pair{conv.prePadding, conv.postPadding};
+        if(!graph.ok())
+        {
+            return std::tuple<std::vector<int64_t>, std::vector<int64_t>, std::vector<int64_t>>{};
+        }
+        const auto conv = convNode(graph.bytes);
+        return std::tuple{
+            conv.prePadding, conv.postPadding, tensorsByName(graph.bytes).at(roles.output).first};
     };
-    using Padding = std::pair<std::vector<int64_t>, std::vector<int64_t>>;
+    using PaddingAndOutput
+        = std::tuple<std::vector<int64_t>, std::vector<int64_t>, std::vector<int64_t>>;
     EXPECT_EQ(paddingOf({{"pad_w", int64_t{0}}, {"stride_w", int64_t{2}}}),
-              (Padding{{1, 0}, {1, 1}}));
+              (PaddingAndOutput{{1, 0}, {1, 1}, {2, K, SIDE, 28}}));
     EXPECT_EQ(paddingOf({{"spatial", std::string("3d")},
                          {"D", int64_t{16}},
                          {"T", int64_t{3}},
                          {"pad_d", int64_t{0}},
                          {"stride_d", int64_t{2}}}),
-              (Padding{{0, 1, 1}, {1, 1, 1}}));
+              (PaddingAndOutput{{0, 1, 1}, {1, 1, 1}, {2, K, 8, SIDE, SIDE}}));
 
     // Asymmetric on no axis is the symmetric problem under another name: refused.
     auto nowhere = point;
@@ -395,6 +405,93 @@ TEST_P(TestShippedConvolutionForms, AShapeFileThatPredatesTheFormsReadsThemAtThe
     const std::map<std::string, int64_t> defaulted{
         {"compute", 1}, {"conv_mode", 1}, {"padding", 1}, {"storage", 1}};
     EXPECT_EQ(report.defaulted, defaulted);
+}
+
+TEST_P(TestShippedConvolutionForms, APatchIsAStrideEqualToAnUndilatedFilterOnEveryAxis)
+{
+    // One row high (a 1-D sequence, or a 2-D image one row tall) a layer filters along W
+    // alone, and a stride equal to that filter is a patch embedding, as the square patch is; a
+    // stride that skips rows or depth planes the filter does not cover is not, nor is a dilated
+    // filter, which reaches past its stride.
+    const auto metadata = test::shippedOperation(GetParam());
+    const auto filter = [&metadata](const std::string& spatial,
+                                    int64_t t,
+                                    int64_t r,
+                                    int64_t s,
+                                    int64_t strideD,
+                                    int64_t strideH,
+                                    int64_t strideW,
+                                    const ProblemPoint& dilations = {}) {
+        ProblemPoint overrides{{"H", int64_t{r == 1 ? 1 : 56}},
+                               {"W", int64_t{3200}},
+                               {"D", int64_t{spatial == "3d" ? 16 : 1}},
+                               {"T", t},
+                               {"R", r},
+                               {"S", s},
+                               {"pad_d", int64_t{0}},
+                               {"pad_h", int64_t{0}},
+                               {"pad_w", int64_t{0}},
+                               {"stride_d", strideD},
+                               {"stride_h", strideH},
+                               {"stride_w", strideW},
+                               {"spatial", spatial}};
+        for(const auto& [name, value] : dilations)
+        {
+            overrides[name] = value;
+        }
+        const auto point = test::convolutionPoint(metadata, overrides);
+        EXPECT_TRUE(detail::satisfiesConstraints(metadata, point)) << detail::describe(point);
+        return regimeLabel(metadata, point);
+    };
+    EXPECT_EQ(filter("1d", 1, 1, 4, 1, 1, 4), "patch_dense_1d");
+    EXPECT_EQ(filter("2d", 1, 1, 4, 1, 1, 4), "patch_dense_2d");
+    EXPECT_EQ(filter("1d", 1, 1, 4, 1, 1, 2), "large_dense_1d");
+    EXPECT_EQ(filter("1d", 1, 1, 3, 1, 1, 1), "small_dense_1d");
+    // A 1xS filter whose H stride skips rows it does not cover.
+    EXPECT_EQ(filter("2d", 1, 1, 3, 1, 2, 3), "small_dense_2d");
+    // A filter and its transpose label alike: patches at their own strides, neither at (4, 4).
+    EXPECT_EQ(filter("2d", 1, 1, 4, 1, 1, 4), filter("2d", 1, 4, 1, 1, 4, 1));
+    EXPECT_EQ(filter("2d", 1, 1, 4, 1, 4, 4), "large_dense_2d");
+    EXPECT_EQ(filter("2d", 1, 4, 1, 1, 4, 4), "large_dense_2d");
+    // A one-row filter deep along T whose depth stride is not its depth; at its depth it is a
+    // patch, as a filter deep along T alone is.
+    EXPECT_EQ(filter("3d", 8, 1, 2, 3, 1, 2), "large_dense_3d");
+    EXPECT_EQ(filter("3d", 8, 1, 2, 8, 1, 2), "patch_dense_3d");
+    EXPECT_EQ(filter("3d", 4, 1, 1, 4, 1, 1), "patch_dense_3d");
+    // Dilated at a stride equal to its taps the window overlaps the next one: not a patch.
+    const ProblemPoint dilatedHw{{"dilation_h", int64_t{2}}, {"dilation_w", int64_t{2}}};
+    EXPECT_EQ(filter("2d", 1, 2, 2, 1, 2, 2), "patch_dense_2d");
+    EXPECT_EQ(filter("2d", 1, 2, 2, 1, 2, 2, dilatedHw), "small_dense_2d");
+    EXPECT_EQ(filter("1d", 1, 1, 4, 1, 1, 4, {{"dilation_w", int64_t{2}}}), "large_dense_1d");
+    EXPECT_EQ(filter("3d", 4, 1, 1, 4, 1, 1, {{"dilation_d", int64_t{2}}}), "large_dense_3d");
+    // Dilation on an axis one tap wide is pinned with the rest, so the focus folds it as an
+    // equality; such a layer is reported outside `patch`.
+    EXPECT_EQ(filter("2d", 1, 1, 4, 1, 1, 4, {{"dilation_h", int64_t{2}}}), "large_dense_2d");
+}
+
+TEST_P(TestShippedConvolutionForms, APatchFocusTiesEachStrideToItsFilterAndPinsUnitDilation)
+{
+    // A focused search reaches a patch by copying each filter extent into its stride; a clause
+    // whose ties sit under an `or`, or a label two clauses name, hides them and the search
+    // falls back to a free walk that seldom lands on one.
+    const auto metadata = test::shippedOperation(GetParam());
+    const std::map<std::string, std::string> ties{
+        {"stride_d", "T"}, {"stride_h", "R"}, {"stride_w", "S"}};
+    for(const std::string spatial : {"1d", "2d", "3d"})
+    {
+        SCOPED_TRACE(spatial);
+        std::string error;
+        const auto focus = compileRegimeFocus(metadata, "patch_dense_" + spatial, error);
+        ASSERT_TRUE(focus.has_value()) << error;
+        EXPECT_EQ(focus->ties, ties);
+        for(const auto* dilation : {"dilation_d", "dilation_h", "dilation_w"})
+        {
+            ASSERT_EQ(focus->pins.count(dilation), 1U) << dilation;
+            EXPECT_EQ(focus->pins.at(dilation), 1) << dilation;
+        }
+        // 2-D is the rank's `otherwise`, which pins nothing.
+        EXPECT_EQ(focus->categoricalPins.count("spatial"), spatial == "2d" ? 0U : 1U);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(
