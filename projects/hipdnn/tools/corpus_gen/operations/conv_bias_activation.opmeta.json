@@ -324,7 +324,7 @@
       ]
     }
   },
-  "// regime_label": "The population a problem is reported, held out and grown under: the filter's shape, the grouping and the rank. kernel: pointwise (1x1, and 1 deep in 3-D: a GEMM over channels), patch (stride equal to the filter, or a one-row filter's width alone: a non-overlapping patchify such as a ViT or ConvNeXt stem or a 2x2 downsample), small (3 or less on each side, 3x3 and its separable halves), large (5x5 and wider, the stems and large-kernel depthwise). grouping: depthwise (one channel per group, MobileNet, ConvNeXt, X3D), grouped (ResNeXt), dense. rank: the spatial facet. Every engine family splits along these lines -- implicit GEMM against direct and Winograd kernels, depthwise and grouped kernels of their own, 3-D kernels -- so a model's accuracy is read, and its corpus grown, per label rather than over one unlabelled population.",
+  "// regime_label": "The population a problem is reported, held out and grown under: the filter's shape, the grouping and the rank. kernel: pointwise (1x1, and 1 deep in 3-D: a GEMM over channels), patch (stride equal to the filter on every axis: a non-overlapping patchify such as a ViT or ConvNeXt stem or a 2x2 downsample), small (3 or less on each side, 3x3 and its separable halves), large (5x5 and wider, the stems and large-kernel depthwise). grouping: depthwise (one channel per group, MobileNet, ConvNeXt, X3D), grouped (ResNeXt), dense. rank: the spatial facet. Every engine family splits along these lines -- implicit GEMM against direct and Winograd kernels, depthwise and grouped kernels of their own, 3-D kernels -- so a model's accuracy is read, and its corpus grown, per label rather than over one unlabelled population.",
   "regime_label": [
     {
       "name": "kernel",
@@ -357,9 +357,11 @@
         {
           "label": "patch",
           "when": {
-            "or": [
-              {"and": [{">": ["$q.R", 1]}, {"==": ["$q.stride_h", "$q.R"]}, {"==": ["$q.stride_w", "$q.S"]}]},
-              {"and": [{"==": ["$q.R", 1]}, {">": ["$q.S", 1]}, {"==": ["$q.stride_w", "$q.S"]}]}
+            "and": [
+              {"or": [{">": ["$q.R", 1]}, {">": ["$q.S", 1]}, {">": ["$q.T", 1]}]},
+              {"==": ["$q.stride_d", "$q.T"]},
+              {"==": ["$q.stride_h", "$q.R"]},
+              {"==": ["$q.stride_w", "$q.S"]}
             ]
           }
         },

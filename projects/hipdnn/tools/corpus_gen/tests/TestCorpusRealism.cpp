@@ -129,27 +129,10 @@ Composition compose(const ProblemCorpus& corpus)
     return composition;
 }
 
-/// A first pass of @p points per unweighted combination under @p seed, searched by a short walk.
-///
 /// These cases judge what the anchored draws and the declared mixture make of a corpus over every
 /// categorical combination: 432 for the shipped convolution, its weighted forms among them, and
-/// up to 1024 sampled for the largest declarations. The anchored draws come before the walk and do
-/// not depend on it; the walk fills each combination's exploration share, which a short one still
-/// does. The default walk spent 12-15 s a case on the shipped convolution and over 70 s on every
-/// declaration's; this one, the sweep's budget in EveryShippedTensorIsPackedInItsLayout, about a
-/// tenth of that.
-ExplorationRequest shortWalk(int64_t points, uint64_t seed)
-{
-    ExplorationRequest request;
-    request.pointsPerCombination = points;
-    request.seed = seed;
-    request.budgetPerCombination = 400;
-    request.probeBudget = 400;
-    request.restarts = 2;
-    request.stepsPerStart = 40;
-    request.maxSkeleton = 32;
-    return request;
-}
+/// up to 1024 sampled for the largest declarations, each under test::shortWalk.
+using test::shortWalk;
 
 } // namespace
 

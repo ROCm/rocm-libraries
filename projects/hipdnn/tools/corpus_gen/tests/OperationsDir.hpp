@@ -170,6 +170,24 @@ inline ExplorationRequest focusedSearchRequest(uint64_t seed)
     return request;
 }
 
+/// A first pass of @p points per combination under @p seed, searched by a short walk: about a
+/// tenth of the default walk's cost, which spent 12-15 s a case on the shipped convolution and
+/// over 70 s on every declaration's. The sweeps over shipped declarations judge what the
+/// anchored draws and the declared mixture make of a corpus, which come before the walk and
+/// do not depend on it; a short walk still fills each combination's exploration share.
+inline ExplorationRequest shortWalk(int64_t points, uint64_t seed)
+{
+    ExplorationRequest request;
+    request.pointsPerCombination = points;
+    request.seed = seed;
+    request.budgetPerCombination = 400;
+    request.probeBudget = 400;
+    request.restarts = 2;
+    request.stepsPerStart = 40;
+    request.maxSkeleton = 32;
+    return request;
+}
+
 /// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
 /// @p liveCombinations, the combinations that can hold a problem. A stride through the product
 /// ties some digits of the index together and starves a value its constraints tie to one value

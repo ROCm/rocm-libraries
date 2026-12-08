@@ -427,6 +427,18 @@ inline bool pointwiseModeAndScalars(const ArgumentResolution& resolved,
     return true;
 }
 
+/// The error a reader gives @p reader's `mode` when it names RELU6 or LEAKY_RELU: forward
+/// activations a backward or binary node cannot carry. Empty when `mode` names neither.
+inline std::string forwardActivationRefusal(const ArgumentResolution& resolved, const char* reader)
+{
+    const auto declared = enumName(resolved, "mode");
+    if(declared == "RELU6" || declared == "LEAKY_RELU")
+    {
+        return std::string(reader) + ": mode '" + declared + "' is a forward activation";
+    }
+    return {};
+}
+
 /// The activation a fused graph ends with, when `fusion` declares one: read from `mode` like any
 /// pointwise node, its scalars into @p scalars. nullopt when `fusion` is absent or "none".
 inline std::optional<hipdnn_flatbuffers_sdk::data_objects::PointwiseMode> fusedActivation(
@@ -1496,8 +1508,9 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              }
              auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_BWD;
              builders::PointwiseScalars unused;
-             std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, mode, unused, error))
+             auto error = detail::forwardActivationRefusal(resolved,
+                                                           "batchnormInferenceActivationBackward");
+             if(!error.empty() || !detail::pointwiseModeAndScalars(resolved, mode, unused, error))
              {
                  return {{}, error};
              }
@@ -1837,8 +1850,8 @@ inline const std::map<std::string, BuilderAdapter>& builderRegistry()
              }
              auto mode = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD;
              builders::PointwiseScalars scalars;
-             std::string error;
-             if(!detail::pointwiseModeAndScalars(resolved, mode, scalars, error))
+             auto error = detail::forwardActivationRefusal(resolved, "pointwiseBinary");
+             if(!error.empty() || !detail::pointwiseModeAndScalars(resolved, mode, scalars, error))
              {
                  return {{}, error};
              }

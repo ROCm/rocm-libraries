@@ -13,22 +13,21 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_corpus_gen/CorpusOutput.hpp>
 #include <hipdnn_corpus_gen/GraphBuilderRegistry.hpp>
 #include <hipdnn_corpus_gen/ModelShapeSource.hpp>
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
 #include <hipdnn_corpus_gen/WorkloadSampling.hpp>
-#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include "OperationsDir.hpp"
+#include "TempTree.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <random>
 #include <set>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -135,52 +134,7 @@ class TestShippedConvolutionForms : public ::testing::TestWithParam<std::string>
 {
 };
 
-/// A scratch tree of its own under the working directory: /tmp is not always writable in
-/// containers.
-class TempTree
-{
-public:
-    explicit TempTree(const std::string& name)
-        : _dir(hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
-              std::filesystem::current_path(), "conv_shapes_test_" + name))
-        , _root(_dir.path())
-    {
-    }
-
-    std::filesystem::path write(const std::string& name, const std::string& text) const
-    {
-        const auto path = _root / name;
-        std::ofstream file(path);
-        file << text;
-        return path;
-    }
-
-private:
-    hipdnn_test_sdk::utilities::ScopedDirectory _dir;
-    std::filesystem::path _root;
-};
-
-/// @p value as a model-shape CSV cell.
-std::string cell(const ParameterValue& value)
-{
-    return std::visit(
-        [](const auto& held) -> std::string {
-            using Held = std::decay_t<decltype(held)>;
-            if constexpr(std::is_same_v<Held, std::string>)
-            {
-                return held;
-            }
-            else if constexpr(std::is_same_v<Held, bool>)
-            {
-                return held ? "true" : "false";
-            }
-            else
-            {
-                return std::to_string(held);
-            }
-        },
-        value);
-}
+using test::TempTree;
 
 } // namespace
 
@@ -215,6 +169,28 @@ TEST_P(TestShippedConvolutionForms, AnAsymmetricConvolutionPadsOneMoreAfterWhere
     EXPECT_EQ(tensors.at(roles.filter), (DimsAndStrides{{K, C, R, R}, {C * R * R, R * R, R, 1}}));
     EXPECT_EQ(tensors.at(roles.output),
               (DimsAndStrides{{2, K, ROWS, SIDE}, {K * ROWS * SIDE, ROWS * SIDE, SIDE, 1}}));
+
+    // Each axis pads after on its own: room on W alone, and on D alone in 3-D (16 deep, a
+    // 3-deep filter at depth stride 2).
+    const auto paddingOf = [&metadata](const ProblemPoint& overrides) {
+        auto asymmetric = overrides;
+        asymmetric["padding"] = std::string("asymmetric");
+        const auto onAxis = test::convolutionPoint(metadata, asymmetric);
+        EXPECT_TRUE(detail::satisfiesConstraints(metadata, onAxis)) << detail::describe(onAxis);
+        const auto graph = buildGraphFor(metadata, onAxis);
+        EXPECT_TRUE(graph.ok()) << graph.error;
+        const auto conv = graph.ok() ? convNode(graph.bytes) : ConvNode{};
+        return std::pair{conv.prePadding, conv.postPadding};
+    };
+    using Padding = std::pair<std::vector<int64_t>, std::vector<int64_t>>;
+    EXPECT_EQ(paddingOf({{"pad_w", int64_t{0}}, {"stride_w", int64_t{2}}}),
+              (Padding{{1, 0}, {1, 1}}));
+    EXPECT_EQ(paddingOf({{"spatial", std::string("3d")},
+                         {"D", int64_t{16}},
+                         {"T", int64_t{3}},
+                         {"pad_d", int64_t{0}},
+                         {"stride_d", int64_t{2}}}),
+              (Padding{{0, 1, 1}, {1, 1, 1}}));
 
     // Asymmetric on no axis is the symmetric problem under another name: refused.
     auto nowhere = point;
@@ -401,10 +377,10 @@ TEST_P(TestShippedConvolutionForms, AShapeFileThatPredatesTheFormsReadsThemAtThe
         if(predated.count(parameter.name) == 0)
         {
             header += ",q." + parameter.name;
-            row += "," + cell(recorded.at(parameter.name));
+            row += "," + asText(recorded.at(parameter.name));
         }
     }
-    const TempTree tree("predates_" + GetParam());
+    const TempTree tree("conv_predates_" + GetParam());
     ModelShapeReport report;
     const auto entries
         = readModelShapes(metadata, tree.write("m.csv", header + "\n" + row + "\n"), report);
@@ -504,7 +480,36 @@ TEST(TestShippedConvolutionFusion, AParameterisedActivationSetsItsScalars)
 
     // A PointwiseMode name sets no scalar, as before the parameterised ones existed.
     const auto [plainBytes, plain] = activation("RELU_FWD");
-    EXPECT_FALSE(plain->attributes_as_PointwiseAttributes()->relu_upper_clip().has_value());
+    const auto* unclipped = plain->attributes_as_PointwiseAttributes();
+    ASSERT_NE(unclipped, nullptr);
+    EXPECT_EQ(unclipped->operation(), PointwiseMode::RELU_FWD);
+    EXPECT_FALSE(unclipped->relu_lower_clip().has_value());
+    EXPECT_FALSE(unclipped->relu_upper_clip().has_value());
+    EXPECT_FALSE(unclipped->relu_lower_clip_slope().has_value());
+    EXPECT_FALSE(unclipped->swish_beta().has_value());
+}
+
+TEST(TestShippedConvolutionFusion, BiasAndScaleBiasEachHoldAFifthOfTheOperation)
+{
+    // NONE's weight, 20/3 against the activations' 10, is what gives the two activation-free
+    // fusions a fifth each, as each fusion with an activation has.
+    const auto metadata = test::shippedOperation("conv_bias_activation");
+    size_t total = 0;
+    const auto combinations = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
+    const auto sizes = detail::combinationSizes(metadata, combinations);
+    std::map<std::string, double> fusion;
+    double all = 0.0;
+    for(size_t i = 0; i < combinations.size(); ++i)
+    {
+        fusion[std::get<std::string>(combinations[i].at("fusion"))] += sizes[i];
+        all += sizes[i];
+    }
+    ASSERT_GT(all, 0.0);
+    for(const auto& [name, size] : fusion)
+    {
+        EXPECT_NEAR(size / all, 0.2, 0.01) << name;
+    }
+    EXPECT_EQ(fusion.size(), 5U);
 }
 
 TEST(TestShippedConvolutionFusion, AFusionTheBuilderDoesNotKnowIsRefusedByName)

@@ -508,15 +508,8 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
         }
 
         // A few points per combination; the walk's extents and strides are rarely divisible.
-        ExplorationRequest request;
-        request.pointsPerCombination = 4;
-        request.budgetPerCombination = 400;
-        request.probeBudget = 400;
-        request.restarts = 2;
-        request.stepsPerStart = 40;
-        request.maxSkeleton = 32;
+        auto request = test::shortWalk(4, 41);
         request.numericCeiling = 256;
-        request.seed = 41;
         const auto problems = exploreProblemSpace(metadata, request, [](const ProblemPoint&) {
                                   return true;
                               }).problems();
@@ -1072,6 +1065,112 @@ TEST(TestGraphBuilderRegistry, AShippedUnaryActivationLeavesItsParametersUnset)
     EXPECT_FALSE(attributes->relu_upper_clip().has_value());
     EXPECT_FALSE(attributes->relu_lower_clip_slope().has_value());
     EXPECT_FALSE(attributes->in_1_tensor_uid().has_value()) << "a unary node has one input";
+}
+
+TEST(TestGraphBuilderRegistry, AParameterisedActivationReachesEveryFusedForwardActivation)
+{
+    // RELU6 and LEAKY_RELU are RELU_FWD with one scalar set; plain RELU_FWD sets none. The
+    // shipped declarations do not list the two names, so the mode is put in the point.
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    const ProblemPoint normPoint{{"N", int64_t{2}},
+                                 {"C", int64_t{16}},
+                                 {"H", int64_t{8}},
+                                 {"W", int64_t{8}},
+                                 {"D", int64_t{1}},
+                                 {"spatial", std::string("2d")},
+                                 {"fusion", std::string("activation")}};
+    const std::map<std::string, ProblemPoint> fused{
+        {"matmul_epilogue",
+         {{"M", int64_t{64}},
+          {"N", int64_t{64}},
+          {"K", int64_t{64}},
+          {"epilogue", std::string("bias_activation")}}},
+        {"batchnorm_inference", normPoint},
+        {"batchnorm_fwd_training", normPoint},
+    };
+    for(const auto& entry : fused)
+    {
+        const auto& operation = entry.first;
+        const auto& numeric = entry.second;
+        const auto metadata = test::shippedOperation(operation);
+        const auto build = [&](const std::string& mode) {
+            auto point = numeric;
+            point["mode"] = mode;
+            const auto built
+                = buildGraphFor(metadata, test::withDefaultCategoricals(metadata, point));
+            EXPECT_TRUE(built.ok()) << operation << " " << mode << ": " << built.error;
+            return built.bytes;
+        };
+        // The graph's one RELU_FWD node, or null.
+        const auto reluIn = [](const GraphBytes& bytes) -> const PointwiseAttributes* {
+            if(bytes.empty())
+            {
+                return nullptr;
+            }
+            for(const auto* node : *asGraph(bytes)->nodes())
+            {
+                const auto* pointwise = node->attributes_as_PointwiseAttributes();
+                if(pointwise != nullptr && pointwise->operation() == PointwiseMode::RELU_FWD)
+                {
+                    return pointwise;
+                }
+            }
+            return nullptr;
+        };
+        SCOPED_TRACE(operation);
+        const auto relu6 = build("RELU6");
+        const auto* clipped = reluIn(relu6);
+        ASSERT_NE(clipped, nullptr);
+        EXPECT_EQ(clipped->relu_upper_clip(), flatbuffers::Optional<float>(6.0F));
+        EXPECT_FALSE(clipped->relu_lower_clip_slope().has_value());
+
+        const auto leaky = build("LEAKY_RELU");
+        const auto* sloped = reluIn(leaky);
+        ASSERT_NE(sloped, nullptr);
+        EXPECT_EQ(sloped->relu_lower_clip_slope(), flatbuffers::Optional<float>(0.1F));
+        EXPECT_FALSE(sloped->relu_upper_clip().has_value());
+
+        const auto relu = build("RELU_FWD");
+        const auto* plain = reluIn(relu);
+        ASSERT_NE(plain, nullptr);
+        EXPECT_FALSE(plain->relu_lower_clip().has_value());
+        EXPECT_FALSE(plain->relu_upper_clip().has_value());
+        EXPECT_FALSE(plain->relu_lower_clip_slope().has_value());
+        EXPECT_FALSE(plain->swish_beta().has_value());
+    }
+}
+
+TEST(TestGraphBuilderRegistry, ABinaryOrBackwardNodeRefusesAForwardActivationByName)
+{
+    // A binary or activation-backward node cannot carry RELU6's clip or LEAKY_RELU's slope;
+    // building plain ReLU in their place would file it under the wrong name.
+    const std::map<std::string, ProblemPoint> readers{
+        {"pointwise",
+         {{"D0", int64_t{2}}, {"D1", int64_t{64}}, {"D2", int64_t{8}}, {"D3", int64_t{8}}}},
+        {"batchnorm_activation_bwd",
+         {{"N", int64_t{2}},
+          {"C", int64_t{16}},
+          {"H", int64_t{8}},
+          {"W", int64_t{8}},
+          {"D", int64_t{1}},
+          {"spatial", std::string("2d")}}},
+    };
+    for(const auto& [operation, numeric] : readers)
+    {
+        const auto metadata = test::shippedOperation(operation);
+        EXPECT_TRUE(buildGraphFor(metadata, test::withDefaultCategoricals(metadata, numeric)).ok())
+            << operation << " at its default mode";
+        for(const std::string mode : {"RELU6", "LEAKY_RELU"})
+        {
+            auto point = numeric;
+            point["mode"] = mode;
+            const auto built
+                = buildGraphFor(metadata, test::withDefaultCategoricals(metadata, point));
+            EXPECT_FALSE(built.ok()) << operation << " built " << mode;
+            EXPECT_NE(built.error.find("'" + mode + "'"), std::string::npos)
+                << operation << ": " << built.error;
+        }
+    }
 }
 
 TEST(TestGraphBuilderRegistry, TheTrainingForwardWritesTheStatisticsItPromises)

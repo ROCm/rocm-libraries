@@ -529,24 +529,57 @@ TEST(TestRegimeFocus, AConvolutionIsLabelledByItsFilterItsGroupingAndItsRank)
     EXPECT_EQ(conv(80, 80, 80, 31, 1, "1d", 1, 1), "large_depthwise_1d");
     EXPECT_EQ(conv(512, 512, 1, 1, 1, "1d", 1, 1), "pointwise_dense_1d");
 
-    // One row high (a 1-D sequence, or a 2-D image one row tall) a layer filters along W
-    // alone: a stride equal to that filter is a patch embedding, as the square patch is.
-    const auto oneRow = [&metadata](int64_t s, int64_t stride, const std::string& spatial) {
-        return regimeLabel(metadata,
-                           test::convolutionPoint(metadata,
-                                                  {{"H", int64_t{1}},
-                                                   {"W", int64_t{3200}},
-                                                   {"R", int64_t{1}},
-                                                   {"S", s},
-                                                   {"pad_h", int64_t{0}},
-                                                   {"pad_w", int64_t{0}},
-                                                   {"stride_w", stride},
-                                                   {"spatial", spatial}}));
-    };
-    EXPECT_EQ(oneRow(4, 4, "1d"), "patch_dense_1d");
-    EXPECT_EQ(oneRow(4, 4, "2d"), "patch_dense_2d");
-    EXPECT_EQ(oneRow(4, 2, "1d"), "large_dense_1d");
-    EXPECT_EQ(oneRow(3, 1, "1d"), "small_dense_1d");
+    // A patch is a stride equal to the filter on every axis. One row high (a 1-D sequence, or
+    // a 2-D image one row tall) a layer filters along W alone, and a stride equal to that
+    // filter is a patch embedding, as the square patch is; a stride that skips rows or depth
+    // planes the filter does not cover is not. Every convolution declaration labels alike.
+    for(const auto* operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto declaration
+            = operation == std::string("conv_fwd") ? metadata : test::shippedOperation(operation);
+        const auto label = [&declaration](const ProblemPoint& overrides) {
+            return regimeLabel(declaration, test::convolutionPoint(declaration, overrides));
+        };
+        const auto filter = [&label](const std::string& spatial,
+                                     int64_t t,
+                                     int64_t r,
+                                     int64_t s,
+                                     int64_t strideD,
+                                     int64_t strideH,
+                                     int64_t strideW) {
+            return label({{"H", int64_t{r == 1 ? 1 : 56}},
+                          {"W", int64_t{3200}},
+                          {"D", int64_t{spatial == "3d" ? 16 : 1}},
+                          {"T", t},
+                          {"R", r},
+                          {"S", s},
+                          {"pad_d", int64_t{0}},
+                          {"pad_h", int64_t{0}},
+                          {"pad_w", int64_t{0}},
+                          {"stride_d", strideD},
+                          {"stride_h", strideH},
+                          {"stride_w", strideW},
+                          {"spatial", spatial}});
+        };
+        SCOPED_TRACE(operation);
+        EXPECT_EQ(filter("1d", 1, 1, 4, 1, 1, 4), "patch_dense_1d");
+        EXPECT_EQ(filter("2d", 1, 1, 4, 1, 1, 4), "patch_dense_2d");
+        EXPECT_EQ(filter("1d", 1, 1, 4, 1, 1, 2), "large_dense_1d");
+        EXPECT_EQ(filter("1d", 1, 1, 3, 1, 1, 1), "small_dense_1d");
+        // A 1xS filter whose H stride skips rows it does not cover.
+        EXPECT_EQ(filter("2d", 1, 1, 3, 1, 2, 3), "small_dense_2d");
+        // A filter and its transpose label alike: patches at their own strides, neither at
+        // (4, 4).
+        EXPECT_EQ(filter("2d", 1, 1, 4, 1, 1, 4), filter("2d", 1, 4, 1, 1, 4, 1));
+        EXPECT_EQ(filter("2d", 1, 1, 4, 1, 4, 4), "large_dense_2d");
+        EXPECT_EQ(filter("2d", 1, 4, 1, 1, 4, 4), "large_dense_2d");
+        // A one-row filter deep along T whose depth stride is not its depth; at its depth it
+        // is a patch, as a filter deep along T alone is.
+        EXPECT_EQ(filter("3d", 8, 1, 2, 3, 1, 2), "large_dense_3d");
+        EXPECT_EQ(filter("3d", 8, 1, 2, 8, 1, 2), "patch_dense_3d");
+        EXPECT_EQ(filter("3d", 4, 1, 1, 4, 1, 1), "patch_dense_3d");
+    }
 
     // The depthwise label ties groups to C, so its focus searches neither apart; the 3-D rank
     // pins the spatial facet (2-D is `otherwise`, which pins nothing).

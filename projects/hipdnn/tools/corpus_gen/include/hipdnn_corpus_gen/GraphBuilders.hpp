@@ -426,17 +426,10 @@ inline GraphBytes matmulEpilogue(const TensorSpec& a,
 {
     constexpr int64_t MATMUL_OUT_UID = 101;
     constexpr int64_t BIAS_OUT_UID = 102;
-    const auto intermediate = [&c](int64_t uid, const char* name) {
-        TensorSpec spec = c;
-        spec.uid = uid;
-        spec.name = name;
-        spec.dataType = fb::DataType::FLOAT;
-        spec.isVirtual = true;
-        return spec;
-    };
     // The last node writes c; every earlier output is virtual.
-    const auto matmulOut = (bias || activation) ? intermediate(MATMUL_OUT_UID, "matmul_out") : c;
-    const auto biasOut = activation ? intermediate(BIAS_OUT_UID, "bias_out") : c;
+    const auto matmulOut
+        = (bias || activation) ? detail::intermediateLike(c, MATMUL_OUT_UID, "matmul_out") : c;
+    const auto biasOut = activation ? detail::intermediateLike(c, BIAS_OUT_UID, "bias_out") : c;
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{detail::addTensor(builder, a),

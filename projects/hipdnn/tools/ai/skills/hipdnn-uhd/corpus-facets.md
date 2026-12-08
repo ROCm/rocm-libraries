@@ -83,9 +83,12 @@ parameter repeated widens it. Examples:
   and every layout they admit, is
   declared: whether an engine serves it is the engine oracle's decision, not the declaration's.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
-  (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP, and two
-  names of its own any declaration may list: `RELU6`, `RELU_FWD` with an upper clip of 6, and
-  `LEAKY_RELU`, `RELU_FWD` with a 0.1 slope below zero).
+  (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP). Two
+  names of the declarations' own are forward activations, read only by the forward activation
+  readers (`conv_bias_activation`, `matmul_epilogue`, the batchnorm forward activations and
+  a unary pointwise node): `RELU6`, `RELU_FWD` with an upper clip of 6, and `LEAKY_RELU`,
+  `RELU_FWD` with a 0.1 slope below zero; the binary and activation-backward readers refuse
+  them.
 - An activation-free form reads `mode` `RELU_FWD` in `matmul_epilogue`, `batchnorm_inference`
   and `batchnorm_fwd_training` but `NONE` in `conv_bias_activation`: there
   `--keep q.mode=RELU_FWD` drops `bias` and `scale_bias`, and keeping them as well takes
@@ -194,11 +197,11 @@ pack-coverage engine adds its entry there on its branch.
 - Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
   coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
   context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
-  filter, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`) and rank
-  (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
-  less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS norms by
-  rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`); batchnorm by
-  rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
+  filter on every axis, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`)
+  and rank (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or
+  N of 16 or less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS
+  norms by rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`);
+  batchnorm by rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
   `local`); pointwise by size; reductions by rows and columns. An unlabelled corpus is one
   regime, which sizing skips and a floor cannot spread.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
@@ -242,8 +245,10 @@ pack-coverage engine adds its entry there on its branch.
 
   MIOpen and the AOT engines decline asymmetric padding, `CONVOLUTION` and `half` compute.
   MIOpen's `conv_fwd`, `conv_bwd_data` and `conv_bwd_weights` also decline
-  `filter_other_layout`, and its fused builder declines every fusion but `bias_activation` and
-  `activation` and the activations `LEAKY_RELU`, `GELU_FWD`, `GELU_APPROX_TANH_FWD` and
+  `filter_other_layout`, and `channel_slice` in a backward graph with a channels-last
+  non-packed tensor and in a forward graph that is grouped or 3-D channels-last. Its fused
+  builder declines `channel_slice` always, every fusion but `bias_activation` and
+  `activation`, and the activations `LEAKY_RELU`, `GELU_FWD`, `GELU_APPROX_TANH_FWD` and
   `SWISH_FWD`; MIOpen's fusion solvers decide the others. A corpus they draw files those
   combinations empty, as it does any combination the engine does not serve.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
