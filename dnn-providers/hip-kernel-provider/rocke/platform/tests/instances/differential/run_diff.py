@@ -271,6 +271,42 @@ def config_limit(family: str) -> int:
     return FAMILY_MAX_CFG.get(family, MAX_CFG)
 
 
+# About how many configs one emitter process runs when a run splits a family's
+# configs over processes (config_chunks). A check runs its processes in a pool
+# of at most MAX_FAMILY_WORKERS, so splitting lets a family of a few hundred
+# configs use several CPUs instead of holding one after the rest of the check
+# has finished; 48 keeps a process's start (importing rocke and the family's
+# builders) small against its run.
+CONFIGS_PER_PROCESS = 48
+
+
+def blessed_config_counts(families: Iterable[tuple[str, Path]]) -> dict[str, int]:
+    """How far each of ``families``' configs reached when its golden file was
+    recorded (``GoldenStore.config_count``), reading each golden file once."""
+    stores: dict[Path, GoldenStore] = {}
+    counts = {}
+    for name, src_dir in families:
+        golden_file = golden_file_for(src_dir)
+        if golden_file not in stores:
+            stores[golden_file] = GoldenStore.load(golden_file)
+        counts[name] = stores[golden_file].config_count(name)
+    return counts
+
+
+def config_chunks(family: str, blessed_count: int) -> list[range]:
+    """The configs a run emits for ``family``, split over one emitter process
+    per range: enough processes that each runs about CONFIGS_PER_PROCESS of its
+    ``blessed_count`` blessed configs (``blessed_config_counts``), and process
+    ``k`` of ``n`` runs every ``n``-th config from config ``k``, so configs that
+    neighbour each other in the list, which are often alike in cost, spread
+    over the processes. Each range runs on to ``config_limit(family)``, where
+    its process stops at the end of the emitter's list, so configs past the
+    blessed ones still run. A family with no blessed config is one range."""
+    limit = config_limit(family)
+    processes = max(1, -(-min(blessed_count, limit) // CONFIGS_PER_PROCESS))
+    return [range(start, limit, processes) for start in range(processes)]
+
+
 def _reference_python_on_path() -> None:
     """Make the reference rocke importable in this process (canonical hashing)."""
     if str(PY_REF_ROOT) not in sys.path:
@@ -1256,16 +1292,18 @@ def _default_family_workers(task_count: int, children_per_task: int) -> int:
     )
 
 
-def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
+def python_reference_shas(name, mode, canonical, src_dir, flavor=None, configs=None):
     """One family's Python reference hashes, {config index: sha}, without the
-    C++ engine: what a golden records, for LLVM flavor ``flavor``. Returns
-    (shas, error); a family whose emitter does not accept the mode yields
-    ({}, None). With ``canonical``, an output without a canonical form is an
-    error: no hash stands in for it."""
-    limit = config_limit(name)
+    C++ engine: what a golden records, for LLVM flavor ``flavor``, over the
+    ascending ``configs`` (default: every config up to ``config_limit``) in
+    one emitter process, which stops at the end of the emitter's list. Returns (shas, error); a family whose emitter does not
+    accept the mode yields ({}, None). With ``canonical``, an output without a
+    canonical form is an error: no hash stands in for it."""
+    if configs is None:
+        configs = range(config_limit(name))
     batch = _run_python_batch(
         name,
-        range(limit),
+        configs,
         mode,
         src_dir=src_dir,
         canonical=canonical,
@@ -1275,11 +1313,11 @@ def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
     if batch.error:
         return {}, f"Python batch failed: {batch.error}"
     emissions = batch.emissions
-    if not _batch_complete(emissions, mode, limit):
+    if not _batch_complete(emissions, mode, len(configs)):
         detail = f": {emissions[-1].error}" if emissions and emissions[-1].error else ""
         return {}, f"Python returned {len(emissions)} records{detail}"
     shas = {}
-    for idx, emission in enumerate(emissions):
+    for idx, emission in zip(configs, emissions):
         if mode != "ll" and mode_unsupported(emission):
             return {}, None
         if is_end_emission(emission):
@@ -1296,31 +1334,47 @@ def python_reference_shas(name, mode, canonical, src_dir, flavor=None):
 
 def python_reference_families(families, flavors, mode, canonical, family_workers):
     """`python_reference_shas` for every (family, flavor) pair a run emits
-    (``emission_flavors``), in one pool: no flavor waits for another flavor's
-    slowest family. Returns {flavor: ({family: {idx: sha}}, [(family, error)])}
-    for each of ``flavors``; a family emitted at one flavor fills every one."""
+    (``emission_flavors``), each split into its ``config_chunks``, in one pool:
+    no flavor waits for another flavor's slowest family, and no family's
+    configs wait for one process. Returns
+    {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
+    ``flavors``; a family emitted at one flavor fills every one."""
     results = {flavor: ({}, []) for flavor in flavors}
     if not families:
         return results
+    counts = blessed_config_counts(families)
+    emitted: dict[tuple[str, str], tuple[dict, list]] = {}
     with ThreadPoolExecutor(max_workers=family_workers) as pool:
         futures = {
             pool.submit(
-                python_reference_shas, name, mode, canonical, src_dir, flavor
+                python_reference_shas,
+                name,
+                mode,
+                canonical,
+                src_dir,
+                flavor,
+                configs=chunk,
             ): (name, flavor)
             for name, src_dir in families
             for flavor in emission_flavors(name, flavors)
+            for chunk in config_chunks(name, counts[name])
         }
         for future in as_completed(futures):
-            name, emitted_flavor = futures[future]
-            family_shas, error = future.result()
-            # A family that builds no kernel is emitted once, for every flavor.
-            covered = flavors if name in NO_KERNEL_FAMILIES else [emitted_flavor]
-            for flavor in covered:
-                shas, errors = results[flavor]
-                if error:
-                    errors.append((name, error))
-                if family_shas:
-                    shas[name] = family_shas
+            chunk_shas, error = future.result()
+            family_shas, family_errors = emitted.setdefault(futures[future], ({}, []))
+            family_shas.update(chunk_shas)
+            if error:
+                family_errors.append(error)
+    for (name, emitted_flavor), (family_shas, family_errors) in emitted.items():
+        # A family that builds no kernel is emitted once, for every flavor.
+        covered = flavors if name in NO_KERNEL_FAMILIES else [emitted_flavor]
+        for flavor in covered:
+            shas, errors = results[flavor]
+            errors.extend((name, error) for error in family_errors)
+            if family_shas:
+                shas[name] = dict(
+                    sorted(family_shas.items(), key=lambda item: int(item[0]))
+                )
     for _shas, errors in results.values():
         errors.sort()
     return results

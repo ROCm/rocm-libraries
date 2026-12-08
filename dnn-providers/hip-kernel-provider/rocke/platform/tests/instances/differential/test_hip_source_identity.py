@@ -19,10 +19,11 @@ Python engine lowers that kernel and the C++ engine its serialization, so a
 difference comes from the two HIP lowerings, or from something the
 serialization does not carry, which is a defect as well.
 
-Each family's emitter runs in its own process through ``python_batch_worker.py``
-(the gate's worker) in the ``hip-case`` mode, which prints, for every kernel a
-config builds, its target, its serialization and the Python engine's HIP
-outcome, taken in that process from the built kernel
+Each family's emitter runs through ``python_batch_worker.py`` (the gate's
+worker) in the ``hip-case`` mode, in processes side by side that split its
+configs as the golden checks do (``run_diff.config_chunks``). It prints, for
+every kernel a config builds, its target, its serialization and the Python
+engine's HIP outcome, taken in that process from the built kernel
 (``rocke.tests.hip_identity_cases``). The emitter also requires each
 serialization to read back through the Python parser to the same text, and a
 config whose serialization does not fails the test, named. A config the Python
@@ -32,10 +33,11 @@ in the same process, and the test checks that it is rejected there with the
 same error, so a failure of the hip-case path cannot pass as a rejection. It
 fails any config that exits non-zero after printing output.
 
-Each family's check -- its emitter run and the C++ lowering of its kernels --
-runs in a worker thread ahead of the test that reads it, several families at a
-time. The emitter run is a subprocess, as is the C++ lowering through the
-program below, so the families overlap on the CPUs this process may use.
+Each family's check -- its emitter processes and the C++ lowering of its
+kernels -- runs in a worker thread ahead of the test that reads it, several
+families at a time. The emitter runs are subprocesses, as is the C++ lowering
+through the program below, so the families overlap on the CPUs this process may
+use.
 
 The C++ lowering runs through the ``rocke_engine`` extension, or where it is not
 built -- the installed test tree -- through the ``rocke_ir_lower_cli`` program
@@ -112,8 +114,9 @@ def test_the_family_lists_name_families() -> None:
     assert FAMILIES_WITHOUT_HIP_LOWERING.keys() <= names
 
 
-# One family's emitter run: every config, one process. This bounds a hung
-# emitter below the 120 s per-test limit of the rocke_hip_source_identity CTest,
+# One emitter process of a family's check: one config_chunks range of its
+# configs. This bounds a hung emitter below the 120 s per-test limit of the
+# rocke_hip_source_identity CTest,
 # so the hang is reported here rather than as a pytest-timeout kill. A family's
 # check then lowers its kernels with the C++ engine, a run that engines.py
 # bounds on its own; it takes a few seconds for the largest family, so the two
@@ -491,11 +494,19 @@ class FamilyCheck:
     python_refusals: list[HipRefusal]
 
 
-def _check_family(name: str, src_dir: Path) -> FamilyCheck:
-    """Run ``name``'s emitter in the hip-case mode over every config, lower
-    the kernels of the configs that built them with the C++ engine, and compare
-    each kernel's two outcomes."""
-    runs = _hip_case_runs(name, src_dir, list(range(run_diff.config_limit(name))))
+def _check_family(name: str, src_dir: Path, blessed_count: int) -> FamilyCheck:
+    """Run ``name``'s emitter in the hip-case mode over every config, in one
+    process per ``run_diff.config_chunks`` range of its ``blessed_count``
+    blessed configs, side by side; lower the kernels of the configs that built
+    them with the C++ engine, and compare each kernel's two outcomes."""
+    chunks = run_diff.config_chunks(name, blessed_count)
+    with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+        chunk_runs = pool.map(
+            lambda chunk: _hip_case_runs(name, src_dir, list(chunk)), chunks
+        )
+        runs = sorted(
+            (run for runs in chunk_runs for run in runs), key=lambda run: run.index
+        )
     emissions = [run.emission for run in runs]
     if name in run_diff.NO_KERNEL_FAMILIES or any(
         map(run_diff.mode_unsupported, emissions)
@@ -557,12 +568,17 @@ def family_checks(
         for item in request.session.items
         if getattr(item, "function", None) is test_both_engines_emit_the_same_hip_source
     ]
+    blessed_counts = run_diff.blessed_config_counts(
+        (name, source_dirs[name]) for name in selected
+    )
     pool = ThreadPoolExecutor(
         max_workers=min(MAX_PREFETCHED_FAMILIES, run_diff.available_cpus())
     )
     try:
         yield {
-            name: pool.submit(_check_family, name, source_dirs[name])
+            name: pool.submit(
+                _check_family, name, source_dirs[name], blessed_counts[name]
+            )
             for name in selected
         }
     finally:
