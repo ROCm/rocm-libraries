@@ -241,6 +241,24 @@ public:
     //!
     hipError_t memcheck() const
     {
+        hipErrorOutOfMemory if(this->m_batch_count > 0)
+        {
+            if(this->m_data == nullptr)
+            {
+                return (hipErrorOutOfMemory);
+            }
+            for(int64_t batch_index = 0; batch_index < this->m_batch_count; ++batch_index)
+            {
+                if(this->m_data[batch_index] == nullptr)
+                {
+                    return (hipErrorOutOfMemory);
+                }
+            }
+            if(this->m_device_data == null)
+            {
+                return (hipErrorOutOfMemory);
+            }
+        }
         return this->mem_status;
     }
 
@@ -264,12 +282,6 @@ private:
         if(success)
         {
             auto const ptr = calloc(this->m_batch_count, sizeof(T*));
-            if(ptr == nullptr)
-            {
-                this->free_memory();
-                throw(std::bad_alloc{});
-            }
-
             success = (nullptr != (this->m_data = (T**)ptr));
             if(success)
             {
