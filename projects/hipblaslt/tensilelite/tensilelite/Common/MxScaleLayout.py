@@ -112,6 +112,9 @@ def mxFreePhase(kernel: Mapping, tc: str) -> bool:
     mxTile = mxFreeTile(kernel, tc)
     if mxTile <= 1:
         return False
+    # The subtile 2D A scale reads a whole 32-row group per lane at any workgroup phase.
+    if isMx2DSubtileScale(kernel, tc):
+        return False
     mt = int(kernel["MacroTile%s" % tc])
     return mt % mxTile != 0 and mxTile % mt != 0
 

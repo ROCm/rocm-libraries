@@ -52,7 +52,7 @@ def _kernel(freeA=32, isa=_GFX950, subtile=True, dualPeriod=False):
     return kernel
 
 
-def _tileInfo(is2D):
+def _tileInfo(is2D, scaleMode=None):
     """Stub with the TileInfo fields the scale emitters read."""
     return SimpleNamespace(
         tc="MXSA",
@@ -61,6 +61,7 @@ def _tileInfo(is2D):
         mmaTileShape=(16, 4),
         bpe=1,
         lrSubtileShape=(2, 2),
+        scaleMode=scaleMode,
     )
 
 
@@ -157,6 +158,14 @@ class TestEmitters:
 
     def test_op_sel_2d_selects_byte_0_or_1_by_step(self):
         ti = _tileInfo(True)
+        assert [scaleOpSel(ti, a, k) for a in (0, 1, 2, 3) for k in (0, 1)] == [0, 1] * 4
+
+    def test_op_sel_2d_perm_dimension_selects_the_pair_byte_by_tile_parity(self):
+        ti = _tileInfo(True, "perm")
+        assert [scaleOpSel(ti, a, k) for a in (0, 1, 2, 3) for k in (0, 1)] == [0, 1, 2, 3, 0, 1, 2, 3]
+
+    def test_op_sel_2d_modtile_dimension_selects_by_step_only(self):
+        ti = _tileInfo(True, "modtile")
         assert [scaleOpSel(ti, a, k) for a in (0, 1, 2, 3) for k in (0, 1)] == [0, 1] * 4
 
     def test_phase_shift_moves_the_next_step_byte_to_byte_0(self):
@@ -436,31 +445,16 @@ def _tileState(macroTile0, freeA):
     }
 
 
-@pytest.mark.parametrize("macroTile0", [16, 48, 80, 112])
-def test_2d_a_scale_rejects_a_macro_tile_off_a_group_boundary(macroTile0):
-    state = _tileState(macroTile0, freeA=32)
-    assert not _validateMX2DFreeTile(state, False)
-    # The 1D scale has no group, so the same tile is not rejected by this check.
-    assert _validateMX2DFreeTile(_tileState(macroTile0, freeA=1), False)
-
-
-@pytest.mark.parametrize("macroTile0", [32, 64, 96, 256])
-def test_2d_a_scale_accepts_a_macro_tile_on_a_group_boundary(macroTile0):
+@pytest.mark.parametrize("macroTile0", [16, 32, 48, 64, 80, 96, 112, 256])
+def test_2d_a_scale_accepts_any_macro_tile0(macroTile0):
     assert _validateMX2DFreeTile(_tileState(macroTile0, freeA=32), False)
 
 
-def test_2d_a_scale_rejects_an_odd_miwavetile0_and_local_split_u_for_now(capsys):
-    state = _tileState(64, freeA=32)
-    state["MIWaveTile"] = [1, 2]
-    assert not _validateMX2DFreeTile(state, True)
-    assert "does not support an odd MIWaveTile0 yet" in capsys.readouterr().out
-    state = _tileState(64, freeA=32)
-    state["LocalSplitU"] = 2
-    assert not _validateMX2DFreeTile(state, True)
-    assert "does not support LocalSplitU > 1 yet" in capsys.readouterr().out
-    # The 1D scale keeps its own odd-tile and LocalSplitU support.
-    state = _tileState(64, freeA=1)
-    state.update({"MIWaveTile": [1, 2], "LocalSplitU": 2})
+@pytest.mark.parametrize("miWaveTile0,localSplitU", [(1, 1), (3, 1), (5, 1), (2, 2), (1, 2), (2, 4)])
+def test_2d_a_scale_accepts_odd_tiles_and_local_split_u(miWaveTile0, localSplitU):
+    state = _tileState(16 * miWaveTile0, freeA=32)
+    state["MIWaveTile"] = [miWaveTile0, 2]
+    state["LocalSplitU"] = localSplitU
     assert _validateMX2DFreeTile(state, False)
 
 
