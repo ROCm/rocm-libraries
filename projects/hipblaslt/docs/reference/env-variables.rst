@@ -250,6 +250,32 @@ notices go depends on logging:
         | Caps library-owned tuning scratch per device.
       - | Bytes (default: 1 GiB)
 
+Benchmarking
+============
+
+These variables change how kernels are launched to make benchmark timings match a workload.
+They do not change which kernel is selected or the result it computes. Each is read once, when the
+library first sets up a device, so set it before the first GEMM in the process. A process in a
+secure execution context ignores them.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 70,30
+
+    * - **Environment variable**
+      - **Value**
+
+    * - | ``HIPBLASLT_ICACHE_ROTATE_COPIES``
+        | Loads every code object this many more times, at other device addresses, and runs each
+          kernel launch from the next copy in turn. No launch then finds its code in the
+          instruction cache, as when a workload runs other kernels between its GEMMs.
+          ``hipblaslt-bench --icache_rotate`` sets it.
+        | Each copy takes device memory for every code object loaded. If a copy cannot be
+          loaded, the library warns and launches from the original code objects.
+      - | 0 or unset: Disabled (default)
+        | 1 to 1024: Number of extra copies
+        | Other values are ignored with an error message.
+
 Origami with Stream-K configuration
 ===================================
 

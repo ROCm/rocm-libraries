@@ -34,6 +34,7 @@
 #include <unordered_set>
 
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -182,6 +183,18 @@ namespace TensileLite
             // (1 = original only, 2 = +1 extra copy, etc.).
             int numRotationModules();
 
+            // Automatic code object rotation, for benchmarks that must start every kernel with
+            // a cold instruction cache. With extraCopies > 0, every code object file loaded
+            // afterwards is also loaded extraCopies more times at other device addresses, and
+            // each kernel launch uses the next copy in turn, so no launch finds its code in the
+            // instruction cache. Must be called before the first code object is loaded:
+            // hipErrorNotSupported otherwise, and hipErrorInvalidValue for a negative count. 0
+            // (the default) disables it. Code objects loaded from memory are not rotated.
+            hipError_t setCodeObjectRotation(int extraCopies);
+            // The extra copy count set by setCodeObjectRotation; 0 once a failed
+            // copy load or an out-of-memory retry has turned rotation off.
+            int codeObjectRotation() const;
+
         private:
             // startSwallowed carries the first kernel's start record to the last
             // kernel's stop.
@@ -198,6 +211,18 @@ namespace TensileLite
                                  std::string const& name,
                                  std::string const& codeObjectFile = {},
                                  bool               helperKernel   = false);
+            // getKernel from rotation copy copyIdx (0 = the original modules).
+            hipError_t getKernelFromCopy(hipFunction_t&     rv,
+                                         std::string const& name,
+                                         std::string const& codeObjectFile,
+                                         bool               helperKernel,
+                                         int                copyIdx);
+            // The copy the next launch uses: the next one in turn under automatic
+            // rotation, else the one selectRotationCopy chose.
+            int nextLaunchCopy();
+            // Loads the automatic rotation copies of a code object file that was
+            // just loaded. A failure turns automatic rotation off.
+            void loadAutomaticRotationCopies(std::string const& path);
             // Cached function for `name`, or null. Takes no lock.
             hipFunction_t cachedKernel(std::string const& name) const;
 
@@ -247,6 +272,13 @@ namespace TensileLite
             std::vector<std::vector<hipModule_t>>                       m_extraModuleCopies;
             std::vector<std::unordered_map<std::string, hipFunction_t>> m_extraKernels;
             std::atomic<int>                                            m_currentRotationCopy{0};
+            // Automatic rotation (setCodeObjectRotation): the extra copies loaded
+            // for each code object file, and the launches made so far, whose count
+            // picks each launch's copy. The copy is passed to getKernelFromCopy
+            // rather than stored in m_currentRotationCopy, so a launch from another
+            // thread cannot change it.
+            std::atomic<int>      m_autoRotationCopies{0};
+            std::atomic<uint64_t> m_autoRotationLaunches{0};
 
             // Record for module reload
             std::string m_lazyLoadArchitecture;

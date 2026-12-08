@@ -82,6 +82,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <complex>
@@ -3626,6 +3628,36 @@ namespace
         int                                                                                 device);
 #endif
 
+    // HIPBLASLT_ICACHE_ROTATE_COPIES=N, with N > 0, makes each adapter load every code object N
+    // more times and run each kernel launch from the next copy, so that no launch finds its
+    // code in the instruction cache. A workload that runs other kernels between its GEMMs
+    // starts them that way; a benchmark that runs one GEMM back to back does not.
+    // hipblaslt-bench sets it with --icache_rotate. Read once, through the secure accessor, so
+    // a process in a secure execution context ignores it.
+    int codeObjectRotationCopies()
+    {
+        // Each copy holds its own device memory for every code object loaded.
+        constexpr long kMaxCopies = 1024;
+        static int const copies = [] {
+            const char* env = rocblaslt_secure_getenv("HIPBLASLT_ICACHE_ROTATE_COPIES");
+            if(env == nullptr || *env == '\0')
+                return 0;
+            char* end = nullptr;
+            errno     = 0;
+            long const value = std::strtol(env, &end, 10);
+            if(errno != 0 || end == env || *end != '\0' || value < 0 || value > kMaxCopies)
+            {
+                std::ostringstream msg;
+                msg << "Ignoring HIPBLASLT_ICACHE_ROTATE_COPIES=" << env
+                    << ": expected an integer from 0 to " << kMaxCopies << std::endl;
+                log_error(__func__, msg.str());
+                return 0;
+            }
+            return static_cast<int>(value);
+        }();
+        return copies;
+    }
+
     // A shared_ptr that points at p's object without owning it, so copying and
     // destroying it never touches p's reference count.
     template <typename T>
@@ -3671,6 +3703,27 @@ namespace
                 // Allocate a new adapter using the current HIP device. It is
                 // owned here until published, so a throwing initialize frees it.
                 auto owned = std::make_unique<TensileLite::hip::SolutionAdapter>();
+
+                // Before initialize loads the first code object: only code objects
+                // loaded afterwards get rotation copies.
+                if(int const copies = codeObjectRotationCopies(); copies > 0)
+                {
+                    hipError_t const err = owned->setCodeObjectRotation(copies);
+                    if(err != hipSuccess)
+                    {
+                        std::ostringstream msg;
+                        msg << "Code object rotation is off: setCodeObjectRotation(" << copies
+                            << ") failed: " << hipGetErrorString(err) << std::endl;
+                        log_error(__func__, msg.str());
+                    }
+                    else if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
+                    {
+                        std::ostringstream msg;
+                        msg << "Code object rotation on device " << device << ": " << copies
+                            << " extra copies of each code object" << std::endl;
+                        log_info(__func__, msg.str());
+                    }
+                }
 
                 // Initialize the adapter and possibly the library
                 host.initialize(*owned, device);

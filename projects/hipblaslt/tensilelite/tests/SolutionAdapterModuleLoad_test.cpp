@@ -112,6 +112,9 @@ namespace
         unsigned                                    imagesIntactAtUnload = 0;
         hipError_t                                  failNextDataLoad     = hipSuccess;
         hipError_t                                  lastError            = hipSuccess;
+        // When 0 or more, the number of path loads to let through before one
+        // fails with hipErrorOutOfMemory. -1 lets every path load through.
+        int pathLoadsBeforeFailure = -1;
     };
 
     FakeModules* fake = nullptr;
@@ -145,6 +148,11 @@ namespace
     {
         NoInjectedFailure noFailure;
         ++fake->pathLoads;
+        if(fake->pathLoadsBeforeFailure >= 0 && fake->pathLoadsBeforeFailure-- == 0)
+        {
+            fake->lastError = hipErrorOutOfMemory;
+            return hipErrorOutOfMemory;
+        }
         std::ifstream file(path, std::ios::binary);
         if(!file)
         {
@@ -402,6 +410,90 @@ TEST_F(SolutionAdapterModuleLoad, AllocationFailureWhileRecordingARotationCopy)
                 adapter.loadCodeObjectFileExtraCopies(path("library.co"), 1);
             });
     }
+}
+
+// Automatic code object rotation (setCodeObjectRotation): every code object file
+// loaded afterwards is loaded again once per extra copy.
+
+TEST_F(SolutionAdapterModuleLoad, AutomaticRotationRejectsANegativeCountAndALateCall)
+{
+    auto const file = writeCodeObject("library.co");
+    SolutionAdapter adapter(api(false));
+
+    EXPECT_EQ(adapter.setCodeObjectRotation(-1), hipErrorInvalidValue);
+    EXPECT_EQ(adapter.codeObjectRotation(), 0);
+
+    ASSERT_EQ(adapter.loadCodeObjectFile(file), hipSuccess);
+    EXPECT_EQ(adapter.setCodeObjectRotation(2), hipErrorNotSupported)
+        << "the code object loaded before the call would have no copies";
+    EXPECT_EQ(adapter.codeObjectRotation(), 0);
+    EXPECT_EQ(adapter.numRotationModules(), 1);
+    EXPECT_EQ(modules.pathLoads, 1u);
+}
+
+TEST_F(SolutionAdapterModuleLoad, AutomaticRotationLoadsCopiesOfEveryCodeObjectFile)
+{
+    auto const first  = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    {
+        SolutionAdapter adapter(api(false));
+        ASSERT_EQ(adapter.setCodeObjectRotation(3), hipSuccess);
+        EXPECT_EQ(adapter.codeObjectRotation(), 3);
+
+        ASSERT_EQ(adapter.loadCodeObjectFile(first), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(second), hipSuccess);
+        EXPECT_EQ(adapter.numRotationModules(), 4);
+        EXPECT_EQ(modules.live.size(), 8u)
+            << "each file and each of its three copies must be a separate module";
+        EXPECT_EQ(adapter.codeObjectRotation(), 3);
+    }
+    EXPECT_EQ(modules.pathLoads, 8u);
+}
+
+TEST_F(SolutionAdapterModuleLoad, AutomaticRotationCopiesKeepTheirImages)
+{
+    writeCodeObject("library.co.real");
+    {
+        SolutionAdapter adapter(api(true));
+        ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess);
+        ASSERT_EQ(adapter.loadCodeObjectFile(path("library.co")), hipSuccess);
+        scribble();
+    }
+    EXPECT_EQ(modules.dataLoads, 3u);
+    EXPECT_EQ(modules.imagesIntactAtUnload, 3u)
+        << "an image was released before its module was unloaded";
+}
+
+TEST_F(SolutionAdapterModuleLoad, AFailedRotationCopyTurnsAutomaticRotationOff)
+{
+    auto const first  = writeCodeObject("first.co");
+    auto const second = writeCodeObject("second.co");
+    {
+        SolutionAdapter adapter(api(false));
+        ASSERT_EQ(adapter.setCodeObjectRotation(3), hipSuccess);
+
+        // The original and its first copy load; the second copy fails.
+        modules.pathLoadsBeforeFailure = 2;
+        EXPECT_EQ(adapter.loadCodeObjectFile(first), hipSuccess)
+            << "the original module was loaded, so the load must succeed";
+        EXPECT_EQ(adapter.codeObjectRotation(), 0);
+        EXPECT_EQ(fakeGetLastError(), hipSuccess)
+            << "the failed copy load was left pending for the caller";
+
+        ASSERT_EQ(adapter.loadCodeObjectFile(second), hipSuccess);
+    }
+    // first.co, its first copy, the failed second copy, then second.co alone.
+    EXPECT_EQ(modules.pathLoads, 4u);
+}
+
+TEST_F(SolutionAdapterModuleLoad, AllocationFailureWhileLoadingAutomaticRotationCopies)
+{
+    writeCodeObject("library.co.real");
+    sweepAllocationFailures(
+        [&](SolutionAdapter& adapter) { ASSERT_EQ(adapter.setCodeObjectRotation(2), hipSuccess); },
+        [&](SolutionAdapter& adapter) {
+            static_cast<void>(adapter.loadCodeObjectFile(path("library.co")));
+        });
 }
 
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS

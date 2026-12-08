@@ -281,6 +281,10 @@ namespace TensileLite
                 });
                 m_extraKernels.clear();
                 m_currentRotationCopy.store(0);
+                // The retry runs short of device memory, so automatic rotation
+                // does not load its copies again: it would multiply the memory
+                // that ran out.
+                m_autoRotationCopies.store(0, std::memory_order_release);
             }
 
             for(auto module : modules)
@@ -297,7 +301,8 @@ namespace TensileLite
                 std::cerr << "[icache-rotate] WARNING: out-of-memory retry is dropping "
                           << extraModuleCopies.size()
                           << " rotation copy set(s); I-cache rotation is now disabled "
-                          << "until loadCodeObjectFileExtraCopies() is called again." << std::endl;
+                          << "until loadCodeObjectFileExtraCopies() is called again, and "
+                          << "automatic code object rotation is off." << std::endl;
             }
             for(auto const& copyModules : extraModuleCopies)
             {
@@ -362,6 +367,9 @@ namespace TensileLite
                 }
                 m_loadedCOFiles.insert(key, true).store(true, std::memory_order_release);
             }
+            // After the original is recorded: until a copy slot holds this file,
+            // a launch from that slot falls back to the original module.
+            loadAutomaticRotationCopies(path);
             Debug::Instance().markerStop();
             return hipSuccess;
         }
@@ -763,8 +771,16 @@ namespace TensileLite
                                               std::string const& codeObjectFile,
                                               bool               helperKernel)
         {
-            int copyIdx = m_currentRotationCopy.load();
+            return getKernelFromCopy(
+                rv, name, codeObjectFile, helperKernel, m_currentRotationCopy.load());
+        }
 
+        hipError_t SolutionAdapter::getKernelFromCopy(hipFunction_t&     rv,
+                                                      std::string const& name,
+                                                      std::string const& codeObjectFile,
+                                                      bool               helperKernel,
+                                                      int                copyIdx)
+        {
             if(copyIdx == 0)
             {
                 if(hipFunction_t cached = cachedKernel(name))
@@ -974,6 +990,58 @@ namespace TensileLite
             // loaded.
             std::lock_guard<std::mutex> guard(m_access);
             return 1 + (int)m_extraModuleCopies.size();
+        }
+
+        hipError_t SolutionAdapter::setCodeObjectRotation(int extraCopies)
+        {
+            if(extraCopies < 0)
+                return hipErrorInvalidValue;
+
+            // A code object loaded before this has no copies, so its kernels would
+            // run from the original module on every launch.
+            std::lock_guard<std::mutex> guard(m_access);
+            if(!m_modules.empty() || !m_extraModuleCopies.empty())
+                return hipErrorNotSupported;
+            m_autoRotationCopies.store(extraCopies, std::memory_order_release);
+            m_autoRotationLaunches.store(0, std::memory_order_relaxed);
+            return hipSuccess;
+        }
+
+        int SolutionAdapter::codeObjectRotation() const
+        {
+            return m_autoRotationCopies.load(std::memory_order_acquire);
+        }
+
+        int SolutionAdapter::nextLaunchCopy()
+        {
+            int const extraCopies = m_autoRotationCopies.load(std::memory_order_acquire);
+            if(extraCopies <= 0)
+                return m_currentRotationCopy.load();
+
+            // Copy 0 is the original module. getKernelFromCopy falls back to it
+            // for a slot that does not hold the kernel's code object.
+            uint64_t const launch = m_autoRotationLaunches.fetch_add(1, std::memory_order_relaxed);
+            return static_cast<int>(launch % (static_cast<uint64_t>(extraCopies) + 1));
+        }
+
+        void SolutionAdapter::loadAutomaticRotationCopies(std::string const& path)
+        {
+            int const extraCopies = m_autoRotationCopies.load(std::memory_order_acquire);
+            if(extraCopies <= 0)
+                return;
+
+            hipError_t const err = loadCodeObjectFileExtraCopies(path, extraCopies);
+            if(err == hipSuccess)
+                return;
+
+            // The failed load is reported here; it is not the caller's error.
+            (void)m_moduleApi.getLastError();
+            // The copies already loaded stay until the adapter is destroyed, but
+            // launches go back to the original modules.
+            m_autoRotationCopies.store(0, std::memory_order_release);
+            std::cerr << "[icache-rotate] WARNING: loading the rotation copies of " << path
+                      << " failed (" << hipGetErrorString(err)
+                      << "); automatic code object rotation is off." << std::endl;
         }
 
         // We should update the constructor to set this to avoid
@@ -1244,6 +1312,7 @@ namespace TensileLite
             }
 
             hipFunction_t function;
+            int const     copyIdx    = nextLaunchCopy();
             auto          findKernel = [&]() {
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
                 // Helper kernels carry their solution's code object name, but
@@ -1259,8 +1328,11 @@ namespace TensileLite
                         return err;
                 }
 #endif
-                return getKernel(
-                    function, kernel.kernelName, kernel.codeObjectFile, kernel.isHelperKernel);
+                return getKernelFromCopy(function,
+                                         kernel.kernelName,
+                                         kernel.codeObjectFile,
+                                         kernel.isHelperKernel,
+                                         copyIdx);
             };
             HIP_CHECK_RETURN_WITH_LOG(
                 findKernel(), [&](hipError_t error) {
