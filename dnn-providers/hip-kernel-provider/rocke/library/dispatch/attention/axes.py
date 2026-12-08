@@ -585,9 +585,6 @@ _PRODUCTION_STACKS: Mapping[Tuple[str, str], Tuple[Tuple[str, Mapping], ...]] = 
         ("baseline", {}),
         ("wpid", {"use_wave_page_id_load": True}),
         ("swz_wpid", _SWZ_WPID),
-        ("sred", {"use_scalar_reduce": True}),
-        ("wpid_sred", {"use_wave_page_id_load": True, "use_scalar_reduce": True}),
-        ("swz_wpid_sred", {**_SWZ_WPID, "use_scalar_reduce": True}),
     ),
 }
 # Production micro-axes layered on some stacks: padded K for the single-K

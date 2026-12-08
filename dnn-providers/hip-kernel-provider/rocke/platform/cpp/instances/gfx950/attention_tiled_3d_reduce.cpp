@@ -478,7 +478,7 @@ void rocke_gfx950_attention_tiled_3d_reduce_normalize_pass(
         int acc_chunk;
         int chunk_idx = 0;
         int li_base;
-        rocke_value_t* seg_slice_idx;
+        rocke_value_t* seg_slice_idx64;
         rocke_value_t* seg_slice_bytes;
         rocke_value_t* seg_base_ptr;
         rocke_value_t* seg_rsrc;
@@ -492,11 +492,16 @@ void rocke_gfx950_attention_tiled_3d_reduce_normalize_pass(
         }
         page_bytes = page_segs * HD * 4;
 
-        seg_slice_idx = rocke_b_add(b, rocke_b_mul(b, ctx->q_token, ctx->num_qh_p), ctx->q_head);
         {
-            rocke_value_t* idx64 = rocke_b_zext(b, seg_slice_idx, rocke_i64());
+            rocke_value_t* q_token64 = rocke_b_zext(b, ctx->q_token, rocke_i64());
+            rocke_value_t* num_qh64 = rocke_b_zext(b, ctx->num_qh_p, rocke_i64());
+            rocke_value_t* slice_row64 = rocke_b_mul(b, q_token64, num_qh64);
+            rocke_value_t* q_head64 = rocke_b_zext(b, ctx->q_head, rocke_i64());
+            seg_slice_idx64 = rocke_b_add(b, slice_row64, q_head64);
+        }
+        {
             rocke_value_t* stride64 = rocke_b_const_i64(b, (int64_t)NUM_SEG * HD * 4);
-            seg_slice_bytes = rocke_b_mul(b, idx64, stride64);
+            seg_slice_bytes = rocke_b_mul(b, seg_slice_idx64, stride64);
         }
         seg_base_ptr = rocke_b_global_ptr_add(b, ctx->seg_out, seg_slice_bytes);
         {
@@ -505,9 +510,8 @@ void rocke_gfx950_attention_tiled_3d_reduce_normalize_pass(
         }
         tid_b = rocke_b_mul(b, ctx->tid, rocke_b_const_i32(b, 4));
         {
-            rocke_value_t* idx64 = rocke_b_zext(b, seg_slice_idx, rocke_i64());
             rocke_value_t* stride64 = rocke_b_const_i64(b, (int64_t)HD * 2);
-            out_slice_bytes = rocke_b_mul(b, idx64, stride64);
+            out_slice_bytes = rocke_b_mul(b, seg_slice_idx64, stride64);
         }
         out_base_ptr = rocke_b_global_ptr_add(b, ctx->out, out_slice_bytes);
 

@@ -393,7 +393,7 @@ int rocke_unified_attention_reduce_tiled_spec_kernel_name(
     size_t out_len = 0;
     rocke_status_t st;
 
-    if(s == NULL || buf == NULL || cap == 0)
+    if(s == NULL || buf == NULL || cap == 0 || s->use_scalar_reduce)
     {
         return -1;
     }

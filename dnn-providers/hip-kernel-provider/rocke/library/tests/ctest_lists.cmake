@@ -987,6 +987,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_attention_unified_2d_masked_tile_numeric.py"
     "test_attention_unified_scalar_masked_tile_numeric.py"
     "test_attention_tiled_3d_wave_page_id_load.py"
+    "test_attention_tiled_3d_scalar_reduce.py::TestScalarReduceGpu"
     "test_kda_chunkwise_gfx942_numeric.py"
     "test_kda_chunkwise_gfx950_numeric.py"
     "test_kda_gdn_gfx950_numeric.py"

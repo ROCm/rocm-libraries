@@ -375,6 +375,7 @@ class UnifiedSpace(WavesPerEuSpace):
                     name: value
                     for name, value in _declared_defaults(type(reduce))
                     if name not in _LSE_OUTPUT_FIELDS
+                    and not (name == "use_scalar_reduce" and value is False)
                 }
             ),
         }

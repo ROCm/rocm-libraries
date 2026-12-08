@@ -1526,6 +1526,10 @@ def build_unified_attention_reduce_tiled(
       3. acc[d] = sum_s segm_output[s,d] * exp2(segm_max[s] - overall_max)
       4. output[d] = acc[d] / overall_expsum  (with 0/0 -> 0)
     """
+    if spec.use_scalar_reduce and arch != "gfx950":
+        raise ValueError(
+            f"use_scalar_reduce is only supported on gfx950 (got arch={arch!r})"
+        )
     HD = spec.head_size
     NUM_SEG = spec.num_segments
     dtype = spec.dtype_ir
@@ -1691,9 +1695,12 @@ def build_unified_attention_reduce_tiled(
     # use_scalar_reduce is enabled with NUM_SEG <= 64) rather than
     # reloading seg_max + recomputing exp2 per dim.
     if spec.use_scalar_reduce:
-        seg_slice_idx = b.add(b.mul(q_token, num_qh_p), q_head)
+        seg_slice_idx64 = b.add(
+            b.mul(b.zext(q_token, I64), b.zext(num_qh_p, I64)),
+            b.zext(q_head, I64),
+        )
         seg_slice_bytes = b.mul(
-            b.zext(seg_slice_idx, I64),
+            seg_slice_idx64,
             b.const_i64(NUM_SEG * HD * 4),
         )
         seg_base_ptr = b.global_ptr_add(seg_out, seg_slice_bytes)
@@ -1705,7 +1712,7 @@ def build_unified_attention_reduce_tiled(
         page_segs = 1 << (raw_page_segs.bit_length() - 1)
         page_bytes = page_segs * HD * 4
         out_slice_bytes = b.mul(
-            b.zext(seg_slice_idx, I64),
+            seg_slice_idx64,
             b.const_i64(HD * 2),
         )
         out_base_ptr = b.global_ptr_add(out, out_slice_bytes)

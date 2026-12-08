@@ -76,6 +76,8 @@ def tiled_reduce_unsupported_reason(spec, *, arch: str):
     arch_ok, arch_reason = validate_tiled_attention_arch(arch)
     if not arch_ok:
         return f"tiled reduce kernel: {arch_reason}"
+    if getattr(spec, "use_scalar_reduce", False) and arch != "gfx950":
+        return f"use_scalar_reduce is only supported on gfx950 (got arch={arch!r})"
     if spec.dtype not in ("fp16", "bf16"):
         return f"tiled reduce kernel currently supports fp16/bf16 (got {spec.dtype!r})"
     if spec.head_size <= 0 or spec.head_size % REDUCE_THREADS != 0:
