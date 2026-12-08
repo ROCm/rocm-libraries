@@ -53,7 +53,9 @@ def test_a_line_parses_as_its_consumer_reads_it():
 
 def test_a_phase_prints_its_start_and_end_and_at_most_once_per_interval_between():
     clock, stream = _Clock(1000.0), io.StringIO()
-    phase = Phase("train", 10, "round", clock=clock, stream=stream, interval=30)
+    phase = Phase(
+        "train", 10, "round", clock=clock, ticker=clock, stream=stream, interval=30
+    )
     phase.start()
     for now, done in ((1010, 1), (1030, 2), (1031, 3), (1061, 3), (2000, 3), (2001, 1)):
         clock.now = now
@@ -64,6 +66,19 @@ def test_a_phase_prints_its_start_and_end_and_at_most_once_per_interval_between(
     # 1010 is inside the interval; 1031 too; 2000 has not moved; done never falls back.
     assert readings == [(0, 1000), (2, 1030), (3, 1061), (3, 2002)]
     assert {r["total"] for r in _readings(stream.getvalue())} == {"10"}
+
+
+def test_a_wall_clock_stepped_back_does_not_silence_a_phase():
+    """The lines are spaced on a monotonic clock and stamped with the wall clock."""
+    wall, ticker, stream = _Clock(5000.0), _Clock(10.0), io.StringIO()
+    phase = Phase(
+        "train", 10, "round", clock=wall, ticker=ticker, stream=stream, interval=30
+    )
+    phase.start()
+    wall.now, ticker.now = 1000.0, 45.0  # an NTP step back an hour; 35 s did pass
+    phase.advance(4)
+    readings = [(int(r["done"]), int(r["ts"])) for r in _readings(stream.getvalue())]
+    assert readings == [(0, 5000), (4, 1000)]
 
 
 def test_a_phase_that_raises_prints_no_end_line():

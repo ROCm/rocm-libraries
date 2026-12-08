@@ -43,9 +43,10 @@ class Phase:
     """One phase's progress: `start()`, `advance(done)` as it goes, `end()` when it is done.
 
     Used as a context manager it starts on entry and ends on a normal exit; a phase that
-    raises prints no end line. `clock` (seconds since the epoch) stamps each line and spaces
-    the lines `advance` prints, `interval` apart (INTERVAL_SECONDS when None); `stream`
-    defaults to the current `sys.stderr`."""
+    raises prints no end line. `clock` (seconds since the epoch) stamps each line; `ticker`
+    (a monotonic clock, so a wall-clock step cannot hold lines back) spaces the lines
+    `advance` prints, `interval` apart (INTERVAL_SECONDS when None); `stream` defaults to
+    the current `sys.stderr`."""
 
     def __init__(
         self,
@@ -54,6 +55,7 @@ class Phase:
         unit: str,
         *,
         clock: Callable[[], float] = time.time,
+        ticker: Callable[[], float] = time.monotonic,
         stream: TextIO | None = None,
         interval: float | None = None,
     ) -> None:
@@ -65,14 +67,13 @@ class Phase:
             raise ValueError(f"progress total must not be negative: {total}")
         self.stage, self.total, self.unit = stage, total, unit
         self.done = 0
-        self._clock, self._stream = clock, stream
+        self._clock, self._ticker, self._stream = clock, ticker, stream
         self._interval = INTERVAL_SECONDS if interval is None else interval
         self._printed: tuple[int, float] | None = None
 
     def _emit(self) -> None:
         global _silenced
-        now = self._clock()
-        self._printed = (self.done, now)
+        self._printed = (self.done, self._ticker())
         if _silenced:
             return
         stream = self._stream if self._stream is not None else sys.stderr
@@ -81,7 +82,9 @@ class Phase:
             return
         try:
             stream.write(
-                progress_line(self.stage, self.done, self.total, self.unit, int(now))
+                progress_line(
+                    self.stage, self.done, self.total, self.unit, int(self._clock())
+                )
                 + "\n"
             )
             stream.flush()
@@ -100,7 +103,7 @@ class Phase:
         if self._printed is None:
             return
         printed, at = self._printed
-        if self.done != printed and self._clock() - at >= self._interval:
+        if self.done != printed and self._ticker() - at >= self._interval:
             self._emit()
 
     def end(self, done: int | None = None) -> None:
