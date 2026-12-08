@@ -30,6 +30,7 @@ from bisect import bisect_left
 import copy
 import io
 import math
+import os
 
 from rocisa.instruction import SBitcmp1B32
 
@@ -2652,6 +2653,12 @@ class LogicalScheduler:
             self._annotate_deps_partition(pi, slots, cfg, lr_by_data,
                                           gr_by_tensor, lr_by_tensor)
         self._markIssueEarly()
+        # The hazards as annotated, before later passes prune or chain them;
+        # SyncCheck verifies the emitted loop against these.
+        for slots in self._partitions:
+            for slot in slots:
+                for p in ([slot.mfma] if slot.mfma else []) + slot.lrs + slot.grs:
+                    p.syncDeps = [(d.ref, d.mt_offset) for d in p.deps]
 
     def _markIssueEarly(self):
         """Let ring and plane slots issue some GRs before their LRs.
@@ -8387,7 +8394,70 @@ class LogicalScheduler:
                 module.add(_STtraceData(comment="trace: emit M0 to SQTT"))
             _emitBodySetupBranch(
                 module, bodies[ui], setups[ui], branches[ui], hoist=isGfx1250)
+        # On by default where it has been validated (gfx950); elsewhere opt in
+        # with TENSILE_SUBTILE_SYNC_CHECK=1 (or verbose); 0 turns it off.
+        syncCheck = os.environ.get("TENSILE_SUBTILE_SYNC_CHECK", "")
+        if syncCheck != "0" and (syncCheck or tuple(self._kernel.get("ISA", ())) == (9, 5, 0)):
+            self._syncCheckMainloop(module, verbose=syncCheck == "verbose")
         return module
+
+    @staticmethod
+    def _syncKey(p):
+        """Placement identity that survives the per-unroll deep copies."""
+        def rng(t):
+            return (t.subIterK_start, t.subIterK_end, t.tileId_start, t.tileId_end) if t else None
+        if isinstance(p, MFMAPlacement):
+            return ("MFMA", p.subIterK, rng(p.tileA), rng(p.tileB))
+        return (type(p).__name__, p.tensor, p.mtIteration, p.partition, p.subIterK_slot,
+                rng(p.tiles), getattr(p, "unrollId", 0))
+
+    def _syncCheckMainloop(self, module, verbose=False):
+        """Check the emitted main loop against the annotated hazards (SyncCheck)."""
+        from rocisa.instruction import MFMAInstruction, MXMFMAInstruction
+        from .InstructionScheduler import _isBarrier, _isBufferLoad, _isDsRead, _isWaitCnt
+        from .SyncCheck import BARRIER, LOAD, MFMA, READ, WAIT, Event, checkLoopSync
+
+        owner = {}
+        for ui, emitted_3d in enumerate(self._emitted_per_unroll):
+            for partition in emitted_3d:
+                for group in partition:
+                    for em in group:
+                        for inst in em.instructions:
+                            owner[id(inst)] = (ui, em.source)
+        events, started, copy_ = [], set(), 0
+        for inst in module.flatitems():
+            ui, src = owner.get(id(inst), (copy_, None))
+            copy_ = ui
+            if _isBufferLoad(inst):
+                kind = LOAD
+            elif _isDsRead(inst):
+                kind = READ
+            elif isinstance(inst, (MFMAInstruction, MXMFMAInstruction)):
+                kind = MFMA
+            elif _isWaitCnt(inst):
+                events.append(Event(copy=ui, kind=WAIT,
+                                    vmcnt=inst.vlcnt if inst.vlcnt >= 0 else None,
+                                    lgkmcnt=inst.dscnt if inst.dscnt >= 0 else None))
+                continue
+            elif _isBarrier(inst):
+                events.append(Event(copy=ui, kind=BARRIER))
+                continue
+            else:
+                continue
+            placed = isinstance(src, (GRPlacement, LRPlacement, MFMAPlacement))
+            key = self._syncKey(src) if placed else None
+            deps = ()
+            if placed and (ui, id(src)) not in started:
+                started.add((ui, id(src)))
+                deps = [(self._syncKey(ref), d) for ref, d in getattr(src, "syncDeps", ())
+                        if isinstance(ref, (GRPlacement, LRPlacement))]
+            events.append(Event(copy=ui, kind=kind, owner=key, deps=deps, text=str(inst).split("//")[0].strip()))
+        errors, stats = checkLoopSync(events, numCopies=len(self._emitted_per_unroll))
+        if verbose:
+            print("SyncCheck: %u hazards checked, %u from outside the loop, %u uncovered"
+                  % (stats["checked"], stats["outside"], len(errors)))
+        if errors:
+            raise RuntimeError("Subtile main loop sync check failed:\n  " + "\n  ".join(errors[:20]))
 
     def emitMainAndExitLoops(self, writer, kernel, tensorParametersA=None, tensorParametersB=None):
         """Emit preloop + mainloop + NGLL + NLL exit paths (no tail).
