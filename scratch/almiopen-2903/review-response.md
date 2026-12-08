@@ -38,5 +38,5 @@ Below are his findings and the status of each at head `332e7829236`. More detail
 
 ### Still open
 
-- X6 on gfx1201, both engines (`full` `x6_2d_i4501x4501_n1c2_fp32_cf`): the validator fails while the diff shows 0 mismatches. That points to a NaN in the expected or device output, because `TensorDiff` does not count NaN as a mismatch. A repro on gfx1201 with `HIPDNN_TEST_HOST_INPUT_FILL=1` is next. The case is not skipped or weakened.
+- X6 on gfx1201, both engines (`full` `x6_2d_i4501x4501_n1c2_fp32_cf`): the output equals the CPU reference (0 mismatched elements, largest difference 0), yet the host validator returns false without logging an element. It logs every NaN, Inf or out-of-tolerance element, so this is not a NaN: the fault is in the comparison path on gfx1201, not in the engines. A repro on gfx1201 is next. (Corrected after review round 2; this item first said NaN.) The case is not skipped or weakened.
 - Golden data G1–G15, the GPU-reference rank check and grid-stride fix, and a CI lane for `full` are follow-ups.
