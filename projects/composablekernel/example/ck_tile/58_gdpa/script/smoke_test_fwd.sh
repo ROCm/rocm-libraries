@@ -50,6 +50,14 @@ for prec in $PRECS; do
                     -norm_weights=1 -norm_residual=2
             done
         done
+        # other head counts: fewer than a workgroup's three teams, and clusters of workgroups
+        # (two, and four with the last one not full)
+        for heads in 1 2 6 11; do
+            run -prec=$prec -mode=$mode -b=40 -h=$heads -s=300 -s_k=100 -rms_norm=1 \
+                -q_residual=1 -layernorm=1
+        done
+        run -prec=$prec -mode=$mode -b=40 -h=8 -h_k=2 -s=300 -s_k=300 -rms_norm=1 -layernorm=1 \
+            -norm_weights=1 -norm_residual=2
     done
 done
 # jagged batches (group mode), a batch without keys and one without queries

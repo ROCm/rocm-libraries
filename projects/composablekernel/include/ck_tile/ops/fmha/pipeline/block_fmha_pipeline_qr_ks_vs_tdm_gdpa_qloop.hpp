@@ -130,7 +130,7 @@ struct QrTdmGdpaResidentLdsArenaLayout
                     // ... and each team keeps its norm arguments here between the tiles (kParkBytes
                     // a team)
     static constexpr index_t kParkOffset = kNormOffset + kNormBufs * kNormBufSize;
-    static constexpr index_t kParkBytes  = 64;
+    static constexpr index_t kParkBytes  = 128;
     // ... and its head's RMS norm weights (a value a column of O)
     static constexpr index_t kWeightOffset = kParkOffset + kTeams * kParkBytes;
     static constexpr index_t kWeightBytes =
@@ -226,11 +226,27 @@ struct QrTdmGdpaRowNormArgs
     index_t residual_rows   = 0;
     float rms_norm_eps      = 1e-5f;
     float layernorm_eps     = 1e-5f;
-    // A row's heads may be fewer than the teams: 1 / heads, and whether this wave's team has
-    // one of them (a team past the heads runs head 0 once more and adds nothing to the rows'
-    // sums).
+    // The heads of this wave's workgroup may be fewer than its teams: 1 / those heads, and
+    // whether this wave's team has one of them (a team past them runs the workgroup's first
+    // head once more and adds nothing to the rows' sums).
     float inv_heads  = 1.f / 3;
     bool head_counts = true;
+    // More heads than a workgroup's teams: a cluster of `groups` workgroups takes a query
+    // tile's heads, the teams' number each and the last one last_group_heads. Their workgroups
+    // exchange their rows' sums through memory, `exchange`: three floats a workgroup of this
+    // workgroup's rows from its first on (as residual_rows counts them), exchange_stride
+    // floats a row and exchange_group_stride a workgroup apart, the first workgroup's first.
+    // group: this workgroup; heads_share: its heads over the row's; inv_row_heads: 1 / the
+    // row's heads.
+    bool clustered                = false;
+    float* exchange               = nullptr;
+    index_t exchange_stride       = 0;
+    index_t exchange_group_stride = 0;
+    index_t groups                = 1;
+    index_t group                 = 0;
+    float last_group_heads        = 3.f;
+    float heads_share             = 1.f;
+    float inv_row_heads           = 1.f / 3;
 };
 
 namespace detail {
@@ -565,6 +581,161 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             second_css);
     }
 
+    // A cluster of workgroups on a query tile's heads (QrTdmGdpaRowNormArgs::clustered): the
+    // workgroups' sums of this wave's rows of the tile at row0, exchanged through memory.
+    // Slot i_float of a row is a float of workgroup i_group's: each workgroup's team 0 writes
+    // its own (ClusterPublish, the workgroup's every team has the same), and past the
+    // cluster's barrier (ClusterSync) every wave reads every workgroup's. A row past the
+    // rows' end has no slot: nothing is written for it, and 0 is read.
+    struct ClusterSlots
+    {
+        float* base; // the tile's first row, the first workgroup
+        index_t stride;
+        index_t group_stride;
+        index_t rows; // from the tile's first row on
+        index_t groups;
+        index_t group;
+        float last_group_heads;
+        float heads_share;
+        float inv_row_heads;
+    };
+    CK_TILE_DEVICE static ClusterSlots ClusterSlotsOf(char* arena, index_t team, index_t row0)
+    {
+        ClusterSlots c;
+        c.stride       = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::exchange_stride);
+        c.group_stride = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::exchange_group_stride);
+        c.base         = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::exchange) +
+                 static_cast<long_index_t>(row0) * c.stride;
+        c.rows             = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::residual_rows) - row0;
+        c.groups           = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::groups);
+        c.group            = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::group);
+        c.last_group_heads = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::last_group_heads);
+        c.heads_share      = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::heads_share);
+        c.inv_row_heads    = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::inv_row_heads);
+        // (the wave's one value each: scalars, the slots' addresses come of them)
+        return amd_wave_read_first_lane(c);
+    }
+    // (a workgroup past the cluster's: the last one's slot, which the reader leaves out)
+    template <typename Like>
+    CK_TILE_DEVICE static auto
+    ClusterSlot(const ClusterSlots& c, index_t i_group, index_t i_float, const Like& like)
+    {
+        // (system scope: another workgroup's store is read)
+        auto view = make_naive_tensor_view<address_space_enum::global,
+                                           memory_operation_enum::set,
+                                           amd_buffer_coherence_enum::slc>(
+            c.base + static_cast<long_index_t>(min(i_group, c.groups - 1)) * c.group_stride +
+                i_float,
+            make_tuple(c.rows),
+            make_tuple(c.stride),
+            number<1>{},
+            number<1>{});
+        return make_tile_window(view, make_tuple(number<kM0>{}), {0}, like.get_tile_distribution());
+    }
+    template <typename Sum>
+    CK_TILE_DEVICE static void
+    ClusterPublish(const ClusterSlots& c, index_t team, index_t i_float, const Sum& sum)
+    {
+        if(team == 0)
+        {
+            auto slot = ClusterSlot(c, c.group, i_float, sum);
+            store_tile(slot, sum);
+        }
+    }
+    // Every workgroup of the cluster has published: this wave's stores done, then the
+    // workgroup's barrier and the cluster's. Only a workgroup's first wave waits for the
+    // cluster (cluster_barrier), so the workgroup's waves meet at a second barrier of theirs,
+    // which that wave reaches when the cluster has arrived.
+    CK_TILE_DEVICE static void ClusterSync()
+    {
+        s_wait_dscnt<0>();
+        buffer_store_fence(0);
+        cluster_barrier();
+        block_sync_lds<0>();
+    }
+    // (the heads of workgroup i_group)
+    CK_TILE_DEVICE static float ClusterGroupHeads(const ClusterSlots& c, index_t i_group)
+    {
+        return i_group + 1 < c.groups ? static_cast<float>(kTeams) : c.last_group_heads;
+    }
+    // the most workgroups a cluster has (FmhaFwdKernel::kHeadGroupsMax): every wave reads that
+    // many slots at once
+    static constexpr index_t kClusterGroupsMax = 4;
+    // `mean` and `css` of this workgroup's heads of the rows (ExchangeRowMoments) become the
+    // row's over the cluster's every head, as ExchangeRowMoments combines the teams': the
+    // workgroups' means less the first workgroup's, a workgroup counting as its heads. css is
+    // scaled by heads_share, so that css * inv_heads of this workgroup is the row's variance.
+    template <typename Sum>
+    CK_TILE_DEVICE static void
+    ClusterExchangeMoments(char* arena, index_t team, index_t row0, Sum& mean, Sum& css)
+    {
+        const ClusterSlots c = ClusterSlotsOf(arena, team, row0);
+        ClusterPublish(c, team, 0, mean);
+        ClusterPublish(c, team, 1, css);
+        ClusterSync();
+        Sum means[kClusterGroupsMax], csss[kClusterGroupsMax];
+        static_for<0, kClusterGroupsMax, 1>{}([&](auto i_group) {
+            auto mean_slot = ClusterSlot(c, i_group, 0, mean);
+            auto css_slot  = ClusterSlot(c, i_group, 1, css);
+            means[i_group] = load_tile(mean_slot);
+            csss[i_group]  = load_tile(css_slot);
+        });
+        mean       = means[0];
+        css        = csss[0];
+        auto sum_d = mean;
+        clear_tile(sum_d);
+        auto sum_d2 = sum_d;
+        static_for<1, kClusterGroupsMax, 1>{}([&](auto i_group) {
+            // (a workgroup past the cluster's: no heads, nothing of it counts)
+            const bool counts = i_group < c.groups;
+            const float heads = counts ? ClusterGroupHeads(c, i_group) : 0.f;
+            const float one   = counts ? 1.f : 0.f;
+            tile_elementwise_inout(
+                [&](auto& a, auto& b, auto& cs, const auto& m, const auto& mg, const auto& cg) {
+                    const auto d = (mg - m) * heads;
+                    a += d;
+                    b += d * (mg - m);
+                    cs += cg * one;
+                },
+                sum_d,
+                sum_d2,
+                css,
+                mean,
+                means[i_group],
+                csss[i_group]);
+        });
+        tile_elementwise_inout(
+            [&](auto& m, auto& cs, const auto& a, const auto& b) {
+                m += a * c.inv_row_heads;
+                cs = (cs + (b - a * a * c.inv_row_heads) * static_cast<float>(kN1)) * c.heads_share;
+            },
+            mean,
+            css,
+            sum_d,
+            sum_d2);
+    }
+    // `sum` of this workgroup's heads of the rows becomes the row's over the cluster's every
+    // head, scaled by heads_share (see ClusterExchangeMoments)
+    template <typename Sum>
+    CK_TILE_DEVICE static void ClusterExchangeSum(char* arena, index_t team, index_t row0, Sum& sum)
+    {
+        const ClusterSlots c = ClusterSlotsOf(arena, team, row0);
+        ClusterPublish(c, team, 2, sum);
+        ClusterSync();
+        Sum sums[kClusterGroupsMax];
+        static_for<0, kClusterGroupsMax, 1>{}([&](auto i_group) {
+            auto slot     = ClusterSlot(c, i_group, 2, sum);
+            sums[i_group] = load_tile(slot);
+        });
+        sum = sums[0];
+        static_for<1, kClusterGroupsMax, 1>{}([&](auto i_group) {
+            const float one = i_group < c.groups ? 1.f : 0.f;
+            tile_elementwise_inout(
+                [&](auto& a, const auto& b) { a += b * one; }, sum, sums[i_group]);
+        });
+        tile_elementwise_inout([&](auto& a) { a *= c.heads_share; }, sum);
+    }
+
     // This team's head of this wave's rows, from the head's sum and sum of squares of a row:
     // `sum` becomes the head's mean and `sum_sq` the sum of the squares about that mean, as
     // sum_sq - kN1 * mean^2. That difference is sound while it is kCentredBelow of sum_sq or
@@ -836,6 +1007,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                            char* arena,
                                            index_t team,
                                            index_t event,
+                                           index_t row0,
                                            float o_factor,
                                            const QrTdmGdpaRowNormArgs& norm)
     {
@@ -845,6 +1017,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         if(!norm.head_counts)
             clear_tile(sum_sq);
         ExchangeRowSums(arena, team, event, sum_sq);
+        if(norm.clustered)
+            ClusterExchangeSum(arena, team, row0, sum_sq);
         // a row's 1 / rms
         const float eps         = norm.rms_norm_eps;
         const float mean_factor = o_factor * o_factor * norm.inv_heads * (1.f / kN1);
@@ -867,6 +1041,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                              char* arena,
                                              index_t team,
                                              index_t event,
+                                             index_t row0,
                                              const QrTdmGdpaRowNormArgs& norm)
     {
         const auto f_sum = [](auto e0, auto e1) { return e0 + e1; };
@@ -923,6 +1098,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         if(!norm.head_counts)
             clear_tile(sum_sq);
         ExchangeRowMoments(arena, team, event, sum, sum_sq, norm.inv_heads);
+        if(norm.clustered)
+            ClusterExchangeMoments(arena, team, row0, sum, sum_sq);
         const float eps   = norm.layernorm_eps;
         const float inv_n = norm.inv_heads * (1.f / kN1);
         // a row's 1 / std (sum_sq) and -mean / std (sum), and (x - mean) / std a fused
@@ -1217,6 +1394,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                               QDataType* x,
                                               char* arena,
                                               index_t team,
+                                              index_t row0,
                                               float o_factor,
                                               const QrTdmGdpaRowNormArgs& norm)
     {
@@ -1311,6 +1489,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         if(!norm.head_counts)
             clear_tile(sum_sq);
         ExchangeRowMoments(arena, team, 0, sum, sum_sq, norm.inv_heads);
+        if(norm.clustered)
+            ClusterExchangeMoments(arena, team, row0, sum, sum_sq);
         const float eps   = norm.layernorm_eps;
         const float inv_n = norm.inv_heads * (1.f / kN1);
         tile_elementwise_inout(
@@ -1842,9 +2022,11 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             };
             // the next tile's Q' (its rows landed): the layer norm, the QK gemm's registers
             // (the norms take the two buffers of row sums in turn: ExchangeRowSums)
-            const auto begin_tile = [&]() {
+            const auto begin_tile = [&](index_t i_q) {
                 if constexpr(Policy::kLayerNorm)
-                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0, norm);
+                    MegaLayerNorm(o_acc, q_lds_view, arena, team, 0, i_q * kM0, norm);
+                else
+                    ignore = i_q;
                 q_tile = load_tile(q_lds_read_window);
                 s_wait_dscnt<0>();
             };
@@ -1853,7 +2035,13 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // that is the next tile's, in buffer 0; without one, the tiles' RMS norms
             // alternate.)
             const auto end_tile = [&](index_t i_q) {
-                MegaRmsNorm(o_acc, arena, team, Policy::kLayerNorm ? 1 : (i_q & 1), o_factor, norm);
+                MegaRmsNorm(o_acc,
+                            arena,
+                            team,
+                            Policy::kLayerNorm ? 1 : (i_q & 1),
+                            i_q * kM0,
+                            o_factor,
+                            norm);
             };
             if constexpr(!stream)
             {
@@ -1865,7 +2053,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     prescale_tiles(nk);
                     block_sync_lds<0>();
                 }
-                begin_tile();
+                begin_tile(0);
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
@@ -1890,7 +2078,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     if(next)
                     {
                         s_wait_tensorcnt<0>(); // this wave's next Q rows
-                        begin_tile();
+                        begin_tile(i_q + 1);
                         store_tile_o(i_q, true);
                     }
                     else
@@ -1933,7 +2121,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_v(v_slot(0));
                     issue_k(k_slot(0));
                     s_wait_tensorcnt_barrier<0>();
-                    MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, o_factor, norm);
+                    MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, norm);
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
                         const bool next = i_q + 1 < num_q_tiles;
@@ -1971,8 +2159,14 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                         if(next)
                         {
                             s_wait_tensorcnt<0>(); // this wave's next Q rows
-                            MegaBeginOverQ(
-                                o_acc, q_tile, x_region(i_q + 1), arena, team, o_factor, norm);
+                            MegaBeginOverQ(o_acc,
+                                           q_tile,
+                                           x_region(i_q + 1),
+                                           arena,
+                                           team,
+                                           (i_q + 1) * kM0,
+                                           o_factor,
+                                           norm);
                         }
                     }
                     s_wait_tensorcnt<0>();
@@ -2005,7 +2199,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 issue_k(k_slot(1));
                 issue_k(k_slot(2));
                 s_wait_tensorcnt_barrier<0>();
-                begin_tile();
+                begin_tile(0);
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
@@ -2047,7 +2241,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     if(next)
                     {
                         s_wait_tensorcnt<0>(); // this wave's next Q rows
-                        begin_tile();
+                        begin_tile(i_q + 1);
                         store_tile_o(i_q, true);
                     }
                     else

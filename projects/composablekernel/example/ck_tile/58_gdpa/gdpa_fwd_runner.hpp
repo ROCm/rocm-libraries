@@ -212,6 +212,13 @@ gdpa_fwd_result run_gdpa_fwd(const gdpa_fwd_problem& p, const gdpa_fwd_run_confi
     // (the layer norm's eps twice the RMS norm's: one taken for the other shows)
     args.rms_norm_eps  = p.norm_eps;
     args.layernorm_eps = 2 * p.norm_eps;
+    // (the fused norms on more than three heads: the kernel's scratch)
+    const std::size_t scratch_floats =
+        p.rms_norm
+            ? gdpa_fwd_norm_scratch_floats(p.nhead_q, group ? rows_q : p.batch * max_seqlen_q)
+            : 0;
+    ck_tile::DeviceMem norm_scratch_buf(scratch_floats * sizeof(float));
+    args.norm_scratch_ptr = scratch_floats > 0 ? norm_scratch_buf.GetDeviceBuffer() : nullptr;
     std::string kname;
     args.selected_kernel_name = &kname;
 

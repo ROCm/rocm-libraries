@@ -650,6 +650,11 @@ struct FmhaFwdKernel
         const void* norm_residual_ptr    = nullptr;
         float rms_norm_eps               = 1e-5f;
         float layernorm_eps              = 1e-5f;
+        // more heads than the pipeline's teams: kHeadGroupFloats floats a (query row, workgroup
+        // of the row's heads), the rows as O's are counted (group mode: every batch's, one
+        // after another; batch mode: seqlen_q a batch). The kernel's scratch: what the
+        // workgroups of a row's heads tell each other.
+        void* norm_scratch_ptr = nullptr;
     };
     static constexpr bool kHasRowNormKargs = detail::is_head_teams_v<FmhaPipeline>;
 
@@ -1860,7 +1865,14 @@ struct FmhaFwdKernel
             // a head a team
             if constexpr(detail::is_head_teams_v<FmhaPipeline>)
             {
-                if(kargs.num_head_q < 1 || kargs.num_head_q > FmhaPipeline::kTeams)
+                // (the heads past a workgroup's teams: a cluster of workgroups, kHeadGroupsMax at
+                // most)
+                if(kargs.num_head_q < 1 || kargs.num_head_q > FmhaPipeline::kTeams * kHeadGroupsMax)
+                    return false;
+                // (a cluster's workgroups exchange their rows' sums through the scratch)
+                if(kargs.num_head_q > FmhaPipeline::kTeams &&
+                   (kargs.norm_scratch_ptr == nullptr ||
+                    reinterpret_cast<uintptr_t>(kargs.norm_scratch_ptr) % alignof(float) != 0))
                     return false;
                 // (a team's head is the workgroup's team, not a grid index: the grid of
                 // padded key lengths, which takes the head from it, has no such kernel)
@@ -2047,11 +2059,13 @@ struct FmhaFwdKernel
     }
 
     // The mega GDPA kernel's norm arguments of head i_nhead (FmhaFwdRowNormKargs), its
-    // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr.
+    // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr; row_base: the
+    // batch's first row as norm_scratch_ptr counts the rows.
     CK_TILE_DEVICE static auto RowNormArgs([[maybe_unused]] const Kargs& kargs,
                                            [[maybe_unused]] index_t i_nhead,
                                            [[maybe_unused]] const ODataType* o_ptr,
-                                           [[maybe_unused]] index_t i_m0)
+                                           [[maybe_unused]] index_t i_m0,
+                                           [[maybe_unused]] long_index_t row_base)
     {
         typename FmhaPipeline::NormArgs norm{};
         if constexpr(kHasRowNormKargs)
@@ -2067,13 +2081,39 @@ struct FmhaFwdKernel
             norm.layernorm_bias   = head(kargs.layernorm_bias_ptr, kargs.hdim_q);
             norm.rms_norm_eps     = kargs.rms_norm_eps;
             norm.layernorm_eps    = kargs.layernorm_eps;
-            // a row is num_head_q heads: 1 / num_head_q (picked, not divided: a scalar), and
-            // the teams past the heads count for nothing
-            norm.inv_heads = 1.f / FmhaPipeline::kTeams;
-            for(index_t heads = 1; heads < FmhaPipeline::kTeams; ++heads)
-                if(kargs.num_head_q == heads)
-                    norm.inv_heads = 1.f / static_cast<float>(heads);
-            norm.head_counts = get_warp_team_id() < kargs.num_head_q;
+            // A row is num_head_q heads, kTeams of them a workgroup: this workgroup's
+            // (group's) heads, and whether this wave's team has one. (1 / heads is picked, not
+            // divided: a scalar.)
+            constexpr index_t kTeams = FmhaPipeline::kTeams;
+            const auto inverse       = [](index_t n, index_t n_max) {
+                float inv = 1.f / static_cast<float>(n_max);
+                for(index_t i = 1; i < n_max; ++i)
+                    if(n == i)
+                        inv = 1.f / static_cast<float>(i);
+                return inv;
+            };
+            const index_t groups      = (kargs.num_head_q + kTeams - 1) / kTeams;
+            const index_t group       = i_nhead / kTeams;
+            const index_t last_heads  = kargs.num_head_q - (groups - 1) * kTeams;
+            const index_t group_heads = group + 1 < groups ? kTeams : last_heads;
+            norm.inv_heads            = inverse(group_heads, kTeams);
+            norm.head_counts          = group * kTeams + get_warp_team_id() < kargs.num_head_q;
+            // More heads than the teams: the workgroups of a query tile's heads are a cluster
+            // (GridSize), and exchange their rows' sums through norm_scratch_ptr:
+            // kHeadGroupFloats floats a workgroup of a row.
+            norm.clustered = groups > 1;
+            if(norm.clustered)
+            {
+                norm.exchange_stride       = groups * kHeadGroupFloats;
+                norm.exchange_group_stride = kHeadGroupFloats;
+                norm.exchange              = static_cast<float*>(kargs.norm_scratch_ptr) +
+                                (row_base + i_m0) * norm.exchange_stride;
+                norm.groups           = groups;
+                norm.group            = group;
+                norm.last_group_heads = static_cast<float>(last_heads);
+                norm.inv_row_heads    = inverse(kargs.num_head_q, kTeams * kHeadGroupsMax);
+                norm.heads_share      = static_cast<float>(group_heads) * norm.inv_row_heads;
+            }
             if(kargs.norm_residual_ptr != nullptr)
                 norm.residual = static_cast<const ODataType*>(kargs.norm_residual_ptr) +
                                 (o_ptr - static_cast<const ODataType*>(kargs.o_ptr)) +
@@ -2082,6 +2122,18 @@ struct FmhaFwdKernel
             norm.residual_rows   = kargs.seqlen_q - i_m0;
         }
         return norm;
+    }
+    // A head a team (is_head_teams_v): the workgroups a query tile's nhead heads take, kTeams
+    // heads each. More than one are launched as a cluster along grid x (the caller's part:
+    // make_kernel_in_clusters with HeadGroups workgroups a cluster), kHeadGroupsMax at most.
+    static constexpr ck_tile::index_t kHeadGroupsMax   = 4;
+    static constexpr ck_tile::index_t kHeadGroupFloats = 3;
+    CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t HeadGroups(ck_tile::index_t nhead)
+    {
+        if constexpr(detail::is_head_teams_v<FmhaPipeline>)
+            return (nhead + FmhaPipeline::kTeams - 1) / FmhaPipeline::kTeams;
+        else
+            return 1;
     }
     // batches a query-tile-loop grid runs at a time (see GetTileIndex)
     static constexpr ck_tile::index_t kQLoopBatchGroup = 16;
@@ -2108,9 +2160,10 @@ struct FmhaFwdKernel
                                                 ck_tile::index_t keys_per_batch_ = 0,
                                                 bool uniform_lengths_            = false)
     {
-        // (a head a team: the workgroup takes a query tile group's every head)
+        // (a head a team: a workgroup takes kTeams heads of a query tile group; more heads are
+        // more workgroups along grid x, a cluster: HeadGroups)
         if constexpr(detail::is_head_teams_v<FmhaPipeline>)
-            nhead_ = 1;
+            nhead_ = HeadGroups(nhead_);
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
@@ -2192,13 +2245,15 @@ struct FmhaFwdKernel
                 const index_t linear_id =
                     blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z);
                 const index_t rest = linear_id / num_head;
-                // (a head a team: one head in the grid, a wave's head its team; a team past the
-                // heads runs head 0 again, and the norms leave it out: RowNormArgs)
+                // (a head a team: grid x is the workgroups of a query tile's heads, kTeams heads
+                // each, and a wave's head its team's of them; a team past the heads runs its
+                // workgroup's first head again, and the norms leave it out: RowNormArgs)
                 const index_t i_nhead = [&]() -> index_t {
                     if constexpr(detail::is_head_teams_v<FmhaPipeline>)
                     {
-                        const index_t team = get_warp_team_id();
-                        return team < kargs.num_head_q ? team : 0;
+                        const index_t first = (linear_id - rest * num_head) * FmhaPipeline::kTeams;
+                        const index_t head  = first + get_warp_team_id();
+                        return head < kargs.num_head_q ? head : first;
                     }
                     else
                         return linear_id - rest * num_head;
@@ -4599,7 +4654,15 @@ struct FmhaFwdKernel
                             {0, i_n1});
                         FmhaPipeline::StoreOTile(o_dram_window, o_acc, o_lds, staged);
                     },
-                    RowNormArgs(kargs, i_nhead, o_ptr, i_m0));
+                    RowNormArgs(kargs, i_nhead, o_ptr, i_m0, [&]() -> long_index_t {
+                        // (the batch's first row among O's rows: norm_scratch_ptr)
+                        if constexpr(!kHasRowNormKargs)
+                            return 0;
+                        else if constexpr(kIsGroupMode)
+                            return kargs.seqstart_q_ptr[i_batch];
+                        else
+                            return static_cast<long_index_t>(i_batch) * kargs.seqlen_q;
+                    }()));
                 return;
             }
 

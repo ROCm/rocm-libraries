@@ -57,10 +57,16 @@ and the eps of each norm are `gdpa_fwd_args` (`rms_norm_weight_ptr`, `layernorm_
 0 and no residual). The Q residual and the layer norm come with the RMS norm only.
 
 It is the resident workgroup with a head a team
-(`BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy`), so it takes up to three query heads: every
-team runs the same query tiles on its head, and between two tiles the teams exchange their
-heads' row sums through LDS. With fewer heads than teams, a team without one runs the first
-head once more and its sums are left out of the norms. Per data type and mode there is an instance for each combination of
+(`BlockFmhaPipelineQRKSVSTdmGdpaMegaPolicy`): every team runs the same query tiles on its
+head, and between two tiles the teams exchange their heads' row sums through LDS. With fewer
+heads than teams, a team without one runs the workgroup's first head once more and its sums
+are left out of the norms.
+
+More than three query heads (up to twelve) take a workgroup per three heads, launched as a
+cluster: past its teams' exchange each workgroup writes its rows' sums to
+`gdpa_fwd_args::norm_scratch_ptr`, the cluster meets at its barrier, and every workgroup reads
+the others'. The caller provides that scratch, `gdpa_fwd_norm_scratch_floats()` floats whose
+contents do not matter (the runner and the Python module allocate it). Per data type and mode there is an instance for each combination of
 the Q residual, the layer norm, the norms' arguments (weights, bias or residual given: their
 code costs registers, so the plain instances leave it out) and how the keys reach a team: up
 to 128 keys a batch (`max_seqlen_k <= 128`) stay staged in LDS, more stream through it.

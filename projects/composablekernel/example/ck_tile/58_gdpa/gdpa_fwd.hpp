@@ -10,6 +10,7 @@
 #include "ck_tile/ops/fmha.hpp"
 
 #include <cassert>
+#include <cstddef>
 #include <string>
 #include <utility>
 
@@ -128,10 +129,26 @@ struct gdpa_fwd_args
     const void* norm_residual_ptr    = nullptr;
     float rms_norm_eps               = 1e-5f;
     float layernorm_eps              = 1e-5f;
+    // The fused norms on more than three query heads: scratch memory of
+    // gdpa_fwd_norm_scratch_floats() floats, whatever its contents (the workgroups of a row's
+    // heads tell each other their sums through it).
+    void* norm_scratch_ptr = nullptr;
 
     // set to the selected instance's name when not null
     std::string* selected_kernel_name = nullptr;
 };
+
+// The floats gdpa_fwd_args::norm_scratch_ptr holds for the fused norms on nhead_q query heads
+// of query_rows rows (group mode: the packed total; batch mode: batch * seqlen_q). 0: none
+// needed.
+inline std::size_t gdpa_fwd_norm_scratch_floats(ck_tile::index_t nhead_q, std::size_t query_rows)
+{
+    constexpr ck_tile::index_t kHeadsPerGroup = 3;
+    constexpr ck_tile::index_t kGroupFloats   = 3;
+    if(nhead_q <= kHeadsPerGroup)
+        return 0;
+    return query_rows * ((nhead_q + kHeadsPerGroup - 1) / kHeadsPerGroup) * kGroupFloats;
+}
 
 template <typename Kernel>
 auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
@@ -266,6 +283,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
         kargs.layernorm_weight_ptr = args.layernorm_weight_ptr;
         kargs.layernorm_bias_ptr   = args.layernorm_bias_ptr;
         kargs.norm_residual_ptr    = args.norm_residual_ptr;
+        kargs.norm_scratch_ptr     = args.norm_scratch_ptr;
         kargs.rms_norm_eps         = args.rms_norm_eps;
         kargs.layernorm_eps        = args.layernorm_eps;
     }

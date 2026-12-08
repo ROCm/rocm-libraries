@@ -173,6 +173,18 @@ at::Tensor varlen_fwd(const at::Tensor& q,
     args.norm_residual_ptr    = data_ptr(residual);
     args.rms_norm_eps         = rms_norm_eps;
     args.layernorm_eps        = layernorm_eps;
+    // (the fused norms on more than three heads: the kernel's scratch)
+    at::Tensor norm_scratch;
+    if(fused_rms_norm)
+    {
+        const auto floats = gdpa_fwd_norm_scratch_floats(num_heads, total_q);
+        if(floats > 0)
+        {
+            norm_scratch =
+                at::empty({static_cast<int64_t>(floats)}, q.options().dtype(at::ScalarType::Float));
+            args.norm_scratch_ptr = norm_scratch.data_ptr();
+        }
+    }
 
     const float t = gdpa_fwd(traits, args, ck_tile::stream_config{current_stream()});
     TORCH_CHECK_NOT_IMPLEMENTED(t >= 0,

@@ -251,7 +251,7 @@ def norms_ref(
     return y.view(q.shape)
 
 
-# The fused norms: up to three query heads (three here); up to 128 keys a batch staged, more
+# The fused norms on three query heads, a workgroup's; up to 128 keys a batch staged, more
 # streaming.
 # with_args "q": the residual is q itself (the kernel keeps q for it instead of reading it)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -319,9 +319,11 @@ def test_gdpa_fused_norms(dtype, q_residual, layernorm, with_args, keys):
     assert res is buf and torch.equal(buf, out)
 
 
-# fewer query heads than the kernel's three teams: the norms over a row's nheads * d values
+# Other head counts than the kernel's three teams: fewer leave teams out, more are a cluster
+# of workgroups (4 and 12: two and four of them, 7: the last one not full). The norms are over
+# a row's nheads * d values.
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("nheads", [1, 2])
+@pytest.mark.parametrize("nheads", [1, 2, 4, 5, 7, 12])
 @pytest.mark.parametrize(
     "keys, layernorm, with_args", [(100, True, False), (300, True, True), (300, False, "q")]
 )
@@ -360,6 +362,30 @@ def test_gdpa_fused_norms_fewer_heads(dtype, nheads, keys, layernorm, with_args)
     )
     ref = norms_ref(q, k, v, q_lens, k_lens, 1 / 16, True, layernorm, rms_w, ln_w, ln_b, residual)
     assert rel_l2(out, ref) < tolerance(dtype)
+
+
+def test_gdpa_fused_norms_many_heads_fill_the_gpu():
+    # enough batches for the clusters of workgroups to run side by side
+    torch.manual_seed(0)
+    cus = torch.cuda.get_device_properties(0).multi_processor_count
+    b = cus // 2 + 3
+    q_lens, k_lens = [130] * b, [96] * b
+    q, k, v = jagged(q_lens, k_lens, 6, 2, torch.bfloat16)
+    out = gdpa_varlen_func(
+        q,
+        k,
+        v,
+        offsets(q_lens, q.device),
+        offsets(k_lens, q.device),
+        130,
+        96,
+        scale=1 / 16,
+        fused_rms_norm=True,
+        fused_q_residual_add=True,
+        fused_layernorm=True,
+    )
+    ref = norms_ref(q, k, v, q_lens, k_lens, 1 / 16, True, True, None, None, None, None)
+    assert rel_l2(out, ref) < tolerance(torch.bfloat16)
 
 
 def test_gdpa_fused_norms_batch_mode():
@@ -512,8 +538,8 @@ def test_gdpa_fused_norms_arguments():
     ):
         with pytest.raises(RuntimeError):
             gdpa_varlen_func(*args, **kwargs)
-    # the fused norms take up to three query heads
-    q2, k2, v2 = jagged([64], [64], 4, 4, torch.bfloat16)
+    # the fused norms take up to twelve query heads
+    q2, k2, v2 = jagged([64], [64], 13, 13, torch.bfloat16)
     with pytest.raises(NotImplementedError):
         gdpa_varlen_func(
             q2,

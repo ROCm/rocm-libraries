@@ -251,7 +251,7 @@ def gdpa_varlen_func(
     kernels). No gradient: inputs that need one raise. Arguments no kernel of this build
     serves raise NotImplementedError.
 
-    Fused norms (up to three query heads): with ``fused_rms_norm`` the kernel also normalizes each
+    Fused norms (up to twelve query heads): with ``fused_rms_norm`` the kernel also normalizes each
     query row over all its heads (nheads * d values),
 
         q' = layer_norm(q) * layernorm_weight + layernorm_bias    (fused_layernorm)
