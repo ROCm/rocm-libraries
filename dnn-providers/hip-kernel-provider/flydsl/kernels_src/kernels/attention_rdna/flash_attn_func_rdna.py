@@ -706,6 +706,22 @@ def build_flash_attn_func_module(
     # Upstream truncates; rounding to nearest halves the bf16 output error, for a
     # cost inside measurement noise on gfx1151.
     BF16_TRUNCATE_P = bool(truncate_p)
+    # KDEV experiment toggles (build-time): read once per build so A/B objects come from one source file.
+    import os as _os  # noqa: PLC0415
+    P_PACK_EXCHANGE = _os.environ.get("FA_P_PACK", "0") == "1"
+    SKIP_RESCALE = _os.environ.get("FA_SKIP_RESCALE", "0") == "1"
+    FULL_TILE_FAST = _os.environ.get("FA_FULL_TILE", "0") == "1"
+    GRID_QFAST = _os.environ.get("FA_GRID_QFAST", "0") == "1"
+    GRID_HGROUP = int(_os.environ.get("FA_GRID_HGROUP", "0"))
+    ROWMAX_NUM = _os.environ.get("FA_ROWMAX_NUM", "0") == "1"
+    P_PERM = _os.environ.get("FA_P_PERM", "0") == "1"
+    LAZY_RESCALE_T = float(_os.environ.get("FA_LAZY_T", "0"))
+    BF16_FAST_RNE = _os.environ.get("FA_BF16_FAST_RNE", "0") == "1"
+    LDS_ONLY_BARRIER = _os.environ.get("FA_LDS_BARRIER", "0") == "1"
+    # Causal keeps the default heads-fastest order: there the longest-tiles-first dispatch across all heads matters
+    # more than K/V reuse (grouping cost 10% on short GQA causal shapes and gained nothing on long causal ones).
+    GRID_AUTO = _os.environ.get("FA_GRID_AUTO", "0") == "1" and not CAUSAL
+    GRID_AUTO_BSHD = int(_os.environ.get("FA_GRID_AUTO_BSHD", "4"))
 
     _NUMERIC_MAP = {
         "f16": fx.Float16,
@@ -722,6 +738,12 @@ def build_flash_attn_func_module(
         LDS_PAD = 0
     K_STRIDE = HEAD_DIM + LDS_PAD
     V_STRIDE = HEAD_DIM + LDS_PAD
+    # KDEV candidate 14 (rocKE k_pad = 8, CK's 16-byte K rows): with 4 elements of padding a 16-bit K row is
+    # 2*(D+4) bytes, not a multiple of 16, so each 16-element WMMA operand read splits into ds_load_2addr_b64 pairs
+    # with computed addresses. 8 elements keeps rows 16-byte aligned (ds_load_b128 with immediate offsets) and
+    # still spreads 16 rows over distinct banks (row stride (D+8)/2 dwords = 4 mod 64 banks apart).
+    if _os.environ.get("FA_KPAD8", "0") == "1" and not F32:
+        K_STRIDE = HEAD_DIM + 8
 
     VEC_WIDTH = 16
     THREADS_PER_ROW_LOAD = HEAD_DIM // VEC_WIDTH
@@ -747,6 +769,40 @@ def build_flash_attn_func_module(
 
     LDS_K_TILE_SIZE = BLOCK_N * K_STRIDE
     LDS_V_TILE_SIZE = BLOCK_N * V_STRIDE
+    # KDEV candidate 5: keep V transposed in LDS ([d][kv], row padded to BLOCK_N + 8 so 16 lanes reading 16 d rows
+    # land in different banks), transposed once at store time; each PV A operand is then 16 contiguous kv values
+    # (two 16-byte reads) instead of 16 scalar 2-byte reads by every wave.
+    VT_LAYOUT = (
+        _os.environ.get("FA_VT", "0") == "1"
+        and not F32
+        and not WMMA_V8
+        # A generic (runtime head_dim) object's V loads already zero the columns past the runtime width, so
+        # storing them transposed is the same layout; FA_VT_GENERIC opts the generic tier in (candidate 9).
+        and (not GENERIC_D or _os.environ.get("FA_VT_GENERIC", "0") == "1")
+        and not HD_PAIR
+        and HEAD_DIM_V == HEAD_DIM
+    )
+    VT_STRIDE = BLOCK_N + 8
+    if VT_LAYOUT:
+        LDS_V_TILE_SIZE = HEAD_DIM_V * VT_STRIDE
+    # KDEV candidate 11 (rocKE / CK): K and V double-buffered in LDS so one barrier per key tile suffices. Tile i
+    # lives in buffer i % 2; the top of iteration i stores K(i) and V(i) from registers (both carried across
+    # iterations) and barriers once. Writing buffer (i + 1) % 2 at the top of i + 1 is safe because every wave
+    # passed iteration i's barrier only after finishing i - 1, the last reader of that buffer.
+    ONE_BARRIER = (
+        _os.environ.get("FA_ONE_BARRIER", "0") == "1"
+        and _os.environ.get("FA_PREFETCH_K", "0") == "1"
+        and not CAUSAL
+        and not HAS_BIAS
+        and not HD_PAIR
+        and not F32
+        and (not GENERIC_D or _os.environ.get("FA_PREFETCH_K_GENERIC", "0") == "1")
+        # two of each tile must fit the 64 KB a workgroup may allocate
+        and 2 * ELEM_BYTES * (LDS_K_TILE_SIZE + LDS_V_TILE_SIZE) <= 65536
+    )
+    if ONE_BARRIER:
+        NUM_PREFETCH_K = 2
+        NUM_PREFETCH_V = 2
     LDS_K_TOTAL_SIZE = NUM_PREFETCH_K * LDS_K_TILE_SIZE
     LDS_V_BASE = LDS_K_TOTAL_SIZE
     LDS_V_TOTAL_SIZE = NUM_PREFETCH_V * LDS_V_TILE_SIZE
@@ -868,6 +924,16 @@ def build_flash_attn_func_module(
                 fx.rocdl.WMMA(WMMA_M, WMMA_N, WMMA_K, elem_dtype, fx.Float32)
             )
 
+        def _kbar():
+            # KDEV candidate 13 (CK / rocKE): every barrier in this kernel orders LDS only (K/V tiles, the hd_pair
+            # partials). A plain gpu.barrier is a workgroup-scope fence on every address space, which in WGP mode
+            # lowers to s_waitcnt vmcnt(0) lgkmcnt(0) + s_barrier + buffer_gl0_inv: it drained the in-flight K/V
+            # prefetch at each barrier. Fencing the workgroup (LDS) address space only gives lgkmcnt(0) + s_barrier.
+            if const_expr(LDS_ONLY_BARRIER):
+                gpu.barrier(address_spaces=ir.Attribute.parse("[#gpu.address_space<workgroup>]"))
+            else:
+                gpu.barrier()
+
         def wmma_acc(a_v16, b_v16, c_v8):
             # gfx11 ABI: 16 K-values per lane for A and B, 8 f32 accumulators;
             # gfx12: 8 K-values per lane.
@@ -933,10 +999,43 @@ def build_flash_attn_func_module(
         else:
             dv_col_base = dv_idx * DV_TILE
         block_rest = block_id // DV_SPLIT
-        head_idx = block_rest % num_heads_v
-        batch_q_tile_id = block_rest // num_heads_v
         num_q_tiles = (seq_q_v + BLOCK_M - 1) // BLOCK_M
-        _q_tile_linear = batch_q_tile_id % num_q_tiles
+        if const_expr(GRID_HGROUP > 0 or GRID_AUTO):
+            # Head groups of GRID_HGROUP: within a batch, [head group][q tile][head in group]. G = 1 is Q tiles
+            # fastest, G >= heads is the default heads fastest; in between bounds the resident K/V footprint while
+            # each (strided BSHD) K/V row is still read for G heads at once. The last group may be smaller.
+            _per_b = num_q_tiles * num_heads_v
+            _b = block_rest // _per_b
+            _r = block_rest % _per_b
+            if const_expr(GRID_AUTO):
+                # Runtime rule from K's strides (scalar, no extra instances): head-major K (BHSD) puts each head's
+                # K/V in its own pages, so Q tiles go fastest within a GQA group (G = kv_group, which keeps the
+                # query heads sharing a kv head together). Token-major K (BSHD) interleaves heads in every row:
+                # Q tiles fastest there touches a new page per token for one head, so keep a group of
+                # max(GRID_AUTO_BSHD, kv_group) heads together.
+                _kvg = fx.Int64(kv_group)
+                _bshd_g = (_kvg < fx.Int64(GRID_AUTO_BSHD)).select(fx.Int64(GRID_AUTO_BSHD), _kvg)
+                _G = (fx.Int64(k_sh) >= fx.Int64(k_ss)).select(_kvg, _bshd_g)
+            else:
+                _G = fx.Int64(GRID_HGROUP)
+            _grp = _r // (num_q_tiles * _G)
+            _within = _r % (num_q_tiles * _G)
+            _left = num_heads_v - _grp * _G
+            _gsz = (_left < _G).select(_left, _G)
+            _q_tile_linear = _within // _gsz
+            head_idx = _grp * _G + _within % _gsz
+            batch_q_tile_id = _b * num_q_tiles + _q_tile_linear
+        elif const_expr(GRID_QFAST):
+            # Q tiles fastest within a (batch, head): the resident workgroups share one head's K/V, which stays
+            # in L2 / Infinity Cache at long sequences instead of every head's K/V streaming at once.
+            _q_tile_linear = block_rest % num_q_tiles
+            _bh = block_rest // num_q_tiles
+            head_idx = _bh % num_heads_v
+            batch_q_tile_id = (_bh // num_heads_v) * num_q_tiles + _q_tile_linear
+        else:
+            head_idx = block_rest % num_heads_v
+            batch_q_tile_id = block_rest // num_heads_v
+            _q_tile_linear = batch_q_tile_id % num_q_tiles
         if const_expr(CAUSAL):
             # Dispatch longer causal tiles first.
             q_tile_idx = num_q_tiles - fx.Int64(1) - _q_tile_linear
@@ -1053,6 +1152,19 @@ def build_flash_attn_func_module(
         def to_elem_vec(f32_vals):
             if const_expr(dtype_str == "bf16" and BF16_TRUNCATE_P):
                 return bf16_trunc_pack(f32_vals)
+            if const_expr(dtype_str == "bf16" and BF16_FAST_RNE and len(f32_vals) % 2 == 0):
+                # KDEV candidate 12 (rocKE): round-to-nearest-even by integer add, u + 0x7fff + ((u >> 16) & 1),
+                # then one v_perm per pair takes the two high halves. Bit-identical to fptrunc for every finite
+                # value; a quiet NaN stays a NaN (its top mantissa bit survives the add). The callers pass P
+                # (exp2 outputs, finite or NaN) and O, never inf; fptrunc's NaN fix-up is what this drops.
+                _rb = []
+                for j in range_constexpr(len(f32_vals)):
+                    u = fx.Float32(f32_vals[j]).bitcast(fx.Int32)
+                    _rb.append(u + fx.Int32(0x7FFF) + (u.shrui(fx.Int32(16)) & fx.Int32(1)))
+                _sel = fx.Int32(0x07060302)
+                _dw = [fx.Int32(fx.rocdl.perm_b32(_rb[2 * j + 1], _rb[2 * j], _sel))
+                       for j in range(len(f32_vals) // 2)]
+                return Vec.from_elements(_dw, fx.Int32).bitcast(elem_dtype)
             elem_list = []
             for j in range_constexpr(len(f32_vals)):
                 elem_list.append(fx.Float32(f32_vals[j]).to(elem_dtype))
@@ -1095,7 +1207,15 @@ def build_flash_attn_func_module(
             lds_idx = base + lds_row * stride + load_col_base + col_extra
             fx.ptr_store(Vec(vec), lds_kv + fx.Int32(lds_idx))
 
-        def coop_store_kv_lds(vecs, base, stride):
+        def _store_transposed(base, stride, lds_row, col_extra, vec):
+            # V^T in LDS: element (kv, d) at base + d * VT_STRIDE + kv; one row piece scatters down KV_PIECE columns.
+            v = Vec(vec)
+            col0 = load_col_base + fx.Int64(col_extra)
+            for j in range_constexpr(KV_PIECE):
+                idx = base + (col0 + fx.Int64(j)) * VT_STRIDE + lds_row
+                lds_store(idx, Vec.from_elements([v[j]], elem_dtype))
+
+        def coop_store_kv_lds(vecs, base, stride, _store_row_major=_store_row_major):
             for batch in range_constexpr(NUM_BATCHES_KV):
                 row_offset = batch * ROWS_PER_BATCH_LOAD
                 if const_expr(KV_NEEDS_GUARD):
@@ -1136,11 +1256,61 @@ def build_flash_attn_func_module(
             vecs = coop_load_kv_global(k_buf_ptr, k_idx, tile_start, hd_qk_rt)
             coop_store_kv_lds(vecs, k_buf_base(buf_id), K_STRIDE)
 
+        # KDEV candidate 15 (rocKE/CK packed V^T stores): with V^T in LDS, a thread holding 8 head-dim values of one
+        # key row writes 8-16 separate 2-byte elements. Load instead two adjacent key rows (2p, 2p+1) of the same 8
+        # head-dim columns; each column's two keys then form one dword (one v_perm), stored 4-byte aligned at
+        # d * VT_STRIDE + 2p. Same number of 16-byte global loads and prefetch registers; half the LDS stores.
+        _VT_CHUNKS = HEAD_DIM // KV_PIECE
+        VT_PAIR = (
+            VT_LAYOUT
+            and _os.environ.get("FA_VT_PAIR", "0") == "1"
+            and BLOCK_SIZE % _VT_CHUNKS == 0
+            and (2 * (BLOCK_SIZE // _VT_CHUNKS)) * (NUM_V_VECS // 2) == BLOCK_N
+            and NUM_V_VECS % 2 == 0
+        )
+        if const_expr(VT_PAIR):
+            _VT_PPB = BLOCK_SIZE // _VT_CHUNKS  # row pairs per batch
+            _vt_q = tid % _VT_CHUNKS
+            _vt_p = tid // _VT_CHUNKS
+            _vt_col = _vt_q * KV_PIECE
+
         def coop_load_v_global(tile_start):
+            if const_expr(VT_PAIR):
+                tile_start = fx.Int64(tile_start)
+                vecs = []
+                for b in range_constexpr(NUM_V_VECS // 2):
+                    r0 = tile_start + fx.Int64(2) * (_vt_p + fx.Int64(b * _VT_PPB))
+                    for dr in range_constexpr(2):
+                        raw = _load_global_half_vec(v_buf_ptr, v_idx(r0 + fx.Int64(dr), _vt_col), KV_PIECE)
+                        if const_expr(GENERIC_D):
+                            raw = (_vt_col < fx.Int64(hd_v_rt)).select(raw, Vec.filled(KV_PIECE, 0.0, elem_dtype))
+                        vecs.append(raw)
+                return vecs
             return coop_load_kv_global(v_buf_ptr, v_idx, tile_start, hd_v_rt)
 
-        def coop_store_v_lds(vecs, buf_id=0):
-            coop_store_kv_lds(vecs, v_buf_base(buf_id), V_STRIDE)
+        def _store_v_pairs(vecs, base):
+            _lo = fx.Int32(0x05040100)
+            _hi = fx.Int32(0x07060302)
+            for b in range_constexpr(NUM_V_VECS // 2):
+                row0 = fx.Int64(2) * (_vt_p + fx.Int64(b * _VT_PPB))
+                d0 = Vec(vecs[2 * b]).bitcast(fx.Int32)
+                d1 = Vec(vecs[2 * b + 1]).bitcast(fx.Int32)
+                for k in range_constexpr(KV_PIECE // 2):
+                    a = fx.Int32(d0[k])
+                    c = fx.Int32(d1[k])
+                    for h in range_constexpr(2):
+                        word = fx.Int32(fx.rocdl.perm_b32(c, a, _lo if h == 0 else _hi))
+                        idx = base + (_vt_col + fx.Int64(2 * k + h)) * VT_STRIDE + row0
+                        lds_store(idx, Vec.from_elements([word], fx.Int32).bitcast(elem_dtype))
+
+        def coop_store_v_lds(vecs, buf_id=0, base=None):
+            _b = v_buf_base(buf_id) if base is None else base
+            if const_expr(VT_PAIR):
+                _store_v_pairs(vecs, _b)
+            elif const_expr(VT_LAYOUT):
+                coop_store_kv_lds(vecs, _b, VT_STRIDE, _store_row_major=_store_transposed)
+            else:
+                coop_store_kv_lds(vecs, _b, V_STRIDE)
 
         q_row = q_start + wave_q_offset + lane16
         q_row_i32 = fx.Int32(q_row)
@@ -1506,10 +1676,19 @@ def build_flash_attn_func_module(
 
         # Non-causal carries prefetched V across iterations; causal avoids the
         # extra VGPR lifetime and loads V in the current iteration.
-        PREFETCH_V_ACROSS_ITERS = not CAUSAL
+        PREFETCH_V_ACROSS_ITERS = not CAUSAL and (ONE_BARRIER or _os.environ.get("FA_NO_PREFETCH_V", "0") != "1")
 
         if const_expr(PREFETCH_V_ACROSS_ITERS):
             _v_vecs_init = coop_load_v_global(kv_lower)
+        # KDEV candidate 4: carry K across iterations too (issued one tile ahead, right after this tile's K reaches
+        # LDS), so its global-memory latency hides under QK^T, softmax and PV instead of stalling the loop top.
+        # The next K tile held in registers across the iteration does not fit beside a head-dim pair's or a
+        # generic (runtime head_dim) object's state: 4-38 VGPRs spill there, so those keep the in-loop load.
+        PREFETCH_K_ACROSS_ITERS = (_os.environ.get("FA_PREFETCH_K", "0") == "1" and not HAS_BIAS
+                                   and not HD_PAIR
+                                   and (not GENERIC_D or _os.environ.get("FA_PREFETCH_K_GENERIC", "0") == "1"))
+        if const_expr(PREFETCH_K_ACROSS_ITERS):
+            _k_vecs_init = coop_load_kv_global(k_buf_ptr, k_idx, kv_lower, hd_qk_rt)
 
         init_args = [c_neg_inf, c_zero_f]
         for _ in range_constexpr(O_CHUNKS):
@@ -1517,6 +1696,10 @@ def build_flash_attn_func_module(
         if const_expr(PREFETCH_V_ACROSS_ITERS):
             for vi in range_constexpr(NUM_V_VECS):
                 init_args.append(_v_vecs_init[vi])
+        _K_ARG0 = 2 + O_CHUNKS + (NUM_V_VECS if PREFETCH_V_ACROSS_ITERS else 0)
+        if const_expr(PREFETCH_K_ACROSS_ITERS):
+            for ki in range_constexpr(NUM_V_VECS):
+                init_args.append(_k_vecs_init[ki])
 
         loop_results = init_args
         for kv_block_start, inner_iter_args in range(
@@ -1531,9 +1714,32 @@ def build_flash_attn_func_module(
                     for b in range_constexpr(NUM_V_VECS)
                 ]
 
-            coop_load_k(kv_block_start, 0)
-            gpu.barrier()
-            k_base = k_buf_base(0)
+            if const_expr(ONE_BARRIER):
+                assert PREFETCH_K_ACROSS_ITERS and PREFETCH_V_ACROSS_ITERS
+                _sh = BLOCK_N_OUT.bit_length() - 1
+                assert (1 << _sh) == BLOCK_N_OUT
+                _par = ((fx.Int64(kv_block_start) - fx.Int64(kv_lower)) >> fx.Int64(_sh)) & fx.Int64(1)
+                _k_vecs_tile = [inner_iter_args[_K_ARG0 + b] for b in range_constexpr(NUM_V_VECS)]
+                _v_base_cur = fx.Int64(LDS_V_BASE) + _par * fx.Int64(LDS_V_TILE_SIZE)
+                coop_store_kv_lds(_k_vecs_tile, k_buf_base(_par), K_STRIDE)
+                coop_store_v_lds(_v_vecs_tile, base=_v_base_cur)
+                _kbar()
+                _next_start = fx.Int64(kv_block_start) + fx.Int64(BLOCK_N_OUT)
+                _k_vecs_next = coop_load_kv_global(k_buf_ptr, k_idx, _next_start, hd_qk_rt)
+                _v_vecs_next = coop_load_v_global(_next_start)
+                k_base = k_buf_base(_par)
+            elif const_expr(PREFETCH_K_ACROSS_ITERS):
+                _k_vecs_tile = [inner_iter_args[_K_ARG0 + b] for b in range_constexpr(NUM_V_VECS)]
+                coop_store_kv_lds(_k_vecs_tile, k_buf_base(0), K_STRIDE)
+                _kbar()
+                _k_vecs_next = coop_load_kv_global(
+                    k_buf_ptr, k_idx, fx.Int64(kv_block_start) + fx.Int64(BLOCK_N_OUT), hd_qk_rt
+                )
+                k_base = k_buf_base(0)
+            else:
+                coop_load_k(kv_block_start, 0)
+                _kbar()
+                k_base = k_buf_base(0)
 
             if const_expr(not PREFETCH_V_ACROSS_ITERS):
                 # Overlap the current V load with GEMM1 and softmax.
@@ -1643,7 +1849,7 @@ def build_flash_attn_func_module(
                             fx.make_layout(4, 1),
                         ).store(piece)
                 coop_store_v_lds(_v_vecs_tile, 0)
-                gpu.barrier()
+                _kbar()
                 partner = wave_id + fx.Int64(1) - pair_idx * fx.Int64(2)
                 for st in range_constexpr(NUM_S_ACCS):
                     halves = []
@@ -1679,26 +1885,77 @@ def build_flash_attn_func_module(
                 kv_rel_base_i32 = (
                     fx.Int32(kv_block_start) + fx.Int32(klane) - q_kv_first_i32
                 )
-            s_raw = []
-            for st in range_constexpr(NUM_S_ACCS):
-                for r in range_constexpr(8):
-                    s_val = Vec(s_accs[st])[r]
-                    if const_expr(HAS_BIAS):
-                        s_val = fx.math.fma(s_val, c_scale_f, bias_vals[st * 8 + r])
-                    _kv = st * 16 + (r if const_expr(WMMA_V8) else 2 * r)
-                    kv_rel_u32 = fx.Uint32(kv_rel_base_i32 + fx.Int32(_kv))
-                    s_val = (kv_rel_u32 < q_kv_span_u32).select(s_val, c_neg_inf)
-                    s_raw.append(s_val)
+            def _scores(masked):
+                out = []
+                for st in range_constexpr(NUM_S_ACCS):
+                    for r in range_constexpr(8):
+                        s_val = Vec(s_accs[st])[r]
+                        if const_expr(HAS_BIAS):
+                            s_val = fx.math.fma(s_val, c_scale_f, bias_vals[st * 8 + r])
+                        if const_expr(masked):
+                            _kv = st * 16 + (r if const_expr(WMMA_V8) else 2 * r)
+                            kv_rel_u32 = fx.Uint32(kv_rel_base_i32 + fx.Int32(_kv))
+                            s_val = (kv_rel_u32 < q_kv_span_u32).select(s_val, c_neg_inf)
+                        out.append(fx.Float32(s_val))
+                return out
 
-            local_max = s_raw[0]
-            for r in range_constexpr(NUM_S_VALS - 1):
-                local_max = _fmax(local_max, s_raw[r + 1])
-            peer_max = reduction_peer(local_max)
-            row_max = _fmax(local_max, peer_max)
-            m_new_raw = _fmax(m_running, row_max)
+            if const_expr(FULL_TILE_FAST and not HAS_DROPOUT):
+                # KDEV candidate 3: a tile in which every lane's whole score range lies inside its row's attendable
+                # span needs no per-score mask; branch on it wave-uniformly (ballot), masked path otherwise.
+                from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
+
+                _kv_last = (NUM_S_ACCS - 1) * 16 + (7 if const_expr(WMMA_V8) else 14)
+                _lane_full = (fx.Uint32(kv_rel_base_i32) < q_kv_span_u32) & (
+                    fx.Uint32(kv_rel_base_i32 + fx.Int32(_kv_last)) < q_kv_span_u32
+                )
+                _not_full = fx.rocdl.ballot(T.i32, ~_lane_full)
+                _need_mask = fx.Int32(_not_full) != fx.Int32(0)
+                _sif = _scf.IfOp(fx.as_ir_value(_need_mask), results_=[T.f32] * NUM_S_VALS, has_else=True)
+                with ir.InsertionPoint(_sif.then_block):
+                    _scf.YieldOp([fx.as_ir_value(v) for v in _scores(True)])
+                with ir.InsertionPoint(_sif.else_block):
+                    _scf.YieldOp([fx.as_ir_value(v) for v in _scores(False)])
+                s_raw = [fx.Float32(v) for v in _sif.results]
+            else:
+                s_raw = _scores(True)
+
+            if const_expr(ROWMAX_NUM):
+                # KDEV candidate 7: arith.maximumf (NaN-propagating) lowers to v_max + v_cmp_o + v_cndmask per
+                # element in a serial chain. maxnumf is one v_max (v_max3 after combining), and a pairwise tree
+                # removes the 16-deep dependency chain. NaN still reaches O: a NaN score gives exp2(NaN) = NaN in P,
+                # in the row sum, and in P*V.
+                from flydsl._mlir.dialects import arith as _arith  # noqa: PLC0415
+
+                def _mx(a, b):
+                    return fx.Float32(_arith.maxnumf(fx.as_ir_value(fx.Float32(a)), fx.as_ir_value(fx.Float32(b))))
+
+                # Recursive halving (trace-time only; a Python while/if here would be traced as scf control flow).
+                def _tree(v):
+                    return v[0] if len(v) == 1 else _mx(_tree(v[: len(v) // 2]), _tree(v[len(v) // 2 :]))
+
+                local_max = _tree(list(s_raw))
+                peer_max = reduction_peer(local_max)
+                row_max = _mx(local_max, peer_max)
+                m_new_raw = _mx(m_running, row_max)
+            else:
+                local_max = s_raw[0]
+                for r in range_constexpr(NUM_S_VALS - 1):
+                    local_max = _fmax(local_max, s_raw[r + 1])
+                peer_max = reduction_peer(local_max)
+                row_max = _fmax(local_max, peer_max)
+                m_new_raw = _fmax(m_running, row_max)
 
             # A row with every column so far masked has m = -inf; keep its
             # exponents finite so it contributes zeros rather than NaNs.
+            if const_expr(LAZY_RESCALE_T > 0.0):
+                # KDEV candidate 10 (rocKE/FA3 lazy rescale): keep the stale reference max unless some lane's max
+                # grew by more than LAZY_RESCALE_T in the exponent's log2 domain; then every lane takes its true
+                # max (exact rescale). P stays <= 2^T (256 at T = 8), safe for the 16-bit cast; O / l is exact
+                # either way. A lane at -inf with a finite new max gives inf > T, so it always updates.
+                _grow = _fmul(_fsub(m_new_raw, m_running), c_sm_scale_log2e)
+                _need = fx.rocdl.ballot(T.i32, fx.Float32(_grow) > fx.Float32(LAZY_RESCALE_T))
+                _upd = fx.Int32(_need) != fx.Int32(0)
+                m_new_raw = _upd.select(fx.Float32(m_new_raw), fx.Float32(m_running))
             m_safe = (m_new_raw == c_neg_inf).select(c_zero_f, m_new_raw)
 
             diff_m_raw = _fsub(m_running, m_safe)
@@ -1770,12 +2027,27 @@ def build_flash_attn_func_module(
                         )
 
             corr_vec = Vec.from_elements([corr], fx.Float32).broadcast_to(8)
-            for dc in range_constexpr(O_CHUNKS):
-                o_accs[dc] = _fmul(o_accs[dc], corr_vec)
+            if const_expr(SKIP_RESCALE):
+                # KDEV candidate 2: when no lane's row max moved (corr == exp2(0) == 1 exactly for every
+                # lane), skip the O_CHUNKS x 8 rescale multiplies with a wave-uniform branch. Bit-identical.
+                from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
 
-            if const_expr(not HD_PAIR):
+                _changed = fx.Float32(corr) != c_one_f
+                _mask = fx.rocdl.ballot(T.i32, _changed)
+                _any = fx.Int32(_mask) != fx.Int32(0)
+                _if = _scf.IfOp(fx.as_ir_value(_any), results_=[acc.type for acc in o_accs], has_else=True)
+                with ir.InsertionPoint(_if.then_block):
+                    _scf.YieldOp([fx.as_ir_value(_fmul(o_accs[dc], corr_vec)) for dc in range(O_CHUNKS)])
+                with ir.InsertionPoint(_if.else_block):
+                    _scf.YieldOp([fx.as_ir_value(o_accs[dc]) for dc in range(O_CHUNKS)])
+                o_accs = [Vec(r) for r in _if.results]
+            else:
+                for dc in range_constexpr(O_CHUNKS):
+                    o_accs[dc] = _fmul(o_accs[dc], corr_vec)
+
+            if const_expr(not HD_PAIR and not ONE_BARRIER):
                 coop_store_v_lds(_v_vecs_tile, 0)
-                gpu.barrier()
+                _kbar()
 
             if const_expr(not F32):
                 # B operand of O^T += V^T @ P^T: lane l needs query row l%16 and, on
@@ -1792,6 +2064,37 @@ def build_flash_attn_func_module(
                         if const_expr(WMMA_V8):
                             # gfx12: the lane's 8 kv values are its operand as they are.
                             p_packs_st.append(to_elem_vec(own))
+                        elif const_expr(P_PACK_EXCHANGE):
+                            # KDEV candidate 1: round only this lane's 8 values, exchange the 4
+                            # packed dwords with the xor-16 peer (half the permlanes, half the
+                            # conversions), then interleave. Bit-identical to the path below.
+                            own_d = to_elem_vec(own).bitcast(fx.Int32)
+                            _m16 = fx.Int32(0xFFFF)
+                            _mhi = fx.Int32(0xFFFF0000)
+                            _s16 = fx.Int32(16)
+                            dwords = []
+                            if const_expr(P_PERM):
+                                # KDEV candidate 8: one v_perm_b32 per output dword with a per-lane selector
+                                # (klane picks which half comes first) replaces 2 selects + and_or + shift.
+                                # perm(hi=peer, lo=own): bytes 0-3 own, 4-7 peer.
+                                _sel_lo = klane_is_zero.select(fx.Int32(0x05040100), fx.Int32(0x01000504))
+                                _sel_hi = klane_is_zero.select(fx.Int32(0x07060302), fx.Int32(0x03020706))
+                            for j in range_constexpr(4):
+                                o_d = fx.Int32(own_d[j])
+                                p_d = fx.Float32(o_d.bitcast(fx.Float32)).shuffle_xor(
+                                    shuf_16_i32, width_i32
+                                ).bitcast(fx.Int32)
+                                if const_expr(P_PERM):
+                                    dwords.append(fx.Int32(fx.rocdl.perm_b32(p_d, o_d, _sel_lo)))
+                                    dwords.append(fx.Int32(fx.rocdl.perm_b32(p_d, o_d, _sel_hi)))
+                                else:
+                                    a_d = klane_is_zero.select(o_d, p_d)
+                                    b_d = klane_is_zero.select(p_d, o_d)
+                                    dwords.append((a_d & _m16) | (b_d << _s16))
+                                    dwords.append(a_d.shrui(_s16) | (b_d & _mhi))
+                            p_packs_st.append(
+                                Vec.from_elements(dwords, fx.Int32).bitcast(elem_dtype)
+                            )
                         else:
                             peer = [reduction_peer(own[j]) for j in range(8)]
                             full = []
@@ -1801,7 +2104,7 @@ def build_flash_attn_func_module(
                             p_packs_st.append(to_elem_vec(full))
                     p_packs_all.append(p_packs_st)
 
-            v_base = v_buf_base(0)
+            v_base = _v_base_cur if const_expr(ONE_BARRIER) else v_buf_base(0)
 
             # A operand: lane l carries head-dim row dc*16 + l%16 and all 16 kv
             # values of the step, read transposed out of the row-major V tile.
@@ -1818,6 +2121,9 @@ def build_flash_attn_func_module(
                         v_lds_idx = v_base + kv_row * V_STRIDE + d_pos
                         v_elems.append(fx.ptr_load(lds_kv + fx.Int32(v_lds_idx)))
                     return Vec.from_elements(v_elems, elem_dtype)
+                if const_expr(VT_LAYOUT):
+                    kv0 = fx.Int64(st_kv_base_val + pks_val * PV_K_STEP)
+                    return Vec(lds_load(v_base + d_pos * VT_STRIDE + kv0, 16))
                 for k_sub in range_constexpr(16):
                     kv_row = fx.Int64(st_kv_base_val + pks_val * PV_K_STEP + k_sub)
                     v_lds_idx = v_base + kv_row * V_STRIDE + d_pos
@@ -1867,7 +2173,9 @@ def build_flash_attn_func_module(
             m_running = m_new_raw
             l_running = l_new
 
-            if const_expr(PREFETCH_V_ACROSS_ITERS):
+            if const_expr(ONE_BARRIER):
+                _v_vecs_tile = _v_vecs_next
+            elif const_expr(PREFETCH_V_ACROSS_ITERS):
                 next_kv_start = fx.Int64(kv_block_start) + fx.Int64(BLOCK_N_OUT)
                 _v_vecs_tile = coop_load_v_global(next_kv_start)
 
@@ -1875,6 +2183,9 @@ def build_flash_attn_func_module(
             if const_expr(PREFETCH_V_ACROSS_ITERS):
                 for vi in range_constexpr(NUM_V_VECS):
                     _yield_args.append(_v_vecs_tile[vi])
+            if const_expr(PREFETCH_K_ACROSS_ITERS):
+                for ki in range_constexpr(NUM_V_VECS):
+                    _yield_args.append(_k_vecs_next[ki])
             loop_results = yield _yield_args
 
         m_final = loop_results[0]

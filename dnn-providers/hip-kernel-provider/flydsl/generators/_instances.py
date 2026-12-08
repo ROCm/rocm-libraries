@@ -322,10 +322,11 @@ def sdpa_dv_split(head_dim: int) -> int:
 
 # A prefill object's schedule: (block_m, dv_split, hd_pair). Launch geometry, not
 # correctness, chosen per class by measurement on gfx1151:
-# - 64-row tiles launch twice the workgroups of 128-row ones and win wherever the
-#   kernel still holds Q in registers at that size: d64, and d128 without a causal
-#   bound or a bias. A 64-row d128 causal or bias object has to re-read Q per
-#   K-step to fit, and that costs more than the tile saves.
+# - 64-row tiles launch twice the workgroups of 128-row ones and win for d64.
+#   d128 now takes 128 rows everywhere: with the transposed-V / K-prefetch kernel
+#   (WIP, see flydsl/SDPA_RDNA_PERF_WIP.md) the 128-row tile won 53 of 56 measured
+#   d128 points under autotune and the 64-row non-causal one never did.
+#   A 64-row d128 causal or bias object has to re-read Q per K-step to fit.
 # - Above 128, waves work in head-dim pairs (kernel modification 18), which
 #   computes QK^T once per row rather than once per column workgroup, at 64 rows so
 #   the thread count stays 256.
@@ -333,8 +334,6 @@ def sdpa_prefill_schedule(head_dim: int, causal: int, has_bias: int) -> tuple:
     if head_dim > 128:
         return 64, 1, 1
     if head_dim == 64 and not has_bias:
-        return 64, 1, 0
-    if head_dim == 128 and not causal and not has_bias:
         return 64, 1, 0
     return SDPA_BLOCK_M, sdpa_dv_split(head_dim), 0
 
@@ -974,6 +973,19 @@ def sdpa_instances(arch: str) -> list[Instance]:
                             },
                         )
                     )
+    # Extra d64 non-causal tiles (plain objects only, same priority as the 64 x 32 one, so
+    # autotune or the heuristic chooses): 128 x 64 won SDXL 1024/4096 and Whisper, 64 x 64
+    # won T5/umT5 512 in the WIP autotune gate. 4 objects, 312 -> 316.
+    extra = []
+    for inst in instances:
+        k = inst.knobs
+        if (k["head_dim"] == 64 and not k["causal"] and not k["has_bias"]
+                and not k.get("has_sink") and not k.get("has_dropout")
+                and inst.dtype in ("bf16", "f16")):
+            for bm, bn in ((128, 64), (64, 64)):
+                extra.append(Instance(op=inst.op, dtype=inst.dtype, priority=inst.priority,
+                                      knobs={**k, "block_m": bm, "block_n": bn}))
+    instances += extra
     _assert_unique(instances)
     return instances
 
