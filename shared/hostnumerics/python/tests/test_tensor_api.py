@@ -20,15 +20,36 @@ class TensorApiTests(unittest.TestCase):
     # Tutorial. Import a NumPy array and decode it back into an independent array.
     def test_numpy_round_trip(self):
         values = np.arange(12, dtype=np.float32).reshape(3, 4)
-        tensor = hv.from_numpy(values)
+        tensor = hv.copy_from_numpy(values, layout="compact")
         self.assertEqual(tensor.type, hv.ScalarType.Float32)
         self.assertEqual(tensor.shape, [3, 4])
-        decoded = hv.to_numpy(tensor)
+        decoded = hv.decode_to_numpy(tensor)
         np.testing.assert_array_equal(decoded, values)
         decoded[0, 0] = -17.0
         self.assertEqual(tensor[0, 0].item(), values[0, 0])
 
-    def test_numpy_tensor_preserves_positive_stride_and_gaps(self):
+    def test_from_values_preserves_integer_sources(self):
+        identity = hv.ScalarConversionOptions(
+            hv.IntegerRounding.TowardZero, hv.IntegerOverflow.Identity
+        )
+        for scalar_type, values in (
+            (hv.ScalarType.Int64, [-(2**63), 2**53 + 1, 2**63 - 1]),
+            (hv.ScalarType.UInt64, [2**64 - 1, 3.0, True]),
+        ):
+            with self.subTest(scalar_type=scalar_type):
+                tensor = hv.Tensor.from_values(
+                    scalar_type, [len(values)], values, identity
+                )
+                self.assertEqual(tensor.values, [int(value) for value in values])
+        complex_tensor = hv.Tensor.from_values(
+            hv.ScalarType.ComplexFloat64, [], [1 + 2j], identity
+        )
+        self.assertEqual(complex_tensor.item(), 1 + 2j)
+        for value in (-(2**63) - 1, 2**64):
+            with self.subTest(value=value), self.assertRaises(OverflowError):
+                hv.Tensor.from_values(hv.ScalarType.UInt64, [], [value], identity)
+
+    def test_numpy_tensor_preserves_strides_and_zero_fills_gaps(self):
         storage = np.asarray(
             [
                 1.0,
@@ -45,42 +66,50 @@ class TensorApiTests(unittest.TestCase):
             dtype=np.float32,
         )
         values = storage.reshape(2, 5)[:, ::2]
-        view = hv.Tensor.from_numpy(values)
+        view = hv.copy_from_numpy(values, layout="preserve")
 
         self.assertEqual(view.type, hv.ScalarType.Float32)
         self.assertEqual(view.shape, [2, 3])
         self.assertEqual(view.strides, [5, 2])
         self.assertEqual(view.offset, 0)
-        self.assertEqual(view.storage, storage.tobytes())
-        np.testing.assert_array_equal(hv.to_numpy(view), values)
+        self.assertEqual(
+            view.storage, np.where(np.isinf(storage), 0, storage).tobytes()
+        )
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), values)
 
     def test_numpy_tensor_preserves_negative_strides(self):
         values = np.arange(24, dtype=np.float32).reshape(4, 6)[::-1, ::-2]
-        view = hv.Tensor.from_numpy(values)
+        view = hv.copy_from_numpy(values, layout="preserve")
 
         self.assertEqual(view.shape, [4, 3])
         self.assertEqual(view.strides, [-6, -2])
         self.assertEqual(view.offset, 22)
         self.assertEqual(len(view.storage), 23 * values.itemsize)
-        np.testing.assert_array_equal(hv.to_numpy(view), values)
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), values)
 
     def test_scalar_item_and_broadcast_view(self):
-        scalar = hv.from_numpy(np.asarray(3.5, dtype=np.float32))
+        scalar = hv.copy_from_numpy(np.asarray(3.5, dtype=np.float32), layout="compact")
         self.assertEqual(scalar.item(), 3.5)
         self.assertEqual(
-            hv.from_numpy(np.asarray(2**63 - 1, dtype=np.int64)).item(),
+            hv.copy_from_numpy(
+                np.asarray(2**63 - 1, dtype=np.int64), layout="compact"
+            ).item(),
             2**63 - 1,
         )
         self.assertEqual(
-            hv.from_numpy(np.asarray(2**64 - 1, dtype=np.uint64)).item(),
+            hv.copy_from_numpy(
+                np.asarray(2**64 - 1, dtype=np.uint64), layout="compact"
+            ).item(),
             2**64 - 1,
         )
         self.assertEqual(
-            hv.from_numpy(np.asarray(1.25 - 2.5j, dtype=np.complex64)).item(),
+            hv.copy_from_numpy(
+                np.asarray(1.25 - 2.5j, dtype=np.complex64), layout="compact"
+            ).item(),
             complex(1.25, -2.5),
         )
         self.assertEqual(
-            hv.from_numpy_converted(
+            hv.copy_from_numpy_converted(
                 np.asarray(1.5, dtype=np.float32), hv.ScalarType.Float4E2M1, CAST
             ).item(),
             1.5,
@@ -90,82 +119,95 @@ class TensorApiTests(unittest.TestCase):
         self.assertEqual(broadcast.shape, [2, 3])
         self.assertEqual(broadcast.strides, [0, 0])
         np.testing.assert_array_equal(
-            hv.to_numpy(broadcast), np.full((2, 3), 3.5, dtype=np.float32)
+            hv.decode_to_numpy(broadcast), np.full((2, 3), 3.5, dtype=np.float32)
         )
 
-        vector = hv.from_numpy(np.asarray([1.0, 2.0], dtype=np.float32))
+        vector = hv.copy_from_numpy(
+            np.asarray([1.0, 2.0], dtype=np.float32), layout="compact"
+        )
         expanded = vector.expand_dims(1)
         self.assertEqual(expanded.shape, [2, 1])
         self.assertEqual(expanded.strides, [1, 0])
         np.testing.assert_array_equal(
-            hv.to_numpy(expanded),
+            hv.decode_to_numpy(expanded),
             np.asarray([[1.0], [2.0]], dtype=np.float32),
         )
 
         with self.assertRaisesRegex(RuntimeError, "rank-zero"):
-            hv.from_numpy(np.asarray([1.0], dtype=np.float32)).item()
+            hv.copy_from_numpy(
+                np.asarray([1.0], dtype=np.float32), layout="compact"
+            ).item()
 
     def test_tensor_conversion_preserves_layout(self):
         values = np.arange(24, dtype=np.float32).reshape(4, 6)[::-1, ::-2]
-        view = hv.Tensor.from_numpy(values)
+        view = hv.copy_from_numpy(values, layout="preserve")
 
         copied = view.to(hv.ScalarType.Float32, CAST)
         self.assertEqual(copied.strides, view.strides)
         self.assertEqual(copied.offset, view.offset)
-        np.testing.assert_array_equal(hv.to_numpy(copied), values)
+        np.testing.assert_array_equal(hv.decode_to_numpy(copied), values)
 
         converted = view.to(hv.ScalarType.Float16, CAST)
         self.assertEqual(converted.strides, view.strides)
         self.assertEqual(converted.offset, view.offset)
-        np.testing.assert_array_equal(hv.to_numpy(converted), values.astype(np.float16))
-
-        bfloat_source = hv.from_numpy(np.asarray([1.1, -2.25], dtype=np.float32))
         np.testing.assert_array_equal(
-            hv.to_numpy(bfloat_source.to(hv.ScalarType.BFloat16, CAST)),
+            hv.decode_to_numpy(converted), values.astype(np.float16)
+        )
+
+        bfloat_source = hv.copy_from_numpy(
+            np.asarray([1.1, -2.25], dtype=np.float32), layout="compact"
+        )
+        np.testing.assert_array_equal(
+            hv.decode_to_numpy(bfloat_source.to(hv.ScalarType.BFloat16, CAST)),
             np.asarray([1.1, -2.25], dtype=ml_dtypes.bfloat16).astype(np.float32),
         )
 
-        packed = hv.from_numpy_converted(
+        packed = hv.copy_from_numpy_converted(
             np.asarray([-6.0, -0.5, 1.5, 6.0], dtype=np.float32),
             hv.ScalarType.Float4E2M1,
             CAST,
         )
         np.testing.assert_array_equal(
-            hv.to_numpy(packed.to(hv.ScalarType.Float32, CAST)),
+            hv.decode_to_numpy(packed.to(hv.ScalarType.Float32, CAST)),
             np.asarray([-6.0, -0.5, 1.5, 6.0], dtype=np.float32),
         )
 
     def test_numpy_tensor_owns_an_independent_copy(self):
         values = np.arange(6, dtype=np.float32).reshape(2, 3)
         expected = values.copy()
-        view = hv.Tensor.from_numpy(values)
+        view = hv.copy_from_numpy(values, layout="preserve")
 
         values[1, 2] = -17.0
-        np.testing.assert_array_equal(hv.to_numpy(view), expected)
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), expected)
 
     def test_numpy_tensor_does_not_retain_source_owner(self):
         values = np.arange(6, dtype=np.float64)
         owner = weakref.ref(values)
-        view = hv.Tensor.from_numpy(values)
+        view = hv.copy_from_numpy(values, layout="preserve")
 
         del values
         gc.collect()
         self.assertIsNone(owner())
-        np.testing.assert_array_equal(hv.to_numpy(view), np.arange(6, dtype=np.float64))
+        np.testing.assert_array_equal(
+            hv.decode_to_numpy(view), np.arange(6, dtype=np.float64)
+        )
 
     def test_numpy_tensor_accepts_read_only_array(self):
         values = np.arange(6, dtype=np.int32).reshape(2, 3)
         values.flags.writeable = False
-        view = hv.Tensor.from_numpy(values)
+        view = hv.copy_from_numpy(values, layout="preserve")
 
         self.assertEqual(view.type, hv.ScalarType.Int32)
-        np.testing.assert_array_equal(hv.to_numpy(view), values)
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), values)
 
     def test_numpy_tensor_requires_native_storage(self):
         with self.assertRaises(TypeError):
-            hv.Tensor.from_numpy([1.0, 2.0])
-        with self.assertRaises(RuntimeError):
-            hv.Tensor.from_numpy(np.arange(4, dtype=np.dtype(">f4")))
+            hv.copy_from_numpy([1.0, 2.0], layout="preserve")
+        with self.assertRaises(ValueError):
+            hv.copy_from_numpy(
+                np.arange(4, dtype=np.dtype(np.float32).newbyteorder("S")),
+                layout="preserve",
+            )
 
         byte_storage = np.arange(16, dtype=np.uint8)
         byte_strided = np.ndarray(
@@ -174,27 +216,29 @@ class TensorApiTests(unittest.TestCase):
             buffer=byte_storage,
             strides=(3,),
         )
-        with self.assertRaises(RuntimeError):
-            hv.Tensor.from_numpy(byte_strided)
+        with self.assertRaisesRegex(ValueError, "divisible by the item size"):
+            hv.copy_from_numpy(byte_strided, layout="preserve")
 
     def test_affine_layout_decode(self):
         storage = np.asarray(
             [-99.0, 1.0, 2.0, -99.0, 3.0, 4.0, -99.0],
             dtype=np.float32,
         )
-        tensor = hv.Tensor.from_storage(
-            hv.ScalarType.Float32,
-            hv.Layout(hv.Shape([2, 2]), [1, 3], 1),
-            storage.tobytes(),
-        )
+        layout = hv.Layout(hv.Shape([2, 2]), [1, 3], 1)
+        encoded = storage.tobytes()
+        tensor = hv.Tensor.from_storage(hv.ScalarType.Float32, layout, storage)
+        storage.fill(0)
+        self.assertEqual(tensor.storage, encoded)
+        with self.assertRaisesRegex(ValueError, "C-contiguous"):
+            hv.Tensor.from_storage(hv.ScalarType.Float32, layout, storage[::2])
         np.testing.assert_array_equal(
-            hv.to_numpy(tensor),
+            hv.decode_to_numpy(tensor),
             np.asarray([[1.0, 3.0], [2.0, 4.0]], dtype=np.float32),
         )
 
     def test_multidimensional_slice_view(self):
         values = np.arange(120, dtype=np.float32).reshape(2, 5, 3, 4)
-        tensor = hv.from_numpy(values)
+        tensor = hv.copy_from_numpy(values, layout="compact")
         view = tensor[:, ::2, -1, :]
 
         self.assertIsInstance(view, hv.Tensor)
@@ -202,9 +246,9 @@ class TensorApiTests(unittest.TestCase):
         self.assertEqual(view.shape, [2, 3, 4])
         self.assertEqual(view.strides, [60, 24, 1])
         self.assertEqual(view.offset, 8)
-        np.testing.assert_array_equal(hv.to_numpy(view), values[:, ::2, -1, :])
-        np.testing.assert_array_equal(hv.to_numpy(tensor[-1]), values[-1])
-        np.testing.assert_array_equal(hv.to_numpy(tensor[()]), values)
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), values[:, ::2, -1, :])
+        np.testing.assert_array_equal(hv.decode_to_numpy(tensor[-1]), values[-1])
+        np.testing.assert_array_equal(hv.decode_to_numpy(tensor[()]), values)
         scalar = tensor[-1, -1, -1, -1]
         self.assertEqual(scalar.shape, [])
         self.assertEqual(scalar.item(), values[-1, -1, -1, -1].item())
@@ -212,7 +256,7 @@ class TensorApiTests(unittest.TestCase):
     def test_slice_bounds_steps_and_empty_results(self):
         for extent in (0, 1, 2, 5):
             values = np.arange(extent, dtype=np.int32)
-            tensor = hv.from_numpy(values)
+            tensor = hv.copy_from_numpy(values, layout="compact")
             for key in (
                 slice(None),
                 slice(None, None, 2),
@@ -230,36 +274,36 @@ class TensorApiTests(unittest.TestCase):
                     view = tensor[key]
                     expected = values[key]
                     self.assertEqual(view.shape, list(expected.shape))
-                    np.testing.assert_array_equal(hv.to_numpy(view), expected)
+                    np.testing.assert_array_equal(hv.decode_to_numpy(view), expected)
                     if expected.size > 1:
                         self.assertEqual(
                             view.strides,
                             [stride // values.itemsize for stride in expected.strides],
                         )
         values = np.arange(6, dtype=np.int32).reshape(2, 3)
-        tensor = hv.from_numpy(values)
+        tensor = hv.copy_from_numpy(values, layout="compact")
         self.assertEqual(tensor[0, ::-3].strides, [-3])
         for key in ((slice(0, 0), -1), (slice(None), slice(3, 3, -1))):
-            np.testing.assert_array_equal(hv.to_numpy(tensor[key]), values[key])
+            np.testing.assert_array_equal(hv.decode_to_numpy(tensor[key]), values[key])
 
     def test_slices_of_reversed_gapped_and_broadcast_views(self):
         values = np.arange(240, dtype=np.float32).reshape(2, 5, 3, 8)
         reversed_values = values[::-1, ::-1, :, ::2]
-        tensor = hv.Tensor.from_numpy(reversed_values)
+        tensor = hv.copy_from_numpy(reversed_values, layout="preserve")
         view = tensor[:, ::-2, -1, ::-1]
         np.testing.assert_array_equal(
-            hv.to_numpy(view), reversed_values[:, ::-2, -1, ::-1]
+            hv.decode_to_numpy(view), reversed_values[:, ::-2, -1, ::-1]
         )
         np.testing.assert_array_equal(
-            hv.to_numpy(view[::-1, 1:, ::2]),
+            hv.decode_to_numpy(view[::-1, 1:, ::2]),
             reversed_values[:, ::-2, -1, ::-1][::-1, 1:, ::2],
         )
 
-        scalar = hv.from_numpy(np.asarray(3.5, dtype=np.float32))
+        scalar = hv.copy_from_numpy(np.asarray(3.5, dtype=np.float32), layout="compact")
         broadcast = scalar.broadcast_to([2, 5, 3, 4])[:, ::2, -1, :]
         self.assertEqual(broadcast.strides, [0, 0, 0])
         np.testing.assert_array_equal(
-            hv.to_numpy(broadcast),
+            hv.decode_to_numpy(broadcast),
             np.full((2, 3, 4), 3.5, dtype=np.float32),
         )
 
@@ -273,7 +317,7 @@ class TensorApiTests(unittest.TestCase):
             np.asarray([1.0 + 2.0j, 3.0 - 4.0j], dtype=np.complex128),
             np.asarray([False, True], dtype=np.bool_),
         ):
-            tensor = hv.from_numpy(values)
+            tensor = hv.copy_from_numpy(values, layout="compact")
             for key in (-1, np.int64(-1), LastIndex()):
                 scalar = tensor[key]
                 self.assertIsInstance(scalar, hv.Tensor)
@@ -284,38 +328,50 @@ class TensorApiTests(unittest.TestCase):
 
     def test_slice_view_retains_storage(self):
         values = np.arange(120, dtype=np.float32).reshape(2, 5, 3, 4)
-        tensor = hv.from_numpy(values)
+        tensor = hv.copy_from_numpy(values, layout="compact")
         view = tensor[:, ::2, -1, :]
         del tensor
         gc.collect()
-        np.testing.assert_array_equal(hv.to_numpy(view), values[:, ::2, -1, :])
+        np.testing.assert_array_equal(hv.decode_to_numpy(view), values[:, ::2, -1, :])
 
     def test_iteration_selects_shared_rows_and_stops(self):
         values = np.arange(24, dtype=np.float32).reshape(4, 6)[::-2, ::-2]
-        tensor = hv.Tensor.from_numpy(values)
+        tensor = hv.copy_from_numpy(values, layout="preserve")
         self.assertEqual(len(tensor), len(values))
         iterator = iter(tensor)
         first = next(iterator)
-        np.testing.assert_array_equal(hv.to_numpy(first), values[0])
+        np.testing.assert_array_equal(hv.decode_to_numpy(first), values[0])
         del tensor
         gc.collect()
-        np.testing.assert_array_equal(hv.to_numpy(next(iterator)), values[1])
+        np.testing.assert_array_equal(hv.decode_to_numpy(next(iterator)), values[1])
         for _ in range(2):
             with self.assertRaises(StopIteration):
                 next(iterator)
-        self.assertEqual(list(hv.from_numpy(np.empty((0, 3), dtype=np.float32))), [])
-        self.assertEqual(len(hv.from_numpy(np.empty((0, 3), dtype=np.float32))), 0)
+        self.assertEqual(
+            list(
+                hv.copy_from_numpy(np.empty((0, 3), dtype=np.float32), layout="compact")
+            ),
+            [],
+        )
+        self.assertEqual(
+            len(
+                hv.copy_from_numpy(np.empty((0, 3), dtype=np.float32), layout="compact")
+            ),
+            0,
+        )
         self.assertEqual(
             [
                 value.item()
-                for value in hv.from_numpy(np.asarray([2, 3], dtype=np.int32))
+                for value in hv.copy_from_numpy(
+                    np.asarray([2, 3], dtype=np.int32), layout="compact"
+                )
             ],
             [2, 3],
         )
         with self.assertRaises(TypeError):
-            iter(hv.from_numpy(np.asarray(0, dtype=np.int32)))
+            iter(hv.copy_from_numpy(np.asarray(0, dtype=np.int32), layout="compact"))
         with self.assertRaises(TypeError):
-            len(hv.from_numpy(np.asarray(0, dtype=np.int32)))
+            len(hv.copy_from_numpy(np.asarray(0, dtype=np.int32), layout="compact"))
 
     def test_truth_value_uses_the_sole_element(self):
         for value, dtype in (
@@ -331,8 +387,10 @@ class TensorApiTests(unittest.TestCase):
             for shape in ((), (1,), (1, 1)):
                 with self.subTest(value=value, shape=shape):
                     array = np.asarray(value, dtype=dtype).reshape(shape)
-                    self.assertEqual(bool(hv.from_numpy(array)), bool(array))
-        packed = hv.from_numpy_converted(
+                    self.assertEqual(
+                        bool(hv.copy_from_numpy(array, layout="compact")), bool(array)
+                    )
+        packed = hv.copy_from_numpy_converted(
             np.asarray([0.0, 1.5], dtype=np.float32), hv.ScalarType.Float4E2M1, CAST
         )
         self.assertFalse(bool(packed[0]))
@@ -341,7 +399,11 @@ class TensorApiTests(unittest.TestCase):
             with self.subTest(shape=shape), self.assertRaisesRegex(
                 Exception, "ambiguous"
             ):
-                bool(hv.from_numpy(np.zeros(shape, dtype=np.int32)))
+                bool(
+                    hv.copy_from_numpy(
+                        np.zeros(shape, dtype=np.int32), layout="compact"
+                    )
+                )
 
     def test_packed_slice_view_decodes_values(self):
         for scalar_type, samples in (
@@ -351,18 +413,20 @@ class TensorApiTests(unittest.TestCase):
         ):
             with self.subTest(scalar_type=scalar_type):
                 values = np.resize(np.asarray(samples, dtype=np.float32), 100)
-                tensor = hv.from_numpy_converted(
+                tensor = hv.copy_from_numpy_converted(
                     values.reshape(2, 5, 2, 5), scalar_type, CAST
                 )
                 expected = values.reshape(2, 5, 2, 5)
                 view = tensor[:, ::2, -1, :]
                 self.assertEqual(view.offset, 5)
                 np.testing.assert_array_equal(
-                    hv.to_numpy(view), expected[:, ::2, -1, :]
+                    hv.decode_to_numpy(view), expected[:, ::2, -1, :]
                 )
 
     def test_invalid_tensor_indices(self):
-        tensor = hv.from_numpy(np.arange(6, dtype=np.float32).reshape(2, 3))
+        tensor = hv.copy_from_numpy(
+            np.arange(6, dtype=np.float32).reshape(2, 3), layout="compact"
+        )
         for index in (-3, 2, -(10**100), 10**100):
             with self.subTest(index=index), self.assertRaisesRegex(
                 Exception, "Tensor index .*axis 0"
@@ -390,12 +454,12 @@ class TensorApiTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "Tensor index .*axis 1"):
             tensor[:0, 3]
         with self.assertRaisesRegex(Exception, "Tensor index .*axis 0"):
-            hv.from_numpy(np.empty((0,), dtype=np.float32))[-1]
+            hv.copy_from_numpy(np.empty((0,), dtype=np.float32), layout="compact")[-1]
         with self.assertRaisesRegex(Exception, "1 indices.*rank 0"):
-            hv.from_numpy(np.asarray(1.0, dtype=np.float32))[:]
-        huge_extent = hv.from_numpy(np.asarray(1.0, dtype=np.float32)).broadcast_to(
-            [int(np.iinfo(np.uintp).max)]
-        )
+            hv.copy_from_numpy(np.asarray(1.0, dtype=np.float32), layout="compact")[:]
+        huge_extent = hv.copy_from_numpy(
+            np.asarray(1.0, dtype=np.float32), layout="compact"
+        ).broadcast_to([int(np.iinfo(np.uintp).max)])
         with self.assertRaisesRegex(Exception, "extent exceeds Python"):
             huge_extent[:]
 
@@ -427,7 +491,7 @@ class TensorApiTests(unittest.TestCase):
 
     def test_ellipsis_and_newaxis_select_shared_views(self):
         values = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
-        tensor = hv.Tensor.from_numpy(values)
+        tensor = hv.copy_from_numpy(values, layout="preserve")
         for key in (
             Ellipsis,
             None,
@@ -441,7 +505,7 @@ class TensorApiTests(unittest.TestCase):
             with self.subTest(key=key):
                 view = tensor[key]
                 self.assertEqual(view.shape, list(np.asarray(values[key]).shape))
-                np.testing.assert_array_equal(hv.to_numpy(view), values[key])
+                np.testing.assert_array_equal(hv.decode_to_numpy(view), values[key])
         scalar = tensor[0, 0, 0]
         self.assertEqual(scalar[...].item(), 0)
         self.assertEqual(scalar[None, ..., None].shape, [1, 1])
@@ -449,12 +513,12 @@ class TensorApiTests(unittest.TestCase):
     def test_expand_dims_normalizes_negative_axes(self):
         for shape in ((), (3,), (2, 3), (0, 3)):
             values = np.arange(np.prod(shape), dtype=np.int32).reshape(shape)
-            tensor = hv.Tensor.from_numpy(values)
+            tensor = hv.copy_from_numpy(values, layout="preserve")
             destination_rank = len(shape) + 1
             for axis in range(-destination_rank, destination_rank):
                 with self.subTest(shape=shape, axis=axis):
                     np.testing.assert_array_equal(
-                        hv.to_numpy(tensor.expand_dims(axis)),
+                        hv.decode_to_numpy(tensor.expand_dims(axis)),
                         np.expand_dims(values, axis),
                     )
             for axis in (-destination_rank - 1, destination_rank):

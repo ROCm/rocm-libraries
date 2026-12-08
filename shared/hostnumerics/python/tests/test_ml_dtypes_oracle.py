@@ -68,13 +68,24 @@ class MlDtypesOracleTests(unittest.TestCase):
                 storage_type = np.uint16 if bits == 16 else np.uint8
                 raw = np.arange(1 << bits, dtype=storage_type)
                 expected = raw.view(np.dtype(oracle_type)).astype(np.float32)
+                imported = hv.copy_from_numpy(raw.view(oracle_type), layout="compact")
+                self.assertEqual(imported.type, scalar_type)
+                self.assertEqual(imported.storage, pack_host_codes(raw, bits))
                 tensor = hv.Tensor.from_storage(
                     scalar_type,
                     hv.Layout.contiguous_last_dimension_fastest(hv.Shape([raw.size])),
                     pack_host_codes(raw, bits),
                 )
-                observed = hv.to_numpy_as(tensor, np.float32)
+                observed = hv.decode_to_numpy(tensor, np.float32)
                 self.assert_same_float_values(observed, expected)
+
+    def test_int4_codes_in_a_reversed_gapped_view(self):
+        values = np.array([-8, 1, -3, 2, 7], dtype=ml_dtypes.int4)[::-2]
+        tensor = hv.copy_from_numpy(values, layout="preserve")
+        self.assertEqual(tensor.strides, [-2])
+        self.assertEqual(tensor.offset, 4)
+        self.assertEqual(tensor.storage, bytes.fromhex("08 0d 07"))
+        np.testing.assert_array_equal(hv.decode_to_numpy(tensor), [7, -3, -8])
 
 
 if __name__ == "__main__":
