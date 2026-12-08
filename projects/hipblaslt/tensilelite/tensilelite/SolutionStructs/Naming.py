@@ -26,7 +26,7 @@ from functools import lru_cache
 
 from ..Common.Constants import MAX_FILENAME_LENGTH
 from ..Common.RequiredParameters import getRequiredParametersMin, getRequiredParametersFull
-from ..Common.Utilities import isMxf4SubtilePath, plsinDataTypes, printWarning, storeCachelineAlignEnabled
+from ..Common.Utilities import isMxf4SubtilePath, printWarning, storeCachelineAlignEnabled
 from ..Common.ValidParameters import parseStinkyTofuRegisterAllocation
 
 from .Problem import ProblemType
@@ -252,11 +252,24 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     #
     # The flag alone is not a safe test: Solution.__init__ pre-fills it from
     # defaultSolution (True) before derivation, so a solution rejected ahead of
-    # assignPostLoopStoreInNll keeps a stale True it never earned. Re-test the two
-    # datatype/path conditions the gate itself requires, which no default can forge.
-    plsinReachable = (bool(state.get("PostLoopStoreInNll", False))
-                      and bool(state.get("UseSubtileImpl", False))
-                      and plsinDataTypes(state))
+    # assignPostLoopStoreInNll keeps a stale True it never earned.
+    #
+    # What separates a resolved flag from that default is
+    # AssignedDerivedParameters: the gate runs inside derivation and the flag is
+    # set at the end of it, so an underived solution cannot pass this test and a
+    # derived one needs no datatype test -- assignPostLoopStoreInNll has already
+    # applied one, and anything that failed it reads False here.
+    #
+    # Asking the types as well is not a stronger test, it is a different one,
+    # and they disagree: the datatype predicates answer "not in scope" on a
+    # state whose ProblemType still holds raw values (see
+    # test_partially_built_state_is_out_of_scope), which is the conservative
+    # answer for a scope gate and the wrong one for a name. It gave one MXFP8
+    # solution a kernel named PLSIN1 and a benchmark column without it, because
+    # the two names were taken either side of that representation change.
+    plsinReachable = (bool(state.get("AssignedDerivedParameters", False))
+                      and bool(state.get("PostLoopStoreInNll", False))
+                      and bool(state.get("UseSubtileImpl", False)))
     if not isMxf4SubtilePath(state) and not plsinReachable:
       requiredParametersTemp.discard("PostLoopStoreInNll")
 
@@ -307,7 +320,8 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
       requiredParametersTemp.discard("SpaceFillingAlgo")
 
     # Non-default debug modes replace or remove generated control flow.
-    for key in ("DebugStreamK", "StreamKAtomic", "MbskPrefetchMethod", "DebugPersistentKernelLoopForever"):
+    for key in ("DebugStreamK", "StreamKAtomic", "MbskPrefetchMethod", "DebugPersistentKernelLoopForever",
+                "DebugDisableInstrMask"):
       if state.get(key, 0) != 0:
         requiredParametersTemp.add(key)
 
@@ -327,6 +341,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     else:
       requiredParametersTemp.discard("StoreCachelineAlign")
 
+    # TDMStoreInst off keeps the buffer_store epilogue, so naming it would rename every kernel.
+    if not state.get("TDMStoreInst", False):
+      requiredParametersTemp.discard("TDMStoreInst")
+
     # StinkyTofuRegisterAllocation=0 leaves Tensile's colouring, so naming it
     # would rename every kernel that does not opt in. Any other value changes
     # the colouring (and mode 3 changes which kernels are accepted), so it
@@ -341,16 +359,16 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     else:
       requiredParametersTemp.discard("A2ASubRounds")
 
+    if state.get("A2APeerGroups", 0):
+      requiredParametersTemp.add("A2APeerGroups")
+    else:
+      requiredParametersTemp.discard("A2APeerGroups")
+
     # LDSSegmentBRotate=0 is the default layout; naming it would rename every kernel.
     if state.get("LDSSegmentBRotate", 0):
       requiredParametersTemp.add("LDSSegmentBRotate")
     else:
       requiredParametersTemp.discard("LDSSegmentBRotate")
-
-    if state.get("WaveTileContiguousA", False):
-      requiredParametersTemp.add("WaveTileContiguousA")
-    else:
-      requiredParametersTemp.discard("WaveTileContiguousA")
 
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:

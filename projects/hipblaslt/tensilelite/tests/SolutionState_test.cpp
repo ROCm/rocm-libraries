@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <set>
@@ -187,9 +188,9 @@ namespace
         // A string Ideals key. Empty keeps the default (or badIdealKey's "nope").
         char const* idealKeyText = nullptr;
         // An integer Ideals key wider than int, packed as a msgpack integer.
-        bool                 wideIdealKey              = false;
-        bool                 oneLdsBuffer              = false;
-        bool                 bufferLoadOff             = false;
+        bool                 wideIdealKey  = false;
+        bool                 oneLdsBuffer  = false;
+        bool                 bufferLoadOff = false;
         std::vector<int64_t> isa;
         char const*          deviceName = nullptr;
         // A hand-written CustomKernel block. uniformSummationOrder is left out
@@ -198,6 +199,8 @@ namespace
         int  customUniformSummationOrder = -1;
         // Top-level integer keys written after the others.
         std::vector<std::pair<std::string, int64_t>> extraIntegers;
+        // Top-level string keys written after the integers.
+        std::vector<std::pair<std::string, std::string>> extraTexts;
         // ProblemType keys written after the others, and UseBeta.
         std::vector<std::pair<std::string, int64_t>> typeIntegers;
         std::vector<std::pair<std::string, bool>>    typeBooleans;
@@ -403,6 +406,8 @@ namespace
             state.indexMap("AssertSizeEqual", {{0, -1}});
         for(auto const& [key, value] : options.extraIntegers)
             state.integer(key, value);
+        for(auto const& [key, value] : options.extraTexts)
+            state.text(key, value);
         return state;
     }
 
@@ -483,7 +488,7 @@ TEST(SolutionState, RecordFromDerivedState)
     EXPECT_EQ(size.staggerU, 0);
     EXPECT_EQ(size.magicDivAlg, 1);
     EXPECT_EQ(size.tileProcessingStrategy, TileProcessingStrategy::None);
-    EXPECT_EQ(size.workAssignment, WorkAssignment::StaticGrid);
+    EXPECT_EQ(size.workAssignment, StreamK::WorkAssignment::StaticGrid);
     EXPECT_EQ(size.globalAccumulation, 0);
     EXPECT_EQ(size.expertSchedulingMode, 0);
     EXPECT_FALSE(size.OneLDSBuffer);
@@ -590,7 +595,7 @@ TEST(SolutionState, ClusterStreamKAcceptsPersistentLoopArgsVersion2)
     options.persistentLoopArgsVersion = 2;
     auto solution                     = build(options);
     EXPECT_EQ(solution->sizeMapping.tileProcessingStrategy, TileProcessingStrategy::StreamK);
-    EXPECT_EQ(solution->sizeMapping.workAssignment, WorkAssignment::StaticGrid);
+    EXPECT_EQ(solution->sizeMapping.workAssignment, StreamK::WorkAssignment::StaticGrid);
     EXPECT_EQ(solution->sizeMapping.clusterDim, TensileLite::dim3(2, 1, 1));
     EXPECT_EQ(solution->internalArgsSupport.persistentLoopArgsVersion, 2);
     EXPECT_EQ(solution->internalArgsSupport.version, 3);
@@ -604,7 +609,7 @@ TEST(SolutionState, DataParallelAcceptsPersistentLoopArgsVersion1)
     options.persistentLoopArgsVersion = 1;
     auto solution                     = build(options);
     EXPECT_EQ(solution->sizeMapping.tileProcessingStrategy, TileProcessingStrategy::DataParallel);
-    EXPECT_EQ(solution->sizeMapping.workAssignment, WorkAssignment::StaticGrid);
+    EXPECT_EQ(solution->sizeMapping.workAssignment, StreamK::WorkAssignment::StaticGrid);
     EXPECT_EQ(solution->internalArgsSupport.persistentLoopArgsVersion, 1);
     EXPECT_EQ(solution->internalArgsSupport.version, 3);
 }
@@ -938,6 +943,56 @@ TEST(SolutionState, RejectsAMissingKey)
     {
         EXPECT_STREQ(error.what(), "Solution state has no ProblemType.Batched");
     }
+}
+
+TEST(SolutionState, SolutionUidIsDecoded)
+{
+    EXPECT_EQ(build()->solutionUid, 0u);
+
+    for(auto const& [text, uid] : std::vector<std::pair<std::string, uint64_t>>{
+            {"0u0", 0},
+            {"0uR2wCMAxx2r", 366142972527246757ull},
+            {"0UR2wCMAxx2r", 366142972527246757ull},
+            {"0uAzL8n0Y58m9", 9223372036854775809ull},
+            {"0uLygHa16AHYF", std::numeric_limits<uint64_t>::max()}})
+    {
+        StateOptions options;
+        options.extraTexts = {{"SolutionUID", text}};
+        EXPECT_EQ(build(options)->solutionUid, uid) << text;
+    }
+}
+
+TEST(SolutionState, RejectsAMalformedSolutionUid)
+{
+    std::string const form
+        = "Solution state SolutionUID is not a SolutionUID: 0u and base62 digits without a "
+          "leading zero";
+    for(auto const& [text, message] : std::vector<std::pair<std::string, std::string>>{
+            {"0u", form},
+            {"R2wCMAxx2r", form},
+            {"0xR2wCMAxx2r", form},
+            {"0u0R2wCMAxx2r", form},
+            {"0uR2w-CMAxx2r", form},
+            {"0uLygHa16AHYG", "Solution state SolutionUID is not a SolutionUID in uint64 range"}})
+    {
+        StateOptions options;
+        options.extraTexts = {{"SolutionUID", text}};
+        auto state         = derivedState(options).unpack();
+        try
+        {
+            solutionFromState(state.get());
+            ADD_FAILURE() << text << " was accepted";
+        }
+        catch(std::runtime_error const& error)
+        {
+            EXPECT_EQ(error.what(), message) << text;
+        }
+    }
+
+    StateOptions options;
+    options.extraIntegers = {{"SolutionUID", 5}};
+    auto state            = derivedState(options).unpack();
+    EXPECT_THROW(solutionFromState(state.get()), std::runtime_error);
 }
 
 // The Python pipeline translates StreamK and StreamKForceDPOnly and refuses
