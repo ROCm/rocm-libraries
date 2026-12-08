@@ -165,19 +165,28 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreateImpl(hipdnnEnginePluginHandle_t* ha
 
     return hipdnn_plugin_sdk::tryCatch([&, apiName = __func__]() {
         throwIfNull(handle);
+        *handle = nullptr;
 
-        hipblaslt_plugin::HipblasltHandleFactory::createHipblasltHandle(handle);
-
-        const std::lock_guard<std::mutex> lock(hipblasltContainerMutex);
-        auto hipblasltContainerPtr = hipblasltContainerLifecyclePtr.lock();
-        if(hipblasltContainerPtr == nullptr)
+        // Do everything that can throw before the handle exists and publish it last, so a
+        // failure never leaves the caller (or this function) holding a live handle.
+        std::shared_ptr<HipblasltContainer> hipblasltContainerPtr;
         {
-            hipblasltContainerPtr = std::make_shared<HipblasltContainer>();
-            hipblasltContainerLifecyclePtr = hipblasltContainerPtr;
+            const std::lock_guard<std::mutex> lock(hipblasltContainerMutex);
+            hipblasltContainerPtr = hipblasltContainerLifecyclePtr.lock();
+            if(hipblasltContainerPtr == nullptr)
+            {
+                hipblasltContainerPtr = std::make_shared<HipblasltContainer>();
+                hipblasltContainerLifecyclePtr = hipblasltContainerPtr;
+            }
         }
-        (*handle)->hipblasltContainer = hipblasltContainerPtr;
 
-        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(*handle));
+        hipdnnEnginePluginHandle_t newHandle = nullptr;
+        // Cleans up after itself when it throws.
+        hipblaslt_plugin::HipblasltHandleFactory::createHipblasltHandle(&newHandle);
+        newHandle->hipblasltContainer = std::move(hipblasltContainerPtr);
+
+        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(newHandle));
+        *handle = newHandle;
     });
 }
 
@@ -188,9 +197,10 @@ hipdnnPluginStatus_t hipdnnEnginePluginDestroyImpl(hipdnnEnginePluginHandle_t ha
     return hipdnn_plugin_sdk::tryCatch([&, apiName = __func__]() {
         throwIfNull(handle);
 
+        // The API contract invalidates the handle whether or not the hipBLASLt teardown
+        // succeeds, so take ownership before anything can throw.
+        const std::unique_ptr<HipdnnEnginePluginHandle> owner(handle);
         hipblaslt_plugin::HipblasltHandleFactory::destroyHipblasltHandle(handle);
-        delete handle;
-        handle = nullptr;
 
         LOG_API_SUCCESS(apiName, "");
     });

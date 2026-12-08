@@ -437,3 +437,49 @@ TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextReturnsInternalError
 
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 }
+
+namespace
+{
+// Counts releases so a test can tell whether a buffer parked in a handle was freed.
+class CountingAllocator : public flatbuffers::DefaultAllocator
+{
+public:
+    void deallocate(uint8_t* p, size_t size) override
+    {
+        ++deallocations;
+        flatbuffers::DefaultAllocator::deallocate(p, size);
+    }
+
+    int deallocations = 0;
+};
+} // namespace
+
+TEST(TestGpuHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
+{
+    SKIP_IF_NO_DEVICES();
+    hipdnnEnginePluginHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+
+    // Park a buffer in the handle, as creating engine details does.
+    CountingAllocator allocator;
+    {
+        flatbuffers::FlatBufferBuilder builder(64, &allocator);
+        builder.Finish(builder.CreateString("engine details"));
+        auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+        const void* key = buffer.get();
+        handle->storeEngineDetailsDetachedBuffer(key, std::move(buffer));
+    }
+    allocator.deallocations = 0;
+
+    // hipblasLtDestroy rejects a null handle, which makes the plugin's destroy report failure.
+    // The test releases the real library handle itself.
+    const hipblasLtHandle_t libraryHandle = handle->hipblasltHandle;
+    handle->hipblasltHandle = nullptr;
+
+    EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+
+    // The plugin handle, and with it the parked buffer, is released despite the failure.
+    EXPECT_EQ(allocator.deallocations, 1);
+
+    EXPECT_EQ(hipblasLtDestroy(libraryHandle), HIPBLAS_STATUS_SUCCESS);
+}
