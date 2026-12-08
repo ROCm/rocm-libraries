@@ -81,10 +81,12 @@ namespace hipdnn {
 //   - the index type is Uint16 or Uint64. hipDNN has no 16-bit integer type, and
 //     its frontend takes only INT8 and INT32 as an index.
 //   - the index type is Uint8, MIOpen's default. The wrapper describes it to hipDNN
-//     as an INT8 tensor and hipDNN's engine selection answers: the engine installed
-//     today, hip-kernel-provider's, takes an INT32 index only, so the plan build
-//     fails with "No engine configurations available" and the call is declined.
-//     An engine that took INT8 would serve it with no change here.
+//     as an INT8 tensor and hipDNN's engine selection answers. miopen-provider's
+//     resample forward engine takes an INT8 index, so a forward call is served when
+//     that plugin is loaded. No backward engine takes INT8 (hip-kernel-provider takes
+//     INT32 only), so the plan build fails with "No engine configurations available"
+//     and a backward call is declined. Which of the two happens depends on the loaded
+//     plugins; an engine that took INT8 would serve it with no change here.
 //   - the image has more positions than the index type holds: 255 or more for
 //     Uint8, over INT32_MAX for Uint32. MIOpen refuses a forward call whose index type
 //     cannot count the positions, so for Uint8 this decline is reached on backward only,
@@ -109,7 +111,7 @@ namespace hipdnn {
 //
 // The index is bound to the caller's workspace, and hipDNN writes it there at the
 // width of the descriptor's index type: Uint32 as INT32, and Uint8 as INT8 where an
-// engine takes one (none does today, see above). A native
+// engine takes one (forward in miopen-provider, none for backward, see above). A native
 // MIOpen backward reads what a forwarded forward wrote, and the reverse, because
 // both hold the image position of each window's maximum in the layout of y. No
 // scratch is allocated for it. Average pooling reads and writes no workspace.

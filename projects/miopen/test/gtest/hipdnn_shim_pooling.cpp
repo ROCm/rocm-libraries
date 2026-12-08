@@ -1264,6 +1264,23 @@ void ExpectDeclined(const std::string& name, const hs::CallResult& result, const
     hs::RecordServed(name, result.status == miopenStatusSuccess);
 }
 
+// For a problem that some engines serve and others do not, so whether it is served depends on
+// which plugins are loaded. Natively it is served. Forwarded, it is either served, and the caller
+// then compares the data with the CPU reference, or declined with its reason. It is not recorded
+// as parity: the outcome belongs to the build, not to the wrapper.
+bool ExpectServedOrDeclined(const std::string& name,
+                            const hs::CallResult& result,
+                            const char* reason)
+{
+    SCOPED_TRACE(name);
+    const bool served = result.status == miopenStatusSuccess;
+    if(!hs::ForwardingEnabled())
+        EXPECT_TRUE(served) << result.message << '\n' << result.logged;
+    else if(!served)
+        hs::ExpectDeclinedBecause(result, reason);
+    return served;
+}
+
 } // namespace
 
 TEST(GPU_HipdnnShimPoolDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason)
@@ -1299,14 +1316,43 @@ TEST(GPU_HipdnnShimPoolDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason)
     }
     {
         // The MIOpen default. hipDNN can describe a uint8 index (INT8), so the wrapper sends the
-        // graph, and the answer comes from hipDNN: today's engine takes an INT32 index only, so no
-        // engine serves it. An engine that took INT8 would serve it with no change here.
-        PoolData<float> d;
-        ASSERT_NO_FATAL_FAILURE(
-            d.Init(SmallCase(), miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
-        ExpectDeclined(
-            "forward-index-u8", d.Forward(Route::Public, true), "No engine configurations");
-        ExpectDeclined("backward-index-u8", d.Backward(Route::Public), "No engine configurations");
+        // graph and the answer comes from hipDNN. Some engines take an INT8 index (miopen-provider
+        // serves forward) and some do not (no backward engine takes it, and hip-kernel-provider
+        // takes INT32 only), so each call is either served with the CPU reference's data or
+        // declined because no engine matches.
+        const PoolCase c = SmallCase();
+        {
+            PoolData<float> d;
+            ASSERT_NO_FATAL_FAILURE(d.Init(c, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+            if(ExpectServedOrDeclined(
+                   "forward-index-u8", d.Forward(Route::Public, true), "No engine configurations"))
+            {
+                tensor<float> reference_y{d.y.desc};
+                std::vector<std::int64_t> reference_index;
+                CpuPoolingForward(c, d.x, reference_y, &reference_index);
+                ASSERT_NO_FATAL_FAILURE(ExpectSameValues(reference_y, d.y, "pooling result"));
+                ASSERT_NO_FATAL_FAILURE(ExpectIndexMatches(
+                    reference_index, d.Index(reference_index.size()), "max pooling index"));
+            }
+        }
+        {
+            // Native forward writes the indices, so a forwarded backward reads valid ones
+            // whichever engines serve it: the mixed route.
+            PoolData<float> d;
+            ASSERT_NO_FATAL_FAILURE(d.Init(c, miopenIndexUint8, miopenPoolingWorkspaceIndexImage));
+            const auto fwd = d.Forward(Route::Native, true);
+            ASSERT_EQ(fwd.status, miopenStatusSuccess) << fwd.message << '\n' << fwd.logged;
+            if(ExpectServedOrDeclined(
+                   "backward-index-u8", d.Backward(Route::Public), "No engine configurations"))
+            {
+                tensor<float> reference_y{d.y.desc};
+                std::vector<std::int64_t> reference_index;
+                CpuPoolingForward(c, d.x, reference_y, &reference_index);
+                tensor<float> reference_dx{d.dx.desc};
+                CpuPoolingBackward(c, d.x, d.dy, reference_index, reference_dx);
+                ASSERT_NO_FATAL_FAILURE(ExpectSameValues(reference_dx, d.dx, "pooling gradient"));
+            }
+        }
     }
     {
         // A uint8 index counts 254 positions. MIOpen refuses the forward call itself for a
