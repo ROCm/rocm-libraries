@@ -699,7 +699,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
                                       hiptensorPlan_t                      plan,
                                       const hiptensorOperationDescriptor_t desc,
                                       const hiptensorPlanPreference_t      pref,
-                                      uint64_t                             workspaceSizeLimit)
+                                      uint64_t                             workspaceSizeLimit,
+                                      std::string&                         reason)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -737,13 +738,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     if(solnQ.solutionCount() == 0)
     {
         // No kernels found!
-        auto errorCode = HIPTENSOR_STATUS_INTERNAL_ERROR;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Internal Error : No Kernels Found (%s)",
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorInitContractionFind", msg);
-        return errorCode;
+        reason = "no CK contraction kernels are registered for this build";
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
     }
 
     // Extract the solutions to the candidates vector.
@@ -875,11 +871,11 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     if(result != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Init contraction plan not successful (%s)",
-                 hiptensorGetErrorString(result));
-        logger->logError("hiptensorInitContractionPlan", msg);
+        reason = result == HIPTENSOR_STATUS_ALLOC_FAILED
+                     ? "allocation failed during CK contraction kernel selection"
+                     : pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                           ? "the ACTOR_CRITIC model found no matching kernel"
+                           : "no CK kernel admits the problem within the workspace limit";
         return result;
     }
 
@@ -1316,7 +1312,8 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
                                              hiptensorPlan_t                      plan,
                                              const hiptensorOperationDescriptor_t desc,
                                              const hiptensorPlanPreference_t      pref,
-                                             uint64_t workspaceSizeLimit)
+                                             uint64_t                             workspaceSizeLimit,
+                                             std::string&                         reason)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1371,13 +1368,8 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     if(solnQ.solutionCount() == 0)
     {
-        auto errorCode = HIPTENSOR_STATUS_INTERNAL_ERROR;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Internal Error : No Kernels Found (%s)",
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return errorCode;
+        reason = "no CK contraction kernels are registered for this build";
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
     }
 
     auto allCandidatesVoid = toVoidVec(solnQ.solutions());
@@ -1515,12 +1507,11 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     if(result != HIPTENSOR_STATUS_SUCCESS || winner == nullptr)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Failed to select kernel for trinary contraction (%s)",
-                 hiptensorGetErrorString(result));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return result;
+        reason = pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                     ? "the ACTOR_CRITIC model found no matching kernel for the trinary "
+                       "contraction"
+                     : "no CK kernel admits the trinary contraction within the workspace limit";
+        return result == HIPTENSOR_STATUS_SUCCESS ? HIPTENSOR_STATUS_INTERNAL_ERROR : result;
     }
 
     snprintf(msg,
