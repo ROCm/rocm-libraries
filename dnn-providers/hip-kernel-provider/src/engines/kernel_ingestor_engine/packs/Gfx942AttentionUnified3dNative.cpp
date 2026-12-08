@@ -642,6 +642,15 @@ std::optional<BoundTokens> gfx942AttentionUnified3dGraphMatches(const MatchConte
                                << " is not supported; the kernel runs HALF or BFLOAT16 MFMA");
         return std::nullopt;
     }
+    // The kernel accumulates and keeps the softmax statistics in FLOAT.
+    if(!sdpa_graph::computesInFloat(context))
+    {
+        HIPDNN_PLUGIN_LOG_INFO(Declined{"compute_data_type"}
+                               << "compute data type "
+                               << context.graph.getNodeWrapper(0).computeDataType()
+                               << " is not supported; the kernel accumulates in FLOAT");
+        return std::nullopt;
+    }
     if(attributes.implementation() != data_objects::AttentionImplementation::AUTO)
     {
         HIPDNN_PLUGIN_LOG_INFO(Declined{"implementation"} << "implementation hint "
@@ -914,7 +923,7 @@ constexpr const char* BY_VALUE_KIND = "by_value";
 constexpr uint32_t PTR_BYTES = 8;
 
 /**
- * @brief The segment launch's argument list: `_tiled_3d_signatures("gfx942", dtype,
+ * @brief The segment launch's argument list: `tiled_3d_signatures("gfx942", dtype,
  *        strided_kv=True)` (`kernels/common/attention_unified.py`), 19 base arguments,
  *        3 i32 runtime fields (num_query_heads, num_kv_heads, sliding_window), then 8
  *        strided-K/V.

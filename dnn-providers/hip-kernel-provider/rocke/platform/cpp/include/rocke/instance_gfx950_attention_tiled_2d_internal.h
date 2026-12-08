@@ -24,7 +24,7 @@
  *     acc index:       _acc_idx (1386), _acc_get (2505), _acc_final_get (3605)
  *     fast paged-KV:   _fast_paged_kv_blocks (1550), _fast_paged_kv_voff (1573)
  *     K/V loaders:     _issue_k_load_runtime (1631), _issue_v_load_runtime (1691),
- *                      _issue_k (2184), _issue_v (2204), _read_k8_mfma_operand (2229)
+ *                      _issue_k (2184), _issue_v (2204), _read_k8_mfma_operand
  *     fp8 K/V cache:   _issue_kv_fp8_async_load (1798), _dequant_fp8_lds_to_bf16 (1870),
  *                      _issue_fp8_dequant_loads (1928), _issue_k_fp8_mfma_async (2050),
  *                      _issue_v_fp8_mfma_async (2106), _issue_v_fp8_mfma_stripe (2143)
@@ -389,6 +389,28 @@ typedef struct rocke_gfx950_attn2d_build_ctx
     rocke_value_t* l_zero[ROCKE_GFX950_ATTN2D_MAX_REGS_PER_LANE];
 } rocke_gfx950_attn2d_build_ctx_t;
 
+/* Refuses use_k_hbm_direct / use_v_hbm_direct on a gfx950 tiled 2D build.
+ * They are gfx942 knobs that the gfx950 Python spec does not carry, and no
+ * gfx950 build emits the direct reads (the fastKV register-P build would reach
+ * a NULL K descriptor). Every gfx950 entry that takes the shared spec struct
+ * calls this before building. Returns true when both are off; otherwise
+ * records ROCKE_ERR_VALUE on ``b`` and returns false. */
+bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
+    rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec);
+
+/* The gfx950 spec __post_init__ rules this C twin mirrors, in their Python
+ * relative order: the 32x32x16 atom geometry, use_transposed_qk_32x32 requiring
+ * that atom, then the shared transposed sub-knob, skip-legacy-qreg,
+ * transposed-softmax VALU and grouped-KV2 / early-V rules
+ * (helper_rocke.instances.common.attention_tiled_2d_rules.h). Not every
+ * __post_init__ rule is mirrored. The gfx950 tiled 2D build and the fastKV
+ * register-P build both run it before their own build checks, as Python runs
+ * __post_init__ before building. Returns true when the spec passes; otherwise
+ * false with the Python ValueError text in the caller-owned `reason`
+ * (rocke_spec_set_reason rules). */
+bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
+    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap);
+
 /* ===================================================================== *
  *  PHASE FUNCTIONS -- one per Python closure / build section.
  *  Each reads/writes only ctx (and the builder it carries) and emits IR in the
@@ -462,7 +484,7 @@ void rocke_gfx950_attn2d_issue_k(rocke_gfx950_attn2d_build_ctx_t* ctx,
 void rocke_gfx950_attn2d_issue_v(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                  rocke_value_t* tile_idx,
                                  rocke_value_t* buf_idx);
-/* _read_k8_mfma_operand: per-lane K8 MFMA B operand (line 2229). */
+/* _read_k8_mfma_operand: per-lane K8 MFMA B operand; no KQ pad or swizzle (Python-only). */
 rocke_value_t* rocke_gfx950_attn2d_read_k8_mfma_operand(rocke_gfx950_attn2d_build_ctx_t* ctx,
                                                         rocke_value_t* buf_idx,
                                                         rocke_value_t* k_row,

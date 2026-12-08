@@ -22,12 +22,28 @@
 
 from .ExecutionPolicy import isPersistent
 from .AsmAddressCalculation import AddrCalculation
-from .Common import DataDirection, isSubtileMultiDU
+from .Common import DataDirection, isSubtileMultiDU, lsuPublishedVgprs
 from .Common.DataType import DataType
 
 from math import ceil, trunc, modf
 from dataclasses import dataclass, field
 from typing import Optional
+
+def _storeLsu(kernel, writer):
+    """The LocalSplitU count as the store sees it.
+
+    The classic split store gives each group its own slice of the output, so
+    the groups' values arrive packed in one block of reduced VGPRs and the
+    store has to walk that block.  The subtile path does the same when its
+    reduction publishes to VGPRs (Subtile/SubtileLsu.emitLsuTileReduction).
+    Where the reduction instead leaves its result in the accumulators it came
+    from, the store is the unsplit store in every respect, so it reports 1
+    however many groups the kernel ran.
+    """
+    if kernel["UseSubtileImpl"] and not lsuPublishedVgprs(writer):
+        return 1
+    return kernel["LocalSplitU"]
+
 
 @dataclass
 class VectorUnit:
@@ -72,7 +88,7 @@ class StoreState:
     class StoreConstConfig:
         def __init__(self, kernelWriter, kernel, ss, gwvw, edge, beta, atomic, isWorkspace=False):
             self.gwvw = gwvw
-            self.lsu = kernel["LocalSplitU"]
+            self.lsu = _storeLsu(kernel, kernelWriter)
 
             if ss.optSingleColVgpr:
                 # use one vgpr (allocated in ss.sharedColDVgprs) for all addressing
@@ -104,7 +120,7 @@ class StoreState:
                 self.numElementsPerBatchLimitedBySgprs = 9999 # no limit
 
             if self.numElementsPerBatchLimitedBySgprs<=0:
-                kernelWriter.states.overflowedResources = 2
+                kernelWriter.setOverflowedResources(kernel, 2)
                 self.numElementsPerBatchLimitedBySgprs = 1 # dummy value
                   #assert self.numElementsPerBatchLimitedBySgprs > 0, "numElementsPerBatchLimitedBySgprs=0 for %s"%self.kernelName
 
@@ -144,7 +160,7 @@ class StoreState:
                  emitGateResidual=False):
         self.kernelWriter = kernelWriter
         self.kernel = kernel
-        self.lsu = kernel["LocalSplitU"]
+        self.lsu = _storeLsu(kernel, kernelWriter)
         self.lsuStartVgprOffset = 0
         self.factorDim = dim
         self.vectorDataTypes = vectorDataTypes
@@ -496,9 +512,9 @@ class StoreState:
 
                 coordOffset0  = eIdx0 * (self.kernel["WavefrontSize"] // matrixInstM) * MFMAContinuousOutputs
                 coordOffset0 += bIdx0 * matrixInstM
-                # Subtile kernels: each wave owns a contiguous block of rows, so successive
+                # Contiguous wave tiles own a block of rows, so successive
                 # wave tiles step by MIBShape0 (not MIBShape0 * MIWaveGroup[0]).
-                wtStep = matrixInstM * matrixInstBM if kernel.get("UseSubtileImpl") else matrixInstM * matrixInstBM * kernel["MIWaveGroup"][0]
+                wtStep = matrixInstM * matrixInstBM if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousA") else matrixInstM * matrixInstBM * kernel["MIWaveGroup"][0]
                 coordOffset0 += wtIdex * wtStep
                 coordOffset0  = coordOffset0 * vectorWidth + vc0
             else: # mac instruction
@@ -557,7 +573,7 @@ class StoreState:
 
             #print "Edge=", edge, element
             sumIdx = 0
-            if kernel["LocalSplitU"] > 1:
+            if self.lsu > 1:
                 if len(self.elementSumIdx) == 0:
                     sumIdx = kw.states.c.startVgprValu // self.cfg.numVgprPerValuC + elementStartIdx * gwvw
                 else:
@@ -863,7 +879,7 @@ class StoreState:
 
             #print "Edge=", edge, element
             sumIdx = 0
-            if kernel["LocalSplitU"] > 1:
+            if self.lsu > 1:
                 if len(self.elementSumIdx) == 0:
                     sumIdx = kw.states.c.startVgprValu // self.cfg.numVgprPerValuC + elementStartIdx * gwvw
                 else:

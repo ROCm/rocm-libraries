@@ -24,15 +24,24 @@
 
 from .ExecutionPolicy import isPersistent, isStreamK, isPersistentDataParallel, normalize_execution_policy
 
-from typing import Dict
+from typing import Dict, Optional, Sequence
 
 from .Activation import ActivationType
 from . import Hardware
 from . import Properties
 from .Common import state, state_key_ordering, IsaInfo
+from .Common.Constants import SDMA_COPY_FIELD_BITS_GFX9, SDMA_COPY_FIELD_BITS_GFX1250
 from .Common.Architectures import gfxToIsa
 from .Common.DataType import DataType
 from .Common.GlobalParameters import internalParameters
+from .Common.ValidParameters import (
+    ASSERT_DIM_MULTIPLE_PARAMETERS,
+    checkAssertAnySizeLessThanIsValid,
+    checkAssertMultipleMapIsValid,
+    checkAssertSizeMapIsValid,
+)
+from .CustomKernels import isRocRollerMXCapture
+from .SolutionIdGen import read_solution_uid
 from .SolutionStructs import Solution as OriginalSolution
 from .SolutionStructs.Problem import getBiasDataTypeListDefault, getGateResidualDataTypeListDefault
 from .Toolchain.Component import Assembler
@@ -518,6 +527,8 @@ ASSERT_DIM_MAP_PREDICATES = {
     "AssertSizeLessThan": "SizeLessThan",
     "AssertStrideAEqual": "StrideAEqual",
     "AssertStrideBEqual": "StrideBEqual",
+    "AssertStrideAMultiple": "StrideAMultiple",
+    "AssertStrideBMultiple": "StrideBMultiple",
     "AssertStrideCEqual": "StrideCEqual",
     "AssertStrideDEqual": "StrideDEqual",
 }
@@ -586,11 +597,34 @@ class ProblemPredicate(Properties.Predicate):
             return cls("AIGreaterThanEqual", value=value) if value > 0 else None
         if key == "AssertAILessThanEqual":
             return cls("AILessThanEqual", value=value) if value > 0 else None
+        if key == "AssertAnySizeLessThan":
+            if value == -1:
+                return None
+            if not isinstance(value, dict):
+                raise RuntimeError(
+                    "{} must be a dict of {{index: value}}, got {!r}".format(key, value)
+                )
+            try:
+                checkAssertAnySizeLessThanIsValid(key, value)
+            except Exception as e:
+                raise RuntimeError(str(e)) from e
+            predicates = [
+                cls("SizeLessThan", index=pos, value=val) for pos, val in value.items() if val != -1
+            ]
+            return cls.Or(predicates) if predicates else None
         if key in ASSERT_DIM_MAP_PREDICATES:
             if not isinstance(value, dict):
                 raise RuntimeError(
                     "{} must be a dict of {{index: value}}, got {!r}".format(key, value)
                 )
+            if key in ASSERT_DIM_MULTIPLE_PARAMETERS:
+                # Checked here as well as on the YAML inputs because logic-file
+                # and custom.config values reach the predicate without that gate.
+                try:
+                    checkAssertSizeMapIsValid(key, value)
+                    checkAssertMultipleMapIsValid(key, value)
+                except Exception as e:
+                    raise RuntimeError(str(e)) from e
             return extractDimPredicate(cls, value, ASSERT_DIM_MAP_PREDICATES[key])
         if key == "AssertAlphaValue":
             if value not in ASSERT_ALPHA_VALUE_NAMES:
@@ -598,6 +632,24 @@ class ProblemPredicate(Properties.Predicate):
                     "AssertAlphaValue must be one of {}, got {!r}".format(
                         sorted(ASSERT_ALPHA_VALUE_NAMES), value))
             return cls("AlphaValue", value=ASSERT_ALPHA_VALUE_NAMES[value])
+
+        if key == "AssertTensorBytesLessThan":
+            if value == -1:
+                return None
+            if type(value) is not int or value <= 0:
+                raise RuntimeError(
+                    "{} must be a positive int or -1, got {!r}".format(key, value)
+                )
+            return cls("TensorBytesLessThan", value=value)
+
+        if key == "AssertMXScalesPreSwizzled":
+            if value == -1:
+                return None
+            if value is not True:
+                raise RuntimeError(
+                    "{} must be True or -1, got {!r}".format(key, value)
+                )
+            return cls("MXScalesPreSwizzled")
 
         if key.endswith('Multiple'):
             if value == 1:
@@ -749,11 +801,101 @@ class ProblemPredicate(Properties.Predicate):
         if problemType.mxBlockA or problemType.mxBlockB:
             rv += [cls('MXScaleFormatEquals', value=mxScaleFormatId(state))]
 
-        if state['ProblemType']['FusedA2A'] == 'GemmA2A':
-            rv += [cls('GemmA2AShape', value=state['MacroTile0'])]
+        # Develop names this FusedA2A ('GemmA2A', 'A2AGemm', or 'Disabled').
+        # Older states used a bool FusedGemmA2A. A missing key, and 'Disabled',
+        # are not a fused GEMM.
+        fusedA2A = state['ProblemType'].get('FusedA2A')
+        fusedGemm = state['ProblemType'].get('FusedGemmA2A')
+        if fusedA2A == 'GemmA2A' or fusedGemm is True:
+            fieldBits = SDMA_COPY_FIELD_BITS_GFX1250 if tuple(state['ISA'][:2]) == (12, 5) \
+                else SDMA_COPY_FIELD_BITS_GFX9
+            rv += [cls('GemmA2AShape', value=[state['MacroTile0'], *fieldBits])]
 
-        # Exact-size custom kernels record the M/N/K window they won. Without
-        # it, a multi-solution lookup also accepts the neighboring tile.
+        # A rocRoller custom kernel is a pre-assembled object captured at one tile.
+        # It carries no generated edge handling in M and no partial-k-tile drain, so
+        # it is correct only where M is a whole number of its MacroTile0 and K a
+        # whole number of its DepthU. Without these predicates a GridBased lookup
+        # hands the kernel neighbouring sizes it was not captured for.
+        #
+        # Measured on gfx950 across the FP8, BF8 and FP4 families: with M % tile
+        # and K % depthU both zero the result is stable and correct; break either
+        # and the result is wrong and nondeterministic run to run.
+        #
+        # N is deliberately not constrained: N = 160, 192 and 320 against a
+        # 128-wide tile all verify clean, so the kernels do handle the N edge, and
+        # constraining it would reject working sizes. The rocRoller-off path
+        # (getRocRollerSelectedSolutions) guards all three; that is stricter than
+        # correctness requires.
+        customKernel = state.get('CustomKernel') if hasattr(state, 'get') else None
+        # C++ selectors key this family on the RR_GEMM_ prefix, so the name and
+        # the custom.config must name the same kernels. A directory on the
+        # kernel is how a caller points at a config outside the bundled tree;
+        # library builds leave it unset and the bundled tree is read.
+        emitRocRollerMXPredicates = False
+        emittedBatchEqual = False
+        if customKernel and not customKernel.get('generated', False):
+            name = customKernel.get('name')
+            inFamily = isRocRollerMXCapture(name, customKernel.get('directory'))
+            namedFamily = isinstance(name, str) and name.startswith('RR_GEMM_')
+            if namedFamily and not inFamily:
+                raise ValueError(
+                    f"Custom kernel '{name}' starts with RR_GEMM_ but its custom.config "
+                    "is not a rocRoller MX capture")
+            if inFamily and not namedFamily:
+                raise ValueError(
+                    f"Custom kernel '{name}' is a rocRoller MX capture but its name "
+                    "does not start with RR_GEMM_")
+            emitRocRollerMXPredicates = namedFamily and inFamily
+        if emitRocRollerMXPredicates:
+            # [MacroTile0, MacroTile1, DepthU], computed in CustomKernels.py from
+            # the kernel's own MatrixInstruction/WaveTile/WorkGroup. Scoped to
+            # the rocRoller MX captures (Source.Origin rocroller with MX scales),
+            # the family measured above. Other custom kernels, including non-MX
+            # rocRoller captures, are deliberately untouched.
+            macroTile = customKernel.get('macrotile') or []
+            if len(macroTile) == 3:
+                tileM, _, depthU = macroTile
+                if tileM and tileM > 1:
+                    rv += [cls('Free0SizeMultiple', index=0, value=tileM)]
+                if depthU and depthU > 1:
+                    rv += [cls('BoundSizeMultiple', index=-1, value=depthU)]
+            else:
+                # A macrotile that is not [M, N, K] used to skip both guards
+                # and still publish the kernel. Name it: one logic file
+                # predicates every custom kernel in the same pass.
+                raise ValueError(
+                    "custom kernel {!r} has macrotile {!r}; expected 3 elements "
+                    "[MacroTile0, MacroTile1, DepthU]".format(
+                        customKernel.get('name', ''), macroTile))
+
+            # The kernels are 2-D. They carry no batch strides and never read
+            # workgroup_id_z, but their grid is [TilesX, TilesY, Batch], so every
+            # z-slice recomputes batch 0 and batches 1..N-1 come back wrong.
+            rv += [cls('BatchSizeEqual', index=0, value=1)]
+            emittedBatchEqual = True
+
+            # Each tensor gets one buffer descriptor sized over the whole tensor
+            # with a 32-bit num_records, so at 4 GiB the output is zeroed rather
+            # than the launch failing. The rocRoller-on path rejects the same
+            # problems in RocRollerGemmKernel::exceedsBufferAddressingLimit.
+            rv += [cls('BufferAddressingLimitCheck')]
+
+        # Batch is a property of the Stream-K decomposition, not of the
+        # RR_GEMM_ name. A kernel recognized from its grid, workspace or
+        # RR_SK kernargs launches one batch; the grid counts every batch and
+        # the kernargs do not. The name gate above already emits this for
+        # the shipped family.
+        if customKernel and not emittedBatchEqual:
+            skGrid = 'RocRollerStreamK' in (customKernel.get('grid') or [])
+            skWorkspace = customKernel.get('workspaceType') == 'RocRollerStreamK'
+            skArgs = any(str(a.get('semantic', '')).startswith('RR_SK')
+                         for a in (customKernel.get('args') or [])
+                         if isinstance(a, dict))
+            if skGrid or skWorkspace or skArgs:
+                rv += [cls('BatchSizeEqual', index=0, value=1)]
+
+        # Exact-size custom kernels record the smallest M/N/K they won. Without
+        # it, a multi-solution lookup also accepts them at smaller sizes.
         size_bounds = state.get("CustomKernelSizePredicate") if hasattr(state, "get") else None
         if size_bounds:
             for bound in size_bounds:
@@ -778,7 +920,7 @@ class ProblemPredicate(Properties.Predicate):
             rv += [cls('SizeLessThan', index=kIdx,
                        value=kTiles * state['DepthU'] + 1)]
 
-        if state['ProblemType']['FusedA2A'] == 'A2AGemm':
+        if state['ProblemType'].get('FusedA2A') == 'A2AGemm':
             rv += [cls('A2AGemmShape', value=state['DepthU'] * state['A2ASubRounds'])]
 
         return rv
@@ -811,11 +953,30 @@ class CustomKernel:
                    macrotile=d['macrotile'],
                    threads=d['threads'],
                    grid=d['grid'],
+                   # Workgroups resident per CU, captured from the kernel's
+                   # static resource usage. 0 means "not recorded". Only
+                   # rocRoller Stream-K grid selection needs it; everything
+                   # else carries it through untouched.
+                   occupancy=d.get('occupancy', 0),
                    workspaceType=d.get('workspaceType', 'None'),
                    workspaceSizePerElemC=d.get('workspaceSizePerElemC', 0),
                    workspaceSizePerElemBias=d.get('workspaceSizePerElemBias', 0),
                    generated=d.get('generated', False),
-                   uniformSummationOrder=d.get('uniformSummationOrder', False))
+                   uniformSummationOrder=d.get('uniformSummationOrder', False),
+                   # rocRoller's K-loop unroll. 0 means "not declared"; the
+                   # rocRoller-off selector never picks such a kernel.
+                   unroll=d.get('unroll', 0))
+
+    def state(self):
+        rv = {key: state(getattr(self, key)) for key in self.StateKeys}
+        # Emitted only when recorded so kernels without it serialize unchanged.
+        # unroll 0 means "not declared"; writing it would change every
+        # checked-in solution record.
+        if getattr(self, 'occupancy', 0):
+            rv['occupancy'] = self.occupancy
+        if getattr(self, 'unroll', 0):
+            rv['unroll'] = self.unroll
+        return rv
 
     def __init__(self, **kwargs):
         for (key, value) in list(kwargs.items()):
@@ -876,6 +1037,7 @@ class SizeMapping:
                  'streamKAtomic',
                  'synchronizerSizePerWG',
                  'TDMInst',
+                 'TDMFuse',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -999,6 +1161,7 @@ class SizeMapping:
                    streamKAtomic            = d['StreamKAtomic'] if 'StreamKAtomic' in d else 0,
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
+                   TDMFuse                  = int(d.get('TDMFuse', 0)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),
@@ -1057,7 +1220,10 @@ class InternalArgsSupport:
                    wgm = isp['SupportCustomWGM'],
                    staggerU = isp['SupportCustomStaggerU'],
                    perTileExtraIters = isp.get('SupportStreamKPerTileExtraIters', False),
+                   arrivalFixup = isp.get('SupportStreamKArrivalFixup', False),
+                   dynamicUnevenParts = isp.get('SupportStreamKDynamicUnevenParts', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
+                   pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1066,6 +1232,13 @@ class InternalArgsSupport:
         # Emitted only when set so libraries built without the probe are unchanged.
         if getattr(self, 'occupancyProbe', False):
             rv['occupancyProbe'] = True
+        # Likewise for the arrival fixup and uneven parts.
+        if getattr(self, 'arrivalFixup', False):
+            rv['arrivalFixup'] = True
+        if getattr(self, 'dynamicUnevenParts', False):
+            rv['dynamicUnevenParts'] = True
+        if getattr(self, 'pureGemmArgBit', False):
+            rv['pureGemmArgBit'] = True
         return rv
 
     def __init__(self, **kwargs):
@@ -1085,6 +1258,7 @@ class Solution:
                  'debugKernel',
                  'libraryLogicIndex',
                  'index',
+                 'solutionUid',
                  'ideals',
                  'linearModel']
     HiddenKeys = ['originalSolution']
@@ -1125,6 +1299,45 @@ class Solution:
             *,
             raiseProblemTypeOnTypeMismatch: bool = True,
         ):
+        rv = cls.RecordFromOriginalState(d, srcName, deviceInfo)
+        rv.originalSolution = OriginalSolution(
+                                  d,
+                                  splitGSU,
+                                  printSolutionRejectionReason,
+                                  printIndexAssignmentInfo,
+                                  assembler,
+                                  isaInfoMap,
+                                  srcName,
+                                  raiseProblemTypeOnTypeMismatch=raiseProblemTypeOnTypeMismatch,
+                              )
+        rv.srcName = srcName
+
+        return rv
+
+    @classmethod
+    def RecordFromOriginalState(
+        cls, d: dict, srcName: str = "", deviceInfo: Optional[Sequence] = None
+    ) -> "Solution":
+        """The library record FromOriginalState writes, without the OriginalSolution.
+
+        Fills in d['ISA'] and d['CUCount'] as FromOriginalState does, so the
+        OriginalSolution built from d afterwards sees the same state. A state
+        without a SolutionUID gets one drawn for this build, and
+        ``solutionUidStored`` records which of the two the record holds.
+
+        Args:
+            d: Solution state from a logic file. Updated in place.
+            srcName: Logic file the state came from, used in error messages.
+            deviceInfo: Device entry of the logic file; element 1 names the
+                architecture when ``d`` has no ISA.
+
+        Returns:
+            The library record for ``d``.
+
+        Raises:
+            ValueError: If the stored SolutionUID is malformed.
+            KeyError: If ``d`` lacks a key the record needs, such as ProblemType.
+        """
         rv = cls()
 
         if 'SolutionNameMin' in d:
@@ -1150,6 +1363,11 @@ class Solution:
 
         if 'SolutionIndex' in d:
             rv.index = d['SolutionIndex']
+        try:
+            rv.solutionUid = read_solution_uid(d)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{srcName}: bad SolutionUID: {error}") from error
+        rv.solutionUidStored = "SolutionUID" in d
 
         info = cls.ReadOriginalInfo(d)
         rv.libraryLogicIndex = int(info.get("SolutionIndex", -1))
@@ -1182,18 +1400,6 @@ class Solution:
         rv.hardwarePredicate = Hardware.HardwarePredicate.FromHardware(
             d['ISA'], d['CUCount'], d.get('DeviceNames', None), logicFile=srcName
         )
-        rv.originalSolution = OriginalSolution(
-                                  d,
-                                  splitGSU,
-                                  printSolutionRejectionReason,
-                                  printIndexAssignmentInfo,
-                                  assembler,
-                                  isaInfoMap,
-                                  srcName,
-                                  raiseProblemTypeOnTypeMismatch=raiseProblemTypeOnTypeMismatch,
-                              )
-        rv.srcName = srcName
-
         return rv
 
     @classmethod

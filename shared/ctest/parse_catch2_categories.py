@@ -4,6 +4,18 @@ import re
 import platform
 import argparse
 import contextlib
+from pathlib import Path
+
+# Python leaves the script's directory off sys.path when PYTHONSAFEPATH is set,
+# and a failed import here would silently drop the Catch2 suites.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from parse_test_categories import install_timeout_lines  # noqa: E402
+
+# Exit status when the YAML or the command-line arguments are rejected: the project's
+# configuration is wrong and has to be fixed. TestCategories.cmake turns this status into a
+# configure error. Every other failure exits with 1 (missing or unreadable file, Python
+# errors) and stays a CMake warning.
+EXIT_INVALID_CONFIG = 2
 
 # Allowlist patterns for YAML-sourced values
 _TAG_RE = re.compile(r"^~?\[[\w\-\.\*\/]*\]$")
@@ -42,12 +54,33 @@ def validate_identifier(value):
     return None
 
 
-def validate_categories(categories, is_windows, is_linux):
+def _list_value(mapping, key, where, errors):
+    """Return mapping[key] as a list.
+
+    An absent key, a null and an empty string read as an empty list, as they always
+    have. Any other value that is not a list (a non-empty string, a number, a mapping)
+    is reported in ``errors`` and read as an empty list: iterating a string would
+    validate and emit it one character at a time.
+    """
+    value = mapping.get(key)
+    if value is None or value == "":
+        return []
+    if not isinstance(value, list):
+        errors.append(
+            f"{where} {key}: must be a list, got {type(value).__name__}: {value!r}"
+        )
+        return []
+    return value
+
+
+def validate_categories(categories):
     """Validate all category names, tags, and labels.
 
     Returns a list of error message strings; empty if everything is valid.
     All validation issues are collected so the caller can report them at once
-    rather than failing on the first one.
+    rather than failing on the first one. The OS-specific exclude tag lists are
+    validated on every host, so a typo in ``exclude_tags_windows`` fails the
+    configure on Linux too.
     """
     errors = []
 
@@ -69,39 +102,48 @@ def validate_categories(categories, is_windows, is_linux):
             )
             continue
 
-        test_tags = category_info.get("test_tags", []) or []
-        exclude_tags = category_info.get("exclude_tags", []) or []
-        if is_windows:
-            exclude_tags = exclude_tags + (
-                category_info.get("exclude_tags_windows", []) or []
-            )
-        if is_linux:
-            exclude_tags = exclude_tags + (
-                category_info.get("exclude_tags_linux", []) or []
-            )
+        where = f"category {category_name!r}"
 
-        for tag in test_tags:
+        for tag in _list_value(category_info, "test_tags", where, errors):
             err = validate_tag(tag)
             if err is not None:
-                errors.append(f"category {category_name!r} test_tags: {err}")
-        for tag in exclude_tags:
-            err = validate_tag(tag)
-            if err is not None:
-                errors.append(f"category {category_name!r} exclude_tags: {err}")
+                errors.append(f"{where} test_tags: {err}")
+        for exclude_key in (
+            "exclude_tags",
+            "exclude_tags_windows",
+            "exclude_tags_linux",
+        ):
+            for tag in _list_value(category_info, exclude_key, where, errors):
+                err = validate_tag(tag)
+                if err is not None:
+                    errors.append(f"{where} {exclude_key}: {err}")
 
-        for label in category_info.get("labels", []) or []:
+        for label in _list_value(category_info, "labels", where, errors):
             err = validate_identifier(label)
             if err is not None:
-                errors.append(f"category {category_name!r} label: {err}")
+                errors.append(f"{where} label: {err}")
 
     return errors
 
 
 def load_yaml(yaml_file):
-    """Load and parse a YAML file, exiting with a descriptive error on failure."""
+    """Load and parse a YAML file, exiting with a descriptive error on failure.
+
+    Invalid YAML syntax, and a top level that is not a mapping (an empty file, only
+    comments, a list), exit with EXIT_INVALID_CONFIG; a missing or unreadable file
+    exits with 1.
+    """
     try:
         with open(yaml_file, "r") as f:
-            return yaml.safe_load(f)
+            config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            print(
+                f"Error: {yaml_file} must contain a mapping, got "
+                f"{type(config).__name__}",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_INVALID_CONFIG)
+        return config
     except FileNotFoundError:
         print(f"Error: YAML file not found: {yaml_file}", file=sys.stderr)
     except PermissionError:
@@ -110,6 +152,7 @@ def load_yaml(yaml_file):
         )
     except yaml.YAMLError as e:
         print(f"Error: Invalid YAML syntax in {yaml_file}: {e}", file=sys.stderr)
+        sys.exit(EXIT_INVALID_CONFIG)
     except Exception as e:
         print(
             f"Error: Unexpected failure loading {yaml_file}: {type(e).__name__}: {e}",
@@ -209,7 +252,7 @@ def main():
 
         # Validate the categories before generating CMake code.
         # If validation fails, no partial or intermediate CMake file will be written.
-        validation_errors = validate_categories(categories, is_windows, is_linux)
+        validation_errors = validate_categories(categories)
         if validation_errors:
             print(
                 f"Error: {len(validation_errors)} validation error(s) in {yaml_file}:",
@@ -217,17 +260,15 @@ def main():
             )
             for msg in validation_errors:
                 print(f"  - {msg}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_INVALID_CONFIG)
 
         print("# Generated CMake code for Catch2 test categories (tag-based)")
         print(f"# Detected OS: {platform.system()}")
         print(f"# Timeout multiplier: {timeout_multiplier}")
 
         for category_name, category_info in categories.items():
-            test_tags = category_info.get("test_tags", [])
-            exclude_tags = category_info.get("exclude_tags", [])
-            if exclude_tags is None:
-                exclude_tags = []
+            test_tags = category_info.get("test_tags") or []
+            exclude_tags = category_info.get("exclude_tags") or []
 
             if is_windows:
                 exclude_tags_win = category_info.get("exclude_tags_windows", [])
@@ -239,7 +280,7 @@ def main():
                 if exclude_tags_linux:
                     exclude_tags = exclude_tags + exclude_tags_linux
 
-            labels = category_info.get("labels", [])
+            labels = category_info.get("labels") or []
 
             base_timeout = timeouts.get(category_name, 300)
             timeout = int(base_timeout * timeout_multiplier)
@@ -283,8 +324,9 @@ def main():
                         install_cmd = f'add_test({target_name}_{category_name}_suite "../{target_name}")\n'
                     install_file_handle.write(install_cmd)
                     env_prop = f' ENVIRONMENT "{env_string}"' if env_string else ""
+                    install_file_handle.write(install_timeout_lines(timeout))
                     install_file_handle.write(
-                        f"set_tests_properties({target_name}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT {timeout}{env_prop})\n\n"
+                        f"set_tests_properties({target_name}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT ${{_rocm_test_timeout}}{env_prop})\n\n"
                     )
                     install_file_handle.flush()
                 except OSError as e:

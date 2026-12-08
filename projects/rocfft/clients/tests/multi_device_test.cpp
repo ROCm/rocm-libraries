@@ -24,6 +24,13 @@
 // RCCL interface without a separate standalone unit test. Running any case
 // under --gtest_repeat also exercises cached-communicator reuse across
 // sequential plans.
+//
+// Multi-process: ROCFFT_MPI_ENABLE is independent of ROCFFT_RCCL_ENABLE.
+// Build with ROCFFT_MPI_ENABLE alone and run with --mp_lib mpi for the MPI
+// paths (all-to-all, or point-to-point when a rank's bricks span more than
+// one device). A build with both ROCFFT_MPI_ENABLE and ROCFFT_RCCL_ENABLE
+// uses RCCL for the transpose only when every rank's bricks use one device;
+// multi-device-per-rank plans still use MPI point-to-point.
 
 #include "../../shared/accuracy_test.h"
 #include "../../shared/fft_enums.h"
@@ -448,27 +455,31 @@ TEST(multi_gpu_validate, catch_validation_errors)
     }
 }
 
+// Tokens are converted to the number of ranks of the run (see
+// token_for_mp_ranks): add a multi-rank token only if (part of) the root
+// cause of the issue it covers is exclusive to multi-process logic, and
+// cover any other part with single-rank tokens.
 static const auto multi_gpu_tokens = {
     // clang-format off
 
     // input bricks are not contiguous
-    "real_forward_len_160_160_160_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_80_160_160_stride_0_25920_162_1_dev_0_brick_lower_0_80_0_0_upper_1_160_160_160_stride_0_25920_162_1_rank_1_dev_1_ofield_brick_lower_0_0_0_0_upper_1_160_80_81_stride_0_6480_81_1_dev_0_brick_lower_0_0_80_0_upper_1_160_160_81_stride_0_6480_81_1_rank_1_dev_1",
+    "real_forward_len_160_160_160_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_80_160_160_stride_0_25920_162_1_dev_0_brick_lower_0_80_0_0_upper_1_160_160_160_stride_0_25920_162_1_rank_1_dev_0_ofield_brick_lower_0_0_0_0_upper_1_160_80_81_stride_0_6480_81_1_dev_0_brick_lower_0_0_80_0_upper_1_160_160_81_stride_0_6480_81_1_rank_1_dev_0",
     // output bricks are not contiguous
-    "real_forward_len_160_160_160_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_80_160_160_stride_0_25600_160_1_dev_0_brick_lower_0_80_0_0_upper_1_160_160_160_stride_0_25600_160_1_rank_1_dev_1_ofield_brick_lower_0_0_0_0_upper_1_160_80_81_stride_0_6560_82_1_dev_0_brick_lower_0_0_80_0_upper_1_160_160_81_stride_0_6560_82_1_rank_1_dev_1",
+    "real_forward_len_160_160_160_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_80_160_160_stride_0_25600_160_1_dev_0_brick_lower_0_80_0_0_upper_1_160_160_160_stride_0_25600_160_1_rank_1_dev_0_ofield_brick_lower_0_0_0_0_upper_1_160_80_81_stride_0_6560_82_1_dev_0_brick_lower_0_0_80_0_upper_1_160_160_81_stride_0_6560_82_1_rank_1_dev_0",
     // neither input nor output bricks are contiguous
-    "real_forward_len_160_160_160_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_80_160_160_stride_0_25920_162_1_dev_0_brick_lower_0_80_0_0_upper_1_160_160_160_stride_0_25920_162_1_rank_1_dev_1_ofield_brick_lower_0_0_0_0_upper_1_160_80_81_stride_0_6560_82_1_dev_0_brick_lower_0_0_80_0_upper_1_160_160_81_stride_0_6560_82_1_rank_1_dev_1",
+    "real_forward_len_160_160_160_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_80_160_160_stride_0_25920_162_1_dev_0_brick_lower_0_80_0_0_upper_1_160_160_160_stride_0_25920_162_1_rank_1_dev_0_ofield_brick_lower_0_0_0_0_upper_1_160_80_81_stride_0_6560_82_1_dev_0_brick_lower_0_0_80_0_upper_1_160_160_81_stride_0_6560_82_1_rank_1_dev_0",
     // slab-decomposed c2c with padded input strides
     "complex_forward_len_128_256_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_64_256_stride_262144_4096_1_dev_0_brick_lower_0_64_0_upper_1_128_256_stride_262144_4096_1_dev_1_ofield_brick_lower_0_0_0_upper_1_128_128_stride_16384_128_1_dev_0_brick_lower_0_0_128_upper_1_128_256_stride_16384_128_1_dev_1",
     // pencil-decomposed c2c with padded input distances
     "complex_forward_len_8_8_8_single_op_batch_64_ifield_brick_lower_0_0_0_0_upper_64_4_4_8_stride_4096_32_8_1_dev_0_brick_lower_0_0_4_0_upper_64_4_8_8_stride_4096_32_8_1_dev_1_brick_lower_0_4_0_0_upper_64_8_4_8_stride_4096_32_8_1_dev_2_brick_lower_0_4_4_0_upper_64_8_8_8_stride_4096_32_8_1_dev_3_ofield_brick_lower_0_0_0_0_upper_64_4_8_4_stride_128_32_4_1_dev_0_brick_lower_0_0_0_4_upper_64_4_8_8_stride_128_32_4_1_dev_1_brick_lower_0_4_0_0_upper_64_8_8_4_stride_128_32_4_1_dev_2_brick_lower_0_4_0_4_upper_64_8_8_8_stride_128_32_4_1_dev_3",
     // 1D multi-process batched in-place transform using 1 device per rank
-    "complex_forward_len_256_double_ip_batch_4_ifield_brick_lower_0_0_upper_4_128_stride_128_1_dev_0_brick_lower_0_128_upper_4_256_stride_128_1_rank_1_dev_1_ofield_brick_lower_0_0_upper_4_128_stride_128_1_dev_0_brick_lower_0_128_upper_4_256_stride_128_1_rank_1_dev_1",
+    "complex_forward_len_256_double_ip_batch_4_ifield_brick_lower_0_0_upper_4_128_stride_128_1_dev_0_brick_lower_0_128_upper_4_256_stride_128_1_rank_1_dev_0_ofield_brick_lower_0_0_upper_4_128_stride_128_1_dev_0_brick_lower_0_128_upper_4_256_stride_128_1_rank_1_dev_0",
     // 2D multi-process out-of-place transform using 2 MPI ranks each with 2 GPUs
-    "complex_forward_len_128_256_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_128_64_stride_8192_64_1_dev_0_brick_lower_0_0_64_upper_1_128_128_stride_8192_64_1_rank_1_dev_1_brick_lower_0_0_128_upper_1_128_192_stride_8192_64_1_rank_0_dev_2_brick_lower_0_0_192_upper_1_128_256_stride_8192_64_1_rank_1_dev_3_ofield_brick_lower_0_0_0_upper_1_128_64_stride_8192_64_1_dev_0_brick_lower_0_0_64_upper_1_128_128_stride_8192_64_1_rank_1_dev_1_brick_lower_0_0_128_upper_1_128_192_stride_8192_64_1_rank_0_dev_2_brick_lower_0_0_192_upper_1_128_256_stride_8192_64_1_rank_1_dev_3",    
+    "complex_forward_len_128_256_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_128_64_stride_8192_64_1_dev_0_brick_lower_0_0_64_upper_1_128_128_stride_8192_64_1_rank_1_dev_0_brick_lower_0_0_128_upper_1_128_192_stride_8192_64_1_rank_0_dev_1_brick_lower_0_0_192_upper_1_128_256_stride_8192_64_1_rank_1_dev_1_ofield_brick_lower_0_0_0_upper_1_128_64_stride_8192_64_1_dev_0_brick_lower_0_0_64_upper_1_128_128_stride_8192_64_1_rank_1_dev_0_brick_lower_0_0_128_upper_1_128_192_stride_8192_64_1_rank_0_dev_1_brick_lower_0_0_192_upper_1_128_256_stride_8192_64_1_rank_1_dev_1",
     // 3D multi-process out-of-place transform using 2 MPI ranks each with 2 GPUs
-    "complex_forward_len_256_256_256_double_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_64_256_256_stride_4194304_65536_256_1_dev_0_brick_lower_0_64_0_0_upper_1_128_256_256_stride_4194304_65536_256_1_rank_0_dev_1_brick_lower_0_128_0_0_upper_1_192_256_256_stride_4194304_65536_256_1_rank_1_dev_2_brick_lower_0_192_0_0_upper_1_256_256_256_stride_4194304_65536_256_1_rank_1_dev_3_ofield_brick_lower_0_0_0_0_upper_1_256_256_64_stride_4194304_16384_64_1_dev_0_brick_lower_0_0_0_64_upper_1_256_256_128_stride_4194304_16384_64_1_rank_0_dev_1_brick_lower_0_0_0_128_upper_1_256_256_192_stride_4194304_16384_64_1_rank_1_dev_2_brick_lower_0_0_0_192_upper_1_256_256_256_stride_4194304_16384_64_1_rank_1_dev_3",
+    "complex_forward_len_256_256_256_double_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_64_256_256_stride_4194304_65536_256_1_dev_0_brick_lower_0_64_0_0_upper_1_128_256_256_stride_4194304_65536_256_1_rank_0_dev_1_brick_lower_0_128_0_0_upper_1_192_256_256_stride_4194304_65536_256_1_rank_1_dev_0_brick_lower_0_192_0_0_upper_1_256_256_256_stride_4194304_65536_256_1_rank_1_dev_1_ofield_brick_lower_0_0_0_0_upper_1_256_256_64_stride_4194304_16384_64_1_dev_0_brick_lower_0_0_0_64_upper_1_256_256_128_stride_4194304_16384_64_1_rank_0_dev_1_brick_lower_0_0_0_128_upper_1_256_256_192_stride_4194304_16384_64_1_rank_1_dev_0_brick_lower_0_0_0_192_upper_1_256_256_256_stride_4194304_16384_64_1_rank_1_dev_1",
     // 3D multi-process batched in-place transform using 2 MPI ranks each with 2 GPUs
-    "complex_forward_len_128_300_256_single_op_batch_4_ifield_brick_lower_0_0_0_0_upper_4_32_300_256_stride_2457600_76800_256_1_dev_0_brick_lower_0_32_0_0_upper_4_64_300_256_stride_2457600_76800_256_1_rank_1_dev_1_brick_lower_0_64_0_0_upper_4_96_300_256_stride_2457600_76800_256_1_rank_0_dev_2_brick_lower_0_96_0_0_upper_4_128_300_256_stride_2457600_76800_256_1_rank_1_dev_3_ofield_brick_lower_0_0_0_0_upper_4_128_300_64_stride_2457600_19200_64_1_dev_0_brick_lower_0_0_0_64_upper_4_128_300_128_stride_2457600_19200_64_1_rank_1_dev_1_brick_lower_0_0_0_128_upper_4_128_300_192_stride_2457600_19200_64_1_rank_0_dev_2_brick_lower_0_0_0_192_upper_4_128_300_256_stride_2457600_19200_64_1_rank_1_dev_3",
+    "complex_forward_len_128_300_256_single_op_batch_4_ifield_brick_lower_0_0_0_0_upper_4_32_300_256_stride_2457600_76800_256_1_dev_0_brick_lower_0_32_0_0_upper_4_64_300_256_stride_2457600_76800_256_1_rank_1_dev_0_brick_lower_0_64_0_0_upper_4_96_300_256_stride_2457600_76800_256_1_rank_0_dev_1_brick_lower_0_96_0_0_upper_4_128_300_256_stride_2457600_76800_256_1_rank_1_dev_1_ofield_brick_lower_0_0_0_0_upper_4_128_300_64_stride_2457600_19200_64_1_dev_0_brick_lower_0_0_0_64_upper_4_128_300_128_stride_2457600_19200_64_1_rank_1_dev_0_brick_lower_0_0_0_128_upper_4_128_300_192_stride_2457600_19200_64_1_rank_0_dev_1_brick_lower_0_0_0_192_upper_4_128_300_256_stride_2457600_19200_64_1_rank_1_dev_1",
 
     // 2D, 2-device out-of-place transform where both devices require work memory
     "complex_forward_len_8_65536_8_single_op_batch_1_ifield_brick_lower_0_0_0_0_upper_1_8_32768_8_stride_2097152_262144_8_1_dev_0_brick_lower_0_0_32768_0_upper_1_8_65536_8_stride_2097152_262144_8_1_dev_1_ofield_brick_lower_0_0_0_0_upper_1_8_65536_4_stride_2097152_262144_4_1_dev_0_brick_lower_0_0_0_4_upper_1_8_65536_8_stride_2097152_262144_4_1_dev_1",
@@ -485,6 +496,22 @@ static const auto multi_gpu_tokens = {
     "real_inverse_len_256_double_op_batch_4_ifield_brick_lower_0_0_upper_4_129_stride_129_1_dev_1_ofield_brick_lower_0_0_upper_4_256_stride_256_1_dev_1",
     // same, with a Bluestein length requiring work memory
     "complex_forward_len_10007_single_op_batch_2_ifield_brick_lower_0_0_upper_2_10007_stride_10007_1_dev_1_ofield_brick_lower_0_0_upper_2_10007_stride_10007_1_dev_1",
+    // 2D, both input bricks on device 0 needing work memory, output split over 2 devices
+    "complex_forward_len_8_16384_double_op_batch_1_ifield_brick_lower_0_0_0_upper_1_4_16384_stride_65536_16384_1_dev_0_brick_lower_0_4_0_upper_1_8_16384_stride_65536_16384_1_dev_0_ofield_brick_lower_0_0_0_upper_1_8_8192_stride_65536_8192_1_dev_0_brick_lower_0_0_8192_upper_1_8_16384_stride_65536_8192_1_dev_1",
+    // same, with padded input strides
+    "complex_forward_len_8_16384_double_op_batch_1_ifield_brick_lower_0_0_0_upper_1_4_16384_stride_65544_16386_1_dev_0_brick_lower_0_4_0_upper_1_8_16384_stride_65544_16386_1_dev_0_ofield_brick_lower_0_0_0_upper_1_8_8192_stride_65536_8192_1_dev_0_brick_lower_0_0_8192_upper_1_8_16384_stride_65536_8192_1_dev_1",
+    // multi-process with a rank owning output bricks only: lone input brick on rank 0
+    // (device 0 on every rank, so that MPI runs with a single device per rank include them)
+    "complex_forward_len_64_128_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_64_128_stride_8192_128_1_dev_0_ofield_brick_lower_0_0_0_upper_1_32_128_stride_4096_128_1_dev_0_brick_lower_0_32_0_upper_1_64_128_stride_4096_128_1_rank_1_dev_0",
+    // multi-process with a rank owning input bricks only: lone output brick on rank 0
+    "complex_forward_len_64_128_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_64_64_stride_4096_64_1_dev_0_brick_lower_0_0_64_upper_1_64_128_stride_4096_64_1_rank_1_dev_0_ofield_brick_lower_0_0_0_upper_1_64_128_stride_8192_128_1_dev_0",
+    "real_forward_len_64_128_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_32_128_stride_4096_128_1_dev_0_brick_lower_0_32_0_upper_1_64_128_stride_4096_128_1_rank_1_dev_0_ofield_brick_lower_0_0_0_upper_1_64_65_stride_4160_65_1_dev_0",
+    // several input and output bricks on the same device, redistributed between them
+    "complex_forward_len_64_128_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_32_128_stride_4096_128_1_dev_0_brick_lower_0_32_0_upper_1_64_128_stride_4096_128_1_dev_0_ofield_brick_lower_0_0_0_upper_1_64_64_stride_4096_64_1_dev_0_brick_lower_0_0_64_upper_1_64_128_stride_4096_64_1_dev_0",
+    // multi-process with several bricks per rank on both sides, so ranks exchange several blocks
+    "complex_forward_len_64_128_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_16_128_stride_2048_128_1_dev_0_brick_lower_0_16_0_upper_1_32_128_stride_2048_128_1_dev_0_brick_lower_0_32_0_upper_1_48_128_stride_2048_128_1_rank_1_dev_0_brick_lower_0_48_0_upper_1_64_128_stride_2048_128_1_rank_1_dev_0_ofield_brick_lower_0_0_0_upper_1_64_32_stride_2048_32_1_dev_0_brick_lower_0_0_32_upper_1_64_64_stride_2048_32_1_dev_0_brick_lower_0_0_64_upper_1_64_96_stride_2048_32_1_rank_1_dev_0_brick_lower_0_0_96_upper_1_64_128_stride_2048_32_1_rank_1_dev_0",
+    // same, with one output brick per rank
+    "real_forward_len_64_128_single_op_batch_1_ifield_brick_lower_0_0_0_upper_1_16_128_stride_2048_128_1_dev_0_brick_lower_0_16_0_upper_1_32_128_stride_2048_128_1_dev_0_brick_lower_0_32_0_upper_1_48_128_stride_2048_128_1_rank_1_dev_0_brick_lower_0_48_0_upper_1_64_128_stride_2048_128_1_rank_1_dev_0_ofield_brick_lower_0_0_0_upper_1_64_33_stride_2112_33_1_dev_0_brick_lower_0_0_33_upper_1_64_65_stride_2048_32_1_rank_1_dev_0",
     // clang-format on
 };
 
@@ -540,62 +567,95 @@ static std::vector<std::string> multi_gpu_bluestein_tokens()
     return tokens;
 }
 
+// Relocate a token's bricks if the run has one rank (mp_ranks) and the
+// token several, or the reverse, with D devices per rank: device j of a
+// single-rank token moves to device j % D of rank j / D, with D set to
+// gpus_per_rank; the reverse conversion uses the smallest D that fits the
+// token, i.e., its largest device ID plus one.
+static std::string token_for_mp_ranks(const std::string& token)
+{
+    fft_params params;
+    params.from_token(token);
+
+    int max_rank      = 0;
+    int max_device_id = 0;
+    for(const auto* fields : {&params.ifields, &params.ofields})
+        for(const auto& f : *fields)
+            for(const auto& b : f.bricks)
+            {
+                max_rank      = std::max(max_rank, b.rank);
+                max_device_id = std::max(max_device_id, b.device);
+            }
+
+    const bool to_multi_rank = mp_ranks > 1;
+    if(to_multi_rank != (max_rank > 0))
+    {
+        const int devices_per_rank
+            = to_multi_rank ? static_cast<int>(gpus_per_rank) : max_device_id + 1;
+        for(auto* fields : {&params.ifields, &params.ofields})
+            for(auto& f : *fields)
+                for(auto& b : f.bricks)
+                {
+                    if(to_multi_rank)
+                    {
+                        b.rank   = b.device / devices_per_rank;
+                        b.device = b.device % devices_per_rank;
+                    }
+                    else
+                    {
+                        b.device += b.rank * devices_per_rank;
+                        b.rank = 0;
+                    }
+                }
+    }
+    return params.token();
+}
+
 std::vector<fft_params> param_generator_multi_gpu_adhoc()
 {
-    auto all_params = param_generator_token(test_prob, multi_gpu_tokens);
+    std::vector<std::string> tokens;
+    for(const auto& token : multi_gpu_tokens)
+    {
+        auto converted = token_for_mp_ranks(token);
+        if(std::find(tokens.begin(), tokens.end(), converted) == tokens.end())
+            tokens.push_back(std::move(converted));
+    }
+
+    auto all_params = param_generator_token(test_prob, tokens);
     for(auto& p : param_generator_token(test_prob, multi_gpu_bluestein_tokens()))
         all_params.push_back(std::move(p));
 
-    // check if fields use more bricks than we can support
-    auto too_many_bricks = [=](const std::vector<fft_params::fft_field>& fields, size_t maxBricks) {
-        for(const auto& f : fields)
-        {
-            if(f.bricks.size() > maxBricks)
-                return true;
-
-            // also remove a test case if it uses a numbered device
-            // that isn't available
-            if(std::any_of(f.bricks.begin(), f.bricks.end(), [=](const fft_params::fft_brick& b) {
-                   return b.device >= static_cast<int>(gpus_per_rank);
-               }))
-                return true;
-        }
-        return false;
+    // check if fields use ranks or devices that aren't available
+    auto unavailable_bricks = [=](const std::vector<fft_params::fft_field>& fields) {
+        return std::any_of(fields.begin(), fields.end(), [=](const fft_params::fft_field& f) {
+            return std::any_of(
+                f.bricks.begin(), f.bricks.end(), [=](const fft_params::fft_brick& b) {
+                    return b.device >= static_cast<int>(gpus_per_rank) || b.rank >= mp_ranks;
+                });
+        });
     };
 
-    // remove test cases where we don't have enough ranks/devices for
-    // the number of bricks
+    auto single_rank = [](const fft_params& params) {
+        std::set<int> ranks;
+        for(const auto* fields : {&params.ifields, &params.ofields})
+            for(const auto& f : *fields)
+                for(const auto& b : f.bricks)
+                    ranks.insert(b.rank);
+        return ranks.size() < 2;
+    };
+
     all_params.erase(std::remove_if(all_params.begin(),
                                     all_params.end(),
                                     [=](const fft_params& params) {
-                                        size_t maxBricks = mp_lib == fft_params::fft_mp_lib_mpi
-                                                               ? mp_ranks
-                                                               : gpus_per_rank;
-                                        return too_many_bricks(params.ifields, maxBricks)
-                                               || too_many_bricks(params.ofields, maxBricks);
+                                        return unavailable_bricks(params.ifields)
+                                               || unavailable_bricks(params.ofields)
+                                               || (mp_ranks > 1 && single_rank(params));
                                     }),
                      all_params.end());
 
-    // set all bricks in a field to rank-0, to change an MPI test
-    // case to single-proc
-    auto set_rank_0 = [](std::vector<fft_params::fft_field>& fields) {
-        for(auto& f : fields)
-        {
-            for(auto& b : f.bricks)
-                b.rank = 0;
-        }
-    };
-
     // modify the remaining test cases to use the current multi-GPU lib
     for(auto& params : all_params)
-    {
         params.mp_lib = mp_lib;
-        if(mp_lib == fft_params::fft_mp_lib_none)
-        {
-            set_rank_0(params.ifields);
-            set_rank_0(params.ofields);
-        }
-    }
     return all_params;
 }
 

@@ -3,12 +3,14 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -89,6 +91,36 @@ TEST(TestIngestorPlanHeader, WritesTheFortyEightByteLayoutLittleEndian)
     EXPECT_EQ(INGESTOR_PLAN_DIGEST_OFFSET, DIGEST_OFFSET);
 }
 
+TEST(TestIngestorPlanHeader, WritesAKindTwoHeaderWithMinorOne)
+{
+    const std::vector<uint8_t> bytes
+        = encodeIngestorPlanHeader(IngestorPlanKind::MULTI_KERNEL_PLAN, knownDigest());
+
+    ASSERT_EQ(bytes.size(), HEADER_SIZE);
+    EXPECT_EQ(bytes[MAJOR_OFFSET], 0x01);
+    EXPECT_EQ(bytes[MAJOR_OFFSET + 1], 0x00);
+    EXPECT_EQ(bytes[MINOR_OFFSET], 0x01); // format minor 1
+    EXPECT_EQ(bytes[MINOR_OFFSET + 1], 0x00);
+    EXPECT_EQ(bytes[KIND_OFFSET], 0x02); // kind MULTI_KERNEL_PLAN
+    EXPECT_EQ(bytes[KIND_OFFSET + 1], 0x00);
+
+    const IngestorPlanHeader header = decodeIngestorPlanHeader(bytes.data(), bytes.size());
+    EXPECT_EQ(header.kind, IngestorPlanKind::MULTI_KERNEL_PLAN);
+    EXPECT_EQ(header.formatMinor, ingestorPlanMinorOf(IngestorPlanKind::MULTI_KERNEL_PLAN));
+}
+
+TEST(TestIngestorPlanHeader, RefusesToWriteAKindThisProviderDoesNotWrite)
+{
+    // The value 0 is never written, and 4 is not assigned.
+    for(const uint16_t kind : {uint16_t{0}, uint16_t{4}})
+    {
+        SCOPED_TRACE("kind " + std::to_string(kind));
+        expectPluginInternalError(
+            [&]() { encodeIngestorPlanHeader(static_cast<IngestorPlanKind>(kind), knownDigest()); },
+            "no format minor for ingestor plan kind " + std::to_string(kind));
+    }
+}
+
 TEST(TestIngestorPlanHeader, RejectsAPayloadShorterThanTheFixedFields)
 {
     const std::vector<uint8_t> bytes = validHeader();
@@ -120,15 +152,23 @@ TEST(TestIngestorPlanHeader, RefusesAnotherMajorVersion)
         const std::string payloadVersion = "version " + std::to_string(major) + ".0 ";
         expectHeaderRefusal(
             bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, payloadVersion);
-        expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "1.0 to 1.1");
+        expectHeaderRefusal(bytes,
+                            bytes.size(),
+                            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                            "1.0 to " + std::to_string(INGESTOR_PLAN_FORMAT_MAJOR) + "."
+                                + std::to_string(INGESTOR_PLAN_FORMAT_MINOR));
     }
 }
 
 TEST(TestIngestorPlanHeader, RefusesANewerMinorVersion)
 {
+    const auto newer = static_cast<uint16_t>(INGESTOR_PLAN_FORMAT_MINOR + 1);
     std::vector<uint8_t> bytes = validHeader();
-    setU16(bytes, MINOR_OFFSET, 2);
-    expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "version 1.2 ");
+    setU16(bytes, MINOR_OFFSET, newer);
+    expectHeaderRefusal(bytes,
+                        bytes.size(),
+                        HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                        "version 1." + std::to_string(newer) + " ");
 }
 
 TEST(TestIngestorPlanHeader, ReadableVersionRuleAcceptsAnyMinorUpToTheReaders)
@@ -145,9 +185,15 @@ TEST(TestIngestorPlanHeader, ReadableVersionRuleAcceptsAnyMinorUpToTheReaders)
     }
 }
 
+TEST(TestIngestorPlanHeader, AFormat1Point0ReaderRefusesAFormat1Point1Payload)
+{
+    EXPECT_FALSE(detail::isReadableIngestorPlanVersion(1, 1, 1, 0));
+    EXPECT_TRUE(detail::isReadableIngestorPlanVersion(1, 0, 1, 1));
+}
+
 TEST(TestIngestorPlanHeader, RefusesAnUnknownKind)
 {
-    for(const uint16_t kind : {uint16_t{0}, uint16_t{3}})
+    for(const uint16_t kind : {uint16_t{0}, uint16_t{4}})
     {
         SCOPED_TRACE("kind " + std::to_string(kind));
         std::vector<uint8_t> bytes = validHeader();
@@ -157,6 +203,11 @@ TEST(TestIngestorPlanHeader, RefusesAnUnknownKind)
                             HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
                             "unknown ingestor plan kind " + std::to_string(kind));
     }
+
+    std::vector<uint8_t> bytes = validHeader();
+    setU16(bytes, KIND_OFFSET, static_cast<uint16_t>(IngestorPlanKind::MULTI_KERNEL_PLAN));
+    EXPECT_EQ(decodeIngestorPlanHeader(bytes.data(), bytes.size()).kind,
+              IngestorPlanKind::MULTI_KERNEL_PLAN);
 }
 
 TEST(TestIngestorPlanHeader, SlotProgramUsesTheNewMinorVersion)
@@ -164,8 +215,9 @@ TEST(TestIngestorPlanHeader, SlotProgramUsesTheNewMinorVersion)
     auto bytes = encodeIngestorPlanHeader(IngestorPlanKind::SLOT_PROGRAM, {});
     const auto header = decodeIngestorPlanHeader(bytes.data(), bytes.size());
     EXPECT_EQ(header.kind, IngestorPlanKind::SLOT_PROGRAM);
-    EXPECT_EQ(header.formatMinor, 1);
-    setU16(bytes, MINOR_OFFSET, 0);
+    EXPECT_EQ(bytes[KIND_OFFSET], 0x03);
+    EXPECT_EQ(header.formatMinor, 2);
+    setU16(bytes, MINOR_OFFSET, 1);
     expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "kind");
 }
 
@@ -188,6 +240,72 @@ TEST(TestIngestorPlanHeader, SlotProgramProviderVersionIsDiagnostic)
 
     const auto encoded = encodeSlotProgram(std::move(payload));
     EXPECT_EQ(decodeSlotProgram(encoded.bytes.get(), encoded.size).providerVersion, "999.0.0");
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramGoldenReadsWithNewAndHistoricalHeaders)
+{
+    // One HKSL body built from the original graph-aware schema, independent of the codec.
+    // Its graph and code bytes are test data; only decoding is exercised here.
+    constexpr std::array<uint8_t, 432> GOLDEN{
+        0x48, 0x4b, 0x49, 0x50, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x30, 0x00,
+        0x33, 0x57, 0xbe, 0x0e, 0x7a, 0x57, 0x7a, 0xc9, 0x65, 0x7a, 0xa5, 0x79,
+        0xee, 0x62, 0x6f, 0x2a, 0x0c, 0x49, 0xc1, 0x03, 0x69, 0xf0, 0xb9, 0x7a,
+        0x48, 0x5b, 0x20, 0xaa, 0x0d, 0x64, 0x59, 0x04, 0x18, 0x00, 0x00, 0x00,
+        0x48, 0x4b, 0x53, 0x4c, 0x00, 0x00, 0x0e, 0x00, 0x24, 0x00, 0x04, 0x00,
+        0x10, 0x00, 0x18, 0x00, 0x08, 0x00, 0x0c, 0x00, 0x0e, 0x00, 0x00, 0x00,
+        0x58, 0x01, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x74, 0x65, 0x73, 0x74, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x2c, 0x00, 0x04, 0x00,
+        0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x1c, 0x00, 0x0e, 0x00, 0x00, 0x00,
+        0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x4c, 0xff, 0xff, 0xff, 0xa8, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0x10, 0x00, 0x1c, 0x00, 0x07, 0x00, 0x08, 0x00, 0x0c, 0x00, 0x10, 0x00,
+        0x14, 0x00, 0x18, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+        0x80, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00, 0x24, 0x00, 0x00, 0x00,
+        0x1c, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0x36, 0x38, 0x34, 0x38, 0x38, 0x38, 0x63, 0x30, 0x65, 0x62, 0x62, 0x31,
+        0x37, 0x66, 0x33, 0x37, 0x34, 0x32, 0x39, 0x38, 0x62, 0x36, 0x35, 0x65,
+        0x65, 0x32, 0x38, 0x30, 0x37, 0x35, 0x32, 0x36, 0x63, 0x30, 0x36, 0x36,
+        0x30, 0x39, 0x34, 0x63, 0x37, 0x30, 0x31, 0x62, 0x63, 0x63, 0x37, 0x65,
+        0x62, 0x62, 0x65, 0x31, 0x63, 0x31, 0x30, 0x39, 0x35, 0x66, 0x34, 0x39,
+        0x34, 0x66, 0x63, 0x31, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+        0x67, 0x66, 0x78, 0x31, 0x32, 0x35, 0x30, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x6b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x08, 0x00, 0x0c, 0x00, 0x04, 0x00, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00,
+        0x0c, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x70, 0x72, 0x65, 0x70, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    const auto expectPayload = [](const auto& bytes) {
+        const auto decoded = decodeIngestorSavedPlan(bytes.data(), bytes.size());
+        ASSERT_TRUE(std::holds_alternative<SlotProgramPayload>(decoded));
+        const auto& slot = std::get<SlotProgramPayload>(decoded);
+        EXPECT_EQ(slot.providerVersion, "test");
+        EXPECT_EQ(slot.graph, std::vector<uint8_t>{1});
+        ASSERT_EQ(slot.stages.size(), 1U);
+        EXPECT_EQ(slot.stages.front().name, "prep");
+        ASSERT_EQ(slot.stages.front().launches.size(), 1U);
+        EXPECT_EQ(slot.stages.front().launches.front().second.codeObject, std::vector<uint8_t>{42});
+    };
+    expectPayload(GOLDEN);
+
+    // Kind 2 carries HKSL only at exactly 1.1; other versions use HKMP.
+    std::vector<uint8_t> legacy(GOLDEN.begin(), GOLDEN.end());
+    setU16(legacy, KIND_OFFSET, static_cast<uint16_t>(IngestorPlanKind::MULTI_KERNEL_PLAN));
+    expectIngestorPlanRefusal(
+        [&] { static_cast<void>(decodeIngestorSavedPlan(legacy.data(), legacy.size())); },
+        HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+        "HKMP");
+    setU16(legacy, MINOR_OFFSET, INGESTOR_PLAN_MULTI_KERNEL_MINOR);
+    expectPayload(legacy);
 }
 
 TEST(TestIngestorPlanHeader, RefusesToResaveARestoredSlotProgram)
@@ -216,9 +334,24 @@ TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)
     const IngestorPlanHeader header = decodeIngestorPlanHeader(bytes.data(), bytes.size());
     EXPECT_EQ(header.headerSize, 64);
     EXPECT_EQ(header.formatMajor, INGESTOR_PLAN_FORMAT_MAJOR);
-    EXPECT_EQ(header.formatMinor, 0); // The single-kernel writer still emits version 1.0.
+    EXPECT_EQ(header.formatMinor, ingestorPlanMinorOf(IngestorPlanKind::SINGLE_KERNEL_PLAN));
     EXPECT_EQ(header.kind, IngestorPlanKind::SINGLE_KERNEL_PLAN);
     EXPECT_EQ(header.bodyDigest, knownDigest());
+}
+
+TEST(TestIngestorPlanHeader, ResealKeepsTheKindOfTheHeaderAndMatchesTheDigestToTheBody)
+{
+    const std::vector<uint8_t> body{1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<uint8_t> payload
+        = encodeIngestorPlanHeader(IngestorPlanKind::MULTI_KERNEL_PLAN, knownDigest());
+    payload.insert(payload.end(), body.begin(), body.end());
+
+    resealIngestorPlan(payload);
+
+    const IngestorPlanHeader header = decodeIngestorPlanHeader(payload.data(), payload.size());
+    EXPECT_EQ(header.kind, IngestorPlanKind::MULTI_KERNEL_PLAN);
+    EXPECT_EQ(header.bodyDigest, detail::computeIngestorPlanBodyDigest(body.data(), body.size()));
+    EXPECT_EQ(bodyOfIngestorPlan(payload), body);
 }
 
 TEST(TestIngestorPlanHeader, ChecksTheVersionBeforeAnythingElse)

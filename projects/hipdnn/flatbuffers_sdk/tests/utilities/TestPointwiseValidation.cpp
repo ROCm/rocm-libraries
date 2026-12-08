@@ -99,7 +99,7 @@ TEST(TestPointwiseValidation, MutualExclusivityOfCategories)
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isUnary = isUnaryPointwiseMode(mode);
         const bool isBinary = isBinaryPointwiseMode(mode);
@@ -121,7 +121,7 @@ TEST(TestPointwiseValidation, ImplementedUnaryModesAreSubset)
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         if(isImplementedUnaryPointwiseMode(mode))
         {
@@ -139,7 +139,7 @@ TEST(TestPointwiseValidation, ImplementedBinaryModesAreSubset)
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         if(isImplementedBinaryPointwiseMode(mode))
         {
@@ -157,7 +157,7 @@ TEST(TestPointwiseValidation, ImplementedTernaryModesAreSubset)
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         if(isImplementedTernaryPointwiseMode(mode))
         {
@@ -171,34 +171,24 @@ TEST(TestPointwiseValidation, ImplementedTernaryModesAreSubset)
 TEST(TestPointwiseValidation, KnownImplementedUnaryOperations)
 {
     // Define which unary operations are currently implemented
-    const std::set<PointwiseMode> expectedImplementedUnary = {PointwiseMode::RELU_FWD,
-                                                              PointwiseMode::SIGMOID_FWD,
-                                                              PointwiseMode::TANH_FWD,
-                                                              PointwiseMode::ABS,
-                                                              PointwiseMode::NEG,
-                                                              PointwiseMode::GELU_FWD,
-                                                              PointwiseMode::GELU_APPROX_TANH_FWD,
-                                                              PointwiseMode::SWISH_FWD,
-                                                              PointwiseMode::IDENTITY,
-                                                              PointwiseMode::EXP,
-                                                              PointwiseMode::LOG,
-                                                              PointwiseMode::SQRT,
-                                                              PointwiseMode::RSQRT,
-                                                              PointwiseMode::RECIPROCAL,
-                                                              PointwiseMode::SIN,
-                                                              PointwiseMode::TAN,
-                                                              PointwiseMode::ERF,
-                                                              PointwiseMode::CEIL,
-                                                              PointwiseMode::FLOOR,
-                                                              PointwiseMode::ELU_FWD,
-                                                              PointwiseMode::SOFTPLUS_FWD,
-                                                              PointwiseMode::LOGICAL_NOT,
-                                                              PointwiseMode::GEN_INDEX};
+    const std::set<PointwiseMode> expectedImplementedUnary
+        = {PointwiseMode::IDENTITY,    PointwiseMode::RELU_FWD,
+           PointwiseMode::SIGMOID_FWD, PointwiseMode::TANH_FWD,
+           PointwiseMode::ABS,         PointwiseMode::NEG,
+           PointwiseMode::GELU_FWD,    PointwiseMode::GELU_APPROX_TANH_FWD,
+           PointwiseMode::SWISH_FWD,   PointwiseMode::IDENTITY,
+           PointwiseMode::EXP,         PointwiseMode::LOG,
+           PointwiseMode::SQRT,        PointwiseMode::RSQRT,
+           PointwiseMode::RECIPROCAL,  PointwiseMode::SIN,
+           PointwiseMode::TAN,         PointwiseMode::ERF,
+           PointwiseMode::CEIL,        PointwiseMode::FLOOR,
+           PointwiseMode::ELU_FWD,     PointwiseMode::SOFTPLUS_FWD,
+           PointwiseMode::LOGICAL_NOT, PointwiseMode::GEN_INDEX};
 
     // Check all unary modes
     for(size_t i = 0; i < POINTWISE_MODE_COUNT; ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         // Only check modes that are classified as unary
         if(!isUnaryPointwiseMode(mode))
@@ -230,7 +220,7 @@ TEST(TestPointwiseValidation, KnownImplementedBinaryOperations)
     // Check all binary modes
     for(size_t i = 0; i < POINTWISE_MODE_COUNT; ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         // Only check modes that are classified as binary
         if(!isBinaryPointwiseMode(mode))
@@ -264,7 +254,7 @@ TEST(TestPointwiseValidation, BitsetConsistencyUnary)
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isUnaryFromFunction = isUnaryPointwiseMode(mode);
         const bool isImplementedFromFunction = isImplementedUnaryPointwiseMode(mode);
@@ -285,7 +275,7 @@ TEST(TestPointwiseValidation, BitsetConsistencyBinary)
         i <= static_cast<int>(PointwiseMode::TANH_FWD);
         ++i)
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isBinaryFromFunction = isBinaryPointwiseMode(mode);
         const bool isImplementedFromFunction = isImplementedBinaryPointwiseMode(mode);
@@ -309,7 +299,7 @@ TEST(TestPointwiseValidation, AllModesAccountedFor)
     // All other modes MUST be classified as unary, binary, or ternary
     for(size_t i = 1; i < POINTWISE_MODE_COUNT; ++i) // Start from 1 to skip UNSET
     {
-        auto mode = static_cast<PointwiseMode>(i);
+        const auto mode = static_cast<PointwiseMode>(i);
 
         const bool isClassified = isUnaryPointwiseMode(mode) || isBinaryPointwiseMode(mode)
                                   || isTernaryPointwiseMode(mode);

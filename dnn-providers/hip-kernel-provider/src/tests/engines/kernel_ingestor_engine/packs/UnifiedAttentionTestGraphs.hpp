@@ -100,6 +100,8 @@ struct BasicGraphSpec
     bool alibiMask = false;
     bool paddingMask = false;
     data_objects::DataType mmaCoreMode = data_objects::DataType::UNSET;
+    /// The SDPA node's compute_data_type.
+    data_objects::DataType computeDataType = data_objects::DataType::FLOAT;
     data_objects::AttentionImplementation implementation
         = data_objects::AttentionImplementation::AUTO;
 
@@ -272,7 +274,7 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
     {
         nodes.push_back(data_objects::CreateNodeDirect(builder,
                                                        "sdpa",
-                                                       data_objects::DataType::FLOAT,
+                                                       spec.computeDataType,
                                                        data_objects::NodeAttributes::SdpaAttributes,
                                                        attributesFor().Union()));
     }
@@ -285,9 +287,9 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const Spec& spec)
                                                        attributesFor().Union()));
     }
 
-    auto name = builder.CreateString("gfx950_attention_unified_test");
-    auto tensorsVector = builder.CreateVector(tensors);
-    auto nodesVector = builder.CreateVector(nodes);
+    const auto name = builder.CreateString("gfx950_attention_unified_test");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
 
     data_objects::GraphBuilder graphBuilder(builder);
     graphBuilder.add_name(name);

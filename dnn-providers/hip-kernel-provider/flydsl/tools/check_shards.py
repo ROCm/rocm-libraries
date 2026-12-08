@@ -34,6 +34,9 @@ A gfx1250 split dK/dV UKD ships one producer and the split policy's merge.
 
 The gfx1250 backward decode UKD ships one producer and its row-specific dQ merge.
 
+A sink-twin prep row (``sink=1``) is a multi-launch UKD too: ``prep``, then ``dsink_reduce``, the object of its dtype in the content op
+``sdpa_bwd_dsink_reduce`` (a sibling folder, named as the merged tail-zero companions are). That op's manifest names no UKD of its own.
+
 So for a generic target, every member's shard is shown to ship the one shared
 object set, byte for byte, and no member is left without it.
 """
@@ -86,8 +89,13 @@ def _manifests(content_dir: Path) -> list[tuple[str, str, dict]]:
 # when the manifest lists one for the row (a gfx11 dQ row that stores dB; a gfx950 combined row holds the reduce in its own
 # object and has none), then the tail-zero companion that every dQ and merged row launches.
 MAIN_LAUNCH = {"sdpa_bwd_dq": "dq", "sdpa_bwd_merged": "merged"}
-# The launch name of the op's own object in a multi-launch row; a dK-only row is the one multi-launch row of dkdv.
-LAUNCH_NAME = {**MAIN_LAUNCH, "sdpa_bwd_dkdv": "dkdv", GFX1250_BWD_DECODE: "producer"}
+# The launch name of the op's own object in a multi-launch row.
+LAUNCH_NAME = {
+    **MAIN_LAUNCH,
+    "sdpa_bwd_dkdv": "dkdv",
+    "sdpa_bwd_prep": "prep",
+    GFX1250_BWD_DECODE: "producer",
+}
 DKDV_SPLIT_MERGES = {
     2: "c2_merge",
     6: "c3_merge",
@@ -102,6 +110,10 @@ TAILZERO_ROLE = "tailzero"
 # The V-head tail-zero object, the ``tailzero`` launch of a ``u2=dq`` row; the dV-only object, the second launch of a ``u2=dk`` row.
 TAILZERO_HV_ROLE = "tailzero_hv"
 DVONLY_ROLE = "dvonly"
+# The dSink reduce, the second launch of a sink-twin prep row (``sink=1``). Its objects are the content op ``sdpa_bwd_dsink_reduce``'s,
+# which no shard holds a UKD of: a prep row names the object of its dtype in that op's folder.
+DSINK_REDUCE_ROLE = "dsink_reduce"
+COMPANION_ONLY_OPS = ("sdpa_bwd_dsink_reduce",)
 
 
 def _bias_dtype(record: dict) -> str:
@@ -169,9 +181,13 @@ def _launches_companions(companions: list[dict], record: dict) -> bool:
 
 
 def _launch_problems(
-    where, name, document, record, manifest, want_dir, main_launch, spec_field
+    where, name, document, record, manifest, want_dir, main_launch, spec_field, sibling_objects
 ) -> list[str]:
-    """What is wrong with the ``sources`` UKD @p document of the manifest row @p record."""
+    """What is wrong with the ``sources`` UKD @p document of the manifest row @p record.
+
+    @p sibling_objects are the manifest rows of the companion-only ops of the same target (``COMPANION_ONLY_OPS``), each with its ``file``
+    spelled relative to this op's folder.
+    """
     provenance = document.get("provenance", {})
     if provenance.get("origin_kind") != "hsaco":
         return [f"{where}: {name} was not packed from an hsaco"]
@@ -204,6 +220,13 @@ def _launch_problems(
         if dvonly is None:
             return [f"{where}: {name} has no dV-only row (u2=dv) in the manifest"]
         wanted[DVONLY_ROLE] = (dvonly["file"], dvonly["sha256"], dvonly["symbol"])
+    if record["knobs"].get("sink") == 1:
+        dsink = _companion_of(sibling_objects, DSINK_REDUCE_ROLE, record["dtype"])
+        if dsink is None:
+            return [
+                f"{where}: {name} has no {DSINK_REDUCE_ROLE} object of dtype {record['dtype']} in {COMPANION_ONLY_OPS[0]}"
+            ]
+        wanted[DSINK_REDUCE_ROLE] = (dsink["file"], dsink["sha256"], dsink["symbol"])
     tailzero = _companion_of(companions, _tailzero_role(record), record["dtype"])
     if tailzero is not None:
         wanted[TAILZERO_ROLE] = (
@@ -273,7 +296,8 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
     for arch in arches:
         served = 0
         for op, target, manifest in manifests:
-            if not families.covers(target, arch):
+            # The objects of a companion-only op ship as the launches of other ops' rows, never as UKDs of their own.
+            if op in COMPANION_ONLY_OPS or not families.covers(target, arch):
                 continue
             served += 1
             spec_field = "donor_spec" if is_gfx1250_bwd(op, target) else "spec"
@@ -316,6 +340,12 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                 provenance = document.get("provenance", {})
                 source = document.get("kernel_source", {})
                 want_dir = f"{content_dir.name}/{op}/{target}"
+                sibling_objects = [
+                    {**instance, "file": f"../../{other}/{target}/{instance['file']}"}
+                    for other, other_target, other_manifest in manifests
+                    if other in COMPANION_ONLY_OPS and other_target == target
+                    for instance in other_manifest["instances"]
+                ]
                 want_file = f"{want_dir}/{record['file']}"
                 if document.get("arch") != [arch]:
                     problems.append(
@@ -335,7 +365,8 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                         manifest,
                         want_dir,
                         LAUNCH_NAME[op],
-                        spec_field,
+                        sibling_objects=sibling_objects,
+                        spec_field=spec_field,
                     )
                     continue
                 if (
@@ -347,6 +378,7 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
                     or op == GFX1250_BWD_DECODE
                     or _launches_companions(manifest.get("companions", []), record)
                     or _dvonly_of(manifest, record, spec_field)
+                    or record["knobs"].get("sink") == 1
                 ):
                     problems.append(
                         f"{where}: {name} launches companion objects "

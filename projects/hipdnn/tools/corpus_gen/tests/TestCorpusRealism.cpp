@@ -24,6 +24,8 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace hipdnn_corpus_gen
 {
@@ -38,8 +40,9 @@ int64_t at(const ProblemPoint& point, const std::string& name)
 
 /// Whether a convolution looks like one a network contains.
 ///
-/// Square or common-aspect image, channels aligned to 8 (or a 3-channel input), a common
-/// filter size, and padding no larger than "same".
+/// Square or common-aspect image (or a 1-D sequence: the 2-D convolution one row high),
+/// channels aligned to 8 (or a mono or 3-channel input), a filter size real networks use,
+/// square or one side of a factorised 1xn/nx1, and padding no larger than "same".
 bool looksLikeALayer(const ProblemPoint& point)
 {
     const auto n = at(point, "N");
@@ -58,21 +61,27 @@ bool looksLikeALayer(const ProblemPoint& point)
         return false;
     }
 
+    // Speech and audio (Conformer, wav2vec 2.0, Whisper): any length, no height.
+    const bool sequence = h == 1 && r == 1 && pad == 0;
     const auto aspect = static_cast<double>(w) / static_cast<double>(h);
-    const bool plausibleShape
-        = aspect == 1.0 || std::abs(aspect - 4.0 / 3.0) < 0.02 || std::abs(aspect - 2.0) < 0.02;
+    const bool plausibleShape = sequence || aspect == 1.0 || std::abs(aspect - 4.0 / 3.0) < 0.02
+                                || std::abs(aspect - 2.0) < 0.02;
 
-    const bool plausibleChannels = (c == 3 || c % 8 == 0) && k % 8 == 0;
+    const bool plausibleChannels = (c == 1 || c == 3 || c % 8 == 0) && k % 8 == 0;
 
-    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem.
-    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 11, 16};
-    const bool plausibleFilter = filters.count(r) == 1 && r == s;
+    // Even sizes too: 2x2/stride 2 reductions and the 4x4/stride 4 ConvNeXt stem. 10 is
+    // wav2vec 2.0's waveform stem, 14 and 16 the patch projections, 31 RepLKNet's depthwise and
+    // the Conformer's.
+    const std::set<int64_t> filters{1, 2, 3, 4, 5, 7, 10, 11, 14, 16, 31};
+    // Square, or one side of a factorised filter (Inception-v3's 1x7 and 7x1).
+    const bool plausibleFilter
+        = filters.count(r) == 1 && filters.count(s) == 1 && (r == s || r == 1 || s == 1);
 
     // Real networks pad anywhere from 0 to "same" (AlexNet's 11x11 uses pad 2), never beyond
     // what the filter reaches.
     const bool plausiblePadding = pad >= 0 && pad <= (dilation * (r - 1)) / 2;
 
-    const std::set<int64_t> strides{1, 2, 4, 16};
+    const std::set<int64_t> strides{1, 2, 4, 14, 16};
 
     return plausibleShape && plausibleChannels && plausibleFilter && plausiblePadding
            && strides.count(stride) == 1;
@@ -305,8 +314,11 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
             continue;
         }
 
+        // Each assertion is about whether a source contributes at all, not how much: 20 points a
+        // combination still draws from the archetypes (38 and up) and their neighbourhood (108 and
+        // up) of every shipped declaration at this seed, at a third of the 60-point cost.
         ExplorationRequest request;
-        request.pointsPerCombination = 60;
+        request.pointsPerCombination = 20;
         request.seed = 21;
 
         const auto composition
@@ -316,6 +328,47 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
             << " archetypes and drew from none of them";
         EXPECT_GT(composition.fromNeighbourhood, 0)
             << parsed.metadata->operation << " never perturbed an anchor";
+    }
+}
+
+TEST(TestCorpusRealism, EveryConvolutionArchetypeSatisfiesTheDeclaredConstraints)
+{
+    // The archetypes are real layers, so a constraint that refuses one is the constraint's
+    // error: the plausibility bounds on padding and stride must leave every one admissible at
+    // its own rank.
+    for(const std::string operation :
+        {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        ASSERT_FALSE(metadata.archetypes.empty()) << operation;
+        for(const auto& archetype : metadata.archetypes)
+        {
+            bool admittedAtSomeRank = false;
+            std::string refused;
+            for(const std::string spatial : {"2d", "3d"})
+            {
+                const auto categorical
+                    = test::withDefaultCategoricals(metadata, ProblemPoint{{"spatial", spatial}});
+                std::mt19937_64 rng(5);
+                bool every = true;
+                for(int draw = 0; draw < 64 && every; ++draw)
+                {
+                    const auto point
+                        = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                    if(!point.has_value() || !detail::satisfiesConstraints(metadata, *point))
+                    {
+                        every = false;
+                        if(point.has_value() && refused.empty())
+                        {
+                            refused = detail::describe(*point);
+                        }
+                    }
+                }
+                admittedAtSomeRank = admittedAtSomeRank || every;
+            }
+            EXPECT_TRUE(admittedAtSomeRank)
+                << operation << " " << archetype.name << " is refused, e.g. " << refused;
+        }
     }
 }
 
@@ -339,7 +392,8 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
 
         std::mt19937_64 rng(31);
         size_t total = 0;
-        const auto combinations = detail::categoricalCombinations(metadata.parameters, 64, total);
+        const auto combinations
+            = detail::categoricalCombinations(metadata.parameters, 64, 0, total);
         for(const auto& archetype : metadata.archetypes)
         {
             for(const auto& combination : combinations)
@@ -397,5 +451,245 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
         }
     }
 }
+
+/// The shipped attention declarations: the forward, and the backward, whose problem space is
+/// the forward's without the softmax-statistics switch or the paged form, plus dbias and dsink.
+class TestShippedSdpaRealism : public ::testing::TestWithParam<std::string>
+{
+};
+
+TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfRealModels)
+{
+    // The anchors are what a large corpus is mostly made of, so they must themselves hold the
+    // cross-attention (causal too: exploration alone reached it in 2 of 2000 forward graphs), the
+    // head widths the model-pinned archetypes (D of 64 and 128) lack, and every MLA pair the
+    // declaration admits: with none anchored, the MLA rows took whatever width the search drew.
+    const auto metadata = test::shippedOperation(GetParam());
+    // Both directions anchor DeepSeek's 192/128 and the absorbed 576/512.
+    const std::set<int64_t> mlaWidths{192, 576};
+
+    std::mt19937_64 rng(11);
+    std::set<int64_t> headDims;
+    std::set<int64_t> mlaAnchored;
+    size_t cross = 0;
+    size_t causalCross = 0;
+    for(const bool causal : {true, false})
+    {
+        for(const std::string valueHead : {"same", "mla"})
+        {
+            const auto categorical
+                = test::withDefaultCategoricals(metadata,
+                                                ProblemPoint{{"dtype", std::string("bf16")},
+                                                             {"is_causal", causal},
+                                                             {"value_head_dim", valueHead}});
+            for(const auto& archetype : metadata.archetypes)
+            {
+                // Enough that each of head_dim_sweep's eleven widths is drawn under either mask.
+                for(int i = 0; i < 100; ++i)
+                {
+                    const auto drawn
+                        = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                    if(!drawn.has_value())
+                    {
+                        continue; // the archetype fixes the other mask or value width
+                    }
+                    const bool admitted = detail::satisfiesConstraints(metadata, *drawn);
+                    if(valueHead == "mla")
+                    {
+                        // Every archetype is tried for an MLA combination; those that are not
+                        // an MLA model draw widths the declaration refuses, which are dropped.
+                        if(admitted)
+                        {
+                            EXPECT_EQ(mlaWidths.count(at(*drawn, "head_dim")), 1U)
+                                << archetype.name << " anchors MLA at head_dim "
+                                << at(*drawn, "head_dim");
+                            mlaAnchored.insert(at(*drawn, "head_dim"));
+                        }
+                        continue;
+                    }
+                    EXPECT_TRUE(admitted)
+                        << archetype.name
+                        << " draws a point the declaration's own constraints refuse";
+                    headDims.insert(at(*drawn, "head_dim"));
+                    const bool isCross = at(*drawn, "seqlen_q") > at(*drawn, "seqlen_k");
+                    cross += isCross ? 1 : 0;
+                    causalCross += isCross && causal ? 1 : 0;
+                }
+            }
+        }
+    }
+    EXPECT_GT(cross, 0U) << "no archetype anchors cross attention";
+    EXPECT_GT(causalCross, 0U) << "no archetype anchors causal cross attention";
+    for(const int64_t width : {40, 48, 80, 96, 112, 160, 192, 256})
+    {
+        EXPECT_EQ(headDims.count(width), 1U) << "no archetype anchors head_dim " << width;
+    }
+    // A width off the multiples of 8, which only padded copies serve: neither the neighbourhood
+    // nor exploration's few draws would otherwise make it a share an engine can be judged on.
+    EXPECT_TRUE(std::any_of(headDims.begin(), headDims.end(), [](int64_t width) {
+        return width % 8 != 0;
+    })) << "no archetype anchors a head_dim that is not a multiple of 8";
+    EXPECT_EQ(mlaAnchored, mlaWidths) << "an MLA pair no archetype anchors";
+}
+
+namespace
+{
+
+/// The categorical axes @p archetype pins, read the way a draw reads them.
+struct PinnedFacets
+{
+    /// Each axis it lists literals on, with those values.
+    std::vector<std::pair<std::string, std::vector<ParameterValue>>> literal;
+    /// Each axis it sets by a `$q.` reference: free, since the draw resolves it.
+    std::vector<std::string> referenced;
+};
+
+PinnedFacets pinnedFacets(const OperationMetadata& metadata, const Archetype& archetype)
+{
+    PinnedFacets pinned;
+    for(const auto& parameter : metadata.parameters)
+    {
+        const auto declared = archetype.values.find(parameter.name);
+        if(declared == archetype.values.end() || parameter.enumerable().empty())
+        {
+            continue;
+        }
+        std::vector<ParameterValue> literals;
+        for(const auto& value : declared->second)
+        {
+            const auto literal = detail::archetypeValue(value, ProblemPoint{});
+            if(!literal.has_value())
+            {
+                literals.clear();
+                break;
+            }
+            literals.push_back(*literal);
+        }
+        if(literals.empty())
+        {
+            pinned.referenced.push_back(parameter.name);
+        }
+        else
+        {
+            pinned.literal.emplace_back(parameter.name, std::move(literals));
+        }
+    }
+    return pinned;
+}
+
+} // namespace
+
+TEST_P(TestShippedSdpaRealism, EveryDrawOfAnArchetypeUnderItsOwnFacetsIsAdmitted)
+{
+    // An archetype pinning a form, a window or a mask is a workload of that form; every value it
+    // lists must hold there, not just one. Each assignment of the facets it pins, with the
+    // declaration's defaults for the rest, takes 64 draws, and each must satisfy the constraints,
+    // as the convolution and cross-attention checks above require of theirs.
+    const auto metadata = test::shippedOperation(GetParam());
+    for(const auto& archetype : metadata.archetypes)
+    {
+        const auto pinned = pinnedFacets(metadata, archetype);
+        ASSERT_TRUE(pinned.referenced.empty())
+            << archetype.name << " sets " << pinned.referenced.front()
+            << " by reference, which this check cannot enumerate";
+        std::vector<ProblemPoint> assignments{ProblemPoint{}};
+        for(const auto& [name, literals] : pinned.literal)
+        {
+            std::vector<ProblemPoint> widened;
+            for(const auto& literal : literals)
+            {
+                for(auto assignment : assignments)
+                {
+                    assignment[name] = literal;
+                    widened.push_back(std::move(assignment));
+                }
+            }
+            assignments = std::move(widened);
+        }
+
+        std::mt19937_64 rng(17);
+        for(const auto& assignment : assignments)
+        {
+            const auto categorical = test::withDefaultCategoricals(metadata, assignment);
+            int drawn = 0;
+            for(int draw = 0; draw < 64; ++draw)
+            {
+                const auto point = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                if(!point.has_value())
+                {
+                    continue;
+                }
+                ++drawn;
+                EXPECT_TRUE(detail::satisfiesConstraints(metadata, *point))
+                    << GetParam() << " " << archetype.name << " refuses "
+                    << detail::describe(*point);
+            }
+            EXPECT_GT(drawn, 0) << GetParam() << " " << archetype.name << " draws nothing under "
+                                << detail::describe(categorical);
+        }
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
+                         TestShippedSdpaRealism,
+                         ::testing::Values("sdpa_fwd", "sdpa_bwd"));
+
+/// Every shipped declaration, one test per operation.
+class TestShippedArchetypes : public ::testing::TestWithParam<std::string>
+{
+};
+
+TEST_P(TestShippedArchetypes, EveryArchetypeHasADrawTheDeclarationAdmits)
+{
+    // An archetype is a recorded workload, so the declaration must admit it somewhere: under the
+    // live combinations its own categorical values allow, some draw satisfies the constraints.
+    // A check under one default combination would miss an archetype that pins another facet.
+    const auto metadata = test::shippedOperation(GetParam());
+    const auto live = [&metadata](const ProblemPoint& combination) {
+        return !detail::excludedByCategoricals(metadata, combination);
+    };
+    size_t total = 0;
+    const auto product = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
+    for(const auto& archetype : metadata.archetypes)
+    {
+        // On each categorical axis the archetype pins to literals, only those values, by the
+        // rule a --keep applies (repeats of one parameter are OR-ed); a `$q.` reference leaves
+        // its axis free.
+        std::vector<KeepClause> pinned;
+        for(const auto& [name, literals] : pinnedFacets(metadata, archetype).literal)
+        {
+            for(const auto& literal : literals)
+            {
+                pinned.push_back({name, asText(literal)});
+            }
+        }
+        const auto fits = [&](const ProblemPoint& combination) {
+            return keeps(pinned, combination) && live(combination);
+        };
+
+        std::mt19937_64 rng(13);
+        bool admitted = false;
+        for(size_t index = 0; index < product.size() && !admitted; ++index)
+        {
+            if(!fits(product[index]))
+            {
+                continue;
+            }
+            for(int draw = 0; draw < 16 && !admitted; ++draw)
+            {
+                const auto point
+                    = detail::drawFromArchetype(metadata, archetype, product[index], rng);
+                admitted = point.has_value() && detail::satisfiesConstraints(metadata, *point);
+            }
+        }
+        EXPECT_TRUE(admitted) << GetParam() << " " << archetype.name << ": none of the "
+                              << std::count_if(product.begin(), product.end(), fits)
+                              << " live combinations it fits admits a draw of it";
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(ShippedDeclarations,
+                         TestShippedArchetypes,
+                         ::testing::ValuesIn(test::shippedOperationNames()));
 
 } // namespace hipdnn_corpus_gen

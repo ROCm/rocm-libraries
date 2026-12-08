@@ -49,6 +49,7 @@ schema is stable; a row in another format is a candidate, not a record.
 ## Lanes (round N)        table: Lane | Ran / N/A / merged into / split / FAILED (reason) | Report | STOP
 ## Decisions              table: Round | Question | Decision | Findings affected
 ## Open questions         table: ID | Question | Options | Recommendation
+## Threads                optional table: Thread URL | Finding | Opened by | State | Last reply | Round seen
 ```
 
 `ledger.py seed` writes the Coverage and Lanes tables, `ids` the candidate Findings rows,
@@ -63,6 +64,28 @@ A **candidate** is a reported finding with no verdict. A verdict sets the status
 `FIXED@<sha>`, `ACCEPTED-RISK` (human decision recorded), `SUPERSEDED-BY:<ID>`. `ledger.py set` records `FIXED`, `ACCEPTED-RISK` and reopening to `OPEN` ([RUNBOOK.md](RUNBOOK.md) *Iterate*). **Closed**
 is every status except `OPEN` and `UNVERIFIED`. Never delete a row. A row closed by a fix
 begins its Evidence cell with the evidence class ([findings.md](findings.md) *Verdicts*).
+
+### Threads
+
+One row per `(Thread URL, Finding)` pair, where `Finding` is a final ID and the URL is the
+posted inline comment's web URL. `ledger.py link` adds the optional table on the first
+import that adds a link. New rows have `Opened by` = `review`, `Round seen` = the import
+round, and empty `State` and `Last reply` cells. Existing pairs are not rewritten.
+MIOpen keeps its usual PR intake; it does not fetch thread resolution state or match
+comments to findings automatically. URLs here are references, not proof of a fix.
+Linking never changes a Findings row or the review's closure.
+
+### posted.tsv
+
+A UTF-8 file with no header, one line per posted inline comment:
+`<comment URL><TAB><final ID>[,<final ID>...]`. Use the REST `html_url`
+(`https://<host>/<owner>/<repo>/pull/<N>#discussion_r<id>`), never the API URL.
+List all final IDs covered by a comment, including merged items. Omit comments with
+no ledger ID, top-level PR comments (`#issuecomment-<id>`) and review bodies
+(`#pullrequestreview-<id>`). The comments skill writes this file by default under
+`$EVIDENCE/r<N>/comments/c<k>/`; `posted:<file>` supplies a different path.
+`ledger.py link ... --from <posted.tsv>` rejects a malformed mapping, a non-inline
+URL or an unknown ID without importing any rows from that file.
 
 ## Assessment and risk
 
@@ -116,13 +139,26 @@ unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lan
 
 ## COMMENTS.md
 
-Drafts for the user to post. One `### <path>:<line> (<ID>, <tier>)` entry per `BLOCKING` or
-`IMPORTANT` finding that is `OPEN` (problem, consequence, smallest fix). List `SUGGESTION` and
-`FUTURE WORK` findings under `## General`, one item per finding, below a `**<tier>: <kind>**` line.
+Local drafts for the user. `OPEN` findings of any tier and `UNVERIFIED` `BLOCKING` or
+`IMPORTANT` findings are eligible. The latter are marked as unverified with the verifier's
+reason when available. List `SUGGESTION` and `FUTURE WORK` findings under `## General`,
+one item per finding, below a `**<tier>: <kind>**` line.
 
-`comments.py draft` writes the first draft from the `OPEN` ledger rows. The anchor line must lie
-inside a changed new-side hunk of the diff between `$BASE` and `$HEAD` for that path (`-U0`
-`@@ +<start>,<count>` headers; a count of 0 is an empty range). A finding whose line is
-outside every hunk, or about removed content (`$BASE:` anchors), goes under `## General`
-with one `path:line` anchor and its one-line claim; a `$HEAD:path:line` anchor counts as `path:line`. Pasted text carries no code
-fences, `$VAR`s, lane stems, provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
+`comments.py draft` writes the first draft from those ledger rows. A `BLOCKING` or
+`IMPORTANT` finding with an anchor inside a changed new-side hunk between `$BASE` and
+`$HEAD` gets one `### <path>:<line> (<ID>, <tier>)` entry (problem, consequence, smallest
+fix). The hunk ranges come from `-U0` `@@ +<start>,<count>` headers; a count of 0 is an empty
+range. A finding outside every hunk or about removed content (`$BASE:` anchors) goes under
+`## General` with one `path:line` anchor and its one-line claim. A `$HEAD:path:line` anchor
+counts as `path:line`. Pasted text carries no code fences, `$VAR`s, lane stems,
+provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
+
+### Comment handoff JSON
+
+`comments.py universe <evidence dir> <round>` prints a JSON array of the same eligible
+findings, in ledger order, for the sibling comments skill. Each object has `id`, `tier`
+(final), `kind`, `status`, `where`, `claim`, `evidence`, `fix` (the mapped lane report's
+`Fix`, or empty), and `lane` (the final ID prefix). The root `LEDGER.md` holds current
+state, not per-round snapshots, so the command rejects any round other than the highest
+numbered `r<N>` directory. The newest published round can be exported without `PIN.md`
+or a checkout; the command writes nothing.

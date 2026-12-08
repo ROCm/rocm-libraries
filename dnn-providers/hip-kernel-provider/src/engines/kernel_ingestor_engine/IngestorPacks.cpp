@@ -16,6 +16,12 @@ const std::vector<IngestorPack>& ingestorPacks()
     // in a way that matters before main().
     static const std::vector<IngestorPack> s_packs = {
         {"hipkernel:Pointwise", &registerPointwiseSymbols, &resetPointwiseModuleCache},
+        {"hipkernel:StandalonePointwise",
+         &registerStandalonePointwiseSymbols,
+         &resetStandalonePointwiseModuleCache},
+        {"hipkernel:BatchnormInferencePointwise",
+         &registerBatchnormInferencePointwiseSymbols,
+         nullptr},
         {"hipkernel:ConvFwd", &registerConvFwdSymbols, &resetConvFwdModuleCache},
 #ifdef HIPDNN_ENGINE_AOTRITON
         {"hipkernel:aotriton_sdpa_gfx1250",
@@ -30,11 +36,21 @@ const std::vector<IngestorPack>& ingestorPacks()
          &registerAotritonSdpaBwdGfx1250DecodeSymbols,
          &resetAotritonSdpaBwdGfx1250DecodeModuleCache},
 #endif
+        // The HIP MLOps operations (packs/hip_mlops/), one engine per primary operation.
+        {"hipkernel:ResampleFwd", &registerHipMlopsResampleFwdSymbols, nullptr},
+        {"hipkernel:ResampleBwd", &registerHipMlopsResampleBwdSymbols, nullptr},
+        {"hipkernel:LayernormFwd", &registerHipMlopsLayernormFwdSymbols, nullptr},
+        {"hipkernel:LayernormBwd", &registerHipMlopsLayernormBwdSymbols, nullptr},
+        {RMS_NORM_FWD_ENGINE_NAME, &registerHipMlopsRmsNormFwdSymbols, nullptr},
+        {RMS_NORM_BWD_ENGINE_NAME, &registerHipMlopsRmsNormBwdSymbols, nullptr},
+        {"hipkernel:BatchnormInference", &registerHipMlopsBatchnormInferenceSymbols, nullptr},
+        {"hipkernel:BatchnormTraining", &registerHipMlopsBatchnormTrainingSymbols, nullptr},
+        {"hipkernel:BatchnormBackward", &registerHipMlopsBatchnormBackwardSymbols, nullptr},
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
         {"hipkernel:FlydslRmsNorm", &registerFlydslRmsNormSymbols, &resetFlydslRmsNormModuleCache},
-        {"hipkernel:flydsl_rmsnorm_bwd",
+        {FLYDSL_RMSNORM_BWD_ENGINE_NAME,
          &registerFlydslRmsNormBwdSymbols,
          &resetFlydslRmsNormBwdModuleCache},
         {"hipkernel:FlydslSdpaRdna",

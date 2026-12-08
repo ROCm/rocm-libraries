@@ -33,6 +33,7 @@
 
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -47,20 +48,27 @@
  * (HIPDNN_TEST_EXPECTED_ARCH) and which selects the inventory below; the descriptors never
  * choose their own expectation.
  *
- * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 962 dq (369,
- *   368, 225) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins. The 301
+ * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 955 dq (369,
+ *   368, 218) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
+ *   of their own: the twin and the dSink reduce kernel as two launches). The 297
  *   dq rows that serve a dB-storing bias name the dBias reduce kernel by symbol, a second
  *   entry point of the same code object: the fp32 one for an fp32 query or an f32 bias. Every
  *   dq row is a multi-launch pack: its `sources` hold the dQ kernel, the dBias reduce kernel
  *   on a dB-storing row (an entry naming the row's own object and the reduce symbol) and the
  *   tail-zero kernel, one of three tail-zero objects shared by dtype.
- * - gfx11-generic (every gfx11 member's shard): 33 prep, 222 dkdv (78, 78, 66) and 230 dq (82,
- *   82, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
- *   and f32-bias rows). The 74 dq rows that serve a dB-storing bias carry `sources` of the dQ
+ * - gfx11-generic (every gfx11 member's shard): 33 prep, 234 dkdv (84, 84, 66) and 242 dq (88,
+ *   88, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
+ *   and f32-bias rows). The 78 dq rows that serve a dB-storing bias carry `sources` of the dQ
  *   kernel, the dBias reduce kernel and the tail-zero kernel as code objects, the reduce one of
  *   three companions shared by dtype; the other dq rows (including the f32-bias rows built
  *   without the dBias store) carry the dQ and tail-zero kernels, the latter one of three
  *   companions shared by dtype.
+ * - gfx12-generic (every gfx12 member's shard): 42 prep (15, 15, 12), 312 dkdv (120, 120, 72) and
+ *   296 dq (112, 112, 72) rows: the gfx11 grammar on a wider ladder (16-bit 16..256 plus 320, 384,
+ *   448 and 512; fp32 16..256 plus 512; the tile list is the union of the dkdv and dq tiles, the
+ *   16-bit dq rows omitting 320 and 448). The 96 dq rows that serve a dB-storing bias carry the
+ *   same reduce and tail-zero `sources` as gfx11, with three reduce and three tail-zero
+ *   companions.
  *
  * - gfx90a (mixed: the 16-bit dtypes and fp32 have different ladders): 33 prep (12, 12, 9), 222
  *   dkdv (84, 84, 54) and 230 dq (88, 88, 54) kernels. The 16-bit ladder is 16..256 plus 512 and
@@ -77,7 +85,7 @@
  *   all bias rows are unstaged. No sink, packed GQA, independent V heads, separate V-width
  *   specializations or f32 bias beside a 16-bit query.
  *
- * Two cases hold the gfx11, gfx90a and gfx942 shards to their verdict tables
+ * Two cases hold the gfx11, gfx12, gfx90a and gfx942 shards to their verdict tables
  * (flydsl/tests/data/sdpa_bwd_<arch>_verdicts.csv): every row's graph is run through graph_match
  * and every slot's kernel_match over the installed rows, and the served rows' slot catalogs are
  * checked for unique enrolled knob tuples. The gfx950 and gfx1250 entries do not read a verdict
@@ -112,6 +120,10 @@ constexpr const char* DKDV_LAUNCH = "dkdv";
 constexpr const char* DVONLY_LAUNCH = "dvonly";
 constexpr const char* REDUCE_LAUNCH = "dbias_reduce";
 constexpr const char* TAILZERO_LAUNCH = "tailzero";
+constexpr const char* PREP_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.prep.dispatch";
+constexpr const char* PREP_SINK_DISPATCH = "hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch";
+constexpr const char* PREP_LAUNCH = "prep";
+constexpr const char* DSINK_REDUCE_LAUNCH = "dsink_reduce";
 
 /// The rows one slot ships, per dtype, as the generators emit them.
 struct SlotCount
@@ -181,14 +193,14 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 962, 369, 368, 225}}},
+    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 955, 369, 368, 218}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},
     32,
     {-1, 1},
     {-1, 1},
-    301,
+    297,
     "fmha_bwd_dbias_reduce_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
@@ -201,14 +213,14 @@ const SplitContent GFX950_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX11_CONTENT{
-    {{{"prep", 33, 11, 11, 11}, {"dkdv", 222, 78, 78, 66}, {"dq", 230, 82, 82, 66}}},
+    {{{"prep", 33, 11, 11, 11}, {"dkdv", 234, 84, 84, 66}, {"dq", 242, 88, 88, 66}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {"bk"},
     0,
     {0},
     {0},
-    74,
+    78,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -216,6 +228,29 @@ const SplitContent GFX11_CONTENT{
     {"kvblocks_by_kheads_by_seqs"},
     "gfx11-generic",
     "sdpa_bwd_gfx11_verdicts.csv",
+    3,
+    "fmha_bwd_tailzero_gfx11_kernel_0",
+    "fmha_bwd_tailzero_gfx11_kernel_0"};
+
+// Row counts of the installed gfx12 content: the instances of each op's `manifest.json` per dtype, with dkdv's
+// dV-only rows (8 per 16-bit dtype, the `dvonly` launch of a dK-only row) not counted as for gfx11. The reduce and
+// tail-zero companions are the RDNA kernels' (the gfx11-named symbols), as the gfx12 tables share the gfx11 builder.
+const SplitContent GFX12_CONTENT{
+    {{{"prep", 42, 15, 15, 12}, {"dkdv", 312, 120, 120, 72}, {"dq", 296, 112, 112, 72}}},
+    {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512}, true, true},
+    {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
+    {"bk"},
+    0,
+    {0},
+    {0},
+    96,
+    "fmha_bwd_dbias_reduce_gfx11_kernel_0",
+    "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
+    "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
+    3,
+    {"kvblocks_by_kheads_by_seqs"},
+    "gfx12-generic",
+    "sdpa_bwd_gfx12_verdicts.csv",
     3,
     "fmha_bwd_tailzero_gfx11_kernel_0",
     "fmha_bwd_tailzero_gfx11_kernel_0"};
@@ -310,6 +345,11 @@ const SplitContent* contentOf(const std::string& arch)
     if(arch.rfind("gfx11", 0) == 0)
     {
         return &GFX11_CONTENT;
+    }
+    // Every gfx12 member is served by the one gfx12-generic content.
+    if(arch.rfind("gfx12", 0) == 0)
+    {
+        return &GFX12_CONTENT;
     }
     return nullptr;
 }
@@ -429,28 +469,28 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, IsOneSlottedEngineWithANativeGraphMatchAndAK
 
     // Every shard ships the multi-launch dq dispatch of the rows that carry the reduce kernel as a
     // launch; the two V-head dispatches exactly where a row of V heads of its own is shipped.
-    std::set<std::string> expectedDispatches{"hipkernel.flydsl_sdpa_bwd_split.prep.dispatch",
-                                             DKDV_DISPATCH,
-                                             DQ_DISPATCH,
-                                             DQ_REDUCE_DISPATCH};
-    if(arch() != "gfx1250")
+    std::set<std::string> expectedDispatches{
+        PREP_DISPATCH, DKDV_DISPATCH, DQ_DISPATCH, DQ_REDUCE_DISPATCH};
+    // The sink twins ride their own two-launch dispatch, exactly where they are shipped.
+    if(content().prepSinkRows > 0)
     {
-        for(const auto& pack : slotOf(set, "dkdv").packs)
+        expectedDispatches.insert(PREP_SINK_DISPATCH);
+    }
+    for(const auto& pack : slotOf(set, "dkdv").packs)
+    {
+        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isU2Row))
         {
-            if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isU2Row))
-            {
-                expectedDispatches.insert(DKDV_U2_DISPATCH);
-            }
-        }
-        for(const auto& pack : slotOf(set, "dq").packs)
-        {
-            if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isU2Row))
-            {
-                expectedDispatches.insert(DQ_U2_DISPATCH);
-            }
+            expectedDispatches.insert(DKDV_U2_DISPATCH);
         }
     }
-    else
+    for(const auto& pack : slotOf(set, "dq").packs)
+    {
+        if(std::any_of(pack.kernels.begin(), pack.kernels.end(), isU2Row))
+        {
+            expectedDispatches.insert(DQ_U2_DISPATCH);
+        }
+    }
+    if(arch() == "gfx1250")
     {
         expectedDispatches.insert("hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch");
     }
@@ -491,6 +531,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
     size_t sourcesRows = 0;
     std::set<std::string> companions;
     std::map<std::string, std::set<std::string>> tailzeroByDtype;
+    // The dsink_reduce companion objects the sink twins' `sources` name, per dtype.
+    std::map<std::string, std::set<std::string>> dsinkReduceByDtype;
     std::map<std::string, std::set<std::string>> tailzeroHvByDtype;
     // The `lds` and the `direct` bias rows of the dq slot, per dtype: the chunk-contract rule
     // keeps an aligned 16-bit bias off a `direct` row that has a staged alternative, and a row
@@ -711,6 +753,22 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                 if(slotName == "prep")
                 {
                     EXPECT_EQ(content().sinkValues.count(integer("sink")), 1U) << kernel.name;
+                    // The sink twin is the prep row of two launches, the twin then the dSink
+                    // reduce kernel, bound by the prep_sink dispatch; every other prep row is
+                    // one launch of the plain dispatch.
+                    const bool twin = integer("sink") == 1;
+                    EXPECT_EQ(packDispatch, twin ? PREP_SINK_DISPATCH : PREP_DISPATCH)
+                        << kernel.name;
+                    EXPECT_EQ(!kernel.sources.empty(), twin) << kernel.name;
+                    if(twin)
+                    {
+                        EXPECT_NE(dtype, "fp32") << kernel.name << ": fp32 has no sink twin";
+                        EXPECT_EQ(kernel.sources.size(), 2U) << kernel.name;
+                        EXPECT_EQ(kernel.sources.count(PREP_LAUNCH), 1U) << kernel.name;
+                        ASSERT_EQ(kernel.sources.count(DSINK_REDUCE_LAUNCH), 1U) << kernel.name;
+                        dsinkReduceByDtype[dtype].insert(
+                            kernel.sources.at(DSINK_REDUCE_LAUNCH).sha256);
+                    }
                     EXPECT_EQ(text("grid"), "qblocks_by_heads_by_seqs") << kernel.name;
                     const auto& rungBelow = dtype == "fp32" ? rungBelowFp32 : rungBelow16Bit;
                     if(concrete && headDim == 512)
@@ -755,7 +813,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                         // Only a 16-bit bias with no f32 flag is staged; every row that cannot
                         // be (gfx11, f32 bias, fp32 query) is direct_only.
                         const bool stageable = dtype != "fp32" && integer("bias_f32") == 0
-                                               && arch().rfind("gfx11", 0) != 0;
+                                               && arch().rfind("gfx11", 0) != 0
+                                               && arch().rfind("gfx12", 0) != 0;
                         EXPECT_FALSE(resolved == "lds" && !stageable) << kernel.name;
                         EXPECT_FALSE(resolved == "direct" && !stageable) << kernel.name;
                         EXPECT_FALSE(!stageable && resolved != "direct_only") << kernel.name;
@@ -775,10 +834,17 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     // companion built from the gfx11 kernel). A bias row built without the dBias store carries none.
                     const bool storesDb = hasBias && storeDb != 0;
                     const auto reduce = text("reduce_symbol");
-                    const char* storedSymbol = dtype == "fp32" ? content().reduceSymbolFp32
-                                               : integer("bias_f32") == 1
-                                                   ? content().reduceSymbolF32Bias16Bit
-                                                   : content().reduceSymbol16Bit;
+                    const auto storedSymbol = [&]() -> const char* {
+                        if(dtype == "fp32")
+                        {
+                            return content().reduceSymbolFp32;
+                        }
+                        if(integer("bias_f32") == 1)
+                        {
+                            return content().reduceSymbolF32Bias16Bit;
+                        }
+                        return content().reduceSymbol16Bit;
+                    }();
                     const std::string expectedSymbol
                         = !storesDb ? std::string() : std::string(storedSymbol);
                     EXPECT_EQ(reduce, expectedSymbol) << kernel.name;
@@ -905,6 +971,21 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
     EXPECT_EQ(sourcesRows, content().slots[2].rows);
     EXPECT_EQ(companions.size(), content().companions);
     EXPECT_EQ(tailzeroByDtype.size(), content().tailzeroEntries);
+    if(content().prepSinkRows > 0)
+    {
+        // One dSink reduce object per 16-bit dtype, named by every twin of that dtype.
+        EXPECT_EQ(dsinkReduceByDtype.size(), 2U);
+        for(const auto& [dtype, objects] : dsinkReduceByDtype)
+        {
+            EXPECT_NE(dtype, "fp32");
+            EXPECT_EQ(objects.size(), 1U) << dtype << ": one dsink_reduce object per dtype";
+            EXPECT_EQ(objects.count(std::string()), 0U) << dtype << ": the entry names no object";
+        }
+    }
+    else
+    {
+        EXPECT_TRUE(dsinkReduceByDtype.empty());
+    }
     for(const auto& [dtype, objects] : tailzeroByDtype)
     {
         EXPECT_EQ(objects.size(), 1U) << dtype << ": one tail-zero object per dtype entry";
@@ -966,6 +1047,10 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
         {{"global_buffer", 8, 1}, {"by_value", 8, 4}, {"by_value", 4, 5}, {"by_value", 8, 6}});
     const auto prep = expand(prepRuns);
     const auto prepSink = expand(join(prepRuns, {{"global_buffer", 8, 2}}));
+    // `_PARAMS["dsink_reduce"]`: the term and dSink pointers, i32 batch, the two seqinfo
+    // pointers, four i32 (varlen_bits, num_seqlens, max_seqlen_q, num_head_q).
+    const auto dsinkReduce = expand(
+        {{"global_buffer", 8, 2}, {"by_value", 4, 1}, {"global_buffer", 8, 2}, {"by_value", 4, 4}});
     // `_PARAMS["dkdv"]` and `_PARAMS["dq"]`: nine pointers and four seqinfo pointers, the Q and
     // K multipliers, the offset pairs, six i32 (varlen_bits .. window_right), the two philox
     // pointers, the i64 offset, i32 threshold, f32 scale, four i32 (heads, head dims), f32
@@ -1065,6 +1150,15 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                 if(slotName == "prep")
                 {
                     expectedSlots = twin ? &prepSink : &prep;
+                }
+                if(slotName == "prep" && !kernel.sources.empty())
+                {
+                    // The twin launch has the prep_sink list, then the dSink reduce kernel's.
+                    expectSignature(kernel.name, kernel.sources.at(PREP_LAUNCH), *expectedSlots);
+                    expectSignature(kernel.name + " dsink_reduce",
+                                    kernel.sources.at(DSINK_REDUCE_LAUNCH),
+                                    dsinkReduce);
+                    continue;
                 }
                 if(kernel.sources.empty())
                 {
@@ -1381,7 +1475,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryVerdictRowIsServedOrDeclinedAsTheTableS
 {
     if(content().verdictContent == nullptr)
     {
-        // The tables are the gfx11-generic, gfx90a and gfx942 content's: this architecture's
+        // The tables are the gfx11-generic, gfx12-generic, gfx90a and gfx942 content's: this architecture's
         // shard is held to its own inventory by the cases above.
         SUCCEED();
         return;
@@ -1742,9 +1836,22 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryProbeGraphIsServedByTheRowsTheModelName
         expectGfx1250ProbeMatches(installed);
         return;
     }
-    const std::string tableArch = arch() == "gfx950"              ? "gfx950"
-                                  : arch().rfind("gfx11", 0) == 0 ? "gfx11-generic"
-                                                                  : arch();
+
+    const std::string tableArch = [&]() -> std::string {
+        if(arch() == "gfx950")
+        {
+            return "gfx950";
+        }
+        if(arch().rfind("gfx11", 0) == 0)
+        {
+            return "gfx11-generic";
+        }
+        if(arch().rfind("gfx12", 0) == 0)
+        {
+            return "gfx12-generic";
+        }
+        return arch();
+    }();
     const auto rows = loadProbeRows();
     const auto hashes = tryLoadManifestHashes(tableArch.c_str());
     const std::array<const char*, 3> kernels{"prep", "dkdv", "dq"};
@@ -2041,9 +2148,9 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, TheCoverageConstantsAreTheHeadDimsTheShipped
         return;
     }
     std::set<int64_t> constants;
-    // gfx90a and gfx942 ship gfx11-style padded rows for these graphs, so they take the gfx11 bands.
-    const bool gfx11Bands
-        = arch().rfind("gfx11", 0) == 0 || arch() == "gfx90a" || arch() == "gfx942";
+    // gfx12, gfx90a and gfx942 ship gfx11-style padded rows for these graphs, so they take the gfx11 bands.
+    const bool gfx11Bands = arch().rfind("gfx11", 0) == 0 || arch().rfind("gfx12", 0) == 0
+                            || arch() == "gfx90a" || arch() == "gfx942";
     const auto addBands = [&](const auto& bands) {
         for(const auto& band : bands)
         {
@@ -2072,13 +2179,12 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, TheCoverageConstantsAreTheHeadDimsTheShipped
 
 // The ingestor declines a graph whose schema floor is above the engine's `sdk_version` before
 // the matcher runs. The matcher serves ragged tensors, non-default alignment and ragged offset
-// multipliers, so the engine declares the schema that introduced the last of them: an SDK that
-// raises the multiplier floor again fails here until the matcher has been reviewed for it.
+// multipliers, so the engine must declare at least the schema that introduced multipliers.
 TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor)
 {
     const auto& set = loadedSet(ENGINE_NAME);
     const auto& floor = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-        false, false, false, false, true, false);
+        false, false, false, false, true, false, false);
     EXPECT_FALSE(set.engine.sdkVersion < floor) << set.engine.sdkVersion.str();
 }
 
@@ -2104,19 +2210,54 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-TEST_F(TestFlydslSdpaBwdSplitPacks, AdvertisesSerializationForAllSlots)
+// Pack completeness is required in addition to support from every slot handler.
+TEST_F(TestFlydslSdpaBwdSplitPacks, SerializationRequiresPacksForEverySlot)
 {
-    const auto& set = loadedSet(ENGINE_NAME);
-    ASSERT_TRUE(supportsExecutionPlanSerialization(set));
-    const auto notes = engineWithComputedBehaviorNotes(set).behaviorNotes;
-    EXPECT_NE(std::find(notes.begin(),
-                        notes.end(),
-                        HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION),
-              notes.end());
-
-    auto incomplete = set;
+    auto incomplete = loadedSet(ENGINE_NAME);
     incomplete.slots.back().packs.clear();
     EXPECT_FALSE(supportsExecutionPlanSerialization(incomplete));
+}
+
+// The engine computes the plan serialization note: every handler of every slot's packs saves
+// and restores every launch.
+TEST_F(TestFlydslSdpaBwdSplitPacks, ReportsThePlanSerializationNote)
+{
+    const auto& set = loadedSet(ENGINE_NAME);
+    if(arch() == "gfx1250")
+    {
+        // C2 uses the graph-aware slot contract, not generic saved launch values.
+        EXPECT_TRUE(supportsExecutionPlanSerialization(set));
+        const auto notes = engineWithComputedBehaviorNotes(set).behaviorNotes;
+        EXPECT_NE(std::find(notes.begin(),
+                            notes.end(),
+                            HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION),
+                  notes.end());
+        registerNativeIngestorSymbols();
+        for(const auto& dispatch : set.dispatches)
+        {
+            const auto* handler = DispatchRegistry<Handle>::tryResolve(dispatch.dispatchSymbol);
+            ASSERT_NE(handler, nullptr) << dispatch.dispatchSymbol;
+            const bool generic
+                = dispatch.dispatchSymbol != "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch";
+            EXPECT_EQ(handler->supportsSaving(), generic) << dispatch.dispatchSymbol;
+            EXPECT_EQ(handler->supportsSavingAllLaunches(), generic) << dispatch.dispatchSymbol;
+        }
+    }
+    else
+    {
+        expectEngineReportsPlanSerialization(set);
+    }
+}
+
+// The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
+// run-to-run deterministic over all three slots. An absent key states nothing, so a lost key
+// fails here.
+TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresItsNumericalNotes)
+{
+    const auto& set = loadedSet(ENGINE_NAME);
+
+    ASSERT_TRUE(set.engine.numericalNotes.has_value());
+    EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
 } // namespace

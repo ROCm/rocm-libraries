@@ -11,6 +11,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
@@ -263,106 +264,79 @@ void rediscoverSharedStatesForTesting()
 bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
 {
     namespace sdk = hipdnn_plugin_sdk::ingestor;
-    if(!set.slots.empty())
-    {
-        const bool split
-            = set.engine.name == "hipkernel:flydsl_sdpa_bwd_split" && set.slots.size() == 3;
-        const bool decode = set.engine.name == "hipkernel:flydsl_sdpa_bwd_decode"
-                            && set.slots.size() == 1
-                            && set.slots.front().name == SDPA_BWD_DECODE_SLOT;
-        const bool direct = set.engine.name == "hipkernel:flydsl_sdpa_bwd_direct"
-                            && set.slots.size() == 2 && set.slots[0].name == "dkdv"
-                            && set.slots[1].name == "dq";
-        if(!split && !decode && !direct)
+    registerNativeIngestorSymbols();
+
+    const auto isSerializable = [](const sdk::KernelSource& source) {
+        return serialization::isSerializableSourceKind(source.kind);
+    };
+    const auto supportsPacks = [&](const auto& packs, const std::string_view* graphAwareSlot) {
+        bool hasKernel = false;
+        for(const auto& pack : packs)
         {
-            return false;
-        }
-        registerNativeIngestorSymbols();
-        for(const auto& slot : set.slots)
-        {
-            bool hasSlotKernel = false;
-            for(const auto& pack : slot.packs)
+            if(pack.kernels.empty())
             {
-                if(pack.kernels.empty())
-                {
-                    continue;
-                }
-                const auto dispatch = std::find_if(
-                    set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
-                        return candidate.id == pack.dispatchId;
-                    });
-                const auto* handler
-                    = dispatch == set.dispatches.end()
-                          ? nullptr
-                          : sdk::DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
-                const auto* slotHandler
-                    = dynamic_cast<const ISlottedDispatchSerialization*>(handler);
-                if(slotHandler == nullptr || slotHandler->savedSlotName() != slot.name)
+                continue;
+            }
+            const auto dispatch = std::find_if(
+                set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
+                    return candidate.id == pack.dispatchId;
+                });
+            const auto* handler
+                = dispatch == set.dispatches.end()
+                      ? nullptr
+                      : sdk::DispatchRegistry<Handle>::tryResolve(dispatch->dispatchSymbol);
+            if(graphAwareSlot != nullptr)
+            {
+                const auto* slotHandler = dynamic_cast<const ISlottedDispatchSerialization*>(handler);
+                if(slotHandler == nullptr || slotHandler->savedSlotName() != *graphAwareSlot)
                 {
                     return false;
                 }
-                for(const auto& kernel : pack.kernels)
-                {
-                    if(kernel.sources.empty()
-                           ? !serialization::isSerializableSourceKind(kernel.source.kind)
-                           : std::any_of(kernel.sources.begin(),
-                                         kernel.sources.end(),
-                                         [](const auto& launch) {
-                                             return !serialization::isSerializableSourceKind(
-                                                 launch.second.kind);
-                                         }))
-                    {
-                        return false;
-                    }
-                }
-                hasSlotKernel = true;
             }
-            if(!hasSlotKernel)
+            else if(handler == nullptr || !handler->supportsSaving())
             {
                 return false;
             }
+
+            for(const auto& kernel : pack.kernels)
+            {
+                if(!sdk::allLaunchSources(kernel, isSerializable)
+                   || (graphAwareSlot == nullptr && !kernel.sources.empty()
+                       && !handler->supportsSavingAllLaunches()))
+                {
+                    return false;
+                }
+                hasKernel = true;
+            }
         }
+        return hasKernel;
+    };
+
+    if(set.slots.empty())
+    {
+        return supportsPacks(set.packs, nullptr);
+    }
+
+    // The graph-aware format supports these backward SDPA slot sequences. Otherwise
+    // every slot must support the generic multi-kernel format.
+    const bool split = set.engine.name == "hipkernel:flydsl_sdpa_bwd_split" && set.slots.size() == 3
+                       && set.slots[0].name == "prep" && set.slots[1].name == "dkdv"
+                       && set.slots[2].name == "dq";
+    const bool decode = set.engine.name == "hipkernel:flydsl_sdpa_bwd_decode"
+                        && set.slots.size() == 1 && set.slots.front().name == SDPA_BWD_DECODE_SLOT;
+    const bool direct = set.engine.name == "hipkernel:flydsl_sdpa_bwd_direct" && set.slots.size() == 2
+                        && set.slots[0].name == "dkdv" && set.slots[1].name == "dq";
+    if((split || decode || direct)
+       && std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+              const std::string_view name = slot.name;
+              return supportsPacks(slot.packs, &name);
+          }))
+    {
         return true;
     }
-
-    bool hasKernel = false;
-    for(const auto& pack : set.packs)
-    {
-        for(const auto& kernel : pack.kernels)
-        {
-            // As captureIngestorPlan(): a multi-launch kernel cannot be saved.
-            const auto* source = hipdnn_plugin_sdk::ingestor::singleLaunchSource(kernel);
-            if(source == nullptr || !serialization::isSerializableSourceKind(source->kind))
-            {
-                return false;
-            }
-            hasKernel = true;
-        }
-    }
-    if(!hasKernel)
-    {
-        return false;
-    }
-
-    registerNativeIngestorSymbols();
-    for(const auto& pack : set.packs)
-    {
-        const auto dispatch = std::find_if(
-            set.dispatches.begin(), set.dispatches.end(), [&pack](const auto& candidate) {
-                return candidate.id == pack.dispatchId;
-            });
-        if(dispatch == set.dispatches.end())
-        {
-            return false;
-        }
-        const auto* handler = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::tryResolve(
-            dispatch->dispatchSymbol);
-        if(handler == nullptr || !handler->supportsSaving())
-        {
-            return false;
-        }
-    }
-    return true;
+    return std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+        return supportsPacks(slot.packs, nullptr);
+    });
 }
 
 hipdnn_plugin_sdk::ingestor::EngineDescriptor
