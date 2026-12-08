@@ -2253,7 +2253,7 @@ double compute_memory_latency(const problem_t& problem,
                       camped(problem.ldb, b_bits, b_n ? k_tile : n_tile, b_n ? problem.size.n : k_tile,
                              traffic.b_iter_bytes * b_cold, Ld_B_dram));
   }
-  constexpr double GFX1150_CAMPING_EXPOSED_FRACTION = 0.8;
+  constexpr double GFX1150_CAMPING_EXPOSED_FRACTION = 1.0;
   constexpr double CAMPING_EXPOSED_FRACTION         = 0.6;
   L_mem += (hardware.arch == hardware_t::architecture_t::gfx1150 ? GFX1150_CAMPING_EXPOSED_FRACTION
                                                                    : CAMPING_EXPOSED_FRACTION) *

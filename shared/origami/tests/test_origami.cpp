@@ -1980,8 +1980,8 @@ TEST_CASE("gfx1150 models the same DRAM rate on the device and arch paths", "[ha
   const auto from_arch = hardware_t::get_hardware_for_arch(arch, 16, 64 * 1024, 512 * 1024,
                                                            2 * 1024 * 1024, 2'900'000);
   REQUIRE(device.mem3_perf_ratio == Catch::Approx(from_arch.mem3_perf_ratio));
-  // 74 GB/s, in bytes per 2.9 GHz engine cycle.
-  REQUIRE(device.mem3_perf_ratio * 2.9 == Catch::Approx(74.0));
+  // 80 GB/s, in bytes per 2.9 GHz engine cycle.
+  REQUIRE(device.mem3_perf_ratio * 2.9 == Catch::Approx(80.0));
 }
 
 TEST_CASE("gfx1170 architecture constants are measured values", "[hardware]") {

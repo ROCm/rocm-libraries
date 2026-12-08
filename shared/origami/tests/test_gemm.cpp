@@ -3828,11 +3828,12 @@ TEST_CASE("GEMM: gfx115X gives a workgroup alone on its WGP both CUs' SIMDs", "[
   config.occupancy = 1;
   REQUIRE(tile(hw1150, 1024, 256, 16) / tile(hw1150, 1024, 256, 14) < 0.72);
   config.occupancy = 2;
-  // gfx1152 and gfx1153 are WGP-mode gfx115X parts too.
+  // gfx1152 and gfx1153 are WGP-mode gfx115X parts too (their camping fraction differs from
+  // gfx1150's, hence the tolerance).
   for (auto arch : {arch_t::gfx1152, arch_t::gfx1153}) {
     auto hw = hw1150;
     hw.arch = arch;
-    REQUIRE(tile(hw, 1024, 256, 16) / tile(hw, 1024, 256, 14) == Approx(alone).epsilon(0.01));
+    REQUIRE(tile(hw, 1024, 256, 16) / tile(hw, 1024, 256, 14) == Approx(alone).epsilon(0.02));
   }
   // gfx1151, 40 CUs: 16 workgroups get it with a budget of 32 CUs and with all 40 (20 WGPs).
   REQUIRE(tile(hw1151, 2048, 256, 32) < 0.72 * tile(hw1151, 2048, 256, 30));
