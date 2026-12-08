@@ -1090,6 +1090,8 @@ def test_the_emitted_training_slice_is_every_problem_the_report_held_out_and_no_
 def test_import_immediate_joins_responses_into_one_normalized_corpus(tmp_path, caplog):
     """`uhd-gen import-immediate` reads bench responses and writes the corpus training reads,
     as JSON or CSV by suffix; any other suffix is refused."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     first, second = tmp_path / "a.json", tmp_path / "b.json"

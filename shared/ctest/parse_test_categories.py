@@ -135,6 +135,33 @@ def _format_category_command(
     )
 
 
+# A slow test runner (such as a GPU emulator) sets this to a positive integer to
+# stretch the timeout of every installed test by that factor.
+TIMEOUT_MULTIPLIER_ENV = "ROCM_TEST_TIMEOUT_MULTIPLIER"
+
+
+def install_timeout_lines(timeout):
+    """CMake that sets ${_rocm_test_timeout} for the next install-tree test.
+
+    ctest evaluates the install tree's test file when the tests run, so the
+    timeout can honour TIMEOUT_MULTIPLIER_ENV from the environment the tests run
+    in. Only 1 to 4 digit positive integers count; any other value leaves the
+    timeout unchanged.
+
+    The value is tested through a variable, unquoted: the generated file sets no
+    CMake policies, so on ctest 3.x (CMP0054 unset) a quoted value that names a
+    variable or an if() keyword would be expanded. CMake regexes have no {m,n},
+    so the digit limit, which keeps math() in range, is spelled out.
+    """
+    return (
+        f"set(_rocm_test_timeout {timeout})\n"
+        f'set(_rocm_timeout_mult "$ENV{{{TIMEOUT_MULTIPLIER_ENV}}}")\n'
+        'if(_rocm_timeout_mult MATCHES "^[1-9][0-9]?[0-9]?[0-9]?$")\n'
+        f'  math(EXPR _rocm_test_timeout "{timeout} * ${{_rocm_timeout_mult}}")\n'
+        "endif()\n"
+    )
+
+
 def _format_install_add_test_line(
     use_rtest_driver,
     name_prefix,
@@ -750,8 +777,9 @@ def main():
                     )
                     # FIXTURES_REQUIRED currently applies only to the build tree; no
                     # use case requires it in the install tree yet.
+                    install_file_handle.write(install_timeout_lines(timeout))
                     install_file_handle.write(
-                        f"set_tests_properties({name_prefix}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT {timeout}{env_prop}{env_mod_prop}{resource_groups_prop})\n\n"
+                        f"set_tests_properties({name_prefix}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT ${{_rocm_test_timeout}}{env_prop}{env_mod_prop}{resource_groups_prop})\n\n"
                     )
                     install_file_handle.flush()
                 except OSError as e:
@@ -973,8 +1001,9 @@ def main():
                         # FIXTURES_REQUIRED currently applies only to the build tree; no
                         # use case requires it in the install tree yet.
                         disabled_prop = " DISABLED TRUE" if suite_disabled else ""
+                        install_file_handle.write(install_timeout_lines(timeout))
                         install_file_handle.write(
-                            f"set_tests_properties({name_prefix}_{category_name}_{gpu_arch}_suite PROPERTIES LABELS {label_string} TIMEOUT {timeout}{env_prop}{env_mod_prop}{resource_groups_prop}{disabled_prop})\n\n"
+                            f"set_tests_properties({name_prefix}_{category_name}_{gpu_arch}_suite PROPERTIES LABELS {label_string} TIMEOUT ${{_rocm_test_timeout}}{env_prop}{env_mod_prop}{resource_groups_prop}{disabled_prop})\n\n"
                         )
                         install_file_handle.flush()
                     except OSError as e:

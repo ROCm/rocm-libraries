@@ -44,7 +44,7 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
 from ..Common import DataDirection, SemanticVersion, isSubtileMultiDU, \
-    isMxf4SubtilePath
+    isMxf4SubtilePath, plsinStoreScope
 from ..Common.DataType import DataType
 from ..Common.Utilities import storeCachelineAlignEnabled  # also imported from here by other modules
 from ..Component import GlobalWriteComponents
@@ -55,7 +55,7 @@ from ..AsmStoreState import StoreState
 from ..AsmAddressCalculation import AddrCalculation
 from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackData_FLOAT8, PackData_FLOAT8_fnuz
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
-  hasEpilogueSideEffects, storeRemapVectorWidth
+  hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
@@ -89,8 +89,10 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
     paired-store emitter.
     """
     # gfx950 + MI16 is not specific enough on its own: MX-fp8 subtile kernels
-    # match it too and must stay on the ds_bpermute store path.
-    if not isMxf4SubtilePath(kernel):
+    # match it too, and the ones without a fused store must stay on develop's
+    # ds_bpermute path. plsinStoreScope admits fp8 only once PLSIN is on, where
+    # the pair gaps hold last-K MFMAs and the WAR fence argument above applies.
+    if not plsinStoreScope(kernel):
         return False
     if tuple(kernel.get("ISA", ())) != (9, 5, 0):
         return False
@@ -683,7 +685,7 @@ class GlobalWriteBatchWriter:
           # the look-ahead's row advance.
           rows = self.ss.elementAddr[len(self.batchElements) - 1].coordOffset1 + self.direct_next_rowInc
           module.add(VAddU32(dst=vgpr(self.tdmStoreLdsBase), src1=vgpr(self.tdmStoreLdsBase),
-                             src0=rows * self.kernel["MacroTile0"] * self.parentWriter.states.bpeCexternalGSU1,
+                             src0=rows * tdmStorePitch(self.kernel) * self.parentWriter.states.bpeCexternalGSU1,
                              comment="next iteration's rows of the staged tile"))
         module.add(SSubI32(dst=sgpr("CLSLoopCounter"), src0=sgpr("CLSLoopCounter"), src1=1))
         module.add(SCmpEQU32(src0=sgpr("CLSLoopCounter"), src1=0))
@@ -1903,7 +1905,7 @@ class GlobalWriteBatchWriter:
     module.add(endLabel)
     self.parentWriter.states.bpeGate = savedBpe
 
-  def _emitGateCvtAllPhase(self, module: Module):
+  def _emitGateCvtAllPhase(self, module: Module, interleaveStoreVmcnt: bool):
     """Wait for hoisted single-dtype Gate loads, or convert all multi-dtype
     Gate values under one GateType dispatch."""
     if not (self.ss.emitGateResidual and
@@ -1911,7 +1913,11 @@ class GlobalWriteBatchWriter:
       return
     gateList = list(self.kernel["ProblemType"].get("GateResidualDataTypeList", []))
     if len(gateList) <= 1:
-      if self.ss.optSingleColVgpr:
+      # Hoisted Gate loads are issued after all C/E loads, but globalStoreWait
+      # counts them as interleaved per element. When Gate is the only global
+      # load in the batch the two orders match, so the per-element wait is exact.
+      gateOnlyLoads = interleaveStoreVmcnt and not self.beta and not self.loadE
+      if self.ss.optSingleColVgpr and not gateOnlyLoads:
         module.add(SWaitCnt(vlcnt=0, comment="GateResidual: wait for hoisted single-dtype gate loads"))
       return
 
@@ -1976,7 +1982,7 @@ class GlobalWriteBatchWriter:
         vgprRND = self.parentWriter.vgprPool.checkOut(3, tag="_emitNonatomicAdd_vgprRND2")
 
     # Multi-dtype Gate: branch-once cvt of all loaded gate values to f32.
-    self._emitGateCvtAllPhase(module)
+    self._emitGateCvtAllPhase(module, interleaveStoreVmcnt)
 
     module.addComment1("apply mask, calc new C and issue writes")
     # module.add(self.getBomb()) # can see store addresses just before the store inst
@@ -2074,7 +2080,16 @@ class GlobalWriteBatchWriter:
         # hard-fails with no valid solution. tmpS01 is already a 2-aligned pair
         # on this wave64-only path and is dead here -- it is written per-element
         # later in the store loop -- so a one-shot mask costs nothing.
-        _borrowTmpS01 = isMxf4SubtilePath(self.kernel)
+        #
+        # The scope widened from fp4 to every kernel with a fused store, and the
+        # argument carries over because none of it is about the operand type: the
+        # pair is 2-aligned by the wave64 path, and what makes it dead is the
+        # per-element write that follows in the store loop, which is the same
+        # code for both types. Measured on an MXFP8 DepthU-128 MIWaveTile [8,4]
+        # kernel, the SGPR high-water comes out lower with the fused store than
+        # without it (next_free_sgpr 90 against 102), so the borrow does not
+        # trade one shortage for another.
+        _borrowTmpS01 = plsinStoreScope(self.kernel)
         stmp = self.tmpS01 if _borrowTmpS01 \
           else self.parentWriter.sgprPool.checkOutAligned(2, 2, tag="_emitNonatomicAdd_stmp")
         module.add(SMovB32(dst=sgpr(stmp), src="0x0000ffff", comment="select lanes 0-15, 32-47"))
