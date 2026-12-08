@@ -56,7 +56,11 @@ struct QrTdmGdpaQLoopLdsArenaLayout
         integer_least_multiple(kK2Offset + kKBytes, PingPong::kKAlignment);
     static constexpr index_t kV2Offset =
         integer_least_multiple(kK3Offset + kKBytes, kRegionAlignment);
-    static constexpr index_t kArenaBytes = integer_least_multiple(kV2Offset + kVBytes, 1024);
+    // ... and the kernel's run-time arguments, read where a trip needs them (kParkBytes a
+    // team: ParkNormArgs)
+    static constexpr index_t kParkBytes  = 128;
+    static constexpr index_t kParkOffset = integer_least_multiple(kV2Offset + kVBytes, 64);
+    static constexpr index_t kArenaBytes = integer_least_multiple(kParkOffset + kParkBytes, 1024);
     // three workgroups on a WGP (the pipeline's kBlockPerCu): a third of its LDS each, which
     // the pipeline checks (QrTdmGdpaResidentLdsArenaLayout derives from this one)
     static constexpr index_t kStreamArenaBudget = 320 * 1024 / 3;
@@ -129,16 +133,15 @@ struct QrTdmGdpaResidentLdsArenaLayout
         320 * 1024; // a WGP's LDS
                     // ... and each team keeps its norm arguments here between the tiles (kParkBytes
                     // a team)
-    static constexpr index_t kParkOffset = kNormOffset + kNormBufs * kNormBufSize;
-    static constexpr index_t kParkBytes  = 128;
+    static constexpr index_t kParkOffset =
+        kNormOffset + (kHeadTeams ? kNormBufs * kNormBufSize : 0);
+    static constexpr index_t kParkBytes = 128;
     // ... and its head's RMS norm weights (a value a column of O)
     static constexpr index_t kWeightOffset = kParkOffset + kTeams * kParkBytes;
     static constexpr index_t kWeightBytes =
         Shape::kN1 * static_cast<index_t>(sizeof(typename Problem::ODataType));
     static constexpr index_t kArenaBytes = integer_least_multiple(
-        kNormOffset +
-            (kHeadTeams ? kNormBufs * kNormBufSize + kTeams * (kParkBytes + kWeightBytes) : 0),
-        1024);
+        kParkOffset + kTeams * kParkBytes + (kHeadTeams ? kTeams * kWeightBytes : 0), 1024);
     static_assert(kArenaBytes <= kArenaBudget);
 };
 
@@ -477,7 +480,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // factor on O and its scaled K / V are for it alone (TanhGelu), the others are computed as
     // they are (attention_activation_selected).
     static constexpr bool kSelectableActivation = true;
-    CK_TILE_DEVICE static bool TanhGelu(int32_t id)
+    CK_TILE_HOST_DEVICE static bool TanhGelu(int32_t id)
     {
         return id == static_cast<int32_t>(AttentionActivationId::FAST_GELU) ||
                id == static_cast<int32_t>(AttentionActivationId::GELU_APPROX);
@@ -901,6 +904,35 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         ignore = norm;
 #endif
     }
+    // (the query tile of a team's trips, parked for the trips that mask: see the trip)
+    CK_TILE_DEVICE static void ParkTile(char* arena, index_t team, index_t i_q)
+    {
+#if defined(__gfx125__)
+        using Layout = typename Policy::template LdsArenaLayout<Problem>;
+        static_assert(sizeof(QrTdmGdpaRowNormArgs) + sizeof(float) + sizeof(index_t) <=
+                      Layout::kParkBytes);
+        *to_lds(reinterpret_cast<index_t*>(arena + Layout::kParkOffset + team * Layout::kParkBytes +
+                                           sizeof(QrTdmGdpaRowNormArgs) + sizeof(float))) = i_q;
+#else
+        ignore = arena;
+        ignore = team;
+        ignore = i_q;
+#endif
+    }
+    CK_TILE_DEVICE static index_t ParkedTile(char* arena, index_t team)
+    {
+#if defined(__gfx125__)
+        using Layout                       = typename Policy::template LdsArenaLayout<Problem>;
+        const volatile index_t* const tile = to_lds(
+            reinterpret_cast<index_t*>(arena + Layout::kParkOffset + team * Layout::kParkBytes +
+                                       sizeof(QrTdmGdpaRowNormArgs) + sizeof(float)));
+        return *tile;
+#else
+        ignore = arena;
+        ignore = team;
+        return 0;
+#endif
+    }
     // 0, read from LDS (see MegaSwapQO)
     CK_TILE_DEVICE static float ParkedZero(char* arena, index_t team)
     {
@@ -1063,8 +1095,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // A head a team, past a query tile's trips: o_acc (this team's head of GDPA(Q', K, V), on
     // its Q residual, o_factor of O still to take) takes the RMS norm over the row's every
     // head (its weight: MegaSwapQO). The factor goes into a row's 1 / rms, not over the tile.
-    template <typename OAccTile>
-    CK_TILE_DEVICE static void MegaRmsNorm(OAccTile& o_acc,
+    template <bool kPlain, typename OAccTile>
+    CK_TILE_DEVICE static void MegaRmsNorm(bool_constant<kPlain>,
+                                           OAccTile& o_acc,
                                            char* arena,
                                            index_t team,
                                            index_t event,
@@ -1074,16 +1107,26 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     {
         constexpr auto o_spans = OAccTile::get_distributed_spans();
         auto sum_sq            = RowSum(o_acc, [](auto x) { return x * x; });
-        // (O's factor in this team's sums: the teams' may differ, as their activations may; a
-        // team past the heads adds nothing)
-        const float in_o = norm.head_counts ? o_factor * o_factor : 0.f;
-        tile_elementwise_inout([&](auto& r) { r *= in_o; }, sum_sq);
+        // A team past the heads adds nothing. O's factor: the plain call's teams have the one
+        // (it goes on the rows' sum); another call's may differ, as the teams' activations may,
+        // and each takes its own into its sums.
+        if constexpr(kPlain)
+        {
+            if(!norm.head_counts)
+                clear_tile(sum_sq);
+        }
+        else
+        {
+            const float in_o = norm.head_counts ? o_factor * o_factor : 0.f;
+            tile_elementwise_inout([&](auto& r) { r *= in_o; }, sum_sq);
+        }
         ExchangeRowSums(arena, team, event, sum_sq);
         if(norm.clustered)
             ClusterExchangeSum(arena, team, row0, sum_sq);
         // a row's 1 / rms
-        const float eps         = norm.rms_norm_eps;
-        const float mean_factor = norm.inv_heads * (1.f / kN1);
+        const float eps = norm.rms_norm_eps;
+        const float mean_factor =
+            (kPlain ? o_factor * o_factor : 1.f) * norm.inv_heads * (1.f / kN1);
         tile_elementwise_inout(
             [&](auto& r) { r = __builtin_amdgcn_rsqf(r * mean_factor + eps) * o_factor; }, sum_sq);
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
@@ -1616,11 +1659,25 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
     // store_o(o_acc, i_tile, o_lds) stores query tile i_tile (of this workgroup) from o_acc
     // through o_lds, Q's region: the next Q is read into registers first, and the copy is
     // waited for before that region takes the Q after it.
-    template <typename QDramBlockWindowTmp,
+    //
+    // The kernel has these loops twice (FmhaFwdKernel: kSelectableActivation). The plain call
+    // (PlainCall: the tanh GELU, no mask, no scale past the activation; the kernel adds a head
+    // a team of one workgroup and unmapped batches, FmhaFwdKernel::IsPlainCall) runs the copy
+    // written for it alone, kPlain, whose trips know none of the run-time arguments; any other call
+    // runs the general copy, whose trips read them from LDS (ParkNormArgs). One kernel takes
+    // every call, and the plain call pays nothing for the others.
+    CK_TILE_HOST_DEVICE static bool
+    PlainCall(int32_t activation, float out_scale, int32_t window_left, int32_t window_right)
+    {
+        return TanhGelu(activation) && out_scale == 1.f && window_left < 0 && window_right < 0;
+    }
+    template <bool kPlain,
+              typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
               typename StoreO>
-    CK_TILE_DEVICE void RunQTiles(const QDramBlockWindowTmp& q_dram_block_window_tmp,
+    CK_TILE_DEVICE void RunQTiles(bool_constant<kPlain>,
+                                  const QDramBlockWindowTmp& q_dram_block_window_tmp,
                                   const KDramBlockWindowTmp& k_dram_block_window_tmp,
                                   const VDramBlockWindowTmp& v_dram_block_window_tmp,
                                   FmhaMask mask,
@@ -1629,7 +1686,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                                   float scale_s,
                                   void* smem_arena,
                                   StoreO&& store_o,
-                                  [[maybe_unused]] const QrTdmGdpaRowNormArgs& norm = {}) const
+                                  [[maybe_unused]] const QrTdmGdpaRowNormArgs& norm) const
     {
         using Layout = typename Policy::template LdsArenaLayout<Problem>;
 
@@ -1782,23 +1839,25 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             else
                 return false;
         }();
-        // (the tanh GELU's own arithmetic: TanhGelu)
-        const bool tanh_gelu = TanhGelu(norm.activation);
-        const bool prescaled = kPrescaleKV && !stream && tanh_gelu;
+        // (the plain call's copy, or the general one: RunQTiles)
+        constexpr bool plain = kPlain;
+        if constexpr(!plain || kHeadTeams)
+            ParkNormArgs(arena, team, norm);
+        constexpr bool prescaled = kPrescaleKV && !stream && plain;
         // what O takes of the activation past a tile's trips instead of every score (0: nothing)
+        // (the plain copy: as it always was, known when it is compiled)
         const float act_o_factor = [&]() {
-            if constexpr(!kActFactorOnO)
+            if constexpr(!kActFactorOnO || prescaled)
                 return 0.f;
-            else if(prescaled)
-                return 0.f;
-            else if(tanh_gelu)
+            else if constexpr(plain)
                 return attention_activation_out_factor<Base::Activation>(scale_s);
             else
-                return attention_activation_selected_factor(norm.activation, scale_s);
-        }() * norm.out_scale;
-        const bool act_on_o = act_o_factor != 0.f;
-        // (out_scale where O takes no factor: on P)
-        const bool out_scale_on_p = !act_on_o && norm.out_scale != 1.f;
+                return (TanhGelu(norm.activation)
+                            ? attention_activation_out_factor<Base::Activation>(scale_s)
+                            : attention_activation_selected_factor(norm.activation, scale_s)) *
+                       norm.out_scale;
+        }();
+        const bool act_on_o = plain ? kActFactorOnO && !prescaled : act_o_factor != 0.f;
         // ... and whose tiles keep their Q for O's residual (kQKept)
         constexpr bool kept = detail::qr_tdm_gdpa_q_kept<Policy>::value;
         // query tile i_q of this team, of the workgroup's
@@ -1898,9 +1957,7 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
         // (prefetch: the trip reads the next trip's first K slice under its PV gemm. A head a
         // team keeps no K slice across a tile's end, where the registers are short: it reads
         // a tile's first one before the tile's trips.)
-        // (the mask: the query tile of the trip, of this team's)
-        index_t window_q = 0;
-        const auto trip  = [&](bool prefetch = true) {
+        const auto trip = [&](bool prefetch = true) {
             // S = Q K^T: the first slice already in registers
             clear_tile(s_acc);
             static_for<0, k0_loops, 1>{}([&](auto i_k0) {
@@ -1916,9 +1973,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                        k_tiles[i_k0]);
             });
             PingPong::template SchedReadsAheadOfWmma<Gemm0T::MIterPerWarp,
-                                                      Gemm0T::MIterPerWarp * Gemm0T::NIterPerWarp *
-                                                          k0_loops,
-                                                      kQkReadAheadWmma>();
+                                                     Gemm0T::MIterPerWarp * Gemm0T::NIterPerWarp *
+                                                         k0_loops,
+                                                     kQkReadAheadWmma>();
             move_tile_window(k_lds_read_window, {0, -kK0 * (k0_loops - 1)});
 
             const index_t k_start = i_k * kN0;
@@ -1931,37 +1988,56 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     });
             }
 
-            // the mask: the keys out of a query's window at a score of 0, as the keys past the end
-            if(norm.window_left >= 0 || norm.window_right >= 0)
-            {
-                const index_t row0 =
-                    q_origin.at(I0) + (first_q_tile + window_q) * kM0 + norm.window_shift;
-                const index_t lo = norm.window_left >= 0 ? -norm.window_left : -0x40000000;
-                const index_t hi = norm.window_right >= 0 ? norm.window_right : 0x40000000;
-                set_tile_if(
-                    s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
-                        const index_t d = k_start + tile_idx.at(I1) - (row0 + tile_idx.at(I0));
-                        return d < lo || d > hi;
-                    });
-            }
-
             // P = act(scale_s S), without its constant factor where O takes it
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s_acc.get_tile_distribution());
-            if(!tanh_gelu)
-                attention_activation_selected(s_acc.get_thread_buffer(),
-                                              p_compute.get_thread_buffer(),
-                                              scale_s,
-                                              norm.activation,
-                                              act_on_o);
-            else if(prescaled)
-                attention_activation_prescaled_x2<Base::Activation>(s_acc.get_thread_buffer(),
-                                                                    p_compute.get_thread_buffer());
+            if constexpr(plain)
+            {
+                if constexpr(kPrescaleKV && !stream)
+                    attention_activation_prescaled_x2<Base::Activation>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer());
+                else
+                    attention_activation_x2<Base::Activation, kActFactorOnO>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+            }
             else
-                attention_activation_x2<Base::Activation, kActFactorOnO>(
-                    s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
-            if(out_scale_on_p)
-                tile_elementwise_inout([&](auto& p) { p *= norm.out_scale; }, p_compute);
+            {
+                // the mask: the keys out of a query's window at a score of 0, as the keys past
+                // the end
+                const index_t left  = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_left);
+                const index_t right = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_right);
+                if(left >= 0 || right >= 0)
+                {
+                    const index_t row0 =
+                        q_origin.at(I0) + (first_q_tile + ParkedTile(arena, team)) * kM0 +
+                        NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::window_shift);
+                    const index_t lo = left >= 0 ? -left : -0x40000000;
+                    const index_t hi = right >= 0 ? right : 0x40000000;
+                    set_tile_if(
+                        s_acc, type_convert<SaccDataType>(Base::kMaskedScore), [&](auto tile_idx) {
+                            const index_t d = k_start + tile_idx.at(I1) - (row0 + tile_idx.at(I0));
+                            return d < lo || d > hi;
+                        });
+                }
+                const int32_t id = NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::activation);
+                const bool on_o  = act_on_o;
+                if(TanhGelu(id))
+                    attention_activation_x2<Base::Activation, kActFactorOnO>(
+                        s_acc.get_thread_buffer(), p_compute.get_thread_buffer(), scale_s);
+                else
+                    attention_activation_selected(s_acc.get_thread_buffer(),
+                                                  p_compute.get_thread_buffer(),
+                                                  scale_s,
+                                                  id,
+                                                  on_o);
+                // (out_scale where O takes no factor: on P)
+                if(!on_o)
+                {
+                    const float out_scale =
+                        NormArgOf(arena, team, &QrTdmGdpaRowNormArgs::out_scale);
+                    tile_elementwise_inout([&](auto& e) { e *= out_scale; }, p_compute);
+                }
+            }
             auto p_tile = Base::template RepackPForGemm1<remove_cvref_t<decltype(gemm_1)>>(
                 cast_tile<typename Base::PDataType>(p_compute));
 
@@ -1987,9 +2063,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             });
             move_tile_window(v_lds_read_window, PingPong::VSeqOffset(-kK1 * (k1_loops - 1)));
             PingPong::template SchedReadsAheadOfWmma<Gemm1T::MIterPerWarp,
-                                                      Gemm1T::MIterPerWarp * Gemm1T::NIterPerWarp *
-                                                          k1_loops,
-                                                      kPvReadAheadWmma>();
+                                                     Gemm1T::MIterPerWarp * Gemm1T::NIterPerWarp *
+                                                         k1_loops,
+                                                     kPvReadAheadWmma>();
             if constexpr(kResident)
             {
                 // (streaming: the caller rotates its buffers)
@@ -2088,11 +2164,10 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             static_assert(sizeof(QDataType) == sizeof(typename Problem::ODataType) &&
                               kSubQKHeaddim == kN1,
                           "O is staged over the Q rows");
-            ParkNormArgs(arena, team, norm);
             if constexpr(Policy::kAffine)
                 ParkRmsWeights(arena, team, norm.rms_norm_weight);
             // what O takes past a tile's trips (a Q residual starts o_acc without it)
-            const float o_factor = [&]() { return act_on_o ? act_o_factor : 1.f; }();
+            const float o_factor = act_on_o ? act_o_factor : 1.f;
             // a tile done: staged over its Q rows (MegaSwapQO), copied out
             const auto store_tile_o = [&](index_t i_q, bool next) {
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, i_q * kM0, true, next);
@@ -2113,7 +2188,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
             // that is the next tile's, in buffer 0; without one, the tiles' RMS norms
             // alternate.)
             const auto end_tile = [&](index_t i_q) {
-                MegaRmsNorm(o_acc,
+                MegaRmsNorm(bool_constant<plain>{},
+                            o_acc,
                             arena,
                             team,
                             Policy::kLayerNorm ? 1 : (i_q & 1),
@@ -2137,7 +2213,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
-                    window_q        = i_q;
+                    if constexpr(!plain)
+                        ParkTile(arena, team, i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     // (the tile's first K slice)
                     if(nk > 0)
@@ -2205,7 +2282,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     MegaBeginOverQ(o_acc, q_tile, x_region(0), arena, team, 0, o_factor, norm);
                     for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                     {
-                        window_q        = i_q;
+                        if constexpr(!plain)
+                            ParkTile(arena, team, i_q);
                         const bool next = i_q + 1 < num_q_tiles;
                         // (a pass even without keys: the next Q's issue)
                         i_k = 0;
@@ -2285,7 +2363,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                 MegaSwapQO(o_acc, q_lds_view, arena, team, o_factor, 0, false, true);
                 for(index_t i_q = 0; i_q < num_q_tiles; ++i_q)
                 {
-                    window_q        = i_q;
+                    if constexpr(!plain)
+                        ParkTile(arena, team, i_q);
                     const bool next = i_q + 1 < num_q_tiles;
                     // (the tile's first K slice: its tile landed by the last head)
                     if(nk > 0)
@@ -2382,8 +2461,9 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                             prefetch_k(k_buf0);
                             for(index_t t = 0; t < tiles; ++t)
                             {
-                                i_k      = t0 + t;
-                                window_q = i_q;
+                                i_k = t0 + t;
+                                if constexpr(!plain)
+                                    ParkTile(arena, team, i_q);
                                 trip();
                             }
                         }
@@ -2471,7 +2551,8 @@ struct BlockFmhaPipelineQRKSVSTdmGdpaQLoop
                     issue_q();
             }
 
-            window_q = i_q;
+            if constexpr(!plain)
+                ParkTile(arena, team, i_q);
             trip();
 
             if(i_k + 1 == nk)

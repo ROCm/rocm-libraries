@@ -2106,26 +2106,31 @@ struct FmhaFwdKernel
     }
 
     // The mega GDPA kernel's norm arguments of head i_nhead (FmhaFwdRowNormKargs), its
-    // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr; row_base: the
+    // residual the rows from i_m0 on of the (batch, head) whose O is at o_ptr; general: not the
+    // plain call's kernel; row_base: the
     // batch's first row as norm_scratch_ptr counts the rows.
     CK_TILE_DEVICE static auto RowNormArgs([[maybe_unused]] const Kargs& kargs,
                                            [[maybe_unused]] index_t i_nhead,
                                            [[maybe_unused]] const ODataType* o_ptr,
                                            [[maybe_unused]] index_t i_m0,
-                                           [[maybe_unused]] long_index_t row_base)
+                                           [[maybe_unused]] long_index_t row_base,
+                                           [[maybe_unused]] bool general)
     {
         typename FmhaPipeline::NormArgs norm{};
+        // (the plain call's kernel knows them: FmhaFwdKernel::IsPlainCall)
         if constexpr(kHasActivationKargs)
         {
-            norm.out_scale    = kargs.out_scale;
-            norm.window_left  = kargs.window_left;
-            norm.window_right = kargs.window_right;
-            norm.window_shift = kargs.window_bottom_right ? kargs.seqlen_k - kargs.seqlen_q : 0;
+            if(general)
+            {
+                norm.out_scale    = kargs.out_scale;
+                norm.window_left  = kargs.window_left;
+                norm.window_right = kargs.window_right;
+                norm.window_shift = kargs.window_bottom_right ? kargs.seqlen_k - kargs.seqlen_q : 0;
+                norm.activation   = kargs.head_activation_ptr != nullptr
+                                        ? kargs.head_activation_ptr[i_nhead]
+                                        : kargs.activation;
+            }
         }
-        if constexpr(kHasActivationKargs)
-            norm.activation = kargs.head_activation_ptr != nullptr
-                                  ? kargs.head_activation_ptr[i_nhead]
-                                  : kargs.activation;
         if constexpr(kHasRowNormKargs)
         {
             const auto head = [&](const void* ptr, index_t hdim) -> const void* {
@@ -2150,27 +2155,37 @@ struct FmhaFwdKernel
                         inv = 1.f / static_cast<float>(i);
                 return inv;
             };
-            const index_t groups      = (kargs.num_head_q + kTeams - 1) / kTeams;
-            const index_t group       = i_nhead / kTeams;
-            const index_t last_heads  = kargs.num_head_q - (groups - 1) * kTeams;
-            const index_t group_heads = group + 1 < groups ? kTeams : last_heads;
-            norm.inv_heads            = inverse(group_heads, kTeams);
-            norm.head_counts          = group * kTeams + get_warp_team_id() < kargs.num_head_q;
-            // More heads than the teams: the workgroups of a query tile's heads are a cluster
-            // (GridSize), and exchange their rows' sums through norm_scratch_ptr:
-            // kHeadGroupFloats floats a workgroup of a row.
-            norm.clustered = groups > 1;
-            if(norm.clustered)
+            // (the plain call's kernel: a workgroup's teams are the row's heads, IsPlainCall)
+            if(!general && kHasActivationKargs)
             {
-                norm.exchange_stride       = groups * kHeadGroupFloats;
-                norm.exchange_group_stride = kHeadGroupFloats;
-                norm.exchange              = static_cast<float*>(kargs.norm_scratch_ptr) +
-                                (row_base + i_m0) * norm.exchange_stride;
-                norm.groups           = groups;
-                norm.group            = group;
-                norm.last_group_heads = static_cast<float>(last_heads);
-                norm.inv_row_heads    = inverse(kargs.num_head_q, kTeams * kHeadGroupsMax);
-                norm.heads_share      = static_cast<float>(group_heads) * norm.inv_row_heads;
+                norm.inv_heads   = 1.f / static_cast<float>(kTeams);
+                norm.head_counts = true;
+                norm.clustered   = false;
+            }
+            else
+            {
+                const index_t groups      = (kargs.num_head_q + kTeams - 1) / kTeams;
+                const index_t group       = i_nhead / kTeams;
+                const index_t last_heads  = kargs.num_head_q - (groups - 1) * kTeams;
+                const index_t group_heads = group + 1 < groups ? kTeams : last_heads;
+                norm.inv_heads            = inverse(group_heads, kTeams);
+                norm.head_counts          = group * kTeams + get_warp_team_id() < kargs.num_head_q;
+                // More heads than the teams: the workgroups of a query tile's heads are a cluster
+                // (GridSize), and exchange their rows' sums through norm_scratch_ptr:
+                // kHeadGroupFloats floats a workgroup of a row.
+                norm.clustered = groups > 1;
+                if(norm.clustered)
+                {
+                    norm.exchange_stride       = groups * kHeadGroupFloats;
+                    norm.exchange_group_stride = kHeadGroupFloats;
+                    norm.exchange              = static_cast<float*>(kargs.norm_scratch_ptr) +
+                                    (row_base + i_m0) * norm.exchange_stride;
+                    norm.groups           = groups;
+                    norm.group            = group;
+                    norm.last_group_heads = static_cast<float>(last_heads);
+                    norm.inv_row_heads    = inverse(kargs.num_head_q, kTeams * kHeadGroupsMax);
+                    norm.heads_share      = static_cast<float>(group_heads) * norm.inv_row_heads;
+                }
             }
             if(kargs.norm_residual_ptr != nullptr)
                 norm.residual = static_cast<const ODataType*>(kargs.norm_residual_ptr) +
@@ -2543,12 +2558,45 @@ struct FmhaFwdKernel
         }
     }
 
+    // The workgroup's LDS of the pipelines that take it from the kernel: one array, whichever
+    // copy of run_ asks (a GDPA kernel has two, see operator()).
+    CK_TILE_DEVICE static char* WorkgroupLds()
+    {
+        alignas(256) __shared__ char smem[GetSmemSize()];
+        return smem;
+    }
+
     CK_TILE_DEVICE void operator()(Kargs kargs) const
     {
         if constexpr(kIsAvailable)
         {
             run_(std::move(kargs));
         }
+    }
+    // GDPA with its arguments at run time (kHasActivationKargs) is two kernels of one code:
+    // this one, compiled for the plain call alone (the tanh GELU, no mask, no scale past the
+    // activation, the batches' rows as they are, and with the fused norms a head a team of
+    // one workgroup), and FmhaFwdGeneralKernel for any other call, which reads its arguments
+    // at run time. The caller launches the one a call is for (IsPlainCall), so the plain call
+    // shares no register with the others.
+    // (the fused norms' plain call: a head a team of one workgroup)
+    CK_TILE_HOST static bool PlainHeads([[maybe_unused]] index_t num_head_q)
+    {
+        if constexpr(kHasRowNormKargs)
+            return num_head_q == FmhaPipeline::kTeams;
+        else
+            return true;
+    }
+    CK_TILE_HOST static bool IsPlainCall([[maybe_unused]] const Kargs& kargs)
+    {
+        if constexpr(kHasActivationKargs)
+            return kargs.head_activation_ptr == nullptr && kargs.kv_batch_ptr == nullptr &&
+                   kargs.seqstart_o_ptr == nullptr && !kargs.seqstart_pairs && !kargs.broadcast_q &&
+                   kargs.max_seqlen_q == 0 && PlainHeads(kargs.num_head_q) &&
+                   FmhaPipeline::PlainCall(
+                       kargs.activation, kargs.out_scale, kargs.window_left, kargs.window_right);
+        else
+            return true;
     }
 
     // A persistent pipeline (kPersistent): group mode, each item one (batch, head) query tile
@@ -2711,7 +2759,9 @@ struct FmhaFwdKernel
             ignore = kargs;
     }
 
-    CK_TILE_DEVICE void run_(Kargs kargs) const
+    // (kPlain: the copy of a GDPA kernel's plain call, see operator())
+    template <bool kPlain = true>
+    CK_TILE_DEVICE void run_(Kargs kargs, bool_constant<kPlain> = {}) const
     {
         if constexpr(detail::is_persistent_v<FmhaPipeline>)
         {
@@ -3608,7 +3658,8 @@ struct FmhaFwdKernel
                 long_index_t out_start                   = query_start;
                 [[maybe_unused]] index_t mapped_seqlen_q = 0;
                 [[maybe_unused]] index_t mapped_seqlen_k = 0;
-                if constexpr(kHasActivationKargs)
+                // (the plain call's kernel has none of the maps: IsPlainCall)
+                if constexpr(kHasActivationKargs && !kPlain)
                 {
                     const index_t step    = kargs.seqstart_pairs ? 2 : 1;
                     const index_t q_batch = kargs.broadcast_q ? 0 : i_batch;
@@ -3648,7 +3699,7 @@ struct FmhaFwdKernel
                     batch_offset_randval = query_start * kargs.stride_randval;
 
                 // get real # queries & # keys under group mode
-                if constexpr(kHasActivationKargs)
+                if constexpr(kHasActivationKargs && !kPlain)
                     kargs.seqlen_q = mapped_seqlen_q;
                 else if(kargs.seqlen_q_ptr != nullptr)
                 {
@@ -3678,7 +3729,7 @@ struct FmhaFwdKernel
                     return;
                 }
 
-                if constexpr(kHasActivationKargs)
+                if constexpr(kHasActivationKargs && !kPlain)
                     kargs.seqlen_k = mapped_seqlen_k;
                 else if(kargs.seqlen_k_ptr != nullptr)
                 {
@@ -4701,8 +4752,7 @@ struct FmhaFwdKernel
             char* smem_ptr = nullptr;
             if constexpr(!kPipelineDeclaresLds)
             {
-                alignas(256) __shared__ char smem[GetSmemSize()];
-                smem_ptr = smem;
+                smem_ptr = WorkgroupLds();
             }
             [[maybe_unused]] void* o_lds_staging = nullptr;
 
@@ -4713,6 +4763,7 @@ struct FmhaFwdKernel
                     FmhaPipeline::kQTilesPerBlock,
                     ck_tile::integer_divide_ceil(kargs.seqlen_q - i_m0, FmhaPipeline::kM0));
                 FmhaPipeline{}.RunQTiles(
+                    bool_constant<kPlain>{},
                     q_dram_window,
                     k_dram_window,
                     v_dram_window,
@@ -4743,9 +4794,9 @@ struct FmhaFwdKernel
                                 i_nhead,
                                 o_ptr,
                                 i_m0,
-                                kIsGroupMode
-                                    ? row_base
-                                    : static_cast<long_index_t>(i_batch) * kargs.seqlen_q));
+                                kIsGroupMode ? row_base
+                                             : static_cast<long_index_t>(i_batch) * kargs.seqlen_q,
+                                !kPlain));
                 return;
             }
 
@@ -4951,6 +5002,20 @@ struct FmhaFwdKernel
                     store_output(number<FmhaPipeline::kAlignmentOacc>{});
             }
         }
+    }
+};
+
+// FmhaFwdKernel's general copy (see FmhaFwdKernel::IsPlainCall): the same kernel with its GDPA
+// arguments taken at run time.
+template <typename FmhaPipeline_, typename EpiloguePipeline_>
+struct FmhaFwdGeneralKernel : FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>
+{
+    using Base  = FmhaFwdKernel<FmhaPipeline_, EpiloguePipeline_>;
+    using Kargs = typename Base::Kargs;
+    CK_TILE_DEVICE void operator()(Kargs kargs) const
+    {
+        if constexpr(Base::kIsAvailable)
+            Base::run_(std::move(kargs), bool_constant<false>{});
     }
 };
 

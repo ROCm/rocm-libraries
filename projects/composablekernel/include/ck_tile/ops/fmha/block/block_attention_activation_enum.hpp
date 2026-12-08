@@ -292,16 +292,25 @@ CK_TILE_DEVICE void attention_activation_selected(
 {
     constexpr index_t kN = SBuf::size();
     static_assert(PBuf::size() == kN);
+    // An element at a time, each settled before the next is begun: the buffers are a wave's
+    // whole tile, and the elements' intermediate values all at once would not fit in the
+    // registers beside it.
+    const auto settled = [](float x) {
+#if defined(__gfx125__)
+        __asm__ volatile("" : "+v"(x));
+#endif
+        return x;
+    };
     // f(x, y): x the score, y = scale x
     const auto each = [&](const auto& f) {
-        static_for<0, kN, 1>{}([&](auto i) { p(i) = f(s[i], s[i] * scale); });
+        static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(f(s[i], s[i] * scale)); });
     };
     // (x: the score with the factor left to the caller, the scaled score without)
     const auto homogeneous = [&](const auto& f) {
         if(out_factor)
-            static_for<0, kN, 1>{}([&](auto i) { p(i) = f(s[i]); });
+            static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(f(s[i])); });
         else
-            static_for<0, kN, 1>{}([&](auto i) { p(i) = f(s[i] * scale); });
+            static_for<0, kN, 1>{}([&](auto i) { p(i) = settled(f(s[i] * scale)); });
     };
     // (the activation's own constant: 1 with the factor left to the caller)
     const float sixth = out_factor ? 1.f : 1.f / 6;
