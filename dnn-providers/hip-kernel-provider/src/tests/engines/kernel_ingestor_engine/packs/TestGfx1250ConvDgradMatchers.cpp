@@ -343,7 +343,7 @@ TEST(TestGfx1250ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
                 *bound,
                 **kernel,
                 loadable,
-                {"is packaged with arguments", "convolution contract"});
+                {"is packaged with arguments", "convolution contract", "table-upload kernel"});
         }
     }
 }
