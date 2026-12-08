@@ -30,7 +30,7 @@ template <>
 inline auto to<data_objects::BatchnormInferenceAttributes>(flatbuffers::FlatBufferBuilder& builder,
                                                            const nlohmann::json& entry)
 {
-    auto& inputs = entry["inputs"];
+    auto& inputs = entry.at("inputs");
     return data_objects::CreateBatchnormInferenceAttributes(
         builder,
         inputs.at("x_tensor_uid").get<int64_t>(),

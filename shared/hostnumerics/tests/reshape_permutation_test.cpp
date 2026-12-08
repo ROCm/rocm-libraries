@@ -10,11 +10,12 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
-#include <roc/hostnumerics/reshape_permutation.hpp>
 #include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/reshape_permutation.hpp>
 
 #ifdef _OPENMP
 #error "HostNumerics consumers must not inherit OpenMP compile flags."

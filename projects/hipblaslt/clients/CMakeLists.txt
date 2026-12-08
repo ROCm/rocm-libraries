@@ -164,7 +164,7 @@ target_link_libraries(hipblaslt-bench-extop-softmax PRIVATE hipblaslt-clients-co
 add_executable(hipblaslt-bench-extop-amax "${CMAKE_CURRENT_SOURCE_DIR}/bench/src/client_extop_amax.cpp")
 target_link_libraries(hipblaslt-bench-extop-amax PRIVATE hipblaslt-clients-common hip::device)
 
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     find_package(NUMA REQUIRED)
     find_package(hsa-runtime64 REQUIRED)
     find_package(hsakmt REQUIRED)
@@ -221,11 +221,12 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
             ${CMAKE_DL_LIBS}
     )
     target_compile_definitions(hipblaslt-test PRIVATE GOOGLE_TEST)
-    if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+    if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
         target_include_directories(hipblaslt-test
             PRIVATE "${HIPBLASLT_SDMA_QUEUE_INCLUDE_DIR}")
         target_link_libraries(hipblaslt-test
             PRIVATE hsakmt::hsakmt hsa-runtime64::hsa-runtime64)
+        target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     endif()
     if(HIPBLASLT_ENABLE_ROCROLLER)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_USE_ROCROLLER)
