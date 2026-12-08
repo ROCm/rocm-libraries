@@ -1827,8 +1827,9 @@ class Solution(collections.abc.Mapping):
           # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and
           # the K-step ring), in whole MFMA K steps, and only when the solution
           # asks for that K granularity; otherwise K is a whole number of DepthU.
-          fp6Tail = (state["DepthU"] % 512 == 0 and state["PrefetchGlobalRead"] == 1
-                     and state["AssertSummationElementMultiple"] % state["MatrixInstK"] == 0)
+          from ..Components.Subtile.SubtileFp6Pipeline import allowsKTail  # lazy: import cycle
+          fp6Tail = allowsKTail(state["DepthU"], state["PrefetchGlobalRead"],
+                                state["AssertSummationElementMultiple"], state["MatrixInstK"])
           if not fp6Tail and state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
             state["AssertSummationElementMultiple"] = state["DepthU"]
           if state["MXScaleFormat"] == "HostPreSwizzle128x4" and state["ProblemType"][f"MXBlock{tc}"]:

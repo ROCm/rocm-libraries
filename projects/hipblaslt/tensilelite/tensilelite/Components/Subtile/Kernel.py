@@ -66,6 +66,7 @@ from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
 from .SubtileLdsRing import numLdsBuffers
+from .SubtileFp6Pipeline import usesC0C1Linear, usesKRing, usesLinePlanes
 from .SubtileFp6Planes import K_RING_SLOTS, LINE_BYTES, MFMA_ROWS, READ_BYTES, lrAddressGroups, planeKRange
 from .SubtileGeometry import (
   RegList,
@@ -734,8 +735,7 @@ class TileInfo:
     # Canonical fp6 with whole lines per row's DepthU: line planes instead
     # (SubtileFp6Planes).  A K window there is a plane, and a tile's LDS is
     # its 16 rows of 128 B in each plane.
-    self.isLinePlanes = (self.isFp6 and not self.isC0C1
-                         and self.depthUGlobalBytes % (3 * LINE_BYTES) == 0)
+    self.isLinePlanes = usesLinePlanes(self.isFp6, self.isC0C1, self.depthUGlobalBytes)
     if self.isLinePlanes:
       self.numLinePlanes = self.depthUGlobalBytes // LINE_BYTES
       self.linePlaneKRanges = [planeKRange(p) for p in range(self.numLinePlanes)]
@@ -752,8 +752,8 @@ class TileInfo:
           maxImmediate=0xffff - maxTileOffset - READ_BYTES)
       self.numLRPerSubtile = len(self.linePlaneLRReps)
       self.numGRTotal = int(self.localSubtileGrid[0] * self.numLinePlanes / self.loadRatioGR)
-    elif (self.isFp6 and kernel["PrefetchGlobalRead"] == 1
-          and int(self.localSubtileGrid[1]) >= 4 and self.depthUGlobalBytes % (3 * LINE_BYTES) == 0):
+    elif usesKRing(self.isFp6, self.isLinePlanes, kernel.get("PrefetchGlobalRead"),
+                   int(self.localSubtileGrid[1]), self.depthUGlobalBytes):
       # The other fp6 operand of a line-plane kernel: a ring of K-step slots
       # in LDS, K step k in slot k % kRingSlots, each refilled kRingSlots K
       # steps ahead of its read.
@@ -763,8 +763,8 @@ class TileInfo:
       # wave w taking every numWaves-th KB.
       blockBytes = C0C1_BLOCK_BYTES // (C0C1_BLOCK_K // int(self.mmaTileShape[1]))
       loadBytes = self.waveSize * self.loadWidthGR
-      if (self.isC0C1 and self.macroTile == C0C1_BLOCK_ROWS
-          and blockBytes % (loadBytes * self.numWaves) == 0):
+      if usesC0C1Linear(self.isC0C1, self.macroTile, C0C1_BLOCK_ROWS, blockBytes,
+                        loadBytes, self.numWaves):
         self.c0c1Linear = True
         self.grLoadsPerAtom = blockBytes // (loadBytes * self.numWaves)
         # LR offsets step tiles by the c0 plane's 1 KB per 16 rows.

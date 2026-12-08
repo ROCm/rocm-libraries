@@ -22,6 +22,7 @@ from typing import Dict, Tuple
 from ...Common import roundUpToNearestMultiple
 from .Kernel import TileInfo, selectABGeometry, selectDGeometry, selectMXScaleGeometry
 from .SubtileTLUSwizzle import swizzlePadPerStrip
+from .SubtileFp6Pipeline import keepsSingleLdsBuffer
 from .SubtileScaleEmit import scale128x4RegionBytes
 
 # A GR load round covers one MMA tile in M and two in K; when four or more waves
@@ -164,8 +165,8 @@ def singleLdsBuffer(tileInfo, kernel: dict) -> bool:
   plane by plane, each once the K steps that read it are done.  So does a
   K-step ring, whose slots are refilled K step by K step.
   """
-  return bool(tileInfo.kRingSlots) or (bool(tileInfo.isLinePlanes)
-                                       and kernel["PrefetchGlobalRead"] == 1)
+  return keepsSingleLdsBuffer(tileInfo.kRingSlots, bool(tileInfo.isLinePlanes),
+                              kernel.get("PrefetchGlobalRead"))
 
 
 def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
