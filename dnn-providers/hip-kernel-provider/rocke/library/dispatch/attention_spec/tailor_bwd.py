@@ -91,6 +91,19 @@ def bwd_strides(spec: AttentionSpec) -> dict[str, tuple[int, int, int, int]]:
     Varlen tokens are packed ``[T, H, D]`` (``(0, D, H * D, 1)``). ``packed_qkv``
     is one ``[B, S, 3, H, D]`` buffer for Q, K and V, and one for their gradients
     (FlashAttention's ``dqkv``); O and dO are ``bshd``.
+
+    The branches rely on two invariants :class:`AttentionSpec` enforces when it
+    is built (``_check_layout``; ``dataclasses.replace`` re-runs it, and the
+    frozen spec cannot change afterwards), so no spec that reaches here breaks
+    them:
+
+    - a varlen spec has layout ``bshd`` (not ``bhsd``, ``packed_qkv`` or explicit
+      strides), so the token-major strides below are its real layout;
+    - a ``packed_qkv`` spec has ``heads.kv == heads.q``,
+      ``head_dim.v == head_dim.qk`` and ``seq_len.kv == seq_len.q``, so Q, K and V
+      get the same strides into their one shared buffer.
+
+    ``TestStrides`` in ``test_tailor_bwd.py`` checks each rejected combination.
     """
     out: dict[str, tuple[int, int, int, int]] = {}
     layout = spec.layout

@@ -36,7 +36,7 @@ struct OperandEntry
 
 /// Every operand of every node type, in schema order. Regenerated with the visitor,
 /// so a field joins it when the schema gains it.
-inline constexpr std::array<OperandEntry, 279> OPERANDS{{
+inline constexpr std::array<OperandEntry, 280> OPERANDS{{
     {"BatchnormInferenceAttributes", "x", OperandKind::TENSOR, false},
     {"BatchnormInferenceAttributes", "mean", OperandKind::TENSOR, false},
     {"BatchnormInferenceAttributes", "inv_variance", OperandKind::TENSOR, false},
@@ -217,6 +217,7 @@ inline constexpr std::array<OperandEntry, 279> OPERANDS{{
     {"SdpaBackwardAttributes", "max_total_seq_len_kv", OperandKind::SCALAR, true},
     {"CustomOpAttributes", "input", OperandKind::TENSORS, true},
     {"CustomOpAttributes", "output", OperandKind::TENSORS, true},
+    {"CustomOpAttributes", "declared_flops", OperandKind::SCALAR, true},
     {"RMSNormBackwardAttributes", "dy", OperandKind::TENSOR, false},
     {"RMSNormBackwardAttributes", "x", OperandKind::TENSOR, false},
     {"RMSNormBackwardAttributes", "scale", OperandKind::TENSOR, false},

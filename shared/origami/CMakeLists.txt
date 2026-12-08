@@ -7,20 +7,27 @@ project(Origami VERSION 1.0.0 LANGUAGES CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-include(dependencies)
-
-rocm_setup_version(VERSION ${PROJECT_VERSION})
-
-option(ORIGAMI_BUILD_SHARED_LIBS "Build Origami libraries as shared vs static." ON)
-option(ORIGAMI_ENABLE_PYTHON "Enable Python bindings." OFF)
+option(ORIGAMI_BUILD_SHARED_LIBS "Build shared libraries." ON)
 option(ORIGAMI_BUILD_TESTING "Build tests." OFF)
 option(ORIGAMI_ENABLE_FETCH "Auto-fetch dependencies with FetchContent" ON)
 option(ORIGAMI_ENABLE_NN "Build NN inference stack (API, features, and weight layout)." OFF)
 
+if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
+    enable_testing()
+endif()
+
+set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_SOURCE_DIR}/LICENSE.md")
+include(dependencies)
+rocm_setup_version(VERSION ${PROJECT_VERSION})
+
 find_package(hip REQUIRED)
 
-set(BUILD_SHARED_LIBS "${ORIGAMI_BUILD_SHARED_LIBS}")
-add_library(origami)
+if(ORIGAMI_BUILD_SHARED_LIBS)
+    set(ORIGAMI_LIBRARY_TYPE SHARED)
+else()
+    set(ORIGAMI_LIBRARY_TYPE STATIC)
+endif()
+add_library(origami ${ORIGAMI_LIBRARY_TYPE})
 
 rocm_set_soversion(origami "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
 
@@ -37,10 +44,10 @@ include(GenerateExportHeader)
 generate_export_header(origami
     BASE_NAME ORIGAMI
     EXPORT_MACRO_NAME ORIGAMI_EXPORT
-    EXPORT_FILE_NAME "${PROJECT_BINARY_DIR}/include/origami/origami_export.h"
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/include/origami/origami_export.h"
     STATIC_DEFINE ORIGAMI_STATIC
 )
-if(NOT BUILD_SHARED_LIBS)
+if(NOT ORIGAMI_BUILD_SHARED_LIBS)
     target_compile_definitions(origami PUBLIC ORIGAMI_STATIC)
 endif()
 
@@ -54,7 +61,7 @@ target_sources(origami-headers
     FILE_SET HEADERS
     BASE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        "${PROJECT_BINARY_DIR}/include"
+        "${CMAKE_CURRENT_BINARY_DIR}/include"
     FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/attention.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/gemm.hpp"
@@ -68,7 +75,7 @@ target_sources(origami-headers
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/nn/types.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/simulator/tensilelite/formocast.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/origami/simulator/tensilelite/formocast_simulator.hpp"
-        "${PROJECT_BINARY_DIR}/include/origami/origami_export.h"
+        "${CMAKE_CURRENT_BINARY_DIR}/include/origami/origami_export.h"
 )
 target_include_directories(
     origami-headers INTERFACE $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -177,7 +184,7 @@ if(ORIGAMI_ENABLE_NN)
     # yaml-cpp::yaml-cpp because install(EXPORT) rejects that one when it is the fetched
     # target. A shared liborigami built with the fetched copy has yaml-cpp inside it. One built
     # against an installed shared yaml-cpp has it as a run-time dependency (see the README).
-    if(NOT BUILD_SHARED_LIBS)
+    if(NOT ORIGAMI_BUILD_SHARED_LIBS)
         target_link_libraries(origami INTERFACE $<INSTALL_INTERFACE:origami_yaml_cpp>)
         set(_origami_yaml_deps "${CMAKE_CURRENT_SOURCE_DIR}/cmake/origami-yaml-deps.cmake")
     endif()
@@ -185,7 +192,7 @@ if(ORIGAMI_ENABLE_NN)
     # hidden-visibility preset covers only origami's own objects), so its YAML:: symbols
     # would be exported and could clash with rocRoller's or a distro yaml-cpp.
     get_target_property(_origami_yaml_type yaml-cpp::yaml-cpp TYPE)
-    if(BUILD_SHARED_LIBS AND _origami_yaml_type STREQUAL "STATIC_LIBRARY"
+    if(ORIGAMI_BUILD_SHARED_LIBS AND _origami_yaml_type STREQUAL "STATIC_LIBRARY"
             AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(origami PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
@@ -235,12 +242,7 @@ endfunction()
 origami_add_version_resource(origami
     "AMD Origami - Analytical GEMM Kernel Configuration Selection Library for GPU Computing")
 
-if(ORIGAMI_ENABLE_PYTHON)
-    add_subdirectory(python)
-endif()
-
 if(ORIGAMI_BUILD_TESTING OR BUILD_TESTING)
-    enable_testing()
     add_subdirectory(tests)
 endif()
 

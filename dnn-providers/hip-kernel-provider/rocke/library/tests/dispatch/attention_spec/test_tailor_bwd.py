@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ import pytest
 from unittest import mock
 
 from dispatch.attention_bwd.registry import AttentionBwdRequest, dispatch_attention_bwd
-from dispatch.attention_spec import SpecError, load_spec
+from dispatch.attention_spec import SpecError, Strides, load_spec
 from dispatch.attention_spec import target as target_mod
 from dispatch.attention_spec.tailor_bwd import (
     bwd_band_fields,
@@ -93,9 +94,56 @@ class TestShape:
         assert (p.max_total_q, p.max_total_kv) == (86, 80)
 
 
+_VARLEN = {"batch": None, "seq_len": None, "varlen": {"seq_lens_q": [5, 64, 17]}}
+_ANY_STRIDES = {"strides": {n: [1, 2, 3, 4] for n in ("q", "k", "v", "o")}}
+
+# Layout combinations bwd_strides would lay out wrongly, and the field each
+# breaks. The spec rejects every one when it is built.
+_UNSTRIDABLE = {
+    "varlen_packed_qkv": ({**_VARLEN, "layout": "packed_qkv"}, "only 'bshd'"),
+    "varlen_bhsd": ({**_VARLEN, "layout": "bhsd"}, "only 'bshd'"),
+    "varlen_strides": ({**_VARLEN, "layout": _ANY_STRIDES}, "cannot be combined"),
+    "packed_qkv_gqa": (
+        {"layout": "packed_qkv", "heads": {"q": HQ, "kv": HKV}},
+        "heads.kv == heads.q",
+    ),
+    "packed_qkv_head_dim_v": (
+        {
+            "layout": "packed_qkv",
+            "heads": {"q": HQ, "kv": HQ},
+            "head_dim": {"qk": D, "v": 64},
+        },
+        "head_dim.v == head_dim.qk",
+    ),
+    "packed_qkv_seq_len_kv": (
+        {
+            "layout": "packed_qkv",
+            "heads": {"q": HQ, "kv": HQ},
+            "seq_len": {"q": SQ, "kv": SQ + 32},
+        },
+        "seq_len.kv == seq_len.q",
+    ),
+}
+
+
 class TestStrides:
     """Strides are always explicit: an unset request stride means BHSD, while the
     spec's default layout is bshd."""
+
+    @pytest.mark.parametrize("name", sorted(_UNSTRIDABLE))
+    def test_a_layout_the_strides_cannot_express_never_reaches_tailoring(self, name):
+        """Varlen with a layout other than bshd, and packed_qkv with GQA,
+        Dqk != Dv or Skv != Sq, would get strides that misread the shared
+        buffer. The spec rejects each one, whether loaded or replaced."""
+        fields, match = _UNSTRIDABLE[name]
+        with pytest.raises(SpecError, match=rf"^layout: .*{re.escape(match)}"):
+            _spec(**fields)
+        valid = _spec(**{k: v for k, v in fields.items() if k != "layout"})
+        layout = fields["layout"]
+        if isinstance(layout, dict):
+            layout = Strides(**{n: tuple(v) for n, v in layout["strides"].items()})
+        with pytest.raises(SpecError, match=rf"^layout: .*{re.escape(match)}"):
+            dataclasses.replace(valid, layout=layout)
 
     @staticmethod
     def _all(p):

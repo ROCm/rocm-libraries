@@ -257,7 +257,7 @@ class TestMask:
             ({"left_bound": 0}, "left_bound"),
             ({"right_bound": -2}, "right_bound"),
             ({"diagonal_alignment": "CENTER"}, "diagonal_alignment"),
-            ({"causal_mask": 1}, "JSON boolean"),
+            ({"causal_mask": 1}, "expected a bool"),
         ],
     )
     def test_rejects_what_hipdnn_rejects(self, parameters, match):
