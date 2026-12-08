@@ -36,6 +36,7 @@
 #include <Tensile/AMDGPU.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/Tensile.hpp>
 #include <Tensile/hip/HipHardware.hpp>
@@ -5018,6 +5019,70 @@ namespace
         while(mapping.count(unknown))
             ++unknown;
         EXPECT_EQ(library->getSolutionByUid(*hardware, unknown), nullptr);
+    }
+
+    // getUidFromAlgo reads the UID off the solution at the algo's index; the
+    // map holds the UIDs TensileCreateLibrary wrote. A UID that maps back to
+    // its algo's index is the stored one, not just a distinct non-zero value.
+    TEST(SolutionUidMapping_pre_checkin, GetUidFromAlgoMapsBackToItsIndex)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+        std::string reason;
+        auto        library = masterLibrary(reason);
+        if(!library)
+            GTEST_SKIP() << reason;
+        ASSERT_EQ(library->uidMappingStatus(), ContractionLibrary::UidMappingStatus::Loaded)
+            << library->uidMappingPath;
+        auto const& mapping = library->uidMapping();
+
+        hipblasLtHandle_t handle;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+
+        const hipDataType types[] = {HIP_R_32F, HIP_R_16F, HIP_R_16BF};
+        size_t            checked = 0;
+        for(auto type : types)
+        {
+            std::vector<hipblasLtMatmulHeuristicResult_t> algos;
+            if(hipblaslt_ext::getAllAlgos(handle,
+                                          hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                          HIPBLAS_OP_N,
+                                          HIPBLAS_OP_N,
+                                          type,
+                                          type,
+                                          type,
+                                          type,
+                                          HIPBLAS_COMPUTE_32F,
+                                          algos)
+               != HIPBLAS_STATUS_SUCCESS)
+            {
+                ADD_FAILURE() << "getAllAlgos failed for data type " << type;
+                continue;
+            }
+
+            for(auto& result : algos)
+            {
+                const int index = hipblaslt_ext::getIndexFromAlgo(result.algo);
+                if(index < 0 || index >= TensileLite::JitKernelIndexBase)
+                    continue;
+                const uint64_t uid = hipblaslt_ext::getUidFromAlgo(handle, result.algo);
+                auto           it  = mapping.find(uid);
+                if(it == mapping.end())
+                {
+                    ADD_FAILURE() << "UID " << uid << " of solution index " << index
+                                  << " is not in the UID map";
+                    continue;
+                }
+                EXPECT_EQ(it->second, index) << "UID " << uid;
+                ++checked;
+            }
+        }
+
+        hipblasLtDestroy(handle);
+
+        // The installed library and its UID map were found above, so a device
+        // with no TensileLite algorithm to check is a failure, not a skip.
+        EXPECT_GT(checked, 0u) << "No TensileLite algorithms available on this device";
     }
 
 } // namespace
