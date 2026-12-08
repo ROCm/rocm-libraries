@@ -159,11 +159,8 @@ public:
         {
             if(ld_ < n_)
             {
-                std::cerr << "dense_matrix constructor, row order 'ld' is invalid:"
-                          << " (ld = " << ld_ << ")"
-                          << " < "
-                          << " (n = " << n_ << ")"
-                          << ")" << std::endl;
+                std::cerr << "dense_matrix constructor, row order 'ld' is invalid:" << " (ld = "
+                          << ld_ << ")" << " < " << " (n = " << n_ << ")" << ")" << std::endl;
                 exit(1);
             }
             break;
@@ -172,11 +169,8 @@ public:
         {
             if(ld_ < m_)
             {
-                std::cerr << "dense_matrix constructor, row order 'ld' is invalid:"
-                          << " (ld = " << ld_ << ")"
-                          << " < "
-                          << " (m = " << m_ << ")"
-                          << ")" << std::endl;
+                std::cerr << "dense_matrix constructor, row order 'ld' is invalid:" << " (ld = "
+                          << ld_ << ")" << " < " << " (m = " << m_ << ")" << ")" << std::endl;
                 exit(1);
             }
             break;
@@ -405,8 +399,8 @@ public:
             ROCSPARSE_CLIENTS_ROUTINE_TRACE;
 
 #ifdef GOOGLE_TEST
-            allocator::check_guards(
-                this->data(), storage_size(this->m, this->n, this->ld, this->order));
+            allocator::check_guards(this->data(),
+                                    storage_size(this->m, this->n, this->ld, this->order));
 #endif
             allocator::free_noexcept(this->data());
         }
@@ -451,7 +445,7 @@ public:
      */
     dense_matrix(I m_, I n_, int64_t ld_, rocsparse_order order_ = rocsparse_order_column)
         : dense_matrix_view<MODE, T, I>(
-            m_, n_, allocator::malloc(storage_size(m_, n_, ld_, order_)), ld_, order_){};
+              m_, n_, allocator::malloc(storage_size(m_, n_, ld_, order_)), ld_, order_){};
 
     /*! \brief Copy constructor from a dense_matrix_view with the same memory mode. */
     explicit dense_matrix(const dense_matrix_view<MODE, T, I>& that, bool transfer = true)
