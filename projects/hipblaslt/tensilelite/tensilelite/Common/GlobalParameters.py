@@ -654,7 +654,7 @@ defaultBenchmarkCommonParameters = [
     {"LDSSegmentBRotate": [0]},
     {"DepthU": [-1]},
     {"NonTemporalE": [0]},
-    {"NonTemporalGate": [0]},
+    {"NonTemporalGate": [-1]},
     {"NonTemporalD": [0]},
     {"NonTemporalC": [0]},
     {"NonTemporalA": [0]},
