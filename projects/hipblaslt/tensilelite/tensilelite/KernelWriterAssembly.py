@@ -84,6 +84,7 @@ from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGat
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
+from .Components.Subtile.LogicalScheduler import ScheduleNotConverged
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     FUSED_A2A_TAIL_COPY_BYTES, PEER_GROUP_BYTES, fusedA2AKernArgLayout
@@ -432,7 +433,8 @@ class KernelWriterAssembly(KernelWriter):
         code = self._getKernelSource(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
-    except RuntimeError as e:
+    # ScheduleNotConverged is deliberately not a RuntimeError, so it is listed here: a candidate that does not schedule is skipped.
+    except (RuntimeError, ScheduleNotConverged) as e:
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
       code = ""
       errcode = -2
