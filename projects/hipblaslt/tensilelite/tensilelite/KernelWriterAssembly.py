@@ -21190,6 +21190,9 @@ class KernelWriterAssembly(KernelWriter):
     gsuPasses = [(idx, False) for idx in range(gsuLimit)] # generate GSU1 and GSUM label
     if pureTerms:
       gsuPasses.append((gsuLimit - 1, True))
+    # The GSU variant of a persistent kernel is generated with a non-persistent policy, so decide
+    # here, with the kernel's own policy, whether a TDM store block may end the wave.
+    self.states.tdmStoreEndsKernel = self.kernelEndIsOnlyEndpgm(kernel)
     self.states.tdmStoreCopyFlush = None
     for gsuLimitIdx, isPurePass in gsuPasses:
       # Redirect GSU0 output to deferred module, keeping original label as stub
@@ -22830,7 +22833,11 @@ class KernelWriterAssembly(KernelWriter):
     isDeferredReturn = "Deferred" in endLabel.getLabelName()
     needsEndPlaceholder = emitGateResidual or hasMultipleGlobalWriteModes
     if isDeferredReturn or (len(factorDims) == 1 and not needsEndPlaceholder):
-      if currentInstLength >= self.states.asmCaps["ShortBranchMaxLength"] or isDeferredReturn:
+      if tdmStoreLdsBase is not None and not isDeferredReturn and self.states.tdmStoreEndsKernel:
+        # The end label sits past every store block emitted after this one, so the
+        # first wave on a WGP would fetch a cold line there just to reach s_endpgm.
+        edgeModule.add(SEndpgm(comment="TDM store done"))
+      elif currentInstLength >= self.states.asmCaps["ShortBranchMaxLength"] or isDeferredReturn:
         posLabel = self.labels.getNameInc("DeferredReturnDir")
         with self.allocTmpSgpr(3, tag="globalWriteElementBatch_tmpSgprInfo2") as tmpSgprInfo:
           edgeModule.add(SLongBranch(endLabel, tmpSgprInfo, posLabel, comment="jump to end"))
@@ -24617,6 +24624,13 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Function End
   ##############################################################################
+  def kernelEndIsOnlyEndpgm(self, kernel):
+    """True when a store block that branches to its end label reaches only labels,
+    unconditional branches and the s_endpgm of the kernel end (both forms of
+    functionEnd and the deferred-block epilogue in KernelWriter)."""
+    return not isPersistent(kernel) and not kernel["ProblemType"]["OutputAmaxD"] \
+      and kernel["ProblemType"]["FusedA2A"] != "A2AGemm"
+
   def functionEnd(self, kernel, addLabel=True):
     imod = Module()
     loopComponent = Component.PersistentLoop.find(self)

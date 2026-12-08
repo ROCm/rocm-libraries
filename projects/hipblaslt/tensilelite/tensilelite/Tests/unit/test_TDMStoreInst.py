@@ -1676,6 +1676,27 @@ def test_persistent_kernels_stage_and_fence(gp_gfx1250, gfx1250_iim, assembler, 
     assert barrier is not None and (load is None or barrier < load), lines[store]
 
 
+_EXIT = ("s_endpgm", "s_branch", "s_setpc_b64")
+
+
+@pytest.mark.parametrize("policy, endsWave", [({}, True), ({"StreamK": 3}, False)], ids=["static_grid", "sk3"])
+def test_tdm_store_block_ends_the_wave(gp_gfx1250, gfx1250_iim, assembler, capsys, policy, endsWave):
+  """Without a persistent loop a TDM store block ends the wave with s_endpgm: its end label sits past the later store
+  blocks, and only labels and branches lead from there to the s_endpgm of label_KernelEnd. A persistent kernel keeps
+  the branch after every TDM store, the StreamK parallel-reduction copy, generated under a non-persistent policy,
+  included."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **policy)
+  assert sol.get("Valid"), capsys.readouterr().out
+  lines = asm.splitlines()
+  stores = [i for i, line in enumerate(lines) if _code(line).startswith("tensor_store_from_lds")]
+  assert stores
+  exits = [_code(lines[_nextLine(lines, store, _EXIT)]).split()[0] for store in stores]
+  assert all((op == "s_endpgm") == endsWave for op in exits), exits
+  end = next(i for i, line in enumerate(lines) if _code(line) == "label_KernelEnd:")
+  after = [code for code in map(_code, lines[end + 1:]) if code and not code.startswith("s_prefetch_inst")]
+  assert after[0] == "s_endpgm", after[:3]
+
+
 @pytest.mark.parametrize("useBias, factorDim", [(1, 0), (2, 1)], ids=["along_m", "along_n"])
 @pytest.mark.parametrize("streamk", [0, 3])
 def test_staged_tile_goes_after_the_epilogue_vectors(gp_gfx1250, gfx1250_iim, assembler, capsys, streamk,
