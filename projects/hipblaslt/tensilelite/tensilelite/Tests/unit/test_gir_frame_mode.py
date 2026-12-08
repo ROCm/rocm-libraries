@@ -109,6 +109,21 @@ def test_a_legacy_kernel_keeps_the_third_buffer_only_if_gir_owns_or_observes_it(
     assert not Mode.keepsLegacyTripleBuffer(TDM3)
 
 
+def test_a_tdm3_kernel_written_under_a_forced_observe_warns_once(auto, monkeypatch, capsys):
+    monkeypatch.setattr(Mode, "_warnedObservedTripleBuffer", False)
+    auto(["tdm3"])
+    Mode.warnObservedTripleBuffer(TDM3)
+    assert capsys.readouterr().out == ""
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
+    for kernel in (TDM2_PGR2, LOOP_MODEL):
+        Mode.warnObservedTripleBuffer(kernel)
+    assert capsys.readouterr().out == ""
+    Mode.warnObservedTripleBuffer(TDM3)
+    assert "races on hardware" in capsys.readouterr().out
+    Mode.warnObservedTripleBuffer(TDM3)
+    assert capsys.readouterr().out == ""
+
+
 def test_the_recorder_describes_an_owned_kernel_as_it_does_an_observed_one(auto, monkeypatch):
     assert not Recorder.recordsKernel(TDM3)
     auto(["tdm3"])
