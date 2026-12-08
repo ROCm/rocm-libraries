@@ -63,7 +63,7 @@ from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.fp8 import fp8e4m3_decode_table
 from rocke.examples.gfx1201.wmma_probe import probe_manifest
 from rocke.helpers.compile import KernelArtifact
-from rocke.helpers.manifest import gemm_args_signature
+from rocke.helpers.manifest import gemm_args_signature, make_gemm_manifest
 from rocke.instances.common.manifest_runner.gemm import (
     _gemm_is_bf16,
     _gemm_c_dtype,
@@ -103,6 +103,9 @@ class _FakeRuntime:
 
     def memset(self, ptr: int, val: int, n: int) -> None:
         self._store[ptr][:n] = bytes([val & 0xFF]) * n
+
+    def memset_async(self, ptr: int, val: int, n: int, stream: int = 0) -> None:
+        self.memset(ptr, val, n)
 
 
 # ---------------------------------------------------------------------------
@@ -178,8 +181,8 @@ def _run_and_check(
     Returns (max_abs_diff, bad_count, total).
     """
     manifest = _make_manifest(dtype)
-    make_args_fn, grid, block, flop, bw, check_fn = run_gemm_manifest_problem(
-        manifest, shape or _SHAPE, verify=True
+    make_args_fn, _grid, _block, _flop, _bw, check_fn, _reset = (
+        run_gemm_manifest_problem(manifest, shape or _SHAPE, verify=True)
     )
 
     rt = _FakeRuntime()
@@ -276,6 +279,139 @@ class TestGemmManifestRunnerFp16(unittest.TestCase):
         self.assertEqual(bad, 0)
 
 
+class TestGemmManifestRunnerSplitK(unittest.TestCase):
+    """A split-K manifest runs with the f32 workspace its kernel declares.
+
+    The kernel adds f32 partial sums from ``split_k`` K-slices (grid z) into
+    ``Cf32[M, N]``. Sized as a 16-bit C, that buffer is half what the kernel
+    writes; launched with z = 1, the sum covers one slice of K.
+    """
+
+    SPLIT_K = 4
+
+    def _manifest(self, dtype: str) -> dict:
+        manifest = _make_manifest(dtype)
+        manifest["args_signature"] = gemm_args_signature(
+            dtype=dtype, c_dtype="fp32", c_name="Cf32"
+        )
+        manifest["split_k"] = self.SPLIT_K
+        manifest["c_accumulates"] = True
+        return manifest
+
+    def test_workspace_grid_and_zeroing_follow_the_manifest(self):
+        M, N, _K = _SHAPE
+        for dtype in ("fp16", "bf16"):
+            with self.subTest(dtype=dtype):
+                make_args_fn, grid, _block, _flop, _bw, _check, reset = (
+                    run_gemm_manifest_problem(self._manifest(dtype), _SHAPE, True)
+                )
+                self.assertEqual(grid[2], self.SPLIT_K)
+                rt = _FakeRuntime()
+                _packed, ptrs = make_args_fn(rt)
+                self.assertEqual(len(rt._store[ptrs[2]]), 4 * M * N)
+                rt._store[ptrs[2]][:] = b"\xff" * (4 * M * N)
+                reset(rt, ptrs, 0)
+                self.assertEqual(bytes(rt._store[ptrs[2]]), bytes(4 * M * N))
+
+    def test_f32_workspace_is_cast_to_the_operand_dtype_before_checking(self):
+        M, N, K = _SHAPE
+        rng = np.random.default_rng(0xC0FFEE)
+        A = rng.integers(-5, 6, size=(M, K), dtype=np.int16).astype(np.float32)
+        B = rng.integers(-5, 6, size=(N, K), dtype=np.int16).astype(np.float32)
+        exact = (A @ B.T).astype(np.float32)
+        for dtype in ("fp16", "bf16"):
+            with self.subTest(dtype=dtype):
+                make_args_fn, *_rest, check_fn, _reset = run_gemm_manifest_problem(
+                    self._manifest(dtype), _SHAPE, True
+                )
+                rt = _FakeRuntime()
+                _packed, ptrs = make_args_fn(rt)
+                rt._store[ptrs[2]][:] = exact.tobytes()
+                _err, bad, total = check_fn(rt, ptrs)
+                self.assertEqual((bad, total), (0, M * N))
+                # One slice of K is what a z = 1 launch would have summed.
+                rt._store[ptrs[2]][:] = (exact / self.SPLIT_K).tobytes()
+                _err, bad, _total = check_fn(rt, ptrs)
+                self.assertGreater(bad, 0)
+
+    def test_a_manifest_without_split_k_launches_one_slice_and_needs_no_reset(self):
+        M, N, _K = _SHAPE
+        make_args_fn, grid, *_rest, reset = run_gemm_manifest_problem(
+            _make_manifest("fp16"), _SHAPE, True
+        )
+        self.assertEqual(grid[2], 1)
+        self.assertIsNone(reset)
+        rt = _FakeRuntime()
+        _packed, ptrs = make_args_fn(rt)
+        self.assertEqual(len(rt._store[ptrs[2]]), 2 * M * N)
+
+    def test_split_k_fields_that_cannot_launch_are_refused_when_read(self):
+        for split_k, c_accumulates, refusal in (
+            (0, True, r"gemm manifest failed - split_k=0, expected >= 1"),
+            (
+                4,
+                False,
+                r"gemm manifest failed - split_k=4 with c_accumulates=False, "
+                r"expected c_accumulates=True",
+            ),
+        ):
+            manifest = self._manifest("fp16")
+            manifest["split_k"] = split_k
+            manifest["c_accumulates"] = c_accumulates
+            with (
+                self.subTest(split_k=split_k, c_accumulates=c_accumulates),
+                self.assertRaisesRegex(ValueError, refusal),
+            ):
+                run_gemm_manifest_problem(manifest, _SHAPE, True)
+
+
+class TestGemmManifestSplitKFields(unittest.TestCase):
+    """``make_gemm_manifest`` records the launch facts a split-K kernel needs."""
+
+    @staticmethod
+    def _artifact() -> KernelArtifact:
+        spec = WmmaGemmSpec(name="manifest_fields_probe")
+        return KernelArtifact(
+            kernel=build_wmma_gemm(spec, arch="gfx1201"),
+            ir_text="",
+            llvm_text="",
+            hsaco=b"",
+        )
+
+    def _manifest(self, **kwargs) -> dict:
+        return make_gemm_manifest(
+            artifact=self._artifact(),
+            block_m=64,
+            block_n=64,
+            block_k=32,
+            threads_per_block=256,
+            **kwargs,
+        )
+
+    def test_defaults_describe_a_kernel_that_overwrites_c(self):
+        manifest = self._manifest()
+        self.assertEqual((manifest["split_k"], manifest["c_accumulates"]), (1, False))
+
+    def test_split_k_fields_are_recorded(self):
+        manifest = self._manifest(split_k=8, c_accumulates=True)
+        self.assertEqual((manifest["split_k"], manifest["c_accumulates"]), (8, True))
+
+    def test_split_k_fields_that_cannot_launch_are_refused_when_written(self):
+        for split_k, refusal in (
+            (0, r"gemm manifest failed - split_k=0, expected >= 1"),
+            (
+                4,
+                r"gemm manifest failed - split_k=4 with c_accumulates=False, "
+                r"expected c_accumulates=True",
+            ),
+        ):
+            with (
+                self.subTest(split_k=split_k),
+                self.assertRaisesRegex(ValueError, refusal),
+            ):
+                self._manifest(split_k=split_k)
+
+
 class TestGemmArgSignatureDtype(unittest.TestCase):
     """``gemm_args_signature`` emits correct ptr types."""
 
@@ -294,8 +430,23 @@ class TestGemmArgSignatureDtype(unittest.TestCase):
         self.assertEqual(ptr_types["C"], "ptr<bf16, global>")
 
     def test_unsupported_dtype_raises(self):
-        with self.assertRaises(ValueError):
+        # fp32 is an output dtype only (the split-K workspace), never an operand.
+        with self.assertRaisesRegex(
+            ValueError,
+            r"gemm_args_signature failed - dtype='fp32', expected one of",
+        ):
             gemm_args_signature(dtype="fp32")
+
+    def test_an_f32_output_can_be_named_for_the_split_k_workspace(self):
+        sig = gemm_args_signature(dtype="bf16", c_dtype="fp32", c_name="Cf32")
+        self.assertEqual(
+            [(a["name"], a["type"]) for a in sig[:3]],
+            [
+                ("A", "ptr<bf16, global>"),
+                ("B", "ptr<bf16, global>"),
+                ("Cf32", "ptr<f32, global>"),
+            ],
+        )
 
     def test_c_defaults_to_the_operand_dtype(self):
         # Every pre-existing fp16/bf16 caller omits c_dtype, so the default must

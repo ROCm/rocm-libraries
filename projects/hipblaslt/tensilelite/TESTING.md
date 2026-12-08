@@ -242,7 +242,7 @@ Where each corpus check lives:
 | --- | --- | --- |
 | Sibling logic files declare the same `DeviceNames` | `valid_corpus_consistency.find_sibling_device_names_violations` | `TensileLogic --check-all`: every kernel-generating build, and the logic-corpus lane for every architecture a change touches |
 | A Range file matches its same-basename Equality sibling's header and effective `ProblemType` (same placeholder) | `valid_corpus_consistency.find_range_sibling_violations` | `TensileLogic --check-all`: every kernel-generating build, and the logic-corpus lane for every architecture a change touches |
-| `SolutionUID` is unique across the corpus | [`test_solution_uid_uniqueness.py`](tensilelite/Tests/unit/test_solution_uid_uniqueness.py), `@needs_logic_corpus` | The logic-corpus lane, with the corpus required; unit lanes that have the corpus |
+| `SolutionUID` is unique across the corpus, and every solution has one | [`test_solution_uid_uniqueness.py`](tensilelite/Tests/unit/test_solution_uid_uniqueness.py), `@needs_logic_corpus` | The logic-corpus lane, with the corpus and a UID on every solution required (`HIPBLASLT_REQUIRE_SOLUTION_UID=1`); unit lanes that have the corpus, which only warn about a missing UID |
 | The skinny TN Range files wire the right kernels, without overlap, inside their predicates | `test_CustomKernelMetadata.py::test_skinny_tn_range_logic`, `@needs_logic_corpus` | The logic-corpus lane, with the corpus required; unit lanes that have the corpus |
 | Shipped gfx1250 device-scalar-alpha logic advertises the capability through `UseScaleAlphaVec` | `test_DeviceScalarAlpha.py::test_shipped_scalar_logic_explicitly_advertises_capability_gfx1250`, `@needs_logic_corpus` | The logic-corpus lane, with the corpus required; unit lanes that have the corpus |
 | Only gfx950 is chip-ID-aware | `test_PlaceholderMerge.py::test_supports_chip_id_predicate_only_gfx950` | Everywhere; it walks the architecture registry (`SUPPORTED_GFX`), not the corpus |
@@ -260,11 +260,22 @@ The hermetic suite
 changes only logic YAML triggers no TensileLite lane, and the build-wired `--check-all` is scoped to
 the architectures that pull-request builds target. `Component CI: hipBLASLt Logic Corpus`
 ([`component-ci-logic-corpus.yml`](../../../.github/workflows/component-ci-logic-corpus.yml)) closes
-both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, or the corpus
-test plumbing, and runs `tox -e logic-corpus`: `TensileLogic --check-all --strict-known-bugs`, then
-every `@needs_logic_corpus` test with `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1`. The check covers the
+both gaps. It runs on any change under `Tensile/Logic/`, the `TensileLogic` validators, every
+module outside `logic/` that they import (listed in `hipblaslt_logic_corpus` in
+[`component_ci.py`](../../../.github/scripts/component_ci.py), plus rocisa's `hardware_caps.hpp`
+and `instruction/mfma.hpp`; `test_run_tensile_logic_check.py` fails when an import is missing from
+that list or from the check script's), the corpus test plumbing, or the SolutionUID codec
+(`tensilelite/SolutionIdGen.py`), and runs
+`tox -e logic-corpus`: `TensileLogic --check-all --strict-known-bugs`, then
+every `@needs_logic_corpus` test with `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1` and
+`HIPBLASLT_REQUIRE_SOLUTION_UID=1`. The lane therefore fails when any solution in the corpus has no
+`SolutionUID`; `python3 -m tensilelite.TensileGenerateUID --fill-missing` adds the missing ones
+without touching any other line (see [SolutionUID](../docs/solution-uid.md)). The check covers the
 architectures whose logic the change touched, whether or not a pull-request build targets them, and
-the whole corpus when a validator or `known_bugs.yaml` changed or on a manual run. (The whole corpus
+the whole corpus when a validator, the code it decides with, or `known_bugs.yaml` changed, or on a
+manual run. It also runs daily on `develop` over the whole corpus, which catches a change further
+down `--check-all`'s imports than the trigger list goes within a day rather than before merge
+([ROCM-33914](https://amd.atlassian.net/browse/ROCM-33914)). (The whole corpus
 takes about half an hour on the lane's four-core runner, which is why it is not the default.) It is CPU-only, on a
 GitHub-hosted runner, and rolls up to the required `Component CI Summary`, so a failure blocks the
 merge ([ROCM-33834](https://amd-hub.atlassian.net/browse/ROCM-33834)).
@@ -502,8 +513,9 @@ TensileLite is exercised by both of hipBLASLt's CI systems (see
 [Pre-submit / CI Gates](../TESTING.md#pre-submit--ci-gates) in the hipBLASLt doc for the two-system
 overview). The Math CI job that matters most for TensileLite is **`preliminary`**, the functional gate
 for TensileLite, which runs two stages on gfx12, gfx90a, gfx942, and gfx950. (Since September 2026 it
-also has a two-GPU gfx950 node, which skips both stages and runs only the multi-GPU `tox -e comm`
-tests.)
+also has a gfx950 node with two HIP devices, which skips both stages and runs only the multi-GPU
+`tox -e comm` tests: the fused GEMM plus all-to-all configs and the `--split-devices` configs,
+both under `Tests/common/comm/gfx950/`.)
 
 As of the Aug-26 2026 `rocJenkins` reorder (`bc21df82`, AIHPBLAS-4431), the stage order is: first
 `tox -e unit -- tensilelite/Tests/unit`, which carries no marker filter and therefore runs the entire unit
@@ -511,7 +523,9 @@ tree, characterization included, on all four architectures. Then, *only if that 
 `tox -e py3 -- tensilelite/Tests "-m common"`, the GEMM selection that genuinely needs hardware. (Before
 that reorder, `common` ran first and `unit` was conditional on it; if you are reading an older mirror
 of this document or a stale local copy, check which order applies before trusting either stage's
-gating story.)
+gating story.) The `py3` stage kills a client run that takes longer than an hour
+(`--client-timeout`, ROCM-33651), so a hung kernel fails its own test instead of holding the GPU and
+stalling the stage. `TENSILE_CLIENT_TIMEOUT` changes the limit, and 0 turns it off.
 
 Two conditions narrow when any of this happens, and both are easy to miss:
 
@@ -556,6 +570,14 @@ all of them. A pull request to this repository asks Multi-Arch CI for gfx94X, gf
 since the TheRock pin of 2026-10-02 both gfx942 and gfx950 run it per PR. gfx90a and gfx120X run it
 only in TheRock's own postsubmit and nightly runs. Measured in `preliminary`, the suite takes about
 an hour on gfx942 and about two on gfx950, and TheRock runs it unsharded.
+
+Selected common configs enable both CPU reference-reuse and GPU upload-skip verification:
+`reuse_verification.yaml` on gfx942 and gfx950, and `streamk/sk_mx32f4_quick.yaml` plus
+`ductile/gfx950/f8_tn_mx_subtile.yaml` on gfx950. Their `TestParameters` set
+`verify_reference_reuse: true` and `verify_upload_skip: true`; the artifact runner scopes
+both environment flags to each config and requires positive reference, input-upload, and
+batched-pointer verification counts. A successful client exit with no verified reuse fails
+these configs. The same checks run in local build/run and shared cached-artifact lanes.
 
 gfx1250 still gets no `Tests/common` coverage in TheRock. TheRock's own family matrix now names a
 gfx1250 runner, but the CI configuration overlay this repository uses leaves it empty, and both the
@@ -643,9 +665,11 @@ Each ordinary driver case has one registration, with an OpenMP thread limit of
 8. Each AMAX-D case has three configurations: the original name uses limit 8,
 and `_Threads1` and `_Threads3` select limits 1 and 3. CTest sets both
 `OMP_THREAD_LIMIT` and `OMP_NUM_THREADS`, disables dynamic teams, and accounts
-for the requested processors when scheduling tests. Limits constrain the
-reference's explicit request for 64 threads; they are numerical test settings,
-not measurements of the team used by every reference call.
+for the requested processors when scheduling tests. The reference uses the
+OpenMP runtime's thread setting. These are numerical test settings, not
+measurements of the team used by every reference call. Both requested paths
+validate D and AMAX-D; direct-reference gtests also check the maximum's
+epilogue stage and output-narrowing behavior against independent expected values.
 
 The Int8 option-rejection cases require exit code 1 and their expected diagnostic
 through [`CheckCpuGemmFailure.cmake`](tests/cmake/CheckCpuGemmFailure.cmake).
@@ -712,6 +736,9 @@ where a stale golden surfaces first.
 The installed-artifact lane used to skip the snapshot tests, because it had no syrupy. The suite's
 `conftest.py` still detects a missing plugin and skips those tests cleanly rather than erroring the
 whole run, so if a lane ever drops syrupy again, its log will show skips rather than failures.
+
+Partial TheRock categories pass `--snapshot-warn-unused`, so every selected snapshot is asserted
+while snapshots outside that category are reported as warnings instead of failures.
 
 Three adjacent lanes run none of these tests, despite their names:
 `Component CI: rocISA` only tests a `pip install` of the rocisa package; Math CI's `codecov` job is
@@ -881,6 +908,7 @@ testing there (AIHPBLAS-3354) rather than at changes to Math CI itself.
 | A change only to the library logic YAML runs nothing in Math CI's `preliminary`, since the logic lives outside `tensilelite/`, and Math CI is configured outside this repository | Low | Medium | The logic-corpus component lane runs `TensileLogic --check-all` on the changed architectures and every `@needs_logic_corpus` test on any change under `Tensile/Logic/`, and gates through `Component CI Summary` | [ROCM-33834](https://amd-hub.atlassian.net/browse/ROCM-33834) |
 | The `@needs_logic_corpus` tests (see [Logic-corpus consistency regression tests](#logic-corpus-consistency-regression-tests)) always skip in TheRock CI, because the installed tree does not ship the corpus | Low | Low | Every run prints `needs_logic_corpus: N ran, M skipped`, so the skip is visible; the cross-file checks run in `TensileLogic --check-all` and the chip-ID-arch lock walks the architecture registry, so neither depends on the corpus being present | [#14887](https://github.com/ROCm/rocm-libraries/issues/14887) |
 | gfx1250 gets no TheRock Test stage at all: the CI configuration overlay leaves its runner empty, and the `tensilelite` and `hipblaslt` test jobs exclude gfx125X because of hangs. That includes pytest coverage for corpus-dependent checks; the logic-corpus lane still checks changed gfx1250 logic, and `TensileLogic --check-all` runs as a build step | Medium | Medium | `TensileLogic --check-all` runs as a build step, unaffected by the missing runner | [#7481](https://github.com/ROCm/rocm-libraries/issues/7481) |
+| The `--split-devices` configs under `Tests/common/dpx/gfx1250/`, including the only `OutputPeerD` one, run in no CI lane: they need a GPU in DPX mode, no CI runner has one, and the `dpx` hook skips them everywhere else | Medium | Medium | The configs under `Tests/common/comm/gfx950/` run the same client on two gfx950 HIP devices in Math CI's `preliminary` `comm` stage, covering the join, the shared placements and the MX scale redirect. gfx950 has no `OutputPeerD` kernels, so the peer-D store and its validation run only by hand on a DPX gfx1250 | AIHPBLAS-4625 |
 | TheRock's `Test tensilelite` job runs the whole unit tree in every tier: `quick` and `standard` select the same tests in [`test_categories.yaml`](test_categories.yaml), run them on eight pytest-xdist workers with `--dist=worksteal`, and `quick` runs under a 15-minute step cap. `comprehensive` and `full` also run the GPU unit tests and stay on one worker, because those tests take no per-GPU lock. Several unit tests read the embedded metadata of every shipped custom kernel, some at collection time, so the job's wall time grows with each custom kernel added. The gfx950 rocRoller kernels carry about 13k lines of metadata each, and adding 69 of them took the job from 11 to 14 minutes to 17 to 21 minutes | Medium | Medium | Metadata is parsed with libyaml (`CSafeLoader`). `readCustomKernelConfig` parses only the `custom.config` entry, and `getCustomKernelConfig` parses the whole block (for `amdhsa.kernels`) only for a kernel without an explicit `CustomKernel` block. `standard` runs under a 30-minute cap. With the in-process `ParallelMap` calls, shared toolchain objects and eight `worksteal` workers, one run of the unit tests on a gfx942 host pinned to 25 CPUs took 126 s, against 653 s serial on the commit before that work | [#14049](https://github.com/ROCm/rocm-libraries/issues/14049) |
 
 ### Known bugs and flaky tests
