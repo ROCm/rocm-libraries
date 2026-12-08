@@ -604,7 +604,7 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS
 if(WIN32)
   message(STATUS "rocKE: rocke_library_attention_bwd_gpu_pytest and rocke_library_attention_bwd_gpu_exhaustive_pytest not registered on Windows (compiler tools)")
 else()
-  rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_pytest GPU
+  rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_pytest WORKERS GPU
     COMPILER_TOOLS
     TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS}
     ARGUMENTS -m "gpu and not exhaustive" -v -rs
@@ -896,7 +896,7 @@ set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
 if(WIN32)
   message(STATUS "rocKE: rocke_library_engine_parity_pytest not registered on Windows (no C++ engine; see comment above)")
 else()
-  rocke_library_pytest_entry(rocke_library_engine_parity_pytest
+  rocke_library_pytest_entry(rocke_library_engine_parity_pytest WORKERS
     TESTS ${_ROCKE_LIBRARY_ENGINE_PARITY_TESTS}
     ARGUMENTS -m "not exhaustive" -v -rs --timeout=120
     LABELS ckc python host standard
@@ -963,11 +963,11 @@ rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
 
 # Dense additive-bias numeric lanes, gfx942 and gfx950. Their own entry, selected by
-# name like the two above; one process per shard, no workers, and the modules key
-# their CI shards by the parameters that select the kernel (rocke_shard_group), so
-# a kernel compiles in one shard only, once. A GPU of another arch skips its device
-# cases.
-rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest GPU
+# name like the two above. The modules key their CI shards by the parameters that
+# select the kernel (rocke_shard_group), and the workers split a shard's share by
+# the same keys, so a kernel compiles in one worker of one shard only, once. A GPU
+# of another arch skips its device cases.
+rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest WORKERS GPU
   TESTS test_attention_dense_bias_gfx942_gpu.py test_attention_dense_bias_gfx950_gpu.py
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu

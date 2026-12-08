@@ -189,9 +189,11 @@ set(_ROCKE_INSTALLED_PYTEST
 # ${_ROCKE_INSTALLED_PYTEST}: CTest runs a shard's entries one at a time, and
 # the rocke.tests.ctest_workers plugin runs the entry's share in worker
 # processes, each on its own block of the CPUs; the few GPU tests of such an
-# entry share the shard's GPU among the workers. rocke_library_gpu_pytest and
-# rocke_platform_gpu_pytest take it too, their workers sharing the shard's GPU:
-# their tests compile their kernels on the CPU before they launch them.
+# entry share the shard's GPU among the workers. A GPU entry whose tests compile
+# their kernels on the CPU before they launch them takes it too, its workers
+# sharing the shard's GPU; one whose tests share a compiled kernel across
+# parameter sets keys its shards by the parameters that select the kernel
+# (rocke_shard_group), so each kernel compiles in one worker.
 set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers 4")
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
