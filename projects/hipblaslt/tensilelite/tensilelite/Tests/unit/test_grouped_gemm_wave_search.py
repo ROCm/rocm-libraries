@@ -143,6 +143,150 @@ def queries_and_expected(headers, gsu, surplusExit):
     return np.array(queries, dtype=np.uint32), expected
 
 
+def native_search_kernel(chunks, surplusExit, layouts):
+    """The search of the native grouped arguments: M and N each come from their own
+    input buffer, read as (element stride, byte offset) per layouts."""
+    init_rocisa()
+    writer = object.__new__(KernelWriterAssembly)
+    writer.sgprs = {"WorkGroup0": 24, "GSU": 23}
+    writer.vgprPool = RegisterPool(
+        4, RegisterType.Vgpr, defaultPreventOverflow=False, printRP=False
+    )
+    kernel = {
+        "MacroTile0": TILE,
+        "MacroTile1": TILE,
+        "GlobalSplitU": 1,
+        "GlobalSplitUAlgorithm": "MultipleBuffer",
+        "AdaptiveGemmGSUA": 0,
+        "TileProcessingStrategy": "None",
+        "ClusterDim": [1, 1] if surplusExit else [2, 1],
+        "ProblemType": {"UseScaleAlphaVec": 0},
+    }
+    # (base SGPRs, stride SGPR, byte offset) of M and N.
+    native = tuple(
+        (base, stride, byteOffset)
+        for (base, stride), (_elemStride, byteOffset) in zip(((30, 32), (34, 36)), layouts)
+    )
+    search = writer.groupedGemmNativeSearch(
+        kernel, 20, ContinuousRegister(8, 8), 16, 21, Label("FOUND", ""), native, chunks=(chunks, chunks)
+    )
+    prologue = generate_load_params(
+        [
+            (30, 2, 0, "M"),
+            (34, 2, 8, "N"),
+            (6, 2, 16, "workgroup IDs to look up"),
+            (4, 2, 24, "results"),
+            (20, 1, 32, "group count"),
+            (23, 1, 36, "GSU"),
+        ]
+    )
+    setup = "".join(
+        f"  s_mov_b32 s{stride}, {elemStride}\n"
+        for (_base, stride, _offset), (elemStride, _byteOffset) in zip(native, layouts)
+    )
+    inner = (
+        str(prologue)
+        + setup
+        + """
+  s_mov_b32 s25, s2
+  s_lshl_b32 s26, s2, 2
+  s_load_dword s24, s[6:7], s26
+  s_mov_b32 s14, 0
+  s_waitcnt lgkmcnt(0)
+"""
+        + str(search)
+        + """
+label_FOUND:
+  s_mov_b64 exec, 1
+  s_lshl_b32 s25, s25, 5
+  v_mov_b32 v0, s25
+  v_mov_b32 v4, s16
+  v_mov_b32 v5, s17
+  v_mov_b32 v6, s18
+  v_mov_b32 v7, 0
+  v_mov_b32 v8, s12
+  v_mov_b32 v9, s15
+  v_mov_b32 v10, s21
+  v_mov_b32 v11, 0
+  global_store_dwordx4 v0, v[4:7], s[4:5]
+  global_store_dwordx4 v0, v[8:11], s[4:5] offset:16
+"""
+    )
+    args = (
+        ("sizesM", 8, "global_buffer", "u32"),
+        ("sizesN", 8, "global_buffer", "u32"),
+        ("queries", 8, "global_buffer", "u32"),
+        ("output", 8, "global_buffer", "u32"),
+        ("count", 4, "by_value", "u32"),
+        ("gsu", 4, "by_value", "u32"),
+    )
+    return generate_kernel_asm(inner, writer, args, num_threads=64)
+
+
+# How the host passes one size (Common/GroupedNativeArgs.py): an array of int32 or
+# int64 elements, or one value up to INT32_MAX in the high dword of its 8-byte slot,
+# which the next slot follows. (stride, offset, encode, valid range)
+NATIVE_LAYOUTS = {
+    "u32": (4, 0, lambda v: v.astype(np.int32), (-(1 << 31), (1 << 31) - 1)),
+    "u64": (8, 0, lambda v: v.astype(np.int64), (-(1 << 63), (1 << 63) - 1)),
+    "uniform": (0, 4, lambda v: np.array([int(v[0]) << 32, 0xFFFFFFFF], dtype=np.uint64), (0, (1 << 31) - 1)),
+}
+
+
+def native_search_cases(layouts):
+    rng = np.random.default_rng(23711)
+    for count in (2, 17, 64, 65, 385, 1000):
+        sizes = rng.integers(0, 129, (count, 2), dtype=np.int64)
+        for axis, layout in enumerate(layouts):
+            if layout == "uniform":
+                sizes[:, axis] = sizes[0, axis]
+        yield sizes, 2
+    # The wrap cases of search_cases, and values the record cannot hold, which make
+    # a 0 x 0 gemm: on the array axes.
+    edges = (0, (1 << 31) - 1, 0xFFFFFFF1, 0xFFFFFFFF, 1 << 32, (1 << 32) + 1, -1, -(1 << 31), -(1 << 63))
+    for axis, layout in enumerate(layouts):
+        if layout == "uniform":
+            continue
+        low, high = NATIVE_LAYOUTS[layout][3]
+        for dimension in (d for d in edges if low <= d <= high):
+            # Also on the last gemm, which IDs past every tile resolve to without
+            # surplusExit.
+            for gemm in (64, 65):
+                sizes = np.ones((66, 2), dtype=np.int64)
+                sizes[gemm, axis] = dimension
+                yield sizes, 1
+
+
+@pytest.mark.parametrize(
+    "layouts",
+    [("u32", "u32"), ("u64", "u64"), ("u64", "uniform"), ("uniform", "u64"), ("uniform", "u32")],
+)
+@pytest.mark.parametrize("surplusExit", [True, False])
+@pytest.mark.parametrize("chunks", [1, 6])
+def test_native_search_matches_tile_intervals(chunks, surplusExit, layouts, tmp_path):
+    asm = native_search_kernel(chunks, surplusExit, [NATIVE_LAYOUTS[l][:2] for l in layouts])
+    co = str(tmp_path / "native_search.co")
+    assemble_kernel(asm, co)
+    for sizes, gsu in native_search_cases(layouts):
+        count = len(sizes)
+        fits = ((sizes >= 0) & (sizes < 1 << 32)).all(axis=1)
+        headers = np.column_stack((sizes * fits[:, None], np.ones(count), np.zeros(count))).astype(np.uint32)
+        queries, expected = queries_and_expected(headers, gsu, surplusExit)
+        m, n = (NATIVE_LAYOUTS[l][2](sizes[:, axis]) for axis, l in enumerate(layouts))
+        raw = run_on_gpu(
+            co,
+            expected.nbytes,
+            inputs=(m, n, queries),
+            scalars=(count, gsu),
+            num_threads=64,
+            grid=len(queries),
+        )
+        actual = np.frombuffer(raw, dtype=np.uint32).reshape(expected.shape)
+        np.testing.assert_array_equal(
+            actual, expected, err_msg=f"chunks={chunks}, layouts={layouts}, count={count}"
+        )
+
+
 @pytest.mark.parametrize("surplusExit", [True, False])
 @pytest.mark.parametrize("chunks", [1, 6])
 def test_search_matches_tile_intervals(chunks, surplusExit, tmp_path):
