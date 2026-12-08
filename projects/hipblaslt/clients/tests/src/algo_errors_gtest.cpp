@@ -473,6 +473,57 @@ namespace
         }
     }
 
+    // An empty problem (M = 0) returns before a kernel is chosen, so hipblasLtMatmul refuses
+    // a negative leading dimension without a launch, which shows the check comes first
+    // (ROCM-34592).
+    TEST_F(AlgoErrors, smoke_EmptyMatmulRefusesNegativeLeadingDimension)
+    {
+        // With both operations N, A is M x K, B is K x N, and C and D are M x N.
+        auto make = [](uint64_t rows, uint64_t cols, int64_t ld) {
+            hipblasLtMatrixLayout_t l = nullptr;
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, kType, rows, cols, ld),
+                      HIPBLAS_STATUS_SUCCESS);
+            return LayoutPtr(l, &hipblasLtMatrixLayoutDestroy);
+        };
+        const LayoutPtr la = make(0, kSize, 1), lb = make(kSize, kSize, kSize);
+        const LayoutPtr lcd  = make(0, kSize, 1);
+        const LayoutPtr negA = make(0, kSize, -1), negB = make(kSize, kSize, -1);
+        const LayoutPtr negCD = make(0, kSize, -1);
+
+        struct Case
+        {
+            const char*             name;
+            hipblasStatus_t         expected;
+            hipblasLtMatrixLayout_t a, b, c, d;
+        };
+        constexpr auto refused = HIPBLAS_STATUS_INVALID_VALUE;
+        const Case     cases[]
+            = {{"control", HIPBLAS_STATUS_SUCCESS, la.get(), lb.get(), lcd.get(), lcd.get()},
+               {"A ld -1", refused, negA.get(), lb.get(), lcd.get(), lcd.get()},
+               {"B ld -1", refused, la.get(), negB.get(), lcd.get(), lcd.get()},
+               {"C ld -1", refused, la.get(), lb.get(), negCD.get(), lcd.get()},
+               {"D ld -1", refused, la.get(), lb.get(), lcd.get(), negCD.get()}};
+        for(const Case& call : cases)
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      a,
+                                      call.a,
+                                      b,
+                                      call.b,
+                                      &beta,
+                                      c,
+                                      call.c,
+                                      d,
+                                      call.d,
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      call.expected)
+                << "M = 0, " << call.name;
+    }
+
     // Before the fix the search ran on these anyway: minutes on gfx942, SIGFPE on gfx950.
     TEST_F(AlgoErrors, smoke_HeuristicReportsNoAlgosForEmptyOrInvalidProblems)
     {
