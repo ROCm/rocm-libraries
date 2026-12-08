@@ -473,7 +473,7 @@ TEST(TestGpuHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFail
 
     // hipblasLtDestroy rejects a null handle, which makes the plugin's destroy report failure.
     // The test releases the real library handle itself.
-    const hipblasLtHandle_t libraryHandle = handle->hipblasltHandle;
+    hipblasLtHandle_t libraryHandle = handle->hipblasltHandle;
     handle->hipblasltHandle = nullptr;
 
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
