@@ -287,6 +287,9 @@ def _build_store_kernel(cfg, mi_wave_group=None, use_bf16=False):
     kernel["ProblemType"]["OutputPeerD"] = False
     kernel["ProblemType"]["UseBias"] = False
     kernel["ProblemType"]["UseBeta"] = False
+    # No MX block scale: GlobalWriteBatch groups the stores of MX-fp8 kernels only.
+    kernel["ProblemType"]["MXBlockA"] = 0
+    kernel["ProblemType"]["MXBlockB"] = 0
     kernel["ProblemType"]["BiasSrc"] = "D"
     kernel["ProblemType"]["BiasDataTypeList"] = []
     kernel["ProblemType"]["Gradient"] = False

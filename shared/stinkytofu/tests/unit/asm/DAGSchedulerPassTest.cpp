@@ -4448,6 +4448,51 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
 }
 
+// Reduced from the ULM SIA4 byte-identity failure: the window-edge result must follow program
+// order even when the allocator gives the two split-fence anchors the opposite address order.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowOrderIgnoresAnchorAddresses) {
+    StinkyInstruction* read = createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/100);
+    auto firstAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    auto secondAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    auto lower = std::less<StinkyInstruction*>{}(firstAllocated.first, secondAllocated.first)
+                     ? firstAllocated
+                     : secondAllocated;
+    auto higher = lower == firstAllocated ? secondAllocated : firstAllocated;
+
+    // The supplied order is higher-address pair first. A pointer-keyed map silently reversed it.
+    std::vector<StinkyInstruction*> region{read, higher.first, higher.second, lower.first,
+                                           lower.second};
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    const unsigned readId = regionDag.instToId.at(read);
+    const unsigned higherSignal = regionDag.instToId.at(higher.first);
+    const unsigned higherWait = regionDag.instToId.at(higher.second);
+    const unsigned lowerSignal = regionDag.instToId.at(lower.first);
+    const unsigned lowerWait = regionDag.instToId.at(lower.second);
+    dag::addEdgeById(&regionDag.nodes[higherSignal], &regionDag.nodes[lowerSignal],
+                     regionDag.graph);
+    dag::addEdgeById(&regionDag.nodes[higherWait], &regionDag.nodes[lowerWait], regionDag.graph);
+
+    GirFenceWindowPath path;
+    path.readsBeforeSignal.push_back(read);
+    GirFenceWindowConstraints constraints;
+    constraints.byAnchor[higher.first].push_back(path);
+    constraints.byAnchor[lower.first].push_back(path);
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards.resize(1);
+    hazards.hazards.front().crossAgent = true;
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(1);
+
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage, constraints);
+
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherSignal));
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherWait));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerSignal));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerWait));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerSignal));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerWait));
+}
+
 // A matching WAR relation owned by a neighboring path must not cross this split pair. Exact
 // owner hazards keep their existing handling and unrelated scalar work remains free.
 TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsMissingWarPathAndLeavesScalarFree) {

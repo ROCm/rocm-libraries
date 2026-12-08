@@ -592,6 +592,38 @@ def _supportOccupancyProbe(state):
       and not isCustomKernelConfig(state)
 
 
+def _supportPureGemmArgBit(state):
+  """Whether the host may set the pure-gemm bit (kernarg dword 0 bit 29) for this solution.
+
+  A state-level superset of KernelWriterAssembly.pureGemmArgBitEnabled: non-persistent
+  CompactLoopStore kernels whose only epilogue features are bias, scaleAlphaVec and a
+  runtime activation. A kernel without the codegen ignores the bit: it sits in the gemm
+  count, which only grouped gemm reads, and the host sets it only for single calls.
+  """
+  pt = state["ProblemType"]
+  if state["KernelLanguage"] != "Assembly" or isCustomKernelConfig(state):
+    return False
+  if not state["CompactLoopStore"] or isPersistent(state) or state["GlobalSplitU"] == 0:
+    return False
+  if not state["InternalSupportParams"].get("UseUniversalArgs", True):
+    return False
+  if state.get("UseSubtileImpl") or state.get("PostLoopStoreInNll") or state["StoreRemapVectorWidth"]:
+    return False
+  if state["AdaptiveGemmGSUA"] or state.get("_GlobalAccumulation") == "MultipleBufferSingleKernel":
+    return False
+  if any(pt[k] for k in ("Gradient", "UseE", "UseScaleAB", "UseScaleCD", "OutputAmaxD", "Sparse")) \
+      or pt.get("UseGateResidual") or pt.get("OutputPeerD"):
+    return False
+  activation = pt["ActivationType"].value
+  if activation not in ("none", "all", "hipblaslt_all"):
+    return False
+  if pt["UseScaleAlphaVec"] and scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"]):
+    return False
+  if pt["UseBias"] == 3 or (pt["UseScaleAlphaVec"] and scaleAlphaVectorMode(pt["UseScaleAlphaVec"]) == 3):
+    return False
+  return bool(pt["UseBias"] or pt["UseScaleAlphaVec"] or (activation != "none" and state["ActivationFused"]))
+
+
 def _validateStreamKForceDPOnly(state, printRejectionReason):
   """Legacy validation entry point retained for downstream callers."""
   try:
@@ -1046,7 +1078,6 @@ def tailFoldable(state):
     # PGR1 without a NoLoadLoop and without HalfPLR's TDM disable loads one k-tile past K (its TDM kernel does
     # not assemble on develop either: the last-iteration SrdA/SrdB limit write)
     or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
-    or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
     or du & (du - 1) != 0
     # one wave holds one descriptor per tensor (MX scales fold on the wave-separated sets only)
     or (not tdmWaveSeparated(state) and (state.get("NumWaves", 1) != 1 or isMX))
@@ -3012,10 +3043,13 @@ class Solution(collections.abc.Mapping):
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
     if fusedA2A != "Disabled":
-      if isa[:2] not in ((9, 4), (9, 5)):
+      if fusedA2A == "GemmA2A" and isa[:2] not in ((9, 4), (9, 5), (12, 5)):
         reject(state, printRejectionReason,
-               "FusedA2A=%s requires a gfx94x/gfx95x ISA (the SdmaPacketEmitter "
-               "packet layout is gfx9 only)" % fusedA2A)
+               "FusedA2A=GemmA2A requires a gfx94x/gfx95x/gfx1250 ISA")
+        return
+      if fusedA2A != "GemmA2A" and isa[:2] not in ((9, 4), (9, 5)):
+        reject(state, printRejectionReason,
+               "FusedA2A=%s requires a gfx94x/gfx95x ISA" % fusedA2A)
         return
       if isPersistent(state):
         reject(state, printRejectionReason,
@@ -3039,6 +3073,15 @@ class Solution(collections.abc.Mapping):
       if not state["ProblemType"]["DestDataType"].isBFloat16():
         reject(state, printRejectionReason, "FusedA2A=GemmA2A requires a bf16 D")
         return
+      if isa[:2] == (12, 5):
+        if state["StoreRemapVectorWidth"] == -1:
+          state["StoreRemapVectorWidth"] = 0
+        unsupported = [name for name in ("UseSubtileImpl", "CompactLoopStore", "StoreRemapVectorWidth")
+                       if state[name]]
+        if unsupported:
+          reject(state, printRejectionReason,
+                 "FusedA2A=GemmA2A on gfx1250 does not support %s" % ", ".join(unsupported))
+          return
 
     if state["A2ASubRounds"] != 1 and fusedA2A != "A2AGemm":
       reject(state, printRejectionReason, "A2ASubRounds > 1 requires FusedA2A=A2AGemm")
@@ -3537,6 +3580,9 @@ class Solution(collections.abc.Mapping):
       return
 
     if isaInfoMap[isa].asmCaps.get("HasTHModifier", False):
+      # No nt bit here: resolve auto NonTemporalGate to 0 before the scope check reads its bits.
+      if state["NonTemporalGate"] == -1:
+        state["NonTemporalGate"] = 0
       reservedLoadHints = [
         "TemporalHint%s"%ch for ch in _cacheHintLoadTensors
         if state["TemporalHint%s"%ch] == 7
@@ -4767,11 +4813,17 @@ class Solution(collections.abc.Mapping):
     # tensor with K in dim1 (NN / NT / TT) counts rows and MX scales count MatrixInstK groups; both step
     # (GSUC ? 1 : GSU) k-tiles (tailFoldScaleKDim). Members of one descriptor set that step differently
     # update on their own waves (tailFoldSplitPair, tailFoldMixedSet).
+    # Persistent DataParallel / StreamK fold too: the host already counts ceil(K/DU) iterations per tile
+    # (getItersPerTile), each tile re-initializes its descriptors, and a StreamK work unit's K dim starts at
+    # K - StreamKLocalStart * DU (KernelWriterAssembly.tailFoldSkStart).
     if not state["ReuseAcrossPersistent"]:
       state.pop("_TailFolding", None)
       if tailFoldable(state):
         state["_TailFolding"] = True
         state["NoTailLoop"] = True
+
+    # Capability, fully derived like SupportOccupancyProbe (overrides the solution YAML).
+    state["InternalSupportParams"]["SupportPureGemmArgBit"] = _supportPureGemmArgBit(state)
 
   @staticmethod
   def rapMaxResidentKTiles(state, problemType, isa, isaInfoMap, packedC0, packedC1):
@@ -4997,6 +5049,31 @@ class Solution(collections.abc.Mapping):
                          and depthU > 0
                          and SCALE_SWIZZLE_K % depthU == 0
                          and SCALE_SWIZZLE_K // depthU >= 2)
+
+      # PrefetchLocalRead is not a gate. The dual-period schedule pins its own
+      # plr=0 base and applies for both PLR0 and PLR1, matching the baseline.
+      # The partition constraint belongs after the scale period has confirmed
+      # this is truly dual-period. The provisional gate above also covers
+      # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
+      # retain its existing partition eligibility.
+      if dualPeriodMXFP8:
+        # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
+        # granularity (2 MFMA tiles) with the scheduler's own rule, so count
+        # the partitions with that rule.  Partition-directed prefetch needs
+        # at least two partitions to have a distinct next partition.
+        from ..Components.Subtile.LogicalScheduler import SchedulerConfig
+        SCALE_LR_TILES = 2
+        numPartitions = 1
+        for axis, tiles in zip("MN", state["MIWaveTile"]):
+          numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
+              SchedulerConfig._even_split_size(tiles, SCALE_LR_TILES),
+              tiles, axis, SCALE_LR_TILES))
+        if numPartitions < 2:
+          reject(state, printRejectionReason,
+                 "dual-period MXFP8 requires at least two normalized partitions")
+          state["_DualPeriodMXFP8"] = False
+          return
+
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
 
       # Scale epoch period, in K.  The dual-period path decouples the scale
@@ -8803,6 +8880,29 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
+
+    # NonTemporalGate -1 (auto): `nt` evicts a line after its first L2 request, so use it only when
+    # every Gate dtype reads a full cache line per request. Otherwise, and without Gate, resolve to 0.
+    if state["NonTemporalGate"] == -1:
+      full = False
+      asmCaps = isaInfoMap[isa].asmCaps
+      if state["ProblemType"]["UseGateResidual"] and state["EnableMatrixInstruction"] \
+          and asmCaps["HasNTModifier"] and not asmCaps.get("HasTHModifier", False):
+        gateList = state["ProblemType"]["GateResidualDataTypeList"] or [state["ProblemType"]["DestDataType"]]
+        lineBytes = isaInfoMap[isa].archCaps["CacheLineBytes"]
+        # Same effective MFMA dimensions as ComputeStoreVgprsMFMA(Swap).
+        miT = min(state["MatrixInstM"], state["MatrixInstN"])
+        miM = state["MatrixInstM"] * state["MatrixInstBM"] if state["MatrixInstM"] == 4 else miT
+        miN = state["MatrixInstN"] * state["MatrixInstBN"] if state["MatrixInstN"] == 4 else miT
+        lanes = miM if state["SourceSwap"] else state["WavefrontSize"] // miN
+        svw = state["StoreVectorWidth"] if state["_VectorStore"] else 1
+        # SourceSwap lanes are VectorWidthA elements apart, so a smaller store width leaves gaps.
+        full = not (state["SourceSwap"] and svw < state["VectorWidthA"])
+        for gate in gateList:
+          laneBytes = svw * gate.numBytes()
+          if min(lineBytes, lanes * laneBytes) * min(1, 16 / laneBytes) < lineBytes:
+            full = False
+      state["NonTemporalGate"] = 4 if full else 0
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
