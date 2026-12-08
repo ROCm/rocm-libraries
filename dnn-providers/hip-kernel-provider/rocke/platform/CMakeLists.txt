@@ -184,16 +184,10 @@ endfunction()
 set(_ROCKE_INSTALLED_PYTEST
     "python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env")
 
-# A pytest entry whose share of a CI shard takes more than a few seconds and
-# whose tests launch kernels in few or none of them puts this text right after
-# ${_ROCKE_INSTALLED_PYTEST}: CTest runs a shard's entries one at a time, and
-# the rocke.tests.ctest_workers plugin runs the entry's share in worker
-# processes, each on its own block of the CPUs; the few GPU tests of such an
-# entry share the shard's GPU among the workers. A GPU entry whose tests compile
-# their kernels on the CPU before they launch them takes it too, its workers
-# sharing the shard's GPU; one whose tests share a compiled kernel across
-# parameter sets keys its shards by the parameters that select the kernel
-# (rocke_shard_group), so each kernel compiles in one worker.
+# The text a pytest entry puts right after ${_ROCKE_INSTALLED_PYTEST} to run its
+# share of a CI shard in worker processes (rocke.tests.ctest_workers), each on
+# its own block of the CPUs. TESTING.md section 5.0.2 ("Worker processes within
+# a CI shard") says which entries take it.
 set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers 4")
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The

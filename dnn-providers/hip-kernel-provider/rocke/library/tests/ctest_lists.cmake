@@ -965,8 +965,8 @@ rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
 # Dense additive-bias numeric lanes, gfx942 and gfx950. Their own entry, selected by
 # name like the two above. The modules key their CI shards by the parameters that
 # select the kernel (rocke_shard_group), and the workers split a shard's share by
-# the same keys, so a kernel compiles in one worker of one shard only, once. A GPU
-# of another arch skips its device cases.
+# the same keys, so each kernel compiles once, in one worker of one shard. A GPU of
+# another arch skips its device cases.
 rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest WORKERS GPU
   TESTS test_attention_dense_bias_gfx942_gpu.py test_attention_dense_bias_gfx950_gpu.py
   ARGUMENTS -v -rs

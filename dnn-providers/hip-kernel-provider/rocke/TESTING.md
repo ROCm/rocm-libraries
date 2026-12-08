@@ -899,7 +899,13 @@ in seconds with `@pytest.mark.rocke_shard_cost(seconds)`; the keys that carry
 a cost are then spread over the CI shards heaviest first, each onto the CI
 shard with the least declared cost so far (`rocke.tests.ci_shard.place_keys`).
 Keys without a cost keep the hash. Mark only the few groups that unbalance an
-entry, measured with `--durations`.
+entry, measured with `--durations`. Tests that share costly work by some of
+their parameters, such as GPU tests that compile one kernel per value of the
+parameters that select it, or rows that check the same inputs against one
+memoized reference, say which with
+`@pytest.mark.rocke_shard_group(name, ...)`: their key is then the module path
+plus the values of those parameters only, so they run on one CI shard, in one
+worker, and the work is done once.
 
 **How an entry turns on sharding.** `platform/CMakeLists.txt` defines
 `_ROCKE_INSTALLED_PYTEST` as
@@ -983,8 +989,10 @@ code when they cannot run on this machine.
 
 **Worker processes within a CI shard.** CTest runs a CI shard's entries one at a
 time, so one pytest entry runs on one CPU of the shard's machine. A pytest entry
-that takes more than a few seconds of a shard and launches kernels in few or
-none of its tests gives `WORKERS` to `rocke_installed_pytest_entry`, which
+that takes more than a few seconds of a shard gives `WORKERS` to
+`rocke_installed_pytest_entry` when its tests launch kernels in few or none of
+them, or when they compile their kernels on the CPU before they launch them (a
+GPU entry), which
 follows `_ROCKE_INSTALLED_PYTEST` with `_ROCKE_INSTALLED_PYTEST_WORKERS` (`-p
 rocke.tests.ctest_workers --rocke-workers 4`, `platform/CMakeLists.txt`). The
 entry's process then starts up to four pytest workers on its own command line,
@@ -994,10 +1002,10 @@ with their combined status. Each worker keeps the same items the CI shard keeps,
 then its own part of them: the costed keys heaviest first, the others by a hash
 salted apart from the shard's. Each item runs in exactly one worker. The entry's
 log shows each worker's output as it comes, every line prefixed with
-`[w<index>]`. The few GPU tests of such an entry (the platform pytest parts have
-some) share the shard's GPU among the workers. `rocke_library_gpu_pytest` takes
-workers too, its workers sharing the shard's GPU: its tests compile their
-kernels on the CPU before they launch them. Mark a test `rocke_run_alone` when
+`[w<index>]`. The GPU tests of such an entry share the shard's GPU among the
+workers. A GPU entry whose tests share a compiled kernel across parameter sets
+keys its shards by the parameters that select the kernel
+(`rocke_shard_group`, above), so each kernel compiles in one worker. Mark a test `rocke_run_alone` when
 another process using the device at the same time can change its result, as when
 it needs most of the device's memory or reads the free memory. No worker runs
 it: when the CI shard selects such tests, the entry runs them one after another
