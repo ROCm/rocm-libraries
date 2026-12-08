@@ -1,1 +1,0 @@
-* [Numerics] Fixed CheckNumerics statistics-mode argument handling, launch dimensions, and extrema reductions. Bounded the grid-stride reduction to eight blocks per compute unit to limit atomic contention. Empty tensors return without allocation or a GPU launch, and element counts are no longer narrowed to `int`.

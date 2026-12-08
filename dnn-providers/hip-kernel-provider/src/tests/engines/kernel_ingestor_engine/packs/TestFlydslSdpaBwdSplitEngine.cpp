@@ -2132,12 +2132,19 @@ TEST(TestFlydslSdpaBwdSplitLaunch, ALaunchWithoutItsWorkspaceIsRefused)
 // Dispatch handlers
 // ---------------------------------------------------------------------------
 
-TEST(TestFlydslSdpaBwdSplitDispatch, NoSlotHandlerSupportsSaving)
+TEST(TestFlydslSdpaBwdSplitDispatch, EverySlotHandlerSupportsSavingAllLaunches)
 {
     for(const Slot slot : SLOTS)
     {
-        EXPECT_FALSE(dispatchHandler(splitSymbols(slot)).supportsSaving());
+        EXPECT_TRUE(dispatchHandler(splitSymbols(slot)).supportsSaving());
+        EXPECT_TRUE(dispatchHandler(splitSymbols(slot)).supportsSavingAllLaunches());
     }
+    EXPECT_TRUE(dispatchHandler(DQ_REDUCE).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(DQ_REDUCE).supportsSavingAllLaunches());
+    EXPECT_TRUE(dispatchHandler(DKDV_U2).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(DKDV_U2).supportsSavingAllLaunches());
+    EXPECT_TRUE(dispatchHandler(DQ_U2).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(DQ_U2).supportsSavingAllLaunches());
 }
 
 TEST(TestFlydslSdpaBwdSplitDispatch, EachSlotsWorkspaceBytesAreItsScratchOnly)
@@ -2268,9 +2275,14 @@ TEST(TestFlydslSdpaBwdSplitDispatch, TheDqHandlersDeclareTheirLaunchesAndTheOthe
     {
         EXPECT_TRUE(dispatchHandler(splitSymbols(slot)).launchNames().empty());
     }
+}
+
+TEST(TestFlydslSdpaBwdSplitDispatch, ThePrepSinkHandlerDeclaresItsLaunchesAndSavesThem)
+{
     EXPECT_EQ(dispatchHandler(PREP_SINK).launchNames(),
               (std::set<std::string>{"prep", "dsink_reduce"}));
-    EXPECT_FALSE(dispatchHandler(PREP_SINK).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(PREP_SINK).supportsSaving());
+    EXPECT_TRUE(dispatchHandler(PREP_SINK).supportsSavingAllLaunches());
 }
 
 const char* const PREP_ENTRY_SYMBOL = "prep_entry_symbol";
@@ -2344,11 +2356,9 @@ TEST(TestFlydslSdpaBwdSplitDispatch, OnlyTheDqSlotsScratchIsAWorkspaceBytesEvenF
               0U);
 }
 
-TEST(TestFlydslSdpaBwdSplitDispatch, TheDqReduceAndDqU2HandlersDeclareTheirLaunchesAndDoNotSave)
+TEST(TestFlydslSdpaBwdSplitDispatch, TheDqU2HandlerDeclaresItsLaunches)
 {
-    EXPECT_FALSE(dispatchHandler(DQ_REDUCE).supportsSaving());
     EXPECT_EQ(dispatchHandler(DQ_U2).launchNames(), (std::set<std::string>{"dq", "tailzero"}));
-    EXPECT_FALSE(dispatchHandler(DQ_U2).supportsSaving());
 }
 
 TEST(TestFlydslSdpaBwdSplitDispatch, TheDqReduceHandlerHasTheDqHandlersScratch)
@@ -2926,7 +2936,6 @@ KernelDefinition dkdvSourcesRow(const RowSpec& row,
 TEST(TestFlydslSdpaBwdSplitDispatch, TheDkdvU2HandlerLaunchesTheDkOnlyAndTheDvOnlyObject)
 {
     EXPECT_EQ(dispatchHandler(DKDV_U2).launchNames(), (std::set<std::string>{"dkdv", "dvonly"}));
-    EXPECT_FALSE(dispatchHandler(DKDV_U2).supportsSaving());
 
     const auto spec = withValueHeads(baseSpec(), 4, 2);
     const GraphFixture fixture(buildSdpaBwdGraph(spec));

@@ -6,8 +6,7 @@
 
 #if MIOPEN_BACKEND_HIP
 
-#include <half/half.hpp>
-using half = half_float::half;
+#include "gtest_common.hpp"
 #include <hip_float8.hpp>
 #include <miopen/bfloat16.hpp>
 #include <miopen/check_numerics.hpp>
@@ -29,7 +28,6 @@ using half = half_float::half;
 #include <vector>
 
 #include "get_handle.hpp"
-#include "gtest_common.hpp"
 
 MIOPEN_LIB_ENV_VAR(MIOPEN_CHECK_NUMERICS)
 MIOPEN_LIB_ENV_VAR(MIOPEN_DEBUG_LOGGING_QUIETING_DISABLE)
@@ -328,7 +326,7 @@ TEST_P(GPU_CheckNumericsInput_FP32, StatsAndFlags)
     {
         // More than the capped host grid can cover in one pass, across multiple blocks.
         // This validates every element, not the exact geometry: an uncapped grid is valid too.
-        const size_t count = 256 * 8 * handle.GetMaxHardwareComputeUnits() + 512;
+        const size_t count = size_t{256} * 8 * handle.GetMaxHardwareComputeUnits() + 512;
         input.resize(count);
         for(size_t i = 0; i < count; i += 4)
         {
