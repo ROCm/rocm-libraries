@@ -594,6 +594,13 @@ private:
     rocblas_device_memory_ownership device_memory_owner;
     size_t                          device_memory_query_size;
 
+    // A rocBLAS-managed allocation detached while the stream was capturing, where freeing is
+    // not permitted. Released by the next device memory change outside capture or by the destructor.
+    void* deferred_free_memory = nullptr;
+
+    // Free deferred_free_memory unless the stream is capturing
+    rocblas_status release_deferred_device_memory();
+
     bool stream_order_alloc = false;
 
     // Solution fitness query (used for internal testing)

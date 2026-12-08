@@ -15,5 +15,6 @@ Tests:
   category: quick
   function: handle_memory_reset
   precision: *single_precision
+  graph_test: [false, true]  # false: hipMalloc pass, true: stream-ordered allocation pass
 
 ...

@@ -160,6 +160,14 @@ _rocblas_handle::~_rocblas_handle()
             << std::endl;
         rocblas_abort();
     }
+    // Free any allocation detached during stream capture. It is skipped (and so leaked)
+    // only if the stream is still capturing.
+    rocblas_status deferred_status = release_deferred_device_memory();
+    if(deferred_status != rocblas_status_success)
+        rocblas_cerr << "rocBLAS error during freeing of deferred device memory in handle "
+                        "destructor: "
+                     << rocblas_status_to_string(deferred_status) << std::endl;
+
     // Free device memory unless it's user-owned
     if(device_memory_owner != rocblas_device_memory_ownership::user_owned)
     {
@@ -589,11 +597,25 @@ static rocblas_status free_existing_device_memory(rocblas_handle handle)
     if(handle->device_memory_in_use)
         return rocblas_status_internal_error;
 
+    // Release any allocation detached earlier during stream capture (no-op while capturing)
+    rocblas_status status = handle->release_deferred_device_memory();
+    if(status != rocblas_status_success)
+        return status;
+
     // Free existing device memory in handle, unless owned by user
     if(handle->device_memory
        && handle->device_memory_owner != rocblas_device_memory_ownership::user_owned)
     {
-        if(!handle->stream_order_alloc)
+        if(handle->is_stream_in_capture_mode())
+        {
+            // hipFree/hipFreeAsync of memory allocated outside the capture is not permitted
+            // while the stream is capturing. Detach it so a new workspace can be bound now,
+            // and free it at the next change outside capture or in the destructor.
+            if(handle->deferred_free_memory)
+                return rocblas_status_internal_error;
+            handle->deferred_free_memory = handle->device_memory;
+        }
+        else if(!handle->stream_order_alloc)
             RETURN_IF_HIP_ERROR((hipFree)(handle->device_memory));
         else
             RETURN_IF_HIP_ERROR((hipFreeAsync)(handle->device_memory, handle->stream));
@@ -604,6 +626,24 @@ static rocblas_status free_existing_device_memory(rocblas_handle handle)
     handle->device_memory       = nullptr;
     handle->device_memory_owner = rocblas_device_memory_ownership::rocblas_managed;
 
+    return rocblas_status_success;
+}
+
+/*******************************************************************************
+ * Free an allocation detached during stream capture. Stays deferred while the
+ * stream is still capturing.
+ ******************************************************************************/
+rocblas_status _rocblas_handle::release_deferred_device_memory()
+{
+    if(!deferred_free_memory || is_stream_in_capture_mode())
+        return rocblas_status_success;
+
+    if(!stream_order_alloc)
+        RETURN_IF_HIP_ERROR((hipFree)(deferred_free_memory));
+    else
+        RETURN_IF_HIP_ERROR((hipFreeAsync)(deferred_free_memory, stream));
+
+    deferred_free_memory = nullptr;
     return rocblas_status_success;
 }
 
@@ -641,6 +681,12 @@ static rocblas_status allocate_default_managed_device_memory(rocblas_handle hand
         handle->device_memory_owner = rocblas_device_memory_ownership::user_managed;
     else
         handle->device_memory_owner = rocblas_device_memory_ownership::rocblas_managed;
+
+    // Allocation is not permitted while the stream is capturing. A restore then leaves the
+    // handle rocBLAS-managed with no pool, as before the restore was introduced. Callers that
+    // need the default pool back reset the size outside capture.
+    if(!for_new_handle && handle->is_stream_in_capture_mode())
+        return rocblas_status_success;
 
     if(!handle->stream_order_alloc)
     {
