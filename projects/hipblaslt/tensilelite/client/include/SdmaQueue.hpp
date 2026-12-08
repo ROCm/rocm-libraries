@@ -21,6 +21,7 @@
 #include "hsakmt/hsakmt.h"
 #include "hsakmt/hsakmttypes.h"
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -236,15 +237,7 @@ namespace TensileLite
         {
             if(mask & ~1u)
                 mask &= ~1u;
-            if(mask == 0)
-                return 0;
-            size_t engines = 0;
-            for(uint32_t b = 0; b < 32; ++b)
-                engines += (mask >> b) & 1u;
-            k %= engines;
-            for(uint32_t b = 0;; ++b)
-                if((mask & (1u << b)) && k-- == 0)
-                    return b;
+            return sdmaMaskEngine(mask, k);
         }
 
         // Engine of the `remote`-th remote peer queue of a node with target `gfx`, given
@@ -275,6 +268,26 @@ namespace TensileLite
                                     props.NumSdmaXgmiEngines,
                                     remote,
                                     rotate);
+        }
+
+        // Engine for the sdmaQueuePlan entry `q` of srcNode's queue to dstNode.
+        inline uint32_t
+            sdmaPlanEngine(uint32_t srcNode, uint32_t dstNode, SdmaQueuePlan const& q, int rotate)
+        {
+            return q.spread ? sdmaMaskEngine(sdmaRecommendedEngineMask(srcNode, dstNode), q.k)
+                            : sdmaQueueEngine(srcNode, dstNode, q.k, rotate);
+        }
+
+        // The `engines` of sdmaQueuePlan for HIP device `device`: the engines in the union of
+        // KFD's recommended masks for its links to the other devices of `peers`.
+        inline size_t sdmaRecommendedEngineCount(int device, std::vector<int> const& peers)
+        {
+            const uint32_t node = sdmaNodeIdForDevice(device);
+            uint32_t       mask = 0;
+            for(int peer : peers)
+                if(peer != device)
+                    mask |= sdmaRecommendedEngineMask(node, sdmaNodeIdForDevice(peer));
+            return std::bitset<32>(mask).count();
         }
 
         // One SDMA queue: owns a 256KB Uncached ring and the KFD queue resource.
