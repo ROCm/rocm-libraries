@@ -37,6 +37,7 @@ from .coverage import device_field_coverage, enforce_device_coverage, propose_fe
 from .feature_search import SEARCH_ADAPTERS, add_search_budget_arguments, search_seeds
 from .evaluate import (
     BENCHMARK_COLUMN,
+    SOURCE_COLUMN,
     finite_values,
     problem_keys,
     resolve_grouping,
@@ -1312,7 +1313,8 @@ def read_regime_manifest(manifest: Path) -> dict:
     """benchmark -> its regime columns, from one `hipdnn_corpus_gen` manifest.csv.
 
     Facet columns run from after `regime` up to `source`; they become envelope columns
-    (`regime`, `regime.<facet>`, `regime.operation`), never features.
+    (`regime`, `regime.<facet>`, `regime.operation`, and `source` as `SOURCE_COLUMN`),
+    never features.
     """
     labels: dict = {}
     with Path(manifest).open(newline="", encoding="utf-8") as handle:
@@ -1332,6 +1334,8 @@ def read_regime_manifest(manifest: Path) -> dict:
                 **{f"regime.{facet}": record[facet] for facet in facets},
                 # Two operations may share a regime label, so record which one.
                 **({"regime.operation": record["op"]} if record.get("op") else {}),
+                # Model-sourced vs synthetic shapes, for `evaluate`'s per-source table.
+                **({SOURCE_COLUMN: record["source"]} if record.get("source") else {}),
             }
     return labels
 
@@ -1339,7 +1343,7 @@ def read_regime_manifest(manifest: Path) -> dict:
 def corpus_regimes(graph_paths) -> dict:
     """Each graph's regime, from its corpus's `manifest.csv`: benchmark -> columns.
 
-    Feeds `evaluate`'s per-regime table (RFC 0019.13 §11.2).
+    Feeds `evaluate`'s per-regime and per-source tables (RFC 0019.13 §11.2).
     """
     labels: dict = {}
     for directory in sorted(

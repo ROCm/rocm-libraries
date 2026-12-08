@@ -139,7 +139,7 @@ namespace hipblaslt_bench
 
         TcpRendezvous rendezvous(env, kRendezvousTimeoutSec);
 
-        if(!join_group(env, rendezvous, HIPBLASLT_DEVICE_COMM_MAX_WORLD))
+        if(!join_group(env, rendezvous, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD))
             return kRankChildSkipped;
 
         const CollectiveAgreement agreement = make_agreement(rendezvous, env.world);
@@ -202,13 +202,13 @@ namespace hipblaslt_bench
         bool cleared  = true;
         for(uint32_t i = 0; i < launches && verified; ++i)
         {
-            const uint32_t slice = i % kRecvSlices;
-            const bool     sliced
-                = hipblasLtFusionSetAttribute(res.fused,
-                                              HIPBLASLT_FUSION_A2A_RECV_PTRS,
-                                              res.recvPtrs[slice],
-                                              arg.a2a_world * sizeof(res.recvPtrs[slice][0]))
-                  == HIPBLAS_STATUS_SUCCESS;
+            const uint32_t slice  = i % kRecvSlices;
+            const bool     sliced = hipblasLtExperimentalFusionSetAttribute(
+                                    res.fused,
+                                    HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS,
+                                    res.recvPtrs[slice],
+                                    arg.a2a_world * sizeof(res.recvPtrs[slice][0]))
+                                == HIPBLAS_STATUS_SUCCESS;
 
             launch(int64_t(i));
 

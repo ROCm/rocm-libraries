@@ -264,6 +264,29 @@ inline bool isServableRaggedOffsetTensor(const MatchContext& context, int64_t ui
 }
 
 /**
+ * @brief Whether @p tensor, the LSE / stats, is packed through the table @p offsetUid in either
+ *        token-major or head-major `(H, T)` layout.
+ *
+ * Its ragged offset is @p offsetUid and its `ragged_offset_multiplier` is its own (positive)
+ * sequence stride, as for isPackedThrough. Unlike isPackedThrough, the sequence stride need not
+ * cover one token's span: a head-major `(H, T)` packing has a sequence stride of 1 and a head
+ * stride of at least the token count.
+ */
+inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
+{
+    const auto* dims = tensor.dims();
+    const auto* strides = tensor.strides();
+    if(!tensor.ragged_offset_tensor_uid().has_value()
+       || *tensor.ragged_offset_tensor_uid() != offsetUid || dims == nullptr || strides == nullptr
+       || dims->size() != SDPA_RANK || strides->size() != SDPA_RANK)
+    {
+        return false;
+    }
+    const int64_t sequenceStride = strides->Get(SEQ_AXIS);
+    return sequenceStride > 0 && tensor.ragged_offset_multiplier() == sequenceStride;
+}
+
+/**
  * @brief Whether @p tensor is packed token by token through the table @p offsetUid, with
  *        offsets that count tokens.
  *
@@ -275,19 +298,13 @@ inline bool isServableRaggedOffsetTensor(const MatchContext& context, int64_t ui
  */
 inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
 {
+    if(!isPackedStatsThrough(tensor, offsetUid))
+    {
+        return false;
+    }
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
-    if(!tensor.ragged_offset_tensor_uid().has_value()
-       || *tensor.ragged_offset_tensor_uid() != offsetUid || dims == nullptr || strides == nullptr
-       || dims->size() != SDPA_RANK || strides->size() != SDPA_RANK)
-    {
-        return false;
-    }
     const int64_t sequenceStride = strides->Get(SEQ_AXIS);
-    if(tensor.ragged_offset_multiplier() != sequenceStride)
-    {
-        return false;
-    }
     // The callers have checked the strides of every non-unit axis positive, so the span is at
     // least 1 and so is a sequence stride that covers it.
     int64_t tokenSpan = 1;

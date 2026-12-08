@@ -34,8 +34,10 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <Tensile/Tensile.hpp>
@@ -44,6 +46,7 @@
 #include <Tensile/CachingLibrary.hpp>
 #include <Tensile/ContractionProblem_fwd.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <Tensile/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>
@@ -60,201 +63,6 @@
 
 namespace TensileLite
 {
-    #define CustomArgSemantic_MACRO \
-        /* Core GEMM problem args */ \
-        X_MACRO(SizeFree0) \
-        X_MACRO(SizeFree1) \
-        X_MACRO(SizeFree2) \
-        X_MACRO(SizeFree3) \
-        X_MACRO(SizeSum) \
-        X_MACRO(SizeSumDiv2) \
-        X_MACRO(SizeSum1) \
-        X_MACRO(SizeSum2) \
-        X_MACRO(StrideA0) \
-        X_MACRO(StrideA1) \
-        X_MACRO(StrideA2) \
-        X_MACRO(StrideB0) \
-        X_MACRO(StrideB1) \
-        X_MACRO(StrideB2) \
-        X_MACRO(StrideC0) \
-        X_MACRO(StrideC1) \
-        X_MACRO(StrideC2) \
-        X_MACRO(StrideD0) \
-        X_MACRO(StrideD1) \
-        X_MACRO(StrideD2) \
-        X_MACRO(StrideE0) \
-        X_MACRO(StrideE1) \
-        X_MACRO(StrideScaleA0) \
-        X_MACRO(StrideScaleA1) \
-        X_MACRO(StrideScaleB0) \
-        X_MACRO(StrideScaleB1) \
-        X_MACRO(StrideA0Bytes) \
-        X_MACRO(StrideB0Bytes) \
-        X_MACRO(StrideC0Bytes) \
-        X_MACRO(StrideD0Bytes) \
-        X_MACRO(StrideMetadata0) \
-        X_MACRO(StrideMetadata1) \
-        X_MACRO(StrideCK) \
-        X_MACRO(Alpha) \
-        X_MACRO(Beta) \
-        X_MACRO(ComputeUnits) \
-        X_MACRO(SplitK) \
-        X_MACRO(OutputBF16) \
-        X_MACRO(Padding) \
-        X_MACRO(ConstantZero) \
-        X_MACRO(ConstantOne) \
-        X_MACRO(DebugPattern) \
-        /* Pointer args */ \
-        X_MACRO(AddressA) \
-        X_MACRO(AddressB) \
-        X_MACRO(AddressC) \
-        X_MACRO(AddressD) \
-        X_MACRO(AddressE) \
-        X_MACRO(AddressMetadata) \
-        X_MACRO(AddressWorkspace) \
-        X_MACRO(AddressFlags) \
-        X_MACRO(AddressSynchronizer) \
-        X_MACRO(AddressTD) \
-        X_MACRO(AddressScaleA) \
-        X_MACRO(AddressScaleB) \
-        X_MACRO(AddressScaleC) \
-        X_MACRO(AddressScaleD) \
-        X_MACRO(AddressMXScaleA) \
-        X_MACRO(AddressMXScaleB) \
-        X_MACRO(AddressScaleAlphaVec) \
-        X_MACRO(AddressBias) \
-        X_MACRO(AddressAmaxOut) \
-        X_MACRO(AmaxWS) \
-        X_MACRO(AmaxSync) \
-        X_MACRO(Synchronizer) \
-        X_MACRO(DebugBuffer) \
-        /* Kernel metadata args */ \
-        X_MACRO(GemmInfo) \
-        X_MACRO(GemmCount) \
-        X_MACRO(InternalArgs) \
-        X_MACRO(InternalArgs1) \
-        X_MACRO(TensileInternalArg0) \
-        X_MACRO(TensileInternalArg1) \
-        X_MACRO(NumWorkGroups) \
-        /* Persistent and legacy scheduling args */ \
-        X_MACRO(ItersPerTile) \
-        X_MACRO(MagicNumberItersPerTile) \
-        X_MACRO(MagicShiftItersPerTile) \
-        X_MACRO(TotalIters) \
-        X_MACRO(SKItersPerWG) \
-        X_MACRO(SKGrid) \
-        X_MACRO(SKTilesAndSplit) \
-        X_MACRO(MagicNumberSizeAlg1) \
-        X_MACRO(MagicShiftSizeAlg1) \
-        X_MACRO(MagicNumberSizeAlg2) \
-        X_MACRO(MagicShiftSizeAlg2) \
-        /* Epilogue control args */ \
-        X_MACRO(BiasType) \
-        X_MACRO(StrideBias) \
-        X_MACRO(FactorDim) \
-        X_MACRO(ActivationTypeArg) \
-        X_MACRO(ActivationArg) \
-        X_MACRO(GSUSync) \
-        /* Random seed args */ \
-        X_MACRO(RNDSeed) \
-        /* The whole fixed-size fused GEMM-A2A kernarg segment */ \
-        X_MACRO(FusedA2ASegment) \
-        /* Appended to preserve existing CustomArgSemantic values. */ \
-        X_MACRO(PersistentGrid) \
-        X_MACRO(BatchOffsetD) \
-        X_MACRO(BatchOffsetC) \
-        X_MACRO(BatchOffsetA) \
-        X_MACRO(BatchOffsetB) \
-        X_MACRO(AddressGateResidual) \
-        X_MACRO(GateResidualType) \
-        X_MACRO(StrideGate0) \
-        X_MACRO(StrideGate1) \
-        X_MACRO(StrideGate2) \
-        X_MACRO(StrideE2) \
-        X_MACRO(StrideScaleA2) \
-        X_MACRO(StrideScaleB2) \
-        X_MACRO(StrideMetadata2) \
-        /* rocRoller libdivide workgroup-mapping kernargs. The RR_ prefix keeps \
-           them distinct from another generator's WorkgroupMapping. */ \
-        X_MACRO(RR_WorkgroupMapping) \
-        X_MACRO(RR_MagicMultipleWgm) \
-        X_MACRO(RR_MagicShiftAndSignWgm) \
-        X_MACRO(RR_MagicMultipleNumTilesN) \
-        X_MACRO(RR_MagicShiftAndSignNumTilesN) \
-        X_MACRO(RR_QuotientTilesMByWgm) \
-        X_MACRO(RR_MagicMultipleWgmTail) \
-        X_MACRO(RR_MagicShiftAndSignWgmTail) \
-        X_MACRO(RR_QuotientTilesByBlock) \
-        X_MACRO(RR_MagicMultipleWgmMainBlock) \
-        X_MACRO(RR_MagicShiftAndSignWgmMainBlock) \
-        X_MACRO(AddressScaleZeroA) \
-        X_MACRO(ScaleBlockSizeA) \
-        X_MACRO(ESMRuntimeSupported) \
-        X_MACRO(DeltaPeerD)
-
-    enum class CustomArgSemantic
-    {
-        #define X_MACRO(name) name,
-        CustomArgSemantic_MACRO
-        #undef X_MACRO
-        COUNT,
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomArgSemantic arg);
-    TENSILELITEHOST_EXPORT CustomArgSemantic fromStringCustomArgSemantic(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomArgSemantic& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomArgSemantic& t);
-
-    struct CustomArgDefinition
-    {
-        CustomArgType type;
-        CustomArgSemantic semantic;
-        size_t padding = 0;
-        size_t index   = 0;
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomArgDefinition arg);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomArgDefinition& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomArgDefinition& t);
-
-    enum CustomGridSize
-    {
-        One,
-        TilesX,
-        TilesY,
-        Batch,
-        TilesXY,
-        TilesXYBatch,
-        StreamKWithBatch,
-        StreamKNoBatch,
-        TilesXYBatchGSU,
-        PersistentGrid,
-        PersistentWithBatch,
-        PersistentNoBatch,
-        TilesYGSU,
-        ComputeUnits,
-        CustomGridSize_Count,
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomGridSize mode);
-    TENSILELITEHOST_EXPORT CustomGridSize fromStringCustomGridSize(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomGridSize& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomGridSize& t);
-
-    enum CustomWorkspaceType
-    {
-        None,
-        SplitK,
-        StreamK,
-        StreamKWithReduction,
-        CustomWorkspaceType_Count,
-    };
-
-    TENSILELITEHOST_EXPORT std::string toString(CustomWorkspaceType type);
-    TENSILELITEHOST_EXPORT CustomWorkspaceType fromStringCustomWorkspaceType(std::string& str);
-    TENSILELITEHOST_EXPORT std::ostream& operator<<(std::ostream& stream, const CustomWorkspaceType& t);
-    TENSILELITEHOST_EXPORT std::istream& operator>>(std::istream& stream, CustomWorkspaceType& t);
-
     struct CustomKernel
     {
         // Every member needs a default: mapOptional leaves absent keys untouched, so an
@@ -272,10 +80,18 @@ namespace TensileLite
         // rely on sizeMapping for workspace/Stream-K decisions, so several code
         // paths must treat them like the legacy non-custom case.
         bool generated = false;
+        // Workgroups this kernel can keep resident per CU, captured from its
+        // static resource usage. 0 means not recorded. Only the rocRoller
+        // Stream-K grid reads it (see rocRollerStreamKGrid).
+        size_t occupancy = 0;
         // Declared by a hand-written kernel that reduces every row of D in the
-        // same order, so identical rows of A give bitwise-identical rows of D.
-        // Uniform summation order refuses hand-written kernels without it.
+        // same order. A data-parallel RR_GEMM kernel runs without it. Other
+        // hand-written kernels are refused while uniform summation order is on.
         bool uniformSummationOrder = false;
+        // Declared by a rocRoller kernel: the K-loop unroll it was generated
+        // with (rocRoller's prefetchInFlight). 0 means not declared, and
+        // hipBLASLt's rocRoller-off selector never picks such a kernel.
+        int unroll = 0;
     };
   
     // Elements in one slot of the GSU (MBSK) reduction buffer. Usage there is
@@ -393,7 +209,6 @@ namespace TensileLite
 
     // None selects ordinary GEMM; DataParallel and StreamK use persistent workgroups.
     enum class TileProcessingStrategy { None, DataParallel, StreamK };
-    enum class WorkAssignment { StaticGrid, DynamicWorkQueue, Hybrid };
 
     inline char const* toString(TileProcessingStrategy strategy)
     {
@@ -405,13 +220,13 @@ namespace TensileLite
         }
         throw std::runtime_error("Invalid TileProcessingStrategy");
     }
-    inline char const* toString(WorkAssignment assignment)
+    inline char const* toString(StreamK::WorkAssignment assignment)
     {
         switch(assignment)
         {
-        case WorkAssignment::StaticGrid: return "StaticGrid";
-        case WorkAssignment::DynamicWorkQueue: return "DynamicWorkQueue";
-        case WorkAssignment::Hybrid: return "Hybrid";
+        case StreamK::WorkAssignment::StaticGrid: return "StaticGrid";
+        case StreamK::WorkAssignment::DynamicWorkQueue: return "DynamicWorkQueue";
+        case StreamK::WorkAssignment::Hybrid: return "Hybrid";
         }
         throw std::runtime_error("Invalid WorkAssignment");
     }
@@ -426,11 +241,11 @@ namespace TensileLite
         throw std::runtime_error("Invalid TileProcessingStrategy");
     }
 
-    inline WorkAssignment parseWorkAssignment(std::string const& name)
+    inline StreamK::WorkAssignment parseWorkAssignment(std::string const& name)
     {
-        for(auto assignment : {WorkAssignment::StaticGrid,
-                               WorkAssignment::DynamicWorkQueue,
-                               WorkAssignment::Hybrid})
+        for(auto assignment : {StreamK::WorkAssignment::StaticGrid,
+                               StreamK::WorkAssignment::DynamicWorkQueue,
+                               StreamK::WorkAssignment::Hybrid})
             if(name == toString(assignment))
                 return assignment;
         throw std::runtime_error("Invalid WorkAssignment");
@@ -438,86 +253,87 @@ namespace TensileLite
 
     struct SizeMapping
     {
-        int                    a2aSubRounds     = 1;
-        bool                   activationFused  = true;
-        int                    adaptiveGemm     = 0;
-        int                    adaptiveGemmGSUA = 0;
-        int                    adaptiveGemmNTAB = 0;
-        bool                   BufferLoad       = true;
-        bool                   BufferStore      = true;
-        dim3                   clusterDim{1, 1, 1};
-        int                    CUOccupancy                            = 0;
-        int                    customMainLoopScheduling               = 0;
-        size_t                 depthU                                 = 0;
-        bool                   DirectToLdsA                           = false;
-        bool                   DirectToLdsB                           = false;
-        bool                   DirectToVgprA                          = false;
-        bool                   DirectToVgprB                          = false;
-        bool                   enableLDSTrA                           = false;
-        bool                   enableLDSTrB                           = false;
-        int                    expertSchedulingMode                   = 0;
-        int                    globalAccumulation                     = 0;
-        int16_t                globalSplitU                           = 0;
-        bool                   globalSplitUCoalesced                  = false;
-        size_t                 globalSplitUPGR                        = 0;
-        bool                   globalSplitUWorkGroupMappingRoundRobin = false;
-        size_t                 grvwA                                  = 1;
-        size_t                 grvwB                                  = 1;
-        size_t                 gwvwC                                  = 1;
-        size_t                 gwvwD                                  = 1;
-        int                    HalfPLR                                = 0;
-        bool                   hasTemporalHint                        = false;
-        int                    LocalSplitU                            = 1;
-        dim3                   macroTile;
-        int                    magicDivAlg            = 1;
-        int                    MathClocksUnrolledLoop = 0;
-        std::array<int, 4>     matrixInstruction{};
-        int                    Multicast                  = 0;
-        int                    nonTemporalA               = 0;
-        int                    nonTemporalB               = 0;
-        int                    NonTemporalD               = 0;
-        int                    NumLoadsCoalescedA         = 0;
-        int                    NumLoadsCoalescedB         = 0;
-        bool                   OneLDSBuffer               = false;
-        size_t                 packBatchDims              = 0;
-        int                    packSummationDims          = 0;
-        int                    persistentKernel           = 0;
-        bool                   persistentKernelAlongBatch = false;
-        int                    prefetchAcrossPersistent   = 0;
-        int                    PrefetchGL2                = 0;
-        int                    PrefetchGlobalRead         = 2;
-        int                    PrefetchLocalRead          = 1;
-        bool                   sourceKernel               = false;
-        bool                   SourceSwap                 = false;
-        size_t                 staggerStrideShift         = 0;
-        size_t                 staggerU                   = 0;
-        size_t                 staggerUMapping            = 0;
-        int                    streamKAtomic              = 0;
-        size_t                 synchronizerSizePerWG      = 0;
-        int                    TDMInst                    = 0;
-        int                    temporalHintA              = 0;
-        int                    temporalHintB              = 0;
-        int                    temporalHintD              = 0;
-        dim3                   threadTile{0, 0, 0};
-        TileProcessingStrategy tileProcessingStrategy        = TileProcessingStrategy::None;
-        int                    UnrollLoopSwapGlobalReadOrder = 0;
-        int                    UnrollMajorLDSA               = -1;
-        int                    UnrollMajorLDSB               = -1;
-        bool                   useSubtileImpl                = false;
-        int                    VectorWidthA                  = 1;
-        int                    VectorWidthB                  = 1;
-        int                    WavefrontSize                 = 0;
-        std::array<int, 2>     waveGroup{};
-        size_t                 waveNum                  = 0;
-        int                    WaveSeparateGlobalReadA  = 0;
-        int                    WaveSeparateGlobalReadB  = 0;
-        WorkAssignment         workAssignment           = WorkAssignment::StaticGrid;
-        int                    workGroupMapping         = 0;
-        int                    workGroupMappingXCC      = 0;
-        int                    workGroupMappingXCCGroup = 0;
-        dim3                   workGroupSize{0, 0, 0};
-        size_t                 workspaceSizePerElemBias = 0;
-        size_t                 workspaceSizePerElemC    = 0;
+        int                     a2aSubRounds     = 1;
+        bool                    activationFused  = true;
+        int                     adaptiveGemm     = 0;
+        int                     adaptiveGemmGSUA = 0;
+        int                     adaptiveGemmNTAB = 0;
+        bool                    BufferLoad       = true;
+        bool                    BufferStore      = true;
+        dim3                    clusterDim{1, 1, 1};
+        int                     CUOccupancy                            = 0;
+        int                     customMainLoopScheduling               = 0;
+        size_t                  depthU                                 = 0;
+        bool                    DirectToLdsA                           = false;
+        bool                    DirectToLdsB                           = false;
+        bool                    DirectToVgprA                          = false;
+        bool                    DirectToVgprB                          = false;
+        bool                    enableLDSTrA                           = false;
+        bool                    enableLDSTrB                           = false;
+        int                     expertSchedulingMode                   = 0;
+        int                     globalAccumulation                     = 0;
+        int16_t                 globalSplitU                           = 0;
+        bool                    globalSplitUCoalesced                  = false;
+        size_t                  globalSplitUPGR                        = 0;
+        bool                    globalSplitUWorkGroupMappingRoundRobin = false;
+        size_t                  grvwA                                  = 1;
+        size_t                  grvwB                                  = 1;
+        size_t                  gwvwC                                  = 1;
+        size_t                  gwvwD                                  = 1;
+        int                     HalfPLR                                = 0;
+        bool                    hasTemporalHint                        = false;
+        int                     LocalSplitU                            = 1;
+        dim3                    macroTile;
+        int                     magicDivAlg            = 1;
+        int                     MathClocksUnrolledLoop = 0;
+        std::array<int, 4>      matrixInstruction{};
+        int                     Multicast                  = 0;
+        int                     nonTemporalA               = 0;
+        int                     nonTemporalB               = 0;
+        int                     NonTemporalD               = 0;
+        int                     NumLoadsCoalescedA         = 0;
+        int                     NumLoadsCoalescedB         = 0;
+        bool                    OneLDSBuffer               = false;
+        size_t                  packBatchDims              = 0;
+        int                     packSummationDims          = 0;
+        int                     persistentKernel           = 0;
+        bool                    persistentKernelAlongBatch = false;
+        int                     prefetchAcrossPersistent   = 0;
+        int                     PrefetchGL2                = 0;
+        int                     PrefetchGlobalRead         = 2;
+        int                     PrefetchLocalRead          = 1;
+        bool                    sourceKernel               = false;
+        bool                    SourceSwap                 = false;
+        size_t                  staggerStrideShift         = 0;
+        size_t                  staggerU                   = 0;
+        size_t                  staggerUMapping            = 0;
+        int                     streamKAtomic              = 0;
+        size_t                  synchronizerSizePerWG      = 0;
+        int                     TDMFuse                    = 0;
+        int                     TDMInst                    = 0;
+        int                     temporalHintA              = 0;
+        int                     temporalHintB              = 0;
+        int                     temporalHintD              = 0;
+        dim3                    threadTile{0, 0, 0};
+        TileProcessingStrategy  tileProcessingStrategy        = TileProcessingStrategy::None;
+        int                     UnrollLoopSwapGlobalReadOrder = 0;
+        int                     UnrollMajorLDSA               = -1;
+        int                     UnrollMajorLDSB               = -1;
+        bool                    useSubtileImpl                = false;
+        int                     VectorWidthA                  = 1;
+        int                     VectorWidthB                  = 1;
+        int                     WavefrontSize                 = 0;
+        std::array<int, 2>      waveGroup{};
+        size_t                  waveNum                  = 0;
+        int                     WaveSeparateGlobalReadA  = 0;
+        int                     WaveSeparateGlobalReadB  = 0;
+        StreamK::WorkAssignment workAssignment           = StreamK::WorkAssignment::StaticGrid;
+        int                     workGroupMapping         = 0;
+        int                     workGroupMappingXCC      = 0;
+        int                     workGroupMappingXCCGroup = 0;
+        dim3                    workGroupSize{0, 0, 0};
+        size_t                  workspaceSizePerElemBias = 0;
+        size_t                  workspaceSizePerElemC    = 0;
 
         int cacheHintA() const
         {
@@ -531,25 +347,25 @@ namespace TensileLite
                                    : nonTemporalB;
         }
 
+        // TH 3 is LU (last use, non-temporal) on loads but WB (high-priority temporal, kept dirty) on stores.
         int cacheHintD() const
         {
-            return hasTemporalHint ? (temporalHintD == 1 || temporalHintD == 3 ? 4 : 0)
-                                   : NonTemporalD;
+            return hasTemporalHint ? (temporalHintD == 1 ? 4 : 0) : NonTemporalD;
         }
 
         bool hasDynamicAssignment() const
         {
-            return isPersistent() && workAssignment == WorkAssignment::DynamicWorkQueue;
+            return isPersistent() && workAssignment == StreamK::WorkAssignment::DynamicWorkQueue;
         }
 
         bool hasHybridAssignment() const
         {
-            return isPersistent() && workAssignment == WorkAssignment::Hybrid;
+            return isPersistent() && workAssignment == StreamK::WorkAssignment::Hybrid;
         }
 
         bool hasStaticAssignment() const
         {
-            return isPersistent() && workAssignment == WorkAssignment::StaticGrid;
+            return isPersistent() && workAssignment == StreamK::WorkAssignment::StaticGrid;
         }
 
         bool isPersistent() const
@@ -578,7 +394,7 @@ namespace TensileLite
                 throw std::runtime_error("StreamKAtomic must be 0 or 1");
             if(!isStreamK() && streamKAtomic)
                 throw std::runtime_error("StreamKAtomic requires TileProcessingStrategy=StreamK");
-            if(isPersistentDataParallel() && workAssignment != WorkAssignment::StaticGrid)
+            if(isPersistentDataParallel() && workAssignment != StreamK::WorkAssignment::StaticGrid)
                 throw std::runtime_error(std::string(toString(tileProcessingStrategy))
                                          + " supports WorkAssignment=StaticGrid only");
         }
@@ -587,8 +403,8 @@ namespace TensileLite
     struct PersistentLaunchSettings
     {
         TileProcessingStrategy tileProcessingStrategy = TileProcessingStrategy::None;
-        WorkAssignment workAssignment = WorkAssignment::StaticGrid;
-        WorkAssignment effectiveWorkAssignment = WorkAssignment::StaticGrid;
+        StreamK::WorkAssignment workAssignment = StreamK::WorkAssignment::StaticGrid;
+        StreamK::WorkAssignment effectiveWorkAssignment = StreamK::WorkAssignment::StaticGrid;
         size_t selectedGrid = 0;
         size_t totalTiles = 0;
         size_t workspaceBytes = 0;
@@ -597,6 +413,8 @@ namespace TensileLite
         int argsVersion = 0;
         origami::reduction_t reduction = origami::reduction_t::none;
         size_t               grid      = 0;
+        // The dynamic decomposition the launch runs, set on the dynamic-queue path.
+        std::optional<StreamK::Dynamic::KernelArguments> dynamicSplit;
         // StreamK=5 tri-state (0=OFF default/SK3, 1=ON/SK4, 2=AUTO); see
         // hipblasLtStreamKTileSchedulingMode_t. Ignored when streamK != 5.
         int                  smCountTarget = 0; // 0 = use all device CUs; >0 engages origami heuristic when mode is OFF
@@ -620,6 +438,34 @@ namespace TensileLite
     {
     public:
         explicit UniformSummationOrderError(const std::string& what)
+            : std::runtime_error(what)
+        {
+        }
+    };
+
+    /**
+     * Thrown when a rocRoller Stream-K launch would run data-parallel tiles.
+     * The kernel cannot execute that regime. A distinct type so the rocblaslt
+     * host maps it to invalid_value; a generic runtime_error is an internal error.
+     */
+    class RocRollerStreamKDataParallelError : public std::runtime_error
+    {
+    public:
+        explicit RocRollerStreamKDataParallelError(const std::string& what)
+            : std::runtime_error(what)
+        {
+        }
+    };
+
+    /**
+     * Thrown when a rocRoller Stream-K launch is asked for a batch other than 1.
+     * The kernargs do not count batch. A distinct type so the host maps it to
+     * invalid_value, the same as the data-parallel refusal.
+     */
+    class RocRollerStreamKBatchError : public std::runtime_error
+    {
+    public:
+        explicit RocRollerStreamKBatchError(const std::string& what)
             : std::runtime_error(what)
         {
         }
@@ -874,6 +720,12 @@ namespace TensileLite
         bool                 deviceScalarAlphaSupported(Problem const& problem) const;
         bool                 deviceScalarAlphaSupported(std::vector<Problem> const& problems) const;
         size_t               partialTileSize(size_t skGrid) const;
+        // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
+        // Every consumer of the dynamic decomposition calls it, so they agree.
+        // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.
+        StreamK::Dynamic::KernelArguments streamKDynamicDecomposition(Problem const&  problem,
+                                                                      Hardware const& hardware,
+                                                                      size_t          tiles) const;
 
         // Compute the StreamK launch-parameter DECISIONS for this solution on the
         // given problem/hardware. solve() does NOT consume this on the hot path:
@@ -907,6 +759,22 @@ namespace TensileLite
         {
             return internalArgsSupport.persistentLoopArgsVersion == 2;
         }
+
+        // Whether this launch packs skTiles = 0 because uniform summation order
+        // keeps a static two-tile StreamK grid below the tile count (see
+        // StreamK::Static::uniformOrderDataParallel). The grid snap, kernel-arg
+        // packers, workspace sizing, flag-region clamp and uniform-summation-order
+        // gate all call this on the final grid so they agree the launch is
+        // all data-parallel. effectiveDynamicHint is the resolved static or
+        // dynamic arm of a hybrid WorkAssignment when the caller has one; null
+        // resolves it only if needed.
+        // Spatial-cluster StreamK and handwritten custom kernels keep their own
+        // splits and always return false.
+        bool streamKUniformOrderDataParallel(Problem const&  problem,
+                                             Hardware const& hardware,
+                                             size_t          tiles,
+                                             size_t          grid,
+                                             bool const*     effectiveDynamicHint) const;
 
         void printPersistentLaunchSummary(std::ostream& os, Problem const& problem,
                                           PersistentLaunchSettings const& launch) const;
@@ -1014,6 +882,13 @@ namespace TensileLite
                             KA&                      args,
                             PersistentLaunchSettings const&   launch,
                             size_t                   resolvedGlobalAccumulation) const;
+
+        // calculateInternalArgs() shifts the stagger group (StaggerU in bits [7:0], the stride
+        // shift in [12:8], the mapping in [15:13]) into internalArg0 bits [31:16], so StaggerU is
+        // internalArg0 bits [23:16]. The kernel decodes the same bits in
+        // tensilelite/tensilelite/KernelWriterAssembly.py.
+        static constexpr uint32_t kInternalArg0StaggerUShift = 16;
+        static constexpr uint32_t kInternalArg0StaggerUMask  = 0xFF;
 
         template <bool T_Debug>
         void calculateInternalArgs(uint32_t&                           internalArg0,
@@ -1157,6 +1032,14 @@ namespace TensileLite
             // newly generated StreamK 3 / SK5 set it true. Uniform-summation-order
             // grid steering consults the same bit.
             bool perTileExtraIters  = false;
+            // SupportStreamKArrivalFixup (GlobalParameters.py): dynamic tiles
+            // are split only for these. Older/custom kernels leave this false.
+            bool arrivalFixup = false;
+            // SupportStreamKDynamicUnevenParts: the dynamic path decodes split
+            // parts of unequal length (StreamK::Dynamic::partIterRange()), so
+            // tiles split into exactly the parts asked for. Older/custom kernels
+            // decode equal parts and leave this false.
+            bool dynamicUnevenParts = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
             bool useUniversalArgs   = true;
@@ -1236,7 +1119,8 @@ namespace TensileLite
             double max       = 1000.0;
         };
 
-        int                          index = 0;
+        int                          index       = 0;
+        uint64_t                     solutionUid = 0;
         std::string                  kernelName;
         std::string                  solutionName;
         ThreadSafeValue<std::string> codeObjectFilename;
@@ -1302,6 +1186,12 @@ namespace TensileLite
                                                                   Hardware const* hardware,
                                                                   uint32_t        skgrid,
                                                                   int32_t         autoWGM) const;
+        // The one StaggerU a grouped launch packs. A group with any problem under
+        // uniform summation order packs StaggerU off.
+        std::tuple<size_t, size_t, size_t>
+            calculateGroupedAutoStaggerU(std::vector<Problem> const& problems,
+                                         Hardware const*             hardware,
+                                         int32_t                     autoWGM) const;
         uint32_t calculateAutoGSU(Problem const& problem, Hardware const* hardware) const;
 
         double calculateDimensionM(Problem const&  problem) const;
@@ -1312,8 +1202,83 @@ namespace TensileLite
         AdaptiveGemmNTAB calculateAdaptiveGemmNTAB(Problem const&  problem,
                                                    Hardware const* hardware) const;
 
+        // True for an externally captured kernel (rocRoller, aiter, triton) as
+        // opposed to a Tensile-generated one that merely carries customKernel
+        // metadata. Public because hipBLASLt's dispatch layer needs it to tell
+        // the two apart when sizeMapping alone cannot (tensile_host.cpp).
+        bool handwrittenCustomKernel() const;
+
+        // True for a hand-written custom kernel launched on rocRoller's Stream-K
+        // grid: one whose grid or workspace is RocRollerStreamK, or that reads
+        // an RR_SK kernarg derived from that grid.
+        bool usesRocRollerStreamK() const;
+
+        // True when this solution is a rocRoller Stream-K kernel and the launch
+        // for problem would run data-parallel tiles, which the kernel cannot do
+        // (see rocRollerStreamKHasDataParallelTiles in RocRollerStreamKKernargs.hpp).
+        // The launch throws in that case; selection must refuse the solution.
+        //
+        // The grid origami picks depends on problem.workspaceSize(): a workspace
+        // too small for the partial tiles forces the grid to the tile count.
+        // A support check with a small workspace can therefore report no
+        // data-parallel tiles, and a later launch of the same problem with a
+        // larger workspace can throw. The check fails safe. It is not a
+        // function of the problem sizes alone.
+        bool rocRollerStreamKHasDataParallelTiles(Problem const&  problem,
+                                                  Hardware const& hardware) const;
+
     private:
         void validateStreamKClusterDescriptor() const;
+
+        [[nodiscard]] StreamK::ArgumentSlots
+            calculateStreamKArgs(StreamK::WorkAssignment mode,
+                                 Hardware const&         hardware,
+                                 Problem const&          problem,
+                                 StreamKSettings const&  launch,
+                                 dim3 const&             tiles,
+                                 uint32_t                itersPerTile) const;
+
+        // A descriptor's StreamK words all belong to one family, fixed by the first
+        // semantic that packs them. Packs them if `cache` is empty; otherwise throws if
+        // `mode` is not the family already cached.
+        StreamK::ArgumentCache const& getStreamKArgs(std::optional<StreamK::ArgumentCache>& cache,
+                                                     StreamK::WorkAssignment                mode,
+                                                     Hardware const&                        hardware,
+                                                     Problem const&                         problem,
+                                                     StreamKSettings const&                 launch,
+                                                     dim3 const&                            tiles) const;
+
+        template <StreamK::WorkAssignment Mode>
+        auto const& getStreamKArgsHelper(std::optional<StreamK::ArgumentCache>& cache,
+                                         Hardware const&                        hardware,
+                                         Problem const&                         problem,
+                                         StreamKSettings const&                 launch,
+                                         dim3 const&                            tiles) const
+        {
+            if constexpr(Mode == StreamK::WorkAssignment::StaticGrid)
+            {
+                static StreamK::Static::KernelArguments const zero{};
+                // Asked first so a launch without a grid still fixes and checks the family.
+                auto const& args = getStreamKArgs(cache, Mode, hardware, problem, launch, tiles);
+                if(launch.grid == 0)
+                    return zero;
+                return std::get<StreamK::Static::KernelArguments>(args.slots.words);
+            }
+            else if constexpr(Mode == StreamK::WorkAssignment::DynamicWorkQueue)
+            {
+                return std::get<StreamK::Dynamic::KernelArguments>(
+                    getStreamKArgs(cache, Mode, hardware, problem, launch, tiles).slots.words);
+            }
+            else if constexpr(Mode == StreamK::WorkAssignment::Hybrid)
+            {
+                // Hybrid picks its sub-mode per launch; the words are whichever it resolved to.
+                return getStreamKArgs(cache, Mode, hardware, problem, launch, tiles).slots.words;
+            }
+            else
+            {
+                static_assert(Mode != Mode, "Unknown StreamK work assignment");
+            }
+        }
 
         // tiles is the total number of partial tiles, including batches and
         // splits. The caller supplies it using either GSU tiles or a StreamK grid.
@@ -1322,7 +1287,45 @@ namespace TensileLite
                                                  size_t         gsu,
                                                  size_t         tiles) const;
 
-        bool handwrittenCustomKernel() const;
+        // The Stream-K grid for a rocRoller custom kernel: the single source of
+        // truth for both the launch geometry and the numWGs kernarg, which must
+        // never disagree, and for the partial-tile workspace sized from it.
+        //
+        // Deliberately NOT getPersistentGridImpl() / resolveStreamKSettings():
+        // rocRoller partitions work differently and substituting Tensile's
+        // decomposition would silently corrupt its fixup pass.
+        //
+        // A port of rocRoller's chooseStreamKGridSize
+        // (library/src/amd_detail/rocblaslt/src/rocroller/runtime_args_selection.cpp):
+        // origami::streamk::select_reduction then select_grid_size, both in
+        // k_split_aware mode, over the same field set rocRoller populates. The
+        // marshalling lives in RocRollerStreamKGrid.hpp so the oracle test
+        // (tests/RocRollerStreamKGrid_test.cpp) can hold it against a verbatim
+        // transcription of that function.
+        //
+        // Deliberately NOT getPersistentGridImpl()'s origami adapter: that one
+        // also sets a_transpose, b_transpose, mi and workgroup_mapping and uses
+        // depthU for mt.k, which selects a different grid.
+        //
+        // One deviation, documented at the definition: customKernel.occupancy
+        // == 0 (not recorded by the logic file) means the grid cannot be
+        // reproduced at all, so this falls back to the CU count honouring
+        // smCountTarget and persistentMaxCUs, clamped to StreamKFlagElements.
+        // So does missing analytical hardware, and an empty problem (M, N or
+        // batch 0), on which origami divides by the zero tile count.
+        // chooseStreamKGridSize returns the origami answer unchanged. The
+        // launch keeps that answer when no workgroup holds a partial tile
+        // (tiles % grid == 0), which is a data-parallel grid of one workgroup
+        // per tile and may exceed StreamKFlagElements. A grid that does write
+        // flags (tiles % grid != 0) and is wider than that slot is clamped to
+        // it: each problem's flag slot is StreamKFlagElements ints.
+        // Defined in StreamK.cpp, next to the other Stream-K launch helpers.
+        uint32_t rocRollerStreamKGrid(Problem const& problem, Hardware const& hardware) const;
+
+        // The grid a launch uses, or a throw when that grid would run
+        // data-parallel tiles. Memoised by the caller.
+        uint32_t rocRollerStreamKCheckedGrid(Problem const&  problem,
+                                             Hardware const& hardware) const;
 
         // Same StreamK grid / reduction solve() packs, including the
         // insufficient-workspace fall back to tree + grid==tiles.
@@ -1337,6 +1340,18 @@ namespace TensileLite
         StreamKSettings resolveStreamKSettings(Problem const&  problem,
                                                Hardware const& hardware,
                                                bool const* effectiveDynamicHint = nullptr) const;
+
+        // streamKDynamicDecomposition() on the dynamic-queue path, else all tiles
+        // whole. Where streamKDynamicSizesPartials() holds, its partial slots
+        // alone size the partials everywhere.
+        StreamK::Dynamic::KernelArguments resolveStreamKDynamicSplit(Problem const&  problem,
+                                                                     Hardware const& hardware,
+                                                                     size_t          tiles,
+                                                                     bool effectiveDynamic) const;
+
+        // Whether the decomposition, not the grid, sizes the partials: true on
+        // the dynamic-queue path, except for handwritten kernels.
+        bool streamKDynamicSizesPartials(bool effectiveDynamic) const;
 
         // Reasons checkUniformSummationOrder() would refuse this launch.
         // Empty means the launch is row-uniform. requireSynchronizer is the

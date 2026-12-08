@@ -18,6 +18,9 @@ def _writer(cap):
     # The parts of a KernelWriter that _getKernelSource reads.
     return SimpleNamespace(
         _initKernel=lambda kernel, tPA, tPB: None,
+        # Nothing overflows here, so the post-_initKernel fail-fast checks have nothing to stop.
+        _rejectStaticVgprOverflow=lambda kernel: None,
+        stopOnOverflowedResources=lambda kernel: None,
         _registerKernelArgs=lambda kernel: None,
         states=SimpleNamespace(kernelName="test_kernel", archCaps={"HasVALUReadSGPRHazard": cap}),
         kernelArgDefs=[],
