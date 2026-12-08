@@ -962,6 +962,17 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         node="TestConvDgradCorrectnessFullSample",
     ),
+    *_waiting_tests(
+        _SCHEDULED_TIERS,
+        "a slow direct dgrad case left out of the pull-request tier, which runs its "
+        "shape in the other dtype: the pull-request entries deselect it "
+        "(-m 'not exhaustive') and rocke_library_conv_dgrad_sweep_gpu_pytest, a "
+        "comprehensive-tier entry, runs it",
+        _LIBRARY,
+        "library/tests/test_direct_conv_correctness.py",
+        "TestDirectConvDgradCorrectness::test_dgrad[bf16-dg_asym_cpg16_kpg32_g4]",
+        "TestDirectConvDgradCorrectness::test_dgrad[fp16-dg_32c_N2H8W8_g8]",
+    ),
     _TORCH_CASES.waiting(
         "library/tests/test_attention_bwd_bench.py",
         "its reference cases compare against torch autograd or build torch tensors, "

@@ -1078,8 +1078,9 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_wmma_fp8_decode_numeric.py"
     "dispatch/attention/test_gfx1151_attention_dispatch_numeric.py"
     "test_dsa_indexer_numeric.py")
-# The exhaustive items of these files (the conv dgrad sweep's full sample) run
-# in rocke_library_conv_dgrad_sweep_gpu_pytest below instead.
+# The exhaustive items of these files (the conv dgrad sweep's full sample and
+# the direct dgrad cases its standard sample leaves out) run in
+# rocke_library_conv_dgrad_sweep_gpu_pytest below instead.
 rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS GPU
   TESTS ${_ROCKE_LIBRARY_GPU_TESTS}
   ARGUMENTS -m "not exhaustive" -v -rs
@@ -1087,11 +1088,15 @@ rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS GPU
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
 
 # Every candidate of the conv dgrad sweep's pinned sample (the exhaustive class
-# of test_conv_dgrad_correctness.py): a few thousand compiles. Scheduled CI only
-# (the comprehensive tier); the entry above checks the first candidates of each
-# pipeline and epilogue class of the same sample.
+# of test_conv_dgrad_correctness.py): a few thousand compiles; and the slow
+# direct grouped dgrad cases the entry above leaves out (the exhaustive cases of
+# test_direct_conv_correctness.py's test_dgrad: bf16 on the asymmetric shape,
+# fp16 on the 32-channel one). Scheduled CI only (the comprehensive tier); the
+# entry above checks the first candidates of each pipeline and epilogue class of
+# the same sample, and every slow direct dgrad shape in one dtype.
 rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
   TESTS test_conv_dgrad_correctness.py
+    "test_direct_conv_correctness.py::TestDirectConvDgradCorrectness::test_dgrad"
   ARGUMENTS -m exhaustive -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
