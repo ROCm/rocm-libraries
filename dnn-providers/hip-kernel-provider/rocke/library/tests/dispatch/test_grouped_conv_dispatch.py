@@ -37,7 +37,10 @@ from benchmarks.common import kernel_sweep as ks
 from benchmarks.common.grouped_conv import instance_list
 from dispatch import grouped_convolution as gc
 from kernels.conv import aot_jobs
-from kernels.conv.direct_variants import direct_spec_takes_target_wave
+from kernels.conv.direct_variants import (
+    PER_AXIS_PAD_VARIANTS,
+    direct_spec_takes_target_wave,
+)
 from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.lower_llvm import LLVM_FLAVORS
 from rocke.dispatch.core import PinRefused
@@ -590,6 +593,65 @@ def test_the_shapes_reach_every_registered_family(arch, direction):
         if isinstance(r.spec, gc.ConvInstanceSpec)
     }
     assert reached == families
+
+
+def _square_padded_direct_variants(arch: str, direction: str) -> set[str]:
+    """The registered direct variants of ``arch``/``direction`` that take one
+    padding for both axes (outside ``PER_AXIS_PAD_VARIANTS``)."""
+    return {
+        s.algorithm
+        for s in gc.registered_conv_grouped_instances(arch, direction=direction)
+        if s.is_direct and s.algorithm not in PER_AXIS_PAD_VARIANTS
+    }
+
+
+@pytest.mark.parametrize("arch, direction", sorted(gc._INSTANCE_LISTS))
+def test_every_square_padded_direct_instance_refuses_a_column_padding(arch, direction):
+    """``_direct_problem`` passes a column padding of its own on as ``pad_w``;
+    every direct instance outside ``PER_AXIS_PAD_VARIANTS`` must refuse it in
+    ``direct_spec_for_problem``, or it would launch with ``pad_h`` on both axes
+    and write a ``Wo`` the caller did not allocate."""
+    variants = _square_padded_direct_variants(arch, direction)
+    assert variants, f"{arch} {direction}: no square-padded direct instance"
+    # The guard itself, for every registered instance, past the identity's
+    # baked-padding match (which may refuse first): it runs before any
+    # variant's spec is built, so the reason is the guard's.
+    req = _req(arch=arch, direction=direction, pad_h=1, pad_w=2)
+    for spec in gc.registered_conv_grouped_instances(arch, direction=direction):
+        if not spec.is_direct or spec.algorithm in PER_AXIS_PAD_VARIANTS:
+            continue
+        launch_spec, why = gc._direct_launch_spec(spec.identity, req)
+        assert launch_spec is None, f"{spec.name} builds a spec for pad 1x2"
+        assert "one padding for both axes" in why, (spec.name, why)
+    # Through the dispatcher: every shape a square-padded instance admits with
+    # pad_h == pad_w, re-asked with the column padding one larger (and one
+    # smaller where it can be), admits none of them.
+    shapes = _SHAPES if direction == "fwd" else _DGRAD_SHAPES
+    reached = set()
+    for kw in shapes.values():
+        base = _req(arch=arch, direction=direction, **kw)
+        if base.pad_h != base.pad_w:
+            continue
+        admitted = {
+            r.spec.algorithm
+            for r in gc.dispatch_conv_grouped_all(base)
+            if isinstance(r.spec, gc.ConvInstanceSpec) and r.spec.algorithm in variants
+        }
+        if not admitted:
+            continue
+        reached |= admitted
+        for pad_w in (base.pad_w + 1, base.pad_w - 1):
+            if pad_w < 0:
+                continue
+            req = dataclasses.replace(base, pad_w=pad_w)
+            wrong = {
+                r.spec.name
+                for r in gc.dispatch_conv_grouped_all(req)
+                if isinstance(r.spec, gc.ConvInstanceSpec)
+                and r.spec.algorithm in variants
+            }
+            assert not wrong, f"pad {base.pad_h}x{pad_w} admitted by {sorted(wrong)}"
+    assert reached == variants, f"not exercised: {sorted(variants - reached)}"
 
 
 class _UploadRecorder:
