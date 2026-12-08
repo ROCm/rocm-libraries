@@ -14,6 +14,7 @@ from .InstructionPredicates import (
     _lgkmInFlightAfter,
     _instructionVgprs, _isBarrier, _isBufferLoad, _isBufferStore,
     _isCodeModule, _isComment, _isControlFlow, _isDsRead, _isFullLgkmDrain, _isM0Update, _isMfma,
+    _isPartialLgkmWait,
     _isScalarAlu, _isVALU, _isWaitCnt, _isWaitGr, _issuedCounts, _lgkmCount,
     _mayReorder, _operandsVisible, _readsScc, _registerIndex, _vgprIndices,
     _vmCount, _writesScc,
@@ -213,8 +214,7 @@ def dropDominatedLgkmWaits(module):
                     kept.append(inst)
                 continue
             state["bound"] = _lgkmInFlightAfter(state["bound"], inst)
-            if _isWaitCnt(inst) and not _isFullLgkmDrain(inst) and (
-                    inst.dscnt > 0 or inst.kmcnt > 0):
+            if _isPartialLgkmWait(inst):
                 state["bound"] = None
             kept.append(inst)
         container.setItems(kept)
