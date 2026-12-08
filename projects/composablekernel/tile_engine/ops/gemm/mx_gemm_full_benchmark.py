@@ -37,10 +37,10 @@ Examples:
     python mx_gemm_full_benchmark.py default_config_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --verify
 
-    # The ring's MAF instance beside the tile pipeline's compute-bound FP6 kernels, on example
-    # 56's FP6 data:
+    # The ring's kernels beside the tile pipeline's compute-bound FP6 kernels, on example 56's
+    # FP6 data:
     python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_comp_gfx1250.json \\
-        comp_tdm_ring_maf_fp6_gfx1250.json --dtype fp6 --c-dtype bf16 --init random \\
+        comp_tdm_ring_fp6_tuning_gfx1250.json --dtype fp6 --c-dtype bf16 --init random \\
         --problems my_problems.json
 
     # Problems with any K, each kernel padding K with zeros to the smallest K it runs:

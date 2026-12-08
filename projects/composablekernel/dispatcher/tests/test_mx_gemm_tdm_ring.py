@@ -77,6 +77,39 @@ FP6_COMP = _CONFIGS / "comp_tdm_scheduled_fp6_comp_gfx1250.json"
 FP6_MEM = _CONFIGS / "comp_tdm_scheduled_fp6_mem_gfx1250.json"
 
 
+def _ring_config(clusters=((4, 4),)):
+    """A comp_tdm_ring sweep JSON of the 256 x 256 x 256 tile with GL2 prefetch distance 4 and no
+    shape traits on the given clusters (example 56's MAF instance is 4 x 4)."""
+    return {
+        "tile_config": {key: {"values": [value]} for key, value in TILE.items()},
+        "trait_config": {
+            "pipeline": {"values": ["comp_tdm_ring"]},
+            "scheduler": {"values": ["intrawave"]},
+            "epilogue": {"values": ["tdm"]},
+            "pad_m": {"values": [False]},
+            "pad_n": {"values": [False]},
+            "pad_k": {"values": [False]},
+            "persistent": {"values": [False]},
+        },
+        "tuning_config": {
+            "cluster_dim": {"values": [list(c) for c in clusters]},
+            "gl2_prefetch_distance": {"values": [4]},
+            "tail_steps": {"values": [0]},
+            "wide_a": {"values": [False]},
+            "wide_b": {"values": [False]},
+            "wide_d": {"values": [False]},
+        },
+        "k_block_per_cu": 1,
+    }
+
+
+def _write_ring_config(directory, clusters=((4, 4),)):
+    """_ring_config(clusters) written to directory/ring.json; its path."""
+    path = Path(directory) / "ring.json"
+    path.write_text(json.dumps(_ring_config(clusters)))
+    return path
+
+
 def _spec(tile=None, tuning=None, out="bf16", mnk=(0, 0, 0), **kw):
     return ring.spec_from_tile(
         {**TILE, **(tile or {})},
@@ -446,8 +479,8 @@ class TestValidationUtils(unittest.TestCase):
 
 class TestTileEngine(unittest.TestCase):
     def test_builder_rejects_comp_tdm_ring(self):
-        config = _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json"
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as cfg_dir, tempfile.TemporaryDirectory() as tmp:
+            config = _write_ring_config(cfg_dir)
             result = subprocess.run(
                 [
                     sys.executable,
@@ -474,9 +507,7 @@ class TestTileEngine(unittest.TestCase):
     def test_one_tuning_config_per_tuned_pipeline(self):
         # A tuning_config's keys are those of one pipeline: with both tuned pipelines listed, the
         # enumeration refuses it; without a tuning_config both take their defaults.
-        config = json.loads(
-            (_CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json").read_text()
-        )
+        config = _ring_config()
         config["tile_config"]["tile_k"] = {"values": [256, 512]}
         config["trait_config"]["pipeline"]["values"] = [
             "comp_tdm_scheduled",
@@ -670,33 +701,18 @@ class TestDispatcher(unittest.TestCase):
 
 
 class TestConfigs(unittest.TestCase):
-    def test_tuned_instance_configs(self):
-        # Example 56's MAF and MED ring instances, with a bf16 C.
-        for case, cluster in (("maf", (4, 4)), ("med", (2, 4))):
-            with self.subTest(case=case):
-                path = _CONFIGS / f"comp_tdm_ring_{case}_fp6_gfx1250.json"
-                tuning_config = json.loads(path.read_text())["tuning_config"]
-                self.assertEqual(
-                    set(tuning_config), {*ring.TUNING_DEFAULTS, *ring.SHAPE_DEFAULTS}
-                )
-                cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
-                self.assertEqual(len(cfgs), 1)
-                self.assertEqual(
-                    cfgs[0].name, BASE + f"_cbf16_c{cluster[0]}x{cluster[1]}"
-                )
-                with tempfile.TemporaryDirectory() as out:
-                    header = codegen.generate_kernel(
-                        Path(out), cfgs[0].to_codegen_config()
-                    ).read_text()
-                self.assertIn(
-                    f"using Cluster = ck_tile::sequence<{cluster[1]}, {cluster[0]}, 1>;",
-                    header,
-                )
-                self.assertIn("CompTDMRingPolicy<4>;", header)
-                self.assertIn(
-                    "MxTdmRingGemmTraits<false, false, false, false>;",
-                    header,
-                )
+    def test_tuned_instance_in_tuning_config(self):
+        # The tuning sweep holds example 56's ring instance (MAF), here with a bf16 C.
+        path = _CONFIGS / "comp_tdm_ring_fp6_tuning_gfx1250.json"
+        cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
+        [cfg] = [c for c in cfgs if c.name == BASE + "_cbf16_c4x4"]
+        with tempfile.TemporaryDirectory() as out:
+            header = codegen.generate_kernel(
+                Path(out), cfg.to_codegen_config()
+            ).read_text()
+        self.assertIn("using Cluster = ck_tile::sequence<4, 4, 1>;", header)
+        self.assertIn("CompTDMRingPolicy<4>;", header)
+        self.assertIn("MxTdmRingGemmTraits<false, false, false, false>;", header)
 
     def test_tuning_config(self):
         path = _CONFIGS / "comp_tdm_ring_fp6_tuning_gfx1250.json"
@@ -754,6 +770,8 @@ class TestSweepDriver(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.fp6_problems = Path(cls._tmp.name) / "fp6_problems.json"
         cls.fp6_problems.write_text(json.dumps({"problems": FP6_PROBLEMS}))
+        # Two ring kernels: clusters 4 x 4 (example 56's MAF instance) and 2 x 4.
+        cls.ring_config = _write_ring_config(cls._tmp.name, ((4, 4), (2, 4)))
 
     @classmethod
     def tearDownClass(cls):
@@ -801,11 +819,7 @@ class TestSweepDriver(unittest.TestCase):
         return rc, built, measured
 
     def test_side_by_side(self):
-        rc, built, measured = self._main(
-            FP6_COMP,
-            _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
-            _CONFIGS / "comp_tdm_ring_med_fp6_gfx1250.json",
-        )
+        rc, built, measured = self._main(FP6_COMP, self.ring_config)
         self.assertEqual(rc, 0)
         pipelines = [c.pipeline for c in built]
         self.assertEqual(pipelines.count("comp_tdm_ring"), 2)
@@ -830,8 +844,8 @@ class TestSweepDriver(unittest.TestCase):
         self.assertEqual(ran[(65536, 16, 65536)], {"tile"})
 
     def test_pad_k(self):
-        # A K that is not a multiple of the ring's period: the ring kernel runs it only with
-        # --pad-k kernel, which pads K to the period, and is not built otherwise.
+        # A K that is not a multiple of the ring's period: the ring kernels run it only with
+        # --pad-k kernel, which pads K to the period, and are not built otherwise.
         with tempfile.TemporaryDirectory() as tmp:
             problems = Path(tmp) / "k.json"
             problems.write_text(
@@ -841,7 +855,7 @@ class TestSweepDriver(unittest.TestCase):
                 with self.subTest(pad_k=pad_k):
                     rc, built, measured = self._main(
                         FP6_COMP,
-                        _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
+                        self.ring_config,
                         problems=problems,
                         extra=("--pad-k", pad_k),
                     )
@@ -861,7 +875,7 @@ class TestSweepDriver(unittest.TestCase):
             )
             rc, built, measured = self._main(
                 FP6_MEM,
-                _CONFIGS / "comp_tdm_ring_maf_fp6_gfx1250.json",
+                self.ring_config,
                 problems=problems,
                 extra=("--compile-only",),
             )
