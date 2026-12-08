@@ -204,3 +204,51 @@ def test_kernel_name_marks_runtime_flags_apart_from_compile_in():
     runtime = _kernel(_spec("striped16", has_softcap=True, runtime_flags=("softcap",)))
     assert compiled_in.name != runtime.name
     assert runtime.name.endswith("_rtf_softcap")
+
+
+def test_cjump_selector_emits_one_switch_over_one_copy_per_flag_word():
+    spec = _spec(
+        "transposed32",
+        has_softcap=True,
+        use_additive_bias=True,
+        runtime_flags=("softcap", "additive_bias"),
+        runtime_selector="cjump",
+    )
+    ll = _ll(_kernel(spec))
+    assert ll.count("switch i32") == 1
+    assert len(_kv_iv_names(ll)) == 4
+
+
+def test_cjump_profiles_emit_one_copy_per_listed_profile():
+    spec = _spec(
+        "transposed32",
+        has_softcap=True,
+        use_additive_bias=True,
+        runtime_flags=("softcap", "additive_bias"),
+        runtime_selector="cjump",
+        runtime_cjump_profiles=(("softcap",), ()),
+    )
+    ll = _ll(_kernel(spec))
+    assert ll.count("switch i32") == 1
+    assert len(_kv_iv_names(ll)) == 2
+
+
+def test_cjump_profiles_must_name_runtime_flags():
+    with pytest.raises(ValueError, match="runtime_cjump_profiles needs distinct"):
+        _spec(
+            "striped16",
+            has_softcap=True,
+            runtime_flags=("softcap",),
+            runtime_selector="cjump",
+            runtime_cjump_profiles=(("alibi",),),
+        )
+
+
+def test_presence_mode_and_runtime_flags_are_exclusive():
+    with pytest.raises(ValueError, match="exclusive"):
+        _spec(
+            "striped16",
+            has_softcap=True,
+            presence_mode="uniform",
+            runtime_flags=("softcap",),
+        )

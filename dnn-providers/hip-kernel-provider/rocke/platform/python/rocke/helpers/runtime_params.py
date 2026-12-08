@@ -105,6 +105,22 @@ class RuntimeFlags:
             raise RuntimeError("runtime flags word used before declare()")
         return self._word
 
+    def profile_index(self, b: IRBuilder, profiles: Sequence[Iterable[str]]) -> Value:
+        """The i32 index of the listed profile the flags word holds, for :func:`index_switch`.
+
+        Profile ``i`` has index ``i``. Any other word takes the last profile's index (the fallback arm,
+        as the k-way ``runtime_profiles`` selection does), so the host must pass a listed word. Emitted
+        in the prologue: k - 1 compares and selects.
+        """
+        if self._word is None:
+            raise RuntimeError("runtime flag profile index used before declare()")
+        _refuse_inside_loop(b, "select a runtime-flag profile index")
+        index = b.const_i32(len(profiles) - 1)
+        for i in reversed(range(len(profiles) - 1)):
+            hit = b.cmp_eq(self._word, b.const_i32(self.pack(profiles[i])))
+            index = b.select(hit, b.const_i32(i), index)
+        return index
+
     def profile(self, b: IRBuilder, enabled: Iterable[str]) -> Value:
         """The i1 gate ``flags == pack(enabled)``: one profile of a k-way selection.
 
@@ -282,6 +298,32 @@ def unswitch(
             if types:
                 b.scf_yield(*vals)
     return list(br.results)
+
+
+def index_switch(
+    b: IRBuilder,
+    index: Value,
+    copies: Sequence[Callable[[], Sequence[Value]]],
+    *,
+    result_types: Sequence[Type] = (),
+) -> list[Value]:
+    """Computed jump: one uniform ``scf.index_switch`` with one branch per copy.
+
+    ``copies[i]()`` emits case ``i``, a complete loop with its features bound, and returns its
+    values, which must have ``result_types``. An index past the table runs the last copy. The index
+    is a uniform i32: the flags word (:meth:`RuntimeFlags.word`) or a profile index
+    (:meth:`RuntimeFlags.profile_index`). The LLVM lowering emits one ``switch``; the direct compiler lowers it to a computed jump.
+    """
+    _refuse_inside_loop(b, "emit an index_switch")
+    types = list(result_types)
+    sw = b.scf_index_switch(index, len(copies), result_types=types)
+    with sw as cases:
+        for case, emit in zip(cases, copies):
+            with case:
+                vals = _checked(emit(), types) if types else emit()
+                if types:
+                    b.scf_yield(*vals)
+    return list(sw.results)
 
 
 def hoist_uniform(
