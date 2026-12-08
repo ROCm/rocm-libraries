@@ -181,7 +181,7 @@ private:
     MxScalePrep _bScalePrep;
     size_t _bScalePrepOffset = 0;
     size_t _matmulWorkspaceOffset = 0;
-
+    size_t _totalWorkspaceSize = 0;
     static constexpr float ALPHA = 1.f;
     static constexpr float BETA = 0.f;
 };
@@ -196,6 +196,10 @@ struct MxResolvedPlanConfig
     MxScaleOperand aScale;
     MxScaleOperand bScale;
 };
+
+// Total workspace bytes for a resolved MX plan configuration (A_SCALE prep +
+// B_SCALE prep + hipBLASLt matmul workspace), with overflow checking; compiles nothing.
+size_t mxMatmulWorkspaceSize(const MxResolvedPlanConfig& config);
 
 // The plan configuration to build the plan in: `scaleFormat` when hipBLASLt has a
 // usable kernel for it (an algorithm exists, the #14286 guard accepts its kernel, and

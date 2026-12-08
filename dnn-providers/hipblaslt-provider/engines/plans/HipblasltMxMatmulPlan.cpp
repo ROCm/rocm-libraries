@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -373,6 +374,29 @@ MxResolvedPlanConfig checkMxKernel(const HipdnnEnginePluginHandle& handle,
     return {scaleFormat, algorithm.workspaceSize, params.aScale(), params.bScale()};
 }
 
+struct MxWorkspaceLayout
+{
+    size_t bScalePrepOffset = 0;
+    size_t matmulWorkspaceOffset = 0;
+    size_t totalBytes = 0;
+};
+
+size_t checkedAdd(size_t a, size_t b)
+{
+    PLUGIN_THROW_IF_TRUE(a > std::numeric_limits<size_t>::max() - b,
+                         HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                         "MX matmul workspace size overflow");
+    return a + b;
+}
+
+MxWorkspaceLayout
+    computeMxWorkspaceLayout(size_t aPrepBytes, size_t bPrepBytes, size_t matmulWorkspaceBytes)
+{
+    const size_t matmulOffset = checkedAdd(aPrepBytes, bPrepBytes);
+    const size_t totalBytes = checkedAdd(matmulOffset, matmulWorkspaceBytes);
+    return {aPrepBytes, matmulOffset, totalBytes};
+}
+
 } // namespace
 
 MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParams&& params)
@@ -399,8 +423,11 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
                               _params.bScale().kBlocks);
     // Each prep's size is a multiple of WORKSPACE_ALIGNMENT, so both regions after the
     // first stay aligned.
-    _bScalePrepOffset = _aScalePrep.workspaceSize();
-    _matmulWorkspaceOffset = _bScalePrepOffset + _bScalePrep.workspaceSize();
+    const auto layout = computeMxWorkspaceLayout(
+        _aScalePrep.workspaceSize(), _bScalePrep.workspaceSize(), _workspaceSize);
+    _bScalePrepOffset = layout.bScalePrepOffset;
+    _matmulWorkspaceOffset = layout.matmulWorkspaceOffset;
+    _totalWorkspaceSize = layout.totalBytes;
 
     HIPDNN_PLUGIN_LOG_INFO("MX matmul plan: scale format "
                            << toString(scaleFormat) << ", A_SCALE prep [" << _aScalePrep.describe()
@@ -409,7 +436,7 @@ MxMatmulPlan::MxMatmulPlan(const HipdnnEnginePluginHandle& handle, MxMatmulParam
 
 size_t MxMatmulPlan::getWorkspaceSize([[maybe_unused]] const HipdnnEnginePluginHandle& handle) const
 {
-    return _matmulWorkspaceOffset + _workspaceSize;
+    return _totalWorkspaceSize;
 }
 
 MxScaleFormat MxMatmulPlan::scaleFormat() const
@@ -505,6 +532,21 @@ void MxMatmulPlan::execute(const HipdnnEnginePluginHandle& handle,
                                                matmulWorkspace,
                                                _workspaceSize,
                                                handle.getStream()));
+}
+
+size_t mxMatmulWorkspaceSize(const MxResolvedPlanConfig& config)
+{
+    const size_t aPrepBytes = mxScalePrepWorkspaceBytes(config.aScale.scaleOrder,
+                                                        config.aScale.operandOrder,
+                                                        config.scaleFormat,
+                                                        config.aScale.mn,
+                                                        config.aScale.kBlocks);
+    const size_t bPrepBytes = mxScalePrepWorkspaceBytes(config.bScale.scaleOrder,
+                                                        config.bScale.operandOrder,
+                                                        config.scaleFormat,
+                                                        config.bScale.mn,
+                                                        config.bScale.kBlocks);
+    return computeMxWorkspaceLayout(aPrepBytes, bPrepBytes, config.matmulWorkspaceBytes).totalBytes;
 }
 
 MxResolvedPlanConfig resolveMxPlanScaleFormat(

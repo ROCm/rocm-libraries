@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <memory>
 #include <string>
 
@@ -603,27 +602,8 @@ size_t HipblasltMxMatmulPlanBuilder::getWorkspaceSize(
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
 {
     auto [deqAttrA, deqAttrB, matmulAttr] = getNodeAttrs(opGraph);
-    const auto resolved
-        = resolveMxPlanForAttrs(handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap());
-    const size_t aPrepBytes = mxScalePrepWorkspaceBytes(resolved.aScale.scaleOrder,
-                                                        resolved.aScale.operandOrder,
-                                                        resolved.scaleFormat,
-                                                        resolved.aScale.mn,
-                                                        resolved.aScale.kBlocks);
-    const size_t bPrepBytes = mxScalePrepWorkspaceBytes(resolved.bScale.scaleOrder,
-                                                        resolved.bScale.operandOrder,
-                                                        resolved.scaleFormat,
-                                                        resolved.bScale.mn,
-                                                        resolved.bScale.kBlocks);
-    const size_t matmulWorkspaceBytes = resolved.matmulWorkspaceBytes;
-    PLUGIN_THROW_IF_TRUE(aPrepBytes > std::numeric_limits<size_t>::max() - bPrepBytes,
-                         HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                         "MX matmul workspace size overflow");
-    const size_t scalePrepBytes = aPrepBytes + bPrepBytes;
-    PLUGIN_THROW_IF_TRUE(scalePrepBytes > std::numeric_limits<size_t>::max() - matmulWorkspaceBytes,
-                         HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                         "MX matmul workspace size overflow");
-    return scalePrepBytes + matmulWorkspaceBytes;
+    return mxMatmulWorkspaceSize(
+        resolveMxPlanForAttrs(handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap()));
 }
 
 void HipblasltMxMatmulPlanBuilder::buildPlan(
