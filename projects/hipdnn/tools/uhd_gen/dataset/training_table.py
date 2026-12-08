@@ -176,15 +176,19 @@ def best_per_shape(measured: list) -> tuple[list[int], int, dict[str, int]]:
 
     best: dict = {}
     binding: dict = {}
+    # One collection's rows share one binding text: decode each text once, not once a row.
+    decoded: dict[str, dict] = {}
     excluded: Counter = Counter()
     usable = 0
     for index, (_, row) in enumerate(measured):
         key = measurement_key(row)
         current = row.get("binding")
-        if current is not None:
-            current = binding_identity(
-                json.loads(current) if isinstance(current, str) else current
-            )
+        if isinstance(current, str):
+            if current not in decoded:
+                decoded[current] = binding_identity(json.loads(current))
+            current = decoded[current]
+        elif current is not None:
+            current = binding_identity(current)
         if binding.setdefault(key, current) != current:
             raise ValueError(
                 f"{key[0]} on {key[1]} was measured under two engine bindings; "
