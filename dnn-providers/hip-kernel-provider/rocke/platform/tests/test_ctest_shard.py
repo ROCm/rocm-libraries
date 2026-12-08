@@ -435,11 +435,19 @@ def test_a_grouped_shard_key_is_the_module_and_the_named_parameters(
     assert ctest_shard.shard_key(request.node) == f"{module}[dtype='fp16',d=64]"
 
 
-@pytest.mark.rocke_shard_group()
-@pytest.mark.parametrize("d", [64])
-def test_a_shard_group_that_names_no_parameter_is_a_usage_error(request, d):
+def test_a_shard_group_that_names_no_parameter_is_a_usage_error():
+    """A stand-in item: a real test with this mark would stop its whole run at
+    selection, as the error is meant to."""
+    empty_mark = types.SimpleNamespace(args=(), kwargs={})
+    item = types.SimpleNamespace(
+        nodeid="tests/x.py::test_b[64]",
+        callspec=types.SimpleNamespace(id="64", params={"d": 64}),
+        get_closest_marker=lambda name: (
+            empty_mark if name == ctest_shard.SHARD_GROUP_MARKER else None
+        ),
+    )
     with pytest.raises(pytest.UsageError, match="takes the names of the parameters"):
-        ctest_shard.shard_key(request.node)
+        ctest_shard.shard_key(item)
 
 
 _GROUPED = textwrap.dedent(
