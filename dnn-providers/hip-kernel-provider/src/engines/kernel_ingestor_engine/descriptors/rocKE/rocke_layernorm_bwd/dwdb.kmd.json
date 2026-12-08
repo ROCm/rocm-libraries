@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "id": "22c291ab-213d-5d44-8b0d-bb01a8a1a23f",
+  "name": "RockeLayernormBwd dwdb variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "stats_f32",
+      "type": "int",
+      "default_value": 0
+    },
+    {
+      "name": "block_threads",
+      "type": "int"
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "default_value": 4
+    },
+    {
+      "name": "unroll",
+      "type": "int",
+      "default_value": 4
+    }
+  ]
+}
