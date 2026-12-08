@@ -80,6 +80,7 @@ from kernels.common import conv_direct_nongrouped as _nongrouped
 from kernels.common import conv_implicit_gemm as _conv
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import MUL24_REDUCTION_LIMIT, ConvArgs
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from kernels.conv.aot_jobs import _probe_problem as _aot_probe_problem
 from kernels.conv.aot_jobs import job_for_identity
 from kernels.conv.direct_aot_jobs import DirectCaps, direct_job_for_identity
@@ -2123,8 +2124,9 @@ def conv_fwd_aot_runtime_candidates(
     "Serves" (:func:`conv_fwd_aot_serves`) is what a binary can compute;
     this is what the engine then runs, so it depends on the whole catalog ``specs``,
     not on one instance. The problem's widest combination is the widest load width
-    C/groups admits and the widest store width K/groups admits (the largest of 8, 4,
-    2 and 1 dividing each). When some serving implicit-GEMM instance bakes exactly
+    C/groups admits (of the width-folded problem the instances run: a patch
+    embedding's folded channel run) and the widest store width K/groups admits (the
+    largest of 8, 4, 2 and 1 dividing each). When some serving implicit-GEMM instance bakes exactly
     that combination, only those run, of either epilogue: in a catalog that builds
     every width this is ``--run-from-cache`` in
     ``benchmarks/common/benchmark_implicit_gemm_conv.py`` with its default policy
@@ -2138,7 +2140,12 @@ def conv_fwd_aot_runtime_candidates(
     """
     query = _AotServesQuery(problem)
     serving = [spec for spec in specs if query.serves(spec)[0]]
-    load = _widest_vector_width(problem.C // problem.groups)
+    if not serving:
+        return serving
+    # The implicit-GEMM instances run the width-folded problem (_gemm_problem), whose
+    # channel run is X-folded * C long: a 3-channel patch embedding loads 8-wide.
+    folded = fold_width(problem.to_problem())
+    load = _widest_vector_width(folded.C // folded.groups)
     store = _widest_vector_width(problem.K // problem.groups)
     widest = [
         spec

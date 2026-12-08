@@ -980,8 +980,11 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         return keep;
     }
     const auto& problem = matched->problem;
-    const auto selected
-        = conv::widestVectorSelection(keys, problem.c / problem.groups, problem.k / problem.groups);
+    // The implicit-GEMM instances run the width-folded problem, so its channel run decides
+    // the widest load width (a 3-channel patch embedding folds to X * 3 and loads wide).
+    const auto launched = conv::implicitGemmLaunchProblem(problem);
+    const auto selected = conv::widestVectorSelection(
+        keys, launched.c / launched.groups, problem.k / problem.groups);
     for(size_t j = 0; j < implicitGemm.size(); ++j)
     {
         keep[implicitGemm[j]] = selected[j];
