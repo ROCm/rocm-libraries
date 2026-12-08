@@ -663,13 +663,16 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
             }();
 
             // kPScale * p in one step: exp2(s * s_scale + log2(kPScale) - row max). l_w sums
-            // it, so it is kPScale times the row sum until the merge.
+            // it, so it is kPScale times the row sum until the merge. The exponent is capped at
+            // that of p = 1: at a large row max the rounding of p_bias, and of the row max
+            // against the exact product in the fma, would take it above, and P past the fp8
+            // maximum.
             const SMPLComputeDataType p_bias = kLog2PScale - row_exp;
             auto p_compute =
                 make_static_distributed_tensor<SMPLComputeDataType>(s.get_tile_distribution());
             static_for<0, decltype(p_compute)::get_thread_buffer_size(), 1>{}([&](auto i) {
-                p_compute.get_thread_buffer()(i) =
-                    exp2(__builtin_fmaf(s.get_thread_buffer()[i], s_scale, p_bias));
+                p_compute.get_thread_buffer()(i) = exp2(
+                    min(__builtin_fmaf(s.get_thread_buffer()[i], s_scale, p_bias), kLog2PScale));
             });
             {
                 auto l_tile = block_tile_reduce<SMPLComputeDataType>(
@@ -1202,11 +1205,12 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
 
                 auto p_compute =
                     make_static_distributed_tensor<SMPLComputeDataType>(s.get_tile_distribution());
-                // kPScale * p in one step; l sums it until the end of the loop
+                // kPScale * p in one step, the exponent capped (see RunWaveSplit); l sums it
+                // until the end of the loop
                 const SMPLComputeDataType p_bias = kLog2PScale - row_exp;
                 static_for<0, decltype(p_compute)::get_thread_buffer_size(), 1>{}([&](auto i) {
-                    p_compute.get_thread_buffer()(i) =
-                        exp2(__builtin_fmaf(s.get_thread_buffer()[i], s_scale, p_bias));
+                    p_compute.get_thread_buffer()(i) = exp2(min(
+                        __builtin_fmaf(s.get_thread_buffer()[i], s_scale, p_bias), kLog2PScale));
                 });
 
                 // the row sum of the warp's keys, and P as fp8 (rounded once)
