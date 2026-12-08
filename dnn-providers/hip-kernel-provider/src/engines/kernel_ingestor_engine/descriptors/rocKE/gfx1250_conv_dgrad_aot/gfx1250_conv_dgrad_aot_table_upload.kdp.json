@@ -114,7 +114,7 @@
       "name": "gfx1250_conv_dgrad_aot_table_upload",
       "kernel_source": {
         "kind": "hip",
-        "source": "../conv_dgrad_aot_kernels/ConvDgradTableUpload.cpp",
+        "source": "ConvDgradTableUpload.cpp",
         "entry": "ConvDgradTableUpload",
         "build": {
           "flags": [
