@@ -257,6 +257,13 @@ pub fn classify(kernel: &Kernel) -> Vec<bool> {
                     if let Some(next) = op.regions.get(k + 1) {
                         let written = parent.written;
                         stack.push(Frame { ops: next.ops.iter(), written, exit: Exit::Branch(op, k + 1) });
+                    } else if op.kind == OpKind::IfElse {
+                        // Every branch is done: a result is uniform when the condition is and each branch yields it uniform.
+                        let cond = op.operands.first().is_some_and(|c| u(&uniform, c));
+                        for (i, &result) in op.results.iter().enumerate() {
+                            let yielded = op.regions.iter().all(|r| yields_of(r).get(i).is_some_and(|y| u(&uniform, y)));
+                            set(&mut uniform, result, cond && yielded);
+                        }
                     }
                 }
             }
@@ -310,7 +317,7 @@ pub fn classify(kernel: &Kernel) -> Vec<bool> {
             carried_edges(op, &mut edges);
             bound_edges(op, &mut edges);
         }
-        OpKind::If | OpKind::IfElse => {}
+        OpKind::If | OpKind::IfElse => branch_edges(op, &mut edges),
         _ => {
             if let Rule::Inputs(inputs) = uniform_rule(kernel, op, false) {
                 for &result in &op.results {
@@ -354,7 +361,8 @@ fn uniform_rule<'a>(kernel: &Kernel, op: &'a Op, written: bool) -> Rule<'a> {
         OpKind::IntToPtr => Rule::Inputs(&op.operands),
         // An SGPR pin keeps a uniform value uniform (validation refuses it on a divergent one).
         OpKind::InlineAsmIdentity if op.asm_pin() == Some('s') => Rule::Inputs(&op.operands),
-        OpKind::Not | OpKind::GlobalPtrToI64 => Rule::Inputs(&op.operands),
+        // A conversion of a uniform value (computed on the VALU, read back into an SGPR).
+        OpKind::Not | OpKind::GlobalPtrToI64 | OpKind::SitofpF32 => Rule::Inputs(&op.operands),
         OpKind::VecBitcast => Rule::Inputs(op.operands.get(..1).unwrap_or(&[])),
         OpKind::Add
         | OpKind::Sub
@@ -385,12 +393,28 @@ fn uniform_rule<'a>(kernel: &Kernel, op: &'a Op, written: bool) -> Rule<'a> {
     }
 }
 
-/// The values an `scf.for` body yields: the operands of its trailing
-/// `scf.yield` (a loop without iteration arguments may have none).
-fn loop_yields(op: &Op) -> &[ValueId] {
-    match op.regions.first().and_then(|b| b.ops.last()) {
+/// The values a region ends by yielding: the operands of its trailing `scf.yield`, none if it has none.
+fn yields_of(region: &Region) -> &[ValueId] {
+    match region.ops.last() {
         Some(last) if last.kind == OpKind::Yield => &last.operands,
         _ => &[],
+    }
+}
+
+/// The values an `scf.for` body yields (a loop without iteration arguments may have none).
+fn loop_yields(op: &Op) -> &[ValueId] {
+    op.regions.first().map_or(&[], yields_of)
+}
+
+/// Edges of an `scf.if_else` result: from the condition and from each branch's yield of it.
+fn branch_edges(op: &Op, edges: &mut Vec<(ValueId, ValueId)>) {
+    for (i, &result) in op.results.iter().enumerate() {
+        edges.extend(op.operands.first().map(|&c| (c, result)));
+        for region in &op.regions {
+            if let Some(&yielded) = yields_of(region).get(i) {
+                edges.push((yielded, result));
+            }
+        }
     }
 }
 
@@ -580,9 +604,16 @@ pub fn canonical_f32(kernel: &Kernel, facts: &Facts) -> Vec<bool> {
         }
         let Some(op) = control else {
             if let Some(op) = *owner {
-                for (i, &result) in op.results.iter().enumerate() {
-                    let arg = op.block_args.get(i + 1).is_some_and(|a| c(&canonical, a));
-                    set(&mut canonical, result, arg);
+                if op.kind == OpKind::For {
+                    for (i, &result) in op.results.iter().enumerate() {
+                        let arg = op.block_args.get(i + 1).is_some_and(|a| c(&canonical, a));
+                        set(&mut canonical, result, arg);
+                    }
+                } else {
+                    for (i, &result) in op.results.iter().enumerate() {
+                        let yielded = op.regions.iter().all(|r| yields_of(r).get(i).is_some_and(|y| c(&canonical, y)));
+                        set(&mut canonical, result, yielded && word(result));
+                    }
                 }
             }
             stack.pop();
@@ -599,7 +630,11 @@ pub fn canonical_f32(kernel: &Kernel, facts: &Facts) -> Vec<bool> {
                 }
                 stack.push((body.ops.iter(), Some(op)));
             }
-            _ => stack.extend(op.regions.iter().rev().map(|r| (r.ops.iter(), None))),
+            // An scf.if_else: its branches are walked first, then this frame (which has no ops) sets its results.
+            _ => {
+                stack.push(((&[][..]).iter(), Some(op)));
+                stack.extend(op.regions.iter().rev().map(|r| (r.ops.iter(), None)));
+            }
         }
     }
     let seeds: Vec<ValueId> = carried
@@ -613,7 +648,7 @@ pub fn canonical_f32(kernel: &Kernel, facts: &Facts) -> Vec<bool> {
     let mut edges = Vec::new();
     walk_loops_and_branches(&kernel.body, |op| match op.kind {
         OpKind::For => carried_edges(op, &mut edges),
-        OpKind::If | OpKind::IfElse => {}
+        OpKind::If | OpKind::IfElse => branch_edges(op, &mut edges),
         _ => {
             if let Rule::Inputs(inputs) = canonical_rule(kernel, facts, op) {
                 for &result in &op.results {
