@@ -1394,7 +1394,12 @@ def _scheduleHalfDisjointHalf(
         cells, minGapDsReadToWait, mfmaBase=0,
         scaleShadows=None, cellComments=(), crossCellReads=False, *, followerSlots,
         relaxedFences=None):
-    """Schedule every partition cell of one half-disjoint half together.
+    """Schedule a group of half-disjoint cells together.
+
+    The group is the partition cells of one half, or the two cells of a
+    partition split at a balanced read in a body that schedules its
+    partitions one at a time (instructionScheduleHalf). "The half" below
+    is that group.
 
     cells holds (emittedModules, pathOrders, preMfmaOrders, mfmas) per cell
     in issue order; only the first may open the half. The MFMAs are
@@ -2040,14 +2045,20 @@ def instructionScheduleHalf(
         emittedLists, minGapDsReadToWait=_MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
         mfmaBase: int = 0, scaleShadows=None,
         cellComments=(), *, followerSlots, relaxedFences=None):
-    """Schedule the partition cells of one half-disjoint MXFP8 half.
+    """Schedule a group of half-disjoint MXFP8 cells that issue back to back.
+
+    The group is the partition cells of one half in the bodies that
+    schedule a half together (the main loop and its NGLL copies). In the
+    other exit bodies (NLL_C*, NGLL_C*_INIT, NLL_C*_FUSED) it is the two
+    cells of a partition split at a balanced read's consumer
+    (LogicalScheduler._splitBalancedCells).
 
     emittedLists holds each cell's emitted modules in issue order and
-    cellComments the marker ahead of every cell after the first. The half
-    is scheduled as one cell (_scheduleHalfDisjointHalf), with reads free
-    to move into earlier cells and then without, or each cell on its own
-    as instructionSchedule would; the schedule estimated to run closest
-    to the MFMA cadence (_issueExcess) wins.
+    cellComments the marker ahead of every cell after the first. The
+    group is scheduled as one cell (_scheduleHalfDisjointHalf), with reads
+    free to move into earlier cells and then without, or each cell on its
+    own as instructionSchedule would; the schedule estimated to run
+    closest to the MFMA cadence (_issueExcess) wins.
     The C0-entry scale refreshes the winner reserves leave ``scaleShadows``.
     The local-read drains the winner relaxed are appended to ``relaxedFences``
     for dropRelaxedFencesThatRetireNothing.

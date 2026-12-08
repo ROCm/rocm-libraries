@@ -5931,9 +5931,10 @@ class LogicalScheduler:
         retire at the next cell's wait.
 
         The reads that followed the balanced one in its path feed a later
-        partition. They go with the second cell when it has a gap that keeps
-        them minGapDsReadToWait MFMAs ahead of the next wait, and stay in the
-        first otherwise. Balanced reads are planned in partition 0 only
+        partition. They go with the second cell when more than
+        minGapDsReadToWait MFMAs follow the consumer, which leaves them gaps
+        that far ahead of the next wait, and stay in the first otherwise.
+        Balanced reads are planned in partition 0 only
         (planHalfDisjointBalance), so the rank is an index into its cell.
 
         The first cell's MFMAs wait on nothing the cell issues, so no other
@@ -6015,7 +6016,7 @@ class LogicalScheduler:
 
                 # Behind the balanced read in its path: reads for a later
                 # partition. Their path starts over in the second cell, when
-                # it has a gap far enough ahead of the next wait.
+                # it has gaps far enough ahead of the next wait.
                 roomy = len(mfma.instructions) - rank - 1 > minGapDsReadToWait
                 later = {em.moduleId: em for em in em_list
                          if roomy and em is not wait and em is not mfma
