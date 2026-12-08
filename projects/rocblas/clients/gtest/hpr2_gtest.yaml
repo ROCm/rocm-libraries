@@ -111,6 +111,15 @@ Tests:
   incx_incy: *incx_incy_range_small
   alpha_beta: *alpha_range_small
 
+- name: hpr2_n50000
+  category: stress
+  function: hpr2
+  precision: *single_precision_complex
+  uplo: [ L ]
+  N: [ 50000 ]
+  incx_incy: *incx_incy_range_small
+  alpha_beta: *alpha_range_small
+
 # batched
 - name: hpr2_batched_fortran
   category: quick

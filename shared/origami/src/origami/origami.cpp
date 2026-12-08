@@ -8,13 +8,19 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <string>
 #include <tuple>
 
 #include "origami/attention.hpp"
 #include "origami/gemm.hpp"
 #include "origami/logger.hpp"
 #include "origami/math.hpp"
+#include "origami/nn/detail/recommender.hpp"
+#if ORIGAMI_ENABLE_NN
+#include "origami/nn/nn.hpp"
+#endif
 #include "origami/origami.hpp"
+#include "origami/heuristics.hpp"
 #include "origami/streamk.hpp"
 #include "origami/types.hpp"
 
@@ -699,7 +705,7 @@ double compute_ranked_latency(const problem_t& problem,
     return attention::compute_total_latency(problem, hardware, config);
   }
 
-  if (!gemm::check_lds_capacity(hardware, config.mt, problem.a_dtype, problem.b_dtype)) {
+  if (!gemm::check_lds_capacity(hardware, config.mt, gemm::lds_dtype_a(problem, hardware), problem.b_dtype)) {
     log_config_rejection(config, "LDS capacity exceeded");
     return kRejectedLatency;
   }
@@ -708,10 +714,10 @@ double compute_ranked_latency(const problem_t& problem,
 
 }  // namespace
 
-std::vector<prediction_result_t> rank_configs(const problem_t& problem,
-                                              const hardware_t& hardware,
-                                              const std::vector<config_t>& configs,
-                                              model_t model) {
+std::vector<prediction_result_t> rank_configs_analytical(const problem_t& problem,
+                                                         const hardware_t& hardware,
+                                                         const std::vector<config_t>& configs,
+                                                         model_t model) {
   if (configs.empty()) { throw std::runtime_error("No configurations provided."); }
 
   struct prediction_result_wrapper_t {
@@ -734,8 +740,8 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
     }
   }
 
-  // Fallback: when the analytical model rejected every candidate, rank the
-  // invalid configs so the caller still gets a usable kernel rather than failing.
+  // Preserve the existing all-rejected fallback: the secondary tie-breakers
+  // still rank every candidate when every configuration is rejected.
   if (valid_configs.empty()) { valid_configs = std::move(invalid_configs); }
 
   std::stable_sort(valid_configs.begin(), valid_configs.end(), [](const auto& a, const auto& b) {
@@ -743,11 +749,15 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
   });
 
   std::vector<prediction_result_t> results;
-  results.reserve(valid_configs.size());
-  std::transform(valid_configs.begin(),
-                 valid_configs.end(),
-                 std::back_inserter(results),
-                 [&](const auto& r) -> prediction_result_t { return {r.latency, r.config.get()}; });
+  results.reserve(configs.size());
+  auto append_results = [&results](const auto& ranked_configs) {
+    std::transform(
+        ranked_configs.begin(),
+        ranked_configs.end(),
+        std::back_inserter(results),
+        [](const auto& r) -> prediction_result_t { return {r.latency, r.config.get()}; });
+  };
+  append_results(valid_configs);
 
   // Compute arithmetic intensity for tie-breaking
   // Flops = 2 * MT_M * MT_N * MT_K, Memory traffic = MT_M*MT_K + MT_K*MT_N + MT_M*MT_N
@@ -897,11 +907,73 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
     }
   }
 
+  // Rejected configs are fallback candidates. Rank them by arithmetic intensity
+  // without allowing them to participate in the valid-config tie-breaks.
+  std::stable_sort(invalid_configs.begin(),
+                   invalid_configs.end(),
+                   [&compute_arithmetic_intensity](const auto& a, const auto& b) {
+                     return compute_arithmetic_intensity(a.config.get()) >
+                            compute_arithmetic_intensity(b.config.get());
+                   });
+  append_results(invalid_configs);
+
   OLOG_DEBUG("rank_configs selected MT=(" << results[0].config.mt.m << "," << results[0].config.mt.n
                                           << "," << results[0].config.mt.k << ")"
                                           << " latency=" << results[0].latency);
 
   return results;
+}
+
+std::vector<prediction_result_t> rank_configs(const problem_t& problem,
+                                              const hardware_t& hardware,
+                                              const std::vector<config_t>& configs,
+                                              rank_options_t options) {
+#if ORIGAMI_ENABLE_NN
+  options = nn::detail::resolve_rank_options(options);
+
+  if (options.inference != inference_mode_t::analytical) {
+    if (const nn::model_handle_t handle = nn::detail::resolve_model_handle(options);
+        handle >= 0) {
+      if (auto results = nn::detail::try_rank_with_model(
+              handle, problem, hardware, configs, options.nn)) {
+        return *results;
+      }
+      if (options.inference == inference_mode_t::nn) {
+        std::string message = "NN inference (tilewright, hardware arch " +
+                              std::string(hardware_t::arch_enum_to_name(hardware.arch)) +
+                              ") produced no ranking";
+        if (const auto info = nn::model_info(handle)) {
+          message += ": model " + std::to_string(handle) + " is for arch " + info->arch +
+                     ", and it either does not match the hardware or scored none of the candidates";
+        }
+        throw std::runtime_error(message);
+      }
+    } else if (options.inference == inference_mode_t::nn) {
+      throw std::runtime_error(
+          "NN inference requested but no tilewright model is loaded for hardware arch " +
+          std::string(hardware_t::arch_enum_to_name(hardware.arch)) +
+          " (no weights found for this library, or the weights failed to load)");
+    }
+  }
+#else
+  if (options.inference == inference_mode_t::nn) {
+    throw std::runtime_error("origami built without NN support (ORIGAMI_ENABLE_NN=OFF)");
+  }
+#endif
+  return rank_configs_analytical(problem, hardware, configs, options.analytical_model);
+}
+
+std::vector<prediction_result_t> rank_configs(const problem_t& problem,
+                                              const hardware_t& hardware,
+                                              const std::vector<config_t>& configs,
+                                              model_t model) {
+  rank_options_t options;
+  options.analytical_model = model;
+  // The model_t overload asks for an analytical model by name, and its callers (select_config,
+  // compute_perf_gflops, rocRoller, Python) read `latency`. Pin the mode so
+  // ORIGAMI_INFERENCE_MODE cannot turn their results into NN scores or make them throw.
+  options.inference = inference_mode_t::analytical;
+  return rank_configs(problem, hardware, configs, options);
 }
 
 prediction_result_t select_config_mnk(size_t M,

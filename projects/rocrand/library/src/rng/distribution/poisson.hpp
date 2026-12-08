@@ -142,6 +142,10 @@ private:
     double m_sqrt_lambda;
 };
 
+// Largest lambda accepted by calculate_poisson_probabilities. Above it, the table
+// indices (lambda plus the table capacity) no longer fit in an int.
+constexpr double poisson_table_max_lambda = 1e9;
+
 [[nodiscard]]
 inline std::vector<double>
     calculate_poisson_probabilities(const double lambda, unsigned int& size, unsigned int& offset)

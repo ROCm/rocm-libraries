@@ -69,6 +69,33 @@ This table provides a high-level overview of the differences between cuDNN and h
 
 See the :ref:`dimension-layouts` section of the Operation Support doccument for operation-specifc hipDNN tensor layout details.
 
+Ragged (variable-length) tensors
+================================
+
+A ragged tensor takes its batch starts from a ragged-offset tensor, as in cuDNN:
+``TensorAttributes::set_ragged_offset`` binds the offsets. Batch ``b`` starts at
+``offset[b] * ragged_offset_multiplier`` elements. The default multiplier of 1 reads the
+offsets in elements, as cuDNN does, so cuDNN offset tables port unchanged. A larger
+multiplier, such as ``H*D``, lets a table of token offsets be bound directly.
+
+The caller must provide aligned sequence starts (documented in ``cudnn-frontend`` develop,
+``docs/operations/Attention.md``, after v1.33.0): every batch start must keep the tensor's
+declared alignment (16 bytes by default, see ``TensorAttributes::set_alignment``). The offset
+values are device data, so neither graph build nor execute validates them. A violation is
+undefined: wrong results without an error, or a fault.
+
+The FlyDSL and ASM SDPA forward engines additionally require the multiplier to equal the
+tensor's sequence stride: their kernels read the offsets as token counts (a ``cu_seqlens`` table)
+and scale them by the sequence stride themselves. The offsets give the sequence lengths only
+where no length tensor is bound: the FlyDSL engines read sequence b as ``seq_len[b]`` tokens from
+``offset[b]`` when both length tensors are bound (with ``seq_len_kv`` alone, the query lengths come
+from Q's table), and the ASM forward engine reads logical lengths from
+``cu_seq_len_q``/``cu_seq_len_kv`` when provided and uses the ragged offsets as batch start
+addresses. They decline element-unit (multiplier 1) ragged Q, K, V and O, and no hipDNN SDPA
+forward engine serves them today. The FlyDSL SDPA backward engines accept element-unit offsets
+(multiplier 1) as well as multipliers greater than 1 as a hipDNN extension under the precondition above
+(`SDPA ragged offsets in element units <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units>`__).
+
 Compile cuDNN frontend source with the compatibility layer
 ==========================================================
 
@@ -243,7 +270,8 @@ section.
 has the full list.
 
 * **Heuristics:** ``CUDNN_HEUR_MODE_A`` and ``CUDNN_HEUR_MODE_INSTANT`` rank by hipDNN's ModeA
-  policy, ``CUDNN_HEUR_MODE_B`` by ModeB, and ``CUDNN_HEUR_MODE_FALLBACK`` by fallback order. Every
+  policy, ``CUDNN_HEUR_MODE_B`` by ModeB, and ``CUDNN_HEUR_MODE_FALLBACK`` by hipDNN's model-free
+  static (fallback) order; each is forwarded as the matching hipDNN backend heuristic mode. Every
   mode returns the same engines, each with its default configuration
   (`Heuristic modes <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/KNOWN_DIVERGENCES.md#heuristic-modes>`__).
 * **Handles:** ``OperationGraphBuilder`` needs ``setHandle``; without it ``build()`` returns
@@ -284,14 +312,27 @@ calibrated configuration prediction and falls back to the graph-level prediction
 for each engine. Neither mode benchmarks the graph. Install compatible trained
 models for the selected device architecture.
 
-``HeuristicMode::A`` and ``HeuristicMode::B`` are not backend heuristic modes: the
-frontend turns them into the ``SelectionHeuristic::ModeA`` and
-``SelectionHeuristic::ModeB`` entries of the heuristic descriptor's ordered policy
-list, always preceded by ``SelectionHeuristic::Config`` and followed by
-``SelectionHeuristic::StaticOrdering``. If no applicable engine has a usable
-prediction, the prediction policy declines and ordinary static engine selection
-still runs, so ``graph.create_execution_plans({HeuristicMode::B})`` never fails for
-want of a model. Setting ``HIPDNN_HEUR_POLICY_ORDER`` overrides the whole list.
+``HeuristicMode::A``, ``HeuristicMode::B`` and ``HeuristicMode::FALLBACK`` are
+forwarded to the backend as ``HIPDNN_HEUR_MODE_A``, ``HIPDNN_HEUR_MODE_B`` and
+``HIPDNN_HEUR_MODE_FALLBACK``, and the mode selects the heuristic descriptor's
+ordered policy list: ``SelectionHeuristic::Config``, then
+``SelectionHeuristic::ModeA`` (mode A) or ``SelectionHeuristic::ModeB`` (mode B),
+then ``SelectionHeuristic::StaticOrdering``. ``HeuristicMode::FALLBACK`` is
+model-free: ``SelectionHeuristic::Config``, then ``SelectionHeuristic::StaticOrdering``.
+If no applicable engine has a usable prediction, the prediction policy declines
+and ordinary static engine selection still runs, so
+``graph.create_execution_plans({HeuristicMode::B})`` never fails for want of a
+model; ``A``, ``B`` and ``FALLBACK`` then rank alike. Setting
+``HIPDNN_HEUR_POLICY_ORDER`` overrides the whole list.
+
+cudnn-frontend has no default mode list; hipDNN's default is
+``{HeuristicMode::A}``, so a call that names no mode ranks by prediction where a
+model exists. Pass ``{HeuristicMode::FALLBACK}`` for the static order. A list of
+modes runs one heuristic query per mode, in the order given, and concatenates the
+results, skipping an engine an earlier mode already returned, so
+``{HeuristicMode::A, HeuristicMode::FALLBACK}`` is mode A's ranking. An empty list
+returns ``INVALID_VALUE`` before any query, where cudnn-frontend accepts it and fails
+later, at ``check_support()``.
 
 Both modes rank by one *ranking metric*, ``tflops`` by default: calibrated
 throughput, highest first. ``graph.set_ranking_metric("time")`` ranks by predicted

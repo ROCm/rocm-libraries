@@ -28,6 +28,7 @@
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
+#include "compilation/LaunchLimits.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -132,6 +133,10 @@ struct MatchOptions
     /// and the graph has no bias, is not FLOAT and is not ragged. Off, a V whose heads differ
     /// from K's declines [shape] (SH-1).
     bool acceptValueHeads = false;
+    /// Accept a dsink_token tensor, which the engine computes with its prep sink twin. Off, a
+    /// dSink declines [sink] (SK-0). A sink_token alone needs no kernel and every engine
+    /// accepts it: the kernels read the caller's LSE, which already holds the sink.
+    bool acceptDsink = false;
 };
 
 /// What the split engine opts into: every option.
@@ -140,6 +145,7 @@ inline constexpr MatchOptions SPLIT_MATCH_OPTIONS = [] {
     options.acceptFloat = true;
     options.acceptF32Bias = true;
     options.acceptValueHeads = true;
+    options.acceptDsink = true;
     return options;
 }();
 
@@ -233,6 +239,10 @@ struct SdpaBwdProblem
     SeedForm seedForm = SeedForm::NONE;
     int64_t seedUid = NO_UID;
     int64_t offsetUid = NO_UID;
+    /// The sink input and its gradient, NO_UID when absent; dsinkUid is set only on an engine
+    /// that opted into acceptDsink.
+    int64_t sinkUid = NO_UID;
+    int64_t dsinkUid = NO_UID;
 };
 
 /// Why the graph is not served: a category and the field and value that put it there.
@@ -255,6 +265,7 @@ inline constexpr uint32_t HEAD_AXIS = 1;
 inline constexpr uint32_t SEQ_AXIS = 2;
 inline constexpr uint32_t DIM_AXIS = 3;
 
+using compilation::launchAxisFits;
 using sdpa_graph::INT32_LIMIT;
 inline constexpr int64_t STATS_BYTES_PER_ELEMENT = 4; // stats is FLOAT
 inline constexpr int64_t INT32_BYTES = 4;
@@ -456,7 +467,7 @@ public:
 
     std::variant<SdpaBwdProblem, Decline> run()
     {
-        const std::array<Verdict (BackwardMatcher::*)(), 14> steps{
+        const std::array<Verdict (BackwardMatcher::*)(), 15> steps{
             &BackwardMatcher::resolveOperands,
             &BackwardMatcher::checkUidAliasing,
             &BackwardMatcher::checkShapes,
@@ -470,6 +481,7 @@ public:
             &BackwardMatcher::checkVarlen,
             &BackwardMatcher::checkBias,
             &BackwardMatcher::checkDropout,
+            &BackwardMatcher::checkSinkAndExtras,
             &BackwardMatcher::checkScale};
         for(const auto step : steps)
         {
@@ -540,8 +552,8 @@ private:
         return resolveOperand(_context, _stats);
     }
 
-    /// ST-5: an output (dQ, dK, dV, dBias) must not share its uid with any other role; inputs
-    /// may share among themselves.
+    /// ST-5: an output (dQ, dK, dV, dBias, dSink, rng_dump) must not share its uid with any
+    /// other role; inputs may share among themselves.
     Verdict checkUidAliasing()
     {
         const auto& a = _attributes;
@@ -576,6 +588,18 @@ private:
             {
                 roles.push_back({label, uid.value(), false});
             }
+        }
+        if(a.sink_token_tensor_uid().has_value())
+        {
+            roles.push_back({"sink", a.sink_token_tensor_uid().value(), false});
+        }
+        if(a.dsink_token_tensor_uid().has_value())
+        {
+            roles.push_back({"dSink", a.dsink_token_tensor_uid().value(), true});
+        }
+        if(a.rng_dump_tensor_uid().has_value())
+        {
+            roles.push_back({"rng_dump", a.rng_dump_tensor_uid().value(), true});
         }
         if(a.dbias_tensor_uid().has_value())
         {
@@ -857,6 +881,17 @@ private:
                            describe(operand) + " last stride is "
                                + std::to_string(strides.Get(DIM_AXIS)) + ", not 1"};
         }
+        // A ragged tensor's sequence stride is the row pitch every batch base is built from. The
+        // axis loop below skips an axis of extent 1, so a one-row ragged tensor is checked here.
+        if(ragged && (strides.Get(SEQ_AXIS) <= 0 || strides.Get(SEQ_AXIS) % vectorElements() != 0))
+        {
+            return Decline{"layout",
+                           describe(operand) + " is ragged and its sequence-axis stride "
+                               + std::to_string(strides.Get(SEQ_AXIS))
+                               + " is not a positive multiple of "
+                               + std::to_string(vectorElements()) + " elements (extent "
+                               + std::to_string(dims.Get(SEQ_AXIS)) + ")"};
+        }
         int64_t smallest = std::numeric_limits<int64_t>::max();
         for(uint32_t axis = BATCH_AXIS; axis <= SEQ_AXIS; ++axis)
         {
@@ -936,19 +971,47 @@ private:
                 &_problem.ragged.dV};
     }
 
+    /// Declines a non-ragged tensor that carries a ragged offset tensor or a non-unit
+    /// ragged_offset_multiplier without one.
+    static Verdict checkNotRagged(const Operand& operand, const char* offsetReason = "varlen")
+    {
+        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        {
+            return Decline{offsetReason, describe(operand) + " has a ragged offset tensor"};
+        }
+        const int64_t unusedMultiplier = operand.tensor->ragged_offset_multiplier();
+        if(unusedMultiplier != 1)
+        {
+            return Decline{"varlen",
+                           describe(operand) + " has ragged_offset_multiplier "
+                               + std::to_string(unusedMultiplier) + " but no ragged offset tensor"};
+        }
+        return std::nullopt;
+    }
+
     /// @p owner's ragged offset, when it has one: a device INT32 [B + 1, 1, 1, 1] tensor with
     /// dense strides and a declared alignment of at least 4 bytes, and a multiplier of at least
-    /// 1. Where the offsets point, their monotonicity and the extent they address are the
-    /// caller's preconditions; the base of batch b is offset[b] * multiplier elements.
+    /// 1. The base of batch b is offset[b] * multiplier elements. Precondition: the caller
+    /// provides aligned sequence starts, so that base keeps the tensor's declared alignment
+    /// (16 bytes by default). The offset values are device data, so neither graph build nor
+    /// execute validates them; a violation is undefined: wrong results without an error, or a
+    /// fault. checkTensorLayout holds the matcher's half, the sequence-axis stride. A tensor
+    /// with no offset tensor is dense and declines [varlen] when it carries a multiplier other
+    /// than 1: a multiplier means nothing without offsets. The offset tensor is dense too
+    /// (checkNotRagged).
     Verdict checkOffsetTensor(const Operand& owner, RaggedOffset& out)
     {
         const auto uid = optionalLong(owner.tensor->ragged_offset_tensor_uid());
         if(!uid.has_value())
         {
-            return std::nullopt;
+            return checkNotRagged(owner);
         }
         Operand offset{"ragged_offset", *uid};
         if(auto verdict = resolveOperand(_context, offset, "varlen"))
+        {
+            return verdict;
+        }
+        if(auto verdict = checkNotRagged(offset))
         {
             return verdict;
         }
@@ -1224,9 +1287,9 @@ private:
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand))
         {
-            return Decline{"varlen", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(operand.tensor->data_type() != data_objects::DataType::INT32)
         {
@@ -1370,9 +1433,9 @@ private:
         {
             return verdict;
         }
-        if(bias.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(bias))
         {
-            return Decline{"varlen", describe(bias) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(bias.tensor->dims() == nullptr || bias.tensor->strides() == nullptr
            || bias.tensor->dims()->size() != bias.tensor->strides()->size())
@@ -1464,9 +1527,9 @@ private:
         {
             return verdict;
         }
-        if(dbias.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(dbias))
         {
-            return Decline{"varlen", describe(dbias) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(dbias.tensor->dims() == nullptr || dbias.tensor->strides() == nullptr
            || dbias.tensor->dims()->size() != dbias.tensor->strides()->size())
@@ -1544,9 +1607,9 @@ private:
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand))
         {
-            return Decline{"varlen", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto* dims = operand.tensor->dims();
         // A scalar of any rank: every extent is 1 (the frontend's constant form is [1]).
@@ -1687,6 +1750,159 @@ private:
         return std::nullopt;
     }
 
+    /// A sink or dSink tensor the kernels read or write: a device tensor without a ragged
+    /// offset (checkNotRagged), [Hq] or [1, Hq, 1, 1], a unit head stride (any when Hq is 1)
+    /// and a declared alignment of 16 bytes. Anything else declines [sink] (SK-2).
+    Verdict checkSinkTensor(Operand& operand) const
+    {
+        if(auto verdict = resolveOperand(_context, operand, "sink"))
+        {
+            return verdict;
+        }
+        if(auto verdict = checkNotRagged(operand, "sink"))
+        {
+            return verdict;
+        }
+        const auto& dims = dimsOf(operand);
+        const auto& strides = stridesOf(operand);
+        const int64_t heads = dim(Q, HEAD_AXIS);
+        const bool perHead = dims.size() == 1 && dims.Get(0) == heads;
+        const bool fourD = dims.size() == SDPA_RANK && dims.Get(BATCH_AXIS) == 1
+                           && dims.Get(HEAD_AXIS) == heads && dims.Get(SEQ_AXIS) == 1
+                           && dims.Get(DIM_AXIS) == 1;
+        if((!perHead && !fourD) || strides.size() != dims.size())
+        {
+            return Decline{"sink",
+                           describe(operand) + " dims " + listOf(dims) + " are not ["
+                               + std::to_string(heads) + "] or [1," + std::to_string(heads)
+                               + ",1,1]"};
+        }
+        const int64_t headStride = strides.Get(perHead ? 0 : HEAD_AXIS);
+        if(heads > 1 && headStride != 1)
+        {
+            return Decline{"sink",
+                           describe(operand) + " head stride " + std::to_string(headStride)
+                               + " is not 1"};
+        }
+        if(!declaresAlignment(*operand.tensor, REQUIRED_ALIGNMENT_BYTES))
+        {
+            return Decline{"sink",
+                           describe(operand) + " declares alignment "
+                               + std::to_string(operand.tensor->alignment()) + " bytes, below "
+                               + std::to_string(REQUIRED_ALIGNMENT_BYTES)};
+        }
+        return std::nullopt;
+    }
+
+    /// The Dv range with no sink twin row: the twin rows' head-dim tiles are 192 and 256.
+    static constexpr int64_t NO_TWIN_DV_FLOOR = 192;
+    static constexpr int64_t NO_TWIN_DV_CEILING = 224;
+
+    /// RN-1: rng_dump_tensor_uid set declines [rng_dump] on every engine; the kernels
+    /// regenerate the Philox mask and write no dump.
+    /// SK-0: dSink on an engine that does not opt in (MatchOptions::acceptDsink) declines [sink];
+    /// a sink without dSink is accepted by every engine, because the kernels read the caller's
+    /// LSE, which already holds the sink (the merged kernel's Delta is recomputed from O and dO,
+    /// and its LSE is the input's), and dQ, dK and dV depend on the sink only through that LSE.
+    /// SK-1: a sink without dSink is FLOAT or Q's dtype (any other declines [sink]), on an fp32
+    /// graph too. With a dSink the sink dtype is Q's 16-bit dtype: a FLOAT sink beside a 16-bit
+    /// Q, and any sink on an fp32 graph, decline [sink]. SK-2: a sink and a dSink are device tensors of
+    /// the shape, stride and alignment checkSinkTensor names. SK-3: dSink has the sink's dims
+    /// and dtype. SK-4: dSink without sink declines [sink]. SK-5: dSink with a V head dim in
+    /// (192, 224] declines [sink]; the prep sink twin has no row there. A sink without dSink
+    /// needs no kernel: it is already in the caller's stats; the sink tensor still passes SK-1
+    /// (the sink-only form) and SK-2.
+    /// DE-1: is_deterministic_algorithm is accepted and ignored; every output has one writer.
+    /// MT-1: max_total_seq_len_q and max_total_seq_len_kv are accepted and ignored; they give
+    /// the packed buffers' token span, which this engine does not need.
+    Verdict checkSinkAndExtras()
+    {
+        const auto& a = _attributes;
+        if(a.rng_dump_tensor_uid().has_value())
+        {
+            return Decline{"rng_dump",
+                           "rng_dump_tensor_uid is set; the kernels regenerate the Philox mask "
+                           "and write no dump"};
+        }
+        const auto sinkUid = optionalLong(a.sink_token_tensor_uid());
+        const auto dsinkUid = optionalLong(a.dsink_token_tensor_uid());
+        if(!sinkUid.has_value() && !dsinkUid.has_value())
+        {
+            return std::nullopt;
+        }
+        if(dsinkUid.has_value() && !_options.acceptDsink)
+        {
+            return Decline{"sink", "dsink_token is set; this engine has no sink term"};
+        }
+        if(!sinkUid.has_value())
+        {
+            return Decline{"sink", "dsink_token_tensor_uid is set without a sink_token"};
+        }
+        Operand sink{"sink", *sinkUid};
+        if(auto verdict = checkSinkTensor(sink))
+        {
+            return verdict;
+        }
+        const auto sinkType = sink.tensor->data_type();
+        if(!dsinkUid.has_value())
+        {
+            // No kernel reads the sink: FLOAT, or Q's 16-bit dtype, as the frontend allows.
+            if(sinkType != data_objects::DataType::FLOAT && sinkType != _problem.dtype)
+            {
+                return Decline{"sink",
+                               describe(sink) + " dtype " + typeName(sinkType)
+                                   + " is neither FLOAT nor the I/O dtype "
+                                   + typeName(_problem.dtype)};
+            }
+        }
+        else
+        {
+            if(_problem.dtype == data_objects::DataType::FLOAT)
+            {
+                return Decline{"sink",
+                               describe(sink)
+                                   + " with a dSink on an fp32 graph: the fp32 split family has "
+                                     "no sink twin"};
+            }
+            if(sinkType != _problem.dtype)
+            {
+                return Decline{"sink",
+                               describe(sink) + " dtype " + typeName(sinkType)
+                                   + ": the kernels read the I/O dtype "
+                                   + typeName(_problem.dtype)};
+            }
+            Operand dsink{"dSink", *dsinkUid};
+            if(auto verdict = checkSinkTensor(dsink))
+            {
+                return verdict;
+            }
+            if(dsink.tensor->data_type() != sinkType)
+            {
+                return Decline{"sink",
+                               describe(dsink) + " dtype " + typeName(dsink.tensor->data_type())
+                                   + " differs from the sink's " + typeName(sinkType)};
+            }
+            if(!std::equal(dimsOf(dsink).begin(),
+                           dimsOf(dsink).end(),
+                           dimsOf(sink).begin(),
+                           dimsOf(sink).end()))
+            {
+                return Decline{"sink",
+                               describe(dsink) + " dims " + listOf(dimsOf(dsink))
+                                   + " differ from the sink's " + listOf(dimsOf(sink))};
+            }
+            if(_problem.headDimV > NO_TWIN_DV_FLOOR && _problem.headDimV <= NO_TWIN_DV_CEILING)
+            {
+                return Decline{"sink",
+                               "dSink with head_dim_v " + std::to_string(_problem.headDimV)
+                                   + ": the sink twin has no row in (192, 224]"};
+            }
+            _problem.dsinkUid = *dsinkUid;
+        }
+        _problem.sinkUid = *sinkUid;
+        return std::nullopt;
+    }
+
     static bool isServableScaleValue(double value)
     {
         return std::isfinite(value) && std::fabs(value) <= MAX_SOFTMAX_SCALE;
@@ -1704,9 +1920,9 @@ private:
         {
             return Decline{"scale", describe(scale) + " is a device tensor, not pass-by-value"};
         }
-        if(scale.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(scale, "scale"))
         {
-            return Decline{"scale", describe(scale) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto* dims = scale.tensor->dims();
         if(dims == nullptr
@@ -1789,7 +2005,8 @@ private:
  *        opts into; the default is the 16-bit match.
  *
  * Decline causes: node, operand, data_type, head_size, gqa, shape, layout, mask, alibi_mask,
- * varlen, attn_mask, dbias, dropout, scale. The detail names the field and its value.
+ * varlen, attn_mask, dbias, dropout, scale, sink, rng_dump. The detail names the field and its
+ * value.
  */
 inline std::variant<SdpaBwdProblem, Decline>
     matchSdpaBackward(const hipdnn_plugin_sdk::ingestor::MatchContext& context,

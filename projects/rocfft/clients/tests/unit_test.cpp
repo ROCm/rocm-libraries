@@ -730,8 +730,10 @@ TEST(rocfft_UnitTest, log_multithreading)
         // now verify that the trace log has one message per line, with nothing garbled
         std::ifstream trace_log(TRACE_FILE);
         std::string   line;
-        std::regex    validator("^rocfft_(setup,[0-9]+.[0-9]+.[0-9]+.([0-9a-fA-F]+)?|cleanup|plan_"
-                             "description_(create|destroy),description,[x0-9a-fA-F]+)$");
+        std::regex validator("^rocfft_(setup,[0-9]+\\.[0-9]+\\.[0-9]+\\.([0-9a-fA-F]+(-dirty)?)?|"
+                             "cleanup|plan_description_(create|destroy),description,"
+                             "[x0-9a-fA-F]+)$");
+
         while(std::getline(trace_log, line))
         {
             bool res = std::regex_match(line, validator);
@@ -1208,7 +1210,7 @@ TEST(rocfft_UnitTest, rtc_test_harness)
                 static const char* SUFFIX        = "";
 #endif
                 command << PREFIX << std::quoted(compiler.string()) << EXTRA_DEFINES
-                        << " -x hip -c -std=c++20 -o " << OUTPUT_NULL << " "
+                        << " --no-offloadlib -x hip -c -std=c++20 -o " << OUTPUT_NULL << " "
                         << std::quoted(files[i].first) << SUFFIX;
                 // NOTE: using system() for launching subprocesses for simplicity
                 // and portability
