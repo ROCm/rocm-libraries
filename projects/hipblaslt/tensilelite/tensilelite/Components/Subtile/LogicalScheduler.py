@@ -4695,6 +4695,14 @@ class LogicalScheduler:
                         return (pi, k)
         return None
 
+    def _tailNeedsKMask(self) -> bool:
+        """Whether a tail K step can be partly valid: K is a multiple of
+        AssertSummationElementMultiple, so with that a multiple of the MFMA
+        K every tail K step is whole or skipped by the early exit."""
+        asem = self._kernel.get("AssertSummationElementMultiple", 1)
+        miK = self._kernel.get("MatrixInstK", 0)
+        return not miK or int(asem) % int(miK) != 0
+
     def build_tailloop_pgr0(self) -> List[List[List[EmittedModule]]]:
         """Template for Tailloop based on PGR0 schedule.
 
@@ -4819,8 +4827,9 @@ class LogicalScheduler:
                         last_lr_uid[tensor] = uid
                     ops.append(lr)
             ops.append(WaitLROp())
-            ops.append(MaskKOp(subIterK=k,
-                               vgpr_tile_map=copy.deepcopy(merged_tile_map)))
+            if self._tailNeedsKMask():
+                ops.append(MaskKOp(subIterK=k,
+                                   vgpr_tile_map=copy.deepcopy(merged_tile_map)))
             # All partitions' MFMAs for this k, back-to-back.
             for pi in range(cfg.numPartitions):
                 cur = self._partition_tile_range(pi)
@@ -4836,7 +4845,23 @@ class LogicalScheduler:
                     compare='LE', value=miK * (k + 1),
                     target='SkipTailLoopL', rawLabel=True,
                     branchComment=f"early-exit tail after subIterK={k} (no valid K left)"))
+            # A K-step ring holds only its first R K steps after the preamble:
+            # once every wave has read slot k % R, refill it with K step k + R.
+            refill = [t for t in ('A', 'B') if cfg.kRingSlots(t)
+                      and k + cfg.kRingSlots(t) < numK]
+            if refill:
+                ops.append(SyncOp())
+                for t in refill:
+                    kt = k + cfg.kRingSlots(t)
+                    side = cfg.numMFMATilesM if t == 'A' else cfg.numMFMATilesN
+                    ops.extend(self._make_preloop_gr_placements(
+                        t, 0, MFMATileRange(kt, kt + 1, 0, side), 0))
             groups.append(self._to_emitted(ops))
+            # ... and wait for it before the LRs of K step k + R.
+            refilledNext = [t for t in ('A', 'B') if cfg.kRingSlots(t)
+                            and k + 1 >= cfg.kRingSlots(t) and k + 1 < numK]
+            if refilledNext:
+                groups.append(self._to_emitted([WaitGROp(wait_gr_counts=WaitGRCounts()), SyncOp()]))
 
         self._tailloop_emitted = [groups]
         return self._tailloop_emitted
@@ -8833,14 +8858,17 @@ class LogicalScheduler:
         self._realloc_tail_tiles_flat(writer, self._flat_tail_peaks)
         # init must run before populate so each MaskKOp in the body can read
         # the mask vgprs (kReg, vDiff, …) that init allocates.
-        for inst in self._emitter.emit_mask_k_init():
-            module.add(inst)
+        needsMask = self._tailNeedsKMask()
+        if needsMask:
+            for inst in self._emitter.emit_mask_k_init():
+                module.add(inst)
         self._emitter.populate(self._tailloop_emitted, unroll_iter=0)
         module.add(self._emitLoop(writer, kernel, "TAILLOOP",
                                   self._tailloop_emitted,
                                   schedule=False))
-        for inst in self._emitter.emit_mask_k_done():
-            module.add(inst)
+        if needsMask:
+            for inst in self._emitter.emit_mask_k_done():
+                module.add(inst)
         self._dropExitDominatedLgkmWaits(module)
         return module
 

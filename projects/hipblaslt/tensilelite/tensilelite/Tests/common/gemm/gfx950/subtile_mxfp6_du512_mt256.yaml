@@ -5,7 +5,9 @@
 # with PGR1: canonical B as single-buffered line planes, c0c1 A (and c0c1 B)
 # as a two-slot K-step ring copied verbatim from the 256-row block's
 # contiguous K-step image.  A is c0c1 (HIPBLASLT_ORDER_COL256_R128_EXT); B is
-# c0c1 in the first problem type and canonical in the second.  No library
+# c0c1 in the first problem type and canonical in the second.  With
+# AssertSummationElementMultiple 128 the kernels also take K that is not a
+# whole DepthU, the rest in a tail of one to three K steps.  No library
 # phases: the LibraryClient's default problem has M=128, which no c0c1
 # solution accepts.
 
@@ -69,6 +71,9 @@ BenchmarkProblems:
         - StaggerU: [0]
         - UseSubtileImpl: [true]
         - MXScaleFormat: ["HostPreSwizzle128x4"]
+        # 128: a tail for K that is not a whole DepthU; 32 is raised to the
+        # DepthU, so no tail.
+        - AssertSummationElementMultiple: [32, 128]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -76,6 +81,13 @@ BenchmarkProblems:
           - Exact: [512, 512, 1, 1536]
           - Exact: [512, 256, 1, 2560]
           - Exact: [1024, 768, 1, 4096]
+          - Exact: [256, 256, 1, 128]   # K % 512 = 128
+          - Exact: [256, 256, 1, 384]   # K % 512 = 384
+          - Exact: [512, 512, 1, 896]   # K % 512 = 384
+          - Exact: [512, 256, 1, 1152]   # K % 512 = 128
+          - Exact: [512, 512, 1, 1280]   # K % 512 = 256
+          - Exact: [1024, 768, 1, 1408]   # K % 512 = 384
+          - Exact: [1024, 1024, 1, 4224]   # K % 512 = 128
 
   -
     - # canonical B

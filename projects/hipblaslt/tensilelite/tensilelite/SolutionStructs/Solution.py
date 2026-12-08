@@ -1824,8 +1824,12 @@ class Solution(collections.abc.Mapping):
               return
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
             state[key] = max(state[key], C0C1_BLOCK_ROWS)
-          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
-          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+          # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and
+          # the K-step ring), in whole MFMA K steps, and only when the solution
+          # asks for that K granularity; otherwise K is a whole number of DepthU.
+          fp6Tail = (state["DepthU"] % 512 == 0 and state["PrefetchGlobalRead"] == 1
+                     and state["AssertSummationElementMultiple"] % state["MatrixInstK"] == 0)
+          if not fp6Tail and state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
             state["AssertSummationElementMultiple"] = state["DepthU"]
           if state["MXScaleFormat"] == "HostPreSwizzle128x4" and state["ProblemType"][f"MXBlock{tc}"]:
             # One scale dword holds 4 M tiles of a 128-row group at one K step and
