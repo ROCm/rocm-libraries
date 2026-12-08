@@ -390,8 +390,16 @@ struct Op
     // (the GEP of p:at / p[i] / loads and stores through it): optimizer facts, poison when violated;
     // 8 volatile, 16 !nontemporal (loads and stores).
     uint8_t irFlags = 0;
+    // FOR: the loop's unroll request (jitkc.for_'s {unroll = ...}), lowered to llvm.loop metadata on the
+    // back edge: UNROLL_DEFAULT (LLVM decides), 1 llvm.loop.unroll.disable, n >= 2 llvm.loop.unroll.count n,
+    // UNROLL_FULL llvm.loop.unroll.full.
+    int32_t unroll = 0;
     std::string loc; // source location that built it ("kernel.jitkc:42"); empty if unknown
 };
+inline constexpr int32_t UNROLL_DEFAULT = 0;
+inline constexpr int32_t UNROLL_FULL = -1;
+// The largest count jitkc.for_'s unroll option takes (a larger factor is a jkl loop's job).
+inline constexpr int32_t UNROLL_MAX_COUNT = 1024;
 
 struct ParamAttrs
 {
@@ -609,12 +617,14 @@ public:
     // With inits (iter_args), *carried receives the body's block arguments (one per init, same
     // types), and endFor(yields) closes the body with the next iteration's values and returns the
     // loop's results (no values when the body ends in a break or continue). Arity and type mismatches are
-    // diagnostics naming the loop's source line.
+    // diagnostics naming the loop's source line. unroll: Op::unroll (UNROLL_DEFAULT, UNROLL_FULL, or a count
+    // 1..UNROLL_MAX_COUNT, 1 = never unroll).
     Value* beginFor(Value* lo,
                     Value* hi,
                     Value* step,
                     const std::vector<Value*>& inits = {},
-                    std::vector<Value*>* carried = nullptr);
+                    std::vector<Value*>* carried = nullptr,
+                    int32_t unroll = UNROLL_DEFAULT);
     void endFor();
     std::vector<Value*> endFor(const std::vector<Value*>& yields);
     // Device functions. beginFunc opens the body and returns its parameters; endFunc(results) closes it

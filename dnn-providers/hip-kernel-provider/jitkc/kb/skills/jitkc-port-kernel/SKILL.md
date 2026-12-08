@@ -45,6 +45,7 @@ journal any finding the port produced (for example where it beat or lost to the 
 | `while (cond)`, `break`, `continue` on device values | `jitkc.while_(cond_fn, body_fn)`, `jitkc.break_()`, `jitkc.continue_()` (carried values: `reference.md`); exits that differ between waves must not cross a barrier or an MFMA / WMMA (`pitfalls.md` rows 36-38) |
 | C signed `int` index arithmetic (clang emits `add nsw`) | jkl integer math has no `nsw`: write each constant term as its own `:at` step (`p:at(base):at(lane_off)` then `q[j * 256]`), or build the index math inside `jitkc.ir_flags("nsw", fn)`; otherwise every access rebuilds its address and LDS pairs (`ds_read2` / `ds_write2`) do not form (`pitfalls.md` row 39) |
 | `#pragma unroll` / constexpr loops / static_for | jkl `for` (compile-time unrolled) |
+| `#pragma unroll n`, `#pragma unroll 1` / `nounroll` on a runtime or constant-count loop the original keeps a device loop | `jitkc.for_(lo, hi, step, fn, {unroll = n})`, `{unroll = 1}` (the trip count stays visible; never hide it behind `jitkc.opaque` to stop unrolling, `pitfalls.md` row 41) |
 | `__shared__ T s[N]` | `local s = jitkc.lds("T", N)` at the top level |
 | `__syncthreads()` | `jitkc.barrier()`; use `jitkc.barrier("lds")` when only LDS is ordered |
 | vector types (`half8`, `float4`) | `p:load(i, "vec<f16,8>")`, `v:extract`, `jitkc.vec`, `jitkc.splat` |

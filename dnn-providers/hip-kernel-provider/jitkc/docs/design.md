@@ -184,6 +184,17 @@ compile sees options another compile set.
 **Rule:** use only the LLVM C API, and comgr only for the final link. No LLVM C++ API, no LLD library.
 Kernels must not inject textual IR.
 
+### Opt-in IR facts
+
+Facts that clang takes from what the source says, rather than from a language default, are opt-in in jitkc,
+stated where they hold:
+- `inbounds` on address arithmetic (`jitkc.ir_flags("inbounds", fn)`). Clang puts it on every subscript, but jkl
+  code may form a pointer outside its object before a mask or a select guards the access, and that would be poison.
+  On LLVM 24 it has not changed the ISA of any probe or conv kernel measured: global offset folding needs `nsw`, LDS
+  offset folding needs neither, and buffer accesses have no GEP.
+- A loop's unroll request (`jitkc.for_`'s `{unroll = n | 1 | "full"}`, clang's `#pragma unroll n` / `nounroll` /
+  `unroll`), as `llvm.loop` metadata on the back edge.
+
 ## 5. Compiles run in a separate worker process
 
 Every compile, from the library or from the command-line compiler `jitkc`, runs in `jitkc-worker`, a

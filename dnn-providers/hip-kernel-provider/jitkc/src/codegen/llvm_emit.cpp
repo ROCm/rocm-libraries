@@ -561,6 +561,37 @@ private:
         LLVMMetadataReplaceAllUsesWith(tmp, n); // deletes tmp; n is now distinct
         return n;
     }
+    // jitkc.for_'s unroll option on the loop's back edge, as clang's loop pragmas: a distinct self-referential
+    // loop ID `!llvm.loop !{!self, !{"llvm.loop.unroll.disable"}}` (count 1), `!{"llvm.loop.unroll.count", n}`
+    // or `!{"llvm.loop.unroll.full"}`. LLVM's unroller marks what it unrolled with unroll.disable, so the
+    // second O3 leaves it alone.
+    void loopUnrollMd(LLVMValueRef backEdge, int32_t unroll)
+    {
+        if(unroll == UNROLL_DEFAULT)
+        {
+            return;
+        }
+        const auto str = [&](const char* t) { return LLVMMDStringInContext2(_ctx, t, strlen(t)); };
+        std::vector<LLVMMetadataRef> hint;
+        if(unroll == UNROLL_FULL)
+        {
+            hint = {str("llvm.loop.unroll.full")};
+        }
+        else if(unroll == 1)
+        {
+            hint = {str("llvm.loop.unroll.disable")};
+        }
+        else
+        {
+            hint = {str("llvm.loop.unroll.count"),
+                    LLVMValueAsMetadata(LLVMConstInt(
+                        LLVMInt32TypeInContext(_ctx), static_cast<unsigned long long>(unroll), 0))};
+        }
+        LLVMMetadataRef node = LLVMMDNodeInContext2(_ctx, hint.data(), hint.size());
+        LLVMSetMetadata(backEdge,
+                        LLVMGetMDKindIDInContext(_ctx, "llvm.loop", 9),
+                        LLVMMetadataAsValue(_ctx, selfRefNode({node})));
+    }
     LLVMMetadataRef aliasScopeNode(uint32_t i)
     {
         if(_scopeNodes.empty())
@@ -863,7 +894,7 @@ private:
             {
                 LLVMSetNUW(next, 1);
             }
-            LLVMBuildBr(_b, head);
+            loopUnrollMd(LLVMBuildBr(_b, head), op.unroll);
         }
         std::array<LLVMValueRef, 2> inV = {a(0), next};
         std::array<LLVMBasicBlockRef, 2> inB = {pre, stepFrom};
@@ -1623,7 +1654,7 @@ private:
                 {
                     LLVMSetNUW(next, 1);
                 }
-                LLVMBuildBr(_b, head);
+                loopUnrollMd(LLVMBuildBr(_b, head), op.unroll);
             }
             std::array<LLVMValueRef, 2> inV = {a(0), next};
             std::array<LLVMBasicBlockRef, 2> inB = {pre, latch};

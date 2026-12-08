@@ -87,6 +87,24 @@ code:
     local w = lds.read_shifted(L, idx[tid] & 127, 2, 2, c == "lds_shift8" and 8 or 4)
     out[tid] = w:extract(0):bitcast("f32")
     out[tid + 64] = w:extract(1):bitcast("f32")
+  elseif c == "unroll_default" or c == "unroll_never" or c == "unroll_4" or c == "unroll_full" then
+    -- jitkc.for_'s unroll option on a 16-trip store loop (one store an iteration; the opaque value keeps the
+    -- loop vectorizer out, so the ISA shows the unroll alone), and on a 96-trip one LLVM unrolls only in part
+    local opts = ({unroll_never = {unroll = 1}, unroll_4 = {unroll = 4}, unroll_full = {unroll = "full"}})[c]
+    jitkc.for_(0, 16, 1, function(i) out[i * 64 + tid] = jitkc.opaque(i):cast("f32") end, opts)
+    jitkc.for_(0, 96, 1, function(i) out[i * 64 + tid + 1024] = out[i * 64 + tid + 8192] * 3.0 end,
+               c == "unroll_full" and {unroll = "full"} or nil)
+  elseif c == "unroll_carried" then
+    -- the option after an iter_args body, false for "never", and a count on a runtime trip count
+    local s = jitkc.for_(0, 8, 1, {jitkc.const("f32", 0.0)}, function(i, s) return s + out[i * 64 + tid] end,
+                         {unroll = false})
+    jitkc.for_(0, n, 1, function(i) out[i * 64 + tid] = s end, {unroll = 2})
+  elseif c == "unroll_zero" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unroll = 0})
+  elseif c == "unroll_bad_key" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unrol = 2})
+  elseif c == "unroll_bad_value" then
+    jitkc.for_(0, n, 1, function(i) out[i] = 0.0 end, {unroll = "always"})
   elseif c == "opcap" then
     -- a runaway jkl unroll: 2 ops per step (the constants are interned), 300k ops in all
     local x = tid

@@ -268,6 +268,60 @@ for c, want in (
         (ops, j if j.get("ok") is not True else ""),
     )
 
+
+# --- jitkc.for_'s unroll option (clang's #pragma unroll n / nounroll / unroll): BIR prints it, the back edge carries
+# llvm.loop metadata, and the ISA has one store per kept iteration: a 16-trip loop is unrolled in full by default,
+# kept rolled with unroll = 1, four stores a trip with unroll = 4; "full" also unrolls a 96-trip loop LLVM keeps
+# partly rolled (12 copies a trip by default)
+unr = {}
+for c in ("unroll_default", "unroll_never", "unroll_4", "unroll_full"):
+    j, f = case(c, "gfx942", emit="bir,llvm,isa")
+    unr[c] = (
+        j.get("ok") is True,
+        len(re.findall(r"^\s*global_store_dword\b", f["s"], re.M)),
+        len(re.findall(r"^\s*s_cbranch", f["s"], re.M)),
+    )
+    unr[c + ".bir"] = re.findall(r"for [^\n]*?(unroll\(\w+\))", f["bir"])
+    unr[c + ".ll"] = sorted(set(re.findall(r'"(llvm\.loop\.unroll\.\w+)"', f["ll"])))
+check(
+    "unroll: BIR prints the option",
+    unr["unroll_default.bir"] == []
+    and unr["unroll_never.bir"] == ["unroll(1)"]
+    and unr["unroll_4.bir"] == ["unroll(4)"]
+    and unr["unroll_full.bir"] == ["unroll(full)", "unroll(full)"],
+    unr,
+)
+check(
+    "unroll: unroll = 1 keeps llvm.loop.unroll.disable",
+    unr["unroll_never.ll"] == ["llvm.loop.unroll.disable"]
+    and unr["unroll_default.ll"] == [],
+    unr,
+)
+check(
+    "unroll: stores and loops in the ISA",
+    unr["unroll_default"] == (True, 16 + 12, 1)
+    and unr["unroll_never"] == (True, 1 + 12, 2)
+    and unr["unroll_4"] == (True, 4 + 12, 2)
+    and unr["unroll_full"] == (True, 16 + 96, 0),
+    unr,
+)
+j, f = case("unroll_carried", "gfx942", emit="bir,isa")
+check(
+    "unroll: after iter_args, false, a runtime trip count",
+    j.get("ok") is True
+    and re.findall(r"for [^\n]*?(unroll\(\w+\))", f["bir"])
+    == ["unroll(1)", "unroll(2)"]
+    and len(re.findall(r"^\s*global_load_dword\b", f["s"], re.M)) == 1,
+    j if j.get("ok") is not True else f["bir"][:400],
+)
+fails_with(
+    "unroll: a count of 0 is an error", "unroll_zero", "unroll must be a count 1..1024"
+)
+fails_with("unroll: an unknown option is an error", "unroll_bad_key", "unknown option")
+fails_with(
+    "unroll: an unknown value is an error", "unroll_bad_value", "unroll must be a count"
+)
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,

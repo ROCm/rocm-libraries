@@ -2088,12 +2088,67 @@ int bIf(jkl_State* l)
     return static_cast<int>(results.size());
 }
 
-// jitkc.for_(lo, hi, step, function(i) ... end): device loop, i from lo while i < hi.
-// jitkc.for_(lo, hi, step, {init1, init2, ...}, function(i, c1, c2, ...) ... return n1, n2, ... end)
+// The options table of jitkc.for_ at idx (absent or nil: none): {unroll = n | false | "full"}. Returns the
+// loop's Op::unroll: a count n (1..UNROLL_MAX_COUNT; 1 = never unroll, as false), UNROLL_FULL for "full", or
+// UNROLL_DEFAULT (LLVM decides) when absent.
+int32_t forOptions(jkl_State* l, int idx)
+{
+    if(jkl_isnoneornil(l, idx))
+    {
+        return UNROLL_DEFAULT;
+    }
+    if(!jkl_istable(l, idx))
+    {
+        jklL_error(l,
+                   "jitkc.for_: argument %d after the body must be an options table ({unroll = "
+                   "...}), got %s",
+                   idx,
+                   jklL_typename(l, idx));
+        return UNROLL_DEFAULT;
+    }
+    int32_t unroll = UNROLL_DEFAULT;
+    jkl_pushnil(l);
+    while(jkl_next(l, idx) != 0)
+    {
+        if(jkl_type(l, -2) != JKL_TSTRING || std::strcmp(jkl_tostring(l, -2), "unroll") != 0)
+        {
+            jklL_error(l, "jitkc.for_: unknown option (the only option is unroll)");
+            return UNROLL_DEFAULT;
+        }
+        if(jkl_isboolean(l, -1) && jkl_toboolean(l, -1) == 0)
+        {
+            unroll = 1;
+        }
+        else if(jkl_type(l, -1) == JKL_TSTRING && std::strcmp(jkl_tostring(l, -1), "full") == 0)
+        {
+            unroll = UNROLL_FULL;
+        }
+        else if(jkl_isinteger(l, -1) != 0 && jkl_tointeger(l, -1) >= 1
+                && jkl_tointeger(l, -1) <= UNROLL_MAX_COUNT)
+        {
+            unroll = static_cast<int32_t>(jkl_tointeger(l, -1));
+        }
+        else
+        {
+            jklL_error(
+                l,
+                "jitkc.for_: unroll must be a count 1..%d (1: never unroll), false (never) or "
+                "\"full\"",
+                static_cast<int>(UNROLL_MAX_COUNT));
+            return UNROLL_DEFAULT;
+        }
+        jkl_pop(l, 1);
+    }
+    return unroll;
+}
+
+// jitkc.for_(lo, hi, step, function(i) ... end [, opts]): device loop, i from lo while i < hi.
+// jitkc.for_(lo, hi, step, {init1, init2, ...}, function(i, c1, c2, ...) ... return n1, n2, ... end [, opts])
 //   -> f1, f2, ...: explicit loop-carried values (iter_args, as MLIR's scf.for). The body gets the
 //   current values and returns the next ones; the call returns the values after the last iteration
 //   (the inits when the loop runs zero times). Each carried value is one header phi, created in the
 //   order of the init table, right after the induction variable's.
+// opts: {unroll = n | false | "full"}, clang's #pragma unroll n / nounroll / unroll for this loop (forOptions).
 int bFor(jkl_State* l)
 {
     Value* lo = toValueOrNull(l, 1);
@@ -2105,7 +2160,8 @@ int bFor(jkl_State* l)
     if(!jkl_istable(l, 4))
     {
         jklL_checktype(l, 4, JKL_TFUNCTION);
-        Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst);
+        const int32_t unroll = forOptions(l, 5);
+        Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, {}, nullptr, unroll);
         checkBuilder(l);
         jkl_pushvalue(l, 4);
         pushValue(l, iv);
@@ -2145,8 +2201,9 @@ int bFor(jkl_State* l)
         jkl_pop(l, 1);
         inits.push_back(x);
     }
+    const int32_t unroll = forOptions(l, 6);
     std::vector<Value*> carried;
-    Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, inits, &carried);
+    Value* iv = currentBuilder(l).beginFor(vlo, vhi, vst, inits, &carried, unroll);
     checkBuilder(l);
     const int top = jkl_gettop(l);
     jklL_checkstack(l, static_cast<int>(carried.size()) + 2, "jitkc.for_: too many carried values");
