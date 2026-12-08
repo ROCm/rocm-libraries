@@ -154,8 +154,9 @@ ninja -C build-kernels && ctest --test-dir build-kernels
 - **The GPU lock.** Windows has no `flock`, so each GPU test takes the lock through `tools\gpu_lock.py`, on
   `JITKC_GPU_LOCK` (default `%TEMP%\jitkc-gpu.lock`). Do not wrap `ctest` itself in a lock.
 - **Line endings.** Kernel sources, descriptors, catalogs and standard-library modules are part of the content
-  key. `.gitattributes` checks them out with LF line endings whatever `core.autocrlf` says. If keys differ from a
-  Linux build, check `git ls-files --eol` for files checked out with CRLF.
+  key. `.gitattributes` checks them out with LF line endings whatever `core.autocrlf` says, and jitkc reads a
+  CRLF kernel file, module or descriptor as its LF form (`src/core/line_endings.h`), so a CRLF copy compiles to
+  the same key, code object and diagnostic lines; `jitkc hipdnn` ships LF copies.
 - **No `_Float16` in MSVC.** The client library avoids compiler extensions; `test_portable_math` checks exact
   reference values instead of comparing against `_Float16`.
 - **Linux-only tests.** A few tests need Linux: the fuzzing harness, checks that read `/proc`, and the ELF

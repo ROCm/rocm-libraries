@@ -4,6 +4,7 @@
 #include "core/compiler.h"
 #include "core/embedded_std.h"
 #include "core/input_limits.h"
+#include "core/line_endings.h"
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -265,7 +266,8 @@ bool readText(const fs::path& p, std::string& out)
     }
     std::ostringstream ss;
     ss << f.rdbuf();
-    out = ss.str();
+    // A CRLF module (or VERSION) reads as its LF form (core/line_endings.h).
+    out = withLfLineEndings(ss.str());
     return true;
 }
 

@@ -376,6 +376,10 @@ def main():
     # 10. The kernel file's language: jkl. A jkl-era `language: lua` says to write `language: jkl`.
     check_language(build, tmp, check, expect)
 
+    # 11. CRLF line endings (a Windows autocrlf checkout): the kernel file, its modules and the descriptor
+    # read as their LF form, with the same key, code object and diagnostic lines.
+    check_line_endings(build, tmp, check, expect)
+
     print(
         "%d failure(s)" % len(failures) if failures else "all diagnostics checks passed"
     )
@@ -846,6 +850,118 @@ def check_language(build, tmp, check, expect):
             check("language: jkl compiles", j.get("ok") is True, json.dumps(j)[:300])
         else:
             expect("language: %s rejected" % lang, j, False, None, needle)
+
+
+def check_line_endings(build, tmp, check, expect):
+    """A CRLF copy of mod.jitkc, its modules and its descriptor compiles like the LF original."""
+    src = HERE
+    copies = {}
+    for eol in ("lf", "crlf"):
+        d = os.path.join(tmp, "eol-" + eol)
+        shutil.copytree(
+            os.path.join(src, "modules"), os.path.join(d, "modules"), dirs_exist_ok=True
+        )
+        for f in ("mod.jitkcd.json", "mod.jitkc"):
+            shutil.copy(os.path.join(src, f), d)
+        if eol == "crlf":
+            for root, _, files in os.walk(d):
+                for f in files:
+                    if f.endswith((".jitkc", ".lua", ".json")) or f == "VERSION":
+                        p = os.path.join(root, f)
+                        data = open(p, "rb").read().replace(b"\r\n", b"\n")
+                        open(p, "wb").write(data.replace(b"\n", b"\r\n"))
+        copies[eol] = d
+    crlf_kernel = open(os.path.join(copies["crlf"], "mod.jitkc"), "rb").read()
+    check("crlf: the copy has CRLF", b"\r\n" in crlf_kernel)
+
+    def compile_ok(eol):
+        out = os.path.join(copies[eol], "out")
+        j, _ = jitkc(
+            build,
+            "compile",
+            os.path.join(copies[eol], "mod.jitkcd.json"),
+            "--target",
+            "gfx1151",
+            "--knob",
+            "case=ok",
+            "-o",
+            out,
+        )
+        if j.get("ok") is not True:
+            return j, None, None
+        meta = json.load(open(out + ".json"))
+        return j, meta, open(out + ".co", "rb").read()
+
+    jl, ml, col = compile_ok("lf")
+    jc, mc, coc = compile_ok("crlf")
+    check("crlf: compiles", jc.get("ok") is True, json.dumps(jc)[:300])
+    check(
+        "crlf: same key as LF",
+        ml is not None and mc is not None and ml.get("key") == mc.get("key"),
+        "%s vs %s" % ((ml or {}).get("key"), (mc or {}).get("key")),
+    )
+    check("crlf: same code object as LF", col is not None and col == coc)
+    check(
+        "crlf: same module digests as LF",
+        ml is not None
+        and mc is not None
+        and [m["digest"] for m in ml.get("modules", [])]
+        == [m["digest"] for m in mc.get("modules", [])],
+    )
+    j, _ = jitkc(
+        build,
+        "compile",
+        os.path.join(copies["crlf"], "mod.jitkcd.json"),
+        "--target",
+        "gfx1151",
+        "--knob",
+        "case=err",
+        "-o",
+        os.path.join(copies["crlf"], "err"),
+    )
+    expect(
+        "crlf: diagnostics name the same lines",
+        j,
+        False,
+        "kernel generation failed",
+        "diagmod/good.lua:7:",
+        "mod.jitkc:14",
+    )
+    # A blank header line ("\r" alone before the fix) is the case jitkc_knob_walk's generated kw_huge.jitkc
+    # hit on Windows: "kernel file line 3: expected 'key: value' or 'code:'".
+    kw = os.path.join(ROOT, "tests", "robust", "knob_walk")
+    keys = {}
+    for eol in ("lf", "crlf"):
+        d = os.path.join(tmp, "eol-kw-" + eol)
+        os.makedirs(d, exist_ok=True)
+        for f in ("kw_big.jitkcd.json", "kw_big.jitkc"):
+            data = open(os.path.join(kw, f), "rb").read()
+            if eol == "crlf":
+                data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            open(os.path.join(d, f), "wb").write(data)
+        j, _ = jitkc(
+            build,
+            "compile",
+            os.path.join(d, "kw_big.jitkcd.json"),
+            "--target",
+            "gfx942",
+            "--knob",
+            "k0=9",  # kw_big's constraints: an MFMA target and k0 == 9
+            "-o",
+            os.path.join(d, "out"),
+        )
+        check(
+            "crlf: blank header line (%s)" % eol,
+            j.get("ok") is True,
+            json.dumps(j)[:300],
+        )
+        if j.get("ok") is True:
+            keys[eol] = json.load(open(os.path.join(d, "out.json"))).get("key")
+    check(
+        "crlf: blank header line, same key",
+        len(keys) == 2 and keys["lf"] == keys["crlf"],
+        json.dumps(keys),
+    )
 
 
 def check_launch_lds(build, tmp, check):
