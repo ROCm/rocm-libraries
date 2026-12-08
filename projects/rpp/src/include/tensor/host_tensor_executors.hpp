@@ -313,21 +313,11 @@ RppStatus gamma_correction_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
 
 // -------------------- lut --------------------
 
-RppStatus lut_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                RpptDescPtr dstDescPtr, Rpp8u* lutPtr, RpptROIPtr roiTensorPtrSrc,
-                                RpptRoiType roiType, RppLayoutParams layoutParams);
-
-RppStatus lut_u8_f16_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp16f* lutPtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams);
-
-RppStatus lut_u8_f32_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* lutPtr, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams);
-
-RppStatus lut_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                RpptDescPtr dstDescPtr, Rpp8s* lutPtr, RpptROIPtr roiTensorPtrSrc,
-                                RpptRoiType roiType, RppLayoutParams layoutParams);
+// S -> D is Rpp8u -> Rpp8u, Rpp16f or Rpp32f, or Rpp8s -> Rpp8s.
+template <typename S, typename D>
+RppStatus lut_host_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr, RpptDescPtr dstDescPtr,
+                          D* lutPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          rpp::Handle& handle);
 
 // -------------------- solarize --------------------
 

@@ -305,9 +305,10 @@ RppStatus hip_exec_gamma_correction_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T*
 
 // -------------------- lut --------------------
 
-template <typename T, typename U>
-RppStatus hip_exec_lut_tensor(T* srcPtr, RpptDescPtr srcDescPtr, U* dstPtr, RpptDescPtr dstDescPtr,
-                              U* lutPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+// S -> D is Rpp8u -> Rpp8u, half or Rpp32f, or Rpp8s -> Rpp8s.
+template <typename S, typename D>
+RppStatus hip_exec_lut_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr, RpptDescPtr dstDescPtr,
+                              D* lutPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rpp::Handle& handle);
 
 // -------------------- histogram_equalize --------------------

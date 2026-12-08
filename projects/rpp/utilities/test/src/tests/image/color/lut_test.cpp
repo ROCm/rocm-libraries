@@ -39,42 +39,46 @@ using namespace rpptest;
 
 namespace {
 
-// One table (documented length 65536) shared by the batch. Only the first 256 entries matter for
-// the integer dtypes; the rest are zeroed so no read is indeterminate.
-template <typename T>
-void fill_lut(T* lut, DType dt) {
+// One table (documented length 65536) shared by the batch. Only the first 256 entries matter; the
+// rest are zeroed so no read is indeterminate. The integer tables invert the intensity; the float
+// tables run past 1, since entries are written without a clamp.
+template <typename D>
+void fill_lut(D* lut, DType dt) {
     for (std::size_t j = 0; j < 65536; ++j) {
-        int value = 0;
-        if (j < 256) value = 255 - static_cast<int>(j);  // inverted intensity in [0,255]
-        if (dt == DType::I8) value -= 128;               // shift into I8's signed range
-        lut[j] = static_cast<T>(value);
+        double value = 0.0;
+        if (j < 256) {
+            value = 255.0 - static_cast<double>(j);
+            if (dt == DType::I8) value -= 128.0;
+            if (dt == DType::F16 || dt == DType::F32) value /= 100.0;
+        }
+        lut[j] = static_cast<D>(value);
     }
 }
 
-template <typename T>
+template <typename S, typename D>
 void run_lut(const TestConfig& cfg) {
     RpptDesc srcDesc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
     RpptDesc dstDesc = make_dst_descriptor(cfg);
-    const std::size_t count = element_count(srcDesc);
-    const std::size_t bytes = byte_size(srcDesc, cfg.dtype);
+    const std::size_t srcBytes = byte_size(srcDesc, cfg.dtype);
+    const std::size_t dstBytes = byte_size(dstDesc, cfg.dtypeOut);
 
     // The table is host/pinned memory even for HIP (the API keeps lutPtr host-side).
-    PinnedArray<T> lut(cfg.backend, 65536);
-    fill_lut<T>(lut.data(), cfg.dtype);
+    PinnedArray<D> lut(cfg.backend, 65536);
+    fill_lut<D>(lut.data(), cfg.dtypeOut);
 
     PinnedArray<RpptROI> roi(cfg.backend, cfg.size.n);
     const std::vector<RpptROI> roiVec = make_roi(srcDesc, cfg.roi);
     for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = roiVec[i];
 
-    std::vector<T> input(count), golden(count), actual(count);
-    fill_input<T>(input.data(), count, cfg.dtype);
-    golden = input;
-    lut_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype, roi.data(), XYWH,
-                     lut.data());
+    std::vector<S> input(element_count(srcDesc));
+    std::vector<D> golden(element_count(dstDesc)), actual(element_count(dstDesc));
+    fill_input<S>(input.data(), input.size(), cfg.dtype);
+    lut_reference<S, D>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype, roi.data(), XYWH,
+                        lut.data());
 
-    DeviceTensor src(cfg.backend, bytes), dst(cfg.backend, bytes);
-    src.write(input.data(), bytes);
-    dst.write(input.data(), bytes);  // define outside-ROI dst to mirror the golden
+    DeviceTensor src(cfg.backend, srcBytes), dst(cfg.backend, dstBytes);
+    src.write(input.data(), srcBytes);
+    dst.write(golden.data(), dstBytes);  // define outside-ROI dst to mirror the golden
 
     RppHandle handle(cfg.backend, cfg.size.n);
     ASSERT_EQ(rppt_lut(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, lut.data(), roi.data(), XYWH,
@@ -82,10 +86,10 @@ void run_lut(const TestConfig& cfg) {
               RPP_SUCCESS);
 
     handle.sync();  // drain the op's stream before copying results back
-    dst.read(actual.data(), bytes);
+    dst.read(actual.data(), dstBytes);
 
     // A look-up is bit-exact, so zero tolerance.
-    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH, 0.0));
+    EXPECT_TRUE(compare_roi<D>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH, 0.0));
 }
 
 }  // namespace
@@ -95,18 +99,26 @@ class LutTest : public SkipListTest<TestConfig> {};
 
 TEST_P(LutTest, Correctness) {
     const auto& cfg = GetParam();
-    dispatch_dtype<DType::U8, DType::I8>(cfg.dtype,
-                                         [&](auto tag) { run_lut<Element<decltype(tag)>>(cfg); });
+    dispatch_dtype<DType::U8, DType::I8>(cfg.dtype, [&](auto s) {
+        dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(cfg.dtypeOut, [&](auto d) {
+            run_lut<Element<decltype(s)>, Element<decltype(d)>>(cfg);
+        });
+    });
 }
 
-// Restricted to the integer dtypes (U8/I8): the 256-entry intensity index is unambiguous
-// there, whereas the float dtypes' table-index semantics are not defined by the public API.
-// Same-layout cases plus both directions of the fused output-layout conversion.
+// Integer sources only: the 256-entry intensity index is unambiguous there, whereas float
+// indexing is not defined by the public API. Same-layout cases plus both directions of the fused
+// output-layout conversion.
+const std::vector<DTypeConv> kLutDTypes{{DType::U8, DType::U8},
+                                        {DType::U8, DType::F16},
+                                        {DType::U8, DType::F32},
+                                        {DType::I8, DType::I8}};
+
 INSTANTIATE_TEST_SUITE_P(Image_Color, LutTest,
                          ::testing::ValuesIn(concat_configs({
-                             make_configs({DType::U8, DType::I8}, presets::kLayoutsFullConv,
+                             make_configs(kLutDTypes, presets::kLayoutsFullConv,
                                           {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
-                             make_configs({DType::U8, DType::I8}, presets::kLayoutsFull,
+                             make_configs(kLutDTypes, presets::kLayoutsFull,
                                           {Roi::Full, Roi::Partial},
                                           {presets::kDefaultSize, presets::kSubVectorSize}),
                          })),

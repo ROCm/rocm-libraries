@@ -534,30 +534,48 @@ RppStatus rppt_contrast(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         Rpp32f* contrastCenterTensor, RpptROIPtr roiTensorPtrSrc,
                         RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend);
 
-/*! \brief Look Up Table augmentation on HIP/HOST backend for a NCHW/NHWC layout tensor
- * \details The lut augmentation provides support for a look-up-table based modification of a batch
- * of RGB(3 channel) / greyscale(1 channel) images with an NHWC/NCHW tensor layout.<br>
- * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
- * \image html img150x150.png Sample Input
- * \image html color_augmentations_lut_img150x150.png Sample Output
- * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
- * backend) \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4,
- * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 1/3) \param [out] dstPtr
- * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
- * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
- * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in] lutPtr
- * lut Array in pinned / HOST memory (for HIP backend) or HOST memory (for HOST backend), containing
- * a single integer look up table of length 65536, to be used for all images in the batch \param
- * [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend),
- * for each image in source tensor (2D tensor of size batchSize * 4, in either format - XYWH(xy.x,
- * xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used
- * (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with
- * <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for execution
- * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
- * enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR* Unsuccessful
- * completion.
+// clang-format off
+/*! @brief Look-up table: replaces every value of a batch of 1- or 3-channel U8/I8 images with its table entry.
+ *
+ * @f[ \mathrm{dst} = \mathrm{lut}[\mathrm{src}] \quad (\mathrm{lut}[\mathrm{src} + 128] \text{ for I8}) @f]
+ *
+ * @details One table is shared by every image of the batch, and its entries are written as they
+ * are, with no clamp. The table has dst's dtype; only its first 256 entries are read.
+ *
+ * @image html img150x150.png Sample Input
+ * @image html color_augmentations_lut_img150x150.png Sample Output
+ *
+ * @par Supported configurations
+ * | Property | Values                                 | src vs dst                          |
+ * |----------|----------------------------------------|-------------------------------------|
+ * | dtypes   | U8 -> U8, F16 or F32; I8 -> I8         | as listed                           |
+ * | layouts  | NCHW, NHWC                             | may differ if c = 3 (PKD3 <-> PLN3) |
+ * | channels | 1, 3                                   | equal                               |
+ * | batch    | 1 <= n <= handle batch                 | equal                               |
+ *
+ * @post The caller's ROI buffer is not modified.
+ *
+ * @param[in] srcPtr source tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] srcDescPtr source tensor descriptor (offsetInBytes >= 0)
+ * @param[out] dstPtr destination tensor; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] dstDescPtr destination tensor descriptor (offsetInBytes >= 0)
+ * @param[in] lutPtr look-up table of dst's dtype, at least 256 entries; pinned memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiTensorPtrSrc per-image source ROI, n x 4, in the format given by @p roiType; HIP memory for the HIP backend, HOST memory for the HOST backend
+ * @param[in] roiType RpptRoiType::XYWH (x, y, width, height) or RpptRoiType::LTRB (left, top, right, bottom)
+ * @param[in] rppHandle handle created with @ref rppCreate
+ * @param[in] executionBackend RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND
+ * @return @ref RppStatus
+ * @retval RPP_SUCCESS Successful completion.
+ * @retval RPP_ERROR_INVALID_SRC_DATATYPE src dtype is not U8 or I8.
+ * @retval RPP_ERROR_INVALID_DST_DATATYPE dst dtype is not supported for the src dtype.
+ * @retval RPP_ERROR_INVALID_SRC_LAYOUT src layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_DST_LAYOUT dst layout is not NCHW or NHWC.
+ * @retval RPP_ERROR_INVALID_SRC_CHANNELS src channel count is not 1 or 3.
+ * @retval RPP_ERROR_INVALID_DST_CHANNELS dst channel count differs from src.
+ * @retval RPP_ERROR_INVALID_ARGUMENTS src and dst batch sizes differ, or n is 0 or larger than the handle batch size.
+ * @retval RPP_ERROR_INCOMPATIBLE_BACKEND @p executionBackend is HIP but the handle is not, or the library was built without HIP.
  */
+// clang-format on
 RppStatus rppt_lut(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, RpptDescPtr dstDescPtr,
                    RppPtr_t lutPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                    rppHandle_t rppHandle, RppBackend executionBackend);

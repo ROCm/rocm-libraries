@@ -97,10 +97,16 @@ struct LayoutConv {
     Layout in, out;
 };
 
-// A single point in the test grid. dtype is both the input and output type.
+// A dtype conversion: what an op reads and what it writes (lut's U8 -> F32, for instance).
+struct DTypeConv {
+    DType in, out;
+};
+
+// A single point in the test grid. dtype is the input type and dtypeOut the output type; they are
+// the same for most ops.
 struct TestConfig {
     RppBackend backend;
-    DType dtype;
+    DType dtype, dtypeOut;
     Layout layoutIn, layoutOut;
     Roi roi;
     Size size;
@@ -112,8 +118,8 @@ inline std::string config_name(const TestConfig& c) {
     const std::string layout = c.layoutIn == c.layoutOut
                                    ? layout_name(c.layoutIn)
                                    : layout_name(c.layoutIn) + "to" + layout_name(c.layoutOut);
-    return backend_name(c.backend) + "_" + dtype_name(c.dtype) + "to" + dtype_name(c.dtype) + "_" +
-           layout + "_" + roi_name(c.roi) + "_" + size_name(c.size);
+    return backend_name(c.backend) + "_" + dtype_name(c.dtype) + "to" + dtype_name(c.dtypeOut) +
+           "_" + layout + "_" + roi_name(c.roi) + "_" + size_name(c.size);
 }
 
 namespace presets {
@@ -156,26 +162,47 @@ inline const std::vector<DType> kDefaultDTypes{DType::U8, DType::I8, DType::F16,
 // Cartesian product of the requested axes with every available backend. The layout axis takes
 // conversions; an op that does not convert passes plain layouts to the overload below.
 inline std::vector<TestConfig> make_configs(
-    const std::vector<DType>& dtypes, const std::vector<LayoutConv>& layouts,
+    const std::vector<DTypeConv>& dtypes, const std::vector<LayoutConv>& layouts,
     const std::vector<Roi>& rois, const std::vector<Size>& sizes = {presets::kDefaultSize}) {
     std::vector<TestConfig> configs;
     for (RppBackend backend : available_backends())
-        for (DType dtype : dtypes)
+        for (DTypeConv dtype : dtypes)
             for (LayoutConv layout : layouts)
                 for (Roi roi : rois)
                     for (Size size : sizes)
-                        configs.push_back({backend, dtype, layout.in, layout.out, roi, size});
+                        configs.push_back(
+                            {backend, dtype.in, dtype.out, layout.in, layout.out, roi, size});
     return configs;
 }
 
-// The same grid for an op that writes the layout it reads: each layout stands for {l, l}.
+// The same grid for an op that writes the dtype it reads: each dtype stands for {d, d}.
 inline std::vector<TestConfig> make_configs(
-    const std::vector<DType>& dtypes, const std::vector<Layout>& layouts,
+    const std::vector<DType>& dtypes, const std::vector<LayoutConv>& layouts,
     const std::vector<Roi>& rois, const std::vector<Size>& sizes = {presets::kDefaultSize}) {
+    std::vector<DTypeConv> convs;
+    convs.reserve(dtypes.size());
+    for (DType d : dtypes) convs.push_back({d, d});
+    return make_configs(convs, layouts, rois, sizes);
+}
+
+// The same grids for an op that writes the layout it reads: each layout stands for {l, l}.
+inline std::vector<LayoutConv> same_layouts(const std::vector<Layout>& layouts) {
     std::vector<LayoutConv> convs;
     convs.reserve(layouts.size());
     for (Layout l : layouts) convs.push_back({l, l});
-    return make_configs(dtypes, convs, rois, sizes);
+    return convs;
+}
+
+inline std::vector<TestConfig> make_configs(
+    const std::vector<DType>& dtypes, const std::vector<Layout>& layouts,
+    const std::vector<Roi>& rois, const std::vector<Size>& sizes = {presets::kDefaultSize}) {
+    return make_configs(dtypes, same_layouts(layouts), rois, sizes);
+}
+
+inline std::vector<TestConfig> make_configs(
+    const std::vector<DTypeConv>& dtypes, const std::vector<Layout>& layouts,
+    const std::vector<Roi>& rois, const std::vector<Size>& sizes = {presets::kDefaultSize}) {
+    return make_configs(dtypes, same_layouts(layouts), rois, sizes);
 }
 
 // Joins config sets, so an op can grid its extra shapes over a narrower slice of the other axes.

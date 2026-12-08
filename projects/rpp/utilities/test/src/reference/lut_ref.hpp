@@ -47,23 +47,22 @@ Expression
   dst(x, y, c) = lut[ index(src(x, y, c)) ]
 
 Per-type form
-  The 256-entry table is indexed by the pixel's unsigned intensity in [0,255].
-
-    U8    index = v
-    I8    index = v + 128        (so -128 -> 0, 127 -> 255)
-
-  Integer types only; the public API does not define float indexing.
+  The 256-entry table has the output type and is indexed by the pixel's
+  unsigned intensity in [0,255]. Entries are copied unchanged, with no clamp.
+    U8 -> U8/F16/F32   index = v
+    I8 -> I8           index = v + 128   (so -128 -> 0, 127 -> 255)
+  Integer sources only; the public API does not define float indexing.
 */
 inline int lut_index(double v, DType dt) {
     return (dt == DType::I8) ? static_cast<int>(v) + 128 : static_cast<int>(v);
 }
 
-template <typename T>
-void lut_reference(const T* src, const RpptDesc& sd, T* dst, const RpptDesc& dd, DType dt,
-                   const RpptROI* roi, RpptRoiType roiType, const T* lut) {
+template <typename S, typename D>
+void lut_reference(const S* src, const RpptDesc& sd, D* dst, const RpptDesc& dd, DType srcType,
+                   const RpptROI* roi, RpptRoiType roiType, const D* lut) {
     for_each_roi_io(sd, dd, roi, roiType,
                     [&](Rpp32u, Rpp32u, Rpp32u, Rpp32u, std::size_t srcIdx, std::size_t dstIdx) {
-                        dst[dstIdx] = lut[lut_index(to_double(src[srcIdx]), dt)];
+                        dst[dstIdx] = lut[lut_index(to_double(src[srcIdx]), srcType)];
                     });
 }
 

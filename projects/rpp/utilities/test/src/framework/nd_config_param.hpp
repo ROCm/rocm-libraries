@@ -66,10 +66,6 @@ inline RpptBroadcastMode to_rpp_broadcast(Broadcast b) {
     return b == Broadcast::None ? RPP_BROADCAST_DISABLE : RPP_BROADCAST_ENABLE;
 }
 
-struct DTypeConv {
-    DType in, out;
-};
-
 // The innermost extent decides whether the vector loops see a tail. ND tensors are dense, so Tail
 // also puts live data right after the last store.
 enum class NdShape { VectorAligned, Tail };

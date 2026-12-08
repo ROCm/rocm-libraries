@@ -95,7 +95,7 @@ inline RpptDesc make_src_descriptor(const TestConfig& c, bool pad = true) {
 inline RpptDesc make_dst_descriptor(const TestConfig& c, bool pad = true) {
     const TensorShape s{c.size.n, static_cast<Rpp32u>(channels_of(c.layoutOut)), c.size.h,
                         c.size.w};
-    return make_descriptor(s, c.dtype, c.layoutOut, pad);
+    return make_descriptor(s, c.dtypeOut, c.layoutOut, pad);
 }
 
 // Total element count backing the tensor (offsetInBytes is 0 for the test suite).
