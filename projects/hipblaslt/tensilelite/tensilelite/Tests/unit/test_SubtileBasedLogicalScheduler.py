@@ -5886,6 +5886,50 @@ class TestMxfp8BodyPasses:
         with pytest.raises(RuntimeError, match="no scale load"):
             checkScaleLoadsRetireBeforeEntryReads(c0, Module("MAINLOOP_C1"), {17})
 
+    @pytest.mark.parametrize("counts, result", [
+        (dict(vlcnt=2, vscnt=1), 3),
+        (dict(vscnt=3), 3),
+        (dict(vlcnt=3), 3),
+        (dict(vlcnt=2), r"vmcnt\(2\).*waits for loads behind the scale loads; 3 VMEM ops"),
+        (dict(vscnt=2), r"vmcnt\(2\).*waits for loads behind the scale loads; 3 VMEM ops"),
+        (dict(vlcnt=3, vscnt=1), r"vmcnt\(4\).*leaves a scale load in flight; at most 3"),
+    ], ids=str)
+    def test_stores_count_on_the_wait_ahead_of_the_entry_scale_reads(self, counts, result):
+        """Loads and stores retire on one VMEM counter. A store behind the
+        last scale load, in C0 or in C1, is one more op the wait may leave
+        in flight, and the wait's store count is part of what it waits for."""
+        from rocisa.code import Module
+        from rocisa.instruction import SBarrier, SWaitCnt
+        from tensilelite.Components.Subtile.ScheduleChecks import (
+            checkScaleLoadsRetireBeforeEntryReads)
+
+        self._gfx950()
+        c0 = Module("MAINLOOP_C0")
+        c0.add(self._dmaLoad("SA MT=n+1 tile=0 K=0", srd="SrdMXSA"))
+        c0.add(self._dmaLoad("A MT=n+2 tile=0 K=0 i=0"))
+        c0.add(self._store())
+        c1 = Module("MAINLOOP_C1")
+        c1.add(self._store())
+        c1.add(SWaitCnt(comment="wait", **counts))
+        c1.add(SBarrier(comment="barrier"))
+        read = self._read("SA MT=n tile=0 K=0")
+        c1.add(read)
+        # Behind the reads: not counted.
+        c1.add(self._store())
+        entry = {read.dst.regIdx}
+        if isinstance(result, int):
+            assert checkScaleLoadsRetireBeforeEntryReads(c0, c1, entry) == result
+        else:
+            with pytest.raises(RuntimeError, match=result):
+                checkScaleLoadsRetireBeforeEntryReads(c0, c1, entry)
+
+    @staticmethod
+    def _store():
+        from rocisa.container import MUBUFModifiers, sgpr, vgpr
+        from rocisa.instruction import BufferStoreB128
+        return BufferStoreB128(src=vgpr(8, 4), vaddr=vgpr(0), saddr=sgpr("SrdD", 4),
+                               soffset=0, mubuf=MUBUFModifiers(offen=True), comment="store")
+
     @staticmethod
     def _dmaLoad(comment, srd="SrdA"):
         from rocisa.container import MUBUFModifiers, sgpr, vgpr
@@ -8448,6 +8492,27 @@ class TestSplitBalancedCells:
     def test_a_main_loop_cell_with_no_balanced_read_is_left_alone(self):
         cell = self._cell(rank=None)
         assert LogicalScheduler._splitBalancedCells([[cell]], 1, mustSplit=True) == [[cell]]
+
+    def test_per_mfma_metadata_is_cut_with_the_mfmas(self):
+        """instructionMetadata holds one entry per instruction when the
+        emitter fills it; each piece takes the entries of its MFMAs."""
+        cell = self._cell(rank=5)
+        metadata = [f"mfma {i}" for i in range(8)]
+        cell[-1].instructionMetadata = list(metadata)
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]], 1)
+        head, tail = first[-1], second[1]
+        assert head.instructionMetadata == metadata[:5]
+        assert tail.instructionMetadata == metadata[5:]
+        for piece in (head, tail):
+            assert len(piece.instructionMetadata) == len(piece.instructions)
+        assert cell[-1].instructionMetadata == metadata
+
+    def test_a_cell_with_no_mfma_metadata_is_cut_with_none(self):
+        """The MXFP8 emitter fills no metadata today."""
+        cell = self._cell(rank=5)
+        assert cell[-1].instructionMetadata == []
+        (first, second), = LogicalScheduler._splitBalancedCells([[cell]], 1)
+        assert first[-1].instructionMetadata == [] and second[1].instructionMetadata == []
 
     @staticmethod
     def _cellWithReadAhead(rank=5):
