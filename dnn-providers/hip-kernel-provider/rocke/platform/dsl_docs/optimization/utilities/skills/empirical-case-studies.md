@@ -293,7 +293,7 @@ fences — transcribed from the CK Tile C++ reference.
 Removing ALL of those directives and letting comgr schedule freely is a real,
 correctness-preserving uplift — the first positive lever after exhausting AGPR form,
 grid/chiplet swizzle, comgr scheduler flags, `iglp_opt`, tile/warp/K sweeps,
-HIP-vs-comgr, MFMA atom shape, `waves_per_eu`, and register read-ahead (all
+hipcc-vs-comgr, MFMA atom shape, `waves_per_eu`, and register read-ahead (all
 neutral/negative on this kernel).
 
 | variant (square fp16 8192³)     | /rocBLAS | MfmaUtil |

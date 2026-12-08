@@ -24,7 +24,7 @@ disable a boolean lever:
 * ``--dtl``   async direct-to-LDS DMA (``async_buffer_load_lds_addr``,
               DRAM->LDS, double-buffered, vmcnt-overlapped). Best path.
 * ``--db``    register-prefetch double buffer (used when ``--no-dtl``).
-* ``--prio``  ``s_setprio(1/0)`` around the MFMA cluster (survives amdclang++;
+* ``--prio``  ``s_setprio(1/0)`` around the MFMA cluster (survives hipcc;
               the comgr/LLVM-IR path could not keep this hint).
 * ``--tm/--tn/--tk/--wm/--wn`` tile + warp-grid geometry.
 * ``--swz``   st_16x32 LDS XOR swizzle (bank-conflict-free ds_reads); default on.
