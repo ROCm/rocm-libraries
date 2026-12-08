@@ -125,9 +125,10 @@ protected:
 
 } // anonymous namespace
 
-// The test re-runs itself in a child process. Once the plugin unmaps, the EAGER unload also
-// unloads libMIOpen and its dependencies; in a child, a crash or a stuck unload on that path
-// fails this test alone instead of every later suite in the process.
+// The test re-runs itself in a child process, so a crash or a stuck unload on the plugin's
+// dlclose path fails this test alone instead of every later suite in the process. The EAGER
+// unload unmaps the plugin, while libMIOpen stays loaded: MIOpen opens its per-architecture
+// MIOpenCKGroupedConv library with RTLD_NODELETE, and that library links libMIOpen.
 // Each cycle executes a convolution through MIOPEN_ENGINE before the handle is destroyed, so the
 // unmap is checked after libMIOpen, comgr and the HIP runtime ran real work, and the second
 // cycle checks that the plugin reloads and unmaps again after that.
