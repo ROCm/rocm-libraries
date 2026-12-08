@@ -81,6 +81,10 @@ from .SubtileGeometry import GRTag_TLU1
 SCALE_SUBTILES_PER_GROUP = 2
 SCALE_PERM_SEL_IDENTITY = 0x03020100
 SCALE_PERM_SEL_DELTA = 0x03010301
+# 2D A scale: a lane's u16 read is [S(ph0), S(ph1), 0, 0] and every row of a group shares it, so the
+# fix-up only picks the group of the upper tile: [b0, b1, b0, b1], or [b0, b1, next.b0, next.b1].
+SCALE_PERM_SEL_IDENTITY_2D = 0x01000100
+SCALE_PERM_SEL_DELTA_2D = 0x04040000
 
 
 class OddScaleSchemeError(Exception):
@@ -346,7 +350,9 @@ def scaleOpSel(ti, mmaTile, kPhase):
   """
   mShape, kShape = ti.lrSubtileShape
   if isScale2D(ti):
-    return kPhase % kShape
+    # A "perm" dimension packs the pair's two groups as [S_lo(ph0), S_lo(ph1), S_hi(ph0), S_hi(ph1)].
+    # "modtile" reads whole groups, so both tiles of a pair take the group's bytes 0 and 1.
+    return (2 * (mmaTile % 2) if ti.scaleMode == "perm" else 0) + kPhase % kShape
   return mmaTile % mShape + mShape * (kPhase % kShape)
 
 
@@ -697,7 +703,15 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
     if ti_.scaleMode == "modtile":
       # the mod tile's address: lane dword and region start as for the pair part
       vMod = ti_.sharedVgprLROffset[1]
-      module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(laneOffset), src1=vgpr(vMod), comment="scale%s mod tile: lrOffset = laneId * 4" % ti_.tc))
+      if isScale2D(ti_):
+        laneGroup = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_modLaneGroup")
+        module.add(VLShiftRightB32(dst=vgpr(laneGroup), shiftHex=hex(int(math.log2(ti_.mmaTileShape[0])) + 2), src=vgpr(laneOffset),
+                                   comment="scale%s mod tile: c = laneId / %u" % (ti_.tc, ti_.mmaTileShape[0])))
+        module.add(VLShiftLeftAddU32(dst=vgpr(vMod), shiftHex=hex(1), src0=vgpr(laneGroup), src1=vgpr(vMod),
+                                     comment="scale%s mod tile: lrOffset = c * 2" % ti_.tc))
+        writer.vgprPool.checkIn(laneGroup)
+      else:
+        module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(laneOffset), src1=vgpr(vMod), comment="scale%s mod tile: lrOffset = laneId * 4" % ti_.tc))
       module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(start), comment="scale%s: LDS offset" % ti_.tc))
       module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(vMod), src1=sgpr(tmpSgpr), comment="scale%s mod tile: +=LDS offset" % ti_.tc))
   writer.vgprPool.checkIn(laneOffset)
@@ -752,9 +766,11 @@ def _scaleGroupReadSetup(writer, ti_):
     module.add(VMovB32(dst=vgpr(vSel), src=sgpr(sPar), comment="scale%s: p (workgroup starts mid-group)" % tc_))
   # Reads stay at the aligned group base for both parities; only the byte
   # selector of the fix-up depends on p ("modtile": of the mod tile's one).
-  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(SCALE_PERM_SEL_DELTA), comment="scale%s: selector delta for a start mid-group" % tc_))
+  selDelta, selIdentity = (SCALE_PERM_SEL_DELTA_2D, SCALE_PERM_SEL_IDENTITY_2D) if isScale2D(ti_) \
+      else (SCALE_PERM_SEL_DELTA, SCALE_PERM_SEL_IDENTITY)
+  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selDelta), comment="scale%s: selector delta for a start mid-group" % tc_))
   module.add(VMulLOU32(dst=vgpr(vSel), src0=vgpr(vSwapE), src1=vgpr(vSel), comment="scale%s: p * delta" % tc_))
-  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(SCALE_PERM_SEL_IDENTITY), comment="scale%s: identity byte selector" % tc_))
+  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selIdentity), comment="scale%s: identity byte selector" % tc_))
   module.add(VAddU32(dst=vgpr(vSel), src0=vgpr(vSel), src1=vgpr(vSwapE), comment="scale%s: v_perm selector" % tc_))
   for i in range(len(ti_.sharedVgprLROffset)):
     vgprId     = ti_.sharedVgprLROffset[i]

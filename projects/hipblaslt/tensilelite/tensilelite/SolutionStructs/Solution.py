@@ -342,8 +342,8 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   extent; smaller free blocks read row 0's scale for every row (e.g. ``[32, 128]``
   with VW 8 gets 75% of A rows wrong). The exception is the gfx950 subtile A
   scale ``[32, 32]`` (_isMx2DSubtileAScaleSupported), whose read picks the K
-  block per lane and shares the scale across the 32 rows of a group, so it needs
-  MacroTile0 to be a multiple of 32, an even MIWaveTile0 and no LocalSplitU.
+  block per lane and shares the scale across the 32 rows of a group, so any
+  MacroTile0 works (a tile off a group boundary takes the odd-tile scale schemes).
 
   2D also requires ``MXBlock == MatrixInstK`` (one scale byte per row along K);
   the TDM, LRA and local-read 2D paths do not handle ``mxUnit > 1``.
@@ -356,21 +356,6 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   for tc, tile01 in (("A", 0), ("B", 1)):
     mxTile = state["ProblemType"][f"MXBlockFree{tc}"]
     if tc == "A" and _isMx2DSubtileAScaleSupported(state):
-      # A workgroup starts at group wg*MT0/32 and one broadcast read covers a whole group.
-      if state["MacroTile0"] % mxTile != 0:
-        reject(state, printRejectionReason,
-               f"2D MX scale for A requires MacroTile0 to be a multiple of {mxTile}, "
-               f"got {state['MacroTile0']}")
-        return False
-      # The odd-tile scale schemes and the LocalSplitU slicing assume the 1D scale layout.
-      if state["MIWaveTile"][0] % 2 != 0:
-        reject(state, printRejectionReason,
-               f"2D MX scale for A does not support an odd MIWaveTile0 yet, got {state['MIWaveTile'][0]}")
-        return False
-      if state["LocalSplitU"] > 1:
-        reject(state, printRejectionReason,
-               f"2D MX scale for A does not support LocalSplitU > 1 yet, got {state['LocalSplitU']}")
-        return False
       continue
     # 1 is the 1D layout; 2D is validated for [128, 128] only.
     if state["ProblemType"][f"MXBlock{tc}"] and mxTile not in (1, 128):

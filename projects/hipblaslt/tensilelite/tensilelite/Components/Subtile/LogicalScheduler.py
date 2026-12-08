@@ -164,7 +164,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
         a second time.
     """
     from rocisa.code import Label
-    from rocisa.instruction import DSLoadB32, SWaitCnt, VPermB32
+    from rocisa.instruction import DSLoadB32, DSLoadU16, SWaitCnt, VPermB32
     from .SubtileScaleEmit import OddScaleSchemeError
 
     def fail(what, inst):
@@ -173,7 +173,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     items = list(module.flatitems())
     scaleRegs = set()        # registers a fix-up or an MFMA's scale operand names
     fixAt = {}               # register -> indices of its fix-ups
-    readAt = {}              # register -> indices of its ds_read_b32
+    readAt = {}              # register -> indices of its ds_read_b32 (ds_read_u16 for the 2D A scale)
     for i, inst in enumerate(items):
         if isinstance(inst, VPermB32):
             dst, src0, src1, sel = (r.regIdx for r in inst.getParams())
@@ -184,7 +184,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
                 fixAt.setdefault(dst, []).append(i)
         elif isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
             scaleRegs.update((inst.mxsa.regIdx, inst.mxsb.regIdx))
-        elif isinstance(inst, DSLoadB32):
+        elif isinstance(inst, (DSLoadB32, DSLoadU16)):
             readAt.setdefault(inst.dst.regIdx, []).append(i)
     if not fixAt:
         return
@@ -195,7 +195,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
         elif isinstance(inst, SWaitCnt):
             if inst.dscnt == 0:
                 pending = set()
-        elif isinstance(inst, DSLoadB32):
+        elif isinstance(inst, (DSLoadB32, DSLoadU16)):
             reg = inst.dst.regIdx
             if reg in scaleRegs:
                 pending.add(reg)
