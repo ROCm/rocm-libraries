@@ -877,11 +877,11 @@ layernorm::LayernormFwdConfig layernormFwdConfigOf(const KernelDefinition& kerne
 
 /// The order the layernorm forward scorer ranks the workgroups after the default
 /// (defaultLayernormFwdConfig()): the widest first.
-constexpr std::array<layernorm::LayernormFwdConfig, 3> LAYERNORM_FWD_CONFIG_ORDER
-    = {{{1024}, {512}, {256}}};
+constexpr std::array<layernorm::LayernormFwdConfig, 5> LAYERNORM_FWD_CONFIG_ORDER
+    = {{{1024}, {512}, {256}, {128}, {64}}};
 
 /// Kernel-scoped, layernorm forward: the operation, and a workgroup whose launch fits
-/// (isFwdConfigApplicable()). familyOf() has checked the default's launch, the widest.
+/// (isFwdConfigApplicable()). familyOf() has checked the default's launch.
 bool layernormFwdKernelMatches(const MatchContext& context,
                                const BoundTokens& bound,
                                const KernelDefinition& kernel)
@@ -904,12 +904,12 @@ bool layernormFwdKernelMatches(const MatchContext& context,
 }
 
 /// The default workgroup (defaultLayernormFwdConfig()) first, then LAYERNORM_FWD_CONFIG_ORDER.
-double layernormFwdScore(const MatchContext& /*context*/,
+double layernormFwdScore(const MatchContext& context,
                          const BoundTokens& /*bound*/,
                          const KernelDefinition& kernel)
 {
     return heuristicFirstScore(layernormFwdConfigOf(kernel),
-                               layernorm::defaultLayernormFwdConfig(),
+                               layernorm::defaultLayernormFwdConfig(layernormFwdParams(context)),
                                LAYERNORM_FWD_CONFIG_ORDER);
 }
 
@@ -930,7 +930,7 @@ layernorm::LayernormBwdConfig layernormBwdConfigOf(const KernelDefinition& kerne
 }
 
 /// The workgroups the layernorm backward scorer ranks, the widest first.
-constexpr std::array<int64_t, 3> LAYERNORM_BWD_LOCAL_SIZE_ORDER = {1024, 512, 256};
+constexpr std::array<int64_t, 5> LAYERNORM_BWD_LOCAL_SIZE_ORDER = {1024, 512, 256, 128, 64};
 
 /// Kernel-scoped, layernorm backward: the operation, and a reduction and workgroup whose
 /// launches fit on this device (isBwdConfigApplicable()). familyOf() has checked the main
@@ -1152,13 +1152,26 @@ IngestorKernelCode compileEntryPoint(const compilation::IKernelCompiler& compile
                                      const compilation::KernelCompileOptions& options,
                                      const std::string& entryPoint,
                                      unsigned int blockSize,
-                                     unsigned int gridSize)
+                                     unsigned int gridSize,
+                                     unsigned int blockSizeY = 1)
 {
     auto code = buildIngestorKernelCode(
         compiler, loader, context, entryPointKernelDefinition(kernel, entryPoint), options, {});
-    code.setBlockSize(blockSize, 1, 1);
+    code.setBlockSize(blockSize, blockSizeY, 1);
     code.setGridSize(gridSize, 1, 1);
     return code;
+}
+
+/// The block's y extent of a launch: only the layernorm forward kernel has a 2D block.
+unsigned int launchBlockSizeY(const layernorm::LayernormLaunch& launch)
+{
+    return launch.blockSizeY;
+}
+
+template <typename Launch>
+unsigned int launchBlockSizeY(const Launch& /*launch*/)
+{
+    return 1;
 }
 
 /// Compiles every launch of @p build (a family's KernelBuild), in order, out of one program.
@@ -1180,7 +1193,8 @@ std::vector<IngestorKernelCode> compileLaunches(const compilation::IKernelCompil
                                           build.options,
                                           launch.entryPoint,
                                           launch.blockSize,
-                                          launch.gridSize));
+                                          launch.gridSize,
+                                          launchBlockSizeY(launch)));
     }
     return codes;
 }

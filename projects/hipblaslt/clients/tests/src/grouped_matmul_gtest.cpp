@@ -1605,6 +1605,152 @@ namespace
             hipblasLtMatrixLayoutDestroy(l);
     }
 
+    // The kernel records take a grouped layout's uniform leading dimension as a 32-bit
+    // unsigned value, so a negative one is refused (ROCM-34592). A per-group ld array is in
+    // device memory and is not checked.
+    TEST_F(GroupedMatmul, smoke_RejectsNegativeUniformLeadingDimension)
+    {
+        constexpr int64_t m     = 128;
+        auto              fixed = [&](int groups, uint64_t rows, uint64_t cols, int64_t ld) {
+            auto l = makeLayout(HIP_R_16F,
+                                groups,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                HIPBLASLT_INTEGER_WIDTH_32,
+                                rows,
+                                cols);
+            EXPECT_EQ(
+                hipblasLtMatrixLayoutSetAttribute(l, HIPBLASLT_MATRIX_LAYOUT_LD, &ld, sizeof(ld)),
+                HIPBLAS_STATUS_SUCCESS);
+            return l;
+        };
+        // One group, M = 128 and N = K = 1, so a kernel launched with D's leading dimension
+        // of -1 never uses it.
+        auto layA = fixed(1, m, 1, m), layB = fixed(1, 1, 1, 1), layCD = fixed(1, m, 1, m);
+        auto negA = fixed(1, m, 1, -1), negB = fixed(1, 1, 1, -1), negCD = fixed(1, m, 1, -1);
+        // No groups: the matmul returns right after its checks, without an algo, pointers or
+        // a launch, so it needs no grouped solution.
+        auto emptyA = fixed(0, m, 1, m), emptyB = fixed(0, 1, 1, 1), emptyCD = fixed(0, m, 1, m);
+        auto emptyNegA = fixed(0, m, 1, -1), emptyNegB = fixed(0, 1, 1, -1);
+        auto emptyNegCD = fixed(0, m, 1, -1);
+
+        hipblasLtMatmulDesc_t       desc = nullptr;
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ScopeExit                   cleanup{[&] {
+            if(pref)
+                hipblasLtMatmulPreferenceDestroy(pref);
+            if(desc)
+                hipblasLtMatmulDescDestroy(desc);
+            for(auto l : {layA,
+                          layB,
+                          layCD,
+                          negA,
+                          negB,
+                          negCD,
+                          emptyA,
+                          emptyB,
+                          emptyCD,
+                          emptyNegA,
+                          emptyNegB,
+                          emptyNegCD})
+                hipblasLtMatrixLayoutDestroy(l);
+        }};
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        uint64_t wsLimit = kWorkspace;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                      pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wsLimit, sizeof(wsLimit)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        struct Case
+        {
+            const char*             name;
+            hipblasStatus_t         expected;
+            hipblasLtMatrixLayout_t a, b, c, d;
+        };
+        constexpr auto refused = HIPBLAS_STATUS_INVALID_VALUE;
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        const Case heuristicCases[]            = {{"A ld -1", refused, negA, layB, layCD, layCD},
+                                                  {"B ld -1", refused, layA, negB, layCD, layCD},
+                                                  {"C ld -1", refused, layA, layB, negCD, layCD},
+                                                  {"D ld -1", refused, layA, layB, layCD, negCD}};
+        for(const Case& bad : heuristicCases)
+        {
+            count = -1;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                          handle, desc, bad.a, bad.b, bad.c, bad.d, pref, 1, &result, &count),
+                      bad.expected)
+                << "heuristic, " << bad.name;
+            EXPECT_EQ(count, 0) << "heuristic, " << bad.name;
+        }
+
+        float      alpha = 1.f, beta = 0.f;
+        void*      fake = reinterpret_cast<void*>(0x1000);
+        const Case emptyCases[]
+            = {{"no groups", HIPBLAS_STATUS_SUCCESS, emptyA, emptyB, emptyCD, emptyCD},
+               {"no groups, A ld -1", refused, emptyNegA, emptyB, emptyCD, emptyCD},
+               {"no groups, B ld -1", refused, emptyA, emptyNegB, emptyCD, emptyCD},
+               {"no groups, C ld -1", refused, emptyA, emptyB, emptyNegCD, emptyCD},
+               {"no groups, D ld -1", refused, emptyA, emptyB, emptyCD, emptyNegCD}};
+        for(const Case& call : emptyCases)
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      fake,
+                                      call.a,
+                                      fake,
+                                      call.b,
+                                      &beta,
+                                      fake,
+                                      call.c,
+                                      fake,
+                                      call.d,
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      call.expected)
+                << "matmul, " << call.name;
+
+        // A launched matmul with D's leading dimension of -1, after a control that must run.
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layA, layB, layCD, layCD, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count == 0)
+            GTEST_SKIP() << "No grouped solution in the loaded library; the launched case did "
+                            "not run";
+        auto  buffer = [&](size_t n) { return keep(upload(std::vector<uint16_t>(n, 0))); };
+        void *a = buffer(m), *b = buffer(1), *c = buffer(m), *d = buffer(m);
+        auto  ptrs  = [&](void* p) { return keep(upload(std::vector<void*>{p})); };
+        void *aPtrs = ptrs(a), *bPtrs = ptrs(b), *cPtrs = ptrs(c), *dPtrs = ptrs(d);
+        void* ws     = allocWorkspace();
+        auto  matmul = [&](hipblasLtMatrixLayout_t layD) {
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   aPtrs,
+                                   layA,
+                                   bPtrs,
+                                   layB,
+                                   &beta,
+                                   cPtrs,
+                                   layCD,
+                                   dPtrs,
+                                   layD,
+                                   &result.algo,
+                                   ws,
+                                   kWorkspace,
+                                   nullptr);
+        };
+        ASSERT_EQ(matmul(layCD), HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(matmul(negCD), HIPBLAS_STATUS_INVALID_VALUE);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    }
+
     // No GPU work: unsupported layouts, descriptors and calls are rejected before a kernel
     // is selected or launched.
     TEST_F(GroupedMatmul, smoke_RejectsUnsupportedSetups)

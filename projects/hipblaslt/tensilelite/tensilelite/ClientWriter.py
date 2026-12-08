@@ -23,6 +23,7 @@
 ################################################################################
 
 import os
+import signal
 import subprocess
 import shutil
 import sys
@@ -32,9 +33,10 @@ from pathlib import Path
 from enum import Enum
 from glob import glob
 
-from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy, isFusedA2A
+from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
+from .Common.PureGemmCall import PureGemmCallModes
 from .Toolchain.Component import Assembler
 
 from . import LibraryIO
@@ -77,6 +79,9 @@ class DataInitName(Enum):
   TrigIndAbsSin = 25
   TrigIndAbsCos = 26
   UniformLowPrecision = 27
+  Maf1_0 = 28
+  Maf2_0 = 29
+  Maf2_0UnitScale = 30
 
 class ClientLogLevel(Enum):
   Error = 0
@@ -274,7 +279,43 @@ def _deviceScalarAlphaConfig(configPath, scalar, primary):
   return str(modePath)
 
 
-def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None):
+def _killClientProcessGroup(process):
+  """Kill ``process`` (run.sh or run.bat) and everything it started.
+
+  On POSIX, ``process`` must have been started as a session leader.
+  """
+  if os.name == "nt":
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+  else:
+    try:
+      os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+      pass
+  process.wait()
+
+
+def _pureGemmCallConfig(configPath, mode, primary):
+  """Same kernels and problems, called as PureGemmCallModes[mode]; alternate-mode results kept separate."""
+  path = Path(configPath)
+  suffix = "_PureGemmCall" + mode
+  modePath = path.with_name(path.stem + suffix + path.suffix)
+  overrides = PureGemmCallModes[mode]
+  lines = []
+  for line in path.read_text().splitlines(keepends=True):
+    key = line.split("=", 1)[0]
+    if key in overrides:
+      line = f"{key}={overrides[key]}\n"
+    elif not primary and key == "results-file":
+      results = Path(line.split("=", 1)[1].strip())
+      results = results.with_name(results.stem + suffix + results.suffix)
+      line = f"results-file={results}\n"
+    lines.append(line)
+  modePath.write_text("".join(lines))
+  return str(modePath)
+
+
+def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
   buildPath = ensurePath(outputPath / "build")
   timingEnabled = globalParameters.get("TimingInstrumentation", False)
   parallelGpus = globalParameters.get("ParallelGpuExecution", 1)
@@ -285,6 +326,17 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
     configPaths.append(os.path.join(buildPath, "../source/ClientParameters.ini"))
     if enableTileSelection:
       configPaths.append(os.path.join(buildPath, "../source/ClientParameters_Granularity.ini"))
+
+  if pureGemmCallModes is not None:
+    # Same kernels per mode; only the first mode feeds LibraryLogic (as DeviceScalarAlpha below).
+    returncode = 0
+    for index, mode in enumerate(pureGemmCallModes):
+      print1(f"# Running client with PureGemmCall={mode}")
+      for modePath in [_pureGemmCallConfig(path, mode, index == 0) for path in configPaths]:
+        modeExit = runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler,
+                             outputPath, configPaths=[modePath], deviceScalarAlphaModes=deviceScalarAlphaModes)
+        returncode = returncode or modeExit
+    return returncode
 
   if deviceScalarAlphaModes is not None:
     # Each mode launches the same kernels. Only the first mode feeds LibraryLogic;
@@ -331,21 +383,41 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
     with timing_context(f"{timerPrefix}_write_run_script"):
       runScriptName = writeRunScript(buildPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler, buildPath, configPaths)
 
+    clientTimeout = globalParameters["ClientTimeout"]
+    clientTimeout = clientTimeout if clientTimeout > 0 else None
     with ClientExecutionLock(globalParameters["ClientExecutionLockPath"]):
       with timing_context(f"{timerPrefix}_subprocess"):
         if timingEnabled and forBenchmark:
           # Wall-clock stamps (ns since epoch) so analyze_timing.py can split the
           # subprocess time into process startup / client main() / teardown.
           print(f"TIMING_TS:py_popen_start:{time.time_ns()}", file=sys.stderr, flush=True)
-        process = subprocess.Popen(runScriptName, cwd=buildPath)
-        process.communicate()
+        # The client runs under run.sh. Under a timeout, run.sh leads its own process group
+        # so that killing the group also kills the client, which would otherwise keep the GPU.
+        process = subprocess.Popen(runScriptName, cwd=buildPath,
+                                   start_new_session=clientTimeout is not None)
+        timedOut = False
+        try:
+          process.communicate(timeout=clientTimeout)
+        except subprocess.TimeoutExpired:
+          timedOut = True
+          printWarning(f"Client did not finish within ClientTimeout={clientTimeout} s; killing it")
+          _killClientProcessGroup(process)
+        except BaseException:
+          # In its own session the client no longer sees a terminal Ctrl-C.
+          if clientTimeout is not None:
+            _killClientProcessGroup(process)
+          raise
         if timingEnabled and forBenchmark:
           print(f"TIMING_TS:py_communicate_end:{time.time_ns()}", file=sys.stderr, flush=True)
 
-  if process.returncode:
-    printWarning("ClientWriter Benchmark Process exited with code %u" % process.returncode)
+  returncode = process.returncode
+  if timedOut and not returncode:
+    # run.sh can exit 0 after the timeout fires but before the kill reaches it.
+    returncode = 1
+  if returncode:
+    printWarning("ClientWriter Benchmark Process exited with code %u" % returncode)
 
-  return process.returncode
+  return returncode
 
 
 def rebuildTargetGfx(gfxName, archNames):
@@ -396,10 +468,6 @@ def getBuildClientLibraryArguments(buildPath, libraryLogicPath, cxxCompiler, tar
 
   if globalParameters["DisableAsmComments"]:
     args.append("--disable-asm-comments")
-
-  if any(isFusedA2A(LibraryIO.rawLibraryLogic(LibraryIO.readYAML(f))[4])
-         for f in glob(os.path.join(libraryLogicPath, "*.yaml"))):
-    args.append("--enable-gemm-a2a-fusion")
 
   args.extend([
       "--architecture=" + targetGfx,
@@ -667,6 +735,14 @@ def dataInitParams(problemType):
 
     if initA == -1: initA = globalParameters['DataInitTypeAB']
     if initB == -1: initB = globalParameters['DataInitTypeAB']
+    # MAF1.0 scales A and B by 0.5 each; an unset scale follows its operand, otherwise Two.
+    maf1_0 = DataInitName.Maf1_0.value
+    if initScaleA == -1: initScaleA = maf1_0 if initA == maf1_0 else DataInitName.Two.value
+    if initScaleB == -1: initScaleB = maf1_0 if initB == maf1_0 else DataInitName.Two.value
+    # MAF data prescribes its own block scales: an unset MX scale follows a MAF operand, else One.
+    mafModes = (maf1_0, DataInitName.Maf2_0.value, DataInitName.Maf2_0UnitScale.value)
+    if initMXScaleA == -1: initMXScaleA = initA if initA in mafModes else DataInitName.One.value
+    if initMXScaleB == -1: initMXScaleB = initB if initB in mafModes else DataInitName.One.value
 
     return [('init-a',             DataInitName(initA).name),
             ('init-b',             DataInitName(initB).name),
