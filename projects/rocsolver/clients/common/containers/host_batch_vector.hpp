@@ -215,7 +215,7 @@ public:
     //!
     hipError_t memcheck() const
     {
-        if(this->m_data > 0)
+        if(this->m_batch_count > 0)
         {
             if(this->m_data == nullptr)
             {

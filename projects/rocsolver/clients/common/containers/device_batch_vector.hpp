@@ -241,7 +241,7 @@ public:
     //!
     hipError_t memcheck() const
     {
-        hipErrorOutOfMemory if(this->m_batch_count > 0)
+        if(this->m_batch_count > 0)
         {
             if(this->m_data == nullptr)
             {
@@ -254,7 +254,7 @@ public:
                     return (hipErrorOutOfMemory);
                 }
             }
-            if(this->m_device_data == null)
+            if(this->m_device_data == nullptr)
             {
                 return (hipErrorOutOfMemory);
             }
