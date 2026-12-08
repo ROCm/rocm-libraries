@@ -1299,9 +1299,11 @@ TEST(TestFlydslSdpaBwdMatcher, PV2PaddingFlagAndLengthTensorsMustComeTogether)
 /// A padded graph whose tensors named in @p names are ragged, each with an offset tensor of its
 /// own and the multiplier @p multiplier. A ragged Q brings ragged stats packed (H, T), as the
 /// matcher pairs them.
-SdpaBwdSpec raggedSpec(const std::vector<std::string>& names, int64_t multiplier = 1)
+SdpaBwdSpec raggedSpec(const std::vector<std::string>& names,
+                       int64_t multiplier = 1,
+                       const SdpaBwdSpec& base = baseline())
 {
-    return baseline().withEdit([names, multiplier](SdpaBwdGraph& g) {
+    return base.withEdit([names, multiplier](SdpaBwdGraph& g) {
         addSeqLens(g);
         for(const auto& name : names)
         {
@@ -1374,8 +1376,11 @@ TEST(TestFlydslSdpaBwdMatcher, PV3RaggedTensorsAreIndependentOfEachOtherAndOfDen
     expectStrides(queries->k, 8192, 1024, 64);
 
     // Offset tensors may be shared: the same uid on two tensors.
-    EXPECT_TRUE(accepted(raggedSpec({"k"}).withEdit(
-        [](SdpaBwdGraph& g) { g.tensor("v").raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_K; })));
+    EXPECT_TRUE(accepted(raggedSpec({"k"}).withEdit([](SdpaBwdGraph& g) {
+        auto& v = g.tensor("v");
+        v.raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_K;
+        v.raggedOffsetMultiplier = 8;
+    })));
 }
 
 TEST(TestFlydslSdpaBwdMatcher, PV3RaggedOffsetMultiplierIsAtLeastOneAndRecorded)
@@ -1393,6 +1398,227 @@ TEST(TestFlydslSdpaBwdMatcher, PV3RaggedOffsetMultiplierIsAtLeastOneAndRecorded)
                  "K (uid 2) ragged_offset_multiplier " + std::to_string(multiplier)
                      + " is below 1");
     }
+}
+
+struct RaggedDataTensor
+{
+    const char* name;
+    const char* label;
+    int64_t uid;
+};
+
+constexpr std::array<RaggedDataTensor, 8> RAGGED_DATA_TENSORS{{{"q", "Q", sdpa_bwd_uid::Q},
+                                                               {"k", "K", sdpa_bwd_uid::K},
+                                                               {"v", "V", sdpa_bwd_uid::V},
+                                                               {"o", "O", sdpa_bwd_uid::O},
+                                                               {"do", "dO", sdpa_bwd_uid::DO},
+                                                               {"dq", "dQ", sdpa_bwd_uid::DQ},
+                                                               {"dk", "dK", sdpa_bwd_uid::DK},
+                                                               {"dv", "dV", sdpa_bwd_uid::DV}}};
+
+TEST(TestFlydslSdpaBwdMatcher, PV3RaggedDataTensorMultiplierOfAtLeastOneIsAccepted)
+{
+    // The multiplier only scales the offset table: whether offset * multiplier keeps a batch base
+    // aligned is the caller's precondition, so every multiplier from 1 up is served.
+    struct Dtype
+    {
+        const char* name;
+        SdpaBwdSpec base;
+        int64_t width;
+    };
+    const std::array<Dtype, 2> dtypes{{{"f16", baseline(), 8}, {"fp32", fp32Spec(), 4}}};
+    for(const auto& dtype : dtypes)
+    {
+        for(const auto& tensor : RAGGED_DATA_TENSORS)
+        {
+            SCOPED_TRACE(std::string(dtype.name) + " " + tensor.label);
+            for(const int64_t multiplier :
+                {int64_t{1}, int64_t{3}, dtype.width, dtype.width * 3, dtype.width + 1})
+            {
+                SCOPED_TRACE(multiplier);
+                const auto problem
+                    = accepted(raggedSpec({tensor.name}, multiplier, dtype.base), ACCEPT_FLOAT);
+                ASSERT_TRUE(problem.has_value());
+            }
+            declined(raggedSpec({tensor.name}, 0, dtype.base),
+                     "varlen",
+                     std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                         + ") ragged_offset_multiplier 0 is below 1",
+                     ACCEPT_FLOAT);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3RaggedStatsMultiplierIsAtLeastOne)
+{
+    // A ragged Q brings ragged stats at multiplier 1; any multiplier from 1 up is served.
+    const auto problem = accepted(raggedSpec({"q"}, 3));
+    ASSERT_TRUE(problem.has_value());
+    EXPECT_EQ(problem->ragged.q.multiplier, 3);
+    EXPECT_EQ(problem->ragged.stats.multiplier, 1);
+    const auto fp32 = accepted(raggedSpec({"q"}, 4, fp32Spec()), ACCEPT_FLOAT);
+    ASSERT_TRUE(fp32.has_value());
+    EXPECT_EQ(fp32->ragged.stats.multiplier, 1);
+    for(const int64_t multiplier : {int64_t{3}, int64_t{8}})
+    {
+        SCOPED_TRACE(multiplier);
+        const auto scaled = accepted(raggedSpec({"q"}).withEdit([multiplier](SdpaBwdGraph& g) {
+            g.tensor("stats").raggedOffsetMultiplier = multiplier;
+        }));
+        ASSERT_TRUE(scaled.has_value());
+        EXPECT_EQ(scaled->ragged.stats.multiplier, multiplier);
+    }
+    declined(raggedSpec({"q"}).withEdit(
+                 [](SdpaBwdGraph& g) { g.tensor("stats").raggedOffsetMultiplier = 0; }),
+             "varlen",
+             "stats (uid 6) ragged_offset_multiplier 0 is below 1");
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3RaggedDataTensorSequenceStrideIsAPositiveVectorMultiple)
+{
+    // The sequence-axis stride is the row pitch the batch bases are built from, so it is checked
+    // even when the sequence axis has one row (S_max = 1), where the generic stride check skips
+    // the axis. The stats are exempt: they are packed with stride 1.
+    SdpaBwdSpec oneRow;
+    oneRow.seqQ = 1;
+    oneRow.seqKv = 1;
+    for(const auto& tensor : RAGGED_DATA_TENSORS)
+    {
+        SCOPED_TRACE(tensor.label);
+        EXPECT_TRUE(accepted(raggedSpec({tensor.name}, 1, oneRow)).has_value());
+        for(const int64_t stride : {int64_t{3}, int64_t{12}, int64_t{0}, int64_t{-8}})
+        {
+            SCOPED_TRACE(stride);
+            declined(raggedSpec({tensor.name}, 1, oneRow).withEdit([&](SdpaBwdGraph& g) {
+                g.tensor(tensor.name).strides[2] = stride;
+            }),
+                     "layout",
+                     std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                         + ") is ragged and its sequence-axis stride " + std::to_string(stride)
+                         + " is not a positive multiple of 8 elements (extent 1)");
+        }
+        // A multi-row sequence axis declines on the same rule.
+        declined(raggedSpec({tensor.name}).withEdit([&](SdpaBwdGraph& g) {
+            g.tensor(tensor.name).strides[2] = 66;
+        }),
+                 "layout",
+                 "is ragged and its sequence-axis stride 66 is not a positive multiple of 8");
+
+        SdpaBwdSpec fp32OneRow = fp32Spec();
+        fp32OneRow.seqQ = 1;
+        fp32OneRow.seqKv = 1;
+        for(const int64_t stride : {int64_t{4}, int64_t{12}})
+        {
+            SCOPED_TRACE(stride);
+            EXPECT_TRUE(
+                accepted(raggedSpec({tensor.name}, 1, fp32OneRow).withEdit([&](SdpaBwdGraph& g) {
+                    g.tensor(tensor.name).strides[2] = stride;
+                }),
+                         ACCEPT_FLOAT)
+                    .has_value());
+        }
+        for(const int64_t stride : {int64_t{6}, int64_t{0}, int64_t{-4}})
+        {
+            SCOPED_TRACE(stride);
+            declined(raggedSpec({tensor.name}, 1, fp32OneRow).withEdit([&](SdpaBwdGraph& g) {
+                g.tensor(tensor.name).strides[2] = stride;
+            }),
+                     "layout",
+                     std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                         + ") is ragged and its sequence-axis stride " + std::to_string(stride)
+                         + " is not a positive multiple of 4 elements (extent 1)",
+                     ACCEPT_FLOAT);
+        }
+        declined(raggedSpec({tensor.name}, 1, fp32Spec()).withEdit([&](SdpaBwdGraph& g) {
+            g.tensor(tensor.name).strides[2] = 66;
+        }),
+                 "layout",
+                 "is ragged and its sequence-axis stride 66 is not a positive multiple of 4",
+                 ACCEPT_FLOAT);
+    }
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3MultiplierWithoutAnOffsetTensorDeclines)
+{
+    // A multiplier means nothing on a tensor with no ragged offset tensor, whichever role it has.
+    for(const auto& tensor : RAGGED_DATA_TENSORS)
+    {
+        SCOPED_TRACE(tensor.label);
+        declined(baseline().withEdit([&tensor](SdpaBwdGraph& g) {
+            g.tensor(tensor.name).raggedOffsetMultiplier = 8;
+        }),
+                 "varlen",
+                 std::string(tensor.label) + " (uid " + std::to_string(tensor.uid)
+                     + ") has ragged_offset_multiplier 8 but no ragged offset tensor");
+    }
+    declined(
+        baseline().withEdit([](SdpaBwdGraph& g) { g.tensor("stats").raggedOffsetMultiplier = 8; }),
+        "varlen",
+        "has ragged_offset_multiplier 8 but no ragged offset tensor");
+}
+
+TEST(TestFlydslSdpaBwdMatcher, PV3MultiplierWithoutAnOffsetTensorOnNonDataTensorsDeclines)
+{
+    for(const int64_t multiplier : {int64_t{0}, int64_t{8}, int64_t{-1}})
+    {
+        SCOPED_TRACE(multiplier);
+        const std::string reason = "has ragged_offset_multiplier " + std::to_string(multiplier)
+                                   + " but no ragged offset tensor";
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addBias(g).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addBias(g);
+            addDbias(g).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        for(const char* name : {"seq_len_q", "seq_len_kv"})
+        {
+            SCOPED_TRACE(name);
+            declined(baseline().withEdit([name, multiplier](SdpaBwdGraph& g) {
+                addSeqLens(g);
+                g.tensor(name).raggedOffsetMultiplier = multiplier;
+            }),
+                     "varlen",
+                     reason);
+        }
+        for(const char* name : {"seed", "offset"})
+        {
+            SCOPED_TRACE(name);
+            declined(baseline().withEdit([name, multiplier](SdpaBwdGraph& g) {
+                addDropout(g, 0.25F);
+                g.tensor(name).raggedOffsetMultiplier = multiplier;
+            }),
+                     "varlen",
+                     reason);
+        }
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addScaleTensor(g, 0.25F).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        // The ragged offset tensor is itself a dense tensor: its own multiplier means nothing.
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addRagged(g, "k");
+            g.tensor("k_offset").raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+    }
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addScaleTensor(g, 0.25F).raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_Q;
+    }),
+             "scale",
+             "has a ragged offset tensor");
+    declined(baseline().withEdit([](SdpaBwdGraph& g) {
+        addRagged(g, "k");
+        g.tensor("k_offset").raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_Q;
+    }),
+             "varlen",
+             "has a ragged offset tensor");
 }
 
 TEST(TestFlydslSdpaBwdMatcher, PV3RaggedTensorWithoutPaddingMaskAndLengthTensorsDeclines)
@@ -1871,10 +2097,10 @@ TEST(TestFlydslSdpaBwdMatcher, SH1ValueHeadsOfTheirOwnNeedTheEnginesOptInAndThei
              flydsl_sdpa_bwd::SPLIT_MATCH_OPTIONS);
     declined(valueHeads(4, 2).withEdit([](SdpaBwdGraph& g) {
         addSeqLens(g);
-        addRagged(g, "k", 1);
-        addRagged(g, "v", 1);
-        addRagged(g, "dk", 1);
-        addRagged(g, "dv", 1);
+        addRagged(g, "k");
+        addRagged(g, "v");
+        addRagged(g, "dk");
+        addRagged(g, "dv");
     }),
              "shape",
              "with a ragged tensor",
@@ -2659,6 +2885,35 @@ TEST(TestFlydslSdpaBwdMatcher, SK2DsinkIsHeldToTheSinkTensorRules)
              "sink",
              "dSink (uid 30) declares alignment 4",
              ACCEPT_DSINK);
+}
+
+TEST(TestFlydslSdpaBwdMatcher, SK2SinkAndDsinkMultiplierWithoutAnOffsetTensorDeclines)
+{
+    for(const int64_t multiplier : {int64_t{0}, int64_t{8}, int64_t{-1}})
+    {
+        SCOPED_TRACE(multiplier);
+        const std::string reason = "has ragged_offset_multiplier " + std::to_string(multiplier)
+                                   + " but no ragged offset tensor";
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addSink(g, F16).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason);
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addSink(g, F16).raggedOffsetMultiplier = multiplier;
+            addDsink(g, F16);
+        }),
+                 "varlen",
+                 reason,
+                 ACCEPT_DSINK);
+        declined(baseline().withEdit([multiplier](SdpaBwdGraph& g) {
+            addSink(g, F16);
+            addDsink(g, F16).raggedOffsetMultiplier = multiplier;
+        }),
+                 "varlen",
+                 reason,
+                 ACCEPT_DSINK);
+    }
 }
 
 TEST(TestFlydslSdpaBwdMatcher, SK3DsinkMustHaveTheSinksDtype)

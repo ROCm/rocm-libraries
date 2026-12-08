@@ -238,6 +238,7 @@ std::string_view GetBaseDeviceName(std::string_view dev_name);
 Gpu GetGpuType(const std::string& dev_name);
 const std::multimap<Gpu, DevDescription>& GetAllKnownDevices();
 bool IsTestSupportedByDevice(Gpu supported_devs);
+bool IsHipConvSupportedByDevice(Gpu supported_devs = Gpu::gfx950 | Gpu::gfx125X);
 
 template <typename disabled_mask, typename enabled_mask>
 bool IsTestSupportedForDevMask()

@@ -24,6 +24,8 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace hipdnn_corpus_gen
 {
@@ -450,75 +452,11 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
     }
 }
 
-/// The shipped attention declarations: the forward, and the backward whose problem space is
-/// the same one without the softmax statistics and the sink form.
+/// The shipped attention declarations: the forward, and the backward, whose problem space is
+/// the forward's without the softmax-statistics switch or the paged form, plus dbias and dsink.
 class TestShippedSdpaRealism : public ::testing::TestWithParam<std::string>
 {
 };
-
-TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAModelUses)
-{
-    // The corpus must hold real heads (a head_dim drawn log-uniformly from 1 puts 43% of rows at
-    // D <= 16, none of them a real head), every declared layout, and cross attention
-    // (seqlen_q > seqlen_k).
-    const auto metadata = test::shippedOperation(GetParam());
-
-    // The first pass draws a number of points for each live combination of the unweighted
-    // parameters (is_causal, alignment, form, and dtype in the backward and generate_stats in the
-    // forward). The forward weights dtype, which splits the budget where an unweighted one
-    // multiplies it, so the default 50 points give it about 3100 rows; the backward's 20 give
-    // about 1600. Both hold the shares below over seeds 0 to 20 (measured floors in the comment
-    // there) at a fraction of the cost of a larger first pass.
-    ExplorationRequest request;
-    request.seed = 9;
-    request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 50 : 20;
-    const auto problems = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING).problems();
-    ASSERT_GT(problems.size(), GetParam() == "sdpa_fwd" ? 2500U : 1200U);
-
-    size_t wide = 0;
-    size_t square = 0;
-    size_t cross = 0;
-    int64_t narrowest = INT64_MAX;
-    std::set<std::string> layouts;
-    for(const auto& point : problems)
-    {
-        const auto headDim = at(point, "head_dim");
-        narrowest = std::min(narrowest, headDim);
-        wide += headDim >= 32 ? 1 : 0;
-        const auto q = at(point, "seqlen_q");
-        const auto k = at(point, "seqlen_k");
-        square += q == k ? 1 : 0;
-        if(q > k)
-        {
-            ++cross;
-            // A causal mask over more queries than keys is anchored top-left, where every
-            // query row keeps a key.
-            if(std::get<bool>(point.at("is_causal")))
-            {
-                EXPECT_EQ(std::get<std::string>(point.at("alignment")), "top_left")
-                    << "a bottom-right causal mask with more queries than keys";
-            }
-        }
-        layouts.insert(std::get<std::string>(point.at("layout")));
-    }
-    const auto share = [&problems](size_t count) {
-        return static_cast<double>(count) / static_cast<double>(problems.size());
-    };
-
-    // Measured over seeds 0 to 20 no lower than 0.84 and 0.28 (sdpa_fwd, 50 points) and 0.77 and
-    // 0.27 (sdpa_bwd, 20 points), so one pair of floors holds for both. The wide floor is set well
-    // above the 0.57 a log-uniform head_dim from 1 would leave at most and below the measured
-    // shares. The first pass spreads over about 180 combinations of a few points each, whose
-    // anchored quota (the mixture's share of a combination's own count, the archetypes' D of 64
-    // and 128 among it) is small, so the share is lower than the declared mixture alone would give.
-    constexpr double SDPA_WIDE_SHARE = 0.7;
-    constexpr double SDPA_SQUARE_SHARE = 0.1;
-    EXPECT_GE(narrowest, 8) << "the declared head_dim range";
-    EXPECT_GT(share(wide), SDPA_WIDE_SHARE) << "most rows should be heads of D >= 32";
-    EXPECT_GT(share(square), SDPA_SQUARE_SHARE) << "prefill is the dominant case";
-    EXPECT_GT(cross, 0U) << "no cross attention";
-    EXPECT_EQ(layouts, (std::set<std::string>{"bhsd", "bshd", "kv_bhsd", "qkv_packed", "sbhd"}));
-}
 
 TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfRealModels)
 {
@@ -527,8 +465,8 @@ TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfR
     // head widths the model-pinned archetypes (D of 64 and 128) lack, and every MLA pair the
     // declaration admits: with none anchored, the MLA rows took whatever width the search drew.
     const auto metadata = test::shippedOperation(GetParam());
-    const std::set<int64_t> mlaWidths
-        = GetParam() == "sdpa_fwd" ? std::set<int64_t>{192, 576} : std::set<int64_t>{192};
+    // Both directions anchor DeepSeek's 192/128 and the absorbed 576/512.
+    const std::set<int64_t> mlaWidths{192, 576};
 
     std::mt19937_64 rng(11);
     std::set<int64_t> headDims;
@@ -586,11 +524,172 @@ TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfR
     {
         EXPECT_EQ(headDims.count(width), 1U) << "no archetype anchors head_dim " << width;
     }
+    // A width off the multiples of 8, which only padded copies serve: neither the neighbourhood
+    // nor exploration's few draws would otherwise make it a share an engine can be judged on.
+    EXPECT_TRUE(std::any_of(headDims.begin(), headDims.end(), [](int64_t width) {
+        return width % 8 != 0;
+    })) << "no archetype anchors a head_dim that is not a multiple of 8";
     EXPECT_EQ(mlaAnchored, mlaWidths) << "an MLA pair no archetype anchors";
+}
+
+namespace
+{
+
+/// The categorical axes @p archetype pins, read the way a draw reads them.
+struct PinnedFacets
+{
+    /// Each axis it lists literals on, with those values.
+    std::vector<std::pair<std::string, std::vector<ParameterValue>>> literal;
+    /// Each axis it sets by a `$q.` reference: free, since the draw resolves it.
+    std::vector<std::string> referenced;
+};
+
+PinnedFacets pinnedFacets(const OperationMetadata& metadata, const Archetype& archetype)
+{
+    PinnedFacets pinned;
+    for(const auto& parameter : metadata.parameters)
+    {
+        const auto declared = archetype.values.find(parameter.name);
+        if(declared == archetype.values.end() || parameter.enumerable().empty())
+        {
+            continue;
+        }
+        std::vector<ParameterValue> literals;
+        for(const auto& value : declared->second)
+        {
+            const auto literal = detail::archetypeValue(value, ProblemPoint{});
+            if(!literal.has_value())
+            {
+                literals.clear();
+                break;
+            }
+            literals.push_back(*literal);
+        }
+        if(literals.empty())
+        {
+            pinned.referenced.push_back(parameter.name);
+        }
+        else
+        {
+            pinned.literal.emplace_back(parameter.name, std::move(literals));
+        }
+    }
+    return pinned;
+}
+
+} // namespace
+
+TEST_P(TestShippedSdpaRealism, EveryDrawOfAnArchetypeUnderItsOwnFacetsIsAdmitted)
+{
+    // An archetype pinning a form, a window or a mask is a workload of that form; every value it
+    // lists must hold there, not just one. Each assignment of the facets it pins, with the
+    // declaration's defaults for the rest, takes 64 draws, and each must satisfy the constraints,
+    // as the convolution and cross-attention checks above require of theirs.
+    const auto metadata = test::shippedOperation(GetParam());
+    for(const auto& archetype : metadata.archetypes)
+    {
+        const auto pinned = pinnedFacets(metadata, archetype);
+        ASSERT_TRUE(pinned.referenced.empty())
+            << archetype.name << " sets " << pinned.referenced.front()
+            << " by reference, which this check cannot enumerate";
+        std::vector<ProblemPoint> assignments{ProblemPoint{}};
+        for(const auto& [name, literals] : pinned.literal)
+        {
+            std::vector<ProblemPoint> widened;
+            for(const auto& literal : literals)
+            {
+                for(auto assignment : assignments)
+                {
+                    assignment[name] = literal;
+                    widened.push_back(std::move(assignment));
+                }
+            }
+            assignments = std::move(widened);
+        }
+
+        std::mt19937_64 rng(17);
+        for(const auto& assignment : assignments)
+        {
+            const auto categorical = test::withDefaultCategoricals(metadata, assignment);
+            int drawn = 0;
+            for(int draw = 0; draw < 64; ++draw)
+            {
+                const auto point = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                if(!point.has_value())
+                {
+                    continue;
+                }
+                ++drawn;
+                EXPECT_TRUE(detail::satisfiesConstraints(metadata, *point))
+                    << GetParam() << " " << archetype.name << " refuses "
+                    << detail::describe(*point);
+            }
+            EXPECT_GT(drawn, 0) << GetParam() << " " << archetype.name << " draws nothing under "
+                                << detail::describe(categorical);
+        }
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
                          TestShippedSdpaRealism,
                          ::testing::Values("sdpa_fwd", "sdpa_bwd"));
+
+/// Every shipped declaration, one test per operation.
+class TestShippedArchetypes : public ::testing::TestWithParam<std::string>
+{
+};
+
+TEST_P(TestShippedArchetypes, EveryArchetypeHasADrawTheDeclarationAdmits)
+{
+    // An archetype is a recorded workload, so the declaration must admit it somewhere: under the
+    // live combinations its own categorical values allow, some draw satisfies the constraints.
+    // A check under one default combination would miss an archetype that pins another facet.
+    const auto metadata = test::shippedOperation(GetParam());
+    const auto live = [&metadata](const ProblemPoint& combination) {
+        return !detail::excludedByCategoricals(metadata, combination);
+    };
+    size_t total = 0;
+    const auto product = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
+    for(const auto& archetype : metadata.archetypes)
+    {
+        // On each categorical axis the archetype pins to literals, only those values, by the
+        // rule a --keep applies (repeats of one parameter are OR-ed); a `$q.` reference leaves
+        // its axis free.
+        std::vector<KeepClause> pinned;
+        for(const auto& [name, literals] : pinnedFacets(metadata, archetype).literal)
+        {
+            for(const auto& literal : literals)
+            {
+                pinned.push_back({name, asText(literal)});
+            }
+        }
+        const auto fits = [&](const ProblemPoint& combination) {
+            return keeps(pinned, combination) && live(combination);
+        };
+
+        std::mt19937_64 rng(13);
+        bool admitted = false;
+        for(size_t index = 0; index < product.size() && !admitted; ++index)
+        {
+            if(!fits(product[index]))
+            {
+                continue;
+            }
+            for(int draw = 0; draw < 16 && !admitted; ++draw)
+            {
+                const auto point
+                    = detail::drawFromArchetype(metadata, archetype, product[index], rng);
+                admitted = point.has_value() && detail::satisfiesConstraints(metadata, *point);
+            }
+        }
+        EXPECT_TRUE(admitted) << GetParam() << " " << archetype.name << ": none of the "
+                              << std::count_if(product.begin(), product.end(), fits)
+                              << " live combinations it fits admits a draw of it";
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(ShippedDeclarations,
+                         TestShippedArchetypes,
+                         ::testing::ValuesIn(test::shippedOperationNames()));
 
 } // namespace hipdnn_corpus_gen

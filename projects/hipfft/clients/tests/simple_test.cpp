@@ -138,6 +138,8 @@ TEST(hipfftTest, Create1dPlan)
     ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
 }
 
+// on cuFFT (12.3.0), a failed cufftPlan* leaves 0 in the handle, not the CUFFT_PLAN_NULL (-1)
+// one may expect
 #ifdef __HIP_PLATFORM_AMD__
 TEST(hipfftTest, ZeroSizePlan)
 {
@@ -160,34 +162,34 @@ TEST(hipfftTest, ZeroSizePlan)
     {
         hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
         expect_rejected(hipfftPlan1d(&plan, 0, type, 1));
-        ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
+        ASSERT_EQ(plan, INVALID_HIPFFT_PLAN_HANDLE);
     }
     {
         hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
         expect_rejected(hipfftPlan1d(&plan, 64, type, 0));
-        ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
+        ASSERT_EQ(plan, INVALID_HIPFFT_PLAN_HANDLE);
     }
     {
         hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
         expect_rejected(hipfftPlan2d(&plan, 0, 64, type));
-        ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
+        ASSERT_EQ(plan, INVALID_HIPFFT_PLAN_HANDLE);
     }
     {
         hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
         expect_rejected(hipfftPlan3d(&plan, 64, 64, 0, type));
-        ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
+        ASSERT_EQ(plan, INVALID_HIPFFT_PLAN_HANDLE);
     }
     {
         hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
         expect_rejected(hipfftPlanMany(
             &plan, rank, n_zero, nullptr, stride, dist, nullptr, stride, dist, type, 1));
-        ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
+        ASSERT_EQ(plan, INVALID_HIPFFT_PLAN_HANDLE);
     }
     {
         hipfftHandle plan = INVALID_HIPFFT_PLAN_HANDLE;
         expect_rejected(
             hipfftPlanMany(&plan, rank, n, nullptr, stride, dist, nullptr, stride, dist, type, 0));
-        ASSERT_EQ(hipfftDestroy(plan), HIPFFT_SUCCESS);
+        ASSERT_EQ(plan, INVALID_HIPFFT_PLAN_HANDLE);
     }
 
     {
