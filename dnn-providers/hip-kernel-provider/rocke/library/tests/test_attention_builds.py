@@ -3790,6 +3790,30 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
     def test_scalar_dma_offset_reaches_grid_and_persistent_d64_d128(self):
         from rocke.core.verify import verify
 
+        def _walk(region):
+            for op in region.ops:
+                yield op
+                for inner in op.regions:
+                    yield from _walk(inner)
+
+        def _wave_readfirstlanes(kernel):
+            count = 0
+            for op in _walk(kernel.body):
+                if op.name != "tile.readfirstlane":
+                    continue
+                src = op.operands[0].op
+                if (
+                    src is not None
+                    and src.name == "arith.div"
+                    and src.operands[0].op is not None
+                    and src.operands[0].op.name == "gpu.thread_id"
+                    and src.operands[1].op is not None
+                    and src.operands[1].op.name == "arith.constant"
+                    and src.operands[1].op.attrs["value"] == 64
+                ):
+                    count += 1
+            return count
+
         for persistent in (False, True):
             for head_size in (64, 128):
                 base = dict(self._GRID, head_size=head_size)
@@ -3798,12 +3822,26 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 with self.subTest(persistent=persistent, head_size=head_size):
                     off = self._spec(base)
                     on = self._spec(base, scalar_dma_offset=True)
+                    off_kernel = self._build(off)
                     on_kernel = self._build(on)
                     self.assertEqual(verify(on_kernel), [])
+                    self.assertEqual(_wave_readfirstlanes(off_kernel), 0)
+                    self.assertGreater(_wave_readfirstlanes(on_kernel), 0)
                     off_ir = self._lower(off)
                     on_ir = self._lower(on)
-                    self.assertNotEqual(on_ir, off_ir)
-                    self.assertIn("llvm.amdgcn.readfirstlane", on_ir)
+                    self.assertNotEqual(
+                        on_ir.replace(on.kernel_name(), off.kernel_name()),
+                        off_ir,
+                    )
+                    self.assertGreater(
+                        on_ir.count("call i32 @llvm.amdgcn.readfirstlane.i32"),
+                        1,
+                    )
+                    if not (persistent and head_size == 128):
+                        self.assertGreater(
+                            on_ir.count("llvm.amdgcn.readfirstlane"),
+                            off_ir.count("llvm.amdgcn.readfirstlane"),
+                        )
                     # scalar_dma_offset rebases a per-wave buffer descriptor
                     # (base += soff, num_records clamped) and keeps soffset=0 so
                     # gfx950 raw MUBUF bounds checking stays active.
@@ -3874,7 +3912,10 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 self.assertEqual(verify(on_kernel), [])
                 off_ir = self._lower(off)
                 on_ir = self._lower(on)
-                self.assertNotEqual(on_ir, off_ir)
+                self.assertNotEqual(
+                    on_ir.replace(on.kernel_name(), off.kernel_name()),
+                    off_ir,
+                )
 
 
 # ---------------------------------------------------------------------

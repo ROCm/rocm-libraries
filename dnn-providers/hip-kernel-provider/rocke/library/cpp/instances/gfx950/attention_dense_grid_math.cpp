@@ -71,7 +71,7 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
         {
             for(int i = 0; i < 16; ++i)
             {
-                const int elem_off = (i / 4) * 8 + (i % 4);
+                const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                 V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
                 V& s = scores[n][i];
                 if(upper && causal)
@@ -109,7 +109,7 @@ void Grid::do_kbound_mask(Scores& scores, V tile_idx)
         {
             for(int i = 0; i < 16; ++i)
             {
-                const int elem_off = (i / 4) * 8 + (i % 4);
+                const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                 V k = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32 + elem_off));
                 V keep = DENSE_OP(cmp_lt, k, skv_thresh);
                 scores[n][i] = DENSE_OP(select, keep, scores[n][i], neg_inf);

@@ -166,6 +166,9 @@ _CONFIGS = (
         **_PERSIST,
     ),  # 91: persistent ragged kbound scalar mask key
     dict(scalar_dma_offset=True, scalar_mask_key=True),  # 92: both knobs combined
+    dict(
+        varlen=True, batch=2, scalar_dma_offset=True
+    ),  # 93: varlen + scalar DMA rebase
 )
 
 

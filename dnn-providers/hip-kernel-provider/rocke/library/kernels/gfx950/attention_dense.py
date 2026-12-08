@@ -117,7 +117,11 @@ from kernels.common.attention_dense_decode import (
     fastdiv_kernargs,
     make_fastdiv,
 )
-from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.gfx950.attention_tiled_2d import (
+    _mfma_32x32_c_col,
+    _mfma_32x32_c_row,
+    _mfma_32x32_c_row_elem_offset,
+)
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_cache_bytes,
@@ -1525,7 +1529,7 @@ def build_attention_dense(
             )
             for nsub in range(N_SUB):
                 for i in range(16):
-                    elem_off = (i // 4) * 8 + (i % 4)
+                    elem_off = _mfma_32x32_c_row_elem_offset(i)
                     ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
                     if upper and causal:
                         s_reg[nsub][i] = b.select(
@@ -1564,7 +1568,7 @@ def build_attention_dense(
             skv_thresh = b.sub(b.const_i32(Skv), _mfma_32x32_c_row(b, lane, 0))
             for nsub in range(N_SUB):
                 for i in range(16):
-                    elem_off = (i // 4) * 8 + (i % 4)
+                    elem_off = _mfma_32x32_c_row_elem_offset(i)
                     ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
                     s_reg[nsub][i] = b.select(
                         b.cmp_lt(ktok_s, skv_thresh), s_reg[nsub][i], neg_inf
@@ -2803,7 +2807,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 )
                 for nsub in range(N_SUB):
                     for i in range(16):
-                        elem_off = (i // 4) * 8 + (i % 4)
+                        elem_off = _mfma_32x32_c_row_elem_offset(i)
                         ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
                         if upper and causal:
                             s_reg[nsub][i] = b.select(
@@ -2838,7 +2842,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 skv_thresh = b.sub(b.const_i32(Skv), _mfma_32x32_c_row(b, lane, 0))
                 for nsub in range(N_SUB):
                     for i in range(16):
-                        elem_off = (i // 4) * 8 + (i % 4)
+                        elem_off = _mfma_32x32_c_row_elem_offset(i)
                         ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
                         s_reg[nsub][i] = b.select(
                             b.cmp_lt(ktok_s, skv_thresh), s_reg[nsub][i], neg_inf

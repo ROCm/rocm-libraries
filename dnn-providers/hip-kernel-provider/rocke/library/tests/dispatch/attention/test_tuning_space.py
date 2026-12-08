@@ -1479,37 +1479,45 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
     """Pin include/exclude sets for scalar_dma_offset and scalar_mask_key."""
 
     def test_scalar_dma_offset_and_scalar_mask_key_scope_gates(self):
-        from types import SimpleNamespace
-
-        from dispatch.attention.dense_rules import _DENSE_ARCH
-
-        scope = _DENSE_ARCH["gfx950"].scope
-        dma_gate = scope["scalar_dma_offset"]
-        mask_gate = scope["scalar_mask_key"]
-
         base = dict(
-            wide_lds_dma=False,
-            paged=False,
-            kv_storage_dtype="bf16",
-            varlen=False,
+            batch=1,
+            seqlen_q=512,
+            seqlen_kv=512,
+            num_query_heads=8,
+            num_kv_heads=2,
+            head_size=128,
+            dtype="bf16",
             causal=False,
-            sliding_window=0,
-            ragged=False,
         )
+        # Each row: (label, spec overrides, want scalar_dma_offset, want scalar_mask_key).
         # scalar_dma_offset: admits standard + varlen; excludes wide_lds_dma, paged, fp8e4m3.
-        self.assertTrue(dma_gate(SimpleNamespace(**base)))
-        self.assertTrue(dma_gate(SimpleNamespace(**{**base, "varlen": True})))
-        self.assertFalse(dma_gate(SimpleNamespace(**{**base, "wide_lds_dma": True})))
-        self.assertFalse(dma_gate(SimpleNamespace(**{**base, "paged": True})))
-        self.assertFalse(
-            dma_gate(SimpleNamespace(**{**base, "kv_storage_dtype": "fp8e4m3"}))
-        )
-
         # scalar_mask_key: excludes plain aligned non-causal; admits causal, SWA, ragged.
-        self.assertFalse(mask_gate(SimpleNamespace(**base)))
-        self.assertTrue(mask_gate(SimpleNamespace(**{**base, "causal": True})))
-        self.assertTrue(mask_gate(SimpleNamespace(**{**base, "sliding_window": 256})))
-        self.assertTrue(mask_gate(SimpleNamespace(**{**base, "ragged": True})))
+        cases = (
+            ("aligned_noncausal", {}, True, False),
+            ("varlen", {"varlen": True, "batch": 2, "causal": True}, True, True),
+            (
+                "wide_lds_dma",
+                {"persistent": True, "num_persistent": 256, "wide_lds_dma": True},
+                False,
+                False,
+            ),
+            (
+                "paged",
+                {"paged": True, "block_size": 16, "num_kv_blocks": 64, "causal": True},
+                False,
+                True,
+            ),
+            ("fp8e4m3", {"kv_storage_dtype": "fp8e4m3"}, False, False),
+            ("causal", {"causal": True}, True, True),
+            ("sliding_window", {"sliding_window": 256}, True, True),
+            ("ragged", {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True}, True, True),
+        )
+        for label, overrides, want_dma, want_mask in cases:
+            with self.subTest(case=label):
+                spec = Gfx950AttentionDenseSpec(**{**base, **overrides})
+                axes = {axis.name for axis in dense_axes_for(spec, "gfx950")}
+                self.assertEqual("scalar_dma_offset" in axes, want_dma)
+                self.assertEqual("scalar_mask_key" in axes, want_mask)
 
 
 if __name__ == "__main__":

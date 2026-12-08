@@ -489,7 +489,7 @@ struct Persistent
             {
                 for(int i = 0; i < 16; ++i)
                 {
-                    const int elem_off = (i / 4) * 8 + (i % 4);
+                    const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                     V ktok = OP(add, key0, c(ns * 32 + elem_off));
                     V& x = scores[ns * 16 + i];
                     if(upper && p.causal)
@@ -527,7 +527,7 @@ struct Persistent
             {
                 for(int i = 0; i < 16; ++i)
                 {
-                    const int elem_off = (i / 4) * 8 + (i % 4);
+                    const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
                     V ktok = OP(add, key0, c(ns * 32 + elem_off));
                     V& x = scores[ns * 16 + i];
                     x = OP(select, OP(cmp_lt, ktok, skv_thresh), x, neg_inf);
