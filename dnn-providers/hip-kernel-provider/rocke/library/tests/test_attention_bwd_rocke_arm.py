@@ -14,6 +14,7 @@ import dataclasses
 import json
 import math
 
+import numpy as np
 import pytest
 
 from benchmarks.common import attention_bwd_bench as bb
@@ -21,6 +22,8 @@ from benchmarks.common import attention_bwd_rocke_arm as ra
 from benchmarks.common import attention_bwd_sweep as sw
 from kernels.common.attention_bwd_plan import attn_bwd_plan
 from rocke.numeric.sdpa_reference import keep, resolve_diagonal_band
+
+from ._attention_bwd_stage_sample import sampled_geometry_stage
 
 
 class _T:
@@ -93,7 +96,6 @@ def test_config_roundtrip_and_files(tmp_path):
     ],
 )
 def test_band_fields_follow_the_census_mask(mask, sq, skv, window):
-    torch = pytest.importorskip("torch")
     cell = bb.Cell("x", 64, 2, 2, 1, sq, skv, mask, "bf16", "bshd", window=window)
     f = ra.band_fields(cell)
     left, right, tl = resolve_diagonal_band(
@@ -103,12 +105,12 @@ def test_band_fields_follow_the_census_mask(mask, sq, skv, window):
         causal=f.get("causal", False),
         causal_bottom_right=f.get("causal_bottom_right", False),
     )
-    got = torch.tensor(
+    got = np.array(
         [[keep(i, j, sq, skv, tl, left, right) for j in range(skv)] for i in range(sq)]
     )
-    want = bb.allowed_mask(mask, sq, skv, window, "cpu")
-    want = torch.ones(sq, skv, dtype=torch.bool) if want is None else want
-    assert torch.equal(got, want)
+    want = bb.allowed_mask_array(mask, sq, skv, window)
+    want = np.ones((sq, skv), dtype=bool) if want is None else want
+    assert np.array_equal(got, want)
 
 
 # --------------------------------------------------------------------------- request
@@ -213,7 +215,9 @@ def test_sweep_kernel_is_the_timed_kernel(arch, d):
     the sweep compiled for the candidate (also with a head split)."""
     sl = sw.primary_slice(arch, "general", d)
     cells = sw.representative_cells(sl)
-    cands = sw.geometry_stage(sl, sw.Release(frozenset({1}))).candidates[::4]
+    # default-legal and fallback geometries, spread over the tile sizes
+    rel = sw.Release(frozenset({1}))
+    cands = sampled_geometry_stage(sl, rel, n_default=4, n_fallback=2).candidates
     assert cells and cands
     for c in cands:
         for x in (c, c.with_runtime(g_split=2, lb_order="reverse")):
