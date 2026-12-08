@@ -37,6 +37,7 @@
 #include "rocblas.hpp"
 #include "roclapack_gelqf.hpp"
 #include "roclapack_geqrf.hpp"
+#include "roclapack_gram_svd.hpp"
 #include "roclapack_syevj_heevj.hpp"
 #include "rocsolver/rocsolver.h"
 #include "rocsolver_run_specialized_kernels.hpp"
@@ -52,7 +53,8 @@ ROCSOLVER_KERNEL void gesvdj_finalize(const rocblas_int n,
                                       const rocblas_stride strideA,
                                       T* BA,
                                       const rocblas_int ldb,
-                                      const rocblas_stride strideB)
+                                      const rocblas_stride strideB,
+                                      const SS* scale)
 {
     rocblas_int tid = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
     rocblas_int bid = hipBlockIdx_y;
@@ -68,13 +70,14 @@ ROCSOLVER_KERNEL void gesvdj_finalize(const rocblas_int n,
 
     if(tid >= n)
         return;
+    const SS scl = scale[bid];
 
     for(j = 0; j < n; j++)
     {
         sigma = std::real(A[j + j * lda]);
 
         if(tid == 0)
-            S[j] = std::abs(sigma);
+            S[j] = std::abs(sigma) / scl;
 
         if(sigma < 0)
             B[tid + j * ldb] = -B[tid + j * ldb];
@@ -152,7 +155,8 @@ void rocsolver_gesvdj_getMemorySize(const rocblas_svect left_svect,
                                     size_t* size_work3,
                                     size_t* size_work4,
                                     size_t* size_work5_ipiv,
-                                    size_t* size_work6_workArr)
+                                    size_t* size_work6_workArr,
+                                    size_t* size_scale)
 {
     // if quick return, set workspace to zero
     if(n == 0 || m == 0 || batch_count == 0)
@@ -165,6 +169,7 @@ void rocsolver_gesvdj_getMemorySize(const rocblas_svect left_svect,
         *size_work4 = 0;
         *size_work5_ipiv = 0;
         *size_work6_workArr = 0;
+        *size_scale = 0;
         return;
     }
 
@@ -235,6 +240,7 @@ void rocsolver_gesvdj_getMemorySize(const rocblas_svect left_svect,
     *size_work4 = std::max({d1, d2, d3});
     *size_work5_ipiv = std::max({e1, e2});
     *size_work6_workArr = std::max({f1, f2, f3, f4});
+    *size_scale = gram_svd_scale_size<SS>(m, n, batch_count);
 }
 
 template <bool BATCHED, bool STRIDED, typename T, typename SS, typename W>
@@ -268,7 +274,8 @@ rocblas_status rocsolver_gesvdj_template(rocblas_handle handle,
                                          void* work3,
                                          void* work4,
                                          void* work5_ipiv,
-                                         void* work6_workArr)
+                                         void* work6_workArr,
+                                         SS* scale)
 {
     ROCSOLVER_ENTER("gesvdj", "leftsv:", left_svect, "rightsv:", right_svect, "m:", m, "n:", n,
                     "shiftA:", shiftA, "lda:", lda, "abstol:", abstol, "max_sweeps:", max_sweeps,
@@ -308,6 +315,9 @@ rocblas_status rocsolver_gesvdj_template(rocblas_handle handle,
     T one = T(1);
     T zero = T(0);
 
+    // scale A by a power of two if its Gram matrix would leave the range SYEVJ handles
+    gram_svd_scale_launch<T>(handle, m, n, A, shiftA, lda, strideA, scale, batch_count, false);
+
     if(m >= n)
     {
         // compute -A'A
@@ -343,7 +353,7 @@ rocblas_status rocsolver_gesvdj_template(rocblas_handle handle,
         rocblas_int blocks = (n - 1) / BS1 + 1;
         ROCSOLVER_LAUNCH_KERNEL(gesvdj_finalize<T>, dim3(blocks, batch_count, 1), dim3(BS1, 1, 1),
                                 0, stream, n, S, strideS, U_gemm, ldu_gemm, strideU_gemm, V_gemm,
-                                ldv_gemm, strideV_gemm);
+                                ldv_gemm, strideV_gemm, scale);
 
         if(leftv)
             rocsolver_orgqr_ungqr_template<false, STRIDED, T>(
@@ -395,13 +405,18 @@ rocblas_status rocsolver_gesvdj_template(rocblas_handle handle,
         rocblas_int blocks = (m - 1) / BS1 + 1;
         ROCSOLVER_LAUNCH_KERNEL(gesvdj_finalize<T>, dim3(blocks, batch_count, 1), dim3(BS1, 1, 1),
                                 0, stream, m, S, strideS, V_gemm, ldv_gemm, strideV_gemm, U_gemm,
-                                ldu_gemm, strideU_gemm);
+                                ldu_gemm, strideU_gemm, scale);
 
         if(rightv)
             rocsolver_orglq_unglq_template<false, STRIDED, T>(
                 handle, (right_full ? n : m), n, m, V_gemm, 0, ldv_gemm, strideV_gemm, (T*)work5_ipiv,
                 m, batch_count, scalars, (T*)work2, (T*)work3, (T*)work4, (T**)work6_workArr);
     }
+
+    // unscale the residual; sort S descending with U and V^H, with work5_ipiv as the map
+    gram_svd_sort_launch(handle, m, n, S, strideS, (rocblas_int*)work5_ipiv, leftv ? U : nullptr,
+                         ldu, strideU, rightv ? V : nullptr, ldv, strideV, false, residual, scale,
+                         batch_count);
 
     return rocblas_status_success;
 }

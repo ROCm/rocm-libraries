@@ -76,24 +76,26 @@ try
     // extra requirements for calling SYEVJ/HEEVJ, GEQRF, ORGQR/UNGQR, GELQF, ORGLQ/UNGLQ
     size_t size_UVtmpZ, size_work1, size_work2, size_work3, size_work4, size_work5_ipiv,
         size_splits, size_tmptau_W, size_tau, size_workArr, size_workArr2;
+    // per-matrix scale of A
+    size_t size_scale;
 
     rocsolver_gesdd_getMemorySize<false, T, SS>(
         handle, left_svect, right_svect, m, n, strideS, batch_count, &size_VUtmp, &size_UVtmpZ,
         &size_scalars, &size_work1, &size_work2, &size_work3, &size_work4, &size_work5_ipiv,
-        &size_splits, &size_tmptau_W, &size_tau, &size_workArr, &size_workArr2);
+        &size_splits, &size_tmptau_W, &size_tau, &size_workArr, &size_workArr2, &size_scale);
 
     if(rocblas_is_device_memory_size_query(handle))
-        return rocblas_set_optimal_device_memory_size(handle, size_VUtmp, size_UVtmpZ, size_scalars,
-                                                      size_work1, size_work2, size_work3, size_work4,
-                                                      size_work5_ipiv, size_splits, size_tmptau_W,
-                                                      size_tau, size_workArr, size_workArr2);
+        return rocblas_set_optimal_device_memory_size(
+            handle, size_VUtmp, size_UVtmpZ, size_scalars, size_work1, size_work2, size_work3,
+            size_work4, size_work5_ipiv, size_splits, size_tmptau_W, size_tau, size_workArr,
+            size_workArr2, size_scale);
 
     // memory workspace allocation
     void *scalars, *VUtmp, *UVtmpZ, *work1, *work2, *work3, *work4, *work5_ipiv, *splits, *tmptau_W,
-        *tau, *workArr, *workArr2;
+        *tau, *workArr, *workArr2, *scale;
     rocblas_device_malloc mem(handle, size_VUtmp, size_UVtmpZ, size_scalars, size_work1, size_work2,
                               size_work3, size_work4, size_work5_ipiv, size_splits, size_tmptau_W,
-                              size_tau, size_workArr, size_workArr2);
+                              size_tau, size_workArr, size_workArr2, size_scale);
 
     if(!mem)
         return rocblas_status_memory_error;
@@ -111,6 +113,7 @@ try
     tau = mem[10];
     workArr = mem[11];
     workArr2 = mem[12];
+    scale = mem[13];
     if(size_scalars > 0)
         init_scalars(handle, (T*)scalars);
 
@@ -118,7 +121,7 @@ try
     return rocsolver_gesdd_template<false, true, T>(
         handle, left_svect, right_svect, m, n, A, shiftA, lda, strideA, S, strideS, U, ldu, strideU,
         V, ldv, strideV, info, batch_count, (T*)VUtmp, UVtmpZ, (T*)scalars, work1, work2, work3,
-        work4, work5_ipiv, splits, tmptau_W, tau, workArr, workArr2);
+        work4, work5_ipiv, splits, tmptau_W, tau, workArr, workArr2, (SS*)scale);
 }
 catch(...)
 {
