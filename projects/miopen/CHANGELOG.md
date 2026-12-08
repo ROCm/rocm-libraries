@@ -5,6 +5,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 
 ## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
 
+### Resolved Issues
+* [Conv] The NHWC Winograd solvers (`TransposedConv*Wino*`) now report the same `IsDynamic()` as
+  the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
+  mode when a problem was missing from the find-db (for example deterministic convolutions), which
+  selected a 2-3 times slower GEMM or implicit-GEMM solver.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
