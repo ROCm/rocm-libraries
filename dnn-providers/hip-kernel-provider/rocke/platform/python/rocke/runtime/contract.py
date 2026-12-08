@@ -92,6 +92,14 @@ _WORKGROUP_SIZE_UNCARRIED_REASON = (
     "carry, so a launch from the code object alone would not check its block"
 )
 
+# Why a launch with no block is refused when the kernel states no exact size:
+# any default would be a guess, and a kernel launched with fewer threads than it
+# was built for computes garbage without an error.
+_NO_BLOCK_REASON = (
+    "block: no value given -- the kernel states no workgroup_size, so pass the "
+    "block it was built for: LaunchConfig(block=(threads, 1, 1))"
+)
+
 
 class LaunchRefused(ValueError):
     """A launch the parameter contract does not accept.
@@ -229,7 +237,8 @@ class ParameterContract:
         both are given (``None`` takes the kernel's own size). With
         ``at_launch=False`` -- an applicability check, whose arguments may hold
         no pointers -- an alignment row whose pointer is left out is reported in
-        ``checked_at_launch``; at launch every argument a row reads must be given.
+        ``checked_at_launch``; at launch every argument a row reads must be given,
+        and so must the block of a kernel that states no ``workgroup_size``.
         """
         reasons: list[str] = []
         ints: dict[str, int] = {}
@@ -265,6 +274,8 @@ class ParameterContract:
             address = device_pointer(values[row.param])
             if address % row.align:
                 reasons.append(f"{row.param} = 0x{address:x}: needs align {row.align}")
+        if at_launch and block is None and self.workgroup_size is None:
+            reasons.append(_NO_BLOCK_REASON)
         if block is not None and self.workgroup_size is not None:
             given = tuple(int(x) for x in block)
             exact = (self.workgroup_size, 1, 1)

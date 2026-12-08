@@ -257,6 +257,16 @@ inline unsigned char repeatLaunchFill(int launch)
     return FILLS[static_cast<size_t>(launch) % FILLS.size()];
 }
 
+/// The byte the backward device suites poison gradients, dBias and workspace with before launch
+/// @p launch: 0xFF (NaN in every element width) on even launches, 0x7B on odd ones. A kernel that
+/// reads stale memory then sees two patterns. 0x7B repeated is a large finite value in f16
+/// (0x7B7B), which 0x7F (0x7F7F, NaN) is not; repeatLaunchFill's schedule differs on purpose.
+inline unsigned char poisonByteOfLaunch(int launch)
+{
+    static constexpr std::array<unsigned char, 2> POISON{0xFF, 0x7B};
+    return POISON[static_cast<size_t>(launch) % POISON.size()];
+}
+
 /// How many elements of @p again differ, bit for bit, from @p first's, and the first of them.
 struct BitwiseDifference
 {
