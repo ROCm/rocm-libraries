@@ -47,14 +47,37 @@
 
 // Block tile 32 x 256 x 256, four waves along N, 16x16x128 scaled WMMA. 32-row tiles keep the
 // padding of each expert's rows small.
-struct MXMoeFlatmmConfig
+// TUNE (experimental): build-time overrides of the tile config, e.g. -DMX_MOE_N_TILE=128
+// (MX_MOE_N_TILE, MX_MOE_K_TILE, MX_MOE_N_WARP, MX_MOE_BLOCK_PER_CU). MX_MOE_GU_N_TILE and
+// MX_MOE_DN_N_TILE set N_Tile of gate_up and of the down projection alone. M stays 32: the MX
+// scales of A come in 32-row blocks; K_Tile 128 does not build (fp4 A loads need 256).
+#ifndef MX_MOE_N_TILE
+#define MX_MOE_N_TILE 256
+#endif
+#ifndef MX_MOE_GU_N_TILE
+#define MX_MOE_GU_N_TILE MX_MOE_N_TILE
+#endif
+#ifndef MX_MOE_DN_N_TILE
+#define MX_MOE_DN_N_TILE MX_MOE_N_TILE
+#endif
+#ifndef MX_MOE_K_TILE
+#define MX_MOE_K_TILE 256
+#endif
+#ifndef MX_MOE_N_WARP
+#define MX_MOE_N_WARP 4
+#endif
+#ifndef MX_MOE_BLOCK_PER_CU
+#define MX_MOE_BLOCK_PER_CU 1
+#endif
+template <ck_tile::index_t NTile>
+struct MXMoeFlatmmConfigN
 {
     static constexpr ck_tile::index_t M_Tile = 32;
-    static constexpr ck_tile::index_t N_Tile = 256;
-    static constexpr ck_tile::index_t K_Tile = 256;
+    static constexpr ck_tile::index_t N_Tile = NTile;
+    static constexpr ck_tile::index_t K_Tile = MX_MOE_K_TILE;
 
     static constexpr ck_tile::index_t M_Warp = 1;
-    static constexpr ck_tile::index_t N_Warp = 4;
+    static constexpr ck_tile::index_t N_Warp = MX_MOE_N_WARP;
     static constexpr ck_tile::index_t K_Warp = 1;
 
     static constexpr ck_tile::index_t M_Warp_Tile = 16;
@@ -68,7 +91,7 @@ struct MXMoeFlatmmConfig
     static constexpr bool TransposeC            = false;
     static constexpr bool UseStructuredSparsity = false;
 
-    static constexpr int kBlockPerCu                = 1;
+    static constexpr int kBlockPerCu                = MX_MOE_BLOCK_PER_CU;
     static constexpr int TileParitionerGroupNum     = 8;
     static constexpr int TileParitionerM01          = 4;
     static constexpr auto Scheduler                 = ck_tile::GemmPipelineScheduler::Default;
@@ -81,6 +104,16 @@ struct MXMoeFlatmmConfig
     // C tile layout of the MX pipeline: pairs of 16-column blocks per wave (NXdlPack = 2).
     static constexpr int BlockedXDLN_PerWarp = 2;
 };
+using MXMoeFlatmmConfig       = MXMoeFlatmmConfigN<MX_MOE_N_TILE>;
+using MXMoeGateUpFlatmmConfig = MXMoeFlatmmConfigN<MX_MOE_GU_N_TILE>;
+using MXMoeDownFlatmmConfig   = MXMoeFlatmmConfigN<MX_MOE_DN_N_TILE>;
+// The tile config of one MoE kind.
+template <ck_tile::MoeFlatmmKind kind>
+using MXMoeKindConfig =
+    std::conditional_t<kind == ck_tile::MoeFlatmmKind::kFFN_gemm1_gate_up ||
+                           kind == ck_tile::MoeFlatmmKind::kFFN_gemm1_gate_up_mx_quant,
+                       MXMoeGateUpFlatmmConfig,
+                       MXMoeDownFlatmmConfig>;
 
 static constexpr int kScaleBlockK = 32; // K values per e8m0 scale
 static constexpr int kScalePack   = 4;  // scales per int32 in the gfx1250 layout
@@ -176,7 +209,7 @@ inline float fp4_at(const ck_tile::HostTensor<ck_tile::pk_fp4_t>& t, std::size_t
 template <ck_tile::MoeFlatmmKind kind, typename ADataType, typename BDataType, typename CDataType>
 struct MxMoeKernelTypes
 {
-    using Config  = MXMoeFlatmmConfig;
+    using Config  = MXMoeKindConfig<kind>;
     using Row     = ck_tile::tensor_layout::gemm::RowMajor;
     using Col     = ck_tile::tensor_layout::gemm::ColumnMajor;
     using AccType = float;
@@ -242,7 +275,7 @@ auto make_mx_moe_gemm_launches(const HostArgs& args,
                                void* combined            = nullptr)
 {
     using Kernel      = typename MxMoeKernelTypes<kind, ADataType, BDataType, CDataType>::Kernel;
-    using Config      = MXMoeFlatmmConfig;
+    using Config      = MXMoeKindConfig<kind>;
     const auto kargs  = Kernel::MakeKernelArgs(args);
     const dim3 grids  = Kernel::GridSize(kargs);
     const dim3 blocks = Kernel::BlockSize();
@@ -278,7 +311,7 @@ float launch_mx_moe_gemm(const HostArgs& args,
                          void* combined            = nullptr)            // gemm2_per_slot: bf16 [tokens, N]
 {
     using Kernel      = typename MxMoeKernelTypes<kind, ADataType, BDataType, CDataType>::Kernel;
-    using Config      = MXMoeFlatmmConfig;
+    using Config      = MXMoeKindConfig<kind>;
     const auto kargs  = Kernel::MakeKernelArgs(args);
     const dim3 grids  = Kernel::GridSize(kargs);
     const dim3 blocks = Kernel::BlockSize();
@@ -417,8 +450,11 @@ MxMoeResult run_mx_moe_case(const MxMoeCase& c)
 
     if(topk > experts)
         throw std::runtime_error("TopK must not exceed the number of experts");
-    if(K % MXMoeFlatmmConfig::K_Tile != 0 || N % MXMoeFlatmmConfig::N_Tile != 0)
-        throw std::runtime_error("K must be a multiple of K_Tile (256) and N of N_Tile (256)");
+    using KindConfig = MXMoeKindConfig<kind>;
+    if(K % KindConfig::K_Tile != 0 || N % KindConfig::N_Tile != 0)
+        throw std::runtime_error("K must be a multiple of K_Tile (" +
+                                 std::to_string(KindConfig::K_Tile) + ") and N of N_Tile (" +
+                                 std::to_string(KindConfig::N_Tile) + ")");
 
     // ---- routing: top-k distinct experts per token, sorted into expert tiles ----
     const MxMoeRouting rt    = make_mx_moe_routing(experts, num_tokens, topk, init, seed, MTile);
@@ -731,8 +767,8 @@ choose_mx_moe_layer_plan(int experts, int num_tokens, int topk, int hidden, int 
     if(pairs <= 128)
     {
         const int row_tiles = std::min(experts, pairs) + pairs / MXMoeFlatmmConfig::M_Tile;
-        const int tasks     = row_tiles * (2 * inter / MXMoeFlatmmConfig::N_Tile +
-                                       hidden / MXMoeFlatmmConfig::N_Tile);
+        const int tasks     = row_tiles * (2 * inter / MXMoeGateUpFlatmmConfig::N_Tile +
+                                       hidden / MXMoeDownFlatmmConfig::N_Tile);
         return {false, experts <= 8 || 8 * tasks <= P::template MaxResidentWorkgroups<PKargs>()};
     }
     return {true, pairs >= 2048 && (experts <= 8 || inter >= 4096)};
@@ -774,8 +810,8 @@ inline MxMoeLayerResult run_mx_moe_layer(const MxMoeLayerCase& c)
     const int MTile         = MXMoeFlatmmConfig::M_Tile;
     constexpr int kTokenBit = 24;
     if(H % MXMoeFlatmmConfig::K_Tile != 0 || I % MXMoeFlatmmConfig::K_Tile != 0 ||
-       (2 * I) % MXMoeFlatmmConfig::N_Tile != 0 || H % MXMoeFlatmmConfig::N_Tile != 0)
-        throw std::runtime_error("hidden and inter must be multiples of 256");
+       (2 * I) % MXMoeGateUpFlatmmConfig::N_Tile != 0 || H % MXMoeDownFlatmmConfig::N_Tile != 0)
+        throw std::runtime_error("hidden and inter must be multiples of the K and N tiles");
 
     const MxMoeRouting rt = make_mx_moe_routing(E, T, topk, c.init, c.seed, MTile);
     const int M           = rt.M;

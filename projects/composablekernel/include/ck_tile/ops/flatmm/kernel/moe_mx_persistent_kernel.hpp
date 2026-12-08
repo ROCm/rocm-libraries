@@ -26,8 +26,8 @@ namespace ck_tile {
 // atomics into Y, though, which costs more than it gains once the down tasks fill the grid. So
 // the kernel picks the slice count on the device, where the number of row tiles is known: the
 // most slices (up to max_slices, each a multiple of 256 columns) that keep row tiles x output
-// column tiles x slices within half the grid (measured best on gfx1250: the other half runs the
-// gate_up tasks that overlap them).
+// column tiles x slices within the grid (on gfx1250, as fast as half the grid with 256 CUs and up
+// to 1.1x faster with 96 CUs, where half the grid leaves too few slices).
 //
 // The reach of a slice is its columns rounded out to kReachCols: caches fill 256 bytes (512 fp4
 // values) at a time on gfx1250, so reading a slice can bring a neighbouring slice's bytes of the
@@ -135,9 +135,10 @@ struct MoeMxPersistentKernel
         // TUNE (experimental): 1 polls with a device-scope atomic load instead of a
         // compare-exchange; env MOE_PERSISTENT_POLL_LOAD.
         index_t poll_load = 0;
-        // TUNE (experimental): K slices fill grid / slice_div workgroups (2: half the grid, as
-        // measured on 256 CUs); 0: max_slices regardless of the grid. Env MOE_PERSISTENT_SLICE_DIV.
-        index_t slice_div = 2;
+        // TUNE (experimental): K slices fill grid / slice_div workgroups (1: the whole grid; 2,
+        // half the grid, is as fast with 256 CUs, slower with 96); 0: max_slices regardless of the
+        // grid. Env MOE_PERSISTENT_SLICE_DIV.
+        index_t slice_div = 1;
     };
 
     // int32 words of workspace for up to max_row_tiles row tiles of up to max_slices K slices, with
@@ -181,7 +182,7 @@ struct MoeMxPersistentKernel
             }(),
             [] {
                 const char* env = std::getenv("MOE_PERSISTENT_SLICE_DIV");
-                return env ? std::atoi(env) : 2;
+                return env ? std::atoi(env) : 1;
             }()};
     }
 

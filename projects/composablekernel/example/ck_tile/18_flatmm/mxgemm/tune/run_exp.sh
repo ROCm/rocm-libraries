@@ -15,6 +15,8 @@
 #   --rebuild     build even if the commit is built  --gpu N      use HIP device N (no auto-pick)
 #   --tag NAME    add NAME to the result directory   --fg         check/sweep in the foreground
 #
+# run_exp.sh options go before JOB; whatever follows JOB goes to the job.
+#
 # check and sweep run detached (setsid; an ssh drop does not stop them); the script prints how to
 # follow them.
 #
@@ -25,14 +27,18 @@
 #                           git -C <clone> worktree add --no-checkout .../exp/src FETCH_HEAD
 #                           git -C .../exp/src sparse-checkout set --cone projects/composablekernel
 #                           git -C .../exp/src checkout --detach FETCH_HEAD
-#   BUILD=.../exp/build   its build
+#   BUILD=.../exp/build   its build (.../exp/build_<defs> with CXX_DEFS)
+#   CXX_DEFS="-D..."      compile definitions of a tile variant (see MXMoeFlatmmConfig), e.g.
+#                         CXX_DEFS="-DMX_MOE_GU_N_TILE=128"; built in its own BUILD directory
 #   OUT_BASE=.../exp/runs results: <date>_<commit>_<job>[_<tag>]/ with meta.txt
 # Also BRANCH, ARCH, JOBS, GRID, and REF (reference sweep for score_plans.py --ref; default
 # /home/jefyang/moe_tmp/packet_f19-17/reference_256cu, used if it exists).
 set -euo pipefail
 EXP=/home/jefyang/moe_tmp/exp
 SRC=${SRC:-$EXP/src}
-BUILD=${BUILD:-$EXP/build}
+CXX_DEFS=${CXX_DEFS:-}
+defs_name=$(sed 's/-D//g; s/MX_MOE_//g; s/[^A-Za-z0-9=]\+/_/g; s/^_//; s/_$//' <<<"$CXX_DEFS" | tr 'A-Z' 'a-z')
+BUILD=${BUILD:-$EXP/build${defs_name:+_$defs_name}}
 OUT_BASE=${OUT_BASE:-$EXP/runs}
 BRANCH=${BRANCH:-users/jefyang/ck/moe_mxfp4_exp}
 ARCH=${ARCH:-gfx1250}
@@ -51,6 +57,10 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 job=${1:-}; [ -n "$job" ] && shift || { usage; exit 1; }
+for a in "$@"; do
+  case "$a" in --no-pull|--no-build|--rebuild|--fg|--tag)
+    echo "$a after the job: run_exp.sh options go before the job name ($job)"; exit 1 ;; esac
+done
 
 # 1. Pull, then run the pulled copy of this script (it may have changed).
 if [ $pull = 1 ] && [ -z "${RUN_EXP_PULLED:-}" ]; then
@@ -61,10 +71,11 @@ if [ $pull = 1 ] && [ -z "${RUN_EXP_PULLED:-}" ]; then
   git -C "$SRC" checkout -q --detach FETCH_HEAD
   args=(); [ $build = 0 ] && args+=(--no-build); [ $rebuild = 1 ] && args+=(--rebuild)
   [ $fg = 1 ] && args+=(--fg); [ "$gpu" != auto ] && args+=(--gpu "$gpu"); [ -n "$tag" ] && args+=(--tag "$tag")
-  RUN_EXP_PULLED=1 SRC=$SRC exec bash "$SRC/$REL/run_exp.sh" --no-pull "${args[@]}" "$job" "$@"
+  RUN_EXP_PULLED=1 SRC=$SRC BUILD=$BUILD exec bash "$SRC/$REL/run_exp.sh" --no-pull "${args[@]}" "$job" "$@"
 fi
 commit=$(git -C "$SRC" rev-parse --short=11 HEAD)
 echo "== $SRC at $commit: $(git -C "$SRC" log -1 --format=%s)"
+[ -n "$CXX_DEFS" ] && echo "== variant $CXX_DEFS, build $BUILD"
 
 # 2. Build when the commit changed (or --rebuild).
 EX=$BUILD/bin/tile_example_mx_moe_flatmm; TEST=$BUILD/bin/test_tile_mx_moe_flatmm
@@ -73,28 +84,31 @@ if [ $build = 1 ]; then
   stamp=$BUILD/.built_commit
   need=$rebuild
   for t in $targets; do [ -x "$BUILD/bin/$t" ] || need=1; done
-  [ "$(cat "$stamp" 2>/dev/null)" = "$commit" ] || need=1
+  [ "$(cat "$stamp" 2>/dev/null)" = "$commit${CXX_DEFS:+ $CXX_DEFS}" ] || need=1
   if [ $need = 1 ]; then
     [ -f "$BUILD/CMakeCache.txt" ] || echo "== configuring $BUILD (log: $BUILD.cmake.log, a minute or two)"
     [ -f "$BUILD/CMakeCache.txt" ] || cmake -S "$SRC/projects/composablekernel" -B "$BUILD" \
         -DCMAKE_PREFIX_PATH=/opt/rocm -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
-        -DGPU_TARGETS="$ARCH" -DCMAKE_BUILD_TYPE=Release > "$BUILD.cmake.log" 2>&1 \
+        -DGPU_TARGETS="$ARCH" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=$CXX_DEFS" \
+        > "$BUILD.cmake.log" 2>&1 \
       || { echo "cmake failed: $BUILD.cmake.log"; exit 1; }
     echo "== building $targets (log: $BUILD.make.log; about 10 min from scratch)"
     make -C "$BUILD" -j"$JOBS" $targets > "$BUILD.make.log" 2>&1 \
       || { grep -m5 -E 'error' "$BUILD.make.log"; echo "build failed: $BUILD.make.log"; exit 1; }
-    echo "$commit" > "$stamp"
+    echo "$commit${CXX_DEFS:+ $CXX_DEFS}" > "$stamp"
   else
     echo "== build is at $commit already"
   fi
 fi
 [ "$job" = build ] && exit 0
 [ -x "$EX" ] || { echo "$EX missing: build first"; exit 1; }
-built=$(cat "$BUILD/.built_commit" 2>/dev/null || echo unknown)
+built_as=$(cat "$BUILD/.built_commit" 2>/dev/null || echo unknown)
+built=${built_as%% *}
 [ "$built" = "$commit" ] || echo "warning: the build is at $built, the checkout at $commit"
+[ "$built_as" = "$built${CXX_DEFS:+ $CXX_DEFS}" ] || echo "warning: $BUILD was built as '$built_as'"
 
 # 3. Result directory and metadata.
-out=$OUT_BASE/$(date +%Y%m%d_%H%M%S)_${built}_$job${tag:+_$tag}
+out=$OUT_BASE/$(date +%Y%m%d_%H%M%S)_${built}_$job${defs_name:+_$defs_name}${tag:+_$tag}
 mkdir -p "$out"
 # CUs and the persistent kernel's resident grid, from the binary (an occupancy query, no launch;
 # rocminfo is not reliable on every host).
@@ -103,6 +117,7 @@ cus=$(awk '$1 == "cus" {print $2}' <<<"$info"); cus=${cus:-0}
 rgrid=$(awk '$1 == "resident_grid" {print $2}' <<<"$info"); rgrid=${rgrid:-0}
 { echo "commit $built"; echo "branch $BRANCH"; echo "date $(date -Is)"; echo "job $job $*"
   echo "hip $(/opt/rocm/bin/hipconfig --version 2>/dev/null)"; echo "cus $cus"; echo "resident_grid $rgrid"
+  echo "defs ${CXX_DEFS:-none}"
   env | grep '^MOE_' | sed 's/^/env /' || true; } > "$out/meta.txt"   # experimental knobs
 TUNE=$SRC/$REL
 
@@ -135,7 +150,7 @@ case "$job" in
       python3 "$tune/sweep.py" "$@" || exit 1
       python3 "$tune/score_plans.py" --dir "$out" --grid "$grid" ${REFDIR:+--ref "$REFDIR"} > "$out/score.txt" 2>&1
       cat "$out/score.txt"' sweep "$out" "$TUNE" "$grid" \
-      --exe "$EX" --out "$out" --gpu "$gpu" --header "commit $built" "$@"
+      --exe "$EX" --out "$out" --gpu "$gpu" --header "commit $built${CXX_DEFS:+ $CXX_DEFS}" "$@"
     ;;
   check)
     [ -x "$TEST" ] || { echo "$TEST missing (build without --no-build)"; exit 1; }
