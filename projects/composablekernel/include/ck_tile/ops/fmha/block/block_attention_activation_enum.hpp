@@ -25,7 +25,7 @@ enum class BlockAttentionActivationEnum
 
 // The activations a pipeline takes at run time, x the scaled score:
 //   RAW             x
-//   GELU            0.5 x (1 + erf(x / sqrt(2)))
+//   GELU            0.5 x (1 + erf(x / sqrt(2))), erf as a tanh of a polynomial (see below)
 //   GELU_APPROX     0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))
 //   FAST_GELU       GELU_APPROX
 //   LEAKY_RELU      x >= 0 ? x : 0.01 x

@@ -13,8 +13,11 @@ O = P V             (no normalization)
 (`gdpa_fwd_args::activation_id`, a `ck_tile::AttentionActivationId`): `raw`, `gelu`,
 `gelu_approx`, `fast_gelu`, `leaky_relu`, `relu`, `fast_gelu_bf16`, `silu`, `fast_silu`,
 `hardswish` or `relu_square`, and `head_activation_ptr` gives each query head its own. Every
-kernel takes any of them; their code is written around the tanh GELU, whose constant factor
-and scaled K / V the others do not have. Since `act(0) = 0` for each, a key past a batch's
+kernel takes any of them through one routine: each is `out * w f(w)`, `w = in * x`, with `f`
+one hardware instruction on a polynomial (a tanh for the GELUs and SiLU, a median of three
+for hardswish, a maximum for the ReLUs), and the constants `in` and `out` go on the staged K
+and V or on O rather than on every score. `gelu` takes its erf as the tanh of an odd
+polynomial, which follows GELU to the precision of a 16-bit P. Since `act(0) = 0` for each, a key past a batch's
 length contributes nothing. There is no LSE output.
 
 The kernels are `FmhaFwdKernel` running the GDPA pipeline
