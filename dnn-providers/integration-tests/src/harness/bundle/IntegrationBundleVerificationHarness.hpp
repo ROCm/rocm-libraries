@@ -575,6 +575,9 @@ private:
     // so the rest of each mode's comparison logic is unchanged.
     VerificationOutcome runGoldenModeViaFirstExecuteCapture(GraphSession& session);
     VerificationOutcome runReferenceModeViaFirstExecuteCapture(GraphSession& session);
+    // Reference mode's verdict on output the engine already produced: golden data first
+    // under auto mode when the bundle has it, otherwise the reference oracle chain.
+    VerificationOutcome verifyAgainstReferenceOracles(OutputTensors& engineOutputs);
     VerificationOutcome runOracleChain(OutputTensors& engineOutputs, OracleChain& chain);
 
     // The two ways a spent chain ends, both after the engine ran (EXECUTED).
@@ -623,6 +626,8 @@ private:
     EngineRunResult runEngineViaFirstExecuteCapture(GraphSession& session,
                                                     hipStreamCaptureMode mode,
                                                     CaptureResult& captureResult);
+    // The DECLINED result for a graph openGraph() found no engine to accept.
+    EngineRunResult declinedByApplicability(const GraphSession& session) const;
     VerificationOutcome engineDidNotRun(const EngineRunResult& run) const;
 
     RefRunResult runReferenceCapturingOutputs(const ResolvedReference& ref,

@@ -762,32 +762,32 @@ VerificationOutcome IntegrationBundleVerificationHarness::runReferenceMode(Graph
         return engineDidNotRun(engine);
     }
 
+    auto outcome = verifyAgainstReferenceOracles(engine.outputs);
+    benchmarkIfVerified(session, engine.outputs, outcome);
+    captureIfVerified(session, engine.outputs, outcome);
+    return outcome;
+}
+
+VerificationOutcome IntegrationBundleVerificationHarness::verifyAgainstReferenceOracles(
+    OutputTensors& engineOutputs)
+{
     auto oracles = resolveOracles(_deps.policy.mode);
-    std::optional<VerificationOutcome> outcome;
     if(oracles.mode == VerificationMode::AUTO)
     {
         // Golden data is auto mode's first oracle; when the bundle has it, no
         // reference is consulted.
         if(_bundle->hasGoldenOutputs)
         {
-            outcome = compareAgainstGolden(engine.outputs);
+            auto outcome = compareAgainstGolden(engineOutputs);
             _replayVerifier
                 = [this](OutputTensors& outputs) { return compareAgainstGolden(outputs); };
+            return outcome;
         }
-        else
-        {
-            oracles.declined("golden (absent)");
-        }
+        oracles.declined("golden (absent)");
     }
-    if(!outcome.has_value())
-    {
-        // After golden, so a message lists what the chain tried in the order it tried it.
-        dropDisabledReferences(oracles);
-        outcome = runOracleChain(engine.outputs, oracles);
-    }
-    benchmarkIfVerified(session, engine.outputs, *outcome);
-    captureIfVerified(session, engine.outputs, *outcome);
-    return *outcome;
+    // After golden, so a message lists what the chain tried in the order it tried it.
+    dropDisabledReferences(oracles);
+    return runOracleChain(engineOutputs, oracles);
 }
 
 VerificationOutcome
@@ -1264,23 +1264,15 @@ detail::StartOffsetStaging IntegrationBundleVerificationHarness::stageStartOffse
 IntegrationBundleVerificationHarness::EngineRunResult
     IntegrationBundleVerificationHarness::runEngine(GraphSession& session)
 {
-    EngineRunResult run;
-
     // Decided once, in openGraph(), so applicability is one fact rather than three
     // opinions. A test states what it is simulating by setting engines.accepted on
     // the session it hands back.
     if(!session.engines.accepted)
     {
-        const auto summary
-            = std::to_string(_bundle->outputTensorUids.size()) + " output tensor(s), "
-              + std::to_string(session.engines.rankedIds.size()) + " ranked engine(s)";
-        run.status = EngineStatus::DECLINED;
-        run.message = _engineUnderTest.has_value()
-                          ? "Engine " + _engineUnderTest->name + " does not support this graph ("
-                                + summary + ")"
-                          : "No engine supports this graph (" + summary + ")";
-        return run;
+        return declinedByApplicability(session);
     }
+
+    EngineRunResult run;
 
     run.outputs = allocateSentinelOutputs(_deps.policy.useDevice());
     auto variantPack = buildVariantPack(run.outputs, _deps.policy.useDevice());
@@ -1330,25 +1322,30 @@ IntegrationBundleVerificationHarness::EngineRunResult
 }
 
 IntegrationBundleVerificationHarness::EngineRunResult
+    IntegrationBundleVerificationHarness::declinedByApplicability(const GraphSession& session) const
+{
+    const auto summary = std::to_string(_bundle->outputTensorUids.size()) + " output tensor(s), "
+                         + std::to_string(session.engines.rankedIds.size()) + " ranked engine(s)";
+    EngineRunResult run;
+    run.status = EngineStatus::DECLINED;
+    run.message = _engineUnderTest.has_value()
+                      ? "Engine " + _engineUnderTest->name + " does not support this graph ("
+                            + summary + ")"
+                      : "No engine supports this graph (" + summary + ")";
+    return run;
+}
+
+IntegrationBundleVerificationHarness::EngineRunResult
     IntegrationBundleVerificationHarness::runEngineViaFirstExecuteCapture(
         GraphSession& session, hipStreamCaptureMode mode, CaptureResult& captureResult)
 {
-    EngineRunResult run;
-
-    // Same decline answer as runEngine(): applicability is one fact, decided once in
-    // openGraph().
+    // Applicability is one fact, decided once in openGraph().
     if(!session.engines.accepted)
     {
-        const auto summary
-            = std::to_string(_bundle->outputTensorUids.size()) + " output tensor(s), "
-              + std::to_string(session.engines.rankedIds.size()) + " ranked engine(s)";
-        run.status = EngineStatus::DECLINED;
-        run.message = _engineUnderTest.has_value()
-                          ? "Engine " + _engineUnderTest->name + " does not support this graph ("
-                                + summary + ")"
-                          : "No engine supports this graph (" + summary + ")";
-        return run;
+        return declinedByApplicability(session);
     }
+
+    EngineRunResult run;
 
     // build_plans() only: this session's plan must still be unexecuted when the
     // capture below runs, or the capture is not the plan's first execute.
@@ -1441,32 +1438,13 @@ VerificationOutcome IntegrationBundleVerificationHarness::runReferenceModeViaFir
         return engineDidNotRun(engine);
     }
 
-    auto oracles = resolveOracles(_deps.policy.mode);
-    std::optional<VerificationOutcome> outcome;
-    if(oracles.mode == VerificationMode::AUTO)
-    {
-        if(_bundle->hasGoldenOutputs)
-        {
-            outcome = compareAgainstGolden(engine.outputs);
-            _replayVerifier
-                = [this](OutputTensors& outputs) { return compareAgainstGolden(outputs); };
-        }
-        else
-        {
-            oracles.declined("golden (absent)");
-        }
-    }
-    if(!outcome.has_value())
-    {
-        dropDisabledReferences(oracles);
-        outcome = runOracleChain(engine.outputs, oracles);
-    }
+    auto outcome = verifyAgainstReferenceOracles(engine.outputs);
     recordFirstExecuteCapture(hipStreamCaptureModeGlobal, std::move(globalCapture));
-    if(outcome->status == OutcomeStatus::PASSED && outcome->depth == VerificationDepth::VERIFIED)
+    if(outcome.status == OutcomeStatus::PASSED && outcome.depth == VerificationDepth::VERIFIED)
     {
         captureRemainingFirstExecuteModes();
     }
-    return *outcome;
+    return outcome;
 }
 
 IntegrationBundleVerificationHarness::RefRunResult
