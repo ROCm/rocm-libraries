@@ -113,8 +113,31 @@ namespace
         EXPECT_EQ(getEnv(kRotateEnv), std::optional<std::string>("7"));
 
         setEnv(kRotateEnv, std::nullopt);
+        hipblaslt_bench_options::icache_rotate() = 0;
         hipblaslt_bench_options::apply_icache_rotate();
         EXPECT_EQ(getEnv(kRotateEnv), std::nullopt);
+        EXPECT_EQ(hipblaslt_bench_options::icache_rotate(), 0);
+    }
+
+    // The library rotates with the variable set and the option not given, so the
+    // run reports the variable's value, which the results then carry.
+    TEST_F(HostUnitBenchIcacheRotate, smoke_ZeroTakesTheCountTheLibraryWillUse)
+    {
+        setEnv(kRotateEnv, std::string("7"));
+        hipblaslt_bench_options::icache_rotate() = 0;
+        hipblaslt_bench_options::apply_icache_rotate();
+        EXPECT_EQ(hipblaslt_bench_options::icache_rotate(), 7);
+
+        // Values the library ignores leave rotation reported as off.
+        for(const char* ignored : {"0", "-3", "abc", "12x", "1025"})
+        {
+            setEnv(kRotateEnv, std::string(ignored));
+            hipblaslt_bench_options::icache_rotate() = 0;
+            hipblaslt_bench_options::apply_icache_rotate();
+            EXPECT_EQ(hipblaslt_bench_options::icache_rotate(), 0)
+                << "HIPBLASLT_ICACHE_ROTATE_COPIES=" << ignored;
+            EXPECT_EQ(getEnv(kRotateEnv), std::optional<std::string>(ignored));
+        }
     }
 
     TEST_F(HostUnitBenchIcacheRotate, smoke_OutOfRangeCountIsRejectedWithoutSettingTheVariable)

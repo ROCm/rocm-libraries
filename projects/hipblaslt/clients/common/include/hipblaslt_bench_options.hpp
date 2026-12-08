@@ -46,7 +46,9 @@ struct Arguments;
 // rotates through, one per kernel launch, so that every launch starts with a cold instruction
 // cache. apply_icache_rotate rejects a value outside [0, icache_rotate_max] and, for a positive
 // one, sets HIPBLASLT_ICACHE_ROTATE_COPIES, which the library reads when it first sets up a
-// device, before the first GEMM. 0 leaves the environment as it is.
+// device, before the first GEMM. 0 leaves the environment as it is, and takes a valid value
+// already there into icache_rotate, so the run reports the copies the library uses. A positive
+// icache_rotate adds an icache_rotate column to the results.
 namespace hipblaslt_bench_options
 {
     // Same limit as the library's for HIPBLASLT_ICACHE_ROTATE_COPIES.

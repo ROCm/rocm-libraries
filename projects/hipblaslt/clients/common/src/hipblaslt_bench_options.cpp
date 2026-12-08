@@ -7,6 +7,7 @@
 #include "hipblaslt_bench_options.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -139,7 +140,19 @@ namespace hipblaslt_bench_options
             throw std::invalid_argument("--icache_rotate must be from 0 to "
                                         + std::to_string(icache_rotate_max));
         if(copies == 0)
+        {
+            // The variable may be set without the option; the library then rotates
+            // all the same, so report its value. The library ignores an invalid one.
+            const char* env = std::getenv("HIPBLASLT_ICACHE_ROTATE_COPIES");
+            if(env == nullptr || *env == '\0')
+                return;
+            char* end        = nullptr;
+            errno            = 0;
+            long const value = std::strtol(env, &end, 10);
+            if(errno == 0 && end != env && *end == '\0' && value > 0 && value <= icache_rotate_max)
+                icache_rotate() = static_cast<int32_t>(value);
             return;
+        }
 
         std::string const value = std::to_string(copies);
 #ifdef _WIN32

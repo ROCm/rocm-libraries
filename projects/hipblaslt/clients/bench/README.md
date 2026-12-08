@@ -165,7 +165,7 @@ A GEMM launched back to back finds its code in the instruction cache, which a wo
 - `--flush` launches a kernel that invalidates the instruction cache (`s_icache_inv`) before each GEMM launch, and subtracts its time.
 - `--icache_rotate N` makes the library load every code object N more times and run each kernel launch from the next copy, so each launch's code is at an address the instruction cache does not hold, the way a GEMM is launched after other kernels. No kernel runs between the GEMM launches. Each copy takes device memory for every code object loaded, and the library loads the copies when it loads the code object, outside the timed launches. If a copy cannot be loaded, the library warns and launches from the original code objects. A GEMM that runs on the rocRoller backend fails with this option, since rocRoller loads its kernels itself; set `HIPBLASLT_USE_ROCROLLER=0` to run it on TensileLite.
 
-The two can be combined. `--icache_rotate` sets the environment variable `HIPBLASLT_ICACHE_ROTATE_COPIES`, which applies to every hipBLASLt process that reads it, such as `hipblaslt-test`.
+The two can be combined. `--icache_rotate` sets the environment variable `HIPBLASLT_ICACHE_ROTATE_COPIES`, which applies to every hipBLASLt process that reads it, such as `hipblaslt-test`. With rotation on, whether from the option or from the variable, the bench prints the number of copies at startup and adds an `icache_rotate` column to the results; without it, the columns are unchanged.
 
 Show the frequency with environment variable
 ```
