@@ -304,6 +304,9 @@ class StateValues:
   # silencing above has to relax there: the next tile may be in another batch, and
   # then it runs the fill copy, which expects A to have been prefetched.
   rapInPapNextTilePrefetch: bool         = False
+  # LDS token of the bank the last NLL's PAP group writes, while it is emitted
+  # (_papNllWriteToken). None leaves the group on ldsTensorTokenIdx.
+  papClassicLoadToken: Optional[int]     = None
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   numVgprBufferPackA: int                = 0
@@ -3855,11 +3858,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if papPrefetchUsesStagger:
         module.add(self.declareStaggerParms(kernel))
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
-      _emitGlobalReadsSplatFirst(
-        kernel, tensorParameters1st, tensorParameters2nd,
-        lambda: emitTensorLoad(tensorParameters1st),
-        lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-        lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      # Tag the loads with the bank they write (_papNllWriteToken); the token
+      # state after the issue is unchanged.
+      issueToken = getattr(self.states, "papClassicLoadToken", None)
+      previousToken = self.states.ldsTensorTokenIdx
+      if issueToken is not None:
+        self.states.ldsTensorTokenIdx = issueToken
+      try:
+        _emitGlobalReadsSplatFirst(
+          kernel, tensorParameters1st, tensorParameters2nd,
+          lambda: emitTensorLoad(tensorParameters1st),
+          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      finally:
+        self.states.ldsTensorTokenIdx = previousToken
 
     # A next K range holding only the partial last iteration runs no unrolled
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
@@ -4649,8 +4661,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 and self.isPrefetchAcrossPersistentEnabled(kernel))
 
     if isPapNll:
-      module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
-                                               skipBarrier=papPriorSync))
+      self.states.papClassicLoadToken = self._papNllWriteToken(kernel)
+      try:
+        module.add(self.prefetchAcrossPersistent(kernel, tensorParametersA, tensorParametersB,
+                                                 skipBarrier=papPriorSync))
+      finally:
+        self.states.papClassicLoadToken = None
 
     # generate no Load Loop Body code
     module.add(self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
@@ -12357,6 +12373,27 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       and (stOptLevel == 3 or dcpThickGateFromTokenPasses(kernel)) \
       and kernel["enableTDMA"] and kernel["enableTDMB"] \
       and numWaves > 1
+
+  def _papNllWriteToken(self, kernel):
+    """Token of the LDS bank the last NLL's PAP group writes, or None to keep
+    ldsTensorTokenIdx.
+
+    In a PLR0 PGR2 TDM kernel whose barriers the token planner places, the
+    previous NLL reads bank P and the last NLL reads bank Q. PAP issues between
+    them and refills P. ldsReadTokenIdx still names P there (the last NLL swaps
+    it at the start of its body); ldsTensorTokenIdx names Q. Tagged Q, the
+    group hides its write-after-read on P from the planner, which then places
+    no barrier between the other waves' reads of P and the TDM write into it.
+    The planner drops the NLL's own barrier ahead of the issue (papPriorSync)
+    and rebuilds barriers from the tags alone.
+    A spatial cluster orders the issue behind its own cluster handoff.
+    """
+    if not (self._usesMainLoopTokenBarrierPlanner(kernel)
+            and self.states.numItersPLR == 0 and not self.states.dcpTokenGate
+            and kernel["PrefetchGlobalRead"] == 2
+            and not persistentSpatialCluster(kernel)):
+      return None
+    return self.states.ldsReadTokenIdx
 
   def _needsSingleLoopPGRSync(self, kernel):
     # PGL1+ and a pre-loop local-read transition drain tensorcnt and barrier
