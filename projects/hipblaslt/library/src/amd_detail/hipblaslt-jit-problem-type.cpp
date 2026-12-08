@@ -89,6 +89,7 @@ namespace hipblaslt_jit
         fields.swizzleTensorB            = problem.swizzleTensorB();
         fields.mxBlockA                  = static_cast<int>(problem.mxBlockA());
         fields.mxBlockB                  = static_cast<int>(problem.mxBlockB());
+        fields.mxBlockFreeA              = static_cast<int>(problem.mxBlockFreeA());
         fields.metadataLayout            = problem.metadataLayout();
         if(problem.mxBlockA())
             fields.mxTypeA = problem.mxTypeA();

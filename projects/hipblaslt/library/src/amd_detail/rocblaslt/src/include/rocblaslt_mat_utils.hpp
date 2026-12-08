@@ -28,6 +28,7 @@
 
 #include "auxiliary.hpp"
 #include "handle.h"
+#include "mx_scale_format.hpp"
 #include "utility.hpp"
 
 #include <cstdint>
@@ -53,29 +54,6 @@ inline size_t clampWorkspaceSize(const char* func, size_t workspaceBytes)
               rocblaslt_max_workspace_bytes,
               "bytes");
     return rocblaslt_max_workspace_bytes;
-}
-
-inline bool isW4A16ScaleFormat(RocblasltContractionProblem::ScalingFormat format)
-{
-    using Format = RocblasltContractionProblem::ScalingFormat;
-    switch(format)
-    {
-    case Format::Block_32_BF16:
-    case Format::Block_64_BF16:
-    case Format::Block_128_BF16:
-    case Format::Block_32_BF16_ZP:
-    case Format::Block_64_BF16_ZP:
-    case Format::Block_128_BF16_ZP:
-    case Format::Block_32_F16:
-    case Format::Block_64_F16:
-    case Format::Block_128_F16:
-    case Format::Block_32_F16_ZP:
-    case Format::Block_64_F16_ZP:
-    case Format::Block_128_F16_ZP:
-        return true;
-    default:
-        return false;
-    }
 }
 
 /// Scale type named by a w4a16 mode, or HIPBLASLT_DATATYPE_INVALID.
@@ -204,6 +182,20 @@ inline bool isValidOrderForDatatype(hipDataType datatype, hipblasLtOrder_t order
     return true;
 }
 
+/// No grouped kernel exists for the 32x32 A scale, so every grouped entry point refuses it.
+/// Returns rocblaslt_status_continue if neither scale uses it.
+inline rocblaslt_status
+    validateGroupedScaleFormat(RocblasltContractionProblem::ScalingFormat scaleAType,
+                               RocblasltContractionProblem::ScalingFormat scaleBType)
+{
+    constexpr RocblasltContractionProblem::ScalingFormat scale32x32
+        = RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT;
+    if(scaleAType != scale32x32 && scaleBType != scale32x32)
+        return rocblaslt_status_continue;
+    log_error(__func__, "grouped GEMM does not support the BLK32x32_UE8M0_EXT scale mode");
+    return rocblaslt_status_invalid_value;
+}
+
 /// HIPBLASLT_ORDER_COL256_R128_EXT and HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT
 /// describe one input layout: accepted only together, on both A and B of an FP6 TN GEMM,
 /// except that B may keep HIPBLASLT_ORDER_COL.
@@ -293,6 +285,52 @@ inline rocblaslt_status
                   lda,
                   " ldb=",
                   ldb);
+        return rocblaslt_status_invalid_value;
+    }
+    return rocblaslt_status_continue;
+}
+
+/// The documented requirements of HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT on A: E4M3
+/// A and B, opA = T, opB = N, and K a multiple of 32. M is free and the architecture is not
+/// visible here: gfx950 is the only one with a kernel, so another one finds no solution.
+/// Shared by rocblaslt_matmul_valid_args and the ext Gemm setProblem path.
+/// Returns rocblaslt_status_continue if A does not use the mode or uses it validly.
+inline rocblaslt_status
+    validateBlock32x32Args(hipDataType                                typeA,
+                           hipDataType                                typeB,
+                           hipblasOperation_t                         opA,
+                           hipblasOperation_t                         opB,
+                           RocblasltContractionProblem::ScalingFormat scaleAType,
+                           int64_t                                    k)
+{
+    if(scaleAType != RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT)
+        return rocblaslt_status_continue;
+    if(typeA != HIP_R_8F_E4M3 || typeB != HIP_R_8F_E4M3)
+    {
+        log_error(__func__,
+                  "HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT requires HIP_R_8F_E4M3 A and "
+                  "B; got a_type=",
+                  static_cast<int>(typeA),
+                  " b_type=",
+                  static_cast<int>(typeB));
+        return rocblaslt_status_invalid_value;
+    }
+    if(opA != HIPBLAS_OP_T || opB != HIPBLAS_OP_N)
+    {
+        log_error(__func__,
+                  "HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT requires opA = HIPBLAS_OP_T "
+                  "and opB = HIPBLAS_OP_N; got opA=",
+                  static_cast<int>(opA),
+                  " opB=",
+                  static_cast<int>(opB));
+        return rocblaslt_status_invalid_value;
+    }
+    if(k % 32 != 0)
+    {
+        log_error(__func__,
+                  "HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT requires k to be a multiple "
+                  "of 32; got k=",
+                  k);
         return rocblaslt_status_invalid_value;
     }
     return rocblaslt_status_continue;
@@ -783,15 +821,15 @@ inline rocblaslt_status
     batch_stride_e = original_stride_e > 0 ? original_stride_e : original_lde * num_cols_e;
     if(E != nullptr && ((lde < num_rows_e) || (batch_stride_e < (num_cols_e * num_rows_e))))
         status = rocblaslt_status_invalid_value;
-    const bool w4a16ScalarB
-        = isW4A16ScaleFormat(scaleAType)
-          && scaleBType == RocblasltContractionProblem::ScalingFormat::Scalar;
-    if(!w4a16ScalarB
-       && scaleAType != RocblasltContractionProblem::ScalingFormat::None
-       && scaleBType != RocblasltContractionProblem::ScalingFormat::None
-       && scaleAType != scaleBType)
+    if(!rocblaslt_scale_pair_valid(scaleAType, scaleBType))
     {
-        log_error(__func__, "Scale A and Scale B must be both scalar, vector or block.");
+        log_error(__func__,
+                  "invalid scale A and scale B combination; they must be both scalar, vector or "
+                  "block, and Block_32x32_UE8M0_EXT needs Block_32_UE8M0_32_8_EXT on B",
+                  "scaleAType",
+                  rocblaslt_scaling_format_to_string(scaleAType),
+                  "scaleBType",
+                  rocblaslt_scaling_format_to_string(scaleBType));
         status = rocblaslt_status_invalid_value;
     }
     return status;
@@ -848,6 +886,16 @@ inline rocblaslt_status rocblaslt_matmul_valid_args(const rocblaslt_matmul_desc 
 
     if(matmul_swizzle_status != rocblaslt_status_continue)
         return matmul_swizzle_status;
+
+    const rocblaslt_status block32x32Status
+        = validateBlock32x32Args(matA->type,
+                                 matB->type,
+                                 opA,
+                                 opB,
+                                 matmul_descr->scaleAType,
+                                 opA != HIPBLAS_OP_N ? matA->m : matA->n);
+    if(block32x32Status != rocblaslt_status_continue)
+        return block32x32Status;
 
     // matrix A
     int64_t num_rows_a    = matA->m;

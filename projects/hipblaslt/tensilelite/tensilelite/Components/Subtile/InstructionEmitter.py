@@ -17,21 +17,17 @@ from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
 from .SubtileScaleEmit import (
-    globalReadDoScaleSubtile, globalReadScalePtrUpdates,
+    emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel, scalePhaseShiftBits,
 )
 from rocisa.code import Module
 from rocisa.instruction import (
-    SWaitCnt, SBarrier, DSLoadB32, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
+    SWaitCnt, SBarrier, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
     SCBranchSCC0, SCBranchSCC1, SMovB32, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
     VCmpLtI32, VCndMaskB32, VLShiftLeftB32, VLShiftRightB32, VMovB32, VSubI32,
 )
 from rocisa.instruction import SWaitTensorcnt
-from rocisa.container import vgpr, sgpr, DSModifiers, ContinuousRegister
+from rocisa.container import vgpr, sgpr, ContinuousRegister
 from rocisa.code import Label
-
-# A scale group packs this many adjacent subtiles into each scale dword, so it
-# is also the byte distance between consecutive K-phases within that dword.
-SCALE_SUBTILES_PER_GROUP = 2
 
 
 class SWaitCntEx(SWaitCnt):
@@ -192,12 +188,8 @@ class InstructionEmitter:
                 scaleBTile = self.vgprTilesSB[tile_maps['SB'][scaleGroupB]]
                 scaleAVgpr = next(iter(scaleATile))
                 scaleBVgpr = next(iter(scaleBTile))
-                mShapeA = self.tileInfoMap['SA'].lrSubtileShape[0]
-                mShapeB = self.tileInfoMap['SB'].lrSubtileShape[0]
-                kShapeA = self.tileInfoMap['SA'].lrSubtileShape[1]
-                kShapeB = self.tileInfoMap['SB'].lrSubtileShape[1]
-                sAsel = (a % mShapeA) + mShapeA * (scalePhase % kShapeA)
-                sBsel = (b % mShapeB) + mShapeB * (scalePhase % kShapeB)
+                sAsel = scaleOpSel(self.tileInfoMap['SA'], a, scalePhase)
+                sBsel = scaleOpSel(self.tileInfoMap['SB'], b, scalePhase)
             else:
                 scaleAVgpr = scaleBVgpr = -1
                 sAsel = sBsel = 0
@@ -272,12 +264,11 @@ class InstructionEmitter:
                 kGroupIdx = k_start // ti.lrSubtileShape[1]
                 numKGroups = ti.lrLocalSubtileGrid[1]
                 dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
-                vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
-                module.add(DSLoadB32(
-                    dst=vgpr(vdst),
-                    src=vgpr(ti.sharedVgprLROffset[0]),
-                    ds=DSModifiers(offset=dsOffset),
-                    comment=f"scale{tc}[group{scaleGroupIdx},K={placement.tiles.subIterK_start}]: load 4B from LDS"))
+                vgprTile = vgprTilesScale[tile_map[groupKey]]
+                module.add(emitScaleDsRead(
+                    ti, next(iter(vgprTile)), ti.sharedVgprLROffset[0], dsOffset,
+                    f"scale{tc}[group{scaleGroupIdx},K={placement.tiles.subIterK_start}]: "
+                    f"load {scaleLdsReadBytes(ti)}B from LDS"))
         return list(module.flatitems())
 
     def emit_gr(self, placement, unroll_iter=0):
@@ -769,11 +760,12 @@ class InstructionEmitter:
                 scaleVgprs = []
                 for tensor, tilesList in (('SA', self.vgprTilesSA),
                                           ('SB', self.vgprTilesSB)):
+                    phaseShift = scalePhaseShiftBits(self.tileInfoMap[tensor])
                     liveIds = sorted(set(
                         source.vgpr_tile_map.get(tensor, [{}])[0].values()))
                     for tid in liveIds:
                         for v in list(tilesList[tid]):
-                            scaleVgprs.append(v)
+                            scaleVgprs.append((v, phaseShift))
                             module.add(VAndB32(
                                 dst=vgpr(v), src0=vgpr(v),
                                 src1=vgpr(maskVgprs[0]),
@@ -783,9 +775,10 @@ class InstructionEmitter:
                 # scale byte 0 of the shared dword. That is the live K-phase
                 # only when the tail starts a fresh scale epoch; after an odd
                 # number of DepthU iterations the tail continues the epoch and
-                # owns byte 2. op_sel is encoded in the instruction, so shift
-                # the dword down by one phase instead -- byte 2 lands in byte 0
-                # for both subtiles the group packs.
+                # owns the next phase's byte (byte 2 of a 1D dword, byte 1 of a 2D
+                # A dword). op_sel is encoded in the instruction, so shift the
+                # dword down by one phase instead -- that byte lands in byte 0
+                # for both subtiles a 1D group packs.
                 # Unlike the mask above, this rewrites the dword itself, so it
                 # belongs to the step that loaded it and must not repeat.
                 if scaleVgprs and (subIterK % scaleStride == 0) \
@@ -799,9 +792,9 @@ class InstructionEmitter:
                     module.add(SCBranchSCC0(
                         labelName=aligned.getLabelName(),
                         comment="even completed DepthU count: tail owns phase 0"))
-                    for v in scaleVgprs:
+                    for v, shiftBits in scaleVgprs:
                         module.add(VLShiftRightB32(
-                            dst=vgpr(v), shiftHex=8 * SCALE_SUBTILES_PER_GROUP,
+                            dst=vgpr(v), shiftHex=shiftBits,
                             src=vgpr(v),
                             comment="odd count: advance scale dword to phase 1"))
                     module.add(aligned)

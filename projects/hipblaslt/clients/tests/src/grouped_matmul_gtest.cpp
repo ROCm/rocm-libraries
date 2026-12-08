@@ -1597,6 +1597,30 @@ namespace
         EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
                       handle, mxDesc, layK64, layK64, layOut, layOut, pref, 1, &result, &count),
                   HIPBLAS_STATUS_INVALID_VALUE);
+        // The 32x32 A scale mode is not a grouped mode, even with its 32x8 B.
+        setScaleMode(HIPBLASLT_MATMUL_DESC_A_SCALE_MODE,
+                     HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT);
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, mxDesc, layK64, layK64, layOut, layOut, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        // The launch entry point validates the grouped layouts the same way.
+        EXPECT_EQ(hipblasLtMatmul(handle,
+                                  mxDesc,
+                                  &alpha,
+                                  fake,
+                                  layK64,
+                                  fake,
+                                  layK64,
+                                  &beta,
+                                  fake,
+                                  layOut,
+                                  fake,
+                                  layOut,
+                                  &algo,
+                                  fake,
+                                  kWorkspace,
+                                  nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE);
         hipblasLtMatmulDescDestroy(mxDesc);
 
         hipblasLtMatmulPreferenceDestroy(pref);

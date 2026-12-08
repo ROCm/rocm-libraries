@@ -9,6 +9,11 @@
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 
+#if defined(CODE_COVERAGE) && !defined(_WIN32)
+#include "handle.h"
+#include "tensile_host.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -17,8 +22,17 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+static hipblasStatus_t setScaleMode(hipblasLtMatmulDesc_t           desc,
+                                    hipblasLtMatmulDescAttributes_t attr,
+                                    hipblasLtMatmulMatrixScale_t    mode)
+{
+    return hipblasLtMatmulDescSetAttribute(desc, attr, &mode, sizeof(mode));
+}
 
 namespace
 {
@@ -1645,6 +1659,694 @@ namespace
         if(rejected == 0)
             GTEST_SKIP() << "no solution in the loaded library requires a fixed workspace";
     }
+
+    constexpr hipblasLtMatmulMatrixScale_t kBlk32x32
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT;
+    constexpr hipblasLtMatmulMatrixScale_t kBlk32x8
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT;
+    constexpr hipblasLtMatmulMatrixScale_t kVec32    = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+
+    // A handle and a device buffer for the extension API tests; both stay null without a device.
+    class Block32x32ScaleMode : public ::testing::Test
+    {
+    protected:
+        void SetUp() override
+        {
+            int deviceCount = 0;
+            if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+                return;
+            hipblasLtHandle_t created = nullptr;
+            ASSERT_EQ(hipblasLtCreate(&created), HIPBLAS_STATUS_SUCCESS);
+            handle.reset(created);
+            void* allocated = nullptr;
+            ASSERT_EQ(hipMalloc(&allocated, 1 << 20), hipSuccess);
+            buffer.reset(allocated);
+        }
+
+        bool hasDevice() const
+        {
+            return handle != nullptr;
+        }
+
+        // Inputs over the buffer for the problems of two GEMMs, with scale pointers if asked.
+        hipblaslt_ext::GemmInputs makeInputs(bool withScales)
+        {
+            hipblaslt_ext::GemmInputs input;
+            input.setA(buffer.get());
+            input.setB(buffer.get());
+            input.setC(buffer.get());
+            input.setD(buffer.get());
+            if(withScales)
+            {
+                input.setScaleA(buffer.get());
+                input.setScaleB(buffer.get());
+            }
+            input.setAlpha(&alpha);
+            input.setBeta(&beta);
+            return input;
+        }
+
+        std::unique_ptr<void, decltype(&hipblasLtDestroy)> handle{nullptr, &hipblasLtDestroy};
+        std::unique_ptr<void, decltype(&hipFree)>          buffer{nullptr, &hipFree};
+        float                                              alpha = 1.0f;
+        float                                              beta  = 0.0f;
+    };
+
+    // The A mode converts to the internal format and back, and the mode is refused on B,
+    // where a refused set leaves the previous mode in place.
+    TEST_F(Block32x32ScaleMode, smoke_DescRoundTripsOnAAndIsRefusedOnB)
+    {
+        hipblasLtMatmulDesc_t desc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>
+            descOwner(desc, &hipblasLtMatmulDescDestroy);
+
+        auto getMode = [&](hipblasLtMatmulDescAttributes_t attr) {
+            hipblasLtMatmulMatrixScale_t mode    = HIPBLASLT_MATMUL_MATRIX_SCALE_END;
+            size_t                       written = 0;
+            EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc, attr, &mode, sizeof(mode), &written),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(written, sizeof(mode));
+            return mode;
+        };
+
+        EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, kBlk32x32),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(getMode(HIPBLASLT_MATMUL_DESC_A_SCALE_MODE), kBlk32x32);
+
+        // A buffer or size smaller than the mode is refused, with the required size reported.
+        hipblasLtMatmulMatrixScale_t mode    = HIPBLASLT_MATMUL_MATRIX_SCALE_END;
+        size_t                       written = 0;
+        EXPECT_EQ(hipblasLtMatmulDescGetAttribute(desc,
+                                                  HIPBLASLT_MATMUL_DESC_A_SCALE_MODE,
+                                                  &mode,
+                                                  sizeof(mode) - 1,
+                                                  &written),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(written, sizeof(mode));
+        EXPECT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, &kBlk32x32, sizeof(mode) - 1),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+
+        EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, kBlk32x8),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(getMode(HIPBLASLT_MATMUL_DESC_B_SCALE_MODE), kBlk32x8);
+        EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, kBlk32x32),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(getMode(HIPBLASLT_MATMUL_DESC_B_SCALE_MODE), kBlk32x8);
+
+        // Another mode replaces it on A.
+        EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, kVec32),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(getMode(HIPBLASLT_MATMUL_DESC_A_SCALE_MODE), kVec32);
+    }
+
+    // The extension API takes the mode on A only.
+    TEST_F(Block32x32ScaleMode, smoke_ExtEpilogueAcceptsOnlyA)
+    {
+        hipblaslt_ext::GemmEpilogue epilogue;
+        epilogue.setScalingAType(kBlk32x32);
+        EXPECT_EQ(epilogue.getScalingAType(), kBlk32x32);
+        EXPECT_THROW(epilogue.setScalingBType(kBlk32x32), std::invalid_argument);
+        epilogue.setScalingBType(kBlk32x8);
+        EXPECT_EQ(epilogue.getScalingBType(), kBlk32x8);
+    }
+
+    // No grouped kernel exists for the 32x32 A scale, so the extension GroupedGemm refuses it
+    // while the 32x8 pair stays accepted.
+    TEST_F(Block32x32ScaleMode, smoke_ExtGroupedGemmRefusesIt)
+    {
+        if(!hasDevice())
+            GTEST_SKIP() << "no HIP device";
+
+        constexpr int64_t    size = 128;
+        std::vector<int64_t> sizes{size, size}, batches{1, 1};
+        const hipblaslt_ext::GemmInputs        input = makeInputs(/*withScales=*/true);
+        std::vector<hipblaslt_ext::GemmInputs> inputs{input, input};
+
+        auto setProblem = [&](hipblasLtMatmulMatrixScale_t scaleA) {
+            hipblaslt_ext::GroupedGemm grouped(handle.get(),
+                                               HIPBLAS_OP_T,
+                                               HIPBLAS_OP_N,
+                                               HIP_R_8F_E4M3,
+                                               HIP_R_8F_E4M3,
+                                               HIP_R_16BF,
+                                               HIP_R_16BF,
+                                               HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmEpilogue epilogue;
+            epilogue.setScalingAType(scaleA);
+            epilogue.setScalingBType(kBlk32x8);
+            std::vector<hipblaslt_ext::GemmEpilogue> epilogues{epilogue, epilogue};
+            return grouped.setProblem(sizes, sizes, sizes, batches, epilogues, inputs);
+        };
+        EXPECT_EQ(setProblem(kBlk32x32), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(setProblem(kBlk32x8), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    // A grouped problem needs an epilogue entry to read its scale modes from; none is refused,
+    // not read out of bounds.
+    TEST_F(Block32x32ScaleMode, smoke_ExtGroupedGemmRefusesNoEpilogue)
+    {
+        if(!hasDevice())
+            GTEST_SKIP() << "no HIP device";
+
+        constexpr int64_t    size = 128;
+        std::vector<int64_t> sizes{size, size}, batches{1, 1};
+        const hipblaslt_ext::GemmInputs        input = makeInputs(/*withScales=*/false);
+        std::vector<hipblaslt_ext::GemmInputs> inputs{input, input};
+
+        hipblaslt_ext::GroupedGemm grouped(handle.get(),
+                                           HIPBLAS_OP_T,
+                                           HIPBLAS_OP_N,
+                                           HIP_R_16BF,
+                                           HIP_R_16BF,
+                                           HIP_R_16BF,
+                                           HIP_R_16BF,
+                                           HIPBLAS_COMPUTE_32F);
+        std::vector<hipblaslt_ext::GemmEpilogue> epilogues;
+        EXPECT_EQ(grouped.setProblem(sizes, sizes, sizes, batches, epilogues, inputs),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    // The matmul descriptor overload of the extension GroupedGemm refuses the 32x32 A scale too.
+    TEST_F(Block32x32ScaleMode, smoke_ExtGroupedGemmDescriptorsRefuseIt)
+    {
+        if(!hasDevice())
+            GTEST_SKIP() << "no HIP device";
+
+        constexpr int64_t size = 128;
+        auto setProblem = [&](hipblasLtMatmulMatrixScale_t scaleA) {
+            hipblasLtMatmulDesc_t desc = nullptr;
+            EXPECT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<hipblasLtMatmulDescOpaque_t,
+                                  decltype(&hipblasLtMatmulDescDestroy)>
+                descOwner(desc, &hipblasLtMatmulDescDestroy);
+            const hipblasOperation_t opA = HIPBLAS_OP_T, opB = HIPBLAS_OP_N;
+            EXPECT_EQ(hipblasLtMatmulDescSetAttribute(
+                          desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatmulDescSetAttribute(
+                          desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opB, sizeof(opB)),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, scaleA),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, kBlk32x8),
+                      HIPBLAS_STATUS_SUCCESS);
+
+            hipblasLtMatrixLayout_t in = nullptr, out = nullptr;
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&in, HIP_R_8F_E4M3, size, size, size),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&out, HIP_R_16BF, size, size, size),
+                      HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t,
+                                  decltype(&hipblasLtMatrixLayoutDestroy)>
+                inOwner(in, &hipblasLtMatrixLayoutDestroy),
+                outOwner(out, &hipblasLtMatrixLayoutDestroy);
+
+            std::vector<hipblasLtMatmulDesc_t>   descs{desc, desc};
+            std::vector<void*>                   alphas{&alpha, &alpha}, betas{&beta, &beta};
+            std::vector<void*>                   data{buffer.get(), buffer.get()};
+            std::vector<hipblasLtMatrixLayout_t> inLayouts{in, in}, outLayouts{out, out};
+            hipblaslt_ext::GroupedGemm           grouped(handle.get(),
+                                               HIPBLAS_OP_T,
+                                               HIPBLAS_OP_N,
+                                               HIP_R_8F_E4M3,
+                                               HIP_R_8F_E4M3,
+                                               HIP_R_16BF,
+                                               HIP_R_16BF,
+                                               HIPBLAS_COMPUTE_32F);
+            return grouped.setProblem(descs,
+                                      alphas,
+                                      data,
+                                      inLayouts,
+                                      data,
+                                      inLayouts,
+                                      betas,
+                                      data,
+                                      outLayouts,
+                                      data,
+                                      outLayouts);
+        };
+        EXPECT_EQ(setProblem(kBlk32x32), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(setProblem(kBlk32x8), HIPBLAS_STATUS_SUCCESS);
+    }
+
+    // The mode is refused on B whatever A holds, and the refused set leaves B as it was.
+    TEST_F(Block32x32ScaleMode, smoke_BIsRefusedWhateverAHolds)
+    {
+        for(hipblasLtMatmulMatrixScale_t scaleA :
+            {HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F, kBlk32x8, kBlk32x32})
+        {
+            SCOPED_TRACE(static_cast<int>(scaleA));
+            hipblasLtMatmulDesc_t desc = nullptr;
+            ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<hipblasLtMatmulDescOpaque_t,
+                                  decltype(&hipblasLtMatmulDescDestroy)>
+                descOwner(desc, &hipblasLtMatmulDescDestroy);
+            ASSERT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, scaleA),
+                      HIPBLAS_STATUS_SUCCESS);
+            // A mode that was never set cannot be read back, so give B one first.
+            ASSERT_EQ(setScaleMode(desc,
+                                   HIPBLASLT_MATMUL_DESC_B_SCALE_MODE,
+                                   HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, kBlk32x32),
+                      HIPBLAS_STATUS_INVALID_VALUE);
+            hipblasLtMatmulMatrixScale_t mode    = kBlk32x32;
+            size_t                       written = 0;
+            EXPECT_EQ(hipblasLtMatmulDescGetAttribute(
+                          desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, &mode, sizeof(mode), &written),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(mode, HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+        }
+    }
+
+    // A GEMM with the 32x32 A scale. The defaults are a valid gfx950 TN E4M3 problem.
+    struct Block32x32Problem
+    {
+        int64_t                      m = 128, n = 128, k = 128;
+        hipDataType                  typeA  = HIP_R_8F_E4M3;
+        hipDataType                  typeB  = HIP_R_8F_E4M3;
+        hipblasOperation_t           opA    = HIPBLAS_OP_T;
+        hipblasOperation_t           opB    = HIPBLAS_OP_N;
+        hipblasLtMatmulMatrixScale_t scaleA = kBlk32x32;
+        hipblasLtMatmulMatrixScale_t scaleB = kBlk32x8;
+        // False leaves the B scale mode at its default.
+        bool setScaleB = true;
+        // C and D type; the 1020 solutions only exist for BF16.
+        hipDataType typeD = HIP_R_16BF;
+        // A device pointer for the D scale and for the D amax, none if false.
+        bool setScaleD = false;
+        bool setAmaxD  = false;
+    };
+
+    // A GEMM with the given scale modes, through the heuristic and hipblasLtMatmul.
+    class Block32x32Heuristic : public ::testing::Test
+    {
+    protected:
+        struct Result
+        {
+            hipblasStatus_t heuristic = HIPBLAS_STATUS_NOT_INITIALIZED;
+            int             count     = -1;
+            hipblasStatus_t matmul    = HIPBLAS_STATUS_NOT_INITIALIZED;
+        };
+
+        // The extension Gemm: setProblem, then the heuristic if the problem was accepted.
+        struct ExtResult
+        {
+            hipblasStatus_t setProblem = HIPBLAS_STATUS_NOT_INITIALIZED;
+            hipblasStatus_t heuristic  = HIPBLAS_STATUS_NOT_INITIALIZED;
+            int             count      = -1;
+        };
+
+        static constexpr size_t workspaceBytes = size_t(32) << 20;
+
+        void SetUp() override
+        {
+            int count = 0;
+            if(hipGetDeviceCount(&count) != hipSuccess || count == 0)
+                GTEST_SKIP() << "no HIP device";
+        }
+
+        // hipblasLtMatmul without an algo runs the heuristic first, so an invalid problem is
+        // refused before any kernel runs. A valid pair is not launched: the buffers are blank.
+        Result run(const Block32x32Problem& p, bool launch = true) const
+        {
+            Result            result;
+            hipblasLtHandle_t handle = nullptr;
+            EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<void, decltype(&hipblasLtDestroy)> handleOwner(
+                handle, &hipblasLtDestroy);
+
+            hipblasLtMatmulDesc_t desc = nullptr;
+            EXPECT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                      HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<hipblasLtMatmulDescOpaque_t,
+                                  decltype(&hipblasLtMatmulDescDestroy)>
+                descOwner(desc, &hipblasLtMatmulDescDestroy);
+            EXPECT_EQ(hipblasLtMatmulDescSetAttribute(
+                          desc, HIPBLASLT_MATMUL_DESC_TRANSA, &p.opA, sizeof(p.opA)),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatmulDescSetAttribute(
+                          desc, HIPBLASLT_MATMUL_DESC_TRANSB, &p.opB, sizeof(p.opB)),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, p.scaleA),
+                      HIPBLAS_STATUS_SUCCESS);
+            if(p.setScaleB)
+                EXPECT_EQ(setScaleMode(desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, p.scaleB),
+                          HIPBLAS_STATUS_SUCCESS);
+
+            // The pointers are only read by a launch, which these problems never reach.
+            void* const scalePointer = reinterpret_cast<void*>(size_t(0x1000));
+            if(p.setScaleD)
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc,
+                                                          HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER,
+                                                          &scalePointer,
+                                                          sizeof(scalePointer)),
+                          HIPBLAS_STATUS_SUCCESS);
+            if(p.setAmaxD)
+                EXPECT_EQ(hipblasLtMatmulDescSetAttribute(desc,
+                                                          HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER,
+                                                          &scalePointer,
+                                                          sizeof(scalePointer)),
+                          HIPBLAS_STATUS_SUCCESS);
+
+            const bool                    transA = p.opA != HIPBLAS_OP_N;
+            const bool                    transB = p.opB != HIPBLAS_OP_N;
+            hipblasLtMatrixLayout_t       la = nullptr, lb = nullptr, lcd = nullptr;
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&la,
+                                                  p.typeA,
+                                                  transA ? p.k : p.m,
+                                                  transA ? p.m : p.k,
+                                                  transA ? p.k : p.m),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&lb,
+                                                  p.typeB,
+                                                  transB ? p.n : p.k,
+                                                  transB ? p.k : p.n,
+                                                  transB ? p.n : p.k),
+                      HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&lcd, p.typeD, p.m, p.n, p.m),
+                      HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t,
+                                  decltype(&hipblasLtMatrixLayoutDestroy)>
+                ownA(la, &hipblasLtMatrixLayoutDestroy), ownB(lb, &hipblasLtMatrixLayoutDestroy),
+                ownCD(lcd, &hipblasLtMatrixLayoutDestroy);
+
+            hipblasLtMatmulPreference_t pref = nullptr;
+            EXPECT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<hipblasLtMatmulPreferenceOpaque_t,
+                                  decltype(&hipblasLtMatmulPreferenceDestroy)>
+                prefOwner(pref, &hipblasLtMatmulPreferenceDestroy);
+            EXPECT_EQ(hipblasLtMatmulPreferenceSetAttribute(
+                          pref,
+                          HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                          &workspaceBytes,
+                          sizeof(workspaceBytes)),
+                      HIPBLAS_STATUS_SUCCESS);
+
+            hipblasLtMatmulHeuristicResult_t found{};
+            result.heuristic = hipblasLtMatmulAlgoGetHeuristic(
+                handle, desc, la, lb, lcd, lcd, pref, 1, &found, &result.count);
+            if(!launch)
+                return result;
+
+            Buffer       buffer(bufferBytes(p));
+            char* const  a     = buffer.data();
+            char* const  b     = a + p.m * p.k;
+            char* const  c     = b + p.n * p.k;
+            const float  alpha = 1.f, beta = 0.f;
+            result.matmul = hipblasLtMatmul(handle,
+                                            desc,
+                                            &alpha,
+                                            a,
+                                            la,
+                                            b,
+                                            lb,
+                                            &beta,
+                                            c,
+                                            lcd,
+                                            c + 2 * p.m * p.n,
+                                            lcd,
+                                            nullptr,
+                                            nullptr,
+                                            0,
+                                            nullptr);
+            return result;
+        }
+
+        Result run(hipblasLtMatmulMatrixScale_t scaleA,
+                   hipblasLtMatmulMatrixScale_t scaleB,
+                   bool                         launch = true) const
+        {
+            Block32x32Problem p;
+            p.scaleA = scaleA;
+            p.scaleB = scaleB;
+            return run(p, launch);
+        }
+
+        ExtResult runExt(const Block32x32Problem& p) const
+        {
+            ExtResult         result;
+            hipblasLtHandle_t handle = nullptr;
+            EXPECT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+            const std::unique_ptr<void, decltype(&hipblasLtDestroy)> handleOwner(
+                handle, &hipblasLtDestroy);
+            Buffer buffer(bufferBytes(p));
+
+            hipblaslt_ext::Gemm gemm(handle,
+                                     p.opA,
+                                     p.opB,
+                                     p.typeA,
+                                     p.typeB,
+                                     p.typeD,
+                                     p.typeD,
+                                     HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmEpilogue epilogue;
+            epilogue.setScalingAType(p.scaleA);
+            if(p.setScaleB)
+                epilogue.setScalingBType(p.scaleB);
+            hipblaslt_ext::GemmInputs inputs;
+            inputs.setA(buffer.data());
+            inputs.setB(buffer.data());
+            inputs.setC(buffer.data());
+            inputs.setD(buffer.data());
+            inputs.setScaleA(buffer.data());
+            inputs.setScaleB(buffer.data());
+            float alpha = 1.0f, beta = 0.0f;
+            inputs.setAlpha(&alpha);
+            inputs.setBeta(&beta);
+            result.setProblem = gemm.setProblem(p.m, p.n, p.k, 1, epilogue, inputs);
+            if(result.setProblem != HIPBLAS_STATUS_SUCCESS)
+                return result;
+
+            hipblaslt_ext::GemmPreference pref;
+            pref.setMaxWorkspaceBytes(workspaceBytes);
+            std::vector<hipblasLtMatmulHeuristicResult_t> found;
+            result.heuristic = gemm.algoGetHeuristic(1, pref, found);
+            result.count     = static_cast<int>(found.size());
+            return result;
+        }
+
+    private:
+        // Device memory for A, B, C, D and the scale tensors, all of them at most one byte
+        // per element in A and B.
+        class Buffer
+        {
+        public:
+            explicit Buffer(size_t bytes)
+            {
+                EXPECT_EQ(hipMalloc(&m_data, bytes), hipSuccess);
+            }
+            ~Buffer()
+            {
+                (void)hipFree(m_data);
+            }
+            Buffer(const Buffer&)            = delete;
+            Buffer& operator=(const Buffer&) = delete;
+            char* data() const
+            {
+                return static_cast<char*>(m_data);
+            }
+
+        private:
+            void* m_data = nullptr;
+        };
+
+        static size_t bufferBytes(const Block32x32Problem& p)
+        {
+            return size_t(p.m * p.k + p.n * p.k + 4 * p.m * p.n) + (size_t(1) << 20);
+        }
+    };
+
+    // The 32x32 A mode is valid only with the 32x8 mode on B, on every device. hipblasLtMatmul
+    // refuses another pair, also a B mode left at its default; the heuristic reports no algorithm
+    // for it instead, and one for the valid pair only where the library has a kernel.
+    TEST_F(Block32x32Heuristic, smoke_OnlyThe32x8BPairsWithIt)
+    {
+        for(hipblasLtMatmulMatrixScale_t scaleB : {kVec32,
+                                                   HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F,
+                                                   HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F})
+        {
+            SCOPED_TRACE(static_cast<int>(scaleB));
+            const Result invalid = run(kBlk32x32, scaleB);
+            EXPECT_EQ(invalid.heuristic, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(invalid.count, 0);
+            EXPECT_EQ(invalid.matmul, HIPBLAS_STATUS_INVALID_VALUE);
+            Block32x32Problem p;
+            p.scaleB = scaleB;
+            EXPECT_EQ(runExt(p).setProblem, HIPBLAS_STATUS_INVALID_VALUE);
+        }
+        Block32x32Problem unset;
+        unset.setScaleB        = false;
+        const Result unsetB    = run(unset);
+        EXPECT_EQ(unsetB.heuristic, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(unsetB.count, 0);
+        EXPECT_EQ(unsetB.matmul, HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(runExt(unset).setProblem, HIPBLAS_STATUS_INVALID_VALUE);
+        // Only gfx950 carries the 2D logic; elsewhere the valid pair has no algorithm to count.
+        hipDeviceProp_t props;
+        ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+        if(std::string(props.gcnArchName).find("gfx950") == std::string::npos)
+            GTEST_SKIP() << "the 32x32 A scale logic is gfx950 only";
+        const Result valid = run(kBlk32x32, kBlk32x8, /*launch=*/false);
+        EXPECT_EQ(valid.heuristic, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(valid.count, 0);
+    }
+
+    // Every documented requirement of the 32x32 A scale that the library can see is refused
+    // with an invalid value, not left to a missing solution: hipblasLtMatmul and the extension
+    // setProblem return it, while the heuristic reports no algorithm.
+    TEST_F(Block32x32Heuristic, smoke_UnmetRequirementsAreRefused)
+    {
+        const std::vector<std::pair<const char*, std::function<void(Block32x32Problem&)>>> cases{
+            {"k is not a multiple of 32", [](Block32x32Problem& p) { p.k = 48; }},
+            {"k is below 32", [](Block32x32Problem& p) { p.k = 16; }},
+            {"k is one past a block", [](Block32x32Problem& p) { p.k = 33; }},
+            {"opA is N", [](Block32x32Problem& p) { p.opA = HIPBLAS_OP_N; }},
+            {"opB is T", [](Block32x32Problem& p) { p.opB = HIPBLAS_OP_T; }},
+            {"A and B are E5M2",
+             [](Block32x32Problem& p) { p.typeA = p.typeB = HIP_R_8F_E5M2; }},
+            {"A is E4M3 and B is E5M2", [](Block32x32Problem& p) { p.typeB = HIP_R_8F_E5M2; }},
+            {"A is E5M2 and B is E4M3", [](Block32x32Problem& p) { p.typeA = HIP_R_8F_E5M2; }},
+            {"A and B are fp4",
+             [](Block32x32Problem& p) { p.typeA = p.typeB = HIP_R_4F_E2M1; }},
+            {"A and B are f16", [](Block32x32Problem& p) { p.typeA = p.typeB = HIP_R_16F; }},
+        };
+        for(const auto& [name, edit] : cases)
+        {
+            SCOPED_TRACE(name);
+            Block32x32Problem p;
+            edit(p);
+            const Result result = run(p);
+            EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(result.count, 0);
+            EXPECT_EQ(result.matmul, HIPBLAS_STATUS_INVALID_VALUE);
+            EXPECT_EQ(runExt(p).setProblem, HIPBLAS_STATUS_INVALID_VALUE);
+        }
+    }
+
+    // The 1020 solutions exist for a BF16 C and D only, while 1001 also has FP16 and FP32 ones.
+    // Another D type is valid for the library, so it is refused for want of a solution, not
+    // as an invalid value: setProblem accepts it and the heuristic finds nothing.
+    TEST_F(Block32x32Heuristic, smoke_OnlyBF16OutputHasSolutions)
+    {
+        for(hipDataType typeD : {HIP_R_16F, HIP_R_32F})
+        {
+            SCOPED_TRACE(static_cast<int>(typeD));
+            Block32x32Problem p;
+            p.typeD             = typeD;
+            const Result result = run(p);
+            EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(result.count, 0);
+            EXPECT_EQ(result.matmul, HIPBLAS_STATUS_NOT_SUPPORTED);
+            const ExtResult ext = runExt(p);
+            EXPECT_EQ(ext.setProblem, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(ext.count, 0);
+        }
+    }
+
+    // The 1020 solutions take no D scale and no D amax, as the 1001 ones in the same logic
+    // family do not.
+    TEST_F(Block32x32Heuristic, smoke_ScaleDAndAmaxDHaveNoSolutions)
+    {
+        for(bool amax : {false, true})
+        {
+            SCOPED_TRACE(amax);
+            Block32x32Problem p;
+            p.setScaleD         = !amax;
+            p.setAmaxD          = amax;
+            const Result result = run(p);
+            EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+            EXPECT_EQ(result.count, 0);
+            EXPECT_EQ(result.matmul, HIPBLAS_STATUS_NOT_SUPPORTED);
+        }
+    }
+
+    // The routing request does not send the 32x32 A scale to rocRoller, which has no kernel for
+    // it: the heuristic still returns the TensileLite solutions. useRocRoller itself is only
+    // reachable in the coverage build, see smoke_Block32x32AScaleIsNeverRouted.
+    TEST_F(Block32x32Heuristic, smoke_RocRollerRoutingRequestKeepsItOnTensileLite)
+    {
+        hipDeviceProp_t props;
+        ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+        if(std::string(props.gcnArchName).find("gfx950") == std::string::npos)
+            GTEST_SKIP() << "the 32x32 A scale logic is gfx950 only";
+        // The handle reads the variable when it is created.
+        const ScopedEnv routing("HIPBLASLT_USE_ROCROLLER", "1");
+        const Result    result = run(Block32x32Problem{}, /*launch=*/false);
+        EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(result.count, 0);
+        const ExtResult ext = runExt(Block32x32Problem{});
+        EXPECT_EQ(ext.setProblem, HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(ext.count, 0);
+    }
+
+    // M is free: it need not be a multiple of 32. The problem passes validation, and finds a
+    // kernel where the library has the 2D logic.
+    TEST_F(Block32x32Heuristic, smoke_AnyMIsNotRefused)
+    {
+        hipDeviceProp_t props;
+        ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+        const bool gfx950 = std::string(props.gcnArchName).find("gfx950") != std::string::npos;
+        for(auto [m, k] : {std::pair<int64_t, int64_t>{128, 128}, {33, 256}, {1, 256}})
+        {
+            SCOPED_TRACE(m);
+            Block32x32Problem p;
+            p.m = m;
+            p.k = k;
+            const Result result = run(p, /*launch=*/false);
+            EXPECT_EQ(result.heuristic, HIPBLAS_STATUS_SUCCESS);
+            const ExtResult ext = runExt(p);
+            EXPECT_EQ(ext.setProblem, HIPBLAS_STATUS_SUCCESS);
+            if(!gfx950)
+                continue;
+            EXPECT_GT(result.count, 0);
+            EXPECT_GT(ext.count, 0);
+        }
+    }
+
+#if defined(CODE_COVERAGE) && !defined(_WIN32)
+    // useRocRoller is not exported from libhipblaslt, so this runs where the library objects
+    // are linked into the test, the coverage build. The 32x32 A scale mode has no rocRoller
+    // kernel, so it is never routed there, whatever the routing request.
+    TEST(RocRollerRouting, smoke_Block32x32AScaleIsNeverRouted)
+    {
+        hipblasLtHandle_t handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> handleOwner(handle,
+                                                                             &hipblasLtDestroy);
+        auto* const impl = reinterpret_cast<rocblaslt_handle>(handle);
+
+        using Scale = RocblasltContractionProblem::ScalingFormat;
+        auto problem = [](Scale scaleA, Scale scaleB) {
+            RocblasltContractionProblem p;
+            p.a_type     = HIP_R_8F_E4M3;
+            p.b_type     = HIP_R_8F_E4M3;
+            p.scaleAType = scaleA;
+            p.scaleBType = scaleB;
+            return p;
+        };
+        const int saved = impl->useRocRoller;
+        // -1 is the default, which routes block scales; 1 routes every problem.
+        for(int routing : {-1, 1})
+        {
+            SCOPED_TRACE(routing);
+            impl->useRocRoller = routing;
+            EXPECT_FALSE(useRocRoller(impl, problem(Scale::Block_32x32_UE8M0_EXT,
+                                                    Scale::Block_32_UE8M0_32_8_EXT)));
+            // The existing exclusion of fp8 with 32x8 scales on both sides.
+            EXPECT_FALSE(useRocRoller(impl, problem(Scale::Block_32_UE8M0_32_8_EXT,
+                                                    Scale::Block_32_UE8M0_32_8_EXT)));
+            // Packed block scales are routed.
+            EXPECT_TRUE(useRocRoller(impl, problem(Scale::Block_32_UE8M0, Scale::Block_32_UE8M0)));
+        }
+        impl->useRocRoller = saved;
+    }
+#endif
 
 #ifndef HIPBLASLT_USE_ROCROLLER
     // The rocRoller-off walk lives in tensile_host.cpp. Host-unit tests compile

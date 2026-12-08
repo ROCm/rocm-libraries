@@ -1534,7 +1534,7 @@ def test_contiguous_a_gradient_scalar_e_uses_loaded_half(derive, assembler, cont
 @pytest.mark.parametrize("overrides,reason", [
     ({"VectorWidthB": 8, "LDSSegmentBRotate": 1}, "MIWaveTile[1]/VectorWidthB must be even"),
     ({"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "MXBlockFreeA": 2}},
-     "2D MX scale for A supports MXBlockFreeA 128 only, got 2"),
+     "2D MX scale for A supports MXBlockFreeA 128, or 32 for the gfx950 subtile fp8/bf8 A scale with fp8/bf8 B, got 2"),
 ])
 def test_contiguous_a_rejects_unimplemented_combinations(derive, overrides, reason):
     params = dict(mi=[16, 16, 128, 1, 1, 6, 8, 2, 2], SourceSwap=False,

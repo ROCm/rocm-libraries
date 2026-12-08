@@ -492,6 +492,195 @@ Tests:
   norm_check: 1
   gpu_arch: '950'
 
+# MXFP8 TN GEMMs with one E8M0 scale per 32 (M) x 32 (K) block of A (scaleA 1020; B is the
+# pre-swizzled 32x1 scale, 1001), gfx950, bf16 D. M is any positive value, K a multiple of 32. The
+# client requantizes A against the largest scale of the existing rows of each 32-row group, so the
+# CPU reference holds exactly the values the kernel computes with; the f32 sums only differ by
+# summation order, hence norm_check.
+# The entries use maf2_0 or hpl, which draw a different scale for every 32x1 block of A: with
+# trig_float every block has the same scale, so a wrong K-block interleave or row-group assignment
+# could not change D (see HostUnitMXA32x32, which checks that every size here varies the scale
+# along each of its block dimensions). Only the _large entry keeps trig_float, for speed.
+# M and K cover multiples and non-multiples of the macro tile and of 256; N covers odd extents.
+# A K that is not a multiple of 32 is refused, not run: the library refuses it in
+# Block32x32Heuristic.smoke_UnmetRequirementsAreRefused (algo_errors_gtest.cpp) and the client in
+# Block32x32ScaleLayout.smoke_rejects_k_not_a_multiple_of_32 (matmul_gtest.cpp). A partial last K
+# block is therefore covered only by the host unit test of the generator.
+# One launch of every size class: M below, at and above 32, partial row groups, one and many K
+# blocks.
+- name: matmul_mxfp8_a32x32_basic
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 32,   N: 64,   K: 32 }
+    - { M: 96,   N: 100,  K: 96 }
+    - { M: 96,   N: 256,  K: 288 }
+    - { M: 160,  N: 64,   K: 160 }
+    - { M: 288,  N: 100,  K: 1056 }
+    - { M: 544,  N: 256,  K: 4128 }
+    - { M: 256,  N: 256,  K: 256 }
+    - { M: 1,    N: 64,   K: 256 }
+    - { M: 33,   N: 64,   K: 256 }
+    - { M: 100,  N: 256,  K: 512 }
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  initialization: [maf2_0, hpl]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# The sizes whose host reference is too slow for pre_checkin; 4095 is a partial last row group.
+- name: matmul_mxfp8_a32x32_large
+  category: nightly
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 4096, N: 4096, K: 4096 }
+    - { M: 8192, N: 256,  K: 8192 }
+    - { M: 4095, N: 1024, K: 2048 }
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  initialization: trig_float
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# The larger sizes of the pre_checkin entries, with varied scales, alpha, beta and batches.
+- name: matmul_mxfp8_a32x32_nightly_varied
+  category: nightly
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 4095, N: 1024, K: 2048 }
+    - { M: 1000, N: 512,  K: 1024 }
+    - { M: 1024, N: 1024, K: 1024 }
+  alpha: 1.5
+  beta: 0.5
+  batch_count: [1, 3]
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# Several K blocks, partial and full row groups, and strided batches, where each batch has its
+# own scale matrix at the batch stride.
+- name: matmul_mxfp8_a32x32_varied_scales
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 33,   N: 64,   K: 256 }
+    - { M: 100,  N: 256,  K: 512 }
+    - { M: 288,  N: 100,  K: 1056 }
+    - { M: 96,   N: 100,  K: 288 }
+    - { M: 96,   N: 256,  K: 2048 }
+  alpha: 1
+  beta: 0
+  batch_count: [1, 3]
+  initialization: [maf2_0, hpl]
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# These entries use alpha and beta, so the scales must be applied before the epilogue.
+- name: matmul_mxfp8_a32x32_alpha_beta
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 96,   N: 100, K: 288 }
+    - { M: 544,  N: 256, K: 1056 }
+    - { M: 33,   N: 64,  K: 256 }
+  alpha: 1.5
+  beta: 0.5
+  batch_count: 1
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# Bias, activation and scaleAlpha vector, which the 1020 logic serves like the 1001 generic path.
+- name: matmul_mxfp8_a32x32_bias_activation
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 96,   N: 100, K: 288 }
+    - { M: 33,   N: 64,  K: 256 }
+  alpha: 1
+  beta: 0
+  batch_count: 1
+  bias_vector: 1
+  bias_type: bf16_r
+  activation_type: [none, relu, gelu]
+  scaleAlpha_vector: [0, 1]
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# Bias with a non-zero beta, single and batched.
+- name: matmul_mxfp8_a32x32_bias_beta
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 33,  N: 64,  K: 256 }
+    - { M: 288, N: 100, K: 1056 }
+  alpha: 1.5
+  beta: 0.5
+  batch_count: [1, 3]
+  bias_vector: 1
+  bias_type: bf16_r
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
+# ldc and ldd larger than M. The scales ignore them, but the epilogue must not.
+# Padded lda and ldb stay out: the client requires them to equal the stored rows for MX scales.
+- name: matmul_mxfp8_a32x32_padded_ldc
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1020, scaleB: 1001, scale_type: f32_r}
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 33,  N: 64,  K: 256, lda: 256, ldb: 256, ldc: 48,  ldd: 40 }
+    - { M: 96,  N: 256, K: 512, lda: 512, ldb: 512, ldc: 160, ldd: 170 }
+  alpha: 1.5
+  beta: 0.5
+  batch_count: 1
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  gpu_arch: '950'
+
 # Tests confirm no NaN propagation when alpha = 0, 2 and beta = 0. Value .NaN is converted into zero
 - {name: alpha_beta_zero_NaN, category: pre_checkin, precision: *real_precisions,
    function: matmul, transA: N, transB: N, M: 256, N: 128, K:  64, alpha: [ .NaN, 2 ], beta: [ .NaN, 2 ] }

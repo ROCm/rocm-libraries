@@ -38,4 +38,6 @@ typedef enum class _hipblaslt_scaling_format
     // E8M0 per 128 elements along K, packed like Block_32_UE8M0; equals
     // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT.
     Block_128_UE8M0 = 1019,
+    // E8M0 per 32 (M) x 32 (K) block of A, A only.
+    Block_32x32_UE8M0_EXT = 1020,
 } hipblaslt_scaling_format;

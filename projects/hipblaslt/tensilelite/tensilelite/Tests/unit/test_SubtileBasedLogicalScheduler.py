@@ -2668,7 +2668,10 @@ class TestReleaseUnusedTailTiles:
     @staticmethod
     def _tile():
         pool = MagicMock()
-        return MagicMock(regList=MagicMock(pool=pool, indices=[7])), pool
+        tile = MagicMock(regList=MagicMock(pool=pool, indices=[7]))
+        # A plain tile has no pool base handle; only scale tiles with a temp do.
+        tile.poolBase = None
+        return tile, pool
 
     def _sched(self):
         sched = LogicalScheduler(make_cfg_256x256_fp4())

@@ -49,20 +49,41 @@
 
 #include <gtest/gtest-spi.h>
 
+// A TN fp8 problem with the 32x32 A scale and B 1001, valid except for what a test changes.
+static Arguments block32x32Arguments()
+{
+    Arguments arg{};
+    arg.init();
+    arg.scaleA     = hipblaslt_scaling_format::Block_32x32_UE8M0_EXT;
+    arg.scaleB     = hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
+    arg.transA     = 'T';
+    arg.transB     = 'N';
+    arg.M[0]       = 64;
+    arg.N[0]       = 64;
+    arg.K[0]       = 64;
+    arg.lda[0]     = 64;
+    arg.ldb[0]     = 64;
+    arg.ldc[0]     = arg.ldd[0] = 64;
+    arg.fast_check = 0;
+    return arg;
+}
+
 namespace
 {
 
-    void expect_preswizzled_layout_error(const Arguments& arg, const char* expected)
+    void expect_preswizzled_layout_error(const Arguments& arg,
+                                         const char*      expected,
+                                         hipDataType      abType = HIP_R_8F_E4M3)
     {
         try
         {
             testing_matmul_with_bias(arg,
-                                     HIP_R_8F_E4M3,
-                                     HIP_R_8F_E4M3,
+                                     abType,
+                                     abType,
                                      HIP_R_32F,
                                      HIP_R_32F,
-                                     HIP_R_8F_E4M3,
-                                     HIP_R_8F_E4M3,
+                                     abType,
+                                     abType,
                                      HIP_R_32F,
                                      HIP_R_32F);
             FAIL() << "Expected " << expected;
@@ -857,6 +878,55 @@ namespace
         expect_preswizzled_layout_error(arg, "scaleB=1001 requires transB=N");
     }
 
+    TEST(Block32x32ScaleLayout, smoke_rejects_scaleB_1020)
+    {
+        Arguments arg = block32x32Arguments();
+        arg.scaleB    = hipblaslt_scaling_format::Block_32x32_UE8M0_EXT;
+        expect_preswizzled_layout_error(arg,
+                                        "scaleB=1020 is not supported, 1020 is valid for A only");
+    }
+
+    TEST(Block32x32ScaleLayout, smoke_rejects_scaleA_1020_with_scaleB_not_1001)
+    {
+        Arguments arg = block32x32Arguments();
+        arg.scaleB    = hipblaslt_scaling_format::Block_32_UE8M0;
+        expect_preswizzled_layout_error(arg, "scaleA=1020 requires scaleB=1001");
+    }
+
+    TEST(Block32x32ScaleLayout, smoke_rejects_nontransposed_A)
+    {
+        Arguments arg = block32x32Arguments();
+        arg.transA    = 'N';
+        expect_preswizzled_layout_error(arg, "scaleA=1020 requires transA=T");
+    }
+
+    TEST(Block32x32ScaleLayout, smoke_rejects_transposed_B)
+    {
+        Arguments arg = block32x32Arguments();
+        arg.transB    = 'T';
+        expect_preswizzled_layout_error(arg, "scaleA=1020 requires transB=N");
+    }
+
+    TEST(Block32x32ScaleLayout, smoke_rejects_k_not_a_multiple_of_32)
+    {
+        for(int64_t k : {16, 33, 48})
+        {
+            SCOPED_TRACE(k);
+            Arguments arg = block32x32Arguments();
+            arg.K[0]      = k;
+            arg.lda[0]    = k;
+            arg.ldb[0]    = k;
+            expect_preswizzled_layout_error(arg, "scaleA=1020 requires K to be a multiple of 32");
+        }
+    }
+
+    TEST(Block32x32ScaleLayout, smoke_rejects_non_e4m3)
+    {
+        expect_preswizzled_layout_error(block32x32Arguments(),
+                                        "scaleA=1020 requires a_type and b_type f8_r",
+                                        HIP_R_8F_E5M2);
+    }
+
     // FP4 x FP4 is the one pairing the preswizzled path accepts in any layout, so the
     // non-TN scale generation can only be reached through it.
     void expect_preswizzled_fp4_error(const Arguments& arg, const char* expected)
@@ -1285,6 +1355,8 @@ namespace
                     name << "_SAV";
                 else if(arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT)
                     name << "_SAMX_32_UE8M0_32_8";
+                else if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+                    name << "_SAMX_32x32_UE8M0";
                 else if(isBlockScaling(arg.scaleA))
                     name << "_SAMX_" << blockSize(arg.scaleA) << "_" << mxScaleFormatName(arg.scaleA);
                 else if(isW4A16Scaling(arg.scaleA))

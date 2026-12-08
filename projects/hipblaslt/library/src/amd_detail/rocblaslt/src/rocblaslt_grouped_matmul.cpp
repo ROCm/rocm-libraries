@@ -235,6 +235,9 @@ namespace
             log_error(__func__, "grouped GEMM supports only a 32-bit float scale type");
             return rocblaslt_status_invalid_value;
         }
+        if(rocblaslt_status status = validateGroupedScaleFormat(desc->scaleAType, desc->scaleBType);
+           status != rocblaslt_status_continue)
+            return status;
         const bool mx = isMX(desc);
         auto       noScaleMode = [](ScalingFormat f) {
             return f == ScalingFormat::None || f == ScalingFormat::Scalar;

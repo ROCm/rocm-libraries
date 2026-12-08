@@ -45,3 +45,19 @@ def test_two_element_form_sets_free_extent():
 def test_rejects_wrong_length():
     with pytest.raises(ConfigTypeError, match="MXBlockA"):
         _problemType(MXBlockA=[1, 128, 128])
+
+
+def test_gfx950_a_scale_tile_32x32():
+    """[32, 32] is one e8m0 per 32 rows x 32 K; B stays 1D."""
+    pt = _problemType(MXBlockA=[32, 32], MXBlockB=32)
+    assert (pt["MXBlockA"], pt["MXBlockFreeA"]) == (32, 32)
+    assert (pt["MXBlockB"], pt["MXBlockFreeB"]) == (32, 1)
+    name = str(pt)
+    assert "MXAE8B32x32" in name and "MXBE8B32" in name and "MXBE8B32x" not in name
+
+
+def test_a_scale_tile_survives_a_state_round_trip():
+    pt = _problemType(MXBlockA=[32, 32], MXBlockB=32)
+    again = ProblemType(dict(pt.state), False)
+    assert (again["MXBlockA"], again["MXBlockFreeA"]) == (32, 32)
+    assert str(again) == str(pt)

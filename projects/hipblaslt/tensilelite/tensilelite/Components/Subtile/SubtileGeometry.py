@@ -14,6 +14,8 @@ from typing import NamedTuple, Optional, Tuple
 from rocisa.container import vgpr, sgpr, accvgpr
 from rocisa.enum import RegisterType
 
+from ...Common.MxScaleLayout import MX_SCALE_GROUP_ROWS
+
 
 ################################################################################
 # RegList — typed register list
@@ -180,6 +182,8 @@ class MMAScaleLayout:
     vgprs:    VGPRs per lane for the scale operand (instruction-specific).
     mxBlock:  Scaling block size (e.g. 32 for mxfp4).
     waveSize: Wavefront size (default 64).
+    rowsPerGroup: Scale rows stored per 32-row group of the free dimension
+              (32 for one scale per row, 1 for one scale per 32x32 block).
 
   Derived:
     contiguousLanes: Lanes on contiguous non-K elements (= instM).
@@ -189,6 +193,7 @@ class MMAScaleLayout:
   vgprs: float = -1
   mxBlock: int = -1
   waveSize: int = -1
+  rowsPerGroup: int = MX_SCALE_GROUP_ROWS
 
   # Derived attributes (computed in __post_init__)
   contiguousLanes: int = field(init=False)
@@ -204,6 +209,11 @@ class MMAScaleLayout:
 #   Scale tile = instM(16) x 4 x 1B = 64B / 64 lanes = 1B per lane = 0.25 VGPRs.
 #   The 2x2 subtile shape covers 4 MMA scale tiles → 4 x 0.25 = 1 full VGPR per subtile.
 MFMA_SCALE_16x16_1B_MX32_8V = MMAScaleLayout(instM=16, blocks=1, vgprs=0.25, mxBlock=32, waveSize=64)
+#
+# 2D A scale (one e8m0 per 32 rows x 32 K): the host keeps one scale row per 32-row group,
+# so a lane reads the scales of its K blocks and every row of the group shares them.
+MFMA_SCALE_16x16_1B_MX32x32 = MMAScaleLayout(instM=16, blocks=1, vgprs=0.25, mxBlock=32, waveSize=64,
+                                             rowsPerGroup=1)
 
 
 ################################################################################
@@ -632,7 +642,10 @@ class MXScaleLRGeometry(MXScaleInputGeometry):
     return (glbl[0] / self.subtileShape[0], glbl[1] / self.subtileShape[1])
 
   def subtileSizeBytes(self) -> float:
-    return self.subtileShape[0] * self.subtileShape[1] * self.mmaTileSize
+    # The 1D layout stores a scale row per data row, so the subtile holds every
+    # MMA tile's bytes; the 2D layout stores one row per 32-row group.
+    tileBytes = self.subtileShape[0] * self.subtileShape[1] * self.mmaTileSize
+    return tileBytes * self.scaleLayout.rowsPerGroup // MX_SCALE_GROUP_ROWS
 
   def emitLocalReadOffset(self, ti: 'TileInfo', writer, kernel) -> 'Module':
     raise NotImplementedError(f"{type(self).__name__}.emitLocalReadOffset not implemented")

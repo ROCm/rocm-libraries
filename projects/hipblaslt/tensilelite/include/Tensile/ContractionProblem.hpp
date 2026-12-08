@@ -258,6 +258,15 @@ namespace TensileLite
         uint32_t         m_occupancyProbeMinGrid = 0;
     };
 
+    // The only 2D MX scaling tile (32x32 A scale) with its own gfx950 layout.
+    constexpr int64_t mx32x32ScaleTileFree = 32;
+    constexpr int64_t mx32x32ScaleTileK    = 32;
+
+    constexpr bool isMX32x32AScale(int64_t mxBlockFree, int64_t mxBlock)
+    {
+        return mxBlockFree == mx32x32ScaleTileFree && mxBlock == mx32x32ScaleTileK;
+    }
+
     /**
      * \addtogroup Problem
      * @{
@@ -1348,6 +1357,13 @@ namespace TensileLite
         /// (M for A, N for B); mxBlock is its extent along the bound (K)
         /// dimension. mxBlockFree == 1 is the original 1xmxBlock layout, one
         /// scale per (row, K-block).
+        ///
+        /// padScaleTensorFreeDim selects the gfx950 scale layout when true (K blocks
+        /// padded to a multiple of 8 and the free dimension padded to a multiple of
+        /// 32 for every scale except the 32x32 A scale, i.e. B with any tile and A
+        /// with any other tile) and the gfx1250 dimk padding when false (K blocks padded
+        /// to 128/mxBlock, no free padding). On gfx950 the 32x32 A scale is the one
+        /// exception and keeps the exact ceil(M/32) free rows.
         void setMXScaleA(rocisa::DataType    mxType,
                          int                 mxBlock,
                          std::vector<size_t> saStride              = {},

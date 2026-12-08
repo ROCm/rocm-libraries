@@ -75,7 +75,8 @@ from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, g
 from ..Common.GlobalParameters import defaultSolution, \
                                             defaultInternalSupportParams, \
                                             globalParameters
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLdsAlign, mxLdsNumBytes, mxTdmTileM
+from ..Common.MxScaleLayout import MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, mxFreePhase, mxFreeTile, mxLdsAlign, \
+  mxLdsNumBytes, mxHostScaleRowsPerGroup, mxTdmTileM
 from ..Common.ValidParameters import validParameters, \
                                             _getExpectedTypes, \
                                             _expectedParamTypes, \
@@ -241,19 +242,42 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
   return True
 
 
+def _isMx2DSubtileAScaleSupported(state):
+  """True for the one 2D MX scale the gfx950 subtile path generates.
+
+  A carries one e8m0 per 32 rows x 32 K (MXBlockA [32, 32]) with fp8/bf8 data
+  through MFMA 16x16x128 and the host pre-swizzled TN layout; B is fp8/bf8 with
+  1D 32x1 scales. The mixed load-width wave base is only exercised for that pairing.
+  """
+  pt = state["ProblemType"]
+  return (isMx2DSubtileScale(state, "MXSA")
+          and (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstK"]) == (16, 16, 128)
+          and pt["DataTypeA"].is8bitFloat()
+          and pt["DataTypeB"].is8bitFloat()
+          and pt["MXBlockA"] == 32
+          and pt["MXBlockB"] == 32
+          and pt["MXBlockFreeB"] == 1
+          and state["MXScaleFormat"] == "HostPreSwizzle"
+          and bool(pt["TransposeA"]) and not pt["TransposeB"])
+
+
 def _validateMXBlock128Arch(state, asmCaps, printRejectionReason):
   """Reject MXBlock 128 and 2D MX scales off gfx1250.
 
   Only the WMMA_V3 path splats one scale byte per WMMA and indexes 2D scale
-  rows; elsewhere (e.g. gfx950) these solutions fail kernel generation.
+  rows; elsewhere (e.g. gfx950) these solutions fail kernel generation. The
+  exception is the gfx950 subtile 2D A scale, which has its own read path.
   """
   if asmCaps.get("HasWMMA_V3", False):
     return True
   for tc in ("A", "B"):
     mxBlock = state["ProblemType"][f"MXBlock{tc}"]
+    if tc == "A" and _isMx2DSubtileAScaleSupported(state):
+      continue
     if mxBlock == 128 or (mxBlock and state["ProblemType"][f"MXBlockFree{tc}"] > 1):
       reject(state, printRejectionReason,
-             f"MXBlock{tc} 128 and 2D MX scales require WMMA_V3 (gfx1250)")
+             f"MXBlock{tc} 128 and 2D MX scales require WMMA_V3 (gfx1250); gfx950 supports only the "
+             f"subtile fp8/bf8 A scale [32, 32] with fp8/bf8 B, MFMA 16x16x128, TN and HostPreSwizzle")
       return False
   return True
 
@@ -316,7 +340,10 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   2D supports ``MXBlockFree == 128`` only (``[128, 128]``). The 2D local read
   address has no lane term, so one scale row must cover a wave's whole free
   extent; smaller free blocks read row 0's scale for every row (e.g. ``[32, 128]``
-  with VW 8 gets 75% of A rows wrong).
+  with VW 8 gets 75% of A rows wrong). The exception is the gfx950 subtile A
+  scale ``[32, 32]`` (_isMx2DSubtileAScaleSupported), whose read picks the K
+  block per lane and shares the scale across the 32 rows of a group, so it needs
+  MacroTile0 to be a multiple of 32.
 
   2D also requires ``MXBlock == MatrixInstK`` (one scale byte per row along K);
   the TDM, LRA and local-read 2D paths do not handle ``mxUnit > 1``.
@@ -328,10 +355,19 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   """
   for tc, tile01 in (("A", 0), ("B", 1)):
     mxTile = state["ProblemType"][f"MXBlockFree{tc}"]
+    if tc == "A" and _isMx2DSubtileAScaleSupported(state):
+      # A workgroup starts at group wg*MT0/32 and one broadcast read covers a whole group.
+      if state["MacroTile0"] % mxTile != 0:
+        reject(state, printRejectionReason,
+               f"2D MX scale for A requires MacroTile0 to be a multiple of {mxTile}, "
+               f"got {state['MacroTile0']}")
+        return False
+      continue
     # 1 is the 1D layout; 2D is validated for [128, 128] only.
     if state["ProblemType"][f"MXBlock{tc}"] and mxTile not in (1, 128):
+      supported = "128 only" if tc == "B" else "128, or 32 for the gfx950 subtile fp8/bf8 A scale with fp8/bf8 B"
       reject(state, printRejectionReason,
-             f"2D MX scale for {tc} supports MXBlockFree{tc} 128 only, got {mxTile}")
+             f"2D MX scale for {tc} supports MXBlockFree{tc} {supported}, got {mxTile}")
       return False
     if mxTile <= 1:
       continue
@@ -1767,8 +1803,11 @@ class Solution(collections.abc.Mapping):
       # scale swizzle tile in the dual-period path, else the loop DepthU.
       scalePeriodKForLoad = 256 if dualPeriodMXFP8 else state["DepthU"]
       if state["ProblemType"]["MXBlockA"]:
-        numBytesMXSA = (scalePeriodKForLoad // state["ProblemType"]["MXBlockA"]) * state["MacroTile0"]
-        if bytesLoaded < numBytesMXSA:
+        bytesLoadedMXSA = state["NumThreads"] * MX_SCALE_2D_DTL_BYTES \
+            if isMx2DSubtileScale(state, "MXSA") else bytesLoaded
+        numBytesMXSA = (scalePeriodKForLoad // state["ProblemType"]["MXBlockA"]) * state["MacroTile0"] \
+            * mxHostScaleRowsPerGroup(state, "MXSA") // MX_SCALE_GROUP_ROWS
+        if bytesLoadedMXSA < numBytesMXSA:
           reject(state, printRejectionReason, "Unable to load MXSA scales using one load per wave")
       if state["ProblemType"]["MXBlockB"]:
         numBytesMXSB = (scalePeriodKForLoad // state["ProblemType"]["MXBlockB"]) * state["MacroTile1"]
@@ -4728,7 +4767,10 @@ class Solution(collections.abc.Mapping):
     # rows/columns; require the free dimension to be tile-aligned instead.
     # Free0 is M (A's free index), Free1 is N, as in the 6-bit branch above.
     # Both extents default to 1, making this a no-op for 1xMXBlock scaling.
-    state["AssertFree0ElementMultiple"] = max(state["ProblemType"]["MXBlockFreeA"], state["AssertFree0ElementMultiple"])
+    # The gfx950 subtile A scale is exempt: the host stores ceil(M/32) scale rows, so
+    # a partial last group is a shorter row of the same layout.
+    if not _isMx2DSubtileAScaleSupported(state):
+      state["AssertFree0ElementMultiple"] = max(state["ProblemType"]["MXBlockFreeA"], state["AssertFree0ElementMultiple"])
     state["AssertFree1ElementMultiple"] = max(state["ProblemType"]["MXBlockFreeB"], state["AssertFree1ElementMultiple"])
 
     # Tail folding: the main loop runs a partial last k-tile, which TDM clamps at

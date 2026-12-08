@@ -20,8 +20,9 @@ MXScaleLayout mxScaleLayoutForArchName(std::string_view archName);
 
 // Maps a block-scaling format and device arch to the client scale swizzle layout.
 // Only Block_32_UE8M0_32_8_EXT uses GFX950 swizzle and only Block_32_UE8M0_128_4_EXT
-// uses Tile128x4; gfx1250 uses GFX1250 for other block formats; everything else stays
-// natural-packed (None).
+// uses Tile128x4; gfx1250 uses GFX1250 for other block formats; everything else, including
+// Block_32x32_UE8M0_EXT on every arch, stays natural-packed (None) because generateMXInputA32x32
+// builds its own layout.
 MXScaleLayout mxScaleLayoutForFormat(hipblaslt_scaling_format scalingFormat,
                                      std::string_view       archName);
 
@@ -92,6 +93,29 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                    std::string_view const scaleInitMethod = "",
                                    uint32_t               seedIndex       = 0,
                                    bool                   returnReference = true);
+
+// Byte position of K block kb in the 32x32 A scale: within each group of 8 K blocks the order is
+// [S0,S4,S1,S5,S2,S6,S3,S7], so one lane group reads the scales of its two MFMA K steps (K blocks
+// c and 4 + c) as the adjacent bytes 2c and 2c + 1.
+constexpr int64_t mxScale32x32SwizzledKb(int64_t kb)
+{
+    return (kb & ~int64_t(7)) + 2 * (kb % 4) + (kb % 8) / 4;
+}
+
+// A (K by M, K contiguous, lda == K) for the 32x32 A scale mode: one E8M0 scale per 32 rows of M
+// and 32 K elements, written to `scale` as the [ceil(M / 32)][K blocks padded to 8] byte matrix
+// with zero padding, in which the 8 K blocks of every 8-byte group are interleaved by MFMA K step
+// (see mxScale32x32SwizzledKb). Elements are generated like the 32x1 scale and then requantized
+// against the largest scale of the existing rows of each 32-row group, so the returned dense
+// reference (index k + m * K) holds exactly the values the kernel computes with. Only fp8 E4M3 is
+// supported; M may be any positive value.
+std::vector<float> generateMXInputA32x32(hipDataType      dataType,
+                                         void*            data,
+                                         void*            scale,
+                                         uint64_t         k,
+                                         uint64_t         m,
+                                         std::string_view initMethod,
+                                         uint32_t         seedIndex);
 
 // generateMXInput emits scales packed for the unpadded data K, but setMXScaleA/B
 // on gfx950 pad ceil(K/mxBlock) up to a multiple of 8. K-fast layouts need this

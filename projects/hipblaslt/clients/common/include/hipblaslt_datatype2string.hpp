@@ -101,6 +101,7 @@ inline hipDataType scaleDataType(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_32_UE8M0:
     case hipblaslt_scaling_format::Block_16_UE8M0:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
+    case hipblaslt_scaling_format::Block_32x32_UE8M0_EXT:
     case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
     case hipblaslt_scaling_format::Block_128_UE8M0:
         return HIP_R_8F_UE8M0;
@@ -124,6 +125,7 @@ inline const char* mxScaleFormatName(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_32_UE8M0:
     case hipblaslt_scaling_format::Block_16_UE8M0:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
+    case hipblaslt_scaling_format::Block_32x32_UE8M0_EXT:
     case hipblaslt_scaling_format::Block_128_UE8M0:
         return "UE8M0";
     case hipblaslt_scaling_format::Block_32_UE4M3:
@@ -198,6 +200,7 @@ inline bool isBlockScaling(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_32_UE5M3:
     case hipblaslt_scaling_format::Block_16_UE5M3:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
+    case hipblaslt_scaling_format::Block_32x32_UE8M0_EXT:
     case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
     case hipblaslt_scaling_format::Block_128_UE8M0:
         return true;
@@ -214,6 +217,7 @@ inline int blockSize(hipblaslt_scaling_format s)
     case hipblaslt_scaling_format::Block_32_UE4M3:
     case hipblaslt_scaling_format::Block_32_UE5M3:
     case hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT:
+    case hipblaslt_scaling_format::Block_32x32_UE8M0_EXT:
     case hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT:
         return 32;
     case hipblaslt_scaling_format::Block_16_UE8M0:
@@ -250,12 +254,22 @@ inline size_t scaleBufferSize(int64_t dataRow, int64_t dataCol, hipblaslt_scalin
 // preswizzled format always stores K blocks by M or N with gfx950 padding, in
 // either orientation. The rocRoller path requires the TN layout: kAlongRows must
 // be true (transA=T or transB=N). The alternate layout supports either orientation.
+// The 32x32 A format is a dense ceil(M/32) by K-block byte matrix, K blocks padded to a multiple
+// of 8; it needs the TN layout and never depends on rocRoller.
 inline size_t blockScaleBufferSize(int64_t                  dataRow,
                                    int64_t                  dataCol,
                                    hipblaslt_scaling_format s,
                                    bool                     kAlongRows,
                                    bool                     mxUseRocroller)
 {
+    if(s == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+    {
+        assert(kAlongRows && "the 32x32 scales require K along the rows");
+        int64_t const mBlocks = (dataCol + 31) / 32;
+        int64_t const kBlocks = (dataRow + 31) / 32;
+        return static_cast<size_t>(mBlocks * ((kBlocks + 7) / 8 * 8));
+    }
+
     if(s == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT)
         return kAlongRows ? scaleBufferSize(dataRow, dataCol, s)
                           : scaleBufferSize(dataCol, dataRow, s);

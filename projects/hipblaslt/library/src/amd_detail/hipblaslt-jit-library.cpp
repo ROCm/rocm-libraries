@@ -571,6 +571,9 @@ namespace hipblaslt_jit
         flag("amax", fields.outputAmaxD);
         number("mxa", fields.mxBlockA);
         number("mxb", fields.mxBlockB);
+        // Only a 2D scale tile adds a token, so the keys of 1D problems stay unchanged.
+        if(fields.mxBlockFreeA > 1)
+            number("mxfa", fields.mxBlockFreeA);
         number("sparse", fields.sparse);
         flag("swa", fields.swizzleTensorA);
         flag("swb", fields.swizzleTensorB);
@@ -631,8 +634,14 @@ namespace hipblaslt_jit
             else
                 key += "_" + name;
         }
+        // A 2D scale tile names its free extent first, as in TensileLite's MXAE8B32x32.
+        const auto freeTile = [](int64_t free) {
+            return free > 1 ? std::to_string(free) + "x" : std::string();
+        };
         if(problem.mxBlockA())
-            key += "_MXA" + abbrev(problem.mxTypeA()) + "B" + std::to_string(problem.mxBlockA());
+            key += "_MXA" + abbrev(problem.mxTypeA()) + "B"
+                   + freeTile(static_cast<int64_t>(problem.mxBlockFreeA()))
+                   + std::to_string(problem.mxBlockA());
         if(problem.mxBlockB())
             key += "_MXB" + abbrev(problem.mxTypeB()) + "B" + std::to_string(problem.mxBlockB());
         if(problem.swizzleTensorA())

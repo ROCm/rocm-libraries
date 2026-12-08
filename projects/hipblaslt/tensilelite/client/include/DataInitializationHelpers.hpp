@@ -18,6 +18,7 @@
 #include <hip/hip_runtime.h>                      // HIP_R_*
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>                                  // std::ldexp
 #include <cstdint>
 #include <cstring>                                // std::memset
@@ -81,6 +82,86 @@ namespace TensileLite
                         "initializeMXData: unsupported MX data element type for generateMXInput");
                 }
             }
+            // ----------------------------------------------------------------
+            //  MXScaleHostLayout / selectMXScaleHostLayout
+            //
+            // Host layout of one MX scale tensor in the buffer the kernel reads.
+            //   Canonical        : the canonical scale, uploaded as is.
+            //   Gfx950Preswizzle : the gfx950 1xK pre-swizzle; depends on the kernel's
+            //                      MFMA K, so the caller passes whether it applies.
+            //   Gfx950Swizzled2D : the A scale of a 32 x 32 scaling tile: [free tile][K block]
+            //                      bytes, with the K blocks of every 8-byte group interleaved
+            //                      by MFMA K step (see mxScale2DSwizzledKb). The canonical
+            //                      scale is the same bytes in plain K-block order.
+            //   Gfx1250          : the gfx1250 dimk permute.
+            // ----------------------------------------------------------------
+            enum class MXScaleHostLayout
+            {
+                Canonical,
+                Gfx950Preswizzle,
+                Gfx950Swizzled2D,
+                Gfx1250,
+            };
+
+            inline MXScaleHostLayout selectMXScaleHostLayout(MXScaleLayout archLayout,
+                                                             int32_t       mxScaleFormat,
+                                                             bool          isMatrixA,
+                                                             int64_t       mxBlock,
+                                                             int64_t       mxBlockFree,
+                                                             bool          gfx950PreswizzleApplies)
+            {
+                if(mxScaleFormat <= 0 || mxBlock == 0)
+                    return MXScaleHostLayout::Canonical;
+                if(archLayout == MXScaleLayout::GFX1250)
+                    return MXScaleHostLayout::Gfx1250;
+                if(archLayout != MXScaleLayout::GFX950)
+                    return MXScaleHostLayout::Canonical;
+                if(isMatrixA && isMX32x32AScale(mxBlockFree, mxBlock))
+                    return MXScaleHostLayout::Gfx950Swizzled2D;
+                return gfx950PreswizzleApplies ? MXScaleHostLayout::Gfx950Preswizzle
+                                               : MXScaleHostLayout::Canonical;
+            }
+
+            // ----------------------------------------------------------------
+            //  mxScale2DSwizzledKb / swizzleMXScale2D
+            //
+            // The gfx950 2D scale kernel reads, per lane, the two K blocks of one
+            // MFMA K step with a single 2-byte LDS read. Within each group of 8
+            // K blocks the bytes are therefore stored in the order
+            // [S0,S4,S1,S5,S2,S6,S3,S7], i.e. block kb sits at byte
+            // 2 * (kb % 4) + (kb % 8) / 4 of its group. The row stride (Kbp) is a
+            // multiple of 8, and the buffer size does not change.
+            // ----------------------------------------------------------------
+            inline int64_t mxScale2DSwizzledKb(int64_t kb)
+            {
+                return (kb & ~int64_t(7)) + 2 * (kb % 4) + (kb % 8) / 4;
+            }
+
+            // Copies rows of plain K-block order from src into dst in the swizzled order.
+            inline void swizzleMXScale2D(uint8_t*       dst,
+                                         uint8_t const* src,
+                                         int64_t        rows,
+                                         int64_t        kBlocksPadded)
+            {
+                if(kBlocksPadded % 8 != 0)
+                    throw std::runtime_error(
+                        "the 2D MX scale K block pitch must be a multiple of 8");
+                for(int64_t r = 0; r < rows; r++)
+                    for(int64_t kb = 0; kb < kBlocksPadded; kb++)
+                        dst[r * kBlocksPadded + mxScale2DSwizzledKb(kb)]
+                            = src[r * kBlocksPadded + kb];
+            }
+
+            // The generateMXInput / applyMXScaleLayoutInPlace swizzle a host layout needs.
+            inline MXScaleLayout mxSwizzleOf(MXScaleHostLayout layout)
+            {
+                if(layout == MXScaleHostLayout::Gfx950Preswizzle)
+                    return MXScaleLayout::GFX950;
+                if(layout == MXScaleHostLayout::Gfx1250)
+                    return MXScaleLayout::GFX1250;
+                return MXScaleLayout::None;
+            }
+
             // ----------------------------------------------------------------
             //  downsampleMXScaleFreeDim
             //

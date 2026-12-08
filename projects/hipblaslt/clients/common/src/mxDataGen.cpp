@@ -6,6 +6,8 @@
 #include <mxDataGenerator/DataGenerator.hpp>
 #include <mxDataGenerator/PreSwizzle.hpp>
 #include <mxDataGenerator/dataTypeInfo.hpp>
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -916,6 +918,160 @@ std::vector<float> generateMXInput(hipDataType            dataType,
     }
 }
 
+// Decoded OCP E4M3 magnitudes of the non-NaN codes 0..0x7E, which increase with the code.
+static std::array<float, 127> const& e4m3MagnitudeTable()
+{
+    static std::array<float, 127> const table = [] {
+        std::array<float, 127> values{};
+        for(int32_t code = 0; code < 127; code++)
+        {
+            int32_t const exponent = code >> 3;
+            int32_t const mantissa = code & 7;
+            // Subnormals are mantissa / 8 * 2^-6, normals (1 + mantissa / 8) * 2^(exponent - 7).
+            values[code] = exponent == 0 ? std::ldexp(static_cast<float>(mantissa), -9)
+                                         : std::ldexp(static_cast<float>(8 + mantissa),
+                                                      exponent - 10);
+        }
+        return values;
+    }();
+    return table;
+}
+
+// Round-to-nearest-even of a non-negative value onto the E4M3 magnitude codes 0..0x7E.
+static uint8_t nearestE4M3Magnitude(float value)
+{
+    std::array<float, 127> const& table = e4m3MagnitudeTable();
+    auto const                    above = std::upper_bound(table.begin(), table.end(), value);
+    if(above == table.begin())
+        return 0;
+    if(above == table.end())
+        return 0x7E;
+    int32_t const below    = static_cast<int32_t>(above - table.begin()) - 1;
+    int32_t const upper    = below + 1;
+    double const  downDist = static_cast<double>(value) - table[below];
+    double const  upDist   = static_cast<double>(table[upper]) - value;
+    if(downDist != upDist)
+        return static_cast<uint8_t>(downDist < upDist ? below : upper);
+    return static_cast<uint8_t>(below % 2 == 0 ? below : upper);
+}
+
+// One scale per 32 rows of M and K block: the byte-wise maximum of the compact scales of the
+// existing rows of the group (the last group may be partial). Scales only increase, so
+// requantizing against the maximum can only shrink an element. The result is [row group][k block].
+static std::vector<uint8_t> collapseScalesToBlocks32x32(std::vector<uint8_t> const& compactScale,
+                                                        int64_t                     m,
+                                                        int64_t                     kBlocks)
+{
+    std::vector<uint8_t> blockScale(((m + 31) / 32) * kBlocks, 0);
+    for(int64_t row = 0; row < m; row++)
+        for(int64_t kb = 0; kb < kBlocks; kb++)
+        {
+            uint8_t& best = blockScale[(row / 32) * kBlocks + kb];
+            best          = std::max(best, compactScale[row * kBlocks + kb]);
+        }
+    return blockScale;
+}
+
+// Requantizes the E4M3 elements of every row (K contiguous) from the scale it was generated
+// against to the 32x32 block scale, and returns what the kernel sees: the requantized element
+// times 2^(scale - 127). Scales only increase, so every element shrinks by a power of two
+// before it is rounded back to E4M3, and the reference is exactly what the kernel computes.
+// A NaN code (magnitude 0x7F, outside the magnitude table) cannot come from the generator and
+// throws.
+static std::vector<float> requantizeA32x32(uint8_t*                    data,
+                                           int64_t                     k,
+                                           int64_t                     m,
+                                           std::vector<uint8_t> const& compactScale,
+                                           std::vector<uint8_t> const& blockScale)
+{
+    std::array<float, 127> const& table   = e4m3MagnitudeTable();
+    int64_t const                 kBlocks = (k + 31) / 32;
+    std::vector<float>            ref(k * m);
+    for(int64_t row = 0; row < m; row++)
+        for(int64_t col = 0; col < k; col++)
+        {
+            int64_t const kBlock   = col / 32;
+            int32_t const newScale = blockScale[(row / 32) * kBlocks + kBlock];
+            int32_t const oldScale = compactScale[row * kBlocks + kBlock];
+            uint8_t&      code     = data[col + row * k];
+            int32_t const magnitudeCode = code & 0x7F;
+            if(magnitudeCode == 0x7F)
+                throw std::runtime_error("the generator emitted a NaN E4M3 element");
+            if(newScale != oldScale)
+            {
+                // Double, as the scaled magnitude can leave the float range.
+                float const shrunk = static_cast<float>(
+                    std::ldexp(static_cast<double>(table[magnitudeCode]), oldScale - newScale));
+                code = static_cast<uint8_t>((code & 0x80) | nearestE4M3Magnitude(shrunk));
+            }
+            float const magnitude = static_cast<float>(
+                std::ldexp(static_cast<double>(table[code & 0x7F]), newScale - 127));
+            ref[col + row * k]    = (code & 0x80) ? -magnitude : magnitude;
+        }
+    return ref;
+}
+
+std::vector<float> generateMXInputA32x32(hipDataType      dataType,
+                                         void*            data,
+                                         void*            scale,
+                                         uint64_t         k,
+                                         uint64_t         m,
+                                         std::string_view initMethod,
+                                         uint32_t         seedIndex)
+{
+    if(dataType != HIP_R_8F_E4M3)
+        throw std::invalid_argument("the 32x32 A scale requires fp8 E4M3 data");
+    if(k == 0 || m == 0)
+        throw std::invalid_argument("the 32x32 A scale requires positive M and K");
+    if(data == nullptr || scale == nullptr)
+        throw std::invalid_argument("the 32x32 A scale requires data and scale buffers");
+
+    int64_t const mBlocks = static_cast<int64_t>((m + 31) / 32);
+    int64_t const kBlocks = static_cast<int64_t>((k + 31) / 32);
+
+    // Generate with one scale per 32 K elements of every row, as for the 32x1 scale.
+    std::vector<uint8_t> compactScale(m * kBlocks);
+    generateMXInput(dataType,
+                    HIP_R_8F_UE8M0,
+                    data,
+                    compactScale.data(),
+                    k,
+                    m,
+                    k,
+                    /*isTranspose=*/true,
+                    32,
+                    1,
+                    /*isMatrixA=*/true,
+                    MXScaleLayout::None,
+                    initMethod,
+                    /*min_val=*/-1.0f,
+                    /*max_val=*/1.0f,
+                    /*scaleInitMethod=*/"",
+                    seedIndex,
+                    /*returnReference=*/false);
+
+    std::vector<uint8_t> const blockScale
+        = collapseScalesToBlocks32x32(compactScale, static_cast<int64_t>(m), kBlocks);
+    if(std::find(blockScale.begin(), blockScale.end(), 0xFF) != blockScale.end())
+        throw std::runtime_error("the generator emitted a NaN E8M0 scale");
+    std::vector<float> ref = requantizeA32x32(static_cast<uint8_t*>(data),
+                                              static_cast<int64_t>(k),
+                                              static_cast<int64_t>(m),
+                                              compactScale,
+                                              blockScale);
+
+    // The device layout is [ceil(M / 32) row groups][k block] with the K blocks padded to a
+    // multiple of 8 and interleaved within every group of 8.
+    int64_t const paddedKBlocks = (kBlocks + 7) / 8 * 8;
+    auto* const   deviceScale   = static_cast<uint8_t*>(scale);
+    std::memset(deviceScale, 0x00, mBlocks * paddedKBlocks);
+    for(int64_t r = 0; r < mBlocks; r++)
+        for(int64_t kb = 0; kb < kBlocks; kb++)
+            deviceScale[r * paddedKBlocks + mxScale32x32SwizzledKb(kb)]
+                = blockScale[r * kBlocks + kb];
+    return ref;
+}
+
 void restrideMXScaleBufferKFast(uint8_t* buffer,
                                 size_t   compactFreeDim,
                                 size_t   compactKBlocks,
@@ -980,6 +1136,9 @@ MXScaleLayout mxScaleLayoutForFormat(hipblaslt_scaling_format scalingFormat,
         return MXScaleLayout::GFX950;
     if(scalingFormat == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT)
         return MXScaleLayout::Tile128x4;
+    // The 32x32 A scales are built by generateMXInputA32x32, not swizzled here.
+    if(scalingFormat == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+        return MXScaleLayout::None;
     if(mxScaleLayoutForArchName(archName) == MXScaleLayout::GFX1250)
         return MXScaleLayout::GFX1250;
     return MXScaleLayout::None;

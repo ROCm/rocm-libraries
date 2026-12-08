@@ -14,7 +14,7 @@ from .LogicalScheduler import (
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
-from ...Common.MxScaleLayout import splatFirst
+from ...Common.MxScaleLayout import MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, splatFirst
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -73,6 +73,7 @@ from .SubtileGeometry import (
   MFMA_16x16_1B_4K_8V,
   MFMA_16x16_1B_4N_4V,
   MFMA_SCALE_16x16_1B_MX32_8V,
+  MFMA_SCALE_16x16_1B_MX32x32,
   TileGeometry,
   ABInputGeometry,
   ABGRGeometry,
@@ -359,6 +360,13 @@ MXSB_B4 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B4, loadWidth=16), lr=MXSc
 MXSA_B8 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B8, loadWidth=16), lr=MXScaleLRGeometry(**_MXS_B8, loadWidth=4))
 MXSB_B8 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B8, loadWidth=16), lr=MXScaleLRGeometry(**_MXS_B8, loadWidth=4))
 
+# 2D A scale (one e8m0 per 32 rows x 32 K): the LR subtile is still one 32-row group x 256 K but
+# holds its 8 scales (one per K block) in 8 bytes, interleaved by MFMA K step by the host. The GR
+# fills one LDS dword per lane and the LR is one aligned u16 read per lane (see
+# SubtileScaleEmit.emitScaleDsRead).
+_MXS_B8_2D = dict(scaleLayout=MFMA_SCALE_16x16_1B_MX32x32, instK=128, bpe=1, supportedTypes=('fp8', 'bf8'))
+MXSA_B8_2D = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B8_2D, loadWidth=MX_SCALE_2D_DTL_BYTES), lr=MXScaleLRGeometry(**_MXS_B8_2D, loadWidth=2))
+
 # C/D output: 128-bit store = 4 f32 elements along N
 CD_F32 = CDTile_1x1(mmaLayout=MFMA_16x16_1B_4N_4V, bpe=4, supportedTypes=('f32',), storeShape=LoadShape(m=1, k=4))
 # Wave32 f32 output: 8 VGPRs per lane (WMMA V3 gfx1250)
@@ -371,6 +379,8 @@ def selectMXScaleGeometry(kernel: dict, tc: str) -> MXScaleTilePair:
   if dtype.is6bitFloat() or dtype.isFloat4():
     return MXSA_B4 if tc == 'MXSA' else MXSB_B4
   if dtype.is8bitFloat():
+    if isMx2DSubtileScale(kernel, tc):
+      return MXSA_B8_2D
     return MXSA_B8 if tc == 'MXSA' else MXSB_B8
   raise NotImplementedError(f"selectMXScaleGeometry: unsupported dtype {dtype} for tc={tc}")
 
@@ -614,7 +624,9 @@ class TileInfo:
       self.loadRatioGR         = 0
       self.numGRPerSubtile     = 1
       self.numGRTotal          = 1  # one buffer_load covers the full scale tile grid
-      self.grBytesPerLoad      = gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
+      self.scaleRowsPerGroup   = gr_cfg.scaleLayout.rowsPerGroup
+      self.grBytesPerLoad      = (gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
+                                  * self.scaleRowsPerGroup // MX_SCALE_GROUP_ROWS)
       self._mxBlock            = geometry.gr.scaleLayout.mxBlock
 
       _lrBytesPerLoad          = geometry.lr.loadWidth * self.waveSize
@@ -1354,6 +1366,11 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
                          comment=f"{tc}: undo prefetch over-advance (lo)"))
       module.add(SSubBU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
                           comment=f"{tc}: borrow (hi)"))
+      if isMx2DSubtileScale(kernel, tc):
+        # The 1D scale limit is left unrestored to keep its asm unchanged, but the 2D limit ends exactly
+        # at the tile's last scale row, so the over-advance shrink would clip the tail's real reads.
+        module.add(SAddU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"), src1=sgpr(gate),
+                           comment=f"{tc}: restore the limit shrunk by the over-advance"))
   return module
 
 

@@ -238,6 +238,31 @@ The solutions for this scale mode are rocKE GEMM kernels, which add these restri
    then ``algoGetHeuristic``), and run the returned algorithm with ``hipblaslt_ext::Gemm::run`` or
    ``hipblasLtMatmul``.
 
+When ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` is set to ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT``
+and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE`` to ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``,
+the following restrictions apply:
+
+*  The mode is valid for ``A`` only, and ``B`` must use ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``.
+   Setting the mode on ``B`` is refused with ``HIPBLAS_STATUS_INVALID_VALUE``.
+*  The scale has one E8M0 value per 32 (M) by 32 (K) block of ``A``, stored as ``[ceil(M/32)][Kbp]`` bytes
+   with ``Kbp = roundUp(ceil(K/32), 8)``. The 8 K blocks of every 8-byte group are interleaved as
+   ``S0, S4, S1, S5, S2, S6, S3, S7``, the pad bytes are zero, the last row group may be partial, and the batch
+   stride is ``ceil(M/32) * Kbp``. The description of the enum value in ``hipblaslt.h`` gives the byte offset
+   of every scale.
+*  Atype and Btype must be ``HIP_R_8F_E4M3``.
+*  ``opA`` must be equal to ``T``, and ``opB`` must be equal to ``N``.
+*  ``M`` can be any value of ``1`` or more; it need not be a multiple of ``32``. ``K`` must be a multiple of ``32``.
+*  Only gfx950 has solutions for this mode.
+*  Grouped GEMM refuses the mode with ``HIPBLAS_STATUS_INVALID_VALUE``, and ``PartitionedGemm`` with
+   ``HIPBLAS_STATUS_NOT_SUPPORTED``.
+*  The GEMM is not routed to rocRoller.
+
+``hipblasLtMatmul``, ``hipblasLtMatmulAlgoGetHeuristic`` and ``hipblaslt_ext::Gemm::setProblem`` check the
+data types, ``opA``, ``opB`` and ``K`` above, and ``hipblasLtMatmul`` and ``setProblem`` return
+``HIPBLAS_STATUS_INVALID_VALUE`` when one is not met; the heuristic returns ``HIPBLAS_STATUS_SUCCESS`` with no
+algorithm. On another architecture, or for a shape without a kernel, the heuristic also returns no algorithm,
+and ``hipblasLtMatmul`` without an algorithm returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.
+
 hipblasLtMatrixTransformDescCreate()
 ------------------------------------------
 .. doxygenfunction:: hipblasLtMatrixTransformDescCreate

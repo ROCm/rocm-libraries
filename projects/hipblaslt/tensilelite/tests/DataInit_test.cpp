@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <memory>
+#include <new>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -1290,6 +1291,423 @@ TEST(DataInitializationMXReuse, NoSwizzleSolutionDoesNotLeakIntoNextPreswizzle)
     dataInit.postProblem();
 }
 
+// -----------------------------------------------------------------------------
+// gfx950 2D A scale (A=[32,32]): the canonical scale is the dense layout
+// S[batch][ceil(M/32)][Kbp]. The GPU copy has the same size (no pre-swizzle
+// padding) with the K blocks of every 8-byte group interleaved by MFMA K step.
+// The client derives the scale padding from the device architecture, so these
+// tests run on gfx950 only.
+// -----------------------------------------------------------------------------
+namespace
+{
+    struct MXScaleABytes
+    {
+        TensorDescriptor     desc;
+        std::vector<uint8_t> cpu;
+        std::vector<uint8_t> gpu;
+    };
+} // namespace
+
+// Plain K-block order to the interleaved order, with the byte order of one
+// 8-byte group written out literally: [S0,S4,S1,S5,S2,S6,S3,S7].
+static std::vector<uint8_t> swizzled2DReference(std::vector<uint8_t> const& plain)
+{
+    static constexpr size_t source[8] = {0, 4, 1, 5, 2, 6, 3, 7};
+    std::vector<uint8_t>    out(plain.size());
+    for(size_t i = 0; i < plain.size(); ++i)
+        out[i] = plain[i / 8 * 8 + source[i % 8]];
+    return out;
+}
+
+// Runs the client's MX initialization for one TN problem (K-contiguous A).
+static MXScaleABytes initMXScaleA(size_t M,
+                                  size_t N,
+                                  size_t K,
+                                  size_t batch,
+                                  int    freeBlockA,
+                                  int    mxDataGenerator,
+                                  int    mxScaleFormat = 1)
+{
+    TensileLite::Client::po::variables_map args = makeMXLaunchArgs({{M, N, batch, K}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "mx-a-free-block", freeBlockA);
+    setOption(args, "mx-data-generator", mxDataGenerator);
+    setOption(args, "mx-scale-format", mxScaleFormat);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    ContractionSolution                       solution;
+    setMXSolution(solution, mxScaleFormat, /*miK=*/128);
+    TensileLite::ContractionProblem* problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    init.preProblem(problem);
+    init.preSolution(&solution);
+    std::shared_ptr<TensileLite::ProblemInputs> const inputs = init.prepareGPUInputs(problem);
+    MXScaleABytes result{gemm.mxsa(),
+                         init.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, gemm.mxsa()),
+                         deviceMXScaleA(inputs, gemm)};
+    init.postSolution();
+    init.postProblem();
+    return result;
+}
+
+class DataInitializationMX2DScaleTest
+    : public ::testing::TestWithParam<std::tuple<size_t, size_t>>
+{
+};
+
+// The expected bytes come from a naive loop that does not share code with the client.
+TEST_P(DataInitializationMX2DScaleTest, LayoutIsTheGroupMaxOfThe1DScalesInterleaved)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    auto [M, K]        = GetParam();
+    const size_t N     = 64;
+    const size_t batch = 2;
+    const size_t rows  = TensileLite::CeilDivide(M, size_t(32));
+    const size_t kBlks = TensileLite::CeilDivide(K, size_t(32));
+    const size_t kbp   = TensileLite::RoundUpToMultiple(kBlks, size_t(8));
+
+    MXScaleABytes const flat = initMXScaleA(M, N, K, batch, /*freeBlockA=*/1, /*gen=*/-1);
+    MXScaleABytes       tile;
+    ASSERT_NO_THROW(tile = initMXScaleA(M, N, K, batch, /*freeBlockA=*/32, /*gen=*/-1));
+
+    ASSERT_EQ(tile.desc.sizes()[0], kbp);
+    ASSERT_EQ(tile.desc.sizes()[1], rows);
+    ASSERT_EQ(tile.desc.sizes()[2], batch);
+    ASSERT_EQ(tile.desc.strides()[1], kbp);
+    ASSERT_EQ(tile.desc.strides()[2], rows * kbp);
+    ASSERT_EQ(tile.desc.totalAllocatedElements(), rows * kbp * batch);
+    ASSERT_EQ(tile.cpu.size(), rows * kbp * batch);
+    ASSERT_EQ(tile.gpu.size(), rows * kbp * batch);
+
+    // The 1D scale pads its free dimension; those rows must be zero so they can
+    // never contribute to a group maximum.
+    const size_t flatRows = flat.desc.sizes()[1];
+    for(size_t b = 0; b < batch; ++b)
+        for(size_t m = M; m < flatRows; ++m)
+            for(size_t kb = 0; kb < kbp; ++kb)
+                ASSERT_EQ(flat.cpu[b * flat.desc.strides()[2] + m * flat.desc.strides()[1] + kb], 0)
+                    << "padded 1D row m=" << m;
+
+    std::vector<uint8_t> expected(rows * kbp * batch, 0);
+    for(size_t b = 0; b < batch; ++b)
+        for(size_t r = 0; r < rows; ++r)
+            for(size_t kb = 0; kb < kBlks; ++kb)
+            {
+                // Only rows below M exist, so the last group can be shorter than 32.
+                uint8_t best = 0;
+                for(size_t m = r * 32; m < std::min(r * 32 + 32, M); ++m)
+                    best = std::max(best, flat.cpu[b * flat.desc.strides()[2] + m * kbp + kb]);
+                // Mirrors varyMXScaleFreeTiles: zero and NaN are kept.
+                if(best != 0x00 && best != 0xFF)
+                {
+                    // Intentionally duplicates the varyMXScaleFreeTiles formula to stay independent of it.
+                    const int32_t delta = static_cast<int32_t>((r + 2 * kb) % 5) - 2;
+                    best = static_cast<uint8_t>(std::clamp<int32_t>(best + delta, 1, 254));
+                }
+                expected[b * rows * kbp + r * kbp + kb] = best;
+            }
+
+    EXPECT_EQ(tile.cpu, expected);
+    EXPECT_EQ(tile.gpu, swizzled2DReference(expected));
+
+    // K padding bytes are zero in every row of every batch.
+    for(size_t b = 0; b < batch; ++b)
+        for(size_t r = 0; r < rows; ++r)
+            for(size_t kb = kBlks; kb < kbp; ++kb)
+            {
+                EXPECT_EQ(tile.cpu[b * rows * kbp + r * kbp + kb], 0)
+                    << "cpu b=" << b << " r=" << r << " kb=" << kb;
+                EXPECT_EQ(tile.gpu[b * rows * kbp + r * kbp + dt::mxScale2DSwizzledKb(kb)], 0)
+                    << "gpu b=" << b << " r=" << r << " kb=" << kb;
+            }
+}
+
+// M that is not a multiple of 32 leaves a partial last row group. K is a multiple of 32.
+INSTANTIATE_TEST_SUITE_P(Swizzled2D,
+                         DataInitializationMX2DScaleTest,
+                         ::testing::Combine(::testing::Values(1u, 16u, 33u, 40u, 64u, 96u, 100u,
+                                                              160u, 1000u),
+                                            ::testing::Values(224u, 256u, 288u, 992u)));
+
+// A large M makes the scale tensor offsets and the tile count much larger than in the
+// cases above while K stays small enough for the data tensor to be cheap.
+TEST(DataInitializationMX2DScale, LargeMKeepsTheSwizzledLayout)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    const size_t M = 70001, N = 64, K = 64;
+    const size_t rows = TensileLite::CeilDivide(M, size_t(32));
+    const size_t kbp  = TensileLite::RoundUpToMultiple(TensileLite::CeilDivide(K, size_t(32)), size_t(8));
+
+    MXScaleABytes tile = initMXScaleA(M, N, K, /*batch=*/1, /*freeBlockA=*/32, /*gen=*/-1);
+    ASSERT_EQ(tile.desc.sizes()[1], rows);
+    ASSERT_EQ(tile.cpu.size(), rows * kbp);
+    ASSERT_EQ(tile.gpu.size(), rows * kbp);
+    EXPECT_EQ(tile.gpu, swizzled2DReference(tile.cpu));
+}
+
+// mx-data-generator=0 takes the scales from init-mx-a; the 2D tensor must still
+// come out in the dense canonical layout with zero K padding.
+TEST(DataInitializationMX2DScale, InitArrayScalesKeepTheDenseLayoutAndZeroPadding)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    const size_t M = 96, N = 64, K = 288, batch = 2;
+    const size_t rows  = 3;
+    const size_t kBlks = 9;
+    const size_t kbp   = 16;
+    MXScaleABytes tile;
+    ASSERT_NO_THROW(tile = initMXScaleA(M, N, K, batch, /*freeBlockA=*/32, /*gen=*/0));
+
+    ASSERT_EQ(tile.cpu.size(), rows * kbp * batch);
+    bool anyScale = false;
+    for(size_t b = 0; b < batch; ++b)
+        for(size_t r = 0; r < rows; ++r)
+            for(size_t kb = 0; kb < kbp; ++kb)
+            {
+                uint8_t const byte = tile.cpu[b * rows * kbp + r * kbp + kb];
+                if(kb >= kBlks)
+                    EXPECT_EQ(byte, 0) << "b=" << b << " r=" << r << " kb=" << kb;
+                else
+                    anyScale = anyScale || byte != 0;
+            }
+    EXPECT_TRUE(anyScale);
+    EXPECT_EQ(tile.gpu, swizzled2DReference(tile.cpu));
+}
+
+// Without the MX scale format the 2D A scale is uploaded as is, in the canonical
+// layout, even on the gfx950 scale layout.
+TEST(DataInitializationMX2DScale, ScaleFormatZeroUploadsTheCanonicalLayout)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    const size_t M = 96, N = 64, K = 288, batch = 2;
+    MXScaleABytes tile;
+    ASSERT_NO_THROW(tile = initMXScaleA(M, N, K, batch, /*freeBlockA=*/32, /*gen=*/-1,
+                                        /*mxScaleFormat=*/0));
+
+    EXPECT_EQ(tile.cpu.size(), tile.desc.totalAllocatedBytes());
+    EXPECT_EQ(tile.gpu, tile.cpu);
+    EXPECT_NE(swizzled2DReference(tile.cpu), tile.cpu)
+        << "the interleave must differ from the canonical bytes for this test to be meaningful";
+}
+
+// The swizzled 2D scale buffer is exactly the descriptor size, with none of the
+// dimk row padding, so sanitizers and bounds checks can catch overreads.
+TEST(DataInitializationMX2DScale, AllocationIsExactlyTheDescriptorSize)
+{
+    // The sizing happens in the constructor, from the device architecture.
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    // 3 rows (96) and 5 rows (160) would pad to 4 and 8 rows with the dimk padding.
+    // The partial-M sizes (1, 16, 33, 40, 100, 1000) also get exactly ceil(M/32) rows.
+    for(size_t M : {96u, 160u, 1u, 16u, 33u, 40u, 100u, 1000u})
+    {
+        TensileLite::Client::po::variables_map args = makeMXLaunchArgs({{M, 64, 2, 288}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "mx-a-free-block", 32);
+        TensileLite::Client::ClientProblemFactory factory(args);
+        MXReuseProbe                              init(args, factory);
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+        TensorDescriptor const& mxsa = gemm.mxsa();
+        ASSERT_EQ(mxsa.totalAllocatedElements(), TensileLite::CeilDivide(M, size_t(32)) * 16 * 2);
+        EXPECT_EQ(init.pristine(ContractionProblemGemm::TENSOR::MXSA, mxsa).maxElements,
+                  mxsa.totalAllocatedElements())
+            << "M=" << M;
+    }
+}
+
+// The K-slow 2D downsample has no swizzled layout, so it fails loudly.
+TEST(DataInitializationMX2DScale, KSlowOperandIsRejected)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    TensileLite::Client::po::variables_map args = makeMXLaunchArgs({{96, 64, 1, 256}}); // NN: A is K-slow
+    setOption(args, "mx-a-free-block", 32);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    ContractionSolution                       solution;
+    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+    TensileLite::ContractionProblem* problem = factory.problems()[0].get();
+    init.preProblem(problem);
+    init.preSolution(&solution);
+    EXPECT_THROW(init.prepareGPUInputs(problem), std::runtime_error);
+}
+
+// The cached swizzled 2D scale does not depend on the solution's MFMA K: a later
+// solution reuses it without uploading again, and a cleared cache rebuilds it.
+TEST(DataInitializationMX2DScale, SwizzledScaleIsReusedAcrossMFMAK)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the 2D A scale layout is selected for gfx950 only";
+
+    using Tensor = ContractionProblemGemm::TENSOR;
+    TensileLite::Client::po::variables_map args = makeMXLaunchArgs({{96, 64, 2, 288}});
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "mx-a-free-block", 32);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    init.useGfx950ScaleLayout();
+    TensileLite::ContractionProblem* problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+    TensorDescriptor const& desc = gemm.mxsa();
+    size_t const bytes  = desc.totalAllocatedBytes();
+    ContractionSolution first, cached, rebuild;
+    setMXSolution(first, 1, 128);
+    setMXSolution(cached, 1, 64);
+    setMXSolution(rebuild, 1, 128);
+
+    auto readValidScale = [&]() {
+        std::vector<uint8_t> gpu(bytes);
+        HIP_CHECK_EXC(hipMemcpy(gpu.data(),
+                                init.pristine(Tensor::MXSA, desc).gpuInput.valid.get(),
+                                bytes,
+                                hipMemcpyDeviceToHost));
+        return gpu;
+    };
+
+    init.preProblem(problem);
+    init.preSolution(&first);
+    init.prepareGPUInputs(problem);
+    ASSERT_TRUE(init.preswizzledA());
+    std::vector<uint8_t> const swizzled = readValidScale();
+    ASSERT_EQ(swizzled, swizzled2DReference(init.canonicalBytes(Tensor::MXSA, desc)));
+    DataInitialization::InputEpoch const epoch = init.inputEpoch();
+
+    // A cache hit must not touch the device scale, so a poison pattern survives.
+    HIP_CHECK_EXC(
+        hipMemset(init.pristine(Tensor::MXSA, desc).gpuInput.valid.get(), 0xa5, bytes));
+    init.preSolution(&cached);
+    EXPECT_TRUE(init.preswizzledA());
+    EXPECT_EQ(init.inputEpoch(), epoch);
+    EXPECT_EQ(readValidScale(), std::vector<uint8_t>(bytes, 0xa5));
+
+    init.clearSwizzledScaleCache();
+    init.preSolution(&rebuild);
+    EXPECT_TRUE(init.preswizzledA());
+    EXPECT_EQ(init.inputEpoch(), epoch);
+    EXPECT_EQ(readValidScale(), swizzled);
+    init.postProblem();
+}
+
+// B keeps the 1D scale layout even with a free tile: padded descriptor, no
+// interleave, and no mx-data-generator=0 support.
+class DataInitializationMXBTileTest : public ::testing::Test
+{
+protected:
+    static constexpr size_t m = 96, n = 48, k = 288, batch = 2;
+
+    TensileLite::Client::po::variables_map makeArgs(int mxDataGenerator)
+    {
+        TensileLite::Client::po::variables_map args = makeMXLaunchArgs({{m, n, batch, k}});
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "mx-b-free-block", 32);
+        setOption(args, "mx-a-free-block", 1);
+        setOption(args, "mx-data-generator", mxDataGenerator);
+        return args;
+    }
+};
+
+TEST_F(DataInitializationMXBTileTest, DescriptorIsPaddedLikeA1DScale)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the scale padding is selected for gfx950 only";
+
+    TensileLite::Client::po::variables_map args = makeArgs(-1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    // ceil(48/32) = 2 tiles padded to 32 rows, and 9 K blocks padded to 16.
+    EXPECT_EQ(gemm.mxsb().sizes()[0], 16u);
+    EXPECT_EQ(gemm.mxsb().sizes()[1], 32u);
+    EXPECT_EQ(gemm.mxsb().sizes()[2], batch);
+}
+
+TEST_F(DataInitializationMXBTileTest, InitArrayScalesAreRejected)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the scale padding is selected for gfx950 only";
+
+    TensileLite::Client::po::variables_map args = makeArgs(0);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    ContractionSolution                       solution;
+    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+    TensileLite::ContractionProblem* problem = factory.problems()[0].get();
+    init.preProblem(problem);
+    EXPECT_THROW(
+        {
+            init.preSolution(&solution);
+            init.prepareGPUInputs(problem);
+        },
+        std::runtime_error);
+}
+
+// B never takes the 2D interleave: the gfx950 pre-swizzle of a free tile is still
+// rejected, as it was before the 2D A scale existed.
+TEST_F(DataInitializationMXBTileTest, PreswizzleIsStillRejected)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the scale padding is selected for gfx950 only";
+
+    TensileLite::Client::po::variables_map args = makeArgs(-1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    ContractionSolution                       solution;
+    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+    TensileLite::ContractionProblem* problem = factory.problems()[0].get();
+    init.preProblem(problem);
+    init.preSolution(&solution);
+    try
+    {
+        init.prepareGPUInputs(problem);
+        FAIL() << "the pre-swizzle of a B free tile was accepted";
+    }
+    catch(std::runtime_error const& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("pre-swizzle is not supported"),
+                  std::string::npos);
+    }
+}
+
+// Without the MX scale format B is uploaded as the canonical scale, not interleaved.
+TEST_F(DataInitializationMXBTileTest, ScaleFormatZeroUploadsTheCanonicalScale)
+{
+    if(!deviceIsGfx950())
+        GTEST_SKIP() << "the scale padding is selected for gfx950 only";
+
+    using Tensor = ContractionProblemGemm::TENSOR;
+    TensileLite::Client::po::variables_map args = makeArgs(-1);
+    setOption(args, "mx-scale-format", 0);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    MXReuseProbe                              init(args, factory);
+    auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    TensorDescriptor const& desc = gemm.mxsb();
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/0, /*miK=*/128);
+    TensileLite::ContractionProblem* problem = factory.problems()[0].get();
+    init.preProblem(problem);
+    init.preSolution(&solution);
+    ASSERT_NO_THROW(init.prepareGPUInputs(problem));
+
+    std::vector<uint8_t> const canonical = init.canonicalBytes(Tensor::MXSB, desc);
+    std::vector<uint8_t> gpu(canonical.size());
+    HIP_CHECK_EXC(hipMemcpy(gpu.data(),
+                            init.pristine(Tensor::MXSB, desc).gpuInput.valid.get(),
+                            gpu.size(),
+                            hipMemcpyDeviceToHost));
+    EXPECT_EQ(gpu, canonical);
+}
+
 namespace
 {
     // Exposes the host-side source of each tensor so the staged upload can be checked.
@@ -1371,6 +1789,83 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
 //   Section 4 — direct calls into TensileLite::Client::detail (MX builds only)
 // =============================================================================
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
+// -----------------------------------------------------------------------------
+// 4.0  detail::selectMXScaleHostLayout
+// -----------------------------------------------------------------------------
+TEST(SelectMXScaleHostLayout, Gfx950A32x32IsSwizzled2DWhateverTheSolution)
+{
+    for(bool preswizzleApplies : {false, true})
+        EXPECT_EQ(dt::selectMXScaleHostLayout(
+                      MXScaleLayout::GFX950, 1, /*isMatrixA=*/true, 32, 32, preswizzleApplies),
+                  dt::MXScaleHostLayout::Gfx950Swizzled2D);
+}
+
+TEST(SelectMXScaleHostLayout, Gfx950BTileKeepsThePreswizzleDecision)
+{
+    EXPECT_EQ(
+        dt::selectMXScaleHostLayout(MXScaleLayout::GFX950, 1, /*isMatrixA=*/false, 32, 32, true),
+        dt::MXScaleHostLayout::Gfx950Preswizzle);
+    EXPECT_EQ(
+        dt::selectMXScaleHostLayout(MXScaleLayout::GFX950, 1, /*isMatrixA=*/false, 32, 32, false),
+        dt::MXScaleHostLayout::Canonical);
+}
+
+TEST(SelectMXScaleHostLayout, Gfx950OtherATilesKeepThePreswizzleDecision)
+{
+    // Free 64, and free 32 with a K block of 16 or 128, are not the 32x32 tile.
+    std::vector<std::pair<int64_t, int64_t>> const tiles = {{32, 64}, {16, 32}, {128, 32}};
+    for(auto const& [mxBlock, mxBlockFree] : tiles)
+    {
+        EXPECT_EQ(dt::selectMXScaleHostLayout(
+                      MXScaleLayout::GFX950, 1, /*isMatrixA=*/true, mxBlock, mxBlockFree, true),
+                  dt::MXScaleHostLayout::Gfx950Preswizzle);
+        EXPECT_EQ(dt::selectMXScaleHostLayout(
+                      MXScaleLayout::GFX950, 1, /*isMatrixA=*/true, mxBlock, mxBlockFree, false),
+                  dt::MXScaleHostLayout::Canonical);
+    }
+}
+
+TEST(SelectMXScaleHostLayout, Gfx950FreeOneKeepsThePreswizzleDecision)
+{
+    for(bool isMatrixA : {false, true})
+    {
+        EXPECT_EQ(dt::selectMXScaleHostLayout(MXScaleLayout::GFX950, 1, isMatrixA, 32, 1, true),
+                  dt::MXScaleHostLayout::Gfx950Preswizzle);
+        EXPECT_EQ(dt::selectMXScaleHostLayout(MXScaleLayout::GFX950, 1, isMatrixA, 32, 1, false),
+                  dt::MXScaleHostLayout::Canonical);
+    }
+}
+
+TEST(SelectMXScaleHostLayout, Gfx1250IsUnchangedForFreeOneAndFreeTile)
+{
+    for(bool isMatrixA : {false, true})
+        for(int64_t mxBlockFree : {1, 32, 128})
+            EXPECT_EQ(dt::selectMXScaleHostLayout(
+                          MXScaleLayout::GFX1250, 1, isMatrixA, 32, mxBlockFree, false),
+                      dt::MXScaleHostLayout::Gfx1250);
+}
+
+TEST(SelectMXScaleHostLayout, NoHostPreSwizzleOrNoMXIsCanonical)
+{
+    EXPECT_EQ(dt::selectMXScaleHostLayout(MXScaleLayout::GFX950, 0, true, 32, 32, true),
+              dt::MXScaleHostLayout::Canonical);
+    EXPECT_EQ(dt::selectMXScaleHostLayout(MXScaleLayout::GFX1250, 0, true, 32, 1, true),
+              dt::MXScaleHostLayout::Canonical);
+    EXPECT_EQ(dt::selectMXScaleHostLayout(MXScaleLayout::GFX950, 1, true, 0, 32, true),
+              dt::MXScaleHostLayout::Canonical);
+    EXPECT_EQ(dt::selectMXScaleHostLayout(MXScaleLayout::None, 1, true, 32, 32, true),
+              dt::MXScaleHostLayout::Canonical);
+}
+
+TEST(MXSwizzleOf, MapsHostLayoutsToTheSwizzleTheyNeed)
+{
+    EXPECT_EQ(dt::mxSwizzleOf(dt::MXScaleHostLayout::Canonical), MXScaleLayout::None);
+    // The 2D swizzle is applied by swizzleMXScale2D, not by generateMXInput.
+    EXPECT_EQ(dt::mxSwizzleOf(dt::MXScaleHostLayout::Gfx950Swizzled2D), MXScaleLayout::None);
+    EXPECT_EQ(dt::mxSwizzleOf(dt::MXScaleHostLayout::Gfx950Preswizzle), MXScaleLayout::GFX950);
+    EXPECT_EQ(dt::mxSwizzleOf(dt::MXScaleHostLayout::Gfx1250), MXScaleLayout::GFX1250);
+}
+
 // -----------------------------------------------------------------------------
 // 4.1  detail::hipMxScaleTypeForDataGenerator
 // -----------------------------------------------------------------------------
@@ -1532,6 +2027,71 @@ TEST(DecodeMXElement, UnsupportedDataTypeReturnsNaN)
                                                scale, data, 0, 0)));
     EXPECT_TRUE(std::isnan(dt::decodeMXElement(rocisa::DataType::Half,
                                                scale, data, 0, 0)));
+}
+
+// -----------------------------------------------------------------------------
+// 2D A scale swizzle: [S0,S4,S1,S5,S2,S6,S3,S7] within every group of 8 K blocks.
+// -----------------------------------------------------------------------------
+TEST(MXScale2DSwizzle, KBlockPositionsFollowTheMFMAKStepOrder)
+{
+    static constexpr int64_t position[16] = {0, 2, 4, 6, 1, 3, 5, 7, 8, 10, 12, 14, 9, 11, 13, 15};
+    for(int64_t kb = 0; kb < 16; ++kb)
+        EXPECT_EQ(dt::mxScale2DSwizzledKb(kb), position[kb]) << "kb=" << kb;
+}
+
+TEST(MXScale2DSwizzle, RejectsAPitchThatIsNotAMultipleOf8)
+{
+    std::vector<uint8_t> src(2 * 16), dst(2 * 16);
+    EXPECT_THROW(dt::swizzleMXScale2D(dst.data(), src.data(), 2, 12), std::runtime_error);
+    EXPECT_NO_THROW(dt::swizzleMXScale2D(dst.data(), src.data(), 2, 8));
+}
+
+TEST(MXScale2DSwizzle, SwizzlesEveryRowIndependently)
+{
+    const int64_t        rows = 3, kbp = 16;
+    std::vector<uint8_t> plain(rows * kbp), swizzled(rows * kbp);
+    std::iota(plain.begin(), plain.end(), uint8_t{0});
+    dt::swizzleMXScale2D(swizzled.data(), plain.data(), rows, kbp);
+    static constexpr size_t source[8] = {0, 4, 1, 5, 2, 6, 3, 7};
+    for(size_t i = 0; i < plain.size(); ++i)
+        EXPECT_EQ(swizzled[i], plain[i / 8 * 8 + source[i % 8]]) << "i=" << i;
+}
+
+// The whole buffer must exceed 2^31 bytes for a 32-bit offset to overflow, so this
+// allocates about 2 x 2.2 GB of host memory. Only the host swizzle is exercised.
+TEST(MXScale2DSwizzle, OffsetsBeyond2GiBAreNotTruncated)
+{
+    const int64_t rows = 70001, kbp = 30720;
+    const int64_t size = rows * kbp;
+    ASSERT_GT(size, std::numeric_limits<int32_t>::max());
+
+    std::vector<uint8_t> plain, swizzled;
+    try
+    {
+        plain.resize(size);
+        swizzled.assign(size, 0);
+    }
+    catch(std::bad_alloc const&)
+    {
+        GTEST_SKIP() << "not enough host memory for the 2 GiB swizzle buffers";
+    }
+    for(int64_t i = 0; i < size; ++i)
+        plain[i] = static_cast<uint8_t>(i ^ (i >> 8) ^ (i >> 16) ^ (i >> 24));
+    dt::swizzleMXScale2D(swizzled.data(), plain.data(), rows, kbp);
+
+    // The first row at or beyond 2^31 bytes, its predecessor, and the last row.
+    const int64_t firstRowBeyond = (int64_t(1) << 31) / kbp + 1;
+    for(int64_t r : {int64_t(0), firstRowBeyond - 1, firstRowBeyond, rows - 1})
+        for(int64_t kb = 0; kb < kbp; ++kb)
+            ASSERT_EQ(swizzled[r * kbp + dt::mxScale2DSwizzledKb(kb)], plain[r * kbp + kb])
+                << "r=" << r << " kb=" << kb;
+
+    // A strided sample over the whole buffer, covering every residue of kb mod 8.
+    for(int64_t i = 0; i < size; i += 1000003)
+    {
+        const int64_t r = i / kbp, kb = i % kbp;
+        ASSERT_EQ(swizzled[r * kbp + dt::mxScale2DSwizzledKb(kb)], plain[i]) << "i=" << i;
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1788,6 +2348,89 @@ TEST(DownsampleMXScaleFreeDim, MultiByteElementsAreCopiedWhole)
     EXPECT_EQ(dst[2], 0x11);
     EXPECT_EQ(dst[3], 0x22);
 }
+
+// A partial last group with mxBlockFree=32 must be the max over the rows that
+// exist, with no read past compactFreeDim and no write past the dst tensor.
+class DownsampleMXScalePartialMTest
+    : public ::testing::TestWithParam<std::tuple<size_t, size_t, bool>>
+{
+};
+
+static std::vector<uint8_t> makeRandomScaleBytes(size_t count, uint32_t seed)
+{
+    // Values stay in [1, 254] so 0xFF is a safe out-of-range sentinel.
+    std::vector<uint8_t> bytes(count);
+    uint32_t             state = seed;
+    for(uint8_t& b : bytes)
+    {
+        state = state * 1664525u + 1013904223u;
+        b     = static_cast<uint8_t>(1 + (state >> 16) % 254);
+    }
+    return bytes;
+}
+
+static uint8_t naiveGroupMax(
+    std::vector<uint8_t> const& src, size_t M, size_t kBlocks, bool kFast, size_t g, size_t kb)
+{
+    uint8_t best = 0;
+    for(size_t m = g * 32; m < std::min(g * 32 + 32, M); ++m)
+        best = std::max(best, src[kFast ? m * kBlocks + kb : kb * M + m]);
+    return best;
+}
+
+TEST_P(DownsampleMXScalePartialMTest, MatchesNaiveMaxOverExistingRows)
+{
+    auto [M, kBlocks, kFast] = GetParam();
+    const size_t tiled       = TensileLite::CeilDivide(M, size_t(32));
+    const size_t guard       = 16;
+
+    // The source is exactly M * kBlocks bytes, so a stray read is out of bounds.
+    std::vector<uint8_t> src = makeRandomScaleBytes(M * kBlocks, 1234u + static_cast<uint32_t>(M));
+    std::vector<uint8_t> dst(tiled * kBlocks + guard, 0xEE);
+
+    dt::downsampleMXScaleFreeDim(dst.data(), src.data(), M, kBlocks, /*mxBlockFree=*/32,
+                                 /*elemBytes=*/1, kFast, /*unsignedExponentScale=*/true);
+
+    for(size_t g = 0; g < tiled; ++g)
+        for(size_t kb = 0; kb < kBlocks; ++kb)
+            EXPECT_EQ(dst[kFast ? g * kBlocks + kb : kb * tiled + g],
+                      naiveGroupMax(src, M, kBlocks, kFast, g, kb))
+                << "g=" << g << " kb=" << kb;
+    for(size_t i = tiled * kBlocks; i < dst.size(); ++i)
+        EXPECT_EQ(dst[i], 0xEE) << "guard byte " << i << " was overwritten";
+}
+
+TEST_P(DownsampleMXScalePartialMTest, BytesBeyondTheCompactSourceAreNeverRead)
+{
+    auto [M, kBlocks, kFast] = GetParam();
+    const size_t tiled       = TensileLite::CeilDivide(M, size_t(32));
+
+    // Pad rows up to the next group with 0xFF: a read of any of them would win the max.
+    std::vector<uint8_t> src = makeRandomScaleBytes(M * kBlocks, 99u + static_cast<uint32_t>(M));
+    std::vector<uint8_t> padded = src;
+    padded.resize(tiled * 32 * kBlocks + 64, 0xFF);
+    std::vector<uint8_t> dst(tiled * kBlocks, 0xEE);
+
+    // The slow layout is strided by compactFreeDim, so the extra bytes sit past the
+    // last K block and the same invariant applies.
+    dt::downsampleMXScaleFreeDim(dst.data(), padded.data(), M, kBlocks, /*mxBlockFree=*/32,
+                                 /*elemBytes=*/1, kFast, /*unsignedExponentScale=*/true);
+
+    for(size_t g = 0; g < tiled; ++g)
+        for(size_t kb = 0; kb < kBlocks; ++kb)
+        {
+            uint8_t const got = dst[kFast ? g * kBlocks + kb : kb * tiled + g];
+            EXPECT_EQ(got, naiveGroupMax(src, M, kBlocks, kFast, g, kb))
+                << "g=" << g << " kb=" << kb;
+            EXPECT_NE(got, 0xFF) << "g=" << g << " kb=" << kb << " read a sentinel byte";
+        }
+}
+
+INSTANTIATE_TEST_SUITE_P(PartialM,
+                         DownsampleMXScalePartialMTest,
+                         ::testing::Combine(::testing::Values(1u, 16u, 33u, 40u, 100u, 1000u),
+                                            ::testing::Values(3u, 7u),
+                                            ::testing::Bool()));
 
 // =============================================================================
 //   Section 6 - varyMXScaleFreeTiles

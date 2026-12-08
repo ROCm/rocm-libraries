@@ -116,7 +116,7 @@ namespace hipblaslt_experimental
                 block = 128;
                 return ScaleKind::Block;
             default: // 128x4 (needs an order PartitionedGemm cannot set), the gfx950 32x8
-                // layout and the int4 group scales
+                // layout, the 32x32 A scale (its 2D tiles do not slice) and the int4 group scales
                 return ScaleKind::Refused;
             }
         }

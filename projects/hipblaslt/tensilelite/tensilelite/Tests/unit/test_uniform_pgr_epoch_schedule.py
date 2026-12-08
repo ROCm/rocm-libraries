@@ -31,7 +31,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from tensilelite.Components.Subtile.InstructionEmitter import (
-    SCALE_SUBTILES_PER_GROUP,
     InstructionEmitter,
 )
 from tensilelite.Components.Subtile.LogicalScheduler import (
@@ -467,6 +466,8 @@ class _TileInfo:
     loadRatioGR = 1.0
     numGRTotal = 0
     subtileShape = (1, 1)
+    lrSubtileShape = (2, 2)
+    scaleRowsPerGroup = 32
 
 
 class _VgprPool:
@@ -618,10 +619,10 @@ def test_tail_shifts_the_scale_dword_on_an_odd_depthu_count():
     assert "s_bitcmp1_b32" in text and "SizesSum+0" in text
     assert "s_cbranch_scc0" in text
     assert "SubtileTailScalePhase0_k0" in text
-    # One shift per scale vgpr, moving it down by a whole subtile group.
+    # One shift per scale vgpr, moving it down by a whole subtile group (two 8-bit scales).
     shifts = [l for l in text.splitlines() if "v_lshrrev_b32" in l]
     assert len(shifts) == 2
-    assert all(", %d," % (8 * SCALE_SUBTILES_PER_GROUP) in l for l in shifts)
+    assert all(", %d," % 16 in l for l in shifts)
 
 
 def _phase_bit(text):

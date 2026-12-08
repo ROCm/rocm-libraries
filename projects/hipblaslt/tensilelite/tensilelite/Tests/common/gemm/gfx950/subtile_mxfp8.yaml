@@ -88,6 +88,10 @@ BenchmarkProblems:
           - Exact: [768, 768, 1, 256]   # K = 1*DU; LCM(MT_M)=LCM(MT_N)=768
           - Exact: [768, 768, 1, 512]   # K = 2*DU
           - Exact: [768, 768, 1, 768]   # K = 3*DU (K-loop)
+          # Partial-M regression guard for the 1D 32x1 scale; the 2D twin is subtile_mxfp8_a32x32.yaml.
+          - Exact: [1, 768, 1, 256]
+          - Exact: [33, 768, 1, 256]
+          - Exact: [100, 768, 1, 256]
 
   ########################################
   # FP8 TN — PGR=2 (scheduler path), DU = 2*MI_K = 256, MT 128x128
@@ -143,6 +147,10 @@ BenchmarkProblems:
           - Exact: [768, 768, 1, 256]   # K = 1*DU; LCM(MT_M)=LCM(MT_N)=768
           - Exact: [768, 768, 1, 512]   # K = 2*DU
           - Exact: [768, 768, 1, 768]   # K = 3*DU (K-loop)
+          # Partial-M regression guard for the 1D 32x1 scale; the 2D twin is subtile_mxfp8_a32x32.yaml.
+          - Exact: [1, 768, 1, 256]
+          - Exact: [33, 768, 1, 256]
+          - Exact: [100, 768, 1, 256]
 
   ########################################
   # FP8 TN — PGR=0, multi-DU (auto-detected), MT 256x256
@@ -233,6 +241,10 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 512]   # K = 2*DepthU
           - Exact: [256, 256, 1, 1024]  # K = 4*DepthU
           - Exact: [256, 256, 1, 4096]  # K = 16*DepthU — many iters, StreamK partial tiles
+          # Partial-M regression guard for the 1D 32x1 scale; the 2D twin is subtile_mxfp8_a32x32.yaml.
+          - Exact: [1, 256, 1, 256]
+          - Exact: [33, 256, 1, 256]
+          - Exact: [100, 256, 1, 256]
 
   ########################################
   # FP8 TN — PGR=1, multi-DU, MT 256x256 — StreamK correctness regression

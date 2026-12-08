@@ -268,7 +268,8 @@ namespace hipblaslt_experimental
         * ``HIPBLAS_OP_N`` for B and ``batch_count`` 1. A Batch split works for every op.
         * HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT is refused: it needs
         * HIPBLASLT_ORDER_COL256_R128_EXT, which a PartitionedGemm cannot set.
-        * BLK32_UE8M0_32_8_EXT (a gfx950 layout) and the int4 group-scale modes are refused too.
+        * BLK32_UE8M0_32_8_EXT (a gfx950 layout), BLK32x32_UE8M0_EXT (A only) and the int4
+        * group-scale modes are refused too.
         * Each refusal returns ``HIPBLAS_STATUS_NOT_SUPPORTED`` and logs the reason.
         *
         *  Sub-byte types (fp4, fp6) are split so that every slice starts on a whole byte of

@@ -31,6 +31,7 @@ from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+from ..Common.MxScaleLayout import isMxScaleLimitTracked, mxHostScaleRowsPerGroup
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
@@ -579,7 +580,8 @@ class StreamK(TileProcessingStrategy):
         the smaller per-uid swizzle sub-stride, not a compression).
 
         For MXSA/MXSB (MX swizzled/pre-shuffle case), the swizzled block size
-        is 32 * 256 so an additional *32 multiplier is needed.
+        is 32 * 256 so an additional *32 multiplier is needed (1 for the 2D A
+        scale, which stores one scale row per 32-row group).
 
         For Sparse problems the compressed data operand and the Metadata
         tensor genuinely hold fewer elements per DepthU of computation, so
@@ -591,7 +593,7 @@ class StreamK(TileProcessingStrategy):
             if key in kernel:
                 _DepthU = kernel[key]
                 if kernel.get("UseSubtileImpl"):
-                    _DepthU = (_DepthU * 32)
+                    _DepthU = _DepthU * mxHostScaleRowsPerGroup(kernel, tc)
                 # Dual-period MXFP8: _DepthUMXS* counts the full 256-K scale
                 # epoch, but a StreamK iteration is one data-DU (DepthU), and
                 # the mainloop advances the scale SRD once per epoch (every
@@ -1173,7 +1175,7 @@ class StreamK(TileProcessingStrategy):
         module.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(sTmp+1), comment="accum GsuOffset term to tilestart"))
 
         # The offset just folded into tileStart advances the SRD base, so the
-        # dual-period scale windows must shrink by the same amount, or
+        # tracked scale windows (dual-period, 2D A) must shrink by the same amount, or
         # base+num_records no longer ends at the scale allocation. computeLoadSrd
         # sizes them as (numLine+1)*span measured from the *tile* start, so for a
         # work item that begins mid-tile the window hangs over the end by exactly
@@ -1183,7 +1185,7 @@ class StreamK(TileProcessingStrategy):
         # advances; this is the pre-loop advance it cannot see. A and B are left
         # alone: their Srd+2 is a tile-boundary window with its own slack, and
         # shrinking it clips legitimate top-group reads.
-        if kernel.get("_DualPeriodMXFP8") and tc in ("MXSA", "MXSB"):
+        if isMxScaleLimitTracked(kernel, tc):
             module.add(SSubU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr("Srd%s+2"%tc), src1=sgpr(sTmp+0),
                                comment="shrink num_records by the SK K-start base advance"))
 

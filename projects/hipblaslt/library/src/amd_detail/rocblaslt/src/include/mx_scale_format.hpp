@@ -15,7 +15,7 @@ enum class rocblaslt_mx_scale_need
 {
     Any, // no MX scales
     Natural, // packed MX scales: NoSwizzle or InMemorySwizzle
-    PreSwizzled, // Block_32_UE8M0_32_8_EXT: HostPreSwizzle
+    PreSwizzled, // Block_32_UE8M0_32_8_EXT, Block_32x32_UE8M0_EXT: HostPreSwizzle
     Conflict, // packed on one side, pre-swizzled on the other: no layout
     PreSwizzled128x4, // Block_32_UE8M0_128_4_EXT: HostPreSwizzle128x4
 };
@@ -35,6 +35,7 @@ inline rocblaslt_mx_scale_need
     case Scale::Block_128_UE8M0:
         return rocblaslt_mx_scale_need::Natural;
     case Scale::Block_32_UE8M0_32_8_EXT:
+    case Scale::Block_32x32_UE8M0_EXT:
         return rocblaslt_mx_scale_need::PreSwizzled;
     case Scale::Block_32_UE8M0_128_4_EXT:
         return rocblaslt_mx_scale_need::PreSwizzled128x4;
@@ -59,6 +60,44 @@ inline rocblaslt_mx_scale_need
 {
     return rocblaslt_mx_scale_need_combine(rocblaslt_mx_scale_need_for(scaleA),
                                            rocblaslt_mx_scale_need_for(scaleB));
+}
+
+inline bool isW4A16ScaleFormat(RocblasltContractionProblem::ScalingFormat format)
+{
+    using Format = RocblasltContractionProblem::ScalingFormat;
+    switch(format)
+    {
+    case Format::Block_32_BF16:
+    case Format::Block_64_BF16:
+    case Format::Block_128_BF16:
+    case Format::Block_32_BF16_ZP:
+    case Format::Block_64_BF16_ZP:
+    case Format::Block_128_BF16_ZP:
+    case Format::Block_32_F16:
+    case Format::Block_64_F16:
+    case Format::Block_128_F16:
+    case Format::Block_32_F16_ZP:
+    case Format::Block_64_F16_ZP:
+    case Format::Block_128_F16_ZP:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Whether the scale formats of A and B may be used together. Block_32x32_UE8M0_EXT is an
+// A-only format whose B must be the pre-swizzled Block_32_UE8M0_32_8_EXT; otherwise either
+// side may be unscaled, both must be the same format, or A is a w4a16 format with a scalar B.
+inline bool rocblaslt_scale_pair_valid(RocblasltContractionProblem::ScalingFormat scaleA,
+                                       RocblasltContractionProblem::ScalingFormat scaleB)
+{
+    using Scale = RocblasltContractionProblem::ScalingFormat;
+    if(scaleB == Scale::Block_32x32_UE8M0_EXT)
+        return false;
+    if(scaleA == Scale::Block_32x32_UE8M0_EXT)
+        return scaleB == Scale::Block_32_UE8M0_32_8_EXT;
+    return (isW4A16ScaleFormat(scaleA) && scaleB == Scale::Scalar) || scaleA == Scale::None
+           || scaleB == Scale::None || scaleA == scaleB;
 }
 
 inline bool rocblaslt_mx_scale_layout_ok(rocblaslt_mx_scale_need need, int kernelLayout)
@@ -88,7 +127,8 @@ inline const char* rocblaslt_mx_scale_mismatch_message(rocblaslt_mx_scale_need n
     case rocblaslt_mx_scale_need::Natural:
         return "packed MX scales need a NoSwizzle or InMemorySwizzle kernel";
     case rocblaslt_mx_scale_need::PreSwizzled:
-        return "Block_32_UE8M0_32_8_EXT scales need a HostPreSwizzle kernel";
+        return "Block_32_UE8M0_32_8_EXT and Block_32x32_UE8M0_EXT scales need a HostPreSwizzle "
+               "kernel";
     case rocblaslt_mx_scale_need::PreSwizzled128x4:
         return "Block_32_UE8M0_128_4_EXT scales need a HostPreSwizzle128x4 kernel";
     case rocblaslt_mx_scale_need::Conflict:

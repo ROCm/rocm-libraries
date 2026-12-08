@@ -88,6 +88,28 @@ namespace
         }
     }
 
+    // One byte per 32 rows of M and 32 K elements, K blocks padded to a multiple of 8; rocRoller
+    // never changes it.
+    TEST(ScaleBufferSize, smoke_Block32x32IsADenseMBlockByPaddedKBlockMatrix)
+    {
+        hipblaslt_scaling_format const format = hipblaslt_scaling_format::Block_32x32_UE8M0_EXT;
+        EXPECT_EQ(blockSize(format), 32);
+        EXPECT_TRUE(isBlockScaling(format));
+        EXPECT_EQ(scaleDataType(format), HIP_R_8F_UE8M0);
+        EXPECT_STREQ(mxScaleFormatName(format), "UE8M0");
+        // dataRow = K, dataCol = M.
+        for(bool rocroller : {false, true})
+        {
+            SCOPED_TRACE(rocroller);
+            EXPECT_EQ(blockScaleBufferSize(288, 96, format, true, rocroller), 48);
+            EXPECT_EQ(blockScaleBufferSize(32, 32, format, true, rocroller), 8);
+            EXPECT_EQ(blockScaleBufferSize(256, 64, format, true, rocroller), 16);
+            EXPECT_EQ(blockScaleBufferSize(4128, 128, format, true, rocroller), 544);
+            // A partial last K block still takes a whole scale: ceil(300 / 32) = 10, padded to 16.
+            EXPECT_EQ(blockScaleBufferSize(300, 96, format, true, rocroller), 48);
+        }
+    }
+
     TEST(ScaleBufferSize, smoke_OtherFormatsKeepTheirExistingPadding)
     {
         for(auto format : {hipblaslt_scaling_format::Block_32_UE8M0,

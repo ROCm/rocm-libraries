@@ -77,7 +77,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit, splatFirst
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxHostScaleRowsPerGroup, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO
 from .Common.LdsReadPlan import effective_lrvw_tile, effective_lrvw_unroll, \
@@ -5602,14 +5602,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # TODO: Move this calculation to host-side?
     if (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]) and kernel["UseSubtileImpl"]:
       # The scale GR steps one group per 32 rows of the free dim, so Strides<tc>
-      # must hold that group's byte span, roundUp(ceil(K/mxBlock), 8) * 32.  Both
-      # numbers are properties of the swizzled layout: preSwizzleScalesGFX950 pads
-      # the K blocks to a multiple of 8 and groups 32 rows of the free dim.  The
-      # span is therefore derived from K on every layout rather than read back out
-      # of Strides<tc>+0, which only equals paddedKBlocks when the free dim is the
-      # slow one and the host did pad -- an assumption this code cannot check and
-      # which NoSwizzle breaks.  Costs four SALU in the prologue, once.
-      SWIZZLE_GROUP_ROWS = 32   # free-dim rows per scale group
+      # must hold that group's byte span, roundUp(ceil(K/mxBlock), 8) * rows, where
+      # rows is the scale rows the host stores per group (32, or 1 for the 2D A
+      # scale).  Both numbers are properties of the swizzled layout:
+      # preSwizzleScalesGFX950 pads the K blocks to a multiple of 8 and groups
+      # 32 rows of the free dim.  The span is therefore derived from K on every
+      # layout rather than read back out of Strides<tc>+0, which only equals
+      # paddedKBlocks when the free dim is the slow one and the host did pad -- an
+      # assumption this code cannot check and which NoSwizzle breaks.  Costs four
+      # SALU in the prologue, once.
       K_BLOCK_PAD        = 8    # K blocks the host pads up to
       for tc in ("MXSA", "MXSB"):
         mxBlock = kernel["ProblemType"]["MXBlock%s" % tc[-1]]
@@ -5617,11 +5618,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # No scales on this operand, so Strides<tc> is not a scale stride --
           # and may not be allocated at all.
           continue
+        scaleRows = mxHostScaleRowsPerGroup(kernel, tc)
         # The ceil-divides below are shifts, so both have to be powers of two.
         assert mxBlock & (mxBlock - 1) == 0, \
                "MXBlock%s must be a power of two, got %u" % (tc[-1], mxBlock)
         module.addComment("%s group span = roundUp(ceil(K/%u), %u) * %u"
-                          % (tc, mxBlock, K_BLOCK_PAD, SWIZZLE_GROUP_ROWS))
+                          % (tc, mxBlock, K_BLOCK_PAD, scaleRows))
         module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("SizesSum"), src1=(mxBlock - 1),
                            comment="K + %u - 1"%mxBlock))
         module.add(SLShiftRightB32(sgpr("Strides%s"%tc), mxBlock.bit_length() - 1, sgpr("Strides%s"%tc),
@@ -5631,9 +5633,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(SLShiftRightB32(sgpr("Strides%s"%tc), K_BLOCK_PAD.bit_length() - 1, sgpr("Strides%s"%tc),
                                    comment="roundUp(K blocks, %u) / %u"%(K_BLOCK_PAD, K_BLOCK_PAD)))
         module.add(SLShiftLeftB32(sgpr("Strides%s"%tc),
-                                  (K_BLOCK_PAD * SWIZZLE_GROUP_ROWS).bit_length() - 1,
+                                  (K_BLOCK_PAD * scaleRows).bit_length() - 1,
                                   sgpr("Strides%s"%tc),
-                                  comment="* %u blocks * %u bytes"%(K_BLOCK_PAD, SWIZZLE_GROUP_ROWS)))
+                                  comment="* %u blocks * %u bytes"%(K_BLOCK_PAD, scaleRows)))
 
     # Open persistent loop
     loopComponent = Component.PersistentLoop.find(self)

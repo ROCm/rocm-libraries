@@ -567,6 +567,9 @@ struct RocblasltContractionProblem
         Block_32_UE8M0_128_4_EXT,
         // E8M0 per 128 elements along K (1x128 blocks), packed like Block_32_UE8M0.
         Block_128_UE8M0,
+        // A only: one E8M0 scale per 32x32 block, layout [ceil(M/32)][roundUp(ceil(K/32), 8)]
+        // with the K blocks interleaved by MFMA K step in every group of 8.
+        Block_32x32_UE8M0_EXT,
     };
 
     hipblasOperation_t trans_a;

@@ -877,6 +877,23 @@ namespace TensileLite
             return padk * m_n * b;
         }
 
+        // Only the 2D A scale has its own gfx950 layout; B and 1D scales never do.
+        static bool scaleIsSwizzled2D(MXScaleLayout                 archLayout,
+                                      int32_t                       mxScaleFormat,
+                                      ContractionProblemGemm const& problem,
+                                      int32_t                       tensorIdx)
+        {
+            if(tensorIdx != ContractionProblemGemm::TENSOR::MXSA)
+                return false;
+            return detail::selectMXScaleHostLayout(archLayout,
+                                                   mxScaleFormat,
+                                                   /*isMatrixA=*/true,
+                                                   static_cast<int64_t>(problem.mxBlockA()),
+                                                   static_cast<int64_t>(problem.mxBlockFreeA()),
+                                                   false)
+                   == detail::MXScaleHostLayout::Gfx950Swizzled2D;
+        }
+
         double DataInitialization::GetRepresentativeBetaValue(po::variables_map const& args)
         {
             auto argValue = args["init-beta"].as<int>();
@@ -1030,14 +1047,20 @@ namespace TensileLite
                             numAllocatedBytes = multiplyElementSize(
                                 numAllocatedElements, rocisa::GetElementSize(dataType));
                         }
-                        if (i == ContractionProblemGemm::TENSOR::MXSA && problem.mxBlockA() != 0)
+                        // The swizzled 2D scale is uploaded unpadded, so it keeps the exact
+                        // descriptor size.
+                        bool const swizzled2DScale
+                            = scaleIsSwizzled2D(m_mxScaleLayout, m_mxScaleFormat, problem, i);
+                        if(!swizzled2DScale && i == ContractionProblemGemm::TENSOR::MXSA
+                           && problem.mxBlockA() != 0)
                         {
                             bool unrollMajor = (problem.freeIndicesA()[0].i != 0);
                             size_t MX = problem.mxBlockA();
                             size_t dimk = 128 / MX;
                             numAllocatedElements = getSwizzledMXTensorNumAllocatedElements(problem.tensors()[i], dimk, unrollMajor);
                         }
-                        else if (i == ContractionProblemGemm::TENSOR::MXSB && problem.mxBlockB() != 0)
+                        else if(!swizzled2DScale && i == ContractionProblemGemm::TENSOR::MXSB
+                                && problem.mxBlockB() != 0)
                         {
                             bool unrollMajor = (problem.freeIndicesB()[0].i != 0);
                             size_t MX = problem.mxBlockB();
@@ -2136,51 +2159,41 @@ namespace TensileLite
             m_mxPreswizzledA = false;
             m_mxPreswizzledB = false;
 
-            MXScaleLayout layoutA = MXScaleLayout::None;
-            MXScaleLayout layoutB = MXScaleLayout::None;
-
-            if(m_mxScaleFormat > 0 && m_mxScaleLayout == MXScaleLayout::GFX950
-               && m_currentSolution != nullptr)
-            {
-                auto const&      mi            = m_currentSolution->sizeMapping.matrixInstruction;
-                size_t           MiK           = static_cast<size_t>(mi[2]);
+            // The gfx950 1xK pre-swizzle depends on the solution's MFMA K and on the
+            // scale tensor being a whole number of 32 x 256 tiles.
+            auto gfx950PreswizzleApplies = [&](TensorDescriptor const& scaleDesc,
+                                               size_t                  mxBlock,
+                                               size_t                  boundIdx) {
+                if(m_currentSolution == nullptr || mxBlock == 0)
+                    return false;
+                int32_t const    miK           = m_currentSolution->sizeMapping.matrixInstruction[2];
                 constexpr size_t swizzleTileMN = 32; // 2 SIMDs * 16 lanes per wave for MN access
                 constexpr size_t tileK         = 256 / swizzleTileMN; // scale blocks per wave in K
-
+                if(miK <= 0 || miK % mxBlock != 0)
+                    return false;
                 // The scale tensor is [K blocks, MN] for a K-contiguous operand and
                 // the transpose of that for a free-dim contiguous one.
-                auto scaleDimsFor = [](TensorDescriptor const& scaleDesc, size_t boundIdx) {
-                    auto const& s = scaleDesc.sizes();
-                    // returns {K blocks, MN}
-                    return std::make_pair(s[boundIdx], s[boundIdx == 0 ? 1 : 0]);
-                };
+                std::vector<size_t> const& sizes = scaleDesc.sizes();
+                return sizes[boundIdx] % tileK == 0
+                       && sizes[boundIdx == 0 ? 1 : 0] % swizzleTileMN == 0;
+            };
 
-                if(MiK > 0)
-                {
-                    if(problem.mxBlockA() > 0 && MiK % problem.mxBlockA() == 0)
-                    {
-                        auto const [kBlocksA, mnA]
-                            = scaleDimsFor(problem.mxsa(), problem.boundIndices()[0].a);
-                        if(kBlocksA % tileK == 0 && mnA % swizzleTileMN == 0)
-                            layoutA = MXScaleLayout::GFX950;
-                    }
-
-                    if(problem.mxBlockB() > 0 && MiK % problem.mxBlockB() == 0)
-                    {
-                        auto const [kBlocksB, mnB]
-                            = scaleDimsFor(problem.mxsb(), problem.boundIndices()[0].b);
-                        if(kBlocksB % tileK == 0 && mnB % swizzleTileMN == 0)
-                            layoutB = MXScaleLayout::GFX950;
-                    }
-                }
-            }
-            else if(m_mxScaleFormat > 0 && m_mxScaleLayout == MXScaleLayout::GFX1250)
-            {
-                if(problem.mxBlockA() > 0)
-                    layoutA = MXScaleLayout::GFX1250;
-                if(problem.mxBlockB() > 0)
-                    layoutB = MXScaleLayout::GFX1250;
-            }
+            detail::MXScaleHostLayout const layoutA = detail::selectMXScaleHostLayout(
+                m_mxScaleLayout,
+                m_mxScaleFormat,
+                /*isMatrixA=*/true,
+                static_cast<int64_t>(problem.mxBlockA()),
+                static_cast<int64_t>(problem.mxBlockFreeA()),
+                gfx950PreswizzleApplies(
+                    problem.mxsa(), problem.mxBlockA(), problem.boundIndices()[0].a));
+            detail::MXScaleHostLayout const layoutB = detail::selectMXScaleHostLayout(
+                m_mxScaleLayout,
+                m_mxScaleFormat,
+                /*isMatrixA=*/false,
+                static_cast<int64_t>(problem.mxBlockB()),
+                static_cast<int64_t>(problem.mxBlockFreeB()),
+                gfx950PreswizzleApplies(
+                    problem.mxsb(), problem.mxBlockB(), problem.boundIndices()[0].b));
 
             // We pass cpuInput.valid (host) pointers because the CPU reference
             // path needs those bytes host-side anyway.
@@ -2193,8 +2206,21 @@ namespace TensileLite
                       rocisa::DataType        scaleEltType,
                       bool                    transposed,
                       bool                    isMatrixA,
-                      MXScaleLayout           swizzleLayout,
+                      detail::MXScaleHostLayout hostLayout,
                       bool*                   preswizzledFlag) {
+                  MXScaleLayout const swizzleLayout = detail::mxSwizzleOf(hostLayout);
+                  bool const          swizzled2D
+                      = hostLayout == detail::MXScaleHostLayout::Gfx950Swizzled2D;
+                  size_t const boundIdx = isMatrixA ? problem.boundIndices()[0].a
+                                                    : problem.boundIndices()[0].b;
+                  bool const kFast    = (boundIdx == 0);
+
+                  // The K-slow 2D downsample writes a free stride that the swizzled
+                  // layout does not define.
+                  if(swizzled2D && !kFast)
+                      throw std::runtime_error(
+                          "2D MX scale on gfx950 supports only K-contiguous (TN) operands");
+
                   if(abFromInitArray && dataDesc.dataType() != rocisa::DataType::Float8
                      && dataDesc.dataType() != rocisa::DataType::BFloat8
                      && dataDesc.dataType() != rocisa::DataType::Float4)
@@ -2248,14 +2274,14 @@ namespace TensileLite
 
                   auto const cachedSwizzled = m_mxSwizzledDescriptor.find(scaleTensorEnum);
                   bool const hasMatchingSwizzledScale
-                      = swizzleLayout != MXScaleLayout::None
+                      = hostLayout != detail::MXScaleHostLayout::Canonical
                         && cachedSwizzled != m_mxSwizzledDescriptor.end()
                         && cachedSwizzled->second == scaleDesc;
 
                   // A canonical-only upload means gpuInput.valid no longer holds a
                   // trustworthy swizzled scale for this tensor, so clear the cache tag
                   // before any later reuse decision observes stale metadata.
-                  if(swizzleLayout == MXScaleLayout::None)
+                  if(hostLayout == detail::MXScaleHostLayout::Canonical)
                       m_mxSwizzledDescriptor.erase(scaleTensorEnum);
 
                   // gfx950 can skip regeneration only when the descriptor is unchanged
@@ -2263,7 +2289,8 @@ namespace TensileLite
                   // scale descriptor. When that cache hit happens, remember that
                   // gpuInput.valid already contains the solution-ready layout.
                   if(m_mxScaleLayout == MXScaleLayout::GFX950 && descriptorsUnchanged
-                     && (swizzleLayout == MXScaleLayout::None || hasMatchingSwizzledScale))
+                     && (hostLayout == detail::MXScaleHostLayout::Canonical
+                         || hasMatchingSwizzledScale))
                   {
                       if(hasMatchingSwizzledScale)
                           *preswizzledFlag = true;
@@ -2304,8 +2331,6 @@ namespace TensileLite
                   // kernel and CPU reference read every (free, k_block) at the right byte
                   // (develop #7683). K-slow layouts keep K as the slow axis and the
                   // pre-memset zero tail already covers the padding.
-                  auto const  boundIdx = isMatrixA ? problem.boundIndices()[0].a
-                                                   : problem.boundIndices()[0].b;
                   auto const  freeIdx  = isMatrixA ? problem.freeIndicesA()[0].i
                                                    : problem.freeIndicesB()[0].i;
                   size_t const compactKBlocks
@@ -2313,7 +2338,6 @@ namespace TensileLite
                   size_t const paddedKBlocks = scaleDesc.sizes()[boundIdx];
                   size_t const compactFree   = dataDesc.sizes()[freeIdx];
                   size_t const scaleElemSize = DataTypeInfo::Get(scaleDesc.dataType()).elementSize;
-                  bool const   kFast         = (boundIdx == 0);
                   // Bytes generateMXInput emits per batch, before K-block padding.
                   size_t const naturalBytes
                       = ((rows + mxBlock - 1) / mxBlock) * cols * scaleElemSize;
@@ -2334,7 +2358,7 @@ namespace TensileLite
                   if(mxBlockFree > 1 && !descriptorsUnchanged)
                       mxFreeStaging.assign(compactFree * compactKBlocks * scaleElemSize, 0x00);
 
-                  if(abFromInitArray && mxBlockFree > 1)
+                  if(abFromInitArray && mxBlockFree > 1 && !swizzled2D)
                       throw std::runtime_error(
                           "mx-data-generator=0 is not supported with MXBlockFree > 1");
 
@@ -2355,24 +2379,27 @@ namespace TensileLite
                       // Scales follow init-mx-a/b, but only the entries generateMXInput
                       // would emit are kept so the K-block padding stays zero exactly as
                       // in the generated layout.
+                      // A 2D scale tensor has one row per free tile, not per free element.
+                      size_t const initNaturalBytes
+                          = swizzled2D ? tiledFree * compactKBlocks * scaleElemSize : naturalBytes;
                       std::vector<uint8_t> initScale(scaleDesc.totalAllocatedBytes());
                       initArray(scaleDesc.dataType(), scaleInitMode, initScale.data(), scaleDesc);
                       for(size_t b = 0; b < batchCount; b++)
                       {
                           auto const natural = naturalMXScaleFromCanonical(
                               initScale.data() + b * scaleBatchStrideBytes,
-                              naturalBytes,
+                              initNaturalBytes,
                               kFast,
-                              compactFree,
+                              tiledFree,
                               compactKBlocks,
                               paddedKBlocks,
                               scaleElemSize);
                           auto* scalePtr = static_cast<uint8_t*>(pristineScale.cpuInput.valid.get())
                                            + b * scaleBatchStrideBytes;
-                          std::memcpy(scalePtr, natural.data(), naturalBytes);
+                          std::memcpy(scalePtr, natural.data(), initNaturalBytes);
                           if(kFast)
                               restrideMXScaleBufferKFast(
-                                  scalePtr, compactFree, compactKBlocks, paddedKBlocks, scaleElemSize);
+                                  scalePtr, tiledFree, compactKBlocks, paddedKBlocks, scaleElemSize);
                       }
                   }
                   else if(!descriptorsUnchanged)
@@ -2431,11 +2458,33 @@ namespace TensileLite
                   // (generation is seeded, so this matches regenerating with the
                   // layout); the cpuInput.valid copy stays canonical for the CPU
                   // reference.
-                  if(swizzleLayout != MXScaleLayout::None && pristineScale.gpuInput.valid)
+                  if(swizzled2D && pristineScale.gpuInput.valid)
                   {
-                      // GFX950 2D has no defined in-device layout yet. gfx1250 2D
+                      // The canonical scale is plain K-block order. Upload exactly its
+                      // size (no pre-swizzle padding) so sanitizers and bounds checks can
+                      // catch overreads.
+                      std::vector<uint8_t> gpuScaleBuf(scaleDesc.totalAllocatedBytes(), 0);
+                      for(size_t b = 0; b < batchCount; b++)
+                          detail::swizzleMXScale2D(
+                              gpuScaleBuf.data() + b * scaleBatchStrideBytes,
+                              static_cast<uint8_t const*>(pristineScale.cpuInput.valid.get())
+                                  + b * scaleBatchStrideBytes,
+                              static_cast<int64_t>(tiledFree),
+                              static_cast<int64_t>(paddedKBlocks));
+                      invalidateGPUValid(pristineScale);
+                      HIP_CHECK_EXC(hipMemcpy(pristineScale.gpuInput.valid.get(),
+                                              gpuScaleBuf.data(),
+                                              gpuScaleBuf.size(),
+                                              hipMemcpyHostToDevice));
+                      m_mxSwizzledDescriptor[scaleTensorEnum] = scaleDesc;
+                      *preswizzledFlag                        = true;
+                  }
+                  else if(swizzleLayout != MXScaleLayout::None && pristineScale.gpuInput.valid)
+                  {
+                      // gfx950 2D tiles other than the 32x32 A scale (handled by the
+                      // swizzled2D branch above) have no in-device layout. gfx1250 2D
                       // is the 1D dimk permute on the compressed (tiledFree ×
-                      // K/MXBlock) tensor, which TDM already consumes.
+                      // K/MXBlock) tensor, which TDM consumes.
                       if(mxBlockFree > 1 && swizzleLayout != MXScaleLayout::GFX1250)
                           throw std::runtime_error(
                               "MXScaleFormat pre-swizzle is not supported with "

@@ -13,14 +13,17 @@
 namespace rocblaslt
 {
     /// Attach hipBLASLt's MX block scale for A and declare its buffer layout.
-    /// scalesArePacked is false only for the pre-swizzled gfx950 buffer.
+    /// scalesArePacked is false only for the pre-swizzled gfx950 buffer and the 32x32 buffer.
+    /// mxBlockFree is the free-dimension (M) extent of one scale tile: 32 only for the 32x32
+    /// A format, 1 (one scale per row) otherwise.
     inline void setHostMXScaleA(TensileLite::ContractionProblemGemm& problem,
                                 rocisa::DataType                     mxType,
                                 int                                  mxBlock,
                                 bool                                 padScaleTensorFreeDim,
-                                bool                                 scalesArePacked = true)
+                                bool                                 scalesArePacked = true,
+                                int                                  mxBlockFree     = 1)
     {
-        problem.setMXScaleA(mxType, mxBlock, {}, padScaleTensorFreeDim);
+        problem.setMXScaleA(mxType, mxBlock, {}, padScaleTensorFreeDim, mxBlockFree);
         problem.setCustomKernelMXScaleAIsPacked(scalesArePacked);
     }
 
