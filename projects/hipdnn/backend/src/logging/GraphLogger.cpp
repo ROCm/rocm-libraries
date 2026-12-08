@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "GraphLogger.hpp"
+#include "GraphJsonText.hpp"
 #include "Logging.hpp"
 
 #include <atomic>
@@ -130,12 +131,26 @@ void GraphLogger::logGraph(const uint8_t* serializedGraph, size_t size)
         return;
     }
 
+    // Names are free-form bytes, so invalid UTF-8 is replaced with U+FFFD instead of failing
+    // the dump. The text is built before the file is opened, so a failure cannot leave an
+    // empty file behind that later calls would skip as already logged.
     const nlohmann::json graphJson = *graph;
+    if(const auto path = graph_json_text::findNonFiniteNumberPath(graphJson))
+    {
+        HIPDNN_BACKEND_LOG_WARN(
+            "Failed to log graph \"{}\" with id {}: non-finite JSON number at {}",
+            graphName,
+            graphId,
+            *path);
+        return;
+    }
+    const std::string graphText
+        = graphJson.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
 
     std::ofstream file(fullPath);
     if(file.is_open())
     {
-        file << graphJson.dump(2);
+        file << graphText;
         file.close();
         HIPDNN_BACKEND_LOG_INFO(
             "Writing graph \"{}\" with id {} to {}", graphName, graphId, fullPath.string());

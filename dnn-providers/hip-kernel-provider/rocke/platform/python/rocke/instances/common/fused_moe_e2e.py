@@ -144,15 +144,15 @@ __all__ = [
 def _default_gemm_tile() -> TileSpec:
     """Tuned MFMA tile for the fused-MoE batched GEMMs.
 
-    Sweep result on MI355X (``examples/gfx950/moe/tune_gate_up_silu.py``):
+    Sweep result on gfx950 (``examples/gfx950/moe/tune_gate_up_silu.py``):
     ``tile_m=32, tile_n=128, tile_k=64, warp_m=1, warp_n=2,
     atom=32x32x16`` is the fastest correctness-clean tile for the
     graph-captured packed path on both small and decode shapes:
 
-    * small_T32_E4_K2_H128_I256: 0.039 ms (packed), 0.0394 ms
-      (experimental fused)
-    * decode_T1_E8_K2_H4096_I7168: 0.421 ms (packed), 0.442 ms
-      (experimental fused)
+    * small_T32_E4_K2_H128_I256: packed slightly faster than the
+      experimental fused kernel
+    * decode_T1_E8_K2_H4096_I7168: packed faster than the experimental
+      fused kernel
 
     This keeps the production default on the faster packed path while
     leaving the fused gate+up+silu kernel available via
@@ -253,11 +253,11 @@ def _default_gfx1250_wmma_gemm_tile() -> TileSpec:
 def _large_batch_gemm_tile() -> TileSpec:
     """Measured winner for large hidden + T>=32 shapes.
 
-    Sweep result (``/tmp/sweep_moe_tiles.py``):
-    * batch32_E8_K2_H4096_I7168: t64n128k64_w2x2_atom32 + static = 0.5356 ms
-      vs t32n128 static = 0.5360 ms (tie, slightly better).
-    * prefill_T128_E8_K2_H4096_I7168: t64n128 dynamic = 0.9074 ms
-      vs t32n128 dynamic = 1.0587 ms.
+    Sweep result:
+    * batch32_E8_K2_H4096_I7168: t64n128k64_w2x2_atom32 + static ties
+      t32n128 static (marginally ahead).
+    * prefill_T128_E8_K2_H4096_I7168: t64n128 dynamic is clearly faster
+      than t32n128 dynamic.
 
     Keep the default t32 tile for decode/small, but use this tile for
     larger T on production hidden sizes.
@@ -287,13 +287,13 @@ def _sparse_batch_gemm_tile() -> TileSpec:
     padded GEMM work.
 
     Sweep result (perf_moe, best-of-5, datacenter T128/E32/K5/H8192/I8192,
-    dynamic path on gfx950 / MI355X):
+    dynamic path on gfx950):
 
-    * ``_large_batch_gemm_tile`` (t64n128k64 w2x2): 3.91 ms
-    * t32n256k64 w1x4:                              3.48 ms
-    * t32n128k128 w1x2 (this tile):                ~3.24 ms (deeper
-      ``tile_k=128`` lifts the dominant gate+up GEMM's arithmetic
-      intensity over the t32n256k64 variant)
+    * ``_large_batch_gemm_tile`` (t64n128k64 w2x2): the slowest
+    * t32n256k64 w1x4: faster
+    * t32n128k128 w1x2 (this tile): the fastest (deeper ``tile_k=128``
+      lifts the dominant gate+up GEMM's arithmetic intensity over the
+      t32n256k64 variant)
 
     The wide ``32x32x16`` f16 atom is gfx950-only; gfx942 callers fall
     back to the narrow-K atom in :class:`FusedMoeForward.__init__`.
@@ -444,7 +444,7 @@ class FusedMoeForwardSpec:
     use_experimental_fused_gate_up_silu: bool = False
     """Use the experimental dual-B MFMA gate+up+silu kernel.
 
-    Default False because measurements on MI355X show the graph-
+    Default False because measurements on gfx950 show the graph-
     captured packed path (one N=2I batched GEMM + packed silu_mul
     streaming kernel) is faster today. The experimental kernel is
     correctness-clean and kept as a research/tuning target.
@@ -456,11 +456,11 @@ class FusedMoeForwardSpec:
     single-B GEMM, and performs SiLU in the cshuffle epilogue from LDS
     pairs. This crosses the activation barrier inside the GEMM kernel
     without the GateUpPacked HBM round-trip. Promoted as the default
-    after tuning on MI355X:
+    after tuning on gfx950:
 
-    * small: 0.0388 ms vs packed 0.0391 ms
-    * decode1: 0.4401 ms vs packed 0.4495 ms
-    * decode8: 0.4345 ms vs packed 0.4781 ms
+    * small: about the same as packed
+    * decode1: slightly faster than packed
+    * decode8: faster than packed
 
     The older packed path remains available by setting this flag to
     False. The dual-B experimental path (``use_experimental_fused_*``)
@@ -480,10 +480,10 @@ class FusedMoeForwardSpec:
     ``global_atomic_cmpswap`` retry loop. Measured on gfx950 (perf_moe,
     best-of-N, graph-replay):
 
-    * decode  T8 E8 K2 H4096 I7168 : 0.369 ms -> 0.329 ms  (~10.5% faster)
-    * decode  T1/T16 (same H/I)    : same ~10-12% win
-    * datacenter T128 E32 K5 H8192 I8192 : neutral (3.93 -> 3.92 ms,
-      compute-bound down GEMM; fusion savings amortized)
+    * decode  T8 E8 K2 H4096 I7168 : faster
+    * decode  T1/T16 (same H/I)    : a similar win
+    * datacenter T128 E32 K5 H8192 I8192 : neutral (compute-bound down
+      GEMM; fusion savings amortized)
 
     Parity is byte-identical to the two-kernel path (max_abs unchanged).
     Set False to restore the legacy DownOut + separate topk_reduce path.
@@ -491,7 +491,7 @@ class FusedMoeForwardSpec:
     use_experimental_static_scatter_gather: bool = False
     """Fuse static scatter and gather into one streaming kernel.
 
-    Correctness-clean but slower on MI355X in measurements:
+    Correctness-clean but slower on gfx950 in measurements:
     the one-CTA-per-routed-pair kernel copies the full hidden row and
     loses to the older two-kernel ``scatter -> gather`` sequence's
     memory pattern. Kept opt-in for further tuning.
@@ -504,7 +504,7 @@ class FusedMoeForwardSpec:
     row-major to ``(E, k_tiles, n_tiles, block_n, block_k)`` contiguous
     so each per-K-tile B-load in the down GEMM collapses to one wide
     ``buffer_load_dwordx<N>`` per warp. Standalone batched-GEMM
-    measurements show 1.5-2.1x speedup; integrating into the
+    measurements show a large speedup; integrating into the
     fused-MoE pipeline benefits the down stage proportionally.
 
     This is the optimization-runbook §12.1.H lever, finally
@@ -556,7 +556,7 @@ class FusedMoeForwardSpec:
     ``E * MAX_PADDED_M`` to ``sum_e ceil(count[e]/tile_m) * tile_m``
     (~total routed tokens rounded to ``tile_m``).
 
-    Measured on gfx950 / MI355X (perf_moe, best-of-5, datacenter
+    Measured on gfx950 (perf_moe, best-of-5, datacenter
     T128/E32/K5/H8192/I8192): the GEMM row count drops ~2x and the
     forward speeds up correspondingly. Numerically parity-clean
     (max_abs unchanged). Strict win for sparse routing; for dense
@@ -569,15 +569,15 @@ class FusedMoeForwardSpec:
     active_tile_skip_gemms: bool = True
     """Use ``trait.active_tile_skip=True`` MoE GEMM kernels.
 
-    Default-on after tuning on MI355X (gfx950): inactive expert slots
+    Default-on after tuning on gfx950: inactive expert slots
     (``-1`` sentinel rows in the over-padded static-offset layout) skip
     all MFMAs / LDS reads / HBM stores via one ``scf.if`` at CTA entry.
     Measured (perf_moe, best-of-5, graph-replay):
 
-    * decode  T8 E8 K2 H4096 I7168  : 0.369 -> 0.325 ms  (1.14x)
-    * sparse  T8 E32 K2 H4096 I7168 : 1.070 -> 0.473 ms  (2.26x)
-    * datacenter T128 E32 K5 H8192 I8192 : 3.938 -> 3.929 ms (neutral;
-      dense routing, no static offsets, compute-bound)
+    * decode  T8 E8 K2 H4096 I7168  : faster
+    * sparse  T8 E32 K2 H4096 I7168 : more than twice as fast
+    * datacenter T128 E32 K5 H8192 I8192 : neutral (dense routing, no
+      static offsets, compute-bound)
 
     Parity byte-identical (max_abs unchanged). Strict no-op for
     fully-active calls. Set False to restore the dense GEMM path.
@@ -597,7 +597,7 @@ class FusedMoeForwardSpec:
     knobs (each preshuffle_b launcher gets its own active-tile
     variant). The flag is a strict no-op for fully-active calls
     (every expert receives at least one token); standalone tests
-    show 0 % overhead in that case.
+    show no overhead in that case.
     """
 
     @property
@@ -704,7 +704,7 @@ class FusedMoeForwardSpec:
         :meth:`to_gemm_spec` so the same MFMA kernel body is reused.
 
         Note: tried ``chiplet_swizzle=True`` + ``waves_per_eu=2`` on
-        MI355X (matching CK Tile's ``fmoe_<traits>_uk`` template
+        gfx950 (matching CK Tile's ``fmoe_<traits>_uk`` template
         default), measured no improvement over the simpler
         ``pad_m=True`` configuration on the benchmark scenarios; the
         swizzle is left off to keep the kernel name surface minimal
@@ -784,15 +784,15 @@ class FusedMoeForward:
             #
             # * dense (avg_per_expert > 24, e.g. E=8 T128 K2 -> 32): the
             #   per-expert GEMM slot fills a 64-row tile, so the wide
-            #   ``_large_batch_gemm_tile`` (tile_m=64) wins (measured
-            #   0.82 vs 0.92 ms on T128/E8/K2/H4096/I7168).
+            #   ``_large_batch_gemm_tile`` (tile_m=64) wins (measured on
+            #   T128/E8/K2/H4096/I7168).
             # * sparse (avg_per_expert <= 24, e.g. datacenter E=32 T128
             #   K5 -> 20): each expert's ~20 real rows sit in an
             #   otherwise-padded tile. ``tile_m=64`` does 3.2x of its
             #   MFMA work on padded zero rows; the
             #   ``_sparse_batch_gemm_tile`` (tile_m=32) halves the
-            #   per-expert row rounding and is ~11% faster on the
-            #   datacenter shape (3.91 -> 3.48 ms).
+            #   per-expert row rounding and is measurably faster on the
+            #   datacenter shape.
             #
             # Both tiles use the wide gfx950-only ``32x32x16`` f16 atom;
             # gfx942 falls back to the narrow-K atom variants.
@@ -879,9 +879,9 @@ class FusedMoeForward:
         # Heuristic: enable static-offset mode when ``T*K*E`` is small
         # enough that the "fixed slot_size = T*K" over-padding doesn't
         # cost much. Tuning sweep result:
-        # * batch32 (T*K*E=512): static wins (0.5356 ms vs 0.8268 ms)
-        # * prefill128 (T*K*E=2048): dynamic wins (0.9074 ms vs 1.3656 ms)
-        # So 512 is the measured cutoff on MI355X for the current tile
+        # * batch32 (T*K*E=512): static wins clearly
+        # * prefill128 (T*K*E=2048): dynamic wins clearly
+        # So 512 is the measured cutoff on gfx950 for the current tile
         # family. ``spec.use_static_offsets`` lets decode shapes with a
         # tighter fixed-slot contract opt in explicitly.
         if spec.use_static_offsets is None:
@@ -2179,7 +2179,7 @@ class FusedMoeForward:
         Caller contract: the input tensor pointers (``routing_logits``,
         ``X``, ``W_gate``, ``W_up``, ``W_down``, ``Y``) must be the
         same on every :meth:`replay_graph` call. Callers that need
-        to swap inputs should either re-capture (cheap; ~5 ms
+        to swap inputs should either re-capture (cheap; a short
         warmup) or copy fresh data into the captured tensors before
         replay.
 
@@ -2375,7 +2375,7 @@ class FusedMoeForward:
             )
 
         # Reset per-call state. These are torch ops on the current
-        # stream; they're cheap (~5us each) and needed because
+        # stream; they're cheap and needed because
         # ``Counter`` is the per-expert atomic-counter target for
         # scatter, ``SortedTokenIds`` defaults to -1 for "skip"
         # (only valid scatter writes overwrite that), ``Y_f32`` is
@@ -2541,7 +2541,7 @@ class FusedMoeForward:
             # GateUpPacked HBM round-trip and the separate silu_mul
             # launch. It is experimental because the current dual-B
             # kernel is correctness-clean but still slower than the
-            # graph-captured packed path on MI355X.
+            # graph-captured packed path on gfx950.
             gate_stage_callables = [
                 make_kernel(
                     gate_up_silu_launcher,
