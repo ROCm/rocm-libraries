@@ -5781,6 +5781,11 @@ class LogicalScheduler:
             if selfCover is not None:
                 module.add(selfCover)
         if shadow_entries:
+            # The spill, the scale-load wait and the entry scale ranks below
+            # all read C0's schedule.
+            if label.startswith("MAINLOOP") and self._mainloopC0Schedule is None:
+                raise RuntimeError(
+                    f"{label}: entry scale reads with no MAINLOOP_C0 schedule to hold them to")
             # A half-disjoint body's last barrier opens its second half.
             finalPartitionMfmas = sum(
                 (r['A'][1] - r['A'][0]) * (r['B'][1] - r['B'][0])
@@ -5833,9 +5838,6 @@ class LogicalScheduler:
         if shadow_entries and label.startswith("MAINLOOP"):
             # The second-half opener's logical count (_apply_half_disjoint_sync)
             # retires the scale loads; hold the final order to it.
-            if self._mainloopC0Schedule is None:
-                raise RuntimeError(
-                    f"{label}: entry scale reads with no MAINLOOP_C0 schedule to hold them to")
             checkScaleLoadsRetireBeforeEntryReads(
                 self._mainloopC0Schedule, module,
                 {entry["canonicalVgpr"] for entry in shadow_entries})
