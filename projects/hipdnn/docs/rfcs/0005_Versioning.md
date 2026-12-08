@@ -2,7 +2,7 @@
 
 - Contributors: Jeremy Hart
 - **Status**: In progress
-- **Status notes**: Per-component `version.json`, generated `version.h` headers, git-hash tweak, and minimum dependency versions shipped (#4176, #4311, #4654, #5147); the frontend checks the backend major version and has a runtime dlopen mode (#8792), and `scripts/bump-hipdnn-versions.sh` reports and applies bumps (#9350). Schema versioning in `file_identifier`, compatibility CI tests, and fully automated bumps are not built. The three providers have their own `version.json` files, and this RFC defines no bump rule for them.
+- **Status notes**: Per-component `version.json`, generated `version.h` headers, git-hash tweak, and minimum dependency versions shipped (#4176, #4311, #4654, #5147); the frontend checks the backend major version and has a runtime dlopen mode (#8792), and `scripts/bump-hipdnn-versions.sh` reports and applies bumps (#9350). Schema versioning in `file_identifier`, compatibility CI tests, fully automated bumps, and minimum versions on three internal dependencies (section 4.5) are not built. The three providers have their own `version.json` files, and this RFC defines no bump rule for them.
 - **Last verified**: 2026-12-04 against `develop` (c1ee75d41ba)
 
 ## Table of Contents
@@ -148,7 +148,7 @@ The following table lists the versioned components of hipDNN (omitting the `hipd
 | frontend | - data_sdk<br>- backend | No |
 | test_sdk | - data_sdk<br>- plugin_sdk<br>- flatbuffers_sdk (no minimum version)<br>- frontend (no minimum version) | No |
 
-A requirement marked "no minimum version" is a `find_dependency` entry in the component's package config that names no version.
+Not yet built for the requirements marked "no minimum version": their `find_dependency` entries in the component's package config name no version, so any installed version of that dependency is accepted instead of the version section 4.3 requires.
 
 The three providers (hip-kernel-provider, hipblaslt-provider and miopen-provider) have their own `version.json` files, read by `dnn-providers/cmake/VersionUtils.cmake`. This RFC defines no bump rule for them.
 
