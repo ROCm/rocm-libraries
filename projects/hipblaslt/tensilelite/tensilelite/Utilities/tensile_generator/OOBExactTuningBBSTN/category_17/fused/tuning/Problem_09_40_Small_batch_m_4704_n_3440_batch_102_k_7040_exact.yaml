@@ -1,3 +1,4 @@
+# v9_retune: BASE search space unchanged; re-tuned with the measurement settings of the reference bench yaml (V9_BBS_TN_heuristic.yaml: RotatingBufferSize 512, NumWarmups / EnqueuesPerSync = cold_iters / iters, ICacheFlush)
 # round5: MI x ClusterDim x DepthU hand-designed per problem: one benchmark section per ClusterDim; per section the MI tiles chosen for that ClusterDim are active, the others commented out with the reason (measured % of the problem best, or not measured with that ClusterDim); every MI tile is annotated with its CU / CD-adjusted CU / total granularity for that ClusterDim; every other fork is BASE.
 # round4 tried: AdaptiveGemm [0, 1] (tuned + benchmarked on GPU2): exact x1.02 vs BASE (merge rule >= x1.05),
 # BASE kept. Do not retry as is.
@@ -12,7 +13,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -27,8 +28,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 6
+  EnqueuesPerSync: 6
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -71,7 +72,7 @@ BenchmarkProblems:
           # - [16, 16, 32, 1, 1, 15, 4, 1, 4]  # MT240x256  round5: pruned, best kernel with any CD = 88% of problem best  [round5 CD[2,2]: CU gran 99.6% / CD-adj CU gran 99.6% / total gran 93.7%]
           - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[2,2]: CU gran 99.8% / CD-adj CU gran 95.2% / total gran 91.4%]
           - [16, 16, 32, 1, 1, 8, 7, 2, 2]  # MT256x224  [round5 CD[2,2]: CU gran 99.6% / CD-adj CU gran 94.6% / total gran 87.8%]
-          - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[2,2]: CU gran 99.5% / CD-adj CU gran 94.9% / total gran 91.1%]
+          # - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[2,2]: CU gran 99.5% / CD-adj CU gran 94.9% / total gran 91.1%]  [pruned: best kernel 1.13x of problem best within ClusterDim 2_2, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           # - [16, 16, 32, 1, 1, 13, 4, 1, 4]  # MT208x256  round5: not used with CD2_2, best kernel with this section's CD = 80% of problem best  [round5 CD[2,2]: CU gran 99.9% / CD-adj CU gran 95.7% / total gran 90.4%]
           # - [16, 16, 32, 1, 1, 11, 3, 1, 4]  # MT176x192  round5: pruned, best kernel with any CD = 84% of problem best  [round5 CD[2,2]: CU gran 99.9% / CD-adj CU gran 96.3% / total gran 94.9%]
           # - [16, 16, 32, 1, 1, 4, 4, 2, 2]  # MT128x128  pruned: best kernel 1.23x of problem best (> 20% slower)
@@ -89,7 +90,8 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [false, true]
+        - SourceSwap: [True]
+        # pruned SourceSwap: false [best kernel 1.07x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -124,7 +126,9 @@ BenchmarkProblems:
         - ProblemSizes:
           # per_problem_v3: ldd = ldc = 4704 (M = 4704), lda = ldb = 7040 (K = 7040) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [4704, 3440, 102, 7040, 4704, 4704, 7040, 7040]
+          # ldd / ldc 4704 -> 4736, exact us x0.989 in a GPU3 A/B (256 B aligned D rows; round ldd_256, 2026-12-08); the search below was tuned with the old ldd
+          - Exact: [4704, 3440, 102, 7040, 4736, 4736, 7040, 7040]
+        - ICacheFlush: [False]
     - # Problem 9/40 - Small batch - m=4704, n=3440, batch=102, k=7040 [round5 section 2/5: ClusterDim 1_4]
       # round5: hand-designed MI/CD/DepthU for this problem; section 2/5 with ClusterDim 1_4 only
       InitialSolutionParameters:
@@ -139,11 +143,11 @@ BenchmarkProblems:
           # Ranked by a batch-aware time model (grid = tiles_m*tiles_n*batch,
           # padding waste, tile traffic); best tiles + smaller-tile hedges.
           # MIWaveGroup=[1,1] is excluded (TDM swap requires NumWaves>1).
-          - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  [round5 CD[1,4]: CU gran 99.3% / CD-adj CU gran 86.9% / total gran 80.6%]
+          # - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  [round5 CD[1,4]: CU gran 99.3% / CD-adj CU gran 86.9% / total gran 80.6%]  [pruned: best kernel 1.12x of problem best within ClusterDim 1_4, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           # - [16, 16, 32, 1, 1, 15, 4, 1, 4]  # MT240x256  round5: pruned, best kernel with any CD = 88% of problem best  [round5 CD[1,4]: CU gran 99.6% / CD-adj CU gran 87.2% / total gran 82.0%]
-          - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[1,4]: CU gran 99.9% / CD-adj CU gran 87.4% / total gran 83.9%]
+          # - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[1,4]: CU gran 99.9% / CD-adj CU gran 87.4% / total gran 83.9%]  [pruned: best kernel 1.13x of problem best within ClusterDim 1_4, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           - [16, 16, 32, 1, 1, 8, 7, 2, 2]  # MT256x224  [round5 CD[1,4]: CU gran 99.3% / CD-adj CU gran 99.3% / total gran 92.2%]
-          - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[1,4]: CU gran 99.9% / CD-adj CU gran 99.9% / total gran 95.9%]
+          # - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[1,4]: CU gran 99.9% / CD-adj CU gran 99.9% / total gran 95.9%]  [pruned: best kernel 1.09x of problem best within ClusterDim 1_4, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           # - [16, 16, 32, 1, 1, 13, 4, 1, 4]  # MT208x256  round5: not used with CD1_4, best kernel with this section's CD = 85% of problem best  [round5 CD[1,4]: CU gran 99.7% / CD-adj CU gran 87.3% / total gran 82.4%]
           # - [16, 16, 32, 1, 1, 11, 3, 1, 4]  # MT176x192  round5: pruned, best kernel with any CD = 84% of problem best  [round5 CD[1,4]: CU gran 99.6% / CD-adj CU gran 89.6% / total gran 88.3%]
           # - [16, 16, 32, 1, 1, 4, 4, 2, 2]  # MT128x128  pruned: best kernel 1.23x of problem best (> 20% slower)
@@ -161,7 +165,8 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [false, true]
+        - SourceSwap: [True]
+        # pruned SourceSwap: false [best kernel 1.07x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -196,7 +201,9 @@ BenchmarkProblems:
         - ProblemSizes:
           # per_problem_v3: ldd = ldc = 4704 (M = 4704), lda = ldb = 7040 (K = 7040) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [4704, 3440, 102, 7040, 4704, 4704, 7040, 7040]
+          # ldd / ldc 4704 -> 4736, exact us x0.989 in a GPU3 A/B (256 B aligned D rows; round ldd_256, 2026-12-08); the search below was tuned with the old ldd
+          - Exact: [4704, 3440, 102, 7040, 4736, 4736, 7040, 7040]
+        - ICacheFlush: [False]
     - # Problem 9/40 - Small batch - m=4704, n=3440, batch=102, k=7040 [round5 section 3/5: ClusterDim 1_1]
       # round5: hand-designed MI/CD/DepthU for this problem; section 3/5 with ClusterDim 1_1 only
       InitialSolutionParameters:
@@ -215,8 +222,8 @@ BenchmarkProblems:
           # - [16, 16, 32, 1, 1, 15, 4, 1, 4]  # MT240x256  round5: pruned, best kernel with any CD = 88% of problem best  [round5 CD[1,1]: CU gran 99.6% / CD-adj CU gran 99.6% / total gran 93.7%]
           - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[1,1]: CU gran 99.3% / CD-adj CU gran 99.3% / total gran 95.3%]
           - [16, 16, 32, 1, 1, 8, 7, 2, 2]  # MT256x224  [round5 CD[1,1]: CU gran 99.3% / CD-adj CU gran 99.3% / total gran 92.2%]
-          - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[1,1]: CU gran 99.9% / CD-adj CU gran 99.9% / total gran 95.9%]
-          - [16, 16, 32, 1, 1, 13, 4, 1, 4]  # MT208x256  [round5 CD[1,1]: CU gran 99.5% / CD-adj CU gran 99.5% / total gran 93.9%]
+          # - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[1,1]: CU gran 99.9% / CD-adj CU gran 99.9% / total gran 95.9%]  [pruned: best kernel 1.10x of problem best within ClusterDim 1_1, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
+          # - [16, 16, 32, 1, 1, 13, 4, 1, 4]  # MT208x256  [round5 CD[1,1]: CU gran 99.5% / CD-adj CU gran 99.5% / total gran 93.9%]  [pruned: best kernel 1.09x of problem best within ClusterDim 1_1, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           # - [16, 16, 32, 1, 1, 11, 3, 1, 4]  # MT176x192  round5: pruned, best kernel with any CD = 84% of problem best  [round5 CD[1,1]: CU gran 99.8% / CD-adj CU gran 99.8% / total gran 98.3%]
           # - [16, 16, 32, 1, 1, 4, 4, 2, 2]  # MT128x128  pruned: best kernel 1.23x of problem best (> 20% slower)
           # - [16, 16, 32, 1, 1, 4, 4, 1, 2]  # MT64x128  pruned: best kernel 1.37x of problem best (> 20% slower)
@@ -233,7 +240,8 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [false, true]
+        - SourceSwap: [True]
+        # pruned SourceSwap: false [best kernel 1.07x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -268,79 +276,12 @@ BenchmarkProblems:
         - ProblemSizes:
           # per_problem_v3: ldd = ldc = 4704 (M = 4704), lda = ldb = 7040 (K = 7040) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [4704, 3440, 102, 7040, 4704, 4704, 7040, 7040]
-    - # Problem 9/40 - Small batch - m=4704, n=3440, batch=102, k=7040 [round5 section 4/5: ClusterDim 4_1]
-      # round5: hand-designed MI/CD/DepthU for this problem; section 4/5 with ClusterDim 4_1 only
-      InitialSolutionParameters:
-      BenchmarkCommonParameters:
-        - KernelLanguage: ["Assembly"]
-      ForkParameters:
-        # Pruned per problem from this problem's own benchmark/ results (measured on GPU1, 2026-11-04):
-        # a fork value / MI tile is removed only if its best kernel is >20% slower than the problem best (Nx = best kernel with that value / best overall).
-        # Removed MI tiles are kept below as commented-out lines; removed values are listed in "# pruned <Param>: ..." comments; "no kernel built" = rejected/not generated.
-        - MatrixInstruction:
-          # Per-problem MI set is generated independently per shape.
-          # Ranked by a batch-aware time model (grid = tiles_m*tiles_n*batch,
-          # padding waste, tile traffic); best tiles + smaller-tile hedges.
-          # MIWaveGroup=[1,1] is excluded (TDM swap requires NumWaves>1).
-          - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  [round5 CD[4,1]: CU gran 99.6% / CD-adj CU gran 94.6% / total gran 87.8%]
-          # - [16, 16, 32, 1, 1, 15, 4, 1, 4]  # MT240x256  round5: pruned, best kernel with any CD = 88% of problem best  [round5 CD[4,1]: CU gran 99.6% / CD-adj CU gran 99.6% / total gran 93.7%]
-          - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[4,1]: CU gran 99.9% / CD-adj CU gran 87.4% / total gran 83.9%]
-          # - [16, 16, 32, 1, 1, 8, 7, 2, 2]  # MT256x224  round5: not used with CD4_1, best kernel with this section's CD = 86% of problem best  [round5 CD[4,1]: CU gran 99.6% / CD-adj CU gran 94.6% / total gran 87.8%]
-          # - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  round5: not used with CD4_1, best kernel with this section's CD = 87% of problem best  [round5 CD[4,1]: CU gran 100.0% / CD-adj CU gran 87.5% / total gran 84.0%]
-          # - [16, 16, 32, 1, 1, 13, 4, 1, 4]  # MT208x256  round5: not used with CD4_1, best kernel with this section's CD = 82% of problem best  [round5 CD[4,1]: CU gran 99.9% / CD-adj CU gran 95.7% / total gran 90.4%]
-          # - [16, 16, 32, 1, 1, 11, 3, 1, 4]  # MT176x192  round5: pruned, best kernel with any CD = 84% of problem best  [round5 CD[4,1]: CU gran 99.9% / CD-adj CU gran 96.3% / total gran 94.9%]
-          # - [16, 16, 32, 1, 1, 4, 4, 2, 2]  # MT128x128  pruned: best kernel 1.23x of problem best (> 20% slower)
-          # - [16, 16, 32, 1, 1, 4, 4, 1, 2]  # MT64x128  pruned: best kernel 1.37x of problem best (> 20% slower)
-        - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [1]  # OOB baseline majority (32/40); not forked
-        - ClusterLocalRead: [0]  # OOB baseline majority (22/40); not forked
-        - PrefetchGL2: [0, 1, 2]  # review section 4: biggest single-param speedup (1.05-1.42x) for bandwidth-bound sizes in cat14/15; not forked before
-        - HalfPLR: [0, 1, 2]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
-        # DepthU inferred per problem from K scale.
-        # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
-        # (512/1024 never won in any previous run).
-        - DepthU: [64, 128]
-        # pruned DepthU: 256 [best kernel 1.28x of problem best]
-        - WavefrontSize: [32]
-        - ScheduleIterAlg: [4]
-        - TransposeLDS: [-1]
-        - SourceSwap: [false, true]
-        - LdsBlockSizePerPadA: [-1]
-        - LdsBlockSizePerPadB: [-1]
-        - LdsBlockSizePerPadMetadata: [-1]
-        - LdsPadA: [-1]
-        - LdsPadB: [-1]
-        - LdsPadMetadata: [-1]
-        - GlobalSplitU: [1]
-        - GlobalSplitUAlgorithm: [MultipleBuffer]
-        - 1LDSBuffer: [-1]
-        - VectorWidthA: [-1]
-        - VectorWidthB: [-1]
-        - GlobalReadVectorWidthA: [-1]
-        - GlobalReadVectorWidthB: [-1]
-        - ExpandPointerSwap: [False]
-        - LDSTrInst: [True]
-        - TDMInst: [3]
-        - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
-        - ScheduleGROverBarrier: [0, 1]
-        # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
-        - LDSSegmentInterleave: [0, 1]
-        # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
-        # NOTE: known incorrect results observed with CD2_2, CD4_4 on shapes: [224, 128, 98666, 96].
-        - ClusterDim: [[4, 1]]  # round5 section 4/5 (BASE: [[1, 1], [2, 2], [4, 1], [1, 4]])
-        # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
-        - StreamK: [0, 3]
-        - WorkGroupMapping: [1, 8, 16]  # review section 4: cat13 winners use WGM16/32; esp. helps Small batch (small batch_count, large M*N)
-        - StaggerU: [0, 32]  # review section 4: cat14 exp2 fork; thin/elongated sizes often favor SU0
-      BenchmarkForkParameters:
-      JoinParameters:
-      BenchmarkJoinParameters:
-      BenchmarkFinalParameters:
-        - ProblemSizes:
-          # per_problem_v3: ldd = ldc = 4704 (M = 4704), lda = ldb = 7040 (K = 7040) from workloads.csv
-          # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [4704, 3440, 102, 7040, 4704, 4704, 7040, 7040]
+          # ldd / ldc 4704 -> 4736, exact us x0.989 in a GPU3 A/B (256 B aligned D rows; round ldd_256, 2026-12-08); the search below was tuned with the old ldd
+          - Exact: [4704, 3440, 102, 7040, 4736, 4736, 7040, 7040]
+        - ICacheFlush: [False]
+    # pruned section: # Problem 9/40 - Small batch - m=4704, n=3440, batch=102, k=7040 [round5 section 4/5: ClusterDim 4_1]
+    #   every MI tile measured >= 1.07x slower than the problem best (best 1.07x, ClusterDim 4_1), measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x; tiles: [16,16,32,1,1,8,8,2,2] [16,16,32,1,1,7,8,2,2]
+    #   pruned ClusterDim: 4_1 [only this section used it: best kernel 1.07x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget]
     - # Problem 9/40 - Small batch - m=4704, n=3440, batch=102, k=7040 [round5 section 5/5: ClusterDim 2_1]
       # round5: hand-designed MI/CD/DepthU for this problem; section 5/5 with ClusterDim 2_1 only
       InitialSolutionParameters:
@@ -357,9 +298,9 @@ BenchmarkProblems:
           # MIWaveGroup=[1,1] is excluded (TDM swap requires NumWaves>1).
           - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  [round5 CD[2,1]: CU gran 99.6% / CD-adj CU gran 94.6% / total gran 87.8%]
           # - [16, 16, 32, 1, 1, 15, 4, 1, 4]  # MT240x256  round5: pruned, best kernel with any CD = 88% of problem best  [round5 CD[2,1]: CU gran 99.6% / CD-adj CU gran 99.6% / total gran 93.7%]
-          - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[2,1]: CU gran 99.8% / CD-adj CU gran 95.2% / total gran 91.4%]
+          # - [16, 16, 32, 1, 1, 7, 8, 2, 2]  # MT224x256  [round5 CD[2,1]: CU gran 99.8% / CD-adj CU gran 95.2% / total gran 91.4%]  [pruned: best kernel 1.08x of problem best within ClusterDim 2_1, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           # - [16, 16, 32, 1, 1, 8, 7, 2, 2]  # MT256x224  round5: not used with CD2_1, not measured with this CD in BASE  [round5 CD[2,1]: CU gran 99.6% / CD-adj CU gran 94.6% / total gran 87.8%]
-          - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[2,1]: CU gran 99.5% / CD-adj CU gran 94.9% / total gran 91.1%]
+          # - [16, 16, 32, 1, 1, 7, 7, 2, 2]  # MT224x224  [round5 CD[2,1]: CU gran 99.5% / CD-adj CU gran 94.9% / total gran 91.1%]  [pruned: best kernel 1.13x of problem best within ClusterDim 2_1, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
           # - [16, 16, 32, 1, 1, 13, 4, 1, 4]  # MT208x256  round5: not used with CD2_1, not measured with this CD in BASE  [round5 CD[2,1]: CU gran 99.9% / CD-adj CU gran 95.7% / total gran 90.4%]
           # - [16, 16, 32, 1, 1, 11, 3, 1, 4]  # MT176x192  round5: pruned, best kernel with any CD = 84% of problem best  [round5 CD[2,1]: CU gran 99.9% / CD-adj CU gran 96.3% / total gran 94.9%]
           # - [16, 16, 32, 1, 1, 4, 4, 2, 2]  # MT128x128  pruned: best kernel 1.23x of problem best (> 20% slower)
@@ -377,7 +318,8 @@ BenchmarkProblems:
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [false, true]
+        - SourceSwap: [True]
+        # pruned SourceSwap: false [best kernel 1.07x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.07x]
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -412,7 +354,9 @@ BenchmarkProblems:
         - ProblemSizes:
           # per_problem_v3: ldd = ldc = 4704 (M = 4704), lda = ldb = 7040 (K = 7040) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [4704, 3440, 102, 7040, 4704, 4704, 7040, 7040]
+          # ldd / ldc 4704 -> 4736, exact us x0.989 in a GPU3 A/B (256 B aligned D rows; round ldd_256, 2026-12-08); the search below was tuned with the old ldd
+          - Exact: [4704, 3440, 102, 7040, 4736, 4736, 7040, 7040]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

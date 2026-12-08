@@ -12,7 +12,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -27,8 +27,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 43
+  EnqueuesPerSync: 43
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -127,7 +127,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # smallk_pf0: w8_cd22 had [0, 3]; PR 15133 final form is a 0/1 switch (3 no longer valid), so 3 -> 1
+        - TDMStoreInst: [False, True]  # smallk_pf0: w8_cd22 had [0, 3]; PR 15133 final form is a 0/1 switch (3 no longer valid), so 3 -> 1
         # pruned TDMStoreInst: [2, 3] [smallk_pf0: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0]  # round1
@@ -158,6 +158,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 1536 (M = 1488), lda = ldb = 16 (K = 16) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [1488, 1568, 2773, 16, 1536, 1536, 16, 16]
+        - ICacheFlush: [False]
     # pruned section: # Problem 24/40 - Large batch - m=1488, n=1568, batch=2773, k=16 [w8_cd22 section 2/6: ClusterDim 2_2]
     #   every MI tile measured >= 1.20x slower than the problem best (best 1.21x, ClusterDim 2_2), measured in tdm_store/smallk_pf0; tiles: [16,16,32,1,1,2,8,8,1] [16,16,32,1,1,4,4,4,2] [16,16,32,1,1,8,2,2,4]
     # pruned section: # Problem 24/40 - Large batch - m=1488, n=1568, batch=2773, k=16 [w8_cd22 section 3/6: ClusterDim 2_2]

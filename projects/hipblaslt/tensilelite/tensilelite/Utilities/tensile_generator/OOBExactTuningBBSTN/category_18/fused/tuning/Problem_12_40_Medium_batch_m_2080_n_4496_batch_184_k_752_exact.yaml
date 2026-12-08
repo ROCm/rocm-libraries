@@ -1,4 +1,4 @@
-# p12_tdm2: P12 round 2: round 1 = MT384x192x128 non-persistent 1,342.5 us (GPU0 x1.049, just under the merge rule); DataParallel +9..12%, TDMFuse 1 +13%, DU64 +12%. Here: more N tiles for the 256 B aligned M tiles, M tile 320, SourceSwap
+# v9_tiles: P12 (2080 x 4496 x 184 x 752) re-tuned under the V9 measurement settings with tiles ranked by a cycle model (tile cycles = 10000 + 8 x wave-tile blocks x K / 32; cost per useful element): low padding + large tiles, TDM store, SourceSwap, persistent or not; root winner MT320x256x128_M, MAIDAS tile 208x384x128_1
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
 GlobalParameters:
@@ -10,7 +10,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -25,8 +25,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 51
+  EnqueuesPerSync: 51
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -57,20 +57,18 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 12, 6, 2, 2]  # MT384x192  6x24 tiles, 88.1% used; round 1 winner  [p12_tdm2: 1.02x]
-          - [16, 16, 32, 1, 1, 12, 7, 2, 2]  # MT384x224  6x21 tiles, 86.3% used; P20 winner tile (more WMMA per TDM byte)  [p12_tdm2: 1.01x]
-          - [16, 16, 32, 1, 1, 12, 5, 2, 2]  # MT384x160  6x29 tiles, 87.5% used  [p12_tdm2: 1.10x]
-          - [16, 16, 32, 1, 1, 10, 8, 2, 2]  # MT320x256  7x18 tiles, 90.6% used; 640 B store columns  [p12_tdm2: 1.00x]
-          - [16, 16, 32, 1, 1, 10, 7, 2, 2]  # MT320x224  7x21 tiles, 88.8% used  [p12_tdm2: 1.08x]
-          - [16, 16, 32, 1, 1, 8, 9, 2, 2]  # MT256x288  9x16 tiles, 88.1% used  [p12_tdm2: 1.05x]
-          - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  9x18 tiles, 88.1% used  [p12_tdm2: 1.08x]
-          - [16, 16, 32, 1, 1, 13, 6, 2, 2]  # MT416x192  5x24 tiles, 97.6% used; 832 B store columns  [p12_tdm2: 1.07x]
+          - [16, 16, 32, 1, 1, 11, 8, 2, 2]  # MT352x256  6x18 tiles, 96.1% used, model cost 1.000
+          - [16, 16, 32, 1, 1, 13, 6, 2, 2]  # MT416x192  5x24 tiles, 97.6% used, model cost 1.032
+          - [16, 16, 32, 1, 1, 13, 6, 1, 4]  # MT208x384  10x12 tiles, 97.6% used, model cost 1.032; MAIDAS tile
+          - [16, 16, 32, 1, 1, 6, 13, 2, 2]  # MT192x416  11x11 tiles, 96.8% used, model cost 1.040
+          - [16, 16, 32, 1, 1, 11, 7, 2, 2]  # MT352x224  6x21 tiles, 94.1% used, model cost 1.075
+          - [16, 16, 32, 1, 1, 10, 8, 2, 2]  # MT320x256  7x18 tiles, 90.6% used, model cost 1.100; current root winner tile
         - PrefetchGlobalRead: [2]  # P22: PGR1 +11%
         - PrefetchLocalRead: [1]
         - ClusterLocalRead: [0]
         - PrefetchGL2: [0]  # P22: 1 was 2-3% slower
         - HalfPLR: [0, 2]
-        - DepthU: [128]  # round 1: DU64 +12%
+        - DepthU: [64, 128]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
@@ -94,14 +92,14 @@ BenchmarkProblems:
         - TDMInst: [3]
         - TDMStoreInst: [True]
         - CompactLoopStore: [False]
-        - TDMFuse: [0]  # round 1: 1 was +13%
+        - TDMFuse: [0, 1]
         - TDMSplit: [False]  # disabled in Solution.py
         - TDMLoadWaveSync: [False]
         - TDMPlusLdsBuf: [0]
         - ScheduleGROverBarrier: [1]
         - LDSSegmentInterleave: [0]
         - ClusterDim: [[1, 1]]
-        - TileProcessingStrategy: [None]  # round 1: DataParallel +9..12%
+        - TileProcessingStrategy: [None, DataParallel]  # current winner is non-persistent
         - WorkAssignment: [StaticGrid]
         - PrefetchAcrossPersistent: [0]  # rejected with TDMStoreInst
         - ReuseAcrossPersistent: [0]
@@ -115,6 +113,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 2176 (M = 2080), lda = ldb = 768 (K = 752) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [2080, 4496, 184, 752, 2176, 2176, 768, 768]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

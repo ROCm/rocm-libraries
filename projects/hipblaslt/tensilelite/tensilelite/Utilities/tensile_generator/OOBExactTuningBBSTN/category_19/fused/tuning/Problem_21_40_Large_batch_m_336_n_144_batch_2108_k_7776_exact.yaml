@@ -9,7 +9,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -24,8 +24,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 2
-  EnqueuesPerSync: 2
+  NumWarmups: 50
+  EnqueuesPerSync: 50
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -105,7 +105,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        - TDMStoreInst: [False, True]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
         # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
@@ -113,11 +113,13 @@ BenchmarkProblems:
         - LDSSegmentInterleave: [0]
         # pruned LDSSegmentInterleave: 1 [no kernel built in benchmark]
         # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
-        - ClusterDim: [[1, 1], [2, 1]]
+        - ClusterDim: [[2, 1]]
+        # pruned ClusterDim: 1_1 [best kernel 1.18x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.15x]
         # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
         - StreamK: [0, 3]
         - WorkGroupMapping: [1, 8, 16]  # review section 4: cat13 winners use WGM16/32; esp. helps Small batch (small batch_count, large M*N)
-        - StaggerU: [0, 32]  # review section 4: cat14 exp2 fork; thin/elongated sizes often favor SU0
+        - StaggerU: [0]  # review section 4: cat14 exp2 fork; thin/elongated sizes often favor SU0
+        # pruned StaggerU: 32 [best kernel 1.18x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.15x]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -126,6 +128,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 384 (M = 336), lda = ldb = 7808 (K = 7776) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [336, 144, 2108, 7776, 384, 384, 7808, 7808]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

@@ -10,7 +10,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -25,8 +25,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 7
-  EnqueuesPerSync: 7
+  NumWarmups: 451
+  EnqueuesPerSync: 451
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -117,6 +117,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 1152 (M = 1120), lda = ldb = 512 (K = 512) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [1120, 656, 382, 512, 1152, 1152, 512, 512]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

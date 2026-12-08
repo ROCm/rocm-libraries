@@ -12,7 +12,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -27,8 +27,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 44
+  EnqueuesPerSync: 44
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -109,7 +109,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        - TDMStoreInst: [False, True]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
         # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
@@ -130,6 +130,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 160 (M = 160), lda = ldb = 32 (K = 32) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [160, 5488, 7242, 32, 160, 160, 32, 32]
+        - ICacheFlush: [False]
     # pruned section: # Problem 30/40 - Large batch - m=160, n=5488, batch=7242, k=32 [round5 section 2/3: ClusterDim 1_2]
     #   every MI tile measured >= 1.20x slower than the problem best (best 1.36x, ClusterDim 1_2), measured in tdm_store_v2; tiles: [16,16,32,1,1,5,7,2,2] [16,16,32,1,1,5,5,2,2] [16,16,32,1,1,5,7,2,1]
     - # Problem 30/40 - Large batch - m=160, n=5488, batch=7242, k=32 [round5 section 3/3: ClusterDim 1_4]
@@ -187,7 +188,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        - TDMStoreInst: [False, True]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
         # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
@@ -208,6 +209,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 160 (M = 160), lda = ldb = 32 (K = 32) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [160, 5488, 7242, 32, 160, 160, 32, 32]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250
