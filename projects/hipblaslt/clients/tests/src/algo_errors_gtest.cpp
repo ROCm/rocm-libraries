@@ -401,6 +401,31 @@ namespace
             "");
     }
 
+    TEST_F(AlgoErrors, smoke_IsSolutionSupportedChecksIndexZero)
+    {
+        hipblasLtMatmulHeuristicResult_t result    = {};
+        size_t                           workspace = 0;
+        int                              count     = 0;
+        const hipblasStatus_t            status    = hipblaslt_ext::isSolutionSupported(&result,
+                                                                          handle,
+                                                                          desc,
+                                                                          &alpha,
+                                                                          layout,
+                                                                          layout,
+                                                                          &beta,
+                                                                          layout,
+                                                                          layout,
+                                                                          &workspace,
+                                                                          &count);
+        EXPECT_EQ(count, status == HIPBLAS_STATUS_SUCCESS ? 1 : 0);
+
+        hipblasLtMatmulAlgo_t algo          = {};
+        size_t                algoWorkspace = 0;
+        const hipblasStatus_t direct        = hipblaslt_ext::matmulIsAlgoSupported(
+            handle, desc, &alpha, layout, layout, &beta, layout, layout, algo, algoWorkspace);
+        EXPECT_EQ(status == HIPBLAS_STATUS_SUCCESS, direct == HIPBLAS_STATUS_SUCCESS);
+    }
+
 #ifdef HIPBLASLT_USE_ROCROLLER
     // HIPBLASLT_USE_ROCROLLER=1 sends every problem down the rocRoller path, whose indices have
     // the top bit set. A non-negative index there belongs to a Tensile algo; decoded as a
@@ -487,6 +512,184 @@ namespace
         std::memcpy(&index, tensile.algo.data, sizeof(index));
         ASSERT_GE(index, 0);
         EXPECT_EQ(isSupported(tensile.algo), HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    // rocRoller's Stream-K kernels split K across workgroups, so an algo naming one is
+    // refused once uniform summation order is on, even when it was chosen with it off.
+    TEST_F(AlgoErrors, smoke_RocRollerStreamKAlgoIsRefusedUnderUniformSummationOrder)
+    {
+        int             device = 0;
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+
+        hipblasLtHandle_t rocroller = nullptr;
+        {
+            ScopedEnv use("HIPBLASLT_USE_ROCROLLER", "1");
+            ASSERT_EQ(hipblasLtCreate(&rocroller), HIPBLAS_STATUS_SUCCESS);
+        }
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> owner(rocroller,
+                                                                       &hipblasLtDestroy);
+
+        // One output tile with a long K, which rocRoller runs as Stream-K.
+        constexpr int64_t       m = 128, n = 256, k = 4096;
+        hipblasLtMatrixLayout_t lA = nullptr, lB = nullptr, lCD = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lA, kType, m, k, m), HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr ownA(lA, &hipblasLtMatrixLayoutDestroy);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lB, kType, k, n, k), HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr ownB(lB, &hipblasLtMatrixLayoutDestroy);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lCD, kType, m, n, m), HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr ownCD(lCD, &hipblasLtMatrixLayoutDestroy);
+
+        auto setUniformOrder = [&](int32_t value) {
+            return hipblasLtMatmulDescSetAttribute(
+                desc, HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, &value, sizeof(value));
+        };
+        // The heuristic and matmulIsAlgoSupported both cap the workspace at this, and rocRoller
+        // drops a Stream-K kernel whose workspace does not fit.
+        constexpr size_t kMaxWorkspace = size_t(64) << 20;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &kMaxWorkspace,
+                                                        sizeof(kMaxWorkspace)),
+                  HIPBLAS_STATUS_SUCCESS);
+        auto isSupported = [&](hipblasLtMatmulAlgo_t algo, size_t& workspace) {
+            workspace = kMaxWorkspace;
+            return hipblaslt_ext::matmulIsAlgoSupported(
+                rocroller, desc, &alpha, lA, lB, &beta, lCD, lCD, algo, workspace);
+        };
+
+        ASSERT_EQ(setUniformOrder(0), HIPBLAS_STATUS_SUCCESS);
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      rocroller, desc, lA, lB, lCD, lCD, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+        if(count == 0
+           || hipblaslt_ext::getKernelNameFromAlgo(rocroller, result.algo).find("_sk")
+                  == std::string::npos)
+            GTEST_SKIP() << "rocRoller chose no Stream-K kernel for this problem on "
+                         << props.gcnArchName;
+        size_t workspaceSize = 0;
+        ASSERT_EQ(isSupported(result.algo, workspaceSize), HIPBLAS_STATUS_SUCCESS);
+
+        // Sized for the Stream-K kernel, so only uniform summation order can refuse it.
+        auto  freeBuffer = [](void* p) { static_cast<void>(hipFree(p)); };
+        void *bigA = nullptr, *bigB = nullptr, *bigCD = nullptr, *workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&bigA, m * k * sizeof(uint16_t)), hipSuccess);
+        const std::unique_ptr<void, decltype(freeBuffer)> ownBigA(bigA, freeBuffer);
+        ASSERT_EQ(hipMalloc(&bigB, k * n * sizeof(uint16_t)), hipSuccess);
+        const std::unique_ptr<void, decltype(freeBuffer)> ownBigB(bigB, freeBuffer);
+        ASSERT_EQ(hipMalloc(&bigCD, m * n * sizeof(uint16_t)), hipSuccess);
+        const std::unique_ptr<void, decltype(freeBuffer)> ownBigCD(bigCD, freeBuffer);
+        ASSERT_EQ(hipMalloc(&workspace, std::max<size_t>(workspaceSize, 1)), hipSuccess);
+        const std::unique_ptr<void, decltype(freeBuffer)> ownWorkspace(workspace, freeBuffer);
+
+        auto matmul = [&]() {
+            return hipblasLtMatmul(rocroller,
+                                   desc,
+                                   &alpha,
+                                   bigA,
+                                   lA,
+                                   bigB,
+                                   lB,
+                                   &beta,
+                                   bigCD,
+                                   lCD,
+                                   bigCD,
+                                   lCD,
+                                   &result.algo,
+                                   workspace,
+                                   workspaceSize,
+                                   nullptr);
+        };
+        ASSERT_EQ(matmul(), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        ASSERT_EQ(setUniformOrder(1), HIPBLAS_STATUS_SUCCESS);
+        size_t unused = 0;
+        EXPECT_EQ(isSupported(result.algo, unused), HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(matmul(), HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    // Under uniform summation order, a tile rocRoller would run as Stream-K is kept with
+    // Stream-K off, so the problem still gets kernels.
+    TEST_F(AlgoErrors, smoke_RocRollerKeepsStreamKTilesWithoutStreamKUnderUniformSummationOrder)
+    {
+        int             device = 0;
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+
+        hipblasLtHandle_t rocroller = nullptr;
+        {
+            ScopedEnv use("HIPBLASLT_USE_ROCROLLER", "1");
+            ASSERT_EQ(hipblasLtCreate(&rocroller), HIPBLAS_STATUS_SUCCESS);
+        }
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> owner(rocroller,
+                                                                       &hipblasLtDestroy);
+
+        // One output tile with a long K, which rocRoller runs as Stream-K.
+        constexpr int64_t       m = 128, n = 256, k = 4096;
+        hipblasLtMatrixLayout_t lA = nullptr, lB = nullptr, lCD = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lA, kType, m, k, m), HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr ownA(lA, &hipblasLtMatrixLayoutDestroy);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lB, kType, k, n, k), HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr ownB(lB, &hipblasLtMatrixLayoutDestroy);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lCD, kType, m, n, m), HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr ownCD(lCD, &hipblasLtMatrixLayoutDestroy);
+
+        constexpr size_t kMaxWorkspace = size_t(64) << 20;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &kMaxWorkspace,
+                                                        sizeof(kMaxWorkspace)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        // Each candidate is a JIT-compiled kernel, so only a few are requested.
+        std::array<hipblasLtMatmulHeuristicResult_t, 2> results{};
+        auto heuristicWithUniformOrder = [&](int32_t value, int& count) {
+            count = 0;
+            ASSERT_EQ(
+                hipblasLtMatmulDescSetAttribute(
+                    desc, HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, &value, sizeof(value)),
+                HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(rocroller,
+                                                      desc,
+                                                      lA,
+                                                      lB,
+                                                      lCD,
+                                                      lCD,
+                                                      pref,
+                                                      results.size(),
+                                                      results.data(),
+                                                      &count),
+                      HIPBLAS_STATUS_SUCCESS);
+        };
+        auto nameOf = [&](hipblasLtMatmulAlgo_t algo) {
+            return hipblaslt_ext::getKernelNameFromAlgo(rocroller, algo);
+        };
+
+        int count = 0;
+        ASSERT_NO_FATAL_FAILURE(heuristicWithUniformOrder(0, count));
+        if(count == 0 || nameOf(results[0].algo).find("_sk") == std::string::npos)
+            GTEST_SKIP() << "rocRoller chose no Stream-K kernel for this problem on "
+                         << props.gcnArchName;
+
+        ASSERT_NO_FATAL_FAILURE(heuristicWithUniformOrder(1, count));
+        ASSERT_GT(count, 0);
+        for(int i = 0; i < count; ++i)
+            EXPECT_EQ(nameOf(results[i].algo).find("_sk"), std::string::npos)
+                << nameOf(results[i].algo);
+        size_t workspaceSize = kMaxWorkspace;
+        EXPECT_EQ(
+            hipblaslt_ext::matmulIsAlgoSupported(
+                rocroller, desc, &alpha, lA, lB, &beta, lCD, lCD, results[0].algo, workspaceSize),
+            HIPBLAS_STATUS_SUCCESS);
     }
 #endif
 
@@ -1467,4 +1670,106 @@ namespace
         if(rejected == 0)
             GTEST_SKIP() << "no solution in the loaded library requires a fixed workspace";
     }
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+    // The rocRoller-off walk lives in tensile_host.cpp. Host-unit tests compile
+    // the header only, so they never mark those lines. This calls the public
+    // heuristic, which is what the coverage build executes.
+    TEST(RocRollerOffSelection, smoke_BlockScaledHeuristicEntersCheckedInWalk)
+    {
+        int device = 0;
+        if(hipGetDevice(&device) != hipSuccess)
+            GTEST_SKIP() << "no HIP device";
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+
+        hipblasLtHandle_t handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> handleOwner(handle,
+                                                                             &hipblasLtDestroy);
+
+        const hipblasOperation_t opA  = HIPBLAS_OP_T;
+        const hipblasOperation_t opB  = HIPBLAS_OP_N;
+        const uint32_t           mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        hipblasLtMatmulDesc_t    desc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>
+            descOwner(desc, &hipblasLtMatmulDescDestroy);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opB, sizeof(opB)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, &mode, sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, &mode, sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        constexpr int64_t       m = 128, n = 128, k = 128;
+        hipblasLtMatrixLayout_t la = nullptr, lb = nullptr, lcd = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&la, HIP_R_8F_E4M3, k, m, k), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lb, HIP_R_8F_E4M3, k, n, k), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lcd, HIP_R_16F, m, n, m), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownA(la, &hipblasLtMatrixLayoutDestroy);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownB(lb, &hipblasLtMatrixLayoutDestroy);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownCD(lcd, &hipblasLtMatrixLayoutDestroy);
+
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulPreferenceOpaque_t,
+                              decltype(&hipblasLtMatmulPreferenceDestroy)>
+            prefOwner(pref, &hipblasLtMatmulPreferenceDestroy);
+        constexpr size_t workspace = size_t(32) << 20;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspace,
+                                                        sizeof(workspace)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        const float                      alpha = 1.f, beta = 0.f;
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        // Bias is declined before the architecture gate, on every device.
+        void* bias = nullptr;
+        ASSERT_EQ(hipMalloc(&bias, sizeof(float) * static_cast<size_t>(m)), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> biasOwner(bias, &hipFree);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(bias)),
+                  HIPBLAS_STATUS_SUCCESS);
+        // Rank rejects bias before the architecture gate, so a routed problem
+        // comes back invalid. The Windows library stubs the ranker, gfx1250
+        // forces rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
+        // the same: the ranker is not called, and the heuristic reports no
+        // algorithm.
+        const hipblasStatus_t biasStatus = hipblasLtMatmulAlgoGetHeuristic(
+            handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count);
+        const char*       rocRollerEnv = std::getenv("HIPBLASLT_USE_ROCROLLER");
+        const std::string arch(props.gcnArchName);
+#ifdef _WIN32
+        const bool routed = false;
+#else
+        const bool routed = arch.find("gfx1250") == std::string::npos
+                            && !(rocRollerEnv != nullptr && rocRollerEnv[0] != '1');
+#endif
+        EXPECT_EQ(biasStatus,
+                  routed ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS);
+
+        void* noBias = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &noBias, sizeof(noBias)),
+                  HIPBLAS_STATUS_SUCCESS);
+        // On gfx950 this walks the checked-in kernels. Elsewhere it returns
+        // before that walk, because block-scaled rocRoller kernels are gfx950.
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+    }
+#endif
 } // namespace

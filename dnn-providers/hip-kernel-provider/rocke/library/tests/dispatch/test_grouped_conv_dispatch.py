@@ -194,6 +194,43 @@ def test_registry_is_exactly_the_instance_lists():
             assert len(candidate.capability.arches) == 1
 
 
+# The gfx950 dgrad sweep kernels LLVM 24 builds miscompile (LCOMPILER-3317,
+# quarantined in rocke.tests.pending_lanes), as (tile, warps, warp tile, vector
+# sizes, pipeline, epilogue, K-outer B tile): the dgrad sweep's spec of each
+# failing tiling on the shape it fails on.
+_LLVM24_MISCOMPILED_GFX950_DGRAD = (
+    ((128, 16, 64), (4, 1), (16, 16, 32), (1, 1, 1), "compv4", "cshuffle", False),
+    ((256, 16, 32), (4, 1), (16, 16, 32), (1, 1, 1), "compv4", "default", False),
+    ((256, 128, 64), (4, 1), (32, 32, 16), (8, 8, 1), "compv3", "default", True),
+    ((256, 16, 64), (2, 1), (16, 16, 32), (8, 8, 8), "compv4", "cshuffle", True),
+    ((256, 64, 32), (4, 1), (32, 32, 16), (1, 1, 1), "compv4", "default", False),
+)
+
+
+def test_no_registered_gfx950_dgrad_instance_is_a_kernel_llvm24_miscompiles():
+    """Dispatch selects only registered instances, so it cannot select a
+    kernel LLVM 24 miscompiles while none is registered. Registering one needs
+    a dispatch refusal on LLVM 24 first."""
+    registered = {
+        (
+            (i.tile_m, i.tile_n, i.tile_k),
+            (i.warp_m, i.warp_n),
+            (i.warp_tile_m, i.warp_tile_n, i.warp_tile_k),
+            (i.vector_size_a, i.vector_size_b, i.vector_size_c),
+            i.pipeline,
+            i.epilogue,
+            i.lds_k_outer,
+        )
+        for i in (
+            spec.identity
+            for spec in gc.registered_conv_grouped_instances("gfx950", "dgrad")
+        )
+        if not i.is_direct
+    }
+    assert registered, "no implicit-GEMM gfx950 dgrad instance is registered"
+    assert not registered & set(_LLVM24_MISCOMPILED_GFX950_DGRAD)
+
+
 @pytest.mark.parametrize("direction", ["fwd", "dgrad"])
 def test_every_instance_is_a_canonical_name(direction):
     arches = {arch for arch, d in gc._INSTANCE_LISTS if d == direction}

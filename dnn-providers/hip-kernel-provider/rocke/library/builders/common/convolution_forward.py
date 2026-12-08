@@ -95,6 +95,7 @@ from kernels.conv.direct_variants import (
 from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.ir import KernelDef
 from rocke.core.lower_llvm import LLVM_FLAVORS
+from rocke.helpers.spec import require_bool
 
 _ARCH = "gfx950"
 _INT32_MAX = (1 << 31) - 1
@@ -1096,8 +1097,9 @@ def aot_direct_fields_from_knobs(variant: str, knobs: dict, arch: str = _ARCH) -
     """The instance fields a direct identity's ``knobs`` of ``variant`` set.
 
     Raises ``ValueError`` when the keys are not exactly the variant's (its
-    optional knobs may be absent), or a constant knob holds another value. On
-    gfx1250 every knob is optional (:func:`_gfx1250_fields_from_knobs`).
+    optional knobs may be absent), a constant knob holds another value, or a
+    knob rocKE spells as a bool is not exactly a bool. On gfx1250 every knob is
+    optional (:func:`_gfx1250_fields_from_knobs`).
     """
     spec_class = SPEC_CLASSES.get(arch)
     if spec_class is None:
@@ -1126,8 +1128,7 @@ def _gfx950_fields_from_knobs(variant: str, knobs: dict) -> dict:
         if field_name in _AOT_DIRECT_NONE_KNOBS and value is None:
             value = _AOT_DIRECT_NONE_KNOBS[field_name]
         elif field_name in _AOT_DIRECT_BOOL_KNOBS:
-            if type(value) is not bool:
-                raise ValueError(f"knob {key} must be a bool, got {value!r}")
+            require_bool(key, value, what="aot_direct_fields_from_knobs")
             value = int(value)
         values[field_name] = value
     for key, (field_name, default) in optional.items():
@@ -1290,9 +1291,10 @@ class ConvFwdAotSpec:
         accepted. Each target's spec class states its own rule set."""
         raise NotImplementedError
 
-    def direct_serves(self, problem: Gfx950ConvFwdSpec) -> tuple[bool, str]:
-        """Whether a direct instance computes ``problem``, which already passed the
-        problem checks. Each target's spec class states its own rule set."""
+    def direct_serves(self, query: _AotServesQuery) -> tuple[bool, str]:
+        """Whether a direct instance computes ``query``'s problem, which already
+        passed the problem checks. Each target's spec class states its own rule
+        set."""
         raise NotImplementedError
 
     dtype: str
@@ -1382,6 +1384,13 @@ class ConvFwdAotSpec:
         when none is, the dispatcher lists' flavor. The fields must already be
         consistent (:func:`supports_gfx950_conv_fwd_aot` checks them first).
         """
+        return self._identity
+
+    @functools.cached_property
+    def _identity(self) -> KernelIdentity:
+        """:meth:`identity`, kept on the instance: a catalog scan asks it of every
+        instance for every problem, and reaching the shared ``_aot_identity``
+        cache hashes every field of the spec on each ask."""
         return _aot_identity(self)
 
     def _direct_caps(self) -> tuple[int, int]:
@@ -1566,27 +1575,9 @@ class ConvFwdAotSpec:
 
     def request(self, problem: Gfx950ConvFwdSpec) -> ConvGroupedRequest:
         """``problem`` as a request to rocKE's grouped-convolution dispatcher, for
-        this instance's LLVM flavor."""
-        return ConvGroupedRequest(
-            N=problem.N,
-            C=problem.C,
-            K=problem.K,
-            Hi=problem.Hi,
-            Wi=problem.Wi,
-            Y=problem.Y,
-            X=problem.X,
-            arch=self.TARGET.arch,
-            G=problem.groups,
-            stride_h=problem.sH,
-            stride_w=problem.sW,
-            pad_h=problem.pH,
-            pad_w=problem.pW,
-            dilation_h=problem.dH,
-            dilation_w=problem.dW,
-            dtype=problem.dtype,
-            layout=problem.layout,
-            direction="fwd",
-            llvm_flavor=self.identity().llvm_flavor,
+        this instance's LLVM flavor (:func:`_dispatcher_request`)."""
+        return _dispatcher_request(
+            problem, self.identity().llvm_flavor, self.TARGET.arch
         )
 
     def launch_step(self, problem: Gfx950ConvFwdSpec):
@@ -1733,13 +1724,13 @@ class Gfx950ConvFwdAotSpec(ConvFwdAotSpec):
         """gfx950's direct contract (:func:`_gfx950_direct_contract_error`)."""
         return _gfx950_direct_contract_error(self)
 
-    def direct_serves(self, problem: Gfx950ConvFwdSpec) -> tuple[bool, str]:
+    def direct_serves(self, query: _AotServesQuery) -> tuple[bool, str]:
         """std and spatial instances serve on the exact-shape engine's direct rule
         (:func:`_direct_serves`); the others on :func:`_gfx950_direct_launch_serves`."""
         if self.direct_variant in _DIRECT_VARIANTS:
             caps = conv_fwd_aot_capabilities(self)
-            return _direct_serves(caps, self.runtime_spec(problem))
-        return _gfx950_direct_launch_serves(self, problem)
+            return _direct_serves(caps, self.runtime_spec(query.problem))
+        return _gfx950_direct_launch_serves(self, query)
 
 
 @dataclass(frozen=True)
@@ -1780,10 +1771,10 @@ class Gfx1250ConvFwdAotSpec(ConvFwdAotSpec):
         (:func:`_gfx1250_direct_knob_error`)."""
         return _gfx1250_direct_knob_error(self)
 
-    def direct_serves(self, problem: Gfx950ConvFwdSpec) -> tuple[bool, str]:
+    def direct_serves(self, query: _AotServesQuery) -> tuple[bool, str]:
         """Every direct instance serves what the dispatcher admits, within the launch
         bounds (:func:`_gfx1250_direct_launch_serves`)."""
-        return _gfx1250_direct_launch_serves(self, problem)
+        return _gfx1250_direct_launch_serves(self, query)
 
     stages: int = 0
     tiles_k: int = 0
@@ -2396,16 +2387,19 @@ def conv_fwd_aot_capabilities(
     )
 
 
-def _aot_admits(spec: ConvFwdAotSpec, problem: Gfx950ConvFwdSpec) -> tuple[bool, str]:
+def _aot_admits(
+    spec: ConvFwdAotSpec, request: ConvGroupedRequest
+) -> tuple[bool, str]:
     """rocKE's grouped-convolution dispatcher's admission of ``spec``'s identity
-    for ``problem``: ``identity_supports_problem``, and for a direct identity the
-    per-shape re-validation of its knobs (``direct_spec_for_problem``)."""
-    ok, why = _dispatcher_admits(spec.identity(), spec.request(problem))
+    for ``request`` (:meth:`ConvFwdAotSpec.request` of the problem):
+    ``identity_supports_problem``, and for a direct identity the per-shape
+    re-validation of its knobs (``direct_spec_for_problem``)."""
+    ok, why = _dispatcher_admits(spec.identity(), request)
     return (True, "ok") if ok else (False, why)
 
 
 def _gfx1250_direct_launch_serves(
-    spec: ConvFwdAotSpec, problem: Gfx950ConvFwdSpec
+    spec: ConvFwdAotSpec, query: _AotServesQuery
 ) -> tuple[bool, str]:
     """Whether a gfx1250 direct instance computes ``problem``, which already passed
     the problem checks: the admission alone decides what the problem must have (the
@@ -2413,7 +2407,8 @@ def _gfx1250_direct_launch_serves(
     has to fit: grid y and z 65535, grid x a 32-bit dispatch (its WMMA kernels walk
     output columns or tiles along x).
     """
-    ok, why = _aot_admits(spec, problem)
+    problem = query.problem
+    ok, why = _aot_admits(spec, query.request(spec))
     if not ok:
         return False, why
     step = spec.launch_step(problem)
@@ -2430,7 +2425,7 @@ def _gfx1250_direct_launch_serves(
 
 
 def _gfx950_direct_launch_serves(
-    spec: ConvFwdAotSpec, problem: Gfx950ConvFwdSpec
+    spec: ConvFwdAotSpec, query: _AotServesQuery
 ) -> tuple[bool, str]:
     """Whether a gfx950 direct instance other than std or spatial computes ``problem``,
     which already passed the problem checks.
@@ -2444,6 +2439,7 @@ def _gfx950_direct_launch_serves(
     of a split-C instance's fold) a 32-bit dispatch.
 
     """
+    problem = query.problem
     variant = spec.direct_variant
     if problem.sH != problem.sW or problem.pH != problem.pW:
         return False, "the direct kernels compile one stride and one padding"
@@ -2470,7 +2466,7 @@ def _gfx950_direct_launch_serves(
             f"direct kernel compiled for cpg, kpg = {spec._direct_caps()}, "
             f"problem has {(cpg, kpg)}"
         )
-    ok, why = _aot_admits(spec, problem)
+    ok, why = _aot_admits(spec, query.request(spec))
     if not ok:
         return False, why
     steps = [spec.launch_step(problem)]
@@ -2542,30 +2538,98 @@ def conv_fwd_aot_serves(
     the whole batch, never does. Every other instance needs the whole problem in
     one launch.
     """
-    if (
-        spec.is_direct
-        and spec.direct_variant in _AOT_HALO_VARIANTS
-        and problem.dtype == spec.dtype
-    ):
-        chunks = conv_fwd_aot_batch_chunks(problem)
-        if chunks is not None:
-            if spec.is_split_c:
-                return False, "a batch-split launch does not take split-C kernels"
-            for images in sorted(set(chunks)):
-                ok, why = conv_fwd_aot_serves(spec, replace(problem, N=images))
-                if not ok:
-                    return False, f"batch chunk of {images} image(s): {why}"
-            return True, "ok"
-    error = _problem_error(problem, decline_grouped_pointwise=False)
-    if error:
-        return False, error
-    if problem.dtype != spec.dtype:
-        return False, f"dtype {problem.dtype} != instance dtype {spec.dtype}"
-    if spec.is_direct:
-        return spec.direct_serves(problem)
-    if problem.Y * problem.X * (problem.C // problem.groups) >= MUL24_REDUCTION_LIMIT:
-        return False, "the reduction extent Y*X*C/groups must stay below 2**23"
-    return _aot_admits(spec, problem)
+    return _AotServesQuery(problem).serves(spec)
+
+
+def _dispatcher_request(
+    problem: Gfx950ConvFwdSpec, llvm_flavor: str, arch: str
+) -> ConvGroupedRequest:
+    """``problem`` as a request to rocKE's grouped-convolution dispatcher at
+    ``llvm_flavor`` for ``arch``. It reads nothing else, which is what lets
+    :class:`_AotServesQuery` build one request per (arch, flavor) for a whole
+    catalog."""
+    return ConvGroupedRequest(
+        N=problem.N,
+        C=problem.C,
+        K=problem.K,
+        Hi=problem.Hi,
+        Wi=problem.Wi,
+        Y=problem.Y,
+        X=problem.X,
+        arch=arch,
+        G=problem.groups,
+        stride_h=problem.sH,
+        stride_w=problem.sW,
+        pad_h=problem.pH,
+        pad_w=problem.pW,
+        dilation_h=problem.dH,
+        dilation_w=problem.dW,
+        dtype=problem.dtype,
+        layout=problem.layout,
+        direction="fwd",
+        llvm_flavor=llvm_flavor,
+    )
+
+
+class _AotServesQuery:
+    """One runtime problem asked of many instances.
+
+    :meth:`serves` is :func:`conv_fwd_aot_serves` of an instance and this
+    problem. What depends on the problem alone, its contract checks and its
+    dispatcher request (one per target arch and LLVM flavor), is computed once
+    and reused for every instance asked, which is what lets
+    :func:`conv_fwd_aot_runtime_candidates` scan a whole catalog.
+    """
+
+    def __init__(self, problem: Gfx950ConvFwdSpec) -> None:
+        self.problem = problem
+        self._requests: dict[tuple[str, str], ConvGroupedRequest] = {}
+
+    @functools.cached_property
+    def problem_error(self) -> str:
+        """The problem's contract checks for a runtime problem; "" when accepted."""
+        return _problem_error(self.problem, decline_grouped_pointwise=False)
+
+    def request(self, spec: ConvFwdAotSpec) -> ConvGroupedRequest:
+        """``spec.request(problem)``, built once per target arch and LLVM flavor:
+        the request is :func:`_dispatcher_request` of the problem, the flavor and
+        the arch, so those are all it reads of the instance."""
+        arch, flavor = spec.TARGET.arch, spec.identity().llvm_flavor
+        request = self._requests.get((arch, flavor))
+        if request is None:
+            request = _dispatcher_request(self.problem, flavor, arch)
+            self._requests[(arch, flavor)] = request
+        return request
+
+    def serves(self, spec: ConvFwdAotSpec) -> tuple[bool, str]:
+        """Whether instance ``spec`` computes the problem, and why not."""
+        problem = self.problem
+        if (
+            spec.is_direct
+            and spec.direct_variant in _AOT_HALO_VARIANTS
+            and problem.dtype == spec.dtype
+        ):
+            chunks = conv_fwd_aot_batch_chunks(problem)
+            if chunks is not None:
+                if spec.is_split_c:
+                    return False, "a batch-split launch does not take split-C kernels"
+                for images in sorted(set(chunks)):
+                    ok, why = conv_fwd_aot_serves(spec, replace(problem, N=images))
+                    if not ok:
+                        return False, f"batch chunk of {images} image(s): {why}"
+                return True, "ok"
+        if self.problem_error:
+            return False, self.problem_error
+        if problem.dtype != spec.dtype:
+            return False, f"dtype {problem.dtype} != instance dtype {spec.dtype}"
+        if spec.is_direct:
+            return spec.direct_serves(self)
+        if (
+            problem.Y * problem.X * (problem.C // problem.groups)
+            >= MUL24_REDUCTION_LIMIT
+        ):
+            return False, "the reduction extent Y*X*C/groups must stay below 2**23"
+        return _aot_admits(spec, self.request(spec))
 
 
 def conv_fwd_aot_runtime_candidates(
@@ -2589,7 +2653,8 @@ def conv_fwd_aot_runtime_candidates(
     ``conv::widestVectorSelection`` is the same policy; the result keeps the order
     of ``specs``.
     """
-    serving = [spec for spec in specs if conv_fwd_aot_serves(spec, problem)[0]]
+    query = _AotServesQuery(problem)
+    serving = [spec for spec in specs if query.serves(spec)[0]]
     load = _widest_vector_width(problem.C // problem.groups)
     store = _widest_vector_width(problem.K // problem.groups)
     widest = [
