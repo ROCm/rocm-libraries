@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_fwd_dw_rowtile.dispatch",
+  "id": "c81c07fc-a23c-593b-9a53-b55bc34b8a0b",
+  "name": "jitkc:conv_fwd_dw_rowtile dispatch",
+  "version": "1.0"
+}

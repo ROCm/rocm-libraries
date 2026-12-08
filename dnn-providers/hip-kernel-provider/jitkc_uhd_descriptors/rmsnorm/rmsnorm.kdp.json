@@ -1,0 +1,838 @@
+{
+  "arch": [],
+  "dispatch": "84cd2d08-0be9-50ec-add6-9fd9986d0e7c",
+  "engine": "84d05308-0bec-5755-adda-85d99870cb25",
+  "id": "bb523b08-2b83-58f2-8d7a-6dd919975602",
+  "kernelDescriptors": [
+    {
+      "id": "f7679c1d-79bf-5775-a81e-83f2822e3505",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f16_block=64_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a9b6e563-e49f-53cf-ab06-4cc568c5c2bf",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "bf16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=bf16_block=64_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a79a4247-cb9b-533f-80da-27211095f8cf",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f32",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f32_block=64_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "18072837-e85b-51de-9d21-f235299e74ee",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f16_block=128_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f5081758-42be-5ffc-83ba-14ec2ebdb22c",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "bf16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=bf16_block=128_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8874c17a-1f35-5bac-bce5-cbc9f7608efc",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f32",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f32_block=128_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "acd8fc27-9190-597a-be92-3ca512842f0a",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f16_block=256_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "871694f7-8782-5abc-821b-dbccc3a4b36c",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "bf16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=bf16_block=256_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "06d6885a-b41c-5cec-8ef4-49693c2549bc",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f32",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f32_block=256_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "59c82850-060e-5faf-ac26-13ad65f60d3f",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f16_block=512_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9f8c507e-a734-5d9d-87ec-082b0dadd04d",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "bf16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=bf16_block=512_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8ca6b4b8-fe25-59cd-a76a-04f05bd6fc9d",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f32",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f32_block=512_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe0abacc-31c1-5410-bfa4-79f63e7a03a0",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f16_block=1024_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4ff35eed-8b47-509a-8065-bbdef492f20a",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "bf16",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=bf16_block=1024_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c162710e-901e-568a-8ffb-fc237b137d9a",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f32",
+        "vec": 1
+      },
+      "name": "rmsnorm.dtype=f32_block=1024_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f767991d-79bf-525c-a81e-80f2822e2fec",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f16_block=64_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a9b6e663-e49f-5582-ab06-4dc568c5c472",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "bf16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=bf16_block=64_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a79a4347-cb9b-54f2-80da-28211095fa82",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f32",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f32_block=64_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "18072737-e85b-502b-9d21-f135299e733b",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f16_block=128_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f5081a58-42be-5515-83ba-17ec2ebdb745",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "bf16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=bf16_block=128_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8874c47a-1f35-50c5-bce5-cec9f7609415",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f32",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f32_block=128_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "acd8fb27-9190-57c7-be92-3ba512842d57",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f16_block=256_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "871697f7-8782-5fd5-821b-deccc3a4b885",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "bf16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=bf16_block=256_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "06d68b5a-b41c-5205-8ef4-4c693c254ed5",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f32",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f32_block=256_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "59c82950-060e-5162-ac26-14ad65f60ef2",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f16_block=512_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9f8c4d7e-a734-5884-87ec-052b0dadcb34",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "bf16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=bf16_block=512_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8ca6b1b8-fe25-54b4-a76a-01f05bd6f784",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f32",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f32_block=512_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe0abdcc-31c1-5929-bfa4-7cf63e7a08b9",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f16_block=1024_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4ff35ded-8b47-5ee7-8065-badef492f057",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "bf16",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=bf16_block=1024_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c162700e-901e-54d7-8ffb-fb237b137be7",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f32",
+        "vec": 2
+      },
+      "name": "rmsnorm.dtype=f32_block=1024_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f767971d-79bf-5ef6-a81e-7ef2822e2c86",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f16_block=64_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a9b6e063-e49e-5b50-ab06-47c568c5ba40",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "bf16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=bf16_block=64_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a79a3d47-cb9b-5ac0-80da-22211095f050",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f32",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f32_block=64_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "18072d37-e85b-5a5d-9d21-f735299e7d6d",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f16_block=128_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f5081458-42be-5ae3-83ba-11ec2ebdad13",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "bf16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=bf16_block=128_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8874be7a-1f35-5693-bce5-c8c9f76089e3",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f32",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f32_block=128_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "acd8f927-9190-5461-be92-39a5128429f1",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f16_block=256_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "871691f7-8782-55a3-821b-d8ccc3a4ae53",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "bf16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=bf16_block=256_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "06d6855a-b41c-57d3-8ef4-46693c2544a3",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f32",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f32_block=256_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "59c82350-060e-5730-ac26-0ead65f604c0",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f16_block=512_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9f8c4b7e-a734-551e-87ec-032b0dadc7ce",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "bf16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=bf16_block=512_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8ca6afb8-fe25-514e-a769-fff05bd6f41e",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f32",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f32_block=512_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe0abfcc-31c1-5c8f-bfa4-7ef63e7a0c1f",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f16_block=1024_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4ff35bed-8b47-5b81-8065-b8def492ecf1",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "bf16",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=bf16_block=1024_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c1626e0e-901e-5171-8ffb-f9237b137881",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f32",
+        "vec": 4
+      },
+      "name": "rmsnorm.dtype=f32_block=1024_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f767a31d-79bf-535a-a81e-8af2822e40ea",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "f16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=f16_block=64_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a9b6ec63-e49f-5fb4-ab06-53c568c5cea4",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 64,
+        "dtype": "bf16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=bf16_block=64_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "18072137-e85b-55f9-9d21-eb35299e6909",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "f16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=f16_block=128_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f5082058-42be-5f47-83ba-1dec2ebdc177",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 128,
+        "dtype": "bf16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=bf16_block=128_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "acd8f527-9190-5d95-be92-35a512842325",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "f16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=f16_block=256_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "87169df7-8783-5a07-821b-e4ccc3a4c2b7",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 256,
+        "dtype": "bf16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=bf16_block=256_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "59c82f50-060e-5b94-ac26-1aad65f61924",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "f16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=f16_block=512_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9f8c477e-a734-5e52-87eb-ff2b0dadc102",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 512,
+        "dtype": "bf16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=bf16_block=512_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe0ac3cc-31c2-535b-bfa4-82f63e7a12eb",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "f16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=f16_block=1024_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4ff357ed-8b47-54b5-8065-b4def492e625",
+      "kernel_source": {
+        "descriptor": "rmsnorm.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "block": 1024,
+        "dtype": "bf16",
+        "vec": 8
+      },
+      "name": "rmsnorm.dtype=bf16_block=1024_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    }
+  ],
+  "matchers": [
+    "84eb4308-0c03-53dd-adf5-b5d99887e46d"
+  ],
+  "name": "jitkc:rmsnorm",
+  "version": "1.0"
+}

@@ -1,0 +1,62 @@
+{
+  "fields": [
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 128,
+      "name": "bm",
+      "type": "int"
+    },
+    {
+      "default_value": 128,
+      "name": "bn",
+      "type": "int"
+    },
+    {
+      "default_value": 32,
+      "name": "bk",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "waves_m",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "waves_n",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "vec",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "swz",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "stages",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "epi",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "wpe",
+      "type": "int"
+    }
+  ],
+  "id": "c8fdb349-fba0-5876-9e24-2581ddeda586",
+  "name": "jitkc:conv_fwd_igemm_wmma knobs",
+  "version": "1.0"
+}

@@ -1,0 +1,25 @@
+{
+  "graph_match": {
+    "native": "jitkc.conv_fwd_igemm_wmma.graph_match"
+  },
+  "id": "87c5254a-67bf-5738-87bb-b781ad0be568",
+  "knobs": [
+    "bm",
+    "bn",
+    "bk",
+    "waves_m",
+    "waves_n",
+    "vec",
+    "swz",
+    "stages",
+    "epi",
+    "wpe"
+  ],
+  "metadata": "c8fdb349-fba0-5876-9e24-2581ddeda586",
+  "name": "jitkc:conv_fwd_igemm_wmma",
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "87d62b4a-67cd-549d-87cc-bd81ad1a62cd"
+  },
+  "version": "1.0"
+}

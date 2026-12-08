@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "c7f307fc-a219-5427-9a2a-b55bc32884f7",
+  "name": "jitkc:conv_fwd_dw_rowtile score",
+  "native": {
+    "symbol": "jitkc.conv_fwd_dw_rowtile.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

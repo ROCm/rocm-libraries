@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "84f52d08-0c0b-5300-adff-9fd998901390",
+  "name": "jitkc:rmsnorm score",
+  "native": {
+    "symbol": "jitkc.rmsnorm.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

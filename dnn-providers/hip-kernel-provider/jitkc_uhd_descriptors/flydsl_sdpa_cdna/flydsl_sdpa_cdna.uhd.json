@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "f2629d6e-9402-5c44-8c49-5592c4dcfc94",
+  "name": "jitkc:flydsl_sdpa_cdna score",
+  "native": {
+    "symbol": "hipkernel.flydsl_sdpa_cdna.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

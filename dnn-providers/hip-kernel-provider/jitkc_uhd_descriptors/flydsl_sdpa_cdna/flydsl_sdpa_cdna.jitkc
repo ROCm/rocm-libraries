@@ -1,0 +1,1338 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Drop-in port of hipDNN's FlyDSL CDNA SDPA generic prefill kernel
+# (hip-kernel-provider/flydsl/kernels_src/kernels/attention_cdna/flash_attn_generic.py, with the
+# helpers it uses from flash_attn_utils.py: the traits, GenericFlashAttnContext and the Generic*
+# loaders), with its exact 70-argument, 932-byte kernarg list, so the FlyDSL native pack
+# (FlydslSdpaCdnaNative.cpp) can launch it unchanged. "mod N" cites the vendored kernel's
+# modification list (attention_cdna/README.md).
+#
+# Algorithm (one workgroup per (batch, query tile of block_m rows, query head), flattened on x;
+# O's column slices on z; 32 query rows per wave of 64):
+#   per KV tile of 64 keys: stage K in LDS (row-major, XOR-swizzled) -> S^T = K Q^T with 32x32
+#   MFMAs (Q resident in registers as B operands) -> bias, masks -> online softmax in exp2 with
+#   the max rounded down (mod 44) -> dropout -> stage V -> O^T += V^T P^T.
+#   Lane l of an S accumulator holds query row l % 32; element r is key 8 (r / 4) + 4 (l / 32) +
+#   r % 4 (lo half) or + 32 (hi half), so a row's reduction is a lane's 32 values plus its
+#   xor-32 peer's (v_permlane32_swap on gfx950).
+# Paths (FlyDSL's, chosen at compile time as its traits choose them):
+#   gfx950 16-bit: 32x32x16 MFMA, V read back with ds_read_b64_tr_b16, O stored through
+#     v_permlane32_swap; causal head_dim 128 objects take the N128 path (128 keys per iteration,
+#     K and V staged by global->LDS DMA, K double-buffered);
+#   f32 (every arch): exact 32x32x2 f32 MFMAs, V transposed into LDS by scalar stores (mod 35).
+# Features (all FlyDSL's): head_dim 64..512, a runtime Q/K width (qk_mask) with V following it or
+# a V width of its own (v_mask), MLA (head_dim_v < head_dim), O column slices (dv_split), K in
+# column chunks (k_chunk), Q re-read per K-step past 256; additive bias (vectorized in the query's
+# dtype, or strided at any key stride in f32 / 16-bit); attention sink (f32 / query dtype / other
+# 16-bit); Philox dropout (AOTriton's stream); causal with a diagonal offset and sliding window;
+# key-padding mask unless kv_align; per-batch lengths with padded-row fill, packed (THD)
+# sequences; GQA/MQA with V's own group; LSE through its own strides.
+kernel: flydsl_sdpa_cdna
+language: jkl
+code:
+  -- ================================================================ traits
+  -- FlyDSL's _make_flash_attn_generic_traits for this knob vector and target.
+  local tr = {}
+  do
+    local T = knob.dtype
+    tr.T, tr.F32 = T, T == "f32"
+    tr.ESZ = tr.F32 and 4 or 2
+    local tname = target.name
+    tr.GFX950 = tname:sub(1, 6) == "gfx950"
+    tr.GFX942_CLASS = tname:sub(1, 6) == "gfx942" or tname:sub(1, 5) == "gfx90"
+    tr.GFX942 = tname:sub(1, 6) == "gfx942"
+    tr.HD, tr.HDV = knob.head_dim, knob.head_dim_v
+    tr.CAUSAL, tr.QK_MASK, tr.V_MASK = knob.causal == 1, knob.qk_mask == 1, knob.v_mask == 1
+    tr.HAS_BIAS, tr.KSTR = knob.has_bias == 1, knob.bias_kstrided == 1
+    tr.HAS_SINK, tr.HAS_DROPOUT = knob.has_sink == 1, knob.has_dropout == 1
+    tr.SKIP_PAD_MASK = knob.kv_align > 0
+    tr.BM = knob.block_m
+    tr.NT = tr.BM * 2
+    tr.NUM_WAVES = tr.NT // 64
+    tr.BLOCK_N, tr.K_SUB_N = 64, 32
+    -- (jitkc knob path = "n32": FlyDSL's path_tag N32, the per-64-key path, for every object.)
+    tr.N128 = not tr.F32 and tr.CAUSAL and tr.HD == 128 and not tr.QK_MASK and tr.HDV == tr.HD
+              and knob.dv_split == 1 and knob.path ~= "n32"
+    tr.BLOCK_N_OUT = tr.N128 and 128 or 64
+    tr.N_SUBTILES = tr.BLOCK_N_OUT // 64
+    -- Global->LDS DMA: gfx950 on the N128 path (gfx942's DMA is off by default; f32 never).
+    tr.DMA = not tr.F32 and not tr.GFX942_CLASS and tr.N128
+    tr.KV_GPFETCH = not tr.F32 and tr.GFX942_CLASS and not tr.DMA and knob.kv_gpfetch == 1
+    tr.HW_TR = tr.GFX950 and not tr.F32           -- ds_read_b64_tr_b16 V reads
+    tr.K16 = tr.HW_TR                              -- 32x32x16 MFMA
+    tr.PERMLANE_OSTORE = tr.HW_TR
+    tr.K_STEP = tr.K16 and 16 or 8
+    tr.LANE_K = tr.K16 and 8 or 4
+    tr.K_SIDE = knob.k_chunk > 0 and knob.k_chunk or tr.HD
+    tr.K_CHUNKS = tr.HD // tr.K_SIDE
+    tr.K_STEPS = tr.K_SIDE // tr.K_STEP
+    tr.DV_SPLIT = knob.dv_split
+    tr.DV_TILE = tr.HDV // tr.DV_SPLIT
+    tr.D_CHUNKS = tr.DV_TILE // 32
+    tr.V_WIDTH = (tr.HDV == tr.HD and tr.DV_SPLIT == 1) and tr.HD or tr.DV_TILE
+    tr.Q_STREAM = tr.HD > 256 or (tr.F32 and tr.HD >= 256)
+    tr.V_FOLLOWS = tr.QK_MASK and tr.HDV == tr.HD
+    tr.PV_K_STEPS = 32 // tr.K_STEP
+    -- LDS row padding: FlyDSL's default, and the generator's unpadded 256-wide 16-bit tiles on
+    -- the 64 KiB-LDS parts (_sdpa_cdna_build._GENERIC_LDS_PADS).
+    local k_pad = ((tr.GFX942_CLASS or tr.F32) and not tr.DMA) and 4 or 0
+    local vt_pad = 2
+    if tr.GFX942_CLASS and not tr.F32 and tr.HD == 256 and knob.k_chunk == 0 and tr.DV_SPLIT == 1 then
+      k_pad, vt_pad = 0, 0
+    end
+    tr.K_STRIDE = tr.K_SIDE + k_pad
+    local swz = math.min(tr.K_SIDE // 16 - 1, 31)
+    tr.K_SWZ = math.min(swz, (tr.K_SIDE & -tr.K_SIDE) // 16 - 1)
+    -- (jitkc knob k_lds = "x16") XOR the K tile in 16-byte chunks instead of 32-byte ones: a b128 QK read
+    -- serves 16 lanes (rows) per 256-byte bank period; with 32-byte chunks only 8 (d128) or 4 (d64) distinct
+    -- positions exist, so rows r and r + 8 (r + 4) collide. The XOR is ((row / K_RP) & K_XM) in 16-byte units,
+    -- K_RP = rows per 256 bytes. Power-of-two widths, one K chunk, no pad (the gfx950 paths).
+    -- (jitkc knob v_lds = "tr32": a transposed V read's 32 lanes cover 4 key rows x 32 columns,
+    -- 16 dwords per row; rows 32 elements (16 dwords) apart mod the 64-bank period land on disjoint
+    -- banks. The staged path pads rows to V_WIDTH + 32 (an odd multiple of 16 dwords mod 64 when
+    -- V_WIDTH % 64 == 0);
+    -- the DMA path XORs 32-element column chunks by k_row & 3 instead of 16-element ones.)
+    tr.V_TR32 = knob.v_lds == "tr32"
+    tr.V_XOR_SHIFT = tr.V_TR32 and 5 or 4
+    -- (jitkc knob vt_lds = "xor", gfx942 16-bit) Every V width 64-256 takes the permuting store (FlyDSL's
+    -- takes it for bf16 at one width class; the others store element by element), into the transposed tile
+    -- (V_WIDTH rows of 64 keys, rows 33 dwords apart) with row d's keys XORed by ((d >> 5) << VX_SH). A store
+    -- instruction's 32 lanes are TPR_V column groups x 32 / TPR_V key-row pairs: the 33-dword stride puts
+    -- column group c on bank 16 (c & 1) + its key pair, and the XOR lifts c >> 1 above the key-pair bits, so
+    -- the 32 lanes meet 32 banks (FlyDSL's layout: TPR_V / 2-way). The PV read's XOR is a constant per
+    -- instruction (d >> 5 is the 32-row chunk).
+    tr.VT_X = knob.vt_lds == "xor" and tr.GFX942 and not tr.F32 and not tr.DMA and not tr.HW_TR
+              and (tr.V_WIDTH == 64 or tr.V_WIDTH == 128 or tr.V_WIDTH == 256) and vt_pad == 2
+    if tr.HW_TR then
+      tr.VT_STRIDE = 0
+      local v_pad = (tr.V_TR32 and tr.V_WIDTH % 64 == 0) and 32 or 4
+      tr.V_STRIDE = tr.DMA and tr.V_WIDTH or tr.V_WIDTH + v_pad
+    else
+      tr.VT_STRIDE = 64 + vt_pad
+      tr.V_STRIDE = tr.VT_STRIDE
+    end
+    tr.VEC = tr.F32 and 8 or 16
+    local function pow2up(x) local p = 1 while p < x do p = p * 2 end return p end
+    local k_load_w = pow2up(tr.K_SIDE)
+    tr.K_LOAD_GUARD = k_load_w ~= tr.K_SIDE
+    tr.K_X16 = knob.k_lds == "x16" and tr.HW_TR and tr.K_CHUNKS == 1 and not tr.K_LOAD_GUARD
+               and tr.K_STRIDE == tr.K_SIDE and not tr.QK_MASK
+    tr.K_RP_SH = tr.K_SIDE >= 128 and 0 or (tr.K_SIDE == 64 and 1 or 2)   -- log2(rows per 256 bytes)
+    tr.K_XM = math.min(tr.K_SIDE // 8, 16) - 1
+    tr.TPR = k_load_w // tr.VEC
+    tr.RPB = tr.NT // tr.TPR
+    if tr.RPB >= 64 then tr.NB_KV, tr.KV_GUARD = 1, tr.RPB > 64 else tr.NB_KV, tr.KV_GUARD = 64 // tr.RPB, false end
+    local v_load_w = pow2up(tr.V_WIDTH)
+    tr.V_LOAD_GUARD = v_load_w ~= tr.V_WIDTH
+    tr.TPR_V = v_load_w // tr.VEC
+    tr.RPB_V = tr.NT // tr.TPR_V
+    if tr.RPB_V >= 64 then tr.NB_V, tr.V_GUARD = 1, tr.RPB_V > 64 else tr.NB_V, tr.V_GUARD = 64 // tr.RPB_V, false end
+    if tr.VT_X then
+      tr.VX_RPP = 2 * tr.NT // tr.TPR_V                 -- key rows one pass of the permuting store covers
+      tr.VX_NP = math.max(1, 64 // tr.VX_RPP)
+      tr.VX_ACTIVE = math.min(tr.NT, tr.TPR_V * 32)
+      local r = 0
+      while (1 << r) * tr.TPR_V < 32 do r = r + 1 end   -- log2(key-row pairs per 32 lanes)
+      tr.VX_SH = r + 1                                  -- in keys: above the key-pair bits
+      -- V width 64 at a block taller than the store needs (f16): FlyDSL's element store. Its conflicts are only
+      -- 2-way there (TPR_V / 2), and half the waves would idle while the others store (measured 0.98x)
+      if tr.VX_ACTIVE < tr.NT and T ~= "bf16" and tr.V_WIDTH < 128 then tr.VT_X = false end
+    end
+    tr.QK_DEPTH = tr.KV_GPFETCH and 3 or (tr.DMA and 3 or 2)
+    tr.NUM_PREFETCH_K = tr.DMA and 2 or 1
+    tr.LDS_K_TILE = 64 * tr.K_STRIDE
+    tr.LDS_V_TILE = tr.HW_TR and 64 * tr.V_STRIDE or tr.V_WIDTH * tr.VT_STRIDE
+    tr.LDS_V_BASE = tr.NUM_PREFETCH_K * tr.LDS_K_TILE
+    tr.LDS_TOTAL = tr.LDS_V_BASE + tr.LDS_V_TILE
+    -- V staged by the permuting store (two rows per lane, v_perm_b32 into transposed pairs).
+    local narrow = tr.HDV ~= tr.HD or tr.QK_MASK or tr.DV_SPLIT > 1 or tr.K_CHUNKS > 1 or tr.K_LOAD_GUARD
+                   or (tr.V_WIDTH & (tr.V_WIDTH - 1)) ~= 0
+    tr.V_PERM_TR = not narrow and not tr.HW_TR and not tr.DMA and T == "bf16" and tr.VEC == 16 and tr.NB_KV == 1
+                   and not tr.KV_GUARD and tr.VT_STRIDE == 66
+    -- K for the next tile loaded into registers during this one (gfx942-class _pipe_k).
+    -- (jitkc knob k_pipe = 1: the same register prefetch of the next K tile on the other paths.)
+    tr.K_PIPE_OPT = knob.k_pipe == 1 and not tr.KV_GPFETCH and not tr.DMA and tr.N_SUBTILES == 1 and tr.K_CHUNKS == 1
+    tr.PIPE_K = (tr.KV_GPFETCH and tr.N_SUBTILES == 1) or tr.K_PIPE_OPT
+    -- bf16 without the 32x32x16 MFMA: P built inside the PV product (gemm2_gpfetch_fused).
+    tr.FUSED_PV = tr.KV_GPFETCH and T == "bf16" and not tr.K16
+  end
+  local T, F32, ESZ = tr.T, tr.F32, tr.ESZ
+  local HD, HDV, BM = tr.HD, tr.HDV, tr.BM
+  local CAUSAL, HAS_BIAS, KSTR = tr.CAUSAL, tr.HAS_BIAS, tr.KSTR
+  local LOG2E = 1.4426950408889634
+  -- (jitkc knob lazy_rescale) on the transposed-read paths without a bias (the unclamped exponent
+  -- form); threshold 8 in log2 units, as kb/playbooks/attention.md §1.6. gfx942 16-bit: the same, on the
+  -- staged path and the fused bf16 product (every O chunk's rescale in the re-anchor branch).
+  local LAZY = knob.lazy_rescale == 1 and not HAS_BIAS
+               and ((tr.HW_TR and not tr.FUSED_PV) or (tr.GFX942 and not F32))
+  local LAZY_T = 8.0
+
+  -- FlyDSL's launcher attributes and compile hints (the ones that reach its objects).
+  jitkc.fn_attr("amdgpu-waves-per-eu", tostring(knob.waves_per_eu > 0 and knob.waves_per_eu or 2))
+  if not F32 then jitkc.fn_attr("denormal-fp-math-f32", "preserve-sign,preserve-sign") end
+  jitkc.llvm_option("enable-post-misched", "false")
+  jitkc.llvm_option("lsr-drop-solution", "true")
+  -- The generator's per-object additions (_sdpa_cdna_build._llvm_options): the register-pressure
+  -- trackers on gfx942's 16-bit head_dim 64 objects and its bf16 128-row d128 plain tile.
+  if target.name:sub(1, 6) == "gfx942" and not F32 then
+    local plain128 = T == "bf16" and HD == 128 and BM == 128 and not CAUSAL and not tr.QK_MASK and not HAS_BIAS
+                     and not tr.HAS_DROPOUT and knob.kv_align == 0
+    if HD == 64 or plain128 then jitkc.llvm_option("amdgpu-use-amdgpu-trackers", "true") end
+  end
+
+  -- ================================================================ device helpers
+  local h = {}
+  local function F(fn) return jitkc.fast_math("fast", fn) end      -- FlyDSL's fastmath=fast ops
+  local function sel(c, a, b) return jitkc.select(c, a, b) end
+  local function i64(x) return type(x) == "number" and jitkc.const("i64", x) or x:cast("i64") end
+  local function i32(x) return type(x) == "number" and jitkc.const("i32", x) or x:cast("i32") end
+  local NEG_INF = jitkc.const("f32", -math.huge)
+  local ZERO = jitkc.const("f32", 0.0)
+  local VT = "vec<" .. T .. ",8>"
+  local buffer = jitkc.import("std.buffer")
+  local RS = {flags = (7 << 12) | (4 << 15), pointee = "i8"}   -- gfx9 V# word 3 (buffer_ops._get_buffer_flags)
+  function h.rsrc(base, nbytes) return buffer.resource(base, i64(nbytes), RS) end   -- byte-addressed, bounds-checked
+  function h.bload(r, byte_off, ty) return r:load(i32(byte_off), ty) end
+  function h.bstore(v, r, byte_off) r:store(i32(byte_off), v) end
+  local shuffle, sched, smath = jitkc.import("std.shuffle"), jitkc.import("std.sched"), jitkc.import("std.math")
+  h.rfl = shuffle.readfirstlane
+  function h.waitcnt_vm0() sched.wait_vm(0) end
+  h.waitcnt0 = sched.wait_all
+  function h.sched_barrier() sched.fence() end
+  function h.dswr_group() sched.group("ds_write", 1, 0) end
+  function h.barrier() jitkc.barrier() end
+  h.exp2, h.rcp = smath.exp2, smath.rcp       -- raw v_exp_f32 / v_rcp_f32
+  function h.maximum(a, b) return F(function() return smath.max(a, b) end) end
+  function h.maxnum(a, b) return F(function() return jitkc.max(a, b) end) end
+  function h.minnum(a, b) return F(function() return jitkc.min(a, b) end) end
+  -- "No keys" is a sum of exactly +0, tested on its bits so fast math cannot drop a NaN (mod 29).
+  function h.no_keys(l) return l:bitcast("i32"):eq(0) end
+  -- The value the xor-32 lane holds: v_permlane32_swap, as FlyDSL's gfx950 shuffle lowers it.
+  h.peer = shuffle.xor32
+  function h.splat16(s) return jitkc.splat(s, 16) end
+  -- The MFMA atom (std.mfma): 32x32x16 (gfx950), exact-f32 32x32x2 (mod 35), else 32x32x8.
+  local MA = jitkc.import("std.mfma").atom(tr.K16 and {ab = T, shape = "32x32x16"} or F32 and {ab = "f32", shape = "32x32x2"}
+                                         or {ab = T, shape = "32x32x8"})
+  function h.mfma(a, b, c)                         -- C += A B, A/B one lane's K-slice packs
+    if F32 and not tr.K16 then
+      -- One 16-bit K-step's 4 elements as four exact-f32 32x32x2 MFMAs (mod 35).
+      local acc = c
+      for j = 0, 3 do acc = MA:mma(a:extract(j), b:extract(j), acc) end
+      return acc
+    end
+    return MA:mma(MA:operand(a), MA:operand(b), c)
+  end
+  function h.clamp(v, full) return jitkc.min(jitkc.max(v, 0), full) end
+  function h.bit(word, b) return (word & b):ne(0) end
+  -- A view's byte count for `rows` rows (i32), or 0 for none (mod 32). Tested on the i32 count: the
+  -- i64 form (rows - 1 and rows > 0 on one value) can select into a usub-with-overflow whose lane-mask
+  -- result puts the buffer descriptor in VGPRs, and every load through it into a waterfall loop.
+  function h.rows_bytes(rows, span) return sel(rows:gt(0), span, jitkc.const("i64", 0)) end
+
+  -- Philox4x32-10 (AOTriton's stream, kernels/attention_rdna4/philox.py).
+  h.philox = jitkc.import("std.rng").philox4x32   -- (c0, c1, k0, k1) i32 words
+
+  -- ================================================================ context (GenericFlashAttnContext)
+  local c = {}
+  -- sequence indices and runtime widths
+  if tr.V_MASK then
+    c.hd_qk = head_dim_qk & 0xFFFF                  -- low 16 bits Q/K, high 16 bits V (mod 40)
+    c.hd_v = jitkc.ushr(head_dim_qk, 16)
+  elseif tr.QK_MASK then
+    c.hd_qk, c.hd_v = head_dim_qk, head_dim_qk      -- V and O follow Q and K (mod 17)
+  end
+  -- thread mapping
+  c.tid = jitkc.thread_id(0)
+  c.wave = jitkc.ushr(c.tid, 6)
+  c.lane = c.tid & 63
+  c.lm32 = c.lane & 31
+  c.ld32 = jitkc.ushr(c.lane, 5)
+  c.tr_k_group = jitkc.ushr(c.lane & 15, 2)
+  c.tr_col_sub = c.lane & 3
+  c.tr_col_half = jitkc.ushr(c.lane & 31, 4)
+  c.wave_q_off = c.wave * 32
+  -- block mapping: (batch, query tile, query head) flattened on x, head innermost; O's slice on z
+  c.bid = jitkc.block_id(0)
+  if tr.DV_SPLIT > 1 then
+    c.dv_idx = jitkc.block_id(2)
+    c.dv_col_base = c.dv_idx * tr.DV_TILE
+  end
+  c.gqa_group = num_heads_q / num_heads_kv
+  c.num_q_tiles = (seq_len + (BM - 1)) / BM
+  -- wg_order "auto": lpt on gfx950, kvlpt on gfx942 (each measured there), FlyDSL's order elsewhere.
+  local WG_ORDER = knob.wg_order == "auto" and (tr.GFX950 and "lpt" or (tr.GFX942 and "kvlpt" or "flydsl"))
+                   or knob.wg_order
+  if WG_ORDER == "kvxcd" then
+    -- (jitkc knob wg_order = "kvxcd") The hardware deals workgroup ids round-robin to the 8 XCDs.
+    -- Remap so XCD x runs a contiguous run of work items, ordered (batch, KV head, query tile, query head
+    -- in the GQA group): the query heads sharing a KV head run together on one XCD and read the same K/V
+    -- through its L2. Causal query tiles alternate long and short (N-1, 0, N-2, 1, ...) so every
+    -- contiguous run carries the same work. The tail past a multiple of 8 keeps its id.
+    local G = jitkc.num_groups(0)
+    local per = G / 8
+    local wid = sel(c.bid:lt(per * 8), (c.bid % 8) * per + c.bid / 8, c.bid)
+    local g = wid % c.gqa_group
+    local rest = wid / c.gqa_group
+    local slot = rest % c.num_q_tiles
+    local bkv = rest / c.num_q_tiles
+    c.kv_head = bkv % num_heads_kv
+    c.batch = bkv / num_heads_kv
+    c.q_head = c.kv_head * c.gqa_group + g
+    if CAUSAL then
+      local k = jitkc.ushr(slot, 1)
+      c.q_tile = sel((slot & 1):eq(0), c.num_q_tiles - 1 - k, k)
+    else
+      c.q_tile = slot
+    end
+  elseif WG_ORDER == "kvlpt" then
+    -- (jitkc knob wg_order = "kvlpt") lpt's time order (query tile longest first, then the
+    -- (batch, KV head) group, then the query head in the group), with the groups dealt to XCDs by
+    -- group % 8: workgroup id = 8 j + XCD, so the query heads of one KV head run together on one XCD and
+    -- share its L2, and every XCD gets the same mix of long and short tiles. Needs batch x KV heads % 8 == 0;
+    -- other launches take lpt's mapping.
+    local groups = jitkc.num_groups(0) / (c.num_q_tiles * c.gqa_group)
+    local gpc = jitkc.max(jitkc.ushr(groups, 3), 1)
+    local j = jitkc.ushr(c.bid, 3)
+    local g = j % c.gqa_group
+    local t = j / c.gqa_group
+    local grp = (t % gpc) * 8 + (c.bid & 7)
+    local qr = t / gpc
+    local fit = (groups & 7):eq(0)
+    -- lpt's decode for the launches that do not fit
+    local q_head_l = c.bid % num_heads_q
+    local bqt = c.bid / num_heads_q
+    c.q_head = sel(fit, (grp % num_heads_kv) * c.gqa_group + g, q_head_l)
+    c.kv_head = c.q_head / c.gqa_group
+    c.batch = sel(fit, grp / num_heads_kv, bqt / c.num_q_tiles)
+    local qt = sel(fit, qr, bqt % c.num_q_tiles)
+    if CAUSAL then qt = sel(window_lo:lt(-(1 << 29)), c.num_q_tiles - 1 - qt, qt) end
+    c.q_tile = qt
+  else
+    c.q_head = c.bid % num_heads_q
+    local batch_q_tile = c.bid / num_heads_q
+    c.kv_head = c.q_head / c.gqa_group
+    local qt = batch_q_tile % c.num_q_tiles
+    -- (jitkc knob wg_order = "lpt") causal without a window: longest query tiles first, so the last
+    -- workgroups dispatched are the short ones and the tail is short. A window equalizes the tiles' work
+    -- (and the reversed order measured 1-4% slower there), so windowed launches keep FlyDSL's order.
+    if WG_ORDER == "lpt" and CAUSAL then
+      qt = sel(window_lo:lt(-(1 << 29)), c.num_q_tiles - 1 - qt, qt)
+    end
+    c.q_tile = qt
+    c.batch = batch_q_tile / c.num_q_tiles
+  end
+  -- V's head by V's own group on builds that read V through its own strides (mod 42).
+  c.v_head = (tr.QK_MASK or HDV ~= HD) and c.q_head / v_group or c.kv_head
+  c.q_start = c.q_tile * BM
+  c.b64 = i64(c.batch)
+
+  -- per-batch lengths and packed sequences (_load_varlen; mods 32, 34, 47)
+  do
+    local flags = varlen_flags
+    local packed = h.bit(flags, 4)
+    local tok_q, tok_kv = jitkc.var("i32", 0), jitkc.var("i32", 0)
+    local view_q, view_kv = jitkc.var("i32", seq_len), jitkc.var("i32", seq_len_kv)
+    jitkc.if_(packed, function()
+      local fq = h.rfl(RowOffQ[c.b64])
+      local eq_ = h.rfl(RowOffQ[c.b64 + 1])
+      local fk = h.rfl(RowOffKv[c.b64])
+      local ek = h.rfl(RowOffKv[c.b64 + 1])
+      tok_q:set(fq)
+      view_q:set(h.clamp(eq_ - fq, seq_len))
+      tok_kv:set(fk)
+      view_kv:set(h.clamp(ek - fk, seq_len_kv))
+    end)
+    local padded = h.bit(flags, 1)
+    local len_q, len_kv = jitkc.var("i32", view_q:get()), jitkc.var("i32", view_kv:get())
+    jitkc.if_(padded, function()
+      len_q:set(h.clamp(h.rfl(SeqLenQ[c.b64]), seq_len))
+      len_kv:set(h.clamp(h.rfl(SeqLenKv[c.b64]), seq_len_kv))
+    end)
+    local given = jitkc.and_(packed, padded)
+    local from_table = jitkc.and_(given, h.bit(flags, 8))
+    local lq = sel(from_table, view_q:get(), len_q:get())
+    c.view_q = sel(given, lq, view_q:get())
+    c.len_q, c.len_kv = lq, len_kv:get()
+    c.shift = sel(h.bit(flags, 2), (c.len_kv - seq_len_kv) - (lq - seq_len), 0)
+    c.tok_q, c.tok_kv = tok_q:get(), tok_kv:get()
+  end
+
+  -- load mapping
+  c.lrow = jitkc.udiv(c.tid, tr.TPR)
+  c.lcol = jitkc.urem(c.tid, tr.TPR) * tr.VEC
+  if tr.TPR_V == tr.TPR then
+    c.lrow_v, c.lcol_v = c.lrow, c.lcol
+  else
+    c.lrow_v = jitkc.udiv(c.tid, tr.TPR_V)
+    c.lcol_v = jitkc.urem(c.tid, tr.TPR_V) * tr.VEC
+  end
+
+  -- K/V views: the head's slice, a packed sequence's first token, and a keyless view at token 0
+  -- moved one row on (its clamped row -1 stays inside the tensor; mods 32, 34).
+  do
+    local stride_kv_n64, stride_v_n64 = i64(stride_kv_n), i64(stride_v_n)
+    local off = c.b64 * i64(stride_kv_b) + i64(c.kv_head) * i64(stride_kv_h)
+    local v_off = c.b64 * i64(stride_v_b) + i64(c.v_head) * i64(stride_v_h)
+    off = off + i64(c.tok_kv) * stride_kv_n64
+    v_off = v_off + i64(c.tok_kv) * stride_v_n64
+    local at_start = jitkc.and_(c.len_kv:eq(0), c.tok_kv:eq(0))
+    off = off + sel(at_start, stride_kv_n64, jitkc.const("i64", 0))
+    v_off = v_off + sel(at_start, stride_v_n64, jitkc.const("i64", 0))
+    c.k_ptr = K:at(off)
+    c.v_ptr = V:at(v_off)
+  end
+
+  -- Q, O, LSE descriptors (one (batch, head) slice each; a row past it reads zero / is dropped)
+  do
+    local q_width = tr.QK_MASK and i64(c.hd_qk) or jitkc.const("i64", HD)
+    local o_width = tr.V_FOLLOWS and i64(c.hd_v) or jitkc.const("i64", HDV)
+    local function span(rows, stride_n, width)
+      local r64 = i64(rows)
+      return h.rows_bytes(rows, ((r64 - 1) * i64(stride_n) + width) * ESZ)
+    end
+    c.kv_nrec = span(c.len_kv, stride_kv_n, jitkc.const("i64", HD))
+    c.kv_byte_off = (c.b64 * i64(stride_kv_b) + i64(c.kv_head) * i64(stride_kv_h) + i64(c.tok_kv) * i64(stride_kv_n)) * ESZ
+    local q_rec = span(c.len_q, stride_q_n, q_width)
+    local o_rec = span(c.view_q, stride_o_n, o_width)
+    local q_base = (c.b64 * i64(stride_q_b) + i64(c.q_head) * i64(stride_q_h) + i64(c.tok_q) * i64(stride_q_n)) * ESZ
+    local o_base = (c.b64 * i64(stride_o_b) + i64(c.q_head) * i64(stride_o_h) + i64(c.tok_q) * i64(stride_o_n)) * ESZ
+    c.q_rsrc = h.rsrc(Q:bitcast("ptr<i8,global>"):at(q_base), q_rec)
+    c.o_rsrc = h.rsrc(O:bitcast("ptr<i8,global>"):at(o_base), o_rec)
+    -- LSE: the launch's rows through its own strides (mod 20); no records when lse_on is 0 (mod 4).
+    c.lse_per_batch = (i64(num_heads_q) - 1) * i64(stride_lse_h) + (i64(seq_len) - 1) * i64(stride_lse_n) + 1
+    local nrec = sel(lse_on:ne(0), i32(c.lse_per_batch * 4), 0)
+    local lse_base = (c.b64 * i64(stride_lse_b) + i64(c.tok_q) * i64(stride_lse_n)) * 4
+    c.lse_rsrc = h.rsrc(LSE:bitcast("ptr<i8,global>"):at(lse_base), i64(nrec))
+  end
+
+  -- bias (mods 12, 31, 37): one (batch, query head) slice
+  if HAS_BIAS then
+    local span
+    local elem_bytes
+    if not KSTR then
+      span = (i64(c.len_q) - 1) * i64(bias_stride0) + i64(seq_len_kv)
+      elem_bytes = jitkc.const("i64", 2)
+    else
+      span = (i64(c.len_q) - 1) * i64(bias_stride0) + (i64(c.len_kv) - 1) * i64(stride_bias_k) + 1
+      elem_bytes = 2 + 2 * i64(bias_f32)
+    end
+    span = h.rows_bytes(jitkc.min(c.len_q, c.len_kv), span)
+    local base = c.b64 * i64(stride_bias_b) + i64(c.q_head) * i64(stride_bias_h)
+    c.bias_rsrc = h.rsrc(Bias:at(base * elem_bytes), span * elem_bytes)
+  end
+
+  -- this lane's query row (MFMA B-operand column l % 32)
+  c.q_row = c.q_start + c.wave_q_off + c.lm32
+  c.rows_b = c.view_q
+  c.row_live = c.q_row:lt(c.len_q)               -- a padded row is stored as O = 0, LSE = -inf
+
+  -- ================================================================ Q (register-resident B packs)
+  local QL = {}
+  function QL.pack(ks)
+    local col = ks * tr.K_STEP + c.ld32 * tr.LANE_K
+    local byte = (c.q_row * stride_q_n + col) * ESZ
+    if tr.QK_MASK then byte = sel(col:lt(c.hd_qk), byte, 0x7FFFFFFF) end
+    local raw
+    if tr.LANE_K * ESZ == 16 then raw = h.bload(c.q_rsrc, byte, "vec<i32,4>") else raw = h.bload(c.q_rsrc, byte, "vec<i32,2>") end
+    return raw:bitcast("vec<" .. T .. "," .. tr.LANE_K .. ">")
+  end
+  local q_packs = {}
+  if not tr.Q_STREAM then
+    for ks = 0, tr.K_STEPS * tr.K_CHUNKS - 1 do q_packs[ks] = QL.pack(ks) end
+  end
+  local function q_pack(ks) return tr.Q_STREAM and QL.pack(ks) or q_packs[ks] end
+
+  -- ================================================================ constants
+  local cst = {}
+  cst.sm_scale = sm_scale
+  cst.c_log2e = F(function() return sm_scale * LOG2E end)
+  cst.neg_floor = jitkc.const("f32", -1.0e30)       -- a row no key reached yet (mod 22)
+  cst.masked = NEG_INF
+  if HAS_BIAS then
+    -- A bias build scales and biases its scores first (mod 28): the softmax works in the scaled
+    -- domain; a strided build keeps them halved (mod 31).
+    cst.score_scale = sm_scale
+    cst.sm_scale = jitkc.const("f32", 1.0)
+    cst.c_log2e = jitkc.const("f32", LOG2E)
+    cst.neg_floor = jitkc.const("f32", -3.4e38)
+    cst.masked = jitkc.const("f32", -3.4028234663852886e38)
+    if KSTR then
+      cst.score_scale = F(function() return sm_scale * 0.5 end)
+      cst.sm_scale = jitkc.const("f32", 2.0)
+      cst.c_log2e = jitkc.const("f32", 2.0 * LOG2E)
+      cst.neg_floor = jitkc.const("f32", -1.7014117331926443e38)
+    end
+  end
+
+  -- dropout (mod 33): Philox key, this row's first counter, threshold, scale
+  local dro = {}
+  if tr.HAS_DROPOUT then
+    dro.k0, dro.k1 = h.rfl(DropoutSeed[0]), h.rfl(DropoutSeed[1])
+    local o_lo, o_hi = h.rfl(DropoutOffset[0]), h.rfl(DropoutOffset[1])
+    local function u64(lo, hi) return (i64(hi) << 32) | (i64(lo) & 0xFFFFFFFF) end
+    local base = u64(o_lo, o_hi) + u64(dropout_offset2_lo, dropout_offset2_hi)
+    local row_stride = i64(jitkc.ushr(seq_len_kv + 3, 2))
+    local plane = c.b64 * i64(num_heads_q) + i64(c.q_head)
+    dro.row_base = base + (plane * i64(seq_len) + i64(c.q_row)) * row_stride
+  end
+
+  -- KV bounds (mods 5, 11, 30, 32, 45)
+  local kvb = {}
+  do
+    local q_end = c.q_start + BM
+    if CAUSAL then
+      kvb.delta = diag_offset + c.shift
+      local causal_end = jitkc.max(q_end + kvb.delta, 0)
+      kvb.upper = jitkc.min(causal_end, c.len_kv)
+      kvb.win_lo = window_lo + c.shift
+      local lower = jitkc.max(c.q_start + kvb.win_lo, 0)
+      kvb.lower = (lower / tr.BLOCK_N_OUT) * tr.BLOCK_N_OUT
+      -- The keys some live row of the block sees, [v_lo, v_end) (mod 45).
+      local live_end = jitkc.min(q_end, c.len_q)
+      local v_end = jitkc.min(live_end + kvb.delta, c.len_kv)
+      kvb.v_lo = lower
+      kvb.v_last = sel(v_end:gt(lower), v_end - 1, lower)
+      kvb.upper = sel(v_end:gt(lower), kvb.upper, kvb.lower)
+    else
+      kvb.upper = c.len_kv
+      kvb.lower = jitkc.const("i32", 0)
+    end
+    -- A query tile wholly past its batch's rows runs no KV iteration (mod 32).
+    kvb.upper = sel(c.q_start:lt(c.len_q), kvb.upper, kvb.lower)
+  end
+  local function kv_row_clamp(row) return sel(row:lt(c.len_kv), row, c.len_kv - 1) end
+  local function v_row_clamp(row)
+    if not CAUSAL then return kv_row_clamp(row) end
+    local r = sel(row:lt(kvb.v_last), row, kvb.v_last)
+    return sel(r:lt(kvb.v_lo), kvb.v_lo, r)
+  end
+
+  -- ================================================================ LDS and global->LDS loads
+  local lds = jitkc.lds(T, tr.LDS_TOTAL)
+  local GL = {}
+  local function k_xor16(row) return (jitkc.ushr(row, tr.K_RP_SH) & tr.K_XM) << 3 end
+  local function k_swizzle(row, col)
+    if tr.K_X16 then return col ~ k_xor16(row) end
+    return col ~ ((row & tr.K_SWZ) << 4)
+  end
+  -- One lane's VEC K columns of a row into the tile: one store, or with 16-byte XOR one per 8 columns.
+  local function k_put(vec, k_base, lrow, lcol)
+    if tr.K_X16 and tr.VEC > 8 then
+      for hh = 0, tr.VEC // 8 - 1 do
+        local e = {}
+        for i = 0, 7 do e[#e + 1] = vec:extract(hh * 8 + i) end
+        GL.k_store(jitkc.vec(table.unpack(e)), k_base + lrow * tr.K_STRIDE + k_swizzle(lrow, lcol + hh * 8))
+      end
+    else
+      GL.k_store(vec, k_base + lrow * tr.K_STRIDE + k_swizzle(lrow, lcol))
+    end
+  end
+  -- One lane's VEC columns of a row in 8-column halves, each read from column 0's address when
+  -- it lies at or past `bound`, and zeroed when `zero` (mods 13, 17).
+  function GL.masked_halves(ptr, idx_of, col, bound, zero)
+    local halves = {}
+    for hh = 0, tr.VEC // 8 - 1 do
+      local cc = col + hh * 8
+      local ok = cc:lt(bound)
+      local half = ptr:load(idx_of(sel(ok, cc, 0)), VT)
+      if zero then half = sel(ok, half, jitkc.splat(jitkc.const(T, 0.0), 8)) end
+      halves[#halves + 1] = half
+    end
+    if #halves == 1 then return halves[1] end
+    local e = {}
+    for _, hv in ipairs(halves) do for i = 0, 7 do e[#e + 1] = hv:extract(i) end end
+    return jitkc.vec(table.unpack(e))
+  end
+  local VTV = "vec<" .. T .. "," .. tr.VEC .. ">"
+  function GL.k_cols(row, col)
+    local function idx(cc) return i64(row) * i64(stride_kv_n) + i64(cc) end
+    if tr.QK_MASK then return GL.masked_halves(c.k_ptr, idx, col, c.hd_qk, true) end
+    if tr.K_LOAD_GUARD then col = sel(col:lt(tr.K_SIDE), col, 0) end
+    return c.k_ptr:load(idx(col), VTV)
+  end
+  function GL.v_cols(row, col)
+    if tr.DV_SPLIT > 1 then col = c.dv_col_base + col end
+    local function idx(cc) return i64(row) * i64(stride_v_n) + i64(cc) end
+    if tr.V_FOLLOWS then return GL.masked_halves(c.v_ptr, idx, col, c.hd_v, false) end
+    if HDV ~= tr.V_WIDTH * tr.DV_SPLIT then col = sel(col:lt(HDV), col, 0) end
+    if tr.V_LOAD_GUARD then col = sel(col:lt(tr.V_WIDTH), col, 0) end
+    return c.v_ptr:load(idx(col), VTV)
+  end
+  function GL.k_store(vec, idx)
+    local function st() lds:store(idx, vec, 2) end
+    if tr.K_LOAD_GUARD then jitkc.if_(c.lcol:lt(tr.K_SIDE), st) else st() end
+  end
+  -- Cooperative K tile load (row-major, XOR-swizzled); col_off = a K chunk's first column (mod 18).
+  function GL.load_k(tile_start, k_base, col_off)
+    for b = 0, tr.NB_KV - 1 do
+      local roff = b * tr.RPB
+      local row_idx = kv_row_clamp(tile_start + c.lrow + roff)
+      local function body()
+        local lrow = c.lrow + roff
+        k_put(GL.k_cols(row_idx, c.lcol + col_off), k_base, lrow, c.lcol)
+      end
+      if tr.KV_GUARD then jitkc.if_(c.lrow:lt(64), body) else body() end
+    end
+  end
+  function GL.load_v_global(tile_start)
+    local vecs = {}
+    for b = 0, tr.NB_V - 1 do
+      local row_idx = v_row_clamp(tile_start + c.lrow_v + b * tr.RPB_V)
+      vecs[b] = GL.v_cols(row_idx, c.lcol_v)
+    end
+    return vecs
+  end
+  function GL.v_store(v_base, lrow, vec)
+    local function body()
+      if tr.HW_TR then
+        lds:store(v_base + lrow * tr.V_STRIDE + c.lcol_v, vec, 2)
+      else
+        for e = 0, tr.VEC - 1 do lds[v_base + (c.lcol_v + e) * tr.VT_STRIDE + lrow] = vec:extract(e) end
+      end
+    end
+    if tr.V_LOAD_GUARD then jitkc.if_(c.lcol_v:lt(tr.V_WIDTH), body) else body() end
+  end
+  -- K's global loads alone (gfx942-class KV global prefetch), and their LDS stores.
+  function GL.load_k_global(tile_start)
+    local vecs = {}
+    for b = 0, tr.NB_KV - 1 do vecs[b] = GL.k_cols(kv_row_clamp(tile_start + c.lrow + b * tr.RPB), c.lcol) end
+    return vecs
+  end
+  function GL.store_k_lds(vecs, k_base)
+    for b = 0, tr.NB_KV - 1 do
+      local lrow = c.lrow + b * tr.RPB
+      local function body() k_put(vecs[b], k_base, lrow, c.lcol) end
+      if tr.KV_GUARD then jitkc.if_(c.lrow:lt(64), body) else body() end
+    end
+  end
+  -- The permuting V store (V_PERM_TR): a lane loads two consecutive key rows and writes each column
+  -- pair (row r, row r + 1) as one dword of the transposed tile, built by v_perm_b32.
+  if tr.V_PERM_TR then
+    c.vp_col = jitkc.urem(c.tid, tr.TPR) * tr.VEC
+    c.vp_row = jitkc.udiv(c.tid, tr.TPR) * 2
+  end
+  function GL.load_v_global_perm(tile_start)
+    local vecs = {}
+    for r = 0, 1 do vecs[r] = GL.v_cols(v_row_clamp(tile_start + c.vp_row + r), c.vp_col) end
+    return vecs
+  end
+  function GL.store_v_lds_perm(vecs, v_base)
+    local function body()
+      local d0, d1 = vecs[0]:bitcast("vec<i32,8>"), vecs[1]:bitcast("vec<i32,8>")
+      for w = 0, tr.VEC // 2 - 1 do
+        local a, b = d0:extract(w), d1:extract(w)
+        local dl = c.vp_col + 2 * w
+        local lo = shuffle.perm(b, a, shuffle.PERM.LO_HALVES)
+        lds:store(v_base + dl * tr.VT_STRIDE + c.vp_row, lo:bitcast("vec<" .. T .. ",2>"), 2)
+        local hi = shuffle.perm(b, a, shuffle.PERM.HI_HALVES)
+        lds:store(v_base + (dl + 1) * tr.VT_STRIDE + c.vp_row, hi:bitcast("vec<" .. T .. ",2>"), 2)
+      end
+    end
+    local active = tr.TPR * 32
+    if active < tr.NT then jitkc.if_(c.tid:lt(active), body) else body() end
+  end
+  -- vt_lds = "xor": the key XOR of transposed row d (element units)
+  local function vx(d) return jitkc.ushr(d, 5) << tr.VX_SH end
+  if tr.VT_X then
+    c.vx_col = jitkc.urem(c.tid, tr.TPR_V) * tr.VEC
+    c.vx_row = jitkc.udiv(c.tid, tr.TPR_V) * 2
+  end
+  function GL.load_v_global_px(tile_start)
+    local vecs = {}
+    for pp = 0, tr.VX_NP - 1 do
+      vecs[pp] = {}
+      for r = 0, 1 do vecs[pp][r] = GL.v_cols(v_row_clamp(tile_start + c.vx_row + pp * tr.VX_RPP + r), c.vx_col) end
+    end
+    return vecs
+  end
+  function GL.store_v_lds_px(vecs, v_base)
+    local function body()
+      for pp = 0, tr.VX_NP - 1 do
+        local d0, d1 = vecs[pp][0]:bitcast("vec<i32,8>"), vecs[pp][1]:bitcast("vec<i32,8>")
+        -- the lane's 16 columns share one 32-row chunk, so one XOR serves all of them
+        local kr = (c.vx_row + pp * tr.VX_RPP) ~ vx(c.vx_col)
+        for w = 0, tr.VEC // 2 - 1 do
+          local a, b = d0:extract(w), d1:extract(w)
+          local dl = c.vx_col + 2 * w
+          local lo = shuffle.perm(b, a, shuffle.PERM.LO_HALVES)
+          lds:store(v_base + dl * tr.VT_STRIDE + kr, lo:bitcast("vec<" .. T .. ",2>"), 2)
+          local hi = shuffle.perm(b, a, shuffle.PERM.HI_HALVES)
+          lds:store(v_base + (dl + 1) * tr.VT_STRIDE + kr, hi:bitcast("vec<" .. T .. ",2>"), 2)
+        end
+      end
+    end
+    if tr.VX_ACTIVE < tr.NT then jitkc.if_(c.tid:lt(tr.VX_ACTIVE), body) else body() end
+  end
+  function GL.store_v_lds(vecs, v_base)
+    for b = 0, tr.NB_V - 1 do
+      local lrow = c.lrow_v + b * tr.RPB_V
+      if tr.V_GUARD then jitkc.if_(c.lrow_v:lt(64), function() GL.v_store(v_base, lrow, vecs[b]) end)
+      else GL.v_store(v_base, lrow, vecs[b]) end
+    end
+  end
+
+  -- Global->LDS DMA (N128 path, gfx950): buffer_load ... lds of 16 bytes a lane into a wave's
+  -- linear run of the tile, the global side XOR-swizzled so the tile reads as the swizzled one.
+  local DMA = {}
+  if tr.DMA then
+    local lds8 = lds:bitcast("ptr<i8,lds>")
+    local BATCH = tr.NT * 16
+    local LPR = HD * 2 // 16                       -- lanes per row
+    local RPDB = BATCH // (HD * 2)                 -- rows per DMA batch
+    local kv_n_bytes = stride_kv_n * 2
+    c.k_rsrc = h.rsrc(K:bitcast("ptr<i8,global>"):at(c.kv_byte_off), c.kv_nrec)
+    local function rows(rsrc, lds_byte_base, n, tile_start, xor_of)
+      for d = 0, n - 1 do
+        local lds_off = h.rfl(jitkc.const("i32", lds_byte_base) + c.wave * (64 * 16) + d * BATCH)
+        local row = jitkc.udiv(c.tid, LPR) + d * RPDB
+        local col = (jitkc.urem(c.tid, LPR) * 8) ~ xor_of(row)
+        local gbyte = (tile_start + row) * kv_n_bytes + col * 2
+        rsrc:load_lds(lds8:at(lds_off), 16, gbyte)
+      end
+    end
+    function DMA.k(tile_start, buf)
+      rows(c.k_rsrc, buf * tr.LDS_K_TILE * 2, (64 * tr.K_STRIDE * 2) // BATCH, tile_start,
+        function(row) return tr.K_X16 and k_xor16(row) or ((row & 7) << 4) end)
+    end
+    function DMA.v(tile_start)
+      rows(c.v_rsrc, tr.LDS_V_BASE * 2, (64 * tr.V_STRIDE * 2) // BATCH, tile_start - kvb.v_lo,
+        function(row) return (row & 3) << tr.V_XOR_SHIFT end)
+    end
+    -- V's view: the keys some row of the block sees, [v_lo, v_end) (mod 45); a row outside
+    -- reads zero from the range check. (FlyDSL reads V through K's token, batch and head
+    -- strides on this path.)
+    function DMA.v_window()
+      local row_bytes = i64(stride_kv_n) * 2
+      local lo = i64(kvb.v_lo)
+      local skip = lo * row_bytes
+      local span = (i64(kvb.v_last) + 1 - lo) * row_bytes
+      local tail = c.kv_nrec - skip
+      local nrec = sel(tail:lt(span), tail, span)
+      nrec = sel(nrec:gt(0), nrec, jitkc.const("i64", 0))
+      c.v_rsrc = h.rsrc(V:bitcast("ptr<i8,global>"):at(c.kv_byte_off + skip), nrec)
+    end
+  end
+
+  -- ================================================================ LDS -> VGPR
+  local PK = "vec<" .. T .. "," .. tr.LANE_K .. ">"
+  local LV = {}
+  do
+    local swz = tr.K_X16 and k_xor16(c.lm32) or ((c.lm32 & tr.K_SWZ) << 4)
+    function LV.k_idx(k_base, ks, hi)
+      local col = ks * tr.K_STEP + c.ld32 * tr.LANE_K
+      return k_base + (hi and tr.K_SUB_N * tr.K_STRIDE or 0) + c.lm32 * tr.K_STRIDE + (col ~ swz)
+    end
+    function LV.k_pack(k_base, ks, hi) return lds:load(LV.k_idx(k_base, ks, hi), PK, 2) end
+    local read_tr16 = jitkc.import("std.lds").read_tr16    -- ds_read_b64_tr_b16 (gfx950)
+    local function tr_read(idx) return read_tr16(lds, idx) end
+    local function cat(a, b)
+      local e = {}
+      for i = 0, 3 do e[#e + 1] = a:extract(i) end
+      for i = 0, 3 do e[#e + 1] = b:extract(i) end
+      return jitkc.vec(table.unpack(e))
+    end
+    function LV.v_pack(v_base, dc, pks)
+      if tr.HW_TR then
+        local d_col = dc * 32 + c.tr_col_half * 16 + c.tr_col_sub * 4
+        local k_row = pks * 16 + c.ld32 * 4 + c.tr_k_group
+        if tr.DMA then d_col = d_col ~ ((k_row & 3) << tr.V_XOR_SHIFT) end
+        local lo = v_base + k_row * tr.V_STRIDE + d_col
+        local hi = lo + tr.K_SUB_N * tr.V_STRIDE
+        local vl = cat(tr_read(lo), tr_read(lo + 8 * tr.V_STRIDE))
+        local vh = cat(tr_read(hi), tr_read(hi + 8 * tr.V_STRIDE))
+        return vl, vh
+      end
+      local d_pos = dc * 32 + c.lm32
+      local k_col = pks * tr.K_STEP + c.ld32 * 4
+      if tr.VT_X then
+        -- k_col = 8 pks + 4 (lane / 32) and the XOR (a multiple of 4) is a constant per dc: its bit 2 meets the
+        -- lane's half, the rest folds with pks
+        local x = dc << tr.VX_SH
+        local row = v_base + d_pos * tr.VT_STRIDE + (c.ld32 ~ ((x >> 2) & 1)) * 4
+        local xk = x & ~4
+        local PK4 = "vec<" .. T .. ",4>"
+        return lds:load(row + ((pks * tr.K_STEP) ~ xk), PK4, ESZ),
+               lds:load(row + ((pks * tr.K_STEP + tr.K_SUB_N) ~ xk), PK4, ESZ)
+      end
+      local lo = v_base + d_pos * tr.VT_STRIDE + k_col
+      return lds:load(lo, "vec<" .. T .. ",4>", ESZ), lds:load(lo + tr.K_SUB_N, "vec<" .. T .. ",4>", ESZ)
+    end
+  end
+
+  -- ================================================================ GEMMs
+  local ZV16 = jitkc.splat(ZERO, 16)
+  -- S^T = K Q^T over one K chunk's steps, K packs read QK_DEPTH steps ahead.
+  local function gemm1(k_base, s_lo, s_hi, ks_off, mid_fn, first_fn)
+    local lo, hi = {}, {}
+    for p = 0, tr.QK_DEPTH - 1 do
+      if p < tr.K_STEPS then lo[p], hi[p] = LV.k_pack(k_base, p, false), LV.k_pack(k_base, p, true) end
+    end
+    if tr.KV_GPFETCH then sched.group("ds_read", tr.QK_DEPTH * 2, 0) end
+    for ks = 0, tr.K_STEPS - 1 do
+      if first_fn and ks == 0 then first_fn() end
+      if mid_fn and ks == tr.K_STEPS // 2 then mid_fn() end
+      local qp = q_pack(ks + ks_off)
+      s_lo = h.mfma(lo[ks], qp, s_lo)
+      s_hi = h.mfma(hi[ks], qp, s_hi)
+      local nx = ks + tr.QK_DEPTH
+      if nx < tr.K_STEPS then lo[nx], hi[nx] = LV.k_pack(k_base, nx, false), LV.k_pack(k_base, nx, true) end
+    end
+    return s_lo, s_hi
+  end
+  -- O^T += V^T P^T, the next step's V packs read one step ahead; without the transposed read the
+  -- chunks past the first are rescaled lazily (mod 10).
+  local function gemm2(o, p_lo, p_hi, v_base, corr_vec)
+    local steps = {}
+    for dc = 0, tr.D_CHUNKS - 1 do for pks = 0, tr.PV_K_STEPS - 1 do steps[#steps + 1] = {dc, pks} end end
+    if not tr.HW_TR and not LAZY then
+      for dc = tr.PV_K_STEPS + 1, tr.D_CHUNKS - 1 do o[dc] = F(function() return o[dc] * corr_vec end) end
+    end
+    local vl, vh = LV.v_pack(v_base, steps[1][1], steps[1][2])
+    for si = 1, #steps do
+      local dc, pks = steps[si][1], steps[si][2]
+      local nl, nh
+      if si < #steps then nl, nh = LV.v_pack(v_base, steps[si + 1][1], steps[si + 1][2]) end
+      o[dc] = h.mfma(vl, p_lo[pks], o[dc])
+      o[dc] = h.mfma(vh, p_hi[pks], o[dc])
+      if not tr.HW_TR and not LAZY and dc == 0 and pks < tr.D_CHUNKS - 1 then
+        o[pks + 1] = F(function() return o[pks + 1] * corr_vec end)
+      end
+      vl, vh = nl, nh
+    end
+    return o
+  end
+
+  -- ================================================================ softmax helpers
+  local MOFF = {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27}
+  local SM = {}
+  -- score * scale + bias, each lane's 32 scores 8 runs of 4 keys (mod 12)
+  function SM.add_bias(s_lo, s_hi, kv_start)
+    local col_base = kv_start + c.ld32 * 4
+    local row_off = c.q_row * bias_stride0
+    if KSTR then
+      -- one key at a time at a runtime key stride, f32 or the query's dtype (mod 31)
+      local base = row_off + col_base * stride_bias_k
+      local f32_on = bias_f32:ne(0)
+      local half = jitkc.const("f32", 0.5)
+      -- each branch's 16 + 16 loads issued before their FMAs (the same values; the backend otherwise
+      -- waited on each load in turn)
+      local function loads(first, eb, ty)
+        local v = {}
+        for r = 1, 16 do
+          local col = MOFF[r] + (first > 0 and 32 or 0)
+          -- FlyDSL's element offset in the load's dtype, plus the key distance in `eb`-byte units
+          local byte = base * (ty == "f32" and 4 or ESZ) + stride_bias_k * (col * eb)
+          if ty == "f32" or F32 then
+            v[r] = h.bload(c.bias_rsrc, byte, "i32"):bitcast("f32")
+          else
+            v[r] = h.bload(c.bias_rsrc, byte, "i16")
+          end
+        end
+        return v
+      end
+      local function biased(scores, raw, ty)
+        local out = {}
+        for r = 1, 16 do
+          local bv = raw[r]
+          if not (ty == "f32" or F32) then bv = bv:bitcast(T):cast("f32") end
+          out[r] = F(function() return jitkc.fma(scores[r], cst.score_scale, bv * half) end)
+        end
+        return out
+      end
+      local vlo, vhi = {}, {}
+      for r = 1, 16 do vlo[r], vhi[r] = jitkc.var("f32", s_lo[r]), jitkc.var("f32", s_hi[r]) end
+      jitkc.if_(f32_on, function()
+        local ra, rb = loads(0, 4, "f32"), loads(16, 4, "f32")
+        local a, b = biased(s_lo, ra, "f32"), biased(s_hi, rb, "f32")
+        for r = 1, 16 do vlo[r]:set(a[r]); vhi[r]:set(b[r]) end
+      end, function()
+        local ra, rb = loads(0, 2, T), loads(16, 2, T)
+        local a, b = biased(s_lo, ra, T), biased(s_hi, rb, T)
+        for r = 1, 16 do vlo[r]:set(a[r]); vhi[r]:set(b[r]) end
+      end)
+      local ol, oh = {}, {}
+      for r = 1, 16 do ol[r], oh[r] = vlo[r]:get(), vhi[r]:get() end
+      return ol, oh
+    end
+    -- All 8 loads issued before their FMAs (FlyDSL interleaves them; the same values): the backend
+    -- otherwise waited on each load in turn.
+    local out_lo, out_hi, raws = {}, {}, {}
+    for pi, extra in ipairs({0, 32}) do
+      for g = 0, 3 do
+        local idx = row_off + col_base + (MOFF[4 * g + 1] + extra)
+        raws[pi * 4 + g] = h.bload(c.bias_rsrc, idx * 2, "vec<i32,2>")
+      end
+    end
+    for pi, part in ipairs({{s_lo, out_lo}, {s_hi, out_hi}}) do
+      local src, dst = part[1], part[2]
+      for g = 0, 3 do
+        local raw = raws[pi * 4 + g]:bitcast("vec<" .. T .. ",4>"):cast("vec<f32,4>")
+        for e = 0, 3 do
+          dst[4 * g + e + 1] = F(function() return jitkc.fma(src[4 * g + e + 1], cst.score_scale, raw:extract(e)) end)
+        end
+      end
+    end
+    return out_lo, out_hi
+  end
+  function SM.kv_mask(s_lo, s_hi, kv_start)
+    if HAS_BIAS then s_lo, s_hi = SM.add_bias(s_lo, s_hi, kv_start) end
+    local masked = cst.masked
+    if CAUSAL then
+      -- A row whose diagonal passes the last key sees every key, and the last tile's padding
+      -- stays masked (mod 30); the window's lower edge too (mod 11).
+      local last_key = c.len_kv - 1
+      local max_col = kv_start + (tr.BLOCK_N - 1)
+      local q_start_raw = c.q_start + kvb.delta
+      local q_start_c = sel(q_start_raw:lt(last_key), q_start_raw, last_key)
+      local key_cap = sel(max_col:gt(last_key), last_key, 0x7FFFFFFF)
+      local lim_raw = c.q_row + kvb.delta
+      local q_lim = sel(lim_raw:lt(key_cap), lim_raw, key_cap)
+      local win = c.q_row + kvb.win_lo
+      local last_row_lo = (c.q_start + BM - 1) + kvb.win_lo
+      local needs = jitkc.or_(max_col:gt(q_start_c), kv_start:lt(last_row_lo))
+      local col_base = kv_start + c.ld32 * 4
+      local vlo, vhi = {}, {}
+      for r = 1, 16 do vlo[r], vhi[r] = jitkc.var("f32", s_lo[r]), jitkc.var("f32", s_hi[r]) end
+      jitkc.if_(needs, function()
+        for r = 1, 16 do
+          local cl = col_base + MOFF[r]
+          local ch = cl + tr.K_SUB_N
+          local out_l = jitkc.or_(cl:gt(q_lim), cl:lt(win))
+          local out_h = jitkc.or_(ch:gt(q_lim), ch:lt(win))
+          vlo[r]:set(sel(out_l, masked, s_lo[r]))
+          vhi[r]:set(sel(out_h, masked, s_hi[r]))
+        end
+      end)
+      local ol, oh = {}, {}
+      for r = 1, 16 do ol[r], oh[r] = vlo[r]:get(), vhi[r]:get() end
+      return ol, oh
+    end
+    if not tr.SKIP_PAD_MASK then
+      local col_base = kv_start + c.ld32 * 4
+      local needs = (kv_start + tr.BLOCK_N):gt(c.len_kv)
+      local ol, oh = {}, {}
+      for r = 1, 16 do
+        local col = col_base + MOFF[r]
+        local ml = sel(col:ge(c.len_kv), masked, s_lo[r])
+        local mh = sel((col + tr.K_SUB_N):ge(c.len_kv), masked, s_hi[r])
+        ol[r] = sel(needs, ml, s_lo[r])
+        oh[r] = sel(needs, mh, s_hi[r])
+      end
+      return ol, oh
+    end
+    return s_lo, s_hi
+  end
+  -- The row-sum flags: FlyDSL's fast flags without `reassoc` (see SM.row_sum).
+  local NR = "nnan,ninf,nsz,arcp,contract,afn"
+  local function add_nr(a, b) return jitkc.fast_math(NR, function() return a + b end) end
+  -- online_softmax_stats: the tile's new running max, the old max's correction, and the scaled max
+  -- rounded down for the exponents (mods 22, 28, 44)
+  function SM.stats(m_run, s_lo, s_hi)
+    local lm = s_lo[1]
+    for r = 2, 16 do lm = h.maxnum(lm, s_lo[r]) end
+    for r = 1, 16 do lm = h.maxnum(lm, s_hi[r]) end
+    local row_max = h.maxnum(lm, h.peer(lm))
+    local m_new = h.maxnum(m_run, row_max)
+    if CAUSAL or HAS_BIAS or LAZY then m_new = h.maxnum(m_new, cst.neg_floor) end
+    local keep
+    if LAZY then
+      -- (jitkc knob lazy_rescale) Keep the running max as the exponent anchor unless some lane's max
+      -- grew past it by more than LAZY_T (log2 units): a wave vote, so the skip is a uniform branch. The
+      -- first tile always re-anchors (m_run = -inf gives +inf). Without fast flags: -inf arithmetic.
+      local grow = ((m_new - m_run) * cst.c_log2e):gt(jitkc.const("f32", LAZY_T))
+      keep = shuffle.none(grow)
+      m_new = sel(keep, m_run, m_new)
+    end
+    local corr = h.exp2(F(function() return (m_run - m_new) * cst.c_log2e end))
+    local neg_sm
+    if not HAS_BIAS then
+      -- M = S - |S| 2^-23 <= c m exactly, S = c m in f32 (mod 44)
+      local smax = cst.c_log2e * m_new
+      neg_sm = jitkc.fma(jitkc.abs(smax), jitkc.const("f32", 2.0 ^ -23), ZERO - smax)
+    end
+    return m_new, corr, neg_sm, keep
+  end
+  -- a score's probability: exp2 of (s - m) c with a bias, else of fma(s, c, -M) clamped to [0, 1]
+  -- (folded into v_exp's clamp, which passes NaN once DX10_CLAMP is off; mod 44)
+  function SM.prob(s, m_new, neg_sm)
+    if HAS_BIAS then return h.exp2(F(function() return (s - m_new) * cst.c_log2e end)) end
+    local p = h.exp2(F(function() return jitkc.fma(s, cst.c_log2e, neg_sm) end))
+    -- lazy anchor: the argument reaches LAZY_T, so p reaches 2^LAZY_T (no clamp at 1)
+    if LAZY then return p end
+    return h.minnum(h.maxnum(p, ZERO), jitkc.const("f32", 1.0))
+  end
+  -- l = corr l + (sum + peer(sum)), pinned to the order FlyDSL's objects compute it in. FlyDSL writes
+  -- it with fast flags, and its backend's machine combiner reassociates it: the terms stay summed in
+  -- their source order, and the FMA takes the operand that is ready last as its addend -- on gfx950
+  -- (v_permlane32_swap) and in gfx942's fused bf16 product, (sum + corr l) + peer(sum); on the
+  -- gfx942-class softmax with ds_bpermute's LDS latency, (peer(sum) + corr l) + sum (classified from
+  -- every shipped object's ISA). The same flags here let the combiner pick another order wherever
+  -- register pressure differs (a 1-ulp different l), so the chain is written in FlyDSL's final order
+  -- without `reassoc`.
+  -- One gfx942 family is the exception (the fused bf16 head_dim 64, 128-row, non-causal qk_mask
+  -- objects without a strided bias: there the combiner took the peer-first form).
+  local fused_exception = tr.FUSED_PV and HD == 64 and BM == 128 and not CAUSAL and tr.QK_MASK and not KSTR
+  local PEER_FIRST = tr.GFX942_CLASS and (not tr.FUSED_PV or fused_exception)
+  function SM.row_sum(terms, corr, l_run)
+    local sum = ZERO
+    for _, t in ipairs(terms) do sum = add_nr(sum, t) end
+    local peer_sum = h.peer(sum)
+    if PEER_FIRST then return add_nr(jitkc.fma(corr, l_run, peer_sum), sum) end
+    return add_nr(jitkc.fma(corr, l_run, sum), peer_sum)
+  end
+  function SM.online(m_run, l_run, s_lo, s_hi)
+    local m_new, corr, neg_sm, keep = SM.stats(m_run, s_lo, s_hi)
+    local p_lo, p_hi, terms = {}, {}, {}
+    for r = 1, 16 do p_lo[r] = SM.prob(s_lo[r], m_new, neg_sm); terms[#terms + 1] = p_lo[r] end
+    for r = 1, 16 do p_hi[r] = SM.prob(s_hi[r], m_new, neg_sm); terms[#terms + 1] = p_hi[r] end
+    return m_new, SM.row_sum(terms, corr, l_run), corr, p_lo, p_hi, keep
+  end
+  -- dropout: each run of 4 keys draws one Philox counter, key j taking word j % 4 (mod 33).
+  -- `p[first + 1 .. first + 4]` are the lane's scores `score ..` of a half, `extra` keys right of
+  -- the first half's.
+  function SM.dropout_group(p, first, kv_start, extra, score)
+    local col4 = i64(jitkc.ushr(kv_start + c.ld32 * 4, 2))
+    local counter = dro.row_base + col4 + (MOFF[score + 1] + extra) // 4
+    local w = h.philox(i32(counter), i32(jitkc.ushr(counter, 32)), dro.k0, dro.k1)
+    for e = 0, 3 do p[first + e + 1] = sel(w[e + 1]:gt(idropout_p), p[first + e + 1], ZERO) end
+  end
+  function SM.dropout(p_lo, p_hi, kv_start)
+    for first = 0, 12, 4 do
+      SM.dropout_group(p_lo, first, kv_start, 0, first)
+      SM.dropout_group(p_hi, first, kv_start, tr.K_SUB_N, first)
+    end
+    return p_lo, p_hi
+  end
+  -- Two probabilities as one bf16 pair, rounded to nearest (mod 46): gfx950's convert, or (no bf16
+  -- convert) each value's bits + 0x8000 and the upper halves kept by v_perm_b32 (ties away).
+  local convert = jitkc.import("std.convert")
+  function SM.bf16_pair(lo, hi)
+    return convert.bf16x2(lo, hi, tr.K16 and {round = "cast"} or {round = "away", pack = "perm"})
+  end
+  -- P as the PV product's B packs: bf16 rounded to nearest (mod 46), f16, or f32 kept (mod 35)
+  function SM.pack(p, base)
+    if T == "f32" then return jitkc.vec(p[base + 1], p[base + 2], p[base + 3], p[base + 4]) end
+    if T == "bf16" then
+      local words = {}
+      for j = 0, tr.LANE_K // 2 - 1 do words[#words + 1] = SM.bf16_pair(p[base + 2 * j + 1], p[base + 2 * j + 2]) end
+      return jitkc.vec(table.unpack(words)):bitcast(PK)
+    end
+    local e = {}
+    for j = 1, tr.LANE_K do e[j] = p[base + j]:cast("f16") end
+    return jitkc.vec(table.unpack(e))
+  end
+  function SM.p_packs(p)
+    local packs = {}
+    for pks = 0, tr.PV_K_STEPS - 1 do packs[pks] = SM.pack(p, pks * tr.LANE_K) end
+    return packs
+  end
+  -- gemm2_gpfetch_fused (gfx942-class bf16): each PV step's 4 + 4 probabilities computed, summed,
+  -- dropped and packed where the step uses them; the chunks past the first rescaled up front.
+  function SM.fused_pv(o, corr_vec, corr, l_run, s_lo, s_hi, m_new, neg_sm, v_base, kv_start)
+    if not LAZY then
+      for dc = 1, tr.D_CHUNKS - 1 do o[dc] = F(function() return o[dc] * corr_vec end) end
+    end
+    local terms = {}
+    for pks = 0, tr.PV_K_STEPS - 1 do
+      local pb = pks * tr.LANE_K
+      local pl, ph = {}, {}
+      for j = 1, tr.LANE_K do
+        pl[j] = SM.prob(s_lo[pb + j], m_new, neg_sm)
+        ph[j] = SM.prob(s_hi[pb + j], m_new, neg_sm)
+      end
+      for j = 1, tr.LANE_K do terms[#terms + 1] = pl[j]; terms[#terms + 1] = ph[j] end
+      if tr.HAS_DROPOUT then
+        SM.dropout_group(pl, 0, kv_start, 0, pb)
+        SM.dropout_group(ph, 0, kv_start, tr.K_SUB_N, pb)
+      end
+      local p_lo, p_hi = SM.pack(pl, 0), SM.pack(ph, 0)
+      local vl, vh = {}, {}
+      for dc = 0, tr.D_CHUNKS - 1 do vl[dc], vh[dc] = LV.v_pack(v_base, dc, pks) end
+      for dc = 0, tr.D_CHUNKS - 1 do o[dc] = h.mfma(vl[dc], p_lo, o[dc]) end
+      for dc = 0, tr.D_CHUNKS - 1 do o[dc] = h.mfma(vh[dc], p_hi, o[dc]) end
+    end
+    return o, SM.row_sum(terms, corr, l_run)
+  end
+
+  -- ================================================================ prologue end
+  if tr.DMA then DMA.v_window() end
+  if not HAS_BIAS then
+    -- Clear MODE.DX10_CLAMP so v_exp's clamp passes NaN (mod 44); after the prologue's loads.
+    smath.dx10_clamp(false)
+  end
+
+  -- ================================================================ KV loop
+  local m_v, l_v = jitkc.var("f32", NEG_INF), jitkc.var("f32", ZERO)
+  local o_v = {}
+  for dc = 0, tr.D_CHUNKS - 1 do o_v[dc] = jitkc.var("vec<f32,16>", ZV16) end
+  local V_BASE = tr.LDS_V_BASE
+  -- One 64-key sub-tile: scores, masks, softmax, dropout, PV. `stage_k` stages K (and returns the
+  -- V vectors it prefetched, or nil), `stage_v` makes V readable in LDS.
+  -- the O rescale only on a re-anchor (wave-uniform branch; lazy_rescale)
+  local function rescale_unless(keep, o, corr_vec)
+    local ins = {}
+    for dc = 0, tr.D_CHUNKS - 1 do ins[dc + 1] = o[dc] end
+    local outs = {jitkc.if_(keep, function() return table.unpack(ins) end, function()
+      local r = {}
+      for dc = 0, tr.D_CHUNKS - 1 do r[dc + 1] = F(function() return ins[dc + 1] * corr_vec end) end
+      return table.unpack(r)
+    end)}
+    local out = {}
+    for dc = 0, tr.D_CHUNKS - 1 do out[dc] = outs[dc + 1] end
+    return out
+  end
+  local function subtile(kv_start, k_base, m_run, l_run, o, stage_v, mid_fn, first_fn)
+    local s_lo, s_hi = gemm1(k_base, ZV16, ZV16, 0, mid_fn, first_fn)
+    -- K's further column chunks (mod 18)
+    for kc = 1, tr.K_CHUNKS - 1 do
+      h.barrier()
+      GL.load_k(kv_start, k_base, kc * tr.K_SIDE)
+      h.barrier()
+      s_lo, s_hi = gemm1(k_base, s_lo, s_hi, kc * tr.K_STEPS)
+    end
+    local sl, sh = {}, {}
+    for r = 1, 16 do sl[r], sh[r] = s_lo:extract(r - 1), s_hi:extract(r - 1) end
+    sl, sh = SM.kv_mask(sl, sh, kv_start)
+    if tr.FUSED_PV then
+      local m_new, corr, neg_sm, keep = SM.stats(m_run, sl, sh)
+      local corr_vec = h.splat16(corr)
+      if LAZY then o = rescale_unless(keep, o, corr_vec) else o[0] = F(function() return o[0] * corr_vec end) end
+      stage_v()
+      local l_new
+      o, l_new = SM.fused_pv(o, corr_vec, corr, l_run, sl, sh, m_new, neg_sm, V_BASE, kv_start)
+      return m_new, l_new, o
+    end
+    local m_new, l_new, corr, p_lo, p_hi, keep = SM.online(m_run, l_run, sl, sh)
+    local corr_vec = h.splat16(corr)
+    if LAZY then
+      o = rescale_unless(keep, o, corr_vec)
+    elseif tr.HW_TR then
+      for dc = 0, tr.D_CHUNKS - 1 do o[dc] = F(function() return o[dc] * corr_vec end) end
+    else
+      o[0] = F(function() return o[0] * corr_vec end)
+    end
+    if tr.HAS_DROPOUT then p_lo, p_hi = SM.dropout(p_lo, p_hi, kv_start) end
+    stage_v()
+    o = gemm2(o, SM.p_packs(p_lo), SM.p_packs(p_hi), V_BASE, corr_vec)
+    return m_new, l_new, o
+  end
+  local function v_global(kv_start)
+    if tr.VT_X then return GL.load_v_global_px(kv_start) end
+    if tr.V_PERM_TR then return GL.load_v_global_perm(kv_start) end
+    return GL.load_v_global(kv_start)
+  end
+  local function v_to_lds(vecs)
+    return function()
+      h.waitcnt_vm0()
+      if tr.VT_X then GL.store_v_lds_px(vecs, V_BASE)
+      elseif tr.V_PERM_TR then GL.store_v_lds_perm(vecs, V_BASE) else GL.store_v_lds(vecs, V_BASE) end
+      h.dswr_group()
+      h.barrier()
+    end
+  end
+  local k_carry
+  if tr.DMA then
+    -- N128: two 64-key sub-tiles per iteration, K double-buffered by DMA one sub-tile ahead, V
+    -- by DMA in the middle of the QK product.
+    DMA.k(kvb.lower, 0)
+    h.waitcnt0()
+  elseif tr.PIPE_K then
+    -- gfx942-class: the next tile's K is loaded into registers while this one runs.
+    k_carry = {}
+    local k0 = GL.load_k_global(kvb.lower)
+    for b = 0, tr.NB_KV - 1 do k_carry[b] = jitkc.var(VTV, k0[b]) end
+  end
+  jitkc.for_(kvb.lower, kvb.upper, tr.BLOCK_N_OUT, function(kv_block)
+    local m_run, l_run = m_v:get(), l_v:get()
+    local o = {}
+    for dc = 0, tr.D_CHUNKS - 1 do o[dc] = o_v[dc]:get() end
+    for kv_sub = 0, tr.N_SUBTILES - 1 do
+      local kv_start = kv_block + kv_sub * tr.BLOCK_N
+      if tr.DMA then
+        h.waitcnt0()
+        h.barrier()
+        if kv_sub == 0 then
+          DMA.k(kv_block + 64, 1)
+        else
+          local nxt = kv_block + tr.BLOCK_N_OUT
+          jitkc.if_(nxt:lt(kvb.upper), function() DMA.k(nxt, 0) end)
+        end
+        h.sched_barrier()
+        m_run, l_run, o = subtile(kv_start, kv_sub * tr.LDS_K_TILE, m_run, l_run, o,
+          function() h.waitcnt0(); h.barrier() end,
+          function() DMA.v(kv_start); h.sched_barrier() end)
+      elseif tr.K_PIPE_OPT then
+        -- k_pipe = 1: this tile's K from the registers it was loaded into last iteration; the next
+        -- tile's K loads issued before the barrier, so they overlap this tile's QK, softmax and PV.
+        local cur = {}
+        for b = 0, tr.NB_KV - 1 do cur[b] = k_carry[b]:get() end
+        h.waitcnt_vm0()
+        GL.store_k_lds(cur, 0)
+        h.dswr_group()
+        local nxt = GL.load_k_global(kv_block + tr.BLOCK_N_OUT)
+        for b = 0, tr.NB_KV - 1 do k_carry[b]:set(nxt[b]) end
+        h.barrier()
+        local v_pref = v_global(kv_start)
+        m_run, l_run, o = subtile(kv_start, 0, m_run, l_run, o, v_to_lds(v_pref))
+      elseif tr.KV_GPFETCH then
+        if tr.PIPE_K then
+          local cur = {}
+          for b = 0, tr.NB_KV - 1 do cur[b] = k_carry[b]:get() end
+          h.waitcnt_vm0()
+          GL.store_k_lds(cur, 0)
+          h.dswr_group()
+          local nxt = GL.load_k_global(kv_block + tr.BLOCK_N_OUT)
+          for b = 0, tr.NB_KV - 1 do k_carry[b]:set(nxt[b]) end
+        else
+          GL.store_k_lds(GL.load_k_global(kv_start), 0)
+          h.dswr_group()
+        end
+        h.barrier()
+        -- V's global loads issued in the QK product's first step
+        local v_pref
+        -- (A scheduling fence after them keeps them there: without it the machine scheduler sank them
+        -- to just before their LDS store, after the softmax, where FlyDSL's objects keep them first.)
+        m_run, l_run, o = subtile(kv_start, 0, m_run, l_run, o, function() v_to_lds(v_pref)() end, nil,
+          function() v_pref = v_global(kv_start); h.sched_barrier() end)
+      else
+        GL.load_k(kv_start, 0, 0)
+        h.barrier()
+        local v_pref = v_global(kv_start)
+        m_run, l_run, o = subtile(kv_start, 0, m_run, l_run, o, v_to_lds(v_pref))
+      end
+    end
+    m_v:set(m_run)
+    l_v:set(l_run)
+    for dc = 0, tr.D_CHUNKS - 1 do o_v[dc]:set(o[dc]) end
+  end)
+
+  -- ================================================================ epilogue (GenericStoreHelper)
+  local m_fin, l_fin = m_v:get(), l_v:get()
+  local o_fin = {}
+  for dc = 0, tr.D_CHUNKS - 1 do o_fin[dc] = o_v[dc]:get() end
+  local ST = {}
+  function ST.sink_logit()
+    local r = h.rsrc(Sink:bitcast("ptr<i8,global>"), jitkc.const("i64", 4294967295))
+    local wide = sel(sink_on:eq(2), jitkc.const("i32", 1), jitkc.const("i32", 0))
+    local first = i32(i64(c.q_head) * i64(sink_stride)) << wide
+    local lo = h.bload(r, first * 2, "i16")
+    local hi = h.bload(r, (first + wide) * 2, "i16")
+    local as_f32 = ((hi:cast("i32") & 0xFFFF) << 16 | (lo:cast("i32") & 0xFFFF)):bitcast("f32")
+    local as_q = lo:bitcast(T == "f32" and "f16" or T):cast("f32")
+    local other = (T == "bf16") and "f16" or "bf16"
+    local as_o = lo:bitcast(other):cast("f32")
+    if T == "f32" then as_q, as_o = lo:bitcast("bf16"):cast("f32"), lo:bitcast("f16"):cast("f32") end
+    local narrow = sel(sink_on:eq(3), as_o, as_q)
+    local logit = sel(wide:ne(0), as_f32, narrow)
+    return sel(sink_on:ne(0), logit, NEG_INF)
+  end
+  -- the row's denominator, natural-log LSE and O factor, with the sink when bound (mods 19, 29)
+  function ST.with_sink(m, l)
+    if not tr.HAS_SINK then
+      local ln = jitkc.log(l)                       -- without fast flags (mod 23)
+      local lse = sel(h.no_keys(l), NEG_INF, F(function() return m * cst.sm_scale + ln end))
+      return l, lse, nil
+    end
+    local sink_val = ST.sink_logit()
+    local nk = h.no_keys(l)
+    return F(function()
+      local m_scaled = m * cst.sm_scale
+      local m_top = jitkc.intrinsic("llvm.maximum.f32", "f32", m_scaled, sink_val)
+      local keep = jitkc.exp(m_scaled - m_top)
+      local l_adj = sel(nk, ZERO, l * keep + jitkc.exp(sink_val - m_top))
+      local lse = sel(nk, sink_val, m_top + jitkc.log(l_adj))
+      return l_adj, lse, keep
+    end)
+  end
+  -- lse = m * scale + ln(l); one writer per row (the low half-wave, the first column slice);
+  -- a padded row gets -inf by its bits through a second, redirected store (mod 32)
+  function ST.store_lse(m, l)
+    local _, lse = ST.with_sink(m, l)
+    local oob = c.lse_per_batch
+    local local_off = i64(c.q_head) * i64(stride_lse_h) + i64(c.q_row) * i64(stride_lse_n)
+    local off_row = sel(i64(c.q_row):ult(i64(c.rows_b)), local_off, oob)
+    if tr.DV_SPLIT > 1 then off_row = sel(c.dv_idx:eq(0), off_row, oob) end
+    local off = sel(c.ld32:eq(0), off_row, oob)
+    local padded_off = sel(c.row_live, oob, off)
+    off = sel(c.row_live, off, oob)
+    h.bstore(jitkc.const("i32", -8388608), c.lse_rsrc, i32(padded_off) * 4)
+    h.bstore(lse:bitcast("i32"), c.lse_rsrc, i32(off) * 4)
+  end
+  -- O's element index; a column at or past a runtime V width maps past every slice (mods 17, 39)
+  function ST.o_idx(col)
+    local cc = tr.DV_SPLIT > 1 and c.dv_col_base + col or col
+    local idx = i64(c.q_row) * i64(stride_o_n) + i64(cc)
+    if tr.V_FOLLOWS then idx = sel(cc:lt(c.hd_v), idx, jitkc.const("i64", 0x3FFFFFF0)) end
+    return idx
+  end
+  local function row_words(words)
+    local out = {}
+    for i, w in ipairs(words) do out[i] = sel(c.row_live, w, jitkc.const("i32", 0)) end
+    return out
+  end
+  function ST.store_o_permlane(v_o)
+    local is_hi = c.ld32:ne(0)
+    local function pack2(dc, g)
+      local r = g * 4
+      if T == "bf16" then
+        local lo = jitkc.vec(v_o[dc]:extract(r):cast("bf16"), v_o[dc]:extract(r + 1):cast("bf16")):bitcast("i32")
+        local hi = jitkc.vec(v_o[dc]:extract(r + 2):cast("bf16"), v_o[dc]:extract(r + 3):cast("bf16")):bitcast("i32")
+        return lo, hi
+      end
+      local p = jitkc.vec(v_o[dc]:extract(r):cast(T), v_o[dc]:extract(r + 1):cast(T), v_o[dc]:extract(r + 2):cast(T),
+                        v_o[dc]:extract(r + 3):cast(T)):bitcast("vec<i32,2>")
+      return p:extract(0), p:extract(1)
+    end
+    local function swap(dw, which)
+      return shuffle.permlane32_swap(dw, dw):extract(which)
+    end
+    for dc = 0, tr.D_CHUNKS - 1 do
+      for g = 0, 1 do
+        local d0a, d1a = pack2(dc, 2 * g)
+        local d0b, d1b = pack2(dc, 2 * g + 1)
+        local y0a, y1a = swap(d0a, 1), swap(d1a, 1)
+        local y0b, y1b = swap(d0b, 0), swap(d1b, 0)
+        local w = row_words({sel(is_hi, y0b, d0a), sel(is_hi, y1b, d1a), sel(is_hi, d0b, y0a), sel(is_hi, d1b, y1a)})
+        local col = dc * 32 + (2 * g + c.ld32) * 8
+        h.bstore(jitkc.vec(table.unpack(w)), c.o_rsrc, i32(ST.o_idx(col) * 2))
+      end
+    end
+  end
+  function ST.store_o_fallback(v_o)
+    for dc = 0, tr.D_CHUNKS - 1 do
+      for grp = 0, 3 do
+        local r0 = grp * 4
+        local col = dc * 32 + c.ld32 * 4 + grp * 8
+        if F32 then
+          local w = {}
+          for i = 0, 3 do w[i + 1] = v_o[dc]:extract(r0 + i):bitcast("i32") end
+          h.bstore(jitkc.vec(table.unpack(row_words(w))), c.o_rsrc, i32(ST.o_idx(col) * 4))
+        else
+          local p = jitkc.vec(v_o[dc]:extract(r0):cast(T), v_o[dc]:extract(r0 + 1):cast(T), v_o[dc]:extract(r0 + 2):cast(T),
+                            v_o[dc]:extract(r0 + 3):cast(T)):bitcast("vec<i32,2>")
+          h.bstore(jitkc.vec(table.unpack(row_words({p:extract(0), p:extract(1)}))), c.o_rsrc, i32(ST.o_idx(col) * 2))
+        end
+      end
+    end
+  end
+
+  ST.store_lse(m_fin, l_fin)
+  local inv_l
+  if tr.HAS_SINK then
+    local l_adj, _, keep = ST.with_sink(m_fin, l_fin)
+    local r = h.rcp(l_adj)
+    inv_l = sel(h.no_keys(l_adj), ZERO, F(function() return keep * r end))
+  else
+    local r = h.rcp(l_fin)
+    if CAUSAL or HAS_BIAS then
+      inv_l = sel(F(function() return l_fin:gt(ZERO) end), r, ZERO)
+    else
+      inv_l = sel(h.no_keys(l_fin), ZERO, r)
+    end
+  end
+  if tr.HAS_DROPOUT then inv_l = F(function() return inv_l * dropout_scale end) end
+  local inv_vec = h.splat16(inv_l)
+  local v_o = {}
+  for dc = 0, tr.D_CHUNKS - 1 do v_o[dc] = F(function() return o_fin[dc] * inv_vec end) end
+  if tr.PERMLANE_OSTORE then ST.store_o_permlane(v_o) else ST.store_o_fallback(v_o) end

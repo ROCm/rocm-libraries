@@ -1,0 +1,7 @@
+{
+  "id": "87e0154a-67d5-53c0-87d6-a781ad2291f0",
+  "match_symbol": "jitkc.conv_fwd_igemm_wmma.kernel_match",
+  "name": "jitkc:conv_fwd_igemm_wmma kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

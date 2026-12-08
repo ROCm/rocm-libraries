@@ -1,0 +1,7 @@
+{
+  "id": "84eb4308-0c03-53dd-adf5-b5d99887e46d",
+  "match_symbol": "jitkc.rmsnorm.kernel_match",
+  "name": "jitkc:rmsnorm kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

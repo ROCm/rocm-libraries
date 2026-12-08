@@ -1,0 +1,18 @@
+{
+  "graph_match": {
+    "native": "jitkc.conv_fwd_dw_rowtile.graph_match"
+  },
+  "id": "c818e9fc-a23a-506a-9a4f-d75bc347dafa",
+  "knobs": [
+    "th",
+    "tw",
+    "vec"
+  ],
+  "metadata": "3faa23fc-e577-5fc4-be65-f15b6af93934",
+  "name": "jitkc:conv_fwd_dw_rowtile",
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "c7f307fc-a219-5427-9a2a-b55bc32884f7"
+  },
+  "version": "1.0"
+}

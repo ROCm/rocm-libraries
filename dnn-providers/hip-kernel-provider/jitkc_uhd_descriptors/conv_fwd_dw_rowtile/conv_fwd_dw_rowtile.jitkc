@@ -1,0 +1,138 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Depthwise 2-D convolution forward, channels-last, register output tile per lane with the input
+# rows streamed through registers (no LDS, no barrier). Port of the HIP v7_rowtile_core_nhwc.
+#
+# A lane owns a th x tw output tile of `vec` adjacent channels. A block is 64 lanes over the
+# channel groups of one spatial tile; grid = (W tiles, channel blocks, N x H tiles), so every
+# address and predicate except the channel is block-uniform. The tile's (th-1)*stride+R input
+# rows are streamed, (tw-1)*stride+S pixels each, and each row is added into every output row
+# whose filter row it is. Per output the taps add in (ky, kx) order, one fma each, fp32 accumulate.
+#
+# x and y go through one buffer resource per row, based at the row's start, with byte offsets per
+# lane: a pixel left of the row wraps past 2^31 and one right of it lands past the records, so
+# both read hardware zero; a row outside the image gets a resource with no records. An output
+# past the right edge is stored past the records and dropped. No selects, no branches on padding.
+#
+# Fusion: prologue "x" on each in-image input value (padding stays zero: F2), epilogue "y" on the
+# fp32 accumulator before the single rounding to dtype.
+kernel: conv_fwd_dw_rowtile
+language: jkl
+code:
+  local T, V = knob.dtype, knob.vec
+  local KH, KW, ST, TH, TW = knob.R, knob.S, knob.stride, knob.th, knob.tw
+  local SW = (TW - 1) * ST + KW                 -- input pixels per streamed row
+  local RN = (TH - 1) * ST + KH                 -- input rows streamed per tile
+  local EB = T == "f32" and 4 or 2              -- element bytes
+  local VT = V > 1 and ("vec<" .. T .. "," .. V .. ">") or T
+  -- Operands widen to f32 at use; for f16 the backend folds both widenings into v_fma_mix_f32,
+  -- so they stay 16-bit in registers. The prologue sees the f32 value (no extra rounding).
+  local function op(v) return v:cast("f32") end
+  -- SLP would pair the two channels' fmas into vector fmas and sink them past the row fences.
+  jitkc.autovectorize(false)
+
+  local wt   = jitkc.block_id(0)
+  local ntl  = jitkc.block_id(2)
+  local Htiles = (P + (TH - 1)) / TH
+  local n    = ntl / Htiles
+  local ht   = ntl - n * Htiles
+  local g    = jitkc.block_id(1) * 64 + jitkc.thread_id(0)   -- channel group of this lane
+
+  jitkc.if_(g:lt(C / V), function()
+    local k0 = g * V
+
+    -- The lane's filter taps, w[c][ky][kx]: one base pointer, constant tap offsets, so the
+    -- loads are consecutive to LLVM and merge into wide loads (i32 index math carries no nsw,
+    -- so per-tap sext(base + tap) indices would hide that).
+    local wv = {}
+    local wp = w:at(k0 * (KH * KW))
+    for c = 0, V - 1 do
+      wv[c] = {}
+      for ky = 0, KH - 1 do
+        wv[c][ky] = {}
+        for kx = 0, KW - 1 do
+          wv[c][ky][kx] = op(wp[c * (KH * KW) + ky * KW + kx])
+        end
+      end
+    end
+
+    local acc = {}
+    for c = 0, V - 1 do
+      acc[c] = {}
+      for ty = 0, TH - 1 do
+        acc[c][ty] = {}
+        for tx = 0, TW - 1 do acc[c][ty][tx] = jitkc.const("f32", 0.0) end
+      end
+    end
+
+    -- Lane byte offsets of the row's pixels, the same for every row.
+    local index = jitkc.import("std.index")      -- a tile's window origin: tiles of TH x TW outputs step TH*ST, TW*ST
+    local ih0 = index.conv_origin(ht, {stride = TH * ST, pad = pad_h})
+    local iw0 = index.conv_origin(wt, {stride = TW * ST, pad = pad_w})
+    local rowBytes = W * C * EB
+    local xo = {}
+    for sx = 0, SW - 1 do xo[sx] = ((iw0 + sx) * C + k0) * EB end
+
+    -- Input row ih (SW pixels x V channels) as fma operands; zeros outside the image.
+    local function loadRow(r)
+      local ih = ih0 + r
+      local vy = jitkc.and_(ih:ge(0), ih:lt(H))
+      local xr = jitkc.buffer(x:at((n * H + jitkc.select(vy, ih, 0)) * W * C), jitkc.select(vy, rowBytes, 0))
+      local row = {}
+      for sx = 0, SW - 1 do
+        local v = xr:load(xo[sx], VT)
+        local iw = iw0 + sx
+        local ok = jitkc.and_(vy, jitkc.and_(iw:ge(0), iw:lt(W)))
+        row[sx] = {}
+        for c = 0, V - 1 do
+          local e = op(V > 1 and v:extract(c) or v)
+          row[sx][c] = jitkc.prologue("x", e, {n = n, h = ih, w = iw, c = k0 + c}, ok)
+        end
+      end
+      return row
+    end
+
+    -- Stream the rows. RDNA (wave32): the next row loads after this row's fmas, one row live;
+    -- the scheduling fence keeps the rows apart (otherwise every row's loads are hoisted).
+    local cur = loadRow(0)
+    for r = 0, RN - 1 do
+      for ty = 0, TH - 1 do
+        local ky = r - ty * ST
+        if ky >= 0 and ky < KH then
+          for kx = 0, KW - 1 do
+            for tx = 0, TW - 1 do
+              for c = 0, V - 1 do
+                acc[c][ty][tx] = jitkc.fma(wv[c][ky][kx], cur[tx * ST + kx][c], acc[c][ty][tx])
+              end
+            end
+          end
+        end
+      end
+      jitkc.import("std.sched").fence()
+      if r + 1 < RN then cur = loadRow(r + 1) end
+    end
+
+    -- Store: one buffer per output row; columns past Q are dropped by the hardware.
+    local wo0 = wt * TW
+    local outRowBytes = Q * C * EB
+    for ty = 0, TH - 1 do
+      local ho = ht * TH + ty
+      local vo = ho:lt(P)
+      local yr = jitkc.buffer(y:at((n * P + jitkc.select(vo, ho, 0)) * Q * C), jitkc.select(vo, outRowBytes, 0))
+      for tx = 0, TW - 1 do
+        local q = wo0 + tx
+        local outs = {}
+        for c = 0, V - 1 do
+          -- valid: outputs past P / Q are dropped by the store, but a fused tensor operand
+          -- indexed by (p, q) must not read past its end there.
+          local v = jitkc.epilogue("y", acc[c][ty][tx], {n = n, p = ho, q = q, k = k0 + c}, jitkc.and_(vo, q:lt(Q)))
+          -- Round the f32 result, then to f16: without the fence the backend folds the last fma
+          -- into v_fma_mixlo_f16 (one rounding of the exact value; not fp32-accumulate semantics).
+          if T == "f16" then v = jitkc.opaque(v) end
+          outs[#outs + 1] = v:cast(T)
+        end
+        yr:store((q * C + k0) * EB, V > 1 and jitkc.vec(table.unpack(outs)) or outs[1])
+      end
+    end
+  end)

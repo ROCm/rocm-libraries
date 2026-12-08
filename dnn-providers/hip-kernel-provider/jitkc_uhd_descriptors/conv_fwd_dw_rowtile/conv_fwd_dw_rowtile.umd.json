@@ -1,0 +1,7 @@
+{
+  "id": "c7fcf9fc-a221-50e2-9a34-a75bc330c1b2",
+  "match_symbol": "jitkc.conv_fwd_dw_rowtile.kernel_match",
+  "name": "jitkc:conv_fwd_dw_rowtile kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

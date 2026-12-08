@@ -1,0 +1,137 @@
+{
+  "fields": [
+    {
+      "default_value": "bf16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 128,
+      "name": "head_dim",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "causal",
+      "type": "int"
+    },
+    {
+      "default_value": 128,
+      "name": "block_m",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "kv_align",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "waves_per_eu",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "has_bias",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "kv_gpfetch",
+      "type": "int"
+    },
+    {
+      "default_value": "none",
+      "name": "prefer_feature",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "prefer_min",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "prefer_max",
+      "type": "int"
+    },
+    {
+      "default_value": 128,
+      "name": "head_dim_v",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "qk_mask",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "dv_split",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "k_chunk",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "has_sink",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "bias_kstrided",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "has_dropout",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "v_mask",
+      "type": "int"
+    },
+    {
+      "default_value": "auto",
+      "name": "path",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "k_pipe",
+      "type": "int"
+    },
+    {
+      "default_value": "tr32",
+      "name": "v_lds",
+      "type": "string"
+    },
+    {
+      "default_value": "auto",
+      "name": "wg_order",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "lazy_rescale",
+      "type": "int"
+    },
+    {
+      "default_value": "xor",
+      "name": "vt_lds",
+      "type": "string"
+    },
+    {
+      "default_value": "x16",
+      "name": "k_lds",
+      "type": "string"
+    }
+  ],
+  "id": "e3773d6e-8c3d-56d3-90da-159358a63b43",
+  "name": "jitkc:flydsl_sdpa_cdna knobs",
+  "version": "1.0"
+}

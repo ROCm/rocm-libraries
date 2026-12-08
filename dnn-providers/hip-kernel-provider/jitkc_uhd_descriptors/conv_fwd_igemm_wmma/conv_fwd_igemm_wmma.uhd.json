@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "87d62b4a-67cd-549d-87cc-bd81ad1a62cd",
+  "name": "jitkc:conv_fwd_igemm_wmma score",
+  "native": {
+    "symbol": "jitkc.conv_fwd_igemm_wmma.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

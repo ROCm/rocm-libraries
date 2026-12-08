@@ -1,0 +1,35 @@
+{
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_cdna.graph_match"
+  },
+  "id": "f258a36e-93f9-51f1-8c3f-5b92c4d4b241",
+  "knobs": [
+    "head_dim",
+    "block_m",
+    "kv_align",
+    "waves_per_eu",
+    "kv_gpfetch",
+    "prefer_min",
+    "prefer_max",
+    "head_dim_v",
+    "qk_mask",
+    "dv_split",
+    "k_chunk",
+    "bias_kstrided",
+    "v_mask",
+    "path",
+    "k_pipe",
+    "v_lds",
+    "wg_order",
+    "lazy_rescale",
+    "vt_lds",
+    "k_lds"
+  ],
+  "metadata": "e3773d6e-8c3d-56d3-90da-159358a63b43",
+  "name": "jitkc:flydsl_sdpa_cdna",
+  "sdk_version": "1.6.0",
+  "sort_kernel_catalog": {
+    "default": "f2629d6e-9402-5c44-8c49-5592c4dcfc94"
+  },
+  "version": "1.0"
+}

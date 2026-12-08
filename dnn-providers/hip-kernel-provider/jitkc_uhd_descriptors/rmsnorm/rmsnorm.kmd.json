@@ -1,0 +1,22 @@
+{
+  "fields": [
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 256,
+      "name": "block",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "vec",
+      "type": "int"
+    }
+  ],
+  "id": "bb712508-2b9e-541f-8d98-77d919b0648f",
+  "name": "jitkc:rmsnorm knobs",
+  "version": "1.0"
+}

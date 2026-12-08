@@ -1,0 +1,17 @@
+{
+  "graph_match": {
+    "native": "jitkc.rmsnorm.graph_match"
+  },
+  "id": "84d05308-0bec-5755-adda-85d99870cb25",
+  "knobs": [
+    "block",
+    "vec"
+  ],
+  "metadata": "bb712508-2b9e-541f-8d98-77d919b0648f",
+  "name": "jitkc:rmsnorm",
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "84f52d08-0c0b-5300-adff-9fd998901390"
+  },
+  "version": "1.0"
+}

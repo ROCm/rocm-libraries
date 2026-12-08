@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_cdna.dispatch",
+  "id": "f254bd6e-93f6-5548-8c3c-3592c4d23bd8",
+  "name": "jitkc:flydsl_sdpa_cdna dispatch",
+  "version": "1.0"
+}

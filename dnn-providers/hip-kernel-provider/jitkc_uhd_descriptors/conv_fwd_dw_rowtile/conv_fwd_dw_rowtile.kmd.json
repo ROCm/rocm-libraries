@@ -1,0 +1,42 @@
+{
+  "fields": [
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 3,
+      "name": "R",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "S",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "th",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "tw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "vec",
+      "type": "int"
+    }
+  ],
+  "id": "3faa23fc-e577-5fc4-be65-f15b6af93934",
+  "name": "jitkc:conv_fwd_dw_rowtile knobs",
+  "version": "1.0"
+}

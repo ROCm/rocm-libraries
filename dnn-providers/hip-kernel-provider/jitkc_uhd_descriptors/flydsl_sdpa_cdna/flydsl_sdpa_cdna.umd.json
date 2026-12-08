@@ -1,0 +1,7 @@
+{
+  "id": "f273936e-9410-5e79-8c5a-4b92c4eb5ec9",
+  "match_symbol": "hipkernel.flydsl_sdpa_cdna.kernel_match",
+  "name": "jitkc:flydsl_sdpa_cdna kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

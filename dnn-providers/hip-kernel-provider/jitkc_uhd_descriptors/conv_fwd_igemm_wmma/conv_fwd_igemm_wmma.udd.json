@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_fwd_igemm_wmma.dispatch",
+  "id": "87c84b4a-67c1-5da1-87be-9d81ad0def11",
+  "name": "jitkc:conv_fwd_igemm_wmma dispatch",
+  "version": "1.0"
+}
