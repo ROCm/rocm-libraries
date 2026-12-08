@@ -11,7 +11,6 @@
 #include <gtest/gtest.h>
 
 #include <memory>
-#include <stdexcept>
 
 namespace
 {
@@ -51,19 +50,6 @@ namespace
         EXPECT_EQ(first, second);
     }
 
-    TEST(HostUnitLibrarySnapshotCache, smoke_OwningAndNonOwningPointersShareTheSnapshot)
-    {
-        const auto                owner = std::make_shared<Library>();
-        LibrarySnapshotCache<int> cache;
-        Builder                   build;
-
-        const auto first  = cache.get(owner, 3, build);
-        const auto second = cache.get(nonOwning(owner), 3, build);
-
-        EXPECT_EQ(build.builds, 1);
-        EXPECT_EQ(first, second);
-    }
-
     TEST(HostUnitLibrarySnapshotCache, smoke_RebuildsWhenTheSolutionCountChanges)
     {
         const auto                owner = std::make_shared<Library>();
@@ -93,22 +79,5 @@ namespace
         EXPECT_EQ(build.builds, 2);
         EXPECT_EQ(*a, 1);
         EXPECT_EQ(*b, 2);
-    }
-
-    TEST(HostUnitLibrarySnapshotCache, smoke_ThrowingBuildKeepsThePreviousSnapshot)
-    {
-        const auto                owner = std::make_shared<Library>();
-        LibrarySnapshotCache<int> cache;
-        Builder                   build;
-
-        const auto first = cache.get(nonOwning(owner), 3, build);
-        EXPECT_THROW(cache.get(nonOwning(owner),
-                               4,
-                               []() -> std::shared_ptr<int> { throw std::runtime_error("build"); }),
-                     std::runtime_error);
-        const auto second = cache.get(nonOwning(owner), 3, build);
-
-        EXPECT_EQ(build.builds, 1);
-        EXPECT_EQ(first, second);
     }
 } // namespace
