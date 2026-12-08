@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -87,6 +88,18 @@ struct ReadAheadStagedPolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
     static constexpr bool kReadAheadPackScales         = true;
     static constexpr bool kReadAheadAnyK               = true;
 };
+// Example 55's -policy=readahead_splitk: cluster-fused split-K (MxGemmKernel::kClusterSplitK)
+// on the read-ahead loop with cluster barriers, without the L2 prefetch, an even K tile count per
+// split; and with kReadAheadAnyK, any K tile count per split.
+struct ClusterSplitKPolicy : ReadAheadPolicy
+{
+    static constexpr ck_tile::index_t kReadAheadGl2Dist = 0;
+    static constexpr bool kClusterSplitK                = true;
+};
+struct ClusterSplitKAnyKPolicy : ClusterSplitKPolicy
+{
+    static constexpr bool kReadAheadAnyK = true;
+};
 // The default K loop of example 55 (its -policy=wide): wide scale reads from global memory.
 struct WideScalePolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
 {
@@ -111,9 +124,10 @@ constexpr ck_tile::index_t kWarps = 2;
 constexpr ck_tile::index_t kWarp  = 16;
 constexpr ck_tile::index_t kWarpK = 128;
 
-// Block tile TileM x TileN x TileK on 2x2 waves; ClusterM x ClusterN workgroup clusters; with
-// EpiStage > 0 the TDM epilogue stores C in slabs of EpiStage M iterations through EpiBuffers LDS
-// buffers (TdmEpilogueStaged), slab rows padded by EpiLdsPad elements.
+// Block tile TileM x TileN x TileK on WarpsM x WarpsN waves (2x2 by default); ClusterM x ClusterN
+// workgroup clusters; with EpiStage > 0 the TDM epilogue stores C in slabs of EpiStage M
+// iterations through EpiBuffers LDS buffers (TdmEpilogueStaged), slab rows padded by EpiLdsPad
+// elements.
 template <typename Policy_,
           bool TdmEpi_,
           ck_tile::index_t ClusterM_,
@@ -123,24 +137,28 @@ template <typename Policy_,
           ck_tile::index_t TileK_      = kTile,
           ck_tile::index_t EpiStage_   = 0,
           ck_tile::index_t EpiBuffers_ = 2,
-          ck_tile::index_t EpiLdsPad_  = 0>
+          ck_tile::index_t EpiLdsPad_  = 0,
+          ck_tile::index_t WarpsM_     = kWarps,
+          ck_tile::index_t WarpsN_     = kWarps>
 struct Config
 {
-    using Policy                             = Policy_;
-    static constexpr bool TdmEpi             = TdmEpi_;
-    static constexpr ck_tile::index_t kTileM = TileM_;
-    static constexpr ck_tile::index_t kTileN = TileN_;
-    static constexpr ck_tile::index_t kTileK = TileK_;
-    static constexpr bool kCluster           = ClusterM_ * ClusterN_ > 1;
-    static constexpr bool kPad               = !TdmEpi_; // CShuffle: partial C tiles; TDM clips
+    using Policy                              = Policy_;
+    static constexpr bool TdmEpi              = TdmEpi_;
+    static constexpr ck_tile::index_t kTileM  = TileM_;
+    static constexpr ck_tile::index_t kTileN  = TileN_;
+    static constexpr ck_tile::index_t kTileK  = TileK_;
+    static constexpr ck_tile::index_t kWarpsM = WarpsM_;
+    static constexpr ck_tile::index_t kWarpsN = WarpsN_;
+    static constexpr bool kCluster            = ClusterM_ * ClusterN_ > 1;
+    static constexpr bool kPad                = !TdmEpi_; // CShuffle: partial C tiles; TDM clips
     using TileShape =
         std::conditional_t<kCluster,
                            ck_tile::ClusterTileGemmShape<ck_tile::sequence<ClusterM_, ClusterN_, 1>,
                                                          ck_tile::sequence<TileM_, TileN_, TileK_>,
-                                                         ck_tile::sequence<kWarps, kWarps, 1>,
+                                                         ck_tile::sequence<WarpsM_, WarpsN_, 1>,
                                                          ck_tile::sequence<kWarp, kWarp, kWarpK>>,
                            ck_tile::TileGemmShape<ck_tile::sequence<TileM_, TileN_, TileK_>,
-                                                  ck_tile::sequence<kWarps, kWarps, 1>,
+                                                  ck_tile::sequence<WarpsM_, WarpsN_, 1>,
                                                   ck_tile::sequence<kWarp, kWarp, kWarpK>>>;
     using Partitioner =
         std::conditional_t<kCluster,
@@ -182,8 +200,8 @@ struct Config
                                                              ck_tile::element_wise::PassThrough,
                                                              TileM_,
                                                              TileN_,
-                                                             kWarps,
-                                                             kWarps,
+                                                             WarpsM_,
+                                                             WarpsN_,
                                                              kWarp,
                                                              kWarp,
                                                              kWarpK,
@@ -213,23 +231,36 @@ struct Config
                   "the read-ahead loop needs the scales in LDS");
 };
 
+using mx_tdm_v3_readahead_test::ClusterSplitKAnyKPolicy;
+using mx_tdm_v3_readahead_test::ClusterSplitKPolicy;
 using mx_tdm_v3_readahead_test::ReadAheadAnyKNoPrefetchPolicy;
 using mx_tdm_v3_readahead_test::ReadAheadAnyKPolicy;
 using mx_tdm_v3_readahead_test::ReadAheadPolicy;
 using mx_tdm_v3_readahead_test::ReadAheadStagedPolicy;
 using mx_tdm_v3_readahead_test::WideScalePolicy;
 
-// Host check only (no device buffers are read).
+// A non-null, 16-byte aligned workspace address for the host checks of cluster-fused split-K
+// (never dereferenced).
+void* const kHostWorkspace = reinterpret_cast<void*>(std::uintptr_t{1} << 20);
+
+// Host check only (no device buffers are read). Cluster-fused split-K kernels get the workspace
+// `ws`.
 template <typename Cfg>
 bool HostSupported(ck_tile::index_t M,
                    ck_tile::index_t N,
                    ck_tile::index_t K,
-                   ck_tile::index_t k_batch = 1)
+                   ck_tile::index_t k_batch = 1,
+                   void* ws                 = kHostWorkspace)
 {
     using Kernel = typename Cfg::Kernel;
     const ck_tile::MxGemmHostArgs<1, 1, 0> args(
         {nullptr}, {nullptr}, {nullptr}, {nullptr}, {}, nullptr, k_batch, M, N, K, {K}, {K}, {}, N);
-    return Kernel::IsSupportedArgument(Kernel::MakeKernelArgs(args));
+    auto kargs = Kernel::MakeKernelArgs(args);
+    if constexpr(Kernel::kClusterSplitK)
+        Kernel::SetWorkSpacePointer(kargs, ws);
+    else
+        ck_tile::ignore = ws;
+    return Kernel::IsSupportedArgument(kargs);
 }
 
 // Scale blocks of a row (the last one partial when K is not a multiple of 32), and the E8M0 bytes
@@ -286,7 +317,8 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
         if(!ck_tile::is_gfx125_supported())
             GTEST_SKIP() << "TDM requires gfx1250";
         // As the MX harness: cluster multicast is not enabled on gfx1250 asicRevision 0.
-        if(Cfg::kCluster && ck_tile::get_device_revision() == 0)
+        // Cluster-fused split-K always launches clusters.
+        if((Cfg::kCluster || Cfg::Kernel::kClusterSplitK) && ck_tile::get_device_revision() == 0)
             GTEST_SKIP() << "cluster launch is not enabled on gfx1250 asicRevision=0";
     }
 
@@ -305,7 +337,7 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
                                                               pad_m,
                                                               ksr,
                                                               Cfg::kTileM,
-                                                              kWarps,
+                                                              Cfg::kWarpsM,
                                                               kWarp,
                                                               Cfg::kTileK,
                                                               Pipeline::kMxScaleLdsActive);
@@ -313,7 +345,7 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
                                                               pad_n,
                                                               ksr,
                                                               Cfg::kTileN,
-                                                              kWarps,
+                                                              Cfg::kWarpsN,
                                                               kWarp,
                                                               Cfg::kTileK,
                                                               Pipeline::kMxScaleLdsActive);
@@ -344,15 +376,34 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
                                                     {K},
                                                     {},
                                                     N);
-        const auto kargs = Kernel::MakeKernelArgs(args);
+        auto kargs = Kernel::MakeKernelArgs(args);
+        // Cluster-fused split-K: the workspace (uninitialised; none at k_batch 1), and C filled
+        // with a NaN pattern so that an output the reduction misses fails.
+        std::unique_ptr<ck_tile::DeviceMem> ws_dev;
+        if constexpr(Kernel::kClusterSplitK)
+        {
+            const std::size_t ws_bytes = Kernel::GetWorkSpaceSize(kargs);
+            EXPECT_EQ(ws_bytes,
+                      k_batch > 1 ? static_cast<std::size_t>(k_batch) * c_elems * sizeof(CDataType)
+                                  : 0u);
+            if(ws_bytes > 0)
+            {
+                ws_dev = std::make_unique<ck_tile::DeviceMem>(ws_bytes);
+                ASSERT_EQ(hipMemset(ws_dev->GetDeviceBuffer(), 0x7F, ws_bytes), hipSuccess);
+                Kernel::SetWorkSpacePointer(kargs, ws_dev->GetDeviceBuffer());
+            }
+            ASSERT_EQ(hipMemset(c_dev.GetDeviceBuffer(), 0xFF, c_elems * sizeof(CDataType)),
+                      hipSuccess);
+        }
         ASSERT_TRUE(Kernel::IsSupportedArgument(kargs))
             << "M=" << M << " N=" << N << " K=" << K << " k_batch=" << k_batch;
         const dim3 grids  = Kernel::GridSize(M, N, k_batch);
         const dim3 blocks = Kernel::BlockSize();
-        if constexpr(Cfg::kCluster)
+        if constexpr(Cfg::kCluster || Kernel::kClusterSplitK)
             ck_tile::launch_kernel(
                 ck_tile::stream_config{nullptr, false},
-                ck_tile::make_kernel<1>(Kernel{}, Kernel::ClusterSize(), grids, blocks, 0, kargs));
+                ck_tile::make_kernel<1>(
+                    Kernel{}, Kernel::ClusterSize(k_batch), grids, blocks, 0, kargs));
         else
             ck_tile::launch_kernel(ck_tile::stream_config{nullptr, false},
                                    ck_tile::make_kernel<1>(Kernel{}, grids, blocks, 0, kargs));
@@ -566,6 +617,107 @@ TYPED_TEST(TestMxGemmTdmV3ReadAheadSplitK, SplitK)
     this->Run(512, 512, 2048, 4);
     if constexpr(kAnyK)
         this->Run(512, 512, 1536, 2);
+}
+
+// --- cluster-fused split-K (TDM epilogue) --------------------------------------------------------
+
+template <typename Cfg>
+class TestMxGemmTdmV3ClusterSplitK : public TestMxGemmTdmV3ReadAhead<Cfg>
+{
+};
+// Example 55's -policy=readahead_splitk instance: 256x224x256 on 4x1 waves (14 N iterations) in
+// 2x2 clusters; the same with kReadAheadAnyK; and 256x256x256 on 2x2 waves without a cluster in
+// the block shape (clusters of 1 x 1 x k_batch, up to 16 splits).
+using ClusterSplitKConfigs =
+    ::testing::Types<Config<ClusterSplitKPolicy, true, 2, 2, 256, 224, 256, 0, 2, 0, 4, 1>,
+                     Config<ClusterSplitKAnyKPolicy, true, 2, 2, 256, 224, 256, 0, 2, 0, 4, 1>,
+                     Config<ClusterSplitKAnyKPolicy, true, 1, 1>>;
+TYPED_TEST_SUITE(TestMxGemmTdmV3ClusterSplitK, ClusterSplitKConfigs);
+
+// k_batch 2 and 4 (and 1, the plain GEMM), whole tiles; then partial M and N tiles (640 x 480:
+// 2.5 M and 2.1 N tiles) whose tile counts the 2x2 cluster rounds up (padding workgroups), and
+// one M tile on a 2x2 cluster (a padding row of workgroups).
+TYPED_TEST(TestMxGemmTdmV3ClusterSplitK, SplitK)
+{
+    constexpr ck_tile::index_t kN = TypeParam::kTileN;
+    this->Run(512, 2 * kN, 2048, 4);
+    this->Run(512, 2 * kN, 2048, 2);
+    this->Run(512, 2 * kN, 1024, 1);
+    this->Run(640, 480, 4096, 4);
+    this->Run(640, 480, 1024, 2);
+    this->Run(256, 3 * kN, 2048, 2);
+}
+
+// kReadAheadAnyK: an odd K tile count per split (one and three), and one K tile per split for
+// 8 and 16 splits where the cluster allows them.
+TYPED_TEST(TestMxGemmTdmV3ClusterSplitK, OddKTilesPerSplit)
+{
+    if constexpr(!TypeParam::Policy::kReadAheadAnyK)
+    {
+        GTEST_SKIP() << "an even K tile count per split without kReadAheadAnyK";
+    }
+    else
+    {
+        this->Run(512, 480, 1536, 2);
+        this->Run(640, 480, 1024, 4);
+        if constexpr(!TypeParam::kCluster)
+        {
+            this->Run(512, 264, 2048, 8);
+            this->Run(300, 264, 4096, 16);
+        }
+    }
+}
+
+TYPED_TEST(TestMxGemmTdmV3ClusterSplitK, HostChecks)
+{
+    using Kernel = typename TypeParam::Kernel;
+    static_assert(Kernel::kClusterSplitK);
+    constexpr bool kAnyK            = TypeParam::Policy::kReadAheadAnyK;
+    constexpr ck_tile::index_t kCMN = TypeParam::kCluster ? 4 : 1; // workgroups per z plane
+
+    // The workspace: k_batch slices of M x N bf16, none at k_batch 1.
+    const ck_tile::MxGemmHostArgs<1, 1, 0> args({nullptr},
+                                                {nullptr},
+                                                {nullptr},
+                                                {nullptr},
+                                                {},
+                                                nullptr,
+                                                4,
+                                                512,
+                                                448,
+                                                2048,
+                                                {2048},
+                                                {2048},
+                                                {},
+                                                448);
+    const auto kargs = Kernel::MakeKernelArgs(args);
+    EXPECT_EQ(kargs.workspace_ptr, nullptr);
+    EXPECT_EQ(Kernel::GetWorkSpaceSize(kargs), 4u * 512u * 448u * sizeof(CDataType));
+    const dim3 cluster = Kernel::ClusterSize(4);
+    EXPECT_EQ(cluster.x * cluster.y, static_cast<unsigned>(kCMN));
+    EXPECT_EQ(cluster.z, 4u);
+
+    EXPECT_TRUE(HostSupported<TypeParam>(512, 448, 2048, 1, nullptr)); // no workspace at k_batch 1
+    EXPECT_TRUE(HostSupported<TypeParam>(512, 448, 2048, 2));
+    EXPECT_TRUE(HostSupported<TypeParam>(512, 448, 2048, 4));
+    // a workspace is needed, aligned to 16 bytes
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 448, 2048, 2, nullptr));
+    EXPECT_FALSE(
+        HostSupported<TypeParam>(512, 448, 2048, 2, static_cast<char*>(kHostWorkspace) + 8));
+    // the reduction takes 2, 4, 8 or 16 splits
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 448, 3 * 512, 3));
+    // at most 16 workgroups per cluster
+    EXPECT_EQ(HostSupported<TypeParam>(512, 448, 8 * 256, 8), kCMN * 8 <= 16);
+    EXPECT_EQ(HostSupported<TypeParam>(512, 448, 16 * 256, 16), kCMN * 16 <= 16);
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 448, 32 * 256, 32));
+    // splits must start on K tile boundaries: 4.5 and 1.5 K tiles per split
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 448, 2304, 2));
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 448, 1536, 4));
+    // three K tiles per split: kReadAheadAnyK only
+    EXPECT_EQ(HostSupported<TypeParam>(512, 448, 1536, 2), kAnyK);
+    // C stored in 16-byte groups: N a multiple of 8 bf16
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 452, 2048, 2));
+    EXPECT_TRUE(HostSupported<TypeParam>(512, 456, 2048, 2));
 }
 
 } // namespace
