@@ -117,7 +117,7 @@
         },                                                    \
         exception_class)
 
-#define CHECK_HOST_ALLOCATION(...)                \
+#define CATCH_HOST_ALLOCATION(...)                \
     try                                           \
     {                                             \
         __VA_ARGS__                               \
@@ -129,7 +129,7 @@
 
 #else // not def ROCSOLVER_CLIENTS_TEST
 
-#define CHECK_HOST_ALLOCATION(...)                                      \
+#define CATCH_HOST_ALLOCATION(...)                                      \
     try                                                                 \
     {                                                                   \
         __VA_ARGS__                                                     \
@@ -227,7 +227,7 @@ struct rocsolver_info_discarder
 
 #endif // ROCSOLVER_CLIENTS_TEST
 
-#define CHECK_CPU_ALLOCATION(ERROR) CHECK_DEVICE_ALLOCATION(ERROR)
+#define CHECK_HOST_ALLOCATION(ERROR) CHECK_DEVICE_ALLOCATION(ERROR)
 
 #define CHECK_ROCBLAS_ERROR2(STATUS) EXPECT_ROCBLAS_STATUS(STATUS, rocblas_status_success)
 #define CHECK_ROCBLAS_ERROR(STATUS) CHECK_ROCBLAS_ERROR2(STATUS)
