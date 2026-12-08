@@ -1846,6 +1846,14 @@ class Solution(collections.abc.Mapping):
               reject(state, printRejectionReason,
                      f"UseSubtileImpl=1 HostPreSwizzle128x4 needs MacroTile dividing or a multiple of {SCALE_128X4_ROWS}, got {mtFree}")
               return
+            # Scale groups and K steps are addressed with shifts.
+            groups = max(mtFree, SCALE_128X4_ROWS) // SCALE_128X4_ROWS
+            kSteps = state["DepthU"] // C0C1_BLOCK_K
+            if groups & (groups - 1) or kSteps < 1 or kSteps & (kSteps - 1):
+              reject(state, printRejectionReason,
+                     f"UseSubtileImpl=1 HostPreSwizzle128x4 needs MacroTile{tc}/{SCALE_128X4_ROWS} and "
+                     f"DepthU/{C0C1_BLOCK_K} powers of two, got {mtFree} and {state['DepthU']}")
+              return
             scaleBytes = state["DepthU"] // C0C1_BLOCK_K * max(mtFree, SCALE_128X4_ROWS) * 4
             if scaleBytes > state["NumThreads"] * 16:
               reject(state, printRejectionReason,

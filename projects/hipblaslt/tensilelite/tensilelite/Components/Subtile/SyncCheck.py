@@ -17,6 +17,9 @@ body and checks each annotated hazard is still covered:
 
 All waves run the same program, so a barrier publishes exactly what one wave
 has waited for when it reaches it.  vmcnt and lgkmcnt retire in issue order.
+Only buffer loads and ds_reads are counted: any other operation sharing a
+counter retires in the same order, so leaving it out can only make a wait
+look weaker than it is, never hide a hazard.
 The body is replayed several times so a hazard across iterations meets both
 ends; consumers are checked once every producer they can name lies inside the
 replay.

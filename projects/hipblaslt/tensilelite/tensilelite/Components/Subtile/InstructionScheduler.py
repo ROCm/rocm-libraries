@@ -11,7 +11,7 @@ import math
 from typing import List, Tuple, Optional
 from rocisa.code import Module, TextBlock
 from rocisa.instruction import (
-    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction,
+    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction, SNop,
 )
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _dsReadDstAddr, _incrementsLgkm, _isBarrier, _isBufferLoad, _isDsRead,
@@ -61,6 +61,9 @@ class _SlotPlacer:
         # Set per path whose instructions are interleaved across its modules:
         # the walk's own ordering is then the only constraint.
         self.pathOrderOnly = False
+        # Set per path whose loads spread among other paths' (ring and plane
+        # slots): keep each m0 or SCC pair in one slot (_mustStayTogether).
+        self.keepPairs = False
         self._onPlace = onPlace
         self.denseToFit = False
         # (first, last) slot every search and forced placement stays within.
@@ -292,14 +295,18 @@ class _SlotPlacer:
                 # instruction cannot land between them.
                 # A reverse walk meets the consumer first; placing at the
                 # slot's front keeps the pair in issue order either way.
-                if idx + 1 < len(pathInsts):
+                pair = False
+                if self.keepPairs and idx + 1 < len(pathInsts):
                     nxt = pathInsts[idx + 1][1]
-                    pair = (_mustStayTogether(nxt, inst) if reverse
-                            else _mustStayTogether(inst, nxt))
-                else:
-                    pair = False
+                    first, second = (nxt, inst) if reverse else (inst, nxt)
+                    pair = _mustStayTogether(first, second)
                 self.place(pos, item, reverse=reverse)
                 if pair:
+                    if _isM0Write(first) and _readsM0(second):
+                        # gfx9 needs a wait state between an SALU m0 write
+                        # and the LDS DMA that reads it.
+                        self.place(pos, (mid, SNop(waitState=0, comment="m0 to LDS DMA")),
+                                   reverse=reverse)
                     self.place(pos, pathInsts[idx + 1], reverse=reverse)
                 limit = (pos - 1) if reverse else (pos + 1)
                 idx += 2 if pair else 1
@@ -2349,6 +2356,7 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         rules.resetPath()
         placer._reverseAdjuster = None
         placer.pathOrderOnly = False
+        placer.keepPairs = False
         if not hasWaitGR:
             rules.setupBufLoadSpreading(placer, pathInsts, order)
         elif reverse and any(getattr(emittedModules[mid].source, "spreadLoads", False)
@@ -2356,6 +2364,7 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
             # Ring and plane slots (LogicalScheduler._markIssueEarly) spread
             # the GRs that follow their LRs over the slot, the early ones
             # among the LRs.
+            placer.keepPairs = True
             if any(getattr(emittedModules[mid].source, "issueEarly", False) for mid in order):
                 mixed = _interleaveReadsAndLoads(pathInsts[::-1])
                 if mixed is not None:

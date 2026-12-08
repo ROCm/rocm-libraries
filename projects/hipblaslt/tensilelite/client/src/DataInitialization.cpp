@@ -123,13 +123,12 @@ namespace TensileLite
             Entries  entries;
         };
 
-        using BitWidth        = uint8_t;
         using Size            = uint64_t;
         // Key includes the tensor index so A and B (which can share dtype+sizes on a square
         // problem) get distinct swizzle entries instead of aliasing each other's data, plus the
         // batch count, batch stride and leading dimension that shape the staged buffer, and the K padding
         // unit (the selected kernel decides it: see swizzledKPadsTo64Bytes).
-        using SwizzleCacheKey = std::tuple<size_t, BitWidth, Size, Size, Size, Size, Size, Size>;
+        using SwizzleCacheKey = std::tuple<size_t, rocisa::DataType, Size, Size, Size, Size, Size, Size>;
         using SwizzleCacheVal = ::Tensor::Manipulation::Tensor;
         using SwizzleCache    = LRUCache<SwizzleCacheKey, SwizzleCacheVal>;
         static thread_local SwizzleCache g_swizzleCache;
@@ -138,40 +137,6 @@ namespace TensileLite
         static size_t rotatingBytes(size_t bytes)
         {
             return RoundUpToMultiple<size_t>(bytes, 256);
-        }
-
-        BitWidth toBitWidth(rocisa::DataType datatype)
-        {
-            switch(datatype)
-            {
-            case rocisa::DataType::Double:
-                return 64;
-            case rocisa::DataType::XFloat32:
-            case rocisa::DataType::Float:
-                return 32;
-            case rocisa::DataType::Half:
-            case rocisa::DataType::BFloat16:
-                return 16;
-            case rocisa::DataType::Int8:
-            case rocisa::DataType::Float8_fnuz:
-            case rocisa::DataType::BFloat8_fnuz:
-            case rocisa::DataType::Float8BFloat8_fnuz:
-            case rocisa::DataType::BFloat8Float8_fnuz:
-            case rocisa::DataType::Float8:
-            case rocisa::DataType::BFloat8:
-            case rocisa::DataType::Float8BFloat8:
-            case rocisa::DataType::BFloat8Float8:
-            case rocisa::DataType::E8:
-            case rocisa::DataType::E5M3:
-                return 8;
-            case rocisa::DataType::Float6:
-            case rocisa::DataType::BFloat6:
-                return 6;
-            case rocisa::DataType::Float4:
-                return 4;
-            default:
-                throw std::runtime_error("unsupported datatype");
-            }
         }
 
         std::string ToString(InitMode mode)
@@ -3470,7 +3435,7 @@ namespace TensileLite
                     using Tensor = Tensor::Manipulation::Tensor;
                     // padUnitK 0 marks the c0c1 image in the shared cache key.
                     auto swizzleKey = std::make_tuple(i,
-                                                      toBitWidth(desc.dataType()),
+                                                      desc.dataType(),
                                                       Size(desc.sizes()[0]),
                                                       Size(desc.sizes()[1]),
                                                       Size(desc.dimensions() > 2 ? desc.sizes()[2] : 1),
@@ -3509,7 +3474,7 @@ namespace TensileLite
                     const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
 
                     auto swizzleKey = std::make_tuple(i,
-                                                      toBitWidth(desc.dataType()),
+                                                      desc.dataType(),
                                                       geom.unrolledSize,
                                                       geom.tiledSize,
                                                       Size(geom.numBatch),
