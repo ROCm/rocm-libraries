@@ -398,6 +398,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_verify_dsl_docs_attention.py"
     "test_attention_dense_bias_gfx942.py"
     "test_attention_dense_bias_gfx950.py"
+    "test_attention_dense_bias_gfx950_load_grouping.py"
     "test_attention_additive_bias_routes.py"
     # The host tests of the next two files; their gpu-marked tests run in
     # rocke_library_attention_bias_gpu_pytest and
@@ -1055,6 +1056,7 @@ rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
 # another arch skips its device cases.
 rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest WORKERS GPU
   TESTS test_attention_dense_bias_gfx942_gpu.py test_attention_dense_bias_gfx950_gpu.py
+        test_attention_dense_bias_gfx950_last_tile_gpu.py
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
