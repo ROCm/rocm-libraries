@@ -15,6 +15,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,49 @@ namespace jitkc_test
 // The exit code a gpu test returns when it does not apply to the target: ctest reports it as skipped
 // (SKIP_RETURN_CODE, cmake/JitkcTesting.cmake).
 constexpr int SKIP_EXIT = 77;
+
+// Case selection on an emulated GPU. tools/emu_run.py (JITKC_TEST_EMULATOR) sets JITKC_TEST_CASES=emu, where a
+// device test runs a representative subset instead of its full lists: every config class (atom, dtype, layout,
+// variant, direction, fusion, split form: whatever selects different code) and every edge, NaN / Inf and
+// large-index case at least once, on fewer configs and small shapes. Real hardware (unset, or "all") runs everything.
+inline bool emuCases()
+{
+    static const bool emu = jitkc::getEnv("JITKC_TEST_CASES") == std::optional<std::string>("emu");
+    return emu;
+}
+
+// Keeps one config per class under emuCases(): keep(cls) is always true on real hardware; on the emulator only
+// the first time `cls` is seen. report() prints how many configs ran (for the log: an emulated run says so).
+class EmuSample
+{
+public:
+    bool keep(const std::string& cls)
+    {
+        ++seen_;
+        if(!emuCases() || classes_.insert(cls).second)
+        {
+            ++kept_;
+            return true;
+        }
+        return false;
+    }
+    void report(const char* what) const
+    {
+        if(emuCases())
+        {
+            std::printf(
+                "emulator cases (JITKC_TEST_CASES=emu): %s: %zu of %zu configs, one per class\n",
+                what,
+                kept_,
+                seen_);
+        }
+    }
+
+private:
+    std::set<std::string> classes_;
+    size_t seen_ = 0;
+    size_t kept_ = 0;
+};
 
 // For a test that compiles kernels: checks that `ctx` can JIT-compile (jitkcContextJitAvailable) and,
 // when it cannot, fails (exit 1) with the diagnostic, which names every place the worker was searched.
