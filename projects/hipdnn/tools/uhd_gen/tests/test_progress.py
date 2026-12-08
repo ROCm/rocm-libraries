@@ -75,6 +75,40 @@ def test_a_phase_that_raises_prints_no_end_line():
     assert [r["done"] for r in _readings(stream.getvalue())] == ["0"]
 
 
+class _BrokenPipe(io.StringIO):
+    """stderr whose reader went away: every write raises."""
+
+    def write(self, text):
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def _closed_stream():
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize("failing", [_BrokenPipe, _closed_stream, None])
+def test_a_stderr_that_cannot_be_written_never_stops_the_run_and_silences_progress(
+    monkeypatch, failing
+):
+    """A broken pipe, a closed stream or no stderr at all (`2>&-`): every phase call returns,
+    and no later line is tried, even on a stream that works."""
+    monkeypatch.setattr(progress, "_silenced", False)
+    if failing is None:
+        monkeypatch.setattr(progress.sys, "stderr", None)
+        phase = Phase("train", 3, "round", interval=0)
+    else:
+        phase = Phase("train", 3, "round", stream=failing(), interval=0)
+    phase.start()
+    phase.advance(1)
+    phase.end(3)
+    later = io.StringIO()
+    with Phase("evaluate", 2, "problem", stream=later, interval=0) as phase:
+        phase.advance(1)
+    assert later.getvalue() == ""
+
+
 def _train_lines(capsys, unit: str) -> list[dict]:
     captured = capsys.readouterr()
     assert progress.PREFIX not in captured.out

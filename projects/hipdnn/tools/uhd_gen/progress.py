@@ -11,6 +11,9 @@ at its end, and at most every INTERVAL_SECONDS while it advances:
 known), and only grows within it; a phase that stops early (early stopping, a search that
 converges) ends with done below total. A new phase, or a new total or unit, restarts the
 count. Stdout and every file a command writes are the same with or without these lines.
+
+The lines are advisory: once stderr is missing or a line cannot be written to it (closed, or
+its reader went away), the process prints no further progress line and carries on.
 """
 from __future__ import annotations
 
@@ -24,6 +27,8 @@ PREFIX = "UHD_PROGRESS"
 #: A phase that advances prints at most once per this many seconds between its start and end.
 INTERVAL_SECONDS = 30.0
 _WORD = re.compile(r"[A-Za-z][\w-]*\Z")
+#: Set once a progress line could not be written; no later line is tried.
+_silenced = False
 
 
 def progress_line(stage: str, done: int, total: int | None, unit: str, ts: int) -> str:
@@ -65,13 +70,23 @@ class Phase:
         self._printed: tuple[int, float] | None = None
 
     def _emit(self) -> None:
+        global _silenced
         now = self._clock()
-        stream = self._stream if self._stream is not None else sys.stderr
-        stream.write(
-            progress_line(self.stage, self.done, self.total, self.unit, int(now)) + "\n"
-        )
-        stream.flush()
         self._printed = (self.done, now)
+        if _silenced:
+            return
+        stream = self._stream if self._stream is not None else sys.stderr
+        if stream is None:  # fd 2 was closed when Python started
+            _silenced = True
+            return
+        try:
+            stream.write(
+                progress_line(self.stage, self.done, self.total, self.unit, int(now))
+                + "\n"
+            )
+            stream.flush()
+        except (OSError, ValueError):  # a reader that went away; a closed stream
+            _silenced = True
 
     def start(self) -> Phase:
         self.done = 0
