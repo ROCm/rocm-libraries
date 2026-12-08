@@ -76,11 +76,39 @@ struct MxTdmShapeTraits
 
 namespace mx_tdm {
 
-/// Bits per K value of an A or B type: 4 for pk_fp4_t, 6 for pk_fp6x16_t, else 8.
+/// Bits per K value of an A or B type, whose sizeof(T) bytes hold numeric_traits<T>::PackedSize
+/// values: 4 for pk_fp4_t, 6 for pk_fp6x16_t, 8 for fp8_t and bf8_t. Wider types count as 8: the
+/// pipelines take only the 4-, 6- and 8-bit MX types (their GetReason rejects the others), and 8
+/// keeps the byte math of such a rejected instance defined.
 template <typename T>
 CK_TILE_HOST_DEVICE constexpr index_t elem_bits()
 {
-    return std::is_same_v<T, pk_fp4_t> ? 4 : std::is_same_v<T, pk_fp6x16_t> ? 6 : 8;
+    constexpr index_t packed = numeric_traits<remove_cvref_t<T>>::PackedSize;
+    // Protects k_bytes and the row strides (sizeof(T) / PackedSize bytes per K value): sizeof(T)
+    // must hold PackedSize values of a whole number of bits. They then agree for every type of at
+    // most 8 bits; GetReason's Dtype rule rejects the wider ones, which count as 8 here.
+    static_assert(sizeof(T) * 8 % packed == 0,
+                  "MX TDM GEMM: sizeof(T) * 8 must be a multiple of PackedSize");
+    constexpr index_t bits = static_cast<index_t>(sizeof(T) * 8) / packed;
+    return bits < 8 ? bits : 8;
+}
+
+/// Bytes of k K values of an A or B row of T, for k >= 0 (a multiple of 4 with 6-bit types, which
+/// take 3 bytes per 4 values). The policies' GetKBytes (in index_t, which divides by a power of
+/// two with a shift) and MxTdmSpans (in long_index_t) both count K bytes with it.
+template <typename T, typename Int>
+CK_TILE_HOST_DEVICE constexpr Int k_bytes(Int k)
+{
+    constexpr index_t bits = elem_bits<T>();
+    if constexpr(std::is_same_v<Int, index_t>)
+    {
+        if constexpr(bits == 6)
+            return integer_divide_nonnegative<4>(k) * 3;
+        else
+            return integer_divide_nonnegative<8 / bits>(k);
+    }
+    else
+        return bits == 6 ? k / 4 * 3 : k / (8 / bits);
 }
 
 } // namespace mx_tdm
@@ -118,12 +146,11 @@ template <typename Problem>
 CK_TILE_HOST_DEVICE constexpr MxTdmProblemSpans
 MxTdmSpans(long_index_t M, long_index_t N, long_index_t K)
 {
-    using Shape                 = typename Problem::BlockGemmShape;
-    constexpr index_t elem_bits = mx_tdm::elem_bits<remove_cvref_t<typename Problem::ADataType>>();
-    // 6-bit elements take 3 bytes per 4 K values; the scales hold one word per 128 K values.
+    using Shape = typename Problem::BlockGemmShape;
+    // The scales hold one word per 128 K values.
     return {integer_least_multiple(M, Shape::kM),
             integer_least_multiple(N, Shape::kN),
-            elem_bits == 6 ? K / 4 * 3 : K / (8 / elem_bits),
+            mx_tdm::k_bytes<remove_cvref_t<typename Problem::ADataType>>(K),
             integer_divide_ceil(K, long_index_t{128})};
 }
 

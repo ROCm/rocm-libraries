@@ -11,9 +11,10 @@ Phase 3 runner. The payload also carries top-level ``dtype`` (fp4 | fp6 | fp8), 
 The payload's ``init`` picks the inputs. ``grid`` (default): grid-exact fp4/fp6/fp8
 values with random e8m0 block scales. ``trig`` (fp4 only): example 56's default
 bench data, see _trig_fp4. ``random`` (fp6 only): example 56's fp6 bench data, see
-_random_fp6. Either way --verify checks the per-32-K scale
+_random_fp6. In every mode --verify checks the per-32-K scale
 handling against the numpy microscaled reference
-(global max|out - ref| / max|ref|).
+(global max|out - ref| / max|ref|; for an fp8 C, also every element within one
+e4m3 step of the reference).
 
 The problem's K is taken as given. The payload's ``pad_k`` picks the K the kernel
 runs: ``storage`` (default) pads K to whole A and B storage elements (storage_k:

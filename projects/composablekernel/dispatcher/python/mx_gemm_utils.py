@@ -8,7 +8,7 @@ MX-GEMM dispatcher utilities (TileEngine -> Dispatcher bridge).
 
 Three-layer Python bridge for the dispatcher's microscaling-GEMM path
 (fp4/fp8 A.B with per-32-K e8m0 block scales, gfx950 and gfx1250; fp6 on the
-gfx1250 TDM pipelines comp_tdm, comp_tdm_v2, comp_tdm_scheduled and comp_tdm_ring):
+gfx1250 TDM pipelines comp_tdm, comp_tdm_v2 and comp_tdm_scheduled):
 
   MxGemmKernelConfig       -- describes one kernel; .name is byte-exact with the
                               codegen KERNEL_NAME (obtained by shelling the codegen
@@ -29,14 +29,15 @@ Data types (verified against ck_tile headers / example/ck_tile/42_mx_gemm):
         bits 6k..6k+5 of its bytes, least significant first); K a multiple of 16
   K   : a whole number of A and B storage elements (k_multiple: any K for fp8, even for
         fp4, a multiple of 16 for fp6), the last e8m0 scale covering the K % 32 values
-        left. TDM V1/V2 run every such K; comp_tdm_scheduled every fp6 K and fp4/fp8 K a
-        multiple of 32; the other pipelines K a multiple of the tile K (and of 128 on
+        left. TDM V1/V2 run every such K; comp_tdm_scheduled the K its shape traits allow
+        (fp6 a multiple of 16, fp4/fp8 a multiple of 32 and at least the tile K, with the
+        instance's K tail); the other pipelines K a multiple of the tile K (and of 128 on
         gfx1250). A kernel that does not run a K returns unsupported (rc -2).
         MxGemmProblem.run_k pads K with zero A and B values (storage_k, or the
         library's run_k: the smallest K the kernel runs); C stays the K product.
   C   : ck_tile::fp16_t by default; c_datatype bf16 (ck_tile::bf16_t) or fp8 (OCP e4m3,
         saturating at 448) for the pipelines that write them (every C type for
-        comp_tdm_scheduled and comp_tdm_ring, bf16 from fp6 for TDM V1/V2)
+        comp_tdm_scheduled, bf16 from fp6 for TDM V1/V2)
   scale: ck_tile::e8m0_t (biased exponent, byte e decodes to 2^(e-127); 127 == 1.0)
 """
 
@@ -74,10 +75,6 @@ _CTYPES_LIB_SRC = (
 # ck root == the composablekernel dir (three levels up from dispatcher/python).
 _CK_ROOT = Path(__file__).parent.parent.parent
 _HIPCC = os.environ.get("CK_TILE_HIPCC", "/opt/rocm/bin/hipcc")
-#: The pipelines that take a tuning (MxGemmKernelConfig.tuning).
-TUNED_PIPELINES = ("comp_tdm_scheduled", "comp_tdm_ring")
-#: The pipelines with the TDM epilogue.
-TDM_EPILOGUE_PIPELINES = ("comp_tdm", "comp_tdm_v2", *TUNED_PIPELINES)
 
 
 @functools.lru_cache(maxsize=1)
@@ -89,12 +86,22 @@ def _mx_codegen():
     return module
 
 
-def _tuning_module(pipeline: Optional[str]):
-    """The Python spec module of a tuned pipeline (mx_tdm_scheduled or mx_tdm_ring)."""
-    codegen = _mx_codegen()
-    return (
-        codegen.mx_tdm_ring if pipeline == "comp_tdm_ring" else codegen.mx_tdm_scheduled
-    )
+@functools.lru_cache(maxsize=1)
+def _mx_pipeline_extensions():
+    """tile_engine's mx_pipeline_extensions module (the codegen's)."""
+    return _mx_codegen().load_mx_pipeline_extensions()
+
+
+def mx_pipeline_extension(pipeline: Optional[str]):
+    """The MxPipelineExtension of a pipeline (its tuning, rules, name suffix, flags and
+    problem fitting), or None if the shared configs describe it."""
+    return _mx_pipeline_extensions().extension(pipeline)
+
+
+@functools.lru_cache(maxsize=None)
+def _default_epilogue(pipeline: str) -> str:
+    """The codegen's mx_default_epilogue (gemm_validation_utils)."""
+    return _mx_codegen().mx_default_epilogue(pipeline)
 
 
 def _get_arch() -> str:
@@ -386,9 +393,8 @@ class MxGemmKernelConfig:
 
     k_block_per_cu: int = 1
 
-    # comp_tdm_scheduled and comp_tdm_ring only: the tuning knobs and the instance's shape
-    # traits (keys of the pipeline's TUNING_DEFAULTS / SHAPE_DEFAULTS or SHAPE_SHORTHANDS in
-    # mx_tdm_scheduled or mx_tdm_ring; missing keys take the defaults).
+    # The tuning of a pipeline with an extension (mx_pipeline_extension(pipeline).tuning_keys;
+    # missing keys take the defaults). Other pipelines take none.
     tuning: Optional[Dict[str, Any]] = None
 
     # cached name so we do not re-shell the codegen repeatedly.
@@ -397,21 +403,18 @@ class MxGemmKernelConfig:
     def to_codegen_config(self) -> dict:
         arch = normalize_arch(self.gpu_target or _get_arch())
         pipeline = self.pipeline or ("comp_tdm" if arch == "gfx1250" else "comp_async")
-        epilogue = self.epilogue or (
-            "tdm" if pipeline in TDM_EPILOGUE_PIPELINES else "cshuffle"
-        )
+        epilogue = self.epilogue or _default_epilogue(pipeline)
         # Normalized here: the codegen picks only the keys it knows, so a misspelled key
         # would otherwise build the default tuning under the requested name.
-        tuning = (
-            {
+        tuning = {}
+        if self.tuning:
+            extension = mx_pipeline_extension(pipeline)
+            if extension is None:
+                raise ValueError(f"{pipeline} takes no tuning")
+            tuning = {
                 k: list(v) if isinstance(v, tuple) else v
-                for k, v in _tuning_module(pipeline)
-                .normalize_tuning(self.tuning)
-                .items()
+                for k, v in extension.normalize_tuning(self.tuning).items()
             }
-            if self.tuning
-            else {}
-        )
         return {
             **tuning,
             **({"c_datatype": self.c_datatype} if self.c_datatype else {}),
@@ -486,7 +489,7 @@ class MxGemmKernelConfig:
           mx_gemm_{dtype}_{layout}_comp_async_cshuffle_intrawave_
           {PadM}_{PadN}_{PadK}[_{Persistent}]_
           {tileM}x{tileN}x{tileK}_{warpM}x{warpN}x{warpK}_{wtM}x{wtN}x{wtK}
-          [comp_tdm_scheduled, comp_tdm_ring: the tuning suffix]
+          [a pipeline with an extension: its tuning suffix]
         Used when the codegen script is absent, fails or times out. The name keys the
         .so cache and the dedup, so different tunings must never share one.
         """
@@ -498,7 +501,12 @@ class MxGemmKernelConfig:
             self.layout,
             pipeline,
             self.epilogue
-            or ("tdm" if pipeline in TDM_EPILOGUE_PIPELINES else "cshuffle"),
+            or (
+                "tdm"
+                if pipeline
+                in ("comp_tdm", "comp_tdm_v2", "comp_tdm_scheduled", "comp_tdm_ring")
+                else "cshuffle"
+            ),
             self.scheduler,
             str(self.pad_m),
             str(self.pad_n),
@@ -512,9 +520,44 @@ class MxGemmKernelConfig:
         name = "_".join(parts)
         if self.c_datatype and self.c_datatype != "fp16":
             name += f"_c{self.c_datatype}"
-        if pipeline in TUNED_PIPELINES:
-            name += self._fallback_tuning_suffix(pipeline)
+        try:
+            extension = mx_pipeline_extension(pipeline)
+        except Exception:  # noqa: BLE001  (the codegen, which loads the extensions, is absent)
+            extension = None
+        if extension is not None or self.tuning:
+            name += self._fallback_tuning_suffix(extension)
         return name
+
+    def _fallback_tuning_suffix(self, extension) -> str:
+        """The codegen's tuning suffix of the pipeline's extension, else (no extension loaded,
+        or its suffix fails) a hash of the tuning."""
+        if extension is not None:
+            try:
+                return extension.name_suffix(
+                    self._tile_config(),
+                    self.tuning,
+                    self.datatype,
+                    self.datatype,
+                    self.c_datatype or "fp16",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        key = json.dumps(self.tuning or {}, sort_keys=True, default=list)
+        return "_t" + hashlib.sha1(key.encode()).hexdigest()[:8]
+
+    def is_valid(self) -> bool:
+        # Unbound configs can be checked without detecting or selecting a device.
+        # Generation still requires an explicit or detected architecture.
+        arches = (self.gpu_target,) if self.gpu_target else ("gfx950", "gfx1250")
+        for arch in arches:
+            try:
+                _mx_codegen()._validate(
+                    replace(self, gpu_target=arch).to_codegen_config()
+                )
+                return True
+            except (ValueError, TypeError):
+                continue
+        return False
 
     def _tile_config(self) -> Dict[str, int]:
         return {
@@ -531,57 +574,6 @@ class MxGemmKernelConfig:
                 "warp_tile_k",
             )
         }
-
-    def _tuned_spec(self, pipeline: str, M: int = 0, N: int = 0, K: int = 0):
-        """The Python spec of a comp_tdm_scheduled or comp_tdm_ring kernel and problem."""
-        module = _tuning_module(pipeline)
-        return module.spec_from_tile(
-            self._tile_config(),
-            self.tuning,
-            self.datatype,
-            self.datatype,
-            module.TE_OUT_DTYPES[self.c_datatype or "fp16"],
-            M,
-            N,
-            K,
-        )
-
-    def _fallback_tuning_suffix(self, pipeline: str) -> str:
-        """The codegen's tuning suffix of a tuned pipeline, else a hash of the tuning."""
-        try:
-            return _tuning_module(pipeline).instance_name_suffix(
-                self._tuned_spec(pipeline), self.tuning
-            )
-        except Exception:  # noqa: BLE001
-            key = json.dumps(self.tuning or {}, sort_keys=True, default=list)
-            return "_t" + hashlib.sha1(key.encode()).hexdigest()[:8]
-
-    def problem_reason(self, M: int, N: int, K: int, pad_k: bool = False) -> str:
-        """Why this kernel does not run an M x N x K problem by comp_tdm_ring's Python rules
-        (mx_tdm_ring), "" if it does; with pad_k, at K padded with zeros to the smallest K the
-        kernel's K rules take. "" for the other pipelines, whose kernels check the problem when
-        they run."""
-        if self.pipeline != "comp_tdm_ring":
-            return ""
-        spec = self._tuned_spec(self.pipeline, M, N, K)
-        if pad_k:
-            spec = replace(spec, K=spec.run_k(K))
-        reason = spec.validate()
-        return "" if reason == "ok" else reason
-
-    def is_valid(self) -> bool:
-        # Unbound configs can be checked without detecting or selecting a device.
-        # Generation still requires an explicit or detected architecture.
-        arches = (self.gpu_target,) if self.gpu_target else ("gfx950", "gfx1250")
-        for arch in arches:
-            try:
-                _mx_codegen()._validate(
-                    replace(self, gpu_target=arch).to_codegen_config()
-                )
-                return True
-            except (ValueError, TypeError):
-                continue
-        return False
 
 
 # =============================================================================
@@ -737,11 +729,14 @@ class MxGemmDispatcherLib:
         sa = np.ascontiguousarray(scale_a, dtype=np.uint8)
         sb = np.ascontiguousarray(scale_b, dtype=np.uint8)
         # The library reads every buffer at prob.run_k: [M or N, run_k values] packed A and B (when
-        # the type is known), [M or N, ceil(run_k / 32)] scales and an [M, N] C.
+        # the type is known), [M or N, ceil(run_k / 32)] scales, and writes an [M, N] C of its own
+        # C type (the bytes it copies, whatever C's numpy dtype).
+        c_type = library_c_dtype(self.kernel_name())
+        c_bytes = np.dtype(_C_BUFFER_DTYPES[c_type]).itemsize
         want = {
             "scale_a": (sa.nbytes, prob.M * prob.run_scale_k),
             "scale_b": (sb.nbytes, prob.N * prob.run_scale_k),
-            "C": (C.size, prob.M * prob.N),
+            "C": (C.nbytes, prob.M * prob.N * c_bytes),
         }
         if self._dtype in _BITS_PER_VALUE:
             row = prob.run_k * _BITS_PER_VALUE[self._dtype] // 8
@@ -1172,15 +1167,6 @@ _MX_CODEGEN_FLAGS = (
 # know -amdgpu-coerce-illegal-types). Mirror that probe so the bridge matches
 # Old-TE wherever the compiler accepts it and stays buildable where it does not.
 _MX_PROBED_CODEGEN_FLAGS = (("-mllvm", "-amdgpu-coerce-illegal-types=1"),)
-# comp_tdm_scheduled and comp_tdm_ring only, as their CMake targets (example 56, tests)
-_MX_TDM_SCHEDULED_FLAGS = (
-    "-mllvm",
-    "-amdgpu-expert-scheduling-mode",
-    "-mllvm",
-    "-enable-post-misched=false",
-    "-mllvm",
-    "-greedy-regclass-priority-trumps-globalness",
-)
 
 
 @functools.lru_cache(maxsize=None)
@@ -1213,6 +1199,7 @@ def _mx_codegen_flags() -> Tuple[str, ...]:
 
 
 def _compile_kernel(hpp: Path, so: Path, arch: str, pipeline: str = "") -> bool:
+    extension = mx_pipeline_extension(pipeline)
     inc = [
         f"-I{_CK_ROOT}/include",
         f"-I{_CK_ROOT}",
@@ -1230,7 +1217,7 @@ def _compile_kernel(hpp: Path, so: Path, arch: str, pipeline: str = "") -> bool:
         "-O3",
         "-std=c++20",
         *_mx_codegen_flags(),
-        *(_MX_TDM_SCHEDULED_FLAGS if pipeline in TUNED_PIPELINES else ()),
+        *(extension.compile_flags if extension else ()),
         *inc,
         "-DCK_TILE_SINGLE_KERNEL_INCLUDE",
         f"-include{hpp}",

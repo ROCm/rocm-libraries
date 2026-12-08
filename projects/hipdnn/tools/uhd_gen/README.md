@@ -179,10 +179,11 @@ with its constant value), so the provenance says what was asked for and what nev
 | `--uhd-id` | No | Reuse this UUID as the descriptor's id instead of minting a fresh one |
 | `--num-boost-round` | No | Max boosting rounds (default: 500) |
 | `--early-stopping` | No | Early stopping patience (default: 50) |
-| `--keep-lgbm` | No | Keep intermediate .lgbm file |
-| `--model-encoding` | No | `model.bin` tree encoding: `split_leaf` (default) or `node_arrays`, for a runtime that predates `split_leaf` (see [The `model.bin` encoding](#the-modelbin-encoding)) |
-| `--leaf-precision` | No | `split_leaf` leaf storage: `float32` (default) or `float64` (exact) |
-| `--early-exit` | No | `auto` (default), `none`, or `TREES:KEEP[,TREES:KEEP...]`: the catalog-ranking early-exit schedule written into `model.bin` (see [Early exit](#early-exit)) |
+| `--model-family` | No | Library that fits the ensemble: `lightgbm` (default), `sklearn-hgb` or `xgboost`. Every family is the same `tree_data` artifact (`--adapter tree_data` only); see [Model families](#model-families) |
+| `--keep-lgbm` | No | Keep intermediate .lgbm file (LightGBM only) |
+| `--model-encoding` | No | `model.bin` tree encoding: `split_leaf` (default) or `node_arrays`, for a runtime that predates `split_leaf` (see [The `model.bin` encoding](#the-modelbin-encoding)). LightGBM only: the other model families always write `node_arrays` |
+| `--leaf-precision` | No | `split_leaf` leaf storage: `float32` (default) or `float64` (exact). LightGBM only: the other model families always store exact `float64` leaves |
+| `--early-exit` | No | `auto` (default), `none`, or `TREES:KEEP[,TREES:KEEP...]`: the catalog-ranking early-exit schedule written into `model.bin` (see [Early exit](#early-exit)). LightGBM only: the other model families write no schedule, and refuse an explicit one |
 | `--adapter` | No | Model family: `tree_data` (default), `linear_data` (see [The `linear_data` adapter](#the-linear_data-adapter-rellin)) or `mlp_data` (either role, a catalog ranker for `sort_kernel_catalog`; refuses `--group-by-feature`; see [The `mlp_data` adapter](#the-mlp_data-adapter)). `generate` takes the same flag |
 | `--key-features` | No | `linear_data`: the features whose values together identify a kernel configuration (default: every `$kernel.*` reference in the signature) |
 | `--family-features` | No | `linear_data`: a coarser key whose family fit scores a configuration never seen in training (default: none) |
@@ -304,7 +305,9 @@ It validates everything before writing anything, and refuses rather than half-su
   [Optional features are read through a default](#optional-features-are-read-through-a-default));
 - a `predict_engine` model for a descriptor-backed engine must record
   `trained_against.selector_revision`, which the runtime compares with the engine's
-  current selector revision. Every binding `hipdnn_bench` records carries it.
+  current selector revision. Every binding `hipdnn_bench` records carries it. A binding may
+  also carry `trained_against.codegen_revision`, a digest of the engine's code objects; the
+  model records it only when every measurement it trains on reports the same one.
 
 ## `evaluate`: regret against the best kernel that was measured
 
@@ -504,17 +507,21 @@ is backwards, and `evaluate` fails instead of printing a plausible small number.
 | `split` | method, unit, seed, fraction, train/eval problem counts, and the evaluated problem keys |
 | `slice` | that `V(p)` is what the sweep measured rather than every applicable configuration, so `v*(p)` is a lower bound (§11.1) |
 | `exclusions` | counts by reason, plus the policy that produced them |
-| `metrics` | `problems_scored`, `top1_regret` (mean/p50/p95/max), `regret_tail`, `topk_recall` (`strict`/`tie_aware`/`trivial`), `per_regime`, `per_regime_status`, and `references` |
-| `metrics.references` | §11.4's `oracle`, `static_order` and `random`, each carrying the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime` block plus a note on how it was derived |
+| `metrics` | `problems_scored`, `top1_regret` (mean/p50/p95/max), `regret_tail`, `topk_recall` (`strict`/`tie_aware`/`trivial`), `per_regime`, `per_regime_status`, `per_source`, `per_source_status`, and `references` |
+| `metrics.references` | §11.4's `oracle`, `static_order` and `random`, each carrying the same `top1_regret`/`regret_tail`/`topk_recall`/`per_regime`/`per_source` block plus a note on how it was derived |
 | `ties` | tolerance, sigma, whether the noise band applied, and the policy |
 | `model` | artifact, features, what it was trained on, how many rows |
 | `holdout_integrity` | `held_out`, `COMPROMISED`, or `unknown`, with the reason; `generate --recall` records `recall` |
 | `not_implemented` | the parts of §11.2/§11.3/§11.4 this command does not compute |
 | `warnings` | every loud condition, in the order printed |
-| `per_problem` | with `--include-per-problem`: key, regime, candidate count, oracle, pick, regret, ranks |
+| `per_problem` | with `--include-per-problem`: key, regime, source, candidate count, oracle, pick, regret, ranks |
 
 `per_regime` is `null` when the corpus has no regime column, and `per_regime_status`
 says so — an absent metric someone expected is worse than a stated gap.
+
+`per_source` is the same table keyed by the graph's source (`model`, `kernel`, `sweep`) from
+the `regime.source` column, so accuracy on model-sourced shapes reads apart from synthetic
+sweeps; it is `null`, with `per_source_status` saying why, when the rows carry no source.
 
 `not_implemented` names what is missing rather than leaving a reader to infer it:
 §11.2's regime-weighted aggregates (nothing declares weights yet), its calibration
@@ -774,6 +781,65 @@ the old one are unavailable until they are restamped or retrained. The report's
 `selector_revision` says whether the rewrite changes it (`changes`) and names the
 `predict_engine` models installed beside the ranker
 (`l1_models_to_restamp_or_retrain`).
+
+### Re-stamping an L1 model
+
+Any edit to an engine's selector inputs changes its selector revision, and the loader then
+refuses every L1 model recording the old one, including after edits that cannot move a
+prediction. `restamp` rebinds such a model instead of a retrain, and only with proof:
+
+```bash
+python -m uhd_gen restamp <tree>/.../predict_engine/<arch>/<metric>/heuristic.uhd.json \
+    --selector-before <document at the model's revision> \
+    --selector-after <document of this build> \
+    [--rows-before <L1 corpus at the old revision> --rows-after <L1 corpus at the new one>] \
+    [--report FILE] [--write]
+```
+
+The selector documents come from the build. For an engine built from a UED (FlyDSL, rocKE,
+any kernel-ingestor engine) the hip-kernel-provider census writes
+engineSelectorDocument() as `<build>/selector_revisions/<engine>.<arch>.selector.json`, and
+the tool recomputes the revision from it; run the census on the commit the model was trained
+at (or on the branch's base) for `--selector-before`. A native engine whose revision digests
+its own sources writes a dump of them (ASM SDPA:
+`<build>/selector_revisions/ASM_SDPA_ENGINE.selector.json`). `--selector-before` must hash to
+the revision the model records.
+
+Every difference between the documents is judged, and only these rules vouch for one:
+
+| Kind | Rule | Covers |
+|---|---|---|
+| `generic-untuned-v1` (UED engines) | `toc-key-moved` | a kernel's or launch's TOC key changed while the code identity the document records for it (`identity`, or a non-empty `sha256`) held |
+| | `dispatch-renamed` | a kernel kept its pack and its dispatch function while the dispatch entry's id changed; dispatch table entries added, removed or renamed |
+| | `pack-listing` | a pack added or removed; each kernel moved in or out of it is judged, and refused, on its own |
+| `hkp-source-digest-v1` (native) | `measured-parity` | a host source changed (not a `.co`, `.csv`, `.hip`, `kernels/` or `codegen.py` input), and the engine's own L1 corpora at the two revisions, each collected at its revision over the same graphs, agree per graph: median `\|ln(after/before)\|` of the label <= 0.03, at most 5% of graphs over 0.10, at least 30 graphs, and no graph newly served (a newly declined one is allowed and counted) |
+
+Anything else is refused: a rebuilt code object, a priority, metadata, symbol or architecture
+change, a kernel or launch added or removed, a kernel moved to another pack (a pack owns the
+matchers that decide which graphs its kernels serve, which the document does not record), an
+embedded-source kernel's `source_file` (the document records no digest of that source), a TOC
+key whose code the document does not pin, another dispatch function, a ranker, knob, matcher
+or descriptor change, a slot change, and any input the tool has no rule for. A
+refusal prints each change grouped by kind, with why it can move what the model measured and
+examples, then what to do instead, in this order:
+
+1. **Retrain** (the default): collect at the new revision and train a new L1; a changed L2
+   is trained first.
+2. **Edit the restamp tool**: when the two documents alone prove a refused change harmless,
+   add the rule to `restamp.py` with a test that also refuses the unsafe form of the change.
+3. **Edit the revision hashing**: when an input never affects which kernel runs, how it is
+   launched or how fast, stop hashing it (engineSelectorDocument() in the plugin SDK's
+   `MakeEngine.hpp`, or the native engine's input list); every engine of that kind then
+   moves once.
+4. **Edit the revision by hand**: when the judgment rests on something neither document
+   shows; the printed step names both revisions and both documents to attach to the pull
+   request.
+
+A pass sets `trained_against.selector_revision` and appends `{from, to, proof, changes}` (and
+`parity`) to `trained_against["x-restamps"]`, which the loader, `hkp_pack` and uhd_gen ignore;
+without `--write` it only judges. `--report` writes the verdict as
+`uhd_gen.restamp_report/2`, and the exit status is 1 on a refusal. The runtime rule is
+unchanged: the loaded model must match the engine's revision exactly.
 
 ### Feature exclusions, `feature-search`, and overriding
 
@@ -1160,6 +1226,24 @@ refused -- the engine stays applicable and reports UNAVAILABLE naming both revis
 Start a fresh consumer process after installing a model: a compiled model is cached
 for the lifetime of the engine that owns it.
 
+`trained_against.codegen_revision` is published by the generic (descriptor) engine and is
+recorded, never a compatibility key. It digests the bytes of the engine's code objects. A code
+object that carries a packer `identity` (one the packer compiled from rocKE IR) enters the
+selector revision by that compiler-independent identity instead, so a compiler bump within one
+LLVM flavor moves only the codegen revision (an LLVM-major bump that changes the IR flavor
+rocKE emits moves both). A prebuilt code object (FlyDSL) or a HIP-compiled one still enters
+by its `sha256`: a prebuilt one moves both only when it is regenerated, and a HIP-compiled one
+moves both on every compiler change. The runtime binds a model whose `codegen_revision` differs from the engine's and
+logs one warning. `uhd_gen` does the same where it checks a model against the bindings
+measurements or runtime predictions carry (`evaluate`), and never refuses measurements that
+differ only in it (collections, datasets, repeats of one shape). A model
+records the `codegen_revision` only when every measurement it trains on reports the same
+one; measurements from different compilers train together, the model records none, and the
+evaluation report's `warnings` says so. A `--provenance` or `--descriptor-tree` snapshot
+names the contract only: a `codegen_revision` it records that differs from the
+measurements' is warned about, and the model records the measurements'. A model that records
+a `codegen_revision` is written as UHD 1.2, the first version that carries the key.
+
 Install the intended catalog-ranking model before collecting L1 measurements.
 Changing that model changes the descriptor engine's immediate selector and can
 invalidate an existing L1 model. Collect and train L1 against the final selector;
@@ -1274,9 +1358,11 @@ history. `superseded_rows` and `excluded_rows` (per reason) in the generation ma
 what training set aside. A run measuring `--graphs` keeps everything it measured in
 `measurements.json`; its corpus files hold what training read.
 
-A collected row carries its regime (`regime`, `regime.<facet>`, `regime.operation`) from the
-`manifest.csv` `hipdnn_corpus_gen` wrote beside the graphs. These are envelope columns, never
-features.
+A collected row carries its regime (`regime`, `regime.<facet>`, `regime.operation`) and its
+graph's source (`regime.source`: `model`, `kernel` or `sweep`) from the `manifest.csv`
+`hipdnn_corpus_gen` wrote beside the graphs. These are envelope columns, never features; the
+source is not named `source` because the dataset store keeps that column for a contribution's
+metric.
 
 ### `size`: how many more shapes, and from which regimes
 
@@ -1335,7 +1421,7 @@ holds for an unslotted engine, and for each slot of a slotted one unless stated 
 | Sweep kernel columns | `kernel.<field>` | `kernel.<slot>.<field>`, plus `kernel` (the composite id) and `slot_reference` |
 | Catalog ranker | one `sort_kernel_catalog` | one per slot, metric-less |
 | Engine estimate | `predict_engine` | `predict_engine`, engine-level; its `trained_against` names every slot's KMD in `kmds` |
-| Descriptor `version` | `1.0` | `1.1` for the UED, KDPs and slot-aware UHDs (`uhd.schema.json` accepts `1.0` and `1.1`) |
+| Descriptor `version` | `1.0` (a UHD that records `codegen_revision`: `1.2`) | `1.1` for the UED, KDPs and slot-aware UHDs, `1.2` for a UHD that also records `codegen_revision` (`uhd.schema.json` accepts `1.0`, `1.1` and `1.2`) |
 
 **Training data.** `hipdnn_bench --sweep` times every composite candidate: the product of the
 slot catalogs. `slot_reference` names the slots whose training rows a row is, joined by `|`:
@@ -1367,9 +1453,10 @@ slot's kernel id, `kernel.<slot>.<field>` becomes `kernel.<field>` (the ranker's
 `$kernel.<field>` signature), and the other slots' columns, `slot_reference` and `ws.*` are
 dropped. `generate --slot` also records the slot's provenance (`trained_against` with `slot`
 and that slot's KMD, from `--descriptor-tree` and `--engine`), and `train` writes a model whose
-`trained_against` carries `slot` or `kmds` as a `1.1` UHD (`1.0` otherwise). The dataset is a
-published one, so `generate` needs `--no-promote` and `--features` (or `--feature-signature`),
-needs at least five training problems plus held-out ones, and leaves installing to `promote`.
+`trained_against` carries `slot` or `kmds` as a `1.1` UHD (`1.0` otherwise; an L1 model that
+also records `codegen_revision` is `1.2`). The dataset is a published one, so `generate`
+needs `--no-promote` and `--features` (or `--feature-signature`), needs at least five
+training problems plus held-out ones, and leaves installing to `promote`.
 
 `dataset export`, `generate` and `knobs` accept `--slot`, and each refuses a corpus that is
 not a slotted sweep; `generate` also needs `--dataset`. `generate` refuses to collect
@@ -1385,7 +1472,7 @@ must be metric-less): `generate --adapter mlp_data --slot` is refused before any
 and `promote` and the packer refuse such a model bound to a slot. Use `tree_data` or
 `linear_data` for slot rankers. A slotted engine's own L1 estimate is another matter: its
 `predict_engine` model names a metric and records every slot's KMD in `trained_against.kmds`
-(a `1.1` UHD), and it may be `mlp_data`.
+(a `1.1` UHD, `1.2` with a `codegen_revision`), and it may be `mlp_data`.
 
 **Installing.** A slot ranker records its slot in `trained_against.slot` and installs under
 `heuristics/<ued-id>/<slot>/sort_kernel_catalog/<arch>/`; `predict_engine` installs at the
@@ -1554,7 +1641,7 @@ what `train` needs, and refuses a run that cannot meet it before it measures or 
   `tflops`.
 
 A slotted engine's L1 estimate may be `mlp_data` (its `trained_against` carries `kmds`, a `1.1`
-UHD); its slot rankers may not.
+UHD, or `1.2` with a `codegen_revision`); its slot rankers may not.
 
 ## Output
 
@@ -1694,7 +1781,8 @@ if no schedule saves at least 20% of the walks. The candidates' figures are reco
 `train_manifest.json` `early_exit`.
 `--early-exit 30:16` or `10:32,40:8` writes a schedule as given. It is refused for a
 calibrated model (a pruned candidate carries no estimate), a grouped one (whose runtime
-ignores the schedule) and `predict_engine` (which scores one row with every tree).
+ignores the schedule), `predict_engine` (which scores one row with every tree) and a
+non-LightGBM `--model-family` (see [Model families](#model-families)).
 `--early-exit none` (the default for those models) writes none.
 `evaluate` applies the stored schedule exactly as the runtime does, so its regret is
 the shipped model's.
@@ -1786,7 +1874,46 @@ recorded in `train_manifest.json` (as `{}` when there is none) and is the one
 - **Cross-validation**: GroupKFold over shapes -- the first grouping column, `--group-by`'s
   or the inferred `benchmark` -- so every device's measurements of one shape share a fold
 - **Early stopping**: Prevents overfitting
-- **Model format**: LightGBM → FlatBuffer GbdtModel
+- **Model format**: LightGBM, scikit-learn `HistGradientBoostingRegressor` or XGBoost
+  (`--model-family`) → FlatBuffer GbdtModel
+
+### Model families
+
+`--model-family` picks the library that fits the ensemble: `lightgbm` (the default),
+`sklearn-hgb` or `xgboost`. All three are written as the same `tree_data` `model.bin`
+the runtime already reads, so a family needs no runtime change and loads in any hipDNN
+that reads LightGBM models. `train_manifest.json` records the family and its tree count;
+the artifact's `framework` field names the library (`sklearn`, `xgboost`).
+
+The export is exact: for every input the runtime returns the same double as the library's
+own per-tree outputs added in the runtime's order. Two details make it so:
+
+- scikit-learn splits on float64 thresholds with `<=`, as the runtime does. A threshold
+  of `+inf` (a split that only sends missing values one way) is written as the largest
+  double, which no finite feature exceeds;
+- XGBoost compares a float32 copy of the feature with `<` against a float32 threshold.
+  The export writes the float64 midpoint between that threshold and the float32 just
+  below it, with `<=` or `<` chosen by which way float32 rounding sends the midpoint, so
+  every double the runtime sees takes the branch XGBoost takes.
+
+Leaves are stored already scaled by the learning rate, so `learningRate` is 1.0. XGBoost
+`predict` itself differs from the runtime by float32 rounding of the sum (about 1e-6 on a
+log-time score); scikit-learn's by the order of the addition only.
+
+A family's `model.bin` is always written in the `node_arrays` encoding with `float64`
+leaves (see [The `model.bin` encoding](#the-modelbin-encoding)), because `float32` leaves
+would break the bit-exact match above. `--model-encoding` and `--leaf-precision` apply to
+LightGBM models only.
+
+Refused, with the reason: `--adapter linear_data` and `mlp_data` (a family fits a
+`tree_data` ensemble), `--group-by-feature` and `--keep-lgbm` (LightGBM only), an explicit
+`--early-exit` schedule (the schedule is chosen and written for LightGBM models only; a
+family writes none, which is also what `--early-exit auto` resolves to), XGBoost
+`dart` with dropout (its trees are rescaled at prediction time), XGBoost objectives and
+scikit-learn losses with an inverse link (the runtime sums leaves and applies none),
+multi-output models and categorical splits (`tree_data` has neither).
+
+`xgboost` is optional: `pip install -e ".[xgboost]"`.
 
 ## Testing
 

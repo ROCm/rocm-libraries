@@ -19,9 +19,11 @@
 
 namespace ck_tile {
 
-/// Why a Problem and policy do not build, or an M x N x K problem does not run, in the order the
-/// checks run: the problem's shape, the types and tile, the policy's knobs, the cluster, the LDS
-/// layout. Ok when it builds.
+/// Why a Problem and policy do not build (GetReason), or an instance does not run an M x N x K
+/// problem (the pipeline's GetUnsupportedReasonCode): the types, tile, knobs, cluster and LDS
+/// layout, with the problem's shape rules among them, in the order tile_engine's
+/// mx_tdm_scheduled.py validator checks them; then the instance's TailSteps; then the shape traits
+/// and TailNum an M x N x K problem needs of the instance. Ok when it builds and runs.
 enum class MxTdmScheduledReason : int
 {
     Ok,
@@ -53,7 +55,15 @@ enum class MxTdmScheduledReason : int
     InterleaveRepeat,
     InterleaveBaselineSplit,
     InterleaveCapacity,
-    LdsCapacity
+    LdsCapacity,
+    TailSteps,
+    EdgeM,
+    EdgeN,
+    WideA,
+    WideB,
+    WideD,
+    KTail,
+    TailNum
 };
 
 /// The short code of a reason, as tile_engine's mx_tdm_scheduled.py validator reports it.
@@ -91,6 +101,14 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_code(MxTdmSche
     case MxTdmScheduledReason::InterleaveBaselineSplit: return "interleave_baseline_split";
     case MxTdmScheduledReason::InterleaveCapacity: return "interleave_capacity";
     case MxTdmScheduledReason::LdsCapacity: return "lds_capacity";
+    case MxTdmScheduledReason::TailSteps: return "tail_steps";
+    case MxTdmScheduledReason::EdgeM: return "edge_m";
+    case MxTdmScheduledReason::EdgeN: return "edge_n";
+    case MxTdmScheduledReason::WideA: return "wide_a";
+    case MxTdmScheduledReason::WideB: return "wide_b";
+    case MxTdmScheduledReason::WideD: return "wide_d";
+    case MxTdmScheduledReason::KTail: return "k_tail";
+    case MxTdmScheduledReason::TailNum: return "tail_num";
     }
     return "unknown";
 }
@@ -154,6 +172,20 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
     case MxTdmScheduledReason::InterleaveCapacity:
         return "InterleaveLdsRegions: the aligned layout needs more LDS than fits";
     case MxTdmScheduledReason::LdsCapacity: return "LDS bytes exceed the 327680 B of gfx1250";
+    case MxTdmScheduledReason::TailSteps:
+        return "tail_steps must be 0 or more and below the WMMA K steps of a tile";
+    case MxTdmScheduledReason::EdgeM:
+        return "M is not a multiple of tile_m: needs an EdgeM instance";
+    case MxTdmScheduledReason::EdgeN:
+        return "N is not a multiple of tile_n: needs an EdgeN instance";
+    case MxTdmScheduledReason::WideA: return "A's offsets pass 2^31: needs a WideA instance";
+    case MxTdmScheduledReason::WideB: return "B's offsets pass 2^31: needs a WideB instance";
+    case MxTdmScheduledReason::WideD: return "D's offsets pass 2^31: needs a WideD instance";
+    case MxTdmScheduledReason::KTail:
+        return "the K tail (K mod tile_k, in WMMA K steps) is not the instance's TailSteps";
+    case MxTdmScheduledReason::TailNum:
+        return "the loop's K tile count modulo the LDS buffer count is not the instance's "
+               "TailNum (the pipeline's TailHandler picks it)";
     }
     return "unknown";
 }
@@ -195,6 +227,7 @@ using MxGemmTdmScheduledProblem = MxGemmTdmProblem<ADataType_,
 namespace mx_tdm_scheduled {
 
 using mx_tdm::elem_bits;
+using mx_tdm::k_bytes;
 
 /// Instantiating this with a reason other than Ok fails, and the compiler names the reason.
 template <MxTdmScheduledReason R>
@@ -471,7 +504,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
     }
 
     /// The first compile-time rule the Problem and this policy break, or Ok. The rules that need
-    /// M, N and K are the pipeline's GetUnsupportedReason.
+    /// M, N and K are the pipeline's GetUnsupportedReasonCode (GetUnsupportedReason gives its
+    /// message).
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr MxTdmScheduledReason GetReason()
     {
@@ -559,12 +593,16 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             return layout.reason;
         if(layout.lds_bytes > kLdsCapacityBytes)
             return R::LdsCapacity;
+        // A K tail is shorter than a tile: tail_tile reads its first TailSteps K steps.
+        constexpr index_t tail_steps = Problem::Traits::kTailSteps;
+        if(tail_steps < 0 || tail_steps >= GetKSteps<Problem>())
+            return R::TailSteps;
         return R::Ok;
     }
 
     /// nullptr if the Problem and this policy build, else the reason code (see
     /// mx_tdm_scheduled_reason_code). The rules that need M, N and K are the pipeline's
-    /// GetUnsupportedReason.
+    /// GetUnsupportedReasonCode (GetUnsupportedReason gives its message).
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr const char* Validate()
     {
@@ -1539,5 +1577,52 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
         return MxTdmScheduledReason::Ok;
     }
 };
+
+/// MxGemmPipelineAgBgCrCompTDMScheduledPolicy named by how a K step reads A and B from LDS, so that
+/// the four linked flags (PrefetchLdsRead, SplitBLdsRead, GroupLdsReads, RegisterScales) are not
+/// spelled positionally; the other parameters are the policy's.
+///
+/// Direct reads: each K step reads its fragments, waits for them, then computes (PrefetchLdsRead
+/// off); RegisterScales loads the E8M0 scales into registers instead of LDS.
+template <index_t Gl2PrefetchDistance = 4,
+          bool InterleaveLdsRegions   = true,
+          index_t LdsBuffers          = 2,
+          bool RegisterScales         = false>
+using MxTdmScheduledDirectReadsPolicy =
+    MxGemmPipelineAgBgCrCompTDMScheduledPolicy<Gl2PrefetchDistance,
+                                               false,
+                                               false,
+                                               InterleaveLdsRegions,
+                                               LdsBuffers,
+                                               false,
+                                               RegisterScales>;
+
+/// Read-ahead with B read whole: K step s + 1's fragments are read while K step s's WMMAs run
+/// (PrefetchLdsRead on, SplitBLdsRead off); GroupLdsReads issues the reads in groups between
+/// chunks of the K step's WMMAs.
+template <index_t Gl2PrefetchDistance = 4,
+          bool InterleaveLdsRegions   = true,
+          index_t LdsBuffers          = 2,
+          bool GroupLdsReads          = false>
+using MxTdmScheduledReadAheadPolicy =
+    MxGemmPipelineAgBgCrCompTDMScheduledPolicy<Gl2PrefetchDistance,
+                                               true,
+                                               false,
+                                               InterleaveLdsRegions,
+                                               LdsBuffers,
+                                               GroupLdsReads,
+                                               false>;
+
+/// Read-ahead with B read in two halves (PrefetchLdsRead and SplitBLdsRead on): the policy's
+/// defaults.
+template <index_t Gl2PrefetchDistance = 4, bool InterleaveLdsRegions = true, index_t LdsBuffers = 2>
+using MxTdmScheduledSplitBReadPolicy =
+    MxGemmPipelineAgBgCrCompTDMScheduledPolicy<Gl2PrefetchDistance,
+                                               true,
+                                               true,
+                                               InterleaveLdsRegions,
+                                               LdsBuffers,
+                                               false,
+                                               false>;
 
 } // namespace ck_tile

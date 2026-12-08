@@ -81,10 +81,12 @@ def cluster_divides_grid(
 
 
 def expand_tuning_config(
-    tuning_config: Optional[Dict], normalize: Callable[[Dict], Dict[str, object]]
+    tuning_config: Optional[Dict],
+    normalize: Callable[[Dict], Dict[str, object]],
+    label: str = "tuning_config.",
 ) -> List[Dict[str, object]]:
-    """The product of a ``tuning_config`` section ({"key": {"values": [...]}}), each combination
-    normalized by the pipeline's normalize."""
+    """The product of a tuning section ({"key": {"values": [...]}}), each combination normalized
+    by the pipeline's normalize; label prefixes a key in the error of a key without values."""
     tuning_config = tuning_config or {}
     keys = sorted(tuning_config)
     values = []
@@ -92,9 +94,7 @@ def expand_tuning_config(
         entry = tuning_config[key]
         vals = entry.get("values") if isinstance(entry, dict) else entry
         if not isinstance(vals, list) or not vals:
-            raise ValueError(
-                f"tuning_config.{key} must be {{'values': [...]}} with a value"
-            )
+            raise ValueError(f"{label}{key} must be {{'values': [...]}} with a value")
         values.append(vals)
     return [normalize(dict(zip(keys, combo))) for combo in itertools.product(*values)]
 

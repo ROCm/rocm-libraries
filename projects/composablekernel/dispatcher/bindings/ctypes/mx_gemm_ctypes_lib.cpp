@@ -82,21 +82,24 @@ static bool g_initialized = false;
 
 namespace {
 
-// Whether a kernel's own checks decide which K it runs: MX GEMM's gfx125-only pipelines (TDM V1
-// and V2) run MxGemmKernel's TDM checks, which take the K tails of row-major A and column-major B.
+// Whether a kernel decides on the host which M x N x K problems it runs: its generated
+// SelectedKernel::IsSupported (comp_tdm_scheduled's pipeline checks, and MxGemmKernel's TDM checks
+// for TDM V1 and V2, K tails included). The bridge's own K rules are for the other kernels.
 template <typename Kernel, typename = void>
-struct runs_mx_tdm_k_checks : std::false_type
+struct has_problem_check : std::false_type
 {
 };
 
 template <typename Kernel>
-struct runs_mx_tdm_k_checks<Kernel, std::void_t<decltype(Kernel::kRequiresGfx125)>>
-    : std::bool_constant<Kernel::kRequiresGfx125>
+struct has_problem_check<Kernel,
+                         std::void_t<decltype(Kernel::IsSupported(
+                             ck_tile::index_t{}, ck_tile::index_t{}, ck_tile::index_t{}))>>
+    : std::true_type
 {
 };
 
 template <typename Kernel>
-inline constexpr bool runs_mx_tdm_k_checks_v = runs_mx_tdm_k_checks<Kernel>::value;
+inline constexpr bool has_problem_check_v = has_problem_check<Kernel>::value;
 
 // The K period of a pipeline whose K rule spans several K tiles (comp_tdm_ring's kPeriodK: the K
 // of an instance without a K tail is a multiple of it), else 1.
@@ -134,8 +137,7 @@ struct ScalePacking
 };
 
 // Whether the bridge refuses an M x N x K problem before the launch: the shapes its scale layouts
-// and B reshuffle cannot represent. TDM V1/V2, comp_tdm_scheduled and comp_tdm_ring check K in
-// the kernel.
+// and B reshuffle cannot represent. A kernel with a problem check (IsSupported) checks K itself.
 template <typename Kernel>
 bool bridge_refuses(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
 {
@@ -146,16 +148,10 @@ bool bridge_refuses(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
         if(n % P::n_per_xdl != 0 || k % P::k_per_xdl != 0)
             return true;
     }
-    if constexpr(ck_tile::uses_kmajor_mx_scales_v<Kernel>)
+    if constexpr(has_problem_check_v<Kernel>)
     {
-        // The kernel checks its own K tails in GetUnsupportedReason.
-        return false;
-    }
-    else if constexpr(is_gfx1250 && runs_mx_tdm_k_checks_v<Kernel>)
-    {
-        // MxGemmKernel's TDM checks (IsMxTdmShapeSupported) take K tails, the partial last scale
-        // group included, with the scales padded as in dispatcher_run_mx_gemm, and reject the K
-        // they cannot run.
+        // The kernel's checks take K tails, the partial last scale group included (with the
+        // scales padded as in dispatcher_run_mx_gemm), and reject the K they cannot run.
         return false;
     }
     else if constexpr(is_gfx1250)
@@ -170,39 +166,16 @@ bool bridge_refuses(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
 }
 
 // Whether a kernel runs an M x N x K problem, as far as the host can tell without a device: the
-// bridge's checks, and the kernel's own K checks for comp_tdm_scheduled and comp_tdm_ring (their
-// pipeline's GetUnsupportedReason) and TDM V1/V2 (IsMxTdmShapeSupported with 32-value scales
-// packed by 4).
+// bridge's checks, and the kernel's own (IsSupported) where it has them.
 template <typename Kernel>
 bool kernel_takes(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
 {
     if(bridge_refuses<Kernel>(m, n, k))
         return false;
-    if constexpr(ck_tile::uses_kmajor_mx_scales_v<Kernel>)
-    {
-        return Kernel::Pipeline::GetUnsupportedReason(m, n, k) == nullptr;
-    }
-    else if constexpr(is_gfx1250 && runs_mx_tdm_k_checks_v<Kernel>)
-    {
-        const auto stride_a = ck_tile::get_default_stride(m, k, 0, is_row_major(ALayout{}));
-        const auto stride_b = ck_tile::get_default_stride(k, n, 0, is_row_major(BLayout{}));
-        return ck_tile::IsMxTdmShapeSupported<ADataType,
-                                              BDataType,
-                                              ALayout,
-                                              BLayout,
-                                              Kernel::TileK,
-                                              32,
-                                              4,
-                                              true>(m,
-                                                    n,
-                                                    k,
-                                                    static_cast<ck_tile::index_t>(stride_a),
-                                                    static_cast<ck_tile::index_t>(stride_b));
-    }
+    if constexpr(has_problem_check_v<Kernel>)
+        return Kernel::IsSupported(m, n, k);
     else
-    {
         return true;
-    }
 }
 #endif
 
@@ -364,7 +337,8 @@ int dispatcher_run_mx_gemm(const void* A,
     constexpr ck_tile::index_t xdl_mn_thread = SelectedKernel::WarpTileM;
     constexpr ck_tile::index_t xdl_k_thread  = 64 / xdl_mn_thread;
 
-    // Validate before reshuffling: packed scale descriptors cannot represent K tails.
+    // Refuse, before the reshuffle, the shapes the bridge's scale layouts and B reshuffle cannot
+    // represent (bridge_refuses).
     if(bridge_refuses<SelectedKernel>(m, n, k))
         return -2;
 

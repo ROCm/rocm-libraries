@@ -5,11 +5,12 @@
 
 """The comp_tdm_scheduled validation cases both rule sets must agree on.
 
-tile_engine's mx_tdm_scheduled.py (validate_instance, MxTdmScheduledSpec.validate) and the C++
-policy (Policy::Validate, the pipeline's GetUnsupportedReason) implement the same rules. Each row
-here is checked by both: dispatcher/tests/test_mx_gemm_tdm_scheduled.py runs the Python spec, and
-test_mx_gemm_tdm_scheduled_host.cpp includes the rows as parity_cases.inc, which CMake generates
-in the build tree with this script (--output).
+tile_engine's mx_tdm_scheduled.py (validate_instance, MxTdmScheduledSpec.validate, trait_reason)
+and the C++ policy and pipeline (Policy::Validate, the pipeline's GetUnsupportedReasonCode)
+implement the same rules. Each row here is checked by both:
+dispatcher/tests/test_mx_gemm_tdm_scheduled.py runs the Python spec, and
+test_mx_gemm_tdm_scheduled_host.cpp includes the rows as parity_cases.inc, which CMake generates in
+the build tree with this script (--output).
 """
 
 import argparse
@@ -55,10 +56,10 @@ T256X16X512 = _tile(256, 16, 512, 4, 1, 16)
 T128X128X512 = _tile(128, 128, 512, 2, 2, 16)
 T64X64X128 = _tile(64, 64, 128, 4, 1, 16)
 NO_CLUSTER = {"cluster_dim": (1, 1)}
-#: The FP6 tunings of 64x128x512 (SM: GL2 distance 2, PrefetchLdsRead, no SplitBLdsRead, regions
+#: The FP6 tunings of 64x128x512 (small: GL2 distance 2, PrefetchLdsRead, no SplitBLdsRead, regions
 #: not interleaved) and 256x16x512 4x1 (MAB: 1x2 cluster, no GL2 prefetch, no PrefetchLdsRead, no
 #: SplitBLdsRead).
-FP6_SM = {
+FP6_SMALL = {
     "gl2_prefetch_distance": 2,
     "split_b_lds_read": False,
     "interleave_lds_regions": False,
@@ -78,9 +79,9 @@ FP6_SREG = {
     "split_b_lds_read": False,
     "register_scales": True,
 }
-#: The FP6 tuning of 128x128x512 (MED: 2x4 cluster, PrefetchLdsRead, no SplitBLdsRead, regions
+#: The FP6 tuning of 128x128x512 (medium: 2x4 cluster, PrefetchLdsRead, no SplitBLdsRead, regions
 #: not interleaved, 3 LDS buffers).
-FP6_MED = {
+FP6_MEDIUM = {
     "cluster_dim": (2, 4),
     "split_b_lds_read": False,
     "interleave_lds_regions": False,
@@ -89,7 +90,15 @@ FP6_MED = {
 
 
 def _row(
-    name, tile, reason, a="fp4", b=None, out="fp8e4m3", tuning=None, mnk=(0, 0, 0)
+    name,
+    tile,
+    reason,
+    a="fp4",
+    b=None,
+    out="fp8e4m3",
+    tuning=None,
+    mnk=(0, 0, 0),
+    fit=True,
 ):
     return {
         "name": name,
@@ -100,11 +109,14 @@ def _row(
         "tuning": tuning or {},
         "mnk": mnk,
         "reason": reason,
+        "fit": fit,
     }
 
 
 #: M, N, K of 0: an instance row (Policy::Validate / validate_instance). Otherwise a problem row
-#: on a valid instance (GetUnsupportedReason / MxTdmScheduledSpec.validate).
+#: on a valid instance (GetUnsupportedReasonCode / MxTdmScheduledSpec.validate, then
+#: trait_reason), built with the problem's shape traits (shape_tuning), or with the row's
+#: (fit=False).
 PARITY_CASES = [
     _row("t256x256x512", T256X256X512, "ok"),
     _row(
@@ -193,15 +205,15 @@ PARITY_CASES = [
         a="fp6",
     ),
     _row("t256x256x512_1024", T256X256X512, "ok", mnk=(1024, 1024, 1024)),
-    _row("fp6_sm", T64X128X512, "ok", a="fp6", out="bf16", tuning=FP6_SM),
+    _row("fp6_small", T64X128X512, "ok", a="fp6", out="bf16", tuning=FP6_SMALL),
     _row("fp6_mab", T256X16X512, "ok", a="fp6", out="bf16", tuning=FP6_MAB),
     _row(
-        "fp6_sm_256x2048x2048",
+        "fp6_small_256x2048x2048",
         T64X128X512,
         "ok",
         a="fp6",
         out="bf16",
-        tuning=FP6_SM,
+        tuning=FP6_SMALL,
         mnk=(256, 2048, 2048),
     ),
     _row(
@@ -212,6 +224,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_MAB, "wide": True},
         mnk=(65536, 16, 65536),
+        fit=False,
     ),
     # FP6 K: a multiple of 16 (the last scale may cover 16 values), shorter than tile_k too (the K
     # tail is the only tile; 400 of 512 is a partial tile of every K step, run in the loop); the
@@ -222,8 +235,9 @@ PARITY_CASES = [
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "tail_steps": 1},
+        tuning={**FP6_SMALL, "tail_steps": 1},
         mnk=(256, 2048, 2048 + 16),
+        fit=False,
     ),
     _row(
         "fp6_k_2056",
@@ -231,8 +245,9 @@ PARITY_CASES = [
         "k_scale_block",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "tail_steps": 1},
+        tuning={**FP6_SMALL, "tail_steps": 1},
         mnk=(256, 2048, 2048 + 8),
+        fit=False,
     ),
     _row(
         "fp6_k_256",
@@ -240,8 +255,9 @@ PARITY_CASES = [
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "tail_steps": 2},
+        tuning={**FP6_SMALL, "tail_steps": 2},
         mnk=(256, 2048, 256),
+        fit=False,
     ),
     _row(
         "fp6_mab_k_48",
@@ -251,6 +267,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_MAB, "tail_steps": 1},
         mnk=(1024, 16, 48),
+        fit=False,
     ),
     _row(
         "fp6_mab_k_400",
@@ -268,6 +285,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"split_b_lds_read": False, "tail_steps": 1},
         mnk=(1024, 1024, 48),
+        fit=False,
     ),
     _row(
         "fp8_k_2064",
@@ -276,6 +294,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"split_b_lds_read": False, "tail_steps": 1},
         mnk=(1024, 1024, 2048 + 16),
+        fit=False,
     ),
     _row(
         "fp8_k_160",
@@ -284,10 +303,18 @@ PARITY_CASES = [
         a="fp8",
         tuning={"split_b_lds_read": False, "tail_steps": 0},
         mnk=(1024, 1024, 160),
+        fit=False,
     ),
     _row("m_0", T256X256X512, "shape_positive", tuning=NO_CLUSTER, mnk=(0, 256, 512)),
+    # A shape rule comes before the traits: these run on the default instance, which lacks
+    # the K tail (k_1040) or wide A (m_4m_k_64k, k_near_i32_max) the problem needs.
     _row(
-        "k_1040", T256X256X512, "k_scale_block", tuning=NO_CLUSTER, mnk=(256, 256, 1040)
+        "k_1040",
+        T256X256X512,
+        "k_scale_block",
+        tuning=NO_CLUSTER,
+        mnk=(256, 256, 1040),
+        fit=False,
     ),
     _row(
         "m_4m_k_64k",
@@ -295,6 +322,7 @@ PARITY_CASES = [
         "scale_span",
         tuning=NO_CLUSTER,
         mnk=(1 << 22, 256, 1 << 16),
+        fit=False,
     ),
     _row("k_256", T256X256X512, "k_short", tuning=NO_CLUSTER, mnk=(256, 256, 256)),
     _row(
@@ -304,6 +332,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"cluster_dim": (1, 1), "split_b_lds_read": False},
         mnk=(32, 32, 2147482368),
+        fit=False,
     ),
     _row(
         "k_tail_160",
@@ -314,7 +343,7 @@ PARITY_CASES = [
         mnk=(1024, 1024, 2048 + 160),
     ),
     _row("grid_3x3_cluster_4x4", T256X256X512, "cluster_grid", mnk=(768, 768, 1024)),
-    # LdsBuffers: 3 buffers at the FP6 SM tile; rows that divide a GL2 line (FP8 at tile_k 128:
+    # LdsBuffers: 3 buffers at the FP6 small tile; rows that divide a GL2 line (FP8 at tile_k 128:
     # 128 B) need 2, shorter rows that do not (FP6 at tile_k 128: 96 B) take 3; the FP6 MAB tile
     # does not fit 3, aligned (interleaved) or not; the refill looks 3 tiles ahead, so K =
     # 2^31 - 1024 is too long with 3 buffers and runs with 2.
@@ -332,23 +361,23 @@ PARITY_CASES = [
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "lds_buffers": 3},
+        tuning={**FP6_SMALL, "lds_buffers": 3},
     ),
     _row(
-        "fp6_sm_lb3",
+        "fp6_small_lb3",
         T64X128X512,
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "lds_buffers": 3},
+        tuning={**FP6_SMALL, "lds_buffers": 3},
     ),
     _row(
-        "fp6_sm_lb3_256x2048x2048",
+        "fp6_small_lb3_256x2048x2048",
         T64X128X512,
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "lds_buffers": 3},
+        tuning={**FP6_SMALL, "lds_buffers": 3},
         mnk=(256, 2048, 2048),
     ),
     _row(
@@ -381,35 +410,35 @@ PARITY_CASES = [
         },
         mnk=(32, 32, 2147482624),
     ),
-    # GroupLdsReads: the FP6 SM (3 buffers) and MED tunings with grouped reads, each at the problem
-    # it is tuned for, FP8, and FP4 with the 16x16 atom; rejected without PrefetchLdsRead (the FP6
-    # MAB tuning), with SplitBLdsRead and with the 32x16 atom. The rule sits after SplitBRead (a
-    # tuning breaking both reports split_b_read) and before Gl2Distance (a tuning breaking both
-    # reports grouped_reads).
+    # GroupLdsReads: the FP6 small (3 buffers) and medium tunings with grouped reads, each at the
+    # problem it is tuned for, FP8, and FP4 with the 16x16 atom; rejected without PrefetchLdsRead
+    # (the FP6 MAB tuning), with SplitBLdsRead and with the 32x16 atom. The rule sits after
+    # SplitBRead (a tuning breaking both reports split_b_read) and before Gl2Distance (a tuning
+    # breaking both reports grouped_reads).
     _row(
-        "fp6_sm_lb3_rg_256x2048x2048",
+        "fp6_small_lb3_rg_256x2048x2048",
         T64X128X512,
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "lds_buffers": 3, "group_lds_reads": True},
+        tuning={**FP6_SMALL, "lds_buffers": 3, "group_lds_reads": True},
         mnk=(256, 2048, 2048),
     ),
     _row(
-        "fp6_med_rg",
+        "fp6_medium_rg",
         T128X128X512,
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_MED, "group_lds_reads": True},
+        tuning={**FP6_MEDIUM, "group_lds_reads": True},
     ),
     _row(
-        "fp6_med_rg_2048x2048x65536",
+        "fp6_medium_rg_2048x2048x65536",
         T128X128X512,
         "ok",
         a="fp6",
         out="bf16",
-        tuning={**FP6_MED, "group_lds_reads": True},
+        tuning={**FP6_MEDIUM, "group_lds_reads": True},
         mnk=(2048, 2048, 65536),
     ),
     _row(
@@ -581,7 +610,7 @@ PARITY_CASES = [
         "register_scales",
         a="fp6",
         out="bf16",
-        tuning={**FP6_SM, "register_scales": True},
+        tuning={**FP6_SMALL, "register_scales": True},
     ),
     _row(
         "sreg_fp4_32x16",
@@ -617,6 +646,89 @@ PARITY_CASES = [
             "register_scales": True,
         },
     ),
+    # A problem on an instance that lacks a shape trait it needs (the pipeline's
+    # GetUnsupportedReasonCode, trait_reason).
+    _row(
+        "needs_edge_m",
+        T256X256X512,
+        "edge_m",
+        tuning={**NO_CLUSTER, "edge": False},
+        mnk=(300, 256, 1024),
+        fit=False,
+    ),
+    _row(
+        "needs_edge_n",
+        T256X256X512,
+        "edge_n",
+        tuning={**NO_CLUSTER, "edge": False},
+        mnk=(256, 300, 1024),
+        fit=False,
+    ),
+    _row(
+        "needs_wide_a",
+        T256X16X512,
+        "wide_a",
+        tuning={
+            **NO_CLUSTER,
+            "gl2_prefetch_distance": 0,
+            "prefetch_lds_read": False,
+            "split_b_lds_read": False,
+        },
+        mnk=(131072, 16, 65536),
+        fit=False,
+    ),
+    _row(
+        "needs_wide_b",
+        _tile(16, 256, 512, 1, 4, 16),
+        "wide_b",
+        tuning={**NO_CLUSTER, "interleave_lds_regions": False},
+        mnk=(16, 131072, 65536),
+        fit=False,
+    ),
+    _row(
+        "needs_wide_d",
+        T256X256X512,
+        "wide_d",
+        tuning=NO_CLUSTER,
+        mnk=(65536, 65536, 512),
+        fit=False,
+    ),
+    _row(
+        "needs_k_tail",
+        T256X256X512,
+        "k_tail",
+        tuning=NO_CLUSTER,
+        mnk=(256, 256, 640),
+        fit=False,
+    ),
+    # An instance whose TailSteps is not below its tile's K steps (GetReason, validate_instance).
+    _row("tail_steps_4", T256X256X512, "tail_steps", tuning={"tail_steps": 4}),
+    # Instances that lack only one of the traits: edge M or edge N alone off, and a K tail longer
+    # than the problem's.
+    _row(
+        "no_edge_m",
+        T256X256X512,
+        "edge_m",
+        tuning={**NO_CLUSTER, "edge_m": False},
+        mnk=(1000, 1024, 1024),
+        fit=False,
+    ),
+    _row(
+        "no_edge_n",
+        T256X256X512,
+        "edge_n",
+        tuning={**NO_CLUSTER, "edge_n": False},
+        mnk=(1024, 1000, 1024),
+        fit=False,
+    ),
+    _row(
+        "tail_2_on_tail_1",
+        T256X256X512,
+        "k_tail",
+        tuning={**NO_CLUSTER, "tail_steps": 2},
+        mnk=(1024, 1024, 1024 + 128),
+        fit=False,
+    ),
 ]
 
 #: Reasons no row reaches, with why.
@@ -625,10 +737,9 @@ HOST_UNREACHABLE = {
     "lds_pad": "derived pads always encode",
     # At most 512 accumulators: 256x256 with a 2x2 wave group, 32x16 atoms (4 x 8 x 16).
     "accumulators": "valid tiles hold at most 512 accumulators per lane",
+    # The rows build TailNumber::Full instances, which take every tile count.
+    "tail_num": "parity instances take every K tile count (TailNumber::Full)",
 }
-
-#: validate_instance reasons outside REASONS and the C++ enum: TailSteps is a GemmTraits value.
-PYTHON_ONLY = {"tail_steps"}
 
 _CPP_DTYPES = {
     "fp4": "ck_tile::pk_fp4_t",
@@ -651,18 +762,28 @@ def row_spec(row):
     )
 
 
+def instance_tuning(row):
+    """The tuning of a row's instance: a problem row's with exactly the problem's shape traits
+    (shape_tuning) unless fit=False, else the row's as given."""
+    if row["mnk"] != (0, 0, 0) and row["fit"]:
+        return load_spec_module().shape_tuning(row_spec(row), row["tuning"])
+    return row["tuning"]
+
+
 def python_reason(row):
     """The Python spec's reason for a row."""
     sched = load_spec_module()
     spec = row_spec(row)
+    tuning = instance_tuning(row)
     if row["mnk"] == (0, 0, 0):
-        return sched.validate_instance(spec, row["tuning"])
-    return spec.validate(check_shape=True)
+        return sched.validate_instance(spec, tuning)
+    reason = spec.validate(check_shape=True)
+    return sched.trait_reason(spec, tuning) if reason == "ok" else reason
 
 
 def _cpp_row(row):
     sched = load_spec_module()
-    t, tuning = row["tile"], row["tuning"]
+    t, tuning = row["tile"], instance_tuning(row)
     shape = (
         f"ck_tile::ClusterTileGemmShape<{sched.cpp_cluster_sequence(tuning)}, "
         f"ck_tile::sequence<{t['tile_m']}, {t['tile_n']}, {t['tile_k']}>, "

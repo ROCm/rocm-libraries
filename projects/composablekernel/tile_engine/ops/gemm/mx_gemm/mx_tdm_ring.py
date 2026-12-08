@@ -96,6 +96,10 @@ SHAPE_SHORTHANDS: Dict[str, Tuple[str, ...]] = {
     "wide": ("wide_a", "wide_b", "wide_d"),
 }
 
+#: The shape traits fitting a tuning to a problem sets (shape_tuning): the wide traits. A K tail
+#: kernel also runs K a multiple of the period, so tail_steps stays a tuning choice.
+FITTED_KEYS: Tuple[str, ...] = ("wide_a", "wide_b", "wide_d", "wide")
+
 # The short reason codes, in the order of MxTdmRingReason (mx_tdm_ring_reason_code).
 REASONS = (
     "ok",
@@ -426,6 +430,16 @@ def instance_name_suffix(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> 
     return suffix
 
 
+def shape_tuning(spec: MxTdmRingSpec, tuning: Optional[Dict]) -> Dict[str, object]:
+    """The tuning that runs spec's M x N x K problem: the tuning's knobs and tail_steps with
+    exactly the wide traits the problem needs (MxTdmRingSelectTraits). Whether the instance runs
+    the problem at all is spec.validate()'s (k_period without a K tail, cluster_grid, ...)."""
+    t = normalize_tuning(tuning)
+    need = _common.spans(spec.M, spec.N, spec.K, spec.tile_m, spec.tile_n, 6)
+    t.update(wide_a=need.wide_a(), wide_b=need.wide_b(), wide_d=need.wide_d())
+    return t
+
+
 def validate_instance(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> str:
     """ "ok" if the tile, types, tuning and traits make a comp_tdm_ring instance."""
     return spec.validate(check_shape=False)
@@ -458,6 +472,7 @@ def cpp_kernel_traits(spec: MxTdmRingSpec, tuning: Optional[Dict] = None) -> str
 
 
 __all__ = [
+    "FITTED_KEYS",
     "MxTdmRingSpec",
     "REASONS",
     "RingLayout",
@@ -472,6 +487,7 @@ __all__ = [
     "is_default_tuning",
     "make_layout",
     "normalize_tuning",
+    "shape_tuning",
     "spec_from_tile",
     "validate_instance",
 ]

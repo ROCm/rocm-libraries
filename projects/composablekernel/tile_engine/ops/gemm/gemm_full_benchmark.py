@@ -312,8 +312,15 @@ class _Workers:
 
 
 def _run_batch_on_device(
-    device_id, unit, args, worker_path, base_env, extra=None, failures=None,
-    workers=None, extra_fields=(),
+    device_id,
+    unit,
+    args,
+    worker_path,
+    base_env,
+    extra=None,
+    failures=None,
+    workers=None,
+    extra_fields=(),
 ):
     """Run one (problem, kernel-batch) unit in a device-pinned subprocess.
 
@@ -742,14 +749,20 @@ def build_kernels(configs, **kwargs):
     return [libs[c.kernel_config.name] for c in configs]
 
 
+def built_kernel_key(cfg, lib):
+    """The key two built kernels share iff they are the same kernel: the same .so
+    and the same launch settings."""
+    return str(lib.resolve()), tuple(sorted(getattr(cfg, "launch_env", {}).items()))
+
+
 def unique_built_kernels(configs, lib_paths):
     """Pair configs with their built .so, dropping failed builds and configs
-    that map to an already-seen .so with the same launch settings. Returns
-    (kernels, n_duplicates)."""
+    that map to an already-seen .so with the same launch settings
+    (built_kernel_key). Returns (kernels, n_duplicates)."""
     built = [(cfg, lib) for cfg, lib in zip(configs, lib_paths) if lib is not None]
     seen, kernels = set(), []
     for cfg, lib in built:
-        key = (str(lib.resolve()), tuple(sorted(getattr(cfg, "launch_env", {}).items())))
+        key = built_kernel_key(cfg, lib)
         if key not in seen:
             seen.add(key)
             kernels.append((cfg, lib))
@@ -766,9 +779,23 @@ def worker_setup():
     return _THIS_DIR / "run_one_gemm_kernel.py", base_env
 
 
-def benchmark_on_devices(problems, pairs, built_kernels, devices, args, worker_path,
-                         base_env, csv_path, extra=None, *, record_failures=None,
-                         measured=None, device_of=None, title=None, extra_fields=()):
+def benchmark_on_devices(
+    problems,
+    pairs,
+    built_kernels,
+    devices,
+    args,
+    worker_path,
+    base_env,
+    csv_path,
+    extra=None,
+    *,
+    record_failures=None,
+    measured=None,
+    device_of=None,
+    title=None,
+    extra_fields=(),
+):
     """Phase 3: fan (problem, kernel-batch) units out over device-pinned workers.
 
     ``pairs[i]`` lists the indices into ``built_kernels`` to run on
@@ -817,13 +844,21 @@ def benchmark_on_devices(problems, pairs, built_kernels, devices, args, worker_p
                 unit = q.get_nowait()
             except queue.Empty:
                 return
-            # The failure list is passed only when recording, so the call is
-            # unchanged otherwise.
+            # The failure list is passed only when recording and the extra fields
+            # only when there are any, so the call is unchanged otherwise.
             fails = [] if record_failures else None
             kw = {} if fails is None else {"failures": fails}
+            if extra_fields:
+                kw["extra_fields"] = tuple(extra_fields)
             rows, lines, n_fail, n_skip = _run_batch_on_device(
-                device_id, unit, args, worker_path, base_env, extra, **kw,
-                workers=workers, extra_fields=extra_fields,
+                device_id,
+                unit,
+                args,
+                worker_path,
+                base_env,
+                extra,
+                **kw,
+                workers=workers,
             )
             if workers.cancelled:
                 return

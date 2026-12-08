@@ -39,6 +39,7 @@ from mx_gemm_utils import (  # noqa: E402
     default_fp8_config,
     setup_multiple_mx_gemm_dispatchers,
 )
+from mx_gemm_shape_fit import fit_to_problem  # noqa: E402
 
 _TOL = 5e-2  # fp8/fp4 block-scaled precision floor
 
@@ -98,6 +99,7 @@ class TestMxGemmGpu(unittest.TestCase):
                 "weight_preshuffle",
             )
         ]
+        fitted_shapes = {}
         if self.ARCH == "gfx1250":
             configs += [
                 MxGemmKernelConfig(
@@ -132,7 +134,8 @@ class TestMxGemmGpu(unittest.TestCase):
                 )
                 for pipeline in ("comp_tdm", "comp_tdm_v2")
             ]
-            # comp_tdm_scheduled (K-major scales); a 1x1 cluster runs any grid.
+            # comp_tdm_scheduled (K-major scales); a 1x1 cluster runs any grid, and the edge
+            # traits the partial M and N tiles below.
             configs += [
                 MxGemmKernelConfig(
                     datatype=dtype,
@@ -141,10 +144,34 @@ class TestMxGemmGpu(unittest.TestCase):
                     tile_m=m,
                     tile_n=n,
                     tile_k=256,
-                    tuning={"cluster_dim": [1, 1]},
+                    tuning={"cluster_dim": [1, 1], "edge_m": True, "edge_n": True},
                 )
                 for m, n in ((128, 128), (256, 256))
             ]
+            # comp_tdm_scheduled fitted to a problem with a K tail of one WMMA K step
+            # (K mod tile_k = 128) and partial M and N tiles; it runs only such problems.
+            tail_shapes = [
+                (128 + 32, 128 + 16, 2 * 256 + 128),
+                (128, 128, 3 * 256 + 128),
+            ]
+            fitted = fit_to_problem(
+                MxGemmKernelConfig(
+                    datatype=dtype,
+                    gpu_target=self.ARCH,
+                    pipeline="comp_tdm_scheduled",
+                    tile_m=128,
+                    tile_n=128,
+                    tile_k=256,
+                    tuning={"cluster_dim": [1, 1]},
+                ),
+                *tail_shapes[0],
+            )
+            self.assertEqual(
+                {k: fitted.tuning[k] for k in ("edge_m", "edge_n", "tail_steps")},
+                {"edge_m": True, "edge_n": True, "tail_steps": 1},
+            )
+            configs.append(fitted)
+            fitted_shapes[id(fitted)] = tail_shapes
         so_paths = setup_multiple_mx_gemm_dispatchers(
             configs,
             output_dir=Path(build_dir.name),
@@ -168,6 +195,10 @@ class TestMxGemmGpu(unittest.TestCase):
                 else:
                     shapes += [(1, 17, bk), (bm - 1, bn + 1, 2 * bk)]
                 shapes += [(bm, bn, 5 * bk), (bm, bn, 8 * bk)]
+                if config.pipeline in ("comp_tdm", "comp_tdm_v2"):
+                    # A K tail with no whole K tile: TDM V1/V2 run any K of whole A and B
+                    # storage elements.
+                    shapes.append((bm, bn, 32))
                 if config.pipeline in (
                     "comp_async",
                     "comp_async_eight_waves",
@@ -176,6 +207,7 @@ class TestMxGemmGpu(unittest.TestCase):
                     # FP8 inputs occupy a full 1 MiB allocation here. Smaller
                     # allocations can hide a prefetch past the physical buffer.
                     shapes.append((512, 512, 2048))
+            shapes = fitted_shapes.get(id(config), shapes)
             for M, N, K in shapes:
                 for seed in (5, 19):
                     with self.subTest(
@@ -213,11 +245,15 @@ class TestMxGemmGpu(unittest.TestCase):
                             f"[mx_gemm/{dtype}/{config.pipeline}] tile={config.tile_m}x{config.tile_n} "
                             f"shape={M}x{N}x{K} seed={seed} max_rel={error:.4e}"
                         )
-            # Unsupported K tails and split-K must be rejected before reshuffling.
-            unsupported = [
-                MxGemmProblem(bm, bn, 32),
-                MxGemmProblem(bm, bn, bk, 2),
-            ]
+            # Unsupported K tails and split-K must be rejected before reshuffling. TDM V1/V2 run
+            # K tails on gfx1250 (checked above).
+            unsupported = [MxGemmProblem(bm, bn, bk, 2)]
+            tdm_k_tails = self.ARCH == "gfx1250" and config.pipeline in (
+                "comp_tdm",
+                "comp_tdm_v2",
+            )
+            if not tdm_k_tails:
+                unsupported.append(MxGemmProblem(bm, bn, 32))
             if self.ARCH == "gfx1250" and config.pipeline == "weight_preshuffle":
                 unsupported.append(MxGemmProblem(bm, 17, bk))
             if self.ARCH == "gfx950" and not config.pad_n:

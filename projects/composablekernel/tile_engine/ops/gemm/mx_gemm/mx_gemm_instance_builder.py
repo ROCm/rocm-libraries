@@ -28,27 +28,49 @@ def _import_gemm_kernel_builder():
 
 GemmKernelBuilder, _validation_utils = _import_gemm_kernel_builder()
 GEMM_MX_PIPELINES_BY_ARCH = _validation_utils.GEMM_MX_PIPELINES_BY_ARCH
-TDM_SCHEDULED_PIPELINE = _validation_utils.MX_TDM_SCHEDULED_PIPELINE
-TDM_RING_PIPELINE = _validation_utils.MX_TDM_RING_PIPELINE
-mx_tdm_scheduled = _validation_utils.load_mx_tdm_scheduled()
-mx_tdm_ring = _validation_utils.load_mx_tdm_ring()
-#: The pipelines that take a tuning (the cluster, the policy's knobs and the shape traits), each
-#: with its Python spec module, its pipeline class and its instance reject reason.
-TUNED_PIPELINES = {
-    TDM_SCHEDULED_PIPELINE: (
-        mx_tdm_scheduled,
-        "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduled",
-        _validation_utils.mx_tdm_scheduled_reject_reason,
-    ),
-    TDM_RING_PIPELINE: (
-        mx_tdm_ring,
-        "ck_tile::MxGemmPipelineAgBgCrCompTDMRing",
-        _validation_utils.mx_tdm_ring_reject_reason,
-    ),
-}
-#: The C types an MX builder takes: the tuned pipelines write each of them; the other MX
-#: pipelines write the default only (the shared tables list no other MX C type).
-MX_C_DATATYPES = tuple(mx_tdm_scheduled.TE_OUT_DTYPES)
+mx_pipeline_extension = _validation_utils.mx_pipeline_extension
+#: The pipelines that take a section of "pipeline_tuning_config".
+TUNED_PIPELINES = tuple(_validation_utils.load_mx_pipeline_extensions().EXTENSIONS)
+#: The pipeline a flat "tuning_config" tunes.
+FLAT_TUNING_PIPELINE = "comp_tdm_scheduled"
+
+
+def pipeline_tuning_config(config):
+    """The sweep's tuning sections by pipeline, {pipeline: {"key": {"values": [...]}}}: its
+    "pipeline_tuning_config" (one section per pipeline in TUNED_PIPELINES, fitted per problem
+    by the sweep driver's --shape-specialize), or its flat "tuning_config" (FLAT_TUNING_PIPELINE's
+    section, built as configured). A sweep sets one or neither."""
+    if "tuning_config" in config:
+        if "pipeline_tuning_config" in config:
+            raise ValueError(
+                'a sweep sets "tuning_config" or "pipeline_tuning_config", not both'
+            )
+        return {FLAT_TUNING_PIPELINE: config["tuning_config"] or {}}
+    sections = config.get("pipeline_tuning_config") or {}
+    if not isinstance(sections, dict):
+        raise ValueError('"pipeline_tuning_config" must map pipelines to sections')
+    untuned = sorted(set(sections) - set(TUNED_PIPELINES))
+    if untuned:
+        raise ValueError(
+            f"pipeline_tuning_config: {untuned} take no tuning (tuned: {list(TUNED_PIPELINES)})"
+        )
+    return sections
+
+
+#: The C types an MX builder takes: those of the pipelines with an extension, besides the
+#: default; the other MX pipelines write fp16 (and bf16 from fp6, MX_C_DATATYPES_BY_INPUT).
+MX_C_DATATYPES = tuple(
+    dict.fromkeys(
+        (
+            *(
+                c
+                for ext in _validation_utils.load_mx_pipeline_extensions().EXTENSIONS.values()
+                for c in ext.c_datatypes
+            ),
+            "fp16",
+        )
+    )
+)
 #: The C type of an MX kernel when none is given.
 MX_DEFAULT_C_DATATYPE = "fp16"
 #: Input types that take no M or N padding (the TDM V1/V2 6-bit configuration).
@@ -61,8 +83,11 @@ def mx_c_datatype_reason(pipeline, datatype, c_datatype):
         return ""
     if c_datatype not in MX_C_DATATYPES:
         return f"c_datatype must be one of {MX_C_DATATYPES}, got {c_datatype!r}"
-    if pipeline in TUNED_PIPELINES:
-        return ""
+    extension = mx_pipeline_extension(pipeline)
+    if extension is not None:
+        if c_datatype in extension.c_datatypes:
+            return ""
+        return f"{pipeline} does not write {c_datatype}"
     if c_datatype in _validation_utils.MX_C_DATATYPES_BY_INPUT.get(datatype, ()):
         return ""
     return f"{pipeline} does not write {c_datatype} from {datatype}"
@@ -104,6 +129,10 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
                 )
             self.c_datatype = c_datatype
 
+        self.pipeline_tuning_config = pipeline_tuning_config(
+            getattr(self, "config", None) or {}
+        )
+
     def _takes_c_datatype(self, pipeline):
         """Whether a pipeline writes this builder's C type."""
         return not mx_c_datatype_reason(pipeline, self.datatype, self.c_datatype)
@@ -127,37 +156,15 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
     def _default_c_datatype(self):
         return MX_DEFAULT_C_DATATYPE
 
-    # comp_tdm_scheduled and comp_tdm_ring carry a tuning besides their tile and traits: the
-    # cluster, the policy's knobs and the shape traits of the instance, from the optional
-    # "tuning_config" section (the product of its values; the defaults when absent), whose keys are
-    # those of the one tuned pipeline the config lists. Other pipelines take no tuning. They are
-    # built only through the dispatcher (mx_gemm_full_benchmark.py); main() rejects them.
+    # A pipeline with an extension (mx_pipeline_extensions.py) carries a tuning besides its tile
+    # and traits, from its optional section of the sweep's tuning (pipeline_tuning_config(): the
+    # product of its values; the defaults when absent), and its own rules, name suffix and C++
+    # instance. Other pipelines take no tuning.
 
-    def _tunings(self, pipeline):
-        tuning_config = self.config.get("tuning_config")
-        pipelines = (
-            self.config.get("trait_config", {}).get("pipeline", {}).get("values", [])
-        )
-        tuned = [p for p in TUNED_PIPELINES if p in pipelines]
-        if tuning_config and len(tuned) > 1:
-            raise ValueError(
-                f"a tuning_config tunes one of {tuned}: give each its own config "
-                "(mx_gemm_full_benchmark.py takes several)"
-            )
-        return TUNED_PIPELINES[pipeline][0].expand_tuning_config(tuning_config)
-
-    def _tuned_spec(self, pipeline, tile_config, tuning):
-        module = TUNED_PIPELINES[pipeline][0]
-        out = module.TE_OUT_DTYPES[self._c_datatype()]
-        return module.spec_from_tile(
-            tile_config, tuning, self.datatype, self.datatype, out
-        )
-
-    def _tuned_reject_reason(self, pipeline, tile_config, tuning):
-        keys = ("tile", "warp", "warp_tile")
-        dims = [tile_config[f"{k}_{d}"] for k in keys for d in "mnk"]
-        return TUNED_PIPELINES[pipeline][2](
-            *dims,
+    def _pipeline_reject_reason(self, extension, tile_config, tuning):
+        return _validation_utils.mx_pipeline_reject_reason(
+            extension,
+            tile_config,
             self.datatype,
             self.datatype,
             self._c_datatype(),
@@ -165,55 +172,90 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             tuning,
         )
 
-    def tuned_name_suffix(self, pipeline, tile_config, tuning):
-        return TUNED_PIPELINES[pipeline][0].instance_name_suffix(
-            self._tuned_spec(pipeline, tile_config, tuning), tuning
+    def pipeline_name_suffix(self, pipeline, tile_config, tuning):
+        return mx_pipeline_extension(pipeline).name_suffix(
+            tile_config, tuning, self.datatype, self.datatype, self._c_datatype()
         )
 
     def _get_sampled_kernel_list(self):
-        """The parent's enumeration with every comp_tdm_scheduled and comp_tdm_ring entry
-        expanded over the valid tunings (key "tuning"; None for other pipelines), then sampled.
-        The dispatcher's expand_mx_sweep calls it."""
+        """The parent's enumeration with every entry of an extension's pipeline expanded over
+        its valid tunings (key "tuning"; None for other pipelines), then sampled. The
+        dispatcher's expand_mx_sweep calls it."""
         max_instances, self.max_instances = self.max_instances, None
         try:
             kernels = super()._get_sampled_kernel_list()
         finally:
             self.max_instances = max_instances
+        tunings = {}
         expanded = []
         for kernel in kernels:
             pipeline = kernel["trait_combo"][0]
             if not self._takes_c_datatype(pipeline):
                 continue
-            if pipeline not in TUNED_PIPELINES:
+            extension = mx_pipeline_extension(pipeline)
+            if extension is None:
                 expanded.append({**kernel, "tuning": None})
                 continue
-            for tuning in self._tunings(pipeline):
-                if self._tuned_reject_reason(pipeline, kernel["tile_config"], tuning):
+            if pipeline not in tunings:
+                tunings[pipeline] = extension.expand_tuning(
+                    self.pipeline_tuning_config.get(pipeline)
+                )
+            for tuning in tunings[pipeline]:
+                if self._pipeline_reject_reason(
+                    extension, kernel["tile_config"], tuning
+                ):
                     continue
-                suffix = self.tuned_name_suffix(pipeline, kernel["tile_config"], tuning)
+                suffix = self.pipeline_name_suffix(
+                    pipeline, kernel["tile_config"], tuning
+                )
                 expanded.append(
                     {**kernel, "name": kernel["name"] + suffix, "tuning": tuning}
                 )
         return self._apply_sampling(expanded)
 
+    def populate_problem_check(self, pipeline):
+        """IsSupported(m, n, k) for TDM V1/V2: MxGemmKernel's TDM checks of a problem with 32-value
+        E8M0 scales packed by 4 (they take K tails of row-major A and column-major B), which the
+        dispatcher's bridge calls instead of its own K rules."""
+        if pipeline not in ("comp_tdm", "comp_tdm_v2"):
+            return ""
+        return """
+
+    // Whether the kernel runs an M x N x K problem: MxGemmKernel's TDM checks with 32-value E8M0
+    // scales packed by 4 and the default strides; they take K tails of row-major A and
+    // column-major B.
+    static bool IsSupported(ck_tile::index_t m, ck_tile::index_t n, ck_tile::index_t k)
+    {
+        constexpr bool a_row = std::is_same_v<ALayout, ck_tile::tensor_layout::gemm::RowMajor>;
+        constexpr bool b_row = std::is_same_v<BLayout, ck_tile::tensor_layout::gemm::RowMajor>;
+        return ck_tile::
+            IsMxTdmShapeSupported<ADataType, BDataType, ALayout, BLayout, TileK, 32, 4, true>(
+                m, n, k, a_row ? k : m, b_row ? n : k);
+    }"""
+
     def _generate_kernel_instance(
         self, tile_config, trait_combo, validate=False, tuning=None
     ):
         pipeline = self._normalize_trait_combo(trait_combo)[0]
-        if pipeline in TUNED_PIPELINES:
-            return self._generate_tuned_instance(tile_config, trait_combo, tuning)
-        if tuning is not None and not mx_tdm_scheduled.is_default_tuning(tuning):
-            raise ValueError(f"only {' and '.join(TUNED_PIPELINES)} take a tuning")
+        extension = mx_pipeline_extension(pipeline)
+        if extension is not None:
+            return self._generate_extension_instance(
+                extension, tile_config, trait_combo, tuning
+            )
+        if tuning:
+            raise ValueError(
+                f"{pipeline} takes no tuning (tuned: {list(TUNED_PIPELINES)})"
+            )
         reason = mx_c_datatype_reason(pipeline, self.datatype, self.c_datatype)
         if reason:
             raise ValueError(reason)
         return super()._generate_kernel_instance(tile_config, trait_combo, validate)
 
-    def _generate_tuned_instance(self, tile_config, trait_combo, tuning):
+    def _generate_extension_instance(self, extension, tile_config, trait_combo, tuning):
+        tuning = extension.normalize_tuning(tuning)
         pipeline, epilogue, scheduler, pad_m, pad_n, pad_k, persistent = (
             self._normalize_trait_combo(trait_combo)
         )
-        tuning = TUNED_PIPELINES[pipeline][0].normalize_tuning(tuning)
         if not _validation_utils.is_trait_combination_valid(
             pipeline,
             epilogue,
@@ -227,19 +269,16 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             gpu_target=self.gpu_target,
         ):
             raise ValueError(
-                f"{pipeline} needs the tdm epilogue, "
+                f"{pipeline} needs an epilogue of {extension.epilogues}, "
                 "the intrawave scheduler, no padding and no persistence"
             )
-        reason = self._tuned_reject_reason(pipeline, tile_config, tuning)
+        reason = self._pipeline_reject_reason(extension, tile_config, tuning)
         if reason:
             raise ValueError(f"tile {tile_config} with tuning {tuning}: {reason}")
-        spec = self._tuned_spec(pipeline, tile_config, tuning)
         kernel_name = self._format_kernel_name(
             trait_combo, tile_config
-        ) + self.tuned_name_suffix(pipeline, tile_config, tuning)
-        instance_code = self._tuned_instance_code(
-            pipeline, kernel_name, tile_config, spec, tuning
-        )
+        ) + self.pipeline_name_suffix(pipeline, tile_config, tuning)
+        instance_code = extension.instance_code(self, kernel_name, tile_config, tuning)
 
         simplified_name = kernel_name[len(self.kernel_name_prefix) + 1 :]
         header_file = (
@@ -250,110 +289,6 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             f.write(instance_code)
         print(f"Generated {header_file}")
         return kernel_name, instance_code
-
-    def _tuned_instance_code(self, pipeline, kernel_name, tile_config, spec, tuning):
-        t = tile_config
-        module, pipeline_class, _ = TUNED_PIPELINES[pipeline]
-        class_name = pipeline_class.split("::")[-1]
-        return f"""// Generated kernel instance for {kernel_name}
-#pragma once
-
-#include <stdexcept>
-#include <string>
-#include "ck_tile/core.hpp"
-#include "ck_tile/host.hpp"
-#include "ck_tile/ops/epilogue.hpp"
-#include "ck_tile/ops/gemm.hpp"
-{self.populate_kernel_dtype_layout()}
-// Kernel name for display
-constexpr const char* KERNEL_NAME = "{kernel_name}";
-
-// {pipeline} ({class_name}): K-major scales, E = A * B^T.
-struct SelectedKernel {{
-    static constexpr ck_tile::index_t BlockSize = 128;
-    static constexpr ck_tile::index_t TileM = {t["tile_m"]};
-    static constexpr ck_tile::index_t TileN = {t["tile_n"]};
-    static constexpr ck_tile::index_t TileK = {t["tile_k"]};
-    static constexpr ck_tile::index_t WarpPerBlock_M = {t["warp_m"]};
-    static constexpr ck_tile::index_t WarpPerBlock_N = {t["warp_n"]};
-    static constexpr ck_tile::index_t WarpPerBlock_K = 1;
-    static constexpr ck_tile::index_t WarpTileM = {t["warp_tile_m"]};
-    static constexpr ck_tile::index_t WarpTileN = 16;
-    static constexpr ck_tile::index_t WarpTileK = 128;
-    static constexpr bool Preshuffle = false;
-    static constexpr bool KMajorScales = true;
-    // The B reshuffle interface the profiler names (unused: B is not preshuffled).
-    static constexpr ck_tile::index_t N_Warp_Tile = WarpTileN;
-    static constexpr ck_tile::index_t K_Warp_Tile = WarpTileK;
-    static constexpr ck_tile::index_t BContiguousItemsPerAccess =
-        std::is_same_v<BDataType, ck_tile::pk_fp4_t> ? 32 : 16;
-    static constexpr bool BPreshuffleLaneInterleavedK = true;
-
-    using Cluster = {module.cpp_cluster_sequence(tuning)};
-    using Policy = {module.cpp_policy_type(tuning)};
-    using Traits = {module.cpp_kernel_traits(spec, tuning)};
-    using Pipeline = {pipeline_class}<
-        ck_tile::MxGemmTdmProblem<
-            ADataType,
-            BDataType,
-            CDataType,
-            ck_tile::ClusterTileGemmShape<Cluster,
-                                          ck_tile::sequence<TileM, TileN, TileK>,
-                                          ck_tile::sequence<WarpPerBlock_M, WarpPerBlock_N, 1>,
-                                          ck_tile::sequence<WarpTileM, WarpTileN, WarpTileK>>,
-            Traits>,
-        Policy>;
-    // One kernel per TailNumber of the pipeline (Pipeline::WithTailNum).
-    template <typename P>
-    using KernelOf = ck_tile::MxGemmKernel<
-        ck_tile::GemmTile2DNMajorPartitioner<typename P::BlockGemmShape>,
-        P,
-        ck_tile::MxTdmStoreEpilogue<P>>;
-
-    // The pipeline's TailHandler picks the kernel of the loop's tile count on the host.
-    static float launch(const MxGemmHostArgs& args, const ck_tile::stream_config& stream)
-    {{
-        const ck_tile::index_t full_tiles = Pipeline::GetFullTiles(args.K);
-        return Pipeline::TailHandler(
-            [&](auto, auto tail_num) {{
-                return launch_kernel<
-                    KernelOf<typename Pipeline::template WithTailNum<decltype(tail_num)::value>>>(
-                    args, stream);
-            }},
-            Pipeline::BlockHasHotloop(full_tiles),
-            Pipeline::GetBlockLoopTailNum(full_tiles));
-    }}
-
-    template <typename Kernel>
-    static float launch_kernel(const MxGemmHostArgs& args, const ck_tile::stream_config& stream)
-    {{
-        const auto kargs = Kernel::MakeKernelArgs(args);
-        if(!Kernel::IsSupportedArgument(kargs))
-        {{
-            const char* why = Kernel::GetUnsupportedReason(kargs);
-            throw std::runtime_error(std::string("Arguments not supported: ") +
-                                     (why ? why : "see CK_TILE_LOGGING"));
-        }}
-        const dim3 grids  = Kernel::GridSize(args.M, args.N, args.k_batch);
-        const dim3 blocks = Kernel::BlockSize();
-        if constexpr(Kernel::ClusterLaunch)
-        {{
-#if CK_TILE_ENABLE_CLUSTER_LAUNCH
-            return ck_tile::launch_kernel(
-                stream,
-                ck_tile::make_kernel<1>(Kernel{{}}, Kernel::ClusterSize(), grids, blocks, 0, kargs));
-#else
-            throw std::runtime_error(Kernel::GetName() + ": this build has no cluster launch");
-#endif
-        }}
-        else
-        {{
-            return ck_tile::launch_kernel(
-                stream, ck_tile::make_kernel<1>(Kernel{{}}, grids, blocks, 0, kargs));
-        }}
-    }}
-}};
-"""
 
     def _generate_all_individual(self, num_workers=None):
         """Generate individual kernel files for separate compilation with parallel processing"""
@@ -581,8 +516,9 @@ def main():
                 .get("pipeline", {})
                 .get("values", [])
             )
-        for pipeline in TUNED_PIPELINES:
-            if pipeline in pipelines:
+        for pipeline in pipelines:
+            extension = mx_pipeline_extension(pipeline)
+            if extension is not None and extension.dispatcher_only:
                 sys.exit(
                     f"{pipeline} runs through the dispatcher (mx_gemm_full_benchmark.py)"
                 )

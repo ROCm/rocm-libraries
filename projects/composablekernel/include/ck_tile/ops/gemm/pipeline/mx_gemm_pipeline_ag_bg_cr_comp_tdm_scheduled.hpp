@@ -21,10 +21,6 @@
 
 namespace ck_tile {
 
-namespace mx_tdm_scheduled {
-using mx_tdm::kGl2PrefetchCoherence;
-} // namespace mx_tdm_scheduled
-
 /// The K loop's tile-count dispatch with two LDS buffers, on the host as flatmm's: tile t uses
 /// LDS buffer t % 2 and the loop runs tile pairs, so a whole-tile count has one tile besides the
 /// pairs (TailNumber::One) or none (Two). The caller instantiates the kernel whose
@@ -219,18 +215,6 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
     static_assert(TDMElementTraits<remove_cvref_t<ADataType>>::unit_bytes == 1 &&
                       TDMElementTraits<remove_cvref_t<BDataType>>::unit_bytes == 1,
                   "comp_tdm_scheduled: the TDM unit of A and B must be one byte");
-    // Protects the agreement of the two byte counts of K values: GetKBytes (K offsets and
-    // tensorDim0) takes elem_bits bits per K value, ViewBytes (row strides) sizeof(DataType) bytes
-    // per PackedSize K values. They count the same bytes per K value, and so agree on whole
-    // elements, only when sizeof(DataType) is exactly PackedSize values of elem_bits bits.
-    static_assert(mx_tdm_scheduled::elem_bits<remove_cvref_t<ADataType>>() *
-                              numeric_traits<remove_cvref_t<ADataType>>::PackedSize ==
-                          8 * static_cast<index_t>(sizeof(ADataType)) &&
-                      mx_tdm_scheduled::elem_bits<remove_cvref_t<BDataType>>() *
-                              numeric_traits<remove_cvref_t<BDataType>>::PackedSize ==
-                          8 * static_cast<index_t>(sizeof(BDataType)),
-                  "comp_tdm_scheduled: sizeof(ADataType) and sizeof(BDataType) must be exactly "
-                  "PackedSize K values of elem_bits bits each");
 
     static constexpr index_t kBlockSize     = Problem::kBlockSize;
     static constexpr index_t BlockSize      = Problem::kBlockSize;
@@ -397,9 +381,11 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         return name;
     }
 
-    /// nullptr if this instance runs an M x N x K problem, else why not: a rule that needs the
-    /// problem's shape (the others hold at compile time), or a shape path the traits lack.
-    CK_TILE_HOST static const char* GetUnsupportedReason(index_t M, index_t N, index_t K)
+    /// Ok if this instance runs an M x N x K problem, else why not: a rule that needs the
+    /// problem's shape (the others hold at compile time), or a shape trait or TailNum the instance
+    /// lacks.
+    CK_TILE_HOST static MxTdmScheduledReason
+    GetUnsupportedReasonCode(index_t M, index_t N, index_t K)
     {
         using R  = MxTdmScheduledReason;
         R reason = R::Ok;
@@ -421,24 +407,32 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
         else if(!MxTdmClusterDividesGrid<Problem>(M, N))
             reason = R::ClusterGrid;
         if(reason != R::Ok)
-            return mx_tdm_scheduled_reason_message(reason);
+            return reason;
         const MxTdmScheduledShapeTraits need = MxTdmScheduledSelectTraits<Problem>(M, N, K);
         if(need.edge_m && !Traits::kEdgeM)
-            return "M is not a multiple of tile_m: needs an EdgeM instance";
+            return R::EdgeM;
         if(need.edge_n && !Traits::kEdgeN)
-            return "N is not a multiple of tile_n: needs an EdgeN instance";
+            return R::EdgeN;
         if(need.wide_a && !Traits::kWideA)
-            return "A's offsets pass 2^31: needs a WideA instance";
+            return R::WideA;
         if(need.wide_b && !Traits::kWideB)
-            return "B's offsets pass 2^31: needs a WideB instance";
+            return R::WideB;
         if(need.wide_d && !Traits::kWideD)
-            return "D's offsets pass 2^31: needs a WideD instance";
+            return R::WideD;
         if(need.tail_steps != Traits::kTailSteps)
-            return "the K tail (K mod tile_k, in 128-wide K steps) is not the instance's TailSteps";
+            return R::KTail;
         if(Problem::TailNum != TailNumber::Full && GetTailNumber(K) != Problem::TailNum)
-            return "the loop's K tile count modulo the LDS buffer count is not the instance's "
-                   "TailNum (the pipeline's TailHandler picks it)";
-        return nullptr;
+            return R::TailNum;
+        return R::Ok;
+    }
+
+    /// nullptr if this instance runs an M x N x K problem, else the message of
+    /// GetUnsupportedReasonCode's reason.
+    CK_TILE_HOST static const char* GetUnsupportedReason(index_t M, index_t N, index_t K)
+    {
+        const MxTdmScheduledReason reason = GetUnsupportedReasonCode(M, N, K);
+        return reason == MxTdmScheduledReason::Ok ? nullptr
+                                                  : mx_tdm_scheduled_reason_message(reason);
     }
 
     /// The DRAM step between the iterate-mode blocks of A's or B's data load: iterate_rows rows of
@@ -1088,7 +1082,7 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                             first = false;
                         }
                     });
-                    amd_global_prefetch<mx_tdm_scheduled::kGl2PrefetchCoherence>(pointer);
+                    amd_global_prefetch<kGl2PrefetchCoherence>(pointer);
                     mx_tdm::gl2_address_wait(pointer);
                 });
             }
@@ -1734,9 +1728,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(Traits::kHasTail)
                 {
                     // The K tail is one more tile: its TDM loads are clipped at K and only its
-                    // first tail_steps K steps are read.
-                    static_assert(Traits::kTailSteps < kKSteps,
-                                  "comp_tdm_scheduled: tail steps < k_steps");
+                    // first tail_steps K steps are read (GetReason's TailSteps rule keeps
+                    // tail_steps below kKSteps).
                     constexpr index_t kTailParity = TailNum == TailNumber::One ? 1 : 0;
                     tail_tile<Traits::kTailSteps>(acc,
                                                   a_tile,
@@ -1809,10 +1802,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 if constexpr(Traits::kHasTail)
                 {
                     // The K tail is one more tile: its TDM loads are clipped at K and only its
-                    // first tail_steps K steps are read, in buffer full_tiles % 3. The assert
-                    // protects tail_tile's step count: a K tail is shorter than a tile.
-                    static_assert(Traits::kTailSteps < kKSteps,
-                                  "comp_tdm_scheduled: tail steps < k_steps");
+                    // first tail_steps K steps are read, in buffer full_tiles % 3 (GetReason's
+                    // TailSteps rule keeps tail_steps below kKSteps).
                     tail_tile<Traits::kTailSteps>(
                         acc,
                         a_tile,

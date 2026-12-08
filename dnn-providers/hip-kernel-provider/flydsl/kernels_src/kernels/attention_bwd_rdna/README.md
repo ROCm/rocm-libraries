@@ -29,5 +29,5 @@ The gfx11 builders do not import `fmha_abi_gfx1201`, any `*_gfx950` module or `k
 ## Build
 
 - gfx942 and gfx90a build their 16-bit rows (and the f32 dB reduce) with `python -m generators.gen_sdpa_bwd_<kind> --arch gfx942` (or `gfx90a`; `REGEN.md`): their targets are concrete, so no generic-target shim is involved. For gfx11-generic, set `SWEEP_ARCH=gfx11-generic` before FlyDSL is imported; the generator installs the generic-target shim (`generators/_generic_targets.py`), which FlyDSL 0.3.4 needs to emit a generic object.
-- The sampled build is the 504 specs in `tests/data/sdpa_bwd_gfx11_reference.csv`; each object is pinned by hash. A build from this package reproduces them byte for byte under the same toolchain.
+- The sampled build is the 528 specs in `tests/data/sdpa_bwd_gfx11_reference.csv`; each object is pinned by hash. A build from this package reproduces them byte for byte under the same toolchain.
 - Caller preconditions for the kernels (pad8 storage for `hd % 8 != 0`, empty shapes handled on the host, launch-grid limits, mandatory prep) are the caller's. The dK/dV module docstring states its `Scope` and `Padded head`; the other kernels' docstrings do not state them all.

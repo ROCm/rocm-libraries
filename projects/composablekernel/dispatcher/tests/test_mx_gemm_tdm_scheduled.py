@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -38,12 +39,15 @@ for _p in (_DISP / "python", _DISP / "codegen", _GEMM, _MX, _HOST_TEST):
     sys.path.insert(0, str(_p))
 
 import gemm_validation_utils as vu  # noqa: E402
+import mx_gemm_full_benchmark as driver  # noqa: E402
+import mx_gemm_shape_fit as shape_fit  # noqa: E402
 import mx_gemm_utils as mx  # noqa: E402
 import numpy as np  # noqa: E402
 import parity_cases  # noqa: E402
 import unified_mx_gemm_codegen as codegen  # noqa: E402
 
-sched = vu.load_mx_tdm_scheduled()
+sched = vu.load_mx_pipeline_extensions().mx_tdm_scheduled
+EXT = vu.mx_pipeline_extension("comp_tdm_scheduled")
 BUILDER = _MX / "mx_gemm_instance_builder.py"
 TILE = {
     "tile_m": 256,
@@ -69,38 +73,42 @@ class TestTuning(unittest.TestCase):
         with self.assertRaises(ValueError):
             sched.normalize_tuning({"store_width": 1})
 
-    def test_shape_traits(self):
-        # edge and wide set every trait of theirs; a trait's own key wins over its shorthand.
-        t = sched.normalize_tuning({"edge": False, "wide": True})
+    def test_shape_defaults_and_aliases(self):
+        shape = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d", "tail_steps")
+
+        def traits(tuning):
+            t = sched.normalize_tuning(tuning)
+            return tuple(t[k] for k in shape)
+
+        # Edge on, narrow offsets, no K tail, as the earlier single traits defaulted.
+        self.assertEqual(traits({}), (True, True, False, False, False, 0))
+        # edge and wide set every trait they stand for, and leave no key of their own.
         self.assertEqual(
-            [t[k] for k in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")],
-            [False, False, True, True, True],
+            traits({"edge": False}), (False, False, False, False, False, 0)
         )
-        t = sched.normalize_tuning({"edge": False, "edge_n": True, "wide_a": 1})
-        self.assertEqual(
-            [t[k] for k in ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")],
-            [False, True, True, False, False],
-        )
-        self.assertNotIn("edge", t)
-        self.assertNotIn("wide", t)
-        # A shorthand given with every one of its traits would set nothing: refused.
-        with self.assertRaisesRegex(ValueError, "give one or the other"):
-            sched.normalize_tuning({**sched.normalize_tuning({}), "edge": False})
-        with self.assertRaisesRegex(ValueError, "give one or the other"):
-            sched.normalize_tuning(
-                {"wide": True, "wide_a": False, "wide_b": False, "wide_d": True}
-            )
+        self.assertEqual(traits({"wide": True}), (True, True, True, True, True, 0))
+        self.assertNotIn("edge", sched.normalize_tuning({"edge": True}))
+        # An alias next to a trait it stands for is ambiguous.
+        for tuning in (
+            {"edge": True, "edge_m": False},
+            {"wide": False, "wide_d": True},
+        ):
+            with self.assertRaisesRegex(ValueError, "set one or the other"):
+                sched.normalize_tuning(tuning)
+
+    def test_shape_trait_names(self):
+        # Each trait has its own key; the name gives the traits that are not the defaults.
         spec = sched.spec_from_tile(TILE, {}, out_dtype="fp16")
         for tuning, suffix, traits in (
             ({}, "_c4x4", "true, true, false, false, false"),
             ({"edge": False}, "_c4x4_noedge", "false, false, false, false, false"),
-            ({"edge_m": False}, "_c4x4_noedgem", "false, true, false, false, false"),
-            ({"edge_n": False}, "_c4x4_noedgen", "true, false, false, false, false"),
+            ({"edge_m": False}, "_c4x4_edgen", "false, true, false, false, false"),
+            ({"edge_n": False}, "_c4x4_edgem", "true, false, false, false, false"),
             ({"wide": True}, "_c4x4_wide", "true, true, true, true, true"),
             ({"wide_a": True}, "_c4x4_widea", "true, true, true, false, false"),
             (
                 {"edge_n": False, "wide_a": True, "wide_d": True},
-                "_c4x4_noedgen_widead",
+                "_c4x4_edgem_widead",
                 "true, false, true, false, true",
             ),
         ):
@@ -220,12 +228,14 @@ class TestTuning(unittest.TestCase):
             "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, true, false>",
         )
         self.assertEqual(
-            sched.cpp_kernel_traits(spec, {"edge": False, "tail_steps": 2}),
-            "ck_tile::MxTdmGemmTraits<false, false, false, false, false, 2>",
+            sched.cpp_kernel_traits(spec, {"tail_steps": 2}),
+            "ck_tile::MxTdmGemmTraits<true, true, false, false, false, 2>",
         )
         self.assertEqual(
-            sched.instance_name_suffix(spec, {**t, "edge": False, "tail_steps": 2}),
-            "_c2x2_lsi0_noedge_tail2",
+            sched.cpp_kernel_traits(
+                spec, {"edge_m": False, "wide_a": True, "wide_d": 1}
+            ),
+            "ck_tile::MxTdmGemmTraits<false, true, true, false, true, 0>",
         )
         # LdsBuffers is spelled only when it is not 2, so 2-buffer sources stay as they were.
         t3 = {**t, "lds_buffers": 3}
@@ -251,10 +261,10 @@ class TestTuning(unittest.TestCase):
             sched.instance_name_suffix(specrg, {**trg, "edge": False}),
             "_c2x2_hplrnone_lsi0_rg_noedge",
         )
-        # With 3 buffers (the FP6 SM instance of test_mx_gemm_tdm_scheduled_host.cpp): the buffer
+        # With 3 buffers (the FP6 small instance of test_mx_gemm_tdm_scheduled_host.cpp): the buffer
         # count reaches the fifth argument, and _rg follows _lb3 and precedes _mma16, as
         # GetTuningName spells it.
-        trg3 = {**parity_cases.FP6_SM, "lds_buffers": 3, "group_lds_reads": True}
+        trg3 = {**parity_cases.FP6_SMALL, "lds_buffers": 3, "group_lds_reads": True}
         self.assertEqual(
             sched.cpp_policy_type(trg3),
             "ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false, 3, true>",
@@ -292,6 +302,33 @@ class TestTuning(unittest.TestCase):
             ).tuning_name(with_shape_parts=False),
             "_c1x2_pf0_lp0_hplrnone_lsi0_lb3_sreg",
         )
+
+        self.assertEqual(
+            sched.instance_name_suffix(spec, {**t, "tail_steps": 2}), "_c2x2_lsi0_tail2"
+        )
+        # Every trait combination names its own kernel.
+        flags = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d")
+        suffixes = {
+            sched.instance_name_suffix(spec, dict(zip(flags, on)))
+            for on in itertools.product((False, True), repeat=len(flags))
+        }
+        self.assertEqual(len(suffixes), 2 ** len(flags))
+        # The earlier single traits' names where they apply; the split traits' otherwise.
+        for tuning, suffix in (
+            ({}, ""),
+            ({"edge": False}, "_noedge"),
+            ({"edge_n": False}, "_edgem"),
+            ({"edge_m": False}, "_edgen"),
+            ({"wide": True}, "_wide"),
+            ({"wide_b": True}, "_wideb"),
+            ({"wide_a": True, "wide_d": True}, "_widead"),
+            ({"edge": False, "tail_steps": 1, "wide": True}, "_noedge_tail1_wide"),
+        ):
+            with self.subTest(tuning=tuning):
+                self.assertEqual(
+                    sched.instance_name_suffix(spec, {**t, **tuning}),
+                    "_c2x2_lsi0" + suffix,
+                )
 
     def test_register_scales_layout(self):
         # No scale reads and no scale regions: both scale bases where the B scales would start,
@@ -364,6 +401,212 @@ class TestTuning(unittest.TestCase):
                 )
 
 
+class TestShapeTuning(unittest.TestCase):
+    """shape_tuning and the dispatcher's per-problem specialization."""
+
+    SHAPE_KEYS = ("edge_m", "edge_n", "wide_a", "wide_b", "wide_d", "tail_steps")
+
+    def traits(self, M, N, K, tile=TILE, tuning=None, **kw):
+        spec = sched.spec_from_tile(tile, tuning, M=M, N=N, K=K, **kw)
+        t = sched.shape_tuning(spec, tuning)
+        return None if t is None else {k: t[k] for k in self.SHAPE_KEYS}
+
+    def on(self, *keys, tail_steps=0):
+        return {
+            **{k: k in keys for k in self.SHAPE_KEYS[:-1]},
+            "tail_steps": tail_steps,
+        }
+
+    def test_traits_of_the_shape(self):
+        self.assertEqual(self.traits(4096, 4096, 65536), self.on())
+        self.assertEqual(self.traits(1920, 512, 6784), self.on("edge_m", tail_steps=1))
+        self.assertEqual(
+            self.traits(640, 8064, 615552),
+            self.on("edge_m", "edge_n", "wide_b", tail_steps=1),
+        )
+        self.assertEqual(
+            self.traits(7680, 2304, 830336), self.on("wide_a", tail_steps=3)
+        )
+        self.assertEqual(
+            self.traits(44416, 56832, 1280), self.on("edge_m", "wide_d", tail_steps=2)
+        )
+
+    def test_configured_traits(self):
+        # The tuning's shape traits are replaced by the problem's; its knobs are kept.
+        tuning = {
+            "cluster_dim": [2, 2],
+            "edge_m": True,
+            "wide_b": True,
+            "tail_steps": 2,
+        }
+        self.assertEqual(self.traits(4096, 4096, 65536, tuning=tuning), self.on())
+        self.assertEqual(
+            self.traits(1920, 512, 6784, tuning=tuning), self.on("edge_m", tail_steps=1)
+        )
+        spec = sched.spec_from_tile(TILE, tuning, M=4096, N=4096, K=65536)
+        self.assertEqual(sched.shape_tuning(spec, tuning)["cluster_dim"], (2, 2, 1))
+
+    def test_short_k_rejected_by_validate(self):
+        # tile_k 512 > K 256: shape_tuning still fits it; validate() rejects it as k_short.
+        spec = sched.spec_from_tile(TILE, None, M=1024, N=1024, K=256)
+        shaped = sched.spec_from_tile(
+            TILE, sched.shape_tuning(spec, None), M=1024, N=1024, K=256
+        )
+        self.assertEqual(shaped.validate(), "k_short")
+        self.assertIsNone(shape_fit.fit_to_problem(_kernel_config(), 1024, 1024, 256))
+
+    def test_cluster_must_divide_the_tile_grid(self):
+        # 7040x6528 in 256x256 tiles is a 26 (N) x 28 (M) grid: cluster_dim (x, y) runs
+        # where x divides 26 and y divides 28, and the launcher (rc=-2) rejects the rest.
+        def fits(cluster, **tuning):
+            cfg = _kernel_config(tuning={"cluster_dim": cluster, **tuning})
+            return shape_fit.fit_to_problem(cfg, 7040, 6528, 5632) is not None
+
+        self.assertTrue(fits([2, 2]))
+        self.assertTrue(fits([2, 4]))
+        self.assertFalse(fits([4, 2]))
+        self.assertFalse(fits([4, 4]))
+        # An instance the spec rejects whatever the shape is dropped.
+        self.assertFalse(fits([2, 2], split_b_lds_read=True, prefetch_lds_read=False))
+
+    def test_specialize(self):
+        base = _kernel_config()
+        other = mx.MxGemmKernelConfig(
+            datatype="fp4",
+            gpu_target="gfx1250",
+            pipeline="comp_async_eight_waves",
+            tile_k=1024,
+        )
+        problems = [
+            {"M": 4096, "N": 4096, "K": 65536},
+            {"M": 2048, "N": 2048, "K": 8192},
+            # A 4 x 8 tile grid, which the c4x4 cluster divides.
+            {"M": 1920, "N": 1024, "K": 6784},
+            {"M": 1024, "N": 1024, "K": 256},
+        ]
+        unique, per_problem, dropped = shape_fit.specialize_configs([base], problems)
+        # The first two need no trait and share one kernel; the third needs edge_m and a tail.
+        self.assertEqual(len(unique), 2)
+        self.assertEqual(per_problem[0], per_problem[1])
+        fitted = unique[per_problem[2][0]]
+        self.assertEqual(
+            {k: fitted.tuning[k] for k in self.SHAPE_KEYS},
+            self.on("edge_m", tail_steps=1),
+        )
+        self.assertIsNone(fitted._name_cache)
+        self.assertIsNone(base.tuning)
+        # tile_k 512 > K 256: the config is dropped there.
+        self.assertEqual(dropped, [0, 0, 0, 1])
+        self.assertEqual(per_problem[3], [])
+        # Other pipelines are not specialized.
+        with self.assertRaisesRegex(ValueError, "comp_async_eight_waves"):
+            shape_fit.fit_to_problem(other, 1024, 1024, 256)
+        with self.assertRaisesRegex(ValueError, "comp_async_eight_waves"):
+            shape_fit.specialize_configs([base, other], problems)
+
+    def test_drops(self):
+        configs = [_kernel_config(), _kernel_config(tuning={"cluster_dim": [1, 1]})]
+        problems = [
+            {
+                "M": 7040,
+                "N": 6528,
+                "K": 5632,
+            },  # a 26 x 28 tile grid: c4x4 does not divide it
+            {"M": 1024, "N": 1024, "K": 256},  # tile_k 512 > K
+            {"M": 1024, "N": 1024, "K": 1040},  # K not a multiple of the scale block
+        ]
+        _, per_problem, dropped = shape_fit.specialize_configs(configs, problems)
+        self.assertEqual([len(i) for i in per_problem], [1, 0, 0])
+        self.assertEqual(dropped, [1, 2, 2])
+        # A tile spec_from_tile rejects is dropped.
+        self.assertIsNone(
+            shape_fit.fit_to_problem(
+                replace(_kernel_config(), warp_tile_n=32), 4096, 4096, 65536
+            )
+        )
+
+    def test_sweep_shape_keys(self):
+        config = _maf_sweep(nested=True, shape_keys=False)
+        config["pipeline_tuning_config"]["comp_tdm_scheduled"].update(
+            {"edge_m": {"values": [True]}, "wide": {"values": [False]}}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sweep.json"
+            path.write_text(json.dumps(config))
+            self.assertEqual(
+                shape_fit.sweep_shape_keys(path),
+                ["comp_tdm_scheduled.edge_m", "comp_tdm_scheduled.wide"],
+            )
+        # The sweep driver rejects them before the build.
+        run = _run_sweep_driver(config, "--shape-specialize")
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("set per problem by fitting; remove them", run.stderr)
+
+    def test_sweep_format_and_flag(self):
+        # A tuning_config sweep is built as configured, a pipeline_tuning_config sweep is
+        # fitted: either one with the other mode stops before the build.
+        for config, flags, error in (
+            (
+                _maf_sweep(),
+                ("--shape-specialize",),
+                "convert it or drop --shape-specialize",
+            ),
+            (
+                _maf_sweep(nested=True, shape_keys=False),
+                (),
+                "pass --shape-specialize (or use tuning_config)",
+            ),
+            ({**_maf_sweep(), "pipeline_tuning_config": {}}, (), "not both"),
+        ):
+            with self.subTest(error=error):
+                run = _run_sweep_driver(config, *flags)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(error, run.stderr)
+
+    def test_specialize_sweep(self):
+        configs = [_kernel_config(), _kernel_config(tuning={"cluster_dim": [1, 1]})]
+        problems = [
+            {"M": 4096, "N": 4096, "K": 65536},
+            {"M": 1024, "N": 1024, "K": 256},  # tile_k 512 > K: no config runs it
+            {"M": 1920, "N": 1024, "K": 6784},  # edge_m and a K tail
+        ]
+        build, pairs, dropped, unrunnable = driver.specialize_sweep(configs, problems)
+        self.assertEqual((len(build), dropped, unrunnable), (4, [0, 2, 0], [1]))
+        self.assertEqual(pairs, [[0, 1], [], [2, 3]])
+        # --max-kernels keeps the first N fitted kernels; the problems it empties are not
+        # unrunnable (a kernel could run them).
+        build, pairs = driver.keep_first_kernels(build, pairs, 2)
+        self.assertEqual(len(build), 2)
+        self.assertEqual(pairs, [[0, 1], [], []])
+
+    def test_sweep_reports_unrunnable_problems(self):
+        # The reviewer's maf case: 512x7168x2048 is a 2 x 28 tile grid, which no cluster of
+        # the sweep (4x4) divides. It is reported in Phase 1 (so with --compile-only too), and
+        # with nothing to build the driver stops there with exit code 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = Path(tmp) / "problems.json"
+            problems.write_text(
+                json.dumps({"problems": [{"M": 512, "N": 7168, "K": 2048}]})
+            )
+            run = _run_sweep_driver(
+                _maf_sweep(nested=True, shape_keys=False),
+                "--shape-specialize",
+                "--problems",
+                str(problems),
+            )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn(
+            "1 configs x 1 problems = 1 (config, problem) pairs, 0 run, 1 dropped",
+            run.stdout,
+        )
+        self.assertIn("Kernels to build: 0", run.stdout)
+        self.assertIn(
+            "SKIPPED 512x7168x2048: no kernel can run it (1 configs dropped by fitting)",
+            run.stdout,
+        )
+        self.assertIn("No kernel to build", run.stdout)
+
+
 class TestParity(unittest.TestCase):
     """The Python half of parity_cases.py; test_mx_gemm_tdm_scheduled_host.cpp checks the C++ half."""
 
@@ -371,6 +614,12 @@ class TestParity(unittest.TestCase):
         for row in parity_cases.PARITY_CASES:
             with self.subTest(row=row["name"]):
                 self.assertEqual(parity_cases.python_reason(row), row["reason"])
+                if row["mnk"] != (0, 0, 0):
+                    # The C++ half instantiates the row's pipeline, whose static_assert rejects
+                    # an instance that does not build: a problem row needs a valid instance.
+                    spec = parity_cases.row_spec(row)
+                    tuning = parity_cases.instance_tuning(row)
+                    self.assertEqual(sched.validate_instance(spec, tuning), "ok")
 
     def test_render_inc(self):
         # CMake generates the C++ half at build time: one check per row.
@@ -385,7 +634,6 @@ class TestParity(unittest.TestCase):
         unreachable = set(parity_cases.HOST_UNREACHABLE)
         self.assertFalse(rows & unreachable)
         self.assertEqual(rows | unreachable, set(sched.REASONS))
-        self.assertFalse(parity_cases.PYTHON_ONLY & set(sched.REASONS))
 
     def test_schedule_tunings_span_the_tile_knobs(self):
         # The scan below reaches a reason only through schedule_tunings(): it starts with the
@@ -463,7 +711,8 @@ class TestParity(unittest.TestCase):
                 continue
             with self.subTest(row=row["name"]):
                 spec = parity_cases.row_spec(row)
-                self.assertEqual(sched.validate_instance(spec, row["tuning"]), "ok")
+                tuning = parity_cases.instance_tuning(row)
+                self.assertEqual(sched.validate_instance(spec, tuning), "ok")
 
     def test_ok_problem_rows_fit_their_instance(self):
         # GetUnsupportedReason also checks that the instance's traits cover the problem (edge,
@@ -475,12 +724,12 @@ class TestParity(unittest.TestCase):
                 continue
             with self.subTest(row=row["name"]):
                 spec = parity_cases.row_spec(row)
-                t = sched.normalize_tuning(row["tuning"])
+                t = sched.normalize_tuning(parity_cases.instance_tuning(row))
                 self.assertTrue(t["edge_m"] or not spec.edge_m)
                 self.assertTrue(t["edge_n"] or not spec.edge_n)
-                for trait in sched.SHAPE_SHORTHANDS["wide"]:
+                for trait in sched.SHAPE_ALIASES["wide"]:
                     self.assertTrue(t[trait] or not getattr(spec, trait), trait)
-                wide = [t[trait] for trait in sched.SHAPE_SHORTHANDS["wide"]]
+                wide = [t[trait] for trait in sched.SHAPE_ALIASES["wide"]]
                 self.assertEqual(any(wide), spec.wide_a or spec.wide_b or spec.wide_d)
                 self.assertEqual(t["tail_steps"], spec.tail_steps)
 
@@ -578,7 +827,7 @@ class TestLdsLayout(unittest.TestCase):
             (
                 "fp6 64x128x512",
                 parity_cases.T64X128X512,
-                parity_cases.FP6_SM,
+                parity_cases.FP6_SMALL,
                 "fp6",
                 (256, 2048, 2048),
                 (0, 24832, 52736, 12544, 49664, 51712, 131072, 208896, 2, 784, 4, 1552),
@@ -588,7 +837,7 @@ class TestLdsLayout(unittest.TestCase):
             (
                 "fp6 64x128x512, 3 buffers",
                 parity_cases.T64X128X512,
-                {**parity_cases.FP6_SM, "lds_buffers": 3},
+                {**parity_cases.FP6_SMALL, "lds_buffers": 3},
                 "fp6",
                 (256, 2048, 2048),
                 (0, 24832, 52736, 12544, 49664, 51712, 77824, 233472, 2, 784, 4, 1552),
@@ -863,9 +1112,7 @@ class TestValidationUtils(unittest.TestCase):
         self.assertNotIn("comp_tdm_scheduled", vu.GEMM_MX_PIPELINES_BY_ARCH["gfx950"])
         self.assertIn(
             "gfx1250",
-            vu.mx_tdm_scheduled_reject_reason(
-                *TILE.values(), "fp4", "fp4", "fp16", "gfx950"
-            ),
+            vu.mx_pipeline_reject_reason(EXT, TILE, "fp4", "fp4", "fp16", "gfx950"),
         )
 
     def test_traits(self):
@@ -960,13 +1207,19 @@ class TestValidationUtils(unittest.TestCase):
         dims = [{**TILE, "tile_n": 64, "warp_m": 1, "warp_n": 4}[k] for k in TILE]
         self.assertIn(
             "split_b_read",
-            vu.mx_tdm_scheduled_reject_reason(
-                *dims, "fp4", "fp4", "fp16", "gfx1250", {}
+            vu.mx_pipeline_reject_reason(
+                EXT, dict(zip(TILE, dims)), "fp4", "fp4", "fp16", "gfx1250", {}
             ),
         )
         self.assertEqual(
-            vu.mx_tdm_scheduled_reject_reason(
-                *dims, "fp4", "fp4", "fp16", "gfx1250", {"split_b_lds_read": False}
+            vu.mx_pipeline_reject_reason(
+                EXT,
+                dict(zip(TILE, dims)),
+                "fp4",
+                "fp4",
+                "fp16",
+                "gfx1250",
+                {"split_b_lds_read": False},
             ),
             "",
         )
@@ -1014,6 +1267,12 @@ def _cfg(**extra):
     }
 
 
+def _name(cfg):
+    """The kernel name of an MxGemmKernelConfig in this process: the codegen's kernel_name, which
+    its --list-name prints for MxGemmKernelConfig.name, without a subprocess per kernel."""
+    return codegen.kernel_name(cfg.to_codegen_config())
+
+
 def _kernel_config(**extra):
     return mx.MxGemmKernelConfig(
         datatype="fp4",
@@ -1022,6 +1281,41 @@ def _kernel_config(**extra):
         **TILE,
         **extra,
     )
+
+
+def _maf_sweep(nested=False, shape_keys=True):
+    """The in-tree maf sweep (a flat tuning_config, as on develop); nested, its section under
+    pipeline_tuning_config, without the shape keys unless shape_keys."""
+    config = json.loads(
+        (_MX / "configs" / "comp_tdm_scheduled_maf_gfx1250.json").read_text()
+    )
+    if not nested:
+        return config
+    section = config.pop("tuning_config")
+    if not shape_keys:
+        section = {k: v for k, v in section.items() if k not in EXT.shape_keys}
+    return {**config, "pipeline_tuning_config": {"comp_tdm_scheduled": section}}
+
+
+def _run_sweep_driver(config, *flags):
+    """The sweep driver on a config dict, with --compile-only and no GPU."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sweep.json"
+        path.write_text(json.dumps(config))
+        return subprocess.run(
+            [
+                sys.executable,
+                str(_GEMM / "mx_gemm_full_benchmark.py"),
+                str(path),
+                "--arch",
+                "gfx1250",
+                "--compile-only",
+                *flags,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
 
 
 class TestDispatcher(unittest.TestCase):
@@ -1034,11 +1328,18 @@ class TestDispatcher(unittest.TestCase):
             ),
             base + "_c2x2_pf2_tail1",
         )
+        # The earlier edge and wide keys build what they say.
+        self.assertEqual(codegen.kernel_name(_cfg(edge=False)), base + "_c4x4_noedge")
+        self.assertEqual(codegen.kernel_name(_cfg(wide=True)), base + "_c4x4_wide")
+        with self.assertRaisesRegex(ValueError, "set one or the other"):
+            codegen.kernel_name(_cfg(edge=True, edge_m=False))
 
     def test_rejects(self):
         with self.assertRaisesRegex(ValueError, "split_b_read"):
             codegen.kernel_name(_cfg(prefetch_lds_read=False))
-        with self.assertRaisesRegex(ValueError, "only for comp_tdm_scheduled"):
+        with self.assertRaisesRegex(
+            ValueError, "only for comp_tdm_ring, comp_tdm_scheduled"
+        ):
             codegen.kernel_name(_cfg(pipeline="comp_tdm", cluster_dim=[2, 2]))
         for epilogue in ("cshuffle", "direct"):
             with self.assertRaisesRegex(ValueError, "epilogue"):
@@ -1209,7 +1510,7 @@ class TestDispatcher(unittest.TestCase):
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp4", c_datatype="bf16")
         self.assertTrue(cfgs)
         self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
-        self.assertTrue(all("_cbf16" in c.name for c in cfgs))
+        self.assertTrue(all("_cbf16" in _name(c) for c in cfgs))
 
     def test_runner_takes_the_library_c_type(self):
         self.assertEqual(mx.library_c_dtype("mx_gemm_fp4_..._16x16x128_c4x4"), "fp16")
@@ -1265,9 +1566,15 @@ class TestDispatcher(unittest.TestCase):
     def test_tuning_config(self):
         path = _MX / "configs" / "comp_tdm_scheduled_tuning_gfx1250.json"
         tuning_config = json.loads(path.read_text())["tuning_config"]
+        # Every tuning knob and every shape trait; built as configured.
         self.assertEqual(
             set(tuning_config), {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS}
         )
+        for case in ("tuning", "maf", "medium", "mab"):
+            path_of_case = _MX / "configs" / f"comp_tdm_scheduled_{case}_gfx1250.json"
+            self.assertEqual(
+                shape_fit.sweep_tuning_format(path_of_case), "tuning_config", case
+            )
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp4")
         self.assertTrue(cfgs)
         self.assertEqual({c.pipeline for c in cfgs}, {"comp_tdm_scheduled"})
@@ -1278,7 +1585,7 @@ class TestDispatcher(unittest.TestCase):
             with self.subTest(key=key):
                 want = {sched.normalize_tuning({key: v})[key] for v in entry["values"]}
                 self.assertEqual({c.tuning[key] for c in cfgs}, want)
-        names = [c.name for c in cfgs]
+        names = [_name(c) for c in cfgs]
         self.assertEqual(len(set(names)), len(names))
         problems = json.loads(
             (_MX / "configs" / "comp_tdm_scheduled_problems.json").read_text()
@@ -1286,6 +1593,63 @@ class TestDispatcher(unittest.TestCase):
         self.assertTrue(problems)
         for p in problems:
             self.assertEqual(set(p), {"M", "N", "K"})
+        # Its _pipeline_tuning_config, renamed as its _comment says, is a fitted sweep of the
+        # same knobs: the same kernels before fitting, as tuning_config's shape keys are the
+        # defaults.
+        config = json.loads(path.read_text())
+        config["pipeline_tuning_config"] = config.pop("_pipeline_tuning_config")
+        del config["tuning_config"]
+        with tempfile.TemporaryDirectory() as tmp:
+            fitted_path = Path(tmp) / "sweep.json"
+            fitted_path.write_text(json.dumps(config))
+            self.assertEqual(
+                shape_fit.sweep_tuning_format(fitted_path), "pipeline_tuning_config"
+            )
+            self.assertEqual(shape_fit.sweep_shape_keys(fitted_path), [])
+            self.assertEqual(
+                [_name(c) for c in mx.expand_mx_sweep(fitted_path, "gfx1250", "fp4")],
+                names,
+            )
+
+    def test_pipeline_tuning_config_sections(self):
+        flat = _maf_sweep()
+        section = flat["tuning_config"]
+        nested = _maf_sweep(nested=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            # Both formats build the same kernels from the same section.
+            names = {}
+            for label, config in (("flat", flat), ("nested", nested)):
+                path = Path(tmp) / f"{label}.json"
+                path.write_text(json.dumps(config))
+                names[label] = [
+                    c.name for c in mx.expand_mx_sweep(path, "gfx1250", "fp4")
+                ]
+            self.assertEqual(names["flat"], names["nested"])
+            self.assertTrue(names["flat"][0].endswith("_noedge"), names["flat"])
+            self.assertEqual(
+                shape_fit.sweep_tuning_format(path), "pipeline_tuning_config"
+            )
+            for bad, error in (
+                ({**nested, "tuning_config": section}, "not both"),
+                (
+                    {
+                        **nested,
+                        "pipeline_tuning_config": {
+                            **nested["pipeline_tuning_config"],
+                            "comp_async_eight_waves": {},
+                        },
+                    },
+                    "take no tuning",
+                ),
+            ):
+                with self.subTest(error=error):
+                    path = Path(tmp) / "bad.json"
+                    path.write_text(json.dumps(bad))
+                    with self.assertRaisesRegex(ValueError, error):
+                        mx.expand_mx_sweep(path, "gfx1250", "fp4")
+                    if error == "not both":
+                        with self.assertRaisesRegex(ValueError, error):
+                            shape_fit.sweep_tuning_format(path)
 
     def test_tuned_instance_configs(self):
         # Example 56's maf, medium and mab256.
@@ -1365,15 +1729,15 @@ class TestFp6(unittest.TestCase):
         # Example 56's FP6 instances are kernels of these configs: their policy and traits, with a
         # bf16 C. The small config builds every kernel with edge_m.
         expect = {
-            "sm_fp6": (
+            "small_fp6": (
                 "small",
-                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_noedgen",
+                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_edgem",
                 "<2, true, false, false, 3>",
                 "<true, false, false, false, false, 0>",
             ),
-            "sm_fp6_rg": (
+            "small_fp6_rg": (
                 "small",
-                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_rg_noedgen",
+                "64x128x512_2x2x1_16x16x128_cbf16_c4x4_pf2_hplrnone_lsi0_lb3_rg_edgem",
                 "<2, true, false, false, 3, true>",
                 "<true, false, false, false, false, 0>",
             ),
@@ -1395,7 +1759,7 @@ class TestFp6(unittest.TestCase):
                 "<0, false, false, true>",
                 "<false, false, true, false, false, 0>",
             ),
-            "med_fp6": (
+            "medium_fp6": (
                 "comp",
                 "128x128x512_2x2x1_16x16x128_cbf16_c2x4_hplrnone_lsi0_lb3_noedge",
                 "<4, true, false, false, 3>",
@@ -1408,18 +1772,21 @@ class TestFp6(unittest.TestCase):
                 "<false, false, false, false, false, 0>",
             ),
         }
-        cfgs = {
-            name: mx.expand_mx_sweep(
-                _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
-                "gfx1250",
-                "fp6",
-                c_datatype="bf16",
-            )
+        named = {
+            name: [
+                (c, _name(c))
+                for c in mx.expand_mx_sweep(
+                    _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
+                    "gfx1250",
+                    "fp6",
+                    c_datatype="bf16",
+                )
+            ]
             for name in ("comp", "mem", "small")
         }
         for case, (config, suffix, policy, traits) in expect.items():
             with self.subTest(case=case):
-                found = [c for c in cfgs[config] if c.name.endswith("_" + suffix)]
+                found = [c for c, n in named[config] if n.endswith("_" + suffix)]
                 self.assertEqual(len(found), 1, suffix)
                 with tempfile.TemporaryDirectory() as out:
                     header = codegen.generate_kernel(
@@ -1472,9 +1839,36 @@ class TestFp6(unittest.TestCase):
         self.assertTrue(np.array_equal(mx.dequantize_fp6_packed(b, 80), b_deq.T))
 
 
+class TestProblemCheck(unittest.TestCase):
+    """The kernels that decide on the host which problems they run publish
+    SelectedKernel::IsSupported, which the bridge's kernel_takes calls instead of its own K
+    rules."""
+
+    def test_kernels_publish_is_supported(self):
+        tdm = {"tile_config": {**TILE, "warp_tile_m": 16}}
+        for cfg, call in (
+            (_cfg(), "Pipeline::GetUnsupportedReasonCode(m, n, k)"),
+            (_cfg(pipeline="comp_tdm", **tdm), "IsMxTdmShapeSupported<"),
+            (_cfg(pipeline="comp_tdm_v2", **tdm), "IsMxTdmShapeSupported<"),
+        ):
+            with self.subTest(pipeline=cfg["pipeline"]):
+                with tempfile.TemporaryDirectory() as out:
+                    header = codegen.generate_kernel(Path(out), cfg).read_text()
+                self.assertIn("static bool IsSupported(ck_tile::index_t m", header)
+                self.assertIn(call, header)
+        # The other MX pipelines leave K to the bridge, and the other ops' kernels have no check.
+        module = codegen._load_mx_builder_module()
+        mx_builder = module.MxGemmKernelBuilder
+        builder = mx_builder.__new__(mx_builder)
+        self.assertEqual(builder.populate_problem_check("comp_async"), "")
+        self.assertEqual(
+            module.GemmKernelBuilder.populate_problem_check(builder, "comp_tdm"), ""
+        )
+
+
 class TestCompileFlags(unittest.TestCase):
     def test_sched_flags_only_for_comp_tdm_scheduled(self):
-        flags = mx._MX_TDM_SCHEDULED_FLAGS
+        flags = EXT.compile_flags
         for pipeline, expect in (("comp_tdm_scheduled", True), ("comp_tdm", False)):
             run_result = mock.Mock(returncode=0, stderr="")
             with mock.patch.object(mx, "_mx_codegen_flags", return_value=()):

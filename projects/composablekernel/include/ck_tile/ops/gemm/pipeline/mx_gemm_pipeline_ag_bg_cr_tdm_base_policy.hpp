@@ -131,16 +131,11 @@ struct MxGemmPipelineAgBgCrTDMBasePolicy
         return Problem::BlockGemmShape::kK / kAtomK;
     }
 
-    /// Bytes of k K values of an A or B row, for k >= 0 (a multiple of 4 with 6-bit elements, which
-    /// take 3 bytes per 4 values).
+    /// Bytes of k K values of an A or B row, for k >= 0 (mx_tdm::k_bytes).
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr index_t GetKBytes(index_t k)
     {
-        constexpr index_t bits = GetElemBits<typename Problem::ADataType>();
-        if constexpr(bits == 6)
-            return integer_divide_nonnegative<4>(k) * 3;
-        else
-            return integer_divide_nonnegative<8 / bits>(k);
+        return mx_tdm::k_bytes<remove_cvref_t<typename Problem::ADataType>>(k);
     }
 
     /// Bytes of a 128-wide K step in an A or B row.

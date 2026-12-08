@@ -42,11 +42,13 @@ for _p in (_DISP / "python", _DISP / "codegen", _GEMM, _MX, _HOST_TEST):
     sys.path.insert(0, str(_p))
 
 import gemm_validation_utils as vu  # noqa: E402
+import mx_gemm_shape_fit as shape_fit  # noqa: E402
 import mx_gemm_utils as mx  # noqa: E402
 import parity_cases  # noqa: E402
 import unified_mx_gemm_codegen as codegen  # noqa: E402
 
-ring = vu.load_mx_tdm_ring()
+ring = vu.load_mx_pipeline_extensions().mx_tdm_ring
+EXT = vu.mx_pipeline_extension("comp_tdm_ring")
 BUILDER = _MX / "mx_gemm_instance_builder.py"
 TILE = {
     "tile_m": 256,
@@ -78,9 +80,10 @@ FP6_COMP = _CONFIGS / "comp_tdm_scheduled_fp6_comp_gfx1250.json"
 FP6_MEM = _CONFIGS / "comp_tdm_scheduled_fp6_mem_gfx1250.json"
 
 
-def _ring_config(clusters=((4, 4),)):
-    """A comp_tdm_ring sweep JSON of the 256 x 256 x 256 tile with GL2 prefetch distance 4 and no
-    shape traits on the given clusters (example 56's MAF instance is 4 x 4)."""
+def _ring_config(clusters=((4, 4),), tail_steps=(0,)):
+    """A comp_tdm_ring sweep JSON of the 256 x 256 x 256 tile with GL2 prefetch distance 4 on the
+    given clusters and K tail settings (example 56's MAF instance is 4 x 4), in a
+    pipeline_tuning_config section: fitting sets the wide traits per problem."""
     return {
         "tile_config": {key: {"values": [value]} for key, value in TILE.items()},
         "trait_config": {
@@ -92,22 +95,35 @@ def _ring_config(clusters=((4, 4),)):
             "pad_k": {"values": [False]},
             "persistent": {"values": [False]},
         },
-        "tuning_config": {
-            "cluster_dim": {"values": [list(c) for c in clusters]},
-            "gl2_prefetch_distance": {"values": [4]},
-            "tail_steps": {"values": [0]},
-            "wide_a": {"values": [False]},
-            "wide_b": {"values": [False]},
-            "wide_d": {"values": [False]},
+        "pipeline_tuning_config": {
+            "comp_tdm_ring": {
+                "cluster_dim": {"values": [list(c) for c in clusters]},
+                "gl2_prefetch_distance": {"values": [4]},
+                "tail_steps": {"values": list(tail_steps)},
+            }
         },
         "k_block_per_cu": 1,
     }
 
 
-def _write_ring_config(directory, clusters=((4, 4),)):
-    """_ring_config(clusters) written to directory/ring.json; its path."""
-    path = Path(directory) / "ring.json"
-    path.write_text(json.dumps(_ring_config(clusters)))
+def _write_ring_config(
+    directory, clusters=((4, 4),), tail_steps=(0,), name="ring.json"
+):
+    """_ring_config(clusters, tail_steps) written to directory/name; its path."""
+    path = Path(directory) / name
+    path.write_text(json.dumps(_ring_config(clusters, tail_steps)))
+    return path
+
+
+def _write_fitted_config(src, directory):
+    """The comp_tdm_scheduled sweep src with its tuning_config as a pipeline_tuning_config section
+    (without the shape traits, which fitting sets per problem), written to directory; its path."""
+    config = json.loads(Path(src).read_text())
+    keys = set(vu.mx_pipeline_extension("comp_tdm_scheduled").shape_keys)
+    section = {k: v for k, v in config.pop("tuning_config").items() if k not in keys}
+    config["pipeline_tuning_config"] = {"comp_tdm_scheduled": section}
+    path = Path(directory) / f"fitted_{Path(src).name}"
+    path.write_text(json.dumps(config))
     return path
 
 
@@ -408,17 +424,12 @@ class TestValidationUtils(unittest.TestCase):
         self.assertIn("comp_tdm_ring", vu.GEMM_MX_PIPELINES_BY_ARCH["gfx1250"])
         self.assertNotIn("comp_tdm_ring", vu.GEMM_MX_PIPELINES_BY_ARCH["gfx950"])
         self.assertIn(
-            "gfx1250",
-            vu.mx_tdm_ring_reject_reason(
-                *TILE.values(), "fp6", "fp6", "fp16", "gfx950"
-            ),
+            "gfx1250", EXT.reject_reason(TILE, "fp6", "fp6", "fp16", "gfx950")
         )
 
     def test_reject_reason(self):
         def reason(*types, tuning=None, **tile):
-            return vu.mx_tdm_ring_reject_reason(
-                *{**TILE, **tile}.values(), *types, "gfx1250", tuning
-            )
+            return EXT.reject_reason({**TILE, **tile}, *types, "gfx1250", tuning)
 
         self.assertEqual(reason("fp6", "fp6", "bf16"), "")
         self.assertEqual(reason("fp6", "fp6", "fp8"), "")
@@ -505,26 +516,37 @@ class TestTileEngine(unittest.TestCase):
             self.assertIn("comp_tdm_ring runs through the dispatcher", result.stderr)
             self.assertFalse(list(Path(tmp).iterdir()))
 
-    def test_one_tuning_config_per_tuned_pipeline(self):
-        # A tuning_config's keys are those of one pipeline: with both tuned pipelines listed, the
-        # enumeration refuses it; without a tuning_config both take their defaults.
-        config = _ring_config()
-        config["tile_config"]["tile_k"] = {"values": [256, 512]}
+    def test_pipeline_tuning_config_sections(self):
+        # pipeline_tuning_config tunes each pipeline of a sweep from its own section; a flat
+        # tuning_config is comp_tdm_scheduled's, and the ring then takes its defaults.
+        config = _ring_config(clusters=((2, 4),))
         config["trait_config"]["pipeline"]["values"] = [
             "comp_tdm_scheduled",
             "comp_tdm_ring",
         ]
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "both.json"
-            path.write_text(json.dumps(config))
-            with self.assertRaisesRegex(ValueError, "give each its own config"):
-                mx.expand_mx_sweep(path, "gfx1250", "fp6")
-            del config["tuning_config"]
-            path.write_text(json.dumps(config))
-            cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
+        config["pipeline_tuning_config"]["comp_tdm_scheduled"] = {
+            "cluster_dim": {"values": [[2, 2]]}
+        }
+
+        def clusters(cfg_json):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "both.json"
+                path.write_text(json.dumps(cfg_json))
+                cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
+            return sorted(
+                {(c.pipeline, tuple(c.tuning["cluster_dim"][:2])) for c in cfgs}
+            )
+
         self.assertEqual(
-            sorted((c.pipeline, c.tile_k) for c in cfgs),
-            [("comp_tdm_ring", 256), ("comp_tdm_scheduled", 256)],
+            clusters(config),
+            [("comp_tdm_ring", (2, 4)), ("comp_tdm_scheduled", (2, 2))],
+        )
+        config["tuning_config"] = config.pop("pipeline_tuning_config")[
+            "comp_tdm_scheduled"
+        ]
+        self.assertEqual(
+            clusters(config),
+            [("comp_tdm_ring", (4, 4)), ("comp_tdm_scheduled", (2, 2))],
         )
 
     def test_ring_takes_fp6_only(self):
@@ -577,8 +599,6 @@ class TestDispatcher(unittest.TestCase):
     def test_rejects(self):
         for cfg, pattern in (
             (_cfg(datatype="fp4"), "comp_tdm_ring runs fp6 only"),
-            (_cfg(lds_buffers=3), "unknown comp_tdm_ring tuning keys"),
-            (_cfg(edge=False), "unknown comp_tdm_ring tuning keys"),
             (_cfg(tail_steps=2), "traits"),
             (_cfg(cluster_dim=[8, 4]), "cluster_size"),
             (_cfg(pad_m=True), "takes no padding"),
@@ -589,7 +609,7 @@ class TestDispatcher(unittest.TestCase):
             (_cfg(tile_config={**TILE, "tile_n": 64}), "tile"),
             (
                 _cfg(pipeline="comp_tdm", datatype="fp4", cluster_dim=[2, 2]),
-                "only for comp_tdm_scheduled and comp_tdm_ring",
+                "only for comp_tdm_ring, comp_tdm_scheduled",
             ),
         ):
             with self.subTest(pattern=pattern), self.assertRaisesRegex(
@@ -626,6 +646,9 @@ class TestDispatcher(unittest.TestCase):
         )
         self.assertIn("ck_tile::MxGemmTdmProblem<", header)
         self.assertIn("ck_tile::MxTdmStoreEpilogue<P>", header)
+        self.assertIn(
+            "return Pipeline::GetUnsupportedReason(m, n, k) == nullptr;", header
+        )
         self.assertIn("KMajorScales = true", header)
         self.assertIn("using ADataType = ck_tile::pk_fp6x16_t;", header)
         self.assertIn("using BDataType = ck_tile::pk_fp6x16_t;", header)
@@ -664,26 +687,27 @@ class TestDispatcher(unittest.TestCase):
         self.assertTrue(names[0].endswith("_16x16x128_c1x1"), names[0])
         self.assertTrue(names[1].endswith("_16x16x128_c2x4"), names[1])
 
-    def test_problem_reason(self):
+    def test_fit_to_problem(self):
+        # Fitting keeps the tuning's K tail, sets the wide traits a problem needs and drops the
+        # problems the instance cannot run.
+        def fit(cfg, M, N, K):
+            fitted = shape_fit.fit_to_problem(cfg, M, N, K)
+            return fitted and fitted.tuning
+
         maf = _kernel_config(c_datatype="bf16")
-        self.assertEqual(maf.problem_reason(3072, 4096, 65536), "")
-        self.assertEqual(maf.problem_reason(49152, 16, 32768), "n_tile")
-        self.assertEqual(maf.problem_reason(256, 2048, 2048), "cluster_grid")
-        self.assertEqual(maf.problem_reason(2048, 2048, 2048 + 16), "k_period")
-        tail = _kernel_config(tuning={"cluster_dim": (1, 1), "tail_steps": 1})
-        self.assertEqual(tail.problem_reason(256, 2048, 2048 + 16), "")
-        # pad_k: at K padded with zeros to the smallest K the kernel's K rules take.
-        self.assertEqual(maf.problem_reason(2048, 2048, 2048 + 16, pad_k=True), "")
-        self.assertEqual(maf.problem_reason(256, 2048, 16, pad_k=True), "cluster_grid")
+        self.assertFalse(fit(maf, 3072, 4096, 65536)["wide_a"])
+        self.assertIsNone(fit(maf, 49152, 16, 32768))  # N 16 is not a whole tile
+        self.assertIsNone(
+            fit(maf, 256, 2048, 2048)
+        )  # the cluster does not divide the grid
+        self.assertIsNone(fit(maf, 2048, 2048, 2048 + 16))  # K is not a whole period
+        wide = fit(maf, 2048, 2048, (1 << 21) + 2048 * 16)
         self.assertEqual(
-            maf.problem_reason(2048, 2048, (1 << 21) - 16, pad_k=True), "wide_a"
+            (wide["wide_a"], wide["wide_b"], wide["wide_d"]), (True, True, False)
         )
-        self.assertEqual(tail.problem_reason(256, 2048, 1008, pad_k=True), "")
-        # The other pipelines' kernels check the problem when they run.
-        sched = mx.MxGemmKernelConfig(
-            datatype="fp6", gpu_target="gfx1250", pipeline="comp_tdm_scheduled", **TILE
-        )
-        self.assertEqual(sched.problem_reason(49152, 16, 32768), "")
+        tail = _kernel_config(tuning={"cluster_dim": (1, 1), "tail_steps": 1})
+        self.assertEqual(fit(tail, 256, 2048, 2048 + 16)["tail_steps"], 1)
+        self.assertEqual(fit(tail, 256, 2048, 2048)["tail_steps"], 1)
 
     def test_compile_flags(self):
         run_result = mock.Mock(returncode=0, stderr="")
@@ -697,7 +721,7 @@ class TestDispatcher(unittest.TestCase):
                     )
                 )
         cmd = run.call_args.args[0]
-        for flag in mx._MX_TDM_SCHEDULED_FLAGS[1::2]:
+        for flag in EXT.compile_flags[1::2]:
             self.assertIn(flag, cmd)
 
 
@@ -718,9 +742,11 @@ class TestConfigs(unittest.TestCase):
     def test_tuning_config(self):
         path = _CONFIGS / "comp_tdm_ring_fp6_tuning_gfx1250.json"
         config = json.loads(path.read_text())
-        tuning_config = config["tuning_config"]
+        tuning_config = config["pipeline_tuning_config"]["comp_tdm_ring"]
+        # Every tuning key the ring takes, but the wide traits fitting sets per problem.
         self.assertEqual(
-            set(tuning_config), {*ring.TUNING_DEFAULTS, *ring.SHAPE_DEFAULTS}
+            set(tuning_config),
+            {*ring.TUNING_DEFAULTS, *ring.SHAPE_DEFAULTS} - set(ring.FITTED_KEYS),
         )
         cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6")
         self.assertEqual(
@@ -754,14 +780,18 @@ class TestConfigs(unittest.TestCase):
         for c in ring_cfgs:
             with self.subTest(name=c.name):
                 self.assertTrue(
-                    any(not c.problem_reason(p["M"], p["N"], p["K"]) for p in problems)
+                    any(
+                        shape_fit.fit_to_problem(c, p["M"], p["N"], p["K"])
+                        for p in problems
+                    )
                 )
 
 
 class TestSweepDriver(unittest.TestCase):
-    """mx_gemm_full_benchmark.py with the builds and the measurements replaced: the ring's
-    kernels run beside the tile pipeline's on the problems the ring's rules take, and a ring
-    kernel that runs none of the problems is not built."""
+    """mx_gemm_full_benchmark.py --shape-specialize with the builds and the measurements
+    replaced: the ring's kernels, fitted to each problem, run beside the tile pipeline's on the
+    problems the ring's rules take, and a ring kernel that runs none of the problems is not
+    built."""
 
     @classmethod
     def setUpClass(cls):
@@ -773,6 +803,8 @@ class TestSweepDriver(unittest.TestCase):
         cls.fp6_problems.write_text(json.dumps({"problems": FP6_PROBLEMS}))
         # Two ring kernels: clusters 4 x 4 (example 56's MAF instance) and 2 x 4.
         cls.ring_config = _write_ring_config(cls._tmp.name, ((4, 4), (2, 4)))
+        # The tile pipeline's compute-bound FP6 kernels, fitted per problem as the ring's are.
+        cls.fp6_comp = _write_fitted_config(FP6_COMP, cls._tmp.name)
 
     @classmethod
     def tearDownClass(cls):
@@ -804,6 +836,7 @@ class TestSweepDriver(unittest.TestCase):
             str(problems),
             "--devices",
             "0,",
+            "--shape-specialize",
             *extra,
         ]
         with contextlib.ExitStack() as stack:
@@ -820,53 +853,53 @@ class TestSweepDriver(unittest.TestCase):
         return rc, built, measured
 
     def test_side_by_side(self):
-        rc, built, measured = self._main(FP6_COMP, self.ring_config)
+        rc, built, measured = self._main(self.fp6_comp, self.ring_config)
         self.assertEqual(rc, 0)
-        pipelines = [c.pipeline for c in built]
-        self.assertEqual(pipelines.count("comp_tdm_ring"), 2)
-        self.assertGreater(pipelines.count("comp_tdm_scheduled"), 0)
+        self.assertEqual(
+            sorted(
+                c.name.rsplit("_", 1)[-1]
+                for c in built
+                if c.pipeline == "comp_tdm_ring"
+            ),
+            ["c2x4", "c4x4"],
+        )
+        self.assertGreater(sum(c.pipeline == "comp_tdm_scheduled" for c in built), 0)
         names = [cfg.name for cfg, _ in measured["kernels"]]
         shapes = [(p["M"], p["N"], p["K"]) for p in measured["problems"]]
-        ran = {
+        ring_ran = {
             shape: {
-                names[i].rsplit("_", 1)[-1] if "ring" in names[i] else "tile"
+                names[i].rsplit("_", 1)[-1]
                 for i in idx
+                if "_comp_tdm_ring_" in names[i]
             }
             for shape, idx in zip(shapes, measured["pairs"])
         }
-        # MAF and 2048 x 2048 x 65536 on the tile kernels and both ring kernels (both clusters
-        # divide their tile grids); 256 x 2048 x 2048 and the MAB shapes on the tile kernels
-        # only: 256 x 2048 has one M tile, which neither cluster divides, and N 16 is not a whole
-        # ring tile.
-        self.assertEqual(ran[(3072, 4096, 65536)], {"tile", "c4x4", "c2x4"})
-        self.assertEqual(ran[(4096, 4096, 65536)], {"tile", "c4x4", "c2x4"})
-        self.assertEqual(ran[(2048, 2048, 65536)], {"tile", "c4x4", "c2x4"})
-        self.assertEqual(ran[(256, 2048, 2048)], {"tile"})
-        self.assertEqual(ran[(49152, 16, 32768)], {"tile"})
-        self.assertEqual(ran[(65536, 16, 65536)], {"tile"})
+        # MAF and 2048 x 2048 x 65536 on both ring kernels (both clusters divide their tile
+        # grids); 256 x 2048 x 2048 and the MAB shapes on none: 256 x 2048 has one M tile, which
+        # neither cluster divides, and N 16 is not a whole ring tile.
+        for shape in ((3072, 4096, 65536), (4096, 4096, 65536), (2048, 2048, 65536)):
+            self.assertEqual(ring_ran[shape], {"c4x4", "c2x4"}, shape)
+        for shape in ((256, 2048, 2048), (49152, 16, 32768), (65536, 16, 65536)):
+            self.assertEqual(ring_ran[shape], set(), shape)
 
-    def test_pad_k(self):
-        # A K that is not a multiple of the ring's period: the ring kernels run it only with
-        # --pad-k kernel, which pads K to the period, and are not built otherwise.
+    def test_k_tail(self):
+        # A K that is not a multiple of the ring's period: a ring kernel runs it only with a K
+        # tail, and is not built otherwise.
         with tempfile.TemporaryDirectory() as tmp:
             problems = Path(tmp) / "k.json"
             problems.write_text(
                 json.dumps({"problems": [{"M": 3072, "N": 4096, "K": 65000}]})
             )
-            for pad_k in ("storage", "kernel"):
-                with self.subTest(pad_k=pad_k):
-                    rc, built, measured = self._main(
-                        FP6_COMP,
-                        self.ring_config,
-                        problems=problems,
-                        extra=("--pad-k", pad_k),
+            for tails in ((0,), (0, 1)):
+                with self.subTest(tails=tails):
+                    config = _write_ring_config(
+                        tmp, tail_steps=tails, name=f"r{len(tails)}.json"
                     )
+                    rc, built, measured = self._main(config, problems=problems)
                     self.assertEqual(rc, 0)
-                    pipelines = [c.pipeline for c in built]
-                    self.assertEqual("comp_tdm_ring" in pipelines, pad_k == "kernel")
-                    self.assertGreater(pipelines.count("comp_tdm_scheduled"), 0)
                     self.assertEqual(
-                        measured["pairs"], [list(range(len(measured["kernels"])))]
+                        [c.tuning["tail_steps"] for c in built],
+                        [1] if 1 in tails else [],
                     )
 
     def test_ring_kernels_running_no_problem_are_not_built(self):
@@ -876,13 +909,10 @@ class TestSweepDriver(unittest.TestCase):
                 json.dumps({"problems": [{"M": 49152, "N": 16, "K": 32768}]})
             )
             rc, built, measured = self._main(
-                FP6_MEM,
-                self.ring_config,
-                problems=problems,
-                extra=("--compile-only",),
+                self.ring_config, problems=problems, extra=("--compile-only",)
             )
         self.assertEqual(rc, 0)
-        self.assertEqual({c.pipeline for c in built}, {"comp_tdm_scheduled"})
+        self.assertEqual(built, [])
         self.assertEqual(measured, {})
 
 

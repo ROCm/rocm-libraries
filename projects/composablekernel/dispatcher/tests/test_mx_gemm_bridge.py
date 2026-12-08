@@ -82,6 +82,54 @@ class TestConfigName(unittest.TestCase):
         cfg.persistent = True
         self.assertIn("True", cfg._fallback_name())
 
+    def _without_the_codegen(self):
+        caches = (mx._mx_codegen, mx._mx_pipeline_extensions, mx._default_epilogue)
+
+        def clear():
+            for cache in caches:
+                cache.cache_clear()
+
+        clear()
+        self.addCleanup(clear)
+        missing = (
+            Path(tempfile.gettempdir()) / "no_such_dir" / "unified_mx_gemm_codegen.py"
+        )
+        return patch.object(mx, "_CODEGEN_SCRIPT", missing)
+
+    def test_name_without_the_codegen(self):
+        with self._without_the_codegen():
+            cfg = MxGemmKernelConfig(
+                gpu_target="gfx950", datatype="fp8", pipeline="comp_async"
+            )
+            self.assertEqual(
+                cfg.name,
+                "mx_gemm_fp8_rcr_comp_async_cshuffle_intrawave_False_False_False_"
+                "128x128x128_2x2x1_16x16x128",
+            )
+            tdm = MxGemmKernelConfig(gpu_target="gfx1250", pipeline="comp_tdm")
+            self.assertIn("_comp_tdm_tdm_", tdm.name)
+            scheduled = {
+                MxGemmKernelConfig(
+                    gpu_target="gfx1250",
+                    datatype="fp4",
+                    pipeline="comp_tdm_scheduled",
+                    tuning={"cluster_dim": c},
+                ).name
+                for c in ((1, 1), (2, 2))
+            }
+        self.assertEqual(len(scheduled), 2)
+        for name in scheduled:
+            self.assertIn("_comp_tdm_scheduled_tdm_", name)
+
+    def test_fallback_epilogues_agree_with_the_codegen(self):
+        pipelines = {p for ps in codegen.GEMM_MX_PIPELINES_BY_ARCH.values() for p in ps}
+        expected = {p: codegen.mx_default_epilogue(p) for p in pipelines}
+        with self._without_the_codegen():
+            for pipeline in sorted(pipelines):
+                with self.subTest(pipeline=pipeline):
+                    name = MxGemmKernelConfig(pipeline=pipeline).name
+                    self.assertIn(f"_{pipeline}_{expected[pipeline]}_", name)
+
 
 class TestCodegenJson(unittest.TestCase):
     def test_projection_roundtrip(self):
@@ -1363,10 +1411,14 @@ class TestPaddedK(unittest.TestCase):
                 self.assertTrue(np.array_equal(full, ref))
 
     def test_library_call_runs_run_k(self):
-        # The library is called with run_k and buffers of run_k; short ones are refused first.
+        # The library is called with run_k and buffers of run_k; short ones are refused first,
+        # C by the bytes of the library's C type (bf16 here), not by its element count.
         calls = []
 
         class FakeCdll:
+            def dispatcher_get_kernel_name(self):
+                return b"mx_gemm_fp6_rcr_comp_tdm_scheduled_tdm_intrawave_64x64x128_cbf16_c1x1"
+
             def dispatcher_run_mx_gemm(self, *args):
                 calls.append(args[5:9])
                 return 0
@@ -1374,7 +1426,7 @@ class TestPaddedK(unittest.TestCase):
         lib = mx.MxGemmDispatcherLib.__new__(mx.MxGemmDispatcherLib)
         lib._lib, lib._dtype, lib._arch = FakeCdll(), "fp6", "gfx1250"
         prob = MxGemmProblem(4, 8, 24, k_multiple=16, run_k=48)
-        c = np.zeros((4, 8), np.float16)
+        c = np.zeros((4, 8), np.uint16)
         a, b = np.zeros((4, 36), np.uint8), np.zeros((8, 36), np.uint8)
         sa, sb = np.zeros((4, 2), np.uint8), np.zeros((8, 2), np.uint8)
         lib.run(a, b, c, sa, sb, prob)
@@ -1383,6 +1435,7 @@ class TestPaddedK(unittest.TestCase):
             ("scale_a", (a, b, c, sa[:, :1], sb)),
             ("A", (a[:, :18], b, c, sa, sb)),
             ("C", (a, b, c[:, :4].copy(), sa, sb)),
+            ("C", (a, b, np.zeros((4, 8), np.uint8), sa, sb)),
         ):
             with self.subTest(short=short), self.assertRaisesRegex(ValueError, short):
                 lib.run(*args, prob)

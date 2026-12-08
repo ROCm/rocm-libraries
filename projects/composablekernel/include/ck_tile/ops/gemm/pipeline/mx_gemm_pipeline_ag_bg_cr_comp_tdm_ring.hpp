@@ -568,7 +568,7 @@ struct MxGemmPipelineAgBgCrCompTDMRing
                         first = false;
                     }
                 });
-                amd_global_prefetch<mx_tdm::kGl2PrefetchCoherence>(pointer);
+                amd_global_prefetch<kGl2PrefetchCoherence>(pointer);
                 mx_tdm::gl2_address_wait(pointer);
             });
         }

@@ -61,6 +61,43 @@ inline std::vector<long_index_t> ring_steps(long_index_t K, std::mt19937& rng)
     return {steps.begin(), steps.end()};
 }
 
+/// The sparse inputs of A and B types A and B as make_sparse_inputs draws them, nonzero in the
+/// 128-K steps `steps`, the codes and scales drawn from rng.
+template <typename A, typename B>
+Inputs make_inputs_at(index_t M,
+                      index_t N,
+                      long_index_t K,
+                      const std::vector<long_index_t>& steps,
+                      std::mt19937& rng,
+                      int scale_shift = kSparseScaleShift)
+{
+    Inputs in;
+    auto operand = [&](auto type, index_t rows) {
+        using T                      = decltype(type);
+        const long_index_t row_bytes = sched::row_bytes<T>(K);
+        std::vector<uint8_t> data(static_cast<std::size_t>(rows) * row_bytes, 0);
+        for(index_t r = 0; r < rows; ++r)
+            for(long_index_t s : steps)
+                for(long_index_t k = s * 128; k < std::min(K, (s + 1) * 128); ++k)
+                    sched::set_element_code<T>(
+                        data.data() + r * row_bytes, k, sched::detail::sparse_code<T>(rng));
+        return data;
+    };
+    in.a                      = operand(A{}, M);
+    in.b                      = operand(B{}, N);
+    const long_index_t groups = (K + 31) / 32;
+    const bool fp4            = std::is_same_v<A, ck_tile::pk_fp4_t>;
+    auto scales               = [&](index_t rows) {
+        std::vector<uint8_t> natural(static_cast<std::size_t>(rows) * groups);
+        for(auto& x : natural)
+            x = static_cast<uint8_t>(scale_shift + (fp4 ? 125 + rng() % 4 : 126 + rng() % 2));
+        return ck_tile::mx_scale_to_kmajor(natural.data(), rows, K, groups);
+    };
+    in.a_scale = scales(M);
+    in.b_scale = scales(N);
+    return in;
+}
+
 /// Runs a ring Kernel on sparse inputs nonzero at ring_steps, the scales scale_shift above
 /// E8M0's bias, and requires bitwise equality with the reference.
 template <typename Kernel>

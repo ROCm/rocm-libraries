@@ -20,9 +20,9 @@ using ck_tile::pk_fp6x16_t;
 template <typename Tuning>
 using Fp6Sreg64 =
     Kernel<pk_fp6x16_t, pk_fp6x16_t, bf16_t, 64, 64, 128, 4, 1, 16, Tuning, Shape<false, false, 0>>;
-using SregTu       = Tu<1, 1, 0, false, false, true, 2, false, true>;
-using Sreg3Tu      = Tu<1, 1, 0, false, false, false, 3, false, true>;
-using Fp6MabSregTu = Tu<1, 2, 0, false, false, true, 2, false, true>;
+using SregTu       = Tu<1, 1, DirectReads<0, true, 2, true>>;
+using Sreg3Tu      = Tu<1, 1, DirectReads<0, false, 3, true>>;
+using Fp6MabSregTu = Tu<1, 2, DirectReads<0, true, 2, true>>;
 // Instance's TailNumber::Two kernel alone, for problems that run only that kernel: check_kernel
 // fails a problem whose K tile count picks another TailNum (GetUnsupportedReason).
 template <typename Instance>
@@ -48,7 +48,7 @@ TEST(MxGemmTdmScheduled, RegisterScalesTileCounts)
     for(index_t tiles = 1; tiles <= 4; ++tiles)
     {
         check<Fp6Sreg64<SregTu>>(256, 256, tiles * 128);
-        check<Fp6Sreg64<Tu<2, 1, 2, false, false, true, 2, false, true>>>(256, 512, tiles * 128);
+        check<Fp6Sreg64<Tu<2, 1, DirectReads<2, true, 2, true>>>>(256, 512, tiles * 128);
         check<T32>(128, 256, tiles * 128);
         check<T128>(256, 256, tiles * 128);
         check<M128>(256, 128, tiles * 128);
@@ -143,7 +143,7 @@ TEST(MxGemmTdmScheduled, RegisterScalesKTailsAndEdges)
                                4,
                                1,
                                16,
-                               Tu<1, 1, 2, false, false, true, 2, false, true>,
+                               Tu<1, 1, DirectReads<2, true, 2, true>>,
                                Shape<true, true, 1>>;
     check<EdgeN8Tail1>(1, 128 + 77, 48);
     check<EdgeN8Tail1>(1, 128 + 77, 256 + 48);
@@ -160,7 +160,7 @@ TEST(MxGemmTdmScheduled, RegisterScalesKTailsAndEdges)
                                       2,
                                       2,
                                       16,
-                                      Tu<2, 2, 4, false, false, true, 2, false, true>,
+                                      Tu<2, 2, DirectReads<4, true, 2, true>>,
                                       Shape<true, true, 0>>>;
     check_kernel<Cluster2x2>(3 * 64 + 37, 3 * 128 + 53, 512, kSparseScaleShift);
     check_kernel<TwoOnly<Kernel<pk_fp6x16_t,

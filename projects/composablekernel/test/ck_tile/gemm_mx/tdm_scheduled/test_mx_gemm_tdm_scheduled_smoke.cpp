@@ -5,7 +5,8 @@
 // reference_mx_gemm_tdm_scheduled, bit for bit on the sparse check inputs. FP4 whole tiles, an
 // FP4 edge with a K tail, one 8-bit instance, FP6 with and without PrefetchLdsRead, FP6 with 3
 // LDS buffers, FP6 with grouped reads, FP6 with K below tile_k, FP6 with register scales, and FP8
-// saturation. test_mx_gemm_tdm_scheduled.cpp has the full coverage. Needs a gfx1250 device.
+// saturation. The regression binary (test_mx_gemm_tdm_scheduled.cpp with its _fp6, _lds_buffers and
+// _sreg sources) has the full coverage. Needs a gfx1250 device.
 
 #include "test_mx_gemm_tdm_scheduled_util.hpp"
 
@@ -33,7 +34,7 @@ TEST(MxGemmTdmScheduledSmoke, EightBit)
         256, 256, 1024);
 }
 
-// FP6 without a cluster, bf16 out, 2x2 tiles and a partial last tile of every K step: the SM
+// FP6 without a cluster, bf16 out, 2x2 tiles and a partial last tile of every K step: the small
 // tuning (PrefetchLdsRead, GL2 distance 2, its prefetch of the partial tile clamped at the row's
 // end) and the MAB tuning (no PrefetchLdsRead, no GL2 prefetch).
 TEST(MxGemmTdmScheduledSmoke, Fp6PrefetchLdsRead)
@@ -47,7 +48,7 @@ TEST(MxGemmTdmScheduledSmoke, Fp6PrefetchLdsRead)
                  2,
                  2,
                  16,
-                 Tu<1, 1, 2, true, false, false>,
+                 Tu<1, 1, ReadAhead<2, false>>,
                  Shape<false, false, 0>>>(128, 256, 1024 + 416);
 }
 
@@ -62,7 +63,7 @@ TEST(MxGemmTdmScheduledSmoke, Fp6NoPrefetchLdsRead)
                  4,
                  1,
                  16,
-                 Tu<1, 1, 0, false, false>,
+                 Tu<1, 1, DirectReads<0>>,
                  Shape<false, false, 0>>>(512, 32, 1024 + 480);
 }
 
@@ -80,7 +81,7 @@ TEST(MxGemmTdmScheduledSmoke, Fp6ThreeBuffers)
                           2,
                           2,
                           16,
-                          Tu<1, 1, 2, true, false, false, 3>,
+                          Tu<1, 1, ReadAhead<2, false, 3>>,
                           Shape<false, false, 1>>;
     check_kernel<WithTailNum<Fp6Lb3, ck_tile::TailNumber::Two>::type>(
         128, 256, 5 * 512 + 128, kSparseScaleShift);
@@ -100,7 +101,7 @@ TEST(MxGemmTdmScheduledSmoke, Fp6GroupedReads)
                          2,
                          2,
                          16,
-                         Tu<2, 2, 2, true, false, false, 3, true>,
+                         Tu<2, 2, ReadAhead<2, false, 3, true>>,
                          Shape<false, false, 0>>;
     check_kernel<WithTailNum<Fp6Rg, ck_tile::TailNumber::One>::type>(
         128, 256, 4 * 512, kSparseScaleShift);
@@ -122,7 +123,7 @@ TEST(MxGemmTdmScheduledSmoke, Fp6ShortK)
                             4,
                             1,
                             16,
-                            Tu<1, 1, 0, false, false>,
+                            Tu<1, 1, DirectReads<0>>,
                             Shape<false, false, 1>>;
     check_kernel<WithTailNum<Fp6Short, ck_tile::TailNumber::Two>::type>(
         512, 32, 80, kSparseScaleShift);
@@ -144,7 +145,7 @@ TEST(MxGemmTdmScheduledSmoke, Fp6RegisterScales)
                            4,
                            1,
                            16,
-                           Tu<1, 1, 0, false, false, true, 2, false, true>,
+                           Tu<1, 1, DirectReads<0, true, 2, true>>,
                            Shape<true, true, 0>>;
     check_kernel<WithTailNum<Fp6Sreg, ck_tile::TailNumber::Two>::type>(
         128 + 21, 64 + 45, 5 * 128 + 48, kSparseScaleShift);
