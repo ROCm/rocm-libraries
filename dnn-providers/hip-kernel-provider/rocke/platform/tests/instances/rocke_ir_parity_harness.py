@@ -23,10 +23,6 @@ from rocke.core.llvm_profile import LlvmProfileRefusal
 #: a failing check prints in its re-record command.
 GOLDEN_NAME = "representative"
 
-#: This corpus's name in the golden index (``python tools/golden.py list``), which
-#: a failing check prints in its re-record command.
-GOLDEN_NAME = "representative"
-
 
 def safe(name: str) -> str:
     return name.replace("/", "__").replace(":", "_") + ".ll"
