@@ -6420,7 +6420,20 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     {
 #ifdef HIPBLASLT_USE_ROCROLLER
         if(useRocRoller(handle, prob))
+        {
+            // rocRoller loads its kernels itself, not through the adapter that
+            // loads the copies, so every launch would run from one address and
+            // the time would not be of a cold instruction cache.
+            if(codeObjectRotationCopies() > 0)
+            {
+                log_error(__func__,
+                          "HIPBLASLT_ICACHE_ROTATE_COPIES does not apply to a GEMM that runs "
+                          "on the rocRoller backend; unset it, or set "
+                          "HIPBLASLT_USE_ROCROLLER=0 to run the GEMM on TensileLite");
+                return rocblaslt_status_not_implemented;
+            }
             return runRocRollerContractionProblem(handle, algo, prob);
+        }
 #endif
         std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
                                                library;

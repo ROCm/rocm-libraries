@@ -272,6 +272,8 @@ secure execution context ignores them.
           ``hipblaslt-bench --icache_rotate`` sets it.
         | Each copy takes device memory for every code object loaded. If a copy cannot be
           loaded, the library warns and launches from the original code objects.
+        | A GEMM that runs on the rocRoller backend fails with this variable set,
+          since rocRoller loads its kernels itself.
       - | 0 or unset: Disabled (default)
         | 1 to 1024: Number of extra copies
         | Other values are ignored with an error message.

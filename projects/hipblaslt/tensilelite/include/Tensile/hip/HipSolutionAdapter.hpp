@@ -276,6 +276,12 @@ namespace TensileLite
             std::vector<std::vector<hipModule_t>>                       m_extraModuleCopies;
             std::vector<std::unordered_map<std::string, hipFunction_t>> m_extraKernels;
             std::atomic<int>                                            m_currentRotationCopy{0};
+            // m_moduleByCodeObject for the copies: the module that copy k (k > 0)
+            // of a code object file was loaded into, keyed by {k, the file's key},
+            // so a lookup from copy k also tries the kernel's own code object
+            // first. A map rather than another array parallel to
+            // m_extraModuleCopies, so it adds no size invariant. Guarded by m_access.
+            std::map<std::pair<int, std::string>, hipModule_t> m_copyModuleByCodeObject;
             // Automatic rotation (setCodeObjectRotation): the extra copies loaded
             // for each code object file, and the launch calls made so far, whose count
             // picks each call's copy. The copy is passed to getKernelFromCopy

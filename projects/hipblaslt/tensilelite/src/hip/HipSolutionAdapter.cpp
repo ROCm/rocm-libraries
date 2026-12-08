@@ -220,7 +220,15 @@ namespace TensileLite
             if(error == hipSuccess)
                 return error;
 
-            if(error != hipErrorLaunchFailure && error != hipErrorNoBinaryForGpu)
+            // Out of device memory with rotation copies loaded: the reload below
+            // frees the copies, which the originals may fit without.
+            bool reclaimsCopies = false;
+            if(error == hipErrorOutOfMemory)
+            {
+                std::lock_guard<std::mutex> guard(m_access);
+                reclaimsCopies = !m_copyModuleByCodeObject.empty();
+            }
+            if(error != hipErrorLaunchFailure && error != hipErrorNoBinaryForGpu && !reclaimsCopies)
             {
                 logCodeObjectLoadError(path, error);
                 return error;
@@ -280,6 +288,7 @@ namespace TensileLite
                     kernel.store(nullptr, std::memory_order_release);
                 });
                 m_extraKernels.clear();
+                m_copyModuleByCodeObject.clear();
                 m_currentRotationCopy.store(0);
                 // A copy another thread is loading now must not be recorded into the
                 // slots just removed.
@@ -806,7 +815,68 @@ namespace TensileLite
                || copyIdx > (int)m_extraKernels.size())
                 copyIdx = 0;
 
-            auto const& modules = copyIdx ? m_extraModuleCopies[copyIdx - 1] : m_modules;
+            // The kernel's own code object, so a kernel that is there needs no
+            // lookup that fails: a failed lookup replaces an error the caller had
+            // pending. A helper kernel's is the helper code object, whichever code
+            // object its invocation names. Empty when unknown.
+            std::string const ownKey
+                = helperKernel
+                      ? m_helperCodeObject
+                      : (codeObjectFile.empty() ? std::string() : removeXnack(codeObjectFile));
+
+            // Looks the kernel up in copy `copy` (0 = the original modules) and
+            // caches it there: its own code object first, then every module of
+            // the copy in load order.
+            auto findInCopy = [&](int copy) -> hipError_t {
+                auto cache = [&] {
+                    if(copy)
+                        m_extraKernels[copy - 1][name] = rv;
+                    else
+                        m_kernels.insert(name, rv).store(rv, std::memory_order_release);
+                };
+
+                if(!ownKey.empty())
+                {
+                    hipModule_t own = nullptr;
+                    if(copy == 0)
+                    {
+                        auto it = m_moduleByCodeObject.find(ownKey);
+                        if(it != m_moduleByCodeObject.end())
+                            own = it->second;
+                    }
+                    else
+                    {
+                        auto it = m_copyModuleByCodeObject.find({copy, ownKey});
+                        if(it != m_copyModuleByCodeObject.end())
+                            own = it->second;
+                        else if(m_moduleByCodeObject.count(ownKey) != 0)
+                            // The copy lacks the file that holds the kernel, so
+                            // none of its modules has it: go to the original.
+                            return hipErrorNotFound;
+                    }
+                    if(own)
+                    {
+                        hipError_t const ownErr = m_moduleApi.getFunction(&rv, own, name.c_str());
+                        if(ownErr == hipSuccess)
+                            cache();
+                        if(ownErr != hipErrorNotFound)
+                            return ownErr;
+                        (void)m_moduleApi.getLastError(); // clear hipErrorNotFound
+                    }
+                }
+
+                hipError_t found = hipErrorNotFound;
+                for(auto module : copy ? m_extraModuleCopies[copy - 1] : m_modules)
+                {
+                    found = m_moduleApi.getFunction(&rv, module, name.c_str());
+                    if(found == hipSuccess)
+                        cache();
+                    if(found != hipErrorNotFound)
+                        return found;
+                    (void)m_moduleApi.getLastError(); // clear hipErrorNotFound
+                }
+                return found;
+            };
 
             if(copyIdx)
             {
@@ -817,86 +887,19 @@ namespace TensileLite
                     rv = it->second;
                     return hipSuccess;
                 }
+                err = findInCopy(copyIdx);
+                if(err != hipErrorNotFound)
+                    return err;
+                // The copy does not hold the kernel's code object (its copy was
+                // not loaded): the original modules still resolve it.
             }
-            else if(hipFunction_t cached = cachedKernel(name))
+
+            if(hipFunction_t cached = cachedKernel(name))
             {
                 rv = cached;
                 return hipSuccess;
             }
-            else if(helperKernel || !codeObjectFile.empty())
-            {
-                // The kernel's own code object first, so a kernel that is there
-                // needs no lookup that fails. A helper kernel's is the helper
-                // code object, whichever code object its invocation names.
-                auto own = m_moduleByCodeObject.find(helperKernel ? m_helperCodeObject
-                                                                  : removeXnack(codeObjectFile));
-                if(own != m_moduleByCodeObject.end())
-                {
-                    err = m_moduleApi.getFunction(&rv, own->second, name.c_str());
-                    if(err == hipSuccess)
-                    {
-                        m_kernels.insert(name, rv).store(rv, std::memory_order_release);
-                        return err;
-                    }
-                    if(err != hipErrorNotFound)
-                        return err;
-                    (void)m_moduleApi.getLastError(); // clear hipErrorNotFound
-                }
-            }
-
-            for(auto module : modules)
-            {
-                err = m_moduleApi.getFunction(&rv, module, name.c_str());
-
-                if(err == hipSuccess)
-                {
-                    if(copyIdx)
-                        m_extraKernels[copyIdx - 1][name] = rv;
-                    else
-                        m_kernels.insert(name, rv).store(rv, std::memory_order_release);
-                    return err;
-                }
-                else if(err != hipErrorNotFound)
-                {
-                    return err;
-                }
-                else
-                {
-                    (void)m_moduleApi.getLastError(); // clear hipErrorNotFound
-                }
-            }
-
-            // If helper rotation copies were not loaded, fall back to the
-            // original m_modules so multi-kernel launches still resolve.
-            if(copyIdx > 0)
-            {
-                if(hipFunction_t cached = cachedKernel(name))
-                {
-                    rv = cached;
-                    return hipSuccess;
-                }
-
-                for(auto module : m_modules)
-                {
-                    err = m_moduleApi.getFunction(&rv, module, name.c_str());
-
-                    if(err == hipSuccess)
-                    {
-                        m_kernels.insert(name, rv).store(rv, std::memory_order_release);
-                        return err;
-                    }
-                    else if(err != hipErrorNotFound)
-                    {
-                        return err;
-                    }
-                    else
-                    {
-                        (void)m_moduleApi.getLastError(); // clear hipErrorNotFound
-                    }
-                }
-            }
-
-            return err;
+            return findInCopy(0);
         }
 
         hipError_t
@@ -905,6 +908,11 @@ namespace TensileLite
         {
             if(extraCopies <= 0)
                 return hipSuccess;
+
+            // The key loadCodeObjectFileOnce gives this file in m_moduleByCodeObject.
+            size_t const      nameStart = path.rfind('/');
+            std::string const key
+                = removeXnack(path.substr(nameStart == std::string::npos ? 0 : nameStart + 1));
 
             // Pre-grow the parallel arrays. getKernelFromCopy indexes both with one
             // copy index, so a failed allocation must not leave them different
@@ -968,9 +976,11 @@ namespace TensileLite
                               << (i + 1) << " of " << path << " was loading" << std::endl;
                     return hipErrorContextIsDestroyed;
                 }
-                recordModule(pending, m_moduleImages, [this, i](hipModule_t module) {
-                    m_extraModuleCopies[i].push_back(module);
-                });
+                hipModule_t const module
+                    = recordModule(pending, m_moduleImages, [this, i](hipModule_t module) {
+                          m_extraModuleCopies[i].push_back(module);
+                      });
+                m_copyModuleByCodeObject[{i + 1, key}] = module;
                 m_loadedModuleNames.push_back(
                     concatenate("File ", path, " (rotation copy ", i + 1, ")"));
             }
@@ -1078,8 +1088,9 @@ namespace TensileLite
 
             // The failed load is reported here; it is not the caller's error.
             (void)m_moduleApi.getLastError();
-            // The copies already loaded stay until the adapter is destroyed, but
-            // launches go back to the original modules.
+            // Launches go back to the original modules. The copies already loaded
+            // stay; if a later code object load runs out of device memory,
+            // loadCodeObjectFile's reload frees them.
             m_autoRotationCopies.store(0, std::memory_order_release);
             std::cerr << "[icache-rotate] WARNING: loading the rotation copies of " << path
                       << " failed (" << hipGetErrorString(err)
