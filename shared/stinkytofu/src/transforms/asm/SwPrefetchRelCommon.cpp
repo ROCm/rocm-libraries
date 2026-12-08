@@ -678,7 +678,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
     int64_t kLocalNextIn, std::unordered_map<std::string, int64_t>& labelOff,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, GfxArchID archId,
     bool emitXnackWait, bool allowMutate, bool allowSwPrefetchInsertion, std::ostream* planOs,
-    std::ostream* insertDbgOut, const char* debugPassTag, SwPrefetchSpacing* spacing = nullptr) {
+    std::ostream* insertDbgOut, const char* debugPassTag) {
     SwPrefetchGridWalkResult result;
     result.kNext = kLocalNextIn;
     if (bbGridAnchorGlobal == kSwPrefetchNoPerBbGridAnchor) return result;
@@ -759,8 +759,6 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
             const bool cfgGate = cfgGateQualifiesPerBbAnchor(P, globalPcBefore, globalPcAfter,
                                                              instBytes, bbGridAnchorGlobal);
             const bool wouldInsert = layoutGate && cfgGate;
-            const bool spacingDrop =
-                wouldInsert && allowMutate && spacing != nullptr && spacing->tooClose(P);
             const bool getpcRedirect =
                 getpcPcRelChainGuardRemaining > 0u && !getpcWindowIters.empty();
             const bool pathEntered = cfgPathEnteredPostCp(globalPcBefore, instBytes);
@@ -797,20 +795,12 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                 *planOs << "\n";
             }
 
-            if (spacingDrop) {
-                ++result.skipCount;
-                ++spacing->suppressed;
-                if (insertDbgOut != nullptr)
-                    *insertDbgOut << "[" << debugPassTag << "] min-spacing drop: P=" << P
-                                  << " last=" << spacing->lastInsertGlobal << " BB=\""
-                                  << bb.getLabel() << "\"\n";
-            } else if (wouldInsert) {
+            if (wouldInsert) {
                 if (planOs != nullptr) ++result.planInsert;
                 if (allowMutate && allowSwPrefetchInsertion && builder != nullptr) {
                     const std::string name =
                         swPrefetchPerBbRelLabelName(blockGlobalByteOffset, result.kNext);
                     if (!swPrefetchLabelNameExists(bb, name)) {
-                        if (spacing != nullptr) spacing->lastInsertGlobal = P;
                         labelOff[name] = globalPcAfter;
                         if (getpcRedirect) {
                             insertPrefetchBeforeGetpcAndRewalkWindow(
@@ -862,12 +852,6 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
         const bool tailInterval = tailLowerLayout < P && P <= blockEndGlobal;
         const bool cfgGate = pathEntered && tailInterval;
         const bool wouldInsert = layoutGate && cfgGate;
-        if (wouldInsert && allowMutate && spacing != nullptr && spacing->tooClose(P)) {
-            ++result.skipCount;
-            ++spacing->suppressed;
-            break;
-        }
-
         if (planOs != nullptr) {
             *planOs << "  [insert-site grid=per_bb_anchor bbAnchor=" << bbGridAnchorGlobal
                     << " localK=" << result.kNext << " P=" << P
@@ -890,7 +874,6 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                 const std::string name =
                     swPrefetchPerBbRelLabelName(blockGlobalByteOffset, result.kNext);
                 if (!swPrefetchLabelNameExists(bb, name)) {
-                    if (spacing != nullptr) spacing->lastInsertGlobal = P;
                     labelOff[name] = blockEndGlobal;
                     appendSwPrefetchInstPcRel(bb, archId, *builder, &labelOff,
                                               blockGlobalByteOffset, totalBytes, asmSetSymbols,
@@ -1305,13 +1288,13 @@ int insertSwPrefetchLabelsDynamicPerBbAnchor(
     BasicBlock& bb, int64_t blockGlobalByteOffset, int64_t bbEntryAccum, int64_t bbGridAnchorGlobal,
     int64_t kLocalNextIn, GfxArchID archId, std::ostream* dbgOut,
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
-    bool allowSwPrefetchInsertion, const char* debugPassTag, SwPrefetchSpacing* spacing) {
+    bool allowSwPrefetchInsertion, const char* debugPassTag) {
     std::unordered_map<std::string, int64_t> labelOff;
     if (bbGridAnchorGlobal == kSwPrefetchNoPerBbGridAnchor) return 0;
     const SwPrefetchGridWalkResult result = walkSwPrefetchRelGridInBlockPerBbAnchor(
         bb, blockGlobalByteOffset, bbEntryAccum, bbGridAnchorGlobal, kLocalNextIn, labelOff,
         asmSetSymbols, archId, emitXnackWait, allowSwPrefetchInsertion, allowSwPrefetchInsertion,
-        nullptr, dbgOut, debugPassTag, spacing);
+        nullptr, dbgOut, debugPassTag);
     return result.insertCount;
 }
 

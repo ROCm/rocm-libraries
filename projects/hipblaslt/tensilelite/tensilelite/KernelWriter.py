@@ -79,7 +79,7 @@ from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
-  SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES, SW_INSTRUCTION_PREFETCH_MIN_SPACING_BYTES
+  SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
 from .Common.LdsReadPlan import effective_lrvw_tile, effective_lrvw_unroll, \
   force_lrvw_tile_one
 from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
@@ -7816,7 +7816,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                "UseSgprForGRO": kernel["_UseSgprForGRO"],
                                "EnableSwInstructionPrefetchRelStatic": swpRelEnable,
                                "SwInstructionPrefetchEntryWindowBytes": SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES,
-                               "SwInstructionPrefetchMinSpacingBytes": SW_INSTRUCTION_PREFETCH_MIN_SPACING_BYTES,
                                # Cluster-barrier handshake insertion in Gfx1250Backend
                                # (kernel-scope at every OptLevel when set).
                                "ClusterBarrier": bool(kernel.get("ClusterBarrier", False)),

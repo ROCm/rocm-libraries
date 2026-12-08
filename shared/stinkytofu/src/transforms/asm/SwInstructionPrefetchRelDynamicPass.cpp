@@ -66,7 +66,7 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
             inserted = insertSwPrefetchLabelsDynamicPerBbAnchor(
                 bb, blockGlobalStart, bbEntryAccum, anchor, 0, archId,
                 m_debug ? m_debugStream : nullptr, &m_asmSetSymbols, emitXnackWait, allowIns,
-                getName(), m_spacing.minBytes > 0 ? &m_spacing : nullptr);
+                getName());
         } else {
             inserted = insertSwPrefetchLabelsDynamic(
                 bb, blockGlobalStart, bbEntryAccum, 0, archId, m_debug ? m_debugStream : nullptr,
@@ -117,8 +117,6 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
         if (m_debug && m_entryWindowBytes > 0)
             *m_debugStream << "[" << getName() << "] entry window " << m_entryWindowBytes
                            << " B: inserted " << entryInserted << " hint(s)\n";
-        m_spacing.lastInsertGlobal = -1;
-        m_spacing.suppressed = 0;
 
         computeSwPrefetchRelPhase1Accum(func, &m_asmSetSymbols, m_phase1,
                                         m_debug ? m_debugStream : nullptr, getName(),
@@ -154,8 +152,7 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
 
         if (m_debug) {
             *m_debugStream << "[" << getName() << "] Phase 2 complete: totalPrefetchInserted="
-                           << m_totalPrefetchInserted
-                           << " minSpacingDropped=" << m_spacing.suppressed << "\n";
+                           << m_totalPrefetchInserted << "\n";
             *m_debugStream << "[" << getName()
                            << "] total instruction count = " << m_totalInstructionCount << "\n";
             *m_debugStream << "[" << getName() << "] total cycles = " << m_totalCycles << "\n";
@@ -184,10 +181,6 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
         m_entryWindowBytes = bytes;
     }
 
-    void setMinSpacingBytes(int64_t bytes) {
-        m_spacing.minBytes = bytes;
-    }
-
    private:
     SwPrefetchRelPhase1Accum m_phase1;
     int64_t m_totalCycles = 0;
@@ -203,7 +196,6 @@ class SwInstructionPrefetchRelDynamicPass : public StinkyInstPass {
     /// Default true: `P_bb(localK) = A(bb) + localK×4096` with `A` from phase 1.
     bool m_usePerBbAnchorPrefetchGrid = true;
     int64_t m_entryWindowBytes = 0;
-    SwPrefetchSpacing m_spacing;
     std::string m_debugOutputPath;
     std::ofstream m_debugFile;
     std::ostream* m_debugStream = &std::cerr;
@@ -213,12 +205,10 @@ char SwInstructionPrefetchRelDynamicPass::ID = 0;
 
 std::unique_ptr<Pass> createSwInstructionPrefetchRelDynamicPass(const std::string& debugOutputPath,
                                                                 bool usePerBbAnchorPrefetchGrid,
-                                                                int entryWindowBytes,
-                                                                int minSpacingBytes) {
+                                                                int entryWindowBytes) {
     auto p = std::make_unique<SwInstructionPrefetchRelDynamicPass>();
     p->setUsePerBbAnchorPrefetchGrid(usePerBbAnchorPrefetchGrid);
     p->setEntryWindowBytes(entryWindowBytes);
-    p->setMinSpacingBytes(minSpacingBytes);
     p->setDebugOutputPath(debugOutputPath);
     if (!debugOutputPath.empty()) p->setDebug(true);
     return p;
@@ -229,7 +219,6 @@ std::unique_ptr<Pass> createSwInstructionPrefetchRelDynamicPass(StinkyAsmModule&
     auto p = std::make_unique<SwInstructionPrefetchRelDynamicPass>();
     p->setUsePerBbAnchorPrefetchGrid(usePerBbAnchorPrefetchGrid);
     p->setEntryWindowBytes(module.getModuleOptions().SwInstructionPrefetchEntryWindowBytes);
-    p->setMinSpacingBytes(module.getModuleOptions().SwInstructionPrefetchMinSpacingBytes);
     if (!module.getOutputDir().empty()) {
         const std::string costBasename =
             module.getOutputName().empty() ? module.getName() : module.getOutputName();

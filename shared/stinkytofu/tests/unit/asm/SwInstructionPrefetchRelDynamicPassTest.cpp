@@ -457,12 +457,11 @@ std::vector<int> prefetchKlengths(const BasicBlock& bb) {
     return out;
 }
 
-int runRelDynamic(Function& func, const GemmTileConfig& cfg, int entryWindow, int minSpacing) {
+int runRelDynamic(Function& func, const GemmTileConfig& cfg, int entryWindow) {
     PassManager pm;
     registerAllAnalyses(pm.getAnalysisManager());
     pm.setGemmTileConfig(cfg);
-    pm.addPass(
-        createSwInstructionPrefetchRelDynamicPass(std::string{}, true, entryWindow, minSpacing));
+    pm.addPass(createSwInstructionPrefetchRelDynamicPass(std::string{}, true, entryWindow));
     pm.run(func);
     int c = 0;
     for (BasicBlock& b : func) c += countPrefetchInstPcRel(b);
@@ -474,7 +473,7 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_LargeKernel_Covers25
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 40000);
 
-    runRelDynamic(*func, gemmConfig, 32640, 0);
+    runRelDynamic(*func, gemmConfig, 32640);
     const auto insts = realInsts(*bb);
     ASSERT_GE(insts.size(), 8u);
     for (int k = 0; k < 8; ++k) {
@@ -490,7 +489,7 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_LargeKernel_Covers25
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_GoesBeforeFirstInstruction) {
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 12000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
     const auto insts = realInsts(*bb);
     ASSERT_GE(insts.size(), 2u);
     EXPECT_EQ(insts[0].first, "s_prefetch_inst_pc_rel");
@@ -522,7 +521,7 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_SkipsLeadingScalarPr
     createSetregInBlock(bb, arch, HwReg::ID_MODE, en.offset, en.size, 1);
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 12000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
     const auto insts = realInsts(*bb);
     ASSERT_GE(insts.size(), 4u);
     EXPECT_EQ(insts[0].first, "s_setreg_IMM32_b32");
@@ -537,7 +536,7 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_DoesNotSkipOtherSetr
     createSetregInBlock(bb, arch, HwReg::ID_MODE, 25, 1, 1);
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 12000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
     const auto insts = realInsts(*bb);
     ASSERT_GE(insts.size(), 3u);
     EXPECT_EQ(insts[0].first, "s_prefetch_inst_pc_rel");
@@ -545,13 +544,14 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_DoesNotSkipOtherSetr
     EXPECT_EQ(insts[2].first, "s_setreg_IMM32_b32");
 }
 
-TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_ScalarPrefetchEnable_RunningTwiceInsertsOneSet) {
+TEST_F(SwInstructionPrefetchRelDynamicPassTest,
+       EntryWindow_ScalarPrefetchEnable_RunningTwiceInsertsOneSet) {
     const HwReg::SubField en = HwReg::modeScalarPrefetchEn(arch);
     createSetregInBlock(bb, arch, HwReg::ID_MODE, en.offset, en.size, 1);
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 12000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
     EXPECT_EQ(prefetchLiterals(*bb).size(), 2u);
 }
 
@@ -564,7 +564,7 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest,
     createSetregInBlock(body, arch, HwReg::ID_MODE, en.offset, en.size, 1);
     createVAddInBlock(body, arch, 3, 4, 5);
     appendAlignDirective(body, 12000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
     EXPECT_EQ(countPrefetchInstPcRel(*bb), 0);
     const auto insts = realInsts(*body);
     ASSERT_GE(insts.size(), 6u);
@@ -574,70 +574,34 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest,
     EXPECT_EQ(insts[3].first, "s_prefetch_inst_pc_rel");
     EXPECT_EQ(insts[4].first, "s_prefetch_inst_pc_rel");
     EXPECT_EQ(insts[5].first, "v_add_f32");
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_SmallKernel_IsClampedToTheKernel) {
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 1000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 32640, 0), 1);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 32640), 1);
     EXPECT_EQ(prefetchKlengths(*bb), std::vector<int>{6});
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_KernelSmallerThanOneLine_HasNoHints) {
     for (int i = 0; i < 10; ++i) createVAddInBlock(bb, arch, 0, 1, 2);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 32640, 0), 0);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 32640), 0);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_RunningTwiceInsertsOneSet) {
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 12000);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192, 0), 2);
-}
-
-TEST(SwPrefetchSpacingTest, DropsOnlyHintsAheadOfTheLastOneWithinMinBytes) {
-    SwPrefetchSpacing s;
-    s.minBytes = 2048;
-    s.lastInsertGlobal = 10000;
-    EXPECT_TRUE(s.tooClose(11000));
-    EXPECT_FALSE(s.tooClose(13000));
-    EXPECT_FALSE(s.tooClose(9000));
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_ZeroIsOff) {
     for (int i = 0; i < 10; ++i) createVAddInBlock(bb, arch, 0, 1, 2);
-    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 0, 0), 0);
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 0), 0);
 }
 
 TEST(SwInstructionPrefetchRelDynamicDefaults, ModuleOptionsDefaultToOff) {
     const StinkyAsmModule::ModuleOptions opts{};
     EXPECT_EQ(opts.SwInstructionPrefetchEntryWindowBytes, 0);
-    EXPECT_EQ(opts.SwInstructionPrefetchMinSpacingBytes, 0);
-}
-
-TEST_F(SwInstructionPrefetchRelDynamicPassTest, MinSpacing_DropsHintsAtCloseBlockStarts) {
-    auto build = [&](Function& f) {
-        BasicBlock* e = f.createBasicBlock("entry");
-        createVAddInBlock(e, arch, 0, 1, 2);
-        appendAlignDirective(e, 32632);
-        createVAddInBlock(e, arch, 0, 1, 2);
-        for (int b = 0; b < 12; ++b) {
-            BasicBlock* x = f.createBasicBlock("blk" + std::to_string(b));
-            for (int i = 0; i < 64; ++i) createVAddInBlock(x, arch, 0, 1, 2);
-        }
-    };
-    Function plain("sw_prefetch_spacing_plain");
-    setFunctionArch(plain, arch);
-    build(plain);
-    const int without = runRelDynamic(plain, gemmConfig, 0, 0);
-
-    Function spaced("sw_prefetch_spacing_on");
-    setFunctionArch(spaced, arch);
-    build(spaced);
-    const int with = runRelDynamic(spaced, gemmConfig, 0, 2048);
-
-    EXPECT_GT(without, 6) << "expected one hint per block start without spacing";
-    EXPECT_LT(with, without);
-    EXPECT_GE(with, 1);
 }
