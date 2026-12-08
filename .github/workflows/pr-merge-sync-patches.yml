@@ -1,10 +1,10 @@
 # Apply Every Merged PR Patch to Subrepos
 # ----------------------------------------
 # A develop push can contain more than one merged pull request. This workflow
-# enumerates the complete pushed first-parent range and synchronizes each commit
-# oldest-first so a later patch always sees its predecessors in the mirror.
-# Runs are serialized for develop because every configured destination consumes
-# the same ordered source history.
+# enumerates the complete first-parent range since the last successful run and
+# synchronizes each commit oldest-first. Runs are serialized for develop; if
+# GitHub replaces a pending run, its successor recovers the omitted range from
+# the last successful run's head SHA.
 
 name: Merged PR to Patch Subrepos
 
@@ -24,6 +24,7 @@ jobs:
   patch:
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     steps:
@@ -60,9 +61,11 @@ jobs:
 
       - name: Synchronize every merged PR in the push
         env:
+          ACTIONS_TOKEN: ${{ github.token }}
           AFTER_SHA: ${{ github.event.after }}
           BEFORE_SHA: ${{ github.event.before }}
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          GITHUB_WORKFLOW_FILE: pr-merge-sync-patches.yml
           REPOSITORY: ${{ github.repository }}
         run: |
           python .github/scripts/pr_merge_sync_push_range.py \

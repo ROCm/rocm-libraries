@@ -47,19 +47,21 @@ import os
 import requests
 import time
 import logging
+from urllib.parse import quote
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
 
 class GitHubCLIClient:
-    def __init__(self) -> None:
-        """Initialize the GitHub API client using GitHub App authentication."""
+    def __init__(self, token: Optional[str] = None) -> None:
+        """Initialize the GitHub API client with an explicit or environment token."""
         self.api_url = "https://api.github.com"
         self.session = requests.Session()
+        auth_token = token if token is not None else self._get_token()
         self.session.headers.update(
             {
-                "Authorization": f"Bearer {self._get_token()}",
+                "Authorization": f"Bearer {auth_token}",
                 "Accept": "application/vnd.github+json",
             }
         )
@@ -340,6 +342,22 @@ class GitHubCLIClient:
         return self._get_paginated_json(
             url, f"Failed to fetch pull requests for commit {commit_sha} in {repo}"
         )
+
+    def get_successful_workflow_runs(
+        self, repo: str, workflow: str, branch: str
+    ) -> List[dict]:
+        """Return recent successful push runs for a workflow and branch."""
+        workflow_path = quote(workflow, safe="")
+        branch_name = quote(branch, safe="")
+        url = (
+            f"{self.api_url}/repos/{repo}/actions/workflows/{workflow_path}/runs"
+            f"?branch={branch_name}&event=push&status=success&per_page=100"
+        )
+        logger.debug(f"Request URL: {url}")
+        data = self._get_json(
+            url, f"Failed to fetch successful {workflow} runs for {branch} in {repo}"
+        )
+        return data.get("workflow_runs", [])
 
     def get_squash_merge_commit(self, repo: str, pr_number: int) -> Optional[str]:
         """Get the squash merge commit SHA of a merged pull request."""

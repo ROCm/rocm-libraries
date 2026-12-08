@@ -3,6 +3,7 @@
 
 import argparse
 import logging
+import os
 import subprocess
 from dataclasses import dataclass
 from typing import List, Optional
@@ -44,6 +45,46 @@ def _run_git(args: List[str]) -> str:
     if result.returncode != 0:
         raise RuntimeError(f"Git command failed: git {' '.join(args)}\n{result.stderr}")
     return result.stdout.strip()
+
+
+def _is_ancestor(ancestor_sha: str, descendant_sha: str) -> bool:
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor_sha, descendant_sha],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in {0, 1}:
+        raise RuntimeError(
+            "Git command failed: git merge-base --is-ancestor "
+            f"{ancestor_sha} {descendant_sha}\n{result.stderr}"
+        )
+    return result.returncode == 0
+
+
+def find_last_successful_sha(
+    client: GitHubCLIClient,
+    repo: str,
+    workflow: str,
+    branch: str,
+    current_run_id: int,
+    after_sha: str,
+) -> str:
+    """Return the newest successful workflow head ancestral to this push."""
+    runs = client.get_successful_workflow_runs(repo, workflow, branch)
+    for run in runs:
+        if run.get("id") == current_run_id:
+            continue
+        candidate = run.get("head_sha")
+        if candidate and _is_ancestor(candidate, after_sha):
+            logger.info(
+                f"Resuming after successful run {run.get('id')} at {candidate[:7]}"
+            )
+            return candidate
+    raise RuntimeError(
+        f"No successful {workflow} run on {branch} is an ancestor of {after_sha}; "
+        "refusing to use the push event's incomplete range"
+    )
 
 
 def list_push_commits(before_sha: str, after_sha: str) -> List[str]:
@@ -141,13 +182,68 @@ def sync_push_range(
         )
 
 
+def sync_push_event(
+    mirror_client: GitHubCLIClient,
+    actions_client: GitHubCLIClient,
+    config: List[RepoEntry],
+    repo: str,
+    workflow: str,
+    branch: str,
+    current_run_id: int,
+    event_before_sha: str,
+    after_sha: str,
+    *,
+    dry_run: bool = False,
+) -> None:
+    """Resume after the last successful run, recovering replaced pending pushes."""
+    before_sha = find_last_successful_sha(
+        actions_client, repo, workflow, branch, current_run_id, after_sha
+    )
+    if before_sha != event_before_sha:
+        logger.info(
+            f"Expanding event range {event_before_sha[:7]}..{after_sha[:7]} to "
+            f"{before_sha[:7]}..{after_sha[:7]}"
+        )
+    sync_push_range(
+        mirror_client,
+        config,
+        repo,
+        before_sha,
+        after_sha,
+        dry_run=dry_run,
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     args = parse_arguments(argv)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
-    client = GitHubCLIClient()
+    mirror_client = GitHubCLIClient()
     config = load_repo_config(args.config)
+    workflow = os.getenv("GITHUB_WORKFLOW_FILE")
+    if workflow:
+        actions_token = os.getenv("ACTIONS_TOKEN")
+        branch = os.getenv("GITHUB_REF_NAME")
+        run_id = os.getenv("GITHUB_RUN_ID")
+        if not actions_token or not branch or not run_id:
+            raise RuntimeError(
+                "ACTIONS_TOKEN, GITHUB_REF_NAME, and GITHUB_RUN_ID are required "
+                "when GITHUB_WORKFLOW_FILE is set"
+            )
+        sync_push_event(
+            mirror_client,
+            GitHubCLIClient(token=actions_token),
+            config,
+            args.repo,
+            workflow,
+            branch,
+            int(run_id),
+            args.before,
+            args.after,
+            dry_run=args.dry_run,
+        )
+        return
     sync_push_range(
-        client,
+        mirror_client,
         config,
         args.repo,
         args.before,

@@ -65,6 +65,93 @@ class ListPushCommitsTest(unittest.TestCase):
             sut.list_push_commits("0" * 40, self.commits[-1])
 
 
+class SuccessfulWorkflowRunsClientTest(unittest.TestCase):
+    def test_requests_only_successful_push_runs_for_the_branch(self):
+        client = sut.GitHubCLIClient(token="token")
+        with patch.object(
+            client,
+            "_get_json",
+            return_value={"workflow_runs": [{"id": 12, "head_sha": "a" * 40}]},
+        ) as get_json:
+            runs = client.get_successful_workflow_runs(
+                "ROCm/rocm-libraries", "pr-merge-sync-patches.yml", "develop"
+            )
+        self.assertEqual(runs, [{"id": 12, "head_sha": "a" * 40}])
+        url = get_json.call_args.args[0]
+        self.assertIn("branch=develop", url)
+        self.assertIn("event=push", url)
+        self.assertIn("status=success", url)
+
+
+class FindLastSuccessfulShaTest(unittest.TestCase):
+    AFTER = "e" * 40
+    CHECKPOINT = "a" * 40
+
+    def test_uses_newest_ancestral_success_and_excludes_current_run(self):
+        client = MagicMock()
+        client.get_successful_workflow_runs.return_value = [
+            {"id": 400, "head_sha": "d" * 40},
+            {"id": 399, "head_sha": "c" * 40},
+            {"id": 398, "head_sha": self.CHECKPOINT},
+        ]
+        with patch.object(sut, "_is_ancestor", side_effect=[False, True]) as check:
+            result = sut.find_last_successful_sha(
+                client,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                400,
+                self.AFTER,
+            )
+        self.assertEqual(result, self.CHECKPOINT)
+        self.assertEqual(
+            check.call_args_list,
+            [call("c" * 40, self.AFTER), call(self.CHECKPOINT, self.AFTER)],
+        )
+
+    def test_fails_without_a_successful_ancestral_checkpoint(self):
+        client = MagicMock()
+        client.get_successful_workflow_runs.return_value = [
+            {"id": 399, "head_sha": "c" * 40}
+        ]
+        with patch.object(sut, "_is_ancestor", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "refusing to use"):
+                sut.find_last_successful_sha(
+                    client,
+                    "ROCm/rocm-libraries",
+                    "pr-merge-sync-patches.yml",
+                    "develop",
+                    400,
+                    self.AFTER,
+                )
+
+    def test_replaced_pending_range_resumes_from_last_success(self):
+        mirror_client = MagicMock()
+        actions_client = MagicMock()
+        with patch.object(
+            sut, "find_last_successful_sha", return_value=self.CHECKPOINT
+        ), patch.object(sut, "sync_push_range") as sync:
+            sut.sync_push_event(
+                mirror_client,
+                actions_client,
+                [],
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                400,
+                "d" * 40,
+                self.AFTER,
+            )
+        sync.assert_called_once_with(
+            mirror_client,
+            [],
+            "ROCm/rocm-libraries",
+            self.CHECKPOINT,
+            self.AFTER,
+            dry_run=False,
+        )
+
+
 class ResolvePullRequestTest(unittest.TestCase):
     SHA = "a" * 40
 
