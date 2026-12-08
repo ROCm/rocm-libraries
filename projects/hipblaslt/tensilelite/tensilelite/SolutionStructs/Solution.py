@@ -85,7 +85,7 @@ from ..Common.ValidParameters import validParameters, \
                                             SW_INSTRUCTION_PREFETCH_ABSOLUTE, \
                                             SW_INSTRUCTION_PREFETCH_AUTO
 from .Naming import getSolutionNameFull
-from .Problem import ProblemType
+from .Problem import ProblemType, isFusedA2A
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
   b_rotate_reason as segBRotateReason, \
@@ -1022,6 +1022,61 @@ def _defaultVectorWidth(regPerElem):
   while vw & (vw - 1):
     vw //= 2
   return vw
+
+
+def plrWhenLoopIters1Supported(state):
+  """PLRwhenLoopIters1: PrefetchLocalRead >= 1 at LoopIters == 1 (DepthU == MatrixInstK * LSU).
+
+  numItersPLR = PLR % LoopIters is 0 there, so the kernel would read each k-tile from LDS in
+  the iteration that consumes it (effective PLR0). With _PLRwhenLoopIters1 the writer reads
+  k-tile i+1 in iteration i into the second operand VGPR set, emits the loop as two copies
+  (one per set) and picks the starting set from the loop-count parity, so the loop always
+  leaves after the second copy (NGLL computes set 0, the NLL set 1). Returns (supported,
+  why-not). Every kernel outside the scope keeps its code unchanged."""
+  pt = state["ProblemType"]
+  numWaves = state["NumThreads"] // state["WavefrontSize"]
+  checks = (
+    ("matrix instructions", state["EnableMatrixInstruction"]),
+    ("LoopIters == 1", state["LoopIters"] == 1),
+    ("PrefetchLocalRead >= 1", state["PrefetchLocalRead"] >= 1),
+    ("ClusterLocalRead = 0", not state["ClusterLocalRead"]),
+    # PGR1 TDM keeps writer-authored barriers (no token planner) and loads k-tile i+1 in the
+    # iteration that would read it
+    ("PrefetchGlobalRead == 2", state["PrefetchGlobalRead"] == 2),
+    ("TDM for A and B", state["enableTDMA"] and state["enableTDMB"]),
+    ("no LDS write code", state["NoLdsWriteCode"]),
+    # the LDS barriers come from the token planner (SIA4 = SIA0 + StinkyTofu O3)
+    ("ScheduleIterAlg 4", state["_ScheduleIterAlg"] == 0 and state.get("_StinkyTofuOptLevel", 0) == 3),
+    ("InnerUnroll 1", state["InnerUnroll"] == 1),
+    ("LocalSplitU 1", state["LocalSplitU"] == 1),
+    ("two LDS buffers", state["NumLdsBlk"] == 2 and state.get("TDMPlusLdsBuf", 0) != 1 and not state["1LDSBuffer"]),
+    ("no TDMSplit / TDMFuse / decoupled PGR",
+     not state["TDMSplit"] and not state.get("TDMFuse", 0) and not pgrLevelsForTensors(state)[0]),
+    ("no HalfPLR / ExpandPointerSwap / UnrollLoopSwapGlobalReadOrder",
+     not state["HalfPLR"] and not state["ExpandPointerSwap"] and not state["UnrollLoopSwapGlobalReadOrder"]),
+    ("NoLoadLoop", not state["SuppressNoLoadLoop"] and not state["TailloopInNll"]),
+    ("no CustomMainLoopSchedule / UsePLRPack / ForceUnrollSubIter / subtile",
+     not state["UseCustomMainLoopSchedule"] and not state["UsePLRPack"] and not state["ForceUnrollSubIter"]
+     and not state.get("UseSubtileImpl")),
+    ("not persistent / RAP", not state["ReuseAcrossPersistent"] and not isPersistent(state)),
+    ("no DirectToVgpr / DirectToLds",
+     not (state["DirectToVgprA"] or state["DirectToVgprB"] or state["DirectToLdsA"] or state["DirectToLdsB"])),
+    ("no MX scales through VGPRs", not state.get("DirectToVgprMXSA") and not state.get("DirectToVgprMXSB")),
+    # the prologue's k-tile-0 read has no pack slot
+    ("no operand packing", all(state["UnrollMajorLDS%s" % tc] or state["enableLDSTr%s" % tc] for tc in "AB")
+     and not state["ConvertAfterDS"]),
+    ("not sparse / complex / F32X emulation",
+     not pt["Sparse"] and not pt["DataType"].isComplex() and not state["UseF32XEmulation"]),
+    ("not A2A, no AdaptiveGemmNTAB", not isFusedA2A(pt) and state["AdaptiveGemmNTAB"] == 0),
+    ("one summation index", pt["NumIndicesSummation"] == 1),
+    # with K a multiple of 2*DepthU openLoop has no one-tile escape and the loop exit is halved
+    ("AssertSummationElementMultiple % (2*DepthU) != 0",
+     state["AssertSummationElementMultiple"] % (state["DepthU"] * 2) != 0),
+  )
+  for why, ok in checks:
+    if not ok:
+      return False, why
+  return True, None
 
 
 def tailFoldMixedSets(state):
@@ -4777,6 +4832,16 @@ class Solution(collections.abc.Mapping):
       if tailFoldable(state):
         state["_TailFolding"] = True
         state["NoTailLoop"] = True
+
+    # PLRwhenLoopIters1 (fixed at codegen, never rejects): a PLR >= 1 kernel whose DepthU is one
+    # MatrixInstK prefetches the next k-tile instead of running as PLR0. Readers default it to False.
+    state.pop("_PLRwhenLoopIters1", None)
+    if state["Valid"] and state.get("LoopIters") == 1:
+      supported, why = plrWhenLoopIters1Supported(state)
+      if supported:
+        state["_PLRwhenLoopIters1"] = True
+      else:
+        print2("PLRwhenLoopIters1 off: %s" % why)
 
   @staticmethod
   def rapMaxResidentKTiles(state, problemType, isa, isaInfoMap, packedC0, packedC1):

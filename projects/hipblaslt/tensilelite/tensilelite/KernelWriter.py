@@ -135,6 +135,31 @@ def applyStinkyTofuOverrides(options, *overrideSets):
   return options
 
 
+# StinkyTofu module options a PLRwhenLoopIters1 kernel needs, and why.
+PLR_LI1_STINKYTOFU_OPTIONS = {
+  # The second loop copy's tensor load is read by the first copy of the next trip, a
+  # dependency that crosses the back edge: without it no barrier/wait guards the refill.
+  "EnableLoopCarriedTokenDeps": True,
+  # Its next-k-tile reads feed the next copy, not a WMMA of their own region.
+  "DsNextTripConsumers": True,
+}
+
+
+def plrLI1StinkyTofuOptions(options, *overrideSets):
+  """Force the PLRwhenLoopIters1 StinkyTofu options into options (after the overrides).
+
+  An override set that turns one of them off is rejected rather than ignored: the
+  kernel would race on LDS across the loop's back edge.
+  """
+  for overrides in overrideSets:
+    for name, value in PLR_LI1_STINKYTOFU_OPTIONS.items():
+      if name in overrides and bool(overrides[name]) != value:
+        raise RuntimeError("PLRwhenLoopIters1 needs StinkyTofu option %s=%s; an override sets %r"
+                           % (name, value, overrides[name]))
+  options.update(PLR_LI1_STINKYTOFU_OPTIONS)
+  return options
+
+
 def duplicateLabels(module):
   """Names of the labels module defines more than once, in first-seen order."""
   seen, duplicates = set(), []
@@ -287,6 +312,12 @@ class StateValues:
   tileChar1: str                         = ""
 
   numItersPLR: int                       = 0
+  # plrLI1Enabled: PLRwhenLoopIters1 (two loop copies, parity entry).
+  plrLI1: bool                           = False
+  # Which operand VGPR set iteration 0 of the section being emitted computes from.
+  plrLI1Phase: int                       = 0
+  # Label of the second loop copy where an odd loop count enters (unique per kernel).
+  plrLI1OddEntryLabel: str               = ""
   numVgprBuffer: int                     = 0
   # ReuseAcrossPersistent: which resident k-tile the section being emitted owns.
   # Lives in states (not on the writer) so it is covered by the emitter-state
@@ -1368,7 +1399,23 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # add rest of the mac here
         iterCode.addItems(macItems)
       else:
-        if(kernel["PrefetchGlobalRead"] >= 2):
+        if self.states.plrLI1 and kernel["PrefetchGlobalRead"] >= 2:
+          # PLRwhenLoopIters1: this k-tile's LDS buffer was read in the previous
+          # iteration, so issue the tensor load that refills it (k-tile i+2) first and
+          # read k-tile i+1 behind its own barrier. The load then has two iterations
+          # to land instead of one.
+          iterCode.add(pointerLWCode)
+          iterCode.add(globalReadCode)
+          iterCode.add(waitLWCode)
+          iterCode.add(syncCode)
+          iterCode.add(localReadCode)
+          iterCode.add(localWriteCode)
+          iterCode.add(pointerLRCode)
+          iterCode.add(waitCode)
+          iterCode.add(packPreCode)
+          iterCode.add(packCode)
+          iterCode.add(macIterCode)
+        elif(kernel["PrefetchGlobalRead"] >= 2):
           iterCode.add(waitLWCode)
           iterCode.add(syncCode)
           iterCode.add(localReadCode)
@@ -2943,7 +2990,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # currently we have localReadA and localReadB if iteration >= isBarrier
         # some case will not have localReads if PGR=0 or NoLoadLoop
         # known bug: wider localread + numItersPLR>1 may have chance to fail.
-        numPrefetchIter = (iteration//(kernel["LoopIters"]-self.states.numItersPLR))*((iteration+1)-(kernel["LoopIters"]-self.states.numItersPLR)) if kernel["PrefetchGlobalRead"] else 0
+        if self.states.plrLI1:
+          # every read of the only sub-iteration is for the next k-tile
+          numPrefetchIter = 1
+        else:
+          numPrefetchIter = (iteration//(kernel["LoopIters"]-self.states.numItersPLR))*((iteration+1)-(kernel["LoopIters"]-self.states.numItersPLR)) if kernel["PrefetchGlobalRead"] else 0
         numPrefetchIter = 0 if iteration >= isBarrier and not hasLocalRead else numPrefetchIter
         skipReadsIterA += numPrefetchIter
         skipReadsIterB += numPrefetchIter
@@ -3979,6 +4030,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     lastuIdx = False
     pflr     = self.states.numItersPLR
     localWriteEndIter = kernel["LoopIters"] - self.states.numItersPLR - 1
+    if self.states.plrLI1:
+      # The loop always leaves after its second copy: the NGLL computes set 0 and
+      # reads the last k-tile into set 1, which the NLL computes.
+      self.states.plrLI1Phase = 0 if isNGLL else 1
     dsWriteBA = False
     if isNGLL and UnrollLoopSwapGlobalReadOrder == 1 and NLLindex == 0 and NLLnum == 2:
       dsWriteBA = True
@@ -4130,6 +4185,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         isSwapAndResetLwoIter = (u == self.states.lwEndMfmaIndex//(self.states.numMfmaPerIter))
       if kernel["TDMPlusLdsBuf"]:
         isSwapAndResetLwoIter = (u == 0)
+      if self.states.plrLI1 and not isLastLoop:
+        # NGLL: swap like the loop copies, so the read and TDM-write buffer parities
+        # the tail loop inherits match the PLR0 kernel's (the NLL swaps nothing; the
+        # prologue's extra read-pointer swap stands in for the PLR0 NLL's).
+        isResetLroIter = isSwapAndResetLwoIter = isSwapLroIter = (u == 0)
       extraComment = ""
       if isLastLoop:
         extraComment += " (last unrolled loop)"
@@ -4144,7 +4204,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.addComment1("subiter %u"%(u))
       else:
         module.addComment1("iter %u%s"%(u,extraComment))
-      plrIdx = (u+pflr) % self.states.numVgprBuffer
+      plrIdx = (u+pflr+self.states.plrLI1Phase) % self.states.numVgprBuffer
       plrIdxDTV = (u+pflr) % kernel["LoopIters"]
       packPreIdx = (u+pflr) % self.states.numPackBuffer # pack store and pack pre read
       packIdx = u % self.states.numPackBuffer # pack read
@@ -4528,6 +4588,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         NLLindexLast = (NLLindex == NLLnum - 1)
         module.add(self.closeLoop(kernel, tensorParametersA, tensorParametersB, -2, finalLoop, skipCondJumpCounter=u, NLLindexLast=NLLindexLast))
 
+    self.states.plrLI1Phase = 0
     return module
 
   ##############################################################################
@@ -4681,6 +4742,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # not generate openLoop for firstIter
     if not firstIter:
       module.addComment2("Unrolled Loop %u/%u - Begin" % (lc+1, loopCopies))
+    if self.states.plrLI1:
+      # Copy lc computes VGPR set lc and prefetches the next k-tile into set 1-lc.
+      self.states.plrLI1Phase = lc
+      if lc == 1:
+        # An odd loop count enters here from openLoop: the prologue read k-tile 0
+        # into set 1, so every trip still leaves the loop after this copy.
+        module.add(Label(self.plrLI1OddEntryLabelName(), ""))
     if kernel["PrefetchGlobalRead"] and not self.states.numItersPLR and not kernel["_ScheduleIterAlg"] == 2 and not kernel["UseCustomMainLoopSchedule"]:
       if kernel["DirectToLdsA"] or kernel["DirectToLdsB"]:
         vlcntVal = kernel["PrefetchGlobalRead"] - 1 if kernel["PrefetchGlobalRead"] >= 2 else 0
@@ -5002,6 +5070,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         isSwapAndResetLwoIter = (u == self.states.lwEndMfmaIndex//(self.states.numMfmaPerIter))
       if kernel["TDMPlusLdsBuf"]:
         isSwapAndResetLwoIter = (u == 0)
+      if self.states.plrLI1:
+        # localWriteEndIter is -1: the only sub-iteration reads the next k-tile and
+        # then swaps/resets the read pointers, and swaps the TDM write buffer, like
+        # the PLR0 body does.
+        isResetLroIter = isSwapAndResetLwoIter = isSwapLroIter = (u == 0)
       extraComment = ""
       if isResetLroIter:
         extraComment += " (reset local read pointers iteration) "
@@ -5015,7 +5088,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       else:
         module.addComment1("iter %u%s"%(u,extraComment))
 
-      plrIdx = (u+pflr) % self.states.numVgprBuffer
+      plrIdx = (u+pflr+self.states.plrLI1Phase) % self.states.numVgprBuffer
       plrIdxDTV = (u+pflr) % kernel["LoopIters"]
       packPreIdx = (u+pflr) % self.states.numPackBuffer
       packIdx = u % self.states.numPackBuffer
@@ -5478,6 +5551,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           self.states.unrollIdx, finalLoop, oddLabel=oddLabel,
           nta=nta, ntb=ntb, loopCopy=lc))
 
+    self.states.plrLI1Phase = 0
     return module
 
   ##############################################################################
@@ -6288,7 +6362,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         usePLRPack = self.states.doFullPackCodePrefetch or (kernel["UseCustomMainLoopSchedule"] and kernel["UsePLRPack"])
 
       # prefetch-local
-      if self.states.numItersPLR:
+      if self.states.plrLI1:
+        module.add(self.plrLI1PrologueReads(kernel, tensorParametersA, tensorParametersB, pack, packPre))
+      elif self.states.numItersPLR:
         # in some cases need an extra copy of the LDS read with appropriate double buffer offsets
         for plrIdx in range(0, self.states.numItersPLR):
           packPre[plrIdx] = Module()
@@ -6462,7 +6538,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(skipGL2Label)
 
     loopCopies = 3 if kernel["HalfPLR"] else 2 if expand else 1
-    isDTV = (kernel["DirectToVgprA"] or kernel["DirectToVgprB"])
+    if self.states.plrLI1:
+      # One copy per operand VGPR set: copy c computes set c and reads the next
+      # k-tile into set 1-c.
+      loopCopies = 2
+    isDTV =(kernel["DirectToVgprA"] or kernel["DirectToVgprB"])
     isULSGRO = kernel["UnrollLoopSwapGlobalReadOrder"] == 1
     # DTLA+DTLB+PGR2 case, NGLL code is same and no need to genenerate even/odd NGLL
     isULSGROForNGLL = isULSGRO and (not (kernel["DirectToLdsA"] and kernel["DirectToLdsB"] and kernel["PrefetchGlobalRead"]>=2))
@@ -7914,9 +7994,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
       # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
-      applyStinkyTofuOverrides(stinky_module_options,
-                               globalParameters.get("StinkyTofuModuleOptions") or {},
-                               kernel.get("_StinkyTofuParameters") or {})
+      stinkyOverrides = (globalParameters.get("StinkyTofuModuleOptions") or {},
+                         kernel.get("_StinkyTofuParameters") or {})
+      applyStinkyTofuOverrides(stinky_module_options, *stinkyOverrides)
+      if self.states.plrLI1:
+        # Set after the overrides: the loop is only correct with them (plrLI1StinkyTofuOptions).
+        plrLI1StinkyTofuOptions(stinky_module_options, *stinkyOverrides)
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only
@@ -8311,10 +8394,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     else:
       self.states.numItersPLR = kernel["PrefetchLocalRead"]%(kernel["LoopIters"])
 
+    self.states.plrLI1 = bool(kernel.get("_PLRwhenLoopIters1", False))
+    self.states.plrLI1Phase = 0
+    if self.states.plrLI1:
+      # Look one k-tile ahead: the single sub-iteration of tile i reads tile i+1.
+      self.states.numItersPLR = 1
+
     if kernel["ClusterLocalRead"]:
       self.states.numVgprBuffer = kernel["LoopIters"]
     else:
       self.states.numVgprBuffer = kernel["PrefetchLocalRead"] + 1
+    if self.states.plrLI1:
+      # One set computes, the other is read ahead; PLR >= 2 would not add a third use.
+      self.states.numVgprBuffer = 2
 
     if kernel["ClusterLocalRead"]:
       self.states.numVgprBufferPackA = kernel["LoopIters"]
@@ -12341,6 +12433,130 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     return sorted(set(tokens))
 
   ##############################################################################
+  # PLRwhenLoopIters1 (plrLI1Enabled)
+  ##############################################################################
+  def plrLI1OddEntryLabelName(self):
+    if not self.states.plrLI1OddEntryLabel:
+      self.states.plrLI1OddEntryLabel = self.labels.getUniqueNamePrefix("PLRwhenLoopIters1_OddEntry")
+    return self.states.plrLI1OddEntryLabel
+
+  def plrLI1PrologueReads(self, kernel, tPA, tPB, pack, packPre):
+    """Read k-tile 0 into VGPR set (loop count & 1) and point the read offsets at the
+    other LDS buffer, where k-tile 1 lands. With the set picked from the parity the
+    loop always leaves after its second copy: the NGLL computes set 0, the NLL set 1."""
+    module = Module("plrLI1PrologueReads")
+    loopCounter = self.loopCounter(kernel, self.states.unrollIdx)
+    oddLabel = Label(self.labels.getUniqueNamePrefix("PLRwhenLoopIters1_OddPrefetch"), "")
+    joinLabel = Label(self.labels.getUniqueNamePrefix("PLRwhenLoopIters1_PrefetchJoin"), "")
+    pack[0] = Module()
+    packPre[0] = Module()
+    # The barrier planner puts one barrier in front of each arm's first read; they are
+    # hoisted into this module, in front of the branch (_plrLI1CoalesceBarriers), so the
+    # wait pass sees the anchor in the block that joins the PGR2 prologue paths.
+    self.plrLI1PrologueSync = Module("plrLI1PrologueSync")
+    self.plrLI1PrologueArms = []
+    module.add(self.plrLI1PrologueSync)
+    module.add(SBitcmp1B32(src0=loopCounter, src1=0, comment="PLRwhenLoopIters1: odd loop count?"))
+    module.add(SCBranchSCC1(labelName=oddLabel.getLabelName(), comment="odd: k-tile 0 goes to VGPR set 1"))
+    cntNames = ["localReadDoCnt%s" % tc for tc in ("A", "B", "MXSA", "MXSB")]
+    savedCnt = {n: getattr(self.states, n) for n in cntNames}
+    # side -> tensors read on that side, in the order the loop body reads them
+    sides = {"A": [tPA] + ([tPA["MX"]] if kernel["ProblemType"]["MXBlockA"] else []),
+             "B": ([tPB["MX"]] if kernel["ProblemType"]["MXBlockB"] else []) + [tPB]}
+    for setIdx in (0, 1):
+      if setIdx == 1:
+        module.add(SBranch(labelName=joinLabel.getLabelName(), comment="k-tile 0 is in set 0"))
+        module.add(oddLabel)
+        for n, v in savedCnt.items():
+          setattr(self.states, n, v)
+      reads = {}
+      for side, tPs in sides.items():
+        reads[side] = Module("prefetch local reads %s set %u" % (side, setIdx))
+        for tP in tPs:
+          reads[side].addComment1("local read prefetch %s -> set %u" % (tP["tensorChar"].lower(), setIdx))
+          code, packCode, packPreCode = self.localReadDo(kernel, setIdx, 0, 0, tP)
+          assert not packCode.flatitems() and not packPreCode.flatitems(), \
+            "PLRwhenLoopIters1: operand packing is not supported"
+          reads[side].add(code)
+      arm = Module("plrLI1PrologueArm%u" % setIdx)
+      arm.add(reads[self.states.localReadSideOrder[0]])
+      arm.add(reads[self.states.localReadSideOrder[1]])
+      module.add(arm)
+      self.plrLI1PrologueArms.append(arm)
+    module.add(joinLabel)
+    # k-tile 1 is read from the other LDS buffer, from k = 0
+    allTPs = sides["A"] + sides["B"]
+    for tP in allTPs:
+      module.addComment1("local read swap offsets %s" % tP["tensorChar"].lower())
+      module.add(self.localReadSwapOffsets(kernel, False, tP))
+    for tP in allTPs:
+      module.addComment1("local read init pointers %s" % tP["tensorChar"].lower())
+      module.add(self.localReadInitPointers(kernel, tPA, tP))
+    return module
+
+  def _plrLI1CoalesceBarriers(self, plannedBarriers, plannedFlatIdx, flatLeaves,
+                              isLabelDef, classifyTokenAccess, getTokenList):
+    """Each loop copy wants a barrier in front of the tensor load that refills its own
+    k-tile's buffer and another in front of the reads of the next k-tile. Hoist the
+    second into the first when the straight-line code between them does not touch its
+    tokens: one barrier per k-tile, as in the PLR0 body, placed by the reads' stage."""
+    def canHoist(fromIdx, toIdx, tokens):
+      for k in range(fromIdx, toIdx):
+        leaf = flatLeaves[k][0]
+        if isLabelDef(leaf) or isinstance(leaf, (BranchInstruction, SBarrier)):
+          return False
+        if isinstance(leaf, Instruction) and classifyTokenAccess(leaf) is not None \
+           and tokens.intersection(getTokenList(leaf)):
+          return False
+      return True
+    armLeafIds = set()
+    for arm in getattr(self, "plrLI1PrologueArms", []):
+      armLeafIds.update(id(item) for item in arm.flatitems())
+    prologueTokens = set()
+    kept = []
+    keptIdx = {}
+    for i, entry in enumerate(plannedBarriers):
+      owner, pos = entry[0], entry[1]
+      items = owner.items()
+      if armLeafIds and pos < len(items) and id(items[pos]) in armLeafIds:
+        prologueTokens.update(entry[2])
+        continue
+      if i in plannedFlatIdx:
+        keptIdx[len(kept)] = plannedFlatIdx[i]
+      kept.append(entry)
+    if prologueTokens:
+      kept.insert(0, (self.plrLI1PrologueSync, 0, sorted(prologueTokens), "auto token transition barrier"))
+      keptIdx = {k + 1: v for k, v in keptIdx.items()}
+    plannedBarriers, plannedFlatIdx = kept, keptIdx
+    coalesced = []
+    anchorIdx = None
+    for i, entry in enumerate(plannedBarriers):
+      idx = plannedFlatIdx.get(i)
+      if coalesced and anchorIdx is not None and idx is not None and idx > anchorIdx \
+         and canHoist(anchorIdx, idx, set(entry[2])):
+        owner, pos, tokens, prefix = coalesced[-1]
+        coalesced[-1] = (owner, pos, sorted(set(tokens) | set(entry[2])), prefix)
+        continue
+      coalesced.append(entry)
+      anchorIdx = idx
+    return coalesced
+
+  def plrLI1OddLoopEntry(self, kernel, tPA, tPB, loopLabelBegin):
+    """In front of the loop label: an even loop count falls into the first copy; an
+    odd one (k-tile 0 in set 1) enters the second copy. The barrier carries no LDS
+    token, so the wait pass drains every LDS read and tensor load in front of it: the
+    copy's tokens name the other buffer than they do on the even path."""
+    module = Module("plrLI1OddLoopEntry")
+    loopCounter = self.loopCounter(kernel, self.states.unrollIdx)
+    module.add(SBitcmp1B32(src0=loopCounter, src1=0, comment="PLRwhenLoopIters1: odd loop count?"))
+    module.add(SCBranchSCC0(labelName=loopLabelBegin.getLabelName(), comment="even: enter at the first copy"))
+    module.add(SWaitCnt(dscnt=0, comment="odd entry: k-tile 0 reads done"))
+    module.add(SWaitTensorcnt(tensorcnt=0, comment="odd entry: k-tile 1 landed"))
+    module.add(SBarrier(comment="PLRwhenLoopIters1 odd loop entry, PGR bypass sync"))
+    module.add(SBranch(labelName=Label.getFormatting(self.plrLI1OddEntryLabelName()), comment="odd: enter at the second copy"))
+    return module
+
+  ##############################################################################
   # PostMainLoopBarrierCheckAndReset
   # Rebuild SBarrier placement by memory-token read/write phase transitions.
   ##############################################################################
@@ -12640,6 +12856,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     rapLoopEntryLabel = Label.getFormatting("PersistentLoopStart")
 
     plannedBarriers = []
+    # plannedBarriers index -> flat index of the access it guards (unguarded ones only)
+    plannedFlatIdx = {}
     # Open wave-divergent regions, outermost first.
     openGuards = []
     # A barrier only some waves reach is not a workgroup barrier.
@@ -12763,6 +12981,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if barrierTokens:
         uniqueTokens = sorted(set(barrierTokens))
         if not openGuards:
+          plannedFlatIdx[len(plannedBarriers)] = idx
           plannedBarriers.append((owner, pos, uniqueTokens, "auto token transition barrier"))
         else:
           outer = openGuards[0]
@@ -12795,6 +13014,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                        % (self.states.kernelName, tokens, why))
       self.setOverflowedResources(kernel, 10)
       return
+
+    # getattr: the pass is also driven from unit tests with a minimal writer state
+    if getattr(self.states, "plrLI1", False):
+      plannedBarriers = self._plrLI1CoalesceBarriers(plannedBarriers, plannedFlatIdx, flatLeaves,
+                                                     _isLabelDef, _classifyTokenAccess, _getTokenList)
 
     # Two transitions relocated to the same point want one barrier, not two
     # adjacent ones. plannedBarriers is in program order, so they are adjacent.

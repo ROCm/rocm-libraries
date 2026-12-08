@@ -8247,8 +8247,19 @@ class KernelWriterAssembly(KernelWriter):
               src0=loopCounter, \
               src1=hex(EndCounter), \
               comment="LoopCounter%s < EndCounter"%(loopChar) ))
-      module.add(SCBranchSCC0(labelName=skipInitCVmovLabel.getLabelName(), \
-          comment="skip v_mov initC (WMMA initC will run in main loop)"))
+      if self.states.plrLI1:
+        # An odd loop count enters the loop at its second copy, past the WMMA
+        # initC clone of the first, so it zeroes C here.
+        doInitCVmovLabel = Label(self.labels.getNameInc("doInitCVmov"), "")
+        module.add(SCBranchSCC1(labelName=doInitCVmovLabel.getLabelName(), \
+            comment="no main loop: v_mov initC"))
+        module.add(SBitcmp1B32(src0=loopCounter, src1=0, comment="PLRwhenLoopIters1: odd loop count?"))
+        module.add(SCBranchSCC0(labelName=skipInitCVmovLabel.getLabelName(), \
+            comment="skip v_mov initC (WMMA initC will run in main loop)"))
+        module.add(doInitCVmovLabel)
+      else:
+        module.add(SCBranchSCC0(labelName=skipInitCVmovLabel.getLabelName(), \
+            comment="skip v_mov initC (WMMA initC will run in main loop)"))
 
     # Must mirror the add in defineAndResources exactly; a remove that spans
     # registers which were never added raises "already unavailable" warnings.
@@ -11351,6 +11362,9 @@ class KernelWriterAssembly(KernelWriter):
         else:
           module.add(enableESMInstr)
 
+      if self.states.plrLI1 and loopIdx == self.states.unrollIdx and not noLabelGen:
+        module.add(self.plrLI1OddLoopEntry(kernel, tPA, tPB, loopLabelBegin))
+
       if not noLabelGen:
         module.add(loopLabelBegin)
 
@@ -12925,7 +12939,8 @@ class KernelWriterAssembly(KernelWriter):
   def mfmaIter(self, kernel, tPA, tPB, u, innerUnroll, vregSetIdx, unrollLoopIdx = 0, unrollIdx = 0, tail = False, firstIter = False, postShiftK = Module()):
     imod = Module("mi")
     shiftK = Module("shiftK")
-    m = (u) % (self.states.numVgprBuffer) # local to use for MACs
+    # plrLI1Phase: the PLRwhenLoopIters1 sections alternate operand sets (0 elsewhere)
+    m = (u + self.states.plrLI1Phase) % (self.states.numVgprBuffer) # local to use for MACs
 
     isgfx950 = kernel["ISA"][:2] == (9, 5)
     miInputTypeA     = kernel["ProblemType"]["F32XdlMathOp"] if kernel["EnableF32XdlMathOp"] else kernel["ProblemType"]["MacDataTypeA"]

@@ -124,6 +124,11 @@ struct PassFeatureConfig {
         /// (see DsSpreadPacer), and a load issues only while the ds queue has a free credit. Off =
         /// ds_loads issue as soon as they are ready and a credit is free.
         bool dsSpread = true;
+        /// A ds_load stage whose loads no WMMA of the region reads (TensileLite PLR=1 at
+        /// LoopIters == 1: each loop copy reads the next k-tile into the other VGPR set) is
+        /// planned as read by the next region's first WMMA, so its barrier gets a before
+        /// threshold instead of draining at the region end. Off = such a barrier drains.
+        bool dsNextTripConsumers = false;
         /// Cycles the LDS needs to return one ds_load (its return rate, the old throttle latency /
         /// queue depth). The windows the ds_loads in front of a barrier need are at least
         /// loads * cycles / WMMA window. 0 = off (the even-spread density only).

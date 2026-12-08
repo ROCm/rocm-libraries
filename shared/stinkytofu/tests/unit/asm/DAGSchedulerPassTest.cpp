@@ -973,6 +973,32 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedWorkgroupBarrierStaysWithEstimatorWithou
         << scheduleOrder(*bb);
 }
 
+// DsNextTripConsumers (TensileLite PLRwhenLoopIters1): the ds_loads behind a barrier write registers no
+// WMMA of the region reads (they feed the next loop copy). Off, the barrier has no before threshold and
+// drains behind every WMMA; on, it is planned like a stage read by the next region's first WMMA, so
+// WMMAs remain after it to spread the loads over.
+TEST_F(DAGSchedulerPassTest, DsNextTripConsumersGivesTheBarrierABeforeThreshold) {
+    int after[2] = {-1, -1};
+    for (int on = 0; on < 2; ++on) {
+        SetUp();
+        for (int i = 0; i < 32; ++i)
+            createWmmaF32_16x16x16_bf16(/*destStart=*/400 + 8 * i, /*src0Start=*/8 * (i % 8));
+        auto [signal, wait] = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+        for (int i = 0; i < 12; ++i)
+            createMovableDsLoad(/*destReg=*/700 + 4 * i, /*addrReg=*/200, /*ldsToken=*/1);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsNextTripConsumers = on;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        after[on] = 32 - wmmaCountBefore(*bb, wait);
+    }
+    EXPECT_EQ(after[0], 0);
+    EXPECT_GT(after[1], 0);
+}
+
 TEST_F(DAGSchedulerPassTest, BeforeOnlyBarrierWithoutLaterTokenPairDoesNotUseHeadThreshold) {
     makeCurrentBlockLoopHeader();
     const LoopHeadBarriers ir = buildMidLoopBarrierCase();

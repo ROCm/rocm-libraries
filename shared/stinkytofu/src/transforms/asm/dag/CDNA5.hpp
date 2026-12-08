@@ -2664,6 +2664,14 @@ CDNA5ReadyQueue::computeBarrierBeforeThresholds(IRList::iterator regionStart,
             scanWMMA(dse.it, regionEnd);
             if (!found) scanWMMA(regionStart, dse.it);
         }
+        if (maximumWMMAIdx == -1 &&
+            getPassContext().getPassFeatureConfig().dagFeatures.dsNextTripConsumers) {
+            // No WMMA of the region reads these loads: they feed the next region. Plan them
+            // as read by its first WMMA, one past this region's last.
+            maximumWMMAIdx = wmmaIssueConfig.issuedCount + 1;
+            for (const DSReadMatch& dse : matchingDSReads)
+                targetDSLoadLatency = std::max(targetDSLoadLatency, (int)dse.latency);
+        }
         if (maximumWMMAIdx == -1) continue;
 
         // Step 3: residualCycles = max(0, MaximumWMMAIdx * wmmaIssueConfig.latency
