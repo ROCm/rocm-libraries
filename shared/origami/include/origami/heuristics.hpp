@@ -302,6 +302,12 @@ struct w4a16_params_t {
 
   // --- Tile latency model ---
   // (The dequantize cost is the generic in-kernel conversion term, dequant_params_t.)
+  // Cycles of a K-iteration's bookkeeping (loop counter, address updates, barriers, waits) per CU:
+  // median over the library's kernels of the time per K-iteration with the MI, LDS, dequantize
+  // and load instructions removed (DebugDisableInstrMask 59, 2200 MHz, K swept at fixed M, N),
+  // times the workgroups per CU.
+  static constexpr double GFX1151_K_ITER_CYCLES = 165.0;  // [MEASURED]
+  static constexpr double GFX1150_K_ITER_CYCLES = 205.0;  // [MEASURED]
 
   // --- Stream-K grid (grid_k_split_aware_w4a16) ---
   // Waves of a workgroup when the config does not carry its wave layout.

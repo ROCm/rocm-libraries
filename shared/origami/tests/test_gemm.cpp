@@ -262,7 +262,7 @@ TEST_CASE("GEMM: W4A16 compute does not grow with fewer resident waves", "[gemm]
   // Only the bookkeeping of the 64 K-iterations, shared by the resident workgroups, separates the
   // two (the per-wave score charged the lone workgroup 1.5x the compute).
   CHECK(lone - shared ==
-        Approx(origami::heuristic_defaults_t::K_ITER_LOOP_OVERHEAD * 64.0 * (1.0 / 0.5 - 1.0 / 2.0)).epsilon(0.01));
+        Approx(origami::w4a16_params_t::GFX1151_K_ITER_CYCLES * 64.0 * (1.0 / 0.5 - 1.0 / 2.0)).epsilon(0.01));
 }
 
 TEST_CASE("GEMM: W4A16 epilogue does not depend on the resident workgroups", "[gemm][w4a16][gfx1151]") {

@@ -3171,15 +3171,19 @@ static double tile_latency_impl(const problem_t&      problem,
   // term at 0.2-0.3 of its charge (fit of time against the model's terms).  A 16-wave workgroup
   // (half a workgroup per CU) spans the CUs of its WGP and pays the bookkeeping of both: with the
   // MI, LDS, dequantize and load instructions removed as well (DebugDisableInstrMask 59), its
-  // K-iteration took 2.0-2.1x that of the one-workgroup-per-CU tiles.
+  // K-iteration took 2.0-2.1x that of the one-workgroup-per-CU tiles.  Its cost per CU is measured
+  // the same way (w4a16_params_t::*_K_ITER_CYCLES).
   const double pgr_loop_overlap =
       (pgr >= 3) ? (1.0 / static_cast<double>(pgr - 1)) : 1.0;
   const double loop_sharing_wgs = (w4 && wgs_per_cu > 0.0) ? wgs_per_cu : 1.0;
+  const double k_iter_cycles =
+      !w4 ? heuristic_defaults_t::K_ITER_LOOP_OVERHEAD
+      : hardware.arch == hardware_t::architecture_t::gfx1150 ? w4a16_params_t::GFX1150_K_ITER_CYCLES
+                                                             : w4a16_params_t::GFX1151_K_ITER_CYCLES;
   const double L_loop_overhead =
       hardware.is_cdna5()
           ? heuristic_defaults_t::GFX1250_KITER_FIXED_CLK * static_cast<double>(k_iters)
-          : heuristic_defaults_t::K_ITER_LOOP_OVERHEAD * static_cast<double>(k_iters) *
-                pgr_loop_overlap / loop_sharing_wgs;
+          : k_iter_cycles * static_cast<double>(k_iters) * pgr_loop_overlap / loop_sharing_wgs;
 
   // A multicast load completes only when every peer has issued it, so cluster peers advance in
   // lockstep through a cluster-barrier handshake at each in-loop tensor load, plus one before
