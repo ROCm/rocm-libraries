@@ -164,6 +164,9 @@ namespace
         Kind        kind;
         const char* c_enum  = nullptr; // when the value is a member of an enum
         const char* py_enum = nullptr;
+        // Why the bindings can't set or get it yet, for an attribute whose value needs an object
+        // they don't bind.
+        const char* unsupported = nullptr;
     };
 
     // Types follow hipblaslt.h's comments, except where the implementation
@@ -213,6 +216,11 @@ namespace
 #endif
             {HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT,
              {Kind::I32, "hipblasLtInt4Encoding_t", "Int4Encoding"}},
+            {HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR,
+             {Kind::PTR,
+              nullptr,
+              nullptr,
+              "it takes a hipblasLtEmulationDesc_t, which the bindings don't bind yet"}},
         };
         return t;
     }
@@ -427,6 +435,9 @@ namespace
                  + " has no entry in the bindings' attribute type table, so it can't be set "
                    "safely")
                     .c_str());
+        if(i->second.unsupported)
+            throw nb::value_error(
+                (name + " isn't supported by the bindings yet: " + i->second.unsupported).c_str());
         return i->second;
     }
 
@@ -437,7 +448,7 @@ namespace
         std::map<int, std::pair<std::string, std::optional<std::string>>> out;
         for(const auto& [attr, t] : table)
             out[static_cast<int>(attr)]
-                = {kind_name(t.kind),
+                = {t.unsupported ? "unsupported" : kind_name(t.kind),
                    t.py_enum ? std::optional<std::string>(t.py_enum) : std::nullopt};
         return out;
     }

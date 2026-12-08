@@ -42,15 +42,15 @@ def test_handle_without_a_device_raises():
     assert "raised:" in r.stdout and "no HIP device is visible" in r.stdout
 
 
-# ROCM-33629: hipblasLtCreate calls exit(EXIT_FAILURE) when there's no device
+# ROCM-32008: hipblasLtCreate calls exit(EXIT_FAILURE) when there's no device
 # (library/src/amd_detail/hipblaslt.cpp, through CHECK_HIP_ERROR), so a caller can't recover.
 # This asserts the fixed behavior, an error status, and is quarantined until the fix lands.
 # Time-box: revisit by the next ROCm release. Delete this marker in the PR that fixes
-# ROCM-33629.
+# ROCM-32008.
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="ROCM-33629: hipblasLtCreate exits the process instead of returning an error",
+    reason="ROCM-32008: hipblasLtCreate exits the process instead of returning an error",
 )
 def test_rocm_33629_create_without_a_device_returns_an_error():
     r = _child(
