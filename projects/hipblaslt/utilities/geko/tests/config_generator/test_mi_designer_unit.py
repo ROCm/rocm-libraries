@@ -58,10 +58,10 @@ def test_generate_all_mfmas_cgemm_includes_32x32x2() -> None:
     without a manual `MFMA` override.
     """
     gt = GemmType.from_tensile("N", "N", "C", "C", "C")
-    for arch in ("gfx950", "gfx942"):
+    for arch, cus in (("gfx950", 256), ("gfx942", 304)):
         cfg = {
             "ARCH": arch,
-            "CUs": 256,
+            "CUs": cus,
             "MI_FILTER": 1,
             "StreamK": False,
             "GemmProblem": GemmConfig(gt, [[64, 64, 1, 64]]),
