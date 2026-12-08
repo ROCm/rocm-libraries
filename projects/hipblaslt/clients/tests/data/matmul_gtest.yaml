@@ -7227,6 +7227,123 @@ Tests:
   requested_solution_num: 10
   gpu_arch: '950'
 
+# Subtile MXFP8 (OCP E4M3) swizzle tests (gfx950)
+# Swizzled operand uses HIPBLASLT_ORDER_COL16_4R16, so its free dimension must be a multiple of 16
+# and K a multiple of 128. Scales are preswizzled (scaleA/B: 1001). Batch count 1 only.
+# Run: ./hipblaslt-test --gtest_filter="*mxfp8_swizzle*"
+
+# Swizzled A.
+- name: matmul_subtile_mxfp8_swizzle_a
+  category: quick
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 128, N: 128, K: 256 }
+    - { M: 256, N: 512, K: 1024 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, large.
+- name: matmul_subtile_mxfp8_swizzle_a_large
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 1024, N: 1024, K: 4096 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled B.
+- name: matmul_subtile_mxfp8_swizzle_b
+  category: quick
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: false, swizzle_b: true }
+  matrix_size:
+    - { M: 128, N: 128, K: 256 }
+    - { M: 256, N: 512, K: 1024 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled B, large.
+- name: matmul_subtile_mxfp8_swizzle_b_large
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: false, swizzle_b: true }
+  matrix_size:
+    - { M: 1024, N: 1024, K: 4096 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled A, N not a multiple of 16.
+- name: matmul_subtile_mxfp8_swizzle_a_edges
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: true, swizzle_b: false }
+  matrix_size:
+    - { M: 128, N: 100, K: 256 }
+    - { M: 256, N: 72, K: 512 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
+# Swizzled B, M not a multiple of 16.
+- name: matmul_subtile_mxfp8_swizzle_b_edges
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r, swizzle_a: false, swizzle_b: true }
+  matrix_size:
+    - { M: 100, N: 128, K: 256 }
+    - { M: 72, N: 256, K: 512 }
+  transA: T
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  batch_count: 1
+  initialization: integer_exact
+  unit_check: 1
+  norm_check: 1
+  gpu_arch: '950'
+
 # ==============================================================================
 # Batch Offset Tests - 64-bit offset support for general batched GEMM
 # ==============================================================================
