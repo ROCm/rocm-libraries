@@ -316,6 +316,61 @@ void rocrand_discrete_kernel(GeneratorState*               states,
         states[state_id] = state;
 }
 
+// Saves the state, generates a value, restores the state with rocrand_mtgp32_block_copy()
+// right after rocrand() returns (no barrier in between) and generates again. Each thread
+// counts how often the second value differs from the first.
+__global__ __launch_bounds__(ROCRAND_DEFAULT_MAX_BLOCK_SIZE)
+void rocrand_restore_after_call_kernel(rocrand_state_mtgp32* states,
+                                       unsigned int*         mismatches,
+                                       const unsigned int    iterations)
+{
+    __shared__
+    rocrand_state_mtgp32 state;
+    __shared__
+    rocrand_state_mtgp32 saved;
+    rocrand_mtgp32_block_copy(&states[blockIdx.x], &state);
+
+    unsigned int count = 0;
+    for(unsigned int i = 0; i < iterations; i++)
+    {
+        rocrand_mtgp32_block_copy(&state, &saved);
+        const unsigned int first = rocrand(&state);
+        rocrand_mtgp32_block_copy(&saved, &state);
+        const unsigned int second = rocrand(&state);
+        count += first != second;
+    }
+    mismatches[blockIdx.x * blockDim.x + threadIdx.x] = count;
+}
+
+// Same check, but one thread reloads the state from global memory with an assignment right
+// after rocrand() returns (no barrier in between), as the kernels above load their state.
+__global__ __launch_bounds__(ROCRAND_DEFAULT_MAX_BLOCK_SIZE)
+void rocrand_reload_after_call_kernel(rocrand_state_mtgp32* states,
+                                      unsigned int*         mismatches,
+                                      const unsigned int    iterations)
+{
+    __shared__
+    rocrand_state_mtgp32 state;
+    if(threadIdx.x == 0)
+        state = states[blockIdx.x];
+    __syncthreads();
+
+    unsigned int count = 0;
+    for(unsigned int i = 0; i < iterations; i++)
+    {
+        const unsigned int first = rocrand(&state);
+        if(threadIdx.x == 0)
+            state = states[blockIdx.x];
+        __syncthreads();
+        const unsigned int second = rocrand(&state);
+        count += first != second;
+        if(threadIdx.x == 0)
+            state = states[blockIdx.x];
+        __syncthreads();
+    }
+    mismatches[blockIdx.x * blockDim.x + threadIdx.x] = count;
+}
+
 TEST(rocrand_kernel_mtgp32, rocrand_state_mtgp32_type)
 {
     typedef rocrand_state_mtgp32 state_type;
@@ -357,6 +412,53 @@ TEST(rocrand_kernel_mtgp32, rocrand)
     }
     mean = mean / output_size;
     EXPECT_NEAR(mean, 0.5, 0.1);
+}
+
+// Testing that the state can be modified right after rocrand() returns, without an explicit
+// barrier needed. For example, another state can be loaded into the same shared buffer:
+// generating again from the restored state must give the same value.
+// This test makes a race condition likely but cannot always guarantee it.
+TEST(rocrand_kernel_mtgp32, rocrand_modify_state_after_call)
+{
+    typedef rocrand_state_mtgp32 state_type;
+
+    const unsigned int blocks     = 512; // one state per parameter set
+    const unsigned int threads    = 256;
+    const unsigned int iterations = 200;
+
+    state_type* states;
+    HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * blocks));
+    unsigned int* mismatches;
+    HIP_CHECK(hipMallocHelper(&mismatches, sizeof(unsigned int) * blocks * threads));
+    std::vector<unsigned int> mismatches_host(blocks * threads);
+
+    for(const bool use_block_copy : {true, false})
+    {
+        SCOPED_TRACE(use_block_copy ? "restore with rocrand_mtgp32_block_copy"
+                                    : "reload with an assignment by one thread");
+
+        ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, blocks, 0));
+        if(use_block_copy)
+            rocrand_restore_after_call_kernel<<<dim3(blocks), dim3(threads), 0, 0>>>(states,
+                                                                                     mismatches,
+                                                                                     iterations);
+        else
+            rocrand_reload_after_call_kernel<<<dim3(blocks), dim3(threads), 0, 0>>>(states,
+                                                                                    mismatches,
+                                                                                    iterations);
+        HIP_CHECK(hipGetLastError());
+
+        HIP_CHECK(hipMemcpy(mismatches_host.data(),
+                            mismatches,
+                            mismatches_host.size() * sizeof(unsigned int),
+                            hipMemcpyDeviceToHost));
+        const size_t total
+            = std::accumulate(mismatches_host.begin(), mismatches_host.end(), size_t(0));
+        EXPECT_EQ(total, 0u);
+    }
+
+    HIP_CHECK(hipFree(mismatches));
+    HIP_CHECK(hipFree(states));
 }
 
 TEST(rocrand_kernel_mtgp32, rocrand_uniform)

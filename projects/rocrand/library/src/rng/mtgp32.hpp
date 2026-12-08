@@ -133,9 +133,18 @@ struct mtgp32_device_engine : ::rocrand_device::mtgp32_engine
     }
 
     /// \brief Device-only step using the register copy. All threads in the block produce one
-    ///   value and advance the state by blockDim.x values. A single barrier per step is
-    ///   sufficient because the status words read and written within one step do not overlap
-    ///   (see advance_offset() in rocrand_mtgp32.h).
+    ///   value and advance the state by blockDim.x values.
+    ///
+    /// One barrier per step is enough here, unlike in the public mtgp32_engine::next():
+    /// - The status words written in step k are visible in step k+1 because of the barrier,
+    ///   and the words read and written within one step never overlap
+    ///   (pos + blockDim.x <= MTGP_N, blockDim.x <= MTGP_TN).
+    /// - The offset is not written to shared memory during generation: every thread advances
+    ///   its own register copy, and store_registers() writes it back once, after which only
+    ///   this kernel's own code (copy() to global memory) reads the state.
+    /// The public next() returns to user code, which may modify the shared state right away
+    /// (e.g. load another state into it), so it updates the shared offset between two barriers:
+    /// when it returns, no thread is still writing to the state.
     __forceinline__ __device__
     unsigned int next(registers& regs)
     {
