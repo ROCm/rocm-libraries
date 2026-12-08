@@ -581,14 +581,28 @@ For a split all-wave barrier, the anchor is its signal. A same-trip cross-agent
 WAR therefore emits its `s_wait_dscnt` before the signal, not between signal and
 wait and not after the barrier.
 
-### Feasible trip domains
+### Infeasible branch paths
 
-Before accepting a hazard or walking its span, the counter flow propagates
-possible trip counts through recognized prefetch-control branches. It evaluates
-literal scalar compares leading to labels containing `skipPGR`, `toPGR`,
-`LoopEndL` or `NoGlobalLoadLoop`. An impossible short-prefetch path therefore
-cannot lower the steady-loop FIFO rank. Unknown compares remain conservative:
-their whole input domain is retained.
+A PrefetchGlobalRead=2 prologue skips its second fill when the loop counter is
+1, then tests the same unchanged counter again to send that path to the
+one-trip exit. In the static CFG the skipping path still reaches the loop with
+only the first fill in flight, so the loop's reads would wait for the newest
+fill on every trip.
+
+Each path of the span walk therefore carries the `ScalarBranchFacts` its own
+instructions prove from the producer on (eq/ne `s_cmp_*_u32` against a literal;
+a write of the register clears them) and does not take an `s_cbranch_scc0/1`
+edge they contradict. `WaitDataflow` applies the same rule to its queues, and
+both read the edge through `edgeScc`. Other compares and branches prove nothing.
+
+The hazard analysis keeps only the nearest distance of a producer-consumer pair,
+and in that prologue it is the skipping path's: the path that runs crosses one
+GIR block more, the second fill's. When the facts rule out every path that
+reaches the anchor at the hazard's distance, `walkSpan` looks up to
+`kMaxFeasibleDetour` GIR blocks further for the nearest distance at which a path
+that can run reaches it. If none does, it answers without the facts, which is
+never weaker. A ruled-out path is not an unaccounted one: it ends where the
+program would.
 
 ### The span walk
 
@@ -607,9 +621,9 @@ Three properties are deliberate:
 - **`perPred` takes the minimum over all paths through each predecessor**, not
   merely the predecessor of one globally cheapest path.
 - **`count = -1` is not the same as "unaccounted".** See below.
-- **The anchor must match at the hazard's exact span.** Seeing the same static
-  barrier on an earlier frame step does not let a RAW bind to an unrelated
-  publication point.
+- **The anchor must match at the hazard's exact span**, or at the nearest one a
+  path that can run reaches (see above). Seeing the same static barrier on an
+  earlier frame step does not let a RAW bind to an unrelated publication point.
 - **Existing waits retire entries.** `observedWaitDrains` decodes the opcode and
   literal operand (using modifiers only as a fallback), so waits inserted by the
   generic pass participate in the same simulation.
