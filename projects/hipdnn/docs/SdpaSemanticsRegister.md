@@ -240,7 +240,8 @@ batch when `seq_len_q/kv` are set).
   (`TestCpuFpReferenceSdpaGradCheckDBias`, mutation-checked against using the scaled dS).
   `SdpaBwdNode` rejects a dBias with no bias, or whose dims or dtype differ from the bias's, and fills empty dBias
   dims and dtype from the bias.
-- **Contract:** cuDNN. A dBias whose shape or dtype differs from the bias is declined.
+- **Contract:** cuDNN reduction semantics (sum of unscaled dS over broadcast dims). Requiring dBias to have the bias
+  tensor's shape and dtype is a stricter hipDNN rule; cuDNN does not require dBias to match Bias's shape.
 
 ### SEM-015: Dropout
 

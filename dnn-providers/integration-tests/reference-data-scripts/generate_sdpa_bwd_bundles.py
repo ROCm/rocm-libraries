@@ -777,7 +777,7 @@ MERGED = {  # carrier: the shapes it carries
     "REG-01": "S33 S35", "REG-02b": "S34", "REG-04": "S36", "CLM-S1": "S39", "PRB-L03": "S45", "PRB-B01": "S48",
     "REG-07a": "S49", "PRB-B12": "S50", "PRB-M04": "S51", "PRB-P02": "S52", "PRB-R04": "S53", "PRB-R03": "S54",
     "PRB-P06": "S55", "REG-08": "S56", "GL-01": "H01", "PRB-G01": "H13", "DEF-03a": "H14 H15", "DEF-03d": "H16",
-    "REG-05c": "H48", "DEF-01a": "H51", "DEF-01b": "H52", "DEF-01i": "H53", "DEF-02a": "H54", "DEF-02c": "H55",
+    "REG-05c": "H48", "DEF-02a": "H54", "DEF-02c": "H55",
     "DEF-02b": "H56", "DEF-02d": "H57", "DEF-05": "H59", "REG-13c": "H63", "REG-13a": "H64", "REG-13d": "H70",
     "REG-14": "H79", "PRB-B11": "H80", "DEF-06a": "H81", "DEF-06c": "H82",
 }
@@ -930,7 +930,6 @@ def l_items():
 # case is written once its gate is recorded here.
 _DECLINE = "companion engine PR: ASM_SDPA_ENGINE declines "
 DEFECT_GATE = {
-    "DEF-01": _DECLINE + "a head-dim stride != 1 (asm-sdpa-bwd-decline-strides)",
     "DEF-02": _DECLINE + "non-packed Stats (asm-sdpa-bwd-decline-strides)",
     "DEF-04": _DECLINE + "V, dK, dV dims != K's (asm-sdpa-bwd-decline-strides)",
     "DEF-05": _DECLINE + "odd-element sequence strides (asm-sdpa-bwd-decline-strides)",
@@ -995,12 +994,6 @@ def regression_and_defect_items():
              regression_of="#14358 6be2472f007",
              expected="dead row: dQ row 0 exactly; dead key: dK = dV = 0; all finite"),
         # open engine defects (gfx942 pilots); a defect does not depend on the shape (§4.2 shrink rule)
-        *[item(f"DEF-01{sfx}", "pr", "probe", "T19 IVP12 " + extra, (1, 1, 1, 1, 64, 64),
-               tensor_layout={t: "dstride2"}, defect="DEF-01", expected=E_ANY)
-          for t, sfx, extra in (("Q", "a", "H51"), ("dQ", "b", "H52"), ("K", "c", ""), ("V", "d", ""), ("O", "e", ""),
-                                ("dO", "f", ""), ("dK", "g", ""), ("dV", "h", ""))],
-        item("DEF-01i", "pr", "probe", "T19 H53", (1, 2, 2, 2, 72, 120), "fp16", tensor_layout={"Q": "sd_transposed"},
-             defect="DEF-01", expected=E_ANY),
         item("DEF-02a", "pr", "probe", "T20 H54", (1, 2, 2, 2, 128, 128), stats="headpad64", defect="DEF-02",
              repeat=3, expected=E_ANY),
         item("DEF-02b", "pr", "probe", "T20 H56", (1, 2, 2, 2, 72, 120), stats="bsh", defect="DEF-02", expected=E_ANY),
@@ -1167,9 +1160,6 @@ def probe_items():
         item("H100", "pr", "claim", "G5 A2 A3", (1, 2, 2, 2, 16, 256), align="BR", R=0, expected="correct accept"),
         item("H101", "nightly", "probe", "T10 G11", (1, 2, 2, 2, 72, 120), "fp16",
              bias=dict(P.bias_spec("11"), stride="rowpad8"), expected=E_OR, **bias),
-        item("H102", "nightly", "probe", "T10 G11", (1, 2, 2, 2, 72, 120),
-             bias=dict(P.bias_spec("11"), stride="transposed"),
-             expected=E_OR, **bias),
         item("H96", "nightly", "claim", "V9", (1, 2, 2, 2, 72, 120), "fp16", inputs={"do": [-1e-4, 1e-4]},
              no_scale=True,
              expected="gradients within the dtype rounding"),

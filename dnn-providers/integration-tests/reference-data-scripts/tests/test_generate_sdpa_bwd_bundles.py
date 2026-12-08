@@ -721,3 +721,56 @@ def test_row_blocked_estimate_matches_one_block(cases, monkeypatch):
         assert blocked["atol_needed"] == pytest.approx(
             one["atol_needed"], rel=1e-2
         ), key
+
+
+def _legality_record(**overrides):
+    c = P.new(
+        B=1,
+        Hq=2,
+        Hk=2,
+        Hv=2,
+        Sq=16,
+        Skv=24,
+        Dqk=64,
+        Dv=64,
+        bias=P.bias_spec("11", "bf16"),
+        dbias=True,
+        **overrides,
+    )
+    return {
+        "strides": P.tensor_table(c, "bf16"),
+        "diagonal_alignment": "TOP_LEFT",
+        "scale": {"mode": "attn_scale_value"},
+    }
+
+
+@pytest.mark.parametrize("tensor_name", [*P.IO, "Bias", "Stats"])
+def test_last_stride_rule_rejects_non_unit_io_bias_and_rank4_stats(tensor_name):
+    rec = _legality_record()
+    assert P.frontend_legal(rec, P.BASELINE_SEMANTICS) == (True, "")
+    assert P.well_formed(rec) == (True, "")
+
+    rec["strides"][tensor_name]["strides"][-1] = 2
+    ok, reason = P.frontend_legal(rec, P.BASELINE_SEMANTICS)
+    assert not ok and tensor_name in reason
+    assert P.layer(rec, P.BASELINE_SEMANTICS)[0] == "illegal"
+    assert P.well_formed(rec) == (False, "innermost stride != 1")
+    assert not P.extension(rec, "innermost stride != 1")
+
+
+def test_last_stride_rule_allows_dbias_rank3_stats_and_broadcast_input_strides():
+    # dBias is exempt from cuDNN's last-stride-1 check (SdpaBwdNode.hpp).
+    rec_dbias = _legality_record(dbias_stride="transposed")
+    assert rec_dbias["strides"]["dBias"]["strides"][-1] != 1
+    assert P.frontend_legal(rec_dbias, P.BASELINE_SEMANTICS) == (True, "")
+    assert P.well_formed(rec_dbias) == (True, "")
+
+    # Rank-3 Stats is left unchecked by the last-stride-1 rule.
+    rec_r3 = _legality_record(stats="rank3")
+    rec_r3["strides"]["Stats"]["strides"][-1] = 2
+    assert P.frontend_legal(rec_r3, P.BASELINE_SEMANTICS) == (True, "")
+
+    # Zero broadcast stride on a non-last dimension of an input stays legal.
+    rec_bcast = _legality_record(tensor_layout={"K": "bstride0"})
+    assert P.frontend_legal(rec_bcast, P.BASELINE_SEMANTICS) == (True, "")
+    assert P.well_formed(rec_bcast) == (True, "")
