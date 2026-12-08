@@ -12,6 +12,8 @@ import kernels.gfx942.attention_tiled_3d as gfx942_3d
 import kernels.gfx950.attention_tiled_2d as gfx950_2d
 import kernels.gfx950.attention_tiled_2d_fastkv_regp as fastkv
 import kernels.gfx950.attention_tiled_3d as gfx950_3d
+from kernels.common.attention_unified import UnifiedAttentionProblem
+from rocke.helpers.attention_band import I32_FAR
 
 _PROBLEM = dict(
     block_size=16,
@@ -148,6 +150,45 @@ class TiledSpecWrappers(unittest.TestCase):
         accepted, why = fastkv.supports_fastkv_register_p_2d(**kwargs, arch="gfx942")
         self.assertFalse(accepted)
         self.assertIn("gfx950 kernel", why)
+
+    def test_right_bound_capped_below_i32_far(self):
+        """right_bound >= 2**30 is past every key and overflows the i32 band
+        arithmetic (q + right_bound), so the problem and both gfx950 tiled specs
+        refuse it; -1 (unbounded) and I32_FAR - 1 stay accepted."""
+        makers = {
+            "problem": lambda rb: UnifiedAttentionProblem(
+                total_q=1,
+                num_seqs=1,
+                num_query_heads=8,
+                num_kv_heads=1,
+                head_size=128,
+                block_size=16,
+                max_seqlen_q=1,
+                max_seqlen_k=16,
+                dtype="bf16",
+                right_bound=rb,
+            ),
+            "2d": lambda rb: gfx950_2d.UnifiedAttention2DTiledSpec(
+                head_size=128, **_PROBLEM, right_bound=rb
+            ),
+            "3d": lambda rb: gfx950_3d.UnifiedAttention3DTiledSpec(
+                head_size=128, **_PROBLEM, num_segments=16, right_bound=rb
+            ),
+        }
+        for name, make in makers.items():
+            for rb in (I32_FAR, 2**31 - 1):
+                with self.subTest(name=name, right_bound=rb):
+                    with self.assertRaises(ValueError) as cm:
+                        make(rb)
+                    self.assertEqual(
+                        str(cm.exception),
+                        "right_bound must be < 1073741824 (2**30): a larger bound "
+                        "is past every key and would overflow the i32 band "
+                        f"arithmetic; use -1 for unbounded, got {rb}",
+                    )
+            for rb in (-1, I32_FAR - 1):
+                with self.subTest(name=name, right_bound=rb):
+                    self.assertEqual(make(rb).right_bound, rb)
 
 
 if __name__ == "__main__":

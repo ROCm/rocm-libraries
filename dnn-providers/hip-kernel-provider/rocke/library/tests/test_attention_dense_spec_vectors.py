@@ -1114,6 +1114,8 @@ def _gfx950_cases():
         ),
         dict(right_bound=1, varlen=True),
         dict(right_bound=2147483647),
+        dict(right_bound=1 << 30),
+        dict(right_bound=(1 << 30) - 1),
         dict(
             paged=True,
             causal=False,

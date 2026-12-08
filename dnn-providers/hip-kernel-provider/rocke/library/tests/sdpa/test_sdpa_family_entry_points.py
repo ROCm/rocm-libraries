@@ -113,6 +113,29 @@ def test_gfx950_padded_reaches_unified_but_not_dense():
     assert {c.algorithm for c, _ in combos} == {TUNING_ALGORITHM}
 
 
+def test_gfx950_padded_int_max_right_bound_is_served_as_unbounded():
+    """``right_bound >= 2**30`` is past every key: dispatch folds it to unbounded,
+    and the band check must compare like with like, not decline the padded request
+    the unified gate carries."""
+    from dispatch.sdpa.bind_shared import (
+        asked_band,
+        keeps_asked_keys,
+        to_attention_request,
+    )
+    from dispatch.attention.common import attention_band
+
+    req = _request(
+        arch="gfx950",
+        padding_mask=True,
+        seq_len_q=packed((2, 1, 1, 1), "int32"),
+        seq_len_kv=packed((2, 1, 1, 1), "int32"),
+        right_bound=2**31 - 1,
+    )
+    assert asked_band(req).right_bound is None
+    assert keeps_asked_keys(req, attention_band(to_attention_request(req)))
+    assert sdpa_unified_candidates(req)
+
+
 def test_lse_decode_shape_route_admits_only_split_kv():
     """The production route (auto dispatch) only ever selects the 3D path for
     a decode shape (one query token) -- independently of LSE, since a 2D route

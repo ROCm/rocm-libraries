@@ -499,6 +499,26 @@ class TestBandNormalization(unittest.TestCase):
         d = attention_problem(_req(mask_type=BOTTOM_RIGHT))
         self.assertTrue(d.default_mask)
 
+    def test_right_bound_past_i32_far_folds_to_unbounded(self):
+        """``right_bound >= I32_FAR`` (2**30) is past every key; the kernels reject
+        it (``q + right_bound`` would overflow i32), so dispatch serves it as -1."""
+        from rocke.helpers.attention_band import I32_FAR
+
+        for name in ("unified_2d", "unified_3d"):
+            _, base = _CASES[name]
+            for kw in (
+                dict(mask_type=NO_MASK),
+                dict(mask_type=SLIDING_WINDOW, sliding_window=256),
+            ):
+                with self.subTest(case=name, **kw):
+                    req = _req(**base, **kw, right_bound=2**31 - 1)
+                    band = attention_band(req)
+                    self.assertIsNone(band.right_bound)
+                    self.assertEqual(band.kernel_right_bound, -1)
+                    self.assertEqual(attention_problem(req).right_bound, -1)
+                    kept = attention_band(_req(**base, **kw, right_bound=I32_FAR - 1))
+                    self.assertEqual(kept.kernel_right_bound, I32_FAR - 1)
+
     def test_invalid_bands_are_rejected_with_a_reason(self):
         bad = {
             "names a band": dict(mask_type=SLIDING_WINDOW),

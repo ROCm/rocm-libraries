@@ -54,6 +54,7 @@ from enum import IntEnum
 from operator import index
 from typing import Any, Tuple
 
+from rocke.helpers.attention_band import I32_FAR
 from rocke.helpers.spec import require_annotated_bool_fields
 
 # Re-exported, never redeclared: the tiled kernel specs name their band by these
@@ -730,6 +731,8 @@ def normalize_band(
     * ``NO_MASK`` / ``SLIDING_WINDOW`` read the ``(sliding_window, right_bound,
       diagonal_alignment)`` trio as given, so ``NO_MASK`` + window is a non-causal
       left-only band (cuDNN semantics). ``SLIDING_WINDOW`` needs at least one bound.
+      A ``right_bound >= I32_FAR`` (2**30) is past every key and is folded to
+      unbounded (the kernels reject it: ``q + right_bound`` would overflow i32).
     * Arches without the band kernels serve ``NO_MASK`` by the legacy causal body
       (``_has_no_mask_kernel``); see the known gap above.
     * Full attention ignores the alignment, and with one query row per sequence
@@ -780,7 +783,9 @@ def normalize_band(
                 return AttentionBand(left_bound, 0, Alignment.BOTTOM_RIGHT)
             if right != 0:
                 raise ValueError(_BAND_GFX950_ONLY_ERROR)
-        right_bound = None if right < 0 else right
+        # Past every key: unbounded. Folded after the arch gate so arches without
+        # the band kernels still refuse it instead of taking the legacy causal body.
+        right_bound = None if right < 0 or right >= I32_FAR else right
         align = Alignment.TOP_LEFT if alignment is None else Alignment(int(alignment))
     if left_bound is None and right_bound is None:
         # Full attention: the alignment is moot; one query row sees every key.

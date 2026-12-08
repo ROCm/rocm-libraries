@@ -45,6 +45,7 @@ from rocke.helpers.attention import (
     select_3d_config,
     use_2d_kernel,
 )
+from rocke.helpers.attention_band import I32_FAR
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.spec import require_annotated_bool_fields
@@ -200,6 +201,15 @@ class UnifiedAttentionProblem:
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
+            )
+        # q + right_bound overflows i32 in _scalar_band_ok and the tiled builders
+        # (_upper_lim/_upper_ok causal_lim + RIGHT, const_i32(bm1_div_nqk + 1 + RIGHT)).
+        # Relies on per-sequence KV lengths < I32_FAR, which nothing checks at runtime.
+        if self.right_bound >= I32_FAR:
+            raise ValueError(
+                "right_bound must be < 1073741824 (2**30): a larger bound is past "
+                "every key and would overflow the i32 band arithmetic; use -1 for "
+                f"unbounded, got {self.right_bound}"
             )
 
     @property

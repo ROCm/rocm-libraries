@@ -74,6 +74,7 @@ from rocke.helpers.attention import (
     wave64_reduce_max as _wave64_reduce_max,
     wave64_reduce_sum as _wave64_reduce_sum,
 )
+from rocke.helpers.attention_band import I32_FAR
 from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.spec import require_annotated_bool_fields
@@ -252,6 +253,14 @@ class UnifiedAttention3DTiledSpec:
         if self.right_bound < -1:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
+            )
+        # Overflow sites: _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT). Relies on KV lengths < I32_FAR (unchecked).
+        if self.right_bound >= I32_FAR:
+            raise ValueError(
+                "right_bound must be < 1073741824 (2**30): a larger bound is past "
+                "every key and would overflow the i32 band arithmetic; use -1 for "
+                f"unbounded, got {self.right_bound}"
             )
         if self.right_bound != 0 and (self.use_alibi or self.use_qq_bias):
             raise ValueError(
