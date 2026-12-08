@@ -713,7 +713,7 @@ void forEachStatableRow(Visit&& visit)
     }
 }
 
-TEST(StandardGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
+TEST(TestGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     std::vector<std::string> knobs;
     const auto* manager = shippedManager(&knobs);
@@ -756,7 +756,15 @@ TEST(StandardGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples
     EXPECT_GT(graphs, 0U);
 }
 
-TEST(StandardGfx942ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
+// Queries the device and loads code objects, so it runs under the Standard prefix rather than
+// in the quick tier; the parameter only carries the instantiation prefix.
+class TestGfx942ConvDgradCatalogShipped : public ::testing::TestWithParam<int>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(Standard, TestGfx942ConvDgradCatalogShipped, ::testing::Values(0));
+
+TEST_P(TestGfx942ConvDgradCatalogShipped, ShippedKernelsMatchThePacksSignaturesAndLoad)
 {
     // One shipped kernel of each variant, pipeline and dtype, on the first served-matrix
     // problem the adapter serves it on, through prepare(): requireSignatureMatch compares
