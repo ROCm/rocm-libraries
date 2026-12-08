@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 import os
+import sys
+import json
 import argparse
 import importlib.util
 import multiprocessing
@@ -21,13 +23,38 @@ def _import_gemm_kernel_builder():
     gemm_builder_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gemm_builder_module)
 
-    return (
-        gemm_builder_module.GemmKernelBuilder,
-        gemm_builder_module._validation_utils.GEMM_MX_PIPELINES_BY_ARCH,
-    )
+    return gemm_builder_module.GemmKernelBuilder, gemm_builder_module._validation_utils
 
 
-GemmKernelBuilder, GEMM_MX_PIPELINES_BY_ARCH = _import_gemm_kernel_builder()
+GemmKernelBuilder, _validation_utils = _import_gemm_kernel_builder()
+GEMM_MX_PIPELINES_BY_ARCH = _validation_utils.GEMM_MX_PIPELINES_BY_ARCH
+mx_pipeline_extension = _validation_utils.mx_pipeline_extension
+#: The pipelines that take a section of "pipeline_tuning_config".
+TUNED_PIPELINES = tuple(_validation_utils.load_mx_pipeline_extensions().EXTENSIONS)
+#: The pipeline a flat "tuning_config" tunes.
+FLAT_TUNING_PIPELINE = "comp_tdm_scheduled"
+
+
+def pipeline_tuning_config(config):
+    """The sweep's tuning sections by pipeline, {pipeline: {"key": {"values": [...]}}}: its
+    "pipeline_tuning_config" (one section per pipeline in TUNED_PIPELINES, fitted per problem
+    by the sweep driver's --shape-specialize), or its flat "tuning_config" (FLAT_TUNING_PIPELINE's
+    section, built as configured). A sweep sets one or neither."""
+    if "tuning_config" in config:
+        if "pipeline_tuning_config" in config:
+            raise ValueError(
+                'a sweep sets "tuning_config" or "pipeline_tuning_config", not both'
+            )
+        return {FLAT_TUNING_PIPELINE: config["tuning_config"] or {}}
+    sections = config.get("pipeline_tuning_config") or {}
+    if not isinstance(sections, dict):
+        raise ValueError('"pipeline_tuning_config" must map pipelines to sections')
+    untuned = sorted(set(sections) - set(TUNED_PIPELINES))
+    if untuned:
+        raise ValueError(
+            f"pipeline_tuning_config: {untuned} take no tuning (tuned: {list(TUNED_PIPELINES)})"
+        )
+    return sections
 
 
 class MxGemmKernelBuilder(GemmKernelBuilder):
@@ -56,6 +83,9 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             tier=tier,
             manifest_path=manifest_path,
         )
+        self.pipeline_tuning_config = pipeline_tuning_config(
+            getattr(self, "config", None) or {}
+        )
 
     def _generate_trait_combinations(self):
         arch = self.gpu_target.split(":", 1)[0]
@@ -66,6 +96,115 @@ class MxGemmKernelBuilder(GemmKernelBuilder):
             if combo[0] in expected
             and not (arch == "gfx1250" and (combo[5] or combo[6]))  # pad_k, persistent
         ]
+
+    # A pipeline with an extension (mx_pipeline_extensions.py) carries a tuning besides its tile
+    # and traits, from its optional section of the sweep's tuning (pipeline_tuning_config(): the
+    # product of its values; the defaults when absent), and its own rules, name suffix and C++ instance. Other pipelines
+    # take no tuning.
+
+    def _pipeline_reject_reason(self, extension, tile_config, tuning):
+        return _validation_utils.mx_pipeline_reject_reason(
+            extension,
+            tile_config,
+            self.datatype,
+            self.datatype,
+            self._c_datatype(),
+            self.gpu_target,
+            tuning,
+        )
+
+    def pipeline_name_suffix(self, pipeline, tile_config, tuning):
+        return mx_pipeline_extension(pipeline).name_suffix(
+            tile_config, tuning, self.datatype, self.datatype, self._c_datatype()
+        )
+
+    def _get_sampled_kernel_list(self):
+        """The parent's enumeration with every entry of an extension's pipeline expanded over
+        its valid tunings (key "tuning"; None for other pipelines), then sampled. The
+        dispatcher's expand_mx_sweep calls it."""
+        max_instances, self.max_instances = self.max_instances, None
+        try:
+            kernels = super()._get_sampled_kernel_list()
+        finally:
+            self.max_instances = max_instances
+        tunings = {}
+        expanded = []
+        for kernel in kernels:
+            pipeline = kernel["trait_combo"][0]
+            extension = mx_pipeline_extension(pipeline)
+            if extension is None:
+                expanded.append({**kernel, "tuning": None})
+                continue
+            if pipeline not in tunings:
+                tunings[pipeline] = extension.expand_tuning(
+                    self.pipeline_tuning_config.get(pipeline)
+                )
+            for tuning in tunings[pipeline]:
+                if self._pipeline_reject_reason(
+                    extension, kernel["tile_config"], tuning
+                ):
+                    continue
+                suffix = self.pipeline_name_suffix(
+                    pipeline, kernel["tile_config"], tuning
+                )
+                expanded.append(
+                    {**kernel, "name": kernel["name"] + suffix, "tuning": tuning}
+                )
+        return self._apply_sampling(expanded)
+
+    def _generate_kernel_instance(
+        self, tile_config, trait_combo, validate=False, tuning=None
+    ):
+        pipeline = self._normalize_trait_combo(trait_combo)[0]
+        extension = mx_pipeline_extension(pipeline)
+        if extension is not None:
+            return self._generate_extension_instance(
+                extension, tile_config, trait_combo, tuning
+            )
+        if tuning:
+            raise ValueError(
+                f"{pipeline} takes no tuning (tuned: {list(TUNED_PIPELINES)})"
+            )
+        return super()._generate_kernel_instance(tile_config, trait_combo, validate)
+
+    def _generate_extension_instance(self, extension, tile_config, trait_combo, tuning):
+        tuning = extension.normalize_tuning(tuning)
+        pipeline, epilogue, scheduler, pad_m, pad_n, pad_k, persistent = (
+            self._normalize_trait_combo(trait_combo)
+        )
+        if not _validation_utils.is_trait_combination_valid(
+            pipeline,
+            epilogue,
+            scheduler,
+            persistent,
+            self.kernel_name_prefix,
+            self.layout,
+            pad_m=pad_m,
+            pad_n=pad_n,
+            pad_k=pad_k,
+            gpu_target=self.gpu_target,
+        ):
+            raise ValueError(
+                f"{pipeline} needs an epilogue of {extension.epilogues}, "
+                "the intrawave scheduler, no padding and no persistence"
+            )
+        reason = self._pipeline_reject_reason(extension, tile_config, tuning)
+        if reason:
+            raise ValueError(f"tile {tile_config} with tuning {tuning}: {reason}")
+        kernel_name = self._format_kernel_name(
+            trait_combo, tile_config
+        ) + self.pipeline_name_suffix(pipeline, tile_config, tuning)
+        instance_code = extension.instance_code(self, kernel_name, tile_config, tuning)
+
+        simplified_name = kernel_name[len(self.kernel_name_prefix) + 1 :]
+        header_file = (
+            self.working_path
+            / f"{self.kernel_name_prefix}_single_{simplified_name}.hpp"
+        )
+        with open(header_file, "w") as f:
+            f.write(instance_code)
+        print(f"Generated {header_file}")
+        return kernel_name, instance_code
 
     def _generate_all_individual(self, num_workers=None):
         """Generate individual kernel files for separate compilation with parallel processing"""
@@ -285,6 +424,20 @@ def main():
     args = parser.parse_args()
 
     kernel_name_prefix = "mx_gemm"
+    if args.config_json:
+        with open(args.config_json) as f:
+            pipelines = (
+                json.load(f)
+                .get("trait_config", {})
+                .get("pipeline", {})
+                .get("values", [])
+            )
+        for pipeline in pipelines:
+            extension = mx_pipeline_extension(pipeline)
+            if extension is not None and extension.dispatcher_only:
+                sys.exit(
+                    f"{pipeline} runs through the dispatcher (mx_gemm_full_benchmark.py)"
+                )
     builder = MxGemmKernelBuilder(
         kernel_name_prefix,
         args.working_path,

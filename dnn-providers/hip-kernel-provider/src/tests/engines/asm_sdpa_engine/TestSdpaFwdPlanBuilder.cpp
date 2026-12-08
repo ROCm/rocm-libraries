@@ -49,31 +49,9 @@ using hipdnn_flatbuffers_sdk::data_objects::GraphT;
 using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
 using hipdnn_test_sdk::utilities::CuSeqLenSides;
 
-flatbuffers::FlatBufferBuilder mutateGraph(flatbuffers::FlatBufferBuilder&& builder,
-                                           const std::function<void(GraphT&)>& mutate)
-{
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(builder.GetBufferPointer());
-    mutate(*graph);
-    flatbuffers::FlatBufferBuilder mutated;
-    mutated.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateGraph(mutated, graph.get()));
-    return mutated;
-}
-
-TensorAttributesT& findTensor(GraphT& graph, const std::string& name)
-{
-    for(auto& tensor : graph.tensors)
-    {
-        if(tensor->name == name)
-        {
-            return *tensor;
-        }
-    }
-    throw std::runtime_error("No tensor named " + name);
-}
-
 TensorAttributesT& findTensorByUid(GraphT& graph, int64_t uid)
 {
-    for(auto& tensor : graph.tensors)
+    for(const auto& tensor : graph.tensors)
     {
         if(tensor->uid == uid)
         {
@@ -129,10 +107,103 @@ private:
     unsigned int _maxThreads;
 };
 
+// What the builder last asked SdpaModuleCache::load for.
+struct SdpaLoadRequest
+{
+    std::string tocKey;
+    std::string arch;
+    std::string funcName;
+};
+
+SdpaLoadRequest& lastSdpaLoadRequest()
+{
+    static SdpaLoadRequest s_request;
+    return s_request;
+}
+
+// Records the request and refuses it, as a code object HIP cannot load would.
+CachedModule
+    refuseSdpaModule(const std::string& tocKey, const std::string& arch, const char* funcName)
+{
+    lastSdpaLoadRequest() = {tocKey, arch, funcName};
+    return nullptr;
+}
+
+// Records the request and returns a module that is never launched.
+CachedModule
+    stubSdpaModule(const std::string& tocKey, const std::string& arch, const char* funcName)
+{
+    lastSdpaLoadRequest() = {tocKey, arch, funcName};
+    return std::make_shared<HipModuleGuard>();
+}
+
+// Swaps the loader and empties the builder's module cache on entry and exit, so no
+// module cached before answers the lookup and no stub outlives the test in the cache.
+// Also forgets the last recorded request, so no earlier run's fields are read as this one's.
+class ScopedSdpaModuleLoader
+{
+public:
+    explicit ScopedSdpaModuleLoader(SdpaModuleLoader loader)
+        : _previous(std::exchange(sdpaModuleLoaderForTesting(), loader))
+    {
+        SdpaFwdPlanBuilder::moduleCache().clear();
+        lastSdpaLoadRequest() = {};
+    }
+    ~ScopedSdpaModuleLoader()
+    {
+        sdpaModuleLoaderForTesting() = _previous;
+        SdpaFwdPlanBuilder::moduleCache().clear();
+    }
+    ScopedSdpaModuleLoader(const ScopedSdpaModuleLoader&) = delete;
+    ScopedSdpaModuleLoader& operator=(const ScopedSdpaModuleLoader&) = delete;
+    ScopedSdpaModuleLoader(ScopedSdpaModuleLoader&&) = delete;
+    ScopedSdpaModuleLoader& operator=(ScopedSdpaModuleLoader&&) = delete;
+
+private:
+    SdpaModuleLoader _previous;
+};
+
+// Answers isApplicable's device query with a fixed architecture, so the applicability
+// rules of each served architecture run on any host, with or without a GPU.
+class SdpaFwdPlanBuilderForArch : public SdpaFwdPlanBuilder
+{
+public:
+    explicit SdpaFwdPlanBuilderForArch(std::string arch)
+        : _arch(std::move(arch))
+    {
+    }
+
+protected:
+    std::optional<std::string> deviceArch(const Handle& /*handle*/) const override
+    {
+        return _arch;
+    }
+
+private:
+    std::string _arch;
+};
+
+// Applicability tests that need no device: the parameter is the architecture the builder
+// answers for. They run in CPU-only CI, where the device tests skip.
+class TestSdpaFwdPlanBuilderOnArch : public ::testing::TestWithParam<std::string>
+{
+protected:
+    SdpaFwdPlanBuilderForArch _planBuilder{GetParam()};
+    Handle _handle;
+};
+
+// No instance prefix, so the `TestSdpaFwd*` filters the validation steps use select them.
+INSTANTIATE_TEST_SUITE_P(,
+                         TestSdpaFwdPlanBuilderOnArch,
+                         ::testing::Values("gfx942", "gfx950"),
+                         [](const ::testing::TestParamInfo<std::string>& info) {
+                             return info.param;
+                         });
+
 TEST_F(TestSdpaFwdPlanBuilder, IsApplicableReturnsFalseForNonSdpaGraph)
 {
     // Create a batchnorm inference graph - this does not use SDPA attributes
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
@@ -186,17 +257,18 @@ auto createSdpaFwdGraph(const std::vector<int64_t>& qDims = {4, 8, 256, 128},
 
 TEST_F(TestSdpaFwdPlanBuilder, IsApplicableReturnsFalseForOverrideShapeEnabledGraph)
 {
-    auto builder = createSdpaFwdGraph({4, 8, 256, 128},
-                                      {4, 8, 256, 128},
-                                      hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
-                                      hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-                                      false,
-                                      false,
-                                      false,
-                                      false,
-                                      false,
-                                      false,
-                                      /*overrideShapeEnabled=*/true);
+    const auto builder
+        = createSdpaFwdGraph({4, 8, 256, 128},
+                             {4, 8, 256, 128},
+                             hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                             false,
+                             false,
+                             false,
+                             false,
+                             false,
+                             false,
+                             /*overrideShapeEnabled=*/true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -233,18 +305,25 @@ bool hasBatchCausalBf16Hd128Row(const std::string& archId)
                 .empty();
 }
 
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableSdpaVariations)
+// The gfx942 fp8 hd128 batch-mode row a graph with kernel mask `mask` runs on (fp8 rows
+// ship with RTNA, bf16_cvt 1), or nullptr.
+const fmha_v3_fwdConfig* findGfx942Fp8Hd128BatchRow(plan_utils::MaskType mask)
+{
+    const std::string key = fwdKernelNameKey("gfx942",
+                                             "fp8bf16",
+                                             128,
+                                             128,
+                                             mask,
+                                             hip_kernel_provider_common::RoundingMode::RTNA,
+                                             hip_kernel_provider_common::BatchMode::BATCH);
+    return key.empty() ? nullptr : &cfg_fmha_fwd.at(key);
+}
+
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableSdpaVariations)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
+    const std::string& deviceString = GetParam();
 
     // causal_mask is top-left. At S_q == S_kv the engine serves it, stats included, with
     // the bottom-right causal batch row when the registry has one for this arch.
@@ -348,6 +427,82 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableSdpaVariations)
     {
         EXPECT_EQ(_planBuilder.isApplicable(_handle, test.graphWrapper()), applicability)
             << test.message;
+    }
+}
+
+// A virtual or pass-by-value operand has no device buffer, and execute needs a pointer for every
+// operand. The builder checks them in one data-driven loop, so cover every entry: dropping one
+// must fail here.
+TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsOperandThatIsNotADeviceTensor)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    SKIP_IF_NO_DEVICES();
+
+    const std::string deviceString
+        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
+    if(deviceString != "gfx942" && deviceString != "gfx950")
+    {
+        GTEST_SKIP();
+    }
+
+    const GraphTest control{createSdpaFwdGraph(), "unmodified graph"};
+    ASSERT_TRUE(_planBuilder.isApplicable(_handle, control.graphWrapper()));
+
+    const std::vector<std::pair<std::string, std::function<void(TensorAttributesT&)>>> mutations
+        = {{"virtual", [](TensorAttributesT& tensor) { tensor.virtual_ = true; }},
+           {"pass-by-value",
+            [](TensorAttributesT& tensor) { tensor.is_runtime_pass_by_value = true; }}};
+    for(const char* name : {"q", "k", "v", "o"})
+    {
+        for(const auto& entry : mutations)
+        {
+            const std::string& mutationName = entry.first;
+            const auto& mutation = entry.second;
+            SCOPED_TRACE(mutationName + " " + name);
+            const GraphTest test{
+                mutateGraph(createSdpaFwdGraph(),
+                            [&](GraphT& graph) { mutation(findTensor(graph, name)); }),
+                mutationName + " " + name};
+            EXPECT_FALSE(_planBuilder.isApplicable(_handle, test.graphWrapper()));
+        }
+    }
+}
+
+// A node that references a tensor UID the graph does not define must decline, not throw
+// std::out_of_range out of isApplicable.
+TEST_F(TestSdpaFwdPlanBuilder, IsApplicableDeclinesOperandUidMissingFromGraph)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    SKIP_IF_NO_DEVICES();
+
+    const std::string deviceString
+        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
+    if(deviceString != "gfx942" && deviceString != "gfx950")
+    {
+        GTEST_SKIP();
+    }
+
+    const GraphTest control{createSdpaFwdGraph(), "unmodified graph"};
+    ASSERT_TRUE(_planBuilder.isApplicable(_handle, control.graphWrapper()));
+
+    for(const auto& entry : {std::pair{"q", &SdpaAttributesT::q_tensor_uid},
+                             std::pair{"k", &SdpaAttributesT::k_tensor_uid},
+                             std::pair{"v", &SdpaAttributesT::v_tensor_uid},
+                             std::pair{"o", &SdpaAttributesT::o_tensor_uid}})
+    {
+        const std::string name = std::string("missing ") + entry.first;
+        const auto uidField = entry.second;
+        SCOPED_TRACE(name);
+        const GraphTest test{
+            mutateGraph(createSdpaFwdGraph(),
+                        [uidField](GraphT& graph) {
+                            graph.nodes.front()->attributes.AsSdpaAttributes()->*uidField
+                                = maxTensorUid(graph) + 1;
+                        }),
+            name};
+        EXPECT_FALSE(_planBuilder.isApplicable(_handle, test.graphWrapper()));
     }
 }
 
@@ -567,18 +722,9 @@ flatbuffers::FlatBufferBuilder withHeadMajorRaggedStats(flatbuffers::FlatBufferB
     });
 }
 
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRaggedVariations)
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableRaggedVariations)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
-
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
 
     const std::vector<std::pair<GraphTest, bool>> applicabilityTests = {
         {GraphTest{createRaggedBshdSdpaFwdGraph(), "All of Q, K, V, O ragged -> group mode"}, true},
@@ -664,18 +810,9 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableGfx950Hd256DeclinesGqa)
     }
 }
 
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRaggedOffsetContract)
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableRaggedOffsetContract)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
-
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
 
     const auto withMultiplier = [](const std::string& name, int64_t multiplier) {
         return mutateGraph(createRaggedBshdSdpaFwdGraph(), [&](GraphT& graph) {
@@ -765,18 +902,9 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRaggedOffsetContract)
 // Group mode can take the per-batch logical lengths as cu_seq_len_q/kv, paired with
 // padding_mask; the ragged offset tensors then hold the physical starts. Batch mode has no
 // length input, and per-batch seq_len_q/kv would need a prefix sum the engine does not run.
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableCuSeqLenContract)
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableCuSeqLenContract)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
-
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
 
     const std::vector<int64_t> dims = {4, 8, 256, 128};
     std::vector<std::pair<GraphTest, bool>> applicabilityTests = {
@@ -805,6 +933,15 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableCuSeqLenContract)
          false},
         {GraphTest{sdpa::withSeqLenQ(createRaggedCuSeqLenSdpaFwdGraph()), "seq_len_q set"}, false},
         {GraphTest{sdpa::withSeqLenKv(createRaggedCuSeqLenSdpaFwdGraph()), "seq_len_kv set"},
+         false},
+        // seq_len_q/kv decline without cu_seq_len too, in batch and group mode alike.
+        {GraphTest{sdpa::withSeqLenQ(createSdpaFwdGraph()), "Batch mode with seq_len_q"}, false},
+        {GraphTest{sdpa::withSeqLenKv(createSdpaFwdGraph()), "Batch mode with seq_len_kv"}, false},
+        {GraphTest{sdpa::withSeqLenQ(createRaggedBshdSdpaFwdGraph()),
+                   "Group mode with seq_len_q and no cu_seq_len"},
+         false},
+        {GraphTest{sdpa::withSeqLenKv(createRaggedBshdSdpaFwdGraph()),
+                   "Group mode with seq_len_kv and no cu_seq_len"},
          false}};
 
     // The cu_seq_len tensors are validated separately, so every defect is exercised on both.
@@ -836,18 +973,10 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableCuSeqLenContract)
 // Batch mode writes FP32 [B, H, Sq] stats with strides [H * s_h, s_h, 1], s_h >= Sq: the
 // kernel takes only the head stride and steps batches by H * s_h, even when H == 1. Group
 // mode writes AITER's head-major [H, total_q] LSE, so its stats tensor must be ragged on the
-// Q/O offset tensor in token units with a sequence stride of 1.
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableStatsLayoutFollowsBatchMode)
+// Q/O offset tensor in token units with a sequence stride of 1 and, with H > 1, a head stride
+// of at least B * Sq.
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableStatsLayoutFollowsBatchMode)
 {
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
-
     const std::vector<int64_t> dims = {4, 8, 256, 128};
     const int64_t heads = dims[1];
     const int64_t seqLenQ = dims[2];
@@ -861,11 +990,27 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableStatsLayoutFollowsBatchMode)
         return mutateGraph(
             createBshdSdpaFwdGraph(singleHeadDims, singleHeadDims, /*withStats=*/true), mutate);
     };
+    // floor((UINT32_MAX / 4 - (Sq - 1)) / (B * H - 1)) for B = 4, H = 8, Sq = 256, written out
+    // so the test does not restate the bound it checks.
+    constexpr int64_t K_LAST_FITTING_HEAD_STRIDE = 34636824;
     // Mutates the head-major stats graph that group mode accepts.
     const auto withGroupStats = [&](const std::function<void(GraphT&)>& mutate) {
         return mutateGraph(
             withHeadMajorRaggedStats(createRaggedBshdSdpaFwdGraph(dims, dims, /*withStats=*/true)),
             mutate);
+    };
+    // A one-batch head-major stats graph, whose packed head stride is exactly Sq.
+    const std::vector<int64_t> oneBatchDims = {1, 8, 256, 128};
+    const auto withOneBatchGroupStats = [&](const std::function<void(GraphT&)>& mutate) {
+        return mutateGraph(withHeadMajorRaggedStats(createRaggedBshdSdpaFwdGraph(
+                               oneBatchDims, oneBatchDims, /*withStats=*/true)),
+                           mutate);
+    };
+    // A single-head head-major stats graph, whose head stride is never stepped.
+    const auto withSingleHeadGroupStats = [&](const std::function<void(GraphT&)>& mutate) {
+        return mutateGraph(withHeadMajorRaggedStats(createRaggedBshdSdpaFwdGraph(
+                               singleHeadDims, singleHeadDims, /*withStats=*/true)),
+                           mutate);
     };
 
     const std::vector<std::pair<GraphTest, bool>> applicabilityTests = {
@@ -919,6 +1064,30 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableStatsLayoutFollowsBatchMode)
                    }),
                    "Batch mode stats with a padded head stride whose LSE offsets wrap 32 bits"},
          false},
+        // Single head, batch stride equal to the head stride: only the head-stride clause
+        // (s_h >= Sq) declines it.
+        {GraphTest{withSingleHeadBatchStats([&](GraphT& graph) {
+                       findTensor(graph, "stats").strides = {seqLenQ - 1, seqLenQ - 1, 1, 1};
+                   }),
+                   "Batch mode single-head stats with matching strides and head stride Sq - 1"},
+         false},
+        // B = 4, H = 8, Sq = 256: the last LSE element sits at byte 4 * (31 * s_h + 255), which
+        // fits in 32 bits up to s_h = 34636824.
+        {GraphTest{withBatchStats([&](GraphT& graph) {
+                       findTensor(graph, "stats").strides
+                           = {heads * K_LAST_FITTING_HEAD_STRIDE, K_LAST_FITTING_HEAD_STRIDE, 1, 1};
+                   }),
+                   "Batch mode stats at the largest head stride whose LSE offsets fit"},
+         true},
+        {GraphTest{withBatchStats([&](GraphT& graph) {
+                       findTensor(graph, "stats").strides
+                           = {heads * (K_LAST_FITTING_HEAD_STRIDE + 1),
+                              K_LAST_FITTING_HEAD_STRIDE + 1,
+                              1,
+                              1};
+                   }),
+                   "Batch mode stats one head stride past the 32-bit LSE bound"},
+         false},
         {GraphTest{withBatchStats([&](GraphT& graph) {
                        findTensor(graph, "stats").strides = {2 * heads * seqLenQ, seqLenQ, 1, 1};
                    }),
@@ -960,7 +1129,108 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableStatsLayoutFollowsBatchMode)
                        findTensor(graph, "stats").ragged_offset_multiplier = 8;
                    }),
                    "Group mode stats with ragged_offset_multiplier 8"},
+         false},
+        // With H > 1, heads write disjoint slots only when the head stride is at least the
+        // physical Q token count, which only the device-resident offsets give. The engine takes
+        // B * Sq, the Q token capacity of a packed table, as its bound: a head stride of Sq
+        // (the frontend's default) lets a B > 1 graph's heads overwrite each other's LSE.
+        {GraphTest{withOneBatchGroupStats([](GraphT& /*graph*/) {}),
+                   "Group mode one-batch stats with the packed head stride Sq"},
+         true},
+        {GraphTest{withOneBatchGroupStats(
+                       [&](GraphT& graph) { findTensor(graph, "stats").strides[1] = seqLenQ - 1; }),
+                   "Group mode stats with a head stride below Sq"},
+         false},
+        {GraphTest{withGroupStats(
+                       [&](GraphT& graph) { findTensor(graph, "stats").strides[1] = seqLenQ; }),
+                   "Group mode B = 4 stats with the head stride Sq"},
+         false},
+        {GraphTest{withGroupStats([&](GraphT& graph) {
+                       findTensor(graph, "stats").strides[1] = (dims[0] * seqLenQ) - 1;
+                   }),
+                   "Group mode B = 4 stats with a head stride of B * Sq - 1"},
+         false},
+        {GraphTest{withGroupStats([](GraphT& graph) { findTensor(graph, "stats").strides[1] = 0; }),
+                   "Group mode stats with a zero head stride"},
+         false},
+        {GraphTest{withSingleHeadGroupStats(
+                       [](GraphT& graph) { findTensor(graph, "stats").strides[1] = 0; }),
+                   "Group mode single-head stats with a zero head stride"},
+         true}};
+
+    for(const auto& [test, applicability] : applicabilityTests)
+    {
+        EXPECT_EQ(_planBuilder.isApplicable(_handle, test.graphWrapper()), applicability)
+            << test.message;
+    }
+}
+
+// The kernels take only batch, head and sequence strides and move each row as head-dim
+// contiguous elements, and each (batch, head) slice of O is written by its own workgroups.
+// So every operand needs a head-dim stride of 1 and a sequence stride of at least its head
+// dim, and O must not overlap itself. Q, K and V may broadcast a batch or head. Group mode
+// ignores O's batch stride.
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableDeclinesUnaddressableIoLayouts)
+{
+    constexpr int64_t B = 2;
+    constexpr int64_t H = 4;
+    constexpr int64_t S = 256;
+    constexpr int64_t D = 128;
+    const std::vector<int64_t> dims = {B, H, S, D};
+    const auto withStrides = [&](const std::string& name, const std::vector<int64_t>& strides) {
+        return mutateGraph(createSdpaFwdGraph(dims, dims),
+                           [&](GraphT& graph) { findTensor(graph, name).strides = strides; });
+    };
+    const auto withRaggedOStrides = [&](const std::function<void(std::vector<int64_t>&)>& mutate) {
+        return mutateGraph(createRaggedBshdSdpaFwdGraph(dims, dims),
+                           [&](GraphT& graph) { mutate(findTensor(graph, "o").strides); });
+    };
+    const std::vector<int64_t> oneBatchDims = {1, H, S, D};
+
+    std::vector<std::pair<GraphTest, bool>> applicabilityTests = {
+        {GraphTest{createSdpaFwdGraph(dims, dims), "Packed [B, H, S, D]"}, true},
+        {GraphTest{createBshdSdpaFwdGraph(dims, dims), "Packed [B, S, H, D]"}, true},
+        {GraphTest{withStrides("o", {2 * H * S * D, 2 * S * D, 2 * D, 1}),
+                   "O padded on every axis but the head dim"},
+         true},
+        {GraphTest{withStrides("q", {0, S * D, D, 1}), "Q broadcast over the batch"}, true},
+        {GraphTest{withStrides("k", {H * S * D, 0, D, 1}), "K broadcast over the heads"}, true},
+        {GraphTest{withStrides("o", {S * D, S * D, D, 1}),
+                   "O batch stride equal to its head stride"},
+         false},
+        {GraphTest{withStrides("o", {H * S * D, D, D, 1}),
+                   "O head stride equal to its sequence stride"},
+         false},
+        {GraphTest{withStrides("o", {0, S * D, D, 1}), "O batch stride 0"}, false},
+        {GraphTest{withStrides("o", {H * S * D, 0, D, 1}), "O head stride 0"}, false},
+        {GraphTest{
+             mutateGraph(createSdpaFwdGraph(oneBatchDims, oneBatchDims),
+                         [&](GraphT& graph) { findTensor(graph, "o").strides = {0, S * D, D, 1}; }),
+             "O batch stride 0 with a single batch"},
+         true},
+        {GraphTest{withRaggedOStrides([](std::vector<int64_t>& strides) { strides[0] = 0; }),
+                   "Group mode O batch stride 0 (unused)"},
+         true},
+        {GraphTest{withRaggedOStrides([](std::vector<int64_t>& strides) { strides[1] = 0; }),
+                   "Group mode O head stride 0"},
+         false},
+        {GraphTest{withRaggedOStrides([&](std::vector<int64_t>& strides) { strides[1] = D / 2; }),
+                   "Group mode O heads overlapping within a token row"},
          false}};
+
+    for(const char* name : {"q", "k", "v", "o"})
+    {
+        const std::string label(name);
+        applicabilityTests.emplace_back(
+            GraphTest{withStrides(name, {2 * H * S * D, 2 * S * D, 2 * D, 2}),
+                      label + " head-dim stride 2"},
+            false);
+        applicabilityTests.emplace_back(GraphTest{withStrides(name, {H * S * D, S * D, D - 1, 1}),
+                                                  label + " sequence stride below the head dim"},
+                                        false);
+        applicabilityTests.emplace_back(
+            GraphTest{withStrides(name, {H * D, D, 0, 1}), label + " sequence stride 0"}, false);
+    }
 
     for(const auto& [test, applicability] : applicabilityTests)
     {
@@ -1028,13 +1298,13 @@ flatbuffers::FlatBufferBuilder createSdpaFwdGraphWithRuntimePbvScale()
                                      NodeAttributes::SdpaAttributes,
                                      sdpaAttributes.Union()));
 
-    auto graphOffset = CreateGraphDirect(builder,
-                                         "test",
-                                         DataType::FLOAT,
-                                         DataType::HALF,
-                                         DataType::BFLOAT16,
-                                         &tensorAttributes,
-                                         &nodes);
+    const auto graphOffset = CreateGraphDirect(builder,
+                                               "test",
+                                               DataType::FLOAT,
+                                               DataType::HALF,
+                                               DataType::BFLOAT16,
+                                               &tensorAttributes,
+                                               &nodes);
     builder.Finish(graphOffset);
     return builder;
 }
@@ -1086,13 +1356,13 @@ flatbuffers::FlatBufferBuilder createSdpaFwdGraphWithNonPbvScaleTensor()
                                      NodeAttributes::SdpaAttributes,
                                      sdpaAttributes.Union()));
 
-    auto graphOffset = CreateGraphDirect(builder,
-                                         "test",
-                                         DataType::FLOAT,
-                                         DataType::HALF,
-                                         DataType::BFLOAT16,
-                                         &tensorAttributes,
-                                         &nodes);
+    const auto graphOffset = CreateGraphDirect(builder,
+                                               "test",
+                                               DataType::FLOAT,
+                                               DataType::HALF,
+                                               DataType::BFLOAT16,
+                                               &tensorAttributes,
+                                               &nodes);
     builder.Finish(graphOffset);
     return builder;
 }
@@ -1227,7 +1497,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableAcceptsRuntimePassByValueScale)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaFwdGraphWithRuntimePbvScale();
+    const auto builder = createSdpaFwdGraphWithRuntimePbvScale();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -1245,7 +1515,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsNonPassByValueScaleTensor)
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaFwdGraphWithNonPbvScaleTensor();
+    const auto builder = createSdpaFwdGraphWithNonPbvScaleTensor();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -1265,12 +1535,13 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableAcceptsCompileTimeConstantScaleTensor
         GTEST_SKIP();
     }
 
-    auto builder = createSdpaFwdGraph({4, 8, 256, 128},
-                                      {4, 8, 256, 128},
-                                      hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
-                                      hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-                                      /*withAttnMask=*/false,
-                                      /*withScale=*/true);
+    const auto builder
+        = createSdpaFwdGraph({4, 8, 256, 128},
+                             {4, 8, 256, 128},
+                             hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                             /*withAttnMask=*/false,
+                             /*withScale=*/true);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -1650,7 +1921,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsStatsWithWrongDataType)
     }
 
     // Stats tensor with HALF instead of FLOAT -> rejected
-    auto builder = createSdpaFwdGraphWithCustomStats(
+    const auto builder = createSdpaFwdGraphWithCustomStats(
         hipdnn_flatbuffers_sdk::data_objects::DataType::HALF, {4, 8, 256, 1});
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
@@ -1671,7 +1942,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsStatsWithWrongShape)
     }
 
     // Stats tensor with wrong batch dimension (3 != 4) -> rejected
-    auto builder = createSdpaFwdGraphWithCustomStats(
+    const auto builder = createSdpaFwdGraphWithCustomStats(
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, {3, 8, 256, 1});
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
@@ -1692,7 +1963,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsStatsWithWrongRank)
     }
 
     // Stats tensor with rank 2 -> rejected
-    auto builder = createSdpaFwdGraphWithCustomStats(
+    const auto builder = createSdpaFwdGraphWithCustomStats(
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, {4, 8});
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
@@ -1713,7 +1984,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableAcceptsStatsRank3)
     }
 
     // Stats tensor with rank 3 [B, H, Sq] -> accepted
-    auto builder = createSdpaFwdGraphWithCustomStats(
+    const auto builder = createSdpaFwdGraphWithCustomStats(
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, {4, 8, 256});
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
@@ -1734,7 +2005,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableAcceptsStatsRank4)
     }
 
     // Stats tensor with rank 4 [B, H, Sq, 1] -> accepted
-    auto builder = createSdpaFwdGraphWithCustomStats(
+    const auto builder = createSdpaFwdGraphWithCustomStats(
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, {4, 8, 256, 1});
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
@@ -1753,7 +2024,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsFp8WithoutDescale)
         GTEST_SKIP() << "fp8 forward kernels are gfx942-only";
     }
 
-    auto builder = createSdpaFwdFp8Graph(/*withDescale=*/false);
+    const auto builder = createSdpaFwdFp8Graph(/*withDescale=*/false);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, graphWrapper))
@@ -1779,11 +2050,110 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsFp8WithNonScalarDescale)
 
     // Q dims are {B=4, H_kv=8, ...}; a [B, H_kv, 1, 1] descale is a valid per-head
     // shape for the CPU reference but is not supported by the ASM engine.
-    auto builder = createSdpaFwdFp8Graph(/*withDescale=*/true, /*descaleDims=*/{4, 8, 1, 1});
+    const auto builder = createSdpaFwdFp8Graph(/*withDescale=*/true, /*descaleDims=*/{4, 8, 1, 1});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, graphWrapper))
         << "fp8 inputs with non-scalar (per-[B, H_kv]) descales must be rejected";
+}
+
+// The kernel reads each fp8 descale through a device pointer. A virtual descale has no buffer,
+// and a pass-by-value one reaches the kernel as a host pointer (or not at all).
+TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsFp8DescaleThatIsNotADeviceTensor)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    SKIP_IF_NO_DEVICES();
+    if(hip_kernel_provider_common::getDeviceString(_handle.getStream()) != "gfx942")
+    {
+        GTEST_SKIP() << "fp8 forward kernels are gfx942-only";
+    }
+
+    const GraphTest control{createSdpaFwdFp8Graph(/*withDescale=*/true), "unmodified fp8 graph"};
+    ASSERT_TRUE(_planBuilder.isApplicable(_handle, control.graphWrapper()));
+
+    const std::vector<std::pair<std::string, std::function<void(TensorAttributesT&)>>> mutations
+        = {{"virtual", [](TensorAttributesT& tensor) { tensor.virtual_ = true; }},
+           {"pass-by-value",
+            [](TensorAttributesT& tensor) { tensor.is_runtime_pass_by_value = true; }}};
+    for(const char* name : {"descale_q", "descale_k", "descale_v"})
+    {
+        for(const auto& entry : mutations)
+        {
+            const std::string& mutationName = entry.first;
+            const auto& mutation = entry.second;
+            SCOPED_TRACE(mutationName + " " + name);
+            const GraphTest test{
+                mutateGraph(createSdpaFwdFp8Graph(/*withDescale=*/true),
+                            [&](GraphT& graph) { mutation(findTensor(graph, name)); }),
+                mutationName + " " + name};
+            EXPECT_FALSE(_planBuilder.isApplicable(_handle, test.graphWrapper()));
+        }
+    }
+}
+
+// A node that references a descale UID the graph does not define must decline, not throw
+// std::out_of_range out of isApplicable.
+TEST_F(TestSdpaFwdPlanBuilder, IsApplicableDeclinesFp8DescaleUidMissingFromGraph)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    SKIP_IF_NO_DEVICES();
+    if(hip_kernel_provider_common::getDeviceString(_handle.getStream()) != "gfx942")
+    {
+        GTEST_SKIP() << "fp8 forward kernels are gfx942-only";
+    }
+
+    const GraphTest control{createSdpaFwdFp8Graph(/*withDescale=*/true), "unmodified fp8 graph"};
+    ASSERT_TRUE(_planBuilder.isApplicable(_handle, control.graphWrapper()));
+
+    for(const auto& entry : {std::pair{"descale_q", &SdpaAttributesT::descale_q_tensor_uid},
+                             std::pair{"descale_k", &SdpaAttributesT::descale_k_tensor_uid},
+                             std::pair{"descale_v", &SdpaAttributesT::descale_v_tensor_uid}})
+    {
+        const std::string name = std::string("missing ") + entry.first;
+        const auto uidField = entry.second;
+        SCOPED_TRACE(name);
+        const GraphTest test{
+            mutateGraph(createSdpaFwdFp8Graph(/*withDescale=*/true),
+                        [uidField](GraphT& graph) {
+                            graph.nodes.front()->attributes.AsSdpaAttributes()->*uidField
+                                = maxTensorUid(graph) + 1;
+                        }),
+            name};
+        EXPECT_FALSE(_planBuilder.isApplicable(_handle, test.graphWrapper()));
+    }
+}
+
+// The kernel reads each fp8 descale as an FP32 value, so any other dtype must decline rather
+// than have its bytes reinterpreted as a float.
+TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsFp8DescaleThatIsNotFloat)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    SKIP_IF_NO_DEVICES();
+    if(hip_kernel_provider_common::getDeviceString(_handle.getStream()) != "gfx942")
+    {
+        GTEST_SKIP() << "fp8 forward kernels are gfx942-only";
+    }
+
+    const GraphTest control{createSdpaFwdFp8Graph(/*withDescale=*/true), "unmodified fp8 graph"};
+    ASSERT_TRUE(_planBuilder.isApplicable(_handle, control.graphWrapper()));
+
+    for(const std::string name : {"descale_q", "descale_k", "descale_v"})
+    {
+        for(const DataType dataType :
+            {DataType::BFLOAT16, DataType::HALF, DataType::FP8_E4M3_FNUZ, DataType::INT32})
+        {
+            const std::string description = name + " " + EnumNameDataType(dataType);
+            SCOPED_TRACE(description);
+            const GraphTest test{
+                mutateGraph(createSdpaFwdFp8Graph(/*withDescale=*/true),
+                            [&](GraphT& graph) { findTensor(graph, name).data_type = dataType; }),
+                description};
+            EXPECT_FALSE(_planBuilder.isApplicable(_handle, test.graphWrapper()));
+        }
+    }
 }
 
 // The mode names the MMA path: cuDNN treats FP8_E4M3 (the sdpa_fp8() default) and FP8_E5M2
@@ -1821,10 +2191,90 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableFp8MmaCoreModePolicy)
     }
 }
 
+// The gfx942 fp8 causal kernel computes every Q tile after the first wrongly (AITER issue
+// #7593, ALMIOPEN-3392), so the engine declines fp8 causal graphs with S_q past one Q tile,
+// whether the graph is bottom-right causal or top-left causal at S_q == S_kv, with or
+// without stats. One-tile causal, no-mask fp8 and bf16 causal stay served.
+TEST_F(TestSdpaFwdPlanBuilder, IsApplicableDeclinesFp8CausalPastOneQTile)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+
+    SKIP_IF_NO_DEVICES();
+    if(hip_kernel_provider_common::getDeviceString(_handle.getStream()) != "gfx942")
+    {
+        GTEST_SKIP() << "fp8 forward kernels are gfx942-only";
+    }
+
+    const fmha_v3_fwdConfig* causal
+        = findGfx942Fp8Hd128BatchRow(plan_utils::MaskType::BOTTOM_RIGHT_CAUSAL);
+    const fmha_v3_fwdConfig* noMask = findGfx942Fp8Hd128BatchRow(plan_utils::MaskType::NO_MASK);
+    ASSERT_NE(causal, nullptr);
+    ASSERT_NE(noMask, nullptr);
+
+    // configToCompatibleGraph emits the top-left causal flags for this copy; the engine
+    // maps it back onto the bottom-right causal row at S_q == S_kv.
+    fmha_v3_fwdConfig topLeft = *causal;
+    topLeft.mask = static_cast<int>(plan_utils::MaskType::TOP_LEFT_CAUSAL);
+
+    const int64_t ts = causal->ts_qo;
+
+    struct Case
+    {
+        const fmha_v3_fwdConfig* row;
+        int64_t seqQ;
+        int64_t seqKv;
+        bool expected;
+        const char* label;
+    };
+    const std::vector<Case> cases = {
+        {causal, ts + 1, ts + 1, false, "bottom-right, one row past a Q tile"},
+        {causal, 2 * ts, 2 * ts, false, "bottom-right, two Q tiles"},
+        {causal, 2 * ts, ts + 44, false, "bottom-right, S_q > S_kv past a Q tile"},
+        {&topLeft, ts + 1, ts + 1, false, "top-left at S_q == S_kv, one row past a Q tile"},
+        {&topLeft, 2 * ts, 2 * ts, false, "top-left at S_q == S_kv, two Q tiles"},
+        {causal, ts, ts, true, "bottom-right, one Q tile"},
+        {causal, ts, 4 * ts, true, "bottom-right, one Q tile against a long K/V"},
+        {&topLeft, ts, ts, true, "top-left at S_q == S_kv, one Q tile"},
+        {noMask, 4 * ts, 4 * ts, true, "no mask, four Q tiles"},
+    };
+
+    for(const bool withStats : {false, true})
+    {
+        for(const auto& testCase : cases)
+        {
+            SCOPED_TRACE(std::string(testCase.label) + (withStats ? ", stats" : ""));
+            const auto builder
+                = configToCompatibleGraph(*testCase.row, withStats, testCase.seqQ, testCase.seqKv);
+            const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
+                builder.GetBufferPointer(), builder.GetSize());
+            EXPECT_EQ(_planBuilder.isApplicable(_handle, graphWrapper), testCase.expected);
+        }
+
+        // bf16 control: the top-left causal bf16 graph two Q tiles long stays served, so
+        // the decline is fp8-only.
+        SCOPED_TRACE(std::string("bf16 top-left causal, S_q == S_kv == 512")
+                     + (withStats ? ", stats" : ""));
+        const auto bf16Builder = createSdpaFwdGraph({4, 8, 512, 128},
+                                                    {4, 8, 512, 128},
+                                                    DataType::BFLOAT16,
+                                                    DataType::FLOAT,
+                                                    false,
+                                                    true,
+                                                    withStats,
+                                                    false,
+                                                    false,
+                                                    true);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bf16Graph(
+            bf16Builder.GetBufferPointer(), bf16Builder.GetSize());
+        EXPECT_EQ(_planBuilder.isApplicable(_handle, bf16Graph),
+                  hasBatchCausalBf16Hd128Row("gfx942"));
+    }
+}
+
 TEST_F(TestSdpaFwdPlanBuilder, GetMaxWorkspaceSizeCalculatesCorrectly)
 {
     // Create an SDPA graph with known dimensions (withStats = false by default)
-    auto builder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph();
+    const auto builder = hipdnn_test_sdk::utilities::createValidSdpaFwdGraph();
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
@@ -1869,7 +2319,7 @@ plan_utils::MaskType classifyMask(const flatbuffers::FlatBufferBuilder& builder)
 // cuDNN's default: no attn_scale_value and no scale tensor means no scaling.
 TEST_F(TestSdpaFwdPlanBuilder, AbsentAttnScaleValueIsOne)
 {
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::nullopt,
@@ -1891,11 +2341,11 @@ class TestSdpaFwdDeprecatedCausalMask : public ::testing::TestWithParam<Deprecat
 TEST_P(TestSdpaFwdDeprecatedCausalMask, Classifies)
 {
     const auto& param = GetParam();
-    auto builder = createSdpaFwdGraphWithMask(param.causalMask,
-                                              param.causalMaskBottomRight,
-                                              param.leftBound,
-                                              param.rightBound,
-                                              param.alignment);
+    const auto builder = createSdpaFwdGraphWithMask(param.causalMask,
+                                                    param.causalMaskBottomRight,
+                                                    param.leftBound,
+                                                    param.rightBound,
+                                                    param.alignment);
 
     if(!param.expected.has_value())
     {
@@ -1922,7 +2372,7 @@ TEST(TestSdpaFwdResolveDiagonalBand, ConvertsCudnnLeftBoundToWindowLeft)
                                                        std::pair<int64_t, int64_t>{2, 1},
                                                        std::pair<int64_t, int64_t>{64, 63}})
     {
-        auto builder = createSdpaFwdGraphWithMask(
+        const auto builder = createSdpaFwdGraphWithMask(
             /*causalMask=*/false,
             /*causalMaskBottomRight=*/false,
             leftBound,
@@ -2074,7 +2524,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioRightZeroLeftUnsetDerivesTopLeftCau
 
     // The canonical causal request: left unbounded (unset) with right_bound=0.
     // An unset left bound must be read as unbounded, not as "no mask".
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::nullopt,
@@ -2091,7 +2541,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioRightZeroBottomRightDerivesBottomRi
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
     // Same causal request with bottom-right diagonal alignment.
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::nullopt,
@@ -2108,7 +2558,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioExplicitCausalBoundsDeriveTopLeftCa
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
     // Explicit unbounded-left (left=-1) with right_bound=0 matches the unset case.
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::Optional<int64_t>(-1),
@@ -2124,7 +2574,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioBothUnsetDerivesNoMask)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::nullopt,
@@ -2140,7 +2590,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioBothUnboundedDerivesNoMask)
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::Optional<int64_t>(-1),
@@ -2156,7 +2606,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioSymmetricWindowDerivesSlidingWindow
 {
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::Optional<int64_t>(64),
@@ -2173,7 +2623,7 @@ TEST_F(TestSdpaFwdPlanBuilder, MaskBoundsTrioLeftOnlyDerivesSlidingWindow)
     using namespace hipdnn_flatbuffers_sdk::data_objects;
 
     // A bounded left with an unset (unbounded) right is a one-sided window.
-    auto builder = createSdpaFwdGraphWithMask(
+    const auto builder = createSdpaFwdGraphWithMask(
         /*causalMask=*/false,
         /*causalMaskBottomRight=*/false,
         flatbuffers::Optional<int64_t>(64),
@@ -2232,21 +2682,21 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsOversizedByteStrides)
     const std::vector<int64_t> normalStrides = hipdnn_data_sdk::utilities::generateStrides(dims);
 
     // Q has overflow stride
-    auto builderQ = createSdpaFwdGraphWithStrides(
+    const auto builderQ = createSdpaFwdGraphWithStrides(
         dims, overflowStrides, normalStrides, normalStrides, normalStrides);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwQ(
         builderQ.GetBufferPointer(), builderQ.GetSize());
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, gwQ));
 
     // K has overflow stride
-    auto builderK = createSdpaFwdGraphWithStrides(
+    const auto builderK = createSdpaFwdGraphWithStrides(
         dims, normalStrides, overflowStrides, normalStrides, normalStrides);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwK(
         builderK.GetBufferPointer(), builderK.GetSize());
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, gwK));
 
     // Normal strides pass
-    auto builderOk = createSdpaFwdGraphWithStrides(
+    const auto builderOk = createSdpaFwdGraphWithStrides(
         dims, normalStrides, normalStrides, normalStrides, normalStrides);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwOk(
         builderOk.GetBufferPointer(), builderOk.GetSize());
@@ -2266,8 +2716,8 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableRejectsSinkToken)
 
     // The same graph is accepted without the sink and declined with it: the vendored kernels
     // cannot add the sink logit to the softmax denominator.
-    auto base = createSdpaFwdGraph();
-    auto withSinkBuilder = addSinkToken(base);
+    const auto base = createSdpaFwdGraph();
+    const auto withSinkBuilder = addSinkToken(base);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper withSink(
         withSinkBuilder.GetBufferPointer(), withSinkBuilder.GetSize());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper withoutSink(
@@ -2352,8 +2802,9 @@ TEST(TestSdpaKernargRanges, ByteStrideFitsU32RejectsANonPositiveElementSize)
 // Build a forward graph with per-tensor dims and one explicit stride set, so a
 // dimension can be driven to the limit of its field without the contiguous
 // stride for that shape tripping the byte-stride guard first. The strides
-// describe a [1, 1, 256, 128] tile; applicability ties nothing else to them.
-// Only descriptors are built, so the dims cost no memory.
+// describe a [1, 1, 256, 128] tile, so only the dimension at its limit may have
+// an extent above that tile's: O must not overlap itself. Only descriptors are
+// built, so the dims cost no memory.
 auto createSdpaFwdGraphForDims(const std::vector<int64_t>& qDims,
                                const std::vector<int64_t>& kDims,
                                const std::vector<int64_t>& vDims)
@@ -2387,85 +2838,69 @@ constexpr int64_t K_I32_DIM_LIMIT = static_cast<int64_t>(INT32_MAX);
 // Batch and the head counts reach the kernel through a uint32 field or an
 // unsigned grid dimension; the sequence lengths take the signed limit because
 // the launch grid's ceil-division is evaluated in unsigned int.
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableAcceptsDimensionsAtTheir32BitLimits)
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableAcceptsDimensionsAtTheir32BitLimits)
 {
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
-
     const std::vector<FwdDimRangeCase> cases = {
         {"batch at UINT32_MAX",
-         {K_U32_DIM_LIMIT, 8, 256, 128},
-         {K_U32_DIM_LIMIT, 8, 256, 128},
-         {K_U32_DIM_LIMIT, 8, 256, 128}},
+         {K_U32_DIM_LIMIT, 1, 256, 128},
+         {K_U32_DIM_LIMIT, 1, 256, 128},
+         {K_U32_DIM_LIMIT, 1, 256, 128}},
         {"nhead_q at UINT32_MAX",
-         {4, K_U32_DIM_LIMIT, 256, 128},
-         {4, 1, 256, 128},
-         {4, 1, 256, 128}},
+         {1, K_U32_DIM_LIMIT, 256, 128},
+         {1, 1, 256, 128},
+         {1, 1, 256, 128}},
         {"nhead_kv at UINT32_MAX",
-         {4, K_U32_DIM_LIMIT, 256, 128},
-         {4, K_U32_DIM_LIMIT, 256, 128},
-         {4, K_U32_DIM_LIMIT, 256, 128}},
-        {"seqlen_q at INT32_MAX", {4, 8, K_I32_DIM_LIMIT, 128}, {4, 8, 256, 128}, {4, 8, 256, 128}},
+         {1, K_U32_DIM_LIMIT, 256, 128},
+         {1, K_U32_DIM_LIMIT, 256, 128},
+         {1, K_U32_DIM_LIMIT, 256, 128}},
+        {"seqlen_q at INT32_MAX", {1, 1, K_I32_DIM_LIMIT, 128}, {1, 1, 256, 128}, {1, 1, 256, 128}},
         {"seqlen_kv at INT32_MAX",
-         {4, 8, 256, 128},
-         {4, 8, K_I32_DIM_LIMIT, 128},
-         {4, 8, K_I32_DIM_LIMIT, 128}},
+         {1, 1, 256, 128},
+         {1, 1, K_I32_DIM_LIMIT, 128},
+         {1, 1, K_I32_DIM_LIMIT, 128}},
     };
 
     for(const auto& testCase : cases)
     {
         SCOPED_TRACE(testCase.label);
-        auto builder = createSdpaFwdGraphForDims(testCase.qDims, testCase.kDims, testCase.vDims);
+        const auto builder
+            = createSdpaFwdGraphForDims(testCase.qDims, testCase.kDims, testCase.vDims);
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(
             builder.GetBufferPointer(), builder.GetSize());
         EXPECT_TRUE(_planBuilder.isApplicable(_handle, gw));
     }
 }
 
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableDeclinesDimensionsPastTheir32BitLimits)
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableDeclinesDimensionsPastTheir32BitLimits)
 {
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
-
     const std::vector<FwdDimRangeCase> cases = {
         {"batch one past UINT32_MAX",
-         {K_U32_DIM_LIMIT + 1, 8, 256, 128},
-         {K_U32_DIM_LIMIT + 1, 8, 256, 128},
-         {K_U32_DIM_LIMIT + 1, 8, 256, 128}},
+         {K_U32_DIM_LIMIT + 1, 1, 256, 128},
+         {K_U32_DIM_LIMIT + 1, 1, 256, 128},
+         {K_U32_DIM_LIMIT + 1, 1, 256, 128}},
         {"nhead_q one past UINT32_MAX",
-         {4, K_U32_DIM_LIMIT + 1, 256, 128},
-         {4, 1, 256, 128},
-         {4, 1, 256, 128}},
+         {1, K_U32_DIM_LIMIT + 1, 256, 128},
+         {1, 1, 256, 128},
+         {1, 1, 256, 128}},
         {"nhead_kv one past UINT32_MAX",
-         {4, K_U32_DIM_LIMIT + 1, 256, 128},
-         {4, K_U32_DIM_LIMIT + 1, 256, 128},
-         {4, K_U32_DIM_LIMIT + 1, 256, 128}},
+         {1, K_U32_DIM_LIMIT + 1, 256, 128},
+         {1, K_U32_DIM_LIMIT + 1, 256, 128},
+         {1, K_U32_DIM_LIMIT + 1, 256, 128}},
         {"seqlen_q one past INT32_MAX",
-         {4, 8, K_I32_DIM_LIMIT + 1, 128},
-         {4, 8, 256, 128},
-         {4, 8, 256, 128}},
+         {1, 1, K_I32_DIM_LIMIT + 1, 128},
+         {1, 1, 256, 128},
+         {1, 1, 256, 128}},
         {"seqlen_kv one past INT32_MAX",
-         {4, 8, 256, 128},
-         {4, 8, K_I32_DIM_LIMIT + 1, 128},
-         {4, 8, K_I32_DIM_LIMIT + 1, 128}},
+         {1, 1, 256, 128},
+         {1, 1, K_I32_DIM_LIMIT + 1, 128},
+         {1, 1, K_I32_DIM_LIMIT + 1, 128}},
     };
 
     for(const auto& testCase : cases)
     {
         SCOPED_TRACE(testCase.label);
-        auto builder = createSdpaFwdGraphForDims(testCase.qDims, testCase.kDims, testCase.vDims);
+        const auto builder
+            = createSdpaFwdGraphForDims(testCase.qDims, testCase.kDims, testCase.vDims);
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(
             builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(_planBuilder.isApplicable(_handle, gw));
@@ -2475,33 +2910,32 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableDeclinesDimensionsPastTheir32BitLimit
 // The head dims are narrowed to int for the kernel-registry lookup, so a head
 // dim whose low 32 bits are a supported value used to resolve a kernel built
 // for that supported value. The registry set {64, 128, 192} is what bounds the
-// head dims in practice, which is why there is no case at INT32_MAX here.
-TEST_F(TestSdpaFwdPlanBuilder, IsApplicableDeclinesHeadDimsThatTruncateToASupportedValue)
+// head dims in practice, which is why there is no case at INT32_MAX here. Each
+// wrapped case is declined by two checks, either of which suffices: the 32-bit
+// head-dim gate, and the rule that a sequence stride must be at least the
+// tensor's head dim (createSdpaFwdGraphForDims's sequence stride is 128). No
+// stride set isolates the gate, because a sequence stride at least the wrapped
+// head dim fails the 32-bit byte-stride check. So the test pins that a wrapped
+// head dim is declined, not which check declines it. One batch and one head
+// keep O inside the tile, so the control case is accepted.
+TEST_P(TestSdpaFwdPlanBuilderOnArch, IsApplicableDeclinesHeadDimsThatTruncateToASupportedValue)
 {
-    SKIP_IF_NO_DEVICES();
-
-    const std::string deviceString
-        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
-    if(deviceString != "gfx942" && deviceString != "gfx950")
-    {
-        GTEST_SKIP();
-    }
-
     constexpr int64_t K_WRAPS_TO_128 = (int64_t{1} << 32) + 128;
 
     const std::vector<FwdDimRangeCase> cases = {
-        {"supported head dims (control)", {4, 8, 256, 128}, {4, 8, 256, 128}, {4, 8, 256, 128}},
+        {"supported head dims (control)", {1, 1, 256, 128}, {1, 1, 256, 128}, {1, 1, 256, 128}},
         {"hdim_qk wraps to 128",
-         {4, 8, 256, K_WRAPS_TO_128},
-         {4, 8, 256, K_WRAPS_TO_128},
-         {4, 8, 256, 128}},
-        {"hdim_v wraps to 128", {4, 8, 256, 128}, {4, 8, 256, 128}, {4, 8, 256, K_WRAPS_TO_128}},
+         {1, 1, 256, K_WRAPS_TO_128},
+         {1, 1, 256, K_WRAPS_TO_128},
+         {1, 1, 256, 128}},
+        {"hdim_v wraps to 128", {1, 1, 256, 128}, {1, 1, 256, 128}, {1, 1, 256, K_WRAPS_TO_128}},
     };
 
     for(const auto& testCase : cases)
     {
         SCOPED_TRACE(testCase.label);
-        auto builder = createSdpaFwdGraphForDims(testCase.qDims, testCase.kDims, testCase.vDims);
+        const auto builder
+            = createSdpaFwdGraphForDims(testCase.qDims, testCase.kDims, testCase.vDims);
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(
             builder.GetBufferPointer(), builder.GetSize());
         const bool isControl = testCase.label == std::string("supported head dims (control)");
@@ -2559,14 +2993,14 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableBoundsTheTsProductByTheResolvedTileSi
     const std::vector<int64_t> normalStrides = hipdnn_data_sdk::utilities::generateStrides(dims);
 
     const std::vector<int64_t> atLimit = {limit, limit, limit, 1};
-    auto builderAtLimit
+    const auto builderAtLimit
         = createSdpaFwdGraphWithStrides(dims, atLimit, normalStrides, normalStrides, normalStrides);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwAtLimit(
         builderAtLimit.GetBufferPointer(), builderAtLimit.GetSize());
     EXPECT_TRUE(_planBuilder.isApplicable(_handle, gwAtLimit));
 
     const std::vector<int64_t> pastLimit = {limit + 1, limit + 1, limit + 1, 1};
-    auto builderPastLimit = createSdpaFwdGraphWithStrides(
+    const auto builderPastLimit = createSdpaFwdGraphWithStrides(
         dims, pastLimit, normalStrides, normalStrides, normalStrides);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwPastLimit(
         builderPastLimit.GetBufferPointer(), builderPastLimit.GetSize());
@@ -2591,14 +3025,14 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableBoundsTheTsProductByTheResolvedTileSi
     ASSERT_GT(fp8Limit, static_cast<int64_t>(UINT32_MAX) / (K_BF16_BYTES * *fp8TileSizeQo));
 
     const std::vector<int64_t> fp8AtLimit = {fp8Limit, fp8Limit, fp8Limit, 1};
-    auto fp8BuilderAtLimit
+    const auto fp8BuilderAtLimit
         = createSdpaFwdFp8Graph(/*withDescale=*/true, /*descaleDims=*/{1, 1, 1, 1}, fp8AtLimit);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwFp8AtLimit(
         fp8BuilderAtLimit.GetBufferPointer(), fp8BuilderAtLimit.GetSize());
     EXPECT_TRUE(_planBuilder.isApplicable(_handle, gwFp8AtLimit));
 
     const std::vector<int64_t> fp8PastLimit = {fp8Limit + 1, fp8Limit + 1, fp8Limit + 1, 1};
-    auto fp8BuilderPastLimit
+    const auto fp8BuilderPastLimit
         = createSdpaFwdFp8Graph(/*withDescale=*/true, /*descaleDims=*/{1, 1, 1, 1}, fp8PastLimit);
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gwFp8PastLimit(
         fp8BuilderPastLimit.GetBufferPointer(), fp8BuilderPastLimit.GetSize());
@@ -2652,7 +3086,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableBoundsEachBf16VByteStrideField)
     {
         SCOPED_TRACE(field.label);
 
-        auto atLimitBuilder = createSdpaFwdGraphWithStrides(
+        const auto atLimitBuilder = createSdpaFwdGraphWithStrides(
             dims,
             normalStrides,
             normalStrides,
@@ -2662,7 +3096,7 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableBoundsEachBf16VByteStrideField)
             atLimitBuilder.GetBufferPointer(), atLimitBuilder.GetSize());
         EXPECT_TRUE(_planBuilder.isApplicable(_handle, gwAtLimit));
 
-        auto pastLimitBuilder = createSdpaFwdGraphWithStrides(
+        const auto pastLimitBuilder = createSdpaFwdGraphWithStrides(
             dims,
             normalStrides,
             normalStrides,
@@ -2694,10 +3128,11 @@ TEST_F(TestSdpaFwdPlanBuilder, IsApplicableBoundsEachFp8VByteStrideField)
     const std::vector<int64_t> dims = {4, 8, 256, 128};
 
     const auto isApplicableWithV = [&](size_t strideIndex, int64_t value) {
-        auto builder = createSdpaFwdFp8Graph(/*withDescale=*/true,
-                                             /*descaleDims=*/{1, 1, 1, 1},
-                                             /*qStrides=*/{},
-                                             contiguousStridesWithField(dims, strideIndex, value));
+        const auto builder
+            = createSdpaFwdFp8Graph(/*withDescale=*/true,
+                                    /*descaleDims=*/{1, 1, 1, 1},
+                                    /*qStrides=*/{},
+                                    contiguousStridesWithField(dims, strideIndex, value));
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(
             builder.GetBufferPointer(), builder.GetSize());
         return _planBuilder.isApplicable(_handle, gw);
@@ -2834,7 +3269,7 @@ TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsForUnsupportedDtype)
     // HALF is not a supported input dtype for the forward ASM SDPA kernels, so
     // the registry lookup will fail and buildPlan must throw
     // HipdnnPluginException rather than silently returning.
-    auto builder = createSdpaFwdGraph(
+    const auto builder = createSdpaFwdGraph(
         {4, 8, 256, 128}, {4, 8, 256, 128}, hipdnn_flatbuffers_sdk::data_objects::DataType::HALF);
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
@@ -2861,7 +3296,7 @@ TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsOnEmptyKernelKey)
     // Use an unsupported head dimension so the kernel registry lookup returns
     // an empty key.  isApplicable would reject this, but buildPlan must also
     // throw rather than crashing via cfg_fmha_fwd.at("").
-    auto builder = createSdpaFwdGraph({4, 8, 256, 100});
+    const auto builder = createSdpaFwdGraph({4, 8, 256, 100});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(builder.GetBufferPointer(),
                                                                         builder.GetSize());
 
@@ -2886,7 +3321,7 @@ TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsForKernelBelowLaunchBlock)
     }
 
     // hd128 kernels are launched with 512 threads.
-    auto builder = createSdpaFwdGraph({4, 8, 256, 128});
+    const auto builder = createSdpaFwdGraph({4, 8, 256, 128});
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(builder.GetBufferPointer(),
                                                                         builder.GetSize());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper dummyCfg(nullptr, 0);
@@ -2907,13 +3342,65 @@ TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsForKernelBelowLaunchBlock)
     }
 }
 
+// A kernel module that fails to load makes buildPlan throw, naming the tocKey and
+// arch it asked for, and leaves no plan. The control run, with a module that loads,
+// builds a plan from the same graph, so the throw comes from the null module alone.
+TEST_F(TestSdpaFwdPlanBuilder, BuildPlanThrowsWhenTheKernelModuleFailsToLoad)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::string deviceString
+        = hip_kernel_provider_common::getDeviceString(_handle.getStream());
+    if(deviceString != "gfx942" && deviceString != "gfx950")
+    {
+        GTEST_SKIP();
+    }
+
+    const auto builder = createSdpaFwdGraph({4, 8, 256, 128});
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(builder.GetBufferPointer(),
+                                                                        builder.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper dummyCfg(nullptr, 0);
+
+    {
+        const ScopedSdpaModuleLoader refuse(&refuseSdpaModule);
+        Context context;
+        try
+        {
+            _planBuilder.buildPlan(_handle, gw, dummyCfg, context);
+            FAIL() << "buildPlan returned although the kernel module failed to load";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+            const auto& request = lastSdpaLoadRequest();
+            EXPECT_EQ(request.tocKey.rfind("fmha_v3_fwd/", 0), 0u) << request.tocKey;
+            EXPECT_NE(request.tocKey.find("fwd_hd128_bf16"), std::string::npos) << request.tocKey;
+            EXPECT_EQ(request.arch, deviceString);
+            EXPECT_NE(std::string(e.what()).find("failed to load kernel tocKey='" + request.tocKey
+                                                 + "' arch='" + deviceString + "'"),
+                      std::string::npos)
+                << e.what();
+        }
+        EXPECT_FALSE(context.hasValidPlan());
+        EXPECT_EQ(SdpaFwdPlanBuilder::moduleCache().size(), 0u);
+    }
+
+    {
+        const ScopedSdpaModuleLoader stub(&stubSdpaModule);
+        Context control;
+        EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, gw, dummyCfg, control));
+        EXPECT_TRUE(control.hasValidPlan());
+        EXPECT_EQ(SdpaFwdPlanBuilder::moduleCache().size(), 1u);
+    }
+}
+
 // =============================================================================
 // initializeExecutionSettings
 // =============================================================================
 
 TEST_F(TestSdpaFwdPlanBuilder, InitializeExecutionSettingsIsNoOp)
 {
-    auto builder = createSdpaFwdGraph();
+    const auto builder = createSdpaFwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper gw(builder.GetBufferPointer(),
                                                                         builder.GetSize());
 
@@ -2948,7 +3435,7 @@ TEST_F(TestSdpaFwdUnservedAttributes, UnmutatedGraphIsApplicable)
     {
         GTEST_SKIP();
     }
-    auto builder = createSdpaFwdGraph();
+    const auto builder = createSdpaFwdGraph();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -2966,7 +3453,7 @@ TEST_P(TestSdpaFwdInertAttributes, IsApplicable)
     {
         GTEST_SKIP();
     }
-    auto builder = applyUnservedAttribute(createSdpaFwdGraph(), GetParam());
+    const auto builder = applyUnservedAttribute(createSdpaFwdGraph(), GetParam());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -2980,7 +3467,7 @@ TEST_P(TestSdpaFwdUnservedAttributes, IsNotApplicable)
     {
         GTEST_SKIP();
     }
-    auto builder = applyUnservedAttribute(createSdpaFwdGraph(), GetParam());
+    const auto builder = applyUnservedAttribute(createSdpaFwdGraph(), GetParam());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
         builder.GetBufferPointer(), builder.GetSize());
 
@@ -3014,10 +3501,10 @@ TEST(TestSdpaFwdShapeConsistency, DeclinesOperandsThatDisagreeOnShape)
                                       std::vector<int64_t> & k,
                                       std::vector<int64_t> & v,
                                       std::vector<int64_t> & o)>& mutateDims) {
-              auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+              const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
                   createSdpaFwdGraph({4, 8, 256, 128}, {4, 4, 256, 128}),
                   [&mutateDims](GraphT& graph) {
-                      auto& attrs = sdpa::detail::getSdpaAttributes(graph);
+                      const auto& attrs = sdpa::detail::getSdpaAttributes(graph);
                       mutateDims(findTensorByUid(graph, attrs.q_tensor_uid).dims,
                                  findTensorByUid(graph, attrs.k_tensor_uid).dims,
                                  findTensorByUid(graph, attrs.v_tensor_uid).dims,
@@ -3136,9 +3623,9 @@ TEST_F(TestSdpaFwdGraphContract, DeclinesOperandsThatDisagreeOnShape)
     {
         const auto& mutateDims = testCase.second;
         SCOPED_TRACE(testCase.first);
-        auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+        const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
             base(), [&mutateDims](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
-                auto& attrs = sdpa::detail::getSdpaAttributes(graph);
+                const auto& attrs = sdpa::detail::getSdpaAttributes(graph);
                 auto& q = findTensorByUid(graph, attrs.q_tensor_uid).dims;
                 auto& k = findTensorByUid(graph, attrs.k_tensor_uid).dims;
                 auto& v = findTensorByUid(graph, attrs.v_tensor_uid).dims;
@@ -3161,7 +3648,7 @@ TEST_F(TestSdpaFwdGraphContract, DeclinesARaggedOffsetMultiplierOnATensorWithout
     for(const char* name : {"q", "k", "v", "o"})
     {
         SCOPED_TRACE(name);
-        auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+        const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
             createSdpaFwdGraph(), [name](hipdnn_flatbuffers_sdk::data_objects::GraphT& graph) {
                 findTensor(graph, name).ragged_offset_multiplier = 2;
             });

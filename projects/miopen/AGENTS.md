@@ -22,7 +22,7 @@ C API -> descriptors + Handle -> ProblemDescription + ExecutionContext
 - **Find versus immediate:** legacy algorithm-enum convolution execution needs an algorithm-mapped invoker, normally registered by Find. Immediate APIs select a solver ID and can prepare/cache its invoker lazily. Find 2.0 uses problem/solution objects; not every operation supports standalone discovery (see `src/problem.cpp`).
 - **Persistence:** FindDb stores selected solutions/timings/workspace; PerfDb stores tuning configurations; binary and invoker caches are separate. Keep the key formats distinct: FindDb uses `ProblemDescription::Serialize`, PerfDb uses `VisitAll`, invokers use `MakeNetworkConfig`. A user FindDb record replaces the system record; PerfDb merges per solver ID, preferring user values.
 - **Kernel backends:** `addkernels/` embeds `src/kernels/` sources; `src/hipoc/` compiles/loads HIP, assembly, and optional MLIR code. CK grouped convolution ships as per-architecture plugins built in `src/ck_impl/`; legacy/static CK sources (`src/legacy_composable_kernel/`, `src/kernels/static_composable_kernel/`) are embedded like other kernels. Driver and test executables link `MIOpen_with_plugins` so the plugins build with them; the plugins link the implementation target. GEMM work can be delegated to rocBLAS/hipBLASLt through `src/gemm_v2.cpp`.
-- **Optional hipDNN wrapper:** `MIOPEN_ENABLE_HIPDNN_WRAPPER` splits public `libMIOpen` from `libMIOpen_private`. `src/private/wrapper.cpp` routes selected APIs through hipDNN or native `_impl` functions. The forwarded entry points are listed in `src/private/routing.cpp`; they are convolution execution APIs, while Find and immediate APIs stay native. Routing settings are cached; set them before first use. Forwarded failures return errors, not silent native fallback. The hipDNN provider plugin must link `libMIOpen_private` and call `_impl` entry points. A plugin built against the public library binds to the wrapper and loops back into it from inside hipDNN; the wrapper fails that call with `miopenStatusInternalError` (`ScopedHipdnnCall` in `src/private/hipdnn_graph.cpp`), and `check_public_abi.py check-plugin` fails a provider-built plugin that binds to the public library. See RFC 0001 section 4.7 (`rfcs/0001_HipdnnForwardingWrapper.md`) for the full account.
+- **Optional hipDNN wrapper:** `MIOPEN_ENABLE_HIPDNN_WRAPPER` splits public `libMIOpen` from `libMIOpen_private`. `src/private/wrapper.cpp` routes selected APIs through hipDNN or native `_impl` functions. The forwarded entry points are listed in `src/private/routing.cpp`; they are the convolution and batchnorm execution APIs; Find, Find 2.0 problems, fusion plans and immediate APIs stay native. Routing settings are cached; set them before first use. Forwarded failures return errors, not silent native fallback. The hipDNN provider plugin must link `libMIOpen_private` and call `_impl` entry points. A plugin built against the public library binds to the wrapper and loops back into it from inside hipDNN; the wrapper fails that call with `miopenStatusInternalError` (`ScopedHipdnnCall` in `src/private/hipdnn_graph.cpp`), and `check_public_abi.py check-plugin` fails a provider-built plugin that binds to the public library. See RFC 0001 section 4.7 (`rfcs/0001_HipdnnForwardingWrapper.md`) for the full account.
 
 ## Key Directories
 
@@ -106,8 +106,10 @@ Adding a convolution solver requires all integration points:
 3. Append registration in `src/solver.cpp`. Numeric IDs are persistent: when removing a solver, replace its line with `++id`; never renumber, and reuse a removed ID only deliberately (see the comment above the registration list). Preserve `SolverDbId` when renaming a class.
 4. Add it to each applicable algorithm-family `SolverContainer` in `src/mlo_dir_conv.cpp` (e.g. `GetImplicitGemmSolvers` vs `GetImplicitGemmWrWSolvers`); registration alone does not make it discoverable. `test/gtest/solver_find_list_registry.cpp` only checks that it appears in at least one container.
 5. For a tunable solver, add its ID case to `AnySolver` in `src/fin/fin_interface.cpp`; otherwise Fin throws `Unknown solver ID` when the interface is enabled. Build and run the Fin interface tests with `-DMIOPEN_ENABLE_FIN_INTERFACE=ON`; the default OFF neither compiles the dispatch code nor exercises those tests.
-6. Document the solver's `MIOPEN_DEBUG_CONV_*` disable variable in `docs/reference/env_variables.rst` and add a `CHANGELOG.md` entry.
+6. Document the solver's `MIOPEN_DEBUG_CONV_*` disable variable in `docs/reference/env_variables.rst` and add a fragment under `changelog.d/`.
 7. Reuse `test/gtest/unit_conv_solver*.hpp` fixtures and `unit_conv_solver_<SolverName>.cpp` naming to cover applicability and numerical correctness.
+
+For user-facing changes, add a uniquely named Markdown fragment following [the changelog guide](changelog.d/README.md). Do not edit `CHANGELOG.md` in routine PRs. The weekly bot consolidates fragments; release maintainers handle release headings and can run a fold on demand.
 
 Public entry-point changes touch two hand-written headers: `include/miopen/miopen.h` (the public contract) and `src/include/miopen/miopen_internal.h` (exported entry points that are not part of it: experimental APIs, the MIGraphX `miopenHidden*` shims, `GetWorkSpaceSizeRange`). `script/generate_wrapper_sources.py` writes everything derived from them (`_impl` declarations, the private rename header, the pass-through stubs and the provider's `MiopenApiPrivateRename.hpp`) and `--check` gates it in pre-commit and CI. Entry points that need logic of their own have stubs in `src/private/wrapper.cpp`, and the provider's hand-written copy of the `GetWorkSpaceSizeRange` prototypes in `MiopenApi.hpp` is compared with the definitions; the `miopen-public-private-headers` pre-commit hook runs `check_public_abi.py check-headers` for both. With the wrapper on, `libMIOpen.so` must export every symbol in `test/public_abi/public_symbols.baseline` (plus the wrapper-only functions), so a bare `-lMIOpen` link and a configure-time probe resolve what they did before the split. Do not change ABI baselines simply to conceal drift.
 
@@ -117,7 +119,7 @@ Public entry-point changes touch two hand-written headers: `include/miopen/miope
 - `src/include/miopen/{solver,conv_solution,find_solution,errors,handle}.hpp`: solver/invoker contracts, tuning precedence, error conversion, resources.
 - `test/gtest/README.md`: naming pointers and forwarding-parity conventions. `test/gtest/test_categories.yaml`: tiers and architecture exclusions. `test/gtest/check_names.py`, `test/utils/gtest_formating_checks.py`: naming validators. Device eligibility lives in each test's fixture parameters.
 - `driver/README.md`, `docs/reference/env_variables.rst`, `docs/how-to/debug-log.rst`: reproduction and diagnostics. Edit navigation template `docs/sphinx/_toc.yml.in`, not generated `_toc.yml`.
-- `CONTRIBUTING.md`, `.github/pull_request_template.md`, `CHANGELOG.md`: contribution expectations and release notes.
+- `CONTRIBUTING.md`, `.github/pull_request_template.md`, `changelog.d/README.md`: contribution expectations and release-note instructions.
 - `Jenkinsfile`, `vars/utils.groovy`: Jenkins hardware/datatype lanes and `rocm/miopen-dev` image publishing. `../../.github/workflows/component-ci-miopen.yml`: GitHub PR build variants, clang-tidy, naming, header, and ABI gates. `../../.github/workflows/miopen-wrapper-flag-on.yml`: manual-dispatch wrapper-ON lane (`wrapper_abi_check`, installed-header check, parity registration); it does not gate PRs.
 - The HIP package CI naming check and packaged GPU-free dbsync runner build rocjitsu with Ninja. See `test/gtest/README.md` for dbsync validation.
 
@@ -135,9 +137,9 @@ Public entry-point changes touch two hand-written headers: `include/miopen/miope
 Read `test/gtest/README.md` before changing tests. Use independent references, datatype-appropriate tolerances, explicit device eligibility, and boundary/regression coverage. Record filters, device, datatype, skips, and performance effects for solver/kernel changes.
 
 - **GoogleTest/GoogleMock:** `MIOPEN_TEST_DISCRETE=ON` builds per-file `test_<source-stem>` binaries with individual CTest discovery. `OFF` builds `miopen_gtest`; its CTest shard entries need `-DGTEST_PARALLEL_LEVEL=<n>`, otherwise they get an empty `GTEST_TOTAL_SHARDS` and fail at startup. YAML tier suites (`*_suite`) run `miopen_gtest`, so use them only in combined mode; CMake currently registers them in discrete mode too, where they cannot run. Solver-name CTest filters apply to discrete discovery, not combined shard names.
-- **Naming:** suites follow `CPU_..._<TYPE>`/`GPU_..._<TYPE>`; parameterized prefixes start with `Smoke`, `Standard`, `Full`, `Perf`, or `Unit`. Keep suites unique across files. `test/gtest/check_names.py` (run via `miopen_gtest_check` on the combined test list) rejects GPU+`NONE`; `test/utils/gtest_formating_checks.py` is the source-level check.
+- **Naming:** suites follow `CPU_..._<TYPE>`/`GPU_..._<TYPE>`; a parameterized prefix names the `test_categories.yaml` tier that first selects it: `Quick`, `Standard`, `Comprehensive`, or `Full` (also used for suites no tier runs), optionally followed by a variant suffix (`StandardNhwc`). Tiers select by prefix, so moving a test to another tier means renaming its prefix. Parameterless tests are still `TEST_P` + `INSTANTIATE_TEST_SUITE_P(<Tier>, Suite, ::testing::Values(0))`; plain `TEST`/`TEST_F` run in no tier and are allowed only for the `HipdnnShim` surface (see `test/gtest/README.md`). Keep suites unique across files. `test/gtest/check_names.py` (run via `miopen_gtest_check` on the combined test list) rejects other prefixes and GPU+`NONE`; `test/utils/gtest_formating_checks.py` is the source-level check.
 - **Legacy tests:** `CHECK` prints `FAILED` and continues; `EXPECT`, `EXPECT_EQUAL`, and `STATUS` abort. CTest also rejects failure text. `add_custom_test(<test-name> ... COMMAND ...)` takes a positional name.
-- **Selection:** ordinary discovery/shards default to Smoke FP32/NONE. `MIOPEN_TEST_ALL` broadens prefixes, not datatype selection; choose datatype flags or explicit filters. YAML tiers ignore those flags (`quick` runs all compiled `Smoke/*` datatypes plus unprefixed `CPU_*` suites) and carry their own architecture exclusions in `test_categories.yaml`; even full has exclusions.
+- **Selection:** ordinary discovery/shards default to Quick FP32/NONE. `MIOPEN_TEST_ALL` broadens prefixes, not datatype selection; choose datatype flags or explicit filters. YAML tiers ignore those flags and select by prefix only (`quick` runs all compiled `Quick*/*` datatypes; each higher tier adds its own prefix) and carry their own architecture exclusions in `test_categories.yaml`; even full has exclusions.
 - **Time budgets:** YAML tiers have per-tier timeouts (`execution_settings` in `test/gtest/test_categories.yaml`, including `timeout_multiplier`); `ffm-*` run a fixed list on a tight runtime budget. When adding or broadening tests in a tier, estimate the added runtime and keep it within budget. Move slow cases to a higher tier; follow the existing comment-and-ticket convention for necessary exclusions, not exclusions solely to make CI green.
 - **Isolation:** direct binaries and YAML tier suites may not set a test DB path; export isolated DB/cache paths. Unsupported-device skips do not prove a solver works on that device.
 - **Empty selections:** CTest exits 0 when a `-R`/`-L` selection matches nothing. Pass `--no-tests=error` to targeted runs.
@@ -146,7 +148,7 @@ From a configured build directory:
 
 ```sh
 # Combined mode:
-./bin/miopen_gtest --gtest_filter='CPU_PerfConfigGroupWrwDeterministic_NONE.*'
+./bin/miopen_gtest --gtest_filter='Quick/CPU_PerfConfigGroupWrwDeterministic_NONE.*'
 # Tier labels: quick, standard, comprehensive, full. -L is a regex; anchor it, because
 # `quick` and `full` also match the ffm-quick/ffm-full suite.
 ctest -N -L '^quick$'
@@ -156,7 +158,7 @@ ctest --output-on-failure --no-tests=error -L '^quick$' -LE ex_gpu
 # test_categories.yaml, often a family name (gfx1100 -> ex_gpu_gfx110X).
 ctest --output-on-failure --no-tests=error -L '^quick$' -L '^ex_gpu_gfx110X$'
 # Discrete mode (naive solvers apply to every GPU; many solvers skip unsupported ones):
-./bin/test_unit_conv_solver_ConvDirectNaiveConvFwd --gtest_filter='Smoke/*FP32*'
+./bin/test_unit_conv_solver_ConvDirectNaiveConvFwd --gtest_filter='Quick/*FP32*'
 # Driver; keep reference verification enabled (-V 0 disables it):
 ./bin/MIOpenDriver conv -W 32 -H 32 -c 3 -k 32 -x 5 -y 5 -p 2 -q 2 -s 0 -F 1
 ```
@@ -176,9 +178,10 @@ python3 -m pytest script/test_check_public_abi.py script/test_check_plugin_reent
   test_compare_forwarding_runs test_forwarding_parity_gpu_labels test_check_wrapper_registration \
   test_check_bare_link)
 # Wrapper-ON builds, after building miopen-tests (the libraries, forwarding_failure_probe,
-# and the fake hipDNN backend). Only wrapper_reentry_macro needs a device: a visible one, but no
-# compute. It runs the miopen_gtest (or, in a discrete build, test_wrapper_routing) re-entry
-# tests with forwarding on:
+# and the two test hipDNN backends, fake and reentrant). The reentrant-backend case of
+# forwarding_failure_modes skips without a GPU, and wrapper_reentry_macro needs a visible device
+# but no compute. wrapper_reentry_macro runs the miopen_gtest (or, in a discrete build,
+# test_wrapper_routing) re-entry tests with forwarding on:
 ctest --test-dir build --output-on-failure --no-tests=error \
   -R '^(wrapper_abi_check|wrapper_bare_link_check|forwarding_failure_modes|wrapper_reentry_macro|test_forwarding_parity_scripts)$'
 # Wrapper-ON superbuild with the provider: the miopen-with-provider preset plus
@@ -194,9 +197,15 @@ python3 script/check_public_abi.py check-plugin <plugin.so> --private-lib <libMI
 ctest --test-dir build --output-on-failure --no-tests=error -L forwarding_parity
 ```
 
-Preserve the public SONAME/C symbol contract; wrappers must not export `_impl` names or hard-link the hipDNN backend. Source/ELF gates do not prove numerical behavior or complete ABI layout compatibility. Forwarding parity uses public APIs, `HipdnnShim` naming, and meaningful `parity_*` properties; reuse its harness without duplicate registrations or silently expanded divergence allowances. Parameterized shim tests still need an allowed tier prefix (e.g. `Smoke`); put `HipdnnShim` in the suite name.
+Preserve the public SONAME/C symbol contract; wrappers must not export `_impl` names or hard-link the hipDNN backend. Source/ELF gates do not prove numerical behavior or complete ABI layout compatibility. Forwarding parity uses public APIs, `HipdnnShim` naming, and meaningful `parity_*` properties; reuse its harness without duplicate registrations or silently expanded divergence allowances. Parameterized shim tests still need an allowed tier prefix (e.g. `Quick`); put `HipdnnShim` in the suite name.
 
 CI spans Jenkins and GitHub workflows (see Important Files); local green tests do not replace hardware/datatype coverage. `codecov.yml` sets exclusions, not a fixed local coverage threshold. Update relevant docs/release notes for user-visible changes. Narrative docs use reStructuredText; Sphinx invokes Doxygen. Follow the documentation build workflow in `README.md`.
+
+## PR Review Comments
+
+Use [miopen-deep-review-comments](skills/miopen-deep-review-comments/SKILL.md) to curate
+findings into PR comments. It accepts a deep-review round or standalone findings and
+requires approval of the exact comments before posting.
 
 ## Maintaining This File
 
