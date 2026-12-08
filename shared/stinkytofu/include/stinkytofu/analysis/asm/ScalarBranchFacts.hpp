@@ -52,6 +52,19 @@ struct ScalarBranchFacts {
         return changed;
     }
 
+    /// Whether `transfer` can do anything at `inst`, whatever the facts are. A caller that carries
+    /// facts over the same instructions many times need only visit these.
+    static bool canTransfer(const StinkyInstruction& inst) {
+        const auto opcode = inst.getUnifiedOpcode();
+        if (isCall(inst) || inst.is(InstFlag::IF_ImplicitWriteSCC) || opcode == GFX::s_cmp_eq_u32 ||
+            opcode == GFX::s_cmp_lg_u32)
+            return true;
+        for (const auto& dst : inst.getDestRegs())
+            if (dst.isRegister() && (dst.reg.type == RegType::SCC || dst.reg.type == RegType::S))
+                return true;
+        return false;
+    }
+
     void transfer(const StinkyInstruction& inst) {
         if (isCall(inst)) {
             *this = {};
@@ -133,5 +146,21 @@ struct ScalarBranchFacts {
         return true;
     }
 };
+
+/// SCC value that taking the edge `pred -> succ` implies, when `pred` ends in an
+/// `s_cbranch_scc0/1` and exactly one of its two successors is the branch target.
+inline std::optional<bool> edgeScc(const BasicBlock& pred, const BasicBlock& succ) {
+    const IRBase* terminator = pred.getTerminator();
+    const auto* branch = terminator ? dyn_cast<const StinkyInstruction>(terminator) : nullptr;
+    if (branch == nullptr) return std::nullopt;
+    const auto opcode = branch->getUnifiedOpcode();
+    if (opcode != GFX::s_cbranch_scc0 && opcode != GFX::s_cbranch_scc1) return std::nullopt;
+    const auto& succs = pred.getSuccessors();
+    const std::string target = getBranchTarget(*branch);
+    if (succs.size() != 2 || (succs[0]->getLabel() == target) == (succs[1]->getLabel() == target))
+        return std::nullopt;
+    const bool taken = succ.getLabel() == target;
+    return taken == (opcode == GFX::s_cbranch_scc1);
+}
 
 }  // namespace stinkytofu
