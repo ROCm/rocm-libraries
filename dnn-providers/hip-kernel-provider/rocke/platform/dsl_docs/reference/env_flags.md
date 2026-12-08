@@ -44,9 +44,8 @@ change what the *benchmark* serves/measures, not what a deployed kernel
 serves. The serving-rule group (first six) default **on**, so the benchmark's
 measured coverage currently runs ahead of what dispatch actually offers a
 caller; `=0` turns each off to measure dispatch's narrower, already-served set
-instead (cgmillette review N17329#F1 -- promoting them to explicit
-`direct_plans()` parameters, off by default, was judged a larger follow-up
-than this documentation pass).
+instead (promoting them to explicit `direct_plans()` parameters, off by
+default, is a larger follow-up than this documentation pass).
 
 | Variable | Values (default) | Purpose |
 |---|---|---|
