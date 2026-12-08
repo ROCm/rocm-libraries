@@ -1232,104 +1232,61 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, BuildPlanThrowsOnInvalidGraph)
 class TestGpuHipblasltMxMatmulPlanBuilderDeath : public MxGpuPlanBuilderTestBase
 {
 protected:
-    void runWorkspaceNoCompileChild(const GraphWrapper& graph, MxScaleFormat expectedFormat)
+    template <typename ChildFn>
+    void expectSwizzledDeathTest(const char* okMarker, ChildFn&& childFn)
     {
-        EXPECT_EQ(compilation::compileCount(), 0u);
-        EXPECT_EQ(compilation::moduleLoadCount(), 0u);
+        const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
+        const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
+        const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
 
-        const auto ws = _builder.getWorkspaceSize(_handle, graph);
-        EXPECT_GT(ws, 0u);
-        EXPECT_EQ(compilation::compileCount(), 0u);
-        EXPECT_EQ(compilation::moduleLoadCount(), 0u);
-
-        HipdnnEnginePluginExecutionContext ctx;
-        _builder.buildPlan(_handle, graph, ctx);
-        EXPECT_TRUE(ctx.hasValidPlan());
-        if(ctx.hasValidPlan())
+        const auto expectedFormat = probeResolvedScaleFormat(_handle, graph);
+        if(expectedFormat == MxScaleFormat::NATURAL)
         {
-            EXPECT_EQ(ctx.plan().getWorkspaceSize(_handle), ws);
-            EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(), expectedFormat);
+            GTEST_SKIP() << "no swizzled MX kernel selected on this device";
         }
-        EXPECT_EQ(compilation::compileCount(), 1u);
-        EXPECT_EQ(compilation::moduleLoadCount(), 1u);
 
-        if(::testing::Test::HasFailure())
-        {
-            std::_Exit(1);
-        }
-        std::fprintf(stderr, "workspace_no_compile_ok\n");
-        std::_Exit(0);
-    }
-
-    void runBuildPlanCompileFailureChild(const GraphWrapper& graph, MxScaleFormat expectedFormat)
-    {
-        size_t ws = 0;
-        {
-            const compilation::ScopedCompileFailureForTesting failCompile;
-            EXPECT_TRUE(_builder.isApplicable(_handle, graph));
-            EXPECT_EQ(compilation::compileCount(), 0u);
-
-            try
+        const auto runChild = [&]() {
+            childFn(graph, expectedFormat);
+            if(::testing::Test::HasFailure())
             {
-                ws = _builder.getWorkspaceSize(_handle, graph);
+                std::_Exit(1);
             }
-            catch(...)
-            {
-                ADD_FAILURE() << "getWorkspaceSize threw";
-            }
-            EXPECT_GT(ws, 0u);
-            EXPECT_EQ(compilation::compileCount(), 0u);
+            std::fprintf(stderr, "%s\n", okMarker);
+            std::_Exit(0);
+        };
 
-            HipdnnEnginePluginExecutionContext ctx;
-            try
-            {
-                _builder.buildPlan(_handle, graph, ctx);
-                ADD_FAILURE() << "buildPlan did not throw on relayout compile failure";
-            }
-            catch(const HipdnnPluginException& e)
-            {
-                EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
-            }
-            EXPECT_FALSE(ctx.hasValidPlan());
-        }
-
-        HipdnnEnginePluginExecutionContext ctx;
-        _builder.buildPlan(_handle, graph, ctx);
-        EXPECT_TRUE(ctx.hasValidPlan());
-        if(ctx.hasValidPlan())
-        {
-            EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(), expectedFormat);
-            EXPECT_EQ(ctx.plan().getWorkspaceSize(_handle), ws);
-        }
-
-        if(::testing::Test::HasFailure())
-        {
-            std::_Exit(1);
-        }
-        std::fprintf(stderr, "build_plan_compile_failure_ok\n");
-        std::_Exit(0);
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+        EXPECT_EXIT(runChild(), ::testing::ExitedWithCode(0), okMarker);
+#pragma clang diagnostic pop
     }
 };
 
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, GetWorkspaceSizeDoesNotCompileOrLoadModule)
 {
-    const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
-    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
-    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+    expectSwizzledDeathTest(
+        "workspace_no_compile_ok", [this](const GraphWrapper& graph, MxScaleFormat expectedFormat) {
+            EXPECT_EQ(compilation::compileCount(), 0u);
+            EXPECT_EQ(compilation::moduleLoadCount(), 0u);
 
-    const auto expectedFormat = probeResolvedScaleFormat(_handle, graph);
-    if(expectedFormat == MxScaleFormat::NATURAL)
-    {
-        GTEST_SKIP() << "no swizzled MX kernel selected on this device";
-    }
+            const auto ws = _builder.getWorkspaceSize(_handle, graph);
+            EXPECT_GT(ws, 0u);
+            EXPECT_EQ(compilation::compileCount(), 0u);
+            EXPECT_EQ(compilation::moduleLoadCount(), 0u);
 
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wswitch-default"
-    EXPECT_EXIT(runWorkspaceNoCompileChild(graph, expectedFormat),
-                ::testing::ExitedWithCode(0),
-                "workspace_no_compile_ok");
-#pragma clang diagnostic pop
+            HipdnnEnginePluginExecutionContext ctx;
+            _builder.buildPlan(_handle, graph, ctx);
+            EXPECT_TRUE(ctx.hasValidPlan());
+            if(ctx.hasValidPlan())
+            {
+                EXPECT_EQ(ctx.plan().getWorkspaceSize(_handle), ws);
+                EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(),
+                          expectedFormat);
+            }
+            EXPECT_EQ(compilation::compileCount(), 1u);
+            EXPECT_EQ(compilation::moduleLoadCount(), 1u);
+        });
 }
 
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
@@ -1394,21 +1351,47 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
 
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, BuildPlanThrowsOnRelayoutCompileFailure)
 {
-    const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
-    const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
-    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+    expectSwizzledDeathTest(
+        "build_plan_compile_failure_ok",
+        [this](const GraphWrapper& graph, MxScaleFormat expectedFormat) {
+            size_t ws = 0;
+            {
+                const compilation::ScopedCompileFailureForTesting failCompile;
+                EXPECT_TRUE(_builder.isApplicable(_handle, graph));
+                EXPECT_EQ(compilation::compileCount(), 0u);
 
-    const auto expectedFormat = probeResolvedScaleFormat(_handle, graph);
-    if(expectedFormat == MxScaleFormat::NATURAL)
-    {
-        GTEST_SKIP() << "no swizzled MX kernel selected on this device";
-    }
+                try
+                {
+                    ws = _builder.getWorkspaceSize(_handle, graph);
+                }
+                catch(...)
+                {
+                    ADD_FAILURE() << "getWorkspaceSize threw";
+                }
+                EXPECT_GT(ws, 0u);
+                EXPECT_EQ(compilation::compileCount(), 0u);
 
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wswitch-default"
-    EXPECT_EXIT(runBuildPlanCompileFailureChild(graph, expectedFormat),
-                ::testing::ExitedWithCode(0),
-                "build_plan_compile_failure_ok");
-#pragma clang diagnostic pop
+                HipdnnEnginePluginExecutionContext ctx;
+                try
+                {
+                    _builder.buildPlan(_handle, graph, ctx);
+                    ADD_FAILURE() << "buildPlan did not throw on relayout compile failure";
+                }
+                catch(const HipdnnPluginException& e)
+                {
+                    EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+                }
+                EXPECT_FALSE(ctx.hasValidPlan());
+            }
+
+            HipdnnEnginePluginExecutionContext ctx;
+            _builder.buildPlan(_handle, graph, ctx);
+            EXPECT_TRUE(ctx.hasValidPlan());
+            if(ctx.hasValidPlan())
+            {
+                EXPECT_EQ(dynamic_cast<const MxMatmulPlan&>(ctx.plan()).scaleFormat(),
+                          expectedFormat);
+                EXPECT_EQ(ctx.plan().getWorkspaceSize(_handle), ws);
+            }
+        });
 }

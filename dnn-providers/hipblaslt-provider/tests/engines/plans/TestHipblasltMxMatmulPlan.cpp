@@ -7,6 +7,7 @@
 #include <cstring>
 #include <future>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -598,6 +599,57 @@ TEST_F(TestGpuMxMatmulPlan, Gfx950SwizzledFormatFallsBackToRocRoller)
                                          MxScaleFormat::SWIZZLED_GFX950);
 
     EXPECT_EQ(plan->scaleFormat(), MxScaleFormat::NATURAL);
+}
+
+TEST_F(TestGpuMxMatmulPlan, FallbackResolvedWorkspaceMatchesPlanOnGfx950)
+{
+    if(!onGfx950())
+    {
+        GTEST_SKIP() << "gfx950-only check";
+    }
+    const auto fb = createValidMxMatmulGraph();
+    const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
+    const auto attrs = getMxNodeAttrs(graph);
+
+    const auto resolved = resolveMxPlanScaleFormat(_handle,
+                                                   attrs.deqA,
+                                                   attrs.deqB,
+                                                   attrs.matmul,
+                                                   graph.getTensorMap(),
+                                                   MxScaleFormat::SWIZZLED_GFX950);
+    ASSERT_EQ(resolved.scaleFormat, MxScaleFormat::NATURAL);
+
+    const auto plan = createMxMatmulPlan(_handle,
+                                         attrs.deqA,
+                                         attrs.deqB,
+                                         attrs.matmul,
+                                         graph.getTensorMap(),
+                                         MxScaleFormat::SWIZZLED_GFX950);
+    EXPECT_EQ(mxMatmulWorkspaceSize(resolved), plan->getWorkspaceSize(_handle));
+}
+
+TEST(TestMxMatmulParams, ResolvedWorkspaceSizeSumsRegionsAndRejectsOverflow)
+{
+    MxResolvedPlanConfig config;
+    config.scaleFormat = MxScaleFormat::NATURAL;
+    config.matmulWorkspaceBytes = 1024;
+    config.aScale = {1, 64, 8, MxOrder::K_CONTIGUOUS, MxOrder::K_CONTIGUOUS};
+    config.bScale = {2, 64, 8, MxOrder::MN_CONTIGUOUS, MxOrder::K_CONTIGUOUS};
+    EXPECT_EQ(mxMatmulWorkspaceSize(config), 0u + 512u + 1024u);
+
+    config.scaleFormat = MxScaleFormat::SWIZZLED_GFX950;
+    EXPECT_EQ(mxMatmulWorkspaceSize(config), 512u + 512u + 1024u);
+
+    config.matmulWorkspaceBytes = std::numeric_limits<size_t>::max();
+    try
+    {
+        static_cast<void>(mxMatmulWorkspaceSize(config));
+        ADD_FAILURE() << "expected HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    }
 }
 
 #if WORKAROUND_ISSUE_14286
