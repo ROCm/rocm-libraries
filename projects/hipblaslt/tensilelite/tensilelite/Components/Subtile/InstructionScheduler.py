@@ -544,8 +544,11 @@ class _SchedulingRules:
 
         The legacy pair keeps the other slot free of ds_reads. The MXFP8
         budget is two, or three when denseToFit is set. SA and SB count.
+        A split slot's interleaved path (_interleaveReadsAndLoads) is not
+        capped, so its reads end early enough to leave the slot's gated
+        loads room.
         """
-        if not _isDsRead(inst):
+        if not _isDsRead(inst) or placer.pathOrderOnly:
             return True
         explicit = placer.dataDsReadCap
         if explicit is None:
@@ -717,19 +720,27 @@ class _SchedulingRules:
         self.reverseBufLoadIdx += 1
         return max(limit, 0)
 
-    def setupBufLoadSpreadingReverse(self, pathInsts):
+    def setupBufLoadSpreadingReverse(self, pathInsts, interleaved=False):
         """Spread the buffer_loads a reverse path issues after its last
-        ds_read over the region left after what issues before them: an
-        interval per ds_read (oneDsReadPerInterval), a slot per sync and the
+        ds_read over the region left after what issues before them: a read's
+        share of an interval (oneDsReadPerInterval), a slot per sync and the
         read-to-wait gap, so those reads stay spread too.  Loads among the
-        reads share their intervals and just follow them."""
+        reads share their intervals and just follow them, unless an
+        interleaved path has no loads after its reads: then all its loads
+        are spread over the whole region."""
         # pathInsts is reversed: what issues first comes last.
+        numLoads = sum(1 for _, inst in pathInsts if _isBufferLoad(inst))
         lastRead = next((i for i, (_, inst) in enumerate(pathInsts) if _isDsRead(inst)), len(pathInsts))
         tail = sum(1 for _, inst in pathInsts[:lastRead] if _isBufferLoad(inst))
+        if interleaved and tail < 2 and numLoads > 1:
+            self.reverseBufLoadCount = numLoads
+            self.reverseBufLoadStride = max(1, self._totalSlots // numLoads)
+            return
         if tail < 2:
             return
         prefix = [inst for _, inst in pathInsts[lastRead:]]
-        reserved = sum(2 if _isDsRead(inst) else 1 for inst in prefix
+        readSlots = 1 if interleaved else 2
+        reserved = sum(readSlots if _isDsRead(inst) else 1 for inst in prefix
                        if _isDsRead(inst) or _isWaitCnt(inst) or _isBarrier(inst))
         if lastRead < len(pathInsts):
             reserved += 2 * self.minGap
@@ -2350,7 +2361,7 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
                 if mixed is not None:
                     pathInsts = mixed[::-1]
                     placer.pathOrderOnly = True
-            rules.setupBufLoadSpreadingReverse(pathInsts)
+            rules.setupBufLoadSpreadingReverse(pathInsts, interleaved=placer.pathOrderOnly)
             placer._reverseAdjuster = (lambda pl, lim, inst:
                                        rules.spreadBufferLoadsReverse(pl, lim, inst))
         placer.placePath(pathInsts, reverse=reverse, multiDU=multiDU)
