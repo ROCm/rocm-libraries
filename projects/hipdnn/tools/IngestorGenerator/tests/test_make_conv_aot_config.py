@@ -70,7 +70,7 @@ _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
 #: the native scorer and its heuristics/ (DVC-tracked as heuristics.dvc) sits beside
 #: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
 #: that drops its ranker fails.
-_SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
+_SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": False}
 #: Per bundle, the fingerprint (tools/catalog_fingerprint.py over every shard) of the
 #: catalog its shipped ranker was trained on, or None when none is recorded: the seed
 #: ships no ranker, and gfx950's predates this table. No forward AOT config is committed,
@@ -78,7 +78,7 @@ _SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
 _TRAINED_CATALOG_SHA256 = {
     "product": None,
     "seed": None,
-    "gfx942": "05f2acbe6e0fd70be8128c8ee30e654b603e6e8283bc22078bbf3e0e501de5a8",
+    "gfx942": None,
 }
 #: Worker processes that convert a catalog.
 _JOBS = min(32, os.cpu_count() or 1)

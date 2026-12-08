@@ -61,6 +61,7 @@ const std::vector<Gfx942Sample>& gfx942Sample()
         {{"cshuffle", {0, 0, 0, 128, 16, 32, 2, 1, 16, 16, 16}, "compv3", {0, 0, 0, 0}}, 16},
         {{"cshuffle", {8, 8, 8, 64, 32, 32, 2, 1, 16, 16, 16}, "compv3", {0, 0, 0, 0}}, 1},
         {{"cshuffle", {8, 8, 8, 64, 128, 32, 1, 2, 16, 16, 16}, "compv4", {0, 0, 0, 0}}, 1},
+        {{"cshuffle", {0, 0, 0, 64, 16, 32, 2, 1, 16, 16, 16}, "compv4", {0, 0, 0, 0}}, 8},
     };
     return s_sample;
 }
@@ -86,10 +87,10 @@ const std::vector<SelectionCase>& gfx942SelectionCases()
         {{2, 6, 16, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {1}},
         {{2, 24, 24, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 3}, {0, 6, 7}},
         {{2, 16, 24, 17, 19, 3, 3, 2, 2, 2, 2, 2, 2, 1}, {0, 6, 7}},
-        {{2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, {3, 5}},
-        {{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {3, 5}},
-        {{2, 24, 24, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 24}, {3}},
-        {{1, 48, 48, 9, 9, 5, 5, 2, 2, 2, 2, 1, 1, 48}, {3, 5}},
+        {{2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, {3, 5, 8}},
+        {{2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {3, 5, 8}},
+        {{2, 24, 24, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 24}, {3, 8}},
+        {{1, 48, 48, 9, 9, 5, 5, 2, 2, 2, 2, 1, 1, 48}, {3, 5, 8}},
         {{2, 20, 20, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 20}, {3}},
     };
     return s_cases;
@@ -195,7 +196,7 @@ TEST(TestGfx942ConvFwdAotSelection, KeepsEveryServingDirectAndMergedInstance)
     std::vector<size_t> selected;
     const auto serving = serveAndSelect(GFX942_FWD, fixture.context(), kernels, selected);
     // Row r of gfx942Sample() is kernel r + 1 here.
-    EXPECT_EQ(selected, (std::vector<size_t>{0, 4, 6}));
+    EXPECT_EQ(selected, (std::vector<size_t>{0, 4, 6, 9}));
     EXPECT_EQ(serving, selected);
 }
 

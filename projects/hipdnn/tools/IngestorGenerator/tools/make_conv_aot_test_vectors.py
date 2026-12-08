@@ -193,6 +193,12 @@ def synthetic_problems(specs) -> list:
         _shape(2, 32, 5, 14, 14, 3, 3, 1, 1),
         _shape(1, 9, 48, 10, 10, 5, 5, 1, 2, g=3),
         _shape(1, 1, 1, 8, 8, 3, 3, 1, 1),
+        # Patch embeddings (stride = filter, no padding): the width folds into the
+        # channels, so 3 channels load 8-wide (16 x 3 = 48) or 4-wide (4 x 3 = 12).
+        _shape(2, 3, 128, 64, 64, 16, 16, 16, 0, dtype="bf16"),
+        _shape(1, 3, 768, 224, 224, 16, 16, 16, 0),
+        _shape(2, 3, 128, 64, 64, 4, 4, 4, 0, dtype="bf16"),
+        _shape(1, 3, 96, 32, 32, 2, 2, 2, 0),
         # Large: a batch the non-grouped kernels split, and a tensor past the 32-bit
         # launch ABI that only a batch-split launch serves.
         _shape(36, 8, 8, 500, 500, 1, 1),
@@ -294,6 +300,10 @@ def _adapter(arch: str, name: str):
     return getattr(convolution_forward, f"{arch}_conv_fwd_aot_{name}")
 
 
+#: Direct variants of the depthwise family, which serve groups == C == K only.
+_DEPTHWISE_VARIANTS = ("std", "tiled", "col", "spatial")
+
+
 def _candidate_problems(spec):
     """Problems of ``spec``'s own geometry, in a fixed order, for
     :func:`_serving_problems` to try: its filter, stride, padding and dilation when it
@@ -314,6 +324,8 @@ def _candidate_problems(spec):
         group_counts = (8, 32, 64)
     if direct and spec.cpg:
         channels = [(spec.cpg, spec.kpg)]
+    elif variant in _DEPTHWISE_VARIANTS:
+        channels = [(1, 1)]
     else:
         c_tile = getattr(spec, "ck", None) or 16
         k_tile = getattr(spec, "tile_k_out", None) or 16

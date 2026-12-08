@@ -156,37 +156,30 @@ def test_the_catalog_lists_233_kernels_per_dtype_the_same_in_both(packaged_catal
     )
 
 
-def test_the_gfx942_catalog_lists_239_fp16_and_220_bf16_kernels():
-    """Per dtype: 108 (fp16) and 116 (bf16) implicit-GEMM kernels, 3 of them
-    group-merged; 131 and 104 direct ones, 30 of them split-C non-grouped; no windowed
-    depthwise kernel; direct grouped and grouped-halo kernels in fp16 only."""
+def test_the_gfx942_catalog_lists_the_same_410_kernels_per_dtype():
+    """Per dtype: 183 implicit-GEMM kernels, 10 of them group-merged, and 227 direct
+    ones, 43 of them split-C non-grouped; the two dtypes list the same kernels."""
     by_dtype = _by_dtype(
         _packaged(tool.read_dispatcher_instances(_ROCKE, "gfx942"), "gfx942")
     )
     assert sorted(by_dtype) == sorted(tool.DTYPES)
-    common = {
-        ("implicit_gemm", True): 3,
-        ("direct_depthwise", False): 4,
-        ("direct_depthwise_col", False): 2,
+    assert sorted(map(_without_dtype, by_dtype["fp16"])) == sorted(
+        map(_without_dtype, by_dtype["bf16"])
+    )
+    per_dtype = {
+        ("implicit_gemm", True): 10,
+        ("implicit_gemm", False): 173,
+        ("direct_nongrouped", False): 98,
+        ("direct_depthwise_tiled", False): 76,
+        ("direct_grouped_halo", False): 33,
+        ("direct_grouped", False): 5,
+        ("direct_depthwise", False): 6,
+        ("direct_depthwise_col", False): 5,
+        ("direct_depthwise_spatial", False): 4,
     }
-    expected = {
-        "fp16": {
-            **common,
-            ("implicit_gemm", False): 105,
-            ("direct_nongrouped", False): 85,
-            ("direct_depthwise_tiled", False): 17,
-            ("direct_grouped_halo", False): 17,
-            ("direct_grouped", False): 4,
-            ("direct_depthwise_spatial", False): 2,
-        },
-        "bf16": {
-            **common,
-            ("implicit_gemm", False): 113,
-            ("direct_nongrouped", False): 79,
-            ("direct_depthwise_tiled", False): 18,
-            ("direct_depthwise_spatial", False): 1,
-        },
-    }
+    expected = {"fp16": per_dtype, "bf16": per_dtype}
+    merged_degrees = {"fp16": {4: 3, 8: 5, 16: 2}, "bf16": {4: 3, 8: 5, 16: 2}}
+    split_c = {"fp16": 43, "bf16": 43}
     for dtype, identities in by_dtype.items():
         assert {i["arch"] for i in identities} == {"gfx942"}
         kinds = collections.Counter(
@@ -196,13 +189,13 @@ def test_the_gfx942_catalog_lists_239_fp16_and_220_bf16_kernels():
         merged = collections.Counter(
             i["group_merge"] for i in identities if i.get("group_merge", 1) > 1
         )
-        assert merged == {4: 2, 16: 1}, dtype
+        assert merged == merged_degrees[dtype], dtype
         split = collections.Counter(
             i["algorithm"]
             for i in identities
             if json.loads(i.get("knobs") or "{}").get("split_c", 1) > 1
         )
-        assert split == {"direct_nongrouped": 30}, dtype
+        assert split == {"direct_nongrouped": split_c[dtype]}, dtype
 
 
 def test_every_catalog_entry_is_a_forward_sweep_identity(arch_catalog, monkeypatch):

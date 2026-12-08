@@ -58,6 +58,7 @@ from dispatch.grouped_convolution import (
     _admits,
     registered_conv_grouped_instances,
 )
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_implicit_gemm import implicit_gemm_conv_grid
 from rocke.core.lower_llvm import lower_kernel_to_llvm
@@ -69,27 +70,27 @@ _DTYPES = ("fp16", "bf16")
 #: Instances per dtype in the gfx942 list; of these the group-merged implicit-GEMM
 #: ones per merge degree, the direct ones per algorithm, and the split-C direct ones
 #: per algorithm.
-_CATALOG_SIZE = {"fp16": 239, "bf16": 220}
-_MERGED_COUNTS = {4: 2, 16: 1}
-_DIRECT_COUNTS = {
-    "fp16": {
-        "direct_nongrouped": 85,
-        "direct_depthwise_tiled": 17,
-        "direct_grouped_halo": 17,
-        "direct_grouped": 4,
-        "direct_depthwise": 4,
-        "direct_depthwise_col": 2,
-        "direct_depthwise_spatial": 2,
-    },
-    "bf16": {
-        "direct_nongrouped": 79,
-        "direct_depthwise_tiled": 18,
-        "direct_depthwise": 4,
-        "direct_depthwise_col": 2,
-        "direct_depthwise_spatial": 1,
-    },
+_CATALOG_SIZE = {"fp16": 410, "bf16": 410}
+_MERGED_COUNTS = {
+    "fp16": {4: 3, 8: 5, 16: 2},
+    "bf16": {4: 3, 8: 5, 16: 2},
 }
-_SPLIT_C_COUNTS = {"direct_nongrouped": 30}
+_DIRECT_COUNTS = {
+    dtype: {
+        "direct_nongrouped": 98,
+        "direct_depthwise_tiled": 76,
+        "direct_grouped_halo": 33,
+        "direct_grouped": 5,
+        "direct_depthwise": 6,
+        "direct_depthwise_col": 5,
+        "direct_depthwise_spatial": 4,
+    }
+    for dtype in _DTYPES
+}
+_SPLIT_C_COUNTS = {
+    "fp16": {"direct_nongrouped": 43},
+    "bf16": {"direct_nongrouped": 43},
+}
 #: Unmerged implicit-GEMM instances per dtype the served-problem test samples, spread
 #: evenly over the catalog; every merged instance is checked.
 _SERVES_SAMPLE = 40
@@ -193,9 +194,9 @@ def test_every_catalog_instance_is_packageable(catalog):
                 )
             else:
                 assert spec.group_merge == 1
-        assert merges == _MERGED_COUNTS, dtype
+        assert merges == _MERGED_COUNTS[dtype], dtype
         assert directs == _DIRECT_COUNTS[dtype], dtype
-        assert split == _SPLIT_C_COUNTS, dtype
+        assert split == _SPLIT_C_COUNTS[dtype], dtype
 
 
 def test_instances_are_refused_for_the_other_arch(catalog):
@@ -502,7 +503,9 @@ def test_direct_serving_does_not_depend_on_the_arch(catalog):
                 continue
             twin = _as_gfx950(spec)
             current = _current(identity)
-            for problem in _direct_problems(spec, 12, _SEED + index):
+            # direct_grouped serves few of the random problems (about 3 %): sample it more.
+            samples = 120 if spec.algorithm == "direct_grouped" else 12
+            for problem in _direct_problems(spec, samples, _SEED + index):
                 ours, reason = conv_fwd_aot_serves(spec, problem)
                 assert (ours, reason) == conv_fwd_aot_serves(twin, problem), (
                     identity.label(),
@@ -576,6 +579,10 @@ def test_merged_grid_and_launch_values_are_rockes_for_the_runtime_problem(merged
 #: counts divisible by 32, by 16 not 32, by 4 not 16, and by none of the merge
 #: degrees, and a depthwise channel multiplier no merged instance serves.
 _SELECTION_GRID = (
+    # Patch embeddings: the width folds into the channels, so the widest load width
+    # is the folded channel run's (16 x 3 = 48: 8, 4 x 3 = 12: 4), not 3's.
+    (2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1, 1),
+    (2, 3, 96, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1, 1),
     (2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
     (2, 3, 32, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1),
     (2, 32, 5, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
@@ -611,6 +618,9 @@ def test_runtime_candidates_are_rockes_runtime_selection(catalog):
     them) and every serving one runs. The gfx950 engine's policy, unchanged."""
     from benchmarks.common.benchmark_implicit_gemm_conv import _widest_vector_sizes
 
+    def _widest_width(channels):
+        return next(w for w in (8, 4, 2, 1) if channels % w == 0)
+
     narrowed = merged_selected = 0
     for dtype, entries in catalog.items():
         specs = [s for _, s in entries]
@@ -631,17 +641,40 @@ def test_runtime_candidates_are_rockes_runtime_selection(catalog):
                 dH=dh, dW=dw, groups=groups, dtype=dtype,
             )  # fmt: skip
             assert supports_gfx942_conv_fwd_aot_problem(problem) == (True, "ok")
-            compatible = cache.compatible(problem.to_problem(), direction="fwd")
+            # The instances run the width-folded problem (dispatch's _gemm_problem), and
+            # so does the selection: rocKE's own policy on the problem they run.
+            compatible = cache.compatible(
+                fold_width(problem.to_problem()), direction="fwd"
+            )
             theirs = {
                 restated[ident.stable_hash()]
                 for ident, *_ in _widest_vector_sizes(compatible)
             }
             ours = gfx942_conv_fwd_aot_runtime_candidates(problem, specs)
-            assert [s.instance_id for s in ours if not s.is_direct] == [
+            expected = [
                 s.instance_id
                 for s in specs
                 if not s.is_direct and s.instance_id in theirs
-            ], (dtype, values)
+            ]
+            ours_implicit = [s.instance_id for s in ours if not s.is_direct]
+            # The instances run the width-folded problem: a patch embedding's channel
+            # run is X-folded * C long.
+            load = _widest_width(fold_width(problem.to_problem()).C // groups)
+            store = _widest_width(k // groups)
+            if any(
+                not s.is_direct
+                and not s.is_merged
+                and (s.vector_size_a, s.vector_size_b, s.vector_size_c)
+                == (load, load, store)
+                and gfx942_conv_fwd_aot_serves(s, problem)[0]
+                for s in specs
+            ):
+                assert ours_implicit == expected, (dtype, values)
+            else:
+                # No serving instance bakes the problem's widest combination: the
+                # engine runs every serving one, a superset of rocKE's per-kind
+                # widest (the catalog is not a full width grid).
+                assert set(expected) <= set(ours_implicit), (dtype, values)
             assert [s for s in ours if s.is_direct] == [
                 s
                 for s in specs
@@ -651,7 +684,7 @@ def test_runtime_candidates_are_rockes_runtime_selection(catalog):
             merged_selected += any(s.is_merged for s in ours)
     # The policy narrows, and merged instances run wherever a merge degree divides a
     # depthwise group count. How often it narrows tracks the catalog's vector-width
-    # spread (12 of 48 grid problems with the 459-instance list).
+    # spread.
     assert narrowed > 0 and merged_selected >= 2 * 5
 
 
