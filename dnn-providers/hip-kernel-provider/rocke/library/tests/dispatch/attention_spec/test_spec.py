@@ -173,7 +173,7 @@ class TestTypes:
             ),
             ({"fwd": {"lse": "yes"}}, "fwd.lse", "must be true or false"),
             ({"dropout": {"p": 1.0}}, "dropout.p", "must be in [0, 1)"),
-            ({"target": {"arch": "mi300"}}, "target.arch", "must be a gfx arch"),
+            ({"target": {"arch": "not-an-arch"}}, "target.arch", "must be a gfx arch"),
             ({"target": {"num_cus": 0}}, "target.num_cus", "must be >= 1"),
             ({"id": ""}, "id", "must be a non-empty string"),
             ({"id": 5}, "id", "must be a non-empty string"),
