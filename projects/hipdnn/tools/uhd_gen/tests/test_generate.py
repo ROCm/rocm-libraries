@@ -1382,10 +1382,13 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
         "4",
         "--max-candidates",
         "123",
+        "--early-stopping",
+        "9",
     )
     assert options["seed"] == 5
     assert options["adapter"] == "mlp_data"
     assert options["boost_rounds"] == 40
+    assert options["early_stopping_rounds"] == 9
     assert options["max_candidates"] == 123
     # The gate fits the ensemble the model will be, --mlp-members included, and seeds each
     # fit itself, whatever --mlp-seed asks of the final model.

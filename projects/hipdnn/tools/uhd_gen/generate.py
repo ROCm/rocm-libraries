@@ -2296,8 +2296,8 @@ def _search_recipe(
         target=target,
         objective=_label_objective(declared),
         # Folds hold whole graphs, as `train` validates: a graph's rows on several devices
-        # stay on one side.
-        groups=train_frame[grouping.columns[0]].astype(str),
+        # stay on one side. Stripped as `problem_keys` strips, so a problem is in one graph.
+        groups=train_frame[grouping.columns[0]].astype(str).str.strip(),
         # A catalog ranker is judged by the regret within each problem, as `evaluate`
         # groups one; an engine estimate by its error.
         problems=None if immediate else problem_keys(train_frame, grouping),
@@ -2310,6 +2310,7 @@ def _search_recipe(
         feature_evaluator=args.feature_evaluator,
         adapter=args.adapter,
         boost_rounds=args.num_boost_round,
+        early_stopping_rounds=args.early_stopping,
         mlp_options=_mlp_options(args),
         metric=declared,
     )
