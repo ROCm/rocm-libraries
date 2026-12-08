@@ -984,6 +984,82 @@ namespace
         EXPECT_EQ(seen.size(), size_t{32});
     }
 
+    // Issue #15936: a stored zero on the diagonal is a numerical pivot for every index
+    // width; the solve must stop before updating the output.
+    template <typename I, typename J>
+    void run_spitsv_stored_zero_pivot(rocsparse_handle handle)
+    {
+        SCOPED_TRACE(std::string(index_name(rocsparse_ut::it_of<I>())) + "/"
+                     + index_name(rocsparse_ut::it_of<J>()));
+        const std::vector<float> y0{0.25f, 0.25f, 0.25f};
+        device_vector<I>         dptr(std::vector<I>{0, 1, 3, 6});
+        device_vector<J>         dind(std::vector<J>{0, 0, 1, 0, 1, 2});
+        device_vector<float>     dval(std::vector<float>{4.0f, 0.5f, 0.0f, -0.25f, 0.5f, 6.0f});
+        device_vector<float>     dx(std::vector<float>{4.0f, 0.5f, 16.75f}), dy(y0);
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr && dx.ptr && dy.ptr);
+
+        spmat_guard mat;
+        ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                             3,
+                                             3,
+                                             6,
+                                             dptr.ptr,
+                                             dind.ptr,
+                                             dval.ptr,
+                                             rocsparse_ut::it_of<I>(),
+                                             rocsparse_ut::it_of<J>(),
+                                             rocsparse_index_base_zero,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        const rocsparse_fill_mode fill = rocsparse_fill_mode_lower;
+        const rocsparse_diag_type diag = rocsparse_diag_type_non_unit;
+        ASSERT_EQ(
+            rocsparse_spmat_set_attribute(mat.d, rocsparse_spmat_fill_mode, &fill, sizeof(fill)),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spmat_set_attribute(mat.d, rocsparse_spmat_diag_type, &diag, sizeof(diag)),
+            rocsparse_status_success);
+        dnvec_guard vx, vy;
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, 3, dx, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, 3, dy, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+
+        rocsparse_int      iterations = 3;
+        const float        tol = 1.0e-5f, alpha = 1.0f;
+        std::vector<float> history(4, -123.0f);
+        auto               call = [&](rocsparse_spitsv_stage stage, size_t* bytes, void* buffer) {
+            return rocsparse_spitsv(handle,
+                                    &iterations,
+                                    &tol,
+                                    history.data(),
+                                    rocsparse_operation_none,
+                                    &alpha,
+                                    mat.d,
+                                    vx.d,
+                                    vy.d,
+                                    rocsparse_datatype_f32_r,
+                                    rocsparse_spitsv_alg_default,
+                                    stage,
+                                    bytes,
+                                    buffer);
+        };
+        size_t bytes = 0;
+        ASSERT_EQ(call(rocsparse_spitsv_stage_buffer_size, &bytes, nullptr),
+                  rocsparse_status_success);
+        device_vector<char> dbuf(std::vector<char>(bytes ? bytes : 1));
+        ASSERT_EQ(call(rocsparse_spitsv_stage_preprocess, nullptr, dbuf), rocsparse_status_success);
+        ASSERT_EQ(call(rocsparse_spitsv_stage_compute, nullptr, dbuf), rocsparse_status_success);
+        EXPECT_EQ(to_host(dy), y0);
+    }
+
+    TEST_F(L2DeviceSpitsv, stored_zero_pivot_for_every_index_width)
+    {
+        run_spitsv_stored_zero_pivot<int32_t, int32_t>(handle);
+        run_spitsv_stored_zero_pivot<int64_t, int32_t>(handle);
+        run_spitsv_stored_zero_pivot<int64_t, int64_t>(handle);
+    }
+
     TEST_F(L2DeviceSpitsv, argument_checks)
     {
         const int32_t m = 6;
