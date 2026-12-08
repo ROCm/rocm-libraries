@@ -34,11 +34,12 @@ def test_reads_are_bank_conflict_free(k, c):
 def test_address_groups_reproduce_every_read(numKSteps, maxImmediate):
     """A read's address is its group register plus an immediate in range.
 
-    Nine address patterns cover any DepthU; a bounded immediate (room for the
-    tile offset under the 16-bit ds_read offset) splits groups planes apart."""
+    Twelve address patterns cover any DepthU; a bounded immediate (room for
+    the tile offset under the 16-bit ds_read offset) splits groups planes
+    apart."""
     reps, readMap = lrAddressGroups(numKSteps, PLANE_BYTES, maxImmediate=maxImmediate)
     if maxImmediate >= 1 << 20:
-        assert len(reps) == 9
+        assert len(reps) == 12
     for (k, c), (reg, imm) in readMap.items():
         rk, rc = reps[reg]
         assert 0 <= imm <= maxImmediate

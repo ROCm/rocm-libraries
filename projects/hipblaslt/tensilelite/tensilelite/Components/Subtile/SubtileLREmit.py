@@ -33,7 +33,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsRing import emitReadOffsetsAdvance
 from ...Common.Utilities import C0C1_BLOCK_ROWS, C0C1_LOW_PLANE_BYTES
-from .SubtileFp6Planes import GROUP_BYTES, GROUP_ROWS, KSTEP_BYTES, LINE_BYTES, READ_BYTES, UNIT_BYTES
+from .SubtileFp6Planes import KSTEP_BYTES, LINE_BYTES, READ_BYTES, UNIT_BYTES
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -491,27 +491,25 @@ def _lraLinePlanes(module, writer, tileInfo, lane16, kGroup):
   """
   tc = tileInfo.tc
   v = writer.vgprPool.checkOut(5, tag="_lraLinePlanes_v")
-  odd, rowBytes, o, x, y = range(v, v + 5)
+  swz, rowBytes, o, x, y = range(v, v + 5)
   module.addComment0("%s: line-plane LR addresses" % tc)
-  # rowBytes = (r / 8) * 1 KB + (r % 8) * 16; odd = r / 8
-  module.add(VLShiftRightB32(dst=vgpr(odd), shiftHex=hex(3), src=vgpr(lane16), comment="%s: odd 8-row group" % tc))
-  module.add(VAndB32(dst=vgpr(rowBytes), src0=GROUP_ROWS - 1, src1=vgpr(lane16), comment=""))
-  module.add(VLShiftLeftB32(dst=vgpr(rowBytes), shiftHex=hex(UNIT_BYTES.bit_length() - 1), src=vgpr(rowBytes), comment=""))
-  module.add(VLShiftLeftB32(dst=vgpr(x), shiftHex=hex(GROUP_BYTES.bit_length() - 1), src=vgpr(odd), comment=""))
-  module.add(VAddU32(dst=vgpr(rowBytes), src0=vgpr(rowBytes), src1=vgpr(x), comment="%s: row in plane" % tc))
+  # rowBytes = r * 128; swz = r / 2
+  module.add(VLShiftLeftB32(dst=vgpr(rowBytes), shiftHex=hex(LINE_BYTES.bit_length() - 1), src=vgpr(lane16),
+                            comment="%s: row in plane" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(swz), shiftHex=hex(1), src=vgpr(lane16), comment="%s: unit swizzle" % tc))
   for reg, (k, c) in zip(tileInfo.sharedVgprLROffset, tileInfo.linePlaneLRReps):
     # o = 96k + 8c + 24q: the byte of the row's DepthU this read starts at
     module.add(VMulLOU32(dst=vgpr(o), src0=24, src1=vgpr(kGroup), comment=""))
     module.add(VAddU32(dst=vgpr(o), src0=KSTEP_BYTES * k + READ_BYTES * c, src1=vgpr(o),
                        comment="%s: K step %u read %u" % (tc, k, c)))
-    # reg = plane * planeBytes + rowBytes + (unit ^ odd) * 128 + o % 16
+    # reg = plane * planeBytes + rowBytes + (unit ^ swz) * 16 + o % 16
     module.add(VLShiftRightB32(dst=vgpr(x), shiftHex=hex(LINE_BYTES.bit_length() - 1), src=vgpr(o), comment="plane"))
     module.add(VMulU32U24(dst=vgpr(reg), src0=tileInfo.linePlaneBytes, src1=vgpr(x), comment=""))
     module.add(VAddU32(dst=vgpr(reg), src0=vgpr(reg), src1=vgpr(rowBytes), comment=""))
     module.add(VBfeU32(dst=vgpr(x), src0=vgpr(o), src1=UNIT_BYTES.bit_length() - 1,
                        src2=(LINE_BYTES // UNIT_BYTES).bit_length() - 1, comment="unit"))
-    module.add(VXorB32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(odd), comment="swizzled unit"))
-    module.add(VLShiftLeftB32(dst=vgpr(x), shiftHex=hex((GROUP_ROWS * UNIT_BYTES).bit_length() - 1), src=vgpr(x), comment=""))
+    module.add(VXorB32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(swz), comment="swizzled unit"))
+    module.add(VLShiftLeftB32(dst=vgpr(x), shiftHex=hex(UNIT_BYTES.bit_length() - 1), src=vgpr(x), comment=""))
     module.add(VAndB32(dst=vgpr(y), src0=UNIT_BYTES - 1, src1=vgpr(o), comment="byte in unit"))
     module.add(VAddU32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(y), comment=""))
     module.add(VAddU32(dst=vgpr(reg), src0=vgpr(reg), src1=vgpr(x), comment="%s: LR address" % tc))

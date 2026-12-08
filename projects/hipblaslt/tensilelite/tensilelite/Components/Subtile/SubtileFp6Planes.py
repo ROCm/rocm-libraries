@@ -9,10 +9,10 @@ loaded and kept in LDS as line planes: plane p holds bytes [128p, 128p + 128)
 of every row's DepthU, so each load fetches whole lines.  K step k reads bytes
 [96k, 96k + 96), from plane 4k/3 or straddling into the next.
 
-Within a plane, each 8-row group is 1 KB filled by one 64-lane load, stored
-16 B unit-major: the unit u of row rr is at (u * 8 + rr) * 16.  Odd groups
-store their units in u ^ 1 order, which puts the 16 rows of an MFMA read on
-distinct banks.
+Within a plane, each 8-row group is 1 KB filled by one 64-lane load, a row's
+line at 128 B per row so the load's lanes run along lines.  Row r of an
+MFMA tile stores its 16 B unit u at slot u ^ (r / 2), which puts the 16 rows
+of an MFMA read on distinct banks.
 
 An MFMA lane l reads row r = l % 16 and K group q = l / 16 of a K step, 24 B
 as three b64.  Its address is not linear in (r, q, k), so it lives in a
@@ -25,7 +25,6 @@ from typing import Dict, List, Tuple
 LINE_BYTES = 128
 UNIT_BYTES = 16
 GROUP_ROWS = 8
-GROUP_BYTES = GROUP_ROWS * LINE_BYTES
 KSTEP_BYTES = 96
 OPERAND_READS = 3
 READ_BYTES = 8
@@ -42,9 +41,9 @@ def planeKRange(plane: int) -> Tuple[int, int]:
   return first, last + 1
 
 
-def unitSwizzle(group: int) -> int:
-  """XOR applied to a 16 B unit index in 8-row group `group` of a plane."""
-  return group & 1
+def unitSwizzle(row: int) -> int:
+  """XOR applied to a 16 B unit index in row `row` (mod 16) of a tile."""
+  return (row % MFMA_ROWS) >> 1
 
 
 def laneAddress(k: int, c: int, lane: int, planeBytes: int) -> int:
@@ -52,9 +51,8 @@ def laneAddress(k: int, c: int, lane: int, planeBytes: int) -> int:
   r, q = lane % MFMA_ROWS, lane // MFMA_ROWS
   o = KSTEP_BYTES * k + 24 * q + READ_BYTES * c
   plane, w = o // LINE_BYTES, o % LINE_BYTES
-  group, rr = r // GROUP_ROWS, r % GROUP_ROWS
-  u = (w // UNIT_BYTES) ^ unitSwizzle(group)
-  return plane * planeBytes + group * GROUP_BYTES + (u * GROUP_ROWS + rr) * UNIT_BYTES + w % UNIT_BYTES
+  u = (w // UNIT_BYTES) ^ unitSwizzle(r)
+  return plane * planeBytes + r * LINE_BYTES + u * UNIT_BYTES + w % UNIT_BYTES
 
 
 def lrAddressGroups(numKSteps: int, planeBytes: int, waveSize: int = 64,

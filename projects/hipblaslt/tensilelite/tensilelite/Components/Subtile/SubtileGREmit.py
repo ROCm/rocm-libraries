@@ -38,7 +38,7 @@ from rocisa.instruction import (
 )
 
 from .SubtileLdsRing import emitWriteBaseAdvance
-from .SubtileFp6Planes import GROUP_ROWS, LINE_BYTES, UNIT_BYTES
+from .SubtileFp6Planes import GROUP_ROWS, LINE_BYTES, MFMA_ROWS, UNIT_BYTES
 from .SubtileGeometry import (
     RegList,
     GRTag_1x1, GRTag_1x2, GRTag_2x2, GRTag_TLU1,
@@ -929,9 +929,10 @@ def _grComputeOffsetsFp6Planes(module, writer, kernel, tileInfo, laneId, rowOffs
   """Per-lane GR offsets of a canonical fp6 operand loaded as line planes.
 
   A load fills one 8-row group of a plane (SubtileFp6Planes): lane L fetches
-  16 B unit (L / 8) ^ (group & 1) of row L % 8, and writes it at 16 * L.  The
-  plane rides in the instruction offset and subtile rows in soffset, so the
-  per-load VGPR holds only the row and unit.
+  16 B unit (L % 8) ^ (r / 2) of the group's row L / 8, r being that row in
+  its tile, and writes it at 16 * L.  The plane rides in the instruction
+  offset and subtile rows in soffset, so the per-load VGPR holds only the
+  row and unit.
   """
   tc = tileInfo.tc
   strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
@@ -943,17 +944,18 @@ def _grComputeOffsetsFp6Planes(module, writer, kernel, tileInfo, laneId, rowOffs
   v = writer.vgprPool.checkOut(3, tag="_grComputeOffsetsFp6Planes_v")
   row, unit, tmp = range(v, v + 3)
   module.addComment0("%s: fp6 line-plane GR offsets" % tc)
-  module.add(VLShiftRightB32(dst=vgpr(unit), shiftHex=hex(3), src=vgpr(laneId), comment="%s: unit = lane / 8" % tc))
+  module.add(VAndB32(dst=vgpr(unit), src0=GROUP_ROWS - 1, src1=vgpr(laneId), comment="%s: slot = lane %% 8" % tc))
   for i in range(tileInfo.numGRPerSubtile):
     out = tileInfo.sharedVgprGROffset[i]
     module.add(VAddU32(dst=vgpr(row), src0=i * loadRows, src1=vgpr(rowOffset), comment="%s: first row of load %u" % (tc, i)))
-    module.add(VBfeU32(dst=vgpr(tmp), src0=vgpr(row), src1=GROUP_ROWS.bit_length() - 1, src2=1,
-                       comment="%s: odd group" % tc))
+    module.add(VLShiftRightB32(dst=vgpr(out), shiftHex=hex(3), src=vgpr(laneId), comment="%s: row in group = lane / 8" % tc))
+    module.add(VAddU32(dst=vgpr(row), src0=vgpr(row), src1=vgpr(out), comment="%s: row" % tc))
+    # Tiles start on 16-row boundaries, so (row / 2) % 8 is the tile row / 2.
+    module.add(VBfeU32(dst=vgpr(tmp), src0=vgpr(row), src1=1, src2=(MFMA_ROWS // 2).bit_length() - 1,
+                       comment="%s: tile row / 2" % tc))
     module.add(VXorB32(dst=vgpr(tmp), src0=vgpr(unit), src1=vgpr(tmp), comment="%s: swizzled unit" % tc))
     module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(UNIT_BYTES.bit_length() - 1), src=vgpr(tmp),
                               comment="%s: unit * %u" % (tc, UNIT_BYTES)))
-    module.add(VAndB32(dst=vgpr(out), src0=GROUP_ROWS - 1, src1=vgpr(laneId), comment="%s: row in group" % tc))
-    module.add(VAddU32(dst=vgpr(row), src0=vgpr(row), src1=vgpr(out), comment="%s: row" % tc))
     module.add(VMulLOU32(dst=vgpr(out), src0=sgpr(strideRef), src1=vgpr(row), comment="%s: row * stride" % tc))
     _emitFp6GlobalBytes(module, out, out, "%s: row*stride" % tc)
     module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: GR offset" % tc))
