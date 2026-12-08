@@ -2387,9 +2387,7 @@ def conv_fwd_aot_capabilities(
     )
 
 
-def _aot_admits(
-    spec: ConvFwdAotSpec, request: ConvGroupedRequest
-) -> tuple[bool, str]:
+def _aot_admits(spec: ConvFwdAotSpec, request: ConvGroupedRequest) -> tuple[bool, str]:
     """rocKE's grouped-convolution dispatcher's admission of ``spec``'s identity
     for ``request`` (:meth:`ConvFwdAotSpec.request` of the problem):
     ``identity_supports_problem``, and for a direct identity the per-shape
