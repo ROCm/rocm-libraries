@@ -204,7 +204,7 @@ int64_t floorOf(const KernelDefinition& kernel)
 
 // Witnesses for length-masked schedules. Keep the qualified storage geometry,
 // but vary the active extents so that the reference also checks padded writes.
-void applyLengthFixture(BwdCase& c, int64_t policy)
+void applyLengthFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
 {
     const bool causal = c.mask != BwdMask::NONE;
     const bool bf16 = c.dtype == DataType::BFLOAT16;
@@ -233,7 +233,15 @@ void applyLengthFixture(BwdCase& c, int64_t policy)
         {52, 4, 8, 1, 128, 217, true, false},
         {6005, 4, 8, 8, 1024, 1024, true, false},
     };
-    if(policy >= 40 && policy <= 45)
+    if(policy == 5028 && slot == ObjectSlot::DKDV)
+    {
+        c.batch = 4;
+        c.heads = 8;
+        c.kvHeads = 1;
+        c.seqQ = 1023;
+        c.seqKv = 1024;
+    }
+    else if(policy >= 40 && policy <= 45)
     {
         c.batch = 1;
         c.heads = 8;
@@ -269,7 +277,6 @@ void applyLengthFixture(BwdCase& c, int64_t policy)
 }
 
 // Dense witnesses for guarded schedules with a bounded reference shape.
-// Long schedules and split-KV rows have separate contracts.
 void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
 {
     if(c.padded())
@@ -281,22 +288,37 @@ void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
     {
         int64_t policy, b, h, hk, q, k;
         bool causal;
+        int64_t width = 0; // Zero matches either width if the policy uses the same shape.
     };
     constexpr Witness witnesses[] = {
-        {1, 1, 32, 32, 512, 512, true},   {18, 1, 32, 8, 512, 512, true},
-        {20, 1, 28, 28, 512, 512, true},  {20, 4, 48, 48, 1024, 1024, false},
-        {21, 2, 32, 4, 512, 512, true},   {22, 2, 32, 4, 512, 512, true},
-        {24, 2, 32, 4, 512, 512, false},  {25, 1, 64, 4, 512, 512, true},
-        {28, 1, 16, 2, 512, 512, true},   {29, 1, 28, 28, 2048, 2048, true},
-        {31, 5, 6, 6, 1024, 1024, true},  {31, 2, 10, 10, 1024, 77, false},
-        {34, 4, 6, 6, 512, 256, true},    {34, 4, 6, 6, 512, 256, false},
-        {37, 1, 64, 4, 512, 512, true},   {38, 1, 64, 8, 512, 512, true},
-        {39, 1, 40, 8, 1024, 1024, true}, {56, 1, 32, 32, 512, 512, true},
-        {58, 1, 32, 8, 512, 512, true},
+        {1, 1, 32, 32, 512, 512, true},         {2, 1, 28, 4, 2048, 2048, true},
+        {3, 1, 28, 4, 2048, 2048, true},        {4, 1, 32, 8, 32768, 32768, true},
+        {5, 2, 64, 64, 8192, 8192, false},      {5, 2, 64, 64, 8192, 8192, true},
+        {6, 1, 32, 4, 2048, 2048, true},        {7, 1, 32, 4, 2048, 2048, true},
+        {8, 1, 16, 2, 2048, 2048, true},        {9, 1, 28, 4, 2048, 2048, true},
+        {15, 2, 64, 8, 8192, 8192, true},       {16, 1, 32, 2, 8192, 8192, true},
+        {18, 1, 32, 8, 512, 512, true},         {19, 1, 32, 2, 8192, 8192, true},
+        {20, 1, 28, 28, 512, 512, true},        {20, 4, 48, 48, 1024, 1024, false},
+        {21, 2, 32, 4, 512, 512, true},         {22, 2, 32, 4, 512, 512, true},
+        {24, 2, 32, 4, 512, 512, false},        {24, 1, 32, 8, 256, 4096, true},
+        {25, 1, 64, 4, 512, 512, true},         {26, 1, 16, 2, 2048, 2048, true},
+        {27, 1, 64, 64, 2048, 2048, true},      {28, 1, 16, 2, 512, 512, true},
+        {29, 1, 28, 28, 2048, 2048, true},      {30, 5, 6, 6, 1024, 1023, true},
+        {30, 4, 6, 6, 1023, 1024, false},       {31, 5, 6, 6, 1024, 1024, true},
+        {31, 2, 10, 10, 1024, 77, false},       {32, 8, 16, 2, 2048, 2048, false},
+        {32, 8, 16, 2, 8192, 8192, true},       {33, 8, 16, 2, 2048, 2048, false},
+        {34, 4, 6, 6, 512, 256, true},          {34, 4, 6, 6, 512, 256, false},
+        {35, 8, 32, 32, 8192, 8192, false, 64}, {35, 5, 6, 6, 1024, 1023, false, 128},
+        {36, 1, 16, 2, 8192, 8192, true},       {37, 1, 64, 4, 512, 512, true},
+        {38, 1, 64, 8, 512, 512, true},         {39, 1, 40, 8, 1024, 1024, true},
+        {56, 1, 32, 32, 512, 512, true},        {57, 2, 64, 64, 16384, 16384, false},
+        {57, 2, 64, 64, 32768, 32768, true},    {58, 1, 32, 8, 512, 512, true},
+        {59, 1, 32, 8, 4096, 4096, true},       {14, 1, 32, 4, 2048, 2048, true},
     };
     const auto witness
         = std::find_if(std::begin(witnesses), std::end(witnesses), [&](const Witness& row) {
-              return row.policy == policy && row.causal == causal;
+              return row.policy == policy && row.causal == causal
+                     && (row.width == 0 || row.width == c.headDim);
           });
     if(witness == std::end(witnesses) || slot == ObjectSlot::PREP)
     {
@@ -311,6 +333,14 @@ void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
     c.headMajorStats = true;
     c.mask = causal ? BwdMask::TOP_LEFT : BwdMask::NONE;
     c.repeatReferenceHeads = true;
+    if(policy == 5 || policy == 57)
+    {
+        c.headDimV = 128;
+    }
+    if(c.seqQ >= 4096 || c.seqKv >= 4096)
+    {
+        c.data = BwdData::PERIODIC_KEYS_SPARSE_DO;
+    }
 }
 
 /// The graphs an object runs, as cases: its tile, or for a padded object the lowest head dim
@@ -325,7 +355,8 @@ std::vector<BwdCase>
                            || (policy >= 1100 && policy <= 1102);
     const bool d203 = policy == 1103;
     std::vector<int64_t> widths{d203 ? 203 : tile};
-    if(!d203 && intField(kernel, "padded") == 1)
+    // These guarded padded objects require their exact logical tile width.
+    if(!d203 && policy != 5 && policy != 57 && policy != 6005 && intField(kernel, "padded") == 1)
     {
         // The runtime FP32 rows divide their buckets at half the tile width,
         // even though the encoded floor for the padded donor is g1.
@@ -428,7 +459,7 @@ std::vector<BwdCase>
             c.seqKv = 579;
             c.tightPitch = true;
         }
-        applyLengthFixture(c, policy);
+        applyLengthFixture(c, slot, policy);
         applyDenseFixture(c, slot, policy);
         cases.push_back(std::move(c));
     }

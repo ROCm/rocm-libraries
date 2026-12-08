@@ -1029,14 +1029,14 @@ Selected final-package conformance passed on GPU3
 on GPU1 passed 21 tests with two expected zero-workspace serialization
 skips (`final-f16-native-integration-gpu1.log`).
 
-The exact final packed catalog's full provider unit run passed 3,777
-tests, skipped 551 and failed six backward per-object tests
+Before the per-object fixture repairs, the packed catalog's provider
+unit run passed 3,777 tests, skipped 551 and failed six backward per-object tests
 (`final-f16-provider-unit-gpu3.log`). The failures share a fixture
 construction gap: 118 distinct objects rejected the generated
 graphs before reference execution. The final 518-graph census
 selected and gradient-checked 78 of those objects; it did not select
 the other 40. See `final-f16-backward-fixture-gap.json` for that
-distinction. The full per-object gate remains open.
+distinction. The corrected catalog's passing rerun is recorded below.
 
 #### Per-object failure tracker
 
@@ -1047,6 +1047,7 @@ distinction. The full per-object gate remains open.
 | Tight-pitch FP32 D203 | Both objects now admit the exact D203 fixture; 85 distinct rejections remain | Both objects executed; all 90 remaining assertions were fixture rejections |
 | Length-masked D64/D128/D256 | 28 further objects admit valid fixtures; 57 distinct rejections remain | 501 dK/dV and 507 dQ launches completed; all 61 remaining assertions were fixture rejections |
 | Packed dense MHA/GQA | 25 further objects admit valid fixtures; 32 distinct rejections remain | 518 dK/dV and 515 dQ launches completed; all 36 remaining assertions were fixture rejections |
+| Remaining guarded producer and dQ schedules | All five host admission tests passed | All 302 dK/dV and 282 dQ objects executed: 538 and 526 launches, respectively |
 
 The fixed-shape witnesses keep the real GPU batch, head and sequence
 sizes. They bound the CPU oracle by repeating independent batches
@@ -1061,6 +1062,14 @@ The dense witnesses preserve query-head grouping in the compact
 reference, including the reduction over all query heads in a KV
 group. See `dense-object-fixtures-host.log` and
 `dense-object-fixtures-gpu3.log`.
+
+The final witnesses cover split-KV, long packed sequences, mixed Q/K
+and V widths, and exact-width masked schedules. On the longest shapes,
+periodic K/V and sparse dO bound the CPU oracle without reducing the
+GPU shape or dropping any gradient comparisons. The unfiltered GPU3
+provider suite with the corrected policy catalog passed 3,783 tests,
+skipped 551, and failed none. See `all-guarded-fixtures-host.log` and
+`all-guarded-fixtures-gpu.log` beside `resume-forward.sh`.
 
 The GPU exception names the D128 FP32 S512 producer rows for policies
 1001 and 1101. Both admit the same graph and have identical enrolled

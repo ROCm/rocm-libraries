@@ -160,7 +160,9 @@ enum class BwdData
     NOISE,
     /// Q = K = 0 and V = dO = 1: every score is the bias, P is the same across the keys, and dQ
     /// and dK are exactly zero.
-    ZERO_SCORES
+    ZERO_SCORES,
+    /// Dense Q, periodic K/V, and nonzero dO at widely separated query rows.
+    PERIODIC_KEYS_SPARSE_DO
 };
 
 /// What the elements of O's rows beyond the head dim (the row pitch's padding) hold.
@@ -844,6 +846,53 @@ struct Forward
     std::vector<float> lse;
 };
 
+// A non-power-of-two period keeps adjacent GPU tiles from seeing identical keys.
+inline constexpr int64_t KEY_PERIOD = 7;
+
+inline bool hasSparseDo(int64_t row, int64_t seq)
+{
+    return row == 0 || row == 31 || row == seq / 2 - 1 || row == seq / 2 || row == seq - 1;
+}
+
+// Evaluate one score and value per key class and weight it by that class's
+// multiplicity in the visible prefix. This computes the saved O and LSE even
+// at rows with zero dO, without enumerating the full score matrix.
+inline void periodicForwardRow(
+    const BwdCase& c, const Inputs& in, Forward& out, int64_t b, int64_t h, int64_t row)
+{
+    const auto diagonal = row + (c.mask == BwdMask::BOTTOM_RIGHT ? c.seqKv - c.seqQ : 0);
+    const auto count
+        = c.mask == BwdMask::NONE ? c.seqKv : std::clamp(diagonal + 1, int64_t{0}, c.seqKv);
+    if(count == 0)
+    {
+        return;
+    }
+    std::array<double, KEY_PERIOD> weights{};
+    double sum = 0;
+    for(int64_t j = 0; j < std::min(count, KEY_PERIOD); ++j)
+    {
+        auto& weight = weights[static_cast<size_t>(j)];
+        const auto copies = static_cast<double>((count - 1 - j) / KEY_PERIOD + 1);
+        weight = copies * std::exp(scoreOf(c, in, b, h, row, j));
+        sum += weight;
+    }
+    out.lse[static_cast<size_t>((b * c.heads + h) * c.seqQ + row)]
+        = static_cast<float>(std::log(sum));
+    const auto dv = c.valueDim();
+    const auto v = at(b, c.valueHeadOf(h), 0, 0, c.valueHeadCount(), c.seqKv, dv);
+    const auto o = at(b, h, row, 0, c.heads, c.seqQ, dv);
+    for(int64_t j = 0; j < std::min(count, KEY_PERIOD); ++j)
+    {
+        const auto p = weights[static_cast<size_t>(j)] / sum;
+        const auto base = v + static_cast<size_t>(j * dv);
+        for(int64_t e = 0; e < dv; ++e)
+        {
+            const auto offset = static_cast<size_t>(e);
+            out.o[o + offset] += p * in.v[base + offset];
+        }
+    }
+}
+
 inline Forward forwardOf(const BwdCase& c, const Inputs& in)
 {
     const int64_t dv = c.valueDim();
@@ -859,6 +908,11 @@ inline Forward forwardOf(const BwdCase& c, const Inputs& in)
             const int64_t vHead = c.valueHeadOf(h);
             for(int64_t row = 0; row < c.validQ(b); ++row)
             {
+                if(c.data == BwdData::PERIODIC_KEYS_SPARSE_DO)
+                {
+                    periodicForwardRow(c, in, out, b, h, row);
+                    continue;
+                }
                 std::vector<double> scores(static_cast<size_t>(c.seqKv), 0.0);
                 double maximum = -std::numeric_limits<double>::infinity();
                 for(int64_t j = 0; j < c.seqKv; ++j)
@@ -964,6 +1018,10 @@ inline Gradients backwardOf(const BwdCase& c,
             const int64_t vHead = c.valueHeadOf(h);
             for(int64_t row = 0; row < c.validQ(b); ++row)
             {
+                if(c.data == BwdData::PERIODIC_KEYS_SPARSE_DO && !hasSparseDo(row, c.seqQ))
+                {
+                    continue; // dO is exactly zero, so this row contributes nothing.
+                }
                 const auto rowLse = static_cast<double>(
                     lse[static_cast<size_t>((b * c.heads + h) * c.seqQ + row)]);
                 if(rowLse == -std::numeric_limits<double>::infinity())
@@ -1766,6 +1824,38 @@ void expectPlanMatchesReference(const BwdCase& c,
         std::fill(in.k.begin(), in.k.end(), 0.0);
         std::fill(in.v.begin(), in.v.end(), 1.0);
         std::fill(in.dO.begin(), in.dO.end(), 1.0);
+    }
+    else if(c.data == BwdData::PERIODIC_KEYS_SPARSE_DO)
+    {
+        ASSERT_TRUE(!c.bias && !c.padded() && !c.packed && c.dropout == 0
+                    && c.poison == BwdPoison::NONE && c.windowLeft < 0 && c.windowRight < 0);
+        const auto repeatKeys = [&](std::vector<double>& values, int64_t heads, int64_t width) {
+            for(int64_t b = 0; b < reference.batch; ++b)
+            {
+                for(int64_t h = 0; h < heads; ++h)
+                {
+                    const auto base = at(b, h, 0, 0, heads, c.seqKv, width);
+                    for(int64_t j = KEY_PERIOD; j < c.seqKv; ++j)
+                    {
+                        std::copy_n(values.data() + base + j % KEY_PERIOD * width,
+                                    width,
+                                    values.data() + base + j * width);
+                    }
+                }
+            }
+        };
+        repeatKeys(in.k, reference.kvHeads, dqk);
+        repeatKeys(in.v, reference.valueHeadCount(), dv);
+        for(int64_t bh = 0; bh < reference.batch * reference.heads; ++bh)
+        {
+            for(int64_t row = 0; row < c.seqQ; ++row)
+            {
+                if(!hasSparseDo(row, c.seqQ))
+                {
+                    std::fill_n(in.dO.data() + (bh * c.seqQ + row) * dv, dv, 0.0);
+                }
+            }
+        }
     }
     if(c.bias)
     {
