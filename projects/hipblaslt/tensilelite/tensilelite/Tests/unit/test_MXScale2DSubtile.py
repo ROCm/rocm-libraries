@@ -425,6 +425,7 @@ def _tileState(macroTile0, freeA):
         "MXScaleFormat": "HostPreSwizzle",
         "MatrixInstM": 16, "MatrixInstN": 16, "MatrixInstK": 128,
         "MacroTile0": macroTile0,
+        "MIWaveTile": [2, 2], "LocalSplitU": 1,
         "ProblemType": {
             "MXBlockA": 32, "MXBlockB": 32,
             "MXBlockFreeA": freeA, "MXBlockFreeB": 1,
@@ -446,6 +447,21 @@ def test_2d_a_scale_rejects_a_macro_tile_off_a_group_boundary(macroTile0):
 @pytest.mark.parametrize("macroTile0", [32, 64, 96, 256])
 def test_2d_a_scale_accepts_a_macro_tile_on_a_group_boundary(macroTile0):
     assert _validateMX2DFreeTile(_tileState(macroTile0, freeA=32), False)
+
+
+def test_2d_a_scale_rejects_an_odd_miwavetile0_and_local_split_u_for_now(capsys):
+    state = _tileState(64, freeA=32)
+    state["MIWaveTile"] = [1, 2]
+    assert not _validateMX2DFreeTile(state, True)
+    assert "does not support an odd MIWaveTile0 yet" in capsys.readouterr().out
+    state = _tileState(64, freeA=32)
+    state["LocalSplitU"] = 2
+    assert not _validateMX2DFreeTile(state, True)
+    assert "does not support LocalSplitU > 1 yet" in capsys.readouterr().out
+    # The 1D scale keeps its own odd-tile and LocalSplitU support.
+    state = _tileState(64, freeA=1)
+    state.update({"MIWaveTile": [1, 2], "LocalSplitU": 2})
+    assert _validateMX2DFreeTile(state, False)
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +573,7 @@ def test_2d_a_scale_skips_the_delta_k_tighten_and_the_b_scale_keeps_it():
 
 def _restoredScales(freeA):
     tileInfo = SimpleNamespace(
-        depthUBytes=128, mmaTileShape=(16, 4), isPreShuffled=False,
+        depthUBytes=128, loopDepthUBytes=128, mmaTileShape=(16, 4), isPreShuffled=False,
         lrSubtileSize=8, lrGlobalSubtileGrid=(1, 1),
     )
     module = _emitMultiDUTailSrdRewind(

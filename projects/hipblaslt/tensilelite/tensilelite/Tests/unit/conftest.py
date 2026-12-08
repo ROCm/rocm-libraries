@@ -116,12 +116,11 @@ def gfx1250_iim():
     return shared_isa_info_map_or_skip("gfx1250")
 
 
-@pytest.fixture(scope="module")
-def gp_gfx1250(gfx1250_iim):
-    """globalParameters, validParameters and defaultSolution set up for gfx1250, for one module.
+def _global_parameters_for(iim):
+    """globalParameters, validParameters and defaultSolution set up for one architecture; restores them when closed.
 
     defaultSolution starts from its state at import, so Solution construction does not depend on
-    what an earlier test left in it; all three are restored afterwards.
+    what an earlier test left in it.
     """
     from tensilelite.Common.GlobalParameters import assignGlobalParameters, globalParameters
     from tensilelite.Common.ValidParameters import validParameters
@@ -129,11 +128,23 @@ def gp_gfx1250(gfx1250_iim):
     saved = [(params, deepcopy(dict(params))) for params in (globalParameters, validParameters, defaultSolution)]
     defaultSolution.clear()
     defaultSolution.update(deepcopy(_PRISTINE_DEFAULT_SOLUTION))
-    assignGlobalParameters({}, gfx1250_iim)
+    assignGlobalParameters({}, iim)
     yield
     for params, snapshot in saved:
         params.clear()
         params.update(snapshot)
+
+
+@pytest.fixture(scope="module")
+def gp_gfx1250(gfx1250_iim):
+    """globalParameters, validParameters and defaultSolution set up for gfx1250, for one module; restored afterwards."""
+    yield from _global_parameters_for(gfx1250_iim)
+
+
+@pytest.fixture(scope="module")
+def gp_gfx950(gfx950_iim):
+    """globalParameters, validParameters and defaultSolution set up for gfx950, for one module; restored afterwards."""
+    yield from _global_parameters_for(gfx950_iim)
 
 
 @pytest.fixture(autouse=True)

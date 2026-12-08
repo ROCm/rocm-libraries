@@ -60,6 +60,46 @@ def isSubtileMultiDU(kernel) -> bool:
     return kernel.get("_DepthUA", du) < du or kernel.get("_DepthUB", du) < du
 
 
+def lsuStoreFromVgpr(kernel) -> bool:
+    """True when a subtile LocalSplitU reduction hands the store VGPRs.
+
+    The reduction can either write its sum back into the accumulators and let
+    the store read them out again, or keep the sum in VGPRs and point the
+    store at those instead -- which is what Components/LSU.py does, and which
+    saves the write and the read both.  Single helper so the reduction
+    (Subtile/SubtileLsu) and the two places that decide where the store takes
+    its data from (AsmStoreState, GlobalWriteBatch) cannot disagree: if they
+    did, the store would read accumulators the reduction never wrote.
+
+    Three cases keep the accumulators:
+    - no split, or not the subtile path, where there is no reduction at all;
+    - MIArchVgpr, where the accumulators already are arch VGPRs and ValuC
+      aliases the D-tile, so the sum lands in place and nothing is copied;
+    - MultipleBufferSingleKernel, which consumes the accumulators itself.
+
+    Only the reduction may ask this, because only the reduction is handed the
+    solution.  Everywhere else, ask lsuPublishedVgprs.
+    """
+    if not kernel.get("UseSubtileImpl") or int(kernel.get("LocalSplitU", 1)) <= 1:
+        return False
+    if kernel.get("MIArchVgpr"):
+        return False
+    return kernel.get("_GlobalAccumulation") != "MultipleBufferSingleKernel"
+
+
+def lsuPublishedVgprs(writer) -> bool:
+    """Whether this kernel's reduction did hand the store VGPRs.
+
+    The reduction records its answer on the writer rather than letting the
+    store re-derive it, because the store is built from several kernel
+    objects and not all of them carry _GlobalAccumulation -- a store-side
+    lsuStoreFromVgpr says yes on the arm whose kernel has it unset, and the
+    store then reads registers the reduction never wrote.  The writer is the
+    one thing both sides share, so the reduction decides and the store obeys.
+    """
+    return getattr(writer.states, "subtileLsuPublishesVgprs", False)
+
+
 def plsinDataTypes(kernel) -> bool:
     """MXF4 in, bf16 out -- the operand types the PLSIN store work was built for.
 

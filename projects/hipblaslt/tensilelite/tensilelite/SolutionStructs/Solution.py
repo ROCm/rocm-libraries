@@ -40,7 +40,7 @@ from ..AsmStoreState import VectorDataTypes
 from ..Common import assignParameterWithDefault, IsaInfo, \
                     print1, print2, printExit, printWarning, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
-                    roundUpToNearestMultiple, effectiveMatrixInstMN, isPow2, \
+                    roundUpToNearestMultiple, ceilDivide, effectiveMatrixInstMN, isPow2, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
                     deriveWaveParams, \
                     swizzleGeometry
@@ -343,7 +343,7 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   with VW 8 gets 75% of A rows wrong). The exception is the gfx950 subtile A
   scale ``[32, 32]`` (_isMx2DSubtileAScaleSupported), whose read picks the K
   block per lane and shares the scale across the 32 rows of a group, so it needs
-  MacroTile0 to be a multiple of 32.
+  MacroTile0 to be a multiple of 32, an even MIWaveTile0 and no LocalSplitU.
 
   2D also requires ``MXBlock == MatrixInstK`` (one scale byte per row along K);
   the TDM, LRA and local-read 2D paths do not handle ``mxUnit > 1``.
@@ -361,6 +361,15 @@ def _validateMX2DFreeTile(state, printRejectionReason):
         reject(state, printRejectionReason,
                f"2D MX scale for A requires MacroTile0 to be a multiple of {mxTile}, "
                f"got {state['MacroTile0']}")
+        return False
+      # The odd-tile scale schemes and the LocalSplitU slicing assume the 1D scale layout.
+      if state["MIWaveTile"][0] % 2 != 0:
+        reject(state, printRejectionReason,
+               f"2D MX scale for A does not support an odd MIWaveTile0 yet, got {state['MIWaveTile'][0]}")
+        return False
+      if state["LocalSplitU"] > 1:
+        reject(state, printRejectionReason,
+               f"2D MX scale for A does not support LocalSplitU > 1 yet, got {state['LocalSplitU']}")
         return False
       continue
     # 1 is the 1D layout; 2D is validated for [128, 128] only.
@@ -1046,6 +1055,26 @@ def _usesFp8LdsConfig(dtype, state):
     return dtype.is8bitFloat() or (bool(state["ProblemType"]["Sparse"]) and dtype.isInt8())
 
 
+def subtileNumSubIterK(state, dualPeriodMXFP8: bool) -> int:
+    """MFMA-K steps one subtile K unit spans, for the geometry the kernel picks.
+
+    DepthU is shared between the operands, so the unit is whichever of them
+    asks for more. NN and TT mix layouts, so answering for A alone under-sizes
+    it on NN, where A is TLU=1 and asks for 1 while the row-major B needs 2.
+
+    ``dualPeriodMXFP8`` is passed rather than read from the state because it is
+    resolved twice: provisionally before MXScaleFormat is known, then again in
+    depthUIteration. Callers pass whichever value is authoritative for them.
+    """
+    def forTensor(tc):
+        if state["ProblemType"][f"MXBlock{tc}"] and not dualPeriodMXFP8:
+            return 2  # a scale local read covers 2 scale MMA tiles in K
+        if state["ProblemType"][f"TLU{tc}"]:
+            return 1  # one MFMA-K per DU iteration
+        return 1 if state["ProblemType"][f"DataType{tc}"].is8bitFloat() else 2
+    return max(forTensor('A'), forTensor('B'))
+
+
 def _defaultVectorWidth(regPerElem):
   """Starting auto VectorWidth: elements per dword, halved to a power of two.
 
@@ -1704,7 +1733,17 @@ class Solution(collections.abc.Mapping):
       # BufferLoad pipeline, so the format term is deferred to depthUIteration,
       # which re-confirms MXScaleFormat == "HostPreSwizzle" before applying the
       # dual-period data/scale split.
-      dualPeriodMXFP8 = (
+      # The dual-period path prefetches by partition, in a cycle 2-coloured by
+      # partition-index parity, so the loop's tiles have to split into more than
+      # one partition.  A dimension splits when it has at least 3 tiles per
+      # wave: an even count from 4 (the forced split rounds the half up to the
+      # scale local-read granularity of 2 tiles), an odd count from 3 (its scale
+      # schemes read a lone tile).  A tile with no such dimension ([1, 1],
+      # [1, 2], [2, 2]) is not a dual-period kernel and needs a DepthU of 256;
+      # it is rejected with that reason at the DepthU check below.
+      def _dualPeriodDimCanPartition(t):
+        return t >= 3
+      dualPeriodCandidate = (
           isgfx950
           and state["PrefetchGlobalRead"] == 2
           and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
@@ -1713,26 +1752,29 @@ class Solution(collections.abc.Mapping):
           and not state["ProblemType"]["TLUA"]
           and not state["ProblemType"]["TLUB"]
           and state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16)
+      dualPeriodMXFP8 = (
+          dualPeriodCandidate
+          and (_dualPeriodDimCanPartition(state["MIWaveTile"][0])
+               or _dualPeriodDimCanPartition(state["MIWaveTile"][1])))
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
 
       # DepthU must be a multiple of numSubIterK * MIK * LSU, where numSubIterK is
       # the subtileShape K of the geometry picked below.
       #
       # DepthU is shared, so it has to satisfy whichever operand asks for more.
-      # NN and TT mix layouts, so answering for A alone under-sizes the unit on
-      # NN, where A is TLU=1 and asks for 1 while the row-major B still needs 2.
-      def subIterKFor(tc):
-        if state["ProblemType"][f"MXBlock{tc}"] and not dualPeriodMXFP8:
-          return 2  # a scale local read covers 2 scale MMA tiles in K
-        if state["ProblemType"][f"TLU{tc}"]:
-          return 1  # one MFMA-K per DU iteration
-        return 1 if state["ProblemType"][f"DataType{tc}"].is8bitFloat() else 2
-      numSubIterK = max(subIterKFor('A'), subIterKFor('B'))
+      numSubIterK = subtileNumSubIterK(state, dualPeriodMXFP8)
       duUnit = numSubIterK * state["MatrixInstK"] * state["LocalSplitU"]
       if state["DepthU"] == -1:
         state["DepthU"] = duUnit
       if state["DepthU"] % duUnit != 0:
-        reject(state, printRejectionReason, f"UseSubtileImpl=1 support only DepthU multiple of {numSubIterK} * MatrixInstK * LocalSplitU")
+        if dualPeriodCandidate and not dualPeriodMXFP8 \
+            and state["DepthU"] % (state["MatrixInstK"] * state["LocalSplitU"]) == 0:
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 mxfp8 at DepthU=%d needs a dimension of at least 3 MFMA tiles per wave to partition "
+                 "(dual-period path), got MIWaveTile=[%d, %d]; use a DepthU multiple of %d"
+                 % (state["DepthU"], state["MIWaveTile"][0], state["MIWaveTile"][1], duUnit))
+        else:
+          reject(state, printRejectionReason, f"UseSubtileImpl=1 support only DepthU multiple of {numSubIterK} * MatrixInstK * LocalSplitU")
 
       # The scale GR thread split (_graTileAssignmentScaleSwizzledCommon) divides
       # Serial by numThreadsPerGroup with a shift and a mask, so that count has to
@@ -1805,12 +1847,13 @@ class Solution(collections.abc.Mapping):
       if state["ProblemType"]["MXBlockA"]:
         bytesLoadedMXSA = state["NumThreads"] * MX_SCALE_2D_DTL_BYTES \
             if isMx2DSubtileScale(state, "MXSA") else bytesLoaded
-        numBytesMXSA = (scalePeriodKForLoad // state["ProblemType"]["MXBlockA"]) * state["MacroTile0"] \
+        numBytesMXSA = (scalePeriodKForLoad // state["ProblemType"]["MXBlockA"]) \
+            * roundUpToNearestMultiple(state["MacroTile0"], MX_SCALE_GROUP_ROWS) \
             * mxHostScaleRowsPerGroup(state, "MXSA") // MX_SCALE_GROUP_ROWS
         if bytesLoadedMXSA < numBytesMXSA:
           reject(state, printRejectionReason, "Unable to load MXSA scales using one load per wave")
       if state["ProblemType"]["MXBlockB"]:
-        numBytesMXSB = (scalePeriodKForLoad // state["ProblemType"]["MXBlockB"]) * state["MacroTile1"]
+        numBytesMXSB = (scalePeriodKForLoad // state["ProblemType"]["MXBlockB"]) * roundUpToNearestMultiple(state["MacroTile1"], 32)
         if bytesLoaded < numBytesMXSB:
           reject(state, printRejectionReason, "Unable to load MXSB scales using one load per wave")
 
@@ -2637,7 +2680,16 @@ class Solution(collections.abc.Mapping):
       mxBlockScaleSgprFits = not (mxBlockScaled and bool(miwt) and len(miwt) == 2 and
                                   min(miwt[0], miwt[1]) <= 2 and max(miwt[0], miwt[1]) >= 16)
       # Hard structural: the fused store literally cannot be emitted. ALWAYS enforced.
+      # LocalSplitU: the fused store writes D from inside the No-Load Loop, but
+      # under LocalSplitU what a wave holds there is a partial sum over its own
+      # K slice -- the value only becomes D after the cross-group reduction,
+      # which is strictly post-loop. So the store cannot be hoisted into the
+      # loop at all, and the post-loop arm handles it.
+      # Read defensively, like the PostLoopStoreInNll key above: this gate also
+      # runs for pre-tuned solutions loaded from logic files, where the state is
+      # whatever the file carried. An absent key means no split.
       structuralFail = ((not isMxIn)
+                        or (state.get("LocalSplitU", 1) > 1)
                         or (not state["UseSubtileImpl"])
                         or (not isgfx950)
                         or (not state["EnableMatrixInstruction"])
@@ -3415,10 +3467,33 @@ class Solution(collections.abc.Mapping):
                  f"{_name}={_val} must be a power of two (LraTileAssignment vectorStaticRemainder fast path)")
           return
       if state["UseSubtileImpl"] and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
-        if state["MIWaveTile"][0] % 2 != 0 or state["MIWaveTile"][1] % 2 != 0:
+        # The MX scale local-read packs 2 MMA tiles in M x 2 in K per VGPR
+        # (MXScaleLRGeometry.subtileShape = (2, 2)): scales are host-pre-swizzled
+        # in 32-row groups, two 16-row MMA tiles per group.  An even MIWaveTile
+        # keeps every wave and workgroup on a group boundary, so the tile pair
+        # sharing a scale dword is fixed at compile time.
+        #
+        # mxfp8 (8-bit-float A and B) also accepts an odd MIWaveTile.  A wave or
+        # workgroup can then start in the second half of a group; the kernel
+        # reads the aligned group dwords and resolves that runtime start parity
+        # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on both the
+        # dual-period (DepthU=128) and single-period (DepthU=256) paths.  What
+        # the schemes do not serve (any other architecture or scale format than
+        # the gfx950 host-pre-swizzled one included) is rejected below, once
+        # the parameters they look at are derived (oddScaleSchemeRefusal).
+        # fp4/fp6 stay even: the schemes are wired for the 8-bit-float data/GR
+        # geometry only and have not been ported to the 4-/6-bit packing.
+        is8bitMX = (state["ProblemType"]["DataTypeA"].is8bitFloat()
+                    and state["ProblemType"]["DataTypeB"].is8bitFloat())
+        def _miWaveTileDimOk(d):
+          return state["MIWaveTile"][d] % 2 == 0 or is8bitMX
+        if not (_miWaveTileDimOk(0) and _miWaveTileDimOk(1)):
           reject(state, printRejectionReason,
-                 "UseSubtileImpl=1 with MX datatype requires even MIWaveTile, got [%d, %d]"
-                 % (state["MIWaveTile"][0], state["MIWaveTile"][1]))
+                 "UseSubtileImpl=1 with MX datatype requires even MIWaveTile "
+                 "(only mxfp8 supports odd MIWaveTile), got MIWaveTile=[%d, %d] "
+                 "MIWaveGroup=[%d, %d]"
+                 % (state["MIWaveTile"][0], state["MIWaveTile"][1],
+                    state["MIWaveGroup"][0], state["MIWaveGroup"][1]))
           return
       if isaInfoMap[isa].asmCaps["HasMFMA"]:
         if not state["ProblemType"]["HighPrecisionAccumulate"] \
@@ -4233,6 +4308,21 @@ class Solution(collections.abc.Mapping):
     state["enableTDMB"] = bool(tdmInst & 0x02)
     state["enableTDMMetadata"] = bool(state["ProblemType"]["Sparse"] and not state["DirectToVgprSparseMetadata"] and tdmInst > 0)
 
+    # Odd MIWaveTile MX scale dimensions (admitted for mxfp8 above): reject what
+    # their scale schemes do not serve, with the predicate the kernel writer
+    # raises on, so that a library build skips the solution.  Asked here because
+    # it reads derived parameters (_ABTilePair*, PackedC1IndicesX,
+    # CompactLoopStore, enableTDM*).
+    if state.get("UseSubtileImpl"):
+      # Lazy import: Components/Subtile at module scope deadlocks the package load.
+      from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemeRefusal
+      for _dim in (0, 1):
+        _refusal = oddScaleSchemeRefusal(state, _dim) if isOddScaleDim(state, _dim) else None
+        if _refusal:
+          reject(state, printRejectionReason, "odd MIWaveTile=[%d, %d] MX scale: %s"
+                 % (state["MIWaveTile"][0], state["MIWaveTile"][1], _refusal))
+          return
+
     if tdmInst not in (0, 3):
       reject(state, printRejectionReason, "Currently TDMA and TDMB must be enabled simultaneously")
       return
@@ -5041,6 +5131,32 @@ class Solution(collections.abc.Mapping):
                          and SCALE_SWIZZLE_K // depthU >= 2)
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
 
+      # Dual-period turns on the scheduler's partition-directed prefetch, which
+      # halves the wave's MFMA-tile grid along each dimension and then requires
+      # the split to yield more than one partition
+      # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__). A boundary
+      # has to land on a scale local-read boundary, so the half is rounded up to
+      # the read's span -- Subtile/Kernel.py takes that from lrSubtileShape, the
+      # same MXScaleLRGeometry.subtileShape that fixes subtileNumSubIterK above.
+      # A dimension holding exactly one whole read therefore rounds back to its
+      # own size and cannot be cut. Mirror the scheduler's arithmetic rather
+      # than a derived tile size, so this relaxes on its own if that shape ever
+      # stops being a hardcoded 2. Without the check the solution validates and
+      # then asserts out of code-gen.
+      if dualPeriodMXFP8:
+        scaleLRTiles = 2  # MXScaleLRGeometry.subtileShape[0]
+        def _partitionSize(tiles):
+          return max(1, min(tiles, roundUpToNearestMultiple(
+              ceilDivide(tiles, 2), scaleLRTiles)))
+        if all(_partitionSize(t) >= t for t in state["MIWaveTile"]):
+          reject(state, printRejectionReason,
+                 "dual-period MXFP8 needs a MIWaveTile dimension spanning at "
+                 "least two scale local reads (%d scale MMA tiles each) so the "
+                 "partition-directed prefetch has a second partition to cycle "
+                 "through; got [%d, %d]"
+                 % (scaleLRTiles, state["MIWaveTile"][0], state["MIWaveTile"][1]))
+          return
+
       # Scale epoch period, in K.  The dual-period path decouples the scale
       # cadence from the data unroll: it loads the fixed 256-K swizzle tile,
       # which then feeds (256/depthU) consecutive data iterations.  Every other
@@ -5102,6 +5218,43 @@ class Solution(collections.abc.Mapping):
       if state["ProblemType"]["MXBlockB"]:
         state["_DepthUMXSB"] = state["_ScalePeriodUB"] // state["ProblemType"]["MXBlockB"]
       state["_DepthUMetadata"] = depthUM# internal
+
+      # Subtile only: this is a rule about the subtile tile geometry, and the
+      # classic path has its own LocalSplitU K handling. Scoped here rather
+      # than inside a shared block because the surrounding code in this
+      # function runs for every solution.
+      #
+      # LocalSplitU divides each operand's K extent by the group count, and the
+      # duUnit check above guarantees that is exact -- but it tests the shared
+      # DepthU, while the tile geometry is built from the per-tensor _DepthU{tc}.
+      # Multi-DU drives those below DepthU, so a split that duUnit accepted can
+      # still leave a group holding less than one subtile K unit and collapse
+      # the K grid to zero. TileInfo would then divide by it, which is a
+      # ZeroDivisionError out of a validator rather than a rejection.
+      if state["UseSubtileImpl"] and state["LocalSplitU"] > 1:
+        # Dual-period MXFP8 is the one path where the scale epoch is not the
+        # loop DepthU: one fetch of scales feeds several data iterations. The
+        # data slices would split by group while the scale epoch stayed whole,
+        # so a group would scale its own K with another slice's exponents --
+        # wrong numbers rather than a fault, hence a rejection. Decided here
+        # rather than with the other subtile rules because dualPeriodMXFP8 is
+        # only authoritative once this function has revised it.
+        if dualPeriodMXFP8:
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
+                 "dual-period MXFP8: the scale epoch spans several data "
+                 "iterations and does not split with them" % state["LocalSplitU"])
+          return
+        subIterKUnit = (subtileNumSubIterK(state, dualPeriodMXFP8)
+                        * state["MatrixInstK"] * state["LocalSplitU"])
+        for tc in ("A", "B"):
+          tensorDepthU = state["_DepthU%s" % tc]
+          if tensorDepthU % subIterKUnit != 0:
+            reject(state, printRejectionReason,
+                   f"UseSubtileImpl=1 with LocalSplitU={state['LocalSplitU']} needs "
+                   f"_DepthU{tc} ({tensorDepthU}) to be a multiple of {subIterKUnit}; "
+                   f"each group must still hold a whole subtile K unit")
+            return
 
       # Runs here (not earlier) because it needs MacroTileA/B and _DepthUA/B,
       # which TileInfo reads and which are only set by this point.
@@ -6614,7 +6767,12 @@ class Solution(collections.abc.Mapping):
             state["StoreVectorWidth"] = state["MIOutputVectorWidth"]
             if state["VectorWidthA"] * state["MIOutputVectorWidth"] <= 4 / state["ProblemType"]["DestDataType"].numRegisters():
               state["StoreVectorWidth"] = state["VectorWidthA"] * state["MIOutputVectorWidth"]
-          if state["LocalSplitU"] > 1:
+          # The classic LocalSplitU store hands each group a strided slice of
+          # the output, so a thread's elements are not contiguous and the store
+          # can only go one element at a time. The subtile path reduces to one
+          # whole tile before storing (Subtile/SubtileLsu.emitLsuTileReduction)
+          # and then takes the unsplit store, so it keeps the unsplit width.
+          if state["LocalSplitU"] > 1 and not state["UseSubtileImpl"]:
             state["StoreVectorWidth"] = state["VectorWidthA"]
         else:
           state["StoreVectorWidth"] = state["VectorWidthA"]
@@ -6701,7 +6859,8 @@ class Solution(collections.abc.Mapping):
       if not state["BufferStore"]:
         reject(state, printRejectionReason, "LocalSplitU > 1 requires BufferStore")
         return
-      if not state["SourceSwap"] and state["StoreVectorWidth"] > state["VectorWidthA"]:
+      if not state["SourceSwap"] and not state["UseSubtileImpl"] \
+          and state["StoreVectorWidth"] > state["VectorWidthA"]:
         reject(state, printRejectionReason, "LSU and non-SourceSwap doesn't support StoreVectorWidth(%u)>VWA(%u)." \
             % (state["StoreVectorWidth"], state["VectorWidthA"]))
         return
