@@ -536,7 +536,7 @@ rocsparse_status rocsparse::bsrmv_template(rocsparse_handle          handle,
         rocsparse_int ysize = (trans == rocsparse_operation_none) ? block_dim * mb : block_dim * nb;
         if(ysize > 0)
         {
-            if(y == nullptr && beta_device_host == nullptr)
+            if(y == nullptr || beta_device_host == nullptr)
             {
                 return rocsparse_status_invalid_pointer;
             }
@@ -676,7 +676,7 @@ namespace rocsparse
                 = (trans == rocsparse_operation_none) ? block_dim * mb : block_dim * nb;
             if(ysize > 0)
             {
-                if(y == nullptr && beta_device_host == nullptr)
+                if(y == nullptr || beta_device_host == nullptr)
                 {
                     return rocsparse_status_invalid_pointer;
                 }

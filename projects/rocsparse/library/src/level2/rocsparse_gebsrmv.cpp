@@ -368,7 +368,7 @@ rocsparse_status rocsparse::gebsrmv_template(rocsparse_handle          handle, /
             = (trans == rocsparse_operation_none) ? row_block_dim * mb : col_block_dim * nb;
         if(ysize > 0)
         {
-            if(y == nullptr && beta == nullptr)
+            if(y == nullptr || beta == nullptr)
             {
                 return rocsparse_status_invalid_pointer;
             }

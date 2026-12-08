@@ -3,6 +3,12 @@
 Documentation for rocSPARSE is available at
 [https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/](https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/).
 
+## (Unreleased) rocSPARSE 5.4.0
+
+### Resolved issues
+* Fixed `rocsparse_Xgebsrmm`, `rocsparse_Xbsrmm`, `rocsparse_Xellmv`, `rocsparse_Xbsrmv`, `rocsparse_Xgebsrmv`, and `rocsparse_Xhybmv` crashing on a null `beta` when the product is empty (for example `kb = 0` or `ell_width = 0`) and the output is valid. The quick return that only scales the output by `beta` returned `rocsparse_status_invalid_pointer` only when the output and `beta` were both null, so a null `beta` was dereferenced in host pointer mode, and a null output was written. It now returns `rocsparse_status_invalid_pointer` when either one is null. The same check is fixed in the sliced-ELL `mv` and in the COO matrix-matrix quick return.
+* Fixed `rocsparse_spmm` for BSR matrices with a transposed `A` and an empty product. The quick return sized `C` by the rows of `A` instead of the rows of `op(A)`, so with no block rows (`mb = 0`) it returned success without scaling `C` by `beta`, and with no block columns (`kb = 0`) it rejected the null values pointer of an empty `C`.
+
 ## (Unreleased) rocSPARSE 5.3.0
 
 ### Added

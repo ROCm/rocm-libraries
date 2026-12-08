@@ -293,7 +293,7 @@ namespace rocsparse
             const int64_t C_size = m * n;
             if(C_size > 0)
             {
-                if(C == nullptr && beta == nullptr)
+                if(C == nullptr || beta == nullptr)
                 {
                     return rocsparse_status_invalid_pointer;
                 }
