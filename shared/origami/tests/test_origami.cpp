@@ -450,7 +450,10 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
   }
 
   SECTION("a padded 17 x 17 tile grid does not pick 4x4") {
-    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(256, 256)) == dim3_t{2, 2, 1});
+    // Measured: 1x1 is the fastest without PrefetchGL2 (2x2 is 2 % slower, 4x4 43 %); with it
+    // 2x2 is 5 % faster than 1x1.
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(256, 256, 0)) == dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(256, 256, 2)) == dim3_t{2, 2, 1});
   }
 
   SECTION("a lopsided 3 x 32 tile grid clusters along N only") {
@@ -460,17 +463,17 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
   }
 
   SECTION("PrefetchGL2 moves the pick to the larger cluster") {
-    // Measured: 4096 x 4096 x 512 on MT128x384x64 is fastest with 4x1 without the prefetch and
-    // with 4x4 with it.
-    const auto problem = make_problem(4096, 4096, 512);
-    REQUIRE(select(problem, kernel(128, 384, 0)) == dim3_t{4, 1, 1});
-    REQUIRE(select(problem, kernel(128, 384, 2)) == dim3_t{4, 4, 1});
+    // Measured: 4097 x 4097 x 2048 on MT256x256x64 is fastest with 1x1 without the prefetch and
+    // with 2x2 with it.
+    const auto problem = make_problem(4097, 4097, 2048);
+    REQUIRE(select(problem, kernel(256, 256, 0)) == dim3_t{1, 1, 1});
+    REQUIRE(select(problem, kernel(256, 256, 2)) == dim3_t{2, 2, 1});
     // A config without TensileLite params has no PrefetchGL2.
-    auto plain                      = make_config(128, 384, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
+    auto plain                      = make_config(256, 256, 64, 16, 16, 32, false, 1, 1, 0, 0, 3);
     plain.workspace_size            = size_t{128} << 20;
     plain.workspace_size_per_elem_c = 4;
     REQUIRE(!plain.has_tensile_params());
-    REQUIRE(select(problem, plain) == dim3_t{4, 1, 1});
+    REQUIRE(select(problem, plain) == dim3_t{1, 1, 1});
   }
 
   SECTION("the launch's workspace decides the K split of the 1x1 candidate") {
@@ -487,16 +490,17 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     // 5 x 5 tiles.  64 K-iterations: parallel reduction, one cost per launch, and 1x1 is picked.
     REQUIRE(select(make_problem(1280, 1280, 4096), kernel(256, 256)) == dim3_t{1, 1, 1});
     // 63 K-iterations: tree reduction, and the six K chunks of 1x1 cost five times the two of
-    // 1x2.
+    // 2x2.
     REQUIRE(select(make_problem(1280, 1280, 4032), kernel(256, 256)) == dim3_t{2, 2, 1});
     // 3 x 8 tiles, 16 K-iterations: a cluster along M takes the tiles unsplit.
     REQUIRE(select(make_problem(768, 2048, 1024), kernel(256, 256)) == dim3_t{4, 4, 1});
   }
 
-  SECTION("two workgroups per WGP: clusters past one wave wait a round") {
-    // 34 x 17 tiles of MT128x256 at CUOccupancy 2 launch 384 workgroups for every ClusterDim;
-    // clusters of 8 and more workgroups need a fourth round.
-    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(128, 256, 0, 2)) == dim3_t{2, 2, 1});
+  SECTION("two workgroups per WGP: clusters past one wave wait") {
+    // 34 x 17 tiles of MT128x256 at CUOccupancy 2 launch 384 workgroups for every ClusterDim, and
+    // only 128 clusters of 2 or 64 of 4 run at once.  Measured: 2x1 is within 3 % of the fastest
+    // (1x1), 2x4 and 4x4 are 29 % slower.
+    REQUIRE(select(make_problem(4352, 4352, 4096), kernel(128, 256, 0, 2)) == dim3_t{2, 1, 1});
   }
 
   SECTION("a non-persistent kernel runs one cluster per block") {
@@ -510,6 +514,16 @@ TEST_CASE("Origami: gfx1250 select_cluster_dim", "[origami][cluster_dim]") {
     REQUIRE(select(make_problem(4096, 4096, 4098), kernel(256, 256, 2)) == dim3_t{1, 1, 1});
     // 8 B and more are scored as aligned strides.
     REQUIRE(select(make_problem(4096, 4096, 4100), kernel(256, 256, 2)) == dim3_t{4, 4, 1});
+    // Each operand has its own leading dimension: M for A and K for B in NN, K for A and N for B
+    // in TT.
+    using origami::transpose_t;
+    const auto config = kernel(256, 256, 2);
+    REQUIRE(select(make_problem(4098, 4096, 4096, transpose_t::N, transpose_t::N), config) ==
+            dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4096, 4098, 4096, transpose_t::N, transpose_t::N), config) !=
+            dim3_t{1, 1, 1});
+    REQUIRE(select(make_problem(4096, 4098, 4096, transpose_t::T, transpose_t::T), config) ==
+            dim3_t{1, 1, 1});
   }
 
   SECTION("the pick does not read config.cluster_dim") {

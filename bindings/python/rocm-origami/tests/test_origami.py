@@ -298,7 +298,7 @@ def test_select_workgroup_mapping(hardware):
 
 @pytest.mark.integration
 def test_select_cluster_dim():
-    """Test ClusterDim ranking and selection (gfx1250 only)."""
+    """Test ClusterDim selection (gfx1250 only)."""
     problem = origami.problem_t()
     problem.size = origami.dim3_t(4096, 4096, 4096)
     problem.batch = 1
@@ -325,8 +325,11 @@ def test_select_cluster_dim():
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
     assert sides(selected) == (4, 4, 1)
 
-    # A padded 17 x 17 tile grid picks 2x2.
+    # A padded 17 x 17 tile grid picks 1x1, and 2x2 with PrefetchGL2.
     problem.size = origami.dim3_t(4352, 4352, 4096)
+    selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
+    assert sides(selected) == (1, 1, 1)
+    config.tensile().prefetch_gl2 = 2
     selected = origami.select_cluster_dim(problem, HARDWARE["gfx1250"], config)
     assert sides(selected) == (2, 2, 1)
 

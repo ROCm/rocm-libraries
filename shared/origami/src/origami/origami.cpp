@@ -474,6 +474,9 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
  * (gemm::context_t): the tile grid, the real tiles, the K split and the usable WGPs.  The weights
  * are fitted on measured kernel times (heuristic_defaults_t::GFX1250_CLUSTER_DIM_*); the score
  * compares the ClusterDims of one problem and tile and predicts no wall time.
+ * rank_configs() is not used for this: the latency model's picks among the nine ClusterDims are
+ * 9 % slower than the fastest on the measured kernel times (geometric mean over 2,052 groups),
+ * about as always picking 1x1, where this score is 2 % slower.
  * Measured range: BF16 TN, batch 1 to 256, multicast, ClusterDim sides 1, 2, 4, tile sides 64 to
  * 384, DepthU 64 to 256, CUOccupancy 1 to 3, 256 WGPs.
  * TODO: verify for other data types and transposes.  It should work: the launch comes from
@@ -481,8 +484,8 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
  * property of the cluster.  To check:
  *   - REQUEST_SHARE and the two split costs, fitted on BF16 TN kernel times;
  *   - the unit of loads (MT_M + MT_N rows), which counts the requests of a TN tile;
- *   - the stride rule, which takes K as the stride of A and B (TN) and its 8 B limit from 2 B
- *     elements.
+ *   - the stride rule, measured on the K stride of TN operands, and its 8 B limit, measured on
+ *     2 B elements.
  *
  * @param problem Problem description (M, N, K, etc.)
  * @param hardware Hardware characteristics
@@ -505,14 +508,19 @@ dim3_t select_cluster_dim(const problem_t& problem,
   // Early Exit: only static StreamK and non-persistent kernels are covered
   if (config.stream_k != 0 && config.stream_k != 3) return best;
 
-  // Early Exit: the leading dimensions of A and B are taken as the default (K for TN), so K is
-  // their stride.  On a stride that is not a multiple of 8 B a multicast cluster is far slower
-  // than 1x1 (measured: 2 to 5 times at 4 B, 3 to 20 times at an odd stride).  Strides from 8 B
-  // to 128 B are scored as aligned ones (256 B): there a cluster loses less, and less the smaller
-  // DepthU is (measured regret of the pick 1.07, against 1.01).
-  const size_t stride_bits =
-      problem.size.k * static_cast<size_t>(datatype_to_bits(problem.a_dtype));
-  if (stride_bits % (8 * heuristic_defaults_t::GFX1250_CLUSTER_DIM_MIN_STRIDE) != 0) return best;
+  // Early Exit: the leading dimensions of A and B are taken as the default, the rows of the
+  // operand as stored (K for both in TN).  On a stride that is not a multiple of 8 B a multicast
+  // cluster is far slower than 1x1 (measured: 2 to 5 times at 4 B, 3 to 20 times at an odd
+  // stride).  Strides from 8 B to 128 B are scored as aligned ones (256 B): there a cluster loses
+  // less, and less the smaller DepthU is (measured regret of the pick 1.07, against 1.01).
+  const size_t min_stride_bits = 8 * heuristic_defaults_t::GFX1250_CLUSTER_DIM_MIN_STRIDE;
+  const size_t a_stride_bits =
+      ((problem.a_transpose == transpose_t::T) ? problem.size.k : problem.size.m) *
+      static_cast<size_t>(datatype_to_bits(problem.a_dtype));
+  const size_t b_stride_bits =
+      ((problem.b_transpose == transpose_t::T) ? problem.size.n : problem.size.k) *
+      static_cast<size_t>(datatype_to_bits(problem.b_dtype));
+  if (a_stride_bits % min_stride_bits != 0 || b_stride_bits % min_stride_bits != 0) return best;
 
   const size_t grid_m = math::safe_ceil_div(problem.size.m, config.mt.m);
   const size_t grid_n = math::safe_ceil_div(problem.size.n, config.mt.n);
@@ -555,14 +563,17 @@ dim3_t select_cluster_dim(const problem_t& problem,
       const size_t per_wave   = std::max<size_t>(num_se * (wgp_per_se / cluster), 1);
       const size_t workers    = std::max<size_t>(
           (config.stream_k > 0) ? context.num_wgs / cluster : std::min(blocks, per_wave), 1);
-      // Further waves wait for a free slot: a K chunk or a block of every worker lasts all waves,
-      // and the workers with one block more than the others fill waves of their own.
+      // Further waves wait for a free slot, so a K chunk or a block lasts all waves.  A StreamK
+      // worker takes blocks / workers blocks, a fraction when the grid has fewer workgroups than
+      // tiles; the workers of a non-persistent kernel take whole blocks, and those with one
+      // block more than the others fill waves of their own.
       const size_t waves = math::safe_ceil_div(workers, per_wave);
-      const size_t turns =
-          (context.splitting_factor > 1)
-              ? waves
-              : (blocks / workers) * waves + math::safe_ceil_div(blocks % workers, per_wave);
-      const double rounds = static_cast<double>(context.k_iters * turns) / iters;
+      const double rounds =
+          (context.splitting_factor > 1) ? static_cast<double>(context.k_iters * waves) / iters
+          : (config.stream_k > 0)
+              ? std::max(static_cast<double>(blocks * waves) / static_cast<double>(workers), 1.0)
+              : static_cast<double>((blocks / workers) * waves +
+                                    math::safe_ceil_div(blocks % workers, per_wave));
 
       // K-iterations a K split costs: the parallel reduction sums all chunks at once, the tree
       // reduction one chunk after the other.
