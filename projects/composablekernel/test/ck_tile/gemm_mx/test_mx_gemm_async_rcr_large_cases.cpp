@@ -80,7 +80,8 @@ TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, BElementsOver2Pow31SplitK
 
 // Host-only. The B view spans one N tile across all of K, and its offsets count fp4 elements in
 // index_t, so it wraps once N_Tile * K reaches 2^31 elements, at half the 2 GiB byte limit.
-// With M_Tile = N_Tile the A view, one M tile across all of K, wraps the same way.
+// On the 128x256 eight_waves tile only B crosses 2^31, so that instance isolates the B check; on
+// the 64x64 comp_async tile the A view (M_Tile * K) crosses too.
 TYPED_TEST(TestCkTileMxGemmPipelineCompAsyncRCRLargeB, RejectsTileOver2Pow31Elements)
 {
     const int M       = this->M_Tile;
