@@ -16,6 +16,12 @@ hipDNN has no equivalent of the cuDNN ``populate_cuda_graph`` and ``update_cuda_
 In the cuDNN compatibility shim, both calls return ``GRAPH_NOT_SUPPORTED``. Stream capture is
 the only supported way to put hipDNN work in a hipGraph.
 
+hipDNN engines are designed to be capture-capable: they do not allocate memory or synchronize
+outside the variant pack and the workspace. This is a design goal, not a support claim. Check
+the ``SUPPORTS_GRAPH_CAPTURE`` note (see `Check whether an engine supports capture`_) before you
+capture. Engine authors: see `Execution contract for engines
+<https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/PluginDevelopment.md#execution-contract-for-engines>`_.
+
 Supported usage
 ===============
 
@@ -118,7 +124,11 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   ``hipkernel:Gfx1151WmmaAttentionDecode``.
 - SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950) and
   ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950 and gfx1101).
-- ``HIP_MLOPS_ENGINE``.
+- HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
+  ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
+  ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,
+  ``hipkernel:BatchnormInference``, ``hipkernel:BatchnormTraining``, and
+  ``hipkernel:BatchnormBackward``.
 - ``ASM_SDPA_ENGINE``. The forward pass was verified on gfx950 and the backward pass on gfx942.
 - ``HIPBLASLT_ENGINE``.
 - ``HIP_FLASH2_ENGINE`` (optional, off by default), verified on gfx942.
