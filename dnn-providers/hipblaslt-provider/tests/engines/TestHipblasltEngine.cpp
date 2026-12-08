@@ -139,6 +139,7 @@ TEST(TestHipblasltEngine, WorkspaceSizeSkipsNonApplicableBuilders)
 {
     auto mockPlanBuilder1 = std::make_unique<MockPlanBuilder>();
     auto mockPlanBuilder2 = std::make_unique<MockPlanBuilder>();
+    auto mockPlanBuilder3 = std::make_unique<MockPlanBuilder>();
 
     EXPECT_CALL(*mockPlanBuilder1, isApplicable(::testing::_, ::testing::_))
         .WillOnce(::testing::Return(false));
@@ -147,10 +148,14 @@ TEST(TestHipblasltEngine, WorkspaceSizeSkipsNonApplicableBuilders)
         .WillOnce(::testing::Return(true));
     EXPECT_CALL(*mockPlanBuilder2, getWorkspaceSize(::testing::_, ::testing::_))
         .WillOnce(::testing::Return(45000u));
+    EXPECT_CALL(*mockPlanBuilder3, isApplicable(::testing::_, ::testing::_))
+        .WillOnce(::testing::Return(false));
+    EXPECT_CALL(*mockPlanBuilder3, getWorkspaceSize(::testing::_, ::testing::_)).Times(0);
 
     HipblasltEngine engine(1);
     engine.addPlanBuilder(std::move(mockPlanBuilder1));
     engine.addPlanBuilder(std::move(mockPlanBuilder2));
+    engine.addPlanBuilder(std::move(mockPlanBuilder3));
 
     const MockGraph mockGraph;
 
