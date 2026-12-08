@@ -8,7 +8,7 @@ agreement and the run-side re-validation of the split_c knob. GPU (gfx950):
 the output against a float64 numpy reference of the stored operands for each
 layer type in FWD_FLEX_LAYERS
 at small sizes; split_c 2 and 4 (with the split-reduce fold); K tails where
-K % block_k != 0 (K=136 with block_k=128 and K=264 with block_k=256); odd N*Ho*Wo pixel
+K % bk != 0 (K=136 with bk=128 and K=264 with bk=256); odd N*Ho*Wo pixel
 tails; and C == 64 * split_c exactly.
 
 Run:
@@ -78,6 +78,64 @@ def _problem(
 # --------------------------------------------------------------------------- CPU
 
 
+#: Module-level WIP switches of conv_direct_fwd_flex_mfma.py and the value the
+#: C++ port (library/cpp/instances/common/conv_direct_fwd_flex_mfma.cpp) hard
+#: codes -- it has no switch of its own, so it only ever matches the Python
+#: engine when these stay at exactly this value. ``K3_PROBE`` and
+#: ``CS4_PROBE`` are timing probes that produce wrong results at any nonzero
+#: value; every other one picks between emission paths the C++ port commits
+#: to one of.  A flip here breaks byte-identity (``tools/check_byte_identity.py
+#: --only direct_fwd_flex_mfma``) without the C++ side ever noticing, since it
+#: has nothing to disagree with -- see cgmillette review N8.
+_FLEX_WIP_SWITCHES = {
+    "ROT": 97,
+    "EPI_CONC": True,
+    "EPI_COAL": True,
+    "CS4_UNROLL": 1,
+    "CS4_PF2": 1,
+    "CS4_PRO": 1,
+    "CS4_PREOPS": 1,
+    "CS4_HLOC": 0,
+    "CS4_HITEM": 1,
+    "CS4_SBASE": 1,
+    "CS4_SLIM": 1,
+    "CS4_PROBE": 0,
+    "CS4_WT_BITS": 1,
+    "CS2_WT_HOIST": 1,
+    "CS4_WT_HOIST": 1,
+    "EPI_IMM": 1,
+    "K2_DMIX": 3,
+    "K3_PROBE": 0,
+    "P1_DIV": 1,
+    "P1_VEC": 1,
+    "P1_WALK": 4,
+    "P3_TAPS": 1,
+    "P2_WFIRST": 0,
+    "P2_G1PRE": 1,
+    "P2_ZF": 0,
+    "P2_STEPS": 1,
+    "P2_LB": 1,
+    "T1_DB": 1,
+    "T5_EARLY": 1,
+    "T3_ZF": 1,
+    "T1_K1": 1,
+    "S1_G1DMA": 6,
+}
+
+
+def test_wip_switches_are_pinned_to_the_c_ports_only_value():
+    """Every module-level WIP switch stays at the one value the C++ port
+    hardcodes (see ``_FLEX_WIP_SWITCHES``); flipping any of them silently
+    breaks byte-identity instead of failing a build. Not a substitute for
+    removing the dead branches the other values gate (cgmillette N8) -- a
+    pin that catches the regression until that cleanup lands."""
+    import kernels.common.conv_direct_fwd_flex_mfma as flex
+
+    for name, want in _FLEX_WIP_SWITCHES.items():
+        got = getattr(flex, name)
+        assert (got, type(got)) == (want, type(want)), name
+
+
 def test_arch_gate_is_capability_based():
     """The arch gate reads ArchTarget capabilities (wave64, 16-byte LDS DMA,
     mfma_f32_16x16x32), not an arch name; of the known arches only gfx950 has
@@ -94,8 +152,8 @@ def test_arch_gate_is_capability_based():
 def test_reasons():
     ok = FwdFlexMfmaSpec(problem=_problem())
     assert fwd_flex_mfma_reason(ok) is None
-    for block_k in (128, 256):
-        assert fwd_flex_mfma_reason(replace(ok, block_k=block_k)) is None
+    for bk in (64, 128, 192, 256):
+        assert fwd_flex_mfma_reason(replace(ok, bk=bk)) is None
     for sc in (1, 2, 3):
         # C=192, C/64=3: split_c in [1, 3] must pass
         assert fwd_flex_mfma_reason(replace(ok, split_c=sc)) is None, sc
@@ -129,8 +187,10 @@ def test_reasons():
     assert why(cpg=0) == "cpg must be >= 1 (got 0)"
     assert why(kpg=0) == "kpg must be >= 1 (got 0)"
     assert why(N=0) == "N must be >= 1 (got 0)"
-    # block_k must be 128 or 256
-    assert "block_k must be 128 or 256" in fwd_flex_mfma_reason(replace(ok, block_k=64))
+    # bk must be 64, 128, 192 or 256
+    assert "bk must be 64, 128, 192 or 256" in fwd_flex_mfma_reason(replace(ok, bk=96))
+    # zf is a ds epilogue: without ds the builder has no phases to zero
+    assert fwd_flex_mfma_reason(replace(ok, zf=True)) == "zf: needs ds"
     # pad_w: flex supports per-axis padding; only pad_w < -1 is refused
     assert (
         fwd_flex_mfma_reason(replace(ok, problem=replace(ok.problem, pad_w=0))) is None
@@ -153,9 +213,23 @@ def test_reasons():
     wave64 = "fwd_flex_mfma is a wave64 MFMA kernel"
     assert fwd_flex_mfma_reason(ok, arch="gfx1250") == wave64
     assert fwd_flex_mfma_reason(replace(ok, wave_size=32)) == wave64
-    # tap count limit: KH * KW > 32
+    # cs 2: the tap count must be a multiple of 3 (a tap's stage is fixed)
+    cs2 = replace(ok, cs=2, bx=128, bk=256)
+    assert fwd_flex_mfma_reason(cs2) is None
+    assert "tap count must be a multiple of 3" in fwd_flex_mfma_reason(
+        replace(cs2, problem=replace(cs2.problem, KH=2, KW=2))
+    )
+    # grp: cs 1 and split_c 1, no ds, flat, k_tail or xt8 (ds itself needs
+    # p.groups == 1, so flat is the reachable conflict to pin here)
+    grouped = _grouped_problem()
+    assert "grp: cs 1 and split_c 1" in fwd_flex_mfma_reason(
+        FwdFlexMfmaSpec(problem=grouped, bk=64, grp=True, flat=True)
+    )
+    # tap count limit: KH * KW > 32 (at bk 128: at bk 256 the stages with
+    # the 36-tap offset table pass the LDS first)
     bigfilter = replace(
         ok,
+        bk=128,
         problem=replace(
             ok.problem, KH=6, KW=6, PAD=0, pad_w=0, stride=1, dil_h=1, dil_w=1
         ),
@@ -184,8 +258,8 @@ def test_reasons():
         "workspace exceeds 2147483647 B, the i32 byte-count kernarg"
     )
     # build raises when spec is invalid
-    with pytest.raises(ValueError, match="block_k must be 128 or 256"):
-        build_fwd_flex_mfma(replace(ok, block_k=64))
+    with pytest.raises(ValueError, match="bk must be 64, 128, 192 or 256"):
+        build_fwd_flex_mfma(replace(ok, bk=96))
 
 
 def test_multi_round_cases_overflow_the_persistent_grid():
@@ -193,7 +267,7 @@ def test_multi_round_cases_overflow_the_persistent_grid():
     leave a partial last round."""
     from kernels.common.conv_direct_fwd_flex_mfma import PERSIST
 
-    for kw, block_k, items in (
+    for kw, bk, items in (
         (
             dict(N=1, H=257, W=257, C=64, K=64, PAD=2, stride=1, dil_h=2, dil_w=2),
             128,
@@ -201,7 +275,7 @@ def test_multi_round_cases_overflow_the_persistent_grid():
         ),
         (dict(N=2, H=91, W=91, C=128, K=512, PAD=1, stride=1), 128, 260),
     ):
-        spec = FwdFlexMfmaSpec(problem=_problem(**kw), block_k=block_k)
+        spec = FwdFlexMfmaSpec(problem=_problem(**kw), bk=bk)
         assert fwd_flex_mfma_reason(spec) is None
         assert spec.items() == items and spec.grid() == (PERSIST, 1, 1)
         assert items % PERSIST
@@ -212,7 +286,7 @@ def test_grid_and_items():
     # ceil(798 / 256) = 4 pixel tiles; ceil(136 / 256) = 1 K tile; split_c=1
     # items = 4 * 1 * 1 = 4; grid = (min(4, 256), 1, 1) = (4, 1, 1)
     p = _problem()
-    spec = FwdFlexMfmaSpec(problem=p, block_k=256, split_c=1)
+    spec = FwdFlexMfmaSpec(problem=p, bk=256, split_c=1)
     items = spec.items()
     assert items == 4, items
     assert spec.grid() == (4, 1, 1)
@@ -225,15 +299,34 @@ def test_grid_and_items():
     assert spec2.workspace_bytes == 4 * 2 * 2 * 19 * 21 * 136
 
 
+def _grouped_problem(dtype="bf16"):
+    """A grouped 3x3 forward whose per-group K (72) ends inside a bk 64 block:
+    the K tiles are per group, so the grouped walk has groups *
+    ceil(kpg / bk) = 4 of them where ceil(K / bk) counts 3."""
+    return DirectConvProblem(
+        N=1, H=15, W=15, groups=2, cpg=64, kpg=72, KH=3, KW=3, PAD=1, dtype=dtype
+    )  # fmt: skip
+
+
+def test_grouped_items_count_k_tiles_per_group():
+    p = _grouped_problem()
+    spec = FwdFlexMfmaSpec(problem=p, bk=64, grp=True)
+    assert fwd_flex_mfma_reason(spec) is None
+    # one 256-pixel tile (225 pixels) x 2 groups x ceil(72 / 64) K tiles; the
+    # ungrouped count ceil(144 / 64) = 3 would leave the last item unlaunched.
+    assert spec.items() == 4 and spec.grid() == (4, 1, 1)
+    assert -(-p.total_k // spec.bk) == 3
+
+
 def test_kernel_name_and_attrs():
     spec = FwdFlexMfmaSpec(problem=_problem(), name="rocke_fwd_flex_mfma")
     kernel = build_fwd_flex_mfma(spec)
-    # kernel_name_join(name, f3x3, p1x1, s2, d1x1, bk256, sc1) + bf16 suffix
-    assert kernel.name == "rocke_fwd_flex_mfma_f3x3_p1x1_s2_d1x1_bk256_sc1_bf16"
+    # kernel_name_join(name, f3x3, p1x1, s2, d1x1, k256, sc1) + bf16 suffix
+    assert kernel.name == "rocke_fwd_flex_mfma_f3x3_p1x1_s2_d1x1_k256_sc1_bf16"
     assert kernel.attrs["lds_alias_scopes"] is True
     assert kernel.attrs["max_workgroup_size"] == 8 * 64
 
-    spec2 = FwdFlexMfmaSpec(problem=_problem(dtype="fp16"), block_k=128)
+    spec2 = FwdFlexMfmaSpec(problem=_problem(dtype="fp16"), bk=128)
     name2 = build_fwd_flex_mfma(spec2).name
     # No bf16 suffix for fp16
     assert "fp16" not in name2 and "bf16" not in name2
@@ -266,29 +359,31 @@ def test_aot_grid():
         assert not list(_knob_grid(_VARIANT, "gfx942", "bf16", caps))
         assert not list(_knob_grid(_VARIANT, "gfx1250", "bf16", caps))
 
-    # All 6 knobs (block_k, split_c) are valid for every caps entry on gfx950
+    # The plain (bk, split_c) knobs are valid for every caps entry on gfx950;
+    # the WIP knob cells (sw, c_tail, cs, ...) are candidates the sweep drops
+    # where its validator refuses them (_caps_jobs), as here.
     built = set()
     for caps in caps_list:
         for dtype in ("bf16", "fp16"):
-            probe = probe_problem(caps, dtype, _VARIANT)
             for knobs in _knob_grid(_VARIANT, "gfx950", dtype, caps):
+                # as the sweep does: a knob (c_tail, cs 4, grp, ...) picks
+                # the channel counts of its probe
+                probe = probe_problem(caps, dtype, _VARIANT, knobs)
                 spec = make_direct_spec(_VARIANT, probe, knobs)
                 ok, why = validate_direct_spec(_VARIANT, spec, "gfx950")
-                assert ok, (caps, knobs, why)
+                if set(knobs) == {"bk", "split_c"}:
+                    assert ok, (caps, knobs, why)
+                elif not ok:
+                    continue
                 built.add(
-                    (
-                        caps.KH,
-                        caps.kw or caps.KH,
-                        knobs["block_k"],
-                        knobs["split_c"],
-                        dtype,
-                    )
+                    (caps.KH, caps.kw or caps.KH, knobs["bk"], knobs["split_c"], dtype)
                 )
 
-    # Every (block_k, split_c) combination from FWD_FLEX_KNOBS must appear
-    knob_pairs = {(block_k, sc) for block_k, sc in FWD_FLEX_KNOBS}
-    built_pairs = {(block_k, sc) for _, _, block_k, sc, _ in built}
-    assert built_pairs == knob_pairs, (built_pairs, knob_pairs)
+    # Every (bk, split_c) combination from FWD_FLEX_KNOBS must appear (the
+    # bk 192 cells come on top)
+    knob_pairs = {(bk, sc) for bk, sc in FWD_FLEX_KNOBS}
+    built_pairs = {(bk, sc) for _, _, bk, sc, _ in built}
+    assert knob_pairs <= built_pairs, knob_pairs - built_pairs
 
     # Each split_c > 1 kernel brings its split-C fold job into the AOT cell.
     import json
@@ -313,20 +408,18 @@ def test_variant_wiring():
     )
 
     p = _problem(H=32, W=48, C=256)
-    spec = make_direct_spec(_VARIANT, p, {"block_k": 256, "split_c": 1})
+    spec = make_direct_spec(_VARIANT, p, {"bk": 256, "split_c": 1})
     assert spec.problem == p and spec.name == "rocke_fwd_flex_mfma"
-    got, why = direct_spec_for_problem(
-        _VARIANT, p, {"block_k": 128, "split_c": 1}, "gfx950"
-    )
+    got, why = direct_spec_for_problem(_VARIANT, p, {"bk": 128, "split_c": 1}, "gfx950")
     assert got is not None, why
     # Groups != 1 is refused
     got, why = direct_spec_for_problem(
-        _VARIANT, replace(p, groups=2), {"block_k": 256, "split_c": 1}, "gfx950"
+        _VARIANT, replace(p, groups=2), {"bk": 256, "split_c": 1}, "gfx950"
     )
     assert got is None and "groups" in why, why
     # zero channel count is refused, not divided by
     got, why = direct_spec_for_problem(
-        _VARIANT, replace(p, kpg=0), {"block_k": 256, "split_c": 1}, "gfx950"
+        _VARIANT, replace(p, kpg=0), {"bk": 256, "split_c": 1}, "gfx950"
     )
     assert got is None and why == "kpg must be >= 1 (got 0)"
 
@@ -340,17 +433,32 @@ def test_run_side_revalidation_refuses_split_c_too_large():
     # Problem with C=256: split_c=4 is at the limit (C/64=4).
     p_ok = _problem(C=256)
     got, why = direct_spec_for_problem(
-        _VARIANT, p_ok, {"block_k": 256, "split_c": 4}, "gfx950"
+        _VARIANT, p_ok, {"bk": 256, "split_c": 4}, "gfx950"
     )
     assert got is not None, f"expected accepted: {why}"
 
     # Same knobs but C=128: C/64=2, split_c=4 > 2 -> refused.
     p_bad = _problem(C=128)
     got, why = direct_spec_for_problem(
-        _VARIANT, p_bad, {"block_k": 256, "split_c": 4}, "gfx950"
+        _VARIANT, p_bad, {"bk": 256, "split_c": 4}, "gfx950"
     )
     assert got is None, "expected refused for C=128 with split_c=4"
     assert "split_c" in why, f"unexpected refusal reason: {why!r}"
+
+
+# A zf problem with exactly 2^26 dX pixels (N * H * W).
+_ZF_EDGE = dict(N=1, H=8192, W=8192, cpg=128, kpg=128, KH=1, KW=1, PAD=0)
+
+
+def test_zf_pixel_index_limit():
+    """zf packs the dX pixel index into the low 26 bits of a word whose upper
+    bits flag the tapless neighbours: 2^26 pixels are refused for zf itself,
+    and one fewer passes that gate (the dX i32 buffer range refuses it next)."""
+    zf = dict(ds=True, wt=True, zf=True, bk=128)
+    edge = FwdFlexMfmaSpec(problem=replace(_problem(), **_ZF_EDGE), **zf)
+    assert fwd_flex_mfma_reason(edge) == "zf: dX pixels exceed 2^26"
+    under = replace(edge, problem=replace(edge.problem, W=8191))
+    assert fwd_flex_mfma_reason(under).startswith("dX exceeds")
 
 
 def test_engines_agree_on_specs():
@@ -362,7 +470,7 @@ def test_engines_agree_on_specs():
     specs = []
     for dtype in ("bf16", "fp16"):
         for kh, kw, pad, pw, st, dh, dw in FWD_FLEX_LAYERS[:4]:
-            for block_k, sc in ((256, 1), (256, 2), (128, 4)):
+            for bk, sc in ((256, 1), (256, 2), (128, 4)):
                 p = _problem(
                     N=2,
                     H=29,
@@ -378,7 +486,7 @@ def test_engines_agree_on_specs():
                     dil_w=dw,
                     dtype=dtype,
                 )
-                specs.append(FwdFlexMfmaSpec(problem=p, block_k=block_k, split_c=sc))
+                specs.append(FwdFlexMfmaSpec(problem=p, bk=bk, split_c=sc))
     base = _problem()
     for pkw, skw in (
         (dict(groups=2), {}),
@@ -391,9 +499,43 @@ def test_engines_agree_on_specs():
         (dict(kpg=0), {}),
         (dict(N=0), {}),
         (dict(H=1024, W=2048, cpg=768, kpg=768), {}),
-        ({}, dict(block_k=64)),
+        ({}, dict(bk=64)),
         ({}, dict(split_c=4)),  # C=192, C/64=3, split_c=4 > 3
         ({}, dict(wave_size=32)),
+    ):
+        specs.append(FwdFlexMfmaSpec(problem=replace(base, **pkw), **skw))
+    # the WIP knobs, accepted and refused: every one the binding parses
+    for pkw, skw in (
+        ({}, dict(bk=64)),
+        ({}, dict(bk=192)),
+        ({}, dict(bk=192, bx=128)),
+        ({}, dict(bx=128, bk=128)),
+        ({}, dict(xcd=True, kmaj=True)),
+        ({}, dict(kmaj=True)),
+        (dict(cpg=200), dict(c_tail=True)),
+        (dict(kpg=36), dict(k_tail=True)),
+        (dict(cpg=48), dict(flat=True)),
+        ({}, dict(xt8=True)),
+        (dict(groups=2, cpg=64, kpg=72), dict(grp=True, bk=64)),
+        (dict(groups=2, cpg=64, kpg=72), dict(grp=True, split_c=2)),
+        ({}, dict(sw=True)),
+        ({}, dict(wt=True)),
+        ({}, dict(wt=True, bk=64)),
+        ({}, dict(cs=4, bx=128, bk=128)),
+        ({}, dict(cs=4, bx=128, bk=256)),
+        ({}, dict(cs=2, bx=128)),
+        (dict(KH=2, KW=2), dict(cs=2, bx=128)),
+        (dict(cpg=128, kpg=128), dict(ds=True, wt=True, bk=128)),
+        (
+            dict(cpg=128, kpg=128, KH=1, KW=1, PAD=0),
+            dict(ds=True, wt=True, zf=True, bk=128),
+        ),
+        (dict(cpg=128, kpg=128), dict(ds=True, wt=True, zf=True, bk=128)),
+        (dict(cpg=128, kpg=128), dict(ds=True, wt=True, h1=True, bk=128)),
+        ({}, dict(zf=True)),
+        # zf at the 2^26 pixel-index boundary (see test_zf_pixel_index_limit)
+        (_ZF_EDGE, dict(ds=True, wt=True, zf=True, bk=128)),
+        (dict(_ZF_EDGE, W=8191), dict(ds=True, wt=True, zf=True, bk=128)),
     ):
         specs.append(FwdFlexMfmaSpec(problem=replace(base, **pkw), **skw))
 
@@ -442,12 +584,24 @@ def test_binding_rejects_bad_input():
     assert fwd_flex_mfma_reason(spec) == "fp16/bf16 only"
 
 
-def test_backend_lowers_through_both_engines():
+@pytest.mark.parametrize(
+    "pkw, skw",
+    [
+        ({}, dict(bk=128)),
+        # the dgrad kernarg block and the ds / zf knobs through the binding
+        (
+            dict(cpg=128, kpg=128, KH=1, KW=1, PAD=0),
+            dict(ds=True, wt=True, zf=True, bk=128),
+        ),
+    ],
+    ids=["bk128", "ds_zf"],
+)
+def test_backend_lowers_through_both_engines(pkw, skw):
     """``lower_conv_direct_fwd_flex_mfma`` gives the same .ll on both backends."""
     import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
     from kernels.conv.engine_bridge import lower_conv_direct_fwd_flex_mfma
 
-    spec = FwdFlexMfmaSpec(problem=_problem(), block_k=128, split_c=1)
+    spec = FwdFlexMfmaSpec(problem=replace(_problem(), **pkw), **skw)
     py = lower_conv_direct_fwd_flex_mfma(spec, arch="gfx950", backend="python")
     cpp = lower_conv_direct_fwd_flex_mfma(spec, arch="gfx950", backend="cpp")
     assert py.backend == "python" and cpp.backend == "cpp"
@@ -509,9 +663,9 @@ def _launch_split_reduce(split_c, dtype, p, ws, y):
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 @pytest.mark.parametrize(
-    "kh,kw,pad,pad_w,stride,dil_h,dil_w,block_k,split_c,N,H,W,C,K",
+    "kh,kw,pad,pad_w,stride,dil_h,dil_w,bk,split_c,N,H,W,C,K",
     [
-        # 3x3 s2 at both block_k, K ending inside a block_k block (K % block_k != 0)
+        # 3x3 s2 at both bk, K ending inside a bk block (K % bk != 0)
         (3, 3, 1, 1, 2, 1, 1, 256, 1, 2, 19, 21, 192, 136),
         (3, 3, 1, 1, 2, 1, 1, 128, 1, 2, 19, 21, 192, 136),
         (3, 3, 1, 1, 2, 1, 1, 256, 1, 2, 19, 21, 192, 264),
@@ -538,7 +692,7 @@ def _launch_split_reduce(split_c, dtype, p, ws, y):
     ],
 )
 def test_forward_matches_the_reference(
-    dtype, kh, kw, pad, pad_w, stride, dil_h, dil_w, block_k, split_c, N, H, W, C, K
+    dtype, kh, kw, pad, pad_w, stride, dil_h, dil_w, bk, split_c, N, H, W, C, K
 ):
     from rocke.runtime.device_array import DeviceArray
 
@@ -558,7 +712,7 @@ def test_forward_matches_the_reference(
         dil_w=dil_w,
         dtype=dtype,
     )
-    spec = FwdFlexMfmaSpec(problem=p, block_k=block_k, split_c=split_c)
+    spec = FwdFlexMfmaSpec(problem=p, bk=bk, split_c=split_c)
     assert fwd_flex_mfma_reason(spec) is None
     rng = np.random.default_rng(0)
     x = storage.encode(rng.uniform(-1, 1, (p.N, p.H, p.W, p.cpg)), dtype)
@@ -572,6 +726,30 @@ def test_forward_matches_the_reference(
         ws = DeviceArray(poisoned((spec.workspace_bytes // 4,), "fp32", 0xFF))
         _launch_flex(spec, x_dev, w_dev, ws)
         _launch_split_reduce(split_c, dtype, p, ws, y)
+    out = storage.decode(y.read(), dtype)
+    ref = direct_fwd_reference(p, storage.decode(x, dtype), storage.decode(w, dtype))
+    assert not np.isnan(out).any()
+    tol = 2e-2 if dtype == "bf16" else 5e-3
+    rel = peak_relative_error(out, ref, floor=1.0)
+    assert rel < tol, rel
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_grouped_forward_matches_the_reference(dtype):
+    """grp with kpg % bk != 0: every group's K tail is computed (the grid of
+    the ungrouped item count misses the last group's tail tile)."""
+    from rocke.runtime.device_array import DeviceArray
+
+    current_device_arch_in(("gfx950",), subject="the flex MFMA forward")
+    p = _grouped_problem(dtype)
+    spec = FwdFlexMfmaSpec(problem=p, bk=64, grp=True)
+    assert fwd_flex_mfma_reason(spec) is None
+    rng = np.random.default_rng(0)
+    x = storage.encode(rng.uniform(-1, 1, (p.N, p.H, p.W, p.total_c)), dtype)
+    w = storage.encode(rng.uniform(-1, 1, (p.total_k, p.KH, p.KW, p.cpg)), dtype)
+    y = DeviceArray(poisoned((p.N, p.Ho, p.Wo, p.total_k), dtype, 0xFF), dtype)
+    _launch_flex(spec, DeviceArray(x, dtype), DeviceArray(w, dtype), y)
     out = storage.decode(y.read(), dtype)
     ref = direct_fwd_reference(p, storage.decode(x, dtype), storage.decode(w, dtype))
     assert not np.isnan(out).any()

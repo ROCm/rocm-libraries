@@ -544,6 +544,7 @@ typedef struct rocke_direct_depthwise_spatial_spec
     const char* name; /* default "direct_depthwise_spatial" */
     int block_waves; /* default 1  */
     int wave_size; /* default 64 */
+    int block_h; /* output rows per block; default 0 = the whole image */
 } rocke_direct_depthwise_spatial_spec_t;
 
 rocke_direct_depthwise_spatial_spec_t rocke_direct_depthwise_spatial_spec_default(void);
@@ -738,8 +739,17 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
  *      wave_size: int = 64
  *      fwd: bool = False         # rotated filter: the forward pass (mfma only);
  *                                # a forward problem may be grouped, cpg = kpg
- *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH
+ *                                # a multiple of 8 up to ROCKE_DW_WIN_MAX_GROUP_CH,
+ *                                # or 2 / 4 (block-diagonal 8-channel chunks)
  *      out_stride: int = 1       # fwd: 2 keeps every 2nd row/col of the grid
+ *      dense: bool = False       # dense channel form (grouped, cpg % 32 == 0)
+ *      lds_swz: bool = False     # swizzled LDS staging (wave64 MFMA)
+ *      xcd_tiles: bool = False   # XCD-contiguous tile order (gfx950)
+ *
+ *  The dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
+ *  a multiple of 8), and runs stride 2 over the zero-upsampled dY (wave64
+ *  MFMA, an even block_h). Both are numerically checked against an fp32
+ *  reference on gfx950 by library/tests/test_conv_gfx950_wip_cells_numeric.py.
  *
  *  AOT: with fwd=False, takes the direct dgrad kernarg block (N, H, W, Ho, Wo,
  *  groups and the dY/dX strides are runtime); with fwd=True, the rotated
@@ -755,12 +765,15 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
 #define ROCKE_DW_DGRAD_WIN_MAX_TENSOR_BYTES ((1 << 30) - 1)
 #define ROCKE_DW_DGRAD_MFMA_CH 8
 #define ROCKE_DW_DGRAD_MFMA_MAX_UNROLL 512
-#define ROCKE_DW_DGRAD_MFMA_MAX_WAVES 8
+#define ROCKE_DW_DGRAD_MFMA_MAX_WAVES 16
 #define ROCKE_DW_DGRAD_MFMA_MAX_FRAG_VGPRS 224
 #define ROCKE_DW_DGRAD_MFMA_MAX_PREFETCH_ROWS 4
 #define ROCKE_DW_DGRAD_MFMA_LDS_BUDGET (64 * 1024)
 /* Widest group (cpg = kpg) the grouped forward form contracts per wave. */
 #define ROCKE_DW_WIN_MAX_GROUP_CH 64
+/* The dense channel form (dense): 16 channels per wave, 32-channel K. */
+#define ROCKE_DW_WIN_DENSE_CH 16
+#define ROCKE_DW_WIN_DENSE_K 32
 
 typedef struct rocke_direct_depthwise_dgrad_win_spec
 {
@@ -777,6 +790,9 @@ typedef struct rocke_direct_depthwise_dgrad_win_spec
     int wave_size; /* default 64 */
     bool fwd; /* default false */
     int out_stride; /* default 1; 2 with fwd */
+    bool dense; /* default false; wave64 grouped form, cpg % 32 == 0 */
+    bool lds_swz; /* default false; swizzled LDS staging (wave64 MFMA) */
+    bool xcd_tiles; /* default false; XCD-contiguous tile order (gfx950) */
 } rocke_direct_depthwise_dgrad_win_spec_t;
 
 rocke_direct_depthwise_dgrad_win_spec_t rocke_direct_depthwise_dgrad_win_spec_default(void);
@@ -1275,11 +1291,16 @@ rocke_kernel_def_t* rocke_build_direct_conv_new(rocke_ir_builder_t* b,
  *  Both take A, D, A_bytes, D_bytes; with runtime_channels two more i32
  *  kernargs follow, p_cpg and p_kpg (the original problem's per-group channel
  *  counts), and the kernel names gain "_rtc".
+ *
+ *  WIP: DirectTransposeWeightsDgradSpec(tiled=True) moves 64 x 64 (k, c)
+ *  tiles through LDS with 16-byte loads and stores (runtime channels, cpg and
+ *  kpg multiples of 8; fp16 / bf16): kernel name ..._rtc_t64, block 256.
  * ===================================================================== */
 typedef struct rocke_direct_transpose_weights_dgrad_spec
 {
     rocke_direct_conv_problem_t problem;
     bool runtime_channels; /* default false */
+    bool tiled; /* default false (WIP) */
 } rocke_direct_transpose_weights_dgrad_spec_t;
 
 typedef struct rocke_direct_reorganize_weights_spec

@@ -138,7 +138,6 @@
         "rocke_library_attention_builds_pytest",
         "rocke_library_attention_cpu_pytest",
         "rocke_library_conv_ir_pytest",
-        "rocke_library_conv_pytest",
         "rocke_library_gdn_pytest",
         "rocke_library_gpu_pytest",
         "rocke_platform_gpu_pytest",
@@ -150,6 +149,9 @@
       ],
       "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
+      ],
+      "Linux gfx94X TheRock Multi-Arch CI run 47863560149 at 81cc16131dd, 2026-12-07: the four standard hipkernelprovider shards, count plus one test added since": [
+        "rocke_library_conv_pytest"
       ]
     },
     "seconds": {
@@ -216,7 +218,7 @@
       "rocke_library_attention_pytest": 41.34,
       "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
       "rocke_library_conv_ir_pytest": 19.77,
-      "rocke_library_conv_pytest": 67.14,
+      "rocke_library_conv_pytest": 162.86,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
@@ -841,7 +843,7 @@
       "rocke_library_attention_pytest": 998,
       "rocke_library_conv_fwd_aot_packaging_pytest": 116,
       "rocke_library_conv_ir_pytest": 390,
-      "rocke_library_conv_pytest": 1854,
+      "rocke_library_conv_pytest": 1955,
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,
