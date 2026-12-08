@@ -18,6 +18,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 ### Resolved issues
 
 - HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.
+- HIP `rppt_to_decibels` on 1D input no longer writes up to 7 values past a sample's length (into the next sample's output, or past the end of the buffer) when the length is not a multiple of 8.
 - HIP `rppt_audio_tensor_add_tensor` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
 
 ### Removed
