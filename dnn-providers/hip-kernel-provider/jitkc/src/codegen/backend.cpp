@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -33,6 +34,11 @@ namespace backend
 
 namespace
 {
+
+double msSince(std::chrono::steady_clock::time_point t0)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
 
 std::mutex& optionsMutex()
 {
@@ -304,12 +310,15 @@ std::string runBackend(LLVMModuleRef mod,
         LLVMPassBuilderOptionsSetLoopInterleaving(po, 1);
         LLVMPassBuilderOptionsSetMergeFunctions(po, 0);
         setPhase("LLVM backend optimization (O3)");
+        const auto t0 = std::chrono::steady_clock::now();
         if(LLVMErrorRef e = LLVMRunPasses(mod, "default<O3>", tm, po))
         {
             diag = "codegen: backend optimization failed: " + takeError(e);
         }
+        out.backO3Ms = msSince(t0);
         LLVMDisposePassBuilderOptions(po);
     }
+    const auto tCodegen = std::chrono::steady_clock::now();
     if(diag.empty())
     {
         setPhase(isa ? "LLVM code generation (ISA text)" : "LLVM code generation");
@@ -343,6 +352,7 @@ std::string runBackend(LLVMModuleRef mod,
             LLVMDisposeMemoryBuffer(obj);
         }
     }
+    out.codegenMs = msSince(tCodegen);
     if(tm != nullptr)
     {
         LLVMDisposeTargetMachine(tm);
@@ -396,7 +406,12 @@ std::string codegenModule(LLVMModuleRef mod,
         LLVMDisposeMemoryBuffer(buf);
         if(diag.empty())
         {
+            // The phase times describe the object run that ships, not this side run.
+            const double backO3Ms = out.backO3Ms;
+            const double codegenMs = out.codegenMs;
             diag = runBackend(isaMod, tgt, target, cpu, features, true, isaErrors, out);
+            out.backO3Ms = backO3Ms;
+            out.codegenMs = codegenMs;
         }
         if(isaMod != nullptr)
         {
