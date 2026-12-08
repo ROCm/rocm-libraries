@@ -1060,6 +1060,18 @@ class CDNA5ReadyQueue : public ReadyQueue {
     std::vector<int> barrierWaitWindows_;
     // The region DAG being drained (live inDegree), for unblocksWork().
     const RegionDAG* regionDag_ = nullptr;
+    // RegionDependencies::girFenceWarReads of the region; null without GIR.
+    const GirFenceWarReads* girFenceWarReads_ = nullptr;
+    // Whether a GIR fence of `group` waits for `ds`. A legacy barrier names the memtoken of the
+    // reads it waits for; a GIR fence need not, so placement's coverage answers for it.
+    bool girFenceWaitsFor(const BarrierTokenGroup& group, const StinkyInstruction& ds) const {
+        if (girFenceWarReads_ == nullptr) return false;
+        for (const StinkyInstruction* barrier : group.barriers) {
+            auto reads = girFenceWarReads_->find(barrier);
+            if (reads != girFenceWarReads_->end() && reads->second.contains(&ds)) return true;
+        }
+        return false;
+    }
     bool unblocksWork(const DAGNode* node, int depth) const {
         if (regionDag_ == nullptr || node->id >= regionDag_->graph.size()) return true;
         for (unsigned succ : regionDag_->graph[node->id]) {
@@ -2252,7 +2264,8 @@ int drainLatencyAfterIssueOffsets(int burstDrainLatency, int lastDsLoadLatency, 
 // register dependencies.
 //
 //  Step 1a - collect all movable barriers with their PSEUDO src token sets.
-//  Step 1b - for each barrier, find the latest ds_read whose dest PSEUDO token matches.
+//  Step 1b - for each barrier, find the latest ds_read it waits for: one whose PSEUDO token
+//            matches, or for a GIR fence, the read of a WAR hazard it covers.
 //  Step 2 & 3 - find the last WMMA in [regionStart, that ds_read] whose src VGPRs overlap the
 //            ds_read's dest VGPRs; record its 1-based index (wmmaIdx).
 //  Step 4 - threshold N = max(lastOverlap, wmmaWindowsNeeded) + latencyWmmaBudget;
@@ -2387,18 +2400,19 @@ CDNA5ReadyQueue::computeBarrierAfterThresholds(IRList::iterator regionStart,
             StinkyInstruction& inst = getStinkyInst(it);
             if (&inst == groupBarrier) break;
             if (!isDSRead(inst)) continue;
-            for (const StinkyRegister& src : inst.getSrcRegs()) {
-                if (isPseudoReg(src) && group.tokens.count(src.reg.idx)) {
-                    const HwInstDesc* desc = inst.getHwInstDesc();
-                    matchingDsLoads.push_back(makeDsLoadDrainEntry(
-                        hw_, static_cast<int>(inst.latencyCycles), desc ? desc->dsThroughput : 0,
-                        desc ? desc->dsMaxDrain : 0));
-                    matchingDsLoadInsts.push_back(&inst);
-                    targetDSLoad = &inst;
-                    targetDSLoadIt = it;  // keep updating → ends up as latest
-                    break;
-                }
-            }
+            const auto& srcs = inst.getSrcRegs();
+            const bool sharesToken =
+                std::any_of(srcs.begin(), srcs.end(), [&](const StinkyRegister& src) {
+                    return isPseudoReg(src) && group.tokens.count(src.reg.idx) != 0;
+                });
+            if (!sharesToken && !girFenceWaitsFor(group, inst)) continue;
+            const HwInstDesc* desc = inst.getHwInstDesc();
+            matchingDsLoads.push_back(
+                makeDsLoadDrainEntry(hw_, static_cast<int>(inst.latencyCycles),
+                                     desc ? desc->dsThroughput : 0, desc ? desc->dsMaxDrain : 0));
+            matchingDsLoadInsts.push_back(&inst);
+            targetDSLoad = &inst;
+            targetDSLoadIt = it;  // keep updating → ends up as latest
         }
         if (!targetDSLoad) continue;
 
@@ -3058,6 +3072,7 @@ bool CDNA5ReadyQueue::empty() const {
 // Resets co-issue timeline. Sets WMMA issue config from first WMMA in block.
 void CDNA5ReadyQueue::onInit(IRList::iterator regionStart, IRList::iterator regionEnd) {
     regionDag_ = nullptr;  // set per region in onInitRegion; the previous region's DAG is gone
+    girFenceWarReads_ = nullptr;
     deferFirstHeadWmmaActive_ = false;
     deferHeadBalanceThisRegion_ = false;
     headerFillPending_ = true;
@@ -3217,6 +3232,7 @@ void CDNA5ReadyQueue::onFinishBB() {
 void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterator regionEnd,
                                    IRList::iterator blockBegin, const RegionDependencies& deps) {
     regionDag_ = &deps.dag;
+    girFenceWarReads_ = deps.girFenceWarReads;
     carryQueuedWar();
     {
         bool anyDs = false;
@@ -3995,10 +4011,11 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
         for (const auto& group : exclusiveBeforeGroups) clampPairHalf(group, /*waitHalf=*/false);
 
         // A before-only all-wave pair is a loop-carried RAW fence when its LDS token is consumed
-        // by a later ds_load and that token reaches another later all-wave pair. This is the
-        // A -> ds_load -> B token chain: A publishes a stage, the load consumes it, and B fences
-        // the next use of the same slot. It identifies the pipeline head from token lifetime,
-        // rather than assuming a CFG header or the first barrier in the region is the head.
+        // by a later ds_load and that token reaches another later all-wave pair, or that pair is
+        // a GIR fence waiting for the load. This is the A -> ds_load -> B chain: A publishes a
+        // stage, the load consumes it, and B fences the next use of the same slot. It identifies
+        // the pipeline head from token lifetime, rather than assuming a CFG header or the first
+        // barrier in the region is the head.
         if (wmmaQueueOn()) {
             const int headThreshold = effectiveWmmaQueueDepth();
             const auto barrierGroups =
@@ -4056,6 +4073,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                         if (!laterAllWavePair) continue;
                         for (uint32_t token : consumedTokens)
                             hasLoopCarriedTokenChain |= later.tokens.contains(token);
+                        hasLoopCarriedTokenChain |= girFenceWaitsFor(later, *ds);
                     }
                 }
                 if (!hasLoopCarriedTokenChain) continue;

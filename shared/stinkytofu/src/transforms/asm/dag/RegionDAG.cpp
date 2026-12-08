@@ -297,6 +297,21 @@ void addGirFrameHazardEdges(RegionDAG& dag, const GirFrameHazardAnalysis::Result
     chainGirFencePieces(dag);
 }
 
+GirFenceWarReads girFenceWarReads(const GirFrameHazardAnalysis::Result& hazards,
+                                  const GirPlanFenceCoverage& fenceCoverage) {
+    GirFenceWarReads reads;
+    const size_t covered = std::min(hazards.hazards.size(), fenceCoverage.byHazard.size());
+    for (size_t h = 0; h < covered; ++h) {
+        const GirFrameHazard& hazard = hazards.hazards[h];
+        if (!hazard.crossAgent || hazard.kind != GirHazardKind::WAR || hazard.producer == nullptr ||
+            !isDSRead(*hazard.producer))
+            continue;
+        for (const GirHazardFenceOwner& owner : fenceCoverage.byHazard[h].owners)
+            if (owner.anchor != nullptr) reads[owner.anchor].insert(hazard.producer);
+    }
+    return reads;
+}
+
 void dumpDAGGraph(const RegionDAG& dag, std::ostream& os,
                   const std::set<std::pair<unsigned, unsigned>>& hardConstraintEdges) {
     os << "DAG nodes:\n";
