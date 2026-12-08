@@ -217,15 +217,25 @@ template <typename T>
         return {};
     }
 
-    std::vector<char> buffer(static_cast<size_t>(count));
+    std::string buffer(static_cast<size_t>(count), '\0');
     int64_t actualCount = 0;
     HIPDNN_RETURN_ON_BACKEND_FAILURE(
         hipdnnBackend()->backendGetAttribute(
             desc, attrName, HIPDNN_TYPE_CHAR, count, &actualCount, buffer.data()),
         "Failed to get " + errorContext);
 
-    // The backend returns a null-terminated string; construct std::string from it
-    value = std::string(buffer.data());
+    if(actualCount <= 0 || actualCount > count)
+    {
+        return {ErrorCode::HIPDNN_BACKEND_ERROR, "Invalid character count for " + errorContext};
+    }
+    const auto payloadSize = static_cast<size_t>(actualCount - 1);
+    if(buffer[payloadSize] != '\0')
+    {
+        return {ErrorCode::HIPDNN_BACKEND_ERROR, "Missing string terminator for " + errorContext};
+    }
+
+    buffer.resize(payloadSize);
+    value = std::move(buffer);
     return {};
 }
 

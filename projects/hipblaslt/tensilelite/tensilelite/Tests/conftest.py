@@ -61,6 +61,9 @@ def pytest_addoption(parser):
     parser.addoption("--no-common-build", action="store_true")
     parser.addoption("--builddir", "--client-dir")
     parser.addoption("--timing-file", default=None)
+    parser.addoption("--client-timeout", type=int, default=0,
+        help="Seconds one client run may take before it is killed and its test fails "
+             "(Tensile's ClientTimeout). 0, the default, means no limit.")
     parser.addoption("--gpu-targets", default=None,
         help="Semicolon-separated GPU targets (e.g. gfx942). "
              "Overrides hardware auto-detection.")

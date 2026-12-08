@@ -1034,6 +1034,7 @@ class SizeMapping:
                  'streamKAtomic',
                  'synchronizerSizePerWG',
                  'TDMInst',
+                 'TDMFuse',
                  'temporalHintA',
                  'temporalHintB',
                  'temporalHintD',
@@ -1157,6 +1158,7 @@ class SizeMapping:
                    streamKAtomic            = d['StreamKAtomic'] if 'StreamKAtomic' in d else 0,
                    synchronizerSizePerWG    = synchronizerSizePerWG,
                    TDMInst                  = int(d.get('TDMInst', 0)),
+                   TDMFuse                  = int(d.get('TDMFuse', 0)),
                    temporalHintA            = d.get('TemporalHintA', 0),
                    temporalHintB            = d.get('TemporalHintB', 0),
                    temporalHintD            = d.get('TemporalHintD', 0),
@@ -1218,6 +1220,7 @@ class InternalArgsSupport:
                    arrivalFixup = isp.get('SupportStreamKArrivalFixup', False),
                    dynamicUnevenParts = isp.get('SupportStreamKDynamicUnevenParts', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
+                   pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
                    useSFC = useSFC)
 
@@ -1231,6 +1234,8 @@ class InternalArgsSupport:
             rv['arrivalFixup'] = True
         if getattr(self, 'dynamicUnevenParts', False):
             rv['dynamicUnevenParts'] = True
+        if getattr(self, 'pureGemmArgBit', False):
+            rv['pureGemmArgBit'] = True
         return rv
 
     def __init__(self, **kwargs):

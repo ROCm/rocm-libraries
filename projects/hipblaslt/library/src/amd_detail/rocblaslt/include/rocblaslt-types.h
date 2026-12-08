@@ -45,6 +45,12 @@
 
 #include <hipblaslt/hipblaslt-ext.hpp>
 
+// The library compiles in every experimental feature, so it enables the switch.
+#ifndef ROCM_ENABLE_EXPERIMENTAL_APIS
+#define ROCM_ENABLE_EXPERIMENTAL_APIS 1
+#endif
+#include <hipblaslt/hipblaslt-experimental.h>
+
 #define ROCBLASLT_KERNEL __global__
 #define ROCBLASLT_DEVICE_ILF __device__
 
@@ -435,15 +441,11 @@ typedef enum rocblaslt_matmul_desc_attributes_
     ROCBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT,
     ROCBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT = 104,
     ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT = 105,
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = 106,
-#endif
-    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT = 107,
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = 108,
-#endif
-    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR           = 109,
+    ROCBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT         = 107,
+    ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR        = 109,
     ROCBLASLT_MATMUL_DESC_MAX,
+    ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE = HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_EPILOGUE,
+    ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE = HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE,
 } rocblaslt_matmul_desc_attributes;
 
 /*! \ingroup types_module
@@ -702,15 +704,13 @@ struct RocblasltContractionProblem
     // sm_count_target came from the adaptive estimator rather than the user.
     bool adaptive_sm_count = false;
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // The five below are set post-construction, not through the constructor.
     // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
-    const struct hipblasLtFusionDescriptor*        fused_epilogue      = nullptr;
-    const struct hipblasLtFusionDescriptor*        fused_prologue      = nullptr;
-    uint32_t                                       fused_a2a_world     = 0;
-    uint32_t                                       fused_a2a_rank      = 0;
-    void* const*                                   fused_a2a_peer_flag = nullptr;
-#endif
+    const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue      = nullptr;
+    const struct hipblasLtExperimentalFusionDescriptor* fused_prologue      = nullptr;
+    uint32_t                                            fused_a2a_world     = 0;
+    uint32_t                                            fused_a2a_rank      = 0;
+    void* const*                                        fused_a2a_peer_flag = nullptr;
 
     // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
     static hipDataType defaultBiasType(hipDataType            a_type,
@@ -796,8 +796,7 @@ struct RocblasltContractionProblem
                                 int32_t                uniform_summation_order = 0);
 };
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-// Fields of hipblasLtFusionDescriptor, flattened for this layer.
+// Fields of hipblasLtExperimentalFusionDescriptor, flattened for this layer.
 struct RocblasltFusionInfo
 {
     enum class Mode
@@ -807,24 +806,25 @@ struct RocblasltFusionInfo
         A2AGemm,
     };
 
-    Mode                         mode              = Mode::Disabled;
-    const hipblasLtSdmaQueue_t*  a2aSdmaQueues     = nullptr;
-    void* const*                 a2aRecvPtrs       = nullptr;
-    void* const*                 a2aPeerBPtrs      = nullptr;
-    size_t                       a2aPeerBCount     = 0;
-    void*                        a2aGatherBuffer   = nullptr;
-    int64_t                      a2aExtent         = 0;
-    hipblasLtA2ACompletionMode_t a2aCompletionMode = HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL;
-    uint32_t                     commChannel       = 0;
+    Mode                                     mode            = Mode::Disabled;
+    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues   = nullptr;
+    void* const*                             a2aRecvPtrs     = nullptr;
+    void* const*                             a2aPeerBPtrs    = nullptr;
+    size_t                                   a2aPeerBCount   = 0;
+    void*                                    a2aGatherBuffer = nullptr;
+    int64_t                                  a2aExtent       = 0;
+    hipblasLtExperimentalA2ACompletionMode_t a2aCompletionMode
+        = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
+    uint32_t commChannel = 0;
     // A descriptor carries stages of the side it is not attached to, or both
     // sides carry an all-to-all.
     bool misattached = false;
 };
 
 // Returns false when both descriptors are nullptr.
-bool rocblaslt_resolve_fusion(const struct hipblasLtFusionDescriptor* epilogue,
-                              const struct hipblasLtFusionDescriptor* prologue,
-                              RocblasltFusionInfo&                    out);
+bool rocblaslt_resolve_fusion(const struct hipblasLtExperimentalFusionDescriptor* epilogue,
+                              const struct hipblasLtExperimentalFusionDescriptor* prologue,
+                              RocblasltFusionInfo&                                out);
 
 // Returns false unless prob requests a fused all-to-all.
 inline bool rocblaslt_resolve_fused_a2a(const RocblasltContractionProblem& prob,
@@ -839,7 +839,6 @@ rocblaslt_status rocblaslt_validate_fusion_dispatch(rocblaslt_handle        hand
                                                     rocblaslt_matmul_desc   matmulDesc,
                                                     rocblaslt_matrix_layout matB,
                                                     rocblaslt_matrix_layout matD);
-#endif
 
 namespace rocblaslt
 {

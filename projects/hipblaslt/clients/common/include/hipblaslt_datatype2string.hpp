@@ -274,13 +274,14 @@ inline size_t blockScaleBufferSize(int64_t                  dataRow,
         return scaleBufferSize(dataRow, dataCol, s);
     }
 
-    size_t const bs        = blockSize(s);
-    size_t const dimk      = 128 / bs;
-    size_t const kDim      = (kAlongRows ? dataRow : dataCol) / bs;
-    size_t const mnDim     = kAlongRows ? dataCol : dataRow;
-    size_t const padDim    = kAlongRows ? kDim : mnDim;
-    size_t const paddedDim = (padDim + dimk - 1) / dimk * dimk;
-    return kAlongRows ? mnDim * paddedDim : kDim * paddedDim;
+    // A partial trailing K block has its own scale. The gfx1250 swizzle groups 128 / block K
+    // blocks per M or N element in either orientation, so K blocks are padded to that.
+    size_t const bs      = blockSize(s);
+    size_t const dimk    = 128 / bs;
+    size_t const kDim    = ((kAlongRows ? dataRow : dataCol) + bs - 1) / bs;
+    size_t const mnDim   = kAlongRows ? dataCol : dataRow;
+    size_t const paddedK = (kDim + dimk - 1) / dimk * dimk;
+    return mnDim * paddedK;
 }
 
 inline hipblaslt_internal_ostream& operator<<(hipblaslt_internal_ostream& os,

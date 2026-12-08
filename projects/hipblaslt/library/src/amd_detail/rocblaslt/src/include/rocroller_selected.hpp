@@ -118,11 +118,9 @@ inline RocblasltContractionProblem
     kept.streamKFlags  = nullptr;
     kept.adaptive_launch = nullptr;
     kept.stream          = nullptr;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     kept.fused_epilogue      = nullptr;
     kept.fused_prologue      = nullptr;
     kept.fused_a2a_peer_flag = nullptr;
-#endif
     return kept;
 }
 
