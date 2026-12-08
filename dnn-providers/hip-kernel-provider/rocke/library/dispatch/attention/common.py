@@ -98,6 +98,21 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 # Default-off split-KV reduce flags omitted from tuning cache keys and defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
 DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
+# Opt-in per-launch switches of the gfx950 tiled 2D body (runtime flags and presence
+# gates). Left out of tuning cache keys and defaults fingerprints while each is at its
+# declared default, so existing stored spec hashes and pins stay valid.
+OPT_IN_SWITCH_FIELDS = frozenset(
+    {
+        "runtime_flags",
+        "runtime_profiles",
+        "runtime_branch_before_prefetch",
+        "runtime_merged_score_bias",
+        "runtime_mask_limit_split",
+        "runtime_selector",
+        "runtime_cjump_profiles",
+        "presence_mode",
+    }
+)
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
 
@@ -1144,7 +1159,8 @@ class AttentionTuningSpec:
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) and the opt-in gfx950 split-KV reduce flag
-            # ``use_scalar_reduce`` are left out the same way while they are off.
+            # ``use_scalar_reduce`` are left out the same way while they are off, and so
+            # are the gfx950 tiled 2D runtime switches (``OPT_IN_SWITCH_FIELDS``).
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
@@ -1158,6 +1174,10 @@ class AttentionTuningSpec:
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")
+                and not (
+                    f.name in OPT_IN_SWITCH_FIELDS
+                    and getattr(spec, f.name) == f.default
+                )
             )
 
         return (
