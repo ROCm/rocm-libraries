@@ -171,7 +171,7 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
         return "InterleaveLdsRegions: the aligned layout needs more LDS than fits";
     case MxTdmScheduledReason::LdsCapacity: return "LDS bytes exceed the 327680 B of gfx1250";
     case MxTdmScheduledReason::TailSteps:
-        return "tail_steps must be 0 or more and below the K steps of a tile (tile_k / 128)";
+        return "tail_steps must be 0 or more and below the WMMA K steps of a tile";
     case MxTdmScheduledReason::EdgeM:
         return "M is not a multiple of tile_m: needs an EdgeM instance";
     case MxTdmScheduledReason::EdgeN:
@@ -180,7 +180,7 @@ CK_TILE_HOST_DEVICE constexpr const char* mx_tdm_scheduled_reason_message(MxTdmS
     case MxTdmScheduledReason::WideB: return "B's offsets pass 2^31: needs a WideB instance";
     case MxTdmScheduledReason::WideD: return "D's offsets pass 2^31: needs a WideD instance";
     case MxTdmScheduledReason::KTail:
-        return "the K tail (K mod tile_k, in 128-wide K steps) is not the instance's TailSteps";
+        return "the K tail (K mod tile_k, in WMMA K steps) is not the instance's TailSteps";
     case MxTdmScheduledReason::TailNum:
         return "the loop's K tile count modulo the LDS buffer count is not the instance's "
                "TailNum (the pipeline's TailHandler picks it)";

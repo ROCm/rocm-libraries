@@ -90,7 +90,15 @@ FP6_MEDIUM = {
 
 
 def _row(
-    name, tile, reason, a="fp4", b=None, out="fp8e4m3", tuning=None, mnk=(0, 0, 0)
+    name,
+    tile,
+    reason,
+    a="fp4",
+    b=None,
+    out="fp8e4m3",
+    tuning=None,
+    mnk=(0, 0, 0),
+    fit=True,
 ):
     return {
         "name": name,
@@ -101,12 +109,14 @@ def _row(
         "tuning": tuning or {},
         "mnk": mnk,
         "reason": reason,
+        "fit": fit,
     }
 
 
 #: M, N, K of 0: an instance row (Policy::Validate / validate_instance). Otherwise a problem row
 #: on a valid instance (GetUnsupportedReasonCode / MxTdmScheduledSpec.validate, then
-#: trait_reason).
+#: trait_reason), built with the problem's shape traits (shape_tuning), or with the row's
+#: (fit=False).
 PARITY_CASES = [
     _row("t256x256x512", T256X256X512, "ok"),
     _row(
@@ -214,6 +224,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_MAB, "wide": True},
         mnk=(65536, 16, 65536),
+        fit=False,
     ),
     # FP6 K: a multiple of 16 (the last scale may cover 16 values), shorter than tile_k too (the K
     # tail is the only tile; 400 of 512 is a partial tile of every K step, run in the loop); the
@@ -226,6 +237,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_SMALL, "tail_steps": 1},
         mnk=(256, 2048, 2048 + 16),
+        fit=False,
     ),
     _row(
         "fp6_k_2056",
@@ -235,6 +247,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_SMALL, "tail_steps": 1},
         mnk=(256, 2048, 2048 + 8),
+        fit=False,
     ),
     _row(
         "fp6_k_256",
@@ -244,6 +257,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_SMALL, "tail_steps": 2},
         mnk=(256, 2048, 256),
+        fit=False,
     ),
     _row(
         "fp6_mab_k_48",
@@ -253,6 +267,7 @@ PARITY_CASES = [
         out="bf16",
         tuning={**FP6_MAB, "tail_steps": 1},
         mnk=(1024, 16, 48),
+        fit=False,
     ),
     _row(
         "fp6_mab_k_400",
@@ -270,6 +285,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"split_b_lds_read": False, "tail_steps": 1},
         mnk=(1024, 1024, 48),
+        fit=False,
     ),
     _row(
         "fp8_k_2064",
@@ -278,6 +294,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"split_b_lds_read": False, "tail_steps": 1},
         mnk=(1024, 1024, 2048 + 16),
+        fit=False,
     ),
     _row(
         "fp8_k_160",
@@ -286,10 +303,18 @@ PARITY_CASES = [
         a="fp8",
         tuning={"split_b_lds_read": False, "tail_steps": 0},
         mnk=(1024, 1024, 160),
+        fit=False,
     ),
     _row("m_0", T256X256X512, "shape_positive", tuning=NO_CLUSTER, mnk=(0, 256, 512)),
+    # A shape rule comes before the traits: these run on the default instance, which lacks
+    # the K tail (k_1040) or wide A (m_4m_k_64k, k_near_i32_max) the problem needs.
     _row(
-        "k_1040", T256X256X512, "k_scale_block", tuning=NO_CLUSTER, mnk=(256, 256, 1040)
+        "k_1040",
+        T256X256X512,
+        "k_scale_block",
+        tuning=NO_CLUSTER,
+        mnk=(256, 256, 1040),
+        fit=False,
     ),
     _row(
         "m_4m_k_64k",
@@ -297,6 +322,7 @@ PARITY_CASES = [
         "scale_span",
         tuning=NO_CLUSTER,
         mnk=(1 << 22, 256, 1 << 16),
+        fit=False,
     ),
     _row("k_256", T256X256X512, "k_short", tuning=NO_CLUSTER, mnk=(256, 256, 256)),
     _row(
@@ -306,6 +332,7 @@ PARITY_CASES = [
         a="fp8",
         tuning={"cluster_dim": (1, 1), "split_b_lds_read": False},
         mnk=(32, 32, 2147482368),
+        fit=False,
     ),
     _row(
         "k_tail_160",
@@ -627,6 +654,7 @@ PARITY_CASES = [
         "edge_m",
         tuning={**NO_CLUSTER, "edge": False},
         mnk=(300, 256, 1024),
+        fit=False,
     ),
     _row(
         "needs_edge_n",
@@ -634,6 +662,7 @@ PARITY_CASES = [
         "edge_n",
         tuning={**NO_CLUSTER, "edge": False},
         mnk=(256, 300, 1024),
+        fit=False,
     ),
     _row(
         "needs_wide_a",
@@ -646,6 +675,7 @@ PARITY_CASES = [
             "split_b_lds_read": False,
         },
         mnk=(131072, 16, 65536),
+        fit=False,
     ),
     _row(
         "needs_wide_b",
@@ -653,6 +683,7 @@ PARITY_CASES = [
         "wide_b",
         tuning={**NO_CLUSTER, "interleave_lds_regions": False},
         mnk=(16, 131072, 65536),
+        fit=False,
     ),
     _row(
         "needs_wide_d",
@@ -660,12 +691,44 @@ PARITY_CASES = [
         "wide_d",
         tuning=NO_CLUSTER,
         mnk=(65536, 65536, 512),
+        fit=False,
     ),
     _row(
-        "needs_k_tail", T256X256X512, "k_tail", tuning=NO_CLUSTER, mnk=(256, 256, 640)
+        "needs_k_tail",
+        T256X256X512,
+        "k_tail",
+        tuning=NO_CLUSTER,
+        mnk=(256, 256, 640),
+        fit=False,
     ),
     # An instance whose TailSteps is not below its tile's K steps (GetReason, validate_instance).
     _row("tail_steps_4", T256X256X512, "tail_steps", tuning={"tail_steps": 4}),
+    # Instances that lack only one of the traits: edge M or edge N alone off, and a K tail longer
+    # than the problem's.
+    _row(
+        "no_edge_m",
+        T256X256X512,
+        "edge_m",
+        tuning={**NO_CLUSTER, "edge_m": False},
+        mnk=(1000, 1024, 1024),
+        fit=False,
+    ),
+    _row(
+        "no_edge_n",
+        T256X256X512,
+        "edge_n",
+        tuning={**NO_CLUSTER, "edge_n": False},
+        mnk=(1024, 1000, 1024),
+        fit=False,
+    ),
+    _row(
+        "tail_2_on_tail_1",
+        T256X256X512,
+        "k_tail",
+        tuning={**NO_CLUSTER, "tail_steps": 2},
+        mnk=(1024, 1024, 1024 + 128),
+        fit=False,
+    ),
 ]
 
 #: Reasons no row reaches, with why.
@@ -699,19 +762,28 @@ def row_spec(row):
     )
 
 
+def instance_tuning(row):
+    """The tuning of a row's instance: a problem row's with exactly the problem's shape traits
+    (shape_tuning) unless fit=False, else the row's as given."""
+    if row["mnk"] != (0, 0, 0) and row["fit"]:
+        return load_spec_module().shape_tuning(row_spec(row), row["tuning"])
+    return row["tuning"]
+
+
 def python_reason(row):
     """The Python spec's reason for a row."""
     sched = load_spec_module()
     spec = row_spec(row)
+    tuning = instance_tuning(row)
     if row["mnk"] == (0, 0, 0):
-        return sched.validate_instance(spec, row["tuning"])
+        return sched.validate_instance(spec, tuning)
     reason = spec.validate(check_shape=True)
-    return sched.trait_reason(spec, row["tuning"]) if reason == "ok" else reason
+    return sched.trait_reason(spec, tuning) if reason == "ok" else reason
 
 
 def _cpp_row(row):
     sched = load_spec_module()
-    t, tuning = row["tile"], row["tuning"]
+    t, tuning = row["tile"], instance_tuning(row)
     shape = (
         f"ck_tile::ClusterTileGemmShape<{sched.cpp_cluster_sequence(tuning)}, "
         f"ck_tile::sequence<{t['tile_m']}, {t['tile_n']}, {t['tile_k']}>, "
