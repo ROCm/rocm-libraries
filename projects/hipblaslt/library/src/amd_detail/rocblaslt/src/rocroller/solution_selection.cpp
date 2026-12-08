@@ -333,12 +333,20 @@ KernelType genKernelType(const RocblasltContractionProblem& prob)
     return kernelType;
 }
 
-std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
-    const KernelType& kernelType, const RocblasltContractionProblem& prob, int requestedAlgoCount)
+std::vector<SolutionIndexParameters>
+    chooseSolutionIndexParameters(const KernelType&                  kernelType,
+                                  const RocblasltContractionProblem& prob,
+                                  int                                requestedAlgoCount,
+                                  int                                deviceId,
+                                  const hipDeviceProp_t&             deviceProp)
 {
     std::vector<SolutionIndexParameters> params;
     std::vector<SolutionIndexParameters> deferredParams;
     std::vector<SolutionIndexParameters> lastParams;
+
+    // origami throws for an architecture missing from its table.
+    if(!origamiHasHardwareModel(deviceProp.gcnArchName))
+        return params;
 
     std::vector<origami::config_t> origami_config_list = getTileListForKernelType(kernelType);
 
@@ -369,11 +377,8 @@ std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
     size_t elementSizeA_bits = elementBits(kernelType.typeA);
     size_t elementSizeB_bits = elementBits(kernelType.typeB);
 
-    // GEMMs run on the current device, which is not necessarily device 0
-    int device = 0;
-    static_cast<void>(hipGetDevice(&device));
     const origami::hardware_t analytical_hardware
-        = origami::hardware_t::get_hardware_for_device(device);
+        = origami::hardware_t::get_hardware_for_device(deviceId, deviceProp);
 
     origami::problem_t origami_problem = {
         .size        = {prob.m, prob.n, prob.k},

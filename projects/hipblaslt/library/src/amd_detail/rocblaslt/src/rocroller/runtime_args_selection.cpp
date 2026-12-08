@@ -8,8 +8,13 @@
 
 #include <Tensile/RocRollerStreamKGrid.hpp>
 
+#include <stdexcept>
+
 int chooseStreamKGridSize(std::shared_ptr<GemmKernel> gemm, const RocblasltContractionProblem& prob)
 {
+    if(!gemm->streamKHardware)
+        throw std::runtime_error("Stream-K kernel without an origami hardware model");
+
     // One implementation, shared with the rocRoller-off launch. Filling the
     // inputs here and calling TensileLite::rocRollerStreamKGrid means an edit
     // to the origami sequence cannot land on only one of the two paths.
@@ -40,10 +45,5 @@ int chooseStreamKGridSize(std::shared_ptr<GemmKernel> gemm, const RocblasltContr
     inputs.aElementBits          = elementSizeA_bits;
     inputs.bElementBits          = elementSizeB_bits;
 
-    // GEMMs run on the current device, which is not necessarily device 0
-    int device = 0;
-    static_cast<void>(hipGetDevice(&device));
-    const origami::hardware_t analytical_hardware
-        = origami::hardware_t::get_hardware_for_device(device);
-    return static_cast<int>(TensileLite::rocRollerStreamKGrid(inputs, analytical_hardware));
+    return static_cast<int>(TensileLite::rocRollerStreamKGrid(inputs, *gemm->streamKHardware));
 }
