@@ -1,15 +1,28 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Search a feature recipe: backward elimination over published columns and derived expressions.
+"""Search what to add to a baseline feature recipe, judged by the error the model is judged by.
 
-The candidates are the published columns every training row binds (constant columns drop
-out; columns that are the same expression collapse) and canonical jsonexpr expressions over
-them -- padding, ratios, stride order, grid/wave counts, and rounding up to the tiers a
-catalog offers. LightGBM scores a set by grouped cross-validation on the training rows (never
-the evaluation slice); the search drops the least important features round by round, keeps
-the smallest set whose score is within the noise of the best (the larger of the spread over
-seeds and MIN_TOLERANCE), then removes what it still can one feature at a time. The result is
-a canonical features-signature array, usable as `uhd_gen generate --feature-signature`.
+The baseline is the recipe a run uses without a search (`generate`'s default proposal; for
+`feature-search`, every published column the exclusion rules pass and the presence flags).
+The candidates are canonical jsonexpr expressions over the published columns -- padding,
+ratios, stride order, grid counts, rounding up to the tiers a catalog offers, and, for a
+catalog ranker, a problem extent against a kernel's tile field (its tile count and how full
+its last tile is). The search never removes a baseline feature.
+
+Every score is the loss the shipped model is judged by: mean top-1 regret over the problems
+of a catalog ranker, or the mean absolute relative error of an engine estimate. The training
+graphs are dealt into folds; the gate's folds (GATE_FOLDS) take no part in selection. On the
+other folds a LightGBM fit ranks the candidates by gain (a catalog ranker's on the label less
+its problem's mean: what orders a problem's configurations), and grouped cross-validation
+scores the baseline plus each prefix of that ranking on a ladder of sizes. The best prefix, if it
+beats the baseline by more than SELECT_Z standard errors, is fitted with the adapter the
+recipe will train (`tree_data` or `mlp_data`) beside the baseline on the selection folds,
+and both are scored on the gate fold, GATE_REPEATS times with different seeds. It replaces the
+baseline only if, with each recipe's losses averaged over the refits, it wins by more than
+GATE_Z standard errors, and every refit gains by GATE_REFIT_Z of its own standard errors;
+otherwise the search returns the baseline. Standard errors are
+over graphs, the losses of a graph's problems averaged first. The result is a canonical
+features-signature array, usable as `uhd_gen generate --feature-signature`.
 """
 from __future__ import annotations
 
@@ -28,19 +41,22 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .corpus_io import write_json
 from .coverage import device_field_coverage
+from .evaluate import regret_of
 from .features import (
     derive_categorical_encoding,
     evaluate_feature_rows,
     feature_reference,
+    parse_signature_entry,
+    signature_references,
 )
-from .corpus_io import write_json
-from .optional import guarded_read
+from .optional import guarded_read, safe_signature
 from .proposal import presence_flag, search_inputs, settle_omissions
 
 logger = logging.getLogger(__name__)
 
-SCHEMA = "uhd_gen.feature_search/1"
+SCHEMA = "uhd_gen.feature_search/2"
 RECIPE = "recipe.json"
 REPORT = "feature_search_report.json"
 SUMMARY = "feature_search_report.md"
@@ -54,51 +70,33 @@ _TILE_FIELD = re.compile(r"(^|_)(block|tile)(_|$)")
 TIER_VALUES = (2, 64)
 #: More candidates than this are refused, not sampled.
 MAX_CANDIDATES = 2000
-DEFAULT_SEEDS = (0, 1, 2)
+#: The graphs are dealt into this many folds; the gate's take no part in the selection.
 FOLDS = 5
-#: Features dropped per round, as a fraction of those left (at least one).
-DROP_FRACTION = 0.15
-#: The smallest score spread that counts as noise.
-MIN_TOLERANCE = 0.002
-#: Rounds stop at this many features.
-FLOOR = 8
-#: Columns this correlated carry the same information and leave a round together.
-CLUSTER_CORRELATION = 0.999
-BOOST_ROUNDS = 150
-#: The adapter pass tries at most this many candidates.
-ADAPTER_PASS_BUDGET = 60
-#: The adapters a search is scored for, spelled as `generate --adapter` spells them, each
-#: with the model `search_features` scores for it. `linear_data` is absent: it fits a
-#: per-problem slowdown, which no pooled regression on the log target stands in for.
-SEARCH_ADAPTERS = {"tree_data": "tree", "mlp_data": "mlp_data"}
-#: The adapter pass reads one layout of the graphs into folds for every seed (the seed varies
-#: the model, not the folds), so these folds are disjoint graph sets: it picks candidates on
-#: DISCOVERY, confirms each pick on CONFIRM, checks removals on REMOVAL, and chooses between
-#: the pruned and pre-prune sets on CONFIRM + REMOVAL.
-ADAPTER_FOLD_SEED = 0
-ADAPTER_DISCOVERY = (0, 1)
-ADAPTER_CONFIRM = (2, 3)
-ADAPTER_REMOVAL = (4,)
-#: A paired difference counts when it exceeds this many standard errors.
-ADAPTER_Z = 2.0
-#: The order templates are offered to the adapter pass.
-ADAPTER_TEMPLATES = ("tier", "grid", "pad", "ratio")
-#: Sets of at most this many features are fit on every feature at every split.
-SUBSAMPLE_ABOVE = 32
-LGBM_PARAMS = {
-    # Huber on the log target: it fits a few boosting rounds closer than l1, which is what
-    # lets a derived feature show a gain over the raw dims it is made of.
-    "objective": "huber",
-    "alpha": 0.3,
-    "learning_rate": 0.2,
-    "num_leaves": 63,
-    "min_data_in_leaf": 10,
-    "feature_fraction": 0.8,
-    "max_bin": 127,
-    "verbose": -1,
-    "deterministic": True,
-    "force_row_wise": True,
-}
+GATE_FOLDS = (FOLDS - 1,)
+#: Prefix sizes of the gain ranking that cross-validation scores (a shorter ranking is
+#: scored whole in place of the sizes it does not reach).
+LADDER = (4, 8, 16, 32, 64, 128)
+#: The best prefix goes to the gate only if its cross-validated gain over the baseline
+#: exceeds this many standard errors...
+SELECT_Z = 1.0
+#: ...and replaces the baseline only if its gain on the gate fold exceeds this many, the
+#: losses averaged over GATE_REPEATS refits of both recipes seeded GATE_SEED_STRIDE apart,
+#: and every refit's own gain exceeds GATE_REFIT_Z of its standard errors.
+GATE_Z = 2.0
+GATE_REPEATS = 2
+GATE_REFIT_Z = 1.0
+GATE_SEED_STRIDE = 1000
+#: A gain has a standard error only over at least this many graphs the loss scores, in the
+#: selection folds and in the gate's; with fewer the search keeps the baseline.
+MIN_SCORED_GRAPHS = 2
+#: The adapters a search is scored for, spelled as `generate --adapter` spells them.
+#: `linear_data` is absent: it fits a per-problem slowdown that no recipe search scores.
+SEARCH_ADAPTERS = ("tree_data", "mlp_data")
+#: What a search scores: a catalog ranker's regret, or an engine estimate's error.
+LOSSES = ("regret", "relative_error")
+#: The templates the search adds; base columns and presence flags are the baseline's.
+ADDED_TEMPLATES = ("pad", "ratio", "stride_order", "grid", "tier", "tile")
+DEFAULT_BOOST_ROUNDS = 500
 
 _DIMS = re.compile(r"(.*?)\.?dims\[(\d+)\]")
 _STRIDES = re.compile(r"(.*?)\.?strides\[(\d+)\]")
@@ -125,12 +123,6 @@ def _canonical(entry) -> str:
 def _literal(value: float):
     """A JSON number the evaluator reads back as the same value."""
     return int(value) if float(value).is_integer() else float(value)
-
-
-def _margin(error: float, z: float = 1.0) -> float:
-    """The smallest difference that counts against noise `error`: `z` times it, and never
-    less than MIN_TOLERANCE."""
-    return max(z * error, MIN_TOLERANCE)
 
 
 class _Pool:
@@ -398,6 +390,66 @@ def _derived_candidates(
             pool.add("tier", rounded.expr, rounded.values)
             fill = dim.over(rounded)
             pool.add("tier", fill.expr, fill.values)
+    _tile_candidates(pool, columns, column_terms, stats)
+
+
+def _tile_candidates(
+    pool: _Pool, columns: list[str], column_terms: dict[str, _Term], stats: dict
+) -> None:
+    """The tile template: a problem extent against a kernel's tile field, for a catalog
+    ranker, whose rows are one problem's configurations.
+
+    A tile field is a `kernel.*` column holding integers of at least 1, two or more of them
+    above 1 (bm, bn, bk...). An extent is a tensor dim, or a tensor's product of all its dims
+    but one (a convolution's GEMM view: N*H*W of the output is its M); every dim of such a
+    tensor must be read bare and hold integers of at least 1. For each pair, the tile count
+    `ceil_div(extent, field)` and the fill of the tiles `extent / (ceil_div(extent, field) *
+    field)`: what orders the configurations of one problem, which the raw dims and fields
+    give a tree only as a sawtooth it cannot fit."""
+
+    def whole(term: _Term) -> bool:
+        return (
+            not term.is_guarded and _is_integral(term.values) and term.values.min() >= 1
+        )
+
+    fields = [
+        name
+        for name in sorted(columns)
+        if name.startswith("kernel.")
+        and whole(column_terms[name])
+        and len(np.unique(column_terms[name].values[column_terms[name].values > 1]))
+        >= 2
+    ]
+    stats["tile_fields"] = fields
+    if not fields:
+        return
+    tensors: dict[str, dict[int, str]] = {}
+    for name in sorted(columns):
+        match = _DIMS.fullmatch(name)
+        if match:
+            tensors.setdefault(match.group(1), {})[int(match.group(2))] = name
+    extents: list[_Term] = []
+    for role, dims in sorted(tensors.items()):
+        terms = [column_terms[dims[index]] for index in sorted(dims)]
+        usable = [term for term in terms if whole(term)]
+        extents += [term for term in usable if term.values.min() < term.values.max()]
+        if len(usable) == len(terms) >= 3:
+            for skipped in range(len(terms)):
+                rest = _product(
+                    [t for place, t in enumerate(terms) if place != skipped]
+                )
+                if rest.values.min() < rest.values.max():
+                    extents.append(rest)
+    for extent in extents:
+        for name in fields:
+            field = column_terms[name]
+            count = _Term(
+                {"ceil_div": [extent.expr, field.expr]},
+                np.ceil(extent.values / field.values),
+            )
+            pool.add("tile", count.expr, count.values)
+            fill = extent.over(_product([count, field]))
+            pool.add("tile", fill.expr, fill.values)
 
 
 def _column_terms(
@@ -539,373 +591,175 @@ def _folds(group_ids: np.ndarray, seed: int, folds: int) -> np.ndarray:
     return fold_of_problem[np.searchsorted(problems, group_ids)]
 
 
-class _Scorer:
-    """Grouped K-fold held-out MAE of LightGBM on the log target, over the seed list."""
+class _Trainer:
+    """Fits the model a recipe is scored with on the log of the target and predicts it:
+    LightGBM with `train`'s parameters (`tree_data`), or the MLP ensemble `train` fits
+    (`mlp_data`, with the caller's `fit_mlp` options, its members included, and whole graphs
+    held out for its early stopping). One network alone is too noisy to gate on: its seed
+    moves the regret about as much as a recipe does."""
 
-    def __init__(
-        self, matrix: np.ndarray, target: np.ndarray, groups: np.ndarray, seeds, folds
-    ) -> None:
+    def __init__(self, boost_rounds: int, mlp_options: dict | None, seed: int) -> None:
+        self.boost_rounds, self.seed = boost_rounds, seed
+        self.mlp_options = dict(mlp_options or {})
+        self.fits = 0
+
+    def tree(self, matrix: np.ndarray, label: np.ndarray, seed: int | None = None):
         import lightgbm
 
-        self.lightgbm = lightgbm
-        self.groups = groups
-        self.matrix, self.target = matrix, target
-        self.seeds, self.folds = list(seeds), folds
-        self.fold_of = [_folds(groups, seed, folds) for seed in self.seeds]
-        #: the adapter pass's folds: one layout, whatever the seeds
-        self.adapter_fold_of = _folds(groups, ADAPTER_FOLD_SEED, folds)
-        self.fits = 0
+        from .train_uhd import TREE_PARAMS
 
-    def score(
-        self, columns: list[int], clusters: list[list[int]] | None = None
-    ) -> tuple[float, float, np.ndarray | None]:
-        """(mean MAE over seeds, its std over seeds, permutation importance per cluster).
-
-        Importance is the rise in held-out error when a cluster's columns are shuffled
-        together within the held-out fold."""
-        position = {column: place for place, column in enumerate(columns)}
-        places = [[position[c] for c in cluster] for cluster in clusters or ()]
-        errors, rise = [], np.zeros(len(places))
-        for seed, fold_of in zip(self.seeds, self.fold_of):
-            total = 0.0
-            shuffled = np.zeros(len(places))
-            params = {**LGBM_PARAMS, "seed": seed}
-            if len(columns) <= SUBSAMPLE_ABOVE:
-                # A tree that sees a random 80% of two features often sees only the noise.
-                params["feature_fraction"] = 1.0
-            for fold in range(self.folds):
-                train = np.flatnonzero(fold_of != fold)
-                test = np.flatnonzero(fold_of == fold)
-                booster = self.lightgbm.train(
-                    params,
-                    self.lightgbm.Dataset(
-                        self.matrix[np.ix_(train, columns)],
-                        self.target[train],
-                        params={"max_bin": LGBM_PARAMS["max_bin"], "verbose": -1},
-                    ),
-                    num_boost_round=BOOST_ROUNDS,
-                )
-                self.fits += 1
-                held = self.matrix[np.ix_(test, columns)]
-                actual = self.target[test]
-                base = np.abs(booster.predict(held) - actual).sum()
-                total += base
-                order = np.random.default_rng(1000 * seed + fold).permutation(len(test))
-                for index, place in enumerate(places):
-                    saved = held[:, place].copy()
-                    held[:, place] = saved[order]
-                    shuffled[index] += (
-                        np.abs(booster.predict(held) - actual).sum() - base
-                    )
-                    held[:, place] = saved
-            errors.append(total / len(self.target))
-            rise += shuffled / len(self.target)
-        importance = rise / len(self.seeds) if clusters else None
-        return float(np.mean(errors)), float(np.std(errors)), importance
-
-
-def _clusters(matrix: np.ndarray) -> list[list[int]]:
-    """Connected components of the columns correlated past CLUSTER_CORRELATION."""
-    centered = matrix - matrix.mean(axis=0)
-    centered /= np.linalg.norm(centered, axis=0)
-    correlated = np.abs(centered.T @ centered) > CLUSTER_CORRELATION
-    parent = list(range(matrix.shape[1]))
-
-    def find(node: int) -> int:
-        while parent[node] != node:
-            parent[node] = parent[parent[node]]
-            node = parent[node]
-        return node
-
-    for first, second in zip(*np.nonzero(np.triu(correlated, 1))):
-        parent[find(int(second))] = find(int(first))
-    members: dict[int, list[int]] = {}
-    for column in range(matrix.shape[1]):
-        members.setdefault(find(column), []).append(column)
-    return sorted(members.values())
-
-
-def _prune(
-    scorer: "_Scorer",
-    current: list[int],
-    names: list[str],
-    estimate: dict,
-    dropped: list,
-) -> tuple[list[int], dict, float, float, list]:
-    """Remove features until each one left costs more than the noise to remove: refit
-    without it and the held-out score must rise by more than max(spread, MIN_TOLERANCE).
-
-    The weakest feature by its last known cost (to begin with, `estimate`: its permutation
-    importance) is refit without; it goes if the cost is within the noise, else its cost is
-    updated. Costs are exact only on a sweep of the whole set, so a sweep follows any removal
-    and ends the pass when it finds nothing weak. Returns (features, their exact costs,
-    score, spread, steps)."""
-    current = sorted(current)
-    score, spread, _ = scorer.score(current)
-    costs = dict(estimate)
-    steps = []
-    fresh = False
-    while True:
-        while len(current) > 1:
-            threshold = _margin(spread)
-            weak = [c for c in current if costs[c] <= threshold]
-            if not weak:
-                break
-            worst = min(weak, key=lambda c: (costs[c], names[c]))
-            trial = [c for c in current if c != worst]
-            trial_score, trial_spread, _ = scorer.score(trial)
-            cost = trial_score - score
-            removed = cost <= threshold
-            steps.append({"feature": names[worst], "cost": cost, "removed": removed})
-            logger.info(
-                "feature search prune: %s %s (cost %+.5f, tolerance %.5f, %d left)",
-                "removed" if removed else "kept",
-                names[worst],
-                cost,
-                threshold,
-                len(current) - removed,
-            )
-            if removed:
-                current, score, spread = trial, trial_score, trial_spread
-                del costs[worst]
-                fresh = False
-                dropped.append(
-                    {
-                        "feature": names[worst],
-                        "reason": f"prune: removal cost {cost:+.5f} within the noise "
-                        f"{threshold:.5f}",
-                    }
-                )
-            else:
-                costs[worst] = cost
-        if fresh or len(current) == 1:
-            break
-        costs = {
-            c: scorer.score([x for x in current if x != c])[0] - score for c in current
+        self.fits += 1
+        params = {
+            **TREE_PARAMS,
+            "seed": self.seed if seed is None else seed,
+            "deterministic": True,
+            "force_row_wise": True,
         }
-        fresh = True
-    if len(current) == 1:
-        costs = {current[0]: None}
-    return current, costs, score, spread, steps
+        return lightgbm.train(
+            params,
+            lightgbm.Dataset(matrix, label, params={"verbose": -1}),
+            num_boost_round=self.boost_rounds,
+        )
 
-
-class _MlpScorer:
-    """Held-out error of the real MLP trainer (`mlp.fit_mlp`, one ensemble member, early
-    stopping on whole graphs as `train` does, `options` its hidden/epochs/max_rows) per
-    (seed, fold) cell, on the adapter pass's one fold layout: the seed varies the model, so
-    the cells of a fold are repeats of one held-out set. The cells of a set are paired with
-    another set's."""
-
-    def __init__(self, scorer: "_Scorer", options: dict | None = None) -> None:
-        self.scorer = scorer
-        self.options = dict(options or {})
-        self.fits = 0
-        self._cells: dict = {}
-
-    def cells(self, columns: list[int], folds: tuple[int, ...]) -> np.ndarray:
-        """The held-out error of each (seed, fold) cell, shape (seeds, folds)."""
-        key = (tuple(columns), folds)
-        if key in self._cells:
-            return self._cells[key]
+    def predict(
+        self,
+        adapter: str,
+        matrix: np.ndarray,
+        label: np.ndarray,
+        groups: np.ndarray,
+        train: np.ndarray,
+        test: np.ndarray,
+        seed: int | None = None,
+    ) -> np.ndarray:
+        """The log target predicted on rows `test` by `adapter` fitted on rows `train`,
+        seeded `seed` (default: the search's)."""
+        seed = self.seed if seed is None else seed
+        if adapter == "tree_data":
+            return self.tree(matrix[train], label[train], seed).predict(matrix[test])
         from .mlp import fit_mlp
 
-        scorer = self.scorer
-        fold_of = scorer.adapter_fold_of
-        errors = []
-        for seed in scorer.seeds:
-            for fold in folds:
-                train = np.flatnonzero(fold_of != fold)
-                test = np.flatnonzero(fold_of == fold)
-                ensemble, _ = fit_mlp(
-                    scorer.matrix[np.ix_(train, columns)],
-                    scorer.target[train],
-                    **{**self.options, "members": 1, "seed": seed},
-                    groups=scorer.groups[train],
+        self.fits += 1
+        ensemble, _ = fit_mlp(
+            matrix[train],
+            label[train],
+            **{**self.mlp_options, "seed": seed},
+            groups=groups[train],
+        )
+        return ensemble.predict(np.asarray(matrix[test], dtype=np.float64))
+
+
+class _Loss:
+    """The loss a model is judged by, per graph (a graph's problems on several devices
+    averaged): the top-1 regret of a catalog ranker (`evaluate.regret_of` of the row its
+    prediction ranks first among a problem's rows, ties to the first row as `evaluate`
+    breaks them; a problem with one row is not scored), or the absolute relative error of an
+    engine estimate's predicted metric."""
+
+    def __init__(
+        self,
+        kind: str,
+        measured: np.ndarray,
+        objective: str,
+        graphs: np.ndarray,
+        problems: np.ndarray | None,
+    ) -> None:
+        if kind not in LOSSES:
+            raise ValueError(f"the loss must be one of {LOSSES}; got {kind!r}")
+        if kind == "regret" and problems is None:
+            raise ValueError("a regret needs the problem each row belongs to")
+        self.kind, self.measured, self.objective = kind, measured, objective
+        self.graphs, self.problems = graphs, problems
+
+    def scored(self, rows: np.ndarray) -> int:
+        """How many graphs among `rows` the loss scores: a catalog ranker's graph needs a
+        problem with two rows there."""
+        graphs = self.graphs[rows]
+        if self.kind == "relative_error":
+            return len(np.unique(graphs))
+        problems = self.problems[rows]
+        found, counts = np.unique(problems, return_counts=True)
+        return len(np.unique(graphs[np.isin(problems, found[counts > 1])]))
+
+    def per_graph(self, rows: np.ndarray, predicted: np.ndarray) -> np.ndarray:
+        """The mean loss of each graph among `rows` (ordered by graph id) from `predicted`,
+        the log target predicted on them."""
+        measured, graphs = self.measured[rows], self.graphs[rows]
+        if self.kind == "relative_error":
+            losses = np.abs(np.exp(predicted) - measured) / measured
+            owners = graphs
+        else:
+            problems = self.problems[rows]
+            key = -predicted if self.objective == "max" else predicted
+            order = np.lexsort((np.arange(len(rows)), key, problems))
+            ordered = problems[order]
+            starts = np.flatnonzero(np.r_[True, ordered[1:] != ordered[:-1]])
+            ends = np.r_[starts[1:], len(order)]
+            losses, owners = [], []
+            for start, end in zip(starts, ends):
+                if end - start < 2:
+                    continue
+                values = measured[order[start:end]]
+                oracle = values.max() if self.objective == "max" else values.min()
+                losses.append(
+                    regret_of(float(values[0]), float(oracle), self.objective)
                 )
-                self.fits += 1
-                predicted = ensemble.predict(scorer.matrix[np.ix_(test, columns)])
-                errors.append(float(np.abs(predicted - scorer.target[test]).mean()))
-        self._cells[key] = np.array(errors).reshape(len(scorer.seeds), len(folds))
-        return self._cells[key]
+                owners.append(graphs[order[start]])
+            losses, owners = np.asarray(losses), np.asarray(owners, dtype=np.int64)
+        _, inverse = np.unique(owners, return_inverse=True)
+        return np.bincount(inverse, weights=losses) / np.bincount(inverse)
 
 
-def _paired(worse: np.ndarray, better: np.ndarray) -> tuple[float, float]:
-    """(mean, standard error) of the fall in error from `worse` to `better`, cells shaped
-    (seeds, folds).
-
-    The seeds of one fold score the same held-out graphs, so they are averaged first and the
-    standard error is taken over the folds: cells that share graphs are not independent
-    draws. One fold has no spread to estimate: its standard error is 0, so the margin is the
-    MIN_TOLERANCE floor."""
-    difference = (worse - better).mean(axis=0)
+def _paired(baseline: np.ndarray, candidate: np.ndarray) -> tuple[float, float]:
+    """(mean, standard error) over graphs of the fall in loss from the baseline to the
+    candidate. One graph has no spread to estimate: its error is infinite, so no gain
+    counts."""
+    difference = baseline - candidate
     count = len(difference)
-    error = float(difference.std(ddof=1) / math.sqrt(count)) if count > 1 else 0.0
+    error = float(difference.std(ddof=1) / math.sqrt(count)) if count > 1 else math.inf
     return float(difference.mean()), error
 
 
-def _adapter_candidates(
-    scorer: "_Scorer", candidates: list[Candidate], current: list[int], budget: int
-) -> list[tuple[int, float]]:
-    """The derived features the adapter pass tries, as (index, LightGBM gain): per template
-    (tier, grid, pad, ratio) those not already kept, best gain first, dealt out across the
-    templates in that order until `budget` are chosen, so no template takes the whole pass.
-    The gain comes from a fit, with the first seed, on the rows outside the discovery folds.
+def _baseline_values(
+    frame: pd.DataFrame, baseline: list, metric: str | None, executable: str | None
+) -> np.ndarray:
+    """The baseline recipe on every row as `train` reads it: every optional feature a valid
+    graph of `metric` may leave unbound through value_or_default (`safe_signature`), and the
+    categorical encoding `train` derives from every reference, through the shared evaluator.
     """
-    pool = [
-        index
-        for index, candidate in enumerate(candidates)
-        if candidate.template in ADAPTER_TEMPLATES and index not in current
-    ]
-    if not pool:
-        return []
-    columns = sorted(set(current) | set(pool))
-    rows = np.flatnonzero(scorer.adapter_fold_of > max(ADAPTER_DISCOVERY))
-    booster = scorer.lightgbm.train(
-        {**LGBM_PARAMS, "seed": scorer.seeds[0]},
-        scorer.lightgbm.Dataset(
-            scorer.matrix[np.ix_(rows, columns)],
-            scorer.target[rows],
-            params={"max_bin": LGBM_PARAMS["max_bin"], "verbose": -1},
-        ),
-        num_boost_round=BOOST_ROUNDS,
+    guarded, _ = safe_signature(
+        [parse_signature_entry(entry) for entry in baseline], metric, executable
     )
-    gain = dict(zip(columns, booster.feature_importance("gain")))
-    queues = [
-        sorted(
-            (index for index in pool if candidates[index].template == template),
-            key=lambda index: (-gain[index], candidates[index].name),
-        )
-        for template in ADAPTER_TEMPLATES
-    ]
-    chosen = []
-    while len(chosen) < budget and any(queues):
-        for queue in queues:
-            if queue and len(chosen) < budget:
-                index = queue.pop(0)
-                chosen.append((index, float(gain[index])))
-    return chosen
+    encoding = derive_categorical_encoding(
+        frame, [reference[1:] for reference in signature_references(guarded)]
+    )
+    _, values = evaluate_feature_rows(frame, guarded, encoding, executable)
+    return np.asarray(values, dtype=np.float64).reshape(len(frame), len(baseline))
 
 
-def _adapter_pass(
-    scorer: "_Scorer",
-    candidates: list[Candidate],
-    current: list[int],
-    budget: int,
-    alternative: list[int] | None = None,
-    options: dict | None = None,
-) -> tuple[list[int], dict, dict]:
-    """Forward pass scored by the MLP the model will be trained as, on paired per-fold
-    differences (a fold's seeds averaged, the standard error over the folds): a derived
-    feature is picked if the held-out error on the DISCOVERY folds falls by more than
-    max(ADAPTER_Z standard errors, MIN_TOLERANCE), and kept only if the CONFIRM folds agree
-    (by more than one standard error, and MIN_TOLERANCE); an added feature is dropped again
-    if the REMOVAL fold, one fold whose standard error is 0, finds it costs no more than
-    MIN_TOLERANCE. The LightGBM prune can remove what the MLP uses, so `alternative` (the set
-    before the prune) plus the added features is scored too, and kept only if it beats the
-    pruned set by the pick's margin on the CONFIRM and REMOVAL folds. Returns (features,
-    report, the kept added features' removal costs).
-    """
-    started = time.monotonic()
-    mlp = _MlpScorer(scorer, options)
-    current = list(current)
-    discovery, confirm = ADAPTER_DISCOVERY, ADAPTER_CONFIRM
-    base = float(mlp.cells(sorted(current), discovery).mean())
-    tried, added = [], []
-    for index, gain in _adapter_candidates(scorer, candidates, current, budget):
-        before = mlp.cells(sorted(current), discovery)
-        after = mlp.cells(sorted(current + [index]), discovery)
-        delta, error = _paired(before, after)
-        picked = delta > _margin(error, ADAPTER_Z)
-        entry = {
-            "feature": candidates[index].name,
-            "template": candidates[index].template,
-            "lightgbm_gain": gain,
-            "mlp_score": float(after.mean()),
-            "mlp_delta": delta,
-            "mlp_delta_se": error,
-            "picked": picked,
-            "confirm_delta": None,
-            "added": False,
-        }
-        if picked:
-            entry["confirm_delta"], confirm_error = _paired(
-                mlp.cells(sorted(current), confirm),
-                mlp.cells(sorted(current + [index]), confirm),
-            )
-            entry["added"] = entry["confirm_delta"] > _margin(confirm_error)
-        tried.append(entry)
-        logger.info(
-            "feature search adapter pass: %s %s (delta %+.5f +- %.5f, confirm %s)",
-            "added" if entry["added"] else "tried",
-            candidates[index].name,
-            delta,
-            error,
-            entry["confirm_delta"],
+def _cross_validate(
+    trainer: _Trainer,
+    loss: _Loss,
+    matrix: np.ndarray,
+    label: np.ndarray,
+    fold_of: np.ndarray,
+) -> np.ndarray:
+    """Per-graph loss of LightGBM over the selection folds (every fold but the gate's), each
+    fold predicted by a fit on the other selection folds."""
+    selection = np.flatnonzero(~np.isin(fold_of, GATE_FOLDS))
+    predicted = np.empty(len(selection))
+    for fold in range(FOLDS):
+        if fold in GATE_FOLDS:
+            continue
+        held = fold_of[selection] == fold
+        predicted[held] = trainer.predict(
+            "tree_data",
+            matrix,
+            label,
+            loss.graphs,
+            selection[~held],
+            selection[held],
         )
-        if entry["added"]:
-            current.append(index)
-            added.append(index)
-    checks, costs = [], {}
-    for index in reversed(added):
-        without = sorted(c for c in current if c != index)
-        cost, error = _paired(
-            mlp.cells(without, ADAPTER_REMOVAL),
-            mlp.cells(sorted(current), ADAPTER_REMOVAL),
-        )
-        # One fold has no spread to estimate (its error is 0): the floor alone decides.
-        kept = cost > _margin(error)
-        checks.append(
-            {"feature": candidates[index].name, "mlp_removal_cost": cost, "kept": kept}
-        )
-        if kept:
-            costs[index] = cost
-        else:
-            current.remove(index)
-    choice = None
-    if alternative is not None:
-        wider = sorted(set(alternative) | set(costs))
-        if wider != sorted(current):
-            held = ADAPTER_CONFIRM + ADAPTER_REMOVAL
-            gain, error = _paired(
-                mlp.cells(sorted(current), held), mlp.cells(wider, held)
-            )
-            keep_wider = gain > _margin(error, ADAPTER_Z)
-            choice = {
-                "pruned_features": len(current),
-                "pruned_mlp_score": float(mlp.cells(sorted(current), held).mean()),
-                "pre_prune_features": len(wider),
-                "pre_prune_mlp_score": float(mlp.cells(wider, held).mean()),
-                "pre_prune_gain": gain,
-                "pre_prune_gain_se": error,
-                "chosen": "pre_prune" if keep_wider else "pruned",
-            }
-            if keep_wider:
-                current = wider
-        else:
-            choice = {"chosen": "pruned", "pre_prune_equals_pruned": True}
-    final = sorted(current)
-    report = {
-        "adapter": "mlp_data",
-        "set_choice": choice,
-        "budget": budget,
-        "members": 1,
-        "folds": {
-            "discovery": list(ADAPTER_DISCOVERY),
-            "confirm": list(ADAPTER_CONFIRM),
-            "removal": list(ADAPTER_REMOVAL),
-        },
-        "options": {
-            k: list(v) if isinstance(v, tuple) else v for k, v in mlp.options.items()
-        },
-        "base_score": base,
-        "final_score": float(mlp.cells(final, discovery).mean()),
-        "candidates": tried,
-        "removal_check": checks,
-        "added": [candidates[index].name for index in sorted(costs)],
-        "mlp_fits": mlp.fits,
-        "wall_seconds": time.monotonic() - started,
-    }
-    return final, report, costs
+    return loss.per_graph(selection, predicted)
 
 
 def search_features(
@@ -916,47 +770,72 @@ def search_features(
     target: str,
     objective: str,
     groups: pd.Series,
+    problems: pd.Series | None = None,
+    baseline: list | None = None,
     catalog_values: dict | None = None,
     catalog_source: str | None = None,
-    seeds=DEFAULT_SEEDS,
+    seed: int = 0,
     max_candidates: int = MAX_CANDIDATES,
-    floor: int = FLOOR,
     omitted: list = (),
     feature_evaluator: str | None = None,
-    adapter: str = "tree",
-    adapter_pass_budget: int = ADAPTER_PASS_BUDGET,
+    adapter: str = "tree_data",
+    boost_rounds: int = DEFAULT_BOOST_ROUNDS,
     mlp_options: dict | None = None,
     guards: dict[str, object] | None = None,
+    metric: str | None = None,
 ) -> dict:
-    """Search a recipe over the training rows `frame`; the report, whose `recipe` is the
-    features signature.
+    """Search what to add to `baseline` over the training rows `frame`; the report, whose
+    `recipe` is the features signature: `baseline` itself, or `baseline` plus the derived
+    features that won the gate.
 
     `columns` are the published columns the search may read (already past the exclusion
     rules), `presence_columns` the tensor identifiers it may read only as presence flags,
     `guards` the optional ones among them with the default a model reads when unbound (rows
-    that leave them unbound stay in the frame and take it, as the runtime does),
-    `groups` the graph each row belongs to: every fold holds whole graphs, so a graph's
-    rows on several devices never fall on both sides. The target's log is the regression label for
-    either objective: the search wants the features that explain it, not a ranking.
+    that leave them unbound stay in the frame and take it, as the runtime does), `groups`
+    the graph each row belongs to: every fold holds whole graphs, so a graph's rows on
+    several devices never fall on both sides. `problems` (a catalog ranker's: graph and
+    device) makes the loss the top-1 regret within each problem in the `objective`'s
+    direction; without it the loss is the relative error of the predicted target. Every
+    model fits the log of the target.
 
-    `seeds` deal the LightGBM validation folds anew; the adapter pass deals its folds once
-    (ADAPTER_FOLD_SEED), whatever the seeds, and its seeds vary the MLP.
+    `baseline` defaults to the base columns and presence flags; it is read as `train` reads
+    the recipe for a model of `metric` (every optional feature through value_or_default).
+    `seed` deals the folds and seeds every fit. `adapter` is the model the recipe will train,
+    and the gate fits it; LightGBM ranks and cross-validates the candidates whatever the
+    adapter. A gain needs MIN_SCORED_GRAPHS graphs the loss scores in the selection folds
+    and in the gate's; with fewer the search keeps the baseline and says why."""
+    from .train_uhd import TREE_PARAMS
 
-    `adapter` is the model the recipe will train: with `mlp_data` a forward pass scored by
-    the MLP follows the LightGBM elimination."""
     started = time.monotonic()
+    if adapter not in SEARCH_ADAPTERS:
+        raise ValueError(
+            f"the search scores a {' or '.join(SEARCH_ADAPTERS)} model, not {adapter!r}"
+        )
     measured = pd.to_numeric(frame[target], errors="coerce").to_numpy(dtype=np.float64)
     rows = np.isfinite(measured) & (measured > 0)
     if not rows.any():
         raise ValueError(f"no training row has a positive {target}")
     unusable = int((~rows).sum())
-    frame, groups = frame[rows], groups[rows]
+    frame, groups, measured = frame[rows], groups[rows], measured[rows]
     group_ids = pd.factorize(groups)[0]
     if group_ids.max() + 1 < FOLDS:
         raise ValueError(
-            f"the search needs at least {FOLDS} training problems for its {FOLDS}-fold "
-            f"validation; got {group_ids.max() + 1}"
+            f"the search needs at least {FOLDS} training graphs for its {FOLDS} folds; "
+            f"got {group_ids.max() + 1}"
         )
+    problem_ids = None if problems is None else pd.factorize(problems[rows])[0]
+    if problem_ids is not None and not (np.bincount(problem_ids) > 1).any():
+        raise ValueError(
+            "no problem has two rows to rank, so there is no regret to score; an engine "
+            "estimate's rows are scored by their relative error"
+        )
+    loss = _Loss(
+        "relative_error" if problems is None else "regret",
+        measured,
+        objective,
+        group_ids,
+        problem_ids,
+    )
     tiers, skipped_fields = _tier_fields(catalog_values or {})
     tiles, tile_source = tile_sizes(catalog_values or {})
     pool, details = build_candidates(
@@ -970,114 +849,218 @@ def search_features(
         feature_evaluator,
     )
     candidates = pool.candidates
-    if not candidates:
-        raise ValueError("every candidate feature is constant on the training rows")
-    names = [candidate.name for candidate in candidates]
-    matrix = np.column_stack([candidate.values for candidate in candidates])
-    label = np.log(frame[target].to_numpy(dtype=np.float64))
+    if baseline is None:
+        anchors = [c for c in candidates if c.template in ("base", "presence")]
+        if not anchors:
+            raise ValueError("every published column is constant on the training rows")
+        baseline = [c.entry for c in anchors]
+        base_matrix = np.column_stack([c.values for c in anchors])
+    else:
+        baseline = list(baseline)
+        base_matrix = _baseline_values(frame, baseline, metric, feature_evaluator)
+    in_baseline = {_canonical(entry) for entry in baseline}
+    offered = [
+        c
+        for c in candidates
+        if c.template in ADDED_TEMPLATES and c.name not in in_baseline
+    ]
+    label = np.log(measured)
+    fold_of = _folds(group_ids, seed, FOLDS)
+    selection = np.flatnonzero(~np.isin(fold_of, GATE_FOLDS))
+    gate = np.flatnonzero(np.isin(fold_of, GATE_FOLDS))
+    scored_graphs = {"selection": loss.scored(selection), "gate": loss.scored(gate)}
+    too_few = min(scored_graphs.values()) < MIN_SCORED_GRAPHS
+    trainer = _Trainer(boost_rounds, mlp_options, seed)
     logger.info(
-        "feature search: %d row(s), %d problem(s), %d candidate(s) %s",
+        "feature search: %d row(s), %d graph(s), baseline %d feature(s), %d candidate(s) "
+        "to add %s",
         len(frame),
         group_ids.max() + 1,
-        len(candidates),
+        len(baseline),
+        len(offered),
         pool.counts(),
     )
-    scorer = _Scorer(matrix, label, group_ids, seeds, FOLDS)
-    clusters = _clusters(matrix)
-    cluster_of = {column: index for index, c in enumerate(clusters) for column in c}
 
-    # Backward elimination from every candidate.
-    active = list(range(len(clusters)))
-    rounds, dropped = [], []
-    best = None
-    worse = 0
-    while True:
-        columns_now = sorted(c for index in active for c in clusters[index])
-        score, spread, importance = scorer.score(
-            columns_now, [clusters[index] for index in active]
+    ranking, gains, ladder, selected, gate_report = [], [], [], None, None
+    if offered and not too_few:
+        # Rank the candidates by their gain in one fit on the selection folds. A catalog
+        # ranker's fit reads the label less its problem's mean: what orders one problem's
+        # rows, not what tells big problems from small ones, which the regret never sees.
+        screen = np.hstack(
+            [base_matrix, np.column_stack([c.values for c in offered])]
+        ).astype(np.float32)
+        screened = label
+        if problem_ids is not None:
+            means = np.bincount(problem_ids, weights=label) / np.bincount(problem_ids)
+            screened = label - means[problem_ids]
+        booster = trainer.tree(screen[selection], screened[selection])
+        gains = booster.feature_importance("gain")[len(baseline) :]
+        ranking = sorted(
+            (place for place in range(len(offered)) if gains[place] > 0),
+            key=lambda place: (-gains[place], offered[place].name),
         )
-        rounds.append(
-            {
-                "round": len(rounds),
-                "score": score,
-                "spread": spread,
-                "features": len(columns_now),
-                "kept": [names[c] for c in columns_now],
-                "importance": dict(zip(active, importance)),
-                "active": list(active),
-            }
-        )
-        logger.info(
-            "feature search round %d: %d feature(s), score %.5f +- %.5f",
-            len(rounds) - 1,
-            len(columns_now),
-            score,
-            spread,
-        )
-        if best is None or score < best["score"]:
-            best = rounds[-1]
-        worse = worse + 1 if score > best["score"] + _margin(best["spread"]) else 0
-        if worse >= 2 or len(columns_now) <= floor:
-            break
-        # Whole clusters leave together, least important first.
-        order = sorted(
-            range(len(active)),
-            key=lambda place: (importance[place], clusters[active[place]][0]),
-        )
-        wanted = max(1, math.ceil(DROP_FRACTION * len(columns_now)))
-        leaving, count = [], 0
-        for place in order:
-            size = len(clusters[active[place]])
-            if count >= wanted:
-                break
-            if len(columns_now) - count - size >= floor:
-                leaving.append(active[place])
-                count += size
-        if not leaving:
-            break
-        for index in leaving:
-            dropped.extend(
-                {
-                    "feature": names[c],
-                    "reason": f"round {len(rounds) - 1}: least important cluster",
-                }
-                for c in clusters[index]
+        del screen
+    if ranking:
+        sizes = sorted({min(size, len(ranking)) for size in LADDER})
+        base_losses = _cross_validate(trainer, loss, base_matrix, label, fold_of)
+        best = None
+        for size in sizes:
+            matrix = np.hstack(
+                [
+                    base_matrix,
+                    np.column_stack([offered[p].values for p in ranking[:size]]),
+                ]
             )
-        active = [index for index in active if index not in leaving]
-
-    # The smallest set whose score is within the noise of the best round: the spread over
-    # seeds, and not under MIN_TOLERANCE.
-    chosen = min(
-        (r for r in rounds if r["score"] <= best["score"] + _margin(best["spread"])),
-        key=lambda r: (r["features"], r["score"]),
-    )
-    survivors = sorted(c for index in chosen["active"] for c in clusters[index])
-    rank = {c: chosen["importance"][cluster_of[c]] for c in survivors}
-    current, costs, final_score, final_spread, pruned = _prune(
-        scorer,
-        survivors,
-        names,
-        {c: float(rank[c]) for c in survivors},
-        dropped,
-    )
-    adapter_report, mlp_costs = None, {}
-    if adapter == "mlp_data":
-        current, adapter_report, mlp_costs = _adapter_pass(
-            scorer, candidates, current, adapter_pass_budget, survivors, mlp_options
+            losses = _cross_validate(trainer, loss, matrix, label, fold_of)
+            gain, error = _paired(base_losses, losses)
+            step = {
+                "added": size,
+                "cv_loss": float(losses.mean()),
+                "baseline_cv_loss": float(base_losses.mean()),
+                "gain": gain,
+                "gain_se": error,
+            }
+            ladder.append(step)
+            logger.info(
+                "feature search ladder: +%d feature(s), cv loss %.5f (baseline %.5f), "
+                "gain %+.5f +- %.5f",
+                size,
+                step["cv_loss"],
+                step["baseline_cv_loss"],
+                gain,
+                error,
+            )
+            if best is None or step["cv_loss"] < best["cv_loss"]:
+                best = step
+        if best["gain"] > SELECT_Z * best["gain_se"]:
+            selected = best
+    added: list[int] = []
+    if selected is not None:
+        trial = ranking[: selected["added"]]
+        candidate_matrix = np.hstack(
+            [base_matrix, np.column_stack([offered[p].values for p in trial])]
         )
-    final = sorted(current)
-    recipe = [candidates[c].entry for c in final]
-    verify_recipe(recipe, [candidates[c] for c in final], frame, feature_evaluator)
+        # Each repeat refits both recipes with its own seed. The standard error over graphs
+        # holds a fit fixed, and a fit's own luck (an MLP's early stop) moves every graph at
+        # once: the gate scores each recipe's per-graph loss averaged over the refits, and
+        # every refit must show the gain on its own (one MLP refit can carry it all).
+        repeats, totals = [], {"baseline": 0.0, "candidate": 0.0}
+        for repeat in range(GATE_REPEATS):
+            fit_seed = seed + GATE_SEED_STRIDE * repeat
+            scored = {}
+            for name, matrix in (
+                ("baseline", base_matrix),
+                ("candidate", candidate_matrix),
+            ):
+                predicted = trainer.predict(
+                    adapter, matrix, label, group_ids, selection, gate, fit_seed
+                )
+                scored[name] = loss.per_graph(gate, predicted)
+                totals[name] = totals[name] + scored[name] / GATE_REPEATS
+            gain, error = _paired(scored["baseline"], scored["candidate"])
+            repeats.append(
+                {
+                    "seed": fit_seed,
+                    "baseline_loss": float(scored["baseline"].mean()),
+                    "candidate_loss": float(scored["candidate"].mean()),
+                    "gain": gain,
+                    "gain_se": error,
+                }
+            )
+            logger.info(
+                "feature search gate (%s, seed %d): baseline %.5f, candidate %.5f, "
+                "gain %+.5f +- %.5f",
+                adapter,
+                fit_seed,
+                repeats[-1]["baseline_loss"],
+                repeats[-1]["candidate_loss"],
+                gain,
+                error,
+            )
+        gain, error = _paired(totals["baseline"], totals["candidate"])
+        passed = gain > GATE_Z * error and all(
+            r["gain"] > GATE_REFIT_Z * r["gain_se"] for r in repeats
+        )
+        gate_report = {
+            "model": adapter,
+            "graphs": int(len(totals["baseline"])),
+            "baseline_loss": float(totals["baseline"].mean()),
+            "candidate_loss": float(totals["candidate"].mean()),
+            "gain": gain,
+            "gain_se": error,
+            "z": GATE_Z,
+            "refit_z": GATE_REFIT_Z,
+            "passed": passed,
+            "repeats": repeats,
+        }
+        logger.info(
+            "feature search gate (%s, %d refits averaged): gain %+.5f +- %.5f: %s",
+            adapter,
+            GATE_REPEATS,
+            gain,
+            error,
+            "passed" if passed else "failed, keeping the baseline",
+        )
+        if passed:
+            added = trial
+    recipe = baseline + [offered[p].entry for p in added]
+    if added:
+        verify_recipe(
+            [offered[p].entry for p in added],
+            [offered[p] for p in added],
+            frame,
+            feature_evaluator,
+        )
+    if not offered:
+        decision = "baseline: no candidate to add"
+    elif too_few:
+        where = "gate" if scored_graphs["gate"] < MIN_SCORED_GRAPHS else "selection"
+        decision = (
+            f"baseline: the {where} folds hold {scored_graphs[where]} graph(s) the loss "
+            f"scores; a gain needs at least {MIN_SCORED_GRAPHS}"
+        )
+    elif not ranking:
+        decision = "baseline: no candidate has any gain"
+    elif selected is None:
+        decision = (
+            f"baseline: no prefix beats it by {SELECT_Z:g} standard error(s) in "
+            "cross-validation"
+        )
+    elif not added:
+        decision = f"baseline: the gate gain is within {GATE_Z:g} standard errors"
+    else:
+        decision = f"searched: {len(added)} feature(s) added, the gate passed"
+
+    def described(place: int) -> dict:
+        return {
+            "feature": offered[place].name,
+            "template": offered[place].template,
+            "gain": float(gains[place]),
+        }
+
     return {
         "schema": SCHEMA,
         "target": target,
         "objective": objective,
+        "loss": loss.kind,
         "rows": len(frame),
         "rows_without_positive_target": unusable,
-        "problems": int(group_ids.max() + 1),
-        "seeds": list(seeds),
+        "graphs": int(group_ids.max() + 1),
+        "seed": seed,
         "folds": FOLDS,
-        "model": {"lightgbm": LGBM_PARAMS, "boost_rounds": BOOST_ROUNDS},
+        "gate_folds": list(GATE_FOLDS),
+        "scored_graphs": scored_graphs,
+        "model": {
+            "screen": "tree_data",
+            "cross_validation": "tree_data",
+            "gate": adapter,
+            "lightgbm": TREE_PARAMS,
+            "boost_rounds": boost_rounds,
+            "mlp_options": {
+                k: list(v) if isinstance(v, tuple) else v
+                for k, v in trainer.mlp_options.items()
+            },
+        },
         "exclusions": settle_omissions(omitted, recipe),
         "catalog": {
             "source": catalog_source,
@@ -1091,6 +1074,7 @@ def search_features(
         },
         "candidates": {
             "total": len(candidates),
+            "offered": len(offered),
             "by_template": {
                 template: dict(stat) for template, stat in sorted(pool.stats.items())
             },
@@ -1098,50 +1082,20 @@ def search_features(
             "equal_candidates": pool.equal_candidates(),
             "grid_per_cu": details["grid_per_cu"],
             "grid_tiles": {"tiles": details["grid_tiles"], "source": tile_source},
-            "correlated_clusters": [
-                [names[column] for column in cluster]
-                for cluster in clusters
-                if len(cluster) > 1
-            ],
+            "tile_fields": details.get("tile_fields", []),
         },
-        "rounds": [
-            {
-                key: round_[key]
-                for key in ("round", "features", "score", "spread", "kept")
-            }
-            for round_ in rounds
-        ],
-        "selected": {
-            "round": chosen["round"],
-            "features": chosen["features"],
-            "score": chosen["score"],
-            "spread": chosen["spread"],
-            "best_round": best["round"],
-            "best_score": best["score"],
-        },
-        "prune": pruned,
-        "adapter_pass": adapter_report,
-        # The score and removal costs are LightGBM's, on the pruned set; a feature the
-        # adapter pass added carries the MLP's removal cost instead. When the adapter
-        # pass kept the pre-prune set, its extra features have neither.
+        "baseline": {"features": len(baseline)},
+        "ranking": [described(place) for place in ranking],
+        "ladder": ladder,
+        "selected": selected,
+        "gate": gate_report,
+        "decision": decision,
+        "chosen": "searched" if added else "baseline",
         "final": {
-            "score": final_score,
-            "spread": final_spread,
-            "mlp_score": (
-                None if adapter_report is None else adapter_report["final_score"]
-            ),
-            "features": [
-                {
-                    "feature": names[c],
-                    "template": candidates[c].template,
-                    "removal_cost": costs.get(c),
-                    "mlp_removal_cost": mlp_costs.get(c),
-                }
-                for c in final
-            ],
+            "features": len(recipe),
+            "added": [described(place) for place in added],
         },
-        "dropped": dropped,
-        "model_fits": scorer.fits,
+        "model_fits": trainer.fits,
         "wall_seconds": time.monotonic() - started,
         "recipe": recipe,
     }
@@ -1184,35 +1138,45 @@ def write_search(report: dict, directory: Path) -> dict[str, Path]:
 
 
 def search_summary(report: dict, paths: dict[str, Path]) -> dict:
-    """What `generation_manifest.json` records of a search."""
+    """What `generation_manifest.json` records of a search: what it chose and why."""
     return {
+        "schema": report["schema"],
         "report": str(paths["report"]),
         "recipe": str(paths["recipe"]),
+        "loss": report["loss"],
         "candidates": report["candidates"]["total"],
+        "offered": report["candidates"]["offered"],
         "by_template": {
             template: stat.get("kept", 0)
             for template, stat in report["candidates"]["by_template"].items()
         },
-        "rounds": len(report["rounds"]),
+        "baseline_features": report["baseline"]["features"],
         "features": len(report["recipe"]),
-        "adapter": report["adapter_pass"] and report["adapter_pass"]["adapter"],
-        "set_choice": report["adapter_pass"] and report["adapter_pass"]["set_choice"],
-        "mlp_score": report["adapter_pass"] and report["adapter_pass"]["final_score"],
-        "adapter_added": report["adapter_pass"] and report["adapter_pass"]["added"],
-        "score": report["final"]["score"],
-        "spread": report["final"]["spread"],
+        "chosen": report["chosen"],
+        "decision": report["decision"],
+        "selected": report["selected"],
+        "gate": report["gate"],
+        "added": [entry["feature"] for entry in report["final"]["added"]],
         "wall_seconds": report["wall_seconds"],
     }
 
 
 def _summary(report: dict) -> str:
+    loss = (
+        "mean top-1 regret per problem"
+        if report["loss"] == "regret"
+        else "mean absolute relative error"
+    )
     lines = [
         "# Feature search",
         "",
-        f"- target: `{report['target']}` ({report['objective']}), log MAE over "
-        f"{report['folds']}-fold validation by problem, seeds {report['seeds']}",
-        f"- rows: {report['rows']} in {report['problems']} problems",
-        f"- candidates: {report['candidates']['total']} "
+        f"- target: `{report['target']}` ({report['objective']}), scored by {loss}, "
+        f"averaged per graph; {report['folds']} folds by graph (seed {report['seed']}), "
+        f"folds {report['gate_folds']} the gate",
+        f"- rows: {report['rows']} in {report['graphs']} graphs",
+        f"- baseline: {report['baseline']['features']} features",
+        f"- candidates: {report['candidates']['total']}, {report['candidates']['offered']} "
+        "to add: "
         + ", ".join(
             f"{template} {stat.get('kept', 0)}"
             for template, stat in report["candidates"]["by_template"].items()
@@ -1227,53 +1191,48 @@ def _summary(report: dict) -> str:
                 }
             )
         ),
-        f"- rounds: {len(report['rounds'])}, best round {report['selected']['best_round']} "
-        f"({report['selected']['best_score']:.5f}); selected round "
-        f"{report['selected']['round']} ({report['selected']['features']} features, "
-        f"{report['selected']['score']:.5f})",
-        f"- final: {len(report['final']['features'])} features, score "
-        f"{report['final']['score']:.5f} +- {report['final']['spread']:.5f}",
+        f"- decision: {report['decision']}",
         f"- wall time: {report['wall_seconds']:.0f} s, {report['model_fits']} model fits",
     ]
-    adapter = report["adapter_pass"]
-    if adapter:
-        lines.append(
-            f"- adapter pass ({adapter['adapter']}): tried {len(adapter['candidates'])}, "
-            f"kept {len(adapter['added'])}; MLP score {adapter['base_score']:.5f} -> "
-            f"{adapter['final_score']:.5f}; set kept: "
-            f"{(adapter['set_choice'] or {}).get('chosen', 'pruned')}"
-        )
     if report["catalog"]["note"]:
         lines.append(f"- catalog: {report['catalog']['note']}")
-    lines += [
-        "",
-        "| feature | template | removal cost | MLP removal cost |",
-        "|---|---|---|---|",
-    ]
-    for entry in report["final"]["features"]:
-        costs = [entry["removal_cost"], entry["mlp_removal_cost"]]
-        lines.append(
-            f"| `{entry['feature']}` | {entry['template']} | "
-            + " | ".join("" if cost is None else f"{cost:+.5f}" for cost in costs)
-            + " |"
-        )
+    if report["ladder"]:
+        lines += [
+            "",
+            "Cross-validation (LightGBM, selection folds):",
+            "",
+            "| added | cv loss | baseline cv loss | gain | gain se |",
+            "|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {step['added']} | {step['cv_loss']:.5f} | {step['baseline_cv_loss']:.5f} "
+            f"| {step['gain']:+.5f} | {step['gain_se']:.5f} |"
+            for step in report["ladder"]
+        ]
+    gate = report["gate"]
+    if gate:
+        lines += [
+            "",
+            f"Gate ({gate['model']}, folds {report['gate_folds']}, {gate['graphs']} graphs): "
+            f"refits averaged, gain {gate['gain']:+.5f} +- {gate['gain_se']:.5f}, "
+            f"{'passed' if gate['passed'] else 'failed'} (needs {gate['z']:g} standard errors "
+            f"and {gate['refit_z']:g} on every refit):",
+            "",
+            "| seed | baseline loss | candidate loss | gain | gain se |",
+            "|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {r['seed']} | {r['baseline_loss']:.5f} | {r['candidate_loss']:.5f} "
+            f"| {r['gain']:+.5f} | {r['gain_se']:.5f} |"
+            for r in gate["repeats"]
+        ]
+    if report["final"]["added"]:
+        lines += ["", "| added feature | template | gain |", "|---|---|---|"]
+        lines += [
+            f"| `{entry['feature']}` | {entry['template']} | {entry['gain']:.1f} |"
+            for entry in report["final"]["added"]
+        ]
     return "\n".join(lines) + "\n"
-
-
-def search_seeds(seed: int) -> list[int]:
-    """The validation seeds of a search whose `--seed` is `seed`: that and the next two."""
-    return [seed + offset for offset in range(len(DEFAULT_SEEDS))]
-
-
-def _non_negative_int(text: str) -> int:
-    """An `--adapter-pass-budget`: a number of candidates, none included."""
-    try:
-        count = int(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
-    if count < 0:
-        raise argparse.ArgumentTypeError("the budget must not be negative")
-    return count
 
 
 def add_search_budget_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1284,14 +1243,6 @@ def add_search_budget_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=MAX_CANDIDATES,
         help=f"Refuse a search over more candidates (default: {MAX_CANDIDATES})",
-    )
-    parser.add_argument(
-        "--adapter-pass-budget",
-        type=_non_negative_int,
-        default=ADAPTER_PASS_BUDGET,
-        help="With --adapter mlp_data: the derived features the MLP-scored pass tries, "
-        "dealt out across the tier, grid, pad and ratio templates "
-        f"(default: {ADAPTER_PASS_BUDGET})",
     )
 
 
@@ -1311,8 +1262,29 @@ def add_feature_search_arguments(parser: argparse.ArgumentParser) -> None:
         "--objective",
         choices=("min", "max"),
         default="max",
-        help="Whether the target is minimised or maximised; recorded in the report "
-        "(default: max)",
+        help="Whether the target is minimised or maximised: the direction a regret picks "
+        "the best row in (default: max)",
+    )
+    parser.add_argument(
+        "--loss",
+        choices=LOSSES,
+        default="regret",
+        help="What the search scores: the top-1 regret within each problem (a graph on a "
+        "device), for a catalog ranker, or the relative error of the predicted target, for "
+        "an engine estimate (default: regret)",
+    )
+    parser.add_argument(
+        "--baseline",
+        metavar="JSON_FILE",
+        help="The features signature the search adds to (default: every published column "
+        "past the exclusion rules, and the presence flags)",
+    )
+    parser.add_argument(
+        "--knobs",
+        nargs="+",
+        default=[],
+        help="Kernel fields the recipe may read (the shipping UED's knobs); the tile "
+        "template pairs them with the problem's extents (default: none)",
     )
     parser.add_argument(
         "--group-by",
@@ -1345,17 +1317,21 @@ def add_feature_search_arguments(parser: argparse.ArgumentParser) -> None:
         "--seed",
         type=int,
         default=0,
-        help="The first validation seed: the search runs over this seed and the next two, "
-        "and the score is the mean over them and its spread their std; `generate "
-        "--feature-search` seeds its search the same way from its own --seed (default: 0)",
+        help="Deals the graphs into folds and seeds every fit; `generate --feature-search` "
+        "passes its own --seed (default: 0)",
     )
     parser.add_argument(
         "--adapter",
-        choices=tuple(SEARCH_ADAPTERS),
+        choices=SEARCH_ADAPTERS,
         default="tree_data",
         help="The model the recipe will train, spelled as `generate --adapter` spells it: "
-        "mlp_data adds a forward pass scored by the MLP trainer after the LightGBM "
-        "elimination (default: tree_data)",
+        "the gate fits it (default: tree_data)",
+    )
+    parser.add_argument(
+        "--num-boost-round",
+        type=int,
+        default=DEFAULT_BOOST_ROUNDS,
+        help=f"LightGBM rounds of every fit (default: {DEFAULT_BOOST_ROUNDS})",
     )
     add_search_budget_arguments(parser)
     parser.add_argument(
@@ -1409,9 +1385,18 @@ def run_feature_search(args: argparse.Namespace) -> int:
         # several devices is never on both sides of a split; --group-by names the columns
         # that together identify one.
         keys = _graph_keys(frame, args.group_by or [resolve_grouping(frame).columns[0]])
+        problems = None
+        if args.loss == "regret":
+            # A problem is a graph on a device, as `evaluate` groups one.
+            device = [
+                c for c in resolve_grouping(frame).columns[1:] if c in frame.columns
+            ]
+            problems = keys.astype(str)
+            for column in device:
+                problems = problems + "\x1f" + frame[column].astype(str)
         # No metric: every optional feature is guarded, whichever model reads the recipe.
         columns, identifiers, guards, omitted = search_inputs(
-            frame, published, None, [], None, args.feature_evaluator
+            frame, published, args.knobs, args.knobs, None, args.feature_evaluator
         )
         if args.catalog_values:
             catalog = json.loads(Path(args.catalog_values).read_text(encoding="utf-8"))
@@ -1421,6 +1406,11 @@ def run_feature_search(args: argparse.Namespace) -> int:
             source = str(Path(args.descriptor_tree).resolve())
         else:
             catalog, source = {}, None
+        baseline = (
+            json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+            if args.baseline
+            else None
+        )
         report = search_features(
             frame,
             columns=columns,
@@ -1429,18 +1419,23 @@ def run_feature_search(args: argparse.Namespace) -> int:
             target=args.target,
             objective=args.objective,
             groups=keys,
+            problems=problems,
+            baseline=baseline,
             catalog_values=catalog,
             catalog_source=source,
-            seeds=search_seeds(args.seed),
+            seed=args.seed,
             max_candidates=args.max_candidates,
             omitted=omitted,
             feature_evaluator=args.feature_evaluator,
-            adapter=SEARCH_ADAPTERS[args.adapter],
-            adapter_pass_budget=args.adapter_pass_budget,
+            adapter=args.adapter,
+            boost_rounds=args.num_boost_round,
         )
         paths = write_search(report, output)
     except (OSError, TypeError, ValueError, KeyError) as error:
         logger.error("%s", error)
         return 1
-    print(f"Searched {len(report['recipe'])} feature(s): {paths['recipe']}")
+    print(
+        f"Searched {len(report['recipe'])} feature(s) ({report['decision']}): "
+        f"{paths['recipe']}"
+    )
     return 0
