@@ -99,7 +99,7 @@ https://github.com/ROCm/TheRock/issues/2179
 |----------|---------|-------------|
 | `THEROCK_RELEASE` | `quartz` | Release version to install. `quartz` (default) resolves the newest [Quartz](https://github.com/ROCm/quartz)-selected Linux nightly with a passing ROCm build and published tarballs for `THEROCK_ARTIFACT_GROUP` via `projects/hipdnn/scripts/resolve_quartz_rocm.py` (within `QUARTZ_MAX_AGE_DAYS`). Pass `latest` for the unvetted newest nightly, or specify an explicit version such as `10.3.0a20261125` or `7.15.0.dev0+<sha>`. |
 | `QUARTZ_MAX_AGE_DAYS` | `14` | Maximum lookback window in days when `THEROCK_RELEASE=quartz`. |
-| `QUARTZ_RESOLVER_REF` | `develop` | `ROCm/rocm-libraries` git ref (commit SHA or branch) used to fetch `read_status_json.py` and `resolve_quartz_rocm.py` when `THEROCK_RELEASE=quartz`. |
+| `QUARTZ_RESOLVER_REF` | `40fff9d0e193d6cc0bec3cb378b83b916407f836` | `ROCm/rocm-libraries` git ref (pinned to `#16902`'s merge commit SHA by default) used to fetch `read_status_json.py` and `resolve_quartz_rocm.py` when `THEROCK_RELEASE=quartz`. |
 | `THEROCK_ASIC` | `gfx94X` | GPU architecture family prefix. Combined with `THEROCK_ASIC_VARIANT` to form the artifact group. |
 | `THEROCK_ASIC_VARIANT` | `dcgpu` | GPU variant suffix (e.g., `dcgpu`, `all`, `dgpu`). Combined with `THEROCK_ASIC` to form the artifact group. |
 | `THEROCK_ARTIFACT_GROUP` | `$THEROCK_ASIC-$THEROCK_ASIC_VARIANT` | Full artifact group override. The default `gfx94X-dcgpu` selects the current per-family multi-arch tarball. Use `multiarch` only when all GPU kernel packs are required; it is substantially larger. Choose other per-family group names from the [tarball feed](https://nightly.repo.amd.com/rocm/core/tarball/). |
