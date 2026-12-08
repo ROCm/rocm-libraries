@@ -45,17 +45,17 @@
  * (HIPDNN_TEST_EXPECTED_ARCH) and which selects the inventory below; the descriptors never
  * choose their own expectation.
  *
- * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 962 dq (369,
- *   368, 225) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
- *   of their own: the twin and the dSink reduce kernel as two launches). The 301
+ * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 955 dq (369,
+ *   368, 218) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
+ *   of their own: the twin and the dSink reduce kernel as two launches). The 297
  *   dq rows that serve a dB-storing bias name the dBias reduce kernel by symbol, a second
  *   entry point of the same code object: the fp32 one for an fp32 query or an f32 bias. Every
  *   dq row is a multi-launch pack: its `sources` hold the dQ kernel, the dBias reduce kernel
  *   on a dB-storing row (an entry naming the row's own object and the reduce symbol) and the
  *   tail-zero kernel, one of three tail-zero objects shared by dtype.
- * - gfx11-generic (every gfx11 member's shard): 33 prep, 222 dkdv (78, 78, 66) and 230 dq (82,
- *   82, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
- *   and f32-bias rows). The 74 dq rows that serve a dB-storing bias carry `sources` of the dQ
+ * - gfx11-generic (every gfx11 member's shard): 33 prep, 234 dkdv (84, 84, 66) and 242 dq (88,
+ *   88, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
+ *   and f32-bias rows). The 78 dq rows that serve a dB-storing bias carry `sources` of the dQ
  *   kernel, the dBias reduce kernel and the tail-zero kernel as code objects, the reduce one of
  *   three companions shared by dtype; the other dq rows (including the f32-bias rows built
  *   without the dBias store) carry the dQ and tail-zero kernels, the latter one of three
@@ -183,14 +183,14 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 962, 369, 368, 225}}},
+    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 955, 369, 368, 218}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},
     32,
     {-1, 1},
     {-1, 1},
-    301,
+    297,
     "fmha_bwd_dbias_reduce_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
@@ -203,14 +203,14 @@ const SplitContent GFX950_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX11_CONTENT{
-    {{{"prep", 33, 11, 11, 11}, {"dkdv", 222, 78, 78, 66}, {"dq", 230, 82, 82, 66}}},
+    {{{"prep", 33, 11, 11, 11}, {"dkdv", 234, 84, 84, 66}, {"dq", 242, 88, 88, 66}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {"bk"},
     0,
     {0},
     {0},
-    74,
+    78,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",

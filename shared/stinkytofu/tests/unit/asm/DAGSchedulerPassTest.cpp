@@ -1424,6 +1424,24 @@ TEST_F(DAGSchedulerPassTest, PrefetchLeadKeepsClearOfAnotherMovementsTensorLoad)
                          << scheduleOrder(*bb);
 }
 
+// PrefetchLeadCycles: windows of the block's first WMMA (after its operand-format override),
+// minus the 2-window placement offset, at least the single-stage threshold 8. Off (0) or a
+// block without WMMAs keeps PrefetchLeadWmmas.
+TEST_F(DAGSchedulerPassTest, PrefetchLeadCyclesUsesFirstWmmaLatency) {
+    dag::StageWmmaCounter f8;
+    f8.add(*createWmmaScaleF8(/*destStart=*/0, /*src0Start=*/100));
+    f8.add(*createWmmaScaleF4(/*destStart=*/8, /*src0Start=*/100));
+    dag::StageWmmaCounter f4;
+    f4.add(*createWmmaScaleF4(/*destStart=*/16, /*src0Start=*/100));
+    const dag::StageWmmaCounter none;
+
+    EXPECT_EQ(f8.requestedLead(25, 0), 25);
+    EXPECT_EQ(f8.requestedLead(25, 401), 49);  // ceil(401 / 8) - 2
+    EXPECT_EQ(f4.requestedLead(25, 401), 99);  // ceil(401 / 4) - 2
+    EXPECT_EQ(f8.requestedLead(25, 40), 8);    // ceil(40 / 8) - 2 = 3, kept multi-stage
+    EXPECT_EQ(none.requestedLead(25, 401), 25);
+}
+
 // Same overlap as above, with DsSpread on. The after barrier lands on the parent WMMA, so the
 // stage anchor must not put the dropped drain back. A restored drain would be the 24th WMMA.
 TEST_F(DAGSchedulerPassTest, StageAnchorLeavesOverlapParentFloorInPlace) {
@@ -4428,6 +4446,51 @@ TEST_F(DAGSchedulerPassTest, GirFenceWindowPinsBothHalvesOfTheBarrier) {
     EXPECT_TRUE(ordered(producer, wait));
     EXPECT_TRUE(ordered(signal, consumer));
     EXPECT_TRUE(ordered(wait, consumer)) << "the wait needs the consumer pin too";
+}
+
+// Reduced from the ULM SIA4 byte-identity failure: the window-edge result must follow program
+// order even when the allocator gives the two split-fence anchors the opposite address order.
+TEST_F(DAGSchedulerPassTest, GirFenceWindowOrderIgnoresAnchorAddresses) {
+    StinkyInstruction* read = createMovableDsLoad(/*destReg=*/0, /*addrReg=*/300, /*ldsToken=*/100);
+    auto firstAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/1);
+    auto secondAllocated = createMovableWorkgroupBarrier(bb, /*ldsToken=*/2);
+    auto lower = std::less<StinkyInstruction*>{}(firstAllocated.first, secondAllocated.first)
+                     ? firstAllocated
+                     : secondAllocated;
+    auto higher = lower == firstAllocated ? secondAllocated : firstAllocated;
+
+    // The supplied order is higher-address pair first. A pointer-keyed map silently reversed it.
+    std::vector<StinkyInstruction*> region{read, higher.first, higher.second, lower.first,
+                                           lower.second};
+    dag::RegionDAG regionDag = dag::buildRegisterDependencyDAG(region);
+    const unsigned readId = regionDag.instToId.at(read);
+    const unsigned higherSignal = regionDag.instToId.at(higher.first);
+    const unsigned higherWait = regionDag.instToId.at(higher.second);
+    const unsigned lowerSignal = regionDag.instToId.at(lower.first);
+    const unsigned lowerWait = regionDag.instToId.at(lower.second);
+    dag::addEdgeById(&regionDag.nodes[higherSignal], &regionDag.nodes[lowerSignal],
+                     regionDag.graph);
+    dag::addEdgeById(&regionDag.nodes[higherWait], &regionDag.nodes[lowerWait], regionDag.graph);
+
+    GirFenceWindowPath path;
+    path.readsBeforeSignal.push_back(read);
+    GirFenceWindowConstraints constraints;
+    constraints.byAnchor[higher.first].push_back(path);
+    constraints.byAnchor[lower.first].push_back(path);
+    GirFrameHazardAnalysis::Result hazards;
+    hazards.hazards.resize(1);
+    hazards.hazards.front().crossAgent = true;
+    GirPlanFenceCoverage coverage;
+    coverage.byHazard.resize(1);
+
+    dag::addGirFrameHazardEdges(regionDag, hazards, coverage, constraints);
+
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherSignal));
+    EXPECT_TRUE(regionDag.graph[readId].contains(higherWait));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerSignal));
+    EXPECT_FALSE(regionDag.graph[readId].contains(lowerWait));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerSignal));
+    EXPECT_TRUE(dag::hasPath(regionDag.graph, readId, lowerWait));
 }
 
 // A matching WAR relation owned by a neighboring path must not cross this split pair. Exact

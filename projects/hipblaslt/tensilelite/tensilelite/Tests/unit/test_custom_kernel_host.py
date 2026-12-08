@@ -137,6 +137,26 @@ def test_assign_custom_kernel_params_split_k_grid_is_accepted(grid):
     assert state["InternalSupportParams"]["SupportUserGSU"] is True
 
 
+def test_assign_custom_kernel_params_rocroller_streamk_rejects_gsu():
+    # The kernel does not implement GlobalSplitU. A TilesXY grid already
+    # raises; RocRollerStreamK must too, or the launch returns success with
+    # D unwritten.
+    state = _ck_state(GlobalSplitU=4, GlobalSplitUAlgorithm="MultipleBuffer")
+    state["CustomKernel"]["grid"] = ["RocRollerStreamK", "One", "One"]
+    state["CustomKernel"]["workspaceType"] = "RocRollerStreamK"
+    state["CustomKernel"]["args"] = [{"semantic": "RR_SKNumWGs"}]
+    with pytest.raises(RuntimeError, match="one GSU slice per tile"):
+        Solution._assignCustomKernelParameters(state)
+
+
+def test_assign_custom_kernel_params_rocroller_streamk_pieces_must_agree():
+    state = _ck_state()
+    state["CustomKernel"]["args"] = [{"semantic": "RR_SKNumWGs"}]
+    state["CustomKernel"]["workspaceType"] = "None"
+    with pytest.raises(RuntimeError, match="mixes rocRoller Stream-K"):
+        Solution._assignCustomKernelParameters(state)
+
+
 @pytest.mark.parametrize("over", [
     {"GlobalSplitU": 16},
     {"GlobalSplitU": -1},  # lets the runtime pick a split above 1
@@ -324,6 +344,19 @@ def test_custom_kernel_state_carries_uniform_summation_order():
     assert "uniformSummationOrder" in CustomKernel.StateKeys
     assert CustomKernel.FromOriginalState(base).uniformSummationOrder is False
     assert CustomKernel.FromOriginalState({**base, "uniformSummationOrder": True}).uniformSummationOrder is True
+
+
+def test_custom_kernel_state_carries_unroll():
+    # hipBLASLt matches a rocRoller kernel to rocRoller's pick on its declared
+    # unroll. 0, the default, is omitted from the serialized record.
+    base = {"name": "k", "args": [], "macrotile": [16, 16, 16], "threads": [64, 1, 1],
+            "grid": ["One", "One", "One"]}
+    absent = CustomKernel.FromOriginalState(base)
+    assert absent.unroll == 0
+    assert "unroll" not in absent.state()
+    declared = CustomKernel.FromOriginalState({**base, "unroll": 2})
+    assert declared.unroll == 2
+    assert declared.state()["unroll"] == 2
 
 
 def test_uso_capability_assignment_survives_missing_custom_kernel_name():
