@@ -174,6 +174,11 @@ void check_pair(const syevj_result<T>& r, rocblas_int b, rocblas_int n, double s
         EXPECT_NEAR(double(W[i]) / s, exact / s, tol) << "eigenvalue " << i;
     }
 
+    // NaN-sticky max
+    auto keep_max = [](double& m, double e) {
+        if(!std::isnan(m) && !(e <= m))
+            m = e;
+    };
     double resid = 0, orth = 0;
     for(rocblas_int j = 0; j < n; j++)
     {
@@ -186,8 +191,8 @@ void check_pair(const syevj_result<T>& r, rocblas_int b, rocblas_int n, double s
                 vv += conj(as_cd(V[k + i * n])) * as_cd(V[k + j * n]);
             }
             av -= as_cd(V[i + j * n]) * (double(W[j]) / s);
-            resid = max(resid, abs(av));
-            orth = max(orth, abs(vv - (i == j ? 1.0 : 0.0)));
+            keep_max(resid, abs(av));
+            keep_max(orth, abs(vv - (i == j ? 1.0 : 0.0)));
         }
     }
     EXPECT_LE(resid, tol) << "||A V - V L|| / s";
