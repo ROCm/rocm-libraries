@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "codegen/amdgpu_metadata.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -1472,6 +1473,79 @@ const char* jitkcArtifactSymbol(const jitkcArtifact_t* a)
 const char* jitkcArtifactMetadataJson(const jitkcArtifact_t* a)
 {
     return (a != nullptr) ? a->a.metadataJson.c_str() : "";
+}
+
+jitkcStatus_t jitkcArtifactReadElfResources(const jitkcArtifact_t* a,
+                                            jitkcElfResources_t* out,
+                                            jitkcDiag_t** diag)
+{
+    if((a == nullptr) || (out == nullptr))
+    {
+        return JITKC_STATUS_INVALID_ARGUMENT;
+    }
+    *out = jitkcElfResources_t{};
+    nlohmann::json root;
+    if(const std::string err
+       = jitkc::codegen::readMetadata(a->a.codeObject.data(), a->a.codeObject.size(), root);
+       !err.empty())
+    {
+        return fail(diag, JITKC_STATUS_INTERNAL_ERROR, err);
+    }
+    auto readU32 = [](const nlohmann::json& obj, const char* key) -> uint32_t {
+        auto it = obj.find(key);
+        if(it == obj.end())
+            return 0;
+        if(it->is_number_integer())
+        {
+            auto v = it->get<int64_t>();
+            return v > 0 ? static_cast<uint32_t>(v) : 0u;
+        }
+        if(it->is_string())
+        {
+            try
+            {
+                return static_cast<uint32_t>(std::stoul(it->get<std::string>()));
+            }
+            catch(...)
+            {
+                return 0;
+            }
+        }
+        return 0;
+    };
+    if(!root.contains("amdhsa.kernels") || !root["amdhsa.kernels"].is_array()
+       || root["amdhsa.kernels"].empty())
+    {
+        return fail(diag, JITKC_STATUS_INTERNAL_ERROR, "ELF metadata has no amdhsa.kernels entries");
+    }
+    auto fill = [&](const nlohmann::json& item) {
+        out->vgprCount = readU32(item, ".vgpr_count");
+        out->sgprCount = readU32(item, ".sgpr_count");
+        out->agprCount = readU32(item, ".agpr_count");
+        out->vgprSpillCount = readU32(item, ".vgpr_spill_count");
+        out->sgprSpillCount = readU32(item, ".sgpr_spill_count");
+        out->ldsBytes = readU32(item, ".group_segment_fixed_size");
+        out->scratchBytes = readU32(item, ".private_segment_fixed_size");
+        out->wavefrontSize = readU32(item, ".wavefront_size");
+        out->maxFlatWorkgroupSize = readU32(item, ".max_flat_workgroup_size");
+    };
+    if(!a->a.symbol.empty())
+    {
+        for(const auto& item : root["amdhsa.kernels"])
+        {
+            if(item.contains(".symbol") && item[".symbol"].is_string()
+               && item[".symbol"].get<std::string>() == a->a.symbol)
+            {
+                fill(item);
+                return JITKC_STATUS_SUCCESS;
+            }
+        }
+        return fail(diag,
+                    JITKC_STATUS_INTERNAL_ERROR,
+                    "kernel symbol '" + a->a.symbol + "' not found in ELF amdhsa.kernels");
+    }
+    fill(root["amdhsa.kernels"][0]);
+    return JITKC_STATUS_SUCCESS;
 }
 const char* jitkcArtifactKey(const jitkcArtifact_t* a)
 {

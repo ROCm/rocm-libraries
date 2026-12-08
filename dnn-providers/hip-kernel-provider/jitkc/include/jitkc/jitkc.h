@@ -287,6 +287,24 @@ JITKC_API jitkcStatus_t jitkcArtifactLoad(const void* codeObject,
                                           jitkcArtifact_t** out,
                                           jitkcDiag_t** diag);
 
+/* Hardware resource usage parsed directly from the ELF .note (NT_AMDGPU_METADATA). */
+typedef struct jitkcElfResources
+{
+    uint32_t vgprCount;
+    uint32_t sgprCount;
+    uint32_t agprCount;
+    uint32_t vgprSpillCount;
+    uint32_t sgprSpillCount;
+    uint32_t ldsBytes;
+    uint32_t scratchBytes;
+    uint32_t wavefrontSize;
+    uint32_t maxFlatWorkgroupSize;
+} jitkcElfResources_t;
+
+JITKC_API jitkcStatus_t jitkcArtifactReadElfResources(const jitkcArtifact_t* a,
+                                                      jitkcElfResources_t* out,
+                                                      jitkcDiag_t** diag);
+
 /* ---- launching helpers ------------------------------------------------------------------ */
 
 JITKC_API jitkcStatus_t jitkcArgsCreate(jitkcArgs_t** out);

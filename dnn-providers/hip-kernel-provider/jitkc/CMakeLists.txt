@@ -205,6 +205,7 @@ set(JITKC_CLIENT_SOURCES
   ${CMAKE_CURRENT_BINARY_DIR}/jitkc_build_id.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/jitkc_embedded_std.cpp
   src/ir/ir.cpp
+  src/ir/bir_analysis.cpp
   src/desc/expr.cpp
   src/desc/descriptor.cpp
   src/desc/knob_space.cpp

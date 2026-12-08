@@ -12,7 +12,7 @@
 //             trees decline at the same stage compares equal); --text prints
 //             the BIR text (or diagnostic) after each line, ended by a line "@@END".
 #include "core/compiler.h"
-
+#include "ir/bir_analysis.h"
 #include <nlohmann/json.hpp>
 
 #include <array>
@@ -62,6 +62,7 @@ int run(int argc, char** argv)
     const std::string target = argv[2];
     const std::string stdDir = argv[3];
     const bool text = argc > 4 && std::string(argv[4]) == "--text";
+    const bool analyze = argc > 4 && std::string(argv[4]) == "--analyze";
     jitkc::desc::Descriptor d;
     if(const auto e = jitkc::desc::parseDescriptor(readAll(descPath), d); !e.empty())
     {
@@ -106,6 +107,7 @@ int run(int argc, char** argv)
             }
         }
         std::string bir;
+        std::string analysisJson;
         std::string diag;
         jitkc::PreparedCompile p;
         jitkc::Stage st = jitkc::prepareCompile(req, "bir-dump", p, diag);
@@ -122,6 +124,11 @@ int run(int argc, char** argv)
                     return "kernel code: " + gc.b.error();
                 }
                 bir = jitkc::ir::print(gc.b.kernel());
+                if(analyze)
+                {
+                    const auto* ti = jitkc::desc::findTarget(target);
+                    analysisJson = jitkc::ir::analyzeBir(gc.b.kernel(), *ti).json();
+                }
                 return "@@bir-dump-stop";
             };
             jitkc::Artifact art;
@@ -133,7 +140,14 @@ int run(int argc, char** argv)
         }
         if(st == jitkc::Stage::OK)
         {
-            std::printf("%s\n", fnv(bir).c_str());
+            if(analyze)
+            {
+                std::printf("%s\n", analysisJson.c_str());
+            }
+            else
+            {
+                std::printf("%s\n", fnv(bir).c_str());
+            }
             if(text)
             {
                 std::printf("%s\n@@END\n", bir.c_str());
