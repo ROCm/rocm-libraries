@@ -62,12 +62,12 @@ of a StreamK kernel, which the StreamK 3, 4 and 5 writers all store through part
 slots with their own emitters (emitTDMStorePartialsSetup, emitTDMStorePartialElement, emitTDMStorePartialsFlush).
 Solution sets _TDMStoreWorkspace where tdmStoreWorkspaceBypassReason lets the block take the workspace
 writes (tdmStoreWorkspaceVectorBypassReason guards a future type: no admitted one reaches it); elsewhere they keep
-buffer_store and TDMStoreInst stores only D. The kernel degrades in steps, and a workspace never rejects it: the staged
-workspace tile shares the LDS region of the D tile, which tdmStoreLdsReservation sizes to the larger tile, so where the
-workspace tile does not fit even unpadded, or lowers the workgroups the LDS lets a CU hold, Solution leaves the
-workspace writes on buffer_store and stages D alone; where the registers the TDM block of a workspace store takes do not
-fit when the kernel writer reaches that store (tdmStoreWorkspaceFits), the store keeps buffer_store. Only a D tile that
-does not fit rejects the kernel. The MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
+buffer_store and TDMStoreInst stores only D. The staged workspace tile shares the LDS region of the D tile: Solution
+stages it in segments of whole column blocks that each fit that region (tdmStoreWorkspaceSegments), so it adds no LDS
+to the kernel and never rejects it. Only a tile whose column blocks cannot be grouped so keeps the region of the whole
+workspace tile, which degrades in steps: where that tile does not fit even unpadded, or lowers the workgroups the LDS
+lets a CU hold, Solution leaves the workspace writes on buffer_store and stages D alone. Only a D tile that does not fit
+rejects the kernel. The MultipleBufferSingleKernel slots and every other workspace write keep buffer_store.
 
 TDMStoreInst covers every store of the final D, so the PostGSU kernel of the solution, which writes D after the
 GlobalSplitU slices of a workspace or after a StreamK parallel reduction, stores D with tensor_store_from_lds as well
@@ -75,7 +75,8 @@ GlobalSplitU slices of a workspace or after a StreamK parallel reduction, stores
 TDM_STORE_INST_SUFFIX, the name of the switch.
 """
 
-from contextlib import contextmanager
+from collections import namedtuple
+from contextlib import contextmanager, nullcontext
 from math import log2
 
 from rocisa.code import Label, Module
@@ -464,11 +465,15 @@ def _transferredColumns(state):
 
 
 def tdmStoreWorkspaceLdsBytes(state):
-  """Return the LDS bytes of the staged workspace tile alone, at its pitch (0 without _TDMStoreWorkspace): the part
-  of tdmStoreLdsReservation that Solution weighs when it steps down _TDMStoreWorkspaceLdsPad. The thread-linear
-  partial tiles of a StreamK kernel are staged in the same reservation."""
+  """Return the LDS bytes the staged workspace tile takes at once, at its pitch (0 without _TDMStoreWorkspace): its
+  longest segment where Solution stages it in segments (_TDMStoreWorkspaceSegmentBlocks), else the whole tile, the part
+  of tdmStoreLdsReservation that Solution weighs when it steps down _TDMStoreWorkspaceLdsPad. The thread-linear partial
+  tiles of a StreamK kernel are staged in the same reservation."""
   if not state.get("_TDMStoreWorkspace", False):
     return 0
+  blocks = state.get("_TDMStoreWorkspaceSegmentBlocks")
+  if blocks:
+    return tdmStoreWorkspaceSegmentBytes(state, blocks, state.get("_TDMStoreWorkspaceLdsPad", 0))
   return tdmStorePitch(state, workspace=True) * _transferredColumns(state) \
     * int(state["ProblemType"]["ComputeDataType"].numBytes())
 
@@ -489,9 +494,71 @@ def tdmStoreLdsBytes(state):
 
 def tdmStoreLdsReservation(state):
   """Return the LDS bytes Solution reserves at _TDMStoreLdsOffset for the staged tiles (0 without TDMStoreInst): the
-  D tile (tdmStoreLdsBytes) and, with _TDMStoreWorkspace, the workspace tile (tdmStoreWorkspaceLdsBytes), each at its
-  pitch. The block stages them in passes of the kernel that never run together, so the reservation holds the larger."""
+  D tile (tdmStoreLdsBytes) and, with _TDMStoreWorkspace, the workspace tile (tdmStoreWorkspaceLdsBytes, one segment of
+  it where it is staged in segments), each at its pitch. The block stages them in passes of the kernel that never run
+  together, so the reservation holds the larger: the D tile wherever the workspace tile is staged in segments."""
   return max(tdmStoreLdsBytes(state), tdmStoreWorkspaceLdsBytes(state))
+
+
+# A segment of the staged workspace tile that a store batch stages: index of count, the columns of every segment but the
+# last, which may be shorter, and whether the batch stages the last elements of its segment, after which the block
+# stores the segment.
+TDMStoreSegment = namedtuple("TDMStoreSegment", "index count columns last")
+
+
+def _columnBlocks(state):
+  """The column blocks of the tile: the contiguous column ranges that one index of the outer element loop (d1) covers
+  across the waves. With matrix instructions a wave tile index spans MatrixInstN x MatrixInstBN x MIWaveGroup[1]
+  columns, VectorWidthB times, so the tile has MIWaveTile[1] / VectorWidthB blocks; without them it has one."""
+  if not state["EnableMatrixInstruction"]:
+    return 1
+  return max(1, state["MIWaveTile"][1] // state["VectorWidthB"])
+
+
+def _segmentColumns(state, blocks):
+  """The columns the waves transfer for a segment of `blocks` column blocks: its columns rounded up to a multiple of a
+  wave's columns of the segment, as _transferredColumns rounds the tile's."""
+  columns = state["MacroTile1"] // _columnBlocks(state) * blocks
+  perWave = -(-columns // (state["NumThreads"] // state["WavefrontSize"]))
+  return -(-columns // perWave) * perWave
+
+
+def tdmStoreWorkspaceSegmentBytes(state, blocks, pad):
+  """The LDS bytes of a segment of `blocks` column blocks of the staged workspace tile at pitch MacroTile0 + pad."""
+  return (state["MacroTile0"] + pad) * _segmentColumns(state, blocks) \
+    * int(state["ProblemType"]["ComputeDataType"].numBytes())
+
+
+def tdmStoreWorkspaceSegments(state):
+  """(segments, blocks, pad) of the staged workspace tile of a _TDMStoreWorkspace kernel: segments of `blocks` column
+  blocks (_columnBlocks), the last holding the rest, with blocks the most whose segment fits the region of the staged
+  D tile at D's final pad (tdmStoreLdsBytes), so the tile stages in the fewest segments, and pad the first of
+  tdmStoreWorkspaceLdsPads that keeps that count, so the workspace adds no LDS to the kernel. (0, 0, None) where not
+  even one column block fits: the compute type is wider than D and the tile has too few column blocks along N."""
+  region = tdmStoreLdsBytes(state)
+  total = _columnBlocks(state)
+  fits = {}
+  for pad in tdmStoreWorkspaceLdsPads(state):
+    blocks = next((b for b in range(total, 0, -1) if tdmStoreWorkspaceSegmentBytes(state, b, pad) <= region), 0)
+    if blocks:
+      fits.setdefault(-(-total // blocks), (blocks, pad))
+  if not fits:
+    return 0, 0, None
+  segments = min(fits)
+  return (segments,) + fits[segments]
+
+
+def tdmStoreWorkspaceBatchSegments(kernel, atomic, tdmStoreLdsBase, numElements):
+  """(segments, elements of every segment but the last) of a store that stages its tile in more than one segment: the
+  workspace store of a _TDMStoreWorkspace kernel through the TDM block tdmStoreLdsBase, whose numElements elements
+  hold as many elements in each column block; (0, numElements) for any other store."""
+  segments = kernel.get("_TDMStoreWorkspaceSegments", 0)
+  if tdmStoreLdsBase is None or not kernel.get("_TDMStoreWorkspace", False) or not storesWorkspace(kernel, atomic) \
+      or segments <= 1:
+    return 0, numElements
+  blocks = _columnBlocks(kernel)
+  assert numElements % blocks == 0, "every column block holds as many elements"
+  return segments, numElements // blocks * kernel["_TDMStoreWorkspaceSegmentBlocks"]
 
 
 def storesFinalD(kernel, atomic):
@@ -510,7 +577,7 @@ def storesWorkspace(kernel, atomic):
   return not atomic and kernel["_GlobalAccumulation"] == "MultipleBuffer"
 
 
-def tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspaceFits=True):
+def tdmStoreBlocks(kernel, edge, atomic, vectorWidths):
   """Return the vector widths of the store blocks of one beta that store through the TDM block.
 
   vectorWidths are the store blocks generateBetaModules builds, the store-width cascade: the widest,
@@ -524,22 +591,21 @@ def tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspaceFits=True):
   masks and vector width of their block; any other one reaches generateBetaModules without edge, as the one
   block of the store vector width (tdmStoreSinglePath). Only a block that storesFinalD uses it, not a GSU or
   StreamK partial-tile store, except that the blocks of the workspace store of a _TDMStoreWorkspace kernel, a GSU
-  MultipleBuffer slice (storesWorkspace), are picked the same way unless workspaceFits says that the registers of its
-  TDM block do not fit (tdmStoreWorkspaceFits).
+  MultipleBuffer slice (storesWorkspace), are picked the same way.
   """
-  if not _storesThroughTDM(kernel, atomic, workspaceFits):
+  if not _storesThroughTDM(kernel, atomic):
     return set()
   return set(vectorWidths) if edge else {max(vectorWidths)}
 
 
-def _storesThroughTDM(kernel, atomic, workspaceFits=True):
+def _storesThroughTDM(kernel, atomic):
   """Whether the blocks of a store go through the TDM block: with TDMStoreInst a final-D store, and the workspace store
-  of a _TDMStoreWorkspace kernel where the registers of its TDM block fit (workspaceFits)."""
+  of a _TDMStoreWorkspace kernel."""
   return kernel["TDMStoreInst"] and (storesFinalD(kernel, atomic) or (
-    workspaceFits and kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic)))
+    kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic)))
 
 
-def tdmStoreSinglePath(kernel, edge, atomic, workspaceFits=True):
+def tdmStoreSinglePath(kernel, edge, atomic):
   """Whether a store with edge blocks goes to generateBetaModules as one TDM block in place of its store-width
   cascade.
 
@@ -550,10 +616,10 @@ def tdmStoreSinglePath(kernel, edge, atomic, workspaceFits=True):
   gets that block alone: no edge check, no EdgeN or EdgeM block and none of their labels. A store without edge
   blocks, such as the OptNLL store, is one block already. A kernel with such outputs keeps the cascade for its
   final-D store, whose edge blocks need their masks. The workspace store of a _TDMStoreWorkspace kernel goes the same
-  way where the registers of its TDM block fit (workspaceFits): tensor_dim bounds its GSU slice, which has the shape of
+  way: tensor_dim bounds its GSU slice, which has the shape of
   D, and the GSU>1 pass that writes it writes no output beyond C and D (tdmStoreWorkspaceBypassReason).
   """
-  return edge and _storesThroughTDM(kernel, atomic, workspaceFits) \
+  return edge and _storesThroughTDM(kernel, atomic) \
     and (storesWorkspace(kernel, atomic) or not hasEpilogueSideEffects(kernel["ProblemType"]))
 
 
@@ -662,7 +728,11 @@ def _tdmStoreLdsAddress(gwb, module: Module, coordOffset0, coordOffset1, span=0,
   then holds. folded is the fold tmpVgpr already holds, base + folded, when the caller knows that nothing has written
   tmpVgpr since; an element with that fold reuses it. foldRead says that a DS access issued since the last wait for
   VM_VSRC may still be reading tmpVgpr as its address."""
-  offset = (coordOffset1 * tdmStagedPitch(gwb) + coordOffset0) * tdmStagedBpe(gwb)
+  # A batch of a workspace tile staged in segments stages its segment from the start of the region.
+  segment, first = getattr(gwb, "tdmStoreSegment", None), getattr(gwb, "tdmSegmentColumn", 0)
+  if segment is not None:
+    assert 0 <= coordOffset1 - first < segment.columns, "a batch stages columns of its segment"
+  offset = ((coordOffset1 - first) * tdmStagedPitch(gwb) + coordOffset0) * tdmStagedBpe(gwb)
   high, low = tdmStoreLdsSplit(offset, span)
   if not high:
     return gwb.tdmStoreLdsBase, low, folded
@@ -796,7 +866,7 @@ def emitTDMStoreStaging(gwb, stagedElements) -> Module:
   return module
 
 
-def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
+def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc, segment=None):
   """Fill the descriptor of this wave's columns of the tile of tensor tc (C or D) and of the staged tile.
 
   Each wave covers ceil(MacroTile1/numWaves) consecutive columns: tile tdmStagedPitch x those columns, M-contiguous
@@ -813,7 +883,10 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   other kernel before its descriptor is built. TDM data_size is at most 8 bytes, so a
   complex double element is two 8-byte units, in which tensor_dim0, tile0 and the stride count, the doubled stride in
   the 48 bits of its field; the byte offsets and the staged tile do not change. In a workspace block
-  tensor D is the GSU slice of the workspace at SrdD, and bpe and the pitch are the workspace tile's.
+  tensor D is the GSU slice of the workspace at SrdD, and bpe and the pitch are the workspace tile's. For a segment
+  (TDMStoreSegment) of a workspace tile staged in segments, the waves share the segment's columns the same way, from
+  its first column, the region holds the segment from its start, and tensor_dim1 ends at the end of the segment
+  (_segmentEnd).
   """
   assert len(gwb.kernel["PackedC0IndicesX"]) == 1 and len(gwb.kernel["PackedC1IndicesX"]) == 1, \
     "the TDM block assumes one free index per operand"
@@ -824,6 +897,8 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   pitch = tdmStagedPitch(gwb)
   ws = gwb.kernel["WavefrontSize"]
   colsPerWave = _waveColumns(gwb.kernel)
+  if segment is not None:
+    colsPerWave = -(-segment.columns // (gwb.kernel["NumThreads"] // ws))
   stride1 = "Stride%s%s" % (tc, kw.states.indexChars[gwb.kernel["PackedC1IndicesX"][0]])
   srd = "SrdTD" if tc == "D" and gwb.kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel" else "Srd" + tc
   sizeI = kw.sizeRef(gwb.kernel["ProblemType"]["Index0"])
@@ -838,6 +913,8 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   module.add(SMulI32(dst=sgpr(g0 + 1), src0=sgpr(col), src1=pitch * bpe, comment="its LDS address"))
   if gwb.kernel["_TDMStoreLdsOffset"]:
     module.add(SAddU32(dst=sgpr(g0 + 1), src0=sgpr(g0 + 1), src1=gwb.kernel["_TDMStoreLdsOffset"], comment="+ LDS offset of the staged tile"))
+  if segment is not None and segment.index:
+    module.add(SAddU32(dst=sgpr(col), src0=sgpr(col), src1=segment.index * segment.columns, comment="+ first column of the segment"))
   module.add(SMulHIU32(dst=sgpr(g0 + 3), src0=sgpr(col), src1=sgpr(stride1), comment="hi(column*Stride%s)" % tc))
   module.add(SMulI32(dst=sgpr(g0 + 2), src0=sgpr(col), src1=sgpr(stride1), comment="lo(column*Stride%s)" % tc))
   module.add(SMulI32(dst=sgpr(dim), src0=sgpr("WorkGroup0"), src1=mt0, comment="wg0*MT0"))
@@ -859,8 +936,11 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   module.add(tdm.setTensorDim0(g1, dim, scratch))
   module.add(SMulI32(dst=sgpr(dim), src0=sgpr("WorkGroup1"), src1=gwb.kernel["MacroTile1"], comment="wg1*MT1"))
   module.add(SAddU32(dst=sgpr(col), src0=sgpr(col), src1=sgpr(dim), comment="first %s column of this wave" % tc))
-  if _unevenColumns(gwb.kernel):
-    module.add(SAddU32(dst=sgpr(dim), src0=sgpr(dim), src1=gwb.kernel["MacroTile1"], comment="end of the tile"))
+  if segment is not None or _unevenColumns(gwb.kernel):
+    if segment is not None:
+      module.add(SAddU32(dst=sgpr(dim), src0=sgpr(dim), src1=_segmentEnd(gwb.kernel, segment), comment="end of the segment"))
+    else:
+      module.add(SAddU32(dst=sgpr(dim), src0=sgpr(dim), src1=gwb.kernel["MacroTile1"], comment="end of the tile"))
     module.add(SMinU32(dst=sgpr(dim), src0=sizeJ, src1=sgpr(dim), comment="column bound = min(SizeJ, end of the tile)"))
     module.add(SSubU32(dst=sgpr(dim1), src0=sgpr(dim), src1=sgpr(col), comment="tensor_dim1 = column bound - first column"))
     module.add(tdm.setTensorDim1(g1, dim1, scratch))
@@ -872,10 +952,44 @@ def _tdmStoreDescriptor(gwb, module: Module, tdm, g0, g1, tmp, tc):
   module.add(tdm.setTensorStride0(g1, stride1, units))
 
 
-def _skipTest(gwb, sizeJ, tmp):
+def _segmentEnd(kernel, segment):
+  """The tile column after the last column of `segment`: the last segment, which may be shorter, ends at the end of the
+  tile."""
+  return min((segment.index + 1) * segment.columns, kernel["MacroTile1"])
+
+
+def _tdmStoreSegmentPatch(gwb, module: Module, tdm, g0, g1, tmp, scratch, segment):
+  """Move the descriptor of the previous segment of a workspace tile staged in segments on to `segment`. The flushes of
+  the segments run in order and share the descriptor SGPRs: the first builds the descriptor (_tdmStoreDescriptor) and
+  each later one changes only what differs between segments, the first column of the wave in the first tmp SGPR, the
+  global address in group0, the column bound in the second tmp SGPR and tensor_dim1. The LDS address and the tile stay,
+  since every segment is staged from the start of the region. scratch is a pair of free SGPRs."""
+  kw = gwb.parentWriter
+  bpe = tdmStagedBpe(gwb)
+  col, bound = tmp.idx, tmp.idx + 1
+  stride1 = "StrideD%s" % kw.states.indexChars[gwb.kernel["PackedC1IndicesX"][0]]
+  sizeJ = kw.sizeRef(gwb.kernel["ProblemType"]["Index1"])
+  module.add(SAddU32(dst=sgpr(col), src0=sgpr(col), src1=segment.columns, comment="first column of this wave in the segment"))
+  module.add(SMulHIU32(dst=sgpr(scratch + 1), src0=sgpr(stride1), src1=segment.columns, comment="hi(segment columns*StrideD)"))
+  module.add(SMulI32(dst=sgpr(scratch), src0=sgpr(stride1), src1=segment.columns, comment="lo(segment columns*StrideD)"))
+  if bpe > 1:
+    module.add(SLShiftLeftB64(dst=sgpr(scratch, 2), src=sgpr(scratch, 2), shiftHex=int(log2(bpe)), comment="in bytes"))
+  module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=sgpr(scratch), comment="global address of the segment lo"))
+  module.add(SAddCU32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=sgpr(scratch + 1), comment="global address of the segment hi"))
+  module.add(SMulI32(dst=sgpr(bound), src0=sgpr("WorkGroup1"), src1=gwb.kernel["MacroTile1"], comment="wg1*MT1"))
+  module.add(SAddU32(dst=sgpr(bound), src0=sgpr(bound), src1=_segmentEnd(gwb.kernel, segment), comment="end of the segment"))
+  module.add(SMinU32(dst=sgpr(bound), src0=sizeJ, src1=sgpr(bound), comment="column bound = min(SizeJ, end of the segment)"))
+  module.add(SSubU32(dst=sgpr(scratch), src0=sgpr(bound), src1=sgpr(col), comment="tensor_dim1 = column bound - first column"))
+  module.add(SAndB32(dst=sgpr(g1 + 2), src0=sgpr(g1 + 2), src1=hex(0x0000FFFF), comment="clear tensor_dim1 lo"))
+  module.add(SAndB32(dst=sgpr(g1 + 3), src0=sgpr(g1 + 3), src1=hex(0xFFFF0000), comment="clear tensor_dim1 hi"))
+  module.add(tdm.setTensorDim1(g1, scratch, scratch + 1))
+
+
+def _skipTest(gwb, sizeJ, tmp, bounded=False):
   """The compare whose SCC skips this wave's transfer: none of its columns is before the column bound, SizeJ or,
-  when MacroTile1 is not a multiple of the number of waves, min(SizeJ, end of the tile)."""
-  if _unevenColumns(gwb.kernel):
+  when MacroTile1 is not a multiple of the number of waves, min(SizeJ, end of the tile), or for a segment (bounded),
+  min(SizeJ, end of the segment)."""
+  if bounded or _unevenColumns(gwb.kernel):
     return SCmpLeU32(src0=sgpr(tmp.idx + 1), src1=sgpr(tmp.idx), comment="all columns of this wave at or past the column bound?")
   return SCmpLeU32(src0=sizeJ, src1=sgpr(tmp.idx), comment="all columns of this wave at or past SizeJ?")
 
@@ -965,52 +1079,18 @@ def _flushSgprs(writer, purpose):
       yield group1, group0, tmp
 
 
-def tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
-  """Whether the TDM block of a workspace store fits the registers left when the kernel writer reaches the store. The
-  writer generates the block where it does, and the store with buffer_store, as without TDMStoreInst, where it does not.
-
-  The block's store batch checks out batchSgprs SGPRs, pair-aligned, and holds them while the flush checks out
-  TDM_STORE_FLUSH_SGPRS, all under MaxSgpr. The block checks out the VGPRs of vgprs, (count, alignment) pairs, before its
-  batch is sized, all under MaxVgpr; the flush checks out no VGPR. A temporary the flush takes goes into
-  TDM_STORE_FLUSH_SGPRS, so this check counts it. The final-D store does not ask it."""
-  sgprs = ((batchSgprs, 2),) if batchSgprs else ()
-  return tmpGprListFits(writer.sgprPool, sgprs + TDM_STORE_FLUSH_SGPRS, writer.states.regCaps["MaxSgpr"]) \
-    and tmpGprListFits(writer.vgprPool, tuple(vgprs), writer.states.regCaps["MaxVgpr"])
+@contextmanager
+def _descriptorSgprs(writer, held):
+  """The descriptor SGPRs of a store flush, as (group1, group0, scratch pair): those the kernel writer holds for the
+  flushes of a workspace tile staged in segments (held), else the temporaries of _flushSgprs."""
+  if held is not None:
+    yield held
+  else:
+    with _flushSgprs(writer, "store") as sgprs:
+      yield sgprs
 
 
-def tdmStoreWorkspaceElementVgprs(writer, kernel, gwvw):
-  """(count, alignment) of the VGPRs one element of the batch of a workspace store without edge masks takes
-  (StoreState.numVgprsPerElement and align): the copy of its accumulators where the store reads them from the VGPR pool
-  (serializedStore), and its address VGPRs where it does not address a row with one VGPR, those of C as well with
-  GroupLoadStore. Such a store has no beta, no atomics and no outputs beyond D, which would add VGPRs."""
-  from ..AsmStoreState import addressVgprsPerElement, elementVgprAlign, valueCopyVgprs
-  valuC = gwvw * valueCopyVgprs(writer)
-  perAddr = addressVgprsPerElement(writer, kernel, _addressesRowsWithOneVgpr(kernel))
-  addr = perAddr * (2 if kernel["GroupLoadStore"] and kernel["ProblemType"]["UseBeta"] else 1)
-  return valuC + addr, elementVgprAlign(perAddr, valuC, 0)
-
-
-def _addressesRowsWithOneVgpr(kernel):
-  """Whether a store without edge masks or atomics addresses the columns of a row with one VGPR and the store's
-  offsets (StoreState.optSingleColVgpr), with the one free index per operand TDMStoreInst requires."""
-  return kernel["BufferStore"] and not kernel["ProblemType"]["UseInitialStridesCD"]
-
-
-def tdmStoreWorkspaceBatchFits(writer, kernel, atomic, gwvw, numElements, actPCMaxTempSgpr=0):
-  """tdmStoreWorkspaceFits for the workspace store of the GSU>1 pass, the MultipleBuffer slice or the StreamK
-  parallel-reduction copy, which the kernel writer decides on before it sets up the store's batch: one store without
-  edge masks, at vector width gwvw over numElements elements. The batch holds at most the SGPRs of a batch of every
-  element, and is sized after the block takes tdmStoreLdsBase and the store takes its shared column VGPR, where it
-  addresses a row with one VGPR, from the VGPRs left, which must hold one element (tdmStoreWorkspaceElementVgprs)."""
-  from ..AsmStoreState import batchSgprCounts, batchSgprTotal, storeSgprUsage
-  batchSgprs = batchSgprTotal(batchSgprCounts(writer, kernel, storeSgprUsage(kernel, False, atomic)), numElements,
-                              actPCMaxTempSgpr)
-  element = tdmStoreWorkspaceElementVgprs(writer, kernel, gwvw)
-  vgprs = ((1, 1),) + (((1, 1),) if _addressesRowsWithOneVgpr(kernel) else ()) + ((element,) if element[0] else ())
-  return tdmStoreWorkspaceFits(writer, batchSgprs, vgprs)
-
-
-def emitTDMStoreFlush(gwb) -> Module:
+def emitTDMStoreFlush(gwb, index=None) -> Module:
   """Store the staged D tile with one tensor_store_from_lds per wave.
 
   On ISA 12.5 (isLdsNoopAtomicIsa) every wave runs the LDS no-op atomic (_storeNoopAtomic) before the store, which
@@ -1022,6 +1102,12 @@ def emitTDMStoreFlush(gwb) -> Module:
   (WorkAssignment.splitPersistentTileHandoff); otherwise the flush ends with its own, which a Hybrid kernel executes on
   its static arm only. tensor_dim0/1 bound the store to the part of the tile inside D; a wave whose columns all lie at
   or past the column bound skips its store instead of relying on a zero tensor_dim.
+
+  A workspace tile staged in segments (TDMStoreSegment) is stored one segment at a time: index names a segment before
+  the last, after whose store every wave waits for its transfer and the waves meet at a barrier before the next segment
+  is staged over the same LDS; without index the flush stores the last segment as the flush of a whole tile. The
+  flushes of the segments share the descriptor SGPRs the kernel writer holds for them (tdmSegmentDescriptor): the
+  first builds the descriptor and each later one moves it on by a segment (_tdmStoreSegmentPatch).
   """
   from .TensorDataMover import TensorDataMoverStore
   module = Module("TDMStoreFlush")
@@ -1031,22 +1117,35 @@ def emitTDMStoreFlush(gwb) -> Module:
   tdm = TensorDataMoverStore([_stagedTileToken(gwb)])
   # globalWriteElements generates the StreamK parallel-reduction copy as a static-grid MultipleBuffer, so the copy
   # takes the wait and the fence of its persistent kernel from tdmStoreCopyFlush.
-  wait, fence = getattr(kw.states, "tdmStoreCopyFlush", None) or tdmStorePersistentFlush(gwb.kernel)
-  with _flushSgprs(kw, "store") as (group1, group0, tmp):
+  segment = getattr(gwb, "tdmStoreSegment", None) if _storesWorkspaceBlock(gwb) else None
+  if segment is not None:
+    segment = segment._replace(index=segment.count - 1 if index is None else index)
+  inner = segment is not None and segment.index < segment.count - 1
+  wait, fence = (True, None) if inner else \
+    (getattr(kw.states, "tdmStoreCopyFlush", None) or tdmStorePersistentFlush(gwb.kernel))
+  held = getattr(kw.states, "tdmSegmentDescriptor", None) if segment is not None else None
+  patch = held is not None and segment.index > 0
+  with _descriptorSgprs(kw, held) as (group1, group0, tmp), \
+      (kw.allocTmpSgpr(2, alignment=2, tag="TDMStoreInst segment temporaries") if patch else nullcontext()) as scratch:
     noopAtomic = isLdsNoopAtomicIsa(gwb.kernel)
     if noopAtomic:
-      module.add(_storeNoopAtomic(gwb, tmp.idx))
-    _tdmStoreDescriptor(gwb, module, tdm, group0.idx, group1.idx, tmp, "D")
+      module.add(_storeNoopAtomic(gwb, scratch.idx if patch else tmp.idx))
+    if patch:
+      _tdmStoreSegmentPatch(gwb, module, tdm, group0.idx, group1.idx, tmp, scratch.idx, segment)
+    else:
+      _tdmStoreDescriptor(gwb, module, tdm, group0.idx, group1.idx, tmp, "D", segment)
     module.add(SWaitCnt(dscnt=0, comment="staging stores and the no-op atomic done" if noopAtomic
                         else "staging stores done"))
     module.add(kw._syncThreads(gwb.kernel, "every wave has staged its part of the tile"))
-    module.add(_skipTest(gwb, sizeJ, tmp))
+    module.add(_skipTest(gwb, sizeJ, tmp, segment is not None))
     module.add(SCBranchSCC1(labelName=skipStore.getLabelName(), comment="skip the store"))
     module.add(tdm.issueStore(group0.idx, group1.idx, tensor=tdmStoreModifiers(kw.states.asmCaps, gwb.kernel)))
     if wait:
       module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store"))
     module.add(skipStore)
-  if fence:
+  if inner:
+    module.add(kw._syncThreads(gwb.kernel, "every wave's TDM store is done with the segment before the next is staged"))
+  elif fence:
     sync = kw._syncThreads(gwb.kernel, "every TDM store is done with the staged tile before the next tile writes LDS")
     if fence == "hybrid":
       dynamicArm = Label(kw.labels.getNameInc("TDMStoreFlushDynamicArm"), "the queue handoff barrier fences this arm")
@@ -1159,7 +1258,15 @@ def _partialsNoopAtomic(writer, kernel, lds, saveExec) -> Module:
                        "no-op atomic before the TDM store of the partial tile", stinkyTofuSchedules(kernel))
 
 
-def emitTDMStorePartialsFlush(writer, kernel, lds, gwvw, numElements) -> Module:
+def tdmStorePartialsPartElements(writer, kernel, gwvw, numElements):
+  """The rows of the partial tile a wave stages before it stores them: all numElements where every wave's rows fit the
+  reservation of the staged tiles, else the most that fit."""
+  fit = tdmStoreLdsReservation(kernel) // (kernel["NumThreads"] * gwvw * writer.states.bpeCinternal)
+  assert fit, "a row of the partial tile fits the reservation of the staged tiles"
+  return min(numElements, fit)
+
+
+def emitTDMStorePartialsFlush(writer, kernel, lds, gwvw, numElements, first=0, part=None) -> Module:
   """Store this wave's part of the staged partial tile with one tensor_store_from_lds, and wait for it.
 
   The part is the WavefrontSize*gwvw elements of each of numElements rows that this wave's lanes staged, so the wave
@@ -1172,8 +1279,10 @@ def emitTDMStorePartialsFlush(writer, kernel, lds, gwvw, numElements) -> Module:
   store completes: TENSORcnt counts a tensor transfer until it completes. The flag protocol relies on a completed tensor
   store being visible at device scope, as a completed buffer_store at device scope is. TDM data_size is at most 8 bytes,
   so a complex double element is two 8-byte units, in which tensor_dim0, tile_dim0 and the row stride count, as in
-  _tdmStoreDescriptor; the byte offsets do not change.
+  _tdmStoreDescriptor; the byte offsets do not change. Where a wave stages its rows in parts of part elements
+  (tdmStorePartialsPartElements), the flush stores the numElements rows of the part that starts at row first.
   """
+  part = part or numElements
   from .TensorDataMover import TensorDataMoverStore
   module = Module("TDMStorePartialsFlush")
   bpe = writer.states.bpeCinternal
@@ -1190,13 +1299,16 @@ def emitTDMStorePartialsFlush(writer, kernel, lds, gwvw, numElements) -> Module:
     module.add(tdm.setDataSize(bpe // units, g1))
     module.add(VReadfirstlaneB32(dst=sgpr(value), src=vgpr("Serial"), comment="first thread id"))
     module.add(SLShiftRightB32(dst=sgpr(value), shiftHex=int(log2(ws)), src=sgpr(value), comment="waveId"))
-    module.add(SMulI32(dst=sgpr(g0 + 1), src0=sgpr(value), src1=numElements * rowElements * bpe,
+    module.add(SMulI32(dst=sgpr(g0 + 1), src0=sgpr(value), src1=part * rowElements * bpe,
                        comment="LDS address of the wave's part"))
     if kernel["_TDMStoreLdsOffset"]:
       module.add(SAddU32(dst=sgpr(g0 + 1), src0=sgpr(g0 + 1), src1=kernel["_TDMStoreLdsOffset"],
                          comment="+ LDS offset of the staged tile"))
     module.add(SAndB32(dst=sgpr(g0 + 3), src0=sgpr("SrdWS+1"), src1=hex(0x1FFFFFF), comment="SrdWS address bits 32-56"))
     module.add(SMulI32(dst=sgpr(g0 + 2), src0=sgpr(value), src1=rowElements * bpe, comment="byte offset of the wave's columns"))
+    if first:
+      module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=first * _partialsWaves(kernel) * rowElements * bpe,
+                         comment="+ the rows of the parts stored before"))
     module.add(SAddU32(dst=sgpr(g0 + 2), src0=sgpr(g0 + 2), src1=sgpr("SrdWS+0"), comment="global address lo"))
     module.add(SAddCU32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=0, comment="global address hi"))
     module.add(SOrB32(dst=sgpr(g0 + 3), src0=sgpr(g0 + 3), src1=hex(2 << 30), comment="set type field to 2(image)"))
@@ -1213,4 +1325,5 @@ def emitTDMStorePartialsFlush(writer, kernel, lds, gwvw, numElements) -> Module:
     module.add(tdm.issueStore(g0, g1, tensor=tdmStoreCoherentModifiers(writer.states.asmCaps, kernel, "WS")))
     # The release fence after this flush publishes the partial tile, so the store must complete before it.
     module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store of the partial tile"))
+  writer.states.tdmStorePartialsFold = None
   return module

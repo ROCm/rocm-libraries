@@ -8370,9 +8370,9 @@ class Solution(collections.abc.Mapping):
     # tdmStoreLdsPads, stepping down that list while the padded tile alone takes the kernel past MaxLDS, so the pad never
     # rejects a kernel that fits without one. Only TDMStoreInst kernels carry it; readers default it to 0.
     # _TDMStoreWorkspaceLdsPad, the pad of the staged workspace tile, comes from tdmStoreWorkspaceLdsPads, the rule of
-    # tdmStoreLdsPads for its elements, and steps down that list first, the same way. The staged D and workspace tiles
-    # share one region sized for the larger, so the kernel degrades in steps (Components/TDMStoreInst.py, module
-    # docstring). Only _TDMStoreWorkspace kernels carry the workspace pad.
+    # tdmStoreLdsPads for its elements. The workspace tile shares the region of the D tile, staged in segments where its
+    # column blocks allow (Components/TDMStoreInst.py, module docstring). Only _TDMStoreWorkspace kernels carry the
+    # workspace pad.
     state.pop("_TDMStoreLdsPad", None)
     state.pop("_TDMStoreWorkspaceLdsPad", None)
     tdmStorePads = tdmStoreLdsPads(state)
@@ -8386,9 +8386,24 @@ class Solution(collections.abc.Mapping):
     liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
     state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
     assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
-    _stepDownTDMStorePad(state, "_TDMStoreWorkspaceLdsPad", workspacePads, tdmStoreWorkspaceLdsBytes, ldsAmaxDBytes,
-                         printRejectionReason)
-    if state.get("_TDMStoreWorkspace", False) \
+    _stepDownTDMStorePad(state, "_TDMStoreLdsPad", tdmStorePads, tdmStoreLdsBytes, ldsAmaxDBytes, printRejectionReason)
+    state.pop("_TDMStoreWorkspaceSegments", None)
+    state.pop("_TDMStoreWorkspaceSegmentBlocks", None)
+    if state.get("_TDMStoreWorkspace", False):
+      from ..Components.TDMStoreInst import tdmStoreWorkspaceSegments
+      # The workspace tile stages in segments of whole column blocks, the last possibly shorter, that each fit the
+      # region of the D tile at its final pad, so it adds no LDS to the kernel and nothing degrades.
+      segments, blocks, pad = tdmStoreWorkspaceSegments(state)
+      if segments:
+        state["_TDMStoreWorkspaceSegments"] = segments
+        state["_TDMStoreWorkspaceSegmentBlocks"] = blocks
+        state["_TDMStoreWorkspaceLdsPad"] = pad
+    if state.get("_TDMStoreWorkspace", False) and not state.get("_TDMStoreWorkspaceSegments"):
+      # A tile whose column blocks cannot be grouped so keeps the region of the whole workspace tile, which degrades in
+      # steps, its pad first.
+      _stepDownTDMStorePad(state, "_TDMStoreWorkspaceLdsPad", workspacePads, tdmStoreWorkspaceLdsBytes, ldsAmaxDBytes,
+                           printRejectionReason)
+    if state.get("_TDMStoreWorkspace", False) and not state.get("_TDMStoreWorkspaceSegments") \
         and state["_TDMStoreLdsOffset"] + tdmStoreWorkspaceLdsBytes(state) + ldsAmaxDBytes > state["MaxLDS"]:
       # Unpadded, the staged workspace tile, in the compute type, takes at least the bytes of the unpadded D tile, since
       # its elements are at least as wide as D's, so it degrades first: its writes keep buffer_store as in a kernel
@@ -8396,7 +8411,7 @@ class Solution(collections.abc.Mapping):
       note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: the staged workspace tile "
            "passes MaxLDS even without a pad")
       _dropTDMStoreWorkspace(state)
-    if state.get("_TDMStoreWorkspace", False):
+    if state.get("_TDMStoreWorkspace", False) and not state.get("_TDMStoreWorkspaceSegments"):
       # The workspace tile can only add LDS to the region of the D tile. Where that lowers the workgroups the LDS lets a
       # CU hold below those of the kernel that stages D alone, the workspace writes keep buffer_store as well, so the
       # kernel keeps the occupancy of the D-only kernel and with it the VGPR budget its store batches are sized from.
@@ -8410,7 +8425,6 @@ class Solution(collections.abc.Mapping):
         note(printRejectionReason, "TDMStoreInst keeps the workspace writes on buffer_store: the staged workspace tile "
              "would lower the workgroups per CU that LDS allows")
         _dropTDMStoreWorkspace(state)
-    _stepDownTDMStorePad(state, "_TDMStoreLdsPad", tdmStorePads, tdmStoreLdsBytes, ldsAmaxDBytes, printRejectionReason)
     tdmStoreBytes = tdmStoreLdsReservation(state)
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 

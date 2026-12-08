@@ -101,7 +101,7 @@ from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmGroupPartne
                                 tdmStashedMembers, tdmWaveComponents, tdmWaveGuard, \
                                 tdmWavePartition, tdmWaveRangeText, tdmWaveResident
 from .Components.TDMStoreInst import storeRemapVectorWidth, storesWorkspace, tdmStoreBlocks, tdmStorePersistentFlush, \
-  tdmStoreSinglePath, tdmStoreWorkspaceBatchFits
+  tdmStoreSinglePath, tdmStoreWorkspaceBatchSegments, TDMStoreSegment, TDM_STORE_FLUSH_SGPRS
 from .SolutionStructs import isPackedIndex
 from .AsmStoreState import StoreState, VectorDataTypes, batchSgprTotal
 from .Common.Utilities import ldsLimitedWorkgroups
@@ -19940,7 +19940,7 @@ class KernelWriterAssembly(KernelWriter):
                           activationSetPCStruct, activationEnumStrList, actPCMaxTempSgpr,
                           isInsertActFunctionCallAddrCalc, toActModuleList, writeLabels, endLabel,
                           vectorDataTypes, factorDims, globalWriteMode, hasMultipleGlobalWriteModes,
-                          emitGateResidual, workspaceFits=True):
+                          emitGateResidual):
     betaModules = Module("Betas")
     # Base deferral condition — per-factorDim bias check is applied below.
     # ScaleAlphaVec has similar LDS barriers that block deferral unconditionally.
@@ -19958,8 +19958,8 @@ class KernelWriterAssembly(KernelWriter):
          and (kernel["GlobalSplitU"] > 1 or kernel["GlobalSplitU"] == -1):
         continue
       betaModule = Module("Beta_%u"%betaIdx)
-      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths, workspaceFits)
-      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths, workspaceFits))
+      tdmVectorWidths = tdmStoreBlocks(kernel, edge, atomic, vectorWidths)
+      tdmNonEdge = edge and bool(tdmStoreBlocks(kernel, False, atomic, vectorWidths))
       if globalWriteMode == "MBSKBuffer":
         # The buffer_store copy of the reduced tile, for a GSU at which each wave reduces on its own.
         tdmVectorWidths, tdmNonEdge = [], False
@@ -22085,17 +22085,8 @@ class KernelWriterAssembly(KernelWriter):
                  or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))
         emittedGateModes = (True, False) if gateAppliesToFinalD else (False,)
         gateTrees = {}
-        # The buffer_store copy of the reduced tile keeps its cascade. A workspace store goes through the TDM block only
-        # where the registers that block takes fit here, and keeps buffer_store otherwise.
-        workspaceFits = True
-        if kernel.get("_TDMStoreWorkspace", False) and storesWorkspace(kernel, atomic):
-          actPCSgprs = actPCMaxTempSgpr if activationLabelList and isInsertActFunctionCallAddrCalc else 0
-          workspaceFits = tdmStoreWorkspaceBatchFits(self, kernel, atomic, vectorWidths[0], len(elements[0]), actPCSgprs)
-          if not workspaceFits:
-            from .SolutionStructs.Utilities import note
-            note(self.debugConfig.printSolutionRejectionReason, "TDMStoreInst keeps a workspace store on buffer_store: "
-                 "the registers of its TDM block do not fit")
-        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic, workspaceFits)
+        # The buffer_store copy of the reduced tile keeps its cascade.
+        singlePath = globalWriteMode != "MBSKBuffer" and tdmStoreSinglePath(kernel, edge, atomic)
         modeVectorWidths, modeElements = (vectorWidths[:1], elements[:1]) if singlePath else (vectorWidths, elements)
 
         for emitGateResidual in emittedGateModes:
@@ -22107,7 +22098,7 @@ class KernelWriterAssembly(KernelWriter):
               isInsertActFunctionCallAddrCalc, toActModuleList, gateLabels,
               endLabel, vectorDataTypes, factorDims, globalWriteMode,
               hasMultipleGlobalWriteModes,
-              emitGateResidual=emitGateResidual, workspaceFits=workspaceFits)
+              emitGateResidual=emitGateResidual)
 
           betaBranchCheckModule = self.checkBetaBranchExceeds(
               kernel, modeBetas, betaModules, gateLabels, globalWriteMode)
@@ -22536,6 +22527,16 @@ class KernelWriterAssembly(KernelWriter):
 
     maxVgprs, occupancy = self.setOccupancy(kernel)
 
+    # The flushes of a workspace tile staged in segments share one descriptor: the first builds it and each later one
+    # moves it on by a segment, so its SGPRs stay checked out until the last flush, and the batches are sized without
+    # them.
+    segments, perSegment = tdmStoreWorkspaceBatchSegments(kernel, atomic, tdmStoreLdsBase, len(element))
+    self.states.tdmSegmentDescriptor = None
+    if segments > 1:
+      self.states.tdmSegmentDescriptor = tuple(ContinuousRegister(idx=self.sgprPool.checkOutAligned(
+        count, align or 2, tag="TDMStoreInst segment descriptor", preventOverflow=False), size=count)
+        for count, align in TDM_STORE_FLUSH_SGPRS)
+
     ss = StoreState(self, kernel, gwvw, edge, beta, atomic, element,
                     vectorDataTypes, dim=factorDim,
                     emitGateResidual=emitGateResidual)
@@ -22553,6 +22554,13 @@ class KernelWriterAssembly(KernelWriter):
 
     numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
                                                                                        storeRemap)
+    # A batch stages the elements of one segment of a workspace tile staged in segments, so the flush of each segment
+    # follows its last batch; a CompactLoopStore loop ends a segment at a whole iteration instead.
+    if segments > 1 and not kernel["CompactLoopStore"]:
+      from math import gcd
+      unit = gcd(perSegment, len(element) - (segments - 1) * perSegment)
+      numElementsPerBatch = next(n for n in range(min(numElementsPerBatch, unit), 0, -1) if unit % n == 0)
+      numBatches = len(element) // numElementsPerBatch
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -22700,6 +22708,10 @@ class KernelWriterAssembly(KernelWriter):
             elementStartIdx = batchIdx * numElementsPerBatch
             elementStopIdx = min( elementStartIdx + numElementsPerBatch, len(element) )
             elementsThisBatch = element[elementStartIdx:elementStopIdx]
+            self.states.tdmStoreSegment = None if segments <= 1 else TDMStoreSegment(
+              0 if kernel["CompactLoopStore"] else elementStartIdx // perSegment, segments,
+              kernel["MacroTile1"] * perSegment // len(element),
+              not kernel["CompactLoopStore"] and (elementStopIdx % perSegment == 0 or elementStopIdx == len(element)))
             #print("BATCH[%u/%u]: element[%u:%u] VGPRs=%u" % (batchIdx, numBatches, elementStartIdx, elementStopIdx,ss.numVgprsPerElement ))
             # elementVgprs can be large and should be perfectly tuned to the number of available
             # VGPRS.  We do not want to accidentally overflow and grow the pool here:
@@ -22780,6 +22792,10 @@ class KernelWriterAssembly(KernelWriter):
 
     if tmpVgprDynamic:
       self.vgprPool.checkIn(tmpVgprDynamic.idx)
+    if self.states.tdmSegmentDescriptor:
+      for register in self.states.tdmSegmentDescriptor:
+        self.sgprPool.checkIn(register.idx)
+      self.states.tdmSegmentDescriptor = None
 
     if len(actLoopLabelModules) > 1:
       actInstCounter = 0

@@ -1959,23 +1959,12 @@ class StreamK(TileProcessingStrategy):
         #     align = max(align, int(ceil(self.ss.cfg.numVgprsPerDataPerVI * gwvw)))
         # The TDM staging of the partial tile keeps its LDS address VGPRs through every batch, so they are taken before
         # the batch is sized from the free VGPRs, as the D store takes tdmStoreLdsBase: taken after, they leave no room
-        # for the last element of a batch that fills the free VGPRs, and the pool grows past the VGPR budget. The partial
-        # tile keeps buffer_store where the registers of its TDM block do not fit: the batch holds its SGPRs through the
-        # flush, at most those of a batch of every element, and needs the VGPRs of one element besides the staging's.
+        # for the last element of a batch that fills the free VGPRs, and the pool grows past the VGPR budget.
         tdmStoreLds = None
         if kernel.get("_TDMStoreWorkspace", False):
-            from .TDMStoreInst import tdmStorePartialsVgprs, tdmStoreWorkspaceFits
-            numTdmVgprs = tdmStorePartialsVgprs(writer, kernel, gwvw, len(elements[edgeI]))
-            batchSgprs = batchSgprTotal((ss.cfg.numTempSgprPerBatch, ss.cfg.numMaskSgprPerBatch,
-                                         ss.cfg.numMaskSgprPerElement), len(elements[edgeI]),
-                                        self.batchSgprFloor(writer, kernel))
-            vgprs = ((numTdmVgprs, 1),) + (((ss.numVgprsPerElement, ss.align),) if ss.numVgprsPerElement else ())
-            if tdmStoreWorkspaceFits(writer, batchSgprs, vgprs):
-                tdmStoreLds = writer.vgprPool.checkOut(numTdmVgprs, "tdmStorePartials")
-            else:
-                from ..SolutionStructs.Utilities import note
-                note(writer.debugConfig.printSolutionRejectionReason, "TDMStoreInst keeps a StreamK partial tile on "
-                     "buffer_store: the registers of its TDM block do not fit")
+            from .TDMStoreInst import tdmStorePartialsVgprs
+            tdmStoreLds = writer.vgprPool.checkOut(tdmStorePartialsVgprs(writer, kernel, gwvw, len(elements[edgeI])),
+                                                   "tdmStorePartials")
         numVgprAvailable = writer.vgprPool.availableBlock(ss.numVgprsPerElement, ss.align)
 
         # Grow the register pool if needed - we need enough regs for at least one element
@@ -2154,14 +2143,22 @@ class StreamK(TileProcessingStrategy):
                     self._skWsOffsetIncrement(writer, kernel), "SK_Partials_CLS")
 
             elementsEdge = elements[edgeI]
+            batch, batches = numElementsPerBatch, numBatches
             if tdmStoreLds is not None:
                 # Each wave stages its own part of the partial tile in LDS and stores it with one tensor_store_from_lds.
-                from .TDMStoreInst import emitTDMStorePartialsSetup
+                from .TDMStoreInst import emitTDMStorePartialsSetup, tdmStorePartialsPartElements
                 assert not useCLS and not edge, "the TDM block stages a partial tile outside a CompactLoopStore loop"
-                module.add(emitTDMStorePartialsSetup(writer, kernel, tdmStoreLds, gwvw, len(elementsEdge)))
-            for batchIdx in range(clsBPB if useCLS else numBatches):
-                elementStartIdx = batchIdx * numElementsPerBatch
-                elementStopIdx = min(elementStartIdx + numElementsPerBatch, len(elementsEdge))
+                # A wave stages its rows in parts that fit the reservation of the staged tiles, each stored before the
+                # next is staged; a batch stages rows of one part.
+                part = tdmStorePartialsPartElements(writer, kernel, gwvw, len(elementsEdge))
+                if part < len(elementsEdge):
+                    batch = next(n for n in range(min(batch, part), 0, -1) if part % n == 0)
+                    batches = -(-len(elementsEdge) // batch)
+                writer.states.tdmStorePartialsPart = part
+                module.add(emitTDMStorePartialsSetup(writer, kernel, tdmStoreLds, gwvw, part))
+            for batchIdx in range(clsBPB if useCLS else batches):
+                elementStartIdx = batchIdx * batch
+                elementStopIdx = min(elementStartIdx + batch, len(elementsEdge))
                 elementsThisBatch = elementsEdge[elementStartIdx:elementStopIdx]
                 #print("BATCH[%u/%u]: elements[edgeI][%u:%u] VGPRs=%u" % (batchIdx, numBatches, elementStartIdx, elementStopIdx,numVgprsPerElement ))
                 # elementVgprs can be large and should be perfectly tuned to the number of available
@@ -2172,6 +2169,11 @@ class StreamK(TileProcessingStrategy):
                         tmpVgpr, cvtVgprStruct, \
                         elementSgprs, tmpSgpr, codeAccVgprRead, \
                         elementStartIdx, clsLoop=useCLS, tdmStoreLds=tdmStoreLds))
+                if tdmStoreLds is not None and elementStopIdx < len(elementsEdge) \
+                        and elementStopIdx % writer.states.tdmStorePartialsPart == 0:
+                    from .TDMStoreInst import emitTDMStorePartialsFlush
+                    part = writer.states.tdmStorePartialsPart
+                    module.add(emitTDMStorePartialsFlush(writer, kernel, tdmStoreLds, gwvw, part, elementStopIdx - part, part))
 
             if useCLS:
                 self._skCLSLoopClose(writer, module, clsCounter, clsM0Base, clsLabel)
@@ -2182,7 +2184,9 @@ class StreamK(TileProcessingStrategy):
             if tdmStoreLds is not None:
                 # TENSORcnt is 0 after the flush, before the release fence below publishes the partial tile.
                 from .TDMStoreInst import emitTDMStorePartialsFlush
-                module.add(emitTDMStorePartialsFlush(writer, kernel, tdmStoreLds, gwvw, len(elementsEdge)))
+                part = writer.states.tdmStorePartialsPart
+                first = (len(elementsEdge) - 1) // part * part
+                module.add(emitTDMStorePartialsFlush(writer, kernel, tdmStoreLds, gwvw, len(elementsEdge) - first, first, part))
                 writer.vgprPool.checkIn(tdmStoreLds)
             # Set flag
             module.add(memOrder.releaseFence(writer))
@@ -2557,7 +2561,8 @@ class StreamK(TileProcessingStrategy):
                 # TDM block: the element goes to LDS, and the flush stores the wave's part of the tile.
                 from .TDMStoreInst import emitTDMStorePartialElement
                 (storeCode if kernel["GroupLoadStore"] else module).add(
-                    emitTDMStorePartialElement(writer, kernel, tdmStoreLds, sumIdx, gwvw, elementStartIdx + elementIdx))
+                    emitTDMStorePartialElement(writer, kernel, tdmStoreLds, sumIdx, gwvw,
+                                               (elementStartIdx + elementIdx) % writer.states.tdmStorePartialsPart))
                 continue
             storeWidth = gwvw  # pitch must match store/load width gwvw, not StoreVectorWidth (differ on source kernels)
             # storeWidth = 2

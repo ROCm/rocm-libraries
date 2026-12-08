@@ -3,7 +3,7 @@
 
 """Unit tests for the workspace writes TDMStoreInst stores through the TDM block: the solutions whose workspace writes
 take the block (_TDMStoreWorkspace) and every bypass that keeps them on buffer_store without rejecting the solution,
-the store blocks they pick, the LDS they reserve, the pad and pitch of the staged workspace tile, the LDS and register
+the store blocks they pick, the LDS they reserve, the pad, pitch and segments of the staged workspace tile, the LDS
 limits under which they keep buffer_store, and the workspace stores they emit."""
 
 import importlib
@@ -20,15 +20,15 @@ from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
 from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, TDM_STORE_FLUSH_SGPRS, TDM_TILE_DIM_MAX, \
-  storesWorkspace, tdmStoreBlocks, tdmStoreCoherentModifiers, tdmStoreLdsPads, tdmStoreLdsReservation, tdmStorePitch, \
-  tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreVectorRejectReason, tdmStoreWorkspaceBatchFits, \
-  tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceFits, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, \
+  storesWorkspace, tdmStoreBlocks, tdmStoreCoherentModifiers, tdmStoreLdsBytes, tdmStoreLdsPads, \
+  tdmStoreLdsReservation, tdmStorePitch, tdmStoreRejectReason, tdmStoreSinglePath, tdmStoreVectorRejectReason, \
+  tdmStoreWorkspaceBypassReason, tdmStoreWorkspaceLdsBytes, tdmStoreWorkspaceLdsPads, tdmStoreWorkspaceSegments, \
   tdmStoreWorkspaceVectorBypassReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
 from test_TDMStoreInst import _CLOSE, _FLUSH_BARRIER, _INT32, _LABEL, _MT128, _PARTIAL_STORE, _SIDE_EFFECTS, \
   _SLOT_STORE, _STREAMK, _TD_STORE, _ZGEMM, _code, _descriptorTile0, _emit_asm, _fp64_params, _kernel, _state, _stores, \
-  emit_asm
+  _storeNoopAtomicProblems, emit_asm
 
 pytestmark = pytest.mark.unit
 # The module, not the Solution class of the same name the package exports.
@@ -135,24 +135,21 @@ def test_adaptive_gemm_gsua_stores_its_mb_workspace_through_tdm(gp_gfx1250, gfx1
   assert ("MBSK", "0") in stores and stores[("MBSK", "0")]["stores"] and _TD_STORE.search(asm), sorted(stores)
 
 
-@pytest.mark.parametrize("case", ["lds", "registers"])
+@pytest.mark.parametrize("case", ["lds"])
 def test_an_mbsk_compiled_gsua_kernel_keeps_its_mb_store_on_buffer_store_where_it_does_not_fit(
     gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, case):
   """An AdaptiveGemmGSUA kernel compiled with MultipleBufferSingleKernel weighs the workspace tile of its MB store
   against its own LDS and registers. Where the tile does not fit even unpadded, or the registers of the TDM block do not
   fit at the MB store, the MB store keeps buffer_store like the slots of MBSK, and the kernel stays valid."""
   args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBufferSingleKernel", AdaptiveGemmGSUA=1)
-  if case == "registers":
-    _noWorkspaceRegisters(monkeypatch)
-  else:
-    base, _ = _emit_asm(gfx1250_iim, assembler, **args)
-    assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
-    args["MaxLDS"] = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
+  base, _ = _emit_asm(gfx1250_iim, assembler, **args)
+  assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  args["MaxLDS"] = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
   assert sol.get("Valid") and asm, capsys.readouterr().out
-  assert bool(sol.get("_TDMStoreWorkspace")) == (case == "registers")
+  assert bool(sol.get("_TDMStoreWorkspace")) == bool(base.get("_TDMStoreWorkspaceSegments"))
   stores = _stores(asm)
-  assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], stores[("MB", "0")]
+  assert bool(stores[("MB", "0")]["tdm"]) == bool(sol.get("_TDMStoreWorkspace")), stores[("MB", "0")]
   assert stores[("MBSK", "0")]["stores"] and _TD_STORE.search(asm), sorted(stores)
 
 
@@ -372,7 +369,7 @@ def test_static_gsu_multiple_buffer_stores_its_slices_through_the_tdm_block(gp_g
     assert stores[("GSU1", beta)]["tdm"], beta
 
 
-@pytest.mark.parametrize("case", ["bypass", "lds", "vector", "registers"])
+@pytest.mark.parametrize("case", ["bypass", "lds", "vector"])
 def test_a_static_gsu_multiple_buffer_without_its_workspace_on_tdm_stores_d_through_it(gp_gfx1250, gfx1250_iim,
                                                                                       assembler, capsys, monkeypatch,
                                                                                       case):
@@ -385,17 +382,16 @@ def test_a_static_gsu_multiple_buffer_without_its_workspace_on_tdm_stores_d_thro
     _noWorkspace(monkeypatch)
   elif case == "vector":
     monkeypatch.setattr(SolutionModule, "tdmStoreWorkspaceVectorBypassReason", lambda state: "kept on buffer_store")
-  elif case == "registers":
-    _noWorkspaceRegisters(monkeypatch)
   else:
     base, _ = _emit_asm(gfx1250_iim, assembler, **args)
     assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
     args["MaxLDS"] = base["_TDMStoreLdsOffset"] + base["MacroTile0"] * base["MacroTile1"] * 4 - 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
   assert sol.get("Valid") and asm, capsys.readouterr().out
-  assert bool(sol.get("_TDMStoreWorkspace")) == (case == "registers")
+  segmented = case == "lds" and bool(sol.get("_TDMStoreWorkspaceSegments"))
+  assert bool(sol.get("_TDMStoreWorkspace")) == segmented
   stores = _stores(asm)
-  assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], stores[("MB", "0")]
+  assert bool(stores[("MB", "0")]["tdm"]) == segmented, stores[("MB", "0")]
   for beta in "01":
     assert stores[("GSU1", beta)]["tdm"], beta
 
@@ -524,122 +520,6 @@ def test_lds_reject_names_no_staged_tile_that_fits(gp_gfx1250, gfx1250_iim, asse
 def _noWorkspace(monkeypatch):
   """Keep every workspace write on buffer_store, as a bypass reason does."""
   monkeypatch.setattr(SolutionModule, "tdmStoreWorkspaceBypassReason", lambda state: "kept on buffer_store")
-
-
-def _noWorkspaceRegisters(monkeypatch):
-  """Fail the register check of the kernel writer (tdmStoreWorkspaceFits) for every workspace store, as a kernel without
-  the registers of the TDM block left at that store would."""
-  monkeypatch.setattr(TDMStoreInstModule, "tdmStoreWorkspaceFits", lambda writer, batchSgprs, vgprs: False)
-
-
-def _registerCheck(maxSgpr, maxVgpr=8, sgprHole=5):
-  """A writer for tdmStoreWorkspaceFits whose pool of 16 SGPRs has them all checked out but sgprHole, and whose VGPR
-  pool is empty."""
-  sgprs = RegisterPool(0, RegisterType.Sgpr, False)
-  for _ in range(16):
-    sgprs.checkOut(1, "held")
-  sgprs.checkIn(sgprHole)
-  return SimpleNamespace(sgprPool=sgprs, vgprPool=RegisterPool(0, RegisterType.Vgpr, False),
-                         states=SimpleNamespace(regCaps={"MaxSgpr": maxSgpr, "MaxVgpr": maxVgpr}))
-
-
-def test_the_register_check_places_each_temporary_as_the_writer_would():
-  """The batch's SGPRs and then each temporary of the flush go to the first free run of their alignment, where the
-  allocations held together would put them. The odd hole at s5 takes none, so the batch grows the pool to s16, the
-  quad-aligned descriptor groups take s20-s31, and the scratch pair the even pair s18-s19 their alignment left free: 32
-  SGPRs, against 30 without the batch, whose descriptor groups start at s16. The check changes no pool."""
-  assert tdmStoreWorkspaceFits(_registerCheck(32), 1, ((1, 1),))
-  assert not tdmStoreWorkspaceFits(_registerCheck(31), 1, ((1, 1),))
-  assert tdmStoreWorkspaceFits(_registerCheck(30), 0, ((1, 1),))
-  assert not tdmStoreWorkspaceFits(_registerCheck(30), 1, ((1, 1),))
-  writer = _registerCheck(32, maxVgpr=4)
-  assert tdmStoreWorkspaceFits(writer, 1, ((4, 1),)) and not tdmStoreWorkspaceFits(writer, 1, ((4, 1), (1, 1)))
-  assert writer.sgprPool.size() == 16 and writer.sgprPool.available() == 1 and writer.vgprPool.size() == 0
-
-
-def test_the_register_check_counts_the_flush_temporaries(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
-  """Every TDM store flush of a StreamK kernel, the parallel-reduction copy's, the partial tile's and D's, checks out the
-  temporary SGPRs tdmStoreWorkspaceFits counts for a flush, TDM_STORE_FLUSH_SGPRS, in that order."""
-  writer = importlib.import_module("tensilelite.KernelWriterAssembly").KernelWriterAssembly
-  allocTmpSgpr, calls = writer.allocTmpSgpr, []
-
-  def spy(self, num, alignment=None, tag=None):
-    calls.append((tag or "", num, alignment))
-    return allocTmpSgpr(self, num, alignment, tag)
-  monkeypatch.setattr(writer, "allocTmpSgpr", spy)
-  sol, _ = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, StreamK=3)
-  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  for flush in ("TDMStoreInst store ", "TDMStoreInst partials "):
-    taken = [(num, alignment) for tag, num, alignment in calls
-             if tag.startswith(flush) and tag.endswith(("descriptor group1", "descriptor group0", "temporaries"))]
-    assert taken and len(taken) % 3 == 0, (flush, taken)
-    assert {tuple(taken[i:i + 3]) for i in range(0, len(taken), 3)} == {TDM_STORE_FLUSH_SGPRS}, (flush, taken)
-
-
-def test_the_workspace_batch_check_counts_one_element_of_vgprs():
-  """Besides tdmStoreLdsBase and the shared column VGPR of the store, the batch of the workspace store of the GSU>1 pass
-  needs the VGPRs of one element, the copy of its gwvw accumulators where the store reads them from the VGPR pool: with
-  4 VGPRs, 2 of them fit, quad-aligned 4 do not, and without the copy the element needs none."""
-  writer = _registerCheck(64, maxVgpr=4)
-  writer.states.__dict__.update(laneSGPRCount=1, serializedStore=True, bpeCinternal=4, bpr=4, rpgo=1, rpga=2)
-  kernel = {"BufferStore": True, "CompactLoopStore": False, "GroupLoadStore": False,
-            "ProblemType": {"UseInitialStridesCD": False, "UseBeta": True}}
-  assert tdmStoreWorkspaceBatchFits(writer, kernel, False, 2, 4)
-  assert not tdmStoreWorkspaceBatchFits(writer, kernel, False, 4, 4)
-  writer.states.serializedStore = False
-  assert tdmStoreWorkspaceBatchFits(writer, kernel, False, 4, 4)
-
-
-@pytest.mark.parametrize("overrides", [{"GlobalSplitU": -1, "GlobalSplitUAlgorithm": "MultipleBuffer"},
-                                       {"mi": _MT128, "StreamK": 3}], ids=["gsu_multiple_buffer", "streamk_copy"])
-def test_the_workspace_element_vgprs_are_those_the_batch_is_sized_with(gp_gfx1250, gfx1250_iim, assembler, capsys,
-                                                                       monkeypatch, overrides):
-  """tdmStoreWorkspaceElementVgprs gives the VGPRs and the alignment of one element that StoreState sizes the batch of
-  the workspace store of the GSU>1 pass with, and that store addresses the columns of a row with one VGPR."""
-  writerClass = importlib.import_module("tensilelite.KernelWriterAssembly").KernelWriterAssembly
-  refine, seen = writerClass.refineOccupancy, []
-
-  def spy(self, *args):
-    kernel, atomic, gwvw, ss, edge = args[0], args[1], args[4], args[6], args[8]
-    if kernel["_GlobalAccumulation"] == "MultipleBuffer" and not edge and not atomic:
-      seen.append(((ss.numVgprsPerElement, ss.align), TDMStoreInstModule.tdmStoreWorkspaceElementVgprs(self, kernel, gwvw),
-                   ss.optSingleColVgpr))
-    return refine(self, *args)
-  monkeypatch.setattr(writerClass, "refineOccupancy", spy)
-  args = dict(overrides)
-  mi = args.pop("mi", None)
-  sol, _ = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, **args)
-  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  assert seen and all(actual == counted and single for actual, counted, single in seen), seen
-
-
-def test_a_workspace_store_whose_registers_do_not_fit_keeps_buffer_store(gp_gfx1250, gfx1250_iim, assembler, capsys,
-                                                                       monkeypatch):
-  """Where the registers of its TDM block do not fit, the MB store of a GlobalSplitU=-1 MultipleBuffer kernel keeps its
-  buffer_store cascade, and the kernel generates with the final-D store still on the block."""
-  args = dict(TDMStoreInst=True, GlobalSplitU=-1, GlobalSplitUAlgorithm="MultipleBuffer")
-  base, baseAsm = _emit_asm(gfx1250_iim, assembler, **args)
-  assert base.get("Valid") and base.get("_TDMStoreWorkspace"), capsys.readouterr().out
-  assert not _stores(baseAsm)[("MB", "0")]["stores"] and _stores(baseAsm)[("MB", "0")]["tdm"]
-  _noWorkspaceRegisters(monkeypatch)
-  sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
-  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace") and asm, capsys.readouterr().out
-  stores = _stores(asm)
-  assert stores[("MB", "0")]["stores"] and not stores[("MB", "0")]["tdm"], stores[("MB", "0")]
-  for beta in "01":
-    assert stores[("GSU1", beta)]["tdm"], beta
-
-
-def test_streamk_workspace_stores_whose_registers_do_not_fit_keep_buffer_store(gp_gfx1250, gfx1250_iim, assembler,
-                                                                               capsys, monkeypatch):
-  """StreamK 3: where the registers of their TDM blocks do not fit, the parallel-reduction copy keeps its buffer_store
-  cascade and the partial tiles their buffer_store to SrdWS, and the kernel generates with D still on the block."""
-  _noWorkspaceRegisters(monkeypatch)
-  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=3)
-  assert sol.get("Valid") and sol.get("_TDMStoreWorkspace") and asm, capsys.readouterr().out
-  copy = _stores(asm)[("MB", "0")]
-  assert copy["stores"] and not copy["tdm"], copy
-  assert _PARTIAL_STORE.search(asm) and "tensor_store_from_lds" in asm
 
 
 @pytest.mark.parametrize("tdmInst", [0, 3], ids=["no_tdm_loads", "tdm_loads"])
@@ -879,6 +759,86 @@ def _blockLines(asm, path):
   return lines
 
 
+def _pathBlocks(asm, path, raw=False):
+  """The code lines of each store block of `path`, delimited as _blockLines delimits them; with raw, the whole lines,
+  comments included."""
+  blocks, inside = [], False
+  for line in asm.splitlines():
+    m = _LABEL.match(line)
+    if m:
+      inside = m.group(3) == path
+      if inside:
+        blocks.append([])
+    elif _CLOSE.match(line):
+      inside = False
+    elif inside and _code(line):
+      blocks[-1].append(line.strip() if raw else _code(line))
+  return blocks
+
+
+_FP8_D = {"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8", "DestDataType": "F8", "ComputeDataType": "S"}
+# At VectorWidthB 1 every MI wave tile index along N is a column block: MT256x256 has eight, MT64x128 four.
+_SEGMENTED = {1: dict(ProblemType={"DestDataType": "S"}), 2: {},
+              4: dict(mi=[16, 16, 64, 1, 1, 2, 4, 2, 2], ProblemType=_FP8_D)}
+
+
+@pytest.mark.parametrize("segments", sorted(_SEGMENTED))
+def test_the_workspace_tile_stages_in_segments_within_the_d_region(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                   monkeypatch, segments):
+  """The fp32 workspace tile of a GSU MultipleBuffer kernel stages in the fewest segments of whole column blocks whose
+  segment fits the region of the D tile: one for fp32 D, two for bf16 D and four for fp8 D. The kernel takes the LDS
+  of the kernel whose workspace keeps buffer_store, and each MB block stores every segment after its own no-op atomic,
+  staging wait and barrier, then waits for the store and meets the other waves at a barrier before the next segment
+  is staged over the same LDS."""
+  args = dict(TDMStoreInst=True, GlobalSplitU=-1, VectorWidthA=1, VectorWidthB=1, **_SEGMENTED[segments])
+  sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
+  assert sol.get("Valid") and asm and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  assert sol["_TDMStoreWorkspaceSegments"] == segments == tdmStoreWorkspaceSegments(sol)[0]
+  assert tdmStoreLdsReservation(sol) == tdmStoreLdsBytes(sol) >= tdmStoreWorkspaceLdsBytes(sol)
+  _noWorkspace(monkeypatch)
+  dOnly, _ = _emit_asm(gfx1250_iim, assembler, **args)
+  assert dOnly.get("Valid") and not dOnly.get("_TDMStoreWorkspace") and dOnly["LdsNumBytes"] == sol["LdsNumBytes"]
+  blocks = _pathBlocks(asm, "MB")
+  assert blocks
+  for lines in blocks:
+    stores = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")]
+    assert len(stores) == segments and not _storeNoopAtomicProblems(lines), _storeNoopAtomicProblems(lines)
+    for store, after in zip(stores, stores[1:]):
+      wait = next(i for i in range(store, after) if lines[i].startswith("s_wait_tensorcnt"))
+      stage = next(i for i in range(store, after) if lines[i].startswith("ds_store"))
+      assert any(lines[i].startswith("s_barrier_wait") for i in range(wait, stage)), lines[store:stage]
+
+
+def test_an_uneven_workspace_tile_stages_a_shorter_last_segment_on_one_descriptor(gp_gfx1250, gfx1250_iim, assembler,
+                                                                                  capsys, monkeypatch):
+  """Five column blocks of fp32 partials for bf16 D: two fit the region of the D tile, so the tile stages in three
+  segments of two, two and one block, the last ending at the end of the tile, and the kernel takes the LDS of its
+  D-only build. The first segment builds the descriptor and each later one moves it on by a segment: it advances the
+  global address in the descriptor's group0 by the columns of a segment and sets tensor_dim1 anew, and no later flush
+  builds a descriptor of its own."""
+  args = dict(mi=[16, 16, 32, 1, 1, 8, 5, 2, 2], TDMStoreInst=True, GlobalSplitU=-1, VectorWidthA=1, VectorWidthB=1)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, **args)
+  assert sol.get("Valid") and asm and sol.get("_TDMStoreWorkspace"), capsys.readouterr().out
+  assert (sol["_TDMStoreWorkspaceSegments"], sol["_TDMStoreWorkspaceSegmentBlocks"]) == (3, 2)
+  columns = sol["MacroTile1"] // 5 * 2
+  _noWorkspace(monkeypatch)
+  dOnly, _ = _emit_asm(gfx1250_iim, assembler, **args)
+  assert dOnly.get("Valid") and not dOnly.get("_TDMStoreWorkspace") and dOnly["LdsNumBytes"] == sol["LdsNumBytes"]
+  value = lambda line: int(_code(line).rsplit(",", 1)[1], 0)
+  dst = lambda line: _code(line).split()[1].rstrip(",")
+  blocks = _pathBlocks(asm, "MB", raw=True)
+  assert blocks
+  for lines in blocks:
+    assert sum("first thread id" in line for line in lines) == 1
+    assert [value(l) for l in lines if "end of the segment" in l and _code(l).startswith("s_add_u32")] == \
+      [columns, 2 * columns, sol["MacroTile1"]]
+    address = [dst(l) for l in lines if "global address lo" in l]
+    moves = [dst(l) for l in lines if "global address of the segment lo" in l]
+    assert len(address) == 1 and moves == address * 2, (address, moves)
+    assert sum("clear tensor_dim1" in l for l in lines) == 4
+    assert sum(_code(l).startswith("tensor_store_from_lds") for l in lines) == 3
+
+
 def _checkStagedAtPitch(lines, pitch, mt0, bpe=4):
   """The TDM block in `lines` stages at `pitch`: its thread base and every wave's LDS address at that pitch, every
   descriptor with tile0 the pitch and tensor_dim0 clamped to MacroTile0, and every element below 64 KiB at DS offset
@@ -977,8 +937,6 @@ def test_workspace_pad_steps_down_while_the_padded_tile_does_not_fit(gp_gfx1250,
 _NOTE = re.compile(r"^note: (.*)$", re.M)
 _KEPT = "TDMStoreInst keeps the workspace writes on buffer_store: "
 _STEP = "TDMStoreInst steps %s down from %u to %u: the staged tile at the larger pad passes MaxLDS"
-_REGISTERS = "the registers of its TDM block do not fit"
-
 
 def _noteCase(case, gfx1250_iim, assembler, monkeypatch):
   """(mi, overrides, the notes expected with PrintSolutionRejectionReason on) of a case of
@@ -994,15 +952,14 @@ def _noteCase(case, gfx1250_iim, assembler, monkeypatch):
     sb = dict(mb, GlobalSplitUAlgorithm="SingleBuffer")
     return None, sb, {_KEPT + tdmStoreWorkspaceBypassReason(_emit_asm(gfx1250_iim, assembler, **sb)[0])}
   if case == "d_pad":
-    # The fp32 D tile at MT256x256 derives the pads 2, 1 and 0 and takes pad 1 with MaxLDS 263168; the fp32 workspace
-    # tile, as wide as D's, steps its pad down with it.
+    # The fp32 D tile at MT256x256 derives the pads 2, 1 and 0 and takes pad 1 with MaxLDS 263168. The fp32 workspace
+    # tile, as wide as D's, stages in one segment of D's region, so its pad follows D's without a note of its own.
     args = dict(TDMStoreInst=True, StoreVectorWidth=8, ProblemType={"DestDataType": "S"})
     base, _ = _emit_asm(gfx1250_iim, assembler, **args)
     sol, _ = _emit_asm(gfx1250_iim, assembler, MaxLDS=263168, **args)
     assert base["_TDMStoreLdsPad"] == 2 and sol["_TDMStoreLdsPad"] == 1, _padStates(base, sol)
-    return None, dict(args, MaxLDS=263168), {_STEP % (key, base[key], sol[key])
-                                            for key in ("_TDMStoreLdsPad", "_TDMStoreWorkspaceLdsPad")
-                                            if key in base and key in sol and base[key] != sol[key]}
+    assert sol["_TDMStoreWorkspaceSegments"] == 1 and sol["_TDMStoreWorkspaceLdsPad"] == 1, _padStates(base, sol)
+    return None, dict(args, MaxLDS=263168), {_STEP % ("_TDMStoreLdsPad", 2, 1)}
   if case == "lds":
     # One byte below the unpadded fp32 workspace tile: its pad steps down to 0, then the tile is dropped.
     base, _ = _emit_asm(gfx1250_iim, assembler, **mb)
@@ -1014,12 +971,7 @@ def _noteCase(case, gfx1250_iim, assembler, monkeypatch):
   if case == "occupancy":
     return _MT128, dict(mb, DepthU=32), {_KEPT + "the staged workspace tile would lower the workgroups per CU that LDS "
                                          "allows"}
-  _noWorkspaceRegisters(monkeypatch)
-  store = "TDMStoreInst keeps a workspace store on buffer_store: " + _REGISTERS
-  if case == "registers":
-    return None, mb, {store}
-  return _MT128, dict(TDMStoreInst=True, TDMInst=0, StreamK=3), {
-    store, "TDMStoreInst keeps a StreamK partial tile on buffer_store: " + _REGISTERS}
+  raise AssertionError(case)
 
 
 def _padStates(*solutions):
@@ -1027,8 +979,7 @@ def _padStates(*solutions):
   return [{key: sol.get(key) for key in ("Valid", "_TDMStoreLdsPad", "_TDMStoreWorkspaceLdsPad")} for sol in solutions]
 
 
-@pytest.mark.parametrize("case", ["bypass", "data_parallel", "d_pad", "lds", "occupancy", "vector", "registers",
-                                  "streamk_registers"])
+@pytest.mark.parametrize("case", ["bypass", "data_parallel", "d_pad", "lds", "occupancy", "vector"])
 def test_workspace_fallbacks_print_notes_only_with_print_solution_rejection_reason(gp_gfx1250, gfx1250_iim, assembler,
                                                                                    capsys, monkeypatch, case):
   """With PrintSolutionRejectionReason on, Solution notes the bypass reason of the workspace writes, each step down of
