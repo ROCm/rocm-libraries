@@ -295,6 +295,19 @@ AcquireGraph(const PlanKey& key, const PopulateGraphFn& populate, hipdnnHandle_t
         FailureOfHipdnnResult);
 }
 
+// The event is tied to the GPU of the handle's first stream, so recording it fails once hipDNN
+// has rejected a handle that moved GPUs. The status already reports that, so drop the HIP error
+// the record leaves, unless one was already pending.
+bool RecordLastWork(HandleState& state)
+{
+    const bool errorPending = hipPeekAtLastError() != hipSuccess;
+    if(hipEventRecord(state.lastWork, state.stream) == hipSuccess)
+        return true;
+    if(!errorPending)
+        static_cast<void>(hipGetLastError());
+    return false;
+}
+
 miopenStatus_t RunGraph(HandleState& state,
                         const GraphPtr& graph,
                         VariantPack& variantPack,
@@ -312,7 +325,7 @@ miopenStatus_t RunGraph(HandleState& state,
         [&](void* workspace) {
             return graph->execute(*state.hipdnnHandle, variantPack, workspace);
         },
-        [&] { return hipEventRecord(state.lastWork, state.stream) == hipSuccess; },
+        [&] { return RecordLastWork(state); },
         FailureOfHipdnnResult);
 }
 

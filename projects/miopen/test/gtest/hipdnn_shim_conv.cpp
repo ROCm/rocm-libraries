@@ -535,10 +535,10 @@ TEST(GPU_HipdnnShimConvDevice_FP32, NullStreamHandleRunsOnCreationDevice)
     }
 }
 
-// A handle that was created on one GPU and then given a stream on another runs its work on the
-// stream's GPU, because only a default stream falls back to the creation device. Native MIOpen
-// cannot run this case, so a call that fails is not an error in the disabled replay: the
-// property below records which replay served it, and known_forwarding_divergences.txt lists the
+// A handle created on one GPU and given a stream on another runs on the stream's GPU; only a
+// default stream falls back to the creation device. Resetting to a default stream afterwards is
+// rejected, and the stream's GPU works again. Native MIOpen does the reverse, so the properties
+// below record which replay served each call, and known_forwarding_divergences.txt lists the
 // difference.
 TEST(GPU_HipdnnShimConvDevice_FP32, StreamOnOtherDeviceRunsOnStreamDevice)
 {
@@ -636,14 +636,72 @@ TEST(GPU_HipdnnShimConvDevice_FP32, StreamOnOtherDeviceRunsOnStreamDevice)
     RecordServed("stream-on-other-device", status == miopenStatusSuccess);
     ASSERT_EQ(hipSetDevice(stream_device), hipSuccess);
     ASSERT_EQ(hipStreamSynchronize(stream.handle), hipSuccess);
-    if(!ForwardingEnabled())
+    if(ForwardingEnabled())
+    {
+        ASSERT_EQ(status, miopenStatusSuccess) << miopenGetErrorString(status);
+        ASSERT_EQ(
+            hipMemcpy(
+                y.data.data(), y_dev.handle, y.data.size() * sizeof(float), hipMemcpyDeviceToHost),
+            hipSuccess);
+        CheckMatchesCpuReference(x, w, y);
+    }
+    else
     {
         // The failed launch leaves its error set, which the test listener reports as a failure.
         static_cast<void>(hipGetLastError());
-        return;
     }
 
-    ASSERT_EQ(status, miopenStatusSuccess) << miopenGetErrorString(status);
+    ASSERT_EQ(miopenSetStream(handle, nullptr), miopenStatusSuccess);
+    ASSERT_EQ(hipSetDevice(creation_device), hipSuccess);
+    auto x_home = handle_ref.Write(x.data);
+    auto w_home = handle_ref.Write(w.data);
+    auto y_home = handle_ref.Write(y.data);
+    Workspace workspace_home{workspace_size};
+    const auto reset = CaptureCall([&] {
+        return miopenConvolutionForward(handle,
+                                        &kOne,
+                                        &x.desc,
+                                        x_home.get(),
+                                        &w.desc,
+                                        w_home.get(),
+                                        conv.handle,
+                                        perf.fwd_algo,
+                                        &kZero,
+                                        &y.desc,
+                                        y_home.get(),
+                                        workspace_home.ptr(),
+                                        workspace_home.size());
+    });
+    RecordServed("after-stream-reset", reset.status == miopenStatusSuccess);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    // The status reports a rejected call, so it must not also leave a HIP error behind.
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+    if(!ForwardingEnabled())
+        return;
+
+    ASSERT_NE(reset.status, miopenStatusSuccess);
+    EXPECT_NE(reset.logged.find("created for device"), std::string::npos) << reset.logged;
+
+    ASSERT_EQ(miopenSetStream(handle, stream.handle), miopenStatusSuccess);
+    ASSERT_EQ(hipSetDevice(stream_device), hipSuccess);
+    ASSERT_EQ(hipMemset(y_dev.handle, 0, y.data.size() * sizeof(float)), hipSuccess);
+    ASSERT_EQ(hipSetDevice(creation_device), hipSuccess);
+    const miopenStatus_t again = miopenConvolutionForward(handle,
+                                                          &kOne,
+                                                          &x.desc,
+                                                          x_dev.handle,
+                                                          &w.desc,
+                                                          w_dev.handle,
+                                                          conv.handle,
+                                                          perf.fwd_algo,
+                                                          &kZero,
+                                                          &y.desc,
+                                                          y_dev.handle,
+                                                          workspace.ptr(),
+                                                          workspace.size());
+    ASSERT_EQ(again, miopenStatusSuccess) << miopenGetErrorString(again);
+    ASSERT_EQ(hipSetDevice(stream_device), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(stream.handle), hipSuccess);
     ASSERT_EQ(
         hipMemcpy(
             y.data.data(), y_dev.handle, y.data.size() * sizeof(float), hipMemcpyDeviceToHost),

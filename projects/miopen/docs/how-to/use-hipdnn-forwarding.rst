@@ -203,7 +203,9 @@ What changes when a call is forwarded
 * **Device.** A forwarded call runs on the GPU the handle was created on, as MIOpen's own calls
   do, whichever GPU is current when you make the call. This holds for a handle with no stream or
   on the default stream (``hipStreamLegacy`` or ``hipStreamPerThread``). A handle with any other
-  stream runs on that stream's GPU.
+  stream runs on that stream's GPU. Once a handle has made a forwarded call, don't move it
+  between a default stream and a stream on another GPU: the call fails, with
+  ``[hipDNN-forwarded]`` in the error string, until you set the stream it last used.
 
 .. _hipdnn-forwarding-tell-apart:
 

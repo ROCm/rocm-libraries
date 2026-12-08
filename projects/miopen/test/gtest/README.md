@@ -111,8 +111,23 @@ direction:
 
 `GPU_HipdnnShimConvDevice_FP32` needs two GPUs. With fewer it skips in both replays, and the
 comparison counts that as agreement, so a green parity entry on a one-GPU runner says nothing
-about it. Run it by hand on a two-GPU machine after changing how a forwarded call picks its
-device.
+about it. No CI job runs it today: TheRock's two-GPU runner pool is not enabled for MIOpen, so
+the `ci:run-multi-gpu` label alone does not run it. Run it by hand after changing how a forwarded
+call picks its device.
+
+To run it by hand:
+1. Use a machine with at least two GPUs and a build made with `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON`,
+   `MIOPEN_TEST_DISCRETE=OFF` and `BUILD_DEV=OFF`. With `BUILD_DEV=ON` the provider's inner
+   MIOpen handle can be created on a different GPU than the caller's (it picks one from the
+   process id), so the test can fail for a reason that has nothing to do with the change.
+2. Make exactly two GPUs visible, for example `export ROCR_VISIBLE_DEVICES=0,1`.
+3. Run the cases once with forwarding enabled and once disabled:
+   ```sh
+   MIOPEN_HIPDNN_FORWARDING=enabled ./bin/miopen_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   MIOPEN_HIPDNN_FORWARDING=disabled ./bin/miopen_gtest --gtest_filter='GPU_HipdnnShimConvDevice_FP32.*'
+   ```
+4. Check that both runs end with `[  PASSED  ] 2 tests.` and no `SKIPPED`. A skip means fewer
+   than two GPUs were visible, and it proves nothing.
 
 To qualify, a shim-surface test must:
 1. Reach compute only through a public `miopen.h` entry point — never through
