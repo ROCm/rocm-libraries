@@ -46,14 +46,14 @@ ResampleFwdGraphSpec defaultSpec(ResampleMode mode = ResampleMode::MAXPOOL,
 
 ResampleFwdConfig resolveSpec(const ResampleFwdGraphSpec& spec)
 {
-    auto fbb = createResampleFwdGraph(spec);
+    const auto fbb = createResampleFwdGraph(spec);
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
     return resample_fwd_applicability::resolve(graph);
 }
 
 void expectAccepted(const ResampleFwdGraphSpec& spec)
 {
-    auto fbb = createResampleFwdGraph(spec);
+    const auto fbb = createResampleFwdGraph(spec);
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
     ASSERT_TRUE(graph.isValid());
 

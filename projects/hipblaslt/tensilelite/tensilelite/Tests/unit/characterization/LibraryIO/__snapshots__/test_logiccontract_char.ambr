@@ -5,6 +5,7 @@
     'CUCount': 228,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -91,7 +92,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -193,7 +194,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -269,6 +269,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -355,7 +356,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -457,7 +458,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -521,6 +521,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -607,7 +608,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -709,7 +710,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -788,6 +788,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -874,7 +875,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -976,7 +977,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1072,6 +1072,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -1158,7 +1159,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -1260,7 +1261,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1336,6 +1336,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -1422,7 +1423,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -1524,7 +1525,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1614,6 +1614,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -1700,7 +1701,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -1802,7 +1803,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -1881,6 +1881,7 @@
     'CUCount': 228,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -1967,7 +1968,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2069,7 +2070,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2148,6 +2148,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -2234,7 +2235,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2336,7 +2337,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2403,6 +2403,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -2489,7 +2490,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2591,7 +2592,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2670,6 +2670,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -2756,7 +2757,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -2858,7 +2859,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([
@@ -2936,6 +2936,7 @@
     'CUCount': None,
     'DefaultSolution': dict({
       '1LDSBuffer': 0,
+      'A2APeerGroups': 0,
       'A2ASubRounds': 1,
       'ActivationAlt': False,
       'ActivationFuncCall': True,
@@ -3022,7 +3023,7 @@
       'NonTemporalC': 0,
       'NonTemporalD': 0,
       'NonTemporalE': 0,
-      'NonTemporalGate': 0,
+      'NonTemporalGate': -1,
       'NonTemporalMXSA': 0,
       'NonTemporalMXSB': 0,
       'NonTemporalMetadata': 0,
@@ -3124,7 +3125,6 @@
       'WaveSeparateGlobalReadB': 0,
       'WaveSeparateGlobalReadMetadata': 0,
       'WaveSplitK': False,
-      'WaveTileContiguousA': False,
       'WavefrontSize': -1,
       'WorkAssignment': 'StaticGrid',
       'WorkGroup': list([

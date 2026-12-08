@@ -193,12 +193,12 @@ bool channelsLastTileFits(const ResampleFwdConfig& config)
     constexpr uint64_t K_MAX_WAVE_SCRATCH_SIZE = uint64_t{1024} * 8191;
     constexpr uint64_t K_LANE_SCRATCH_LIMIT = K_MAX_WAVE_SCRATCH_SIZE / 64;
 
-    auto roundUpTo16 = [](uint64_t bytes) { return (bytes + 15) / 16 * 16; };
+    const auto roundUpTo16 = [](uint64_t bytes) { return (bytes + 15) / 16 * 16; };
 
     // Every factor is at least 1, so stopping as soon as the tile outgrows the limit also keeps
     // the product from overflowing.
     uint64_t tileBytes = config.dataType == DataType::FLOAT ? 4 : 2;
-    auto grow = [&tileBytes](uint64_t factor) {
+    const auto grow = [&tileBytes](uint64_t factor) {
         if(factor > K_LANE_SCRATCH_LIMIT || tileBytes * factor > K_LANE_SCRATCH_LIMIT)
         {
             return false;

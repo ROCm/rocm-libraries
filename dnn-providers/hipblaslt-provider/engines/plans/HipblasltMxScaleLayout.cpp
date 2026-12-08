@@ -18,9 +18,21 @@ namespace
 constexpr float ALPHA = 1.f;
 constexpr float BETA = 0.f;
 
-uint32_t ceilDiv(uint32_t value, uint32_t divisor)
+// HIP rejects a launch whose grid times block size reaches 2^32 threads on an axis.
+constexpr uint64_t MAX_RELAYOUT_BLOCKS = UINT32_MAX / mx_scale_relayout::THREADS;
+
+uint64_t ceilDiv(uint64_t value, uint64_t divisor)
 {
     return (value + divisor - 1) / divisor;
+}
+
+void checkRelayoutBlocks(uint64_t blocks)
+{
+    PLUGIN_THROW_IF_TRUE(blocks > MAX_RELAYOUT_BLOCKS,
+                         HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                         "MX scale prep: the relayout launch needs " + std::to_string(blocks)
+                             + " workgroups, over the " + std::to_string(MAX_RELAYOUT_BLOCKS)
+                             + " one HIP launch allows");
 }
 
 bool isWordAligned(const void* ptr)
@@ -96,12 +108,7 @@ size_t mxScaleBytes(MxScaleFormat format, int64_t mn, int64_t kBlocks)
     }
 }
 
-MxScalePrep::MxScalePrep(
-    MxOrder sourceOrder, MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks)
-    : _format(format)
-    , _sourceOrder(sourceOrder)
-    , _mn(mn)
-    , _kBlocks(kBlocks)
+void checkMxScalePrepInputs(MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks)
 {
     PLUGIN_THROW_IF_TRUE(mn <= 0 || kBlocks <= 0,
                          HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -110,6 +117,45 @@ MxScalePrep::MxScalePrep(
                          HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                          std::string("MX scale prep: the ") + toString(format)
                              + " scale format needs a K-contiguous operand");
+}
+
+MxRelayoutGrid mxRelayoutGrid(MxScaleFormat format, int64_t mn, int64_t kBlocks)
+{
+    const bool gfx950 = format == MxScaleFormat::SWIZZLED_GFX950;
+    MxRelayoutGrid grid;
+    grid.outMn = gfx950 ? hipblaslt_utils::alignUp(static_cast<uint64_t>(mn),
+                                                   mx_scale_relayout::GFX950_TILE_MN)
+                        : static_cast<uint64_t>(mn);
+    grid.outKb = hipblaslt_utils::alignUp(static_cast<uint64_t>(kBlocks),
+                                          gfx950 ? mx_scale_relayout::GFX950_TILE_KB
+                                                 : mx_scale_relayout::GFX1250_GROUP_KB);
+    grid.tilesK = ceilDiv(grid.outKb, mx_scale_relayout::TILE);
+    const uint64_t rows = ceilDiv(grid.outMn, mx_scale_relayout::TILE);
+    grid.blocks
+        = grid.tilesK != 0 && rows > UINT64_MAX / grid.tilesK ? UINT64_MAX : rows * grid.tilesK;
+    return grid;
+}
+
+void checkMxRelayoutLaunch(
+    MxScaleFormat format, int64_t aMn, int64_t aKBlocks, int64_t bMn, int64_t bKBlocks)
+{
+    if(format == MxScaleFormat::NATURAL)
+    {
+        return;
+    }
+    const auto a = mxRelayoutGrid(format, aMn, aKBlocks);
+    const auto b = mxRelayoutGrid(format, bMn, bKBlocks);
+    checkRelayoutBlocks(a.blocks > UINT64_MAX - b.blocks ? UINT64_MAX : a.blocks + b.blocks);
+}
+
+MxScalePrep::MxScalePrep(
+    MxOrder sourceOrder, MxOrder operandOrder, MxScaleFormat format, int64_t mn, int64_t kBlocks)
+    : _format(format)
+    , _sourceOrder(sourceOrder)
+    , _mn(mn)
+    , _kBlocks(kBlocks)
+{
+    checkMxScalePrepInputs(operandOrder, format, mn, kBlocks);
 
     switch(format)
     {
@@ -139,16 +185,12 @@ MxScalePrep::MxScalePrep(
     case MxScaleFormat::SWIZZLED_GFX1250:
     {
         _method = Method::RELAYOUT_KERNEL;
-        const bool gfx950 = format == MxScaleFormat::SWIZZLED_GFX950;
-        _outMn = static_cast<uint32_t>(
-            gfx950 ? hipblaslt_utils::alignUp(static_cast<size_t>(mn),
-                                              mx_scale_relayout::GFX950_TILE_MN)
-                   : static_cast<size_t>(mn));
-        _outKb = static_cast<uint32_t>(hipblaslt_utils::alignUp(
-            static_cast<size_t>(kBlocks),
-            gfx950 ? mx_scale_relayout::GFX950_TILE_KB : mx_scale_relayout::GFX1250_GROUP_KB));
-        _tilesK = ceilDiv(_outKb, mx_scale_relayout::TILE);
-        _blocks = ceilDiv(_outMn, mx_scale_relayout::TILE) * _tilesK;
+        const auto grid = mxRelayoutGrid(format, mn, kBlocks);
+        checkRelayoutBlocks(grid.blocks);
+        _outMn = static_cast<uint32_t>(grid.outMn);
+        _outKb = static_cast<uint32_t>(grid.outKb);
+        _tilesK = static_cast<uint32_t>(grid.tilesK);
+        _blocks = static_cast<uint32_t>(grid.blocks);
         _kernel = relayoutKernel(format);
         _kernel->setGridSize(_blocks);
         break;
