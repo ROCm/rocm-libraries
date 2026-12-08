@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -85,7 +88,7 @@ inline constexpr int64_t HELPER_FAMILY = 2;
 inline constexpr size_t BENCHMARK_LIMIT = 64;
 /// The NaN tail executeAndVerify places after dX: a kernel's store past dX's end lands in
 /// it. Wider than any one workgroup's dX tile row.
-inline constexpr size_t DX_GUARD_BYTES = 64 * 1024;
+inline constexpr size_t DX_GUARD_BYTES = static_cast<const size_t>(64 * 1024);
 inline constexpr int64_t DY_UID = 1;
 inline constexpr int64_t W_UID = 2;
 inline constexpr int64_t DX_UID = 3;
@@ -517,9 +520,9 @@ enum class PinOutcome
 };
 
 /// RAII: lowers the loaded provider's own batch-chunk byte limit so a small batch
-/// exercises the chunked-launch device path (DeviceTables, views into dY/dX), which no
-/// test otherwise reaches -- the kernels' real 32-bit ABI limit needs a multi-GiB image
-/// per batch element to trigger naturally.
+/// exercises the chunked-launch device path (per-slice record tables, views into dY/dX),
+/// which no test otherwise reaches -- the kernels' real 32-bit ABI limit needs a multi-GiB
+/// image per batch element to trigger naturally.
 ///
 /// Goes through the plugin's exported
 /// hipdnnEnginePluginSetConvDgradAotBatchChunkByteLimitForTesting symbol
@@ -738,10 +741,11 @@ protected:
         }
         if(_workspace != nullptr)
         {
-            // _workspace (ws_t/ws_coa) is reused, never reallocated, across every instance
-            // this harness runs in a test process: an MFMA instance's transpose/reorganize
-            // under-writing it would otherwise read a previous sibling's correct weights
-            // and pass. 0xFF bytes are NaN in both fp16 and bf16.
+            // _workspace (sub_gemm/ws_t/ws_coa) is reused, never reallocated, across every
+            // instance this harness runs in a test process: an MFMA instance's
+            // transpose/reorganize under-writing it (or an implicit-GEMM launch skipping its
+            // table upload) would otherwise read a previous sibling's correct data and pass.
+            // 0xFF bytes are NaN in both fp16 and bf16.
             ASSERT_EQ(hipMemsetAsync(_workspace, 0xFF, _workspaceSize, _stream), hipSuccess);
         }
         // Every dX element the kernel does not write stays NaN and fails the comparison.
@@ -775,7 +779,12 @@ protected:
             = std::find_if(guard.begin(), guard.end(), [](unsigned char b) { return b != 0xFF; });
         EXPECT_EQ(written, guard.end())
             << "the plan wrote " << (written - guard.begin()) << " byte(s) past the end of dX";
+        expectDxMatchesReference(dtype, reference);
+    }
 
+    /// Compares the device dX of @p reference with its CPU result.
+    static void expectDxMatchesReference(DataType dtype, Reference& reference)
+    {
         // FP32 accumulation followed by a low-precision store; inputs bounded to [-1,1].
         const float relativeTolerance = dtype == DataType::HALF ? 0.002F : 0.016F;
         const auto validator
@@ -994,8 +1003,9 @@ protected:
         ASSERT_NO_FATAL_FAILURE(executeAndVerify(*recreated, variant.dtype, reference));
     }
 
-    /// The batch-chunk device path (DeviceTables, step.views into dY/dX at an n0/n offset)
-    /// never otherwise runs: every other case's images fit the kernels' 32-bit ABI whole.
+    /// The batch-chunk device path (per-slice record tables, step.views into dY/dX at an
+    /// n0/n offset) never otherwise runs: every other case's images fit the kernels' 32-bit
+    /// ABI whole.
     /// With the chunk limit lowered for the test alone, N=3 of a 64x64x64 fp16 image (one
     /// image 524288 bytes; the limit below fits one but not two) splits into three
     /// single-image launches, each checked against the CPU reference. Only the
@@ -1053,6 +1063,109 @@ protected:
             << "the plan did not run as three slices";
     }
 
+    /// Building and destroying a plan must not touch device memory outside the caller's
+    /// buffers: a hipMalloc, hipFree or blocking copy there invalidates a global-mode stream
+    /// capture another thread holds open (PyTorch's default mode). The implicit-GEMM plan
+    /// carries record tables, which live in the caller's workspace and are uploaded on the
+    /// launch stream, so while this thread captures, another one builds and destroys that
+    /// plan, and both the build and the capture succeed. A stride-2 problem makes several
+    /// sub-GEMM records. The plan is built once beforehand without a capture, as a control.
+    void buildingAPlanKeepsAnotherThreadsCaptureValid()
+    {
+        const DgradVariant variant{"CrossThreadCapture", DataType::HALF, std::nullopt};
+        const DgradProblem problem{2, 128, 128, 32, 32, 3, 3, 2, 2, 1, 1, 1, 1, 1};
+        const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                             benchmarkingKnob(false)};
+        auto reference = makeReference(variant, problem, 41);
+        {
+            const auto control = buildGraph(variant.dtype, problem);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*control, knobs));
+            ASSERT_NO_FATAL_FAILURE(executeAndVerify(*control, variant.dtype, reference));
+        }
+
+        hipStream_t captured = nullptr;
+        ASSERT_EQ(hipStreamCreateWithFlags(&captured, hipStreamNonBlocking), hipSuccess);
+        const std::unique_ptr<std::remove_pointer_t<hipStream_t>, hipError_t (*)(hipStream_t)>
+            capturedOwner(captured, hipStreamDestroy);
+        ASSERT_EQ(hipStreamBeginCapture(captured, hipStreamCaptureModeGlobal), hipSuccess);
+        std::string buildError;
+        std::thread builder([&] {
+            // HIP's current device is per thread.
+            if(hipSetDevice(_deviceId) != hipSuccess)
+            {
+                buildError = "hipSetDevice failed on the building thread";
+                return;
+            }
+            const auto graph = buildGraph(variant.dtype, problem);
+            buildError = tryBuild(*graph, knobs);
+        });
+        builder.join();
+        hipGraph_t graph = nullptr;
+        const auto ended = hipStreamEndCapture(captured, &graph);
+        if(graph != nullptr)
+        {
+            EXPECT_EQ(hipGraphDestroy(graph), hipSuccess);
+        }
+        EXPECT_TRUE(buildError.empty()) << buildError;
+        EXPECT_EQ(ended, hipSuccess) << "building or destroying the plan on another thread "
+                                        "invalidated the capture: "
+                                     << hipGetErrorString(ended);
+    }
+
+    /// An implicit-GEMM execution captured into a HIP graph must restore its record tables
+    /// in the caller's workspace on every replay: the caller may reuse the workspace between
+    /// replays. The captured execution is instantiated and replayed twice while the plan
+    /// stays alive, with the workspace and dX poisoned to 0xFF (NaN in fp16) before each
+    /// replay, and each replay's dX is checked against the reference. Stride 6 with a 6x6
+    /// filter makes 36 tilde sub-GEMMs, whose 1080 table words take more than one
+    /// table-upload launch; padding 1 keeps the width from folding into the channels.
+    void aCapturedPlanRestoresItsTablesOnEveryReplay()
+    {
+        const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
+        const DgradProblem problem{2, 32, 32, 36, 36, 6, 6, 6, 6, 1, 1, 1, 1, 1};
+        const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                             benchmarkingKnob(false)};
+        auto reference = makeReference(variant, problem, 43);
+        const auto graph = buildGraph(variant.dtype, problem);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+
+        int64_t workspaceSize = -1;
+        const auto sized = graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(sized.code, ErrorCode::OK) << sized.err_msg;
+        ASSERT_GE(workspaceSize, int64_t{36 * (22 + 8) * 4}) << "the plan has no record tables";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        auto& dx = reference.gpu->getTensor(DX_UID);
+        const auto dxBytes = dx.elementSpace() * dx.elementSize();
+        auto buffers = reference.gpu->toDeviceVariantPack();
+
+        hipGraph_t captured = nullptr;
+        ASSERT_EQ(hipStreamBeginCapture(_stream, hipStreamCaptureModeThreadLocal), hipSuccess);
+        const auto executed = graph->execute(_handle, buffers, workspace);
+        const auto ended = hipStreamEndCapture(_stream, &captured);
+        const std::unique_ptr<std::remove_pointer_t<hipGraph_t>, hipError_t (*)(hipGraph_t)>
+            capturedOwner(captured, hipGraphDestroy);
+        ASSERT_EQ(executed.code, ErrorCode::OK) << executed.err_msg;
+        ASSERT_EQ(ended, hipSuccess) << hipGetErrorString(ended);
+        hipGraphExec_t instance = nullptr;
+        ASSERT_EQ(hipGraphInstantiate(&instance, captured, nullptr, nullptr, 0), hipSuccess);
+        const std::unique_ptr<std::remove_pointer_t<hipGraphExec_t>, hipError_t (*)(hipGraphExec_t)>
+            instanceOwner(instance, hipGraphExecDestroy);
+
+        for(int replay = 0; replay < 2; ++replay)
+        {
+            SCOPED_TRACE("replay " + std::to_string(replay));
+            ASSERT_EQ(hipMemsetAsync(workspace, 0xFF, static_cast<size_t>(workspaceSize), _stream),
+                      hipSuccess);
+            ASSERT_EQ(hipMemsetAsync(buffers.at(DX_UID), 0xFF, dxBytes, _stream), hipSuccess);
+            ASSERT_EQ(hipGraphLaunch(instance, _stream), hipSuccess);
+            ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+            dx.markDeviceModified();
+            expectDxMatchesReference(variant.dtype, reference);
+        }
+    }
+
     /// A graph whose tensors declare 32- or 64-byte alignment needs graph schema 1.3.0. The
     /// engine's graph matcher gates alignment (multiples of 16 bytes) and ragged tensors,
     /// and its UED claims 1.3.0, so neither the provider's schema guard
@@ -1089,7 +1202,12 @@ protected:
             }
             if(kernel.family == HELPER_FAMILY)
             {
-                ++helpers;
+                // The table-upload kernel copies int32 words whatever the dtype; its fp16
+                // tag only fills the KMD field, so it is not one of the dtype's helpers.
+                if(kernel.variant != "table_upload")
+                {
+                    ++helpers;
+                }
                 continue;
             }
             selectable.push_back(&kernel);

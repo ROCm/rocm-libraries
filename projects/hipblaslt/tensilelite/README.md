@@ -56,6 +56,25 @@ tox -e coverage-unit
 
 Runs only Python unit tests.
 
+### Updating Python dependencies
+
+By default, `uv lock` keeps existing pins and locks any new or upgraded package
+to its newest compatible version. This applies to direct and transitive
+dependencies alike. To make sure our tests cover compatibility with the minimum
+versions declared in `pyproject.toml`, prefer locking direct dependencies to
+their declared minimum when adding or upgrading them.
+
+After updating `pyproject.toml`, run from this directory:
+
+```bash
+uv lock --upgrade-package '<package>==<minimum>'
+python scripts/generate_requirements.py
+python scripts/generate_requirements.py --check
+```
+
+Review the version changes in `uv.lock` and the generated requirements. See uv's
+[lock update rules](https://docs.astral.sh/uv/concepts/projects/sync/#upgrading-locked-package-versions).
+
 ### Pre-commit hook (affected tests)
 
 An opt-in git pre-commit hook runs the unit + characterization tests affected by
