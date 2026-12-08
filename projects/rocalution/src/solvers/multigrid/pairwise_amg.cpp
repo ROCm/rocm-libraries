@@ -226,21 +226,36 @@ namespace rocalution
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
+    void PairwiseAMG<OperatorType, VectorType, ValueType>::ClearMaps_()
+    {
+        for(auto& map : this->rG_level_)
+        {
+            free_host(&map);
+        }
+        this->dim_level_.clear();
+        this->Gsize_level_.clear();
+        this->rGsize_level_.clear();
+        this->rG_level_.clear();
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
+    void PairwiseAMG<OperatorType, VectorType, ValueType>::Clear(void)
+    {
+        if(!this->build_)
+        {
+            this->ClearMaps_();
+        }
+        BaseAMG<OperatorType, VectorType, ValueType>::Clear();
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
     void PairwiseAMG<OperatorType, VectorType, ValueType>::ClearLocal(void)
     {
         log_debug(this, "PairwiseAMG::ClearLocal()", this->build_);
 
         if(this->build_ == true)
         {
-            for(int i = 0; i < this->levels_ - 1; ++i)
-            {
-                free_host(&this->rG_level_[i]);
-            }
-
-            this->dim_level_.clear();
-            this->Gsize_level_.clear();
-            this->rGsize_level_.clear();
-            this->rG_level_.clear();
+            this->ClearMaps_();
         }
     }
 
@@ -257,6 +272,12 @@ namespace rocalution
         assert(res != NULL);
         assert(coarse != NULL);
         assert(trans != NULL);
+
+        // A qualified BaseAMG::Clear() can discard the old hierarchy without its maps.
+        if(this->levels_ == 1 && !this->rG_level_.empty())
+        {
+            this->ClearMaps_();
+        }
 
         int  nc;
         int* rG = NULL;

@@ -65,6 +65,8 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Print(void) const;
         ROCALUTION_EXPORT
+        virtual void Clear(void);
+        ROCALUTION_EXPORT
         virtual void ClearLocal(void);
 
         /** \brief Set beta for pairwise aggregation */
@@ -104,6 +106,8 @@ namespace rocalution
         virtual void PrintEnd_(void) const;
 
     private:
+        void ClearMaps_();
+
         // Beta factor
         ValueType beta_;
 

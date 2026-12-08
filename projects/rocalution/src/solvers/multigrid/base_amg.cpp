@@ -349,6 +349,7 @@ namespace rocalution
                 this->trans_level_[i] = *trans_it;
                 ++trans_it;
             }
+            this->owned_coarse_levels_ = this->levels_ - 1;
         }
 
         log_debug(this, "BaseAMG::BuildHierarchy()", " #*# end");
@@ -386,16 +387,18 @@ namespace rocalution
     {
         log_debug(this, "BaseAMG::Clear()", this->build_);
 
-        if(this->build_ == true)
+        if(this->build_ || this->owned_coarse_levels_ > 0)
         {
-            // Clear AMG specific data
-            this->ClearLocal();
+            if(this->build_)
+            {
+                this->ClearLocal();
+                this->Finalize();
+            }
 
-            // Uninitialize multigrid structures
-            this->Finalize();
-
-            // De-allocate operator data structures
-            for(int i = 0; i < this->levels_ - 1; ++i)
+            // BuildHierarchy() owns these even when Build() was never called.
+            const int coarse_levels
+                = this->owned_coarse_levels_ > 0 ? this->owned_coarse_levels_ : this->levels_ - 1;
+            for(int i = 0; i < coarse_levels; ++i)
             {
                 // Clear operator data structure
                 delete this->op_level_[i];
@@ -415,8 +418,10 @@ namespace rocalution
             this->prolong_op_level_  = NULL;
             this->trans_level_       = NULL;
 
+            this->owned_coarse_levels_ = 0;
+
             // De-allocate smoothers, if not allocated by the user
-            if(this->set_sm_ == false)
+            if(this->build_ && this->set_sm_ == false)
             {
                 for(int i = 0; i < this->levels_ - 1; ++i)
                 {
@@ -431,7 +436,7 @@ namespace rocalution
             }
 
             // De-allocate coarse grid solver, if not allocated by user
-            if(this->set_s_ == false)
+            if(this->build_ && this->set_s_ == false)
             {
                 delete this->solver_coarse_;
                 this->solver_coarse_ = NULL;

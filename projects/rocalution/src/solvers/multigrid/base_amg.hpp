@@ -146,6 +146,8 @@ namespace rocalution
 
         /** \brief Smoother is set manually or not */
         bool set_sm_;
+        /** \brief Number of entries owned by the arrays created in BuildHierarchy(). */
+        int owned_coarse_levels_ = 0;
         /** \brief Smoother hierarchy */
         Solver<OperatorType, VectorType, ValueType>** sm_default_;
 
