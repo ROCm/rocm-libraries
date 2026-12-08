@@ -1427,7 +1427,7 @@ void CheckFlatHeadTraversal()
                  N>(D == 64 ? 16384 : 8192, 8192, 1, 2, -1, options);
 }
 
-#if defined(CK_TILE_TEST_CR_REPORT)
+#if defined(CK_TILE_TEST_CR_NUMERICS)
 #if !defined(CK_TILE_TEST_CR_D64)
 template <int N>
 void CheckD192GroupedPrefetch()

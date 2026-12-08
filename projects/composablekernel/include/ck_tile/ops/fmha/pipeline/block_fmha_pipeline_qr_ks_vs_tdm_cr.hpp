@@ -13,7 +13,7 @@ namespace ck_tile {
 
 // CR means conditional rescaling. A partial-sum guard avoids maximum reductions
 // and output rescaling on the common softmax path.
-// The measured B32/H8 square specializations retain runtime softmax scale.
+// B32/H8 square specializations use runtime softmax scale.
 // Generic short/medium/long variants use the same schedule without fixed strides.
 template <int Sequence = 0, bool Short = false, bool FirstScore = false, int GridGroup = -1>
 struct FmhaTdmCrTuning
@@ -339,9 +339,8 @@ struct BlockFmhaPipelineQRKSVSTdmCr
             using Native = std::conditional_t<std::is_same_v<QDataType, bf16_t>, __bf16, _Float16>;
             constexpr bool rectangular = kM0 > kN0;
             constexpr int unroll = rectangular || (kHeadDim == 64 && kM0 == 64 && kCausal) ? 2 : 1;
-            // Only the measured grouped native BF16 D128 path expands the fully
-            // visible prefix. Batch, general views, and masked loops retain
-            // their prior unroll; expanding General also introduces VGPR spills.
+            // Unroll the fully visible prefix for grouped native BF16 D128.
+            // Expanding General introduces VGPR spills.
             constexpr int prefix_unroll =
                 kIsGroupMode && std::is_same_v<QDataType, bf16_t> && kCausal && !kPadHeadDimQ &&
                         !kPadHeadDimV && Args::kPrepared && kHeadDim == 128 && kValueDim == 128 &&
@@ -350,13 +349,11 @@ struct BlockFmhaPipelineQRKSVSTdmCr
                     ? 2
                     : unroll;
             constexpr int qk_priority = rectangular && !(kHeadDim == 192 && kPadHeadDimQ) ? 2 : 1;
-            // Grouped D192 reuses cooperative prefetch; batch windows retain
-            // their existing schedule. This also enables deferred V waits,
-            // softmax-before-V reads, and the BF16 finite softmax base, including
-            // General and head-padded variants.
+            // Cooperative prefetch enables deferred V waits, softmax-before-V
+            // reads, and the BF16 finite softmax base for grouped D192,
+            // including General and head-padded variants.
             constexpr bool cooperative_native_prefetch =
                 kIsGroupMode && kHeadDim == 192 && kM0 == 128;
-            // Grouped and LSE paths keep their original schedule.
             constexpr bool optimize_native_fp16 = !kIsGroupMode && !kStoreLSE;
             detail::fmha_cr::run<kCausal,
                                  true,

@@ -73,7 +73,7 @@ bool fmha_fwd_cr_score_args(const Args& a)
     return true;
 }
 
-// Fixed tuning variants take priority over CK's existing dispatch heuristics.
+// Fixed tuning variants take priority over the default dispatch heuristics.
 // Generic CR stays available as a fallback, including CR-only filtered builds.
 template <typename Args>
 bool fmha_fwd_cr_has_static_tuning(const Args& a)
@@ -152,10 +152,10 @@ bool fmha_fwd_cr_flat_head_order(const Args& a, int64_t num_cus, int min_heads =
        a.cu_seqlen_q_ptr || a.cu_seqlen_k_ptr || fmha_fwd_cr_vector_output(a))
         return false;
     if(a.hdim_q == 128 && a.hdim_v == 128)
-        // Small two-head sequences retain their per-sequence causal order.
+        // Avoid interleaving small two-head sequences.
         return (heads != 4 || a.nhead_q == 1 || heads * a.seqlen_q > 208 * num_cus) &&
                a.seqlen_q == a.seqlen_k && a.mask_type != 0 && fmha_fwd_cr_vector_kv(a);
-    // Uneven D64 query-head groups retain their existing causal order.
+    // Interleave D64 only when the query-head count is a power of two.
     return a.hdim_q == 64 && a.hdim_v == 64 && (a.nhead_q & (a.nhead_q - 1)) == 0 &&
            a.mask_type == 2 && int64_t{a.seqlen_q} >= 2 * int64_t{a.seqlen_k} &&
            !fmha_fwd_cr_vector_kv(a);

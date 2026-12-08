@@ -168,6 +168,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
     add_gtest_executable(test_ck_tile_fmha_qr_tdm_lds_padding
         test_qr_tdm_lds_padding.cpp)
+    target_link_libraries(test_ck_tile_fmha_qr_tdm_lds_padding PRIVATE utility)
     # the qr_tdm pipeline folds log2(e) into scale_s and has no exp() fallback
     target_compile_definitions(test_ck_tile_fmha_qr_tdm_lds_padding
         PRIVATE CK_TILE_FMHA_FWD_FAST_EXP2=1)
@@ -218,6 +219,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     function(add_qr_tdm_sched_gtest target source)
         add_gtest_executable(${target} ${source})
         if(TARGET ${target})
+            target_link_libraries(${target} PRIVATE utility)
             target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_FWD_FAST_EXP2=1)
             set_property(TARGET ${target} PROPERTY HIP_ARCHITECTURES
                 ${FMHA_QR_TDM_SCHED_GPU_TARGETS})
@@ -466,7 +468,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
             set(cr_test_expert_schedule FALSE)
         endif()
     endforeach()
-    foreach(suffix IN ITEMS "" "_d64" "_long" "_head_dim" "_report" "_d64_report")
+    foreach(suffix IN ITEMS "" "_d64" "_long" "_head_dim" "_numerics" "_d64_numerics")
         set(target "test_ck_tile_fmha_qr_tdm_cr_fwd${suffix}")
         if(suffix STREQUAL "_long" OR suffix STREQUAL "_head_dim")
             list(APPEND REGRESSION_TESTS ${target})
@@ -474,19 +476,19 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
         add_gtest_executable(${target} test_qr_tdm_cr_fwd.cpp)
         target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_FWD_FAST_EXP2=1)
         target_compile_options(${target} PRIVATE -Wno-float-equal -fgpu-flush-denormals-to-zero)
-        if(suffix MATCHES "_report$")
-            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_REPORT=1)
-            set(report_dim 128)
-            if(suffix STREQUAL "_d64_report")
-                set(report_dim 64)
+        if(suffix MATCHES "_numerics$")
+            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_NUMERICS=1)
+            set(numerics_dim 128)
+            if(suffix STREQUAL "_d64_numerics")
+                set(numerics_dim 64)
                 target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_D64=1)
             endif()
             ck_tile_fmha_fwd_get_source_compile_options(
-                "fmha_fwd_d${report_dim}_bf16_group_qr_tdm_cr_vr_pssk_nlogits_nbias_mask_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125.cpp"
-                report_options)
+                "fmha_fwd_d${numerics_dim}_bf16_group_qr_tdm_cr_vr_pssk_nlogits_nbias_mask_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125.cpp"
+                numerics_options)
             # Preserve repeated -mllvm/-Xclang pairs instead of option de-duplication.
-            string(JOIN " " report_options_string ${report_options})
-            target_compile_options(${target} PRIVATE "SHELL:${report_options_string}")
+            string(JOIN " " numerics_options_string ${numerics_options})
+            target_compile_options(${target} PRIVATE "SHELL:${numerics_options_string}")
         elseif(cr_test_expert_schedule)
             # These mixed typed-test translation units include native BF16
             # masked CR. Match production's dependency checks on clang <24;

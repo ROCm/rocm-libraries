@@ -5910,12 +5910,10 @@ class TestGfx125QrReplacement(unittest.TestCase):
 
     def test_instance_budget(self):
         # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter.
-        # Preserve upstream's budget for its pipeline families. The CR inventory
-        # has separate geometry/filtered-dispatch coverage in TestGfx125TdmCrCodegen.
-        # Upper bounds allow further pruning while catching instance growth.
-        for mask, total in (
-            ("simplified", 11216),
-            ("generic", 16228),
+        # Keep the upstream pruning budget and check the complete CR inventory.
+        for mask, total, cr_total in (
+            ("simplified", 11216, 1562),
+            ("generic", 16228, 2606),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
@@ -5924,6 +5922,14 @@ class TestGfx125QrReplacement(unittest.TestCase):
                     k for k in kernels if k.F_pipeline.tag != "qr_tdm_cr"
                 ]
                 self.assertLessEqual(len(upstream_kernels), total)
+                cr_kernels = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_cr"]
+                self.assertEqual(len(cr_kernels), cr_total)
+                for kernel in cr_kernels:
+                    self.assertEqual(
+                        (kernel.F_pipeline.F_lse, kernel.F_pipeline.F_dropout),
+                        ("f", "f"),
+                        kernel.name,
+                    )
                 for kernel in kernels:
                     p = kernel.F_pipeline
                     if mask == "simplified" and p.F_mask == "causal" and p.F_lse == "t":

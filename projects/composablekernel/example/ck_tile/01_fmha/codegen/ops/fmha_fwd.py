@@ -335,7 +335,7 @@ class CppConstraint:
 
 
 def qr_tdm_cr_dense_2k_preference() -> CppConstraint:
-    """Measured square 2K BHSD views whose M128 grid covers the device."""
+    """Prefer M128 for square 2K BHSD views whose grid covers the device."""
     return CppConstraint(
         "!t.is_group_mode && a.mask_type == 0 && "
         "a.seqlen_q == 2048 && a.seqlen_k == 2048 && "
@@ -350,7 +350,7 @@ def qr_tdm_cr_dense_2k_preference() -> CppConstraint:
 
 
 def qr_tdm_cr_m64_preference(dtype, hdim, hdim_v) -> CppConstraint:
-    """Shapes for which measured M64 CR performance takes default priority."""
+    """Prefer M64 for short queries or sparse masked grids."""
     small = (
         "(a.max_seqlen_q <= 2048 || a.mask_type != 0) && "
         "int64_t{a.batch} * a.nhead_q <= 32"
@@ -374,7 +374,7 @@ def qr_tdm_cr_m64_preference(dtype, hdim, hdim_v) -> CppConstraint:
 
 
 def qr_tdm_cr_long_preference(hdim) -> CppConstraint:
-    """Long native views qualified against both CR and the original pipelines."""
+    """Prefer CR for long strided native-head views."""
     hdim = int(hdim)
     causal = "a.mask_type != 0 && a.window_size_left < 0 && a.window_size_right == 0"
     kv = "!fmha_fwd_cr_vector_kv(a)"
@@ -412,7 +412,7 @@ def qr_tdm_cr_long_preference(hdim) -> CppConstraint:
 
 
 def qr_tdm_cr_native_long_preference(hdim) -> CppConstraint:
-    """Additional long views retain their ordinary CR geometry order."""
+    """Prefer CR for long D64 dense square views and causal views with vector K/V."""
     hdim = int(hdim)
     causal = "a.mask_type != 0 && a.window_size_left < 0 && a.window_size_right == 0"
     if hdim == 64:
@@ -924,8 +924,7 @@ class FmhaFwdApiPool:
                 for i_hdim, ((hdim, hdim_v), pool_by_hdim) in enumerate(
                     item for item in pool_by_dtype.items() if has_traits(item[1])
                 ):
-                    # Prefer the measured CR families, keeping the existing CK
-                    # heuristics for larger unmeasured tensor views.
+                    # CR preferences precede the ordinary pipeline order below.
                     traits = sorted(
                         (trait for trait in pool_by_hdim if filter_fn(trait)),
                         key=lambda trait: (
@@ -960,8 +959,7 @@ class FmhaFwdApiPool:
                         (64, 64),
                         (128, 128),
                     ):
-                        # Preserve CR priority in both the common and CR-only
-                        # dispatchers while selecting the measured wider tile.
+                        # Apply the wider tile preference in both dispatchers.
                         preferred_cr.extend(
                             replace(
                                 trait,
@@ -1053,8 +1051,7 @@ class FmhaFwdApiPool:
                         and trait.sink == trait.skip == "f"
                     ]
                     if any(trait.pipeline_tag != "qr_tdm_cr" for trait in traits):
-                        # Keep the qualified CR-only geometry order when these
-                        # families participate in the common dispatcher.
+                        # Use the same CR geometry order in both dispatchers.
                         expanded_cr = preferred_cr + [
                             trait
                             for trait in traits
@@ -1100,8 +1097,7 @@ class FmhaFwdApiPool:
                             preferred_cr.append(
                                 replace(trait, constraint=trait.constraint & feature)
                             )
-                    # These strided views have separately qualified geometry.
-                    # Keep them ahead of the small aligned-view preference.
+                    # Long strided views take priority over small aligned views.
                     long_cr = [
                         replace(
                             trait,
@@ -2950,7 +2946,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             and pipeline.F_bias == "no"
             and pipeline.F_logits == "f"
         ):
-            # Virtual sinks and qualified strided dense views use the wider Q tile.
+            # Virtual sinks and strided dense views use the wider Q tile.
             return replace(
                 tile,
                 F_constraint=CppConstraint(
@@ -3427,7 +3423,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 if dims[0] != 192:
                     preferred = qr_tdm_cr_m64_preference(dtype, *dims)
                     # Narrow windows also use M64 in CR-only/fallback builds.
-                    # Eligibility is wider than the measured default preference.
+                    # Eligibility is wider than the default preference.
                     window = (
                         "a.max_seqlen_q <= 2048 && a.mask_type != 0 && "
                         "a.window_size_left >= 0 && a.window_size_right >= 0 && "

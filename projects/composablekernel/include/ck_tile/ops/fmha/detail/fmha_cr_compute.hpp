@@ -580,7 +580,7 @@ CK_TILE_DEVICE void run(Args a)
     constexpr bool DepthFirst = StaticS == 32768 || (StaticS == 16384 && !Causal) || DenseRectangle;
     static_assert(!DepthFirst || (DQ == 128 && BN == 128));
     // Reverse the four depth slices on the longest dense specialization. This
-    // preserves the QK reduction while improving its measured operand schedule.
+    // preserves the QK reduction while changing the operand schedule.
     constexpr bool ReverseDepth = StaticS == 32768 && !Causal;
     // Keep the expensive rescale path out of the common instruction sequence.
     // The expectation must stay at the branch site to preserve its code placement.
@@ -725,7 +725,6 @@ CK_TILE_DEVICE void run(Args a)
         Operand vr0[VFragments];
         // Keep a small register range live across QK to tune clang's allocation.
         // Empty asm emits no arithmetic; the reserved values never enter attention.
-        // This is compiler-sensitive and must be checked with same-device timing.
         using Padding = float __attribute__((ext_vector_type(RegPad ? RegPad : 1)));
         Padding reg_padding;
 

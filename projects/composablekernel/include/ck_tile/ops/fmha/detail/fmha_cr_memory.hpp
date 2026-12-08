@@ -87,8 +87,8 @@ __device__ __forceinline__ void store_strided(T* lds, T* global, int remaining, 
     const int count = remaining < Rows ? remaining : Rows;
     TDM_GROUP0 address(reinterpret_cast<uintptr_t>(lds), reinterpret_cast<uintptr_t>(global), 0, 0);
     TDM_GROUP1 shape;
-    // Use 64-byte subrows, avoiding the intermittent D64 corruption observed
-    // with a single 128-byte TDM row. Preserve the tuned 256-byte D128 transfer.
+    // A single 128-byte TDM row can corrupt D64; use two 64-byte subrows.
+    // D128 uses a 256-byte transfer.
     constexpr int Chunk  = Width == 128 ? Width : 32;
     shape.data_size      = 1; // 16-bit elements
     shape.iterate_enable = 1;

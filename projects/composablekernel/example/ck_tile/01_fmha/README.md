@@ -47,17 +47,6 @@ There are 2 template parameters for this kernel template.
 ## codegen
 To speed up compile time, we instantiate the kernels into separate file. In this way we can benefit from parallel building from CMake/Make system. This is achieved by `generate.py` script. Besides, you can look into this script to learn how to instantiate a kernel instance step by step, which is described in `FMHA_FWD_KERNEL_BODY` variable.
 
-### Conditional rescaling TDM forward pipeline
-
-`qr_tdm_cr` uses conditional rescaling (CR) to avoid unnecessary softmax
-rescaling and maximum reductions. It uses the shared `FmhaFwdKernel` for
-FP16/BF16 forward attention on gfx1250. Generated dispatch selects CR only
-without LSE output or dropout; LSE-enabled and dropout calls retain the existing
-pipelines pending forward/backward numerical qualification.
-See [codegen](codegen/ops/fmha_fwd.py) for supported configurations and dispatch selection, and
-[argument validation](../../../include/ck_tile/ops/fmha/detail/fmha_fwd_cr_args.hpp)
-for tensor layout requirements.
-
 ### Basic TDM forward feature coverage
 
 On gfx125, FP16/BF16 `qr_tdm` supports logits soft cap, dropout, group-mode
@@ -87,8 +76,8 @@ Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; other candidates
 handle virtual-sink logits. This runtime pointer is independent of the
 compile-time sink-token flag.
 
-After checking preferred CR configurations, the generated API tries matching scheduled
-traits first, ordered by ascending
+After checking preferred `qr_tdm_cr` configurations with no LSE or dropout,
+the generated API tries matching scheduled traits first, ordered by ascending
 query tile height (`bm0`). In group mode, D64/V64 and D128/V128 first try a
 64-by-128 Q/K sequence tile when the 128-row grid leaves CUs idle or fills each
 CU once with at least 2048 query rows (for D128 only without a sliding window;
