@@ -653,7 +653,7 @@ def _subtile_2d_state(**overrides):
         "UseSubtileImpl": True,
         "ISA": (9, 5, 0),
         "MatrixInstM": 16, "MatrixInstN": 16, "MatrixInstK": 128,
-        "MacroTile0": 128,
+        "MacroTile0": 128, "MIWaveTile": [2, 2], "LocalSplitU": 1,
         "MXScaleFormat": "HostPreSwizzle",
         "ProblemType": {
             "DataTypeA": DataType(FP8), "DataTypeB": DataType(FP8),
