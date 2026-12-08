@@ -11,6 +11,9 @@
 # _ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY, _ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT
 # and _ROCKE_INSTALLED_GPU_RESOURCE_LOCK.
 
+# Which installed entries this configure registers (rocke_registers_installed_entry).
+include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
+
 #   rocke_installed_pytest_entry(<out_var> <name>
 #       [PYTEST_CONFIG <file>]
 #       [TESTS <path>...]

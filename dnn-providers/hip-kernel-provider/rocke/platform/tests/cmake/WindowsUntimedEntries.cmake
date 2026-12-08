@@ -8,7 +8,9 @@
 # until a Windows job has run them and their times are recorded
 # (check_entry_times.py record --column windows); then remove them here. Every
 # other operating system registers them. Included from platform/CMakeLists.txt
-# before any installed entry is registered.
+# and InstalledPytestEntry.cmake, before any installed entry is registered.
+include_guard(GLOBAL)
+
 set(ROCKE_WINDOWS_UNTIMED_ENTRIES
     rocke_attention_arch_caps
     rocke_attention_bwd_dma_slab_int64
