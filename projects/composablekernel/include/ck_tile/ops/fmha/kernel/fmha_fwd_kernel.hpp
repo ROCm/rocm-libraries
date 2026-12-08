@@ -2592,7 +2592,7 @@ struct FmhaFwdKernel
         if constexpr(kHasActivationKargs)
             return kargs.head_activation_ptr == nullptr && kargs.kv_batch_ptr == nullptr &&
                    kargs.seqstart_o_ptr == nullptr && !kargs.seqstart_pairs && !kargs.broadcast_q &&
-                   kargs.max_seqlen_q == 0 && DefaultHeads(kargs.num_head_q) &&
+                   DefaultHeads(kargs.num_head_q) &&
                    FmhaPipeline::DefaultCall(
                        kargs.activation, kargs.out_scale, kargs.window_left, kargs.window_right);
         else
@@ -3714,6 +3714,13 @@ struct FmhaFwdKernel
                 {
                     kargs.seqlen_q =
                         kargs.seqstart_q_ptr[i_batch + 1] - kargs.seqstart_q_ptr[i_batch];
+                }
+                // (GDPA's default call: a batch's queries past max_seqlen_q are left out, as
+                // the mapped batches' are above)
+                if constexpr(kHasActivationKargs && kDefaultCall)
+                {
+                    if(kargs.max_seqlen_q > 0)
+                        kargs.seqlen_q = ck_tile::min(kargs.seqlen_q, kargs.max_seqlen_q);
                 }
 
                 if constexpr(kSkipMinSeqlenQ)

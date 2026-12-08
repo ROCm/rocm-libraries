@@ -152,7 +152,7 @@ struct gdpa_fwd_args
     // - broadcast_q: every batch's queries are batch 0's (seqstart_q_ptr has that one batch);
     // - seqstart_o_ptr [batch]: batch b's first row of O (null: its queries' first row; needed
     //   with broadcast_q).
-    // With any of these, a batch's queries past max_seqlen_q are left out.
+    // A batch's queries past max_seqlen_q are left out.
     const int32_t* kv_batch_ptr   = nullptr;
     const int32_t* seqstart_o_ptr = nullptr;
     bool seqstart_pairs           = false;
@@ -320,10 +320,7 @@ auto gdpa_fwd_create_kargs_and_grids(gdpa_fwd_args args)
             kargs.seqstart_o_ptr = args.seqstart_o_ptr;
             kargs.seqstart_pairs = args.seqstart_pairs;
             kargs.broadcast_q    = args.broadcast_q;
-            // (the batches' rows as they are, the default call: nothing to leave out)
-            const bool mapped = args.kv_batch_ptr != nullptr || args.seqstart_o_ptr != nullptr ||
-                                args.seqstart_pairs || args.broadcast_q;
-            kargs.max_seqlen_q = mapped ? args.max_seqlen_q : 0;
+            kargs.max_seqlen_q   = args.max_seqlen_q;
         }
     }
     if constexpr(Kernel::kHasRowNormKargs)
