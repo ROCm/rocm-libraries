@@ -49,7 +49,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32
   MFMAInstruction, MXMFMAInstruction, SAddU32, SAndB32, SBarrier, SBranch, SCBranchSCC0, SCBranchSCC1, SCBranchVCCNZ, SCmpEQU32, SCmpEQU64, SCmpGeU32, SCmpLeU32, \
   SMovMask, SAndMask, SCMovMask, SAndSaveExecMask, SOrSaveExecMask, \
   SCSelectB32, SLShiftLeftB32, SLShiftRightB32, SMFMAInstruction, SMovB32, SMovB64, SNop, SEndpgm, SOrB32, SSetPrior, SSetRegIMM32B32, SSubU32, SWaitCnt, SWaitAlu, \
-  SLongBranchPositive, VFmaMixF32, VMadMixF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
+  SLongBranchPositive, VMixMacF32, VMovB32, VAndB32, VCmpEQU32, VCndMaskB32, VMovB64, VNop, VReadfirstlaneB32, TensorLoadToLds, TensorStoreFromLds, SCMovB32, SCMovB64, t16
 from .ir import sched_is_mfma, sched_is_smfma, sched_is_mxmfma, sched_is_tensor_load_to_lds
 from .ir import sched_is_ds_load, sched_is_ds_load_b128, sched_is_ds_store, sched_is_waitcnt, sched_is_barrier
 from .ir import sched_is_nop, sched_is_instruction, sched_is_module, sched_is_register_container
@@ -9145,10 +9145,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.useAtomicAdd = (self.states.asmCaps["HasAtomicAdd"] and kernel["ProblemType"]["ComputeDataType"].isSingle()) and \
                         (kernel["_GlobalAccumulation"] == 'SingleBuffer')
 
-    if self.states.asmCaps["v_fma_mix_f32"]:
-      self.states.mixinst = VFmaMixF32
-    elif self.states.asmCaps["v_mad_mix_f32"]:
-      self.states.mixinst = VMadMixF32
+    # Capability-neutral mixed-precision MAC. The v_fma_mix_f32 vs v_mad_mix_f32
+    # choice now lives in rocisa's VMixMacF32 ctor (asmCaps-driven); the writer no
+    # longer hard-selects the opcode by capability.
+    self.states.mixinst = VMixMacF32
 
 
     self.states.bpeA = self.states.bpr * kernel["ProblemType"]["MacDataTypeA"].numRegisters()

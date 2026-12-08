@@ -5184,6 +5184,49 @@ namespace rocisa
         }
     };
 
+    // Capability-neutral mixed-precision MAC: v_fma_mix_f32 (newer ISAs, incl.
+    // gfx1250) vs v_mad_mix_f32 (older), chosen from asmCaps at construction
+    // time (mirrors SAndMask's wavefront-driven pick). Lets the front-end stop
+    // hard-selecting VFmaMixF32/VMadMixF32 by capability. Structurally identical
+    // to both (INST_F32, 3 srcs, VOP3PModifiers); on the gfx1250 logical path it
+    // maps to logical::VFmaMixF32 (see ToStinkyTofuUtils logicalOpcodeFor).
+    struct VMixMacF32 : public CommonInstruction
+    {
+        VMixMacF32(const std::shared_ptr<Container>& dst,
+                   const InstructionInput&           src0,
+                   const InstructionInput&           src1,
+                   const InstructionInput&           src2,
+                   std::optional<VOP3PModifiers>     vop3    = std::nullopt,
+                   const std::string&                comment = "")
+            : CommonInstruction(InstType::INST_F32,
+                                dst,
+                                {src0, src1, src2},
+                                std::nullopt,
+                                std::nullopt,
+                                vop3,
+                                comment)
+        {
+            if(capOrDefault(getAsmCaps(), "v_fma_mix_f32"))
+            {
+                setInst("v_fma_mix_f32");
+            }
+            else
+            {
+                setInst("v_mad_mix_f32");
+            }
+        }
+
+        VMixMacF32(const VMixMacF32& other)
+            : CommonInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<VMixMacF32>(*this);
+        }
+    };
+
     struct VExpF16 : public CommonInstruction
     {
         VExpF16(const std::shared_ptr<Container>& dst,

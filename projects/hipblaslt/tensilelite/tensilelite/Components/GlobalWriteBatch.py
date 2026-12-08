@@ -39,8 +39,8 @@ from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
   VAddI32, VAddPKF16, VAddPKF32, VAddU32, VBfeI32, VCmpEQU32, VCmpGEI32, VCmpGtU32, \
   VCmpNeU32, VCmpNeU64, VCndMaskB32, VCvtBF8toF32, VCvtF16toF32, VCvtF32toF16, VCvtF32toI32, \
   VCvtFP8toF32, VCvtI32toF32, VCvtPkBF8toF32, VCvtPkF32toBF16, VCvtPkF32toFP16, VCvtPkFP8toF32, \
-  VFmaF32, VFmaF64, VFmaPKF32, VFmaMixF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
-  VLShiftRightB32, VMacF32, VSubU32, VMadMixF32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
+  VFmaF32, VFmaF64, VFmaPKF32, VMixMacF32, VAndB32, VLShiftLeftB32, VPermlane16SwapB32, VPermlane32SwapB32, \
+  VLShiftRightB32, VMacF32, VSubU32, VMaxF32, VMovB32, VMovB64, VMulF32, VMulF64, \
   VMulLOU32, VMulPKF16, VMulPKF32, VPackF16toB32, VReadfirstlaneB32, VRndneF32, VCvtBF16toFP32
 from rocisa.functions import scalarUInt32DivideAndRemainder, vectorStaticMultiply
 
@@ -958,12 +958,9 @@ class GlobalWriteBatchWriter:
       if kernel["_GlobalAccumulation"]:
         module.add(VAddF32(dst, src0, src1, comment=comment))
       elif kernel["ProblemType"]["HighPrecisionAccumulate"]:
-        if self.parentWriter.states.asmCaps["v_fma_mix_f32"]:
-          module.add(VFmaMixF32(dst, src0, 1, src1, comment=comment))
-        elif self.parentWriter.states.asmCaps["v_mad_mix_f32"]:
-          module.add(VMadMixF32(dst, src0, 1, src1, comment=comment))
-        else:
-          assert False, "No valid v_mad_mix_f32 equivalent"
+        # Capability-neutral mixed-precision MAC; the v_fma_mix_f32/v_mad_mix_f32
+        # choice is resolved in rocisa's VMixMacF32 ctor from asmCaps.
+        module.add(VMixMacF32(dst, src0, 1, src1, comment=comment))
       else:
         module.add(VAddPKF16(dst, src0, src1, comment))
     elif kernel["ProblemType"]["DataType"].isInt8x4() or kernel["ProblemType"]["DataType"].isInt8():

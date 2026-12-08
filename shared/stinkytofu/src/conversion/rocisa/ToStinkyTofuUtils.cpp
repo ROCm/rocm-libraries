@@ -1705,6 +1705,15 @@ logical::Opcode logicalOpcodeFor(const rocisa::Instruction& inst, const std::str
     if (dynamic_cast<const rocisa::SSchedulingFence*>(&inst)) {
         return logical::SchedulingFence;
     }
+    // Capability-neutral mixed-precision MAC: the writer emits one VMixMacF32
+    // instead of hard-selecting VFmaMixF32/VMadMixF32 by asmCaps. It is the same
+    // logical operation as v_fma_mix_f32, so it reuses that logical opcode; the
+    // gfx1250 .def lowers it back to v_fma_mix_f32 (byte-identical), while the
+    // rocisa str path (non-StinkyTofu archs) already resolved the mnemonic in the
+    // VMixMacF32 ctor. Mirrors the SSchedulingFence class-name-mismatch mapping.
+    if (dynamic_cast<const rocisa::VMixMacF32*>(&inst)) {
+        return logical::VFmaMixF32;
+    }
     return logical::parseOpcode(className.c_str());
 }
 
