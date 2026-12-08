@@ -71,7 +71,7 @@ from ._attention_additive_bias import (
     check_additive_bias_reach,
     check_additive_bias_tensor,
 )
-from ._attention_alibi import alibi_mask_reason, check_alibi_slopes
+from ._attention_alibi import alibi_mask_reason, validate_alibi_slopes
 from ._lse_store import validate_unified_lse
 from ._spec_checks import require_bool
 
@@ -6443,7 +6443,11 @@ def run_unified_attention_torch(
     """
     if kv_layout == "strided" and problem.emit_lse:
         raise NotImplementedError("LSE output is not implemented for strided-KV decode")
-    check_alibi_slopes(problem, alibi_slopes)
+    validate_alibi_slopes(
+        problem,
+        alibi_slopes,
+        device=q.device if alibi_slopes is not None and q is not None else None,
+    )
     # Caller-owned LSE output ([total_q, Hq, 1] FP32, ``problem.emit_lse``):
     # validated before any compile so a bad buffer never reaches a launch.
     validate_unified_lse(

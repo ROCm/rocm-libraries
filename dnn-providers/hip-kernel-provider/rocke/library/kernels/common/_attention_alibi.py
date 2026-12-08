@@ -62,7 +62,7 @@ __all__ = [
     "alibi_tile_bias",
     "alibi_tile_term",
     "check_alibi_mode",
-    "check_alibi_slopes",
+    "validate_alibi_slopes",
 ]
 
 # How the ALiBi term enters the scores, and the kernel-name tokens. A spec's
@@ -154,14 +154,16 @@ def alibi_mask_reason(
     return None
 
 
-def check_alibi_slopes(spec, alibi_slopes) -> None:
+def validate_alibi_slopes(spec, alibi_slopes, *, device) -> None:
     """Host check of the ``alibi_slopes`` argument of a runner: ``None`` (the
     built-in slopes) or an fp32 contiguous GPU tensor ``[num_query_heads]``, and
     only when ``spec`` (a dense spec or a unified problem) has ALiBi on.
 
-    Torch-free callers pass a device buffer with only ``shape``, ``stride`` and
-    ``data_ptr``, as for the other runner arguments; its dtype is the caller's
-    to get right."""
+    ``device`` is the launch's Q device, which the kernel reads the slopes on
+    (``None`` skips the device check: host-only tests have no Q). Torch-free callers
+    pass a device buffer with only ``shape``, ``stride`` and ``data_ptr``, as for
+    the other runner arguments; the dtype and device of such a buffer are the
+    caller's to get right."""
     if alibi_slopes is None:
         return
     if not spec.use_alibi:
@@ -178,6 +180,12 @@ def check_alibi_slopes(spec, alibi_slopes) -> None:
         raise ValueError("alibi_slopes must be contiguous")
     if not getattr(alibi_slopes, "is_cuda", True):
         raise ValueError("alibi_slopes must be a CUDA tensor")
+    slopes_device = getattr(alibi_slopes, "device", None)
+    if device is not None and slopes_device is not None and slopes_device != device:
+        raise ValueError(
+            f"alibi_slopes must be on the same device as q, got {slopes_device} "
+            f"vs {device}"
+        )
 
 
 def _alibi_builtin_slope_exponent(b: IRBuilder, head: Value, num_heads) -> Value:

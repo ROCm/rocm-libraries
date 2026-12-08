@@ -346,14 +346,21 @@ def test_gfx942_16x16_variants_that_keep_the_per_score_add(over):
 
 
 class _FakeSlopes:
-    """The tensor attributes ``check_alibi_slopes`` reads."""
+    """The tensor attributes ``validate_alibi_slopes`` reads."""
 
-    def __init__(self, shape, dtype="torch.float32", contiguous=True, is_cuda=True):
+    def __init__(
+        self, shape, dtype="torch.float32", contiguous=True, is_cuda=True, device=None
+    ):
         self.shape, self.dtype, self._contiguous = shape, dtype, contiguous
-        self.is_cuda = is_cuda
+        self.is_cuda, self.device = is_cuda, device
 
     def stride(self, dim):
         return 1 if self._contiguous else 2
+
+
+class _OnDevice:
+    def __init__(self, device):
+        self.device = device
 
 
 class _TorchFreeSlopes:
@@ -390,14 +397,15 @@ def _problem(**kw):
         ({"use_alibi": True}, _FakeSlopes((8,), contiguous=False), "contiguous"),
         ({"use_alibi": True}, _TorchFreeSlopes((8,), stride=2), "contiguous"),
         ({"use_alibi": True}, _FakeSlopes((8,), is_cuda=False), "CUDA tensor"),
+        ({"use_alibi": True}, _FakeSlopes((8,), device="cuda:1"), "same device as q"),
     ],
 )
 def test_unified_runner_checks_slopes_against_problem(problem_kw, slopes, match):
-    # Checked before any tensor is touched, so no device is needed.
+    # Checked before any tensor is touched, so a q with only a device suffices.
     with pytest.raises(ValueError, match=match):
         run_unified_attention_torch(
             problem=_problem(**problem_kw),
-            q=None,
+            q=_OnDevice("cuda:0"),
             k=None,
             v=None,
             out=None,
@@ -431,4 +439,6 @@ def test_unified_runner_refuses_alibi_on_gfx1250(monkeypatch):
 
 
 def test_slopes_check_accepts_torch_free_buffer():
-    alibi.check_alibi_slopes(_problem(use_alibi=True), _TorchFreeSlopes((8,)))
+    alibi.validate_alibi_slopes(
+        _problem(use_alibi=True), _TorchFreeSlopes((8,)), device=None
+    )

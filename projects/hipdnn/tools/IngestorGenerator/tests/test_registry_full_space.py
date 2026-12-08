@@ -205,6 +205,14 @@ def test_the_gfx950_dense_enumeration_is_its_frozen_build_cost(manifest_path):
     assert len(rows) == manifest["enumerate"]["max_kernels"], len(rows)
 
 
+def test_the_alibi_satellite_holds_the_fields_its_home_holds():
+    """The ALiBi satellite builds the same kernels with ALiBi on, so it keeps the home
+    engine's tuning: a knob held or freed in one manifest only must change in both."""
+    home = re_.load_manifest(str(_MANIFEST))["enumerate"]["hold_fields"]
+    satellite = re_.load_manifest(str(_ALIBI_MANIFEST))["enumerate"]["hold_fields"]
+    assert set(satellite) == set(home)
+
+
 def test_a_budget_overrun_warns_and_exits_0(manifest, tmp_path, capsys):
     over = copy.deepcopy(manifest)
     over["reduction"]["aot_budget_per_arch"] = 10

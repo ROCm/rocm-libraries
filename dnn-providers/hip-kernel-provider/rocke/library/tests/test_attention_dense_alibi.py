@@ -182,26 +182,48 @@ def test_slopes_param_iff_alibi(arch):
 
 
 class _Slopes:
-    def __init__(self, shape):
+    def __init__(self, shape, device="cuda:0"):
         self.shape, self.dtype, self.is_cuda = shape, "torch.float32", True
+        self.device = device
 
     def stride(self, dim):
         return 1
 
 
+class _OnDevice:
+    def __init__(self, device):
+        self.device = device
+
+
 @pytest.mark.parametrize("arch", _ARCHES)
 def test_runner_refuses_fewer_slopes_than_query_heads(arch):
     # The kernel reads one slope per query head; refused before any tensor is read.
-    with pytest.raises(ValueError, match=r"alibi_slopes must have shape \(12,\)"):
+    _run_with_slopes(arch, _Slopes((4,)), r"alibi_slopes must have shape \(12,\)")
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_runner_refuses_slopes_on_another_device(arch):
+    # The kernel reads the slopes on q's GPU.
+    _run_with_slopes(arch, _Slopes((12,), device="cuda:1"), "same device as q")
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_runner_refuses_slopes_with_a_raw_q_address(arch):
+    # A raw address has no device to check the slopes against.
+    _run_with_slopes(arch, _Slopes((12,)), "requires q with a device", q=0x1000)
+
+
+def _run_with_slopes(arch, slopes, match, q=None):
+    with pytest.raises(ValueError, match=match):
         _ARCHES[arch][0].run_attention_dense_torch(
             spec=_spec(arch, use_alibi=True, causal=True),
-            q=None,
+            q=_OnDevice("cuda:0") if q is None else q,
             k=None,
             v=None,
             out=None,
             scale=0.125,
             arch=arch,
-            alibi_slopes=_Slopes((4,)),
+            alibi_slopes=slopes,
         )
 
 

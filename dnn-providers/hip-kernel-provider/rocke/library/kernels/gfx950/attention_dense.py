@@ -170,7 +170,7 @@ from kernels.common._attention_alibi import (
     alibi_lse_shift,
     alibi_slope_log2,
     alibi_tile_bias,
-    check_alibi_slopes,
+    validate_alibi_slopes,
 )
 from kernels.common._lse_store import (
     dense_row_has_key,
@@ -4263,8 +4263,9 @@ def run_attention_dense_torch(
     views. Each of q/k/v/out needs ``shape``, ``stride()`` and ``data_ptr()``, or is
     a raw address, and some launches read more:
 
-    * ``q`` needs ``device`` for an additive-bias launch and ``dtype`` with
-      ``spec.use_sinks`` (a raw address there raises ``ValueError``), and
+    * ``q`` needs ``device`` for an additive-bias launch or caller
+      ``alibi_slopes`` and ``dtype`` with ``spec.use_sinks`` (a raw address there
+      raises ``ValueError``), and
       ``device`` for ``kv_segments > 1``;
     * a varlen launch whose offsets are checked (below) reads ``q.device`` and the
       token counts ``q.shape[0]`` and ``k.shape[0]``; with ``emit_lse`` it also
@@ -4366,13 +4367,18 @@ def run_attention_dense_torch(
     if not spec.varlen and (cu_seqlens_q is not None or cu_seqlens_kv is not None):
         raise ValueError("cu_seqlens_* provided but spec.varlen is False")
     validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
-    # The bias is checked against q's device and the sinks against q's dtype. A raw
-    # address (the SDPA replay's form) has neither, so such a launch refuses it
-    # before a check reads it: the bias here, ahead of the sinks checks.
+    # The bias and caller ALiBi slopes are checked against q's device and the sinks
+    # against q's dtype. A raw address (the SDPA replay's form) has neither, so such
+    # a launch refuses them before a check reads it, ahead of the sinks checks.
     if spec.use_additive_bias and not hasattr(q, "device"):
         raise ValueError(
             "spec.use_additive_bias=True requires q with a device to check "
             f"additive_bias against, got {type(q).__name__}"
+        )
+    if alibi_slopes is not None and not hasattr(q, "device"):
+        raise ValueError(
+            "alibi_slopes requires q with a device to check them against, "
+            f"got {type(q).__name__}"
         )
     if not spec.use_sinks and sinks is not None:
         raise ValueError("sinks provided but spec.use_sinks is False")
@@ -4394,7 +4400,9 @@ def run_attention_dense_torch(
             raise ValueError("sinks must be contiguous")
         if not sinks.is_cuda:
             raise ValueError("sinks must be a CUDA tensor")
-    check_alibi_slopes(spec, alibi_slopes)
+    validate_alibi_slopes(
+        spec, alibi_slopes, device=q.device if alibi_slopes is not None else None
+    )
     bias_strides = validate_dense_additive_bias(
         spec,
         additive_bias,
