@@ -469,6 +469,9 @@ class TestBatchNorm2DSpecRefusals(unittest.TestCase):
         ok, why = _bn.is_valid_spec(spec, arch="gfx950")
         self.assertFalse(ok)
         self.assertIn("unrolls the N-loop", why)
+        # The shared reason states only the cap; a request or split spec
+        # cannot set dynamic, so it must not tell them to.
+        self.assertNotIn("dynamic", why)
         dyn = _bn.BatchNorm2DSpec(n=n + 1, c=8, h=16, w=16, dynamic=True)
         ok, _why = _bn.is_valid_spec(dyn, arch="gfx950")
         self.assertTrue(ok)
@@ -476,6 +479,24 @@ class TestBatchNorm2DSpecRefusals(unittest.TestCase):
         ok, why = _bn.is_valid_split_spec(split, arch="gfx950")
         self.assertFalse(ok)
         self.assertIn("unrolls the N-loop", why)
+
+    def test_dispatcher_static_n_refusal_names_only_the_cap(self):
+        # n=129 is past STATIC_N_MAX: every static candidate refuses with the
+        # cap alone (a request cannot set dynamic=True), while the opt-in
+        # dynamic candidates admit the same request.
+        from rocke.instances.common import batchnorm2d as _bn
+
+        req = _req(_bn.STATIC_N_MAX + 1, 8, 16, 16, "gfx950")
+        for cand in batchnorm_candidates():
+            ok, why = cand.admits(req)
+            if ok:
+                continue
+            if "n 129 > 128" in why:
+                self.assertNotIn("dynamic", why)
+                break
+        else:
+            self.fail("no static candidate refused n=129 on the N cap")
+        self.assertTrue(dynamic_batchnorm_candidates_for(req))
 
     def test_overflow_bound_is_exempt_for_dynamic_specs(self):
         from rocke.instances.common import batchnorm2d as _bn

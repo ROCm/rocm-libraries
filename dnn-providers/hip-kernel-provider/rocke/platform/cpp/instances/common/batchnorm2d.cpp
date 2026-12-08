@@ -188,7 +188,8 @@ static bool bn_shape_ok(int n, int c, int h, int w, bool bounded, char* reason, 
 }
 
 /* A static kernel unrolls its N-loop at build time, so its body grows linearly
- * with n: refuse n > 128 (use dynamic=True). Mirrors batchnorm2d_static_n_reason
+ * with n: refuse n > 128. The reason states only the cap: each caller
+ * names its own remedy (a dynamic spec for a larger batch). Mirrors batchnorm2d_static_n_reason
  * and STATIC_N_MAX. */
 #define BN_STATIC_N_MAX 128
 static bool bn_static_n_ok(int n, char* reason, size_t reason_cap)
@@ -198,8 +199,7 @@ static bool bn_static_n_ok(int n, char* reason, size_t reason_cap)
         rocke_spec_set_reasonf(reason,
                                reason_cap,
                                "n %d > %d: the static kernel unrolls the N-loop at build time "
-                               "(code size grows linearly with n); use dynamic=True for a "
-                               "larger batch",
+                               "(code size grows linearly with n)",
                                n,
                                BN_STATIC_N_MAX);
         return false;

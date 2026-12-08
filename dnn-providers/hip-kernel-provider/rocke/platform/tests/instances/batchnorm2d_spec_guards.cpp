@@ -104,7 +104,7 @@ int main()
          "gfx950",
          [](S& s) { s.n = 129; },
          "n 129 > 128: the static kernel unrolls the N-loop at build time (code size grows "
-         "linearly with n); use dynamic=True for a larger batch",
+         "linearly with n)",
          false},
         {"static n cap, dynamic exempt",
          "gfx950",
@@ -248,7 +248,7 @@ int main()
          "gfx950",
          [](T& s) { s.n = 129; },
          "n 129 > 128: the static kernel unrolls the N-loop at build time (code size grows "
-         "linearly with n); use dynamic=True for a larger batch",
+         "linearly with n)",
          false},
         {"one value per channel",
          "gfx950",

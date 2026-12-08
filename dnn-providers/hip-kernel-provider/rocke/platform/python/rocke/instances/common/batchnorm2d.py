@@ -293,8 +293,7 @@ def batchnorm2d_static_n_reason(n: int) -> str:
     if n > STATIC_N_MAX:
         return (
             f"n {n} > {STATIC_N_MAX}: the static kernel unrolls the N-loop at "
-            "build time (code size grows linearly with n); use dynamic=True "
-            "for a larger batch"
+            "build time (code size grows linearly with n)"
         )
     return ""
 
