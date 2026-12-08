@@ -1891,6 +1891,16 @@ def dense_tuned_value(c: "Candidate") -> dict:
     return {k: list(v) if isinstance(v, tuple) else v for k, v in out.items()}
 
 
+def general_tuned_value(c: "Candidate") -> dict:
+    """The ``GENERAL_TUNED_TABLE`` value of general candidate ``c``: its set
+    knobs (``tuning_knobs()`` without the unset ones) and its runtime values.
+    This is what an RDNA table entry ships for the finalist that won its key
+    (``dispatch.attention_bwd.tuned_tables``, regeneration step 4)."""
+    out = {k: v for k, v in c.tuning_knobs().items() if v is not None}
+    out.update(c.r)
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in out.items()}
+
+
 def dense_table_entries(out: Path, sl: SliceKey) -> list[dict]:
     """``DENSE_BWD_TUNED`` entries of dense slice ``sl`` from its confirm
     records: ``[{"arch", "key", "knobs", "cells"}]`` for every dense key

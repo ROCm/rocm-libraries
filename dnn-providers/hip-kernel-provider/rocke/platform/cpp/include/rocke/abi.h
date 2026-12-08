@@ -152,6 +152,10 @@ extern "C" {
  *     rocke_gfx942_attention_tiled_2d_supports_args_t gained use_d256_fast; the
  *     unified-attention selectors take an explicit arch argument, and
  *     rocke_unified_attn_set_resolved_arch is gone.
+ *     Later, without a bump: rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row/_col
+ *     were removed from instance_gfx950_attention_tiled_2d.h (now the internal
+ *     rocke__mfma_32x32_c_row/_col); nothing outside rocKE's instances called
+ *     them, and a missing symbol fails at link/load time, not silently.
  * 23: rocke_attention_tiled_2d_spec_t gained alibi_mode (const char*, NULL
  *     = "auto") after use_additive_bias, at its end, which changes its size;
  *     rocke_attention_dense_spec_t gained use_alibi and emit_lse at its end

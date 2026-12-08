@@ -39,6 +39,7 @@
  * is freed individually; the arena bulk-frees the whole graph.
  */
 #include "rocke/instance_attention_kv_seq_tail_internal.h"
+#include "rocke/instance_attention_tiled_common_internal.h"
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 #include <string.h> /* memset */
 
@@ -529,17 +530,10 @@ void rocke_gfx942_attn2d_fast_paged_kv_blocks(rocke_gfx942_attn2d_build_ctx_t* c
                                               rocke_value_t** out_block0,
                                               rocke_value_t** out_block1)
 {
-    rocke_ir_builder_t* b = ctx->b;
     rocke_value_t* seq_base = rocke__seq_base(ctx);
     rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
-    rocke_value_t* block0
-        = rocke_kv_tile_page_id(b, ctx->block_tables, seq_base, max_idx, kv_tile_idx, 0, NULL, 2);
-    rocke_value_t* block1
-        = rocke_kv_tile_page_id(b, ctx->block_tables, seq_base, max_idx, kv_tile_idx, 1, NULL, 2);
-    if(out_block0)
-        *out_block0 = block0;
-    if(out_block1)
-        *out_block1 = block1;
+    rocke_attn_tiled_fast_paged_kv_blocks(
+        ctx->b, kv_tile_idx, ctx->block_tables, seq_base, max_idx, out_block0, out_block1);
 }
 
 rocke_value_t* rocke_gfx942_attn2d_fast_paged_kv_voff(rocke_gfx942_attn2d_build_ctx_t* ctx,
@@ -569,9 +563,11 @@ rocke_value_t* rocke_gfx942_attn2d_fast_paged_kv_voff(rocke_gfx942_attn2d_build_
     {
         physical = (call < fast_calls_per_block) ? block0 : block1;
         int call_in_block = call % fast_calls_per_block;
-        half_in_block = rocke_b_add(b,
-                                    rocke_b_const_i32(b, call_in_block * kv_halves_per_call),
-                                    rocke__lane_half_base(ctx));
+        /* lane_half_base is a preloop value in Python (emitted before this
+         * const); fetch it first so an uncached call keeps that order. */
+        rocke_value_t* lane_half_base = rocke__lane_half_base(ctx);
+        half_in_block = rocke_b_add(
+            b, rocke_b_const_i32(b, call_in_block * kv_halves_per_call), lane_half_base);
     }
     rocke_value_t* token = rocke_b_lshr(b, half_in_block, rocke_b_const_i32(b, 6));
     rocke_value_t* dim = rocke_b_land(b, half_in_block, rocke_b_const_i32(b, 63));
@@ -760,13 +756,10 @@ static bool rocke__tile_copy_pages(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                    rocke_value_t* const* pages,
                                    rocke_kv_tile_pages_t* out)
 {
-    return rocke_kv_page_copies_tile_pages(&ctx->page_copies,
-                                           ctx->block_tables,
-                                           rocke__seq_base(ctx),
-                                           rocke__block_table_max_idx(ctx),
-                                           kv_tile_idx,
-                                           pages,
-                                           out);
+    rocke_value_t* seq_base = rocke__seq_base(ctx);
+    rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
+    return rocke_kv_page_copies_tile_pages(
+        &ctx->page_copies, ctx->block_tables, seq_base, max_idx, kv_tile_idx, pages, out);
 }
 
 /* ==========================================================================
@@ -1062,7 +1055,7 @@ void rocke_gfx942_attn2d_issue_k(rocke_gfx942_attn2d_build_ctx_t* ctx,
     if(ctx->FP8_MFMA_QK)
         rocke_gfx942_attn2d_issue_k_fp8_mfma_async(ctx, tile_idx, buf_idx);
     else if(ctx->KV_FP8)
-        rocke_gfx942_attn2d_issue_fp8_dequant_loads(ctx, tile_idx, buf_idx);
+        rocke_gfx942_attn2d_issue_fp8_dequant_loads(ctx, tile_idx, buf_idx, false);
     else
         rocke_gfx942_attn2d_issue_k_load_runtime(ctx, tile_idx, buf_idx, pages);
 }
@@ -1077,7 +1070,8 @@ void rocke_gfx942_attn2d_issue_v(rocke_gfx942_attn2d_build_ctx_t* ctx,
     if(ctx->FP8_MFMA_PV)
         rocke_gfx942_attn2d_issue_v_fp8_mfma_stripe(ctx, tile_idx);
     else if(ctx->KV_FP8)
-        rocke_gfx942_attn2d_issue_fp8_dequant_loads(ctx, tile_idx, rocke_b_const_i32(ctx->b, 0));
+        rocke_gfx942_attn2d_issue_fp8_dequant_loads(
+            ctx, tile_idx, rocke_b_const_i32(ctx->b, 0), true);
     else if(ctx->TRANSPOSED_V_STORE)
         rocke_gfx942_attn2d_issue_v_transposed_store(ctx, tile_idx);
     else if(ctx->TRANSPOSED_V)
