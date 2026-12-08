@@ -104,6 +104,19 @@ so a near-miss is a bug rather than rounding, and a selection error that
 survived this stage would be absorbed into the attention tolerance downstream
 and become very hard to attribute.
 
+Scores are finite by contract. The kernel neither rejects nor keeps NaN, so it
+runs no `fcmp uno` test (`dsl_docs/numerics/datatype_f32.md`). The key ranks a
+positive NaN above every real score while the oracle sorts on the floats, where
+numpy puts any NaN last, so the two deliberately disagree and a NaN fails the
+exact-match gate instead of passing silently.
+
+`q_pos_base` is a runtime argument that dispatch does not carry, so nothing
+validates it before launch. The kernel floors the per-row candidate count at
+zero rather than trusting it: `topk_count` is read downstream as a gather
+length, and a negative length is a memory-safety hazard. A row whose bound
+falls before the start of the sequence therefore selects nothing and reports a
+count of zero.
+
 The test's score matrix poisons the future-key region with large positive values
 rather than the indexer's negative sentinel. A negative sentinel there is
 ignored by a buggy kernel exactly as it is by a correct one, so a causality bug
@@ -115,11 +128,13 @@ would pass unnoticed; poison turns it into an immediate failure.
   (validator refusals including the dense-fallback boundary, the key mapping
   including negative zero, and the oracle's own causal, ordering, short-row and
   tie behaviour).
-- Golden IR: `library/tests/test_dsa_topk_golden.py`, arch-keyed over gfx942 and
-  gfx950 at every LLVM flavor. Re-bless with `--write`.
-- Python/C++ byte-identity: the `dsa_topk` family in
-  `library/tests/test_attention_ir_cpp_parity.py`, plus the representative
-  golden shard `platform/tests/golden/rocke_representative_ir_sha256/dsa_topk.json`.
+- Golden IR: `library/tests/test_dsa_topk_golden.py`, over gfx942 and gfx950
+  at every LLVM flavor. The golden is library-owned and registered in the
+  golden index; re-record it from the rocke directory with
+  `python tools/golden.py rerecord dsa_topk`.
+- Python/C++ byte-identity: `test_dsa_topk_ir_cpp_python_byte_identity` in
+  `library/tests/test_attention_ir_cpp_parity.py`, which lowers the golden's
+  case table through both engines.
 - On-GPU numeric: `library/tests/test_dsa_topk_numeric.py`, exact match against
   the oracle across the causal-short-row, ragged, tie-heavy and both-digit-width
   cases.

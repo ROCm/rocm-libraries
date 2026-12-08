@@ -32,6 +32,12 @@ _ARCHES = ("gfx942", "gfx950")
 # (Q, Sk, k, block_size, bits_per_pass, q_pos_base, ties, label)
 _SHAPES = [
     (4, 256, 32, 256, 8, 1024, False, "basic"),
+    # The mixed row: the causal bound falls strictly inside the row, so a real
+    # selection (k < n_valid) runs with the poisoned future region present in
+    # the same row. Every other case either sees the whole row or is a short
+    # row that selects everything, so neither catches a kernel that reads past
+    # the bound while still having enough candidates to fill k.
+    (8, 1024, 64, 256, 8, 500, False, "bound_inside_the_row"),
     (4, 256, 32, 256, 8, 0, False, "causal_short_rows"),
     (8, 1024, 64, 256, 8, 4096, False, "wider"),
     (4, 300, 32, 256, 8, 4096, False, "ragged_seqlen_k"),
@@ -39,6 +45,11 @@ _SHAPES = [
     (4, 256, 32, 256, 4, 1024, False, "bits_per_pass_4"),
     (4, 256, 32, 64, 4, 1024, False, "single_wave_block"),
     (2, 64, 48, 256, 8, 0, False, "k_near_seqlen_k_causal"),
+    # The size the models actually ship: k=2048 over a long context, at the
+    # widest block the validator admits. Everything above runs a small k and a
+    # 256-lane block, so nothing else exercises the 1024-lane scan or a tie
+    # budget and output row of this size.
+    (2, 8192, 2048, 1024, 8, 8192, False, "shipping_k2048_b1024"),
 ]
 
 

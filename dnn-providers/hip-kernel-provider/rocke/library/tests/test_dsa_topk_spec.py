@@ -172,6 +172,37 @@ def test_key_mapping_normalises_negative_zero() -> None:
     assert keys[0] == keys[1]
 
 
+def test_nan_makes_the_two_sides_disagree_rather_than_agree_wrongly() -> None:
+    """NaN is out of contract, and the key and the oracle deliberately differ.
+
+    The key ranks a positive NaN above every real score (it is the kernel's own
+    mapping), while the oracle sorts on the floats, where numpy puts NaN last.
+    Pinning the disagreement is the point: it is what makes a NaN reaching this
+    stage fail the exact-match gate instead of passing silently. If a later
+    change made the two agree, a NaN would start slipping through, so this test
+    failing is a signal to re-read the numerics contract, not to relax it.
+    """
+    keys = f32_to_sortable_u32(np.array([np.nan, 3.4e38, -3.4e38], dtype=np.float32))
+    assert keys[0] > keys[1] > keys[2], keys
+
+    scores = np.array([[1.0, np.nan, 3.0, 2.0]], dtype=np.float32)
+    idx, cnt = ref_topk_select(scores, 2, q_pos_base=4)
+    assert cnt[0] == 2
+    # The oracle takes 3.0 and 2.0 and leaves the NaN; the kernel's key would
+    # have taken the NaN first.
+    assert np.array_equal(idx[0], np.array([2, 3], dtype=np.int32))
+
+
+def test_oracle_floors_a_bound_before_the_sequence_start() -> None:
+    """A negative ``q_pos_base`` leaves a row with no candidates, not a negative
+    count. The kernel floors the same way, so ``topk_count`` can never be read
+    downstream as a negative gather length."""
+    scores = np.zeros((3, 16), dtype=np.float32)
+    idx, cnt = ref_topk_select(scores, 4, q_pos_base=-8)
+    assert np.all(cnt == 0)
+    assert np.all(idx == TOPK_SENTINEL)
+
+
 def test_key_mapping_matches_a_sort_on_random_data() -> None:
     rng = np.random.default_rng(0)
     vals = rng.standard_normal(4096).astype(np.float32) * 1e3

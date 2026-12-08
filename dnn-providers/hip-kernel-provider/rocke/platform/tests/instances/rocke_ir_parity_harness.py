@@ -476,30 +476,6 @@ def build_lightning_indexer_case(arch, **over):
     return _build
 
 
-def build_dsa_topk_case(arch, **over):
-    """Build one representative DSA top-k kernel for ``arch``.
-
-    The kernel is arch-neutral (gfx942/gfx950); ``arch`` only selects the
-    lowering target. ``block_size`` and ``bits_per_pass`` are lifted into the
-    tile spec so the case table stays flat. The problem shape is fixed here
-    because it is a runtime kernel argument and so cannot change the IR.
-    """
-
-    def _build():
-        from kernels.common.dsa_topk import TopkSpec, TopkTileSpec, build_dsa_topk
-
-        opts = dict(over)
-        tile = TopkTileSpec(
-            block_size=opts.pop("block_size", 256),
-            bits_per_pass=opts.pop("bits_per_pass", 8),
-        )
-        return build_dsa_topk(
-            TopkSpec(seqlen_q=8, seqlen_k=1024, k=64, tile=tile, **opts), arch=arch
-        )
-
-    return _build
-
-
 def _d256_problem(head_size=256):
     """Validated D256 cohort point (GQA 16/2, hd256, bs16, sq4096 bf16).
 
@@ -2446,22 +2422,6 @@ def cases():
                 f"lightning_indexer/{_arch}/{_case_id}",
                 _arch,
                 build_lightning_indexer_case(_arch, **_over),
-            )
-
-    for _arch in ("gfx942", "gfx950"):
-        # seqlen_q / seqlen_k / k are runtime kernel arguments, so only the tile
-        # changes the emitted IR: the digit width sets the pass and bin counts,
-        # the block size sets the scan width.
-        for _case_id, _over in (
-            ("radix8_b256", {"block_size": 256, "bits_per_pass": 8}),
-            ("radix4_b256", {"block_size": 256, "bits_per_pass": 4}),
-            ("radix4_b64", {"block_size": 64, "bits_per_pass": 4}),
-        ):
-            add(
-                "dsa_topk",
-                f"dsa_topk/{_arch}/{_case_id}",
-                _arch,
-                build_dsa_topk_case(_arch, **_over),
             )
 
     return out

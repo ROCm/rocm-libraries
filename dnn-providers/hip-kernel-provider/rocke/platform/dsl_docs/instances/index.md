@@ -285,7 +285,7 @@ From `helpers/README.md`:
 | attention_tiled_3d | - | Q + workspace + paged-KV| - | - | - | yes | - | `TransposeLdsReader`, `OnlineSoftmaxState`, MFMA helpers |
 | kda_chunkwise | - | - | - | - | yes (grouped cumsum) | yes | - | `MfmaAtom` (bf16 16x16x16 / 32x32x8), `SignatureBuilder` |
 | lightning_indexer | - | - | - | - | yes (dot + head sum) | yes | - | scalar FMA reduction (bf16), `SignatureBuilder` |
-| dsa_topk | - | - | - | - | yes (histogram + prefix scan) | yes | - | `block_histogram_i32` / `block_exclusive_scan_i32`, `SignatureBuilder` |
+| dsa_topk | - | - | - | - | yes (histogram + prefix scan) | yes | - | `lds_zero_i32` / `block_exclusive_scan_i32`, `SignatureBuilder` |
 
 ## Building Any Instance
 
