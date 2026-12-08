@@ -27,6 +27,9 @@ from geko.config_generator.shared_utils import ForkParameter, GroupDimension
 
 logger = logging.getLogger("GEKO")
 
+# Arch VGPR cap that PostLoopStoreInNll subtile kernels must fit in; the shipped MT256x256 tile uses all of it.
+MAX_SUBTILE_ACCUMULATORS = 256
+
 # Data types whose A and B are both 8-bit float.
 F8_DATA_TYPES = ("F8", "F8N", "F8B8", "B8F8")
 
@@ -535,7 +538,7 @@ class MIDesign:
   ) -> List[Tuple[int, bool]]:
     """Return the valid (DepthU, pin_pgr2) pairs of one MFMA candidate.
 
-    Validates the subtile LocalSplitU thread rules (reject4), the DepthU unit (reject3) and the
+    Validates the subtile LocalSplitU thread rules (reject4), the accumulator VGPR budget (reject5), the DepthU unit (reject3) and the
     MXSA/MXSB scale loading (reject1/reject2). pin_pgr2 marks the dual-period DepthU, which TL
     only accepts with PrefetchGlobalRead 2.
     """
@@ -547,6 +550,15 @@ class MIDesign:
                  mfma, mfma_cand.LSU, mfma_cand.MT0, mfma_cand.MT1, mfma_cand.WG0, mfma_cand.WG1)
 
     num_threads = self._subtile_num_threads(mfma_cand, wavefront_size)
+    # reject5: heuristic guard, not a TL validity rule. Subtile accumulators live in arch VGPRs and a
+    # PostLoopStoreInNll kernel over the 256 VGPR cap is a fatal TL error that aborts the whole run.
+    # Each LSU group holds the full tile, so the fp32 accumulators per thread are MT0*MT1 / (threads / LSU).
+    if self._subtile_enabled:
+      accumulators = mfma_cand.MT0 * mfma_cand.MT1 * mfma_cand.LSU // num_threads
+      if accumulators > MAX_SUBTILE_ACCUMULATORS:
+        logger.debug("reject5: %d accumulators per thread exceed %d for mfma=%s, MT0=%d, MT1=%d, LSU=%d",
+                     accumulators, MAX_SUBTILE_ACCUMULATORS, mfma, mfma_cand.MT0, mfma_cand.MT1, mfma_cand.LSU)
+        return []
     if self._subtile_enabled and mfma_cand.LSU > 1:
       mt_area = mfma_cand.MT0 * mfma_cand.MT1
       if num_threads % mfma_cand.MT0 != 0 or mt_area % num_threads != 0 or mt_area < num_threads:

@@ -526,6 +526,18 @@ def test_reject4_mxfp8_lsu_groups(mxfp8_groups: list) -> None:
 
 
 @pytest.mark.cg_components
+def test_reject5_subtile_accumulator_budget(mxfp8_groups: list) -> None:
+    """No subtile group exceeds 256 accumulators per thread and the shipped 256x256 tile stays."""
+    areas = set()
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        mt0, mt1 = meta["MT"]
+        assert mt0 * mt1 * meta["LSU"] // _num_threads(group) <= 256
+        areas.add((mt0, mt1))
+    assert (256, 256) in areas
+
+
+@pytest.mark.cg_components
 def test_depthu_1024_only_with_lsu(mxfp8_groups: list) -> None:
     """DepthU 1024 is searched only with LSU>1."""
     lsus_1024 = {g["MatrixInstruction"].metadata["LSU"] for g in mxfp8_groups if g["DepthU"].values == [1024]}
