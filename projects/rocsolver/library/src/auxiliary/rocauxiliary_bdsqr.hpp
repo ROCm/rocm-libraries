@@ -1399,11 +1399,10 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
                             glog->snapshot(inner_iters, h_params.num_splits, maxiter, splits_map,
                                            work, incW, completed);
                         else
-                            ROCSOLVER_LAUNCH_KERNEL((bdsqr_rotate<T>), gridVUC, threadsVUC, 0,
-                                                    stream, n, nv, nu, nc, V, shiftV, ldv, strideV,
-                                                    U, shiftU, ldu, strideU, C, shiftC, ldc,
-                                                    strideC, maxiter, splits_map, work, incW,
-                                                    strideW, completed);
+                            ROCSOLVER_LAUNCH_KERNEL(
+                                (bdsqr_rotate<T>), gridVUC, threadsVUC, 0, stream, n, nv, nu, nc, V,
+                                shiftV, ldv, strideV, U, shiftU, ldu, strideU, C, shiftC, ldc,
+                                strideC, maxiter, splits_map, work, incW, strideW, completed);
                     }
 
                     // update split block endpoints
