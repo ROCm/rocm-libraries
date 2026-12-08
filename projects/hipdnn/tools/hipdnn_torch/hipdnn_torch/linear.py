@@ -231,6 +231,7 @@ class LinearOverride(OpOverride):
                             bias.dtype,
                         ),
                         f"{c_dims}+bias {input.dtype}",
+                        input.device,
                     )
                     self._execute(
                         entry,
@@ -275,6 +276,7 @@ class LinearOverride(OpOverride):
                     input.dtype,
                 ),
                 f"{c_dims} {input.dtype}",
+                input.device,
             )
             self._execute(
                 entry,

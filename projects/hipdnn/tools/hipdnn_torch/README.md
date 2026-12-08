@@ -320,7 +320,7 @@ actually *served* is reported by the census at run time.
 |----|-------------------|-----------------|
 | `F.linear` | N-D matmul at the input's true rank (`A=[batch…,M,K]`, `B` described as `[1,…,1,K,N]`), with `bias` as a fused `ADD` node when present (matmul-only + native bias-add on decline). | non-CUDA / unmappable dtype; under grad mode, input/weight/bias requiring grad (`autograd: grad enabled and operand requires grad (no backward)`). |
 | `F.rms_norm` | N-D RMSNorm at true rank; scale described as `[1,…,1,*normalized_shape]`. Weightless norms synthesize a cached ones-scale; `eps=None` → `torch.finfo(dtype).eps` to match native. | non-CUDA / unmappable dtype; under grad mode, input/weight requiring grad (`autograd: grad enabled and operand requires grad (no backward)`). |
-| `F.scaled_dot_product_attention` | Fused attention from Q/K/V's *actual* dims+strides (permuted views submitted with no copy); `is_causal`→`set_causal_mask`, `attn_mask`→additive `set_bias` (bool masks materialized to 0/−inf), `dropout_p`→`set_dropout(p, seed, offset)`, `scale`→`set_attn_scale`. A training call (grad mode on and q/k/v requiring grad, or any dropout) also builds a stats-generating forward (`set_generate_stats`) and the backward graph (`SdpaBackwardAttributes`) — see "Backward / training support". | non-CUDA / unmappable dtype; a training call additionally declines whole (fwd+bwd) for the reasons listed below. |
+| `F.scaled_dot_product_attention` | Fused attention from Q/K/V's *actual* dims+strides (permuted views submitted with no copy); `is_causal`→`set_causal_mask`, `attn_mask`→additive `set_bias` (bool masks materialized to 0/−inf), `dropout_p`→`set_dropout(p, seed, offset)`, `scale`→`set_attn_scale`. A training call (grad mode on and q/k/v requiring grad, or any dropout) also builds a stats-generating forward (`set_generate_stats`) and the backward graph (`SdpaBackwardAttributes`) — see "Backward / training support". | non-CUDA / unmappable dtype, or k/v/`attn_mask` not on q's CUDA device; a training call additionally declines whole (fwd+bwd) for the reasons listed below. |
 | `F.layer_norm` | N-D LayerNorm at true rank (multi-axis `normalized_shape` supported); scale/bias described as `[1,…,1,*normalized_shape]`. Weightless/biasless synthesize cached ones/zeros; `eps` defaults to `1e-5`. | non-CUDA / unmappable dtype; under grad mode, input/weight/bias requiring grad (`autograd: grad enabled and operand requires grad (no backward)`). |
 | `F.silu` | Pointwise SiLU (Swish, β=1) at the input's actual dims/strides. | non-CUDA / unmappable dtype; under grad mode, input requiring grad (`autograd: grad enabled and operand requires grad (no backward)`). |
 | `F.gelu` | Pointwise GELU — `approximate="tanh"`→`GELU_APPROX_TANH_FWD`, default exact-erf→`GELU_FWD` (both built and submitted; hipDNN decides). | non-CUDA / unmappable dtype; under grad mode, input requiring grad (`autograd: grad enabled and operand requires grad (no backward)`). |
@@ -350,6 +350,7 @@ in.
 |---|---|
 | `query not on cuda` | q is not a CUDA tensor (counted on the plain row, before any grad routing) |
 | `dtype <dtype> not graph-mappable` | q's dtype has no hipDNN data type (same row) |
+| `key not on query device` / `value not on query device` / `attn_mask not on query device` | that operand (checked in this order) is not a CUDA tensor on q's device (same row); the call goes native with the original arguments, so PyTorch raises its own device-mismatch error |
 | `compile: tracing` | under `torch.compiler.is_compiling()` |
 | `operand: shape unreadable` | reading q/k's `shape` for the census key raised (census row `shape=unreadable`) |
 | `operand: stride` | q/k/v last-dim stride != 1, or seq stride < head dim |
@@ -357,6 +358,7 @@ in.
 | `operand: pointer not 16-byte aligned` | q, k, v, or a float `attn_mask` not 16-byte aligned |
 | `grad: attn_mask requires grad` | a float `attn_mask` requires grad, whenever grad mode is on or whenever `dropout_p > 0` regardless of grad mode |
 | `grad: deterministic algorithms` | `torch.use_deterministic_algorithms(True)` (not warn-only; warn-only still routes to hipDNN) |
+| `sdpa_kernel forces MATH` | at any `dropout_p`, `torch.nn.attention.sdpa_kernel` (or `torch.backends.cuda.sdp_kernel`) has disabled flash, memory-efficient and cuDNN attention, leaving native only the MATH backend: it supports double backward (`torch.autograd.grad(..., create_graph=True)`), the hipDNN backward does not. A call that is not grad-eligible is unaffected |
 | `grad: fwd+stats: <reason>` / `grad: bwd: <reason>` | the forward-with-stats or backward graph itself declines (shape/dtype/engine not applicable). `<reason>` is hipDNN's text: `build_operation_graph: <msg>`, `get_ranked_engine_ids raised: <msg>`, `no engine applicable for <shapes>`, `create_execution_plans: <msg>`, `check_support: <msg>`, `build_plans: <msg>`, or under `HIPDNN_TORCH_SELECT=force` `<engine> not applicable for <shapes>` / `create_execution_plan_ext: <msg>`. A call that is not grad-eligible reports the same text without the `grad: ...:` prefix |
 | `dropout: stream capturing` | `p>0` under CUDA-graph capture |
 | `dropout: native math backend` | native would pick the MATH SDPA backend (its dropout consumes RNG differently) |
@@ -373,7 +375,10 @@ amount native SDPA would advance for the backend `torch._fused_sdp_choice` picks
 same call — so checkpoint recompute replays the same mask and every other RNG consumer
 sees the same stream in both a hipDNN run and a native run. If anything from the draw
 through the forward execute fails, the generator offset is rewound before falling back,
-so a failed attempt never draws twice.
+so a failed attempt never draws twice. An error raised after the forward executed (a
+saved-tensor pack hook failing inside `save_for_backward`, such as a pinned-memory
+allocation under `save_on_cpu`) propagates unchanged: the forward stays counted on its
+`grad` row, and nothing is rewound or rerun natively.
 
 **Stats and engine selection.** The training forward requests `set_generate_stats`,
 which can steer it to a different engine than an inference call at the same shape would
@@ -383,10 +388,14 @@ call). The forward and backward rows may also name different engines — nothing
 constrains them to match (`grad` and `bwd` census rows each report their own engine).
 
 **Autocast.** Under `torch.is_autocast_enabled("cuda")`, q, k, v, and a float
-`attn_mask` are cast (via a differentiable `.to`) to the autocast dtype before routing,
-keying, and graph-building — the override sees the same dtype native autocast SDPA
-would see, and gradients come back in each tensor's original dtype. This applies
-whether or not the call is grad-eligible.
+`attn_mask` are cast (via a differentiable `.to`) to the autocast dtype before the
+graph is built — the override sees the same dtype native autocast SDPA would see, and
+gradients come back in each tensor's original dtype. The census key carries the
+autocast dtype, but every decline that needs no cast operand (device and dtype stops,
+`compile: tracing`, `grad: attn_mask requires grad`, `grad: deterministic algorithms`,
+`sdpa_kernel forces MATH`, `dropout: stream capturing`, and, when every operand to cast
+is dense, a graph key already known to be declined) is decided first, so such a
+declined call makes no copy. This applies whether or not the call is grad-eligible.
 
 **Force mode on the grad path.** `HIPDNN_TORCH_SELECT=force` can still serve a full
 training step, but only when the pinned engine has both a forward-with-stats and a
@@ -428,10 +437,16 @@ so there the log alone cannot tell a hit from a miss.
 backward; `bwd_totals()` sums the `bwd ` rows and `format_report()` prints a `BWD
 TOTAL` line once any exist. Extra markers: `dropout=1` when `p>0`, `recompute=1` on a
 forward re-executed inside a checkpoint recompute, `bwd_restride=1` on a `bwd` row whose
-saved q/k/v/bias a saved-tensor hook (such as `torch.autograd.graph.save_on_cpu`)
-returned in a different layout and backward copied back to the forward-time strides before
-launch (still counted `aot`), `bwd_recompute=1` on a `bwd` row
-that had to recompute natively (counted `native`, not `aot`, even though its matching
+saved q/k/v/bias/O/stats a saved-tensor hook (such as
+`torch.autograd.graph.save_on_cpu`) returned in a different layout and backward copied
+back to the forward-time strides before launch (still counted `aot`),
+`bwd_restride_contig=1` on a `bwd` row whose saved gapped q/k/v/bias (a slice of a packed
+QKV buffer) came back in another layout and was launched compact against a backward
+graph declaring compact strides (still counted `aot`; if that graph declines at build or
+execute, at any `p`, the operands are copied back to their gapped forward-time strides
+and launched against the forward-time backward graph instead, `bwd_restride=1`),
+`bwd_recompute=1` on a `bwd` row that had to recompute natively after a failed backward
+execute at `p == 0` (counted `native`, not `aot`, even though its matching
 `grad` row stayed `aot`). To confirm a run trained **purely on hipDNN**: every
 `grad`/`bwd` row has `native == 0`, no row carries `bwd_recompute`, the `bwd` row's
 `aot` equals the number of attention calls, every engine is named (not hex), and

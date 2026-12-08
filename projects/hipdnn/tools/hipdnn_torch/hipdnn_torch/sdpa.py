@@ -12,10 +12,13 @@ submits it, with no ``.contiguous()`` on the operands. A plain call pre-judges
 nothing about which shapes an engine can serve and checks no structure (rank, GQA
 head counts, D agreement): hipDNN's ``check_support`` / ``execute`` decides, and a
 shape no loaded engine claims falls back to native and is counted. A grad-eligible
-call is the exception: the host-only gates in ``_grad_route`` (operand strides,
-alignment and self-overlap, a float ``attn_mask`` requiring grad, deterministic
-algorithms, ``torch.compile`` tracing, dropout RNG mirroring) run before any graph
-is built, because forward and backward must land on hipDNN together.
+call is the exception: it is gated before any graph is built, because forward and
+backward must land on hipDNN together. The host-only gates in ``_grad_route`` (a
+float ``attn_mask`` requiring grad, deterministic algorithms, ``torch.compile``
+tracing, ``sdpa_kernel`` forcing MATH, dropout under stream capture) read no operand
+layout; the operand gates in ``_operand_route`` (strides, self-overlap, alignment,
+and the dropout backend native would pick) run next, on the operands the graphs will
+see.
 
 Outputs are fresh dense buffers laid out in an operand's dimension order: O takes
 Q's dimension order (with V's head dim), so a BSHD view in gives a BSHD view out and
@@ -33,10 +36,15 @@ sends the whole call native, so no half-native step is ever counted served (the 
 exception is a failed backward *execute* at ``dropout_p == 0``, which recomputes
 natively and is counted so). dO is copied into a fresh, aligned buffer in O's layout
 first when its strides, overlap, or alignment would otherwise disagree with what the
-backward graph declares; a saved Q/K/V/bias that a saved-tensor hook (such as
-``save_on_cpu``) returned in another layout is copied back to the strides the graph
-declares before launch (``bwd_restride`` in the census). A plain (non grad-eligible)
-call runs one forward graph under a single census row.
+backward graph declares. A saved Q/K/V/bias/O/stats that a saved-tensor hook (such
+as ``save_on_cpu``) returned in another layout is copied back to the strides the
+graph declares before launch (``bwd_restride`` in the census). When a saved Q, K, V
+or bias needing that copy is declared with gaps (a slice of a packed QKV buffer), it
+is copied compact instead and launched against a second cached backward graph
+declaring those compact strides (``bwd_restride_contig``); if that graph declines,
+at build or execute and at any ``dropout_p``, the operands are copied to the gapped
+declared strides and launched against the forward-probed backward graph. A plain
+(non grad-eligible) call runs one forward graph under a single census row.
 
 Dropout (``dropout_p != 0``) is always grad-eligible, whatever the grad mode, so a
 reentrant checkpoint's no-grad first pass and its later recompute always decide
@@ -53,13 +61,15 @@ plain call is unaffected.
 
 Under CUDA autocast, every CUDA floating operand (Q, K, V, a float ``attn_mask``)
 that is not fp64 and not already the autocast dtype is cast to it (a differentiable
-``.to()``, so grads return in each operand's own input dtype) before gating, the
-census key, ``_grad_route`` and graph building -- on both the plain and
+``.to()``, so grads return in each operand's own input dtype) on both the plain and
 grad-eligible paths, so this override sees exactly what native autocast SDPA would
-see. A bool mask is never cast (never floating) and is materialized to the additive
-bias from the *cast* query's dtype. Native fallbacks are called with the original,
-uncast arguments: they run inside the same autocast context, so native's own
-dispatch casts them.
+see. The cast runs only after every decline that needs no copy: the gate, the census
+key (from the post-cast dtype, known without casting), ``_grad_route`` and a cached
+graph decline all read the uncast operands; ``_operand_route`` and graph building
+read the cast ones. A bool mask is never cast (never floating) and is materialized
+to the additive bias from the *cast* query's dtype. Native fallbacks are called with
+the original, uncast arguments: they run inside the same autocast context, so
+native's own dispatch casts them.
 
 Every torch SDPA parameter is translated into the graph:
 
@@ -208,6 +218,35 @@ def _restride(torch, t, declared_stride):
     return fixed.expand(shape), True
 
 
+def _has_gaps(shape, stride) -> bool:
+    """Whether a non-overlapping ``shape``/``stride`` layout spans more storage
+    than its elements fill, as a slice of a packed ``[B, S, 3, H, D]`` QKV buffer
+    does: the span ``1 + sum((extent - 1) * stride)`` over the axes with extent > 1
+    exceeds their element count. A stride-0 (broadcast) axis is read as extent 1,
+    as :func:`_restride` allocates it. Pure shape/stride math."""
+    span = 1
+    numel = 1
+    for extent, s in zip(shape, stride):
+        if extent > 1 and s != 0:
+            span += (extent - 1) * s
+            numel *= extent
+    return span > numel
+
+
+def _compact_strides(shape, declared_stride):
+    """Row-major contiguous strides for ``shape``, except that an axis with extent
+    > 1 declared with stride 0 (a broadcast ``attn_mask``) keeps stride 0 and
+    counts as extent 1 in the strides of the axes outside it."""
+    strides = [0] * len(shape)
+    step = 1
+    for i in range(len(shape) - 1, -1, -1):
+        if shape[i] > 1 and declared_stride[i] == 0:
+            continue
+        strides[i] = step
+        step *= shape[i]
+    return tuple(strides)
+
+
 def _dropout_advance(sdp_choice, b, hq, sq, skv):
     """The Philox counter increment that mirrors native's own advance for the
     backend ``torch._fused_sdp_choice`` would pick (``sdp_choice``, one of the
@@ -243,6 +282,42 @@ def _autocast_cast_needed(is_cuda, is_floating, is_fp64, is_target_dtype) -> boo
     return is_cuda and is_floating and not is_fp64 and not is_target_dtype
 
 
+def _needs_autocast_cast(torch, t, target) -> bool:
+    """:func:`_autocast_cast_needed` for operand ``t`` (``None`` allowed) and the
+    autocast ``target`` dtype (``None`` when CUDA autocast is off). Reads
+    attributes only, so the post-cast dtype of every operand is known without
+    casting anything."""
+    if target is None or t is None:
+        return False
+    return _autocast_cast_needed(
+        t.is_cuda, t.is_floating_point(), t.dtype == torch.float64, t.dtype == target
+    )
+
+
+def _math_forced(torch) -> bool:
+    """Whether ``torch.nn.attention.sdpa_kernel`` (or the legacy
+    ``torch.backends.cuda.sdp_kernel``) leaves native SDPA no fused backend: flash,
+    memory-efficient and cuDNN all disabled, so native runs the math backend.
+
+    Read from the public enable flags the context manager sets, not from
+    ``torch._fused_sdp_choice``: at ``dropout_p == 0`` that choice also resolves
+    to MATH when the fused backends are enabled but decline this particular input
+    (shape, dtype, arch), which would send calls that are not forced to MATH
+    native too. A flag probe that is missing or raises reads as "cannot tell",
+    never as disabled, so an older torch is never treated as MATH-forced."""
+    cuda = getattr(getattr(torch, "backends", None), "cuda", None)
+    for name in ("flash_sdp_enabled", "mem_efficient_sdp_enabled", "cudnn_sdp_enabled"):
+        fn = getattr(cuda, name, None)
+        if fn is None:
+            return False
+        try:
+            if bool(fn()):
+                return False
+        except Exception:  # noqa: BLE001 -- a capability probe must never raise
+            return False
+    return True
+
+
 def _grad_route(
     q,
     k,
@@ -254,23 +329,28 @@ def _grad_route(
     deterministic,
     warn_only,
     capturing,
-    sdp_choice,
-    ck_preferred,
     compiling,
+    math_forced,
     mask_requires_grad=None,
 ):
-    """Every native-routing decline that needs no graph probe, as one pure
-    ``(route, reason)`` decision, so ``_call`` only drives it and the two probes
-    it can't replace. ``route`` is ``"plain"`` (today's non grad-eligible
-    graph/census), ``"grad"`` (probe both grad-eligible graphs), or
-    ``"native"`` (``reason`` is one of the census reason strings; ``""`` otherwise).
+    """The host-only stage of the grad routing, as one pure ``(route, reason)``
+    decision that reads no operand layout, so ``_call`` runs it on the caller's
+    *uncast* operands before any autocast copy exists. ``route`` is ``"plain"``
+    (today's non grad-eligible graph/census), ``"grad"`` (grad-eligible and past
+    every host-only decline: :func:`_operand_route` runs next, on the operands
+    the graphs will see), or ``"native"`` (``reason`` is one of the census reason
+    strings; ``""`` otherwise).
+
+    Only ``requires_grad`` and ``is_floating_point()`` are read from the
+    operands. Both agree between an operand and its autocast copy wherever they
+    matter: a differentiable ``.to()`` under grad mode requires grad exactly when
+    its source does, and grad-eligibility reads ``requires_grad`` only under grad
+    mode. Tensors are duck-typed, so tests drive this with fakes, no torch needed.
 
     A float ``attn_mask`` requiring grad forces native even when Q/K/V do not
     (whenever grad mode is on, or whenever ``dropout_p > 0`` regardless of grad
     mode), so it is checked ahead of -- not gated by -- plain ``q/k/v``
-    grad-eligibility. Tensors are duck-typed (``.shape``, ``.stride()``,
-    ``.data_ptr()``, ``.requires_grad``, ``.dtype``, ``.is_floating_point()``), so
-    tests drive this with fakes, no torch needed.
+    grad-eligibility.
 
     ``mask_requires_grad``, when given, overrides reading ``attn_mask``'s own
     ``requires_grad`` here: under autocast, a differentiable ``.to()`` cast
@@ -279,6 +359,11 @@ def _grad_route(
     otherwise route a reentrant checkpoint's no-grad first pass differently
     from its grad-enabled recompute. ``_call`` passes the *original* mask's
     ``requires_grad`` here for exactly that reason.
+
+    ``math_forced`` (:func:`_math_forced`) sends every grad-eligible call native,
+    at any ``dropout_p``: native's math backend is differentiable twice
+    (``create_graph=True``), the ``once_differentiable`` hipDNN backward is not.
+    A plain call is unaffected.
     """
     if mask_requires_grad is None:
         mask_requires_grad = (
@@ -301,7 +386,23 @@ def _grad_route(
         return "native", "grad: attn_mask requires grad"
     if (grad_enabled or dropout_p > 0) and deterministic and not warn_only:
         return "native", "grad: deterministic algorithms"
+    if math_forced:
+        return "native", "sdpa_kernel forces MATH"
+    if dropout_p > 0 and capturing:
+        return "native", "dropout: stream capturing"
 
+    return "grad", ""
+
+
+def _operand_route(q, k, v, attn_mask, dropout_p, *, sdp_choice, ck_preferred):
+    """The operand stage of the grad routing, for a call :func:`_grad_route`
+    already routed ``"grad"``: every remaining native-routing decline that needs
+    no graph probe, read from the operands the graphs will see (after any
+    autocast cast, whose copies have their own strides and pointers) and from
+    ``sdp_choice`` (:meth:`SdpaOverride._sdp_choice` on those operands). Returns
+    ``("grad", "")`` (probe both grad-eligible graphs) or ``("native", reason)``.
+    Tensors are duck-typed (``.shape``, ``.stride()``, ``.data_ptr()``,
+    ``.is_floating_point()``), so tests drive this with fakes, no torch needed."""
     for t in (q, k, v):
         if t.stride()[-1] != 1 or t.stride()[-2] < t.shape[-1]:
             return "native", "operand: stride"
@@ -325,8 +426,6 @@ def _grad_route(
             return "native", "operand: pointer not 16-byte aligned"
 
     if dropout_p > 0:
-        if capturing:
-            return "native", "dropout: stream capturing"
         if sdp_choice is None:
             return "native", "dropout: cannot mirror native RNG advance"
         if sdp_choice == "FLASH" and ck_preferred:
@@ -335,6 +434,139 @@ def _grad_route(
             return "native", "dropout: native math backend"
 
     return "grad", ""
+
+
+def _dense_non_overlapping(shape, stride) -> bool:
+    """torch's ``is_non_overlapping_and_dense`` from shape/stride alone: the axes
+    with extent >= 2, innermost-first by stride, tile memory with no gap and no
+    overlap. ``Tensor.to(dtype)`` keeps exactly these strides for such a tensor
+    (``preserve_format``), so the cast copy's layout is known before casting."""
+    required = 1
+    for s, extent in sorted((s, n) for n, s in zip(shape, stride) if n >= 2):
+        if s != required:
+            return False
+        required *= extent
+    return True
+
+
+def _contiguous_strides(shape):
+    """Row-major strides ``torch.empty(shape)`` / ``torch.zeros(shape)`` give."""
+    strides = [1] * len(shape)
+    for i in range(len(shape) - 2, -1, -1):
+        strides[i] = strides[i + 1] * max(int(shape[i + 1]), 1)
+    return tuple(strides)
+
+
+class _CastCopy:
+    """Shape/strides/dtype of the copy ``Tensor.to(target)`` makes of a dense,
+    non-overlapping operand, without making it: the same shape and strides, the
+    target dtype, and a fresh (aligned) allocation. Duck-types what
+    :func:`_operand_route` reads."""
+
+    __slots__ = ("shape", "_stride", "dtype")
+
+    def __init__(self, t, target):
+        self.shape = tuple(t.shape)
+        self._stride = tuple(t.stride())
+        self.dtype = target
+
+    def stride(self):
+        return self._stride
+
+    def data_ptr(self):
+        return 0
+
+    def is_floating_point(self):
+        return True
+
+
+def _eff_scale(scale, d):
+    """The attention scale a graph is built with: ``scale``, or ``1/sqrt(D)``."""
+    return float(scale) if scale is not None else 1.0 / math.sqrt(int(d))
+
+
+def _spec(t):
+    """``(shape, stride, dtype)`` of an operand, as the graph cache keys hold it."""
+    return tuple(t.shape), tuple(t.stride()), t.dtype
+
+
+def _plain_graph_key(q, k, v, o_stride, eff_scale, is_causal, bias_spec):
+    """The plain forward graph's cache key; ``q``/``k``/``v`` are :func:`_spec`
+    tuples."""
+    return (*q, *k, *v, o_stride, eff_scale, bool(is_causal), bias_spec)
+
+
+def _grad_graph_keys(
+    q, k, v, o_view_stride, eff_scale, is_causal, dropout_p, bias_spec
+):
+    """The ``(fwd+stats, bwd)`` cache keys of a grad-eligible call's graph pair;
+    ``q``/``k``/``v`` are :func:`_spec` tuples."""
+    tail = (o_view_stride, eff_scale, bool(is_causal), dropout_p, bias_spec)
+    return ("fwd+stats", *q, *k, *v, *tail), ("bwd", *q, *k, *v, *tail)
+
+
+def _cached_decline(
+    ov, route, operands, cast_flags, target, bool_dtype, dropout_p, is_causal, scale
+):
+    """The census reason a call routed ``route`` (``"plain"`` or ``"grad"``) would
+    decline with because its graph key is already in ``ov._nope_cache``, decided
+    before any autocast copy is made; ``None`` when the cache does not answer it.
+
+    ``operands`` are the caller's uncast (query, key, value, attn_mask) and
+    ``cast_flags`` which of them autocast casts to ``target``. Each cast copy's
+    layout is known without casting only for a dense, non-overlapping operand
+    (:class:`_CastCopy`); any other cast operand, and a grad call at
+    ``dropout_p > 0`` (whose operand stage needs ``_fused_sdp_choice`` on the
+    cast operands), return ``None`` and are decided after casting as usual. A
+    grad call answers only once its predicted operands pass
+    :func:`_operand_route`, and declines on the backward key only when the
+    forward graph is already built, exactly as the probe order in ``_call_grad``
+    would."""
+    if route == "grad" and dropout_p:
+        return None
+    views = []
+    for t, cast in zip(operands, cast_flags):
+        if not cast:
+            views.append(t)
+        elif _dense_non_overlapping(tuple(t.shape), tuple(t.stride())):
+            views.append(_CastCopy(t, target))
+        else:
+            return None
+    query, key, value, attn_mask = views
+    q_dtype = query.dtype
+
+    bias_spec = None
+    if attn_mask is not None:
+        if attn_mask.dtype == bool_dtype:
+            shape = tuple(attn_mask.shape)
+            bias_spec = (shape, _contiguous_strides(shape), q_dtype)
+        else:
+            bias_spec = _spec(attn_mask)
+
+    q, k, v = _spec(query), _spec(key), _spec(value)
+    eff_scale = _eff_scale(scale, q[0][-1])
+    alloc_dims, inverse = _output_layout(q[0], q[1], int(v[0][-1]))
+    o_stride = _view_strides(alloc_dims, inverse)
+    if route == "plain":
+        return ov._nope_cache.get(
+            _plain_graph_key(q, k, v, o_stride, eff_scale, is_causal, bias_spec)
+        )
+
+    stage = _operand_route(
+        query, key, value, attn_mask, dropout_p, sdp_choice=None, ck_preferred=False
+    )
+    if stage[0] != "grad":
+        return None
+    fwd_key, bwd_key = _grad_graph_keys(
+        q, k, v, o_stride, eff_scale, is_causal, dropout_p, bias_spec
+    )
+    nope = ov._nope_cache.get(fwd_key)
+    if nope is not None:
+        return f"grad: fwd+stats: {nope}"
+    nope = ov._nope_cache.get(bwd_key)
+    if nope is not None and fwd_key in ov._graph_cache:
+        return f"grad: bwd: {nope}"
+    return None
 
 
 def _reraise_checkpoint_stop(torch, ex):
@@ -353,6 +585,81 @@ def _reraise_checkpoint_stop(torch, ex):
         raise ex
 
 
+def _bwd_compact_entry(ov, payload, operands, strides, device):
+    """The cached backward graph entry for ``operands`` (saved Q, K, V and bias
+    or ``None``) launched at ``strides`` (one per operand, ``None`` for a missing
+    bias) instead of the forward-time strides, built through ``ov._cached_graph`` on
+    first use. Everything else the graph declares -- O, dO, stats and dQ/dK/dV --
+    keeps the layout of the forward-probed backward graph, taken from ``payload``,
+    so dQ/dK/dV strides are part of the cache key: they follow the forward-time
+    operand order, which the launched strides no longer carry."""
+    query, key, value, bias = operands
+    q_str, k_str, v_str, b_str = strides
+    alloc_dims = list(payload["alloc_dims"])
+    o_dims = [alloc_dims[i] for i in payload["inverse"]]
+    o_str = tuple(payload["o_view_stride"])
+    stats_dims = list(payload["stats_dims"])
+    stats_str = _view_strides(stats_dims, list(range(len(stats_dims))))
+    dq_str = _view_strides(*payload["dq_layout"])
+    dk_str = _view_strides(*payload["dk_layout"])
+    dv_str = _view_strides(*payload["dv_layout"])
+    bias_spec = (tuple(bias.shape), b_str, bias.dtype) if bias is not None else None
+    scale = payload["scale"]
+    causal = payload["is_causal"]
+    dropout_p = payload["dropout_p"]
+    return ov._cached_graph(
+        (
+            "bwd-contig",
+            tuple(query.shape),
+            q_str,
+            query.dtype,
+            tuple(key.shape),
+            k_str,
+            key.dtype,
+            tuple(value.shape),
+            v_str,
+            value.dtype,
+            o_str,
+            dq_str,
+            dk_str,
+            dv_str,
+            scale,
+            causal,
+            dropout_p,
+            bias_spec,
+        ),
+        lambda: ov._bwd_graph(
+            list(query.shape),
+            list(q_str),
+            query.dtype,
+            list(key.shape),
+            list(k_str),
+            key.dtype,
+            list(value.shape),
+            list(v_str),
+            value.dtype,
+            o_dims,
+            list(o_str),
+            payload["o_dtype"],
+            stats_dims,
+            list(stats_str),
+            list(query.shape),
+            list(dq_str),
+            list(key.shape),
+            list(dk_str),
+            list(value.shape),
+            list(dv_str),
+            scale,
+            causal,
+            dropout_p,
+            bias_spec,
+        ),
+        f"bwd-contig {list(query.shape)}x{list(key.shape)}x{list(value.shape)} "
+        f"{query.dtype}",
+        device,
+    )
+
+
 def _recompute_native(
     torch, real, query, key, value, bias, is_causal, scale, enable_gqa, do
 ):
@@ -361,8 +668,11 @@ def _recompute_native(
     ``torch.nn.functional`` attribute, which would re-enter the override) on
     detached, grad-enabled copies of Q/K/V, fed the already-materialized ``bias``
     (equivalent to the user's original mask, bool or float) and ``do`` (the
-    logical-shape gradient already computed for the hipDNN attempt)."""
-    with torch.enable_grad():
+    logical-shape gradient already computed for the hipDNN attempt). CUDA autocast
+    is disabled for the recompute: ``.backward()`` may run inside an autocast region
+    with another target dtype, and the gradients must come back in the saved
+    operands' own dtype, matching ``do``."""
+    with torch.enable_grad(), torch.autocast("cuda", enabled=False):
         q2 = query.detach().requires_grad_(True)
         k2 = key.detach().requires_grad_(True)
         v2 = value.detach().requires_grad_(True)
@@ -445,6 +755,12 @@ def _sdpa_autograd_fn(torch):
                 **dropout_extra,
                 **payload["mask_extras"],
             )
+            # From here on the hipDNN forward has run, advanced the generator and
+            # been counted, so _call_grad must not rewind, rerun natively or count
+            # a native row for anything raised past this point (a saved-tensor
+            # pack hook raising inside save_for_backward, such as an out-of-memory
+            # pinned allocation under save_on_cpu): it propagates unchanged.
+            payload["fwd_executed"] = True
 
             ctx.save_for_backward(
                 query, key, value, o_dense, stats, bias, seed_t, offset_t
@@ -466,16 +782,37 @@ def _sdpa_autograd_fn(torch):
             dropout_p = payload["dropout_p"]
             bwd_key = payload["bwd_key"]
 
-            # A saved-tensor hook (save_on_cpu, offloading) may hand back operands
+            # A saved-tensor hook (save_on_cpu, offloading) may hand back tensors
             # whose strides or alignment differ from what the backward graph
-            # declares; each is copied back to the declared layout before launch.
-            query, q_copied = _restride(torch, query, payload["q_stride"])
-            key, k_copied = _restride(torch, key, payload["k_stride"])
-            value, v_copied = _restride(torch, value, payload["v_stride"])
-            restrided = q_copied or k_copied or v_copied
-            if bias is not None:
-                bias, bias_copied = _restride(torch, bias, payload["bias_stride"])
-                restrided = restrided or bias_copied
+            # declares. O and the stats are declared dense in their allocation
+            # order, so each is copied back to that layout before launch.
+            alloc_dims = list(payload["alloc_dims"])
+            stats_dims = list(payload["stats_dims"])
+            o_dense, o_copied = _restride(
+                torch, o_dense, _view_strides(alloc_dims, list(range(len(alloc_dims))))
+            )
+            stats, stats_copied = _restride(
+                torch, stats, _view_strides(stats_dims, list(range(len(stats_dims))))
+            )
+
+            # Q/K/V/bias that need a copy are copied to their declared strides,
+            # unless one of them is declared with gaps (a slice of a packed QKV
+            # buffer): a copy to that layout would allocate the whole gapped span,
+            # so those operands are instead launched compact, against a backward
+            # graph declaring compact Q/K/V/bias strides.
+            operands = (query, key, value, bias)
+            declared = (
+                payload["q_stride"],
+                payload["k_stride"],
+                payload["v_stride"],
+                payload["bias_stride"],
+            )
+            use_compact = any(
+                t is not None
+                and _has_gaps(tuple(t.shape), s)
+                and _needs_restride(tuple(t.shape), tuple(t.stride()), s, t.data_ptr())
+                for t, s in zip(operands, declared)
+            )
 
             do = grad_output.permute(inverse)
             if _needs_do_copy(
@@ -494,55 +831,97 @@ def _sdpa_autograd_fn(torch):
             dk = torch.empty(dk_alloc, dtype=key.dtype, device=device).permute(dk_inv)
             dv = torch.empty(dv_alloc, dtype=value.dtype, device=device).permute(dv_inv)
 
-            variant = {
-                _Q_UID: query.data_ptr(),
-                _K_UID: key.data_ptr(),
-                _V_UID: value.data_ptr(),
-                _O_UID: o_dense.data_ptr(),
-                _DO_UID: do.data_ptr(),
-                _STATS_UID: stats.data_ptr(),
-                _DQ_UID: dq.data_ptr(),
-                _DK_UID: dk.data_ptr(),
-                _DV_UID: dv.data_ptr(),
-            }
-            if bias is not None:
-                variant[_BIAS_UID] = bias.data_ptr()
-            if seed_t is not None:
-                variant[_SEED_UID] = seed_t.data_ptr()
-                variant[_OFFSET_UID] = offset_t.data_ptr()
+            def _variant(q, k, v, b):
+                variant = {
+                    _Q_UID: q.data_ptr(),
+                    _K_UID: k.data_ptr(),
+                    _V_UID: v.data_ptr(),
+                    _O_UID: o_dense.data_ptr(),
+                    _DO_UID: do.data_ptr(),
+                    _STATS_UID: stats.data_ptr(),
+                    _DQ_UID: dq.data_ptr(),
+                    _DK_UID: dk.data_ptr(),
+                    _DV_UID: dv.data_ptr(),
+                }
+                if b is not None:
+                    variant[_BIAS_UID] = b.data_ptr()
+                if seed_t is not None:
+                    variant[_SEED_UID] = seed_t.data_ptr()
+                    variant[_OFFSET_UID] = offset_t.data_ptr()
+                return variant
 
-            extras = {"dropout": 1} if dropout_p else {}
-            if restrided:
-                extras["bwd_restride"] = 1
-            try:
-                ov._execute(payload["entry_bwd"], variant, device)
-            except NotApplicable as na:
-                if dropout_p:
-                    raise
-                ov.note_native(
-                    bwd_key,
-                    f"bwd execute failed, recomputed natively: {na}",
-                    level=logging.WARNING,
-                )
+            def _recompute(reason, q, k, v, b):
+                ov.note_native(bwd_key, reason, level=logging.WARNING)
 
                 def _mark_recompute():
                     row = ov._row(bwd_key)
                     row["bwd_recompute"] = row.get("bwd_recompute", 0) + 1
 
                 ov._locked(_mark_recompute)
-                dq, dk, dv = _recompute_native(
+                rq, rk, rv = _recompute_native(
                     torch,
                     payload["real"],
-                    query,
-                    key,
-                    value,
-                    bias,
+                    q,
+                    k,
+                    v,
+                    b,
                     payload["is_causal"],
                     payload["scale"],
                     payload["enable_gqa"],
                     do,
                 )
-                return dq, dk, dv, None, None, None, None
+                return rq, rk, rv, None, None, None, None
+
+            extras = {"dropout": 1} if dropout_p else {}
+            if o_copied or stats_copied:
+                extras["bwd_restride"] = 1
+
+            if use_compact:
+                compact = tuple(
+                    None if t is None else _compact_strides(tuple(t.shape), s)
+                    for t, s in zip(operands, declared)
+                )
+                # A compact graph that declines, at build or execute, at any
+                # dropout_p, falls through to the gapped copies below, which run
+                # the forward-probed backward graph.
+                try:
+                    entry = _bwd_compact_entry(ov, payload, operands, compact, device)
+                    launched = tuple(
+                        None if t is None else _restride(torch, t, s)[0]
+                        for t, s in zip(operands, compact)
+                    )
+                    ov._execute(entry, _variant(*launched), device)
+                except NotApplicable:
+                    pass
+                else:
+                    extras["bwd_restride_contig"] = 1
+                    ov.note_aot(bwd_key, entry["engine"], **extras)
+                    return dq, dk, dv, None, None, None, None
+
+            restrided = False
+            relaid = []
+            for t, s in zip(operands, declared):
+                if t is not None:
+                    t, copied = _restride(torch, t, s)
+                    restrided = restrided or copied
+                relaid.append(t)
+            query, key, value, bias = relaid
+            if restrided:
+                extras["bwd_restride"] = 1
+            try:
+                ov._execute(
+                    payload["entry_bwd"], _variant(query, key, value, bias), device
+                )
+            except NotApplicable as na:
+                if dropout_p:
+                    raise
+                return _recompute(
+                    f"bwd execute failed, recomputed natively: {na}",
+                    query,
+                    key,
+                    value,
+                    bias,
+                )
 
             ov.note_aot(bwd_key, payload["entry_bwd"]["engine"], **extras)
             return dq, dk, dv, None, None, None, None
@@ -554,39 +933,45 @@ def _sdpa_autograd_fn(torch):
 class SdpaOverride(OpOverride):
     op_name = "scaled_dot_product_attention"
 
-    def _gate(self, query):
-        # The only two legitimate stops: we need a device pointer to execute
-        # against, and a dtype the graph builder can express. Everything about
-        # size -- B, H, D, S, GQA, causal, mask, dropout -- is built into the graph
-        # and left to hipDNN.
+    def _gate(self, query, key, value, attn_mask, q_dtype):
+        """The only legitimate stops: we need device pointers to execute against,
+        all on the device the graph runs on, and a dtype the graph builder can
+        express. ``q_dtype`` is the query's dtype after any autocast cast (which
+        never changes a device), so the gate runs on the caller's uncast operands.
+        Everything about size -- B, H, D, S, GQA, causal, mask, dropout -- is built
+        into the graph and left to hipDNN.
+
+        A key, value or ``attn_mask`` that is not on the query's CUDA device would
+        hand the kernel a host or foreign-device pointer, so the call goes native
+        and native SDPA raises its own error for the mismatch."""
         if not query.is_cuda:
             return False, "query not on cuda"  # execute() needs a device pointer
-        if query.dtype not in self.state.dtype_map:
-            return False, f"dtype {self._tok(query.dtype)} not graph-mappable"
+        for name, t in (("key", key), ("value", value), ("attn_mask", attn_mask)):
+            if t is not None and (not t.is_cuda or t.device != query.device):
+                return False, f"{name} not on query device"
+        if q_dtype not in self.state.dtype_map:
+            return False, f"dtype {self._tok(q_dtype)} not graph-mappable"
         return True, ""
 
     def _autocast_cast(self, torch, query, key, value, attn_mask):
         """Under CUDA autocast, cast every CUDA floating operand (query, key,
-        value, a float ``attn_mask``) that needs it (:func:`_autocast_cast_needed`)
+        value, a float ``attn_mask``) that needs it (:func:`_needs_autocast_cast`)
         to the autocast dtype with a differentiable ``.to()``; a bool mask and
         ``None`` pass through unchanged. Returns ``(query, key, value,
         attn_mask)``, cast or not."""
-        if not self._autocast_enabled(torch):
-            return query, key, value, attn_mask
-        target = self._autocast_target_dtype(torch)
+        target = self._autocast_target(torch)
 
         def _cast(t):
-            if t is None:
-                return t
-            needed = _autocast_cast_needed(
-                t.is_cuda,
-                t.is_floating_point(),
-                t.dtype == torch.float64,
-                t.dtype == target,
-            )
-            return t.to(target) if needed else t
+            return t.to(target) if _needs_autocast_cast(torch, t, target) else t
 
         return _cast(query), _cast(key), _cast(value), _cast(attn_mask)
+
+    @classmethod
+    def _autocast_target(cls, torch):
+        """The CUDA autocast dtype, or ``None`` when CUDA autocast is off."""
+        if not cls._autocast_enabled(torch):
+            return None
+        return cls._autocast_target_dtype(torch)
 
     @staticmethod
     def _autocast_enabled(torch):
@@ -631,11 +1016,13 @@ class SdpaOverride(OpOverride):
     ):
         """The backend name native's own dispatch (``torch._fused_sdp_choice``,
         private) would pick for this call, mapped through ``SDPBackend`` to the
-        tokens :func:`_dropout_advance` and :func:`_grad_route` compare against.
-        ``None`` only when the private API is missing or raises -- not when it
-        resolves to MATH/OVERRIDEABLE/ERROR, which are real (non-``None``) tokens
-        so ``_grad_route`` can tell "no mirrorable backend" (``None``) apart from
-        "a real backend this override does not serve" (``"MATH"`` etc.)."""
+        tokens :func:`_dropout_advance` and :func:`_operand_route` compare against.
+        Called on the autocast-cast operands, the dtypes native's own dispatch sees
+        under autocast. ``None`` only when the private API is missing or raises --
+        not when it resolves to MATH/OVERRIDEABLE/ERROR, which are real
+        (non-``None``) tokens so ``_operand_route`` can tell "no mirrorable backend"
+        (``None``) apart from "a real backend this override does not serve"
+        (``"MATH"`` etc.)."""
         fn = getattr(torch, "_fused_sdp_choice", None)
         if fn is None:
             return None
@@ -966,22 +1353,30 @@ class SdpaOverride(OpOverride):
             )
 
         torch = self.state.torch
-        cast_query, cast_key, cast_value, cast_attn_mask = self._autocast_cast(
-            torch, query, key, value, attn_mask
-        )
+        # Every decline that needs no operand copy runs before the autocast cast:
+        # the post-cast dtype is known from attributes alone, so the census key,
+        # the gate, the host-only route and a cached graph decline all read the
+        # caller's uncast operands, and a declined call makes no `.to()` copy
+        # (none traced under torch.compile either). The cast runs only once the
+        # call is going to build or launch a graph, or needs the cast operands to
+        # decide (their strides/pointers, native's own backend choice).
+        target = self._autocast_target(torch)
+        operands = (query, key, value, attn_mask)
+        cast_flags = tuple(_needs_autocast_cast(torch, t, target) for t in operands)
 
         # Census dims are best-effort; guard the shape reads for exotic call sites.
         try:
-            sq = int(cast_query.shape[-2])
-            skv = int(cast_key.shape[-2])
-            d = int(cast_query.shape[-1])
+            sq = int(query.shape[-2])
+            skv = int(key.shape[-2])
+            d = int(query.shape[-1])
         except Exception as ex:  # noqa: BLE001
             _reraise_checkpoint_stop(torch, ex)
             self.note_native("shape=unreadable", "operand: shape unreadable")
             return _native()
-        base_key = f"Sq={sq},Skv={skv},D={d},dtype={self._tok(cast_query.dtype)}"
+        q_dtype = target if cast_flags[0] else query.dtype
+        base_key = f"Sq={sq},Skv={skv},D={d},dtype={self._tok(q_dtype)}"
 
-        ok, reason = self._gate(cast_query)
+        ok, reason = self._gate(query, key, value, attn_mask, q_dtype)
         if not ok:
             self.note_native(base_key, reason)
             return _native()
@@ -994,6 +1389,69 @@ class SdpaOverride(OpOverride):
             getattr(torch.cuda, "is_current_stream_capturing", None)
         )
         compiling = self._safe_bool(getattr(torch.compiler, "is_compiling", None))
+
+        # Read from the ORIGINAL attn_mask, not a cast one: under autocast a
+        # differentiable .to() performed under no_grad drops requires_grad on
+        # the cast copy even when the user's own mask carries it, which would
+        # otherwise route the no-grad first pass of a reentrant checkpoint
+        # differently from its grad-enabled recompute.
+        mask_requires_grad = (
+            attn_mask is not None
+            and attn_mask.is_floating_point()
+            and attn_mask.requires_grad
+        )
+        route, native_reason = _grad_route(
+            query,
+            key,
+            value,
+            attn_mask,
+            dropout_p,
+            grad_enabled=grad_enabled,
+            deterministic=deterministic,
+            warn_only=warn_only,
+            capturing=capturing,
+            compiling=compiling,
+            math_forced=_math_forced(torch),
+            mask_requires_grad=mask_requires_grad,
+        )
+        if route == "native":
+            self.note_native(GRAD_PREFIX + base_key, native_reason)
+            return _native()
+
+        row_key = base_key if route == "plain" else GRAD_PREFIX + base_key
+        # Separate names: _native() reads query/key/value/attn_mask from this
+        # scope and must keep calling native with the caller's uncast arguments.
+        cast_query, cast_key, cast_value, cast_attn_mask = operands
+        if any(cast_flags):
+            cached = _cached_decline(
+                self,
+                route,
+                operands,
+                cast_flags,
+                target,
+                torch.bool,
+                dropout_p,
+                is_causal,
+                scale,
+            )
+            if cached is not None:
+                self.note_native(row_key, cached)
+                return _native()
+            cast_query, cast_key, cast_value, cast_attn_mask = self._autocast_cast(
+                torch, query, key, value, attn_mask
+            )
+
+        if route == "plain":
+            return self._call_plain(
+                _native,
+                cast_query,
+                cast_key,
+                cast_value,
+                cast_attn_mask,
+                is_causal,
+                scale,
+                base_key,
+            )
 
         sdp_choice = None
         ck_preferred = False
@@ -1010,47 +1468,18 @@ class SdpaOverride(OpOverride):
                 enable_gqa,
             )
             ck_preferred = self._ck_preferred(torch)
-
-        # Read from the ORIGINAL attn_mask, not the cast one: under autocast a
-        # differentiable .to() performed under no_grad drops requires_grad on
-        # the cast copy even when the user's own mask carries it, which would
-        # otherwise route the no-grad first pass of a reentrant checkpoint
-        # differently from its grad-enabled recompute.
-        mask_requires_grad = (
-            attn_mask is not None
-            and attn_mask.is_floating_point()
-            and attn_mask.requires_grad
-        )
-        route, native_reason = _grad_route(
+        route, native_reason = _operand_route(
             cast_query,
             cast_key,
             cast_value,
             cast_attn_mask,
             dropout_p,
-            grad_enabled=grad_enabled,
-            deterministic=deterministic,
-            warn_only=warn_only,
-            capturing=capturing,
             sdp_choice=sdp_choice,
             ck_preferred=ck_preferred,
-            compiling=compiling,
-            mask_requires_grad=mask_requires_grad,
         )
-
         if route == "native":
-            self.note_native(GRAD_PREFIX + base_key, native_reason)
+            self.note_native(row_key, native_reason)
             return _native()
-        if route == "plain":
-            return self._call_plain(
-                _native,
-                cast_query,
-                cast_key,
-                cast_value,
-                cast_attn_mask,
-                is_causal,
-                scale,
-                base_key,
-            )
         return self._call_grad(
             real,
             _native,
@@ -1071,9 +1500,7 @@ class SdpaOverride(OpOverride):
         self, _native, query, key, value, attn_mask, is_causal, scale, base_key
     ):
         torch = self.state.torch
-        eff_scale = (
-            float(scale) if scale is not None else 1.0 / math.sqrt(int(query.shape[-1]))
-        )
+        eff_scale = _eff_scale(scale, query.shape[-1])
         try:
             # attn_mask -> additive bias. A bool mask (True=keep) is materialized to
             # a 0/-inf additive tensor; a float mask is used as-is. We own the
@@ -1092,19 +1519,13 @@ class SdpaOverride(OpOverride):
             )
 
             entry = self._cached_graph(
-                (
-                    tuple(query.shape),
-                    tuple(query.stride()),
-                    query.dtype,
-                    tuple(key.shape),
-                    tuple(key.stride()),
-                    key.dtype,
-                    tuple(value.shape),
-                    tuple(value.stride()),
-                    value.dtype,
+                _plain_graph_key(
+                    _spec(query),
+                    _spec(key),
+                    _spec(value),
                     tuple(o.stride()),
                     eff_scale,
-                    bool(is_causal),
+                    is_causal,
                     bias_spec,
                 ),
                 lambda: self._graph(
@@ -1126,6 +1547,7 @@ class SdpaOverride(OpOverride):
                 ),
                 f"{list(query.shape)}x{list(key.shape)}x{list(value.shape)}"
                 f"{' causal' if is_causal else ''} {query.dtype}",
+                query.device,
             )
             variant = {
                 _Q_UID: query.data_ptr(),
@@ -1172,9 +1594,7 @@ class SdpaOverride(OpOverride):
         grad_key = GRAD_PREFIX + base_key
         bwd_key = BWD_PREFIX + base_key
 
-        eff_scale = (
-            float(scale) if scale is not None else 1.0 / math.sqrt(int(query.shape[-1]))
-        )
+        eff_scale = _eff_scale(scale, query.shape[-1])
 
         decline_reason = None
         try:
@@ -1204,25 +1624,20 @@ class SdpaOverride(OpOverride):
             dk_stride = _view_strides(k_dk_alloc, k_dk_inv)
             dv_stride = _view_strides(v_dv_alloc, v_dv_inv)
 
+            fwd_graph_key, bwd_graph_key = _grad_graph_keys(
+                _spec(query),
+                _spec(key),
+                _spec(value),
+                o_view_stride,
+                eff_scale,
+                is_causal,
+                dropout_p,
+                bias_spec,
+            )
+
             try:
                 entry_fwd = self._cached_graph(
-                    (
-                        "fwd+stats",
-                        tuple(query.shape),
-                        tuple(query.stride()),
-                        query.dtype,
-                        tuple(key.shape),
-                        tuple(key.stride()),
-                        key.dtype,
-                        tuple(value.shape),
-                        tuple(value.stride()),
-                        value.dtype,
-                        o_view_stride,
-                        eff_scale,
-                        bool(is_causal),
-                        dropout_p,
-                        bias_spec,
-                    ),
+                    fwd_graph_key,
                     lambda: self._fwd_stats_graph(
                         list(query.shape),
                         list(query.stride()),
@@ -1244,6 +1659,7 @@ class SdpaOverride(OpOverride):
                         bias_spec,
                     ),
                     f"fwd+stats {list(query.shape)}x{list(key.shape)}x{list(value.shape)} {query.dtype}",
+                    query.device,
                 )
             except NotApplicable as na:
                 decline_reason = f"grad: fwd+stats: {na}"
@@ -1251,23 +1667,7 @@ class SdpaOverride(OpOverride):
             if decline_reason is None:
                 try:
                     entry_bwd = self._cached_graph(
-                        (
-                            "bwd",
-                            tuple(query.shape),
-                            tuple(query.stride()),
-                            query.dtype,
-                            tuple(key.shape),
-                            tuple(key.stride()),
-                            key.dtype,
-                            tuple(value.shape),
-                            tuple(value.stride()),
-                            value.dtype,
-                            o_view_stride,
-                            eff_scale,
-                            bool(is_causal),
-                            dropout_p,
-                            bias_spec,
-                        ),
+                        bwd_graph_key,
                         lambda: self._bwd_graph(
                             list(query.shape),
                             list(query.stride()),
@@ -1295,6 +1695,7 @@ class SdpaOverride(OpOverride):
                             bias_spec,
                         ),
                         f"bwd {list(query.shape)}x{list(key.shape)}x{list(value.shape)} {query.dtype}",
+                        query.device,
                     )
                 except NotApplicable as na:
                     decline_reason = f"grad: bwd: {na}"
@@ -1314,6 +1715,7 @@ class SdpaOverride(OpOverride):
         gen = None
         offset_before = None
         seed_t = offset_t = None
+        payload = None
         try:
             if dropout_p:
                 gen = torch.cuda.default_generators[query.device.index]
@@ -1399,6 +1801,8 @@ class SdpaOverride(OpOverride):
                 o_dense = fn.apply(query, key, value, bias, seed_t, offset_t, payload)
                 o = o_dense.permute(inverse)
         except NotApplicable as na:
+            if payload is not None and payload.get("fwd_executed"):
+                raise
             if gen is not None and offset_before is not None:
                 gen.set_offset(offset_before)
             self.note_native(grad_key, str(na))
@@ -1407,6 +1811,11 @@ class SdpaOverride(OpOverride):
             Exception
         ) as ex:  # noqa: BLE001 -- any failure -> native, never break the model
             _reraise_checkpoint_stop(torch, ex)
+            # Raised after the hipDNN forward executed and was counted (a
+            # saved-tensor pack hook in save_for_backward): the generator advance
+            # and the census row stand, so nothing is rewound or rerun natively.
+            if payload is not None and payload.get("fwd_executed"):
+                raise
             if gen is not None and offset_before is not None:
                 gen.set_offset(offset_before)
             self.note_native(

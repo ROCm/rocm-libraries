@@ -2,8 +2,9 @@
 # SPDX-License-Identifier:  MIT
 
 """Pure-CPU, provider-free tests for the SDPA backward routing:
-``_grad_route`` (every reason), ``_needs_do_copy``, ``_needs_restride``,
-``_self_overlaps``, ``_dropout_advance`` and ``_unpack_philox``. All are
+``_grad_route`` and ``_operand_route`` (every reason), ``_math_forced``,
+``_needs_do_copy``, ``_needs_restride``, ``_self_overlaps``,
+``_dense_non_overlapping``, ``_dropout_advance`` and ``_unpack_philox``. All are
 module-level pure functions taking duck-typed tensors / plain values, so they run
 with fakes -- no GPU, no provider ``.so``. A few tests drive the real
 ``torch.autograd.Function`` (``_sdpa_autograd_fn``) against a stub override whose
@@ -24,13 +25,20 @@ from hipdnn_torch.sdpa import (
     SdpaOverride,
     _autocast_cast_needed,
     _BIAS_UID,
+    _compact_strides,
+    _dense_non_overlapping,
     _dropout_advance,
+    _grad_graph_keys,
     _grad_route,
+    _has_gaps,
     _K_UID,
+    _math_forced,
     _needs_do_copy,
     _needs_restride,
     _OFFSET_UID,
+    _operand_route,
     _output_layout,
+    _plain_graph_key,
     _Q_UID,
     _reraise_checkpoint_stop,
     _SEED_UID,
@@ -91,10 +99,15 @@ def _route_kwargs(**overrides):
         deterministic=False,
         warn_only=False,
         capturing=False,
-        sdp_choice=None,
-        ck_preferred=False,
         compiling=False,
+        math_forced=False,
     )
+    base.update(overrides)
+    return base
+
+
+def _operand_kwargs(**overrides):
+    base = dict(sdp_choice=None, ck_preferred=False)
     base.update(overrides)
     return base
 
@@ -127,15 +140,13 @@ def test_grad_route_requires_grad_without_grad_mode_is_plain():
 
 def test_grad_route_dropout_alone_is_grad_eligible():
     q, k, v = _qkv()
-    route, reason = _grad_route(
-        q, k, v, None, 0.1, **_route_kwargs(grad_enabled=False, sdp_choice="EFFICIENT")
-    )
+    route, reason = _grad_route(q, k, v, None, 0.1, **_route_kwargs(grad_enabled=False))
     assert route == "grad"
     assert reason == ""
 
 
 # --------------------------------------------------------------------------- #
-# _grad_route: one case per native reason                                     #
+# _grad_route: one case per host-only native reason                           #
 # --------------------------------------------------------------------------- #
 def test_grad_route_compile_tracing():
     q, k, v = _qkv(requires_grad=True)
@@ -155,14 +166,7 @@ def test_grad_route_mask_requires_grad_even_if_qkv_do_not():
 def test_grad_route_mask_requires_grad_at_dropout_whatever_grad_mode():
     q, k, v = _qkv(requires_grad=False)
     mask = _FakeTensor((128, 128), requires_grad=True, floating=True)
-    route, reason = _grad_route(
-        q,
-        k,
-        v,
-        mask,
-        0.1,
-        **_route_kwargs(grad_enabled=False, sdp_choice="EFFICIENT"),
-    )
+    route, reason = _grad_route(q, k, v, mask, 0.1, **_route_kwargs(grad_enabled=False))
     assert (route, reason) == ("native", "grad: attn_mask requires grad")
 
 
@@ -261,93 +265,158 @@ def test_grad_route_deterministic_plain_call_unaffected():
     assert reason == ""
 
 
-def test_grad_route_operand_stride():
-    # Key's last-dim stride != 1 (a transposed-last-axis view): the "rows must
-    # not alias" guard (head-dim stride 1, seq stride >= D).
-    q, _, v = _qkv(requires_grad=True)
-    bad_key = _FakeTensor(_QKV_SHAPE, stride=(65536, 64, 1, 128))
+@pytest.mark.parametrize("dropout_p", [0.0, 0.1])
+def test_grad_route_math_forced_grad_call_goes_native(dropout_p):
+    # sdpa_kernel(SDPBackend.MATH): native math is twice differentiable, the
+    # once_differentiable hipDNN backward is not, so double backward
+    # (create_graph=True) must stay native -- at p == 0 as well, where no
+    # _fused_sdp_choice query happens.
+    q, k, v = _qkv(requires_grad=True)
     route, reason = _grad_route(
-        q, bad_key, v, None, 0.0, **_route_kwargs(grad_enabled=True)
+        q,
+        k,
+        v,
+        None,
+        dropout_p,
+        **_route_kwargs(grad_enabled=True, math_forced=True),
     )
-    assert (route, reason) == ("native", "operand: stride")
+    assert (route, reason) == ("native", "sdpa_kernel forces MATH")
 
 
-def test_grad_route_operand_stride_seq_alias():
-    # Last stride is 1, but the seq stride (< D) would make rows alias.
-    q, _, v = _qkv(requires_grad=True)
-    bad_key = _FakeTensor(_QKV_SHAPE, stride=(65536, 64, 32, 1))
-    route, reason = _grad_route(
-        q, bad_key, v, None, 0.0, **_route_kwargs(grad_enabled=True)
-    )
-    assert (route, reason) == ("native", "operand: stride")
-
-
-def test_grad_route_operand_pointer_not_aligned():
-    q, k, v = _qkv(requires_grad=True)
-    v._ptr = 17
-    route, reason = _grad_route(q, k, v, None, 0.0, **_route_kwargs(grad_enabled=True))
-    assert (route, reason) == ("native", "operand: pointer not 16-byte aligned")
-
-
-def test_grad_route_float_mask_misaligned_pointer():
-    q, k, v = _qkv(requires_grad=True)
-    mask = _FakeTensor((128, 128), floating=True, ptr=18)
-    route, reason = _grad_route(q, k, v, mask, 0.0, **_route_kwargs(grad_enabled=True))
-    assert (route, reason) == ("native", "operand: pointer not 16-byte aligned")
-
-
-def test_grad_route_bool_mask_pointer_never_checked():
-    # A bool mask is materialized fresh before use (always aligned); its own
-    # pointer is irrelevant and must not spuriously decline the call.
-    q, k, v = _qkv(requires_grad=True)
-    mask = _FakeTensor((128, 128), floating=False, ptr=17)
-    route, reason = _grad_route(q, k, v, mask, 0.0, **_route_kwargs(grad_enabled=True))
-    assert route == "grad"
-    assert reason == ""
+def test_grad_route_math_forced_plain_call_unaffected():
+    q, k, v = _qkv()
+    route, reason = _grad_route(q, k, v, None, 0.0, **_route_kwargs(math_forced=True))
+    assert (route, reason) == ("plain", "")
 
 
 def test_grad_route_dropout_stream_capturing():
     q, k, v = _qkv()
-    route, reason = _grad_route(
-        q,
-        k,
-        v,
-        None,
-        0.1,
-        **_route_kwargs(capturing=True, sdp_choice="FLASH"),
-    )
+    route, reason = _grad_route(q, k, v, None, 0.1, **_route_kwargs(capturing=True))
     assert (route, reason) == ("native", "dropout: stream capturing")
 
 
-def test_grad_route_dropout_cannot_mirror_rng_advance():
+def test_grad_route_capturing_at_p0_still_routes_grad():
+    q, k, v = _qkv(requires_grad=True)
+    route, reason = _grad_route(
+        q, k, v, None, 0.0, **_route_kwargs(grad_enabled=True, capturing=True)
+    )
+    assert (route, reason) == ("grad", "")
+
+
+# --------------------------------------------------------------------------- #
+# _math_forced: read from the public enable flags                             #
+# --------------------------------------------------------------------------- #
+def _flags_torch(flash=True, mem_efficient=True, cudnn=True, **extra):
+    cuda = dict(
+        flash_sdp_enabled=lambda: flash,
+        mem_efficient_sdp_enabled=lambda: mem_efficient,
+        cudnn_sdp_enabled=lambda: cudnn,
+        math_sdp_enabled=lambda: True,
+    )
+    cuda.update(extra)
+    return SimpleNamespace(backends=SimpleNamespace(cuda=SimpleNamespace(**cuda)))
+
+
+def test_math_forced_when_every_fused_backend_disabled():
+    assert _math_forced(_flags_torch(False, False, False)) is True
+
+
+@pytest.mark.parametrize("enabled", ["flash", "mem_efficient", "cudnn"])
+def test_math_forced_false_while_any_fused_backend_enabled(enabled):
+    flags = dict(flash=False, mem_efficient=False, cudnn=False)
+    flags[enabled] = True
+    assert _math_forced(_flags_torch(**flags)) is False
+
+
+def test_math_forced_missing_probe_is_not_forced():
+    # An older torch without a probe cannot tell: never read as disabled.
+    fake = _flags_torch(False, False, False)
+    del fake.backends.cuda.cudnn_sdp_enabled
+    assert _math_forced(fake) is False
+
+
+def test_math_forced_raising_probe_is_not_forced():
+    def boom():
+        raise RuntimeError("probe failed")
+
+    fake = _flags_torch(False, False, False, cudnn_sdp_enabled=boom)
+    assert _math_forced(fake) is False
+
+
+# --------------------------------------------------------------------------- #
+# _operand_route: one case per operand-stage native reason                    #
+# --------------------------------------------------------------------------- #
+def test_operand_route_operand_stride():
+    # Key's last-dim stride != 1 (a transposed-last-axis view): the "rows must
+    # not alias" guard (head-dim stride 1, seq stride >= D).
+    q, _, v = _qkv(requires_grad=True)
+    bad_key = _FakeTensor(_QKV_SHAPE, stride=(65536, 64, 1, 128))
+    route, reason = _operand_route(q, bad_key, v, None, 0.0, **_operand_kwargs())
+    assert (route, reason) == ("native", "operand: stride")
+
+
+def test_operand_route_operand_stride_seq_alias():
+    # Last stride is 1, but the seq stride (< D) would make rows alias.
+    q, _, v = _qkv(requires_grad=True)
+    bad_key = _FakeTensor(_QKV_SHAPE, stride=(65536, 64, 32, 1))
+    route, reason = _operand_route(q, bad_key, v, None, 0.0, **_operand_kwargs())
+    assert (route, reason) == ("native", "operand: stride")
+
+
+def test_operand_route_operand_pointer_not_aligned():
+    q, k, v = _qkv(requires_grad=True)
+    v._ptr = 17
+    route, reason = _operand_route(q, k, v, None, 0.0, **_operand_kwargs())
+    assert (route, reason) == ("native", "operand: pointer not 16-byte aligned")
+
+
+def test_operand_route_float_mask_misaligned_pointer():
+    q, k, v = _qkv(requires_grad=True)
+    mask = _FakeTensor((128, 128), floating=True, ptr=18)
+    route, reason = _operand_route(q, k, v, mask, 0.0, **_operand_kwargs())
+    assert (route, reason) == ("native", "operand: pointer not 16-byte aligned")
+
+
+def test_operand_route_bool_mask_pointer_never_checked():
+    # A bool mask is materialized fresh before use (always aligned); its own
+    # pointer is irrelevant and must not spuriously decline the call.
+    q, k, v = _qkv(requires_grad=True)
+    mask = _FakeTensor((128, 128), floating=False, ptr=17)
+    route, reason = _operand_route(q, k, v, mask, 0.0, **_operand_kwargs())
+    assert route == "grad"
+    assert reason == ""
+
+
+def test_operand_route_dropout_cannot_mirror_rng_advance():
     q, k, v = _qkv()
-    route, reason = _grad_route(q, k, v, None, 0.1, **_route_kwargs(sdp_choice=None))
+    route, reason = _operand_route(
+        q, k, v, None, 0.1, **_operand_kwargs(sdp_choice=None)
+    )
     assert (route, reason) == ("native", "dropout: cannot mirror native RNG advance")
 
 
-def test_grad_route_dropout_ck_flash_preferred():
+def test_operand_route_dropout_ck_flash_preferred():
     q, k, v = _qkv()
-    route, reason = _grad_route(
-        q,
-        k,
-        v,
-        None,
-        0.1,
-        **_route_kwargs(sdp_choice="FLASH", ck_preferred=True),
+    route, reason = _operand_route(
+        q, k, v, None, 0.1, **_operand_kwargs(sdp_choice="FLASH", ck_preferred=True)
     )
     assert (route, reason) == ("native", "dropout: CK flash preferred")
 
 
-def test_grad_route_dropout_native_math_backend():
+def test_operand_route_dropout_native_math_backend():
     q, k, v = _qkv()
-    route, reason = _grad_route(q, k, v, None, 0.1, **_route_kwargs(sdp_choice="MATH"))
+    route, reason = _operand_route(
+        q, k, v, None, 0.1, **_operand_kwargs(sdp_choice="MATH")
+    )
     assert (route, reason) == ("native", "dropout: native math backend")
 
 
 @pytest.mark.parametrize("choice", ["FLASH", "EFFICIENT", "CUDNN"])
-def test_grad_route_dropout_mirrorable_backend_routes_grad(choice):
+def test_operand_route_dropout_mirrorable_backend_routes_grad(choice):
     q, k, v = _qkv()
-    route, reason = _grad_route(q, k, v, None, 0.1, **_route_kwargs(sdp_choice=choice))
+    route, reason = _operand_route(
+        q, k, v, None, 0.1, **_operand_kwargs(sdp_choice=choice)
+    )
     assert route == "grad"
     assert reason == ""
 
@@ -365,60 +434,77 @@ _OVERLAPPING_STRIDES = {
 @pytest.mark.parametrize(
     "strides", list(_OVERLAPPING_STRIDES.values()), ids=list(_OVERLAPPING_STRIDES)
 )
-def test_grad_route_self_overlapping_operand_declines(which, strides):
+def test_operand_route_self_overlapping_operand_declines(which, strides):
     # Backward restrides a saved operand into a fresh buffer with the declared
     # strides; an overlapping layout cannot be written, so it goes native up front.
     operands = list(_qkv(requires_grad=True))
     operands[which] = _FakeTensor(_QKV_SHAPE, stride=strides, requires_grad=True)
-    route, reason = _grad_route(
-        *operands, None, 0.0, **_route_kwargs(grad_enabled=True)
-    )
+    route, reason = _operand_route(*operands, None, 0.0, **_operand_kwargs())
     assert (route, reason) == ("native", "grad: operand self-overlaps")
 
 
 def test_grad_route_self_overlapping_operand_plain_call_unaffected():
+    # The overlap decline lives in the operand stage, which a plain call never
+    # reaches.
     q, k, v = _qkv()
     k = _FakeTensor(_QKV_SHAPE, stride=_OVERLAPPING_STRIDES["zero-head"])
     route, reason = _grad_route(q, k, v, None, 0.0, **_route_kwargs())
     assert (route, reason) == ("plain", "")
 
 
-def test_grad_route_gapped_operand_routes_grad():
+def test_operand_route_gapped_operand_routes_grad():
     q, k, v = _qkv(requires_grad=True)
     q = _FakeTensor(_QKV_SHAPE, stride=_GAPPED_STRIDE, requires_grad=True)
-    route, reason = _grad_route(q, k, v, None, 0.0, **_route_kwargs(grad_enabled=True))
+    route, reason = _operand_route(q, k, v, None, 0.0, **_operand_kwargs())
     assert (route, reason) == ("grad", "")
 
 
-def test_grad_route_size1_zero_stride_axis_routes_grad():
+def test_operand_route_size1_zero_stride_axis_routes_grad():
     q, k, v = _qkv(requires_grad=True)
     q = _FakeTensor((1, 8, 128, 64), stride=(0, 8192, 64, 1), requires_grad=True)
-    route, reason = _grad_route(q, k, v, None, 0.0, **_route_kwargs(grad_enabled=True))
+    route, reason = _operand_route(q, k, v, None, 0.0, **_operand_kwargs())
     assert (route, reason) == ("grad", "")
 
 
-def test_grad_route_broadcast_float_mask_routes_grad():
+def test_operand_route_broadcast_float_mask_routes_grad():
     # An expanded additive mask (stride 0 on batch/head) is restrided with its
     # zero strides kept, so it does not decline.
     q, k, v = _qkv(requires_grad=True)
     mask = _FakeTensor((2, 8, 128, 128), stride=(0, 0, 128, 1))
-    route, reason = _grad_route(q, k, v, mask, 0.0, **_route_kwargs(grad_enabled=True))
+    route, reason = _operand_route(q, k, v, mask, 0.0, **_operand_kwargs())
     assert (route, reason) == ("grad", "")
 
 
-def test_grad_route_overlapping_float_mask_declines():
+def test_operand_route_overlapping_float_mask_declines():
     q, k, v = _qkv(requires_grad=True)
     mask = _FakeTensor((2, 8, 128, 128), stride=(128, 128, 128, 1))
-    route, reason = _grad_route(q, k, v, mask, 0.0, **_route_kwargs(grad_enabled=True))
+    route, reason = _operand_route(q, k, v, mask, 0.0, **_operand_kwargs())
     assert (route, reason) == ("native", "grad: operand self-overlaps")
 
 
-def test_grad_route_overlapping_bool_mask_never_checked():
+def test_operand_route_overlapping_bool_mask_never_checked():
     # A bool mask is materialized into a fresh dense bias before use.
     q, k, v = _qkv(requires_grad=True)
     mask = _FakeTensor((2, 8, 128, 128), stride=(0, 0, 128, 1), floating=False)
-    route, reason = _grad_route(q, k, v, mask, 0.0, **_route_kwargs(grad_enabled=True))
+    route, reason = _operand_route(q, k, v, mask, 0.0, **_operand_kwargs())
     assert (route, reason) == ("grad", "")
+
+
+# --------------------------------------------------------------------------- #
+# _dense_non_overlapping: the layouts whose .to() copy keeps their strides    #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "shape, stride, expected",
+    [
+        ((2, 8, 128, 64), (65536, 8192, 64, 1), True),  # contiguous BHSD
+        ((2, 8, 128, 64), (65536, 64, 512, 1), True),  # BSHD view, dense
+        ((2, 8, 128, 64), _GAPPED_STRIDE, False),  # packed-QKV slice: gaps
+        ((2, 8, 128, 64), (65536, 0, 64, 1), False),  # expanded head: overlap
+        ((1, 8, 128, 64), (0, 8192, 64, 1), True),  # size-1 axis stride ignored
+    ],
+)
+def test_dense_non_overlapping(shape, stride, expected):
+    assert _dense_non_overlapping(shape, stride) is expected
 
 
 # --------------------------------------------------------------------------- #
@@ -472,6 +558,64 @@ def test_needs_restride_zero_declared_stride_matching_no_copy():
     # only dO treats a zero stride as self-overlap.
     zero = (0, 0, 128, 1)
     assert _needs_restride((2, 8, 128, 128), zero, zero, 16) is False
+
+
+# Shapes [B, H, S, D] = [2, 2, 4, 8]: a dense BSHD storage transposed to BHSD, and
+# one slice of a packed [B, S, 3, H, D] QKV buffer transposed the same way.
+_BSHD_T_STRIDE = (64, 8, 16, 1)
+_PACKED_SLICE_STRIDE = (192, 8, 48, 1)
+
+
+@pytest.mark.parametrize(
+    "shape, stride, expected",
+    [
+        ((2, 2, 4, 4), (0, 0, 4, 1), False),  # stride-0 broadcast axes
+        ((1, 4, 8), (999, 8, 1), False),  # a size-1 axis with any stride
+        ((2, 2, 4, 8), _BSHD_T_STRIDE, False),  # dense transpose: reordered only
+        ((2, 2, 4, 8), _PACKED_SLICE_STRIDE, True),  # packed QKV slice: gaps
+        ((2, 2, 4, 3), (24, 12, 3, 1), False),  # contiguous
+    ],
+    ids=["stride0", "size1", "bshd-transpose", "packed-slice", "contiguous"],
+)
+def test_has_gaps(shape, stride, expected):
+    assert _has_gaps(shape, stride) is expected
+
+
+def test_has_gaps_matches_real_packed_and_transposed_views():
+    packed = torch.empty(2, 4, 3, 2, 8)[:, :, 1].transpose(1, 2)
+    dense = torch.empty(2, 4, 2, 8).transpose(1, 2)
+    assert tuple(packed.stride()) == _PACKED_SLICE_STRIDE
+    assert tuple(dense.stride()) == _BSHD_T_STRIDE
+    assert _has_gaps(tuple(packed.shape), tuple(packed.stride())) is True
+    assert _has_gaps(tuple(dense.shape), tuple(dense.stride())) is False
+
+
+@pytest.mark.parametrize(
+    "shape, declared, expected",
+    [
+        # A stride-0 axis of extent > 1 keeps stride 0 and counts as extent 1.
+        ((2, 2, 4, 4), (0, 0, 4, 1), (0, 0, 4, 1)),
+        ((2, 3, 4, 4), (0, 16, 4, 1), (0, 16, 4, 1)),
+        ((2, 3, 4, 4), (48, 0, 4, 1), (16, 0, 4, 1)),
+        # A size-1 axis is never treated as broadcast, whatever its stride.
+        ((1, 4, 8), (999, 8, 1), (32, 8, 1)),
+        ((1, 4, 8), (0, 8, 1), (32, 8, 1)),
+        # Dense transpose and packed slice both compact to row-major [B, H, S, D].
+        ((2, 2, 4, 8), _BSHD_T_STRIDE, (64, 32, 8, 1)),
+        ((2, 2, 4, 8), _PACKED_SLICE_STRIDE, (64, 32, 8, 1)),
+    ],
+    ids=[
+        "stride0-outer",
+        "stride0-batch",
+        "stride0-head",
+        "size1",
+        "size1-stride0",
+        "bshd-transpose",
+        "packed-slice",
+    ],
+)
+def test_compact_strides(shape, declared, expected):
+    assert _compact_strides(shape, declared) == expected
 
 
 @pytest.mark.parametrize(
@@ -697,14 +841,33 @@ def test_reraise_checkpoint_stop_tolerates_missing_checkpoint_module():
 # --------------------------------------------------------------------------- #
 class _FakeOverride:
     """Stands in for SdpaOverride: records note_aot/note_native calls; its
-    ``_execute`` "succeeds" without touching hipDNN."""
+    ``_execute`` "succeeds" without touching hipDNN, and ``_cached_graph`` records
+    the key and returns a fake entry without building anything.
 
-    def __init__(self):
+    ``decline_build`` makes ``_cached_graph`` raise ``NotApplicable`` (a graph no
+    engine claims); ``fail_engines`` names the entries whose ``_execute`` raises
+    ``NotApplicable``. ``executed`` lists every executed entry's engine, failed
+    ones included; ``variants`` holds the successful executes' variant packs."""
+
+    def __init__(self, decline_build=False, fail_engines=()):
         self.aot_calls = []
         self.native_calls = []
         self.variants = []
+        self.graph_keys = []
+        self.executed = []
+        self.decline_build = decline_build
+        self.fail_engines = frozenset(fail_engines)
+
+    def _cached_graph(self, key, build, describe, device):
+        self.graph_keys.append(key)
+        if self.decline_build:
+            raise NotApplicable("check_support: declined")
+        return {"engine": "fake_bwd_contig"}
 
     def _execute(self, entry, variant_pack, device):
+        self.executed.append(entry["engine"])
+        if entry["engine"] in self.fail_engines:
+            raise NotApplicable("execute: boom")
         self.variants.append(dict(variant_pack))
 
     def note_aot(self, key, engine, **extras):
@@ -851,13 +1014,24 @@ def _qkv_fn_payload(ov, q, k, v, bias=None):
 
 
 def _run_forward_backward(
-    monkeypatch, ov, q, k, v, bias=None, relayout_saved=False, relayout_only=None
+    monkeypatch,
+    ov,
+    q,
+    k,
+    v,
+    bias=None,
+    relayout_saved=False,
+    relayout_only=None,
+    saved=None,
+    dropout_p=0.0,
 ):
     """Forward through the real Function, then backward, with ``relayout_saved``
     optionally putting every saved tensor through a hook that returns a fresh
     contiguous copy (what ``save_on_cpu`` does); ``relayout_only`` narrows the hook
     to the saved tensors that are one of the given operands (same pointer, shape
-    and strides) and saves every other tensor untouched. Returns the tensors
+    and strides) and saves every other tensor untouched. ``saved``, if given,
+    collects every tensor the pack hook returns. ``dropout_p`` is the payload's
+    (no seed/offset tensors are passed). Returns the tensors
     ``torch.empty_strided`` produced meanwhile, in call order."""
     created = []
     real_empty_strided = torch.empty_strided
@@ -876,11 +1050,15 @@ def _run_forward_backward(
         )
 
     def pack(t):
-        return torch.empty(t.size()).copy_(t) if is_selected(t) else t
+        packed = torch.empty(t.size()).copy_(t) if is_selected(t) else t
+        if saved is not None:
+            saved.append(packed)
+        return packed
 
     monkeypatch.setattr(torch, "empty_strided", spy)
     fn_cls = _sdpa_autograd_fn(torch)
     payload = _qkv_fn_payload(ov, q, k, v, bias)
+    payload["dropout_p"] = dropout_p
     if relayout_saved:
         hooks = torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t)
     else:
@@ -896,16 +1074,74 @@ def test_function_backward_restrides_relaid_out_saved_qkv_before_launch(
     monkeypatch, packed
 ):
     # A saved-tensor hook re-lays q/k/v out (contiguous [B, H, S, D]) while the
-    # backward graph still declares the forward-time strides; the variant pack must
-    # point at fresh copies with exactly the declared strides, never the relaid
-    # tensors.
+    # backward graph still declares the forward-time strides. Dense declared
+    # strides: the variant pack must point at fresh copies with exactly the
+    # declared strides, never the relaid tensors. Gapped declared strides (slices
+    # of a packed QKV buffer): no gapped copy is allocated; the relaid tensors,
+    # already compact, launch against the contiguous backward graph.
     ov = _FakeOverride()
     q, k, v = _bshd_qkv(packed)
     declared = [tuple(t.stride()) for t in (q, k, v)]
     values = [t.detach().clone() for t in (q, k, v)]
+    saved = []
 
-    created = _run_forward_backward(monkeypatch, ov, q, k, v, relayout_saved=True)
+    created = _run_forward_backward(
+        monkeypatch, ov, q, k, v, relayout_saved=True, saved=saved
+    )
 
+    bwd_variant = ov.variants[-1]
+    launched = [bwd_variant[uid] for uid in (_Q_UID, _K_UID, _V_UID)]
+    if packed:
+        assert created == []
+        relaid = [
+            next(t for t in saved if t.shape == value.shape and torch.equal(t, value))
+            for value in values
+        ]
+        assert all(t.is_contiguous() for t in relaid)
+        assert launched == [t.data_ptr() for t in relaid]
+        assert [key[0] for key in ov.graph_keys] == ["bwd-contig"]
+        assert ov.aot_calls[-1] == (
+            "bwd x",
+            "fake_bwd_contig",
+            {"bwd_restride_contig": 1},
+        )
+        return
+    assert [tuple(t.stride()) for t in created] == declared
+    for copy, value in zip(created, values):
+        assert torch.equal(copy, value)
+    assert launched == [t.data_ptr() for t in created]
+    assert ov.graph_keys == []
+    assert ov.aot_calls[-1] == ("bwd x", "fake_bwd", {"bwd_restride": 1})
+
+
+@pytest.mark.parametrize("dropout_p", [0.0, 0.1], ids=["p0", "dropout"])
+@pytest.mark.parametrize("decline", ["build", "execute"])
+def test_function_backward_declined_compact_graph_falls_back_to_gapped_copy(
+    monkeypatch, decline, dropout_p
+):
+    # Packed-QKV slices relaid out by a saved-tensor hook take the compact
+    # backward graph first. When that graph declines -- at build or at execute,
+    # at any dropout_p -- the saved operands are copied to their gapped declared
+    # strides and launched against the forward-probed backward graph, counted
+    # aot with bwd_restride. Nothing is recomputed natively (the payload carries
+    # no native function, so a recompute would fail the test outright).
+    if decline == "build":
+        ov = _FakeOverride(decline_build=True)
+    else:
+        ov = _FakeOverride(fail_engines=("fake_bwd_contig",))
+    q, k, v = _bshd_qkv(packed=True)
+    declared = [tuple(t.stride()) for t in (q, k, v)]
+    values = [t.detach().clone() for t in (q, k, v)]
+
+    created = _run_forward_backward(
+        monkeypatch, ov, q, k, v, relayout_saved=True, dropout_p=dropout_p
+    )
+
+    assert [key[0] for key in ov.graph_keys] == ["bwd-contig"]
+    if decline == "build":
+        assert ov.executed == ["fake_fwd", "fake_bwd"]
+    else:
+        assert ov.executed == ["fake_fwd", "fake_bwd_contig", "fake_bwd"]
     assert [tuple(t.stride()) for t in created] == declared
     for copy, value in zip(created, values):
         assert torch.equal(copy, value)
@@ -913,7 +1149,35 @@ def test_function_backward_restrides_relaid_out_saved_qkv_before_launch(
     assert [bwd_variant[uid] for uid in (_Q_UID, _K_UID, _V_UID)] == [
         t.data_ptr() for t in created
     ]
-    assert ov.aot_calls[-1] == ("bwd x", "fake_bwd", {"bwd_restride": 1})
+    extras = {"bwd_restride": 1}
+    if dropout_p:
+        extras["dropout"] = 1
+    assert ov.aot_calls[-1] == ("bwd x", "fake_bwd", extras)
+    assert ov.native_calls == []
+
+
+def test_function_backward_compact_graph_keeps_broadcast_bias_zero_strides(
+    monkeypatch,
+):
+    # Packed-QKV slices force the compact backward graph; the relaid broadcast
+    # mask ([1, 1, S, S] expanded over B and H) keeps stride 0 on those axes in
+    # the compact graph's bias declaration, and is rebuilt from a [1, 1, S, S]
+    # allocation expanded back (a stride-0 axis of extent > 1 cannot be written).
+    ov = _FakeOverride()
+    q, k, v = _bshd_qkv(packed=True)
+    b, h, s, _ = q.shape
+    bias = torch.randn(1, 1, s, s).expand(b, h, s, s)
+    assert b > 1 and h > 1
+
+    created = _run_forward_backward(monkeypatch, ov, q, k, v, bias, relayout_saved=True)
+
+    assert [key[0] for key in ov.graph_keys] == ["bwd-contig"]
+    assert ov.graph_keys[0][-1] == ((b, h, s, s), (0, 0, s, 1), bias.dtype)
+    assert len(created) == 1  # only the bias: relaid q/k/v are already compact
+    assert tuple(created[0].shape) == (1, 1, s, s)
+    assert torch.equal(created[0].expand(b, h, s, s), bias)
+    assert ov.variants[-1][_BIAS_UID] == created[0].data_ptr()
+    assert ov.aot_calls[-1] == ("bwd x", "fake_bwd_contig", {"bwd_restride_contig": 1})
 
 
 def test_function_backward_matching_saved_qkv_is_launched_uncopied(monkeypatch):
@@ -1482,6 +1746,7 @@ class _FakeCudaTensor(_FakeTensor):
 
     is_cuda = True
     dtype = torch.float32
+    device = "cuda:0"
 
 
 def _call_override():
@@ -1556,21 +1821,315 @@ def test_call_deterministic_strict_goes_native():
 
 
 def test_call_mask_requires_grad_is_read_from_the_original_mask():
-    # Under autocast the differentiable .to() cast drops requires_grad when it runs
-    # under no_grad; the decision must follow the caller's mask, so a checkpoint's
-    # no-grad pass and its recompute route alike.
+    # The decision follows the caller's mask (not an autocast copy, whose
+    # requires_grad a no_grad .to() drops), so a checkpoint's no-grad pass and its
+    # recompute route alike.
     ov, real, native_calls, reached = _call_override()
     q, k, v = _cuda_qkv()
     mask = _FakeCudaTensor((128, 128), requires_grad=True)
-    cast_mask = _FakeCudaTensor((128, 128), requires_grad=False)
-    ov._autocast_cast = lambda torch_mod, query, key, value, attn_mask: (
-        query,
-        key,
-        value,
-        cast_mask,
-    )
 
     assert ov._call(real, q, k, v, attn_mask=mask) == "native-result"
 
     assert reached == []
     assert ov.fallback_reasons() == {"grad: attn_mask requires grad": 1}
+
+
+# --------------------------------------------------------------------------- #
+# SdpaOverride._call: every operand must be on the query's CUDA device         #
+# --------------------------------------------------------------------------- #
+def _off_device(shape, where):
+    t = _FakeCudaTensor(shape)
+    if where == "cpu":
+        t.is_cuda = False
+        t.device = "cpu"
+    else:
+        t.device = "cuda:1"
+    return t
+
+
+@pytest.mark.parametrize("where", ["cpu", "other-gpu"])
+@pytest.mark.parametrize("name", ["key", "value", "attn_mask"])
+def test_call_operand_off_query_device_goes_native(name, where):
+    # A host or foreign-device pointer must never reach the kernel: the whole
+    # call goes native with the caller's own arguments, so native PyTorch raises
+    # its own device-mismatch error.
+    ov, real, native_calls, reached = _call_override()
+    q, k, v = _cuda_qkv()
+    operands = {"key": k, "value": v, "attn_mask": None}
+    shape = (128, 128) if name == "attn_mask" else _QKV_SHAPE
+    operands[name] = _off_device(shape, where)
+
+    result = ov._call(
+        real, q, operands["key"], operands["value"], attn_mask=operands["attn_mask"]
+    )
+
+    assert result == "native-result"
+    assert reached == []
+    assert len(native_calls) == 1
+    assert native_calls[0]["attn_mask"] is operands["attn_mask"]
+    assert ov.fallback_reasons() == {f"{name} not on query device": 1}
+
+
+def test_call_off_device_operands_checked_key_value_mask_in_order():
+    ov, real, native_calls, reached = _call_override()
+    q, k, _ = _cuda_qkv()
+    v = _off_device(_QKV_SHAPE, "cpu")
+    mask = _off_device((128, 128), "cpu")
+
+    assert ov._call(real, q, k, v, attn_mask=mask) == "native-result"
+
+    assert ov.fallback_reasons() == {"value not on query device": 1}
+
+
+# --------------------------------------------------------------------------- #
+# SdpaOverride._call: sdpa_kernel(MATH) keeps grad-eligible calls native       #
+# --------------------------------------------------------------------------- #
+_FUSED_FLAGS = ("flash_sdp_enabled", "mem_efficient_sdp_enabled", "cudnn_sdp_enabled")
+
+
+def test_call_math_forced_grad_call_at_p0_goes_native(monkeypatch):
+    # What `with sdpa_kernel(SDPBackend.MATH):` leaves set. At dropout_p == 0
+    # nothing else consults the backend choice, so without this the call would
+    # enter the once_differentiable Function and break create_graph=True.
+    ov, real, native_calls, reached = _call_override()
+    for flag in _FUSED_FLAGS:
+        monkeypatch.setattr(torch.backends.cuda, flag, lambda: False)
+    q, k, v = _cuda_qkv()
+
+    assert ov._call(real, q, k, v) == "native-result"
+
+    assert reached == []
+    assert len(native_calls) == 1
+    assert ov.fallback_reasons() == {"sdpa_kernel forces MATH": 1}
+    assert all(key.startswith("grad ") for key in ov.census())
+
+
+def test_call_fused_backend_enabled_still_routes_grad(monkeypatch):
+    ov, real, native_calls, reached = _call_override()
+    monkeypatch.setattr(torch.backends.cuda, "flash_sdp_enabled", lambda: True)
+    monkeypatch.setattr(torch.backends.cuda, "mem_efficient_sdp_enabled", lambda: False)
+    monkeypatch.setattr(torch.backends.cuda, "cudnn_sdp_enabled", lambda: False)
+    q, k, v = _cuda_qkv()
+
+    assert ov._call(real, q, k, v) == "grad-sentinel"
+
+    assert native_calls == []
+    assert ov.fallback_reasons() == {}
+
+
+# --------------------------------------------------------------------------- #
+# SdpaOverride._call: under autocast, a call declined without the cast        #
+# operands makes no .to() copy                                               #
+# --------------------------------------------------------------------------- #
+class _CountingCudaTensor(_FakeCudaTensor):
+    """A fake CUDA fp32 operand whose ``.to(dtype)`` is recorded in ``to_calls``
+    and returns a fresh, contiguous, aligned copy in ``dtype``."""
+
+    def __init__(self, shape, to_calls, requires_grad=False, stride=None):
+        super().__init__(shape, stride=stride, requires_grad=requires_grad)
+        self.to_calls = to_calls
+
+    def to(self, dtype):
+        self.to_calls.append(dtype)
+        copy = _CountingCudaTensor(
+            self.shape, self.to_calls, requires_grad=self.requires_grad
+        )
+        copy.dtype = dtype
+        return copy
+
+
+def _autocast_torch(compiling=False, deterministic=False, fused_enabled=True):
+    """A ``torch`` stand-in with bf16 CUDA autocast on: everything ``_call`` reads
+    before ``_call_plain`` / ``_call_grad``."""
+    flag = lambda: fused_enabled  # noqa: E731
+    return SimpleNamespace(
+        float64=torch.float64,
+        bool=torch.bool,
+        is_autocast_enabled=lambda device_type=None: True,
+        get_autocast_dtype=lambda device_type=None: torch.bfloat16,
+        is_grad_enabled=lambda: True,
+        are_deterministic_algorithms_enabled=lambda: deterministic,
+        is_deterministic_algorithms_warn_only_enabled=lambda: False,
+        cuda=SimpleNamespace(is_current_stream_capturing=lambda: False),
+        compiler=SimpleNamespace(is_compiling=lambda: compiling),
+        backends=SimpleNamespace(
+            cuda=SimpleNamespace(
+                flash_sdp_enabled=flag,
+                mem_efficient_sdp_enabled=flag,
+                cudnn_sdp_enabled=flag,
+            )
+        ),
+        utils=torch.utils,
+    )
+
+
+def _autocast_call_override(fake_torch):
+    ov, real, native_calls, reached = _call_override()
+    ov.state.torch = fake_torch
+    ov.state.dtype_map = {torch.float32: object(), torch.bfloat16: object()}
+    to_calls = []
+    qkv = tuple(
+        _CountingCudaTensor(_QKV_SHAPE, to_calls, requires_grad=True) for _ in range(3)
+    )
+    return ov, real, native_calls, reached, to_calls, qkv
+
+
+@pytest.mark.parametrize(
+    "torch_kwargs, mask_requires_grad, reason",
+    [
+        ({"compiling": True}, False, "compile: tracing"),
+        ({"deterministic": True}, False, "grad: deterministic algorithms"),
+        ({}, True, "grad: attn_mask requires grad"),
+        ({"fused_enabled": False}, False, "sdpa_kernel forces MATH"),
+    ],
+    ids=["compile", "deterministic", "mask-requires-grad", "math-forced"],
+)
+def test_call_host_only_decline_under_autocast_makes_no_cast(
+    torch_kwargs, mask_requires_grad, reason
+):
+    ov, real, native_calls, reached, to_calls, (q, k, v) = _autocast_call_override(
+        _autocast_torch(**torch_kwargs)
+    )
+    mask = _CountingCudaTensor((128, 128), to_calls, requires_grad=mask_requires_grad)
+
+    assert ov._call(real, q, k, v, attn_mask=mask) == "native-result"
+
+    assert to_calls == []
+    assert reached == []
+    assert native_calls[0]["attn_mask"] is mask
+    assert ov.fallback_reasons() == {reason: 1}
+    # The census key still carries the dtype autocast would have cast to.
+    assert list(ov.census()) == ["grad Sq=128,Skv=128,D=64,dtype=bf16"]
+
+
+def test_call_gate_decline_under_autocast_makes_no_cast():
+    ov, real, native_calls, reached, to_calls, (q, k, _) = _autocast_call_override(
+        _autocast_torch()
+    )
+    v = _off_device(_QKV_SHAPE, "other-gpu")
+
+    assert ov._call(real, q, k, v) == "native-result"
+
+    assert to_calls == []
+    assert ov.fallback_reasons() == {"value not on query device": 1}
+    assert list(ov.census()) == ["Sq=128,Skv=128,D=64,dtype=bf16"]
+
+
+def test_call_served_grad_call_under_autocast_casts_each_operand_once():
+    # The positive control: a call that is not declined casts Q/K/V once each and
+    # hands the bf16 copies to _call_grad.
+    ov, real, native_calls, reached, to_calls, (q, k, v) = _autocast_call_override(
+        _autocast_torch()
+    )
+
+    assert ov._call(real, q, k, v) == "grad-sentinel"
+
+    assert to_calls == [torch.bfloat16] * 3
+    cast_q, cast_k, cast_v = reached[0][2:5]
+    assert (cast_q.dtype, cast_k.dtype, cast_v.dtype) == (torch.bfloat16,) * 3
+    assert native_calls == []
+
+
+_BF16_SPEC = (_QKV_SHAPE, _contig_strides(_QKV_SHAPE), torch.bfloat16)
+_O_STRIDE = _view_strides(*_output_layout(_QKV_SHAPE, _contig_strides(_QKV_SHAPE), 64))
+
+
+def test_call_cached_plain_decline_under_autocast_makes_no_cast():
+    ov, real, native_calls, reached, to_calls, _ = _autocast_call_override(
+        _autocast_torch()
+    )
+    q, k, v = (_CountingCudaTensor(_QKV_SHAPE, to_calls) for _ in range(3))
+    key = _plain_graph_key(
+        _BF16_SPEC, _BF16_SPEC, _BF16_SPEC, _O_STRIDE, 0.125, False, None
+    )
+    ov._nope_cache[key] = "no engine applicable"
+
+    assert ov._call(real, q, k, v) == "native-result"
+
+    assert to_calls == []
+    assert ov.fallback_reasons() == {"no engine applicable": 1}
+    assert list(ov.census()) == ["Sq=128,Skv=128,D=64,dtype=bf16"]
+
+
+def test_call_cached_grad_decline_under_autocast_makes_no_cast():
+    ov, real, native_calls, reached, to_calls, (q, k, v) = _autocast_call_override(
+        _autocast_torch()
+    )
+    fwd_key, bwd_key = _grad_graph_keys(
+        _BF16_SPEC, _BF16_SPEC, _BF16_SPEC, _O_STRIDE, 0.125, False, 0.0, None
+    )
+    ov._graph_cache[fwd_key] = {"engine": "fake"}
+    ov._nope_cache[bwd_key] = "check_support: no dbias"
+
+    assert ov._call(real, q, k, v) == "native-result"
+
+    assert to_calls == []
+    assert reached == []
+    assert ov.fallback_reasons() == {"grad: bwd: check_support: no dbias": 1}
+
+
+def test_call_cached_bwd_decline_waits_for_the_forward_probe():
+    # Only the backward key is cached as declined and the forward was never
+    # built: _call_grad would probe the forward first, so nothing is decided
+    # before the cast.
+    ov, real, native_calls, reached, to_calls, (q, k, v) = _autocast_call_override(
+        _autocast_torch()
+    )
+    _, bwd_key = _grad_graph_keys(
+        _BF16_SPEC, _BF16_SPEC, _BF16_SPEC, _O_STRIDE, 0.125, False, 0.0, None
+    )
+    ov._nope_cache[bwd_key] = "check_support: no dbias"
+
+    assert ov._call(real, q, k, v) == "grad-sentinel"
+
+    assert to_calls == [torch.bfloat16] * 3
+
+
+# --------------------------------------------------------------------------- #
+# SdpaOverride._call_grad: a pack-hook failure after the forward executed      #
+# --------------------------------------------------------------------------- #
+def test_call_grad_pack_hook_failure_after_execute_propagates(monkeypatch):
+    # save_on_cpu's pinned allocation can fail inside save_for_backward, after
+    # the hipDNN forward ran, advanced the generator and was counted. The error
+    # propagates as raised: no rewind, no native rerun, no native census row.
+    ov = SdpaOverride()
+    ov.state = SimpleNamespace(
+        torch=torch, lock=threading.Lock(), dtype_map={torch.float32: object()}
+    )
+    ov._cached_graph = lambda key, build, describe, device: {"engine": "fake"}
+    ov._execute = lambda entry, variant_pack, device: None
+    gen = _FakeFallbackGenerator(seed=7, offset=100)
+    monkeypatch.setattr(torch.cuda, "default_generators", {None: gen})
+    native_calls = []
+
+    def _native():
+        native_calls.append(True)
+        return "native-result"
+
+    q, k, v = (torch.randn(1, 2, 4, 8, requires_grad=True) for _ in range(3))
+
+    def pack_hook(t):
+        raise RuntimeError("pinned memory allocation failed")
+
+    with pytest.raises(RuntimeError, match="pinned memory allocation failed"):
+        with torch.autograd.graph.saved_tensors_hooks(pack_hook, lambda t: t):
+            ov._call_grad(
+                None,
+                _native,
+                q,
+                k,
+                v,
+                None,
+                0.1,
+                False,
+                None,
+                False,
+                "Sq=4,Skv=4,D=8,dtype=f32",
+                "EFFICIENT",
+                True,
+            )
+
+    assert native_calls == []
+    assert gen.get_offset() == 100 + _dropout_advance("EFFICIENT", 1, 2, 4, 4)
+    assert ov.totals() == (1, 0)
+    assert ov.fallback_reasons() == {}

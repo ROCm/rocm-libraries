@@ -570,7 +570,7 @@ def test_padded_mask_matches_native(torch, transformers, arch):
     (mqa_hkv1), ``repeat_kv`` broadcasts the one physical KV head
     across Hq via a stride-0 head axis, so K and V self-overlap: the
     whole call goes native with ``grad: operand self-overlaps`` from
-    ``_grad_route``, ahead of any graph probe and on every build state
+    ``_operand_route``, ahead of any graph probe and on every build state
     -- a coverage gap, not a routing bug. Uses ``cache=None``
     (``use_cache=False``)."""
     builder, head_dim, hq, hkv = _ARCHS[arch]
@@ -626,7 +626,7 @@ def test_padded_mask_matches_native(torch, transformers, arch):
             f"{arch} masked, Hkv=1: expected native, got aot={aot} "
             f"native={native}, reasons={reasons}"
         )
-        # The self-overlap decline runs in ``_grad_route``, before any graph
+        # The self-overlap decline runs in ``_operand_route``, before any graph
         # probe, so it is the reason on every build state.
         assert "grad: operand self-overlaps" in reasons, reasons
     else:

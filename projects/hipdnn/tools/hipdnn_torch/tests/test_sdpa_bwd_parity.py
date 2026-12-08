@@ -314,7 +314,9 @@ def _fail_nth_execute(real_execute, n):
     execute (fwd is always first, backward second) without reaching into
     cache-key internals. ``NotApplicable`` (not a bare exception) matters:
     the backward's native-recompute handler catches only ``except NotApplicable``
-    (base.py's own fallback ladder does the same for the forward)."""
+    (base.py's own fallback ladder does the same for the forward). The
+    returned function's ``calls`` dict counts every call (``calls["i"]``), so a
+    test can assert the injected failure was actually reached."""
     calls = {"i": 0}
 
     def _patched(self, entry, variant_pack, device):
@@ -325,6 +327,7 @@ def _fail_nth_execute(real_execute, n):
             raise NotApplicable("execute: injected failure")
         return real_execute(self, entry, variant_pack, device)
 
+    _patched.calls = calls
     return _patched
 
 
@@ -575,7 +578,13 @@ def test_dropout_execute_failure_rewinds_generator_offset(torch, monkeypatch):
     (``gen.set_offset(offset_before)``) before falling back natively: the
     final offset must equal what a direct native
     call draws from the same starting state, never double-advanced -- and
-    the injection must actually have fired (one native fallback counted)."""
+    the injection must actually have fired: the patched ``_execute`` was
+    called, the grad row counts exactly one native fallback with the injected
+    reason and no served forward, and no backward row exists. Needs FlyDSL:
+    without it no engine serves dropout, the call declines at the graph
+    probe before any draw, and neither the execute nor the rewind is
+    reached."""
+    _require_flydsl_on()
     from hipdnn_torch.base import OpOverride
 
     import hipdnn_torch
@@ -583,10 +592,13 @@ def test_dropout_execute_failure_rewinds_generator_offset(torch, monkeypatch):
 
     device = torch.device("cuda")
     gen = torch.cuda.default_generators[device.index or 0]
-    q, k, v = _qkv_bshd(torch, 1, 32, 32, 2, 2, 32, torch.bfloat16)
+    b, hq, sq, skv, d = 1, 2, 32, 32, 32
+    dtype = torch.bfloat16
+    q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype)
     ov = hipdnn_torch.overrides()["sdpa"]
 
-    monkeypatch.setattr(type(ov), "_execute", _fail_nth_execute(OpOverride._execute, 1))
+    patched = _fail_nth_execute(OpOverride._execute, 1)
+    monkeypatch.setattr(type(ov), "_execute", patched)
     hipdnn_torch.install(["sdpa"])
     ov.reset()
     try:
@@ -594,10 +606,18 @@ def test_dropout_execute_failure_rewinds_generator_offset(torch, monkeypatch):
         out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.1)
         out.sum().backward()
         after_routed = gen.get_offset()
-        aot, native = ov.totals()
-        assert native > 0, "the injected failure must have produced a native fallback"
     finally:
         hipdnn_torch.uninstall(["sdpa"])
+
+    assert patched.calls["i"] == 1, (
+        f"the forward execute must be reached exactly once (got "
+        f"{patched.calls['i']} calls); otherwise the rewind is never exercised"
+    )
+    row = _grad_row(ov, sq, skv, d, _tok(torch, dtype))
+    assert row is not None and row["aot"] == 0 and row["native"] == 1, row
+    reasons = ov.fallback_reasons()
+    assert reasons.get("execute: injected failure") == 1, reasons
+    assert ov.bwd_totals() == (0, 0), ov.census()
 
     gen.manual_seed(42)
     want = F.scaled_dot_product_attention(q, k, v, dropout_p=0.1)
@@ -825,10 +845,13 @@ def test_do_layout_variants_match_native(torch, kind):
     """A dense BHSD-contiguous dO (HF's ``transpose(1,2).contiguous()``),
     an expanded (self-overlapping, stride-0) dO, and a 16-byte-misaligned dO
     must all be copied into O's layout first with no execute error and
-    grads matching native."""
+    grads matching native. MHA D=128 bf16 p=0 is served in every build state
+    (with or without FlyDSL), so the backward must run in hipDNN -- otherwise
+    the dO copy is never exercised and the parity check compares native with
+    native."""
     import torch.nn.functional as F
 
-    b, hq, sq, skv, d = 2, 4, 32, 32, 64
+    b, hq, sq, skv, d = 2, 4, 32, 32, 128
     dtype = torch.bfloat16
     q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype)
     q2, k2, v2 = _clone_leaf(q), _clone_leaf(k), _clone_leaf(v)
@@ -850,12 +873,11 @@ def test_do_layout_variants_match_native(torch, kind):
             g = _misaligned_like(out.detach().clone())
             assert g.data_ptr() % 16 != 0
         out.backward(gradient=g)
-        if _flydsl_state() == "on":
-            bwd_aot, bwd_native = ov.bwd_totals()
-            assert bwd_aot > 0 and bwd_native == 0, (
-                "this unmasked MHA D=64 shape must be served when FlyDSL is "
-                "on, or the dO-copy path is never exercised"
-            )
+        bwd_aot, bwd_native = ov.bwd_totals()
+        assert bwd_aot == 1 and bwd_native == 0, (
+            "this unmasked MHA D=128 shape must be served in every build "
+            f"state, or the dO-copy path is never exercised: {ov.census()}"
+        )
 
     want = F.scaled_dot_product_attention(q2, k2, v2)
     want.backward(gradient=g)
@@ -866,21 +888,24 @@ def test_do_layout_variants_match_native(torch, kind):
 def test_do_size1_axis_stride_difference_is_ignored(torch):
     """A stride mismatch confined to a size-1 axis (B=1 here) must
     NOT trigger a copy or change the result -- only axes with extent > 1
-    matter; the declared dO strides are O's own."""
+    matter; the declared dO strides are O's own. MHA D=128 bf16 p=0 is served
+    in every build state, so the backward must run in hipDNN."""
     import torch.nn.functional as F
 
-    hq, sq, skv, d = 4, 32, 32, 64
+    hq, sq, skv, d = 4, 32, 32, 128
     dtype = torch.bfloat16
     q, k, v = _qkv_bshd(torch, 1, sq, skv, hq, hq, d, dtype)
     q2, k2, v2 = _clone_leaf(q), _clone_leaf(k), _clone_leaf(v)
 
-    with _routed_sdpa():
+    with _routed_sdpa() as ov:
         out = F.scaled_dot_product_attention(q, k, v)
         g = out.detach().clone()
         strides = list(g.stride())
         strides[0] += 997  # batch axis has extent 1: any stride there is unread
         g = g.as_strided(g.shape, strides)
         out.backward(gradient=g)
+    bwd_aot, bwd_native = ov.bwd_totals()
+    assert bwd_aot == 1 and bwd_native == 0, ov.census()
 
     want = F.scaled_dot_product_attention(q2, k2, v2)
     want.backward(gradient=g)
@@ -1097,6 +1122,59 @@ def test_seq_stride_less_than_d_declines_before_rng_draw(torch):
     _reason_matching(ov, "operand: stride")
 
 
+@pytest.mark.parametrize("requires_grad", [False, True])
+@pytest.mark.parametrize("operand", ["key", "value", "attn_mask"])
+def test_operand_off_query_device_routes_native_with_native_error(
+    torch, operand, requires_grad
+):
+    """A CUDA query with one other operand (key, value or a float attn_mask)
+    on the CPU declines before any graph is built or any pointer is handed to
+    hipDNN, with the reason ``"<operand> not on query device"``, and the whole
+    call runs native with the caller's own arguments: native's own error (or
+    result) comes back, never a hipDNN execute reading a host pointer as a
+    device address. Unmasked MHA D=128 bf16 is a shape served in every build
+    state, so for key and value only the device check stands between the call
+    and an execute. Both the plain and the grad-eligible routes are covered."""
+    import torch.nn.functional as F
+
+    b, hq, sq, skv, d = 2, 8, 128, 128, 128
+    dtype = torch.bfloat16
+    q, k, v = _qkv_bshd(
+        torch, b, sq, skv, hq, hq, d, dtype, requires_grad=requires_grad
+    )
+    mask = None
+    if operand == "key":
+        k = k.detach().cpu().requires_grad_(requires_grad)
+    elif operand == "value":
+        v = v.detach().cpu().requires_grad_(requires_grad)
+    else:
+        mask = torch.zeros(b, 1, sq, skv, dtype=dtype)  # CPU float mask
+
+    def _call():
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+    native_exc = None
+    try:
+        want = _call()
+    except Exception as exc:  # noqa: BLE001 -- recorded, compared below
+        native_exc = exc
+
+    with _routed_sdpa() as ov:
+        if native_exc is not None:
+            with pytest.raises(type(native_exc)):
+                _call()
+        else:
+            got = _call()
+    torch.cuda.synchronize()  # surfaces an asynchronous memory fault here
+
+    reasons = ov.fallback_reasons()
+    assert reasons == {f"{operand} not on query device": 1}, reasons
+    assert ov.totals() == (0, 1), ov.census()
+    assert ov.bwd_totals() == (0, 0), ov.census()
+    if native_exc is None:
+        _assert_parity(torch, got, want, dtype)
+
+
 # --------------------------------------------------------------------------- #
 # Backward execute fault injection                                        #
 # --------------------------------------------------------------------------- #
@@ -1199,7 +1277,8 @@ def test_p4_fault_injection_p_nonzero_raises(torch, monkeypatch):
     q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, torch.bfloat16)
     ov = hipdnn_torch.overrides()["sdpa"]
 
-    monkeypatch.setattr(type(ov), "_execute", _fail_nth_execute(OpOverride._execute, 2))
+    patched = _fail_nth_execute(OpOverride._execute, 2)
+    monkeypatch.setattr(type(ov), "_execute", patched)
     hipdnn_torch.install(["sdpa"])
     ov.reset()
     try:
@@ -1208,6 +1287,74 @@ def test_p4_fault_injection_p_nonzero_raises(torch, monkeypatch):
             out.sum().backward()
     finally:
         hipdnn_torch.uninstall(["sdpa"])
+    assert patched.calls["i"] == 2, (
+        f"the backward execute must be the one that raised (got "
+        f"{patched.calls['i']} execute calls)"
+    )
+    assert ov.bwd_totals() == (0, 0), ov.census()
+
+
+def test_p4_fault_injection_recompute_ignores_ambient_autocast(torch, monkeypatch):
+    """A p==0 backward execute failure recomputes natively with CUDA autocast
+    disabled, even when ``.backward()`` runs inside ``torch.autocast`` of
+    another dtype: the recompute must run in the saved operands' dtype
+    (bf16 here) and return gradients in it. V is scaled to ~1e5, inside bf16's
+    range but past fp16's (65504), so a recompute that autocast quietly
+    re-casts to fp16 overflows to inf and returns non-finite gradients.
+    MHA D=128 bf16 p=0 is served in every build state, so the injected
+    failure reaches a real backward ``_execute`` regardless; the recompute is
+    observed through a spy on ``sdpa._recompute_native``, so the test cannot
+    pass without running it."""
+    from hipdnn_torch.base import OpOverride
+
+    import hipdnn_torch
+    import hipdnn_torch.sdpa as sdpa_mod
+    import torch.nn.functional as F
+
+    torch.manual_seed(20265)
+    b, hq, sq, skv, d = 2, 8, 128, 128, 128
+    dtype = torch.bfloat16
+    q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype, requires_grad=False)
+    v.mul_(1e5)
+    for t in (q, k, v):
+        t.requires_grad_(True)
+    q2, k2, v2 = _clone_leaf(q), _clone_leaf(k), _clone_leaf(v)
+    ov = hipdnn_torch.overrides()["sdpa"]
+
+    real_recompute = sdpa_mod._recompute_native
+    recomputed = []
+
+    def _spy(*args, **kwargs):
+        grads = real_recompute(*args, **kwargs)
+        recomputed.append(tuple(g.dtype for g in grads))
+        return grads
+
+    patched = _fail_nth_execute(OpOverride._execute, 2)
+    monkeypatch.setattr(type(ov), "_execute", patched)
+    monkeypatch.setattr(sdpa_mod, "_recompute_native", _spy)
+    hipdnn_torch.install(["sdpa"])
+    ov.reset()
+    try:
+        out = F.scaled_dot_product_attention(q, k, v)
+        do = torch.randn_like(out)
+        with torch.autocast("cuda", dtype=torch.float16):
+            out.backward(do)
+    finally:
+        hipdnn_torch.uninstall(["sdpa"])
+
+    assert patched.calls["i"] == 2, patched.calls
+    assert recomputed == [(dtype, dtype, dtype)], recomputed
+    bwd = _bwd_row(ov, sq, skv, d, _tok(torch, dtype))
+    assert bwd is not None and bwd["aot"] == 0 and bwd["native"] == 1, bwd
+    assert bwd.get("bwd_recompute") == 1, bwd
+
+    want = F.scaled_dot_product_attention(q2, k2, v2)
+    with torch.autocast("cuda", dtype=torch.float16):
+        want.backward(do)
+    for g, gn in ((q.grad, q2.grad), (k.grad, k2.grad), (v.grad, v2.grad)):
+        assert g.dtype == dtype, g.dtype
+        assert torch.isfinite(g).all(), "recompute overflowed: ran under fp16?"
+        _assert_rel_parity(torch, g, gn, dtype)
 
 
 # --------------------------------------------------------------------------- #
@@ -1258,8 +1405,8 @@ def test_mha_gqa_p0_grad_matches_native(torch, gqa, dtype_name, causal):
 
     row = _grad_row(ov, sq, skv, d, _tok(torch, dtype))
     bwd = _bwd_row(ov, sq, skv, d, _tok(torch, dtype))
-    assert row and row["aot"] > 0, "forward did not route"
-    assert bwd and bwd["aot"] > 0, "backward did not route"
+    assert row and row["aot"] > 0 and row["native"] == 0, f"fwd not served: {row}"
+    assert bwd and bwd["aot"] > 0 and bwd["native"] == 0, f"bwd not served: {bwd}"
     _assert_named_engine(row.get("engines", set()))
     _assert_named_engine(bwd.get("engines", set()))
 
@@ -1468,17 +1615,23 @@ def test_subprocess_save_on_cpu_restrides_saved_operands(torch, pin_memory, layo
     """``torch.autograd.graph.save_on_cpu`` hands backward q/k/v copies whose
     strides depend on the pin mode: a pinned copy is a dense BHSD-contiguous
     buffer, a pageable copy (``tensor.cpu()``) keeps a dense tensor's strides
-    and lays a gapped one out densely in its own axis order. Where those
-    strides differ from the layout the backward graph declares, backward must
-    copy the operands back into the declared strides before launching, not
-    hand the kernel the unpacked pointers: the process must exit 0 (an
-    out-of-bounds read faults and poisons it), the backward must be served,
-    its row must carry the ``bwd_restride`` extra, and the gradients must
-    match native. ``packed`` (q/k/v slices of one packed QKV buffer) changes
-    strides under both pin modes; ``bshd`` (``transpose(1, 2)`` of a dense
-    buffer) only under the pinned copy; BHSD-``contiguous`` never does. The
-    unchanged cases are the controls: served, no ``bwd_restride``. Run in a
-    subprocess because a fault poisons the process."""
+    and lays a gapped one out densely in its own axis order. Backward must
+    never hand the kernel unpacked pointers whose strides differ from the
+    layout its graph declares: the process must exit 0 (an out-of-bounds read
+    faults and poisons it), the backward must be served, and the gradients
+    must match native.
+
+    ``packed`` (q/k/v = ``unbind`` of a packed [B,S,3,H,D] QKV buffer on dim 2,
+    viewed as [B,H,S,D]) declares a gapped layout and comes back relaid out
+    under both pin modes, so backward runs the backward graph declared at
+    contiguous BHSD strides instead of copying back into the gapped layout:
+    the row carries ``bwd_restride_contig`` and no ``bwd_restride``. ``bshd``
+    (``transpose(1, 2)`` of a dense buffer) declares a dense, gap-free layout,
+    so a pinned copy is copied back into it (``bwd_restride``) and a pageable
+    copy keeps its strides (no extra). BHSD-``contiguous`` never changes (no
+    extra). MHA D=128 bf16 p=0 is served in every build state, so every case
+    must be served. Run in a subprocess because a fault poisons the
+    process."""
     mode = f"restride_{'pin' if pin_memory else 'nopin'}_{layout}"
     payload = json.loads(_run_subproc(mode).stdout)
     census = payload["census"]
@@ -1486,10 +1639,14 @@ def test_subprocess_save_on_cpu_restrides_saved_operands(torch, pin_memory, layo
     bwd = census[_census_key(_BWD_PREFIX, 32, 32, 128, "bf16")]
     assert row["aot"] == 1 and row["native"] == 0, row
     assert bwd["aot"] == 1 and bwd["native"] == 0, bwd
-    if layout == "packed" or (layout == "bshd" and pin_memory):
-        assert bwd.get("bwd_restride") == 1, bwd
-    else:
+    if layout == "packed":
+        assert bwd.get("bwd_restride_contig") == 1, bwd
         assert "bwd_restride" not in bwd, bwd
+    elif layout == "bshd" and pin_memory:
+        assert bwd.get("bwd_restride") == 1, bwd
+        assert "bwd_restride_contig" not in bwd, bwd
+    else:
+        assert "bwd_restride" not in bwd and "bwd_restride_contig" not in bwd, bwd
 
     routed, native = payload["routed"], payload["native"]
     got_o, want_o = torch.tensor(routed["o"]), torch.tensor(native["o"])
@@ -1498,6 +1655,127 @@ def test_subprocess_save_on_cpu_restrides_saved_operands(torch, pin_memory, layo
         got, want = torch.tensor(routed[key]), torch.tensor(native[key])
         _assert_parity(torch, got, want, torch.bfloat16)
         _assert_rel_parity(torch, got, want, torch.bfloat16)
+
+
+class _PackHookError(Exception):
+    """Raised by a test's saved-tensor pack hook; never raised by torch or
+    hipdnn_torch, so catching it proves the hook's own exception escaped."""
+
+
+@pytest.mark.parametrize("dropout_p", [0.0, 0.1])
+def test_pack_hook_exception_propagates_without_rerun_or_rewind(torch, dropout_p):
+    """A ``saved_tensors_hooks`` pack hook that raises during the forward's
+    save fires AFTER the hipDNN forward executed (and, at p>0, after the RNG
+    draw). Its exception must propagate unchanged out of the call: no native
+    rerun (the grad row keeps exactly one served forward and no native count,
+    no fallback reason, no backward row) and, at p>0, no generator rewind --
+    the final offset equals the start offset plus native's own advance for
+    the same call. p=0 uses MHA D=128, served in every build state; p>0 needs
+    FlyDSL (only FlyDSL serves dropout) and skips otherwise."""
+    if dropout_p:
+        _require_flydsl_on()
+    import torch.nn.functional as F
+
+    device = torch.device("cuda")
+    gen = torch.cuda.default_generators[device.index or 0]
+    dtype = torch.bfloat16
+    if dropout_p:
+        b, hq, sq, skv, d = 2, 4, 64, 64, 64
+    else:
+        b, hq, sq, skv, d = 2, 8, 128, 128, 128
+    q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype)
+
+    _, native_delta = _offset_delta(
+        gen,
+        31,
+        lambda: F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p),
+    )
+
+    def _pack(t):
+        raise _PackHookError("pack refused")
+
+    def _unpack(t):
+        return t
+
+    with _routed_sdpa() as ov:
+        gen.manual_seed(31)
+        before = gen.get_offset()
+        with pytest.raises(_PackHookError, match="pack refused"):
+            with torch.autograd.graph.saved_tensors_hooks(_pack, _unpack):
+                F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p)
+        after = gen.get_offset()
+
+    row = _grad_row(ov, sq, skv, d, _tok(torch, dtype))
+    assert row is not None and row["aot"] == 1 and row["native"] == 0, (
+        f"the executed hipDNN forward counts once and no native rerun is "
+        f"counted: {row}"
+    )
+    assert not ov.fallback_reasons(), ov.fallback_reasons()
+    assert ov.bwd_totals() == (0, 0), ov.census()
+    assert after - before == native_delta, (
+        f"generator advanced {after - before}, native advances {native_delta}: "
+        "the executed forward's draw must stand, neither rewound nor redrawn"
+    )
+
+
+def _relayout(t):
+    """``t``'s values in a fresh column-major buffer (every axis order
+    reversed): different strides from ``t`` on every pair of extent>1 axes,
+    so a saved-tensor unpack hook returning it hands backward a relaid-out
+    copy of every saved tensor, including O and the softmax stats."""
+    rev = tuple(reversed(range(t.dim())))
+    return t.permute(rev).contiguous().permute(rev)
+
+
+@pytest.mark.parametrize("kind", ["relayout", "misaligned"])
+def test_unpack_hook_relaid_saved_tensors_restrided_including_o_and_stats(torch, kind):
+    """A custom ``saved_tensors_hooks`` whose unpack returns a relaid-out
+    (column-major) or 16-byte-misaligned copy of EVERY saved tensor -- q, k,
+    v, and also the dense O and the softmax stats the backward reads: the
+    backward must copy each back to its declared dense strides before launch
+    (the q/k/v BSHD views declare a gap-free layout, so the gapped restride
+    path runs, not the contiguous graph). Served in hipDNN (MHA D=128 bf16
+    p=0, every build state) with the ``bwd_restride`` extra counted once and
+    no ``bwd_restride_contig``; dQ/dK/dV match native under a seeded random
+    dO."""
+    import torch.nn.functional as F
+
+    torch.manual_seed(20264)
+    b, hq, sq, skv, d = 2, 8, 128, 128, 128
+    dtype = torch.bfloat16
+    q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype)
+    q2, k2, v2 = _clone_leaf(q), _clone_leaf(k), _clone_leaf(v)
+    unpacked = []
+
+    def _pack(t):
+        return t
+
+    def _unpack(t):
+        copy = _relayout(t) if kind == "relayout" else _misaligned_like(t)
+        unpacked.append(copy)
+        return copy
+
+    with _routed_sdpa() as ov:
+        with torch.autograd.graph.saved_tensors_hooks(_pack, _unpack):
+            out = F.scaled_dot_product_attention(q, k, v)
+        do = torch.randn_like(out)
+        out.backward(do)
+
+    assert len(unpacked) >= 5, f"q, k, v, O, stats not all unpacked: {len(unpacked)}"
+    if kind == "misaligned":
+        assert all(t.data_ptr() % 16 != 0 for t in unpacked)
+    row = _grad_row(ov, sq, skv, d, _tok(torch, dtype))
+    bwd = _bwd_row(ov, sq, skv, d, _tok(torch, dtype))
+    assert row is not None and row["aot"] == 1 and row["native"] == 0, row
+    assert bwd is not None and bwd["aot"] == 1 and bwd["native"] == 0, bwd
+    assert bwd.get("bwd_restride") == 1, bwd
+    assert "bwd_restride_contig" not in bwd, bwd
+
+    want = F.scaled_dot_product_attention(q2, k2, v2)
+    want.backward(do)
+    for g, gn in ((q.grad, q2.grad), (k.grad, k2.grad), (v.grad, v2.grad)):
+        _assert_parity(torch, g, gn, dtype)
+        _assert_rel_parity(torch, g, gn, dtype)
 
 
 # --------------------------------------------------------------------------- #
@@ -1519,13 +1797,17 @@ def test_side_stream_forward_backward_matches_native_and_binds_stream(torch):
     s.wait_stream(
         torch.cuda.current_stream()
     )  # q/k/v were written on the default stream
-    with _routed_sdpa():
+    with _routed_sdpa() as ov:
         with torch.cuda.stream(s):
             out = F.scaled_dot_product_attention(q, k, v)
             out.sum().backward()
         torch.cuda.current_stream().wait_stream(s)
         st = hipdnn_torch.overrides()["sdpa"].state
         assert st.handle.get_stream() == s.cuda_stream
+    # MHA D=128 bf16 p=0 is served in every build state; a native run would
+    # leave the stream binding unexercised.
+    assert ov.totals() == (1, 0), ov.census()
+    assert ov.bwd_totals() == (1, 0), ov.census()
 
     native_out = F.scaled_dot_product_attention(q2, k2, v2)
     native_out.sum().backward()
@@ -1542,7 +1824,7 @@ def test_default_stream_loop_never_calls_set_stream(torch, monkeypatch):
     ``setattr`` raises; the spy must patch the class."""
     import torch.nn.functional as F
 
-    q, k, v = _qkv_bshd(torch, 1, 16, 16, 8, 8, 128, torch.bfloat16)
+    q, k, v = _qkv_bshd(torch, 1, 32, 32, 8, 8, 128, torch.bfloat16)
     with _routed_sdpa() as ov:
         st = ov.state
         calls = []
@@ -1561,6 +1843,10 @@ def test_default_stream_loop_never_calls_set_stream(torch, monkeypatch):
         assert (
             len(calls) <= 1
         ), f"set_stream called more than once on one stream: {calls}"
+    # Served in every build state (MHA D=128 bf16 p=0): every forward and
+    # backward ran in hipDNN, so the spy saw every launch that could rebind.
+    assert ov.totals() == (5, 0), ov.census()
+    assert ov.bwd_totals() == (5, 0), ov.census()
 
 
 def test_two_threads_two_streams_outputs_match_and_counts_exact(torch):
@@ -1606,10 +1892,15 @@ def test_two_threads_two_streams_outputs_match_and_counts_exact(torch):
             _assert_parity(torch, out, native_out, dtype)
 
         row = _grad_row(ov, sq, skv, d, _tok(torch, dtype))
-        assert row is not None
+        bwd = _bwd_row(ov, sq, skv, d, _tok(torch, dtype))
         # iters backward calls + 1 extra routed forward (`out`) per thread;
         # `native_out` uses the captured real function, so it never counts.
-        assert row["aot"] + row["native"] == 2 * (iters + 1)
+        # MHA D=128 bf16 p=0 is served in every build state, so every count
+        # is a hipDNN launch.
+        assert row is not None and row["aot"] == 2 * (iters + 1), row
+        assert row["native"] == 0, row
+        assert bwd is not None and bwd["aot"] == 2 * iters, bwd
+        assert bwd["native"] == 0, bwd
 
 
 # --------------------------------------------------------------------------- #
@@ -1935,6 +2226,60 @@ def test_deterministic_mode_routes_native(torch):
         _reason_matching(ov, "grad: deterministic algorithms")
     finally:
         torch.use_deterministic_algorithms(prev)
+
+
+@pytest.mark.parametrize("dropout_p", [0.0, 0.1])
+def test_sdpa_kernel_math_only_routes_native_and_double_backward_works(
+    torch, dropout_p
+):
+    """Under ``sdpa_kernel(SDPBackend.MATH)`` (flash, memory-efficient and
+    cuDNN all disabled) a grad-eligible call routes native with the reason
+    ``"sdpa_kernel forces MATH"`` on its grad row, at any ``dropout_p``, so
+    whatever MATH alone supports keeps working: at p=0 a ``create_graph=True``
+    double backward runs and matches native MATH on cloned inputs. MHA D=128
+    bf16 is served in every build state outside the context, so only the
+    backend restriction sends it native; no backward row is written."""
+    try:
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+    except ImportError:
+        pytest.skip("torch.nn.attention.sdpa_kernel unavailable in this wheel")
+    import torch.nn.functional as F
+
+    torch.manual_seed(20266)
+    b, hq, sq, skv, d = 2, 8, 128, 128, 128
+    dtype = torch.bfloat16
+    q, k, v = _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype)
+    q2, k2, v2 = _clone_leaf(q), _clone_leaf(k), _clone_leaf(v)
+
+    def _double_backward(qq, kk, vv, do, weights):
+        out = F.scaled_dot_product_attention(qq, kk, vv, dropout_p=dropout_p)
+        if dropout_p:
+            out.backward(do)
+            return out
+        grads = torch.autograd.grad(out, (qq, kk, vv), do, create_graph=True)
+        sum((g.float() * w).sum() for g, w in zip(grads, weights)).backward()
+        return out
+
+    do = torch.randn(b, hq, sq, d, device="cuda", dtype=dtype)
+    weights = [torch.randn_like(t, dtype=torch.float32) for t in (q, k, v)]
+    with _routed_sdpa() as ov:
+        with sdpa_kernel(SDPBackend.MATH):
+            out = _double_backward(q, k, v, do, weights)
+
+    row = _grad_row(ov, sq, skv, d, _tok(torch, dtype))
+    assert row is not None and row["aot"] == 0 and row["native"] == 1, row
+    reasons = ov.fallback_reasons()
+    assert reasons == {"sdpa_kernel forces MATH": 1}, reasons
+    assert ov.bwd_totals() == (0, 0), ov.census()
+    if dropout_p:
+        return
+
+    with sdpa_kernel(SDPBackend.MATH):
+        want = _double_backward(q2, k2, v2, do, weights)
+    _assert_parity(torch, out, want, dtype)
+    for g, gn in ((q.grad, q2.grad), (k.grad, k2.grad), (v.grad, v2.grad)):
+        assert g is not None, "double backward produced no gradient"
+        _assert_parity(torch, g, gn, dtype)
 
 
 # --------------------------------------------------------------------------- #

@@ -5,9 +5,10 @@
 ``hipdnn_torch.base``: the ``grad``/``bwd`` census-key split and the totals it
 feeds, ``note_aot``'s required ``engine`` argument, the backward-execute-failure
 recompute row shape, ``_engine_name``'s handle-first lookup order,
-``_execute``'s stream binding + ``_cached_graph``'s build-once caching with fake
-handles/graphs, census reads racing writes, and concurrent first ``bootstrap()``
-calls with its internals stubbed -- no real bootstrap, no GPU, no provider ``.so``.
+``_execute``'s and ``_cached_graph``'s stream binding + ``_cached_graph``'s
+build-once caching with fake handles/graphs, census reads racing writes, and
+concurrent first ``bootstrap()`` calls with its internals stubbed -- no real
+bootstrap, no GPU, no provider ``.so``.
 """
 
 import logging
@@ -242,18 +243,23 @@ class _FakeStreamHandle:
 
 
 def _fake_state(handle, bound_stream, current_stream_id):
+    stream_queries = []  # every device torch.cuda.current_stream() was asked for
+
+    def current_stream(device):
+        stream_queries.append(device)
+        return SimpleNamespace(cuda_stream=current_stream_id)
+
     torch_ns = SimpleNamespace(
         uint8="uint8",
         empty=lambda n, dtype, device: SimpleNamespace(data_ptr=lambda: 0xBEEF),
-        cuda=SimpleNamespace(
-            current_stream=lambda device: SimpleNamespace(cuda_stream=current_stream_id)
-        ),
+        cuda=SimpleNamespace(current_stream=current_stream),
     )
     return SimpleNamespace(
         torch=torch_ns,
         handle=handle,
         bound_stream=bound_stream,
         lock=threading.Lock(),
+        stream_queries=stream_queries,
     )
 
 
@@ -327,6 +333,16 @@ class _FakeBuildGraph:
         return 0xCAFE
 
 
+def _fake_build_state(handle, bound_stream=0, current_stream_id=0):
+    """``_fake_state`` plus the fields the ``_cached_graph`` build path reads."""
+    st = _fake_state(handle, bound_stream, current_stream_id)
+    st.hipdnn = SimpleNamespace(HeuristicMode=_FakeHeuristicMode)
+    st.select_mode = "default"
+    st.engine_id = None
+    st.engine_name = None
+    return st
+
+
 def test_cached_graph_miss_path_builds_once_and_caches():
     build_count = 0
     graph = _FakeBuildGraph()
@@ -337,22 +353,94 @@ def test_cached_graph_miss_path_builds_once_and_caches():
         return graph
 
     ov = _make_override()
-    ov.state = SimpleNamespace(
-        handle=SimpleNamespace(engine_id_to_name=lambda eid: "HANDLE_ENGINE"),
-        hipdnn=SimpleNamespace(HeuristicMode=_FakeHeuristicMode),
-        select_mode="default",
-        engine_id=None,
-        engine_name=None,
-        lock=threading.Lock(),
+    ov.state = _fake_build_state(
+        SimpleNamespace(engine_id_to_name=lambda eid: "HANDLE_ENGINE")
     )
 
-    entry1 = ov._cached_graph(("k",), build, "desc")
+    entry1 = ov._cached_graph(("k",), build, "desc", "cuda:0")
     assert build_count == 1
     assert entry1 == {"graph": graph, "ws": 0, "engine": "HANDLE_ENGINE"}
 
-    entry2 = ov._cached_graph(("k",), build, "desc")
+    entry2 = ov._cached_graph(("k",), build, "desc", "cuda:0")
     assert build_count == 1  # cached: build() not called again
     assert entry2 is entry1
+
+
+def test_cached_graph_miss_binds_a_non_default_stream_before_building():
+    handle = _FakeStreamHandle()
+    ov = _make_override()
+    ov.state = _fake_build_state(handle, bound_stream=0, current_stream_id=7)
+    bound_at_build = []
+
+    def build():
+        bound_at_build.append(list(handle.set_stream_calls))
+        return _FakeBuildGraph()
+
+    ov._cached_graph(("k",), build, "desc", "cuda:0")
+    assert bound_at_build == [[7]]  # set_stream ran before build()
+    assert ov.state.stream_queries == ["cuda:0"]
+    assert ov.state.bound_stream == 7
+
+    ov._cached_graph(("k",), build, "desc", "cuda:0")  # cache hit
+    assert handle.set_stream_calls == [7]
+
+
+def test_cached_graph_miss_rebinds_the_default_stream_over_a_stale_bound_one():
+    """A stream bound by an earlier call (e.g. a since-destroyed
+    ``ExternalStream``) must not stay bound into the next build when the
+    caller is back on the default stream."""
+    handle = _FakeStreamHandle()
+    ov = _make_override()
+    ov.state = _fake_build_state(handle, bound_stream=9, current_stream_id=0)
+    bound_at_build = []
+
+    def build():
+        bound_at_build.append(list(handle.set_stream_calls))
+        return _FakeBuildGraph()
+
+    ov._cached_graph(("k",), build, "desc", "cuda:0")
+    assert bound_at_build == [[0]]
+    assert ov.state.bound_stream == 0
+
+
+def test_cached_graph_miss_on_the_default_stream_makes_no_set_stream_call():
+    handle = _FakeStreamHandle()
+    ov = _make_override()
+    ov.state = _fake_build_state(handle, bound_stream=0, current_stream_id=0)
+
+    ov._cached_graph(("k",), _FakeBuildGraph, "desc", "cuda:0")
+    assert ov.state.stream_queries == ["cuda:0"]  # the stream was checked
+    assert handle.set_stream_calls == []
+    assert ov.state.bound_stream == 0
+    assert ("k",) in ov._graph_cache
+
+
+def test_cached_graph_set_stream_failure_is_not_cached_as_a_shape_verdict():
+    handle = _FakeStreamHandle(raise_on_sid=3)
+    ov = _make_override()
+    ov.state = _fake_build_state(handle, bound_stream=0, current_stream_id=3)
+    build_count = 0
+
+    def build():
+        nonlocal build_count
+        build_count += 1
+        return _FakeBuildGraph()
+
+    with pytest.raises(NotApplicable) as exc_info:
+        ov._cached_graph(("k",), build, "desc", "cuda:0")
+    assert str(exc_info.value).startswith("set_stream:")
+    assert build_count == 0  # never reached build()
+    assert ("k",) not in ov._nope_cache
+    assert ("k",) not in ov._graph_cache
+    assert ov.state.bound_stream == 0  # unchanged on failure
+
+    # The same key on a working stream builds normally.
+    ov.state.torch.cuda.current_stream = lambda device: SimpleNamespace(cuda_stream=5)
+    entry = ov._cached_graph(("k",), build, "desc", "cuda:0")
+    assert build_count == 1
+    assert ov._graph_cache[("k",)] is entry
+    assert handle.set_stream_calls == [3, 5]
+    assert ov.state.bound_stream == 5
 
 
 # --------------------------------------------------------------------------- #

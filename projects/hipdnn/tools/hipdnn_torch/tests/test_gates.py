@@ -8,8 +8,9 @@ correctness pre-judgement: they build the graph from the tensor's actual dims +
 strides at true rank and let hipDNN decide. So a ``_gate`` has only the two
 legitimate stops that keep the FFI safe -- a non-CUDA tensor (``execute()`` needs a
 device pointer) and a dtype with no ``DataType`` enum (nothing to ``set_data_type``).
-Every op except SDPA has a third stop, ``_grad_stop``: with grad enabled and an
-operand that requires grad, the call goes native, since no backward is built.
+SDPA's gate also sends a key, value or mask that is not on the query's CUDA device
+native. Every op except SDPA has a third stop, ``_grad_stop``: with grad enabled and
+an operand that requires grad, the call goes native, since no backward is built.
 These tests pin those native-routing conditions, plus the *pure
 translation helpers* (``_ntuple`` / ``_resolve_pads`` padding math, the
 ``[1,…,1,*ns]`` scale-view builder, the N-D matmul operand builder, and the
@@ -61,11 +62,18 @@ class _FakeTensor:
     """Minimal tensor: just the attributes the gates + helpers read."""
 
     def __init__(
-        self, shape, dtype=F16, is_cuda=True, stride=None, requires_grad=False
+        self,
+        shape,
+        dtype=F16,
+        is_cuda=True,
+        stride=None,
+        requires_grad=False,
+        device=None,
     ):
         self._shape = tuple(shape)
         self.dtype = dtype
         self.is_cuda = is_cuda
+        self.device = device or ("cuda:0" if is_cuda else "cpu")
         self._stride = tuple(stride) if stride is not None else _contig_strides(shape)
         self.requires_grad = requires_grad
 
@@ -109,12 +117,14 @@ def _make(cls, grad_enabled=True):
     return ov
 
 
-# Each override's gate and the argument it inspects (all reduce to the input/query).
+# Each override's gate and the argument it inspects (all reduce to the input/query;
+# SDPA's key/value are the query itself, so only the query's own stops are under
+# test here).
 _GATED = [
     (LinearOverride, lambda ov, t: ov._gate(t)),
     (RmsNormOverride, lambda ov, t: ov._gate(t)),
     (LayerNormOverride, lambda ov, t: ov._gate(t)),
-    (SdpaOverride, lambda ov, t: ov._gate(t)),
+    (SdpaOverride, lambda ov, t: ov._gate(t, t, t, None, t.dtype)),
     (SiluOverride, lambda ov, t: ov._gate(t)),
     (GeluOverride, lambda ov, t: ov._gate(t)),
     (Conv2dFpropOverride, lambda ov, t: ov._gate(t, t)),
@@ -300,7 +310,43 @@ def test_sdpa_gate_path_ignores_requires_grad():
     # is _gate, which must keep passing a requires_grad input through, unlike
     # the six ops above whose _call stops on it via _grad_stop.
     ov = _make(SdpaOverride)
-    ok, reason = ov._gate(_FakeTensor((2, 8, 128, 64), requires_grad=True))
+    t = _FakeTensor((2, 8, 128, 64), requires_grad=True)
+    ok, reason = ov._gate(t, t, t, None, t.dtype)
+    assert ok, reason
+
+
+@pytest.mark.parametrize(
+    "is_cuda, device", [(False, "cpu"), (True, "cuda:1")], ids=["cpu", "other-gpu"]
+)
+@pytest.mark.parametrize("name", ["key", "value", "attn_mask"])
+def test_sdpa_gate_routes_operand_off_query_device_to_native(name, is_cuda, device):
+    # Each of key, value and a mask must sit on the query's CUDA device: a host or
+    # foreign-device pointer would otherwise reach the kernel.
+    ov = _make(SdpaOverride)
+    q = _FakeTensor((2, 8, 128, 64))
+    operands = {"key": q, "value": q, "attn_mask": _FakeTensor((128, 128))}
+    operands[name] = _FakeTensor((2, 8, 128, 64), is_cuda=is_cuda, device=device)
+    ok, reason = ov._gate(
+        q, operands["key"], operands["value"], operands["attn_mask"], q.dtype
+    )
+    assert not ok
+    assert reason == f"{name} not on query device"
+
+
+def test_sdpa_gate_accepts_operands_on_query_device_and_no_mask():
+    ov = _make(SdpaOverride)
+    q = _FakeTensor((2, 8, 128, 64), device="cuda:1")
+    kv = _FakeTensor((2, 8, 128, 64), device="cuda:1")
+    ok, reason = ov._gate(q, kv, kv, None, q.dtype)
+    assert ok, reason
+
+
+def test_sdpa_gate_reads_the_post_autocast_query_dtype():
+    # Under autocast the query's own dtype is not the one the graph is built in:
+    # the gate takes the post-cast dtype from the caller.
+    ov = _make(SdpaOverride)
+    q = _FakeTensor((2, 8, 128, 64), dtype=INT8)
+    ok, reason = ov._gate(q, q, q, None, BF16)
     assert ok, reason
 
 

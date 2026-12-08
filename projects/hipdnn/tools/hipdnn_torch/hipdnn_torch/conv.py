@@ -268,6 +268,7 @@ class _ConvFpropOverride(OpOverride):
                     dil_t,
                 ),
                 f"[{n},{cin},{in_sp}]*[{k},{cpg},{list(ksp)}] {input.dtype}",
+                input.device,
             )
             self._execute(
                 entry,

@@ -185,6 +185,7 @@ class RmsNormOverride(OpOverride):
                     e,
                 ),
                 f"{list(input.shape)} ns={list(ns)} {dtype}",
+                input.device,
             )
             self._execute(
                 entry,

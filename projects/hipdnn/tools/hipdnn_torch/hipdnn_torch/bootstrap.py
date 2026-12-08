@@ -140,9 +140,10 @@ class BootstrapError(RuntimeError):
 
 class State:
     """Everything the overrides need after a successful bootstrap. Treat as
-    read-only, with one exception: ``bound_stream`` is updated by ``base._execute``
-    under ``lock`` when torch's current CUDA stream changes, to track which stream
-    the handle is bound to."""
+    read-only, with one exception: ``bound_stream`` is updated by
+    ``OpOverride._bind_stream`` (called by ``_execute``, and by ``_cached_graph``
+    before a build) under ``lock`` when torch's current CUDA stream changes, to
+    track which stream the handle is bound to."""
 
     __slots__ = (
         "torch",

@@ -18,10 +18,12 @@ share:
     ``check_support`` -> ``build_plans`` sequence, factored into :meth:`_cached_graph`.
     A miss runs under ``state.lock`` (double-checked after acquiring it) because the
     handle is one process-global resource every installed override and thread
-    shares; a cache hit never takes the lock;
+    shares, and binds the handle to torch's current CUDA stream before building;
+    a cache hit never takes the lock;
   * hard-pinned execution (:meth:`_execute`), which also binds the handle to
     torch's current CUDA stream under ``state.lock``, before executing, when that
-    stream differs from the one last bound;
+    stream differs from the one last bound (:meth:`_bind_stream`, shared with the
+    build path);
   * the **native fallback with logging** the whole layer exists to give you: every
     call the engine can't claim goes back to real PyTorch, is counted, and is
     logged with the *reason* -- either the failed gate predicate or the caught
@@ -160,11 +162,12 @@ class OpOverride:
         return None
 
     # -- graph build / execute (shared across every op) ---------------------
-    def _cached_graph(self, key, build, describe):
+    def _cached_graph(self, key, build, describe, device):
         """Return a cached ``{"graph", "ws", "engine"}`` for ``key``; on a miss,
         call ``build()`` (subclass returns a wired-but-unbuilt ``Graph``), run the
         shared finalise sequence, and cache it. ``describe`` is a short shape
-        string for the not-applicable message.
+        string for the not-applicable message; ``device`` is the device whose
+        current CUDA stream the handle is bound to before the build.
 
         **Cache-key invariant:** since the overrides build from each tensor's actual
         dims + strides + per-tensor dtype (no forced layout/dtype), the ``key`` a
@@ -185,7 +188,15 @@ class OpOverride:
         re-checking both caches right after acquiring it -- another thread may
         have finished the same build while this one waited for the lock -- since
         ``build_operation_graph`` .. ``build_plans`` can mutate shared
-        plugin-handle state and the handle is one process-global resource."""
+        plugin-handle state and the handle is one process-global resource.
+
+        **Stream binding:** before building, the miss path binds the handle to
+        torch's current stream on ``device`` (:meth:`_bind_stream`), exactly as
+        :meth:`_execute` does, so the build never runs against a stale stream
+        left bound by an earlier call. A ``set_stream`` failure raises
+        ``NotApplicable("set_stream: ...")`` without touching
+        :attr:`_nope_cache`: it says nothing about whether the engine serves the
+        shape, so a later call on a working stream builds normally."""
         entry = self._graph_cache.get(key)
         if entry is not None:
             return entry
@@ -201,6 +212,8 @@ class OpOverride:
             nope = self._nope_cache.get(key)
             if nope is not None:
                 raise NotApplicable(nope)
+
+            self._bind_stream(device)
 
             try:
                 g = build()
@@ -268,12 +281,27 @@ class OpOverride:
             self._graph_cache[key] = entry
             return entry
 
+    def _bind_stream(self, device) -> None:
+        """Bind the shared handle to torch's current CUDA stream on ``device``
+        when that stream differs from ``self.state.bound_stream``. The caller
+        holds ``self.state.lock``. A ``set_stream`` failure raises
+        ``NotApplicable("set_stream: ...")`` and leaves ``bound_stream``
+        unchanged."""
+        st = self.state
+        sid = st.torch.cuda.current_stream(device).cuda_stream
+        if sid != st.bound_stream:
+            try:
+                st.handle.set_stream(sid)
+            except Exception as ex:  # noqa: BLE001 -- treat as a decline
+                raise NotApplicable(f"set_stream: {ex}")
+            st.bound_stream = sid
+
     def _execute(self, entry, variant_pack, device) -> None:
         """Allocate the workspace (if any), bind the handle to torch's current
-        CUDA stream if it changed, and run the pinned plan, all under
-        ``self.state.lock`` (the handle is one process-global resource).
-        ``variant_pack`` maps uid -> device pointer (int); the workspace is an
-        int pointer, 0 == none."""
+        CUDA stream if it changed (:meth:`_bind_stream`), and run the pinned
+        plan, all under ``self.state.lock`` (the handle is one process-global
+        resource). ``variant_pack`` maps uid -> device pointer (int); the
+        workspace is an int pointer, 0 == none."""
         st = self.state
         ws = entry["ws"]
         workspace = (
@@ -281,13 +309,7 @@ class OpOverride:
         )
         ws_ptr = workspace.data_ptr() if workspace is not None else 0
         with st.lock:
-            sid = st.torch.cuda.current_stream(device).cuda_stream
-            if sid != st.bound_stream:
-                try:
-                    st.handle.set_stream(sid)
-                except Exception as ex:  # noqa: BLE001 -- treat as a decline
-                    raise NotApplicable(f"set_stream: {ex}")
-                st.bound_stream = sid
+            self._bind_stream(device)
             err = entry["graph"].execute(st.handle, variant_pack, ws_ptr)
         if err.is_bad():
             raise NotApplicable(f"execute: {err.get_message()}")

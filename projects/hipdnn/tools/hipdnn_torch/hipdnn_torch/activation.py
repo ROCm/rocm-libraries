@@ -107,6 +107,7 @@ class _ActivationOverride(OpOverride):
                     list(input.shape), list(input.stride()), mode, dtype
                 ),
                 f"{list(input.shape)} {dtype}",
+                input.device,
             )
             self._execute(
                 entry,
