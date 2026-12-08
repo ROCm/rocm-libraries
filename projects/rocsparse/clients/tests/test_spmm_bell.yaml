@@ -49,6 +49,8 @@ Tests:
   N: [2]
   K: [4]
   block_dim: [2]
+  ld_multiplier_B: [1]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose]
@@ -67,6 +69,8 @@ Tests:
   N: [64]
   K: [22]
   block_dim: [5, 16]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [1]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose]
@@ -85,6 +89,8 @@ Tests:
   N: 7
   K: 1
   block_dim: [3, 4]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -104,6 +110,8 @@ Tests:
   N: 7
   K: 1
   block_dim: [5, 6]
+  ld_multiplier_B: [1]
+  ld_multiplier_C: [1]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -131,6 +139,8 @@ Tests:
   N: [8, 44]
   K: [0, 8]
   block_dim: [1, 2, 4, 8, 16, 32, 64]
+  ld_multiplier_B: [1]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -149,6 +159,8 @@ Tests:
   N: [65]
   K: [22]
   block_dim: [3, 5, 6]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [1]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -167,6 +179,8 @@ Tests:
   N: 3
   K: 1
   block_dim: [2, 7, 9, 10]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -187,6 +201,8 @@ Tests:
   N: [64]
   K: [22]
   block_dim: [5, 11, 12, 16]
+  ld_multiplier_B: [1]
+  ld_multiplier_C: [1]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose]
@@ -207,6 +223,8 @@ Tests:
   N: [29]
   K: [9]
   block_dim: [2, 9]
+  ld_multiplier_B: [1]
+  ld_multiplier_C: [1]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -225,6 +243,8 @@ Tests:
   N: 3
   K: 1
   block_dim: [2]
+  ld_multiplier_B: [1]
+  ld_multiplier_C: [1]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]

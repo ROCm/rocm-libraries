@@ -42,5 +42,7 @@ TEST_ROUTINE_WITH_CONFIG(spmm_bell,
                          arg.orderC,
                          arg.baseA,
                          arg.spmm_alg,
+                         arg.ld_multiplier_B,
+                         arg.ld_multiplier_C,
                          arg.matrix,
                          arg.graph_test);

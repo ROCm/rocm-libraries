@@ -44,6 +44,10 @@ namespace
         cplx    beta   = cplx(-1.0, 0.0);
         bool    device = false;
         int64_t pad    = 2;
+        // Store NaNs in the logical entries of the C passed to gemmi, while the reference is
+        // still computed from finite values. A beta == 0 that multiplies C by zero instead of
+        // overwriting it then leaves NaNs behind.
+        bool nan_C = false;
     };
 
     template <typename T>
@@ -59,8 +63,18 @@ namespace
         const int64_t lda = min_ld(Ad, rocsparse_order_column) + c.pad;
         const int64_t ldc = min_ld(C0, rocsparse_order_column) + c.pad;
 
+        Dense Cin = C0;
+        if(c.nan_C)
+        {
+            for(cplx& x : Cin.v)
+            {
+                x = cplx(std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN());
+            }
+        }
+
         DevBuf<T>             dA  = up_raw<T>(store_dense<T>(Ad, rocsparse_order_column, lda));
-        DevBuf<T>             dC  = up_raw<T>(store_dense<T>(C0, rocsparse_order_column, ldc));
+        DevBuf<T>             dC  = up_raw<T>(store_dense<T>(Cin, rocsparse_order_column, ldc));
         DevBuf<rocsparse_int> ptr = up_idx<rocsparse_int>(B.ptr);
         DevBuf<rocsparse_int> col = up_idx<rocsparse_int>(B.col);
         DevBuf<T>             val = up_val<T>(B.val);
@@ -121,15 +135,14 @@ TEST_F(ExtraGemmi, rows_float)
         }
 }
 
-// k == 0 and alpha == 0 leave C = beta * C. (ldc == m here: these paths scale
-// the m * n leading elements of C.)
+// k == 0 and alpha == 0 leave C = beta * C. These paths scale the logical entries of C only,
+// so the leading-dimension padding of C (GemmiCase::pad) has to stay untouched.
 TEST_F(ExtraGemmi, quick_returns)
 {
     for(bool device : {false, true})
     {
         GemmiCase c;
         c.device = device;
-        c.pad    = 0; // AISPARSE-923
         c.k      = 0;
         run_gemmi<float>(handle, c);
         if(HasFatalFailure())
@@ -141,6 +154,33 @@ TEST_F(ExtraGemmi, quick_returns)
             return;
         c.beta = cplx(0.0, 0.0);
         run_gemmi<double>(handle, c);
+        if(HasFatalFailure())
+            return;
+    }
+}
+
+// With k == 0 and beta == 0, C is overwritten with zeros, it is not multiplied by zero: the NaNs
+// stored in the logical entries of C must not survive. C is padded, so the padding has to keep
+// its sentinel as well. Both pointer modes go through the same k == 0 quick return.
+TEST_F(ExtraGemmi, k_zero_beta_zero_overwrites_nan_C)
+{
+    for(bool device : {false, true})
+    {
+        GemmiCase c;
+        c.device = device;
+        c.k      = 0;
+        c.beta   = cplx(0.0, 0.0);
+        c.nan_C  = true;
+        run_gemmi<float>(handle, c);
+        if(HasFatalFailure())
+            return;
+        run_gemmi<double>(handle, c);
+        if(HasFatalFailure())
+            return;
+        run_gemmi<rocsparse_float_complex>(handle, c);
+        if(HasFatalFailure())
+            return;
+        run_gemmi<rocsparse_double_complex>(handle, c);
         if(HasFatalFailure())
             return;
     }

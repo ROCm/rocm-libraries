@@ -40,6 +40,13 @@ Definitions:
     - { alpha:   0.0, beta:  0.0,  alphai:  0.0, betai:  0.0 }
     - { alpha:   0.0, beta:  2.0,  alphai:  0.0, betai:  0.5 }
 
+  # k == 0 scales C by beta without running the product: beta == 0 zero fills C and beta != 0
+  # scales it. Both act on the logical entries of the padded C only. That beta == 0 overwrites C
+  # rather than multiplying it is checked with NaNs in the gemmi unit test.
+  - &alpha_beta_range_k_zero
+    - { alpha:   2.0, beta:  0.0,  alphai:  0.5, betai:  0.0 }
+    - { alpha:   2.0, beta:  2.0,  alphai:  0.5, betai:  0.5 }
+
   - &alpha_beta_range_nightly
     - { alpha:   0.0, beta:  0.0,  alphai:  1.5, betai:  0.5 }
     - { alpha:   2.0, beta:  0.67, alphai:  0.0, betai:  1.5 }
@@ -173,6 +180,24 @@ Tests:
   baseA: [rocsparse_index_base_zero]
   matrix: [rocsparse_matrix_random]
   storage: [rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted]
+  graph_test: true
+
+# Zero inner dimension: only the scaling of the padded C is captured.
+- name: gemmi_graph_test
+  category: pre_checkin
+  function: gemmi
+  precision: *single_double_precisions_complex_real
+  M: [9]
+  N: [7]
+  K: [0]
+  alpha_beta: *alpha_beta_range_k_zero
+  ld_multiplier_A: [2]
+  ld_multiplier_C: [3]
+  transA: [rocsparse_operation_none]
+  transB: [rocsparse_operation_transpose]
+  baseA: [rocsparse_index_base_zero]
+  matrix: [rocsparse_matrix_random]
+  storage: [rocsparse_storage_mode_sorted]
   graph_test: true
 
 - name: gemmi
