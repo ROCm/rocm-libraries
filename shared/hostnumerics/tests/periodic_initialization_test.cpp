@@ -19,6 +19,47 @@ using roc::hostnumerics::test::truncateAndWrap;
 namespace {
 using namespace roc::hostnumerics;
 
+std::vector<std::vector<int>> rows(const Tensor& matrix) {
+    std::vector<std::vector<int>> result(matrix.shape()[0]);
+    for (size_t i = 0; i < result.size(); ++i)
+        for (size_t j = 0; j < matrix.shape()[1]; ++j)
+            result[i].push_back(matrix.loadAs<int>({i, j}, truncateAndWrap));
+    return result;
+}
+
+// Tutorial. The 2-D examples documented in periodic_initialization.hpp.
+TEST(PeriodicInitialization, TilesTwoDimensionalSeed) {
+    const std::array<int32_t, 4> seedValues{1, 2, 3, 4};
+    const Tensor seed = Tensor::copyNativeValues(Shape{2, 2}, std::span<const int32_t>(seedValues));
+    const PeriodicInitialization init(seed, Shape{4, 5});
+
+    // Fill the whole logical tensor. The last tile in each row is partial.
+    Tensor whole(ScalarType::Int32, Shape{4, 5});
+    init.fillInto(whole);
+    EXPECT_EQ(rows(whole), (std::vector<std::vector<int>>{
+                               {1, 2, 1, 2, 1},
+                               {3, 4, 3, 4, 3},
+                               {1, 2, 1, 2, 1},
+                               {3, 4, 3, 4, 3},
+                           }));
+
+    // A region can start anywhere inside a tile.
+    Tensor square(ScalarType::Int32, Shape{2, 2});
+    init.fillInto(square, std::array<size_t, 2>{1, 1});
+    EXPECT_EQ(rows(square), (std::vector<std::vector<int>>{{4, 3}, {2, 1}}));
+
+    Tensor row(ScalarType::Int32, Shape{1, 4});
+    init.fillInto(row, std::array<size_t, 2>{3, 1});
+    EXPECT_EQ(rows(row), (std::vector<std::vector<int>>{{4, 3, 4, 3}}));
+
+    Tensor column(ScalarType::Int32, Shape{3, 1});
+    init.fillInto(column, std::array<size_t, 2>{1, 4});
+    EXPECT_EQ(rows(column), (std::vector<std::vector<int>>{{3}, {1}, {3}}));
+
+    // The region must fit inside the logical shape {4, 5}.
+    EXPECT_THROW(init.fillInto(square, std::array<size_t, 2>{3, 0}), std::runtime_error);
+}
+
 // Tutorial. Assemble the same values in one tensor or in independent chunks.
 TEST(PeriodicInitialization, MultidimensionalChunksAndSnapshot) {
     // Snapshot the logical elements of a seed with gaps and a reversed axis.
