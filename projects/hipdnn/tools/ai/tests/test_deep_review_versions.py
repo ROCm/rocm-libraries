@@ -11,6 +11,7 @@ are separate tests because their flow differs.
 import ast
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,6 +26,23 @@ SCRIPT = (
     / "scripts"
     / "versions.py"
 )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def isolated_git(tmp_path_factory):
+    """Every git call of the module, the fixtures' and the script's, reads no user or system
+    config, where a setting such as `safe.bareRepository=explicit` would fail the bare-repo
+    calls. Module scope, so the module-scoped replay repository is written under it too.
+    """
+    empty = tmp_path_factory.mktemp("gitcfg") / "gitconfig"
+    empty.write_text("")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GIT_CONFIG_GLOBAL", str(empty))
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for who in ("AUTHOR", "COMMITTER"):
+            mp.setenv(f"GIT_{who}_NAME", "Test")
+            mp.setenv(f"GIT_{who}_EMAIL", "test@example.com")
+        yield
 
 
 @pytest.fixture
@@ -588,12 +606,16 @@ def before(anchor, new):
 
 
 def merge(*deltas):
+    """One delta from several; a later function of the text applies to the earlier value of
+    the same path (a function or a literal), anything else replaces it."""
     out = {}
     for delta in deltas:
         for path, value in (delta or {}).items():
             prev = out.get(path)
             if callable(value) and callable(prev):
                 out[path] = (lambda f, g: lambda text: g(f(text)))(prev, value)
+            elif callable(value) and isinstance(prev, str):
+                out[path] = value(prev)
             else:
                 out[path] = value
     return out
@@ -734,6 +756,7 @@ def write_history(
     head_state = apply(base_state, head)
     head_mark = s.commit(f"{heads}feature/pr", base_mark, head_state, "head")
     return {
+        "root": root,
         "base": base_mark,
         "head": head_mark,
         "tips": tip_marks,
@@ -749,6 +772,7 @@ class History:
 
     def __init__(self, written, marks, clone, ref_prefix):
         self.clone = clone
+        self.root = marks[written["root"]]
         self.base = marks[written["base"]]
         self.head = marks[written["head"]]
         self.tips = [(marks[m], subject) for m, subject in written["tips"]]
@@ -763,9 +787,13 @@ class History:
             self.release_ref = self.release = None
 
     def subject_sha(self, subject):
+        """The target commit with this subject: a tip commit, or the root commit (subject
+        `root`), which sets every version file a later commit leaves alone."""
         for sha, s in self.tips:
             if s == subject:
                 return sha
+        if subject == "root":
+            return self.root
         raise AssertionError(f"no target commit with subject {subject!r}")
 
 
@@ -1047,9 +1075,10 @@ def case(
     """One behavioural row. `signals` is the exact set of (component, id, tier); `judges`
     are required (component, id, path suffix[, payload regex or predicate]) records, the
     exact set unless `judges_exact` is False, and a (component, id, path suffix) listed n
-    times needs n records; `proofs` are required (component, id, kind[, argument]), and the
-    `evidence` proofs listed for one (component, id) are its exact evidence lines, one line
-    per named declaration."""
+    times needs n records; `proofs` are (component, id, kind[, argument]) records, and the
+    proofs listed for one (component, id) are all of its PROOF lines, one per kind listed:
+    a signal whose proofs a row lists prints no other. The `evidence` proofs listed for one
+    (component, id) are its exact evidence lines, one line per named declaration."""
     assert components, f"{cid}: every row asserts numbers of at least one component"
     return pytest.param(
         {
@@ -1146,12 +1175,14 @@ def required_entry_point(plugin_sdk="1.2.0"):
     )
 
 
-def optional_entry_point():
+def optional_entry_point(comment="Introduced in hipdnn_plugin_sdk 1.2.0"):
+    """An optional engine entry point, declared under `comment` and resolved with
+    tryAssignSymbol; plugin_sdk and backend bumped."""
     return merge(
         {
             PS_ENGINE_API: before(
                 API_END,
-                "\n// Introduced in hipdnn_plugin_sdk 1.2.0\n"
+                f"\n// {comment}\n"
                 "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
                 "    hipdnnEnginePluginGetHints(void* handle, int* hints);\n",
             ),
@@ -1170,24 +1201,44 @@ def floor(name, version="1.7.0", comment=None):
     return {PS_FLOORS: after(FLOOR_ANCHOR, text)}
 
 
+def include_in(path, target):
+    """An `#include <target>` after the `#pragma once` line of `path`."""
+    return {path: after("#pragma once\n", f"\n#include <{target}>\n")}
+
+
+BE_GRAPH_API = f"{HD}/backend/include/hipdnn_graph_api.h"
+ALIGN = "inline int defaultAlignment() { return 16; }\n"
+CLAMP = "inline int clampValue(int v) { return v < 0 ? 0 : v; }\n"
+USING_HALF = "using hipdnn_data_sdk::utilities::Half;\n"
+USING_INODE = "    using INode::INode;\n"
+INHERITING_NODE = (
+    "class Node : public INode\n{\npublic:\n"
+    + USING_INODE
+    + "    int kind() const override { return 2; }\n};\n\n"
+)
+OUT_OF_CLASS_BUILD = "inline int Graph::build(int handle) { return handle; }\n"
+UNICODE_TAKE = "chore(hipdnn): take hipdnn_frontend 0.6.0 \u2192 \u2713 \u7248\u672c"
+
+
 FE_DEFAULT = D("frontend")
 BE_DEFAULT = D("backend")
 
 CASES = [
     # Surface changed with no bump: head = base = tip.
     case(
-        "C01-no-bump",
+        "no-bump",
         head=fe_add("0.6.0"),
         components={"frontend": D("frontend", "minor")},
         signals={sig("frontend", "not-above-tip")},
         proofs=[
             ("frontend", "not-above-tip", "numbers"),
             ("frontend", "not-above-tip", "files", "Graph.hpp"),
+            ("frontend", "not-above-tip", "taken", "root"),
         ],
     ),
     # Head bumped to the number a target commit already took.
     case(
-        "C02-taken-by-tip",
+        "taken-by-tip",
         common=vers(frontend="0.4.0"),
         tips=[(TAKE_FE_05, vers(frontend="0.5.0"))],
         head=merge(vers(frontend="0.5.0"), fe_add("0.5.0")),
@@ -1195,24 +1246,25 @@ CASES = [
         signals={sig("frontend", "not-above-tip")},
         proofs=[
             ("frontend", "not-above-tip", "numbers"),
+            ("frontend", "not-above-tip", "files", "Graph.hpp"),
             ("frontend", "not-above-tip", "taken", TAKE_FE_05),
         ],
     ),
     # Clean: head above tip above base, additions only.
     case(
-        "C03-clean",
+        "clean-minor-bump",
         common=vers(frontend="0.4.0"),
         tips=[(TAKE_FE_05, vers(frontend="0.5.0"))],
         head=merge(vers(frontend="0.6.0"), fe_add("0.6.0")),
         components={"frontend": C("0.4.0", "0.5.0", "0.6.0", "minor", surface="1")},
     ),
     case(
-        "C04-docs-only",
+        "docs-only",
         head=docs_in(*PACKAGES),
         components={c: D(c, "none", surface="0") for c in PACKAGES},
     ),
     case(
-        "C05-uninstalled-tests",
+        "uninstalled-tests",
         head={
             f"{HD}/backend/tests/x.cpp": "TEST(X, Y) {}\n",
             f"{HD}/backend/test/y.cpp": "TEST(Y, Z) {}\n",
@@ -1224,7 +1276,7 @@ CASES = [
         },
     ),
     case(
-        "C06-cmake-plumbing",
+        "cmake-plumbing",
         head={
             BE_CMAKE: "add_library(hipdnn_backend SHARED)\n",
             f"{HD}/backend/cmake/f.cmake": "set(X 1)\n",
@@ -1235,25 +1287,29 @@ CASES = [
     # Behaviour-only changes: src, a detail/ path, a namespace detail block, a declaration
     # added inside nested detail namespaces.
     case(
-        "C07-src",
+        "src-change-no-bump",
         head={BE_SRC: rep("return 0;", "return 1;")},
         components={"backend": D("backend", "patch", surface="0", src="1")},
         signals={sig("backend", "behavior-no-patch")},
+        proofs=[
+            ("backend", "behavior-no-patch", "numbers"),
+            ("backend", "behavior-no-patch", "files", "Handle.cpp"),
+        ],
     ),
     case(
-        "C07-detail-path",
+        "detail-path",
         head={FE_DETAIL: rep("return 0;", "return 1;")},
         components={"frontend": D("frontend", "patch", surface="0")},
         signals={sig("frontend", "behavior-no-patch")},
     ),
     case(
-        "C07-detail-namespace-block",
+        "detail-namespace-block",
         head={FE_UTIL: rep("v < 0 ? 0 : v", "v < 0 ? 1 : v")},
         components={"frontend": D("frontend", "patch")},
         signals={sig("frontend", "behavior-no-patch")},
     ),
     case(
-        "C07-detail-namespace-addition",
+        "detail-namespace-addition",
         head={
             FE_UTIL: after(
                 "} // namespace hipdnn_frontend\n",
@@ -1268,7 +1324,7 @@ CASES = [
     ),
     # Public-dependency edges from the head's includes.
     case(
-        "C08-dependent-includes-bumped",
+        "dependent-includes-data-sdk",
         base={
             PS_UTILS: after(
                 "#pragma once\n", "\n#include <hipdnn_data_sdk/utilities/Half.hpp>\n"
@@ -1280,9 +1336,18 @@ CASES = [
             "plugin_sdk": D("plugin_sdk", "none"),
         },
         signals={sig("plugin_sdk", "dependent-not-bumped")},
+        proofs=[
+            ("plugin_sdk", "dependent-not-bumped", "numbers"),
+            (
+                "plugin_sdk",
+                "dependent-not-bumped",
+                "evidence",
+                "data_sdk (0.2.0 -> 0.3.0)",
+            ),
+        ],
     ),
     case(
-        "C08-no-include",
+        "dependent-without-include",
         head=vers(data_sdk="0.3.0"),
         components={
             "data_sdk": C("0.2.0", "0.2.0", "0.3.0", "none"),
@@ -1290,7 +1355,7 @@ CASES = [
         },
     ),
     case(
-        "C08-include-only-in-detail",
+        "include-only-in-detail",
         base={
             FE_DETAIL: after(
                 "#pragma once\n",
@@ -1305,12 +1370,12 @@ CASES = [
     ),
     # C functions in hipdnn_backend.h.
     case(
-        "C09-new-c-function",
+        "new-c-function",
         head=merge(be_add("0.6.0"), vers(backend="0.6.0")),
         components={"backend": C("0.5.0", "0.5.0", "0.6.0", "minor", surface="1")},
     ),
     case(
-        "C10-removal-of-released",
+        "removal-of-released",
         head=merge(
             {
                 BE_H: rep(
@@ -1324,20 +1389,33 @@ CASES = [
             "backend": C("0.5.0", "0.5.0", "0.6.0", "breaking", release="0.5.0")
         },
         signals={sig("backend", "break-no-major")},
-        proofs=[("backend", "break-no-major", "release")],
+        proofs=[
+            ("backend", "break-no-major", "numbers"),
+            ("backend", "break-no-major", "release"),
+            ("backend", "break-no-major", "evidence", "hipdnnDestroy"),
+        ],
     ),
     case(
-        "C11-c-signature-change",
+        "c-signature-change",
         head=merge(
             {BE_H: rep("void* stream);", "void* stream, int flags);")},
             vers(backend="0.6.0"),
         ),
         components={"backend": C("0.5.0", "0.5.0", "0.6.0", "breaking")},
         signals={sig("backend", "break-no-major")},
-        proofs=[("backend", "break-no-major", "release")],
+        proofs=[
+            ("backend", "break-no-major", "numbers"),
+            ("backend", "break-no-major", "release"),
+            (
+                "backend",
+                "break-no-major",
+                "evidence",
+                "hipdnnSetStream(hipdnnHandle_t handle, void* stream, int flags)",
+            ),
+        ],
     ),
     case(
-        "C12a-reshape-unreleased-c",
+        "reshape-unreleased-c",
         base=be_add("0.5.0", "hipdnnGetFoo(hipdnnHandle_t handle)"),
         head={
             BE_H: rep(
@@ -1348,7 +1426,7 @@ CASES = [
         components={"backend": D("backend", "none")},
     ),
     case(
-        "C12a-remove-unreleased-c",
+        "remove-unreleased-c",
         base=be_add("0.5.0", "hipdnnGetFoo(hipdnnHandle_t handle)"),
         head={
             BE_H: rep(
@@ -1359,7 +1437,7 @@ CASES = [
         components={"backend": D("backend", "none")},
     ),
     case(
-        "C12b-remove-unreleased-overload",
+        "remove-unreleased-overload",
         base={
             FE_SDPA: after(
                 "set_sink_token(const std::shared_ptr<int>& value);\n",
@@ -1378,7 +1456,7 @@ CASES = [
     ),
     # Plugin entry points and the engine API version.
     case(
-        "C13-required-entry-point-no-major",
+        "required-entry-point-no-major",
         head=required_entry_point(),
         components={
             "engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking"),
@@ -1389,9 +1467,24 @@ CASES = [
             sig("engine_api", "api-version-collision"),
             sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
         },
+        proofs=[
+            (
+                "engine_api",
+                "required-entry-point-no-major",
+                "evidence",
+                "hipdnnEnginePluginFrobnicate",
+            ),
+            (
+                "engine_api",
+                "api-version-collision",
+                "evidence",
+                "hipdnnEnginePluginFrobnicate",
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
     ),
     case(
-        "C13-required-entry-point-major",
+        "required-entry-point-major",
         head=merge(required_entry_point(), vers(engine_api="2.0.0")),
         components={"engine_api": C("1.6.0", "1.6.0", "2.0.0", "breaking")},
         signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
@@ -1400,7 +1493,7 @@ CASES = [
     # The API row's class follows the change, not the bump: a required heuristic entry
     # point is breaking even under a major bump.
     case(
-        "C13-required-heuristic-entry-point-major",
+        "required-heuristic-entry-point-major",
         head=merge(
             {
                 PS_HEUR_API: before(
@@ -1423,7 +1516,7 @@ CASES = [
     # A released plugin-API declaration re-signed under a major API bump: the row is
     # breaking, and the bump satisfies it.
     case(
-        "C13-changed-signature-major",
+        "changed-signature-major",
         head=merge(
             {
                 PS_ENGINE_API: rep(
@@ -1441,7 +1534,7 @@ CASES = [
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
     ),
     case(
-        "C13-floor-function-signature",
+        "floor-function-signature",
         head={
             PS_FLOORS: rep(
                 "bool isRaggedEnabled)",
@@ -1456,7 +1549,7 @@ CASES = [
         judges=[("plugin_sdk", "cxx-signature-changed", "PluginVersionConstants.hpp")],
     ),
     case(
-        "C14-optional-entry-point-no-minor",
+        "optional-entry-point-no-minor",
         head=merge(optional_entry_point(), vers(engine_api="1.6.1")),
         components={"engine_api": C("1.6.0", "1.6.0", "1.6.1", "minor")},
         signals={
@@ -1466,14 +1559,14 @@ CASES = [
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
     ),
     case(
-        "C14-optional-entry-point-minor",
+        "optional-entry-point-minor",
         head=merge(optional_entry_point(), vers(engine_api="1.7.0")),
         components={"engine_api": C("1.6.0", "1.6.0", "1.7.0", "minor")},
         signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
     ),
     case(
-        "C14-optional-heuristic-entry-point",
+        "optional-heuristic-entry-point",
         head=merge(
             {
                 PS_HEUR_API: before(
@@ -1497,7 +1590,7 @@ CASES = [
         judges=[("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h")],
     ),
     case(
-        "C15-api-collision",
+        "api-collision",
         tips=[
             (
                 "feat(hipdnn): engine API 1.7.0 for feature A",
@@ -1516,7 +1609,7 @@ CASES = [
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
     ),
     case(
-        "C15-identical-sets",
+        "identical-sets",
         tips=[
             (
                 "feat(hipdnn): engine API 1.7.0 for feature A",
@@ -1535,7 +1628,7 @@ CASES = [
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
     ),
     case(
-        "C15-tip-only-floor-change",
+        "tip-only-floor-change",
         tips=[
             (
                 "feat(hipdnn): floor for feature A",
@@ -1550,7 +1643,7 @@ CASES = [
     ),
     # Release-branch target.
     case(
-        "C16-release-target",
+        "release-target",
         common=vers(frontend="0.5.0"),
         tips=[(TAKE_FE_06, vers(frontend="0.6.0"))],
         head=merge(vers(frontend="0.6.0"), fe_add("0.6.0")),
@@ -1560,14 +1653,15 @@ CASES = [
         headers={"Target": "release/therock-11.0 (release)"},
     ),
     case(
-        "C17-version-decrease",
+        "package-version-decrease",
         head=vers(frontend="0.5.0"),
         components={"frontend": C("0.6.0", "0.6.0", "0.5.0", "none")},
         signals={sig("frontend", "version-decrease")},
+        proofs=[("frontend", "version-decrease", "numbers")],
     ),
     # Providers: HUMAN only when the provider changed.
     case(
-        "C18-providers-changed",
+        "providers-changed",
         head={
             f"{PROVIDER_DIRS['hipblaslt_provider']}/README.md": "provider docs\n",
             f"{PROVIDER_DIRS['hipblaslt_provider']}/tests/ProviderTest.cpp": "TEST(P, Q) {}\n",
@@ -1586,13 +1680,13 @@ CASES = [
         },
     ),
     case(
-        "C18-providers-unchanged",
+        "providers-unchanged",
         head=docs_in("backend"),
         components={"backend": BE_DEFAULT},
     ),
     # Range review: no tip comparison.
     case(
-        "C19-range-review",
+        "range-review",
         head=merge(vers(frontend="0.5.0"), be_add("0.5.0")),
         round=dict(range_review=True),
         components={
@@ -1600,22 +1694,24 @@ CASES = [
             "backend": C("0.5.0", "n/a", "0.5.0", "minor"),
         },
         signals={sig("frontend", "version-decrease")},
+        proofs=[("frontend", "version-decrease", "numbers")],
         headers={"Version tip": "N/A (range review)"},
         every_row={"tip": "n/a"},
     ),
     case(
-        "C21-over-bump",
+        "over-bump",
         head=merge(vers(frontend="0.8.0"), fe_add("0.8.0")),
         components={"frontend": C("0.6.0", "0.6.0", "0.8.0", "minor")},
     ),
     case(
-        "C22a-addition-patch-bump",
+        "addition-patch-bump",
         head=merge(vers(frontend="0.6.1"), fe_add("0.6.1")),
         components={"frontend": C("0.6.0", "0.6.0", "0.6.1", "minor")},
         signals={sig("frontend", "addition-patch-only")},
+        proofs=[("frontend", "addition-patch-only", "numbers")],
     ),
     case(
-        "C22b-mixed-fix-add-patch-bump",
+        "mixed-fix-add-patch-bump",
         head=merge(
             vers(frontend="0.6.1"), fe_add("0.6.1"), {FE_GRAPH: rep(GETID, GETID_FIX)}
         ),
@@ -1624,7 +1720,7 @@ CASES = [
     ),
     # Default-OFF / WIP headers count as surface.
     case(
-        "C23-compatibility-header",
+        "compatibility-header",
         head={
             f"{HD}/frontend/include/hipdnn_compatibility/x.h": "#pragma once\n\n"
             "// Introduced in hipdnn_frontend 0.6.0\nint hipdnnCompatProbe(int x);\n"
@@ -1633,7 +1729,7 @@ CASES = [
         signals={sig("frontend", "not-above-tip")},
     ),
     case(
-        "C23-ingestor-header",
+        "ingestor-header",
         head={
             f"{PS}/ingestor/x.hpp": "#pragma once\n\nnamespace hipdnn_plugin_sdk::ingestor\n{\n"
             "// Introduced in hipdnn_plugin_sdk 1.1.0\nint ingestProbe(int x);\n}\n"
@@ -1642,7 +1738,7 @@ CASES = [
         signals={sig("plugin_sdk", "not-above-tip")},
     ),
     case(
-        "C23-uhd-header",
+        "uhd-header",
         head={
             f"{PS}/heuristics/uhd/x.hpp": "#pragma once\n\nnamespace hipdnn_plugin_sdk::uhd\n{\n"
             "// Introduced in hipdnn_plugin_sdk 1.1.0\nint uhdProbe(int x);\n}\n"
@@ -1652,13 +1748,13 @@ CASES = [
     ),
     # backend: include/*.h only; non-surface source under the root is patch-class.
     case(
-        "C24-engine-ordering",
+        "engine-ordering",
         head={BE_ORDER: rep("return 0;", "return 1;")},
         components={"backend": D("backend", "patch", surface="0", src="1")},
         signals={sig("backend", "behavior-no-patch")},
     ),
     case(
-        "C24-include-h",
+        "backend-include-h",
         head={
             f"{HD}/backend/include/x.h": "#pragma once\n\n// Introduced in hipdnn_backend 0.5.0\n"
             "HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnProbe(int x);\n"
@@ -1667,25 +1763,25 @@ CASES = [
         signals={sig("backend", "not-above-tip")},
     ),
     case(
-        "C24-includes-dir",
+        "backend-includes-dir",
         head={f"{HD}/backend/includes/x.h": "#pragma once\nint probe(int x);\n"},
         components={"backend": D("backend", "patch", surface="0")},
         signals={sig("backend", "behavior-no-patch")},
     ),
     case(
-        "C24-include-extra-dir",
+        "backend-include-extra-dir",
         head={f"{HD}/backend/include_extra/x.h": "#pragma once\nint probe(int x);\n"},
         components={"backend": D("backend", "patch", surface="0")},
         signals={sig("backend", "behavior-no-patch")},
     ),
     case(
-        "C24-tests-include",
+        "backend-tests-include",
         head={f"{HD}/backend/tests/include/x.h": "#pragma once\nint probe(int x);\n"},
         components={"backend": D("backend", "none", surface="0")},
     ),
     # Schema: the .fbs is the surface, generated headers are not.
     case(
-        "C25-fbs-append-field",
+        "fbs-append-field",
         head=merge(
             vers(flatbuffers_sdk="0.3.0"),
             {
@@ -1700,7 +1796,7 @@ CASES = [
         },
     ),
     case(
-        "C25-fbs-new-table",
+        "fbs-new-table",
         head=merge(
             vers(flatbuffers_sdk="0.3.0"),
             {
@@ -1713,7 +1809,7 @@ CASES = [
         components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "minor")},
     ),
     case(
-        "C25-fbs-struct-change",
+        "fbs-struct-change",
         head=merge(
             vers(flatbuffers_sdk="0.3.0"),
             {
@@ -1724,10 +1820,17 @@ CASES = [
             },
         ),
         components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "needs-judgement")},
-        judges=[("flatbuffers_sdk", "schema-struct-changed", "graph.fbs")],
+        judges=[
+            (
+                "flatbuffers_sdk",
+                "schema-struct-changed",
+                "graph.fbs",
+                r"^struct Dim \{x:int, y:int\} -> struct Dim \{x:int, y:int, z:int\}$",
+            )
+        ],
     ),
     case(
-        "C25-fbs-reorder",
+        "fbs-reorder",
         head=merge(
             vers(flatbuffers_sdk="0.3.0"),
             {
@@ -1738,25 +1841,37 @@ CASES = [
             },
         ),
         components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "needs-judgement")},
-        judges=[("flatbuffers_sdk", "schema-field-reordered-or-retyped", "graph.fbs")],
+        judges=[
+            (
+                "flatbuffers_sdk",
+                "schema-field-reordered-or-retyped",
+                "graph.fbs",
+                r"^table Node \{name:string, alpha:float\} -> "
+                r"table Node \{alpha:float, name:string\}$",
+            )
+        ],
     ),
     case(
-        "C25-fbs-removal-vs-release",
+        "fbs-removal-vs-release",
         head=merge(
             vers(flatbuffers_sdk="0.3.0"), {FB_FBS: rep("  alpha:float;\n", "")}
         ),
         components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "breaking")},
         signals={sig("flatbuffers_sdk", "break-no-major")},
-        proofs=[("flatbuffers_sdk", "break-no-major", "release")],
+        proofs=[
+            ("flatbuffers_sdk", "break-no-major", "numbers"),
+            ("flatbuffers_sdk", "break-no-major", "release"),
+            ("flatbuffers_sdk", "break-no-major", "evidence", "alpha:float"),
+        ],
     ),
     case(
-        "C25-generated-only",
+        "generated-only",
         head={FB_GEN: rep("struct GraphT {};", "struct GraphT { int x; };")},
         components={"flatbuffers_sdk": D("flatbuffers_sdk", "none", surface="0")},
     ),
     # Installed package configs, cmake files and data json.
     case(
-        "C26-config-cmake-in",
+        "config-cmake-in",
         head={
             BE_CONFIG: after(
                 "include(CMakeFindDependencyMacro)\n",
@@ -1765,10 +1880,17 @@ CASES = [
         },
         components={"backend": D("backend", "needs-judgement", surface="1")},
         signals={sig("backend", "not-above-tip")},
-        judges=[("backend", "config-changed", "hipdnn_backendConfig.cmake.in")],
+        judges=[
+            (
+                "backend",
+                "config-changed",
+                "hipdnn_backendConfig.cmake.in",
+                r"^hipdnn_backendConfig\.cmake\.in changed$",
+            )
+        ],
     ),
     case(
-        "C26-installed-cmake",
+        "installed-cmake",
         head={FB_CHECK: rep("24.3.25", "25.2.10")},
         components={
             "flatbuffers_sdk": D("flatbuffers_sdk", "needs-judgement", surface="1")
@@ -1783,7 +1905,7 @@ CASES = [
         ],
     ),
     case(
-        "C26-data-json",
+        "plugin-sdk-data-json",
         head={PS_DATA: rep('"heuristic"', '"exhaustive"')},
         components={"plugin_sdk": D("plugin_sdk", "needs-judgement", surface="1")},
         signals={sig("plugin_sdk", "not-above-tip")},
@@ -1791,7 +1913,7 @@ CASES = [
     ),
     # needs-judgement set (C++ declarations).
     case(
-        "C27-1-signature",
+        "cxx-signature-change",
         head={FE_GRAPH: rep(BUILD, "    int build(int handle, int flags);\n")},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
@@ -1805,14 +1927,22 @@ CASES = [
         ],
     ),
     case(
-        "C27-2-default-argument",
+        "default-argument",
         head={FE_GRAPH: rep("bool strict = false", "bool strict = true")},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
-        judges=[("frontend", "default-argument-changed", "Graph.hpp")],
+        judges=[
+            (
+                "frontend",
+                "default-argument-changed",
+                "Graph.hpp",
+                r"^int validate\(int mode, bool strict = false\) const -> "
+                r"int validate\(int mode, bool strict = true\) const$",
+            )
+        ],
     ),
     case(
-        "C27-3-enum-mid-list",
+        "enum-mid-list",
         head={
             FE_UTIL: rep(
                 "    FLOAT,\n    HALF,",
@@ -1821,24 +1951,39 @@ CASES = [
         },
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
-        judges=[("frontend", "enum-insert-or-implicit-change", "Utilities.hpp")],
+        judges=[
+            (
+                "frontend",
+                "enum-insert-or-implicit-change",
+                "Utilities.hpp",
+                r"^DataType::HALF -> DataType::HALF ; "
+                r"DataType::BFLOAT16 -> DataType::BFLOAT16$",
+            )
+        ],
     ),
     case(
-        "C27-4-constant-value",
+        "constant-value",
         head={FE_UTIL: rep("K_MAX_DIMS = 8;", "K_MAX_DIMS = 12;")},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
-        judges=[("frontend", "macro-or-constant-changed", "Utilities.hpp")],
+        judges=[
+            (
+                "frontend",
+                "macro-or-constant-changed",
+                "Utilities.hpp",
+                r"^constexpr int K_MAX_DIMS = 8 -> constexpr int K_MAX_DIMS = 12$",
+            )
+        ],
     ),
     case(
-        "C27-5-mixed-fix-add",
+        "mixed-fix-add",
         head=merge(fe_add("0.6.0"), {FE_GRAPH: rep(GETID, GETID_FIX)}),
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
         judges=[("frontend", "mixed-fix-add", "Graph.hpp")],
     ),
     case(
-        "C27-6-moved-and-rvalue-overload",
+        "moved-and-rvalue-overload",
         head={
             FE_SDPA: rep(
                 "    SdpaBackwardAttributes& set_sink_token(const std::shared_ptr<int>& value);\n"
@@ -1855,14 +2000,14 @@ CASES = [
         signals={sig("frontend", "not-above-tip")},
     ),
     case(
-        "C27-7-defaulted-parameter-appended",
+        "defaulted-parameter-appended",
         head={FE_GRAPH: rep(BUILD, "    int build(int handle, bool async = false);\n")},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
         judges=[("frontend", "cxx-signature-changed", "Graph.hpp")],
     ),
     case(
-        "C27-8-one-record-per-path",
+        "one-record-per-path",
         head=merge(
             fe_add("0.6.0"),
             {
@@ -1894,16 +2039,20 @@ CASES = [
         ],
     ),
     case(
-        "C27-9-remove-non-const-overload",
+        "remove-non-const-overload",
         head=merge(
             vers(frontend="0.7.0"), {FE_GRAPH: rep("    std::string to_json();\n", "")}
         ),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
         signals={sig("frontend", "break-no-major")},
-        proofs=[("frontend", "break-no-major", "release")],
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "std::string to_json()"),
+        ],
     ),
     case(
-        "C27-10-return-type",
+        "return-type",
         head={FE_GRAPH: rep(GETID, "    long getId() const { return _id; }\n")},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
@@ -1917,12 +2066,12 @@ CASES = [
         ],
     ),
     case(
-        "C27-11-parameter-rename",
+        "parameter-rename",
         head={FE_GRAPH: rep(BUILD, "    int build(int h);\n")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C27-12-ignored-attributes",
+        "ignored-attributes",
         head={
             FE_GRAPH: rep(
                 "    int kind() const override { return 1; }\n",
@@ -1932,7 +2081,7 @@ CASES = [
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C27-13a-deprecated-added",
+        "deprecated-added",
         head={
             FE_GRAPH: rep(
                 VALIDATE,
@@ -1944,7 +2093,7 @@ CASES = [
         judges=[("frontend", "cxx-signature-changed", "Graph.hpp")],
     ),
     case(
-        "C27-13b-deprecated-removed",
+        "deprecated-removed",
         head={
             FE_GRAPH: rep('[[deprecated("use getId")]] int legacyId', "int legacyId")
         },
@@ -1953,27 +2102,27 @@ CASES = [
         judges=[("frontend", "cxx-signature-changed", "Graph.hpp")],
     ),
     case(
-        "C27-13b-deprecated-message",
+        "deprecated-message",
         head={FE_GRAPH: rep('"use getId"', '"use getId instead"')},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
         judges=[("frontend", "cxx-signature-changed", "Graph.hpp")],
     ),
     case(
-        "C27-14-namespace-inline-removed",
+        "namespace-inline-removed",
         head={FE_UTIL: rep("inline int defaultAlignment()", "int defaultAlignment()")},
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
         judges=[("frontend", "cxx-signature-changed", "Utilities.hpp")],
     ),
     case(
-        "C27-14-member-inline-removed",
+        "member-inline-removed",
         head={FE_GRAPH: rep("    inline int width() const", "    int width() const")},
         components={"frontend": D("frontend", "none")},
     ),
     # A long declaration whose change lies past the payload cut: both sides still differ.
     case(
-        "C27-15-long-signature-windowed",
+        "long-signature-windowed",
         common={FE_GRAPH: after(BUILD, LONG_DECL)},
         head={
             FE_GRAPH: rep(
@@ -1993,19 +2142,19 @@ CASES = [
         ],
     ),
     case(
-        "C28-plugin-sdk-bump",
+        "plugin-sdk-bump",
         head=vers(plugin_sdk="1.2.0"),
         components={"plugin_sdk": C("1.1.0", "1.1.0", "1.2.0", "none")},
         signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
     ),
     # Introduced-in comments (no fixture comment rule here: the rows test the comment).
     case(
-        "C29a-introduced-in",
+        "introduced-in-comment",
         head=merge(vers(frontend="0.7.0"), fe_add("0.7.0")),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor")},
     ),
     case(
-        "C29b-wrapped-lowercase",
+        "wrapped-lowercase",
         head=merge(
             vers(frontend="0.7.0"),
             {
@@ -2019,7 +2168,7 @@ CASES = [
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor")},
     ),
     case(
-        "C29c-added-in",
+        "added-in-comment",
         head=merge(
             vers(frontend="0.7.0"),
             {
@@ -2032,13 +2181,14 @@ CASES = [
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor")},
     ),
     case(
-        "C29d-no-comment",
+        "introduced-in-missing",
         head=merge(vers(frontend="0.7.0"), fe_add(None)),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor")},
         signals={sig("frontend", "missing-introduced-in")},
+        proofs=[("frontend", "missing-introduced-in", "files", "Graph.hpp")],
     ),
     case(
-        "C29e-one-comment-two-declarations",
+        "one-comment-two-declarations",
         head=merge(
             vers(frontend="0.7.0"),
             {
@@ -2052,7 +2202,7 @@ CASES = [
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor")},
     ),
     case(
-        "C29f-added-in-non-comment",
+        "added-in-non-comment",
         head=merge(
             vers(frontend="0.7.0"),
             {
@@ -2066,7 +2216,7 @@ CASES = [
         signals={sig("frontend", "missing-introduced-in")},
     ),
     case(
-        "C29g-names-older-version",
+        "names-older-version",
         common=vers(frontend="0.5.0"),
         head=merge(vers(frontend="0.6.0"), fe_add("0.5.0")),
         components={"frontend": C("0.5.0", "0.5.0", "0.6.0", "minor")},
@@ -2080,13 +2230,13 @@ CASES = [
         ],
     ),
     case(
-        "C29h-names-head-version",
+        "names-head-version",
         common=vers(frontend="0.5.0"),
         head=merge(vers(frontend="0.6.0"), fe_add("0.6.0")),
         components={"frontend": C("0.5.0", "0.5.0", "0.6.0", "minor")},
     ),
     case(
-        "C29i-version-on-next-line",
+        "version-on-next-line",
         common=vers(frontend="0.5.0"),
         head=merge(
             vers(frontend="0.6.0"),
@@ -2109,7 +2259,7 @@ CASES = [
         ],
     ),
     case(
-        "C29j1-names-other-component-head",
+        "names-other-component-head",
         head=merge(
             vers(test_sdk="0.4.0", frontend="0.7.0"),
             ts_add(
@@ -2122,7 +2272,7 @@ CASES = [
         },
     ),
     case(
-        "C29j2-names-other-component-old",
+        "names-other-component-old",
         head=merge(
             vers(test_sdk="0.4.0", frontend="0.7.0"),
             ts_add(
@@ -2144,7 +2294,7 @@ CASES = [
     ),
     # Two distinct named versions in one file: one mismatch record per version.
     case(
-        "C29k-two-mismatched-versions",
+        "two-mismatched-versions",
         common=vers(frontend="0.5.0"),
         head=merge(
             vers(frontend="0.6.0"), fe_add("0.5.0"), fe_add("0.4.0", name="edgeCount")
@@ -2167,13 +2317,13 @@ CASES = [
     ),
     # absent numbers never raise.
     case(
-        "C30-new-component-file-deleted",
+        "new-component-file-deleted",
         common={version_path("data_sdk"): None},
         head=merge(vers(data_sdk="0.1.0"), {DS_HALF: None}),
         components={"data_sdk": C("absent", "absent", "0.1.0", release="absent")},
     ),
     case(
-        "C31-sample-excluded",
+        "sample-excluded",
         head={
             f"{SAMPLE}/version.json": json.dumps(
                 {"example_engine_plugin_version": "0.2.0"}, indent=4
@@ -2186,7 +2336,7 @@ CASES = [
     ),
     # Target kinds.
     case(
-        "C34a-stack-parent",
+        "stack-parent",
         head=docs_in("frontend"),
         round=dict(
             target="users/x/parent",
@@ -2197,7 +2347,7 @@ CASES = [
         note=NOTE_PARENT,
     ),
     case(
-        "C34b-other-branch-not-stacked",
+        "other-branch-not-stacked",
         head=docs_in("frontend"),
         round=dict(target="users/x/other", stack_parent="none"),
         components={"frontend": FE_DEFAULT},
@@ -2205,7 +2355,7 @@ CASES = [
         note="",
     ),
     case(
-        "C34c-replay-stacked",
+        "replay-stacked",
         head=docs_in("frontend"),
         flags=("--stacked", "--target", "users/x/parent"),
         components={"frontend": FE_DEFAULT},
@@ -2213,7 +2363,7 @@ CASES = [
         note=NOTE_PARENT,
     ),
     case(
-        "C36-no-release-ref",
+        "no-release-ref",
         head=merge(
             {
                 BE_H: rep(
@@ -2225,11 +2375,18 @@ CASES = [
         ),
         flags=("--no-release",),
         components={"backend": C("0.5.0", "0.5.0", "0.6.0")},
-        judges=[("backend", "no-release-ref", "hipdnn_backend.h")],
+        judges=[
+            (
+                "backend",
+                "no-release-ref",
+                "hipdnn_backend.h",
+                r"hipdnnDestroy\(hipdnnHandle_t handle\) -> removed \(no release ref\)$",
+            )
+        ],
         headers={"Release ref": "none"},
     ),
     case(
-        "C37-heuristic-literal-mismatch",
+        "heuristic-literal-mismatch",
         head=merge(
             vers(plugin_sdk="1.2.0"), {PS_HEUR_VER: heur_hdr("0.1.0", literal="0.2.0")}
         ),
@@ -2240,28 +2397,33 @@ CASES = [
                 "heuristic_api",
                 "heuristic-version-literal-mismatch",
                 "heuristic_api_version.h",
+                r"^literal 0\.2\.0 -> macros 0\.1\.0$",
             ),
             ("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h"),
         ],
     ),
     # base != tip rows.
     case(
-        "C42a-head-equals-base-below-tip",
+        "head-equals-base-below-tip",
         common=vers(frontend="0.4.0"),
         tips=[(TAKE_FE_05, vers(frontend="0.5.0"))],
         head=fe_add("0.4.0"),
         components={"frontend": C("0.4.0", "0.5.0", "0.4.0", "minor")},
         signals={sig("frontend", "not-above-tip")},
+        proofs=[
+            ("frontend", "not-above-tip", "numbers"),
+            ("frontend", "not-above-tip", "files", "Graph.hpp"),
+        ],
     ),
     case(
-        "C42b-head-above-tip-patch-of-tip",
+        "head-above-tip-patch-of-tip",
         common=vers(frontend="0.4.0"),
         tips=[(TAKE_FE_05, vers(frontend="0.5.0"))],
         head=merge(vers(frontend="0.5.1"), fe_add("0.5.1")),
         components={"frontend": C("0.4.0", "0.5.0", "0.5.1", "minor")},
     ),
     case(
-        "C42c-dependent-of-version-only-bump",
+        "dependent-of-version-only-bump",
         common=merge(
             vers(test_sdk="0.4.0"),
             {
@@ -2278,9 +2440,18 @@ CASES = [
             "test_sdk": C("0.4.0", "0.4.0", "0.4.0", "none"),
         },
         signals={sig("test_sdk", "dependent-not-bumped")},
+        proofs=[
+            ("test_sdk", "dependent-not-bumped", "numbers"),
+            (
+                "test_sdk",
+                "dependent-not-bumped",
+                "evidence",
+                "data_sdk (0.2.0 -> 0.3.0)",
+            ),
+        ],
     ),
     case(
-        "C42d-patch-taken-between",
+        "patch-taken-between",
         common=vers(backend="0.4.0"),
         tips=[("chore(hipdnn): take hipdnn_backend 0.4.2", vers(backend="0.4.2"))],
         head=merge(vers(backend="0.4.1"), {BE_SRC: rep("return 0;", "return 1;")}),
@@ -2289,35 +2460,41 @@ CASES = [
     ),
     # Taken patch numbers.
     case(
-        "C43a-patch-taken",
+        "patch-taken",
         common=vers(backend="0.6.0"),
         tips=[("chore(hipdnn): take hipdnn_backend 0.6.1", vers(backend="0.6.1"))],
         head=merge(vers(backend="0.6.1"), {BE_SRC: rep("return 0;", "return 1;")}),
         components={"backend": C("0.6.0", "0.6.1", "0.6.1", "patch")},
         signals={sig("backend", "not-above-tip")},
         proofs=[
+            ("backend", "not-above-tip", "numbers"),
+            ("backend", "not-above-tip", "files", "Handle.cpp"),
             (
                 "backend",
                 "not-above-tip",
                 "taken",
                 "chore(hipdnn): take hipdnn_backend 0.6.1",
-            )
+            ),
         ],
     ),
     case(
-        "C43b-patch-above-tip",
+        "patch-above-tip",
         common=vers(backend="0.6.0"),
         tips=[("docs(hipdnn): note", {"README.md": "rocm-libraries notes\n"})],
         head=merge(vers(backend="0.6.1"), {BE_SRC: rep("return 0;", "return 1;")}),
         components={"backend": C("0.6.0", "0.6.0", "0.6.1", "patch")},
     ),
     case(
-        "C43c-no-patch-bump",
+        "no-patch-bump",
         common=vers(backend="0.6.0"),
         tips=[("chore(hipdnn): take hipdnn_backend 0.6.2", vers(backend="0.6.2"))],
         head={BE_SRC: rep("return 0;", "return 1;")},
         components={"backend": C("0.6.0", "0.6.2", "0.6.0", "patch")},
         signals={sig("backend", "behavior-no-patch")},
+        proofs=[
+            ("backend", "behavior-no-patch", "numbers"),
+            ("backend", "behavior-no-patch", "files", "Handle.cpp"),
+        ],
     ),
     # drift.txt conflicts: DRIFT owns a conflicted version.json.
     *[
@@ -2333,28 +2510,28 @@ CASES = [
         )
         for cid, target, conflicts, signals, handoffs in (
             (
-                "C44a-conflicted-version-json",
+                "conflicted-version-json",
                 "develop",
                 (version_path("backend"),),
                 (),
                 {("backend", "0.4.0", "0.5.0", "0.4.1")},
             ),
             (
-                "C44b-conflicted-version-json-release-target",
+                "conflicted-version-json-release-target",
                 "release/therock-11.0",
                 (version_path("backend"),),
                 (),
                 {("backend", "0.4.0", "0.5.0", "0.4.1")},
             ),
             (
-                "C44c-conflict-in-header-only",
+                "conflict-in-header-only",
                 "develop",
                 (BE_H,),
                 {sig("backend", "not-above-tip")},
                 (),
             ),
             (
-                "C44d-conflict-in-other-version-json",
+                "conflict-in-other-version-json",
                 "develop",
                 (version_path("frontend"),),
                 {sig("backend", "not-above-tip")},
@@ -2363,7 +2540,7 @@ CASES = [
         )
     ],
     case(
-        "C45a-absent-at-tip",
+        "absent-at-tip",
         tips=[
             (
                 "chore(hipdnn): drop test_sdk version file",
@@ -2376,13 +2553,13 @@ CASES = [
         components={"test_sdk": C("0.3.0", "absent", "0.3.0", "minor")},
     ),
     case(
-        "C45b-absent-at-release",
+        "absent-at-release",
         release={version_path("test_sdk"): None},
         head={TS_H: rep("int destroyTestHandle(int handle);\n", "")},
         components={"test_sdk": C("0.3.0", "0.3.0", "0.3.0", "none", release="absent")},
     ),
     case(
-        "C47-unlisted-component",
+        "unlisted-component",
         head={
             f"{HD}/newcomp/version.json": json.dumps(
                 {"hipdnn_newcomp_version": "0.1.0"}, indent=4
@@ -2398,7 +2575,7 @@ CASES = [
         absent=("example_engine_plugin", "samples"),
     ),
     case(
-        "C49-installed-header-template",
+        "installed-header-template",
         head=merge(
             vers(data_sdk="0.3.0"),
             {DS_CACHE: rep("@HIPDNN_CACHE_ROOT@", "@HIPDNN_KERNEL_CACHE_ROOT@")},
@@ -2407,13 +2584,13 @@ CASES = [
         judges=[("data_sdk", "macro-or-constant-changed", "CacheRootDefaults.h.in")],
     ),
     case(
-        "C49-root-version-template",
+        "root-version-template",
         head={DS_VER_IN: rep("@VERSION@", "@PROJECT_VERSION@")},
         components={"data_sdk": D("data_sdk", "none", surface="0")},
     ),
     # private/protected members and friends: removals and changes.
     case(
-        "C51a-private-member-and-method-removed",
+        "private-member-and-method-removed",
         head=merge(
             {FE_GRAPH: rep("    int effectiveDataType() const { return 1; }\n", "")},
             {FE_GRAPH: rep("    int _id = 0;\n", "")},
@@ -2421,12 +2598,12 @@ CASES = [
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C51b-protected-method-removed",
+        "protected-method-removed",
         head={FE_GRAPH: rep("    int hookPoint();\n", "")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C51c-private-signature-changed",
+        "private-signature-changed",
         head={
             FE_GRAPH: rep(
                 "validateSinkToken(int token)", "validateSinkToken(long token)"
@@ -2435,28 +2612,36 @@ CASES = [
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C51d-unlabelled-class-member-removed",
+        "unlabelled-class-member-removed",
         head={FE_GRAPH: rep("    int stepImpl();\n", "")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C51e-public-method-removed",
+        "public-method-removed",
         head=merge(vers(frontend="0.7.0"), {FE_GRAPH: rep(BUILD, "")}),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
         signals={sig("frontend", "break-no-major")},
-        proofs=[("frontend", "break-no-major", "release")],
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "int build(int handle)"),
+        ],
     ),
     case(
-        "C51f-struct-member-removed",
+        "struct-member-removed",
         head=merge(
             vers(frontend="0.7.0"), {FE_GRAPH: rep("    bool verbose = false;\n", "")}
         ),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
         signals={sig("frontend", "break-no-major")},
-        proofs=[("frontend", "break-no-major", "release")],
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "bool verbose"),
+        ],
     ),
     case(
-        "C51g-private-body-changed",
+        "private-body-changed",
         head={
             FE_GRAPH: rep(
                 "effectiveDataType() const { return 1; }",
@@ -2467,7 +2652,7 @@ CASES = [
         signals={sig("frontend", "behavior-no-patch")},
     ),
     case(
-        "C51h-hidden-friend-removed",
+        "hidden-friend-removed",
         head=merge(
             vers(frontend="0.7.0"),
             {
@@ -2479,36 +2664,40 @@ CASES = [
         ),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
         signals={sig("frontend", "break-no-major")},
-        proofs=[("frontend", "break-no-major", "release")],
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "operator==(const Graph& a"),
+        ],
     ),
     case(
-        "C51i-private-data-member-retyped",
+        "private-data-member-retyped",
         head={FE_GRAPH: rep("    int _id = 0;\n", "    long _id = 1;\n")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C51j-friend-struct-removed",
+        "friend-struct-removed",
         head={FE_GRAPH: rep("    friend struct GraphAccess;\n", "")},
         components={"frontend": D("frontend", "none")},
     ),
     # private/protected members and friends: additions (no Introduced-in comment).
     case(
-        "C52a-private-helper-added",
+        "private-helper-added",
         head={FE_GRAPH: after("private:\n", "    int helperCount() const;\n")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C52b-private-data-member-added",
+        "private-data-member-added",
         head={FE_GRAPH: after("private:\n", "    int _extra = 0;\n")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C52c-protected-method-added",
+        "protected-method-added",
         head={FE_GRAPH: after("protected:\n", "    int protectedHook();\n")},
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C52d1-friend-struct-added",
+        "friend-struct-added",
         head={
             FE_GRAPH: after(
                 "    friend struct GraphAccess;\n",
@@ -2518,7 +2707,7 @@ CASES = [
         components={"frontend": D("frontend", "none")},
     ),
     case(
-        "C52d2-hidden-friend-added",
+        "hidden-friend-added",
         head={
             FE_GRAPH: after(
                 GRAPH_ANCHOR,
@@ -2532,7 +2721,7 @@ CASES = [
         },
     ),
     case(
-        "C52d3-friend-in-detail-class",
+        "friend-in-detail-class",
         head={
             FE_UTIL: after(
                 "} // namespace hipdnn_frontend\n",
@@ -2545,7 +2734,7 @@ CASES = [
         signals={sig("frontend", "behavior-no-patch")},
     ),
     case(
-        "C52e-public-helper-added",
+        "public-helper-added",
         head={FE_GRAPH: after(GRAPH_ANCHOR, "    int helperCount() const;\n")},
         components={"frontend": D("frontend", "minor")},
         signals={
@@ -2556,7 +2745,7 @@ CASES = [
     # static_assert is not a declaration: removing or adding one is a public-header body
     # change (patch), never a break, an addition or a missing Introduced-in comment.
     case(
-        "C53a-static-assert-removed",
+        "static-assert-removed",
         common={
             DS_HALF: before("} // namespace hipdnn_data_sdk::utilities", HALF_ASSERT)
         },
@@ -2565,7 +2754,7 @@ CASES = [
         signals={sig("data_sdk", "behavior-no-patch")},
     ),
     case(
-        "C53b-static-assert-added-in-class",
+        "static-assert-added-in-class",
         head={
             FE_GRAPH: after(
                 GRAPH_ANCHOR, '    static_assert(sizeof(int) == 4, "int is 32 bits");\n'
@@ -2577,7 +2766,7 @@ CASES = [
     # A public struct nested in a private region is still in the skipped region: removing
     # its released member is ignored, like any private member removal.
     case(
-        "C54-private-nested-type-member-removed",
+        "private-nested-type-member-removed",
         common={
             FE_GRAPH: after(
                 "private:\n",
@@ -2590,7 +2779,7 @@ CASES = [
     # C struct fields are identified by their struct: a released field of the same name in
     # another struct does not make an unreleased one released.
     case(
-        "C55-c-field-identity-per-struct",
+        "c-field-identity-per-struct",
         common={
             BE_H: before(
                 BACKEND_END,
@@ -2610,7 +2799,7 @@ CASES = [
     # Function-pointer fields of a released plugin-API C struct are declarations: an added
     # one is an addition, a removed one a break; neither is an entry point.
     case(
-        "C56a-c-function-pointer-field-added",
+        "c-function-pointer-field-added",
         common={PS_HEUR_API: before(API_END, CALLBACKS)},
         head={
             PS_HEUR_API: after(
@@ -2626,10 +2815,11 @@ CASES = [
         proofs=[
             ("plugin_sdk", "not-above-tip", "numbers"),
             ("plugin_sdk", "not-above-tip", "files", "HeuristicsPluginApi.h"),
+            ("plugin_sdk", "not-above-tip", "taken", "root"),
         ],
     ),
     case(
-        "C56b-c-function-pointer-field-removed",
+        "c-function-pointer-field-removed",
         common={PS_HEUR_API: before(API_END, CALLBACKS)},
         head={PS_HEUR_API: rep(GET_LIMIT, "")},
         components={
@@ -2640,11 +2830,15 @@ CASES = [
             sig("plugin_sdk", "break-no-major"),
             sig("plugin_sdk", "not-above-tip"),
         },
-        proofs=[("plugin_sdk", "break-no-major", "release")],
+        proofs=[
+            ("plugin_sdk", "break-no-major", "numbers"),
+            ("plugin_sdk", "break-no-major", "release"),
+            ("plugin_sdk", "break-no-major", "evidence", "get_limit"),
+        ],
     ),
     # Several breaks in one component: one SIGNAL, one evidence line per break.
     case(
-        "C57-two-breaks-one-signal",
+        "two-breaks-one-signal",
         head=merge(
             {
                 BE_H: rep(
@@ -2661,6 +2855,7 @@ CASES = [
         signals={sig("backend", "break-no-major")},
         proofs=[
             ("backend", "break-no-major", "release"),
+            ("backend", "break-no-major", "numbers"),
             ("backend", "break-no-major", "evidence", "hipdnnDestroy"),
             ("backend", "break-no-major", "evidence", "hipdnnSetStream"),
         ],
@@ -2668,7 +2863,7 @@ CASES = [
     # Access labels do not govern friends: a hidden friend of a type nested in a private
     # region is still surface, so removing a released one is a break.
     case(
-        "C58-friend-in-private-nested-type",
+        "friend-in-private-nested-type",
         common={
             FE_GRAPH: after(
                 "private:\n",
@@ -2688,12 +2883,16 @@ CASES = [
         ),
         components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking")},
         signals={sig("frontend", "break-no-major")},
-        proofs=[("frontend", "break-no-major", "release")],
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "operator==(const In&"),
+        ],
     ),
     # `(*p)` in a lambda initializer is an expression, not a declarator: a changed body of
     # a released constant is a changed initializer, never a removal.
     case(
-        "C59-initializer-paren-star-not-a-name",
+        "initializer-paren-star-not-a-name",
         common={
             FE_UTIL: after(
                 "constexpr int K_MAX_DIMS = 8;\n",
@@ -2704,6 +2903,421 @@ CASES = [
         components={"frontend": D("frontend", "needs-judgement")},
         signals={sig("frontend", "not-above-tip")},
         judges=[("frontend", "macro-or-constant-changed", "Utilities.hpp")],
+    ),
+    # A released plugin-API declaration re-signed without a major API bump: the changed
+    # signature is named in the evidence as a required entry point.
+    case(
+        "required-entry-point-changed-signature-no-major",
+        head=merge(
+            {
+                PS_ENGINE_API: rep(
+                    "CreateHandle(void** handle);",
+                    "CreateHandle(void** handle, int flags);",
+                )
+            },
+            vers(plugin_sdk="2.0.0"),
+        ),
+        components={
+            "engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking"),
+            "plugin_sdk": C("1.1.0", "1.1.0", "2.0.0", "breaking"),
+        },
+        signals={
+            sig("engine_api", "required-entry-point-no-major"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "required-entry-point-no-major",
+                "evidence",
+                "hipdnnEnginePluginCreateHandle",
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
+    ),
+    # A name newly declared in a plugin-API header that no loader resolves.
+    case(
+        "entry-point-unresolved",
+        head=merge(
+            {
+                PS_ENGINE_API: before(
+                    API_END,
+                    "\n// Introduced in hipdnn_plugin_sdk 1.2.0\n"
+                    "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+                    "    hipdnnEnginePluginProbe(void* handle);\n",
+                )
+            },
+            vers(plugin_sdk="1.2.0"),
+        ),
+        components={
+            "engine_api": C("1.6.0", "1.6.0", "1.6.0", "none"),
+            "plugin_sdk": C("1.1.0", "1.1.0", "1.2.0", "minor"),
+        },
+        # The unresolved name changes the entry-point set at an unchanged API number.
+        signals={
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+            sig("engine_api", "api-version-collision"),
+        },
+        judges=[
+            (
+                "engine_api",
+                "entry-point-unresolved",
+                "EnginePluginApi.h",
+                r"^hipdnnEnginePluginProbe declared -> no loader resolves it$",
+            )
+        ],
+    ),
+    # Every include mapping of the dependency edges: a public header of the dependent
+    # includes the bumped component; the dependent stays at its base number.
+    *[
+        case(
+            cid,
+            common=merge(include_in(path, target), extra),
+            head=vers(**{dep: new}),
+            components={
+                dep: C(DEFAULT[dep], DEFAULT[dep], new, "none"),
+                dependent: D(dependent, "none"),
+            },
+            signals={sig(dependent, "dependent-not-bumped")}
+            | (
+                {sig("plugin_sdk", "plugin-sdk-bump-filter-tests")}
+                if dep == "plugin_sdk"
+                else set()
+            ),
+            proofs=[
+                (dependent, "dependent-not-bumped", "numbers"),
+                (
+                    dependent,
+                    "dependent-not-bumped",
+                    "evidence",
+                    f"{dep} ({DEFAULT[dep]} -> {new})",
+                ),
+            ],
+        )
+        for cid, dependent, path, target, dep, new, extra in (
+            (
+                "dependent-includes-flatbuffers-sdk",
+                "plugin_sdk",
+                PS_UTILS,
+                "hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp",
+                "flatbuffers_sdk",
+                "0.3.0",
+                None,
+            ),
+            (
+                "dependent-includes-plugin-sdk",
+                "test_sdk",
+                TS_H,
+                "hipdnn_plugin_sdk/PluginUtils.hpp",
+                "plugin_sdk",
+                "1.2.0",
+                None,
+            ),
+            (
+                "dependent-includes-frontend",
+                "test_sdk",
+                TS_H,
+                "hipdnn_frontend/Graph.hpp",
+                "frontend",
+                "0.7.0",
+                None,
+            ),
+            (
+                "dependent-includes-frontend-umbrella",
+                "test_sdk",
+                TS_H,
+                "hipdnn_frontend.hpp",
+                "frontend",
+                "0.7.0",
+                None,
+            ),
+            (
+                "dependent-includes-compatibility",
+                "test_sdk",
+                TS_H,
+                "hipdnn_compatibility/Compat.h",
+                "frontend",
+                "0.7.0",
+                None,
+            ),
+            (
+                "dependent-includes-backend-header",
+                "frontend",
+                FE_GRAPH,
+                "hipdnn_backend.h",
+                "backend",
+                "0.6.0",
+                None,
+            ),
+            # Backend headers are matched by the basenames of the tree's backend public
+            # headers, not by a fixed name.
+            (
+                "dependent-includes-backend-header-by-basename",
+                "frontend",
+                FE_UTIL,
+                "hipdnn_graph_api.h",
+                "backend",
+                "0.6.0",
+                {
+                    BE_GRAPH_API: "#pragma once\n\n"
+                    "HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGraphProbe(int x);\n"
+                },
+            ),
+        )
+    ],
+    # A using-declaration declares its name in the enclosing scope.
+    case(
+        "using-declaration-removed-released",
+        common={FE_UTIL: after(ALIGN, USING_HALF)},
+        head=merge(vers(frontend="0.7.0"), {FE_UTIL: rep(USING_HALF, "")}),
+        components={
+            "frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking", release="0.6.0")
+        },
+        signals={sig("frontend", "break-no-major")},
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "Half"),
+        ],
+    ),
+    case(
+        "using-declaration-added",
+        head=merge(
+            vers(frontend="0.7.0"),
+            {
+                FE_UTIL: after(
+                    ALIGN, "// Introduced in hipdnn_frontend 0.7.0\n" + USING_HALF
+                )
+            },
+        ),
+        components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor", surface="1")},
+    ),
+    case(
+        "using-declaration-added-without-introduced-in",
+        head=merge(vers(frontend="0.7.0"), {FE_UTIL: after(ALIGN, USING_HALF)}),
+        components={"frontend": C("0.6.0", "0.6.0", "0.7.0", "minor")},
+        signals={sig("frontend", "missing-introduced-in")},
+        proofs=[("frontend", "missing-introduced-in", "files", "Utilities.hpp")],
+    ),
+    case(
+        "using-declaration-retargeted",
+        common={FE_UTIL: after(ALIGN, USING_HALF)},
+        head={FE_UTIL: rep(USING_HALF, "using hipdnn_flatbuffers_sdk::Half;\n")},
+        components={"frontend": D("frontend", "needs-judgement")},
+        signals={sig("frontend", "not-above-tip")},
+        judges=[
+            (
+                "frontend",
+                "cxx-signature-changed",
+                "Utilities.hpp",
+                r"hipdnn_data_sdk::utilities::Half.* -> .*hipdnn_flatbuffers_sdk::Half",
+            )
+        ],
+    ),
+    case(
+        "using-declaration-in-private-region-removed",
+        common={FE_GRAPH: after("private:\n", "    using INode::kind;\n")},
+        head={FE_GRAPH: rep("    using INode::kind;\n", "")},
+        components={"frontend": D("frontend", "none")},
+    ),
+    case(
+        "using-declaration-in-detail-namespace-removed",
+        common={FE_UTIL: after(CLAMP, USING_HALF)},
+        head={FE_UTIL: rep(USING_HALF, "")},
+        components={"frontend": D("frontend", "patch")},
+        signals={sig("frontend", "behavior-no-patch")},
+        proofs=[
+            ("frontend", "behavior-no-patch", "numbers"),
+            ("frontend", "behavior-no-patch", "files", "Utilities.hpp"),
+        ],
+    ),
+    # `using INode::INode;` in a class declares that class's constructors.
+    case(
+        "inheriting-constructor-replaced-by-explicit",
+        common={FE_GRAPH: before("class Builder\n", INHERITING_NODE)},
+        head={FE_GRAPH: rep(USING_INODE, "    explicit Node(int x);\n")},
+        components={"frontend": D("frontend", "needs-judgement")},
+        signals={sig("frontend", "not-above-tip")},
+        judges=[("frontend", "cxx-signature-changed", "Graph.hpp")],
+    ),
+    case(
+        "inheriting-constructor-removed-released",
+        common={FE_GRAPH: before("class Builder\n", INHERITING_NODE)},
+        head=merge(vers(frontend="0.7.0"), {FE_GRAPH: rep(USING_INODE, "")}),
+        components={
+            "frontend": C("0.6.0", "0.6.0", "0.7.0", "breaking", release="0.6.0")
+        },
+        signals={sig("frontend", "break-no-major")},
+        proofs=[
+            ("frontend", "break-no-major", "numbers"),
+            ("frontend", "break-no-major", "release"),
+            ("frontend", "break-no-major", "evidence", "using INode::INode"),
+        ],
+    ),
+    # Plugin API numbers that go down, compared as the package numbers are.
+    case(
+        "engine-api-version-decrease",
+        head=vers(engine_api="1.5.0"),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.5.0")},
+        signals={
+            sig("engine_api", "version-decrease"),
+            sig("plugin_sdk", "not-above-tip"),
+        },
+        proofs=[("engine_api", "version-decrease", "numbers")],
+        judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
+    ),
+    case(
+        "heuristic-api-version-decrease",
+        head=vers(heuristic_api="0.0.1"),
+        components={"heuristic_api": C("0.1.0", "0.1.0", "0.0.1")},
+        signals={
+            sig("heuristic_api", "version-decrease"),
+            sig("plugin_sdk", "not-above-tip"),
+        },
+        proofs=[("heuristic_api", "version-decrease", "numbers")],
+        judges=[("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h")],
+    ),
+    # Introduced-in comments that name a plugin API compare with that API's number.
+    case(
+        "engine-plugin-api-introduced-in-matches",
+        head=merge(
+            optional_entry_point("Introduced in engine plugin API 1.7.0 and optional"),
+            vers(engine_api="1.7.0"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.7.0", "minor")},
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
+        judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
+    ),
+    case(
+        "engine-api-introduced-in-mismatch",
+        head=merge(
+            optional_entry_point("Introduced in engine API 1.8.0"),
+            vers(engine_api="1.7.0"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.7.0", "minor")},
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
+        judges=[
+            ("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h"),
+            (
+                "engine_api",
+                "introduced-in-version-mismatch",
+                "EnginePluginApi.h",
+                r"^1\.8\.0 vs head=1\.7\.0$",
+            ),
+        ],
+    ),
+    case(
+        "heuristic-plugin-api-introduced-in-mismatch",
+        head=merge(
+            {
+                PS_HEUR_API: before(
+                    API_END,
+                    "\n// Introduced in heuristic plugin API 0.3.0\n"
+                    "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+                    "    hipdnnHeuristicPluginSetHints(int hints);\n",
+                ),
+                BE_HEUR: after(
+                    HEUR_TAIL,
+                    '    tryAssignSymbol(_funcs.setHints, "hipdnnHeuristicPluginSetHints");\n',
+                ),
+            },
+            vers(plugin_sdk="1.2.0", backend="0.5.1", heuristic_api="0.2.0"),
+        ),
+        components={"heuristic_api": C("0.1.0", "0.1.0", "0.2.0", "minor")},
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
+        judges=[
+            ("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h"),
+            (
+                "heuristic_api",
+                "introduced-in-version-mismatch",
+                "HeuristicsPluginApi.h",
+                r"^0\.3\.0 vs head=0\.2\.0$",
+            ),
+        ],
+    ),
+    # A body change in the out-of-class definition of a declared member.
+    case(
+        "out-of-class-definition-body-changed",
+        common={
+            FE_GRAPH: before(
+                "} // namespace hipdnn_frontend\n", "\n" + OUT_OF_CLASS_BUILD
+            )
+        },
+        head={FE_GRAPH: rep("{ return handle; }", "{ return handle + 1; }")},
+        components={"frontend": D("frontend", "patch")},
+        signals={sig("frontend", "behavior-no-patch")},
+        proofs=[
+            ("frontend", "behavior-no-patch", "numbers"),
+            ("frontend", "behavior-no-patch", "files", "Graph.hpp"),
+        ],
+    ),
+    # Parameter names are ignored, including the name in a function-pointer declarator.
+    case(
+        "c-function-pointer-parameter-renamed",
+        common={
+            BE_H: before(
+                BACKEND_END,
+                "\nHIPDNN_BACKEND_EXPORT hipdnnStatus_t "
+                "hipdnnSetCallback(hipdnnHandle_t handle, void (*cb)(int));\n",
+            )
+        },
+        head={BE_H: rep("(*cb)", "(*callback)")},
+        components={"backend": D("backend", "none")},
+    ),
+    case(
+        "cxx-function-pointer-parameter-renamed",
+        common={
+            FE_GRAPH: after(GRAPH_ANCHOR, "    int setCallback(void (*cb)(int));\n")
+        },
+        head={FE_GRAPH: rep("(*cb)", "(*callback)")},
+        components={"frontend": D("frontend", "none")},
+    ),
+    # A version file that is not valid JSON reads as absent; no comparison raises.
+    case(
+        "malformed-version-json-reads-absent",
+        head={version_path("data_sdk"): "{not json\n"},
+        components={"data_sdk": C("0.2.0", "0.2.0", "absent", "none")},
+    ),
+    # Surface and plumbing classes of single files.
+    case(
+        "plugin-sdk-inl-is-surface",
+        head={
+            f"{PS}/utilities/Ops.inl": "#pragma once\n\nnamespace hipdnn_plugin_sdk\n{\n"
+            "// Introduced in hipdnn_plugin_sdk 1.1.0\n"
+            "inline int opsProbe(int x) { return x; }\n} // namespace hipdnn_plugin_sdk\n"
+        },
+        components={"plugin_sdk": D("plugin_sdk", "minor", surface="1")},
+        signals={sig("plugin_sdk", "not-above-tip")},
+        proofs=[
+            ("plugin_sdk", "not-above-tip", "numbers"),
+            ("plugin_sdk", "not-above-tip", "files", "Ops.inl"),
+            ("plugin_sdk", "not-above-tip", "taken", "root"),
+        ],
+    ),
+    *[
+        case(
+            cid,
+            head={f"{HD}/backend/{rel}": text},
+            components={"backend": D("backend", "none", surface="0", src="0")},
+        )
+        for cid, rel, text in (
+            ("cmake-presets-plumbing", "CMakePresets.json", '{\n    "version": 6\n}\n'),
+            ("rc-in-plumbing", "src/hipdnn_backend.rc.in", "FILEVERSION @VERSION@\n"),
+            (
+                "cmake-dir-non-cmake-file-plumbing",
+                "cmake/hipdnn_backend.pc.in",
+                "Version: @VERSION@\n",
+            ),
+        )
+    ],
+    case(
+        "provider-integration-tests-only",
+        head={
+            f"{PROVIDER_DIRS['miopen_provider']}/integration_tests/IntegrationTest.cpp": (
+                "TEST(Integration, Run) {}\n"
+            )
+        },
+        components={"backend": BE_DEFAULT},
     ),
 ]
 
@@ -2752,6 +3366,12 @@ def assert_report(rec, row, world):
             assert sum(name in line for line in lines) == 1, f"{name}: {lines}"
         for line in lines:
             assert sum(name in line for name in names) == 1, f"{line}: {names}"
+    listed = {}
+    for proof in row["proofs"]:
+        listed.setdefault(proof[:2], []).append(proof[2])
+    for (comp, sid), kinds in listed.items():
+        got = sorted(p[2] for p in rec["proofs"] if p[:2] == (comp, sid))
+        assert got == sorted(kinds), f"PROOF kinds of {comp} {sid}: {got}"
     groups = {}
     for want in row["judges"]:
         groups.setdefault(tuple(want[:3]), []).append(want[3:])
@@ -3038,6 +3658,38 @@ def test_fetch_picks_the_newest_release_by_version_sort(versions, capsys, tmp_pa
     assert review_ref(world, "release") == world.releases["10.3"]
 
 
+def test_fetch_drops_a_stale_release_ref(versions, capsys, tmp_path):
+    # catches: a review release ref left from an earlier fetch after origin lost every
+    # release branch, so check tests release membership against a stale release.
+    world = World(tmp_path, head=docs_in("frontend"))
+    ev = make_round(world)
+    assert review_ref(world, "release") == world.release
+    run(
+        "git",
+        "-C",
+        str(world.origin),
+        "update-ref",
+        "-d",
+        f"refs/heads/release/therock-{RELEASE}",
+    )
+    code, _, err = run_main(versions, capsys, fetch_argv(ev))
+    assert code == 0, err
+    assert "Release ref: none\n" in (ev / "r1" / "versions.txt").read_text()
+    r = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(world.clone),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/review/{KEY}/release",
+        ],
+        capture_output=True,
+    )
+    assert r.returncode != 0, r.stdout
+
+
 def test_without_a_release_ref_a_removal_is_judged(versions, capsys, tmp_path):
     # catches: a removal reported as a certain break (or dropped) when no release ref exists
     # to test release membership against.
@@ -3149,6 +3801,76 @@ def test_check_exit_codes(versions, capsys, tmp_path):
         [sys.executable, str(SCRIPT), *round_argv(ev)], capture_output=True, text=True
     )
     assert r.returncode == 1 and r.stderr.startswith("versions: "), r.stderr
+
+
+def test_incomplete_inputs_exit_1_and_tip_with_range_exits_2(
+    versions, capsys, tmp_path
+):
+    # catches: a report produced from incomplete inputs instead of a one-line refusal (a
+    # replay without --clone, --base or --head; a versions.txt without its Release ref
+    # line; a PIN.md without BASE for check or KEY for fetch), or --tip with --range taken
+    # as a range review instead of a usage error.
+    world = World(tmp_path, head=docs_in("frontend"))
+    for flag in ("--clone", "--base", "--head"):
+        argv = replay_argv(world)
+        k = argv.index(flag)
+        del argv[k : k + 2]
+        code, _, err = run_main(versions, capsys, argv)
+        assert code == 1 and err.startswith("versions: "), (flag, code, err)
+    argv = replay_argv(world, ("--range",)) + ["--tip", world.tip]
+    code, _, err = run_main(versions, capsys, argv)
+    assert code == 2 and "usage:" in err, ("--tip with --range", code, err)
+    ev = make_round(world)
+    rdir = ev / "r1"
+    (rdir / "versions.txt").write_bytes(
+        f"Version tip: {world.tip}\nTarget: develop\n".encode()
+    )
+    code, _, err = run_main(versions, capsys, round_argv(ev))
+    assert code == 1 and err.startswith("versions: "), ("no Release ref", code, err)
+    make_round(world)
+    pin = rdir / "PIN.md"
+    lines = pin.read_bytes().decode().splitlines(keepends=True)
+
+    def pin_without(key):
+        pin.write_bytes("".join(ln for ln in lines if not ln.startswith(key)).encode())
+
+    pin_without("BASE:")
+    code, _, err = run_main(versions, capsys, round_argv(ev))
+    assert code == 1 and err.startswith("versions: "), (
+        "PIN.md without BASE",
+        code,
+        err,
+    )
+    pin_without("KEY:")
+    code, _, err = run_main(versions, capsys, fetch_argv(ev))
+    assert code == 1 and err.startswith("versions: "), ("PIN.md without KEY", code, err)
+
+
+def test_non_ascii_subject_reaches_a_piped_stdout(tmp_path):
+    # catches: the report written in the console code page, which fails on a commit subject
+    # outside it (the `taken` proof prints the subject) when stdout is a pipe and Python's
+    # UTF-8 mode is off.
+    world = World(
+        tmp_path,
+        common=vers(frontend="0.5.0"),
+        tips=[(UNICODE_TAKE, vers(frontend="0.6.0"))],
+        head=merge(vers(frontend="0.6.0"), fe_add("0.6.0")),
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in ("PYTHONIOENCODING", "PYTHONUTF8")
+    }
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), *replay_argv(world)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert r.returncode == 0, r.stderr.decode("utf-8", errors="replace")
+    lines = r.stdout.decode("utf-8").splitlines()
+    proof = f"PROOF frontend not-above-tip taken {world.tip[:12]} {UNICODE_TAKE}"
+    assert proof in lines, lines
 
 
 def test_imports_are_stdlib_and_reviewlib_only():
