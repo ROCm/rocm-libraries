@@ -1,0 +1,86 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "wino43_input_xform",
+  "std": "1",
+  "kernel": "wino43_input_xform.jitkc",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "readonly": true,
+      "align": 16
+    },
+    {
+      "name": "v",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "writeonly": true,
+      "align": 16
+    },
+    {
+      "name": "N",
+      "type": "i32"
+    },
+    {
+      "name": "H",
+      "type": "i32"
+    },
+    {
+      "name": "W",
+      "type": "i32"
+    },
+    {
+      "name": "C",
+      "type": "i32"
+    },
+    {
+      "name": "TH",
+      "type": "i32"
+    },
+    {
+      "name": "TW",
+      "type": "i32"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32"
+    },
+    {
+      "name": "pad_w",
+      "type": "i32"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f16",
+        "bf16"
+      ],
+      "default": "f16",
+      "role": "semantic"
+    }
+  ],
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "ceil_div(N * TH * TW * (C / 4), 256)",
+      "1",
+      "1"
+    ]
+  },
+  "doc": "Winograd F(4,3) 6x6 input tile transform (NHWC packed, stride 1, C % 4 == 0).",
+  "applicability": [
+    "C % 4 == 0",
+    "N >= 1",
+    "H >= 1",
+    "W >= 1",
+    "TH >= 1",
+    "TW >= 1",
+    "N * H * W * C * 2 < 2147483648"
+  ]
+}

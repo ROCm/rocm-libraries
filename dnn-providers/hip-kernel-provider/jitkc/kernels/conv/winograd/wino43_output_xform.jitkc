@@ -1,0 +1,75 @@
+kernel: wino43_output_xform
+language: jkl
+code:
+  local DT = knob.dtype
+  local VEC = 4
+  local VT = "vec<" .. DT .. "," .. VEC .. ">"
+  local VF = "vec<f32," .. VEC .. ">"
+  local EB = 2
+  local tid = jitkc.block_id(0) * 256 + jitkc.thread_id(0)
+  local k_vecs = K / VEC
+  local P_tiles = N * TH * TW
+  local total = P_tiles * k_vecs
+  jitkc.if_(tid:lt(total), function()
+    local tile = tid / k_vecs
+    local kv = tid % k_vecs
+    local k0 = kv * VEC
+    local tw = tile % TW
+    local tmp = tile / TW
+    local th = tmp % TH
+    local n = tmp / TH
+    local oh0 = th * 4
+    local ow0 = tw * 4
+
+    local mb = jitkc.buffer(m, 36 * P_tiles * K * EB)
+    local yb = jitkc.buffer(y, N * OH * OW * K * EB)
+    local plane_stride = P_tiles * K
+
+    local c2 = jitkc.splat(jitkc.const("f32", 2.0), VEC)
+    local c4 = jitkc.splat(jitkc.const("f32", 4.0), VEC)
+    local c8 = jitkc.splat(jitkc.const("f32", 8.0), VEC)
+    local c1_4 = jitkc.splat(jitkc.const("f32", 0.25), VEC)
+
+    -- Load 1 row at a time and apply 1D A^T along W: [6x6] -> [6x4]
+    local t = {}
+    for r = 0, 5 do
+      t[r] = {}
+      local M = {}
+      for s = 0, 5 do
+        local p = r * 6 + s
+        M[s] = mb:load((p * plane_stride + tile * K + k0) * EB, VT):cast(VF)
+      end
+      local m12 = M[1] + M[2]
+      local m1_2 = M[1] - M[2]
+      local m34 = M[3] + M[4]
+      local m3_4 = M[3] - M[4]
+      t[r][0] = M[0] + m12 + m34
+      t[r][1] = m1_2 + m3_4 * c2
+      t[r][2] = m12 + m34 * c4
+      t[r][3] = m1_2 + m3_4 * c8 + M[5]
+    end
+
+    -- 1D A^T along H: [6x4] -> [4x4] (scaled by 0.25 to match 2*G)
+    for s = 0, 3 do
+      local ow = ow0 + s
+      jitkc.if_(ow:lt(OW), function()
+        local a0, a1, a2, a3, a4, a5 = t[0][s], t[1][s], t[2][s], t[3][s], t[4][s], t[5][s]
+        local a12 = a1 + a2
+        local a1_2 = a1 - a2
+        local a34 = a3 + a4
+        local a3_4 = a3 - a4
+        local ys = {
+          (a0 + a12 + a34) * c1_4,
+          (a1_2 + a3_4 * c2) * c1_4,
+          (a12 + a34 * c4) * c1_4,
+          (a1_2 + a3_4 * c8 + a5) * c1_4
+        }
+        for r = 0, 3 do
+          local oh = oh0 + r
+          jitkc.if_(oh:lt(OH), function()
+            yb:store((((n * OH + oh) * OW + ow) * K + k0) * EB, ys[r + 1]:cast(VT))
+          end)
+        end
+      end)
+    end
+  end)

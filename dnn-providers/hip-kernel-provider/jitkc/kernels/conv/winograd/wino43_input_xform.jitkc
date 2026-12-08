@@ -1,0 +1,70 @@
+kernel: wino43_input_xform
+language: jkl
+code:
+  local DT = knob.dtype
+  local VEC = 4
+  local VT = "vec<" .. DT .. "," .. VEC .. ">"
+  local VF = "vec<f32," .. VEC .. ">"
+  local EB = 2
+  local OOB = -2147483648
+  local tid = jitkc.block_id(0) * 256 + jitkc.thread_id(0)
+  local c_vecs = C / VEC
+  local P_tiles = N * TH * TW
+  local total = P_tiles * c_vecs
+  jitkc.if_(tid:lt(total), function()
+    local tile = tid / c_vecs
+    local cv = tid % c_vecs
+    local c0 = cv * VEC
+    local tw = tile % TW
+    local tmp = tile / TW
+    local th = tmp % TH
+    local n = tmp / TH
+    local ih0 = th * 4 - pad_h
+    local iw0 = tw * 4 - pad_w
+
+    local xb = jitkc.buffer(x, N * H * W * C * EB)
+    local vb = jitkc.buffer(v, 36 * P_tiles * C * EB)
+
+    local c2 = jitkc.splat(jitkc.const("f32", 2.0), VEC)
+    local c4 = jitkc.splat(jitkc.const("f32", 4.0), VEC)
+    local c5 = jitkc.splat(jitkc.const("f32", 5.0), VEC)
+
+    -- Load 1 row at a time and immediately apply 1D B^T along W to keep register pressure low
+    local t = {}
+    for r = 0, 5 do
+      t[r] = {}
+      local ih = ih0 + r
+      local h_ok = ih:ult(H)
+      local d = {}
+      for s = 0, 5 do
+        local iw = iw0 + s
+        local ok = jitkc.and_(h_ok, iw:ult(W))
+        local off = jitkc.select(ok, (((n * H + ih) * W + iw) * C + c0) * EB, OOB)
+        d[s] = xb:load(off, VT):cast(VF)
+      end
+      t[r][0] = d[0] * c4 - d[2] * c5 + d[4]
+      t[r][1] = d[3] + d[4] - (d[1] + d[2]) * c4
+      t[r][2] = (d[1] - d[2]) * c4 + d[4] - d[3]
+      t[r][3] = (d[3] - d[1]) * c2 + d[4] - d[2]
+      t[r][4] = (d[1] - d[3]) * c2 + d[4] - d[2]
+      t[r][5] = d[1] * c4 - d[3] * c5 + d[5]
+    end
+
+    -- 1D B^T along H: [6x6] -> [6x6]
+    local plane_stride = P_tiles * C
+    for s = 0, 5 do
+      local a0, a1, a2, a3, a4, a5 = t[0][s], t[1][s], t[2][s], t[3][s], t[4][s], t[5][s]
+      local vs = {
+        a0 * c4 - a2 * c5 + a4,
+        a3 + a4 - (a1 + a2) * c4,
+        (a1 - a2) * c4 + a4 - a3,
+        (a3 - a1) * c2 + a4 - a2,
+        (a1 - a3) * c2 + a4 - a2,
+        a1 * c4 - a3 * c5 + a5
+      }
+      for r = 0, 5 do
+        local p = r * 6 + s
+        vb:store((p * plane_stride + tile * C + c0) * EB, vs[r + 1]:cast(VT))
+      end
+    end
+  end)

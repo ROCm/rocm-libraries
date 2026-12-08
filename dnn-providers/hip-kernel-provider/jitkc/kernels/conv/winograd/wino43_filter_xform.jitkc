@@ -1,0 +1,67 @@
+kernel: wino43_filter_xform
+language: jkl
+code:
+  local DT = knob.dtype
+  local VEC = 4
+  local VT = "vec<" .. DT .. "," .. VEC .. ">"
+  local VF = "vec<f32," .. VEC .. ">"
+  local EB = 2
+  local tid = jitkc.block_id(0) * 256 + jitkc.thread_id(0)
+  local c_vecs = C / VEC
+  local total = K * c_vecs
+  jitkc.if_(tid:lt(total), function()
+    local k = tid / c_vecs
+    local cv = tid % c_vecs
+    local c0 = cv * VEC
+    local wb = jitkc.buffer(w, K * 9 * C * EB)
+    local ub = jitkc.buffer(u, 36 * K * C * EB)
+
+    local c1_2  = jitkc.splat(jitkc.const("f32",  0.5), VEC)
+    local c1_3  = jitkc.splat(jitkc.const("f32",  1.0 / 3.0), VEC)
+    local cn1_3 = jitkc.splat(jitkc.const("f32", -1.0 / 3.0), VEC)
+    local c1_12 = jitkc.splat(jitkc.const("f32",  1.0 / 12.0), VEC)
+    local c1_6  = jitkc.splat(jitkc.const("f32",  1.0 / 6.0), VEC)
+    local c2    = jitkc.splat(jitkc.const("f32",  2.0), VEC)
+
+    local g = {}
+    for r = 0, 2 do
+      g[r] = {}
+      for s = 0, 2 do
+        local off = (((k * 3 + r) * 3 + s) * C + c0) * EB
+        g[r][s] = wb:load(off, VT):cast(VF)
+      end
+    end
+
+    -- 1D (2*G) along S: [3x3] -> [3x6]
+    local t = {}
+    for r = 0, 2 do
+      t[r] = {}
+      local g0, g1, g2 = g[r][0], g[r][1], g[r][2]
+      local g02 = g0 + g2
+      t[r][0] = g0 * c1_2
+      t[r][1] = (g02 + g1) * cn1_3
+      t[r][2] = (g1 - g02) * c1_3
+      t[r][3] = g0 * c1_12 + g1 * c1_6 + g2 * c1_3
+      t[r][4] = g0 * c1_12 - g1 * c1_6 + g2 * c1_3
+      t[r][5] = g2 * c2
+    end
+
+    -- 1D (2*G) along R: [3x6] -> [6x6]
+    local plane_stride = K * C
+    for s = 0, 5 do
+      local a0, a1, a2 = t[0][s], t[1][s], t[2][s]
+      local a02 = a0 + a2
+      local us = {
+        a0 * c1_2,
+        (a02 + a1) * cn1_3,
+        (a1 - a02) * c1_3,
+        a0 * c1_12 + a1 * c1_6 + a2 * c1_3,
+        a0 * c1_12 - a1 * c1_6 + a2 * c1_3,
+        a2 * c2
+      }
+      for r = 0, 5 do
+        local p = r * 6 + s
+        ub:store((p * plane_stride + k * C + c0) * EB, us[r + 1]:cast(VT))
+      end
+    end
+  end)

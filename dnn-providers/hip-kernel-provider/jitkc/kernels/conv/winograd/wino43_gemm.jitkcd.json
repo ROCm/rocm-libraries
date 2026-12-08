@@ -1,0 +1,170 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "wino43_gemm",
+  "std": "1",
+  "kernel": "wino43_gemm.jitkc",
+  "params": [
+    {
+      "name": "v",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "readonly": true,
+      "align": 16
+    },
+    {
+      "name": "u",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "readonly": true,
+      "align": 16
+    },
+    {
+      "name": "m_out",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "writeonly": true,
+      "align": 16
+    },
+    {
+      "name": "M",
+      "type": "i32"
+    },
+    {
+      "name": "N",
+      "type": "i32"
+    },
+    {
+      "name": "K",
+      "type": "i32"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f16",
+        "bf16"
+      ],
+      "default": "f16",
+      "role": "semantic"
+    },
+    {
+      "name": "bm",
+      "type": "int",
+      "values": [
+        64,
+        128,
+        256
+      ],
+      "default": 128
+    },
+    {
+      "name": "bn",
+      "type": "int",
+      "values": [
+        64,
+        128,
+        256
+      ],
+      "default": 256
+    },
+    {
+      "name": "bk",
+      "type": "int",
+      "values": [
+        32,
+        64
+      ],
+      "default": 32
+    },
+    {
+      "name": "waves_m",
+      "type": "int",
+      "values": [
+        2,
+        4
+      ],
+      "default": 2
+    },
+    {
+      "name": "waves_n",
+      "type": "int",
+      "values": [
+        2,
+        4
+      ],
+      "default": 4
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "values": [
+        4,
+        8
+      ],
+      "default": 8
+    },
+    {
+      "name": "swz",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 1
+    },
+    {
+      "name": "stages",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 1
+    },
+    {
+      "name": "gm",
+      "type": "int",
+      "values": [
+        1,
+        4,
+        8
+      ],
+      "default": 4
+    }
+  ],
+  "constraints": [
+    "target.has_wmma",
+    "target.wave_size == 32",
+    "target.wmma_layout == \"gfx12\"",
+    "(bm / waves_m) >= 16",
+    "(bn / waves_n) >= 16",
+    "(bm / waves_m) % 16 == 0",
+    "(bn / waves_n) % 16 == 0",
+    "bm * bn <= 32768",
+    "bm / ((32 * waves_m * waves_n) / (bk / vec)) >= 1",
+    "bm % ((32 * waves_m * waves_n) / (bk / vec)) == 0",
+    "stages == 1 || (bm + bn) * bk * 2 <= 32768"
+  ],
+  "launch": {
+    "workgroup": [
+      "32 * waves_m * waves_n"
+    ],
+    "grid": [
+      "ceil_div(M, bm)",
+      "ceil_div(N, bn)",
+      "36"
+    ]
+  },
+  "doc": "Winograd F(4,3) 36-batch WMMA GEMM stage (gfx11/gfx12, wave32).",
+  "applicability": [
+    "K % vec == 0",
+    "M >= 1",
+    "N >= 1",
+    "K >= 4",
+    "36 * M * K * 2 < 2147483648",
+    "36 * N * K * 2 < 2147483648",
+    "36 * M * N * 2 < 2147483648"
+  ]
+}

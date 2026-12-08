@@ -1,0 +1,192 @@
+kernel: wino43_gemm
+language: jkl
+code:
+  local DT = knob.dtype
+  local BM, BN, BK, VEC = knob.bm, knob.bn, knob.bk, knob.vec
+  local WMn, WNn = knob.waves_m, knob.waves_n
+  local NT  = 32 * WMn * WNn
+  local WTM, WTN = BM // WMn, BN // WNn
+  local FM, FN = WTM // 16, WTN // 16
+  local SWZ = knob.swz == 1
+  local LD  = SWZ and BK or BK + 8
+  local RT  = BK // VEC
+  local RPP = NT // RT
+  local AP  = BM // RPP
+  local BP  = (BN + RPP - 1) // RPP
+  local EB  = 2
+  local OOB = -2147483648
+  local VT  = "vec<" .. DT .. "," .. VEC .. ">"
+  local V8  = "vec<" .. DT .. ",8>"
+  local wmma = jitkc.import("std.wmma")
+  local WA = wmma.atom(DT)
+  local sched = jitkc.import("std.sched")
+
+  local tid  = jitkc.thread_id(0)
+  local lane = tid % 32
+  local wave = tid / 32
+  local wm, wn = wave % WMn, wave / WMn
+  local l16, half = lane % 16, lane / 16
+  local ln = wmma.lanes(tid)
+  local k0 = WA:k0(ln)
+
+  local plane = jitkc.block_id(2)
+  local bx, by = jitkc.block_id(0), jitkc.block_id(1)
+  if knob.gm > 1 then
+    local num_m = (M + (BM - 1)) / BM
+    local num_n = (N + (BN - 1)) / BN
+    local lin = by * num_m + bx
+    local gsz = knob.gm * num_n
+    local gid = lin / gsz
+    local lid = lin % gsz
+    local first_m = gid * knob.gm
+    local rem_m = num_m - first_m
+    local gm_act = jitkc.select(rem_m:lt(knob.gm), rem_m, knob.gm)
+    bx = first_m + (lid % gm_act)
+    by = lid / gm_act
+  end
+  local m0 = bx * BM
+  local n0 = by * BN
+  local kv  = (tid % RT) * VEC
+  local row = tid / RT
+
+  local vb = jitkc.buffer(v, 36 * M * K * EB)
+  local ub = jitkc.buffer(u, 36 * N * K * EB)
+  local mb = jitkc.buffer(m_out, 36 * M * N * EB)
+
+  local v_base = plane * M * K
+  local u_base = plane * N * K
+  local m_base = plane * M * N
+
+  local A = {}
+  for p = 0, AP - 1 do
+    local mr = m0 + row + p * RPP
+    A[p] = { ok = mr:lt(M), base = v_base + mr * K }
+  end
+  local Bp = {}
+  for p = 0, BP - 1 do
+    local nr = n0 + row + p * RPP
+    Bp[p] = { ok = nr:lt(N), base = u_base + nr * K }
+  end
+
+  local ST = knob.stages
+  local sa_el, sb_el = BM * LD, BN * LD
+  local MAIN = ST * (sa_el + sb_el)
+  local OLD = 24
+  local OUT = WMn * WNn * 16 * OLD
+  local lds = jitkc.lds(DT, math.max(MAIN, OUT))
+
+  local acc = {}
+  for mi = 0, FM - 1 do
+    acc[mi] = {}
+    for ni = 0, FN - 1 do
+      acc[mi][ni] = jitkc.var("vec<f32,8>", jitkc.splat(jitkc.const("f32", 0.0), 8))
+    end
+  end
+
+  local function swz_off(r, col)
+    if SWZ then return r * LD + (col ~ ((r & 3) * 8)) end
+    return r * LD + col
+  end
+  local k_cur = jitkc.var("i32", 0)
+  local ga, gb = {}, {}
+  for p = 0, AP - 1 do ga[p] = jitkc.var(VT) end
+  for p = 0, BP - 1 do gb[p] = jitkc.var(VT) end
+
+  local function gload()
+    local kk = k_cur:get() + kv
+    local k_ok = kk:lt(K)
+    for p = 0, AP - 1 do
+      local off = jitkc.select(jitkc.and_(A[p].ok, k_ok), (A[p].base + kk) * EB, OOB)
+      ga[p]:set(vb:load(off, VT))
+    end
+    for p = 0, BP - 1 do
+      local off = jitkc.select(jitkc.and_(Bp[p].ok, k_ok), (Bp[p].base + kk) * EB, OOB)
+      gb[p]:set(ub:load(off, VT))
+    end
+    k_cur:set(k_cur:get() + BK)
+  end
+
+  local function sstore(stage)
+    local ba = stage * (sa_el + sb_el)
+    local bb = ba + sa_el
+    for p = 0, AP - 1 do
+      local r = row + p * RPP
+      lds:store(ba + swz_off(r, kv), ga[p]:get())
+    end
+    for p = 0, BP - 1 do
+      local r = row + p * RPP
+      if BN % RPP == 0 or (p + 1) * RPP <= BN then
+        lds:store(bb + swz_off(r, kv), gb[p]:get())
+      else
+        jitkc.if_(r:lt(BN), function() lds:store(bb + swz_off(r, kv), gb[p]:get()) end)
+      end
+    end
+  end
+
+  local function multiply(stage)
+    local ba = stage * (sa_el + sb_el)
+    local bb = ba + sa_el
+    for ks = 0, BK - 16, 16 do
+      local col = k0 + ks
+      local af, bf = {}, {}
+      for mi = 0, FM - 1 do
+        af[mi] = WA:operand(lds:load(ba + swz_off(wm * WTM + mi * 16 + l16, col), V8, 16))
+      end
+      for ni = 0, FN - 1 do
+        bf[ni] = WA:operand(lds:load(bb + swz_off(wn * WTN + ni * 16 + l16, col), V8, 16))
+      end
+      for mi = 0, FM - 1 do
+        for ni = 0, FN - 1 do
+          acc[mi][ni]:set(WA:mma(af[mi], bf[ni], acc[mi][ni]:get()))
+        end
+      end
+    end
+  end
+
+  local iters = (K + (BK - 1)) / BK
+  gload()
+  if ST == 1 then
+    jitkc.for_(0, iters, 1, function(it)
+      jitkc.barrier("lds")
+      sstore(0)
+      jitkc.barrier("lds")
+      gload()
+      sched.fence()
+      multiply(0)
+    end)
+  else
+    sstore(0)
+    gload()
+    jitkc.barrier("lds")
+    jitkc.for_(0, iters - 1, 1, function(it)
+      local cur, nxt = it & 1, (it + 1) & 1
+      multiply(cur)
+      sched.fence()
+      sstore(nxt)
+      gload()
+      jitkc.barrier("lds")
+    end)
+    multiply((iters - 1) & 1)
+  end
+
+  jitkc.barrier("lds")
+  local strip = wave * 16 * OLD
+  local n_base = n0 + wn * WTN
+  local e_c = (lane % 2) * 8
+  local e_r = lane / 2
+  for mi = 0, FM - 1 do
+    local m_base_w = m0 + wm * WTM + mi * 16
+    for ni = 0, FN - 1 do
+      local v = acc[mi][ni]:get()
+      for r = 0, 7 do
+        lds:store(strip + WA:c_row(ln, r) * OLD + l16, v:extract(r):cast(DT))
+      end
+      jitkc.barrier("wave")
+      local mr = m_base_w + e_r
+      local nc = n_base + ni * 16 + e_c
+      jitkc.if_(jitkc.and_(mr:lt(M), nc:lt(N)), function()
+        mb:store((m_base + mr * N + nc) * EB, lds:load(strip + e_r * OLD + e_c, V8, 16))
+      end)
+      jitkc.barrier("wave")
+    end
+  end
