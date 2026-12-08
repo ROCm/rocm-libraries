@@ -1046,7 +1046,6 @@ def tailFoldable(state):
     # PGR1 without a NoLoadLoop and without HalfPLR's TDM disable loads one k-tile past K (its TDM kernel does
     # not assemble on develop either: the last-iteration SrdA/SrdB limit write)
     or (state["SuppressNoLoadLoop"] and not state["HalfPLR"])
-    or isPersistent(state)                                     # DataParallel / StreamK tiles start mid-K
     or du & (du - 1) != 0
     # one wave holds one descriptor per tensor (MX scales fold on the wave-separated sets only)
     or (not tdmWaveSeparated(state) and (state.get("NumWaves", 1) != 1 or isMX))
@@ -2433,7 +2432,8 @@ class Solution(collections.abc.Mapping):
     gsu = state.get("GlobalSplitU", 1)
     grid = ck.get("grid", [])
     oneSlicePerTile = all(
-      g in ("One", "TilesX", "TilesY", "Batch", "TilesXY", "TilesXYBatch") for g in grid)
+      g in ("One", "TilesX", "TilesY", "Batch", "TilesXY", "TilesXYBatch",
+            "RocRollerStreamK") for g in grid)
     if gsu not in (0, 1) and oneSlicePerTile:
       raise RuntimeError(
         f"Custom kernel '{ck.get('name', '?')}' runs with GlobalSplitU {gsu}, but its "
@@ -2443,6 +2443,21 @@ class Solution(collections.abc.Mapping):
     # rejects one during solution selection instead of failing at launch.
     if oneSlicePerTile:
       state.setdefault("InternalSupportParams", {})["SupportUserGSU"] = False
+
+    # The three rocRoller Stream-K pieces have to travel together. A kernarg
+    # without the grid and workspace, or a grid without the kernargs, makes
+    # the host size a flag region the kernel does not own.
+    skArgs = [a.get("semantic") for a in (ck.get("args") or [])
+              if str(a.get("semantic", "")).startswith("RR_SK")]
+    skGrid = any(g == "RocRollerStreamK" for g in grid)
+    skWorkspace = ck.get("workspaceType") == "RocRollerStreamK"
+    if skArgs or skGrid or skWorkspace:
+      if not (skArgs and skGrid and skWorkspace):
+        raise RuntimeError(
+          f"Custom kernel '{ck.get('name', '?')}' mixes rocRoller Stream-K "
+          f"pieces: grid {grid}, workspaceType {ck.get('workspaceType')!r}, "
+          f"RR_SK arguments {skArgs}. The RocRollerStreamK grid, the "
+          f"RocRollerStreamK workspace and the RR_SK kernargs are one kernel.")
 
     # Derive _GlobalAccumulation from GlobalSplitUAlgorithm so the C++
     # runtime sees a non-zero sizeMapping.globalAccumulation for GSU>1
@@ -3521,6 +3536,9 @@ class Solution(collections.abc.Mapping):
       return
 
     if isaInfoMap[isa].asmCaps.get("HasTHModifier", False):
+      # No nt bit here: resolve auto NonTemporalGate to 0 before the scope check reads its bits.
+      if state["NonTemporalGate"] == -1:
+        state["NonTemporalGate"] = 0
       reservedLoadHints = [
         "TemporalHint%s"%ch for ch in _cacheHintLoadTensors
         if state["TemporalHint%s"%ch] == 7
@@ -4751,6 +4769,9 @@ class Solution(collections.abc.Mapping):
     # tensor with K in dim1 (NN / NT / TT) counts rows and MX scales count MatrixInstK groups; both step
     # (GSUC ? 1 : GSU) k-tiles (tailFoldScaleKDim). Members of one descriptor set that step differently
     # update on their own waves (tailFoldSplitPair, tailFoldMixedSet).
+    # Persistent DataParallel / StreamK fold too: the host already counts ceil(K/DU) iterations per tile
+    # (getItersPerTile), each tile re-initializes its descriptors, and a StreamK work unit's K dim starts at
+    # K - StreamKLocalStart * DU (KernelWriterAssembly.tailFoldSkStart).
     if not state["ReuseAcrossPersistent"]:
       state.pop("_TailFolding", None)
       if tailFoldable(state):
@@ -8787,6 +8808,29 @@ class Solution(collections.abc.Mapping):
     if tdmStoreReject:
       reject(state, printRejectionReason, tdmStoreReject)
       return
+
+    # NonTemporalGate -1 (auto): `nt` evicts a line after its first L2 request, so use it only when
+    # every Gate dtype reads a full cache line per request. Otherwise, and without Gate, resolve to 0.
+    if state["NonTemporalGate"] == -1:
+      full = False
+      asmCaps = isaInfoMap[isa].asmCaps
+      if state["ProblemType"]["UseGateResidual"] and state["EnableMatrixInstruction"] \
+          and asmCaps["HasNTModifier"] and not asmCaps.get("HasTHModifier", False):
+        gateList = state["ProblemType"]["GateResidualDataTypeList"] or [state["ProblemType"]["DestDataType"]]
+        lineBytes = isaInfoMap[isa].archCaps["CacheLineBytes"]
+        # Same effective MFMA dimensions as ComputeStoreVgprsMFMA(Swap).
+        miT = min(state["MatrixInstM"], state["MatrixInstN"])
+        miM = state["MatrixInstM"] * state["MatrixInstBM"] if state["MatrixInstM"] == 4 else miT
+        miN = state["MatrixInstN"] * state["MatrixInstBN"] if state["MatrixInstN"] == 4 else miT
+        lanes = miM if state["SourceSwap"] else state["WavefrontSize"] // miN
+        svw = state["StoreVectorWidth"] if state["_VectorStore"] else 1
+        # SourceSwap lanes are VectorWidthA elements apart, so a smaller store width leaves gaps.
+        full = not (state["SourceSwap"] and svw < state["VectorWidthA"])
+        for gate in gateList:
+          laneBytes = svw * gate.numBytes()
+          if min(lineBytes, lanes * laneBytes) * min(1, 16 / laneBytes) < lineBytes:
+            full = False
+      state["NonTemporalGate"] = 4 if full else 0
 
     state["_PrefetchAcrossPersistentEnabled"] = bool(state["PrefetchAcrossPersistent"])
     Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)

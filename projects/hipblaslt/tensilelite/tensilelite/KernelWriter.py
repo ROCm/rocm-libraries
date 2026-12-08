@@ -24,6 +24,7 @@
 
 from .ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isPersistentDataParallel, isStreamK, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment
 from .CustomKernels import magicSizeSemantic
+from .AsmMemoryHelpers import isTensorLoadNoopAtomic, tensorLoadNoopAtomic
 from rocisa import rocIsa, countInstruction, countGlobalRead, \
             countLocalRead, countLocalWrite, countWeightedLocalRead, countWeightedLocalWrite, countMFMA, getMFMAs
 from .ir import SBitcmp1B32
@@ -118,6 +119,20 @@ def clusterBarrierSplitWaveLoop(kernel):
   # loop has to stay off or that clone cannot cover the accumulators.
   return bool(kernel.get("HalfPLR", 0) and kernel.get("ClusterBarrier", False)
               and kernel.get("InitCIterWmma", 0) != 1)
+
+
+def applyStinkyTofuOverrides(options, *overrideSets):
+  """Apply the StinkyTofu module option overrides to options, later sets winning.
+
+  A PrefetchLeadCycles > 0 replaces PrefetchLeadWmmas, so a set that gives PrefetchLeadWmmas
+  without PrefetchLeadCycles also clears PrefetchLeadCycles: the explicit lead in WMMAs then
+  takes effect instead of the lead KernelWriter computed in cycles.
+  """
+  for overrides in overrideSets:
+    options.update(overrides)
+    if "PrefetchLeadWmmas" in overrides and "PrefetchLeadCycles" not in overrides:
+      options["PrefetchLeadCycles"] = 0
+  return options
 
 
 def duplicateLabels(module):
@@ -3845,8 +3860,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
     # read would start at the K-advanced base, where tensor dim1 (SizeL) no
     # longer bounds K, and can run past the end of A/B.
+    # TailFolding: the partial iteration is an unrolled one, so only an empty K range (an empty StreamK work
+    # unit, whose K dim is negative) runs none.
     skipZeroIterLoads = None
-    if (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
+    tfNoRap = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+    if (kernel["enableTDMA"] and kernel["enableTDMB"] and (not kernel["NoTailLoop"] or tfNoRap)
         and self.states.currentTileWork.k_start is not None):
       skipZeroIterLoads = Label(self.labels.getNameInc("PapSkipZeroIterLoads"), "")
       module.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
@@ -5635,6 +5653,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(SMovB64(dst=sgpr("AddressBBase", 2), src=sgpr("AddressB", 2),
                          comment="snapshot tensor base B"))
 
+    if isTensorLoadNoopAtomic(kernel):
+      module.add(tensorLoadNoopAtomic(self, kernel, "before the wave's first tensor load"))
     module.add(loopComponent.openPersistentLoop(self, kernel))
 
     atileInfo = self.states.a.tileInfo
@@ -7053,6 +7073,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Open persistent loop
     loopComponent = Component.PersistentLoop.find(self)
 
+    if isTensorLoadNoopAtomic(kernel):
+      module.add(tensorLoadNoopAtomic(self, kernel, "before the wave's first tensor load"))
     module.add(loopComponent.openPersistentLoop(self, kernel))
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
@@ -7883,12 +7905,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       stinky_module_options["PrefetchLeadWmmas"] = \
         4 if not kernel["HalfPLR"] else \
         25 if kernel["ProblemType"]["DataTypeA"].numBytes() < 1 else 30
+      # With HalfPLR the lead comes from the time the prefetch group's GL2 chunks need to drain
+      # (GL2PrefetchLoad.leadCycles; stinkytofu turns the cycles into WMMAs of the loop). 0 keeps
+      # the constant lead above; an override of PrefetchLeadWmmas alone also sets it to 0.
+      stinky_module_options["PrefetchLeadCycles"] = \
+        self.gl2PrefetchLeadCycles(kernel, tensorParametersA, tensorParametersB) \
+        if kernel["HalfPLR"] and kernel["PrefetchGL2"] else 0
       if self.states.localReadSideOrder[0] == "B":
         stinky_module_options["DsReadOrder"] = 0  # Preserve selected B-then-A emission.
-      # Tuning overrides from GlobalParameters win over the values above.
-      stinky_module_options.update(globalParameters.get("StinkyTofuModuleOptions") or {})
-
-      stinky_module_options.update(kernel.get("_StinkyTofuParameters") or {})
+      # Tuning overrides from GlobalParameters, then the kernel's own, win over the values above.
+      applyStinkyTofuOverrides(stinky_module_options,
+                               globalParameters.get("StinkyTofuModuleOptions") or {},
+                               kernel.get("_StinkyTofuParameters") or {})
       print2(f"StinkyTofu module options: {stinky_module_options}")
       # The CFG builder aborts the whole process on a label defined twice, taking
       # every other kernel of the run, or a test session, down with it. Fail only
@@ -13259,6 +13287,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def gl2PrefetchIssueLoad(self, kernel, tPA, tPB) -> Module:
     return ""
+
+  @abc.abstractmethod
+  def gl2PrefetchLeadCycles(self, kernel, tPA, tPB) -> int:
+    return 0
   
   @abc.abstractmethod
   def gl2PrefetchClearIncrement(self, kernel, tPA, tPB) -> Module:

@@ -40,6 +40,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_off_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_partitioned_gemm_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk5_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_multistream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
@@ -87,7 +88,21 @@ if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
     )
+    # A filtered or custom device library may leave out the fused kernels.
+    if(HIPBLASLT_ENABLE_DEVICE AND NOT TENSILELITE_LOGIC_FILTER AND NOT HIPBLASLT_LIBLOGIC_PATH)
+        target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_TEST_FULL_DEVICE_LIBRARY)
+    endif()
+    # Host only: GPU targets lack the check. Trap mode needs no sanitizer runtime.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set_source_files_properties(
+            ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
+            TARGET_DIRECTORY hipblaslt-test
+            PROPERTIES COMPILE_OPTIONS
+                "-Xarch_host;-fsanitize=enum;-Xarch_host;-fsanitize-trap=enum"
+        )
+    endif()
 endif()
 
 # The online tuner's unit tests, against a private copy of the tuner; a shared
@@ -100,9 +115,8 @@ if(HIPBLASLT_BUILD_SHARED_LIBS AND NOT HIPBLASLT_ENABLE_COVERAGE)
     )
 endif()
 
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     target_sources(hipblaslt-test PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_multiprocess_gtest.cpp
     )
 endif()

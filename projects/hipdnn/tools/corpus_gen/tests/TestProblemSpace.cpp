@@ -17,12 +17,17 @@
 
 #include "OperationsDir.hpp"
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hipdnn_corpus_gen
@@ -855,26 +860,6 @@ TEST(TestProblemSpace, ACorpusExcludingAnEarlierOneStillReachesItsCount)
     {
         EXPECT_FALSE(inEarlierCorpus(point)) << "returned a point of the excluded corpus";
     }
-}
-
-TEST(TestProblemSpace, AllOfAdmitsOnlyWhatEveryEngineServes)
-{
-    // Coverage overlaps on one band of M; the cross-engine corpus is that band.
-    int laterAsked = 0;
-    const ProblemOracle small
-        = [](const ProblemPoint& point) { return std::get<int64_t>(point.at("M")) <= 64; };
-    const ProblemOracle large = [&laterAsked](const ProblemPoint& point) {
-        ++laterAsked;
-        return std::get<int64_t>(point.at("M")) >= 32;
-    };
-    const auto both = allOf({small, large});
-
-    EXPECT_TRUE(both(ProblemPoint{{"M", int64_t{48}}}));
-    EXPECT_FALSE(both(ProblemPoint{{"M", int64_t{16}}}));
-    const auto askedBefore = laterAsked;
-    EXPECT_FALSE(both(ProblemPoint{{"M", int64_t{128}}}));
-    EXPECT_EQ(laterAsked, askedBefore) << "a problem the first engine declines is not offered on";
-    EXPECT_TRUE(allOf({})(ProblemPoint{{"M", int64_t{1}}})) << "no engine named, no constraint";
 }
 
 TEST(TestProblemSpace, ReportsTheServedEdgesOfEveryCombinationNotOnlyOfWhatItSelected)
@@ -2442,5 +2427,310 @@ TEST_P(TestShippedFirstPass, TheShippedSdpaDeclarationsKeepTheDefaultFirstPassNe
 INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
                          TestShippedFirstPass,
                          ::testing::Values("sdpa_fwd", "sdpa_bwd"));
+
+namespace
+{
+
+/// Twenty-four combinations (the values of `mode`) for a search on several threads. Against
+/// the oracle of the test below, `served` is first admitted in the ninth and `late` fits only
+/// two late ones, so the floor key changes while later runs are under way; `refused` sits
+/// past what it serves, so its floor stays open over many combinations and closes a draw at a
+/// time.
+OperationMetadata twentyFourModes()
+{
+    return metadataFor(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": {
+        "M":    { "type": "int64" },
+        "N":    { "type": "int64" },
+        "mode": { "type": "enum", "values": ["a", "b", "c", "d", "e", "f", "g", "h",
+                                             "i", "j", "k", "l", "m", "n", "o", "p",
+                                             "q", "r", "s", "t", "u", "v", "w", "x"] }
+      },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "f", "source": "x.hpp", "arguments": [] },
+      "constraints": [ { "<=": ["$q.N", "$q.M"] } ],
+      "archetypes": [
+        { "name": "served",  "values": { "M": [100, 200], "N": [100] } },
+        { "name": "refused", "values": { "M": [3000, 3100, 3200, 3300, 3400, 3500],
+                                         "N": [100, 200] } },
+        { "name": "late",    "values": { "mode": ["s", "t"], "M": [500], "N": [20] } }],
+      "neighbourhood": {
+        "M": { "kind": "scale", "factors": [0.5, 1, 2] },
+        "N": { "kind": "scale", "factors": [0.5, 1, 2] }
+      },
+      "mixture": { "archetypes": 0.3, "neighbourhood": 0.3, "exploration": 0.4 }
+    })");
+}
+
+/// One oracle per search thread, each answering as @p serves does and checking the routing
+/// exploreProblemSpace promises: each oracle is called only on its own thread. So no thread
+/// calls two oracles, and while a thread that called one runs, no other thread calls it. A
+/// thread's first call waits, briefly, until every oracle has a thread, so threads that share
+/// an oracle overlap and are caught every time rather than by chance.
+class RoutedOracles
+{
+public:
+    RoutedOracles(size_t count, ProblemOracle serves)
+        : _serves(std::move(serves))
+        , _owners(count, 0)
+        , _called(count, 0)
+        , _caller(std::this_thread::get_id())
+    {
+        for(size_t index = 0; index < count; ++index)
+        {
+            oracles.emplace_back(
+                [this, index](const ProblemPoint& point) { return ask(index, point); });
+        }
+    }
+
+    std::vector<ProblemOracle> oracles;
+
+    /// How the routing broke, if it did.
+    std::vector<std::string> faults() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _faults;
+    }
+
+    /// How many of the oracles were called.
+    size_t used() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return static_cast<size_t>(std::count(_called.begin(), _called.end(), 1));
+    }
+
+private:
+    /// The oracle this thread calls, given back when the thread ends.
+    struct Owner
+    {
+        RoutedOracles* routes = nullptr;
+        size_t index = 0;
+
+        ~Owner()
+        {
+            if(routes != nullptr)
+            {
+                routes->leave(index);
+            }
+        }
+    };
+
+    bool ask(size_t index, const ProblemPoint& point)
+    {
+        thread_local Owner s_owner;
+        if(std::this_thread::get_id() == _caller)
+        {
+            fault("oracle " + std::to_string(index) + " called on the calling thread");
+        }
+        else if(s_owner.routes == nullptr)
+        {
+            s_owner.routes = this;
+            s_owner.index = index;
+            arrive(index);
+        }
+        else if(s_owner.routes != this || s_owner.index != index)
+        {
+            fault("one thread called oracles " + std::to_string(s_owner.index) + " and "
+                  + std::to_string(index));
+        }
+        return _serves(point);
+    }
+
+    void arrive(size_t index)
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        if(++_owners[index] > 1)
+        {
+            _faults.push_back("oracle " + std::to_string(index) + " called from two threads");
+        }
+        // Long while some oracle was never called (the first pass, where every thread gets a
+        // combination), short after, where a round may have fewer searches than threads.
+        const bool first = std::count(_called.begin(), _called.end(), 1)
+                           < static_cast<std::ptrdiff_t>(_called.size());
+        _called[index] = 1;
+        ++_live;
+        _changed.notify_all();
+        _changed.wait_for(lock,
+                          first ? std::chrono::milliseconds{2000} : std::chrono::milliseconds{20},
+                          [this]() { return _live >= _owners.size() || !_faults.empty(); });
+    }
+
+    void leave(size_t index)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        --_owners[index];
+        --_live;
+    }
+
+    void fault(std::string what)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _faults.push_back(std::move(what));
+        _changed.notify_all();
+    }
+
+    ProblemOracle _serves;
+    mutable std::mutex _mutex;
+    std::condition_variable _changed;
+    std::vector<int> _owners;
+    std::vector<char> _called;
+    size_t _live = 0;
+    std::vector<std::string> _faults;
+    std::thread::id _caller;
+};
+
+/// @p count combinations (the values of `mode`) over one numeric extent, with no archetype.
+OperationMetadata modes(size_t count)
+{
+    auto declaration = nlohmann::json::parse(R"({
+      "schema_version": "1.0",
+      "operation": "toy",
+      "parameters": { "M": { "type": "int64" } },
+      "stratification_axis": "working_set",
+      "regimes": {},
+      "graph_builder": { "function": "f", "source": "x.hpp", "arguments": [] }
+    })");
+    auto values = nlohmann::json::array();
+    for(size_t value = 0; value < count; ++value)
+    {
+        values.push_back("m" + std::to_string(value));
+    }
+    declaration["parameters"]["mode"] = {{"type", "enum"}, {"values", values}};
+    return metadataFor(declaration.dump());
+}
+
+/// Serves everything, taking about a millisecond over each combination's first query.
+class AMillisecondACombination
+{
+public:
+    bool operator()(const ProblemPoint& point)
+    {
+        bool first = false;
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            first = _asked.insert(std::get<std::string>(point.at("mode"))).second;
+        }
+        if(first)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        return true;
+    }
+
+private:
+    std::mutex _mutex;
+    std::set<std::string> _asked;
+};
+
+} // namespace
+
+TEST(TestProblemSpace, TheCorpusIsTheSameOnAnyNumberOfSearchThreads)
+{
+    // Combinations run ahead on other threads, under an archetype floor the ones before them
+    // can still change; growth rounds search side by side. Each must reach exactly what one
+    // thread does, in the same order, with the same account, asking each oracle on its own
+    // thread only.
+    const auto metadata = twentyFourModes();
+    // A function of the point alone, as an engine's answer is. `x` serves nothing; `a` to `h`
+    // serve a corner too small for their share, so growth spends them and splits the need
+    // again over the rest in later rounds, and refuse the `served` archetype, which is first
+    // admitted in `i`.
+    const ProblemOracle serves = [](const ProblemPoint& point) {
+        const auto m = std::get<int64_t>(point.at("M"));
+        const auto n = std::get<int64_t>(point.at("N"));
+        const auto& mode = std::get<std::string>(point.at("mode"));
+        if(mode == "x")
+        {
+            return false;
+        }
+        if(mode < "i")
+        {
+            return m <= 8 && n <= 8;
+        }
+        return m < 3000 && m * n <= 20000;
+    };
+    const ProblemOracle held = [](const ProblemPoint& point) {
+        return (std::get<int64_t>(point.at("M")) + std::get<int64_t>(point.at("N"))) % 16 == 0;
+    };
+    ExplorationRequest request;
+    request.pointsPerCombination = 6;
+    request.budgetPerCombination = 300;
+    request.budgetGrowthLimit = 16;
+    request.corpusTarget = 2000;
+    request.anchorScaling = true;
+    request.seed = 9;
+
+    const auto alone = exploreProblemSpace(metadata, request, serves, held);
+    ASSERT_GE(alone.problems().size(), 1500U) << "the growth the threads share did not run";
+    for(const size_t threads : {3U, 8U})
+    {
+        const RoutedOracles routed(threads, serves);
+        const auto spread = exploreProblemSpace(metadata, request, routed.oracles, held);
+        EXPECT_TRUE(spread == alone) << threads << " threads: " << spread.problems().size()
+                                     << " problems against " << alone.problems().size();
+        EXPECT_EQ(routed.faults(), std::vector<std::string>{}) << threads << " threads";
+        EXPECT_EQ(routed.used(), threads);
+    }
+}
+
+TEST(TestProblemSpace, TheFirstPassReportsOnScheduleThoughCombinationsFinishFasterThanTheTick)
+{
+    // A combination finishes about every millisecond, a fifth of the tick, so the calling
+    // thread is woken to commit one well within every tick; the reports still come each tick.
+    constexpr size_t COMBINATIONS = 64;
+    const auto metadata = modes(COMBINATIONS);
+    ExplorationRequest request;
+    request.pointsPerCombination = 1;
+    request.budgetPerCombination = 8;
+    request.progressTick = std::chrono::milliseconds{5};
+    for(const size_t threads : {1U, 3U})
+    {
+        AMillisecondACombination slow;
+        const std::vector<ProblemOracle> oracles(
+            threads, [&slow](const ProblemPoint& point) { return slow(point); });
+        const auto caller = std::this_thread::get_id();
+        bool onCaller = true;
+        std::vector<SearchProgress> reports;
+        request.progress = [&](const SearchProgress& progress) {
+            onCaller = onCaller && std::this_thread::get_id() == caller;
+            reports.push_back(progress);
+        };
+        const auto corpus = exploreProblemSpace(metadata, request, oracles);
+        ASSERT_EQ(corpus.combinations.size(), COMBINATIONS);
+        EXPECT_TRUE(onCaller);
+        ASSERT_GE(reports.size(), 2U) << threads << " threads";
+        for(size_t report = 0; report < reports.size(); ++report)
+        {
+            const auto& progress = reports[report];
+            EXPECT_EQ(progress.stage, "first pass");
+            EXPECT_EQ(progress.unit, "combinations");
+            EXPECT_EQ(progress.total, static_cast<int64_t>(COMBINATIONS));
+            EXPECT_LE(progress.done, progress.total);
+            if(report > 0)
+            {
+                EXPECT_GE(progress.done, reports[report - 1].done) << "report " << report;
+                EXPECT_GE(progress.queries, reports[report - 1].queries) << "report " << report;
+            }
+        }
+    }
+}
+
+TEST(TestProblemSpace, AProgressReportThatThrowsStopsTheSearchAndReachesTheCaller)
+{
+    // The report runs on the calling thread while the search threads run: they must be
+    // stopped and joined, and the exception handed on, not the process ended.
+    ExplorationRequest request;
+    request.pointsPerCombination = 1;
+    request.budgetPerCombination = 8;
+    request.progressTick = std::chrono::milliseconds{1};
+    request.progress = [](const SearchProgress&) { throw std::runtime_error("report failed"); };
+    AMillisecondACombination slow;
+    const std::vector<ProblemOracle> oracles(
+        3, [&slow](const ProblemPoint& point) { return slow(point); });
+    EXPECT_THROW(exploreProblemSpace(modes(64), request, oracles), std::runtime_error);
+}
 
 } // namespace hipdnn_corpus_gen

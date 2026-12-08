@@ -272,14 +272,14 @@ namespace TensileLite
                 ("init-alpha",               po::value<InitMode>()->default_value(InitMode::Two), "Initialization for alpha")
                 ("init-beta",                po::value<InitMode>()->default_value(InitMode::Two), "Initialization for beta")
                 ("init-bias",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for bias")
-                ("init-scaleA",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleA")
-                ("init-scaleB",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleB")
+                ("init-scaleA",              po::value<InitMode>(), "Initialization for scaleA (default Two, or Maf1_0 when init-a is Maf1_0)")
+                ("init-scaleB",              po::value<InitMode>(), "Initialization for scaleB (default Two, or Maf1_0 when init-b is Maf1_0)")
                 ("init-scaleC",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleC")
                 ("init-scaleD",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleD")
                 ("init-scaleAlphaVec",       po::value<InitMode>()->default_value(InitMode::One), "Initialization for scaleAlphaVec")
-                ("init-mx-a",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for MX Scale for A")
-                ("init-mx-b",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for MX Scale for B")
-                ("mx-data-generator",        po::value<int>()->default_value(-1), "A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator for A/B, MX or not (non-MX A/B must be FP8/BF8). 0: init-a/init-b like non-MX inputs, MX or not, with MX scales from init-mx-a/init-mx-b (MX FP8/BF8/FP4 data).")
+                ("init-mx-a",                po::value<InitMode>(), "Initialization for MX Scale for A (default One, or the init-a mode when init-a is Maf1_0, Maf2_0 or Maf2_0UnitScale)")
+                ("init-mx-b",                po::value<InitMode>(), "Initialization for MX Scale for B (default One, or the init-b mode when init-b is Maf1_0, Maf2_0 or Maf2_0UnitScale)")
+                ("mx-data-generator",        po::value<int>()->default_value(-1), "A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator for A/B, MX or not (non-MX A/B must be FP8/BF8; a non-MX side with a Maf* init keeps that init). 0: init-a/init-b like non-MX inputs, MX or not, with MX scales from init-mx-a/init-mx-b (MX FP8/BF8/FP4 data).")
                 ("pristine-on-gpu",          po::value<bool>()->default_value(true), "Keep a pristine copy of inputs on GPU for performance")
                 ("c-equal-d",                po::value<bool>()->default_value(false), "C equals D")
                 ("print-valids",             po::value<bool>()->default_value(false), "Print values that pass validation")
@@ -322,7 +322,7 @@ namespace TensileLite
                 ("use-default-stream",       po::value<bool>()->default_value(false), "Use default Hip stream to run kernels.")
 
                 ("num-warmups",              po::value<int>()->default_value(0), "Number of warmups to run")
-                ("sync-after-warmups",       po::value<bool>()->default_value(true), "Synchronize GPU after warmup kernel runs")
+                ("sync-after-warmups",       po::value<bool>()->default_value(true), "Synchronize GPU after warmup kernel runs (ignored when nothing is timed)")
                 ("num-benchmarks",           po::value<int>()->default_value(1), "Number of benchmarks to run")
                 ("num-enqueues-per-sync",    po::value<int>()->default_value(1), "Enqueues per sync, will affect by min-flops-per-sync")
                 ("max-enqueues-per-sync",    po::value<int>()->default_value(-1), "Max Enqueues per sync, will affect by min-flops-per-sync")
@@ -1219,6 +1219,10 @@ int main(int argc, const char* argv[])
         exit(1);
     }
 
+    // Only BenchmarkTimer reads the warmup timing events; without a reader the warmups are
+    // launched without events and the listeners get empty event sets.
+    bool const warmupEvents = BenchmarkTimer::readsWarmupEvents(args);
+
     {
         // Re-seed before data init: HIP runtime init above may consume rand() non-deterministically
         srand(seed);
@@ -1767,10 +1771,11 @@ int main(int argc, const char* argv[])
                                 auto const   warmupSetupStart  = TimingClock::now();
                                 size_t       warmupInvocations = listeners.numWarmupRuns();
                                 size_t       warmupEventCount  = kernels[0][0].size();
+                                size_t       warmupEventSets = warmupEvents ? warmupInvocations : 0;
                                 TimingEvents warmupStartEvents(
-                                    active, warmupInvocations, warmupEventCount);
+                                    active, warmupEventSets, warmupEventCount);
                                 TimingEvents warmupStopEvents(
-                                    active, warmupInvocations, warmupEventCount);
+                                    active, warmupEventSets, warmupEventCount);
                                 recordTimingSince("warmup_events_setup", warmupSetupStart);
 
                                 // I-cache rotation counter: increments per launchKernels call
@@ -1834,12 +1839,19 @@ int main(int argc, const char* argv[])
                                 // end-of-iteration attribution sync below).
                                 bool iterationLaunched = false;
 
+                                auto launchWarmup = [&](size_t i) {
+                                    if(warmupEvents)
+                                        launchAll(&warmupStartEvents, &warmupStopEvents, i);
+                                    else
+                                        launchAll(nullptr, nullptr, 0);
+                                };
+
                                 if(warmupInvocations > 0)
                                 {
                                     {
                                         ScopedTimer timer("warmup_runs");
                                         listeners.preWarmup();
-                                        launchAll(&warmupStartEvents, &warmupStopEvents, 0);
+                                        launchWarmup(0);
                                         iterationLaunched = true;
                                     }
 
@@ -1864,7 +1876,7 @@ int main(int argc, const char* argv[])
                                     {
                                         ScopedTimer timer("warmup_runs");
                                         for(int i = 1; i < warmupInvocations; i++)
-                                            launchAll(&warmupStartEvents, &warmupStopEvents, i);
+                                            launchWarmup(i);
                                         listeners.postWarmup(warmupStartEvents, warmupStopEvents);
                                     }
                                 }
