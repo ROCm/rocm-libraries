@@ -5,6 +5,9 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] shuffle, reduce: the DPP row_xmask / permlanex16 paths (std.shuffle.reduce, std.reduce "auto" / "dpp") run
+  on gfx1250 too (gfx12 ISA heritage; std.target's has_dpp_row_xmask / has_permlanex16); it took the ds_swizzle /
+  bpermute fallback, keyed on is_rdna. Code objects of other targets are unchanged.
 - [minor] wmma (3), mma (3), block.gemm: gfx1250 atoms. `std.wmma` has a `gfx1250` family: 16x16x32 f16 / bf16 and
   exact-fp32 16x16x4 (`atom("f32")`, no TF32 rounding), with the instruction's operand modifiers (all off).
   `std.mma` admits family `wmma_gfx1250` (it declined it); `std.block.gemm` accepts the atom. New contract field
