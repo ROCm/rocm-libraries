@@ -15,7 +15,7 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Optimized
 ### Resolved issues
 
-* Fixed SYEVJ/HEEVJ never reporting non-convergence (`info = 1`) for n <= 58 when `max_sweeps` was reached or the input contains NaN. GESVDJ and SYGVJ/HEGVJ inherit the fix, as do SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ when they call SYEVJ directly.
+* Fixed SYEVJ/HEEVJ never reporting non-convergence (`info = 1`) for n <= 58 when `max_sweeps` was reached or an off-diagonal entry is NaN or Inf. GESVDJ and SYGVJ/HEGVJ inherit the fix, as do SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ when they call SYEVJ directly.
 
 ### Known issues
 

@@ -50,32 +50,26 @@ using real_of = decltype(std::real(T{}));
 template <typename T>
 struct syevj_result
 {
-    vector<real_of<T>> W; // bc * n eigenvalues
-    vector<T> V; // bc * n * n eigenvectors
-    vector<real_of<T>> residual;
-    vector<rocblas_int> n_sweeps;
-    vector<rocblas_int> info;
+    vector<real_of<T>> W; // n eigenvalues
+    rocblas_int n_sweeps;
+    rocblas_int info;
 };
 
-/* Runs strided-batched syevj/heevj on bc column-major n-by-n matrices stored
-   back to back in hA, with eigenvectors and ascending eigenvalues, into r. */
+/* Runs strided-batched syevj/heevj (batch of one) on the column-major n-by-n matrix hA,
+   with eigenvectors and ascending eigenvalues, into r. */
 template <typename T>
-void run_syevj(syevj_result<T>& r,
-               rocblas_int n,
-               const vector<T>& hA,
-               rocblas_int bc = 1,
-               rocblas_int max_sweeps = 100,
-               rocblas_fill uplo = rocblas_fill_upper)
+void run_syevj(syevj_result<T>& r, rocblas_int n, const vector<T>& hA, rocblas_int max_sweeps = 100)
 {
     using S = real_of<T>;
     const rocblas_stride stA = rocblas_stride(n) * n;
+    ASSERT_EQ(hA.size(), size_t(stA));
     rocblas_local_handle handle;
 
-    device_strided_batch_vector<T> dA(stA, 1, stA, bc);
-    device_strided_batch_vector<S> dW(n, 1, n, bc);
-    device_strided_batch_vector<S> dres(1, 1, 1, bc);
-    device_strided_batch_vector<rocblas_int> dsweeps(1, 1, 1, bc);
-    device_strided_batch_vector<rocblas_int> dinfo(1, 1, 1, bc);
+    device_strided_batch_vector<T> dA(stA, 1, stA, 1);
+    device_strided_batch_vector<S> dW(n, 1, n, 1);
+    device_strided_batch_vector<S> dres(1, 1, 1, 1);
+    device_strided_batch_vector<rocblas_int> dsweeps(1, 1, 1, 1);
+    device_strided_batch_vector<rocblas_int> dinfo(1, 1, 1, 1);
     CHECK_HIP_ERROR(dA.memcheck());
     CHECK_HIP_ERROR(dW.memcheck());
     CHECK_HIP_ERROR(dres.memcheck());
@@ -83,23 +77,16 @@ void run_syevj(syevj_result<T>& r,
     CHECK_HIP_ERROR(dinfo.memcheck());
     CHECK_HIP_ERROR(hipMemcpy(dA.data(), hA.data(), sizeof(T) * hA.size(), hipMemcpyHostToDevice));
 
-    CHECK_ROCBLAS_ERROR(rocsolver_syevj_heevj(true, handle, rocblas_esort_ascending,
-                                              rocblas_evect_original, uplo, n, dA.data(), n, stA,
-                                              S(0), dres.data(), max_sweeps, dsweeps.data(),
-                                              dW.data(), rocblas_stride(n), dinfo.data(), bc));
+    CHECK_ROCBLAS_ERROR(rocsolver_syevj_heevj(
+        true, handle, rocblas_esort_ascending, rocblas_evect_original, rocblas_fill_upper, n,
+        dA.data(), n, stA, S(0), dres.data(), max_sweeps, dsweeps.data(), dW.data(),
+        rocblas_stride(n), dinfo.data(), 1));
 
-    r.W.resize(size_t(n) * bc);
-    r.V.resize(size_t(stA) * bc);
-    r.residual.resize(bc);
-    r.n_sweeps.resize(bc);
-    r.info.resize(bc);
-    CHECK_HIP_ERROR(hipMemcpy(r.W.data(), dW.data(), sizeof(S) * r.W.size(), hipMemcpyDeviceToHost));
-    CHECK_HIP_ERROR(hipMemcpy(r.V.data(), dA.data(), sizeof(T) * r.V.size(), hipMemcpyDeviceToHost));
-    CHECK_HIP_ERROR(hipMemcpy(r.residual.data(), dres.data(), sizeof(S) * bc, hipMemcpyDeviceToHost));
-    CHECK_HIP_ERROR(hipMemcpy(r.n_sweeps.data(), dsweeps.data(), sizeof(rocblas_int) * bc,
-                              hipMemcpyDeviceToHost));
+    r.W.resize(n);
+    CHECK_HIP_ERROR(hipMemcpy(r.W.data(), dW.data(), sizeof(S) * n, hipMemcpyDeviceToHost));
     CHECK_HIP_ERROR(
-        hipMemcpy(r.info.data(), dinfo.data(), sizeof(rocblas_int) * bc, hipMemcpyDeviceToHost));
+        hipMemcpy(&r.n_sweeps, dsweeps.data(), sizeof(rocblas_int), hipMemcpyDeviceToHost));
+    CHECK_HIP_ERROR(hipMemcpy(&r.info, dinfo.data(), sizeof(rocblas_int), hipMemcpyDeviceToHost));
 }
 
 /* n-by-n Hilbert matrix: dense and far from diagonal, so one sweep cannot diagonalize it. */
@@ -122,24 +109,27 @@ TEST(checkin_lapack, SYEVJ_reports_non_convergence)
     {
         syevj_result<float> full, capped;
         run_syevj(full, n, hilbert(n));
-        ASSERT_EQ(full.info[0], 0) << "n = " << n;
-        ASSERT_GT(full.n_sweeps[0], 1) << "n = " << n << ": converges too fast to exercise the cap";
+        ASSERT_EQ(full.info, 0) << "n = " << n;
+        ASSERT_GT(full.n_sweeps, 1) << "n = " << n << ": converges too fast to exercise the cap";
 
-        run_syevj(capped, n, hilbert(n), 1, 1);
-        EXPECT_EQ(capped.info[0], 1) << "n = " << n << ": capped at one sweep";
-        EXPECT_EQ(capped.n_sweeps[0], 1) << "n = " << n;
+        run_syevj(capped, n, hilbert(n), 1);
+        EXPECT_EQ(capped.info, 1) << "n = " << n << ": capped at one sweep";
+        EXPECT_EQ(capped.n_sweeps, 1) << "n = " << n;
     }
 }
 
-/* A NaN entry reports non-convergence on both paths. */
-TEST(checkin_lapack, SYEVJ_nan_reports_non_convergence)
+/* A NaN or Inf off-diagonal entry reports non-convergence on both paths. */
+TEST(checkin_lapack, SYEVJ_nonfinite_reports_non_convergence)
 {
-    for(rocblas_int n : {8, 59})
-    {
-        auto hA = hilbert(n);
-        hA[0 + 1 * n] = hA[1 + 0 * n] = std::numeric_limits<float>::quiet_NaN();
-        syevj_result<float> r;
-        run_syevj(r, n, hA);
-        EXPECT_EQ(r.info[0], 1) << "n = " << n;
-    }
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for(float bad : {nan, inf})
+        for(rocblas_int n : {8, 58, 59})
+        {
+            auto hA = hilbert(n);
+            hA[0 + 1 * n] = hA[1 + 0 * n] = bad;
+            syevj_result<float> r;
+            run_syevj(r, n, hA);
+            EXPECT_EQ(r.info, 1) << "n = " << n << ", entry " << bad;
+        }
 }

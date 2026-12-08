@@ -344,10 +344,10 @@ __device__ void run_syevj(const rocblas_int dimx,
             *residual = sqrt(local_res);
             *n_sweeps = sweeps;
 
-            // 1 when the cap ended the loop or the residual is NaN (which the blocked path also
-            // reports as 1); callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
+            // 1 when the cap ended the loop or the residual is NaN or Inf, as on the blocked path;
+            // callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
             if(info)
-                *info = (local_res <= tolerance) ? 0 : 1;
+                *info = (std::isfinite(local_res) && local_res <= tolerance) ? 0 : 1;
         }
 
         // update W
