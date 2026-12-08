@@ -1925,20 +1925,26 @@ at most every 30 seconds while it advances.
 UHD_PROGRESS stage=<phase> done=<n> total=<n|?> unit=<word> ts=<unix seconds>
 ```
 
-`done` counts `unit`s finished out of `total` (`?` when no sound bound is known) within that
-phase, and never falls within it; a new phase, or a new `total` or `unit`, starts a new count.
-A phase that stops early (early stopping, an elimination that converges) ends below `total`.
-A phase that fails prints no end line. Stdout and every file written are the same as without
-these lines.
+Every phase begins with a start line at `done=0`. `done` counts `unit`s finished out of
+`total` (`?` when no sound bound is known) and never falls within a phase. The same stage,
+unit and total can repeat in consecutive phases (a `train` phase per metric `generate` trains
+and per `--group-by-feature` group), so a reader detects a new phase by its start line. A
+phase that stops early (early stopping, an elimination that converges) ends below `total`; a
+phase that fails prints no end line. Stdout and every file written are the same as without
+these lines, and a stderr that is closed or whose reader went away stops the lines, never the
+command.
+
+The fields are fixed: none is renamed, reordered or given a new meaning, and none is
+appended. A format that needs to change gets a new prefix instead of `UHD_PROGRESS`.
 
 | Phase | Unit | Counts |
 |-------|------|--------|
 | `models` | `model` | models `generate` has trained and scored, of one per metric |
 | `feature-search` | `round` | backward-elimination rounds scored, of an upper bound from the correlated clusters, `DROP_FRACTION` and the floor (the one-at-a-time prune that follows prints no lines) |
 | `feature-pass` | `candidate` | derived features the `mlp_data` adapter pass has tried, of those it chose to try |
-| `train` | `cv-round`, then `round` | LightGBM: cross-validated boosting rounds of `--num-boost-round`, then the final fit's rounds of those cross-validation chose |
+| `train` | `cv-round`, then `round` | LightGBM: cross-validated boosting rounds of `--num-boost-round`, then the final fit's rounds of those cross-validation chose; with `--group-by-feature`, once for the whole model and once per group |
 | `train` | `epoch` | `mlp_data`: epochs of `--mlp-members` × `--mlp-epochs`; a member that stops early counts its remaining epochs |
-| `evaluate` | `problem` | held-out problems scored |
+| `evaluate` | `problem` | held-out problems scored, by every role including `predict_engine` |
 
 `linear_data` and the non-LightGBM model families print no `train` lines. The fits a feature
 search scores sets with print none either; the search reports its own phases.
