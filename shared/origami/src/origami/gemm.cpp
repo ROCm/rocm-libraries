@@ -2988,9 +2988,12 @@ static double tile_latency_impl(const problem_t&      problem,
   const double wg_score = w4
       ? std::clamp(wgs_per_cu * waves_per_wg / (heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU * simds_per_cu), 0.0, 1.0)
       : std::clamp(wgs_per_cu / heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU, 0.0, 1.0);
+  // W4A16 (gfx1150, gfx1151) has no such slowdown: with the global loads removed
+  // (DebugDisableInstrMask, 2200 MHz), its kernels with a score below 1 ran as fast per
+  // K-iteration as those with 1, and the 1/score charge put them 1.3-1.6x over the time.
   constexpr double PER_WAVE_MIN_SCORE = 1.0 / 1.5;
   const double per_wave_score =
-      hardware.is_cdna5() ? 1.0 : std::max(wg_score, PER_WAVE_MIN_SCORE);
+      (hardware.is_cdna5() || w4) ? 1.0 : std::max(wg_score, PER_WAVE_MIN_SCORE);
 
   const double simds_busy = std::min(simds_per_cu, waves_per_wg * wgs_per_cu);
 
@@ -3185,13 +3188,18 @@ static double tile_latency_impl(const problem_t&      problem,
   // Per-K-iter loop bookkeeping (branch / counter / barrier).  Deeper PGR keeps
   // more reads in flight and overlaps most of this, so expose only a fraction.  gfx1250: the
   // measured fixed cost of a K-iteration, which grows with the workgroup's waves.
+  // W4A16 (gfx1150, gfx1151): a workgroup's bookkeeping is a wait the other resident workgroups
+  // fill, so it costs once per CU, not once per workgroup.  With the global loads removed
+  // (DebugDisableInstrMask, 2200 MHz), the kernels with two or more workgroups per CU ran this
+  // term at 0.2-0.3 of its charge (fit of time against the model's terms).
   const double pgr_loop_overlap =
       (pgr >= 3) ? (1.0 / static_cast<double>(pgr - 1)) : 1.0;
+  const double loop_sharing_wgs = w4 ? std::max(1.0, wgs_per_cu) : 1.0;
   const double L_loop_overhead =
       hardware.is_cdna5()
           ? heuristic_defaults_t::GFX1250_KITER_FIXED_CLK * static_cast<double>(k_iters)
           : heuristic_defaults_t::K_ITER_LOOP_OVERHEAD * static_cast<double>(k_iters) *
-                pgr_loop_overlap;
+                pgr_loop_overlap / loop_sharing_wgs;
 
   // A multicast load completes only when every peer has issued it, so cluster peers advance in
   // lockstep through a cluster-barrier handshake at each in-loop tensor load, plus one before

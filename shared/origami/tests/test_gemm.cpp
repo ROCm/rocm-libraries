@@ -258,6 +258,29 @@ TEST_CASE("GEMM: gfx115x tiles narrower than their macro tile cost the whole til
   CHECK(tile(gfx1100, 4096, 8) > 4.0 * tile(gfx1100, 4096, 128));
 }
 
+TEST_CASE("GEMM: W4A16 compute does not grow with fewer resident waves", "[gemm][w4a16][gfx1151]") {
+  // A W4A16 tile's MI and dequantize work takes the same time per K-iteration whether one
+  // 4-wave workgroup or several share the CU, and the resident workgroups share the loop
+  // bookkeeping.  Data parallel, 103 tiles per CU: occupancy 1 holds half a workgroup per CU
+  // (counted on 4 SIMDs, a CU has 2), occupancy 4 two.
+  const auto gfx1151 = make_w4a16_gfx1151_hardware();
+  auto tile          = [&](origami::data_type_t a_dtype, int occupancy) {
+    auto problem    = make_problem(4096, 4096, 4096);
+    problem.a_dtype = a_dtype;
+    problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
+    problem.num_cus = 40;
+    auto config     = make_config(64, 64, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+    origami::gemm::context_t ctx(problem, gfx1151, config);
+    return origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx);
+  };
+  const double lone = tile(origami::data_type_t::Int4, 1), shared = tile(origami::data_type_t::Int4, 4);
+  CAPTURE(lone, shared);
+  // Only the epilogue's exposure and the shared bookkeeping separate the two (the per-wave
+  // score charged the lone workgroup 1.5x the compute).
+  CHECK(lone / shared < 1.25);
+  CHECK(lone > shared);
+}
+
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
   auto config = make_config(64, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
   auto tile   = [&](const origami::hardware_t& hardware, origami::data_type_t mi_dtype) {
