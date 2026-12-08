@@ -180,7 +180,7 @@ suites:
         archs: [gfx950x2]
         gates: true
         required_check: Math CI Summary
-        notes: "Only fused GEMM plus all-to-all, built with HIPBLASLT_ENABLE_GEMM_A2A_FUSION."
+        notes: "Only fused GEMM plus all-to-all, built with HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS."
         evidence: ["doc:TESTING.md#integration-testing-strategy", "external:math-ci"]
         action: retire
     target:

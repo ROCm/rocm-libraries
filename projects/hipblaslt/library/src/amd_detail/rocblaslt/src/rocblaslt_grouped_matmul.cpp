@@ -224,6 +224,13 @@ namespace
                 log_error(__func__, "grouped layouts must be column major");
                 return rocblaslt_status_invalid_value;
             }
+            // A per-group ld array is in device memory, so only the uniform ld is checked.
+            if(!l->ld_array && l->ld < 0)
+            {
+                log_error(
+                    __func__, "a grouped leading dimension must be zero or positive", "ld", l->ld);
+                return rocblaslt_status_invalid_size;
+            }
         }
         if(matC->type != matD->type)
         {
@@ -255,14 +262,12 @@ namespace
             log_error(__func__, "grouped GEMM does not support epilogues or scaling other than MX");
             return rocblaslt_status_invalid_value;
         }
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(*desc, fusedInfo) || fusedInfo.misattached)
         {
             log_error(__func__, "grouped GEMM does not support a fused all-to-all");
             return rocblaslt_status_invalid_value;
         }
-#endif
         if(mx && kIsUniform(desc, matA) && uniformK(desc, matA) % mxBlock(desc) != 0)
         {
             log_error(__func__, "MX grouped GEMM needs K to be a multiple of the scale block size");

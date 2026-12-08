@@ -71,6 +71,14 @@ struct LayoutFailure {
 
 }  // namespace detail
 
+// Inclusive range of element offsets reachable through a Layout.
+struct ElementOffsetBounds {
+    ptrdiff_t lowest;
+    ptrdiff_t highest;
+
+    bool operator==(const ElementOffsetBounds&) const noexcept = default;
+};
+
 // Maps logical coordinates to element offsets using a shape, strides and a
 // starting offset. Offsets count elements. Strides may be negative or zero, so
 // offsets can be negative and distinct coordinates can share one; Layout does
@@ -218,14 +226,15 @@ class Layout {
 
     // Inclusive minimum and maximum reachable element offsets, for validating
     // storage once before an internal loop. Scalars return {offset, offset}; an
-    // empty shape returns {0, -1}. Every intermediate product and sum must fit
-    // ptrdiff_t. This query does not allocate or inspect a storage buffer.
-    detail::Expected<std::pair<ptrdiff_t, ptrdiff_t>, detail::LayoutFailure> getElementBounds()
+    // empty shape addresses no element and returns std::nullopt. Every
+    // intermediate product and sum must fit ptrdiff_t. This query does not
+    // allocate or inspect a storage buffer.
+    detail::Expected<std::optional<ElementOffsetBounds>, detail::LayoutFailure> getElementBounds()
         const noexcept {
         using namespace detail;
         const auto dimensions = m_shape.dimensions();
         if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
-            return std::pair<ptrdiff_t, ptrdiff_t>{0, -1};
+            return std::optional<ElementOffsetBounds>{};
         ptrdiff_t lower = m_offset;
         ptrdiff_t upper = lower;
         for (size_t axis = 0; axis < dimensions.size(); ++axis) {
@@ -235,7 +244,7 @@ class Layout {
             if (!sum) return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, axis});
             (*delta < 0 ? lower : upper) = *sum;
         }
-        return std::pair{lower, upper};
+        return std::optional<ElementOffsetBounds>{ElementOffsetBounds{lower, upper}};
     }
 
     bool operator==(const Layout&) const noexcept = default;

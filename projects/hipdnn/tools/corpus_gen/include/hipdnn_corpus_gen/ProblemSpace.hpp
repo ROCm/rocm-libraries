@@ -215,6 +215,10 @@ struct ArchetypeTally
     /// under that source rather than this archetype's.
     int64_t held = 0;
 
+    /// Draws of a point already judged in their combination (by this archetype, another one or
+    /// a neighbourhood draw), which are not put to the checks again and so not in @ref drawn.
+    int64_t repeated = 0;
+
     /// The first points the oracle refused, at most @ref MAX_REFUSED_KEPT, so a caller can say
     /// why: one point does not tell a size ceiling from an engine declining the rest.
     static constexpr size_t MAX_REFUSED_KEPT = 16;
@@ -229,6 +233,7 @@ struct ArchetypeTally
         refusedByOracle += other.refusedByOracle;
         admitted += other.admitted;
         held += other.held;
+        repeated += other.repeated;
         for(const auto& point : other.refused)
         {
             if(refused.size() >= MAX_REFUSED_KEPT)
@@ -244,7 +249,7 @@ struct ArchetypeTally
         return name == other.name && drawn == other.drawn
                && refusedByConstraints == other.refusedByConstraints
                && refusedByOracle == other.refusedByOracle && admitted == other.admitted
-               && held == other.held && refused == other.refused;
+               && held == other.held && repeated == other.repeated && refused == other.refused;
     }
     bool operator!=(const ArchetypeTally& other) const
     {
@@ -261,6 +266,10 @@ struct SearchAccount
     /// Combinations whose first pass ran a search.
     int64_t searched = 0;
 
+    /// The distinct numeric shapes of the points other sources hold (ExplorationRequest's
+    /// seedPoints), from which every walk starts besides the skeleton.
+    int64_t pooledShapes = 0;
+
     /// Over those first searches: the given seeds checked and accepted, log-uniform draws for
     /// a foothold checked and accepted, and walk steps checked (memoized revisits included).
     int64_t seedChecks = 0;
@@ -275,8 +284,8 @@ struct SearchAccount
     int64_t recoveredByDraws = 0;
     int64_t foundNothing = 0;
 
-    /// Counts one first search, whose stats are @p stats. Names every field, as operator==
-    /// does.
+    /// Counts one first search, whose stats are @p stats. Names every per-search field, as
+    /// operator== does; pooledShapes is set once for the whole exploration.
     void add(const FeasibleSetStats& stats)
     {
         ++searched;
@@ -301,10 +310,10 @@ struct SearchAccount
 
     bool operator==(const SearchAccount& other) const
     {
-        return searched == other.searched && seedChecks == other.seedChecks
-               && seedsAccepted == other.seedsAccepted && drawChecks == other.drawChecks
-               && drawsAccepted == other.drawsAccepted && walkChecks == other.walkChecks
-               && noSeedAccepted == other.noSeedAccepted
+        return searched == other.searched && pooledShapes == other.pooledShapes
+               && seedChecks == other.seedChecks && seedsAccepted == other.seedsAccepted
+               && drawChecks == other.drawChecks && drawsAccepted == other.drawsAccepted
+               && walkChecks == other.walkChecks && noSeedAccepted == other.noSeedAccepted
                && recoveredByDraws == other.recoveredByDraws && foundNothing == other.foundNothing;
     }
     bool operator!=(const SearchAccount& other) const
@@ -1853,6 +1862,15 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     }
     // The numeric shapes of the points other sources already hold, for each walk's first seeds.
     const auto pooledShapes = detail::seedShapes(request.seedPoints, corpus.numericParameters);
+    {
+        // One geometry pooled under several dtypes or layouts is one start.
+        std::set<Shape> distinct;
+        for(const auto& seed : pooledShapes)
+        {
+            distinct.insert(seed.shape);
+        }
+        corpus.search.pooledShapes = static_cast<int64_t>(distinct.size());
+    }
 
     // Every archetype is drawn until a point of it is admitted somewhere, whatever the quotas,
     // as every declared categorical value is: an archetype is a workload the declaration names.
@@ -2060,6 +2078,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 ++tally.held;
                 break;
             case Verdict::REPEATED:
+                ++tally.repeated;
+                break;
             default:
                 break;
             }

@@ -260,6 +260,7 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
     assert names == sorted(
         [f"{slug(arch)}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
         + [
+            f"{slug(arch)}_table_upload.kdp.json",
             "kernel_dtype_matches_graph.umd.json",
             "artifacts.dvc",
             "heuristics.dvc",

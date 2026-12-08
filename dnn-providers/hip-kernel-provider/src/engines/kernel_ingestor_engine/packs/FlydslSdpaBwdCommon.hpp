@@ -881,6 +881,17 @@ private:
                            describe(operand) + " last stride is "
                                + std::to_string(strides.Get(DIM_AXIS)) + ", not 1"};
         }
+        // A ragged tensor's sequence stride is the row pitch every batch base is built from. The
+        // axis loop below skips an axis of extent 1, so a one-row ragged tensor is checked here.
+        if(ragged && (strides.Get(SEQ_AXIS) <= 0 || strides.Get(SEQ_AXIS) % vectorElements() != 0))
+        {
+            return Decline{"layout",
+                           describe(operand) + " is ragged and its sequence-axis stride "
+                               + std::to_string(strides.Get(SEQ_AXIS))
+                               + " is not a positive multiple of "
+                               + std::to_string(vectorElements()) + " elements (extent "
+                               + std::to_string(dims.Get(SEQ_AXIS)) + ")"};
+        }
         int64_t smallest = std::numeric_limits<int64_t>::max();
         for(uint32_t axis = BATCH_AXIS; axis <= SEQ_AXIS; ++axis)
         {
@@ -960,19 +971,47 @@ private:
                 &_problem.ragged.dV};
     }
 
+    /// Declines a non-ragged tensor that carries a ragged offset tensor or a non-unit
+    /// ragged_offset_multiplier without one.
+    static Verdict checkNotRagged(const Operand& operand, const char* offsetReason = "varlen")
+    {
+        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        {
+            return Decline{offsetReason, describe(operand) + " has a ragged offset tensor"};
+        }
+        const int64_t unusedMultiplier = operand.tensor->ragged_offset_multiplier();
+        if(unusedMultiplier != 1)
+        {
+            return Decline{"varlen",
+                           describe(operand) + " has ragged_offset_multiplier "
+                               + std::to_string(unusedMultiplier) + " but no ragged offset tensor"};
+        }
+        return std::nullopt;
+    }
+
     /// @p owner's ragged offset, when it has one: a device INT32 [B + 1, 1, 1, 1] tensor with
     /// dense strides and a declared alignment of at least 4 bytes, and a multiplier of at least
-    /// 1. Where the offsets point, their monotonicity and the extent they address are the
-    /// caller's preconditions; the base of batch b is offset[b] * multiplier elements.
+    /// 1. The base of batch b is offset[b] * multiplier elements. Precondition: the caller
+    /// provides aligned sequence starts, so that base keeps the tensor's declared alignment
+    /// (16 bytes by default). The offset values are device data, so neither graph build nor
+    /// execute validates them; a violation is undefined: wrong results without an error, or a
+    /// fault. checkTensorLayout holds the matcher's half, the sequence-axis stride. A tensor
+    /// with no offset tensor is dense and declines [varlen] when it carries a multiplier other
+    /// than 1: a multiplier means nothing without offsets. The offset tensor is dense too
+    /// (checkNotRagged).
     Verdict checkOffsetTensor(const Operand& owner, RaggedOffset& out)
     {
         const auto uid = optionalLong(owner.tensor->ragged_offset_tensor_uid());
         if(!uid.has_value())
         {
-            return std::nullopt;
+            return checkNotRagged(owner);
         }
         Operand offset{"ragged_offset", *uid};
         if(auto verdict = resolveOperand(_context, offset, "varlen"))
+        {
+            return verdict;
+        }
+        if(auto verdict = checkNotRagged(offset))
         {
             return verdict;
         }
@@ -1248,9 +1287,9 @@ private:
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand))
         {
-            return Decline{"varlen", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(operand.tensor->data_type() != data_objects::DataType::INT32)
         {
@@ -1394,9 +1433,9 @@ private:
         {
             return verdict;
         }
-        if(bias.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(bias))
         {
-            return Decline{"varlen", describe(bias) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(bias.tensor->dims() == nullptr || bias.tensor->strides() == nullptr
            || bias.tensor->dims()->size() != bias.tensor->strides()->size())
@@ -1488,9 +1527,9 @@ private:
         {
             return verdict;
         }
-        if(dbias.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(dbias))
         {
-            return Decline{"varlen", describe(dbias) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(dbias.tensor->dims() == nullptr || dbias.tensor->strides() == nullptr
            || dbias.tensor->dims()->size() != dbias.tensor->strides()->size())
@@ -1568,9 +1607,9 @@ private:
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand))
         {
-            return Decline{"varlen", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto* dims = operand.tensor->dims();
         // A scalar of any rank: every extent is 1 (the frontend's constant form is [1]).
@@ -1712,17 +1751,17 @@ private:
     }
 
     /// A sink or dSink tensor the kernels read or write: a device tensor without a ragged
-    /// offset, [Hq] or [1, Hq, 1, 1], a unit head stride (any when Hq is 1) and a declared
-    /// alignment of 16 bytes. Anything else declines [sink] (SK-2).
+    /// offset (checkNotRagged), [Hq] or [1, Hq, 1, 1], a unit head stride (any when Hq is 1)
+    /// and a declared alignment of 16 bytes. Anything else declines [sink] (SK-2).
     Verdict checkSinkTensor(Operand& operand) const
     {
         if(auto verdict = resolveOperand(_context, operand, "sink"))
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand, "sink"))
         {
-            return Decline{"sink", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto& dims = dimsOf(operand);
         const auto& strides = stridesOf(operand);
@@ -1881,9 +1920,9 @@ private:
         {
             return Decline{"scale", describe(scale) + " is a device tensor, not pass-by-value"};
         }
-        if(scale.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(scale, "scale"))
         {
-            return Decline{"scale", describe(scale) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto* dims = scale.tensor->dims();
         if(dims == nullptr

@@ -258,8 +258,8 @@ void printHelp(const char* program)
         << "  --model-shapes <csv>   Recorded shapes as q.<parameter> columns (repeatable). A\n"
         << "                         file with no column for a parameter the operation lists\n"
         << "                         in model_shape_defaults (form, layout, scale, window,\n"
-        << "                         value_head_dim) reads every row as the listed value\n"
-        << "                         (plain, bshd, ...)\n"
+        << "                         value_head_dim, sink_dtype) reads every row as the\n"
+        << "                         listed value (plain, bshd, ...)\n"
         << "  --model-share <f>      Share of the corpus per source; a share of 0\n"
         << "  --kernel-share <f>     excludes that source rather than deferring it. With\n"
         << "  --sweep-share <f>      --count, each served edge kept and one sweep graph\n"
@@ -697,6 +697,7 @@ nlohmann::json deliveredAnchoredShare(const std::vector<hipdnn_corpus_gen::PoolE
                              {"refused_by_oracle", tally.refusedByOracle},
                              {"admitted", tally.admitted},
                              {"held", tally.held},
+                             {"repeated", tally.repeated},
                              {"delivered", deliveredOf[i]}};
     }
     return nlohmann::json{
@@ -723,7 +724,9 @@ std::string whyNeverAdmitted(const hipdnn_corpus_gen::ArchetypeTally& tally,
         = kept ? " (--keep may have left out every combination it fits)" : "";
     if(tally.drawn == 0)
     {
-        return "no explored combination it fits was given points" + keepNote;
+        return tally.repeated > 0
+                   ? std::string("every draw repeated a point its combination had already judged")
+                   : "no explored combination it fits was given points" + keepNote;
     }
     const auto constraintRefusals
         = tally.refusedByConstraints > 0
@@ -1256,6 +1259,7 @@ nlohmann::json reportSearchAccount(const hipdnn_corpus_gen::ProblemCorpus& corpu
               << " found a foothold by drawing\n";
     return nlohmann::json{{"oracle_queries", corpus.constraintAdmissions},
                           {"searched", account.searched},
+                          {"pooled_shapes", account.pooledShapes},
                           {"seed_checks", account.seedChecks},
                           {"seeds_accepted", account.seedsAccepted},
                           {"draw_checks", account.drawChecks},

@@ -180,16 +180,21 @@ void testing_iamax_iamin(const Arguments& arg, FUNC func)
         CHECK_HIPBLAS_ERROR(hipblasGetStream(handle, &stream));
         CHECK_HIPBLAS_ERROR(hipblasSetPointerMode(handle, HIPBLAS_POINTER_MODE_DEVICE));
 
+        size_t                    flush_batch_count = hipblas_flush_batch_count(arg, dx);
+        device_rotating_buffer<T> dx_rot(dx, dx.nmemb(), flush_batch_count);
+        CHECK_DEVICE_ALLOCATION(dx_rot.memcheck());
+
         int runs = arg.cold_iters + arg.iters;
         for(int iter = 0; iter < runs; iter++)
         {
+            size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
             {
                 getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
             }
 
-            CHECK_HIPBLAS_ERROR(func(handle, N, dx, incx, d_hipblas_result));
+            CHECK_HIPBLAS_ERROR(func(handle, N, dx_rot[flush_index], incx, d_hipblas_result));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
         getFrequencyMonitor().stop();

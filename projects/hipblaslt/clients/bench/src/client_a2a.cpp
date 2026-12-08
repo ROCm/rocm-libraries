@@ -136,7 +136,7 @@ try
         return 1;
 
     hipblaslt_bench::TcpRendezvous rendezvous(env, kRendezvousTimeoutSec);
-    if(!join_group(env, rendezvous, HIPBLASLT_DEVICE_COMM_MAX_WORLD))
+    if(!join_group(env, rendezvous, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD))
         return 0;
 
     const auto agreement = make_agreement(rendezvous, env.world);
