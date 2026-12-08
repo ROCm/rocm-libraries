@@ -269,15 +269,31 @@ class _SlotPlacer:
                 idx += 1
             return
         if not multiDU:
-            for item in pathInsts:
+            idx = 0
+            while idx < len(pathInsts):
+                item = pathInsts[idx]
                 mid, inst = item
                 if not reverse:
                     limit = self.adjustLimit(limit, inst)
                 pos = self.findSlot(mid, inst, limit, reverse=reverse)
                 if pos is None:
                     pos = self._forceSlot(mid, limit, reverse)
+                # m0 and SCC are shared by every path: a pair that passes one
+                # (_mustStayTogether) goes in one slot, where another path's
+                # instruction cannot land between them.
+                # A reverse walk meets the consumer first; placing at the
+                # slot's front keeps the pair in issue order either way.
+                if idx + 1 < len(pathInsts):
+                    nxt = pathInsts[idx + 1][1]
+                    pair = (_mustStayTogether(nxt, inst) if reverse
+                            else _mustStayTogether(inst, nxt))
+                else:
+                    pair = False
                 self.place(pos, item, reverse=reverse)
+                if pair:
+                    self.place(pos, pathInsts[idx + 1], reverse=reverse)
                 limit = (pos - 1) if reverse else (pos + 1)
+                idx += 2 if pair else 1
             return
 
         idx = 0
@@ -448,6 +464,36 @@ def placeScaleShadowReads(
         placed.append((target, entry))
         reserved[target] += 1
     return placed, unplaced
+
+
+def _isM0Write(inst) -> bool:
+    """An SALU instruction that writes m0 (a DTL load's LDS address)."""
+    words = str(inst).split()
+    return len(words) > 1 and words[0].startswith("s_") and words[1] == "m0,"
+
+
+def _readsSCC(inst) -> bool:
+    """An SALU instruction that consumes SCC (a carry or a compare result)."""
+    op = str(inst).split()[0] if str(inst).split() else ""
+    return op.startswith(("s_addc_", "s_subb_", "s_cselect_", "s_cbranch_scc", "s_cmov"))
+
+
+def _isSalu(inst) -> bool:
+    op = str(inst).split()[0] if str(inst).split() else ""
+    return op.startswith("s_")
+
+
+def _mustStayTogether(first, second) -> bool:
+    """Instructions another path must not come between: a DTL load and the m0
+    write it consumes, or an SALU op and the SCC it sets for the next."""
+    return ((_isM0Write(first) and _readsM0(second))
+            or (_isSalu(first) and _readsSCC(second)))
+
+
+def _readsM0(inst) -> bool:
+    """A load writing LDS through m0 (direct-to-LDS)."""
+    text = str(inst).split("//")[0]
+    return text.lstrip().startswith("buffer_load") and " lds" in text
 
 
 class _SchedulingRules:
