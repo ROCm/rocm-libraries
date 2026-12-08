@@ -3,9 +3,15 @@
 
 # Multi-Arch CI ASAN for rocm-libraries
 #
-# Presubmit and on-demand ASAN builds. TheRock's configure_multi_arch_ci.py
-# automatically selects host-asan for pull_request events (faster, host-only)
-# and full asan for workflow_dispatch (comprehensive device-side instrumentation).
+# Opt-in host-asan presubmit and on-demand ASAN builds. A pull request runs
+# only when it carries the `ci:host-asan` label, and then builds and tests
+# host-asan (host-only instrumentation) for the projects it changes. On
+# gfx950, TheRock gates tests to submodule bumps on pull requests, so that
+# family is build-only here unless the PR also carries `ci:gfx950`. A
+# `ci:gfx<family>` label adds a family to both build and test, so `ci:gfx90a`
+# adds gfx90a (not in the default families, and it has no sandbox runner).
+# workflow_dispatch runs host-asan by default; pick `build_variant: asan` for
+# full device-side instrumentation. `ci:asan` does not escalate a pull request.
 #
 # For scheduled nightly runs, see therock-multi-arch-ci-asan-nightly.yml.
 
@@ -26,9 +32,16 @@ on:
       - labeled
   workflow_dispatch:
     inputs:
+      build_variant:
+        type: choice
+        description: "ASAN variant to build and test: host-asan (host-only instrumentation) or asan (full device-side instrumentation)."
+        options:
+          - host-asan
+          - asan
+        default: host-asan
       linux_amdgpu_families:
         type: string
-        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family."
+        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family. Empty uses gfx94X,gfx950."
         default: ""
       pr_labels:
         type: string
@@ -65,8 +78,11 @@ jobs:
   setup:
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
     with:
-      build_variant: "asan"
-      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950,gfx125X' }}
+      build_variant: ${{ inputs.build_variant || 'host-asan' }}
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950' }}
+      # Pull requests run only with this label; without it setup skips the run.
+      pull_request_opt_in_label: "ci:host-asan"
+      run_rocm_tests: true
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
@@ -75,6 +91,8 @@ jobs:
       build_python_packages: false
       build_pytorch: false
       build_jax: false
+      # Native Linux packages are not needed to check ASAN.
+      build_native_linux: false
       repository: ROCm/TheRock
       ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
       # The SHAs, event name, and skip-CI config path let TheRock compute the
@@ -109,6 +127,8 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
+      # Scope test selection to the projects the pull request changes.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
       ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
     permissions:

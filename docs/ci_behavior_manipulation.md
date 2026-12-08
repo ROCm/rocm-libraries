@@ -26,7 +26,11 @@ this page went stale before.
   not trigger a build.
 - The scheduled nightly run is
   [TheRock Multi-Arch Nightly CI](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci-nightly.yml);
-  ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`.
+  ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`. On pull requests,
+  `therock-multi-arch-ci-asan.yml` is opt-in: it runs host-ASAN builds and
+  tests for the changed projects on gfx94X and gfx950 only with the
+  `ci:host-asan` label. Full ASAN runs in the nightly and in a manual dispatch
+  of that workflow with `build_variant=asan`.
 - Python package, PyTorch, JAX and native Linux package builds are off by
   default on pull requests and pushes, and are enabled through
   [workflow dispatch](https://github.com/ROCm/rocm-libraries/actions/workflows/therock-multi-arch-ci.yml)
@@ -43,8 +47,8 @@ equivalents. See the TheRock page above for what each label does.
 | `ci:extended` | `test_filter:comprehensive`, usually with `test:<project>` | Each library's test categories file sets what a level runs. For rocBLAS, `comprehensive` runs the `*nightly*` tests that `extended` ran. |
 | `ci:smoke` | `test_filter:quick` | rocFFT and hipFFT run `--smoketest` at the `quick` level. |
 | `ci:multi-gpu` | `test_filter:comprehensive` on a PR that changes rocFFT or hipFFT | Multi-GPU test jobs exist for rocFFT and hipFFT only, and run only at the `comprehensive` and `full` test levels, on gfx94X and gfx950. At those levels they run without `ci:run-multi-gpu`, and at lower levels that label does not add them. |
-| (none) | `ci:asan` | Builds and tests with ASAN (host and device code). Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. The nightly run builds `asan-debug`. |
-| (none) | `ci:host-asan` | Like `ci:asan`, but checks host code only, not GPU kernels. |
+| (none) | `ci:host-asan` | Opts a pull request into `therock-multi-arch-ci-asan.yml`, which builds and tests the changed projects with host-only ASAN (not GPU kernels) on gfx94X and gfx950. gfx950 tests run on pull requests only with `ci:gfx950`, and `ci:gfx90a` adds gfx90a with tests. Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. |
+| (none) | `ci:asan` | Does not escalate that workflow on a pull request: it still runs host-ASAN, and only with `ci:host-asan`. Full ASAN (host and device code) runs in the nightly and in a manual dispatch of that workflow with `build_variant=asan`. |
 
 A pull request that changes a library runs the `standard` test level, and the
 nightly run uses `comprehensive`. Not every project has a `test:<project>`

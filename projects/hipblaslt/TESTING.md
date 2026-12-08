@@ -1029,9 +1029,10 @@ Draft PRs skip the dedicated lane's build and tests unless they carry `ci:run-on
 After adding the label to a draft, push to start the lane. Marking a PR ready for review
 also starts a run.
 
-TheRock Multi-Arch CI ASAN also starts when a label is added. On PRs, `ci:host-asan` selects
-host-only ASAN and `ci:asan` selects full ASAN. Drafts also require `ci:run-on-draft`.
-Nightly and manual runs use full ASAN by default.
+TheRock Multi-Arch CI ASAN also starts when a label is added. On PRs it is opt-in: it runs
+host-only ASAN for the changed projects only with `ci:host-asan`, and `ci:asan` does not select
+full ASAN. Drafts also require `ci:run-on-draft`. Nightly runs use full ASAN, and manual runs
+default to host-only ASAN (`build_variant=asan` selects full ASAN).
 [Multi-Arch ASAN workflow](../../.github/workflows/therock-multi-arch-ci-asan.yml)
 
 Neither ASAN workflow runs for a pull request that changes only the Python bindings
@@ -1042,7 +1043,7 @@ leave out; a pull request that also changes the library still gets both.
 | --- | --- | --- | --- |
 | **HOST_ASAN** (host-side AddressSanitizer) | Host-side heap and stack overflows, use-after-free, and leaks (via LeakSanitizer) in the library and client code | `hipBLASLt ASAN CI` on gfx942/gfx950. Quick tests on matching non-draft or opted-in draft PRs and matching pushes to `develop`. Standard tests nightly. Selected test type on manual dispatch | No. `hipBLASLt ASAN CI Summary` is informational |
 | **HOST_ASAN** | Same as the first row | Multi-Arch CI ASAN on eligible PRs labeled `ci:host-asan` | No. `Multi-Arch CI ASAN Summary` is informational |
-| **Full ASAN** (host plus device instrumentation) | Adds device-side memory errors in kernels | Multi-Arch CI ASAN on eligible PRs labeled `ci:asan`, in nightly runs, and on manual dispatch | No |
+| **Full ASAN** (host plus device instrumentation) | Adds device-side memory errors in kernels | Multi-Arch CI ASAN in nightly runs and on manual dispatch with `build_variant=asan`. No PR label selects it | No |
 | **rocjitsu race detector** (CPU emulation) | GPU kernel races within one workgroup: register or LDS reads before the required `s_waitcnt` or `s_barrier`. Not races between workgroups through global memory | Pull requests: not running yet; two small GEMMs on gfx942 and gfx950 are planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914), after the integration and repository revision updates. Nightly: Multi-Arch sidecar, 100 fixed-seed GEMMs per emulated target (currently gfx950); see [Nightly Validation](#nightly-validation) | No |
 | **TSAN** | Host-side data races between threads | **Nowhere yet.** hipBLASLt has the build option and TheRock defines a `tsan` variant, but TSAN builds across ROCm are still being made to work ([TheRock#8485](https://github.com/ROCm/TheRock/pull/8485)) | No |
 
@@ -1760,8 +1761,8 @@ the weekly cadence exists.
   as of the TheRock pin of 2026-10-02, and the job still runs unsharded with a 180-minute timeout.
   gfx950 takes about two hours, so the job is already a two-hour gate on pull requests. Split the
   suite across shards.
-- **Make a sanitizer lane a required check** (AIHPBLAS-1079). The ASAN lanes run on every hipBLASLt
-  pull request, but none of them can block a merge.
+- **Make a sanitizer lane a required check** (AIHPBLAS-1079). The ASAN lanes run on matching hipBLASLt
+  pull requests (Multi-Arch CI ASAN only with `ci:host-asan`), but none of them can block a merge.
 - **Add TSAN and UBSAN as run modes** (AIHPBLAS-5035). TSAN build options exist but no lane uses them,
   and there is no UBSAN at all.
 
@@ -1945,7 +1946,7 @@ collected under the umbrella epic AIHPBLAS-5028.
 | --- | --- | --- | --- | --- |
 | What Math CI runs, and which of its jobs gate, is not visible from this repository | Medium | Medium | This document, which is a snapshot and will drift. The gap closes as hipBLASLt's testing moves to TheRock CI | ROCM-31467 |
 | The list of checks required to merge is maintained by hand in `docs/gardening.md`, and it has drifted from the repository ruleset | Medium | Medium | Anyone can read the ruleset with `gh api` (see [Validation Gates and Ownership](#validation-gates-and-ownership)) | [#12996](https://github.com/ROCm/rocm-libraries/issues/12996) |
-| No sanitizer lane is a required check, so an ASAN failure does not block a merge | Medium | High if hit | The ASAN lanes run on every hipBLASLt pull request, and reviewers can see their results | AIHPBLAS-1079 |
+| No sanitizer lane is a required check, so an ASAN failure does not block a merge | Medium | High if hit | The ASAN lanes run on matching hipBLASLt pull requests (Multi-Arch CI ASAN only with `ci:host-asan`), and reviewers can see their results | AIHPBLAS-1079 |
 | A memory stop is a skip, and the job stays green, when the preflight finds that a case does not fit, and when an allocation fails in a nightly, stress or HMM test, except in gfx1250-strict's large-memory groups. An estimate that is too high, or a client bug that fakes a shortage in one of those tests, shows up only as a longer `[ MEMORY   ]` list. In [#15973](https://github.com/ROCm/rocm-libraries/pull/15973)'s CI, such a bug skipped 161 grouped GEMM cases on gfx94X. On TheRock's Linux gfx1151 runners, which have under 5 GiB of host memory free, the preflight skips three pre_checkin cases on every run | Low | High if hit: the CPU check of those cases is lost without a failure | An allocation that fails after the preflight fails every smoke, quick and pre_checkin test, which the pull request tiers run. A host buffer counts as short of memory only when its allocation failed. `MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses` checks the estimate on two shapes | AIHPBLAS-5352, [#16017](https://github.com/ROCm/rocm-libraries/issues/16017) |
 
 ### Known bugs and flaky tests
