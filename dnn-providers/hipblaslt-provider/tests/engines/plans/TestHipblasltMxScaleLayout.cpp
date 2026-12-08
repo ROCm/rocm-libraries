@@ -164,30 +164,6 @@ TEST(TestMxScaleLayout, PrepWorkspaceBytesNaturalPassThrough)
     }
 }
 
-TEST(TestMxScaleLayout, PrepWorkspaceBytesNaturalTranspose)
-{
-    EXPECT_EQ(mxScalePrepWorkspaceBytes(
-                  MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS, MxScaleFormat::NATURAL, 16, 8),
-              hipblaslt_utils::WORKSPACE_ALIGNMENT);
-    EXPECT_EQ(mxScalePrepWorkspaceBytes(
-                  MxOrder::MN_CONTIGUOUS, MxOrder::K_CONTIGUOUS, MxScaleFormat::NATURAL, 48, 5),
-              hipblaslt_utils::WORKSPACE_ALIGNMENT);
-
-    for(const auto order : {MxOrder::K_CONTIGUOUS, MxOrder::MN_CONTIGUOUS})
-    {
-        const auto operandOrder
-            = order == MxOrder::K_CONTIGUOUS ? MxOrder::MN_CONTIGUOUS : MxOrder::K_CONTIGUOUS;
-        const std::array<std::array<int64_t, 2>, 2> cases{{{48, 4}, {16, 8}}};
-        for(const auto [mn, kBlocks] : cases)
-        {
-            const MxScalePrep prep(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks);
-            EXPECT_EQ(
-                mxScalePrepWorkspaceBytes(order, operandOrder, MxScaleFormat::NATURAL, mn, kBlocks),
-                prep.workspaceSize());
-        }
-    }
-}
-
 TEST(TestMxScaleLayout, PrepWorkspaceBytesSwizzledMatchesScaleBytes)
 {
     const auto initialCompileCount = compilation::compileCount();

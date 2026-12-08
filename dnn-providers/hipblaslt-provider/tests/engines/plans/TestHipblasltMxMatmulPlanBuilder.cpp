@@ -1313,7 +1313,6 @@ protected:
 
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, GetWorkspaceSizeDoesNotCompileOrLoadModule)
 {
-    SKIP_IF_WORKAROUND_ISSUE_13715();
     const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
     const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
@@ -1335,8 +1334,6 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, GetWorkspaceSizeDoesNotCompileO
 
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
 {
-    SKIP_IF_WORKAROUND_ISSUE_13715();
-
     const auto checkParity = [this](const flatbuffers::FlatBufferBuilder& fb) {
         const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
         const auto builderWs = _builder.getWorkspaceSize(_handle, graph);
@@ -1372,6 +1369,7 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
         }
     }
 
+    const auto largeKOutType = onGfx1250() ? DT::BFLOAT16 : DT::FLOAT;
     const auto largeKFb = hipdnn_test_sdk::utilities::createValidMxMatmulGraph({16, 8192},
                                                                                {8192, 1},
                                                                                {8192, 16},
@@ -1381,7 +1379,7 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
                                                                                {16, 256},
                                                                                {256, 16},
                                                                                DT::FP8_E4M3,
-                                                                               DT::FLOAT,
+                                                                               largeKOutType,
                                                                                DT::FP8_E8M0,
                                                                                DT::FP8_E8M0,
                                                                                DT::FLOAT,
@@ -1396,7 +1394,6 @@ TEST_F(TestGpuHipblasltMxMatmulPlanBuilder, GetWorkspaceSizeMatchesPlan)
 
 TEST_F(TestGpuHipblasltMxMatmulPlanBuilderDeath, BuildPlanThrowsOnRelayoutCompileFailure)
 {
-    SKIP_IF_WORKAROUND_ISSUE_13715();
     const auto outType = onGfx1250() ? DT::BFLOAT16 : DT::HALF;
     const auto fb = createMxGraphWithLayout(MxOperandLayout::K_K, DT::FP8_E4M3, outType);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());

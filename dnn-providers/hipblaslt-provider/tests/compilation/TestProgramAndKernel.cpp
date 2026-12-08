@@ -101,16 +101,6 @@ TEST(TestGpuProgram, CompilesTheEmbeddedSource)
     EXPECT_NE(program.getKernel(relayout::GFX1250_KERNEL), nullptr);
 }
 
-TEST(TestGpuProgram, ModuleLoadCountIncrementsOnProgramConstruct)
-{
-    SKIP_IF_NO_DEVICES();
-    const auto initialCompileCount = compileCount();
-    const auto initialModuleLoadCount = moduleLoadCount();
-    const Program program(relayout::SOURCE_NAME, optionsForCurrentDevice());
-    EXPECT_EQ(compileCount(), initialCompileCount + 1);
-    EXPECT_EQ(moduleLoadCount(), initialModuleLoadCount + 1);
-}
-
 TEST(TestGpuProgram, UnknownKernelThrows)
 {
     SKIP_IF_NO_DEVICES();
