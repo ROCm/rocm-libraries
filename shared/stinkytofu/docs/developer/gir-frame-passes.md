@@ -107,7 +107,11 @@ of three modes:
   coverage dumped, then `GirFrameContractDropPass` removes it. A contract on the
   function changes scheduler region cuts, DAG edges, barrier pairing and waits
   by its presence alone, so nothing after the drop may see it, and the kernel
-  comes out exactly as with Off.
+  comes out exactly as with Off. The exception is a `tdm3` kernel TensileLite
+  writes under a forced Observe: it keeps TDMPlusLdsBuf's third LDS buffer,
+  which only GIR's waits can order, so that the recorder has a three-buffer
+  kernel to describe. With the contract dropped that kernel races on hardware;
+  use it for analysis only.
 - **Own** (2): GIR owns LDS ordering, as below.
 
 TensileLite sets Own for UseLoopModel kernels and for the kernels of the
