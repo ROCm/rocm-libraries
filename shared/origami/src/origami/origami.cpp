@@ -475,6 +475,13 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
 // one problem and tile and predicts no wall time.
 // Measured range: BF16 TN, batch 1 to 256, multicast, ClusterDim sides 1, 2, 4, tile sides 64 to
 // 384, DepthU 64 to 256, CUOccupancy 1 to 3, 256 WGPs.
+// TODO: verify for other data types and transposes.  It should work: the launch terms come from
+// Origami's launch of the given problem and config, and the sharing of A and B among the peers
+// is a property of the cluster.  To check:
+//   - REQUEST_SHARE and the two split costs, fitted on BF16 TN kernel times;
+//   - the unit of loads (MT_M + MT_N rows), which counts the requests of a TN tile;
+//   - the stride rule in rank_cluster_dims, which takes K as the stride of A and B (TN) and its
+//     8 B limit from 2 B elements.
 static cluster_dim_score_t score_cluster_dim_gfx1250(const problem_t& problem,
                                                      const hardware_t& hardware,
                                                      const config_t& config,

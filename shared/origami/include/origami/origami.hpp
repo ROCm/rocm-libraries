@@ -78,6 +78,7 @@ ORIGAMI_EXPORT workgroup_mapping_t select_workgroup_mapping(const problem_t& pro
  * params counts as PrefetchGL2 0.  The config's own cluster_dim is not read.
  * The leading dimensions of A and B are taken as the default, so K is their stride: when it is
  * not a multiple of 8 B (K not a multiple of 4 for BF16) only 1x1 is ranked.
+ * Measured for BF16 TN only; other data types and transposes are still to be verified.
  * Not covered: a problem.num_cus cap (or a hardware) that leaves fewer WGPs per shader engine
  * than a candidate cluster has workgroups; such a cluster is scored with one worker per wave.
  *
