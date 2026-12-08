@@ -224,6 +224,21 @@ target_include_directories(jitkc_compiler SYSTEM PUBLIC ${JITKC_LLVM_INCLUDE_DIR
 if(ROCM_PATH)
   target_include_directories(jitkc_compiler SYSTEM PUBLIC ${ROCM_PATH}/include)
 endif()
+# LLVMCreateBuilderForModule landed partway through LLVM 24, so LLVM_VERSION_MAJOR cannot tell whether the headers
+# have it: ROCm 10.2.0's "AMD LLVM 24.0.0git" does not. Ask the headers found, compiling only (nothing to link).
+block()
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+  set(CMAKE_REQUIRED_INCLUDES "${JITKC_LLVM_INCLUDE_DIR}")
+  set(CMAKE_REQUIRED_QUIET ON)
+  check_cxx_source_compiles([=[
+#include <llvm-c/Core.h>
+LLVMBuilderRef jitkcProbe(LLVMModuleRef m) { return LLVMCreateBuilderForModule(m); }
+]=] JITKC_HAVE_LLVM_CREATE_BUILDER_FOR_MODULE)
+endblock()
+if(JITKC_HAVE_LLVM_CREATE_BUILDER_FOR_MODULE)
+  target_compile_definitions(jitkc_compiler PUBLIC JITKC_HAVE_LLVM_CREATE_BUILDER_FOR_MODULE=1)
+endif()
 if(JITKC_DEV_STD_DIR)
   target_compile_definitions(jitkc_client PRIVATE JITKC_DEV_STD_DIR="${CMAKE_CURRENT_SOURCE_DIR}/std")
 endif()
