@@ -1272,6 +1272,16 @@ namespace
         return hipblaslt_int4_encoding_to_string(static_cast<hipblasLtInt4Encoding_t>(encoding));
     }
 
+    int codeObjectRotationCopies();
+
+    // The bench options for the code object rotation the library runs with, so the
+    // logged command times the GEMM the same way; empty without rotation.
+    std::string benchIcacheRotateOption()
+    {
+        int const copies = codeObjectRotationCopies();
+        return copies > 0 ? "--icache_rotate " + std::to_string(copies) : std::string();
+    }
+
     inline void logBenchFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                             const TensileLite::ContractionInputs&      inputs,
                                             const int&     solutionIndex,
@@ -1391,6 +1401,7 @@ namespace
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.getParams().activationEnum()),
             flush ? "--flush" : "",
+            benchIcacheRotateOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
@@ -1765,6 +1776,7 @@ namespace
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.gemms[0].getParams().activationEnum()),
             flush ? "--flush" : "",
+            benchIcacheRotateOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
