@@ -46,6 +46,7 @@ from ..Common import assignParameterWithDefault, IsaInfo, \
                     swizzleGeometry
 from ..Common.Architectures import codeObjectVersionFor
 from ..Common.DataType import DataType
+from ..Common.WmmaAccumulatorOrder import wmmaAccumulatorOrderApplies
 from ..Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from ..Common.LdsPaddingLimits import B128_PAD_STEP_BYTES, LDS_PAD_STEP_BYTES, \
                                        ldsBlockError, ldsPadError
@@ -4265,6 +4266,15 @@ class Solution(collections.abc.Mapping):
           return
         if tuple(state["MatrixInstruction"])[:3] in ((16, 16, 8), (16, 16, 16), (32, 32, 4)):
           reject(state, printRejectionReason, "tf32 emulation currently only supports mfma MI 16x16x32 and 32x32x16")
+          return
+        # F32X emulation needs two tiles per wave to interleave its WMMAs.
+        if wmmaAccumulatorOrderApplies(isa) \
+           and not state["ProblemType"]["DataType"].isComplex() \
+           and not state["ProblemType"]["Sparse"] \
+           and state["MIWaveTile"][0] * state["MIWaveTile"][1] < 2:
+          reject(state, printRejectionReason,
+                 "F32X emulation on gfx1250 interleaves its WMMAs across tiles and requires "
+                 "at least two tiles per wave, got MIWaveTile %s" % state["MIWaveTile"])
           return
 
     else:
