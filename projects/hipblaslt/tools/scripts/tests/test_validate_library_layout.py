@@ -250,3 +250,18 @@ def test_a_feature_suffixed_file_belongs_to_its_architecture_but_a_stepping_does
     # subtree: they carry a different ELF machine code and will not load there.
     assert not matches("TensileLibrary_gfx1250-strict.dat", "gfx1250")
     assert not matches("TensileLibrary_gfx1250.dat", "gfx1250-strict")
+
+
+def test_the_arch_neutral_origami_nn_index_is_accepted_in_an_arch_subtree(tmp_path):
+    """An NN build colocates origami_nn_index, which has no architecture in its name."""
+    arch_dir = _make_arch_dir(tmp_path)
+    assert not [
+        v for v in validate_library_layout.validate(tmp_path) if "origami_nn_index" in v
+    ]
+    (arch_dir / "origami_nn_index").write_text("# index\n")
+    assert not [
+        v for v in validate_library_layout.validate(tmp_path) if "origami_nn_index" in v
+    ]
+    # Any other file without an architecture is still reported.
+    (arch_dir / "stray_file.txt").write_text("x")
+    assert any("stray_file.txt" in v for v in validate_library_layout.validate(tmp_path))

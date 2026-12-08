@@ -72,7 +72,7 @@ namespace
                              ex_type_str);
         if(layer_mode & rocblas_layer_mode_log_bench)
             logger.log_bench(handle,
-                             ROCBLAS_API_BENCH "-f rot_ex --a_type",
+                             ROCBLAS_API_BENCH " -f rot_ex --a_type",
                              x_type_str,
                              "--b_type",
                              y_type_str,
