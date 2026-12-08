@@ -106,6 +106,7 @@ add_executable(
     main.cpp
     TestBackendExecuteDeviceCheck.cpp
     TestEnginePluginResourceManager.cpp
+    TestPluginResourceManagerExitHook.cpp
     TestExecutionPlanSerializationApi.cpp
     TestGraphAndPlanSerializationApi.cpp
     TestHipdnnBackendWriteRanking.cpp

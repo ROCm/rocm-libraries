@@ -195,6 +195,8 @@ Binary modes other than the `CMP_*` and `LOGICAL_*` ones:
 | BFP16 | FP32 | FP32 | FP32 |
 | FP32 | FP16 | FP32 | FP32 |
 | FP32 | BFP16 | FP32 | FP32 |
+| FP32 | FP16 | FP16 | FP32 |
+| FP32 | BFP16 | BFP16 | FP32 |
 | FP32 | FP16 | FP32 | FP16 |
 | FP32 | BFP16 | FP32 | BFP16 |
 
@@ -213,13 +215,17 @@ For FP32, FP16, BFP16, INT32 and `BOOLEAN` data, the other modes have FP32 compu
 **Mixed-datatype tuples.** In unary modes the CPU reference narrows an FP32 input to FP16 or BFP16 but registers
 no conversion that widens a 16-bit input or goes between FP16 and BFP16. In binary modes it pairs an FP32
 operand with a 16-bit one, and two operands of the same 16-bit type may produce an FP32 output, but it mixes
-FP16 with BFP16 only in `CMP_GT`. The GPU reference registers the opposite set of mixes (see
-[GPU Reference Implementation - Operation Support](../../../dnn-providers/integration-tests/docs/OperationSupport-GpuReferenceImpl.md#pointwise-modes)),
-so for the modes both take, neither reference's tuples contain the other's.
+FP16 with BFP16 only in `CMP_GT`. The GPU reference registers the opposite unary conversions and the binary
+FP16-with-BFP16 mixes (see
+[GPU Reference Implementation - Operation Support](../../../dnn-providers/integration-tests/docs/OperationSupport-GpuReferenceImpl.md#pointwise-modes)).
+Both references take an FP32 operand beside a 16-bit one with FP32 compute and an FP32 output, and an FP32 first
+input with a 16-bit second input that produces that 16-bit type; only this reference takes such a pair computed in
+the 16-bit type.
 
 **Compute datatype.** A node's `compute_data_type` has to match the compute column of a registered tuple, or
-the node is declined. The GPU reference does the same, but registers FP32 compute only, so the CPU tuples with
-FP16, BFP16 or FP64 compute have no GPU counterpart.
+the node is declined. The GPU reference does the same, but registers FP16 and BFP16 compute only for two operands
+of that type and FP64 compute not at all, so the other CPU tuples with FP16, BFP16 or FP64 compute have no GPU
+counterpart.
 
 **Parameters.**
 
@@ -260,13 +266,14 @@ Design, the full feature table for both references, and how they are tested:
 | Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Not supported (CPU and GPU references) | Not supported | Not applicable (forward-only) |
 | Diagonal band (`left_bound`, `right_bound`, `diagonal_alignment`) | cuDNN semantics: `left_bound = L` keeps L keys up to and including the diagonal, `right_bound = R` keeps R keys past it; `left_bound = 0` is rejected | Same | Same |
 | Dropout with an explicit mask (`dropout_mask` FLOAT [B or 1, H or 1, Sq, Skv] + one-element `dropout_scale`; backward also `dropout_scale_inv`) | Supported | Through the dense rewrite | Supported |
-| Philox dropout (`dropout_probability`, seed, offset) | Supported only with an `rng_dump` output (FLOAT [B, H, Sq, Skv]): the engine's dumped keep mask is applied as the explicit mask with scale 1/(1−p). Without `rng_dump`, not supported | Through the dense rewrite (same rule) | Not supported (the backward node has no `rng_dump`) |
+| Philox dropout (`dropout_probability`, seed, offset; SEM-015) | Supported only with an `rng_dump` output (FLOAT [B, H, Sq, Skv]): the engine's dumped keep mask is applied as the explicit mask with scale 1/(1−p). Without `rng_dump`, not supported | Through the dense rewrite (same rule) | Supported only with an `rng_dump` output, same rule: the dumped mask is applied with `dropout_scale = 1/(1−p)` and `dropout_scale_inv = 1−p` |
+| `is_deterministic_algorithm`, `max_total_seq_len_q/kv` (backward; SEM-029) | - | - | Accepted: the reference is deterministic and does not read `max_total_seq_len_q/kv` |
 | ALiBi (`alibi_mask`) | Supported: cuDNN slopes, `(skv - sq) * slope(h)` added after the bias; needs top-left causal (`right_bound = 0`) (SEM-021) | Through the dense rewrite | Supported (same rules) |
 | `padding_mask` without both seq_len tensors | Not supported | Not supported | Not supported |
 | Additive attention bias (`attn_mask`) | Supported | Through the dense rewrite | Supported |
 | Bias gradient (`dbias` output) | - | - | Supported when a bias is set; `dbias` must have the bias tensor's shape and dtype |
 | Paged KV cache (cuDNN layout; requires both seq_len tensors) | Supported: K, V or both, each with its own block size; table width `ceil(max_seq_len_kv / block_size)`; an unset extent is inferred as cuDNN does (SEM-009) | Through the dense rewrite (ragged Q over paged K/V) | - |
-| Attention sink (`sink_token`, FLOAT [1, H, 1, 1]) | Supported; the log-sum-exp `stats` include the sink | Through the dense rewrite | Not supported (the backward node has no sink input) |
+| Attention sink (`sink_token`, FLOAT, or BFLOAT16/HALF equal to Q's data type, [1, H, 1, 1]; backward `dsink_token` with the sink's dtype, `-Σ exp(sink - LSE) * D`; SEM-022) | Supported; the log-sum-exp `stats` include the sink | Through the dense rewrite | Supported: `dsink_token` requires `sink_token`, and `stats` must include the sink |
 | Block-sparse attention (`block_mask`, UINT8, one bit per 128 x 128 tile; SEM-025) | Supported | Through the dense rewrite (below) | - |
 | Softmax max / sum-exp stats outputs (cuDNN `Max`, `Sum_exp`; FLOAT [B, H, Sq, 1]) | Supported: `Max` includes the sink logit; a row with no live key and no sink has `Max` = -inf, `Sum_exp` = 0 | Through the dense rewrite (below) | - |
 | Ragged tensors | Through the dense rewrite (below) | Required on every Q/K/V/O | Through the dense rewrite (below) |

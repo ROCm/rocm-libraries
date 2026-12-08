@@ -145,16 +145,39 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          overrides='{}'
+          set -euo pipefail
+
+          # Changed paths for this event. workflow_dispatch has no diff to
+          # inspect, so the list stays empty and every override stays off.
+          files=""
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
             files=$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" \
                       --jq '.[].filename')
+          elif [[ "${EVENT_NAME}" == "push" && "${BEFORE_SHA}" == *[!0]* ]]; then
+            # A branch-creation push reports an all-zero (or empty) "before"
+            # SHA, which is not a comparable range.
+            files=$(gh api --paginate "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" \
+                      --jq '.files[].filename')
+          fi
+
+          # TEMPORARY: hipBLASLt and hipSPARSELt gfx950 presubmit trial. Remove
+          # once TheRock#8985 lands the formal mechanism for per-family
+          # presubmit test selection.
+          overrides='{}'
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
             labels=()
-            if grep -q '^projects/hipblaslt/' <<< "${files}"; then
+            # hipBLASLt builds on Origami and StinkyTofu, so a change to either
+            # also runs its tests, the same as on gfx94X.
+            if grep -qE '^(projects/hipblaslt|shared/origami|shared/stinkytofu)/' <<< "${files}"; then
               labels+=('"test:hipblaslt"')
             fi
-            if grep -q '^projects/hipsparselt/' <<< "${files}"; then
+            # hipSPARSELt builds on hipBLASLt, TensileLite, Origami and
+            # StinkyTofu, so a change to any of them also runs its tests. These
+            # are the paths that trigger Math CI's hipSPARSELt precheckin job.
+            if grep -qE '^(projects/hipsparselt|projects/hipblaslt|shared/origami|shared/stinkytofu)/' <<< "${files}"; then
               labels+=('"test:hipsparselt"')
             fi
             if (( ${#labels[@]} > 0 )); then
@@ -165,18 +188,23 @@ jobs:
           echo "Resolved family_overrides: ${overrides}"
           echo "family_overrides=${overrides}" >> "$GITHUB_OUTPUT"
 
+          rpp_changed=false
+          if grep -q '^projects/rpp/' <<< "${files}"; then
+            rpp_changed=true
+          fi
+          echo "Resolved rpp_changed: ${rpp_changed}"
+          echo "rpp_changed=${rpp_changed}" >> "$GITHUB_OUTPUT"
+
   setup:
     needs: [ci-env, family_override]
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@users/geomin12/cmake-select-tests
     with:
       build_variant: "release"
       # Limit GPU families for rocm-libraries CI.
-      # gfx125X (CDNA5/gfx1250) is included build-only on every PR/push: no test
-      # hardware exists for it yet (see amdgpu_family_matrix.py in TheRock, family
-      # key "gfx125x": test-runs-on is empty everywhere), but legacy therock-ci.yml
-      # built it on every PR/push before Multi-Arch CI became the default, and this
-      # restores that parity so gfx1250 build breaks are caught same-PR instead of
-      # only nightly.
+      # gfx125X (CDNA5/gfx1250) is included build-only on every PR/push: TheRock
+      # runs its tests only on nightly because MI455 runners are scarce (see
+      # amdgpu_family_matrix.py in TheRock, family key "gfx125x":
+      # tests_on_trigger).
       #
       # An empty input means "not specified" here and falls back to these
       # defaults, including on workflow_dispatch. To skip a platform entirely,
