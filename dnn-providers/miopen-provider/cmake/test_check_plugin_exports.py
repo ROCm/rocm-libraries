@@ -88,6 +88,14 @@ EXIT_PASS = 0
 EXIT_REJECT = 1
 EXIT_ERROR = 2
 
+# The PASS_REGULAR_EXPRESSION of the CTest entry
+# miopen-provider-plugin-export-check-rejects-unscripted-plugin
+# (dnn-providers/miopen-provider/CMakeLists.txt). It matches only the
+# unexpected-exports rejection line; a change to that line must change both.
+CTEST_LEAKED_EXPORTS_REGEX = (
+    "plugin exports check: REJECT: .+ exports [0-9]+ symbols other than "
+)
+
 
 def nm_line(index: int, symbol_type: str, name: str) -> str:
     """One `<address> <type> <name>` line of `nm -D --defined-only`."""
@@ -173,6 +181,13 @@ class TestCheckPluginExports(unittest.TestCase):
         ]
         self.assert_passed(self.run_check(lines))
 
+    def test_accepts_single_at_versioned_names(self) -> None:
+        lines = [
+            nm_line(index, "T", f"{name}@PLUGIN_1.0")
+            for index, name in enumerate(HIPDNN_ENTRY_POINTS)
+        ]
+        self.assert_passed(self.run_check(lines))
+
     def test_accepts_lines_without_address(self) -> None:
         self.assert_passed(
             self.run_check([f"T {name}" for name in HIPDNN_ENTRY_POINTS])
@@ -211,6 +226,36 @@ class TestCheckPluginExports(unittest.TestCase):
         self.assert_rejected(
             self.run_check(with_extra("T", NON_HIPDNN_SYMBOL)), NON_HIPDNN_SYMBOL
         )
+
+    def test_rejects_text_symbol_containing_hipdnn(self) -> None:
+        # A C++ name in namespace hipdnn contains the prefix but does not start with it.
+        mangled = "_ZN6hipdnn3fooEv"
+        self.assert_rejected(self.run_check(with_extra("T", mangled)), mangled)
+
+    def test_rejects_versioned_non_hipdnn_symbol(self) -> None:
+        for suffix in ("@@PLUGIN_1.0", "@PLUGIN_1.0"):
+            with self.subTest(suffix=suffix):
+                code, output = self.run_check(
+                    with_extra("T", f"{NON_HIPDNN_SYMBOL}{suffix}")
+                )
+                self.assert_rejected((code, output))
+                # The listing shows the name without its version.
+                self.assertIn(f"  T {NON_HIPDNN_SYMBOL}\n", output)
+
+    def test_ctest_regex_matches_only_leaked_exports_line(self) -> None:
+        code, output = self.run_check(with_extra("W", WEAK_SYMBOL))
+        self.assert_rejected((code, output), WEAK_SYMBOL)
+        self.assertIn(
+            f"{REJECT_LINE}: libmiopen_plugin.so exports 1 symbols other than "
+            "hipdnn* text symbols:\n",
+            output,
+        )
+        self.assertRegex(output, CTEST_LEAKED_EXPORTS_REGEX)
+        # A rejection for a missing entry point alone does not pass the CTest entry.
+        names = [name for name in HIPDNN_ENTRY_POINTS if name != "hipdnnPluginGetName"]
+        code, output = self.run_check(entry_point_lines(names))
+        self.assert_rejected((code, output), "hipdnnPluginGetName")
+        self.assertNotRegex(output, CTEST_LEAKED_EXPORTS_REGEX)
 
     def test_rejects_hip_text_symbol(self) -> None:
         # `hip` is not the export prefix; `hipdnn` is.
@@ -262,6 +307,14 @@ class TestCheckPluginExports(unittest.TestCase):
         missing = self.directory / "missing.txt"
         self.assert_error(
             self.run_main(["--nm-output", str(missing), "libmiopen_plugin.so"]),
+            "cannot read",
+        )
+
+    def test_errors_on_non_utf8_nm_output(self) -> None:
+        nm_output = self.directory / "nm.txt"
+        nm_output.write_bytes(b"0000000000012340 T hipdnn\xff\xfe\n")
+        self.assert_error(
+            self.run_main(["--nm-output", str(nm_output), "libmiopen_plugin.so"]),
             "cannot read",
         )
 

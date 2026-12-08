@@ -605,11 +605,14 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
 
     # The plugin must export only its hipdnn* entry points (cmake/plugin_exports.map);
     # check_plugin_exports.py reads its dynamic symbol table with nm. The second entry runs the
-    # check on the stand-in, which is linked without the export list. It passes only on the
-    # script's policy rejection line, "plugin exports check: REJECT", and fails on its
+    # check on the stand-in, which is linked without the export list. It passes only when the
+    # script rejects leaked exports (symbols that are not hipdnn* or not `T`), on its
+    # "plugin exports check: REJECT: <plugin> exports <N> symbols other than" line; a rejection
+    # for missing entry points alone does not pass it. It fails on the script's
     # "plugin exports check: ERROR" line, so a script or nm error (nm not runnable, nm failing,
-    # no symbols listed) does not count as a rejection. The third runs the script's own tests
-    # and needs no build.
+    # no symbols listed) does not count as a rejection. test_check_plugin_exports.py pins the
+    # rejection line this expression matches. The third runs the script's own tests and needs
+    # no build.
     if(Python3_EXECUTABLE)
         enable_testing()
         set(miopen_plugin_export_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_plugin_exports.py")
@@ -625,7 +628,8 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
                             --nm ${CMAKE_NM} $<TARGET_FILE:miopen_plugin_public_stand_in>)
                 set_tests_properties(${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin
                     PROPERTIES
-                        PASS_REGULAR_EXPRESSION "plugin exports check: REJECT"
+                        PASS_REGULAR_EXPRESSION
+                            "plugin exports check: REJECT: .+ exports [0-9]+ symbols other than "
                         FAIL_REGULAR_EXPRESSION "plugin exports check: ERROR")
                 list(APPEND miopen_plugin_export_tests
                      ${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin)
