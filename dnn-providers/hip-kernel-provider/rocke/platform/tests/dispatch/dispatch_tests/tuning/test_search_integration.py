@@ -10,9 +10,7 @@ from __future__ import annotations
 import json
 import math
 import subprocess
-import sys
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path
 
 import pytest
 from rocke.dispatch.core import Capability
@@ -40,6 +38,7 @@ from rocke.dispatch.tuning.search import (
 )
 from rocke.dispatch.tuning.search.__main__ import main as cli_main
 from rocke.dispatch.tuning.search.synthetic import gemm_like
+from rocke.tests.subprocess_launcher import rocke_python_command
 from rocke.helpers.autotune import AutotuneConfig, Autotuner
 
 ABI = "rocke-searchtoy/v1"
@@ -618,12 +617,10 @@ def test_engine_imports_without_torch():
         "import sys; import rocke.dispatch.tuning.search as s; "
         "assert 'torch' not in sys.modules, 'torch imported'; print('ok')"
     )
-    root = Path(__file__).resolve().parents[4] / "python"
     out = subprocess.run(
-        [sys.executable, "-c", code],
+        rocke_python_command("-c", code),
         capture_output=True,
         check=False,
         text=True,
-        env={**__import__("os").environ, "PYTHONPATH": str(root)},
     )
     assert out.returncode == 0, out.stderr

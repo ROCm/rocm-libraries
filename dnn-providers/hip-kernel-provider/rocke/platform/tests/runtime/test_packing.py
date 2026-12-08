@@ -66,6 +66,24 @@ def test_f64_pack_args_kernelparams_matches_struct_pack(value):
     assert struct.pack("<d", param.value) == struct.pack("<d", value)
 
 
+# A signature that needs padding: an i64 and a pointer after an odd number of
+# 4-byte arguments, an f32 between two 8-byte ones.
+_MIXED = [
+    ("X", "ptr", 0x1111_2222_3333_4444),
+    ("N", "i32", -7),
+    ("Big", "i64", 0x0123_4567_89AB_CDEF),
+    ("alpha", "f32", 1.5),
+    ("Y", "ptr", 0x5555_6666_7777_8888),
+    ("M", "i32", 123456),
+    ("beta", "f32", -0.25),
+    ("Count", "i64", -(2**40)),
+    ("gamma", "f64", 3.5),
+    ("Z", "ptr", 0x0000_7FFF_0000_1000),
+]
+_IR_TYPES = {"i32": I32, "i64": I64, "f32": F32, "f64": F64}
+_STRUCT_FORMAT = {"ptr": "<Q", "i32": "<i", "i64": "<q", "f32": "<f", "f64": "<d"}
+
+
 def _mixed_kernel():
     """Stores ``alpha`` to ``Y[tid]``; the other arguments are only declared."""
     b = IRBuilder("kernarg_layout_mixed")

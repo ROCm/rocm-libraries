@@ -1888,7 +1888,7 @@ class _Lowerer:
             # Ordered `>` ternaries are not NaN-aware: fmax3(1, 2, NaN) would
             # become NaN here instead of matching the LLVM
             # maxnum(a, maxnum(b, c)) chain, which returns 2. `fmax` is the
-            # NaN-propagating double overload (one NaN operand is ignored).
+            # double overload that ignores one NaN operand.
             self._emit(
                 f"{ty} {_name(op.result)} = "
                 f"fmax({_name(a)}, fmax({_name(b)}, {_name(c)}));"

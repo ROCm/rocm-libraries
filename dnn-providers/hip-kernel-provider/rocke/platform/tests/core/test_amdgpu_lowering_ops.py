@@ -243,8 +243,8 @@ class TestHipF64Rejection(unittest.TestCase):
         "sqrt": ("declare double @llvm.sqrt.f64(double)", "= sqrt("),
         "rsqrt": ("declare double @llvm.sqrt.f64(double)", "= 1.0 / sqrt("),
         "fma": ("declare double @llvm.fma.f64(double, double, double)", "= fma("),
-        "fmax3": ("declare double @llvm.maxnum.f64(double, double)", " > "),
-        "fmin3": ("declare double @llvm.minnum.f64(double, double)", " < "),
+        "fmax3": ("declare double @llvm.maxnum.f64(double, double)", "= fmax("),
+        "fmin3": ("declare double @llvm.minnum.f64(double, double)", "= fmin("),
         "vector_fma": (
             "declare <2 x double> @llvm.fma.v2f64(<2 x double>, <2 x double>, <2 x double>)",
             "] = fma(",
