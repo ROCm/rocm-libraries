@@ -11,16 +11,18 @@ import pytest
 pd = pytest.importorskip("pandas")
 pytest.importorskip("lightgbm")
 pytest.importorskip("flatbuffers")
-from uhd_gen import feature_search
+from uhd_gen import feature_search, progress
 from uhd_gen.__main__ import main
 from uhd_gen.features import evaluate_feature_rows, resolve_feature_evaluator
 from uhd_gen.feature_search import (
     build_candidates,
     catalog_values_from_tree,
+    elimination_rounds_bound,
     search_features,
     verify_recipe,
 )
 from uhd_gen.tests.kdp_stub import kdp
+from uhd_gen.tests.progress_lines import stage_lines
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -350,7 +352,7 @@ def test_a_round_drops_the_least_important_features_first():
         assert "$s.x" in round_["kept"], round_["round"]
 
 
-def test_the_rounds_stop_after_two_worse_than_the_best():
+def test_the_rounds_stop_after_two_worse_than_the_best(monkeypatch, capsys):
     rng = np.random.default_rng(9)
     count = 500
     frame = pd.DataFrame({f"s.x{i}": rng.random(count) for i in range(4)})
@@ -358,6 +360,7 @@ def test_the_rounds_stop_after_two_worse_than_the_best():
         frame[f"s.n{index}"] = rng.random(count)
     frame["benchmark"] = [str(i) for i in range(count)]
     frame["tflops"] = np.exp(-sum(frame[f"s.x{i}"] for i in range(4)))
+    monkeypatch.setattr(progress, "INTERVAL_SECONDS", 0.0)
     report = search_features(
         frame,
         columns=[name for name in frame.columns if name.startswith("s.")],
@@ -371,6 +374,13 @@ def test_the_rounds_stop_after_two_worse_than_the_best():
     # 15% of eight is two, then one a round. Three left and two left are each worse than
     # four, so the search stops there instead of going on to the floor of one.
     assert [round_["features"] for round_ in report["rounds"]] == [8, 6, 5, 4, 3, 2]
+    # The `feature-search` phase: the rounds scored, of the bound for eight uncorrelated
+    # features (eight clusters of one); it ends at the six rounds run, below that bound.
+    bound = str(elimination_rounds_bound([1] * 8, 1))
+    assert bound == "7"
+    assert stage_lines(capsys.readouterr().err, "feature-search") == [
+        (done, bound, "round") for done in (0, 1, 2, 3, 4, 5, 6, 6)
+    ]
 
 
 def test_grid_tiles_come_from_the_catalogs_tile_fields_else_64_and_128():
@@ -533,13 +543,16 @@ def test_the_mlp_keeps_the_pre_prune_set_when_it_scores_better(monkeypatch, tmp_
 
 
 @pytest.mark.parametrize("budget", [0, 1, 6])
-def test_the_adapter_pass_tries_no_more_candidates_than_its_budget(monkeypatch, budget):
+def test_the_adapter_pass_tries_no_more_candidates_than_its_budget(
+    monkeypatch, capsys, budget
+):
     """Four templates compete for the budget: a budget of 6 is a round of four and a round
     of two, not two rounds of four."""
     frame = _catalog_frame()
     frame["benchmark"] = [str(i) for i in range(len(frame))]
     frame["tflops"] = np.exp(-0.3 * np.log(frame["t.q.dims[2]"]))
     _noisy_cells(monkeypatch, np.full(len(frame), -1.0), lambda seed, fold: 0.0)
+    monkeypatch.setattr(progress, "INTERVAL_SECONDS", 0.0)
     report = search_features(
         frame,
         columns=[name for name in frame.columns if ".dims[" in name],
@@ -558,6 +571,10 @@ def test_the_adapter_pass_tries_no_more_candidates_than_its_budget(monkeypatch, 
     # Dealt out across the templates in turn: no template has the whole of a short budget.
     templates = [entry["template"] for entry in tried]
     assert templates == list(feature_search.ADAPTER_TEMPLATES)[:budget] + templates[4:]
+    # The `feature-pass` phase: one line per candidate tried, of the budget's.
+    assert stage_lines(capsys.readouterr().err, "feature-pass") == [
+        (done, str(budget), "candidate") for done in [*range(budget + 1), budget]
+    ]
 
 
 def test_the_mlp_keeps_the_pruned_set_when_it_scores_better(monkeypatch):

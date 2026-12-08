@@ -779,12 +779,19 @@ def _train(tmp_path, evaluator, *extra, metric="tflops", output="model"):
 
 
 @pytest.mark.parametrize("metric, objective", [("tflops", "max"), ("time", "min")])
-def test_train_emits_a_valid_mlp_data_uhd(tmp_path, evaluator, metric, objective):
+def test_train_emits_a_valid_mlp_data_uhd(
+    tmp_path, evaluator, metric, objective, capsys
+):
     from uhd_gen.immediate import read_corpus, validate_model
     from uhd_gen.promote import _validate_descriptor
 
     code, output = _train(tmp_path, evaluator, metric=metric)
     assert code == 0
+    # The `train` phase in epochs of both members' 150, ending at the whole budget.
+    assert stage_lines(capsys.readouterr().err, "train") == [
+        (0, "300", "epoch"),
+        (300, "300", "epoch"),
+    ]
     descriptor_path = output / "heuristic.uhd.json"
     descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
     assert descriptor["adapter"] == "mlp_data"

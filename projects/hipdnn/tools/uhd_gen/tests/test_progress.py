@@ -3,29 +3,13 @@
 """`UHD_PROGRESS` lines: what a scheduler or pipeline reading stderr can rely on."""
 import io
 import random
-import re
 
 import pytest
 
 from uhd_gen import progress
 from uhd_gen.progress import Phase, progress_line
-
-#: How a consumer parses the line; fixed here so the format cannot drift from it.
-PATTERN = re.compile(
-    r"UHD_PROGRESS\s+stage=(?P<stage>[A-Za-z][\w-]*)\s+done=(?P<done>\d+)\s+"
-    r"total=(?P<total>\d+|\?)\s+unit=(?P<unit>[A-Za-z][\w-]*)(?:\s+ts=(?P<ts>\d+))?\s*$"
-)
-
-
-def _readings(text: str) -> list[dict]:
-    """Every progress line of `text`, parsed; a line the pattern rejects fails the test."""
-    readings = []
-    for line in text.splitlines():
-        if line.startswith(progress.PREFIX):
-            match = PATTERN.match(line)
-            assert match, line
-            readings.append(match.groupdict())
-    return readings
+from uhd_gen.tests.progress_lines import PATTERN
+from uhd_gen.tests.progress_lines import readings as _readings
 
 
 class _Clock:
@@ -173,16 +157,24 @@ def test_the_final_fit_reports_its_rounds_out_of_the_count_cross_validation_chos
     monkeypatch.setattr(progress, "INTERVAL_SECONDS", 0.0)
     frame = pd.DataFrame({"x": np.repeat([1.0, 2.0, 3.0], 100)})
     frame["tflops"] = frame["x"] * 50.0
+    budget, patience = 2000, 5
     model = train_model(
         frame,
         ["x"],
         "tflops",
-        num_boost_round=300,
-        early_stopping_rounds=5,
+        num_boost_round=budget,
+        early_stopping_rounds=patience,
         report_progress=True,
     )
-    final = _train_lines(capsys, "round")
     trees = model.num_trees()
+    # Early stopping chose fewer trees than the budget, so the two totals differ.
+    assert 0 < trees < budget
+    lines = _readings(capsys.readouterr().err)
+    cv = [int(r["done"]) for r in lines if r["unit"] == "cv-round"]
+    # The cross-validation's end line repeats its last round, then the final fit starts.
+    assert cv[-2:] == [trees + patience] * 2
+    assert [r["unit"] for r in lines].index("round") == len(cv)
+    final = [r for r in lines if r["unit"] == "round"]
     assert {r["total"] for r in final} == {str(trees)}
     assert [int(r["done"]) for r in final] == list(range(trees + 1)) + [trees]
 
@@ -224,7 +216,10 @@ def test_an_mlp_fit_reports_epochs_of_every_member(monkeypatch, capsys):
     done = [int(r["done"]) for r in lines]
     assert done == sorted(done)
     assert done[0] == 0 and done[-1] == 600
-    assert fit["member_fits"][0]["epochs_run"] in done
+    first, second = (member["epochs_run"] for member in fit["member_fits"])
+    assert first in done
+    # The second member's epochs count on from the first's budget.
+    assert 300 + second in done
 
 
 def _eliminate(sizes: list[int], floor: int, rng: random.Random) -> int:
