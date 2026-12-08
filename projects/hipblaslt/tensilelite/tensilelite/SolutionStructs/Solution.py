@@ -5084,7 +5084,12 @@ class Solution(collections.abc.Mapping):
       # this is truly dual-period. The provisional gate above also covers
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
-      if dualPeriodMXFP8:
+      # An odd MIWaveTile keeps upstream's schedule and upstream's partition
+      # eligibility (the scale-local-read check below): this requirement came
+      # with the half-disjoint schedule and would reject odd tiles that build
+      # (3x3, 5x5: an odd dimension is not split by the scheduler's rule).
+      from ..Components.Subtile.LogicalScheduler import halfDisjointLdsForWaveTile
+      if dualPeriodMXFP8 and halfDisjointLdsForWaveTile(state["MIWaveTile"]):
         # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
         # granularity (2 MFMA tiles) with the scheduler's own rule, so count
         # the partitions with that rule.  Partition-directed prefetch needs

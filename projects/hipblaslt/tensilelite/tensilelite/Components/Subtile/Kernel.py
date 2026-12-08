@@ -10,7 +10,8 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused,
+      halfDisjointLdsForWaveTile)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
@@ -1670,6 +1671,7 @@ def mainLoop(writer, kernel):
         doubleBufferTensors=schedulerDoubleBuffer,
         prefetchNextPartition=schedulerPartitionPrefetch,
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
+        halfDisjointLds=halfDisjointLds,
         grLoadsPerAtom=grLoadsPerAtom,
         partitionOrder=schedulerPartitionOrder,
         grPlacement=grPlacement,
@@ -1703,6 +1705,9 @@ def mainLoop(writer, kernel):
 
   # The first candidate that fits the registers; the last one built when none
   # does (the register overflow is then reported where it happens).
+  # Which schedule a uniform-epoch main loop gets: half-disjoint, or upstream's
+  # uniform-epoch cohorts for an odd MIWaveTile.
+  halfDisjointLds = halfDisjointLdsForWaveTile(kernel["MIWaveTile"])
   scheduler, chosen, fits, refused = None, None, False, []
   # Candidates whose dual-period main loop has no half-disjoint schedule.
   refusals = []
