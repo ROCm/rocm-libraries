@@ -31,7 +31,9 @@ Run step 7's `versions.py check` before step 3: step 3 depends on its `SIGNAL` a
    change, with the exact declaration ([../policy.md](../policy.md) *Review rules*).
 3. Breaking changes (removal, signature or semantics change, enum value reuse, struct layout change, `.fbs` field reorder or ID
    change) are measured against the newest release ref, the `Release ref:` line of `versions.txt`: removing or reshaping a
-   declaration that is absent at that ref reshapes unreleased API and is no break and no finding. A change named by a `SIGNAL`
+   declaration that is absent at that ref reshapes unreleased API and is no break and no finding. With `Release ref: none`
+   no release can be checked: a break this step finds goes under **Needs human decision** with the declaration at `$BASE`
+   and at `$HEAD`, never as a tiered finding. A change named by a `SIGNAL`
    or `JUDGE` line of step 7 is filed only by step 7, whatever its tier, and this step files nothing for it; a break the
    script reports (`break-no-major`) is therefore filed once, by step 7. A break the script cannot see (a semantics change,
    enum value reuse, a struct layout change, an `.fbs` field reorder or ID change that no `SIGNAL` or `JUDGE` line names) is
@@ -62,20 +64,34 @@ Run step 7's `versions.py check` before step 3: step 3 depends on its `SIGNAL` a
    the orchestrator fetched) and prints one record per line: a `COMPONENT` row for each package and plugin API, with its
    numbers at `$BASE`, the tip, `$HEAD` and the release ref and its class (`none`, `patch`, `minor`, `breaking` or
    `needs-judgement`), then the `SIGNAL`, `PROOF`, `JUDGE`, `HANDOFF DRIFT`, `HUMAN` and `UNKNOWN` records. List each
-   `COMPONENT` row that leads to no finding under **Checked, no finding**.
+   `COMPONENT` row that leads to no finding under **Checked, no finding**. A non-zero exit of `versions.py check` ends the
+   lane with `STOP:` and the script's one-line reason, as for any lane that cannot proceed; file no finding from partial
+   output. The script classifies the CMake surface only through the installed package configs (`*Config.cmake.in`, and
+   `hipdnn_flatbuffers_version_check.cmake` for the FlatBuffers SDK): other CMake plumbing (`CMakeLists.txt`, any other
+   `*.cmake`) prints class `none` even where it changes an exported target or an option consumers set, so steps 1-3 read
+   such a change as the *CMake package* surface of the table above.
 
    - **`SIGNAL`.** Each `SIGNAL` line is one finding of kind `source-claim`. Its tier is the tier of the matching row of
      [../policy.md](../policy.md) *Package and plugin-API versions*: cite that row; do not copy the table. **Proof** copies
      the component's `PROOF` lines: the three numbers, the changed public files, the `taken` line (the target commit that
      took the number) when there is one, and the release ref for a break.
    - **`JUDGE`.** Decide every `JUDGE` line: break or not, and minor or patch where intent decides. Give the reasoning with
-     the evidence it rests on: the before and after the line quotes, the declaration at the release ref, the PR text. A
+     the evidence it rests on: the line's `<before> -> <after>` payload and the `$BASE` and `$HEAD` source lines it
+     quotes, the declaration at the release ref, the PR text. A
      `cxx-signature-changed` whose payload declares a `friend` function present at the release ref is a break, because
      RFC 0005 §4.4 makes everything in a user header outside `detail` public, so a released friend function's signature
      change breaks callers. For `introduced-in-version-mismatch`, decide whether the comment names the wrong version, citing
      the named version, the head number and, when the tip already holds the named version, the commit that took it
-     (`git -C "$CLONE" log -S'"<named version>"' --format='%h %s' <tip sha> -- <component dir>/version.json`). The policy
+     (`git -C "$CLONE" log -S'"<named version>"' --format='%h %s' <tip sha> -- <component dir>/version.json`). An
+     `engine_api` or `heuristic_api` line has no `version.json`: its number lives in the `MAJOR`, `MINOR` and `PATCH`
+     macros of `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/engine_api_version.h` or
+     `projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/heuristic_api_version.h`, so search that header instead, for
+     the macro line that took the named number (`-S'HIPDNN_ENGINE_API_VERSION_MINOR <n>'`). The policy
      gives this record no tier; a finding it leads to takes its tier from your reasoning.
+     A `no-release-ref` line (printed when `versions.txt` reads `Release ref: none`) is a removal or C-signature change
+     that cannot be checked against a release: decide it from the evidence as any other `JUDGE`. A decided break cannot
+     meet the release-ref condition of `break-no-major`, so it goes under **Needs human decision** with the line's
+     payload, never as a tiered finding; the class rows below still apply to the decided class.
    - **Re-apply the class rows.** After deciding a `JUDGE`, re-apply every class-conditioned row of the policy for the
      decided class, so that a component the script left at `needs-judgement` never skips a row its decided class triggers.
      Decided minor or break: the script's `not-above-tip` stands when head is not above the tip. Decided patch: it stands
@@ -95,8 +111,9 @@ Run step 7's `versions.py check` before step 3: step 3 depends on its `SIGNAL` a
      `version.json` in a component directory the script does not know), and every minor-versus-patch call left undecided,
      with the three numbers.
    - **Plugin-filter tests.** Drop `plugin-sdk-bump-filter-tests` when the PR shows that the plugin-filter tests ran.
-   - **Hand-offs.** A graph field that a reachable engine receives unread stays the `APPL` lane's finding
-     ([applicability.md](applicability.md)). A `HANDOFF DRIFT` record means the bump conflicts in the merge: file no tip
+   - **Hand-offs.** An engine's applicability floor for a graph field, and a graph field that a reachable engine receives
+     unread, stay the `APPL` lane's findings ([applicability.md](applicability.md)); a same-number engine API collision
+     (`api-version-collision`) is this step's. A `HANDOFF DRIFT` record means the bump conflicts in the merge: file no tip
      finding for that component and route it to `DRIFT` under **Handoffs**, with the three numbers
      ([drift.md](drift.md)). A silent same-value collision (no conflict, and the tip holds head's number) is this step's
      `not-above-tip` finding. An undescribed public change stays under **Needs human decision** ([../policy.md](../policy.md)

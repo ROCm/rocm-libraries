@@ -178,7 +178,7 @@ def _policy_version_table():
     return table
 
 
-def test_k1_runbook_script_list_names_versions_py():
+def test_runbook_script_list_names_versions_py():
     # catches: versions.py missing from the RUNBOOK sentence that lists the skill's scripts,
     # so the host never learns that the script exists or where it lives.
     intake = _runbook_section("Pin and intake")
@@ -192,7 +192,7 @@ def test_k1_runbook_script_list_names_versions_py():
     assert "versions.py" in sentence, f"script list lacks versions.py: {sentence!r}"
 
 
-def test_k2_runbook_intake_runs_fetch_and_its_gate_retries_once():
+def test_runbook_intake_runs_fetch_and_its_gate_retries_once():
     # catches: intake that never runs versions.py fetch, or a Gate that lets a round run on a
     # stale or missing tip instead of cleanup, one retry of the intake, then stop.
     intake = _runbook_section("Pin and intake")
@@ -218,7 +218,7 @@ def test_k2_runbook_intake_runs_fetch_and_its_gate_retries_once():
     ), "intake Gate lacks the stop-and-report rule"
 
 
-def test_k2_runbook_iterate_reruns_the_version_step_every_round():
+def test_runbook_iterate_reruns_the_version_step_every_round():
     # catches: the version step skipped on a round whose delta has no version.json, a
     # step-7-only dispatch never described, or the version lines carried from an older round.
     iterate = _runbook_section("Iterate")
@@ -240,7 +240,7 @@ def test_k2_runbook_iterate_reruns_the_version_step_every_round():
     ), "RUNBOOK *Iterate* does not say the version lines are not carried"
 
 
-def test_k2_runbook_reopen_fetches_once_without_cleanup_or_init():
+def test_runbook_reopen_fetches_once_without_cleanup_or_init():
     # catches: a reopen that checks versions against a stale tip, or that runs pin.py
     # cleanup/init and loses the round's pinned tip and drift.txt, or carries on after a
     # failed fetch.
@@ -265,7 +265,7 @@ def test_k2_runbook_reopen_fetches_once_without_cleanup_or_init():
     assert not missing, f"RUNBOOK reopen paragraph lacks {missing}"
 
 
-def test_k3_build_packaging_version_bullet_points_to_step_7():
+def test_build_packaging_version_bullet_points_to_step_7():
     # catches: the BUILD lane keeping its own version rule, so two lanes file the same bump
     # with different tiers.
     bullet = _block(
@@ -282,7 +282,7 @@ def test_k3_build_packaging_version_bullet_points_to_step_7():
     ), f"Version bullet does not name the step: {_flat(bullet)!r}"
 
 
-def test_k4_public_api_step3_defers_version_findings_to_step_7():
+def test_public_api_step3_defers_version_findings_to_step_7():
     # catches: step 3 still tiering breaks on its own (a second finding for one break, or a
     # break of API no release ever shipped) or keeping the plugin ABI bump rule.
     step3 = _public_api_step3()
@@ -293,7 +293,7 @@ def test_k4_public_api_step3_defers_version_findings_to_step_7():
     assert not missing, f"public-api.md step 3 lacks {missing}"
 
 
-def test_k4_public_api_step7_runs_check_and_routes_every_record():
+def test_public_api_step7_runs_check_and_routes_every_record():
     # catches: a step 7 that never runs the script, drops its hand-offs to APPL and DRIFT,
     # or decides JUDGE lines without the friend, predicate-P and class-row re-checks.
     step7 = _public_api_step7()
@@ -322,7 +322,7 @@ def test_k4_public_api_step7_runs_check_and_routes_every_record():
         ), f"public-api.md step 7 has no paragraph with the {clause} {words}"
 
 
-def test_k4_skill_text_carries_no_plan_citations():
+def test_skill_text_carries_no_plan_citations():
     # catches: a plan-internal pointer (decision number, Q&A number) in the public skill,
     # which no reader of the skill can resolve.
     hits = []
@@ -338,7 +338,7 @@ def test_k4_skill_text_carries_no_plan_citations():
     assert not hits, "plan citations in the skill:\n" + "\n".join(hits)
 
 
-def test_k5_policy_version_table_mirrors_script_signal_tiers():
+def test_policy_version_table_mirrors_script_signal_tiers():
     # catches: a tier changed in policy.md or in versions.py SIGNALS but not in the other, a
     # signal with no policy row, or a policy row the script never raises and the lane
     # never owns.
@@ -365,7 +365,7 @@ def test_k5_policy_version_table_mirrors_script_signal_tiers():
         ), f"policy.md version table lacks the lane-only row {row!r}"
 
 
-def test_k6_coverage_version_lines_are_one_literal_everywhere():
+def test_coverage_version_lines_are_one_literal_everywhere():
     # catches: the API lane writing Version tip/Release ref lines that findings.md does not
     # list (the ledger then counts them as file rows), or two spellings of one line.
     lane_report = _section(_read("findings.md"), "Lane report", "findings.md")
@@ -391,7 +391,7 @@ def test_k6_coverage_version_lines_are_one_literal_everywhere():
     )
 
 
-def test_k7_validator_expects_versions_py():
+def test_validator_expects_versions_py():
     # catches: versions.py dropped from EXPECTED_SCRIPTS, so a skill tree missing the
     # script still validates clean.
     validator = _load(VALIDATOR, "hipdnn_validate_skills_versions_text")
@@ -401,7 +401,7 @@ def test_k7_validator_expects_versions_py():
     ), f"validate-skills.py EXPECTED_SCRIPTS['hipdnn-deep-review'] lacks versions.py: {expected}"
 
 
-def test_k9_policy_version_findings_are_source_claims():
+def test_policy_version_findings_are_source_claims():
     # catches: version findings filed under another kind, which changes the proof
     # findings.md demands for them.
     assert "source-claim" in _flat(
@@ -409,7 +409,7 @@ def test_k9_policy_version_findings_are_source_claims():
     ), "policy.md ### Package and plugin-API versions does not state `source-claim`"
 
 
-def test_k10_runbook_api_row_runs_the_version_step_every_round():
+def test_runbook_api_row_runs_the_version_step_every_round():
     # catches: the API lane dispatched only when a surface file changes, so a round without
     # one never checks the versions against the moved tip.
     partition = _runbook_section("Partition")
@@ -423,7 +423,7 @@ def test_k10_runbook_api_row_runs_the_version_step_every_round():
     ), f"RUNBOOK API row does not name the version step: {row.group(0)!r}"
 
 
-def test_k11_policy_versions_cite_the_undescribed_change_rule():
+def test_policy_versions_cite_the_undescribed_change_rule():
     # catches: an undescribed public change filed as a version finding instead of going to
     # Needs human decision under the existing review rule.
     assert re.search(
@@ -431,7 +431,7 @@ def test_k11_policy_versions_cite_the_undescribed_change_rule():
     ), "policy.md version subsection does not cite the undescribed public API change rule"
 
 
-def test_k12_step7_names_every_record_word_the_script_prints():
+def test_step7_names_every_record_word_the_script_prints():
     # catches: a record kind versions.py prints that the lane never reads, so its rows are
     # dropped from the report.
     step7 = _flat(_public_api_step7())
@@ -441,7 +441,7 @@ def test_k12_step7_names_every_record_word_the_script_prints():
     assert not missing, f"public-api.md step 7 lacks record words {missing}"
 
 
-def test_k13_version_decrease_routes_reverts_to_human_decision():
+def test_version_decrease_routes_reverts_to_human_decision():
     # catches: every version decrease filed BLOCKING, including a revert PR, or every
     # decrease sent to Needs human decision without the BLOCKING default.
     paras = [p for p in _paragraphs(_public_api_step7()) if "version-decrease" in p]
@@ -452,3 +452,46 @@ def test_k13_version_decrease_routes_reverts_to_human_decision():
         and "BLOCKING" in p
         for p in paras
     ), "no step-7 paragraph naming `version-decrease` has revert, Needs human decision and BLOCKING"
+
+
+def _section_paragraphs(rel: str, title: str) -> list:
+    """Paragraphs of the `title` section of a lane brief."""
+    return _paragraphs(_section(_read(rel), title, rel))
+
+
+def test_applicability_handoff_sends_version_numbers_to_step_7():
+    # catches: the APPL lane keeping a same-number engine API collision or another
+    # version-number finding, so APPL and API file one version problem at two tiers.
+    paras = [
+        p
+        for p in _section_paragraphs("lanes/applicability.md", "Handoffs")
+        if "floor" in p
+    ]
+    assert paras, "lanes/applicability.md ## Handoffs has no bullet naming the floor"
+    assert any(
+        all(
+            k in p for k in ("`API` step 7", "`api-version-collision`", "public-api.md")
+        )
+        for p in paras
+    ), (
+        "lanes/applicability.md floor hand-off does not route `api-version-collision` to "
+        f"`API` step 7 (public-api.md): {paras!r}"
+    )
+
+
+def test_drift_handoff_routes_silent_collisions_to_step_7():
+    # catches: the DRIFT lane losing its version.json conflict rule or claiming a
+    # same-value collision that merges silently, which API step 7 files.
+    paras = [
+        p
+        for p in _section_paragraphs("lanes/drift.md", "Findings")
+        if "version.json" in p
+    ]
+    assert paras, "lanes/drift.md ## Findings never names `version.json`"
+    assert any(
+        all(k in p for k in ("`API` step 7", "public-api.md", "IMPORTANT"))
+        for p in paras
+    ), (
+        "lanes/drift.md has no `version.json` paragraph that keeps the conflict "
+        f"(`IMPORTANT`) and routes silent collisions to `API` step 7: {paras!r}"
+    )
