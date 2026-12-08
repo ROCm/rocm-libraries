@@ -1,0 +1,155 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Tile-major LDS with VectorWidthA / VectorWidthB above 1 on gfx11.
+# With A or B tile-major in LDS (TransposeLDS 0), each LDS read returns
+# VectorWidth tile elements for one K. For element types smaller than 4 bytes
+# the kernel reorders the registers with v_perm_b32 before the WMMA.
+# VectorWidth 1 and TransposeLDS 1 are the reference cases.
+# The i8 problem also covers sub-iterations (1LDSBuffer 0 with a 4x4 wave tile).
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  MinimumRequiredVersion: 5.0.0
+  NumElementsToValidate: -1
+  DataInitTypeBeta: 0
+  DataInitTypeAlpha: 1
+  Device: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  ########################################
+  # bf16, NT: tile-major is the default layout
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: False
+      TransposeB: True
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 16, 1, 1, 2, 1, 2, 2]
+          - [16, 16, 16, 1, 1, 4, 2, 2, 2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ClusterLocalRead: [1]
+        - DepthU: [16]
+        - WavefrontSize: [32]
+        - LocalReadVectorWidth: [16]
+        - ScheduleIterAlg: [1, 2, 3]
+        - ExpandPointerSwap: [false]
+        - TransposeLDS: [-1]
+        - LdsBlockSizePerPadA: [0]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - 1LDSBuffer: [-1]
+        - VectorWidthA: [1, 2, 4]
+        - VectorWidthB: [1, 2]
+        - SourceSwap: [false, true]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+      BenchmarkFinalParameters: &tileMajorFinalParameters
+        - ProblemSizes:
+          - Exact: [192, 64, 1, 64]
+          - Exact: [191, 67, 1, 65]
+
+  ########################################
+  # fp16, TN: tile-major forced with TransposeLDS 0
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: h
+      DestDataType: h
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 16, 1, 1, 2, 1, 2, 2]
+          - [16, 16, 16, 1, 1, 4, 2, 2, 2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [0, 1]
+        - ClusterLocalRead: [1]
+        - DepthU: [16]
+        - WavefrontSize: [32]
+        - LocalReadVectorWidth: [16]
+        - ScheduleIterAlg: [3]
+        - ExpandPointerSwap: [false]
+        - TransposeLDS: [0, 1]
+        - LdsBlockSizePerPadA: [0]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - 1LDSBuffer: [-1]
+        - VectorWidthA: [1, 2, 4]
+        - VectorWidthB: [1, 2]
+        - SourceSwap: [false, true]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+      BenchmarkFinalParameters: *tileMajorFinalParameters
+
+  ########################################
+  # i8, TN: tile-major, mixed widths under every scheduler, sub-iterations
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: i8
+      DestDataType: i
+      ComputeDataType: i
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 16, 1, 1, 2, 1, 2, 2]
+          - [16, 16, 16, 1, 1, 2, 2, 2, 2]
+          - [16, 16, 16, 1, 1, 4, 4, 2, 2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ClusterLocalRead: [1]
+        - DepthU: [16]
+        - WavefrontSize: [32]
+        - LocalReadVectorWidth: [16]
+        - ScheduleIterAlg: [1, 2, 3]
+        - ExpandPointerSwap: [false]
+        - TransposeLDS: [0]
+        - LdsBlockSizePerPadA: [0]
+        - LdsBlockSizePerPadB: [-1]
+        - LdsPadA: [-1]
+        - LdsPadB: [-1]
+        - 1LDSBuffer: [-1, 0]
+        - VectorWidthA: [1, 2, 4]
+        - VectorWidthB: [1, 2]
+        - SourceSwap: [false]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+      BenchmarkFinalParameters: *tileMajorFinalParameters
