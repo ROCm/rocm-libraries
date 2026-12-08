@@ -36,6 +36,8 @@ from pathlib import Path
 _GOLDEN = (
     Path(__file__).resolve().parent / "golden" / "gdn_decode_gfx950_ir_sha256.json"
 )
+# This golden's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "gdn_decode"
 _ARCH = "gfx950"
 
 # Pin the library root ahead of everything on sys.path so that running this file
@@ -45,8 +47,10 @@ if sys.path and sys.path[0] != _LIB_ROOT:
     sys.path.insert(0, _LIB_ROOT)
 
 
+@functools.cache
 def _cases():
-    """case id -> zero-arg builder returning a KernelDef.
+    """case id -> zero-arg builder returning a KernelDef. Built once per process:
+    listing the knob cases lowers each knob's spec pair.
 
     Covers the default spec, the reference path, every legal registered
     tile's base configuration (every knob at its default) for both gate
@@ -285,17 +289,18 @@ def _ir_modulo_name(spec):
 
 
 def _knob_changes_code(overrides, knob):
-    """True if the knob-on spec is legal and emits code other than the
-    knob-off kernel. The IR is compared with the kernel name normalized out,
+    """True if dispatch admits the knob-on spec and it emits code other than
+    the knob-off kernel. The IR is compared with the kernel name normalized out,
     and the name must follow it: a knob that changes nothing here keeps the
     name (one name per distinct kernel), and a predicate that names a knob
     whose emitter adds nothing fails here instead of pinning a renamed copy
     of the knob-off kernel."""
-    from kernels.gfx950.gdn_decode import GdnDecodeSpec, is_valid_spec
+    from dispatch.gdn.rules import is_dispatchable_spec
+    from kernels.gfx950.gdn_decode import GdnDecodeSpec
 
     spec = dc.replace(GdnDecodeSpec(), **overrides)
     off = dc.replace(spec, **{knob: GdnDecodeSpec.__dataclass_fields__[knob].default})
-    if not is_valid_spec(spec, arch=_ARCH)[0]:
+    if not is_dispatchable_spec(spec, arch=_ARCH)[0]:
         return False
     same_ir = _ir_modulo_name(spec) == _ir_modulo_name(off)
     same_name = spec.kernel_name() == off.kernel_name()
@@ -393,9 +398,11 @@ def _row_loads_cases():
     workgroup per head), per gate kind and state dtype: ``"late"`` where
     ``auto`` loads first (``conv_once`` at WTK 4 / 8), ``"first"`` where it
     loads late (no ``conv_once``, WTK 8 / 16; ``conv_once`` under a
-    ``waves_per_eu`` floor); per gate kind also at DK = DV = 64 and 256 and
-    with an f16 state. Each is followed by its auto counterpart (an existing
-    kernel name is not hashed twice)."""
+    ``waves_per_eu`` floor); per gate kind also at DK = DV = 64 and with an
+    f16 state. Each is followed by its auto counterpart (an existing kernel
+    name is not hashed twice). At DK = DV = 256 dispatch admits only auto
+    with ``stream_rows`` on one wave (the state fits one row at a time), so
+    that kernel is hashed alone."""
     one_wave = dict(num_k_heads=16, num_v_heads=16, num_warps=1, blocks_per_v_dim=1)
     for gate in ("gdn", "kda"):
         for st in ("bf16", "f32"):
@@ -423,24 +430,27 @@ def _row_loads_cases():
     yield "knob_row_loads_late_kda_stf32_cv_co_w1k8", dict(
         kda32, fuse_conv=True, conv_once=True, row_loads="late"
     )
-    yield "knob_row_loads_first_kda_stf32_cv_rn_co_wpe4_w1k8", dict(
-        kda32, **_CV_RN, conv_once=True, waves_per_eu=4, row_loads="first"
+    # (a floor of 1: under 4 the state loaded first does not fit one wave)
+    yield "knob_row_loads_first_kda_stf32_cv_rn_co_wpe1_w1k8", dict(
+        kda32, **_CV_RN, conv_once=True, waves_per_eu=1, row_loads="first"
     )
-    # Per gate kind, at the other head dims (auto loads late there, so
-    # "first"; WTK 32 exists only from DK = 256) and with an f16 state (both
-    # orders, as at DK = DV = 128), each next to its auto counterpart.
+    # Per gate kind, at DK = DV = 64 (auto loads late there, so "first") and
+    # with an f16 state (both orders, as at DK = DV = 128), each next to its
+    # auto counterpart; at DK = DV = 256 (WTK 32 exists only from there) auto
+    # streaming the rows.
     for gate in ("gdn", "kda"):
         kind = dict(one_wave, gate_kind=gate, **_CV_RN)
         d64 = dict(kind, head_k_dim=64, head_v_dim=64)
-        d256 = dict(kind, head_k_dim=256, head_v_dim=256)
         f16 = dict(kind, dtype="f16", state_dtype="f16")
+        yield f"knob_row_loads_auto_{gate}_dk256_cv_rn_sr_w1k32", dict(
+            kind, head_k_dim=256, head_v_dim=256, warp_threads_k=32, stream_rows=True
+        )
         for tag, order, ov in (
             (
                 f"first_{gate}_dk64_cv_rn_co_w1k8",
                 "first",
                 dict(d64, warp_threads_k=8, conv_once=True),
             ),
-            (f"first_{gate}_dk256_cv_rn_w1k32", "first", dict(d256, warp_threads_k=32)),
             (
                 f"late_{gate}_f16_cv_rn_co_w1k4",
                 "late",
@@ -458,43 +468,45 @@ def _current_flavor():
     return _resolve_llvm_flavor()
 
 
-def _sha_for(build, flavor):
+def _sha_of(kernel, flavor):
     from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 
-    llvm = _lower_kernel_to_llvm_python(build(), arch=_ARCH, llvm_flavor=flavor)
+    llvm = _lower_kernel_to_llvm_python(kernel, arch=_ARCH, llvm_flavor=flavor)
     data = llvm.encode("utf-8")
     return hashlib.sha256(data).hexdigest(), len(data)
 
 
-def _run(flavor):
-    """One flavor's golden sub-document, for ``check_golden``. A lowering error
-    propagates with its traceback."""
-    cases = {}
+def _run_flavors(flavors, failures=None, owns_case=None):
+    """Each flavor's golden sub-document. Every case (or every case whose id
+    ``owns_case`` accepts) is built once and lowered at each flavor. A build or
+    lowering error propagates with its traceback, unless ``failures`` is a
+    list: then the case is left out and the error appended."""
+    cases = {flavor: {} for flavor in flavors}
     for cid, build in _cases().items():
-        sha, nbytes = _sha_for(build, flavor)
-        cases[cid] = {"sha256": sha, "bytes": nbytes}
-    return {"cases": cases}
+        if owns_case is not None and not owns_case(cid):
+            continue
+        try:
+            kernel = build()
+            records = {flavor: _sha_of(kernel, flavor) for flavor in flavors}
+        except Exception as exc:
+            if failures is None:
+                raise
+            failures.append(f"{cid}: {exc}")
+            continue
+        for flavor, (sha, nbytes) in records.items():
+            cases[flavor][cid] = {"sha256": sha, "bytes": nbytes}
+    return {flavor: {"cases": by_id} for flavor, by_id in cases.items()}
 
 
 def _build_doc():
     from rocke.core.ir_golden import GOLDEN_ALIASES, GOLDEN_PROFILE_FLAVORS
 
+    failures = []
     doc = {
         "schema": "gdn_decode_gfx950.ir_golden_sha256/v1",
         "aliases": GOLDEN_ALIASES,
-        "flavors": {},
+        "flavors": _run_flavors(GOLDEN_PROFILE_FLAVORS, failures),
     }
-    failures = []
-    for flavor in GOLDEN_PROFILE_FLAVORS:
-        cases = {}
-        for cid, build in _cases().items():
-            try:
-                sha, nbytes = _sha_for(build, flavor)
-            except Exception as exc:  # pragma: no cover - diagnostic only
-                failures.append(f"{flavor}/{cid}: {exc}")
-                continue
-            cases[cid] = {"sha256": sha, "bytes": nbytes}
-        doc["flavors"][flavor] = {"cases": cases}
     if failures:
         raise RuntimeError(
             "refusing to write golden fixture with lowering failures:\n  "
@@ -503,9 +515,30 @@ def _build_doc():
     return doc
 
 
-def test_gdn_decode_ir_matches_golden():
+#: The cases dealt by id into this many chunks (``rocke.tests.ci_shard.shard_of``),
+#: one test each, so their lowering spreads over CI shards and workers.
+_CHECK_CHUNKS = 4
+
+
+def pytest_generate_tests(metafunc):
+    # One test per chunk of the cases. A hook rather than a decorator keeps
+    # pytest out of the --write script path.
+    if "chunk" in metafunc.fixturenames:
+        import pytest
+
+        cost = pytest.mark.rocke_shard_cost(5)
+        metafunc.parametrize(
+            "chunk", [pytest.param(chunk, marks=cost) for chunk in range(_CHECK_CHUNKS)]
+        )
+
+
+def test_gdn_decode_ir_matches_golden(chunk):
+    """The cases of one chunk lower to their golden hashes at every flavor, and
+    the golden holds no other case of the chunk."""
     import pytest
-    from rocke.core.ir_golden import check_golden
+    from rocke.core.golden_file import rerecord_hint
+    from rocke.core.ir_golden import GOLDEN_FLAVORS, check_golden
+    from rocke.tests.ci_shard import shard_of
 
     if not _GOLDEN.exists():
         pytest.skip("gdn_decode golden fixture missing; generate with --write")
@@ -518,12 +551,20 @@ def test_gdn_decode_ir_matches_golden():
         if not entry.get("sha256")
     ]
     assert not unrecorded, "\n  ".join(unrecorded)
+
+    def owns_case(case_id: str) -> bool:
+        return shard_of(case_id, _CHECK_CHUNKS) == chunk
+
     # Every flavor in LLVM_FLAVORS, from any host, so a datalayout or intrinsic
-    # change for a flavor this host does not run still fails here.
-    drift = check_golden(_GOLDEN, _run)
+    # change for a flavor this host does not run still fails here. GOLDEN_FLAVORS
+    # are the flavors check_golden compares when given none.
+    runs = _run_flavors(GOLDEN_FLAVORS, owns_case=owns_case)
+    drift = check_golden(_GOLDEN, runs.__getitem__, owns_case=owns_case)
     assert not drift, (
-        "gdn_decode IR drift vs golden (re-record with --write if intended):\n  "
+        "gdn_decode IR drift vs golden:\n  "
         + "\n  ".join(drift)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
     )
 
 
@@ -572,7 +613,7 @@ def test_golden_ir_check_rejects_entry_without_sha256(monkeypatch, tmp_path):
     monkeypatch.setattr(sys.modules[__name__], "_GOLDEN", fixture)
 
     with pytest.raises(AssertionError, match="no sha256 recorded"):
-        test_gdn_decode_ir_matches_golden()
+        test_gdn_decode_ir_matches_golden(chunk=0)
 
 
 def test_config_coverage_rejects_entry_without_sha256(monkeypatch, tmp_path):
@@ -603,12 +644,12 @@ def test_config_coverage_rejects_entry_without_sha256(monkeypatch, tmp_path):
 def test_build_doc_refuses_lowering_failure(monkeypatch):
     import pytest
 
-    monkeypatch.setattr(sys.modules[__name__], "_cases", lambda: {"default": object()})
+    monkeypatch.setattr(sys.modules[__name__], "_cases", lambda: {"default": object})
 
     def fail_lowering(*_):
         raise RuntimeError("synthetic lowering failure")
 
-    monkeypatch.setattr(sys.modules[__name__], "_sha_for", fail_lowering)
+    monkeypatch.setattr(sys.modules[__name__], "_sha_of", fail_lowering)
 
     with pytest.raises(RuntimeError, match="refusing to write"):
         _build_doc()
@@ -630,8 +671,8 @@ def test_gate_kind_actually_moves_the_ir():
     gdn = GdnDecodeSpec()
     kda = _dc.replace(gdn, gate_kind="kda")
 
-    gdn_sha, _ = _sha_for(lambda: build_gdn_decode(gdn, arch=_ARCH), flavor)
-    kda_sha, _ = _sha_for(lambda: build_gdn_decode(kda, arch=_ARCH), flavor)
+    gdn_sha, _ = _sha_of(build_gdn_decode(gdn, arch=_ARCH), flavor)
+    kda_sha, _ = _sha_of(build_gdn_decode(kda, arch=_ARCH), flavor)
 
     assert gdn_sha != kda_sha, "gate_kind did not change the emitted IR"
     assert gdn.kernel_name() != kda.kernel_name(), "gate_kind did not change the name"
@@ -664,9 +705,11 @@ def test_gdn_cases_carry_no_kda_marker():
 
 if __name__ == "__main__":
     if "--write" in sys.argv:
-        _GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        _GOLDEN.write_text(json.dumps(_build_doc(), indent=2, sort_keys=True) + "\n")
+        from rocke.core.golden_file import write_golden_json
+
+        write_golden_json(_GOLDEN, _build_doc())
         print(f"wrote {_GOLDEN}")
     else:
-        test_gdn_decode_ir_matches_golden()
+        for chunk in range(_CHECK_CHUNKS):
+            test_gdn_decode_ir_matches_golden(chunk)
         test_every_shipped_configuration_is_recorded()

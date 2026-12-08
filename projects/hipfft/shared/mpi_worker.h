@@ -548,12 +548,12 @@ void exec_testcases(MPI_Comm                          mpi_comm,
                     const std::string&                token,
                     const std::vector<std::string>&   lib_strings,
                     std::vector<std::vector<double>>& gpu_time,
-                    std::map<int, gpubuf>&            local_inputs,
-                    std::vector<void*>&               local_input_ptrs,
-                    std::map<int, gpubuf>&            local_outputs,
-                    std::vector<void*>&               local_output_ptrs,
                     size_t                            ntrial)
 {
+    // there would be no output to validate
+    if(ntrial == 0)
+        return;
+
     const param_creator_t<params_t> make_params;
     auto                            all_params = make_params(lib_strings);
 
@@ -620,6 +620,11 @@ void exec_testcases(MPI_Comm                          mpi_comm,
     auto&      params        = all_params.front();
     const auto in_elem_size  = var_size<size_t>(params.precision, params.itype);
     const auto out_elem_size = var_size<size_t>(params.precision, params.otype);
+
+    std::map<int, gpubuf> local_inputs;
+    std::vector<void*>    local_input_ptrs;
+    std::map<int, gpubuf> local_outputs;
+    std::vector<void*>    local_output_ptrs;
 
     // allocate and initialize input buffers
     alloc_local_bricks(mpi_rank,
@@ -1155,12 +1160,6 @@ int mpi_worker_main(const std::string& description, int argc, char* argv[])
         }
     }
 
-    // Resize buffers based on the number of GPUs assigned
-    std::map<int, gpubuf> local_inputs;
-    std::vector<void*>    local_input_ptrs;
-    std::map<int, gpubuf> local_outputs;
-    std::vector<void*>    local_output_ptrs;
-
     // timing results - for each lib, store a vector of measured
     // times
     std::vector<std::vector<double>> gpu_time;
@@ -1168,18 +1167,8 @@ int mpi_worker_main(const std::string& description, int argc, char* argv[])
 
     // if reversing, cut runs in half for first pass
     size_t ntrial_pass1 = reverse ? (ntrial + 1) / 2 : ntrial;
-    exec_testcases<params_t>(mpi_comm,
-                             mpi_rank,
-                             run_bench,
-                             test_sequence,
-                             token,
-                             lib_strings,
-                             gpu_time,
-                             local_inputs,
-                             local_input_ptrs,
-                             local_outputs,
-                             local_output_ptrs,
-                             ntrial_pass1);
+    exec_testcases<params_t>(
+        mpi_comm, mpi_rank, run_bench, test_sequence, token, lib_strings, gpu_time, ntrial_pass1);
     if(reverse)
     {
         size_t ntrial_pass2 = ntrial / 2;
@@ -1194,10 +1183,6 @@ int mpi_worker_main(const std::string& description, int argc, char* argv[])
                                  token,
                                  lib_strings,
                                  gpu_time,
-                                 local_inputs,
-                                 local_input_ptrs,
-                                 local_outputs,
-                                 local_output_ptrs,
                                  ntrial_pass2);
         // put back to normal order
         std::reverse(lib_strings.begin(), lib_strings.end());

@@ -11,17 +11,24 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -36,21 +43,21 @@ namespace hipdnn_corpus_gen
 /// Whether a problem point is admissible; in production, whether the engine accepts it.
 using ProblemOracle = std::function<bool(const ProblemPoint&)>;
 
-/// A point every oracle admits, i.e. a corpus on which several engines can be compared.
-/// Short-circuits at the first refusal.
-inline ProblemOracle allOf(std::vector<ProblemOracle> oracles)
+/// Where a long search has got to, handed to ExplorationRequest::progress while it runs. Each
+/// figure counts finished work only, so it is the same however many threads search.
+struct SearchProgress
 {
-    return [oracles = std::move(oracles)](const ProblemPoint& point) {
-        for(const auto& admits : oracles)
-        {
-            if(!admits(point))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-}
+    /// What is running: "first pass", "growth round 2", "focus decode_short_mha".
+    std::string stage;
+
+    /// How far it is: @ref done of @ref total @ref unit ("combinations", "problems").
+    int64_t done = 0;
+    int64_t total = 0;
+    std::string unit;
+
+    /// Oracle queries the search has made so far.
+    int64_t queries = 0;
+};
 
 /// Search limits, identical in meaning for every operation.
 struct ExplorationRequest
@@ -129,6 +136,16 @@ struct ExplorationRequest
     /// --count rather than collapsing into the exploration share. Off by default (the fixed
     /// quotas); without a corpusTarget it changes nothing.
     bool anchorScaling = false;
+
+    /// Told where the search has got to, on the thread that called it, never on a search
+    /// thread: once every @ref progressTick while the first pass, a growth round or a lane
+    /// search of a focused regime (exploreRegime) runs, and after each such lane search. When
+    /// to say anything is the callee's choice; nothing it does changes the result. Empty: no
+    /// reports. An exception it throws stops the search and is rethrown to the caller.
+    std::function<void(const SearchProgress&)> progress;
+
+    /// How often @ref progress is told.
+    std::chrono::milliseconds progressTick{1000};
 };
 
 /// One categorical assignment and what the numeric search found under it.
@@ -161,6 +178,21 @@ struct CombinationResult
     /// seed reproduces them.
     std::vector<ProblemPoint> lowest;
     std::vector<ProblemPoint> highest;
+
+    bool operator==(const CombinationResult& other) const
+    {
+        return fromArchetypes == other.fromArchetypes
+               && fromNeighbourhood == other.fromNeighbourhood
+               && fromExploration == other.fromExploration && categorical == other.categorical
+               && problems == other.problems && stats == other.stats
+               && archetypeOf == other.archetypeOf && saturated == other.saturated
+               && searchCapped == other.searchCapped && lowest == other.lowest
+               && highest == other.highest;
+    }
+    bool operator!=(const CombinationResult& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// What became of one declared archetype's draws over the whole exploration.
@@ -183,10 +215,46 @@ struct ArchetypeTally
     /// under that source rather than this archetype's.
     int64_t held = 0;
 
+    /// Draws of a point already judged in their combination (by this archetype, another one or
+    /// a neighbourhood draw), which are not put to the checks again and so not in @ref drawn.
+    int64_t repeated = 0;
+
     /// The first points the oracle refused, at most @ref MAX_REFUSED_KEPT, so a caller can say
     /// why: one point does not tell a size ceiling from an engine declining the rest.
     static constexpr size_t MAX_REFUSED_KEPT = 16;
     std::vector<ProblemPoint> refused;
+
+    /// Adds @p other's outcomes to these, keeping at most @ref MAX_REFUSED_KEPT refused points.
+    /// Names every field, as operator== does, so a new one is summed and compared.
+    void add(const ArchetypeTally& other)
+    {
+        drawn += other.drawn;
+        refusedByConstraints += other.refusedByConstraints;
+        refusedByOracle += other.refusedByOracle;
+        admitted += other.admitted;
+        held += other.held;
+        repeated += other.repeated;
+        for(const auto& point : other.refused)
+        {
+            if(refused.size() >= MAX_REFUSED_KEPT)
+            {
+                break;
+            }
+            refused.push_back(point);
+        }
+    }
+
+    bool operator==(const ArchetypeTally& other) const
+    {
+        return name == other.name && drawn == other.drawn
+               && refusedByConstraints == other.refusedByConstraints
+               && refusedByOracle == other.refusedByOracle && admitted == other.admitted
+               && held == other.held && repeated == other.repeated && refused == other.refused;
+    }
+    bool operator!=(const ArchetypeTally& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// What each combination's first search found from the seeds it was given, and where its
@@ -197,6 +265,10 @@ struct SearchAccount
 {
     /// Combinations whose first pass ran a search.
     int64_t searched = 0;
+
+    /// The distinct numeric shapes of the points other sources hold (ExplorationRequest's
+    /// seedPoints), from which every walk starts besides the skeleton.
+    int64_t pooledShapes = 0;
 
     /// Over those first searches: the given seeds checked and accepted, log-uniform draws for
     /// a foothold checked and accepted, and walk steps checked (memoized revisits included).
@@ -211,6 +283,43 @@ struct SearchAccount
     int64_t noSeedAccepted = 0;
     int64_t recoveredByDraws = 0;
     int64_t foundNothing = 0;
+
+    /// Counts one first search, whose stats are @p stats. Names every per-search field, as
+    /// operator== does; pooledShapes is set once for the whole exploration.
+    void add(const FeasibleSetStats& stats)
+    {
+        ++searched;
+        seedChecks += stats.callerSeedAttempts;
+        seedsAccepted += stats.callerSeedsFound;
+        drawChecks += stats.seedAttempts - stats.callerSeedAttempts;
+        drawsAccepted += stats.seedsFound - stats.callerSeedsFound;
+        walkChecks += stats.oracleCalls - stats.seedAttempts;
+        if(stats.callerSeedsFound == 0)
+        {
+            ++noSeedAccepted;
+            if(stats.seedsFound > 0)
+            {
+                ++recoveredByDraws;
+            }
+            else
+            {
+                ++foundNothing;
+            }
+        }
+    }
+
+    bool operator==(const SearchAccount& other) const
+    {
+        return searched == other.searched && pooledShapes == other.pooledShapes
+               && seedChecks == other.seedChecks && seedsAccepted == other.seedsAccepted
+               && drawChecks == other.drawChecks && drawsAccepted == other.drawsAccepted
+               && walkChecks == other.walkChecks && noSeedAccepted == other.noSeedAccepted
+               && recoveredByDraws == other.recoveredByDraws && foundNothing == other.foundNothing;
+    }
+    bool operator!=(const SearchAccount& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// The problem corpus and an account of how it was produced.
@@ -248,7 +357,32 @@ struct ProblemCorpus
     /// Per declared archetype, in declaration order.
     std::vector<ArchetypeTally> archetypes;
 
+    /// Every point the caller's `held` oracle marked that the search reached, once each, in
+    /// combination order. A caller tallying what it held counts these, not `held`'s calls:
+    /// with several search threads `held` is also asked about runs that are discarded.
+    std::vector<ProblemPoint> heldReached;
+
     SearchAccount search;
+
+    /// Every field equal: what a search reports, so the same search on any number of threads
+    /// compares equal.
+    bool operator==(const ProblemCorpus& other) const
+    {
+        return operation == other.operation && numericParameters == other.numericParameters
+               && combinations == other.combinations
+               && skippedCombinations == other.skippedCombinations
+               && categoricalTotal == other.categoricalTotal
+               && categoricalConstraintEmpty == other.categoricalConstraintEmpty
+               && categoricalNotExplored == other.categoricalNotExplored
+               && constraintRejections == other.constraintRejections
+               && constraintAdmissions == other.constraintAdmissions && shortfall == other.shortfall
+               && archetypes == other.archetypes && heldReached == other.heldReached
+               && search == other.search;
+    }
+    bool operator!=(const ProblemCorpus& other) const
+    {
+        return !(*this == other);
+    }
 
     /// Every problem point found, flattened.
     std::vector<ProblemPoint> problems() const
@@ -1297,20 +1431,252 @@ inline std::vector<int64_t> splitNeed(int64_t need,
     return std::vector<int64_t>(sizes.size(), parts == 0 ? 0 : (need + parts - 1) / parts);
 }
 
+/// Tells ExplorationRequest::progress where a search has got to on a fixed schedule: a report
+/// is due once every ExplorationRequest::progressTick from when the reporter was made, however
+/// often its caller wakes, so a stream of quick wake-ups cannot put one off.
+class ProgressReporter
+{
+public:
+    explicit ProgressReporter(const ExplorationRequest& request)
+        : _progress(request.progress)
+        , _tick(std::max(request.progressTick, std::chrono::milliseconds{1}))
+        , _next(std::chrono::steady_clock::now() + _tick)
+    {
+    }
+
+    /// Whether there is anyone to tell.
+    bool active() const
+    {
+        return static_cast<bool>(_progress);
+    }
+
+    /// When the next report is due.
+    std::chrono::steady_clock::time_point next() const
+    {
+        return _next;
+    }
+
+    /// Whether a report is due now. If so, the next is due a tick later, or a tick from now
+    /// when the caller has fallen more than a tick behind.
+    bool due()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if(!active() || now < _next)
+        {
+            return false;
+        }
+        _next += _tick;
+        if(_next <= now)
+        {
+            _next = now + _tick;
+        }
+        return true;
+    }
+
+    /// Hands @p progress to ExplorationRequest::progress, when it is set.
+    void tell(const SearchProgress& progress) const
+    {
+        if(active())
+        {
+            _progress(progress);
+        }
+    }
+
+private:
+    const std::function<void(const SearchProgress&)>& _progress;
+    std::chrono::steady_clock::duration _tick;
+    std::chrono::steady_clock::time_point _next;
+};
+
+/// A search's own threads, each running the work given to start() with its index, guarded by
+/// @ref mutex and woken through @ref changed. The first exception a thread throws is kept and
+/// stops the others (stopping()), and finish() rethrows it once every thread has returned.
+/// Every started thread is joined on every path: should the calling thread unwind (a thread
+/// that would not start, a progress report that threw), the destructor stops and joins them.
+class SearchThreads
+{
+public:
+    std::mutex mutex;
+    std::condition_variable changed;
+
+    SearchThreads() = default;
+    SearchThreads(const SearchThreads&) = delete;
+    SearchThreads& operator=(const SearchThreads&) = delete;
+
+    ~SearchThreads()
+    {
+        stopAndJoin();
+    }
+
+    /// Starts @p count threads running @p work(thread). Called once.
+    void start(size_t count, std::function<void(size_t)> work)
+    {
+        _work = std::move(work);
+        _threads.reserve(count);
+        for(size_t thread = 0; thread < count; ++thread)
+        {
+            _threads.emplace_back(&SearchThreads::run, this, thread);
+        }
+    }
+
+    /// Whether a thread failed or the search is over, so the threads should return; read under
+    /// @ref mutex.
+    bool stopping() const
+    {
+        return _stopping;
+    }
+
+    /// Waits, holding @p lock on @ref mutex, until @p ready() or stopping(). Whenever @p reporter
+    /// is due meanwhile, it tells what @p snapshot() says: taken under the lock, so what a
+    /// thread wrote is in view, and told outside it, so a slow report never holds up a thread.
+    template <typename Ready, typename Snapshot>
+    void wait(std::unique_lock<std::mutex>& lock,
+              ProgressReporter& reporter,
+              const Ready& ready,
+              const Snapshot& snapshot)
+    {
+        const auto over = [&]() { return _stopping || ready(); };
+        if(!reporter.active())
+        {
+            changed.wait(lock, over);
+            return;
+        }
+        for(;;)
+        {
+            changed.wait_until(lock, reporter.next(), over);
+            if(reporter.due())
+            {
+                const SearchProgress progress = snapshot();
+                lock.unlock();
+                reporter.tell(progress);
+                lock.lock();
+            }
+            if(over())
+            {
+                return;
+            }
+        }
+    }
+
+    /// Stops and joins every thread, then rethrows the first exception one threw. Called
+    /// without holding @ref mutex.
+    void finish()
+    {
+        stopAndJoin();
+        if(_failure)
+        {
+            std::rethrow_exception(_failure);
+        }
+    }
+
+private:
+    void run(size_t thread)
+    {
+        try
+        {
+            _work(thread);
+        }
+        catch(...)
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            if(!_failure)
+            {
+                _failure = std::current_exception();
+            }
+            _stopping = true;
+        }
+        changed.notify_all();
+    }
+
+    void stopAndJoin()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            _stopping = true;
+        }
+        changed.notify_all();
+        for(auto& thread : _threads)
+        {
+            if(thread.joinable())
+            {
+                thread.join();
+            }
+        }
+    }
+
+    std::function<void(size_t)> _work;
+    std::vector<std::thread> _threads;
+    std::exception_ptr _failure;
+    bool _stopping = false;
+};
+
+/// Runs @p body(thread, item) for every item in [0, @p count) on @p threads SearchThreads,
+/// starting the items in order. The calling thread only waits, telling @p reporter what
+/// @p snapshot makes of which items have finished whenever a report is due. The first
+/// exception a body throws stops new items from starting and is rethrown once every thread
+/// has stopped.
+inline void
+    forEachOnThreads(size_t count,
+                     size_t threads,
+                     const std::function<void(size_t, size_t)>& body,
+                     ProgressReporter& reporter,
+                     const std::function<SearchProgress(const std::vector<char>&)>& snapshot)
+{
+    // char, not bool: vector<bool> packs its flags into shared words.
+    std::vector<char> finished(count, 0);
+    size_t started = 0;
+    size_t finishedCount = 0;
+    // Last, so it joins its threads before what they touch goes.
+    SearchThreads group;
+    group.start(std::min(threads, count), [&](size_t thread) {
+        std::unique_lock<std::mutex> lock(group.mutex);
+        while(started < count && !group.stopping())
+        {
+            const auto item = started++;
+            lock.unlock();
+            body(thread, item);
+            lock.lock();
+            finished[item] = 1;
+            ++finishedCount;
+            group.changed.notify_all();
+        }
+    });
+    {
+        std::unique_lock<std::mutex> lock(group.mutex);
+        group.wait(
+            lock,
+            reporter,
+            [&]() { return finishedCount == count; },
+            [&]() { return snapshot(finished); });
+    }
+    group.finish();
+}
+
 } // namespace detail
 
-/// @brief Explores the space @p metadata declares, keeping the points @p admits accepts.
+/// @brief Explores the space @p metadata declares, keeping the points the oracles accept.
 ///
 /// Categorical combinations are enumerated; each gets its own oracle budget for the numeric
 /// search, so the first one searched cannot exhaust a shared budget.
 ///
+/// The first pass and each growth round search their combinations on one thread per oracle in
+/// @p oracles, which must all give the same answer for a point; each is only ever called on its
+/// own thread, so one that is not thread-safe (a hipDNN handle's) may be passed. The result
+/// does not depend on how many there are: every combination draws from its own seed and memo,
+/// and what each found is committed in combination order.
+///
 /// @p held marks points the caller already has. They stay feasible to the walk and count as
-/// served when deciding what to grow, but are left out of the result.
+/// served when deciding what to grow, but are left out of the result. It is called from every
+/// search thread, so it must be thread-safe, and must depend on the point alone.
 inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                                          const ExplorationRequest& request,
-                                         const ProblemOracle& admits,
+                                         const std::vector<ProblemOracle>& oracles,
                                          const ProblemOracle& held = {})
 {
+    if(oracles.empty())
+    {
+        throw std::invalid_argument("exploreProblemSpace needs at least one oracle");
+    }
     ProblemCorpus corpus;
     corpus.operation = metadata.operation;
     for(const auto& archetype : metadata.archetypes)
@@ -1385,10 +1751,12 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     // with every declared value drawn at least once. A live combination left with none is
     // untried: the growth treats it as open, not as one that found nothing.
     const auto firstPass = detail::firstPassTargets(metadata, request, combinations, sizes);
-    std::vector<bool> untried(combinations.size(), false);
+    // char, not bool, here and in `spent`: growth rounds write them from several threads, one
+    // element each, and vector<bool> packs its flags into shared words.
+    std::vector<char> untried(combinations.size(), 0);
     for(size_t i = 0; i < untried.size(); ++i)
     {
-        untried[i] = sizes[i] > 0.0 && firstPass[i] == 0;
+        untried[i] = sizes[i] > 0.0 && firstPass[i] == 0 ? 1 : 0;
     }
     // The combinations that can hold a problem, weighted or not.
     const auto live = std::max<std::ptrdiff_t>(
@@ -1396,15 +1764,54 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     const auto pointsFor = [&firstPass](size_t index) { return firstPass[index]; };
     std::vector<size_t> anchoredCounts(combinations.size(), 0);
     std::vector<std::map<Shape, bool>> answered(combinations.size());
-    /// Held points the search reached, per combination.
+    /// Held points the search reached, per combination: how many its last search met, and
+    /// every one it met (ProblemCorpus::heldReached), keyed by description.
     std::vector<int64_t> heldFound(combinations.size(), 0);
-    const auto isHeld = [&held](const ProblemPoint& point) { return held && held(point); };
+    using HeldPoints = std::map<std::string, ProblemPoint>;
+    std::vector<HeldPoints> heldPoints(combinations.size());
+    const auto isHeld = [&held](const ProblemPoint& point, HeldPoints& reached) {
+        if(!held || !held(point))
+        {
+            return false;
+        }
+        reached.emplace(detail::describe(point), point);
+        return true;
+    };
 
-    const auto oracleFor = [&](size_t index) -> ShapeOracle {
-        return [&, index](const Shape& shape) {
-            auto& memo = answered[index];
-            const auto known = memo.find(shape);
-            if(known != memo.end())
+    /// Constraint outcomes, counted apart by each first-pass run and growth search, which may
+    /// be on different threads, and summed into the corpus.
+    struct Counters
+    {
+        int64_t rejections = 0;
+        int64_t admissions = 0;
+
+        void addTo(ProblemCorpus& into) const
+        {
+            into.constraintRejections += rejections;
+            into.constraintAdmissions += admissions;
+        }
+    };
+
+    // Combination @p index's shape oracle: the declared constraints, then @p admits, answers
+    // memoized in @p memo and outcomes counted in @p counters. @p earlier, when given, holds a
+    // discarded run's answers for the same combination: a shape that run asked about is
+    // answered from there, since an answer depends on the point alone, and still counted.
+    const auto oracleFor
+        = [&metadata, &combinations, &corpus](size_t index,
+                                              std::map<Shape, bool>& memo,
+                                              Counters& counters,
+                                              const ProblemOracle& admits,
+                                              const std::map<Shape, bool>* earlier) -> ShapeOracle {
+        return [&metadata,
+                &combinations,
+                &corpus,
+                index,
+                answers = &memo,
+                counted = &counters,
+                asks = &admits,
+                earlier](const Shape& shape) {
+            const auto known = answers->find(shape);
+            if(known != answers->end())
             {
                 return known->second;
             }
@@ -1417,14 +1824,24 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             bool verdict = false;
             if(!detail::satisfiesConstraints(metadata, point))
             {
-                ++corpus.constraintRejections;
+                ++counted->rejections;
             }
             else
             {
-                ++corpus.constraintAdmissions;
-                verdict = admits(point);
+                ++counted->admissions;
+                verdict = [&]() {
+                    if(earlier != nullptr)
+                    {
+                        const auto before = earlier->find(shape);
+                        if(before != earlier->end())
+                        {
+                            return before->second;
+                        }
+                    }
+                    return (*asks)(point);
+                }();
             }
-            memo.emplace(shape, verdict);
+            answers->emplace(shape, verdict);
             return verdict;
         };
     };
@@ -1445,13 +1862,95 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
     }
     // The numeric shapes of the points other sources already hold, for each walk's first seeds.
     const auto pooledShapes = detail::seedShapes(request.seedPoints, corpus.numericParameters);
-
-    for(size_t index = 0; index < combinations.size(); ++index)
     {
-        const auto& categorical = combinations[index];
+        // One geometry pooled under several dtypes or layouts is one start.
+        std::set<Shape> distinct;
+        for(const auto& seed : pooledShapes)
+        {
+            distinct.insert(seed.shape);
+        }
+        corpus.search.pooledShapes = static_cast<int64_t>(distinct.size());
+    }
 
+    // Every archetype is drawn until a point of it is admitted somewhere, whatever the quotas,
+    // as every declared categorical value is: an archetype is a workload the declaration names.
+    // A few tries per combination it fits that the first pass gives points, within a bound per
+    // archetype, so one the engine or the size ceiling refuses costs little.
+    constexpr size_t FLOOR_TRIES_PER_COMBINATION = 4;
+    constexpr int64_t FLOOR_DRAWS_PER_ARCHETYPE = 64;
+    // The only state one combination's first pass reads from those before it: per archetype,
+    // 0 when its floor is closed (admitted somewhere, or drawn its bound), else the floor draws
+    // it may still make, capped at the tries one combination takes. Two states with the same
+    // key give a combination the same run, so a run under a key stays valid until it changes.
+    const auto floorKey = [&corpus]() {
+        std::vector<int64_t> key(corpus.archetypes.size(), 0);
+        for(size_t which = 0; which < key.size(); ++which)
+        {
+            const auto& tally = corpus.archetypes[which];
+            if(tally.admitted == 0 && tally.drawn < FLOOR_DRAWS_PER_ARCHETYPE)
+            {
+                key[which] = std::min<int64_t>(FLOOR_DRAWS_PER_ARCHETYPE - tally.drawn,
+                                               static_cast<int64_t>(FLOOR_TRIES_PER_COMBINATION));
+            }
+        }
+        return key;
+    };
+
+    /// One combination's first pass, run apart from the corpus (on any search thread) and
+    /// committed to it in combination order.
+    struct FirstRun
+    {
         CombinationResult result;
+        Counters counters;
+        /// What it adds to each archetype's tally, and to the corpus's skipped lines.
+        std::vector<ArchetypeTally> tallies;
+        std::vector<std::string> skipped;
+        size_t quotaZero = 0;
+        /// The first search's stats, for the search account, when it searched.
+        std::optional<FeasibleSetStats> searched;
+        /// What the growth carries on from.
+        FeasibleSetRequest search;
+        size_t anchoredCount = 0;
+        std::map<Shape, bool> memo;
+        int64_t heldFound = 0;
+        HeldPoints held;
+        /// The oracle's answers on the points drawn outside the walk (archetype and
+        /// neighbourhood draws), which the memo of shapes does not hold.
+        std::unordered_map<std::string, bool> judged;
+    };
+    /// A discarded run's answers, which its rerun takes rather than asking the oracle again.
+    struct Earlier
+    {
+        std::map<Shape, bool> memo;
+        std::unordered_map<std::string, bool> judged;
+    };
+
+    // Combination @p index's first pass under floor key @p key, asking @p admits.
+    const auto runFirst = [&](size_t index,
+                              const std::vector<int64_t>& key,
+                              const ProblemOracle& admits,
+                              const Earlier* earlier) {
+        FirstRun run;
+        run.tallies.resize(metadata.archetypes.size());
+        const auto& categorical = combinations[index];
+        auto& result = run.result;
         result.categorical = categorical;
+
+        const auto asks = [&run, &admits, earlier](const ProblemPoint& point) {
+            auto described = detail::describe(point);
+            if(earlier != nullptr)
+            {
+                const auto known = earlier->judged.find(described);
+                if(known != earlier->judged.end())
+                {
+                    run.judged.emplace(std::move(described), known->second);
+                    return known->second;
+                }
+            }
+            const bool verdict = admits(point);
+            run.judged.emplace(std::move(described), verdict);
+            return verdict;
+        };
 
         if(numericWindow.empty())
         {
@@ -1459,21 +1958,21 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             // constraint and held-out checks as a searched point.
             if(!detail::satisfiesConstraints(metadata, categorical))
             {
-                ++corpus.constraintRejections;
+                ++run.counters.rejections;
             }
-            else if(!isHeld(categorical))
+            else if(!isHeld(categorical, run.held))
             {
-                ++corpus.constraintAdmissions;
-                if(admits(categorical))
+                ++run.counters.admissions;
+                if(asks(categorical))
                 {
                     result.problems.push_back(categorical);
                 }
             }
-            corpus.combinations.push_back(std::move(result));
-            continue;
+            return run;
         }
 
-        const auto oracle = oracleFor(index);
+        const auto oracle = oracleFor(
+            index, run.memo, run.counters, admits, earlier != nullptr ? &earlier->memo : nullptr);
 
         FeasibleSetRequest search;
         search.dimensions = numericWindow;
@@ -1505,17 +2004,17 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             }
             if(!detail::satisfiesConstraints(metadata, point))
             {
-                ++corpus.constraintRejections;
+                ++run.counters.rejections;
                 return Verdict::CONSTRAINT;
             }
-            ++corpus.constraintAdmissions;
-            if(!admits(point))
+            ++run.counters.admissions;
+            if(!asks(point))
             {
                 return Verdict::ORACLE;
             }
-            if(isHeld(point))
+            if(isHeld(point, run.held))
             {
-                ++heldFound[index];
+                ++run.heldFound;
                 return Verdict::HELD;
             }
             return Verdict::ADMITTED;
@@ -1550,7 +2049,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 return false;
             }
             ++drawnHere;
-            auto& tally = corpus.archetypes[which];
+            auto& tally = run.tallies[which];
             const auto verdict = judge(*drawn);
             if(verdict != Verdict::REPEATED)
             {
@@ -1579,6 +2078,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 ++tally.held;
                 break;
             case Verdict::REPEATED:
+                ++tally.repeated;
+                break;
             default:
                 break;
             }
@@ -1587,18 +2088,12 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
 
         if(!metadata.mixture.isExplorationOnly() && pointsFor(index) > 0)
         {
-            // Every archetype is drawn until a point of it is admitted somewhere, whatever the
-            // quotas, as every declared categorical value is: an archetype is a workload the
-            // declaration names. A few tries per combination it fits that the first pass gives
-            // points, within a bound per archetype, so one the engine or the size ceiling
-            // refuses costs little.
-            constexpr size_t FLOOR_TRIES_PER_COMBINATION = 4;
-            constexpr int64_t FLOOR_DRAWS_PER_ARCHETYPE = 64;
             for(size_t which = 0; which < metadata.archetypes.size(); ++which)
             {
-                const auto& tally = corpus.archetypes[which];
-                for(size_t attempt = 0; attempt < FLOOR_TRIES_PER_COMBINATION && tally.admitted == 0
-                                        && tally.drawn < FLOOR_DRAWS_PER_ARCHETYPE;
+                // The key's floor draws left, less what this combination drew.
+                const auto& mine = run.tallies[which];
+                for(size_t attempt = 0; attempt < FLOOR_TRIES_PER_COMBINATION && key[which] > 0
+                                        && mine.admitted == 0 && mine.drawn < key[which];
                     ++attempt)
                 {
                     drawArchetype(which);
@@ -1642,20 +2137,21 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         {
             if(archetypeQuota == 0)
             {
-                ++archetypeQuotaZero;
+                ++run.quotaZero;
             }
             else if(drawnHere > 0)
             {
-                corpus.skippedCombinations.push_back(
-                    "no declared archetype was admitted for " + detail::describe(categorical) + " ("
-                    + std::to_string(drawnHere)
-                    + " drawn, all refused); that combination is exploration only");
+                run.skipped.push_back("no declared archetype was admitted for "
+                                      + detail::describe(categorical) + " ("
+                                      + std::to_string(drawnHere)
+                                      + " drawn, all refused); that combination is exploration "
+                                        "only");
             }
             else
             {
-                corpus.skippedCombinations.push_back("no declared archetype describes "
-                                                     + detail::describe(categorical)
-                                                     + "; that combination is exploration only");
+                run.skipped.push_back("no declared archetype describes "
+                                      + detail::describe(categorical)
+                                      + "; that combination is exploration only");
             }
         }
 
@@ -1695,8 +2191,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         {
             search.seeds.push_back(shapeOf(result.problems[i]));
         }
-        searches[index] = search;
-        anchoredCounts[index] = result.problems.size();
+        run.search = search;
+        run.anchoredCount = result.problems.size();
 
         if(search.targetCount > 0)
         {
@@ -1713,28 +2209,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 return probed.stats.distinct == 0 ? probed : buildFeasibleShapeSet(oracle, search);
             }();
             result.stats = found.stats;
-            {
-                const auto& stats = found.stats;
-                auto& account = corpus.search;
-                ++account.searched;
-                account.seedChecks += stats.callerSeedAttempts;
-                account.seedsAccepted += stats.callerSeedsFound;
-                account.drawChecks += stats.seedAttempts - stats.callerSeedAttempts;
-                account.drawsAccepted += stats.seedsFound - stats.callerSeedsFound;
-                account.walkChecks += stats.oracleCalls - stats.seedAttempts;
-                if(stats.callerSeedsFound == 0)
-                {
-                    ++account.noSeedAccepted;
-                    if(stats.seedsFound > 0)
-                    {
-                        ++account.recoveredByDraws;
-                    }
-                    else
-                    {
-                        ++account.foundNothing;
-                    }
-                }
-            }
+            run.searched = found.stats;
             for(const auto& shape : found.shapes)
             {
                 auto point = categorical;
@@ -1742,9 +2217,9 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 {
                     point[corpus.numericParameters[i]] = shape[i];
                 }
-                if(isHeld(point))
+                if(isHeld(point, run.held))
                 {
-                    ++heldFound[index];
+                    ++run.heldFound;
                     continue;
                 }
                 if(seen.insert(detail::describe(point)).second)
@@ -1754,8 +2229,157 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 }
             }
         }
+        return run;
+    };
 
-        corpus.combinations.push_back(std::move(result));
+    const auto commit = [&](size_t index, FirstRun& run) {
+        run.counters.addTo(corpus);
+        for(size_t which = 0; which < run.tallies.size(); ++which)
+        {
+            corpus.archetypes[which].add(run.tallies[which]);
+        }
+        for(auto& line : run.skipped)
+        {
+            corpus.skippedCombinations.push_back(std::move(line));
+        }
+        archetypeQuotaZero += run.quotaZero;
+        if(run.searched.has_value())
+        {
+            corpus.search.add(*run.searched);
+        }
+        searches[index] = std::move(run.search);
+        anchoredCounts[index] = run.anchoredCount;
+        answered[index] = std::move(run.memo);
+        heldFound[index] = run.heldFound;
+        heldPoints[index] = std::move(run.held);
+        corpus.combinations.push_back(std::move(run.result));
+    };
+
+    // One schedule for the whole search, so a report falls due on time across its stages.
+    detail::ProgressReporter reporter(request);
+
+    // The first pass, on one search thread per oracle, speculating over a sliding window: the
+    // threads run the combinations nearest past the commit point under the floor key current
+    // when each starts, and this thread commits them in combination order. A commit that
+    // changes the key discards every finished run under the old one, as does a run finishing
+    // under an old key; a discarded run is run again under the new key, answered from its own
+    // answers where it asks the same. The key changes a few times per archetype at most, so
+    // nearly every run is kept.
+    {
+        enum class State : char
+        {
+            PENDING,
+            RUNNING,
+            DONE
+        };
+        const auto count = combinations.size();
+        const auto threads = std::min(oracles.size(), count);
+        // Runs started past the commit point, per thread: enough that a thread seldom waits on
+        // the slowest run before it, few enough that a key change discards little. One thread
+        // runs only the next combination, so it never discards a run.
+        constexpr size_t AHEAD_PER_THREAD = 4;
+        const auto window = threads == 1 ? 1 : threads * AHEAD_PER_THREAD;
+        std::vector<State> state(count, State::PENDING);
+        std::vector<std::optional<FirstRun>> finished(count);
+        std::vector<std::optional<Earlier>> earlier(count);
+        // The floor key each combination's latest run started under: a finished run is
+        // committed only while that is still the key.
+        std::vector<std::vector<int64_t>> startedUnder(count);
+        size_t committed = 0;
+        auto current = floorKey();
+
+        const auto discard = [&](size_t index) {
+            auto& run = *finished[index];
+            earlier[index] = Earlier{std::move(run.memo), std::move(run.judged)};
+            finished[index].reset();
+            state[index] = State::PENDING;
+        };
+        // After everything its threads touch, so it joins them before any of that goes.
+        detail::SearchThreads group;
+        const auto work = [&](size_t thread) {
+            std::unique_lock<std::mutex> lock(group.mutex);
+            for(;;)
+            {
+                size_t pick = count;
+                group.changed.wait(lock, [&]() {
+                    if(group.stopping() || committed == count)
+                    {
+                        return true;
+                    }
+                    for(size_t index = committed; index < std::min(count, committed + window);
+                        ++index)
+                    {
+                        if(state[index] == State::PENDING)
+                        {
+                            pick = index;
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+                if(pick == count)
+                {
+                    return;
+                }
+                state[pick] = State::RUNNING;
+                startedUnder[pick] = current;
+                // Only a finished run is discarded or committed, and a combination is picked
+                // again only once its run is discarded, so these stay put meanwhile.
+                const auto& key = startedUnder[pick];
+                const Earlier* before = earlier[pick].has_value() ? &*earlier[pick] : nullptr;
+                lock.unlock();
+                auto run = runFirst(pick, key, oracles[thread], before);
+                lock.lock();
+                finished[pick] = std::move(run);
+                state[pick] = State::DONE;
+                if(startedUnder[pick] != current)
+                {
+                    discard(pick);
+                }
+                group.changed.notify_all();
+            }
+        };
+
+        group.start(threads, work);
+        {
+            std::unique_lock<std::mutex> lock(group.mutex);
+            const auto nextFinished = [&]() { return state[committed] == State::DONE; };
+            const auto snapshot = [&]() {
+                return SearchProgress{"first pass",
+                                      static_cast<int64_t>(committed),
+                                      static_cast<int64_t>(count),
+                                      "combinations",
+                                      corpus.constraintAdmissions};
+            };
+            while(committed < count)
+            {
+                group.wait(lock, reporter, nextFinished, snapshot);
+                if(group.stopping())
+                {
+                    break;
+                }
+                // Under the current key: a run is discarded when the key changes after it
+                // finished, or when it finishes after the key changed.
+                commit(committed, *finished[committed]);
+                finished[committed].reset();
+                earlier[committed].reset();
+                ++committed;
+                auto next = floorKey();
+                if(next != current)
+                {
+                    current = std::move(next);
+                    for(size_t index = committed; index < count; ++index)
+                    {
+                        if(state[index] == State::DONE)
+                        {
+                            discard(index);
+                        }
+                    }
+                }
+                group.changed.notify_all();
+            }
+        }
+        group.finish();
     }
     if(archetypeQuotaZero > 0)
     {
@@ -1778,11 +2402,14 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         return total;
     };
 
-    std::vector<bool> spent(combinations.size(), false);
+    std::vector<char> spent(combinations.size(), 0);
+    const auto spentCount = [&spent]() { return std::count(spent.begin(), spent.end(), 1); };
+    size_t round = 0;
     while(request.corpusTarget > 0 && !numericWindow.empty())
     {
+        ++round;
         const auto before = supplied();
-        const auto spentBefore = std::count(spent.begin(), spent.end(), true);
+        const auto spentBefore = spentCount();
         const auto need = request.corpusTarget - before;
         if(need <= 0)
         {
@@ -1792,8 +2419,8 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         std::vector<size_t> growable;
         for(size_t index = 0; index < corpus.combinations.size(); ++index)
         {
-            if(!spent[index]
-               && (untried[index] || !corpus.combinations[index].problems.empty()
+            if(spent[index] == 0
+               && (untried[index] != 0 || !corpus.combinations[index].problems.empty()
                    || heldFound[index] > 0))
             {
                 growable.push_back(index);
@@ -1813,17 +2440,25 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             growableKeys.push_back(detail::tieKey(request.seed, index));
         }
         const auto shares = detail::splitNeed(need, weighted, growableSizes, growableKeys);
+        // A round's searches each touch only their own combination's state, so they run on the
+        // search threads side by side; the next round reads them all, so it waits for every one.
+        std::vector<size_t> slots;
         for(size_t slot = 0; slot < growable.size(); ++slot)
         {
+            if(shares[slot] != 0)
+            {
+                slots.push_back(slot);
+            }
+        }
+        std::vector<Counters> slotCounters(slots.size());
+        const auto growOne = [&](size_t thread, size_t item) {
+            const auto slot = slots[item];
             const auto index = growable[slot];
             const auto share = shares[slot];
-            if(share == 0)
-            {
-                continue;
-            }
             auto& result = corpus.combinations[index];
             auto& search = searches[index];
-            const auto oracle = oracleFor(index);
+            const auto oracle
+                = oracleFor(index, answered[index], slotCounters[item], oracles[thread], nullptr);
             // Held points and anchored duplicates fill cells but add nothing, so they are
             // excluded from the fresh selection. Anchored draws are always kept.
             std::set<std::string> anchoredSeen;
@@ -1845,7 +2480,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                     {
                         point[corpus.numericParameters[i]] = shape[i];
                     }
-                    if(isHeld(point))
+                    if(isHeld(point, heldPoints[index]))
                     {
                         ++selection.held;
                     }
@@ -1869,7 +2504,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             // observed). Then grow: by a quarter for sparse regions, so saturation is cheap to
             // establish, or doubling once the region proves productive.
             auto found = [&]() {
-                if(!untried[index] || request.probeBudget >= search.oracleBudget)
+                if(untried[index] == 0 || request.probeBudget >= search.oracleBudget)
                 {
                     return buildFeasibleShapeSet(oracle, search);
                 }
@@ -1880,15 +2515,15 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 const auto probed = buildFeasibleShapeSet(oracle, probe);
                 return probed.stats.distinct == 0 ? probed : buildFeasibleShapeSet(oracle, search);
             }();
-            if(untried[index] && found.stats.distinct == 0)
+            if(untried[index] != 0 && found.stats.distinct == 0)
             {
                 // Declined, like a combination the first pass found nothing in: not grown.
                 result.stats = found.stats;
                 result.saturated = true;
-                spent[index] = true;
-                continue;
+                spent[index] = 1;
+                return;
             }
-            untried[index] = false;
+            untried[index] = 0;
             auto selection = select(found);
             // At least one new point per hundred queries counts as productive.
             bool productive = found.stats.oracleCalls > 0
@@ -1930,7 +2565,7 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
                 }
                 productive = true;
             }
-            spent[index] = result.saturated || result.searchCapped;
+            spent[index] = result.saturated || result.searchCapped ? 1 : 0;
 
             result.problems.resize(anchoredCounts[index]);
             result.fromExploration = static_cast<int64_t>(selection.fresh.size());
@@ -1939,13 +2574,35 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
             result.problems.insert(result.problems.end(),
                                    std::make_move_iterator(selection.fresh.begin()),
                                    std::make_move_iterator(selection.fresh.end()));
+        };
+        const auto snapshot = [&](const std::vector<char>& finished) {
+            int64_t done = 0;
+            auto queries = corpus.constraintAdmissions;
+            for(size_t item = 0; item < finished.size(); ++item)
+            {
+                if(finished[item] != 0)
+                {
+                    ++done;
+                    queries += slotCounters[item].admissions;
+                }
+            }
+            return SearchProgress{"growth round " + std::to_string(round),
+                                  done,
+                                  static_cast<int64_t>(slots.size()),
+                                  "combinations",
+                                  queries};
+        };
+        detail::forEachOnThreads(slots.size(), oracles.size(), growOne, reporter, snapshot);
+        for(const auto& counted : slotCounters)
+        {
+            counted.addTo(corpus);
         }
 
         // Only the combinations that got a share were searched, and a small need leaves most
         // without one. A round that added no point but spent a combination (its search proved
         // saturated or capped) has not shown the others empty: the next splits the need over
         // those still open. Every round adds a point or spends one, so this ends.
-        if(supplied() <= before && std::count(spent.begin(), spent.end(), true) == spentBefore)
+        if(supplied() <= before && spentCount() == spentBefore)
         {
             break;
         }
@@ -2050,7 +2707,23 @@ inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
         }
     }
 
+    for(auto& reached : heldPoints)
+    {
+        for(auto& entry : reached)
+        {
+            corpus.heldReached.push_back(std::move(entry.second));
+        }
+    }
     return corpus;
+}
+
+/// The same search on one thread, every combination asking @p admits.
+inline ProblemCorpus exploreProblemSpace(const OperationMetadata& metadata,
+                                         const ExplorationRequest& request,
+                                         const ProblemOracle& admits,
+                                         const ProblemOracle& held = {})
+{
+    return exploreProblemSpace(metadata, request, std::vector<ProblemOracle>{admits}, held);
 }
 
 } // namespace hipdnn_corpus_gen

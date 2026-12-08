@@ -22,7 +22,10 @@ GPU), so the default run keeps the no-subprocess contract.
 from __future__ import annotations
 
 import functools
+import inspect
+import operator
 import re
+import types
 import unittest
 from unittest.mock import patch, Mock
 
@@ -59,7 +62,7 @@ from rocke import (
     select_3d_config,
     use_2d_kernel,
 )
-from rocke.core.backend import _cpp_strict, resolve_backend
+from rocke.core.backend import cpp_strict, resolve_backend
 from rocke.helpers import (
     AsyncTileLoader,
     CoalescedTileLoader,
@@ -72,6 +75,18 @@ from rocke.helpers import (
 )
 from rocke.helpers.compile import _comgr_options_for_kernel
 from rocke.tests.arch_marks import COVERED_ARCHES, arch_specific
+from rocke.tests.engines import (
+    available_engines,
+    hide_shared_engine,
+    native_engine_or_skip,
+    skip_without_cpp_engine,
+)
+from rocke.tests.lanes import (
+    BUILD_VARIANT,
+    TICKET,
+    import_or_skip_until,
+    skip_until,
+)
 from rocke.tests.subprocess_launcher import (
     rocke_python_command,
     rocke_subprocess_env,
@@ -83,24 +98,11 @@ from rocke.instances import (
     build_universal_gemm,
 )
 
-# ---------------------------------------------------------------------
-# Environment guards
-# ---------------------------------------------------------------------
-#
 # rocke is consumed downstream by PyTorch, so torch is *not* a build/test
 # dependency: the pure IR + lowering path must work with no torch installed.
-# A handful of tests below exercise torch-facing features (the torch.fx
-# fusion planner, torch-eager validation baselines) and are skipped when
-# torch is absent — torch-full CI lanes still run them.
-
-try:  # torch is optional; gate torch-facing tests on its presence.
-    import torch as _torch  # noqa: F401
-
-    _HAVE_TORCH = True
-except Exception:  # pragma: no cover - depends on the environment
-    _HAVE_TORCH = False
-
-_requires_torch = unittest.skipUnless(_HAVE_TORCH, "requires torch")
+# Two tests still drive a torch-backed feature and skip without torch:
+# TestWorkspaceMaterialize's workspace pool and TestValidationHarness's
+# torch-eager validation baseline.
 
 # A gfx950-only atom lowered for gfx942 raises `ArchDomainWarning`. Make it an
 # error so a covered-arch case cannot pass with an atom the arch lacks.
@@ -138,6 +140,19 @@ def _each_covered_arch(test):
             with self.subTest(arch=arch):
                 self.arch = arch
                 test(self)
+
+    return run
+
+
+def _needs_cpp_engine(test):
+    """Skip a test whose every case compares against the C++ engine as a whole
+    when the engine is not built, before its sweep, so it does not run a sweep
+    of cases that each skip (``rocke.tests.sweep_guard`` fails such a sweep)."""
+
+    @functools.wraps(test)
+    def run(self):
+        native_engine_or_skip()
+        test(self)
 
     return run
 
@@ -1879,15 +1894,14 @@ class TestLlvmFlavorEnumeration(unittest.TestCase):
         even though the engine itself supported it.
         """
         from rocke.core import backend as backend_mod
+        from rocke.core import native_engine
         from rocke.core.lower_llvm import LLVM_FLAVORS
 
-        engine = type(
-            "_FakeEngine",
-            (),
-            {"lower_serialized_ir": staticmethod(lambda *a, **k: "lowered")},
-        )()
-        with patch.object(
-            backend_mod, "import_engine", lambda module="rocke_engine": engine
+        with (
+            patch.object(native_engine, "require_native_lowering", lambda: None),
+            patch.object(
+                native_engine, "lower_serialized_ir", lambda *a, **k: "lowered"
+            ),
         ):
             for flavor in LLVM_FLAVORS:
                 with self.subTest(flavor=flavor):
@@ -2060,16 +2074,18 @@ class TestLlvmFlavorEnumeration(unittest.TestCase):
         """
         try:
             import rocke_engine
-        except ImportError:
-            self.skipTest("rocke_engine extension not built")
+        except ModuleNotFoundError:
+            skip_until(BUILD_VARIANT, reason="rocke_engine extension not built")
         from rocke.core.lower_llvm import LLVM_FLAVORS
 
         self.assertEqual(tuple(rocke_engine.llvm_flavors()), LLVM_FLAVORS)
 
 
-# Probe run in a child process: print the datalayout the Python resolver picks
-# for AUTO, and the one the C++ engine picks for AUTO (flavor=""). Must be a
-# child because both engines retain the first successfully loaded COMGR.
+# Probe run in a child process: print what the Python resolver does for AUTO,
+# then what the C++ engine does for AUTO (flavor=""), one line each: the
+# datalayout it picks, or the error it refuses with when no COMGR can be found.
+# Must be a child because both engines retain the first successfully loaded
+# COMGR.
 _FLAVOR_AUTO_PROBE = """
 import sys
 from rocke.core.ir import IRBuilder
@@ -2077,15 +2093,26 @@ from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import _datalayout_for_flavor, _resolve_llvm_flavor
 import rocke_engine
 
-b = IRBuilder("probe")
-b.kernel.attrs["max_workgroup_size"] = 64
-b.const_i32(1)
-cpp = rocke_engine.lower_serialized_ir(serialize(b.kernel), arch="gfx950", flavor="")
-cpp_dl = next(
-    ln.split('"')[1] for ln in cpp.splitlines() if ln.startswith("target datalayout")
-)
-print(_datalayout_for_flavor(_resolve_llvm_flavor()))
-print(cpp_dl)
+
+def outcome(resolve):
+    try:
+        return resolve()
+    except Exception as error:
+        return "refused: " + type(error).__name__ + ": " + " ".join(str(error).split())
+
+
+def cpp_datalayout():
+    b = IRBuilder("probe")
+    b.kernel.attrs["max_workgroup_size"] = 64
+    b.const_i32(1)
+    cpp = rocke_engine.lower_serialized_ir(serialize(b.kernel), arch="gfx950", flavor="")
+    return next(
+        ln.split('"')[1] for ln in cpp.splitlines() if ln.startswith("target datalayout")
+    )
+
+
+print(outcome(lambda: _datalayout_for_flavor(_resolve_llvm_flavor())))
+print(outcome(cpp_datalayout))
 """
 
 
@@ -2154,23 +2181,24 @@ class TestCrossEngineFlavorAutoResolution(unittest.TestCase):
         return rocm
 
     def _assert_agree(self, env_overrides):
+        """Both engines pick the same datalayout, or refuse AUTO alike."""
         py_dl, cpp_dl = self._probe(env_overrides)
         self.assertEqual(
             py_dl,
             cpp_dl,
-            f"python and cpp AUTO flavor resolution disagree for {env_overrides}: "
-            f"python picked a datalayout the engine did not",
+            f"python and cpp AUTO flavor resolution disagree for {env_overrides}",
         )
         return py_dl
 
     def setUp(self):
         try:
             import rocke_engine  # noqa: F401
-        except ImportError:
-            self.skipTest("rocke_engine extension not built")
+        except ModuleNotFoundError:
+            skip_until(BUILD_VARIANT, reason="rocke_engine extension not built")
 
     def test_agree_on_the_bare_host(self):
-        """No env pointing anywhere: whatever this machine has, both must see it."""
+        """No env pointing anywhere: whatever this machine has, both must see
+        it; a machine with no COMGR outside ``$ROCM_PATH`` makes both refuse."""
         self._assert_agree({})
 
     def test_agree_when_rocm_path_names_an_older_install(self):
@@ -3561,7 +3589,9 @@ def _assert_engines_agree(test, kernel, python_ir, **kw):
             serialize(kernel), kw["arch"], kw.get("llvm_flavor")
         )
     except BackendError as e:
-        test.skipTest(f"C++ engine unavailable, cross-engine check not run: {e}")
+        skip_without_cpp_engine(
+            e, f"C++ engine unavailable, cross-engine check not run: {e}"
+        )
     if cpp_ir != python_ir:
         test.fail(
             f"python vs cpp engine disagree for kernel "
@@ -3827,6 +3857,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         # The raw immediate reaches the call verbatim (0x041F == 1055).
         self.assertIn("call i32 @llvm.amdgcn.ds.swizzle(i32 1, i32 1055)", ll)
 
+    @_needs_cpp_engine
     @_each_covered_arch
     def test_ds_swizzle_xor_encodes_swap_mode_offset(self):
         # offset = (xor_mask << 10) | 0x1F -> (2 << 10) | 31 == 2079 (0x081F).
@@ -3856,7 +3887,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         b.quad_perm(b.const_i32(1), [1, 0, 3, 2])
         hip = lower_kernel_to_hip(b.kernel)
         self.assertIn(
-            "__builtin_amdgcn_update_dpp(c1, c1, 177, 15, 15, 1)",
+            "__builtin_amdgcn_update_dpp(c_1, c_1, 177, 15, 15, 1)",
             hip,
         )
 
@@ -3925,6 +3956,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         "i32 1, i32 1, i32 {}, i32 15, i32 15, i1 true)"
     )
 
+    @_needs_cpp_engine
     def test_warp_shuffle_xor_dpp_gfx9_encodings(self):
         """gfx9 CDNA has no ``row_xmask``: each mask with a register-only
         encoding lowers to it (quad_perm 1/2/3, row_half_mirror 7, row_ror:8,
@@ -3945,6 +3977,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
                     )
 
     @arch_specific(("gfx1151", "gfx1201", "gfx1250"), reason=_RDNA_ONLY)
+    @_needs_cpp_engine
     def test_warp_shuffle_xor_dpp_row_xmask_targets_unchanged(self):
         """Targets with ``row_xmask`` (gfx11, gfx12, gfx1250) keep
         ``0x160 | mask`` for every mask, as before the gfx9 table existed."""
@@ -3960,6 +3993,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
 
     # ---- vop2_f32_dpp_xor (softmax row-reduce step) ----
     @arch_specific(("gfx1250",), reason=_RDNA_ONLY)
+    @_needs_cpp_engine
     def test_vop2_f32_dpp_xor_is_update_dpp_then_fmax_or_fadd(self):
         """One reduce step is the in-row ``update.dpp`` shuffle (``row_xmask``
         on gfx1250) followed by ``maxnum`` / ``fadd`` -- never inline asm,
@@ -4018,7 +4052,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
                 b.warp_shuffle_xor_dpp(b.const_i32(1), 7)
                 hip = lower_kernel_to_hip(b.kernel, arch=arch)
                 self.assertIn(
-                    f"__builtin_amdgcn_update_dpp(c1, c1, {want}, 15, 15, 1)", hip
+                    f"__builtin_amdgcn_update_dpp(c_1, c_1, {want}, 15, 15, 1)", hip
                 )
 
     @arch_specific(("gfx950",), reason=_SAME_IR)
@@ -4034,14 +4068,12 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         """A mask with no register-only encoding on gfx9 CDNA fails loudly in
         every lowerer, naming the supported masks and the LDS fallback; the
         same mask lowers on a ``row_xmask`` target."""
-        import importlib.util
-
         from rocke.core.ir import DPP_XOR_CTRL_NO_ROW_XMASK
         from rocke.core.ir_serialize import serialize
         from rocke.core.lower_hip import lower_kernel_to_hip
         from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 
-        have_cpp = importlib.util.find_spec("rocke_engine") is not None
+        have_cpp = "cpp" in available_engines()
         msg = r"no register-only DPP encoding on gfx942.*1, 2, 3, 7, 8 and 15.*warp_shuffle_xor"
         for mask in range(1, 16):
             if mask in DPP_XOR_CTRL_NO_ROW_XMASK:
@@ -4327,6 +4359,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
             b.mov_dpp8(b.const_i64(1), 0x11)
 
     # ---- wave_reduce ----
+    @_needs_cpp_engine
     @_each_covered_arch
     def test_wave_reduce_emits_typed_reduction_per_op(self):
         for reduce_op, ty in (
@@ -4368,6 +4401,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
 
     # ---- readlane / writelane ----
     @arch_specific(("gfx950",), reason=_SAME_IR)
+    @_needs_cpp_engine
     def test_readlane_emits_typed_call_with_i32_lane(self):
         for suffix, ty, mk in (
             ("i32", "i32", "const_i32"),
@@ -4480,6 +4514,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         self.assertIn("call i32 @llvm.amdgcn.alignbyte(i32 1, i32 2, i32 8)", ll)
 
     @arch_specific(("gfx950",), reason=_SAME_IR)
+    @_needs_cpp_engine
     def test_s_wqm_emits_width_matched_intrinsic(self):
         for suffix, ty, mk in (
             ("i32", "i32", "const_i32"),
@@ -4559,7 +4594,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         b.av_load_b128(p)
         # Permissive C++ mode falls back even when the native engine rejects IR.
         error_type = (
-            RuntimeError if resolve_backend() == "cpp" and _cpp_strict() else TypeError
+            RuntimeError if resolve_backend() == "cpp" and cpp_strict() else TypeError
         )
         with self.assertRaisesRegex(
             error_type,
@@ -4671,7 +4706,7 @@ class TestNewTargetIntrinsics(unittest.TestCase):
         p = b.param("p", PtrType(I32, "lds"), align=4)
         b.s_prefetch_inst(p, b.const_i32(64))
         error_type = (
-            RuntimeError if resolve_backend() == "cpp" and _cpp_strict() else TypeError
+            RuntimeError if resolve_backend() == "cpp" and cpp_strict() else TypeError
         )
         with self.assertRaisesRegex(
             error_type,
@@ -4769,23 +4804,22 @@ class TestNewTargetIntrinsics(unittest.TestCase):
 @arch_specific(("gfx1250",), reason=_RDNA_ONLY)
 @pytest.mark.parametrize("strict", ["0", "1"])
 @pytest.mark.parametrize("op", ["av_load_b128", "s_prefetch_inst"])
-def test_lds_rejection_without_cpp_binding(monkeypatch, strict, op):
-    """Exercise installed CI's missing-binding path even in a native dev build."""
-    import sys
-
+def test_lds_rejection_without_cpp_engine(monkeypatch, strict, op):
+    """Exercise the missing-engine path of an installed wheel even in a native
+    dev build."""
     from rocke.core.backend import BackendError
 
     monkeypatch.setenv("ROCKE_BACKEND", "cpp")
     monkeypatch.setenv("ROCKE_CPP_STRICT", strict)
-    monkeypatch.setitem(sys.modules, "rocke_engine", None)
-    b = IRBuilder("missing_binding_lds")
+    hide_shared_engine(monkeypatch)
+    b = IRBuilder("missing_engine_lds")
     p = b.param("p", PtrType(I32, "lds"), align=16)
     if op == "av_load_b128":
         b.av_load_b128(p)
     else:
         b.s_prefetch_inst(p, b.const_i32(64))
     if strict == "1":
-        error_type, message = BackendError, "rocke_engine.*not importable"
+        error_type, message = BackendError, r"the C\+\+ engine is not available"
     else:
         error_type, message = (
             TypeError,
@@ -4936,6 +4970,8 @@ class TestBothBackendDifferentialGate(unittest.TestCase):
 
         arches = wired_arches()
         self.assertIn("gfx1250", arches)
+        # Without the engine no arch can be checked: skip the test as a whole.
+        native_engine_or_skip()
         for arch in arches:
             with self.subTest(arch=arch):
                 kernel = self._kernel()
@@ -4947,7 +4983,7 @@ class TestBothBackendDifferentialGate(unittest.TestCase):
                 try:
                     cpp_ir = _lower_via_cpp_engine(serialize(kernel), arch, None)
                 except BackendError as e:
-                    self.skipTest(f"C++ engine unavailable: {e}")
+                    skip_without_cpp_engine(e, f"C++ engine unavailable: {e}")
                 self.assertEqual(
                     cpp_ir,
                     py_ir,
@@ -4970,18 +5006,86 @@ class TestBothBackendDifferentialGate(unittest.TestCase):
             self._run(ValueError("unknown LLVM flavor 'llvm25'"), arch="gfxfuture")
 
 
-class TestFusionPlanner(unittest.TestCase):
-    """CPU-only coverage for the graph-capture fusion planner."""
+class _FxNode:
+    """A torch.fx graph node, as the fusion matchers read one: ``op``,
+    ``target``, ``args``, ``kwargs`` and, for a placeholder, ``name``.
 
-    @_requires_torch
+    ``+`` and ``*`` record ``operator.add`` / ``operator.mul`` calls, as
+    torch.fx records them on its proxies."""
+
+    def __init__(self, op, target, args=(), kwargs=None):
+        self.op = op
+        self.target = target
+        self.name = getattr(target, "__name__", target)
+        self.args = tuple(args)
+        self.kwargs = dict(kwargs or {})
+
+    def __add__(self, other):
+        return _FxNode("call_function", operator.add, (self, other))
+
+    def __radd__(self, other):
+        return _FxNode("call_function", operator.add, (other, self))
+
+    def __mul__(self, other):
+        return _FxNode("call_function", operator.mul, (self, other))
+
+    def __rmul__(self, other):
+        return _FxNode("call_function", operator.mul, (other, self))
+
+
+def _fx_function(name):
+    """A stand-in for the torch function ``name`` (torch.matmul, F.gelu, ...):
+    calling it records a call_function node whose target has that
+    ``__name__``, as torch.fx records the torch function."""
+
+    def call(*args, **kwargs):
+        return _FxNode("call_function", call, args, kwargs)
+
+    call.__name__ = name
+    return call
+
+
+#: The torch functions the planner tests call, as graph-recording stand-ins.
+_fx = types.SimpleNamespace(
+    **{
+        name: _fx_function(name)
+        for name in ("matmul", "relu", "sin", "gelu", "silu", "clamp", "sum", "mean")
+    }
+)
+
+
+def _fx_trace(fn):
+    """The graph ``torch.fx.symbolic_trace(fn).graph`` records, without torch:
+    a placeholder per parameter of ``fn``, its calls, and one output node."""
+    placeholders = [
+        _FxNode("placeholder", name) for name in inspect.signature(fn).parameters
+    ]
+    output = _FxNode("output", "output", (fn(*placeholders),))
+    nodes, seen = [], set()
+
+    def visit(node):
+        if isinstance(node, _FxNode) and id(node) not in seen:
+            seen.add(id(node))
+            for arg in node.args:
+                visit(arg)
+            nodes.append(node)
+
+    for node in (*placeholders, output):
+        visit(node)
+    return types.SimpleNamespace(nodes=nodes)
+
+
+class TestFusionPlanner(unittest.TestCase):
+    """CPU-only coverage for the fusion planner: pattern matching over a
+    traced graph (:func:`_fx_trace` records what torch.fx would)."""
+
     def test_explain_matmul_bias_relu_scale(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias):
-            return torch.relu((torch.matmul(A, B) + bias) * 0.5)
+            return _fx.relu((_fx.matmul(A, B) + bias) * 0.5)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"])
         self.assertEqual(info["a_arg_name"], "A")
         self.assertEqual(info["b_arg_name"], "B")
@@ -4992,62 +5096,87 @@ class TestFusionPlanner(unittest.TestCase):
             ["bias", "scale0.5", "relu"],
         )
 
-    @_requires_torch
     def test_explain_matmul_only(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.matmul(A, B)
+            return _fx.matmul(A, B)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"])
         self.assertEqual(info["bias_arg_name"], None)
         self.assertEqual(info["epilogue_ops"], [])
 
-    @_requires_torch
     def test_explain_unsupported_graph(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.sin(A)
+            return _fx.sin(A)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertFalse(info["matched"])
         self.assertIn("no registered", info["reason"])
 
-    @_requires_torch
-    def test_compile_fn_exposes_plan_without_launching(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import compile_fn
+    def test_compile_graph_exposes_plan_without_launching(self):
+        from rocke.helpers import compile_graph
 
         def fn(A, B, bias):
-            return torch.relu(torch.matmul(A, B) + bias)
+            return _fx.relu(_fx.matmul(A, B) + bias)
 
-        compiled = compile_fn(fn)
+        compiled = compile_graph(_fx_trace(fn))
         self.assertEqual(compiled.match["pattern"], "matmul_bias_relu")
         self.assertEqual(compiled.match["bias_arg_name"], "bias")
+
+    def test_graph_entry_points_refuse_what_is_not_a_traced_graph(self):
+        """The callable itself, or the GraphModule-like holder of the graph
+        rather than the graph, is refused with what to pass instead."""
+        from rocke.helpers import FusionMatchError, compile_graph, explain_graph
+
+        def fn(A):
+            return _fx.sin(A)
+
+        graph_module = types.SimpleNamespace(graph=_fx_trace(fn))
+        for entry, name in (
+            (explain_graph, "explain_graph"),
+            (compile_graph, "compile_graph"),
+        ):
+            for not_a_graph in (fn, graph_module):
+                with self.assertRaisesRegex(
+                    TypeError,
+                    rf"^{name} failed - graph={re.escape(repr(not_a_graph))}, "
+                    r"expected a traced graph with nodes, such as "
+                    r"torch\.fx\.symbolic_trace\(fn\)\.graph \(a GraphModule's "
+                    r"\.graph\); explain_fn and compile_fn trace a callable$",
+                ):
+                    entry(not_a_graph)
+        with self.assertRaisesRegex(
+            FusionMatchError,
+            "^compile_graph: no known pattern matches the traced graph",
+        ):
+            compile_graph(_fx_trace(fn))
 
     def test_dtype_to_ir_accepts_torch_aliases(self):
         from rocke.core.ir import BF16, F16, F32
         from rocke.helpers import dtype_to_ir
 
         # ``dtype_to_ir`` resolves torch dtypes via their ``str()`` repr
-        # ("torch.float16", ...) without importing torch, so this coverage
-        # runs even in torch-less lanes. Assert the string path directly.
+        # ("torch.float16", ...) without importing torch.
         self.assertEqual(dtype_to_ir("torch.float16"), F16)
         self.assertEqual(dtype_to_ir("torch.bfloat16"), BF16)
         self.assertEqual(dtype_to_ir("torch.float32"), F32)
 
-        # When torch is installed, the real dtype objects must round-trip
-        # identically (their ``str()`` is the "torch.<name>" form above).
-        if _HAVE_TORCH:
-            import torch
+        # A dtype object resolves through its ``str()``, as a torch dtype's
+        # is the "torch.<name>" form above.
+        class _DtypeObject:
+            def __init__(self, text):
+                self.text = text
 
-            self.assertEqual(dtype_to_ir(torch.float16), F16)
-            self.assertEqual(dtype_to_ir(torch.bfloat16), BF16)
-            self.assertEqual(dtype_to_ir(torch.float32), F32)
+            def __str__(self):
+                return self.text
+
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.float16")), F16)
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.bfloat16")), BF16)
+        self.assertEqual(dtype_to_ir(_DtypeObject("torch.float32")), F32)
 
     def test_bf16_fusion_configs_use_supported_bf16_atoms(self):
         from rocke.core.ir import BF16
@@ -5478,46 +5607,43 @@ class TestExpandedEpilogueOps(unittest.TestCase):
     def test_residual_add_declares_param_and_lowers(self):
         from rocke.helpers import ResidualAdd
 
-        op = ResidualAdd(param_name="residual_0")
+        op = ResidualAdd(param_name="residual0")
         kernel, ll = self._build_epilogue_kernel(op)
         self.assertIn("resadd_f16", kernel.name)
         # The residual pointer must show up as a kernel param.
-        self.assertIn("residual_0", ll)
+        self.assertIn("residual0", ll)
 
     @arch_specific(("gfx950",), reason=_SAME_IR)
     def test_residual_mul_declares_param_and_lowers(self):
         from rocke.helpers import ResidualMul
 
-        op = ResidualMul(param_name="residual_mul_0")
+        op = ResidualMul(param_name="residual_mul0")
         kernel, ll = self._build_epilogue_kernel(op)
         self.assertIn("resmul_f16", kernel.name)
-        self.assertIn("residual_mul_0", ll)
+        self.assertIn("residual_mul0", ll)
 
 
-@_requires_torch
 class TestExpandedPatternMatchers(unittest.TestCase):
     """Verify the new patterns in ``_PATTERN_TABLE`` match expected fns."""
 
     def test_explain_matmul_gelu(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.nn.functional.gelu(torch.matmul(A, B))
+            return _fx.gelu(_fx.matmul(A, B))
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["epilogue_ops"], ["gelu_f16"])
         self.assertEqual(info["bias_arg_name"], None)
 
     def test_explain_matmul_bias_silu(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias):
-            return torch.nn.functional.silu(torch.matmul(A, B) + bias)
+            return _fx.silu(_fx.matmul(A, B) + bias)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(
             [s.split("_", 1)[0] for s in info["epilogue_ops"]],
@@ -5526,13 +5652,12 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(info["bias_arg_name"], "bias")
 
     def test_explain_matmul_with_residual(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B, bias, residual):
-            return torch.matmul(A, B) + bias + residual
+            return _fx.matmul(A, B) + bias + residual
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         # The matcher walks output -> matmul; the LAST add (closest to
         # the output) is consumed first. Either of {bias, residual} can
@@ -5543,25 +5668,23 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(len(info["residual_arg_names"]), 1)
 
     def test_explain_pointwise_chain(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.relu(torch.nn.functional.gelu(A))
+            return _fx.relu(_fx.gelu(A))
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertTrue(info["pattern"].startswith("pointwise_"))
         self.assertEqual(info["a_arg_name"], "A")
 
     def test_explain_pointwise_binary_chain(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.relu(A + B)
+            return _fx.relu(A + B)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "pointwise_add_relu")
         self.assertEqual(info["a_arg_name"], "A")
@@ -5570,13 +5693,12 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         self.assertEqual(info["extra_attrs"]["unary_chain"], ("relu",))
 
     def test_explain_matmul_scale_clamp(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A, B):
-            return torch.clamp(torch.matmul(A, B) * 0.25, min=-1.0, max=1.0)
+            return _fx.clamp(_fx.matmul(A, B) * 0.25, min=-1.0, max=1.0)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(
             [s.split("_", 1)[0] for s in info["epilogue_ops"]],
@@ -5584,25 +5706,23 @@ class TestExpandedPatternMatchers(unittest.TestCase):
         )
 
     def test_explain_rowwise_reduction_sum(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.sum(A, dim=-1)
+            return _fx.sum(A, dim=-1)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "reduce_sum")
         self.assertEqual(info["extra_attrs"]["reduce_op"], "sum")
 
     def test_explain_rowwise_reduction_mean(self):
-        torch = pytest.importorskip("torch")
-        from rocke.helpers import explain_fn
+        from rocke.helpers import explain_graph
 
         def fn(A):
-            return torch.mean(A, dim=-1)
+            return _fx.mean(A, dim=-1)
 
-        info = explain_fn(fn)
+        info = explain_graph(_fx_trace(fn))
         self.assertTrue(info["matched"], info.get("reason"))
         self.assertEqual(info["pattern"], "reduce_mean")
         self.assertEqual(info["extra_attrs"]["reduce_op"], "mean")
@@ -5978,7 +6098,7 @@ class TestLoweringRegistryBuild(unittest.TestCase):
         self.assertEqual(args["N"], 128)
         self.assertEqual(args["K"], 64)
         self.assertIs(args["bias"], runtime_args["bias"])
-        self.assertIs(args["residual_0"], runtime_args["residual"])
+        self.assertIs(args["residual0"], runtime_args["residual"])
         # The grid is derived from the first candidate's tile, which the
         # autotuner selects against the launch device's MMA catalog (WMMA on
         # gfx11 wave32 picks a 32x32 first tile; a CDNA/no-GPU box picks a
@@ -6142,10 +6262,9 @@ class TestWorkspaceMaterialize(unittest.TestCase):
         self.assertEqual(len(allocs), 2)
         self.assertNotEqual(allocs[0].slot_name, allocs[1].slot_name)
 
-    @_requires_torch
     def test_materialize_with_fake_pool_binds_tensors(self):
         # Use the real WorkspacePool with a CPU "device" via torch.
-        torch = pytest.importorskip("torch")
+        torch = import_or_skip_until("torch", TICKET)
         from rocke.helpers import materialize_plan
         from rocke.runtime.launcher import WorkspacePool
 
@@ -6166,9 +6285,8 @@ class TestWorkspaceMaterialize(unittest.TestCase):
 class TestValidationHarness(unittest.TestCase):
     """The fusion validation runner must produce well-formed reports."""
 
-    @_requires_torch
     def test_benchmark_case_runs_torch_eager_baseline(self):
-        torch = pytest.importorskip("torch")
+        torch = import_or_skip_until("torch", TICKET)
         from rocke.helpers import BenchmarkCase, run_fusion_validation_matrix
 
         def ref_fn(x, y):
@@ -7517,8 +7635,10 @@ class TestResolveStream(unittest.TestCase):
 
 
 class TestTorchDtypeAndDeviceTensor(unittest.TestCase):
-    """``torch_interop.torch_dtype`` / ``device_tensor``: the torch glue a
-    library binding uses instead of importing torch itself."""
+    """``torch_interop.torch_dtype`` / ``torch_dtype_of`` / ``device_tensor``:
+    the torch glue a library binding uses instead of importing torch itself.
+    A stand-in torch module checks what the glue asks of torch, so these run
+    where torch is not installed, as in CI."""
 
     def test_torch_dtype_resolves_by_name(self):
         import sys
@@ -7533,6 +7653,23 @@ class TestTorchDtypeAndDeviceTensor(unittest.TestCase):
             self.assertEqual(torch_dtype("float16"), "f16")
             with self.assertRaisesRegex(ValueError, "no dtype 'int31'"):
                 torch_dtype("int31")
+
+    def test_torch_dtype_of_maps_a_rocke_element_type(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from rocke.runtime.torch_interop import torch_dtype_of
+
+        fake = SimpleNamespace(float16="f16", bfloat16="bf16_t", int32="i32")
+        with mock.patch.dict(sys.modules, {"torch": fake}):
+            self.assertEqual(torch_dtype_of("fp16"), "f16")
+            self.assertEqual(torch_dtype_of("bf16"), "bf16_t")
+            self.assertEqual(torch_dtype_of("i32"), "i32")
+            with self.assertRaisesRegex(
+                ValueError, "torch dtype failed - element type='fp7', expected one of"
+            ):
+                torch_dtype_of("fp7")
 
     def test_device_tensor_passes_values_dtype_and_device(self):
         import sys
@@ -8498,8 +8635,7 @@ class TestMfmaGemm(unittest.TestCase):
         Phase-1 ``mfma_flatmm`` worker switched ``mfma_gemm`` /
         ``flatmm`` from the legacy ``16x16x16`` atom to the K-packed
         ``16x16x32`` (and the ``32x32x16`` hero for larger tiles) on
-        gfx950+ — see ``notes/instances/mfma_flatmm.md`` (1.33×–2.78×
-        speedup, bit-exact parity). The test now guards the *MFMA-ness*
+        gfx950+ (bit-exact parity). The test now guards the *MFMA-ness*
         of the kernel without pinning the atom shape.
         """
         from rocke.instances import MfmaGemmSpec, build_mfma_gemm

@@ -916,9 +916,9 @@ def test_dq_resource_refusals_are_exactly_the_crash_map():
 @pytest.mark.parametrize("var", list(VARIANTS))
 @pytest.mark.parametrize("arch", ARCHS)
 def test_zero_scratch_no_spills_and_no_key_loop_agpr_copies(arch, var):
-    """The resource gate of the dQ kernel on the production flavor and comgr:
+    """The resource gate of the dQ kernel on the loaded compiler:
     no scratch, no spills, the arch-VGPR and AGPR budgets, LDS within the plan,
-    no SGPR-margin warning, and no AGPR copy in the key loops (only MFMA
+    and no AGPR copy in the key loops (only MFMA
     touches the dQ accumulator; S^T / dP^T stay VGPRs). The AGPR reservation
     lever (``agpr_alloc = (128, 128)``: the backend puts every MFMA
     accumulator in AGPRs, so the VALU reads S^T / dP^T back) is held to every
@@ -927,24 +927,12 @@ def test_zero_scratch_no_spills_and_no_key_loop_agpr_copies(arch, var):
     from rocke.helpers.compile import compile_kernel
 
     from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
         evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
+        gate_findings,
+        require_gate_tools,
     )
 
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the key-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(
-            f"resource gate is valid on {GATE_FLAVOR} with the production comgr "
-            f"only (flavor {flavor}, comgr {comgr})"
-        )
+    require_gate_tools(arch)
     facts = attn_bwd_arch_facts(arch)
     failures = []
     for row in (r for r in INSTANCES if r[0] == arch and r[-1] == var):
@@ -962,9 +950,9 @@ def test_zero_scratch_no_spills_and_no_key_loop_agpr_copies(arch, var):
             ir_text=art.llvm_text,
             **tile,
         )
-        assert res.valid, (res.flavor, res.comgr)
-        if res.failures or res.warnings:
-            failures.append((row, res.failures, res.warnings, res.resources.as_dict()))
+        bad = gate_findings(res, __file__)
+        if bad:
+            failures.append((row, bad, res.resources.as_dict()))
         plan_bytes = dq_lds_plan(r, arch).total_bytes
         if res.resources.lds_bytes > plan_bytes:
             failures.append((row, f"LDS {res.resources.lds_bytes} > plan {plan_bytes}"))

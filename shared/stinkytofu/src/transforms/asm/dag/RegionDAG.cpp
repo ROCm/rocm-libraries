@@ -28,6 +28,7 @@
 #include <map>
 #include <ostream>
 #include <set>
+#include <tuple>
 
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
@@ -192,6 +193,14 @@ static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Res
         }
     }
 
+    struct OrderedWindow {
+        const std::vector<GirFenceWindowPath>* paths = nullptr;
+        StinkyInstruction* signal = nullptr;
+        StinkyInstruction* wait = nullptr;
+        unsigned signalId = 0;
+        unsigned waitId = 0;
+    };
+    std::vector<OrderedWindow> orderedWindows;
     for (const auto& [anchor, paths] : windowConstraints.byAnchor) {
         auto pair = pairs.find(anchor);
         if (pair == pairs.end()) continue;
@@ -201,46 +210,53 @@ static void pinGirFenceWindows(RegionDAG& dag, const GirFrameHazardAnalysis::Res
         auto waitIt = dag.instToId.find(wait);
         if (signalIt == dag.instToId.end() || waitIt == dag.instToId.end()) continue;
 
-        const unsigned signalId = signalIt->second;
-        const unsigned waitId = waitIt->second;
-        for (const GirFenceWindowPath& path : paths) {
-            const bool hasPrecedingExact =
-                std::any_of(path.precedingExactReads.begin(), path.precedingExactReads.end(),
-                            [&](StinkyInstruction* read) {
-                                auto readIt = dag.instToId.find(read);
-                                return readIt != dag.instToId.end() && readIt->second < signalId;
-                            });
+        orderedWindows.push_back({&paths, signal, wait, signalIt->second, waitIt->second});
+    }
+    std::sort(orderedWindows.begin(), orderedWindows.end(),
+              [](const OrderedWindow& lhs, const OrderedWindow& rhs) {
+                  return std::tie(lhs.signalId, lhs.waitId) < std::tie(rhs.signalId, rhs.waitId);
+              });
+    for (const OrderedWindow& window : orderedWindows) {
+        for (const GirFenceWindowPath& path : *window.paths) {
+            const bool hasPrecedingExact = std::any_of(
+                path.precedingExactReads.begin(), path.precedingExactReads.end(),
+                [&](StinkyInstruction* read) {
+                    auto readIt = dag.instToId.find(read);
+                    return readIt != dag.instToId.end() && readIt->second < window.signalId;
+                });
             if (hasPrecedingExact) continue;
 
             std::vector<StinkyInstruction*> beforeSignal;
             for (StinkyInstruction* read : path.readsBeforeSignal) {
                 auto readIt = dag.instToId.find(read);
-                if (readIt == dag.instToId.end() || readIt->second >= signalId) continue;
-                if (hasPath(dag.graph, readIt->second, signalId) &&
-                    hasPath(dag.graph, readIt->second, waitId))
+                if (readIt == dag.instToId.end() || readIt->second >= window.signalId) continue;
+                if (hasPath(dag.graph, readIt->second, window.signalId) &&
+                    hasPath(dag.graph, readIt->second, window.waitId))
                     continue;
                 beforeSignal.push_back(read);
             }
             std::vector<StinkyInstruction*> afterWait;
             for (StinkyInstruction* read : path.readsAfterWait) {
                 auto readIt = dag.instToId.find(read);
-                if (readIt == dag.instToId.end() || readIt->second <= waitId) continue;
-                if (hasPath(dag.graph, signalId, readIt->second) &&
-                    hasPath(dag.graph, waitId, readIt->second))
+                if (readIt == dag.instToId.end() || readIt->second <= window.waitId) continue;
+                if (hasPath(dag.graph, window.signalId, readIt->second) &&
+                    hasPath(dag.graph, window.waitId, readIt->second))
                     continue;
                 afterWait.push_back(read);
             }
             if (!beforeSignal.empty() && !afterWait.empty()) continue;
 
             for (StinkyInstruction* read : beforeSignal) {
-                orderForwardInRegion(dag, read, signal,
+                orderForwardInRegion(dag, read, window.signal,
                                      "GIR WAR path cannot cross split fence signal");
-                orderForwardInRegion(dag, read, wait, "GIR WAR path cannot cross split fence wait");
+                orderForwardInRegion(dag, read, window.wait,
+                                     "GIR WAR path cannot cross split fence wait");
             }
             for (StinkyInstruction* read : afterWait) {
-                orderForwardInRegion(dag, signal, read,
+                orderForwardInRegion(dag, window.signal, read,
                                      "GIR split fence signal cannot cross WAR path");
-                orderForwardInRegion(dag, wait, read, "GIR split fence wait cannot cross WAR path");
+                orderForwardInRegion(dag, window.wait, read,
+                                     "GIR split fence wait cannot cross WAR path");
             }
         }
     }

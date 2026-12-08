@@ -9,15 +9,43 @@ the same reason, instead of crashing.
   uninitialised builder (signal 11).
 * fastKV register-P on gfx942: the body is gfx950-only, so the C++ builder must
   refuse it as Python does rather than emit gfx950 MFMA for gfx942.
+* The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
+  geometry, the transposed-softmax VALU opts, grouped-KV2 softmax and the
+  early-V schedule: every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV
+  register-P; lower, serialize and verify) on every arch its builder admits
+  refuses them with the Python text rather than build the spec, for every rule
+  whose fields the entry's binding passes. The gfx942 entry refuses grouped-KV2
+  and the fp8 K/V cache outright, as the gfx942 spec does.
+* A spec flag the Python spec refuses unless it is a bool: every entry that
+  reads one (the tiled 2D/3D entries, the scalar unified entry and the C++
+  selector's problem, the FMHA common flags, the VSA sparse entry, the gfx1151
+  FMHA entries, ``bool | None`` flags included) refuses a non-bool with the
+  same ValueError and text, rather than read ``1`` as true.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import re
+from typing import NamedTuple
 
+import numpy as np
 import pytest
+from rocke.helpers.spec import annotated_bool_fields
+from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+
+from kernels.common._fmha_common import FmhaCommonSpec, FmhaShape
+from kernels.common.attention_unified import UnifiedAttentionProblem
+from kernels.common.sparse_attention import VsaSparseSpec
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
+)
+from kernels.gfx942.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx942Spec3D,
+)
+from kernels.gfx942.attention_tiled_3d import (
+    UnifiedAttentionReduceTiledSpec as Gfx942ReduceSpec,
 )
 from kernels.gfx950.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx950Spec2D,
@@ -26,8 +54,22 @@ from kernels.gfx950.attention_tiled_2d_fastkv_regp import (
     build_unified_attention_2d_fastkv_register_p,
     make_fastkv_register_p_spec,
 )
+from kernels.gfx950.attention_tiled_3d import (
+    UnifiedAttention3DTiledSpec as Gfx950Spec3D,
+)
+from kernels.gfx950.attention_tiled_3d import (
+    UnifiedAttentionReduceTiledSpec as Gfx950ReduceSpec,
+)
+from kernels.gfx1151.wmma_fmha_decode import WmmaFmhaDecodeSpec
+from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
 
-rocke_engine = pytest.importorskip("rocke_engine")
+
+@pytest.fixture(scope="module")
+def rocke_engine():
+    """The C++ entries' binding. Only the tests that call it take it, so the
+    Python-only spec checks run where the binding is not built."""
+    return import_or_skip_until("rocke_engine", BUILD_VARIANT)
+
 
 _PROBLEM = {
     "head_size": 128,
@@ -47,7 +89,9 @@ _PROBLEM = {
     "heads, reason",
     [((32, 0), "must be > 0"), ((32, 6), "must be divisible by num_kv_heads")],
 )
-def test_2d_entry_refuses_bad_head_counts_like_python(arch, spec_cls, heads, reason):
+def test_2d_entry_refuses_bad_head_counts_like_python(
+    rocke_engine, arch, spec_cls, heads, reason
+):
     hq, hkv = heads
     spec = spec_cls(num_query_heads=hq, num_kv_heads=hkv, **_PROBLEM)
     with pytest.raises(ValueError, match=reason) as py_err:
@@ -58,7 +102,7 @@ def test_2d_entry_refuses_bad_head_counts_like_python(arch, spec_cls, heads, rea
     assert str(py_err.value) in str(cpp_err.value)
 
 
-def test_fastkv_register_p_entry_refuses_gfx942_like_python():
+def test_fastkv_register_p_entry_refuses_gfx942_like_python(rocke_engine):
     spec = make_fastkv_register_p_spec(
         Gfx950Spec2D(
             num_query_heads=64,
@@ -73,3 +117,916 @@ def test_fastkv_register_p_entry_refuses_gfx942_like_python():
             dataclasses.asdict(spec), "gfx942"
         )
     assert str(py_err.value) in str(cpp_err.value)
+
+
+class _Refusal(NamedTuple):
+    rule: str
+    change: dict
+    py_reason: str
+    # None when the C++ text is the Python one.
+    cpp_reason: str | None = None
+    # The fastKV binding passes only part of the spec to C++.
+    fastkv_binding_carries: bool = True
+
+
+_PROBLEM_64_8 = {"num_query_heads": 64, "num_kv_heads": 8, **_PROBLEM}
+_UNIFIED_PROBLEM = UnifiedAttentionProblem(
+    total_q=16,
+    num_seqs=1,
+    num_query_heads=8,
+    num_kv_heads=8,
+    head_size=128,
+    block_size=16,
+    max_seqlen_q=16,
+    max_seqlen_k=16,
+    dtype="bf16",
+)
+_GKV2_R4 = {
+    "tile_size": 32,
+    "block_m_per_warp": 32,
+    "use_mfma_32x32": True,
+    "use_transposed_qk_32x32": True,
+    "use_grouped_kv2_softmax": True,
+}
+_S1MASK = {
+    "tile_size": 32,
+    "block_m_per_warp": 32,
+    "use_transposed_qk_32x32": True,
+    "use_transposed_scalar_state": True,
+    "use_transposed_mask_once": True,
+    "use_transposed_mask_limit": True,
+}
+# Specs each spec class accepts; every case changes one of them.
+_GFX950_GKV2 = {**_PROBLEM_64_8, **_GKV2_R4}
+_GFX950_VALU = {**_PROBLEM_64_8, **_S1MASK, "use_mfma_32x32": True}
+_GFX942_VALU = {**_PROBLEM_64_8, **_S1MASK, "use_mfma_32x32x8": True}
+_FASTKV_GKV2 = {
+    **_GFX950_GKV2,
+    "head_size": 64,
+    "block_size": 32,
+    "tile_size": 64,
+    "num_warps": 4,
+    "use_fast_paged_kv_desc": True,
+}
+
+_FP8_KV = {"kv_storage_dtype": "fp8e4m3"}
+
+# The gfx950 32x32x16 atom geometry and the transposed QK it needs.
+_GFX950_32X32_RULES = [
+    _Refusal(
+        rule="32x32 atom per warp",
+        change={"block_m_per_warp": 16},
+        py_reason=(
+            "use_mfma_32x32 requires one 32-row MFMA atom per warp - "
+            "block_m_per_warp=16, expected 32"
+        ),
+    ),
+    _Refusal(
+        rule="32x32 whole tiles",
+        change={"tile_size": 48},
+        py_reason=(
+            "use_mfma_32x32 requires whole 32-row tiles - tile_size=48 "
+            "(block_size when unset), expected a multiple of 32"
+        ),
+    ),
+    _Refusal(
+        rule="32x32 head steps",
+        change={"head_size": 72},
+        py_reason=(
+            "use_mfma_32x32 requires whole 16-element head steps - head_size=72, "
+            "expected a multiple of 16"
+        ),
+    ),
+    # Python runs these rules before the register-P ones; so must C++.
+    _Refusal(
+        rule="32x32 rules before register-P",
+        change={"use_register_pv": True, "block_m_per_warp": 16},
+        py_reason=(
+            "use_mfma_32x32 requires one 32-row MFMA atom per warp - "
+            "block_m_per_warp=16, expected 32"
+        ),
+    ),
+    _Refusal(
+        rule="transposed QK needs the 32x32 atom",
+        change={"use_mfma_32x32": False},
+        py_reason=(
+            "use_transposed_qk_32x32 requires the 32x32 MFMA atom - "
+            "use_mfma_32x32=False, expected True"
+        ),
+    ),
+]
+
+_GKV2_RULES = [
+    _Refusal(
+        rule="grouped-KV2 bf16 only",
+        change={"dtype": "fp16"},
+        py_reason=(
+            "use_grouped_kv2_softmax v1 is restricted to bf16 - dtype='fp16', "
+            "expected 'bf16'"
+        ),
+    ),
+    _Refusal(
+        rule="grouped-KV2 transposed 32x32",
+        change={"use_transposed_qk_32x32": False},
+        py_reason=(
+            "use_grouped_kv2_softmax requires the transposed 32x32 R4 path - "
+            "use_mfma_32x32=True, use_transposed_qk_32x32=False, expected both True"
+        ),
+    ),
+    _Refusal(
+        rule="grouped-KV2 sliding window",
+        change={"sliding_window": 64},
+        py_reason=(
+            "use_grouped_kv2_softmax v1 does not support a sliding window - "
+            "sliding_window=64, expected 0"
+        ),
+    ),
+    _Refusal(
+        rule="grouped-KV2 softcap",
+        change={"has_softcap": True},
+        py_reason=(
+            "use_grouped_kv2_softmax v1 does not support softcap - "
+            "has_softcap=True, expected False"
+        ),
+    ),
+    _Refusal(
+        rule="grouped-KV2 ALiBi",
+        change={"use_alibi": True},
+        py_reason=(
+            "use_grouped_kv2_softmax v1 does not support ALiBi - use_alibi=True, "
+            "expected False"
+        ),
+        fastkv_binding_carries=False,
+    ),
+    _Refusal(
+        rule="grouped-KV2 QQ bias",
+        change={"use_qq_bias": True},
+        py_reason=(
+            "use_grouped_kv2_softmax v1 does not support QQ bias - "
+            "use_qq_bias=True, expected False"
+        ),
+        fastkv_binding_carries=False,
+    ),
+    _Refusal(
+        rule="grouped-KV2 fp8 K/V",
+        change=_FP8_KV,
+        py_reason=(
+            "use_grouped_kv2_softmax v1 does not support FP8 KV - "
+            "kv_storage_dtype='fp8e4m3', expected None"
+        ),
+        fastkv_binding_carries=False,
+    ),
+    _Refusal(
+        rule="early-V with grouped-KV2",
+        change={"use_early_v_schedule": True},
+        py_reason=(
+            "use_early_v_schedule does not support grouped-KV2 softmax - "
+            "use_grouped_kv2_softmax=True, expected False"
+        ),
+        fastkv_binding_carries=False,
+    ),
+    _Refusal(
+        rule="early-V with fp8 K/V",
+        change={
+            "use_grouped_kv2_softmax": False,
+            "use_early_v_schedule": True,
+            **_FP8_KV,
+        },
+        py_reason=(
+            "use_early_v_schedule v1 does not support FP8 KV - "
+            "kv_storage_dtype='fp8e4m3', expected None"
+        ),
+        fastkv_binding_carries=False,
+    ),
+]
+
+
+_VALU_R4_S1MASK = _Refusal(
+    rule="VALU opts R4_s1mask path",
+    change={"use_transposed_mask_once": False},
+    py_reason=(
+        "transposed softmax VALU opts require the R4_s1mask path - "
+        "use_transposed_qk_32x32=True, use_transposed_scalar_state=True, "
+        "use_transposed_mask_once=False, expected all True"
+    ),
+)
+_VALU_RULES = [
+    _VALU_R4_S1MASK,
+    _Refusal(
+        rule="VALU opts sliding window",
+        change={"sliding_window": 64},
+        py_reason=(
+            "transposed softmax VALU opts do not support a sliding window - "
+            "sliding_window=64, expected 0"
+        ),
+    ),
+    _Refusal(
+        rule="VALU opts softcap",
+        change={"has_softcap": True},
+        py_reason=(
+            "transposed softmax VALU opts do not support softcap - "
+            "has_softcap=True, expected False"
+        ),
+    ),
+    _Refusal(
+        rule="VALU opts ALiBi",
+        change={"use_alibi": True},
+        py_reason=(
+            "transposed softmax VALU opts do not support ALiBi - "
+            "use_alibi=True, expected False"
+        ),
+    ),
+    _Refusal(
+        rule="VALU opts QQ bias",
+        change={"use_qq_bias": True},
+        py_reason=(
+            "transposed softmax VALU opts do not support QQ bias - "
+            "use_qq_bias=True, expected False"
+        ),
+    ),
+]
+
+
+_VALU_GKV2 = _Refusal(
+    rule="VALU opts grouped-KV2",
+    change={"use_grouped_kv2_softmax": True},
+    py_reason=(
+        "transposed softmax VALU opts do not support grouped-KV2 softmax - "
+        "use_grouped_kv2_softmax=True, expected False"
+    ),
+)
+
+
+def _sub_knob_rule(field: str, fastkv_binding_carries: bool = True) -> _Refusal:
+    """A transposed sub-knob turned on without the transposed QK."""
+    return _Refusal(
+        rule=f"{field} without the transposed QK",
+        change={"use_transposed_qk_32x32": False, field: True},
+        py_reason=(
+            f"{field} requires use_transposed_qk_32x32 - "
+            "use_transposed_qk_32x32=False, expected True"
+        ),
+        fastkv_binding_carries=fastkv_binding_carries,
+    )
+
+
+# gfx950 rules after the 32x32 ones, in the Python order. The fastKV binding
+# does not pass use_transposed_invariant_hoist.
+_GFX950_SUB_KNOB_RULES = [
+    _sub_knob_rule("use_transposed_scalar_state"),
+    _sub_knob_rule("use_transposed_invariant_hoist", fastkv_binding_carries=False),
+    _sub_knob_rule("use_transposed_mask_once"),
+    _sub_knob_rule("use_transposed_half_local_pv"),
+    _Refusal(
+        rule="skip-legacy-qreg without the 32x32 atom",
+        change={
+            "use_mfma_32x32": False,
+            "use_transposed_qk_32x32": False,
+            "use_mfma32_skip_legacy_qreg": True,
+        },
+        py_reason=(
+            "use_mfma32_skip_legacy_qreg requires use_mfma_32x32 - "
+            "use_mfma_32x32=False, expected True"
+        ),
+    ),
+]
+# The gfx942 spec refuses use_transposed_half_local_pv and the skip-legacy knob
+# outright, so only these sub-knob rules reach the shared rule there.
+_GFX942_SUB_KNOB_RULES = [
+    _sub_knob_rule("use_transposed_scalar_state"),
+    _sub_knob_rule("use_transposed_invariant_hoist"),
+    _sub_knob_rule("use_transposed_mask_once"),
+]
+# Python runs the VALU opts rule before the fast descriptor's K/V read rule.
+_GFX942_VALU_BEFORE_FAST_DESCRIPTOR = _Refusal(
+    rule="VALU opts before the fast descriptor's K read",
+    change={
+        "use_fast_paged_kv_desc": True,
+        "use_k_hbm_direct": True,
+        "use_transposed_mask_once": False,
+    },
+    py_reason=_VALU_R4_S1MASK.py_reason,
+)
+
+
+class _Entry(NamedTuple):
+    name: str
+    spec_cls: type
+    accepted: dict
+    binding: str
+    archs: tuple[str, ...]
+    rules: list[_Refusal]
+
+
+# The gfx942 builder admits gfx942 and gfx950; the gfx950 builders admit gfx950.
+# The fastKV binding does not pass the VALU opts knob, so fastKV has no VALU rows.
+_ENTRIES = [
+    _Entry(
+        "gfx950 tiled 2D",
+        Gfx950Spec2D,
+        _GFX950_GKV2,
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        _GFX950_32X32_RULES + _GFX950_SUB_KNOB_RULES + _GKV2_RULES,
+    ),
+    _Entry(
+        "gfx950 tiled 2D, VALU opts",
+        Gfx950Spec2D,
+        _GFX950_VALU,
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        [*_VALU_RULES, _VALU_GKV2],
+    ),
+    _Entry(
+        "gfx950 fastKV register-P",
+        Gfx950Spec2D,
+        _FASTKV_GKV2,
+        "gfx950_attention_tiled_2d_fastkv_regp",
+        ("gfx950",),
+        [
+            refusal
+            for refusal in _GFX950_32X32_RULES + _GFX950_SUB_KNOB_RULES + _GKV2_RULES
+            if refusal.fastkv_binding_carries
+        ],
+    ),
+    # The gfx942 spec refuses grouped-KV2 before its VALU rules, so no gfx942
+    # grouped-KV2 VALU row.
+    _Entry(
+        "gfx942 tiled 2D, VALU opts",
+        Gfx942Spec2D,
+        _GFX942_VALU,
+        "gfx942_attention_tiled_2d",
+        ("gfx942", "gfx950"),
+        [*_VALU_RULES, _GFX942_VALU_BEFORE_FAST_DESCRIPTOR],
+    ),
+    _Entry(
+        "gfx942 tiled 2D",
+        Gfx942Spec2D,
+        _PROBLEM_64_8,
+        "gfx942_attention_tiled_2d",
+        ("gfx942", "gfx950"),
+        _GFX942_SUB_KNOB_RULES,
+    ),
+]
+# Each binding entry point builds through the same C++ entry.
+_ENTRY_POINTS = ("lower_llvm", "serialize_ir", "verify")
+
+
+@pytest.mark.parametrize(
+    "spec_cls, accepted, binding, arch",
+    [
+        pytest.param(e.spec_cls, e.accepted, e.binding, arch, id=f"{e.name} on {arch}")
+        for e in _ENTRIES
+        for arch in e.archs
+    ],
+)
+def test_2d_entries_build_the_accepted_specs(
+    rocke_engine, spec_cls, accepted, binding, arch
+):
+    """The C++ entries build each accepted spec, so a refusal below is the rule's."""
+    fields = dataclasses.asdict(spec_cls(**accepted))
+    assert getattr(rocke_engine, f"{binding}_serialize_ir")(fields, arch)
+
+
+def _assert_both_engines_refuse(
+    rocke_engine, spec_cls, accepted, entry_point, arch, refusal
+):
+    # The C++ message is matched as a substring: the binding prefixes it with
+    # the entry's "build failed:" context.
+    accepted_spec = spec_cls(**accepted)
+    with pytest.raises(ValueError) as py_err:
+        dataclasses.replace(accepted_spec, **refusal.change)
+    assert str(py_err.value) == refusal.py_reason
+    refused_fields = {**dataclasses.asdict(accepted_spec), **refusal.change}
+    cpp_reason = refusal.cpp_reason or refusal.py_reason
+    with pytest.raises(RuntimeError, match=re.escape(cpp_reason)):
+        getattr(rocke_engine, entry_point)(refused_fields, arch)
+
+
+@pytest.mark.parametrize(
+    "spec_cls, accepted, entry_point, arch, refusal",
+    [
+        pytest.param(
+            e.spec_cls,
+            e.accepted,
+            f"{e.binding}_{entry_point}",
+            arch,
+            refusal,
+            id=f"{e.name} {entry_point} on {arch}: {refusal.rule}",
+        )
+        for e in _ENTRIES
+        for arch in e.archs
+        for entry_point in _ENTRY_POINTS
+        for refusal in e.rules
+    ],
+)
+def test_2d_entries_refuse_the_spec_rules_like_python(
+    rocke_engine, spec_cls, accepted, entry_point, arch, refusal
+):
+    """Python and the C++ entry refuse the changed spec with the same text."""
+    _assert_both_engines_refuse(
+        rocke_engine, spec_cls, accepted, entry_point, arch, refusal
+    )
+
+
+# The gfx942 spec refuses grouped-KV2 and the fp8 K/V cache in its first checks,
+# whatever the target; its C++ rules word them differently.
+_GFX942_GATE_PY = (
+    "gfx942 tiled-2D attention supports only the narrow 16x16x16 default path and "
+    "the K=8 32x32x8 wide path; these are not available on gfx942: {knobs}"
+)
+_GFX942_GATE_CPP = (
+    "gfx942 tiled-2D attention supports only the narrow 16x16x16 default path; "
+    "gfx950-only knobs are not available on gfx942"
+)
+_GFX942_REFUSALS = [
+    _Refusal(
+        rule="grouped-KV2",
+        change={"use_grouped_kv2_softmax": True},
+        py_reason=_GFX942_GATE_PY.format(knobs="use_grouped_kv2_softmax"),
+        cpp_reason=_GFX942_GATE_CPP,
+    ),
+    _Refusal(
+        rule="grouped-KV2 on the transposed 32x32 path",
+        change=_GKV2_R4,
+        py_reason=_GFX942_GATE_PY.format(
+            knobs="use_mfma_32x32, use_grouped_kv2_softmax"
+        ),
+        cpp_reason=_GFX942_GATE_CPP,
+    ),
+    _Refusal(
+        rule="early-V with grouped-KV2",
+        change={"use_grouped_kv2_softmax": True, "use_early_v_schedule": True},
+        py_reason=_GFX942_GATE_PY.format(knobs="use_grouped_kv2_softmax"),
+        cpp_reason=_GFX942_GATE_CPP,
+    ),
+    _Refusal(
+        rule="early-V with fp8 K/V",
+        change={"use_early_v_schedule": True, **_FP8_KV},
+        py_reason=(
+            "gfx942 tiled-2D attention does not support the fp8 K/V cache "
+            "(its PV path uses ds_read_tr_b8, a gfx950-only transpose read)"
+        ),
+        cpp_reason=(
+            "gfx942 tiled-2D attention has no fp8 K/V cache path "
+            "(kv_storage_dtype must be None on gfx942)"
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "entry_point, arch, refusal",
+    [
+        pytest.param(
+            f"gfx942_attention_tiled_2d_{entry_point}",
+            arch,
+            refusal,
+            id=f"{entry_point} on {arch}: {refusal.rule}",
+        )
+        for arch in ("gfx942", "gfx950")
+        for entry_point in _ENTRY_POINTS
+        for refusal in _GFX942_REFUSALS
+    ],
+)
+def test_gfx942_2d_entry_refuses_grouped_kv2_and_fp8_kv_on_every_arch(
+    rocke_engine, entry_point, arch, refusal
+):
+    """The gfx942 entry runs the gfx942 spec checks for every target, so the
+    grouped-KV2 and early-V specs the gfx942 spec refuses are refused on both
+    arches its builder admits."""
+    _assert_both_engines_refuse(
+        rocke_engine, Gfx942Spec2D, _PROBLEM_64_8, entry_point, arch, refusal
+    )
+
+
+@pytest.mark.parametrize(
+    "accepted, change, reason",
+    [
+        pytest.param(
+            _GFX950_GKV2,
+            {"use_additive_bias": True},
+            "use_grouped_kv2_softmax v1 does not support additive bias - "
+            "use_additive_bias=True, expected False",
+            id="grouped-KV2 additive bias",
+        ),
+        pytest.param(
+            _GFX950_GKV2,
+            {"use_additive_bias": True, "has_softcap": True},
+            "use_grouped_kv2_softmax v1 does not support softcap - has_softcap=True, "
+            "expected False",
+            id="grouped-KV2 additive bias after the shared rules",
+        ),
+        pytest.param(
+            _GFX950_VALU,
+            {"use_additive_bias": True},
+            "transposed softmax VALU opts do not support additive bias - "
+            "use_additive_bias=True, expected False",
+            id="VALU opts additive bias",
+        ),
+        pytest.param(
+            _GFX950_VALU,
+            {"use_additive_bias": True, "use_alibi": True},
+            "transposed softmax VALU opts do not support ALiBi - use_alibi=True, "
+            "expected False",
+            id="VALU opts additive bias after the shared rules",
+        ),
+    ],
+)
+def test_gfx950_2d_spec_refuses_additive_bias_with_shared_rule_knobs(
+    accepted, change, reason
+):
+    """Python alone refuses additive bias here, after the shared rules.
+
+    The C++ spec has no additive-bias field.
+    """
+    with pytest.raises(ValueError) as py_err:
+        dataclasses.replace(Gfx950Spec2D(**accepted), **change)
+    assert str(py_err.value) == reason
+
+
+# Truthy and falsy stand-ins that a read of the flag as a C bool would accept.
+_NOT_BOOLS = ("false", 1, None, np.bool_(True))
+# The same for a ``bool | None`` flag, where None is a value (the builder's choice).
+_NOT_OPTIONAL_BOOLS = ("false", 1, np.bool_(True))
+
+# The flags each C++ spec reader takes from the dict (rocke_engine_attention.cpp
+# and rocke_engine.cpp), every one through dict_spec_flag or
+# dict_spec_optional_flag. A flag of the Python spec that the C struct has no
+# member for is not read, so the C++ entry cannot refuse it.
+_TILED_2D_NATIVE_FLAGS = frozenset(
+    (
+        "use_kq_lds_pad",
+        "use_kq_xor_swizzle",
+        "use_sinks",
+        "has_softcap",
+        "use_qq_bias",
+        "use_alibi",
+        "use_fp8_mfma_pv",
+        "use_fp8_mfma_qk",
+        "use_i64_kv_addr",
+        "use_register_pv",
+        "use_mfma_32x32",
+        "use_transposed_qk_32x32",
+        "use_transposed_scalar_state",
+        "use_transposed_invariant_hoist",
+        "use_transposed_mask_once",
+        "use_grouped_kv2_softmax",
+        "use_early_v_schedule",
+        "use_fast_paged_kv_desc",
+        "use_qblock_reverse",
+        "emit_lse",
+        "use_mfma_32x32x8",
+        "use_q_major_grid",
+        "use_transposed_half_local_pv",
+        "use_transposed_mask_limit",
+        "use_mfma32_skip_legacy_qreg",
+        "use_agpr_alloc_zero",
+        "use_k_single_buffer",
+        "use_conflict_free_v",
+        "use_conflict_free_v_ck_vlds",
+        "use_conflict_free_v_store",
+        "use_conflict_free_v_store_split",
+        "use_global_load_lds_k",
+        "use_iglp_opt",
+        "use_k_sliced_ldsseq",
+        "use_k_sliced_ring",
+        "use_q_direct_global",
+        "use_v_hbm_direct",
+        "use_k_hbm_direct",
+        "use_qk_pv_sched_group_barrier",
+        "use_q_direct_reg",
+        "use_q_reread",
+        "use_sched_barrier",
+        "use_softmax_mfma_interleave",
+        "use_staggered_iter_wait",
+        "use_v_double_buffer",
+    )
+)
+_FASTKV_NATIVE_FLAGS = frozenset(
+    (
+        "use_sinks",
+        "has_softcap",
+        "use_mfma_32x32",
+        "use_transposed_qk_32x32",
+        "use_transposed_scalar_state",
+        "use_transposed_mask_once",
+        "use_fast_paged_kv_desc",
+        "use_transposed_half_local_pv",
+        "use_mfma32_skip_legacy_qreg",
+        "use_agpr_alloc_zero",
+        "use_grouped_kv2_softmax",
+        "emit_lse",
+    )
+)
+_TILED_3D_NATIVE_FLAGS = frozenset(
+    (
+        "use_sinks",
+        "has_softcap",
+        "use_alibi",
+        "use_qq_bias",
+        "use_invariant_hoist",
+        "use_wide_kv_load",
+        "use_i64_kv_addr",
+        "use_decode_grid",
+        "use_kv_lds_swizzle",
+        "use_wave_page_id_load",
+        "emit_lse",
+    )
+)
+_UNIFIED_SCALAR_NATIVE_FLAGS = frozenset(("use_sinks",))
+_SELECTOR_PROBLEM_NATIVE_FLAGS = frozenset(
+    (
+        "emit_lse",
+        "use_additive_bias",
+        "causal_top_left",
+        "use_sinks",
+        "use_alibi",
+        "use_qq_bias",
+        "use_fp8",
+    )
+)
+_WMMA_FMHA_FWD_V2_NATIVE_FLAGS = frozenset(
+    (
+        "lazy_rescale",
+        "use_softcap",
+        "use_sinks",
+        "use_alibi",
+        "use_qq_bias",
+        "dense_q",
+        "seqused_q",
+        "wave_pair",
+    )
+)
+_WMMA_FMHA_DECODE_NATIVE_FLAGS = frozenset(
+    (
+        "softcap",
+        "sinks",
+        "alibi",
+        "qq_bias",
+        "v_store_early",
+        "prefetch",
+        "lockstep",
+        "fp8_cvt",
+        "tanh_fast",
+    )
+)
+
+
+def _assert_both_engines_refuse_the_flag(
+    native_entry, spec, flag, arch, *, native_fields=None
+):
+    """``spec`` with ``flag`` set to each non-bool: the Python spec and the C++
+    entry refuse it with the same ValueError text. ``native_fields`` is the dict
+    the entry takes, when it is not the spec's own fields."""
+    flags, optional_flags = annotated_bool_fields(type(spec))
+    optional = flag in optional_flags
+    assert optional or flag in flags, f"{flag} is not a flag of {type(spec).__name__}"
+    for bad in _NOT_OPTIONAL_BOOLS if optional else _NOT_BOOLS:
+        with pytest.raises(ValueError) as py_err:
+            dataclasses.replace(spec, **{flag: bad})
+        assert str(py_err.value) == bool_flag_refusal(
+            flag, bad, what=type(spec).__name__, allow_none=optional
+        )
+        fields = dataclasses.asdict(spec) if native_fields is None else native_fields
+        with pytest.raises(ValueError) as cpp_err:
+            native_entry({**fields, flag: bad}, arch)
+        assert str(cpp_err.value) == str(py_err.value)
+
+
+def _flags_read_natively(spec, native_flags):
+    """The flags of ``spec`` that its C++ entry reads, in field order."""
+    flags, optional_flags = annotated_bool_fields(type(spec))
+    return [flag for flag in flags + optional_flags if flag in native_flags]
+
+
+# Each C++ entry, the Python spec its dict carries, the arches it builds for, the
+# flags its reader takes, and the spec's flags it does not read (the C struct has
+# no member for them, so its entry cannot refuse them). Every flag of the spec
+# is in one of the two sets (test_every_spec_flag_is_read_or_named_unread), so a
+# new flag cannot go untested without a decision.
+_FLAG_ENTRY_TABLE = (
+    (
+        Gfx942Spec2D(**_PROBLEM_64_8),
+        "gfx942_attention_tiled_2d",
+        ("gfx942", "gfx950"),
+        _TILED_2D_NATIVE_FLAGS,
+        frozenset(("use_causal_mask_phase_split",)),
+    ),
+    (
+        Gfx950Spec2D(**_GFX950_GKV2),
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        _TILED_2D_NATIVE_FLAGS,
+        frozenset(("causal_top_left", "use_additive_bias", "use_mask_phase_split")),
+    ),
+    (
+        Gfx950Spec2D(**_FASTKV_GKV2),
+        "gfx950_attention_tiled_2d_fastkv_regp",
+        ("gfx950",),
+        _FASTKV_NATIVE_FLAGS,
+        # The fastKV register-P builder fixes these itself.
+        frozenset(
+            (
+                "causal_top_left",
+                "use_additive_bias",
+                "use_alibi",
+                "use_early_v_schedule",
+                "use_fp8_mfma_pv",
+                "use_fp8_mfma_qk",
+                "use_i64_kv_addr",
+                "use_k_single_buffer",
+                "use_kq_lds_pad",
+                "use_mask_phase_split",
+                "use_q_direct_reg",
+                "use_q_reread",
+                "use_qblock_reverse",
+                "use_qq_bias",
+                "use_register_pv",
+                "use_sched_barrier",
+                "use_softmax_mfma_interleave",
+                "use_staggered_iter_wait",
+                "use_transposed_invariant_hoist",
+                "use_transposed_mask_limit",
+                "use_v_double_buffer",
+            )
+        ),
+    ),
+    (
+        Gfx942Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),
+        "gfx942_attention_tiled_3d",
+        ("gfx942",),
+        _TILED_3D_NATIVE_FLAGS,
+        frozenset(),
+    ),
+    (
+        Gfx950Spec3D(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM),
+        "gfx950_attention_tiled_3d",
+        ("gfx950",),
+        _TILED_3D_NATIVE_FLAGS,
+        frozenset(("causal_top_left", "use_additive_bias")),
+    ),
+    (
+        _UNIFIED_PROBLEM,
+        "attention_unified",
+        ("gfx942", "gfx950"),
+        _UNIFIED_SCALAR_NATIVE_FLAGS,
+        frozenset(
+            (
+                "causal_top_left",
+                "emit_lse",
+                "fp8_fnuz",
+                "use_additive_bias",
+                "use_alibi",
+                "use_fp8",
+                "use_qq_bias",
+            )
+        ),
+    ),
+    (
+        WmmaFmhaFwdV2Spec(layout="paged", page_block_size=16),
+        "gfx1151_wmma_fmha_fwd_v2",
+        ("gfx1151",),
+        _WMMA_FMHA_FWD_V2_NATIVE_FLAGS,
+        frozenset(),
+    ),
+    (
+        WmmaFmhaDecodeSpec(head_size=128),
+        "gfx1151_wmma_fmha_decode",
+        ("gfx1151",),
+        _WMMA_FMHA_DECODE_NATIVE_FLAGS,
+        frozenset(),
+    ),
+    (
+        _UNIFIED_PROBLEM,
+        "gfx950_attn_tiled_spec_from_problem",
+        ("gfx950",),
+        _SELECTOR_PROBLEM_NATIVE_FLAGS,
+        frozenset(("fp8_fnuz",)),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "spec, binding, native_flags, unread",
+    [
+        pytest.param(spec, binding, native, unread, id=binding)
+        for spec, binding, _, native, unread in _FLAG_ENTRY_TABLE
+    ],
+)
+def test_every_spec_flag_is_read_or_named_unread(spec, binding, native_flags, unread):
+    flags, optional_flags = annotated_bool_fields(type(spec))
+    every = set(flags + optional_flags)
+    assert unread <= every, f"{binding}: not flags of the spec: {unread - every}"
+    assert not unread & native_flags, f"{binding}: both read and unread"
+    assert every - native_flags == unread, (
+        f"{binding}: decide whether the C++ reader takes "
+        f"{sorted(every - native_flags - unread)} (a new flag)"
+    )
+
+
+_SPEC_FLAG_ENTRIES = [
+    pytest.param(spec, binding, arch, flag, id=f"{binding} on {arch}: {flag}")
+    for spec, binding, archs, native_flags, _ in _FLAG_ENTRY_TABLE
+    if binding != "gfx950_attn_tiled_spec_from_problem"
+    for arch in archs
+    for flag in _flags_read_natively(spec, native_flags)
+]
+
+
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+@pytest.mark.parametrize("spec, binding, arch, flag", _SPEC_FLAG_ENTRIES)
+def test_entries_refuse_a_non_bool_spec_flag_like_python(
+    rocke_engine, spec, binding, arch, flag, entry
+):
+    _assert_both_engines_refuse_the_flag(
+        getattr(rocke_engine, f"{binding}_{entry}"), spec, flag, arch
+    )
+
+
+@pytest.mark.parametrize(
+    "flag", _flags_read_natively(_UNIFIED_PROBLEM, _SELECTOR_PROBLEM_NATIVE_FLAGS)
+)
+def test_cpp_selector_refuses_a_non_bool_problem_flag_like_python(rocke_engine, flag):
+    _assert_both_engines_refuse_the_flag(
+        rocke_engine.gfx950_attn_tiled_spec_from_problem,
+        _UNIFIED_PROBLEM,
+        flag,
+        "gfx950",
+    )
+
+
+@pytest.mark.parametrize("bad", _NOT_BOOLS)
+@pytest.mark.parametrize(
+    "binding, spec_cls, reduce_cls",
+    [
+        ("gfx942_attention_tiled_3d", Gfx942Spec3D, Gfx942ReduceSpec),
+        ("gfx950_attention_tiled_3d", Gfx950Spec3D, Gfx950ReduceSpec),
+    ],
+    ids=["gfx942", "gfx950"],
+)
+def test_3d_entries_refuse_a_non_bool_reduce_emit_lse_like_python(
+    rocke_engine, binding, spec_cls, reduce_cls, bad
+):
+    """The dict carries the split-KV reduce spec's ``emit_lse`` as
+    ``reduce_emit_lse``; a non-bool is refused as that spec refuses its own."""
+    arch = binding.split("_", 1)[0]
+    segment = spec_cls(num_query_heads=8, num_kv_heads=2, num_segments=16, **_PROBLEM)
+    with pytest.raises(ValueError) as py_err:
+        reduce_cls(
+            head_size=segment.head_size,
+            num_query_heads=segment.num_query_heads,
+            num_kv_heads=segment.num_kv_heads,
+            dtype=segment.dtype,
+            num_segments=segment.num_segments,
+            emit_lse=bad,
+        )
+    assert str(py_err.value) == bool_flag_refusal(
+        "emit_lse", bad, what=reduce_cls.__name__
+    )
+    fields = {**dataclasses.asdict(segment), "reduce_emit_lse": bad}
+    with pytest.raises(ValueError) as cpp_err:
+        getattr(rocke_engine, f"{binding}_lower_llvm")(fields, arch)
+    assert str(cpp_err.value) == str(py_err.value)
+
+
+# The FMHA entries take the common spec's fields flattened beside the shape.
+_FMHA_FIELDS = {
+    "head_size": 64,
+    "num_query_heads": 8,
+    "num_kv_heads": 8,
+    "seqlen_q": 128,
+    "seqlen_k": 128,
+    "dtype": "f16",
+}
+_FMHA_COMMON = FmhaCommonSpec(
+    shape=FmhaShape(head_size=64, num_query_heads=8, num_kv_heads=8), dtype="f16"
+)
+
+
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+@pytest.mark.parametrize(
+    "binding", ("fmha_fwd_fp8", "fmha_bwd", "fmha_head_grouping", "sage_attention")
+)
+@pytest.mark.parametrize("flag", annotated_bool_fields(FmhaCommonSpec)[0])
+def test_fmha_entries_refuse_a_non_bool_common_flag_like_python(
+    rocke_engine, flag, binding, entry
+):
+    _assert_both_engines_refuse_the_flag(
+        getattr(rocke_engine, f"{binding}_{entry}"),
+        _FMHA_COMMON,
+        flag,
+        "gfx942",
+        native_fields=_FMHA_FIELDS,
+    )
+
+
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+def test_vsa_sparse_entry_refuses_a_non_bool_flag_like_python(rocke_engine, entry):
+    _assert_both_engines_refuse_the_flag(
+        getattr(rocke_engine, f"sparse_attention_{entry}"),
+        VsaSparseSpec(common=_FMHA_COMMON, seqlen_q=128, seqlen_k=128),
+        "use_wave_ballot_scatter",
+        "gfx942",
+        native_fields={**_FMHA_FIELDS, "kind": "vsa"},
+    )

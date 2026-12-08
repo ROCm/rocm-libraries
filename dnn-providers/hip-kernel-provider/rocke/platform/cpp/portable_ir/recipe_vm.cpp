@@ -25,7 +25,7 @@
  *   static_if    {pred:<intexpr>,then,else?}     -> compile-time branch
  *   scf_for      {iv,lo,hi,step,iter:[<iterarg>],results:[<reg>],body} -> runtime loop
  *   scf_if       {cond,then}                     -> runtime branch
- *   scf_if_else  {cond,then,else}                -> runtime if/else (scf.if_else)
+ *   scf_if_else  {cond,then,else,results?:[{bind,type}]} -> runtime if/else (scf.if_else)
  *   ret          {}                              -> rocke_b_ret
  *
  * Parametric (rolled) features:
@@ -779,6 +779,47 @@ static const rocke_type_t* rv_type(rvm_t* vm, const jd_val_t* t)
 
 /* ------------------------------------------------------------- attr build */
 
+/* Set the float-, bool- or string-tagged attr `key` (tag `t`, value `v`) in
+ * `m`, refusing a value whose kind does not match its tag; `what` names the
+ * attr's place ("attr", "kernel attr") in the refusal. Returns false, setting
+ * nothing, for any other tag, which the caller reads its own way. */
+static bool rv_set_scalar_attr(rvm_t* vm,
+                               rocke_attr_map_t* m,
+                               const char* what,
+                               const char* key,
+                               const char* t,
+                               const jd_val_t* v)
+{
+    const char* expected = NULL;
+    double d = 0;
+    if(strcmp(t, "f") == 0)
+    {
+        if(rocke_jnum(v, &d))
+            rocke_attr_set_float(vm->b, m, key, d);
+        else
+            expected = "a number";
+    }
+    else if(strcmp(t, "b") == 0)
+    {
+        if(v->kind == JD_BOOL)
+            rocke_attr_set_bool(vm->b, m, key, v->b);
+        else
+            expected = "a bool";
+    }
+    else if(strcmp(t, "s") == 0)
+    {
+        if(v->kind == JD_STR)
+            rocke_attr_set_str(vm->b, m, key, v->str);
+        else
+            expected = "a string";
+    }
+    else
+        return false;
+    if(expected)
+        rv_fail(vm, "%s '%s' failed - tag=\"%s\", expected %s value", what, key, t, expected);
+    return true;
+}
+
 static void rv_attrs(rvm_t* vm, const jd_val_t* attrs, rocke_attr_map_t* m)
 {
     rocke_attr_map_init(m);
@@ -797,17 +838,7 @@ static void rv_attrs(rvm_t* vm, const jd_val_t* attrs, rocke_attr_map_t* m)
         }
         if(strcmp(t, "i") == 0)
             rocke_attr_set_int(vm->b, m, key, rv_int(vm, v)); /* v may be intexpr */
-        else if(strcmp(t, "f") == 0)
-        {
-            double d = 0;
-            rocke_jnum(v, &d);
-            rocke_attr_set_float(vm->b, m, key, d);
-        }
-        else if(strcmp(t, "b") == 0)
-            rocke_attr_set_bool(vm->b, m, key, v->b);
-        else if(strcmp(t, "s") == 0)
-            rocke_attr_set_str(vm->b, m, key, v->str ? v->str : "");
-        else
+        else if(!rv_set_scalar_attr(vm, m, "attr", key, t, v))
             rv_fail(vm, "attr '%s' bad kind '%s'", key, t);
     }
 }
@@ -1115,25 +1146,38 @@ static void rv_exec_instr(rvm_t* vm, const jd_val_t* instr)
     {
         /* Converging runtime if/else: both arms join at one block (barriers in
          * either arm survive simplifycfg). A distinct op from scf_if so that an
-         * engine predating it refuses the recipe instead of dropping "else". */
+         * engine predating it refuses the recipe instead of dropping "else".
+         * "results" ([{bind,type}]) makes it yield: each arm ends in an
+         * scf.yield, and the results are the values of the arm that ran. */
         rocke_value_t* cond = rv_reg_get(vm, rocke_jstr(rocke_jget(instr, "cond")));
         if(!cond)
         {
             rv_fail(vm, "scf_if_else needs cond");
             return;
         }
-        /* The recipe carries no result types for an if/else, so results would
-         * replay unbound; the Python recorder refuses with the same text
-         * (recording_builder.py IF_ELSE_RESULTS_UNSUPPORTED). */
         const jd_val_t* results = rocke_jget(instr, "results");
-        if(results && results->kind == JD_ARR && results->arr_len > 0)
+        if(results && results->kind != JD_ARR)
         {
-            rv_fail(vm,
-                    "portable IR does not support an scf.if_else with results; lower the "
-                    "kernel directly");
+            rv_fail(vm, "scf_if_else results not an array");
             return;
         }
-        rocke_if_else_t s = rocke_b_scf_if_else(vm->b, cond);
+        const int n_res = results ? results->arr_len : 0;
+        const rocke_type_t** rtypes
+            = n_res ? (const rocke_type_t**)calloc((size_t)n_res, sizeof *rtypes) : NULL;
+        if(n_res && !rtypes)
+        {
+            rv_fail(vm, "scf_if_else: oom result types");
+            return;
+        }
+        for(int i = 0; i < n_res && !vm->failed; i++)
+            rtypes[i] = rv_type(vm, rocke_jget(results->arr[i], "type"));
+        if(vm->failed)
+        {
+            free(rtypes);
+            return;
+        }
+        rocke_if_else_t s = rocke_b_scf_if_else_results(vm->b, cond, rtypes, n_res);
+        free(rtypes);
         if(!rocke_ir_builder_ok(vm->b))
         {
             rv_fail(vm, "scf_if_else build: %s", rocke_ir_builder_error(vm->b));
@@ -1152,6 +1196,17 @@ static void rv_exec_instr(rvm_t* vm, const jd_val_t* instr)
             rocke_b_region_enter(vm->b, s.else_region);
             rv_exec_list(vm, els);
             rocke_b_region_leave(vm->b);
+        }
+        for(int i = 0; i < n_res && i < s.op->num_results && !vm->failed; i++)
+        {
+            const char* bind = rv_bind_name(vm, results->arr[i], NULL);
+            if(!bind)
+            {
+                rv_fail(vm, "scf_if_else result %d has no bind", i);
+                return;
+            }
+            rv_name(vm, s.op->results[i], bind);
+            rv_reg_set(vm, bind, s.op->results[i]);
         }
         return;
     }
@@ -1420,14 +1475,24 @@ static rocke_status_t rv_run_root(jd_val_t* root,
             else if(strcmp(key, "cluster_dims") == 0)
                 rv_fail(
                     &vm, "kernel attr '%s' requires tag \"l\", got \"%s\"", key, t ? t : "(none)");
-            else if(t && v && strcmp(t, "i") == 0 && rocke_jnum(v, &d))
+            /* Rejected rather than skipped: a dropped kernel attr (an LDS alias
+             * scope switch, a wave hint) builds a different kernel. */
+            else if(!t || !v)
+                rv_fail(&vm, "kernel attr '%s' failed - missing t/v, expected both", key);
+            else if(strcmp(t, "i") == 0)
             {
                 int64_t value;
-                if(!rocke_intexpr_exact_int(d, &value))
+                if(!rocke_jnum(v, &d) || !rocke_intexpr_exact_int(d, &value))
                     rv_fail(&vm, "kernel attr '%s' value is not an integer", key);
                 else
                     rocke_attr_set_int(out_builder, &k->attrs, key, value);
             }
+            else if(!rv_set_scalar_attr(&vm, &k->attrs, "kernel attr", key, t, v))
+                rv_fail(&vm,
+                        "kernel attr '%s' failed - tag=\"%s\", expected one of \"i\", "
+                        "\"f\", \"b\", \"s\", \"l\"",
+                        key,
+                        t);
         }
     }
 

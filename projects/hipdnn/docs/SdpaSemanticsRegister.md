@@ -454,7 +454,13 @@ batch when `seq_len_q/kv` are set).
   token-major INT32 tables and lengths at batch stride 1, and decline INT64 tables, other batch strides,
   element-unit offsets and head-major packing (hip-kernel-provider `flydsl/COVERAGE.md` §5.9, §7.10; SEM-028).
   That holds for a valid table: the caller must keep each origin plus its length inside the allocation, with no
-  two batches overlapping. The engines never read the table values on the host, so this is not checked.
+  two batches overlapping, and must provide aligned sequence starts: each `offset[b] * multiplier` keeps the
+  tensor's declared alignment (16 bytes by default), matching `cudnn-frontend` develop (`docs/operations/Attention.md`,
+  after v1.33.0). The engines never read the table values on the host, so none of this is checked; a violation is
+  undefined (wrong results without an error, or a fault). The FlyDSL SDPA backward engines serve any
+  `ragged_offset_multiplier` >= 1 under that precondition (multiplier > 1 is a hipDNN extension); the forward engines
+  serve only a multiplier equal to the sequence stride (see
+  [KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units)).
   The ASM SDPA forward engine (gfx942, gfx950; AITER group mode) serves ragged Q, K, V and O whose offsets are in
   token units (multiplier equal to the sequence stride), Q and O on one INT32 `[B+1, 1, 1, 1]` table and K and V on
   another, with an optional stats tensor laid out as AITER's `[H, total_q]` LSE (ragged on the Q/O table, sequence

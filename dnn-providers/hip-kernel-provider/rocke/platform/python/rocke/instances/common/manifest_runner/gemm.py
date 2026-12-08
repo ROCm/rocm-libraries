@@ -8,6 +8,7 @@ from __future__ import annotations
 import struct
 from typing import Optional, Tuple
 
+from ....helpers.manifest import require_gemm_split_k_fields
 from ....numeric.fp8 import bf8e5m2_encode, fp8e4m3_encode
 from ....runtime.hip_module import Runtime
 from .utils import as_u8_buffer, nbytes, require_numpy
@@ -26,10 +27,39 @@ def _gemm_is_bf16(manifest: dict) -> bool:
     return "bf16" in ptr_type
 
 
+def _gemm_output_ptr_type(manifest: dict) -> str:
+    """Type of the output pointer, the third ``args_signature`` entry (``C``,
+    or ``Cf32`` for a split-K GEMM); ``""`` when the manifest has none."""
+    sig = manifest.get("args_signature", [])
+    return sig[2].get("type", "") if len(sig) > 2 else ""
+
+
+def _gemm_output_is_f32(manifest: dict) -> bool:
+    """Whether the kernel writes an f32 output: the ``Cf32`` workspace of a
+    split-K GEMM."""
+    return _gemm_output_ptr_type(manifest) == "ptr<f32, global>"
+
+
 def run_gemm_manifest_problem(
     manifest: dict, shape: Optional[Tuple[int, int, int]], verify: bool
 ) -> tuple:
+    """RCR fp16/bf16 GEMM: ``C = A @ B.T``.
+
+    A split-K kernel (``split_k > 1``) launches ``split_k`` K-slices along
+    grid z and adds f32 partial sums into an f32 workspace: the runner
+    allocates the output in the dtype ``args_signature`` declares, returns a
+    ``reset_outputs`` that zeroes it when the manifest says ``c_accumulates``,
+    and rounds an f32 output to the operand dtype on the host before checking
+    it. ``split_k < 1``, and ``split_k > 1`` without ``c_accumulates``, are
+    refused (``helpers.manifest.require_gemm_split_k_fields``): several
+    K-slices can only share an output they add into.
+    """
+    from ....numeric import storage
+
     np = require_numpy()
+    split_k = int(manifest.get("split_k", 1))
+    c_accumulates = bool(manifest.get("c_accumulates", False))
+    require_gemm_split_k_fields(split_k, c_accumulates)
     if shape is None:
         ds = manifest.get("default_shape", [3328, 4096, 4096])
         M, N, K = int(ds[0]), int(ds[1]), int(ds[2])
@@ -50,12 +80,14 @@ def run_gemm_manifest_problem(
     else:
         A = rng.integers(-5, 6, size=(M, K), dtype=np.int16).astype(np.float16)
         B = rng.integers(-5, 6, size=(N, K), dtype=np.int16).astype(np.float16)
-    C = np.empty((M, N), dtype=np.float16)
+    result_dtype = "bf16" if is_bf16 else "fp16"
+    output_dtype = "fp32" if _gemm_output_is_f32(manifest) else result_dtype
+    C = np.empty((M, N), dtype=storage.host_dtype(output_dtype))
     gx = (N + int(manifest["block_n"]) - 1) // int(manifest["block_n"])
     gy = (M + int(manifest["block_m"]) - 1) // int(manifest["block_m"])
     if manifest.get("grid_order") == "MN":
         gx, gy = gy, gx
-    grid = (gx, gy, 1)
+    grid = (gx, gy, split_k)
     block = (int(manifest["threads_per_block"]), 1, 1)
     flop = 2.0 * M * N * K
     bytes_xfer = 2.0 * (M * K + N * K + M * N)
@@ -73,6 +105,9 @@ def run_gemm_manifest_problem(
             C_dev,
         )
 
+    def zero_output(rt: Runtime, ptrs, stream: int) -> None:
+        rt.memset_async(ptrs[2], 0, nbytes(C), stream)
+
     def check(rt: Runtime, ptrs):
         if not verify:
             return 0.0, 0, C.size
@@ -84,18 +119,20 @@ def run_gemm_manifest_problem(
             # then round-to-nearest-even to bf16 matching the kernel's fptrunc.
             ref_u16 = f32_to_bf16(A_f32 @ B_f32.T)
             ref_f32 = bf16_to_f32(ref_u16)
-            # Decode raw output bytes as bf16, not fp16.
-            out_f32 = bf16_to_f32(C.view(np.uint16))
         else:
             ref = (A.astype(np.float32) @ B.astype(np.float32).T).astype(np.float16)
             ref_f32 = ref.astype(np.float32)
-            out_f32 = C.astype(np.float32)
+        # Read the output in the dtype the kernel wrote (bf16 as bf16, not
+        # fp16), then round to the result dtype: a no-op for C, and for an f32
+        # workspace the cast the kernel leaves to the host.
+        out_f32 = storage.round_to(storage.decode(C, output_dtype), result_dtype)
         tol = 1e-2
         err = np.abs(out_f32 - ref_f32)
         bad = err > tol + tol * np.abs(ref_f32)
         return float(err.max()), int(np.count_nonzero(bad)), C.size
 
-    return make_args, grid, block, flop, bytes_xfer, check
+    reset_outputs = zero_output if c_accumulates else None
+    return make_args, grid, block, flop, bytes_xfer, check, reset_outputs
 
 
 def run_gemm_iu8_manifest_problem(
@@ -179,8 +216,7 @@ def _gemm_c_dtype(manifest: dict) -> str:
     ``bf16`` is tested first: its name contains ``f16``. Raises on anything else,
     since decoding C in the wrong format makes a correct kernel fail.
     """
-    sig = manifest.get("args_signature", [])
-    ptr_type = next((a.get("type", "") for a in sig if a.get("name") == "C"), "")
+    ptr_type = _gemm_output_ptr_type(manifest)
     if "bf16" in ptr_type:
         return "bf16"
     if "f16" in ptr_type:

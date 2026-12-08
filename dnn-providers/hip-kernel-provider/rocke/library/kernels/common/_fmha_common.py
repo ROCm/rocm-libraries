@@ -35,7 +35,7 @@ from typing import Dict, List, Literal, Optional, Tuple
 
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType, Value
 from rocke.helpers.io import io_ir_type
-from rocke.helpers.spec import SignatureBuilder
+from rocke.helpers.spec import SignatureBuilder, require_annotated_bool_fields
 from rocke.helpers.transforms import (
     TensorDescriptor,
 )
@@ -108,6 +108,10 @@ class FmhaCommonSpec:
     use_rotary: bool = False
     use_dropout: bool = False
     use_sinks: bool = False
+
+    def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
 
     @property
     def head_size(self) -> int:

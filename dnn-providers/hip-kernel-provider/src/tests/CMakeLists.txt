@@ -77,6 +77,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
               "${_hip_mlops_dir}/include/batchnorm/ReductionFunctions.hpp"
               "${_hip_mlops_dir}/include/batchnorm/StaticUnroll.hpp"
               "${_hip_mlops_dir}/include/types/VectorTypes.hpp"
+              "${_hip_mlops_dir}/include/common/FixedWidthTypes.hpp"
+              "${_hip_mlops_dir}/include/common/TypeTraits.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelActivation.hpp"
               "${_hip_mlops_dir}/include/common/HipKernelMath.hpp"
         KEYS kernels/ResampleFwd.cpp
@@ -94,6 +96,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
              ReductionFunctions.hpp
              StaticUnroll.hpp
              VectorTypes.hpp
+             FixedWidthTypes.hpp
+             TypeTraits.hpp
              HipKernelActivation.hpp
              HipKernelMath.hpp
     )
@@ -476,6 +480,17 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
         )
+        # The knob-tuple sweep is its own suite so its entries can sit in a slower tier than the
+        # rest of the census (HKP_PACK_test_categories_external.yaml). That file keys the
+        # comprehensive tier on the suite name's KnobTuples suffix, so a rename moves it to quick.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna}
+            SUITES TestFlydslSdpaCdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave)
         hkp_register_census_tests(
@@ -490,6 +505,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ServesHeadDim256OnFourWaves
                 DeclaresItsNumericalNotes
         )
+        # Comprehensive tier by the KnobTuples suffix, as above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_dualwave}
+            SUITES TestFlydslSdpaCdnaDualwaveKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode)
         hkp_register_census_tests(
@@ -502,6 +526,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 EveryKernelDeclaresItsFamilysSignature
                 DeclaresItsNumericalNotes
+        )
+        # Comprehensive tier by the KnobTuples suffix, as the sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_cdna_decode}
+            SUITES TestFlydslSdpaCdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna)
@@ -517,6 +550,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortySevenSlotSignature
         )
+        # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna}
+            SUITES TestFlydslSdpaRdnaKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw)
         hkp_register_census_tests(
@@ -528,6 +570,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
                 EveryKernelDeclaresTheFiftySlotSignature
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_aiw}
+            SUITES TestFlydslSdpaAiwKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)
@@ -706,6 +756,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 RanksTheNarrowestServingObjectFirst
                 EveryKernelDeclaresTheFortyFourSlotSignature
                 DeclaresItsNumericalNotes
+        )
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_rdna_decode}
+            SUITES TestFlydslSdpaRdnaDecodeKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     # The trained rankers (L2) of every FlyDSL engine, over every architecture a FlyDSL op

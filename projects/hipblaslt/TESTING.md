@@ -261,14 +261,18 @@ in [`clients/tests/src/`](clients/tests/src/). Files marked `unit/` are in
 | `fast_check_gtest.cpp` | `FastCheck_pre_checkin`, `FastCheckDevice_pre_checkin` | The `fast_check` verifier: fault injection into host-computed results and the per-solution failure summary (`FastCheck_pre_checkin`, no GPU), and the device padding, poison and probe-sum kernels plus 4 GiB-boundary buffer placement on small buffers (`FastCheckDevice_pre_checkin`, no hipBLASLt kernels) |
 | `host_memory_gtest.cpp` | `HostMemory_pre_checkin` | How the client holds pinned host memory: an idle buffer of 1 GiB or more stays cached only while consecutive tests reuse it (released after a test that does not, or when a test of another shape needs new memory), a smaller one until 100 consecutive tests have not reused it, large buffers get no 20% reuse slack, and a failed host allocation is reported instead of used. The `query_*` tests point the host-memory query (`host_memory.hpp`) at temporary copies of `/proc/meminfo` and the cgroup files, and check that it takes the smaller of `MemAvailable` and the tightest container memory limit (cgroup v1 or v2, up to the root). The `limit_*` tests check that `HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT` caps that budget and never raises it, and that it makes the memory preflight skip. Pins at most about 3.3 GiB; no hipBLASLt kernels |
 | `maf_init_gtest.cpp` | `MafInitDevice_pre_checkin` | The `maf1_0` / `maf2_0` / `maf2_0_unit_scale` device fills on small buffers: sin/cos of the logical index with ld padding, batch strides and pointer-array batch indices, one rounding from double (BF16), interleaved batches all written, repeatable and distinct A/B/C/batch Gaussian streams, unit scale equal to `maf2_0` for non-block-scaled operands, and the 0.5 constant scale fill; no hipBLASLt kernels |
+| `heuristic_large_lda_gtest.cpp` | `HeuristicLargeLda` | `hipblasLtMatmulAlgoGetHeuristic` returns at least one algo for NN fp16 with `lda = ldc = ldd = m` of 2^26 and above, and no returned algo overflows the 32-bit buffer offset of A. Heuristic query only, no matrix memory; needs gfx950 and skips elsewhere. The searched logic library depends on the device's compute-unit count |
 | `cotenant_gtest.cpp` | `CotenantOptions`, `CotenantLds`, `CotenantScoped` | In-process cotenant helper (Linux only): option validation and LDS-reservation sizing (host-only), plus `Scoped` start/stop and argument-error cases that need a GPU and skip without one |
 | `unit/client_reporting_gtest.cpp` | `HostUnitClientReporting` | Google Test records fatal failures and skips and returns from the caller. A nonfatal failure lets the caller continue. |
 | `unit/benchmark_reporting_gtest.cpp` | `HostUnitBenchmarkReporting` | The same reports in benchmark mode write failures to stderr and skips to stdout, and preserve the caller’s return or continuation. |
 | `unit/client_process_gtest.cpp` | `HostUnitClientProcess` | Setting a process environment variable with and without overwrite, and removing it twice |
 | `unit/parser_gtest.cpp` | `HostUnitInitParser`, `HostUnitActivationParser`, `HostUnitBiasSourceParser`, `HostUnitComputeInputType`, `HostUnitBiasType` | The client's string parsers for initialization, activation and bias source, with round-trips through their `*_to_string` helpers; independent validation and defaulting of A and B compute-input types; bias-type validation only when bias is enabled |
 | `unit/scaling_format_gtest.cpp` | `HostUnitScalingFormat` | Scaling-format helpers, including the two independent paddings in scale-buffer sizing |
+| `unit/origami_hardware_model_gtest.cpp` | `HostUnitOrigamiHardwareModel` | The check the rocRoller heuristic makes before ranking kernels through origami: every architecture in origami's table passes, with or without feature qualifiers, and others (gfx908, gfx1012, gfx1030, gfx1103) do not |
 | `unit/yaml_conversion_gtest.cpp` | `HostUnitYamlConversionDeathTest` | `--yaml` conversion through `hipblaslt_gentest.py`: the client exits with failure on malformed input and accepts a valid empty test list. Needs Python with PyYAML |
 | `unit/exception_logging_gtest.cpp` | `HostUnitExceptionLoggingDeathTest` | A public call that fails with a C++ exception (an unparsable `HIPBLASLT_OVERRIDE_COMPUTE_TYPE_XF32` makes `hipblasLtMatmulDescCreate` throw) returns `HIPBLAS_STATUS_INTERNAL_ERROR` and writes the API name and exception text to the error log at `HIPBLASLT_LOG_LEVEL=1`. Runs in a child process because the logger reads its environment once |
+| `unit/matmul_desc_attribute_gtest.cpp` | `HostUnitMatmulDescAttribute` | Every attribute `hipblasLtMatmulDescSetAttribute` accepts reads back through `hipblasLtMatmulDescGetAttribute` with the value set and the right `sizeWritten`. All attributes are set before any is read, so a getter that reads another attribute's field fails. A size query (`sizeInBytes` 0) succeeds and reports the size, including on a fresh descriptor, an undersized buffer returns `INVALID_VALUE` and leaves the buffer unchanged, a read with a null `sizeWritten` succeeds, and a size query for an unknown attribute fails. Another case sets 16 zero bytes on every attribute value below `HIPBLASLT_MATMUL_DESC_MAX` and fails when one is accepted but missing from the round-trip table, so a new setter that accepts zeros fails CI until its attribute joins the round trip |
+| `unit/solution_uid_log_gtest.cpp` | `HostUnitSolutionUidLog` | The base62 SolutionUID text and the solution lines `hipblaslt-bench` prints after a result, with and without a UID |
 
 The sources in `clients/tests/unit/` also build a second, CPU-only client, `hipblaslt-test-hostunit`
 ([PR #9733](https://github.com/ROCm/rocm-libraries/pull/9733)), so they can run on a machine with no
@@ -383,8 +387,9 @@ variables control these checks:
 
 All tiers exclude `*known_bug*`. Multi-GPU coverage is narrow: the `*multi_gpu*` cases run on a
 gfx950 node with two HIP devices in Math CI's `precheckin` on pull requests. They are the fused
-GEMM plus all-to-all cases, built only with `HIPBLASLT_ENABLE_GEMM_A2A_FUSION` (off by default),
-and the experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
+GEMM plus all-to-all cases, which create SDMA queues through `hsakmt` and so are built only with
+`HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS` (off by default; `invoke build --a2a-sdma-clients`), and the
+experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
 two partitions of a GPU in DPX mode if there is one, and otherwise two devices that can reach each
 other's memory; the first of them prints which pair it uses.
 
@@ -695,7 +700,7 @@ the C++ build and test.
 | --- | --- | --- | --- |
 | Build (Linux and Windows) | Yes | CI / DevOps + TheRock | Maintain jobs, runners, and pipeline health |
 | Library logic validation (`TensileLogic --check-all`) | Yes, implicitly | Component team | Runs inside the build ahead of codegen, so it blocks any kernel-generating build. No check name, no test report |
-| Logic corpus checks (`TensileLogic --check-all --strict-known-bugs`, `@needs_logic_corpus` tests) | Yes, when the logic or its validators are touched | Component team / CI | Enforced by the `Component CI: hipBLASLt Logic Corpus` lane, which rolls up to the required `Component CI Summary`. Unlike the build-wired call, it checks every architecture the change touches, and the whole corpus when a validator changes |
+| Logic corpus checks (`TensileLogic --check-all --strict-known-bugs`, `@needs_logic_corpus` tests) | Yes, when the logic or its validators are touched | Component team / CI | Enforced by the `Component CI: hipBLASLt Logic Corpus` lane, which rolls up to the required `Component CI Summary`. Unlike the build-wired call, it checks every architecture the change touches, and the whole corpus when a validator or the code it decides with changes. The same lane also runs daily on `develop` over the whole corpus; that run does not gate a merge |
 | Unit tests (TensileLite Python) | Yes | Component team | Create, maintain, review |
 | CPU reference GEMM (`cpu-gemm-driver`, TensileLite C++ gtests) | Yes, in the selected standard tier | Component team | TheRock's TensileLite job runs the installed CTest suite and reports through `Multi-Arch CI Summary`. Math CI separately runs the build-tree cases for C++ coverage. AMAX-D uses thread limits 1, 3 and 8; see [CPU reference GEMM tests](tensilelite/TESTING.md#cpu-reference-gemm-tests) |
 | Integration / smoke tests (client GTest) | Yes | Component team | Validate behavior across key scenarios |
@@ -755,6 +760,13 @@ tracked as a gap.
 - Planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914): the rocjitsu race checks
   on gfx942 and gfx950 (`hipblaslt-rocjitsu-race`). These are not running on PRs yet; activation
   requires the integration and both repository revision updates described above
+- The Python bindings lanes (`hipBLASLt Python bindings` in Component CI), when
+  `projects/hipblaslt/python/` or the public headers change. They build the opt-in bindings
+  against a pinned TheRock nightly and run their pytest suite: Linux CPU and gfx942 on every such
+  pull request, gfx950 with the `ci:run-gfx950` label or on a manual run, and Windows. The Linux lanes become trusted
+  gates after 20 green runs each (pull requests and `develop` pushes, at most one flake); until
+  then the bindings job isn't part of `Component CI Summary`, so a failure shows on its own lane.
+  The Windows lanes stay informational for good
 
 **Unstable / flaky.** Not tracked as a category; hipBLASLt has no `UNSTABLE` tag. That is a real gap
 rather than a claim that nothing is flaky. What exists instead is a quarantine list, described next.
@@ -951,6 +963,9 @@ the set of architectures the library supports or builds for.
 | Windows, gfx1151 | Partial | Nightly | Forced to the quick tier regardless of requested tier, for memory reasons |
 | Linux, gfx950 (MI350) | Benchmarks only | Nightly, in the rocPTS lane outside this repository | Non-gating, and not surfaced on a pull request. See [Performance and Benchmarking Testing](#performance-and-benchmarking-testing) |
 | Linux, gfx103X / gfx120X | Partial | Nightly, in TheRock's own nightly | |
+| Linux CPU, and Linux gfx942 | Python bindings suite | PR, when `projects/hipblaslt/python/` or the public headers change, via Component CI | Informational until 20 green runs per lane. Builds against the TheRock nightly pinned in `component-ci-hipblaslt-python.yml`, not against the PR's own hipBLASLt |
+| Linux, gfx950 | Python bindings suite | PR with the `ci:run-gfx950` label, or a manual Component CI run | Same pinned nightly |
+| Windows CPU, and Windows gfx1151 | Python bindings build, import and CPU tests; GPU tests on gfx1151 | CPU on every bindings PR; GPU only when the lanes change or on a manual Component CI run | Never required checks |
 | Linux, gfx1250-strict | Client test suite and TensileLite common tests | Eligible PRs, nightly on develop, and manual dispatch | The [gfx1250 workflow](../../.github/workflows/gfx1250_hipblaslt_tensilelite_test.yml) (`gfx1250 HW hipBLASLt + TensileLite Tests`) checks non-draft PRs with an accepted organization label and relevant file changes. It skips PRs that change only docs, and skips the TensileLite tests when only `projects/hipblaslt/library/` or `projects/hipblaslt/clients/` change. It verifies strict mode before testing. The client suite runs as 4 shards, then the large-memory cases one group per process; a large case that skips for lack of memory fails the job (`HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1`). The job summary lists each process's peak memory and every test that stopped for memory. See [Scoping test cases to architectures](#scoping-test-cases-to-architectures) |
 
 ### Scoping test cases to architectures
@@ -1018,6 +1033,10 @@ TheRock Multi-Arch CI ASAN also starts when a label is added. On PRs, `ci:host-a
 host-only ASAN and `ci:asan` selects full ASAN. Drafts also require `ci:run-on-draft`.
 Nightly and manual runs use full ASAN by default.
 [Multi-Arch ASAN workflow](../../.github/workflows/therock-multi-arch-ci-asan.yml)
+
+Neither ASAN workflow runs for a pull request that changes only the Python bindings
+(`projects/hipblaslt/python/`), which `hipBLASLt ASAN CI`'s path filter and TheRock's skip list
+leave out; a pull request that also changes the library still gets both.
 
 | Sanitizer | What it catches | Where it runs | Gating |
 | --- | --- | --- | --- |
@@ -1953,6 +1972,8 @@ collected under the umbrella epic AIHPBLAS-5028.
 | No CI lane runs TSAN yet, and there is no UBSAN at all | Low | High if hit | None. Thread-safety bugs would be found downstream | AIHPBLAS-5035 |
 | Multi-GPU tests cover two features, fused GEMM plus all-to-all and `PartitionedGemm`, on two gfx950 HIP devices; none runs on a gfx1250 in DPX mode | Low | High if hit | Math CI's `precheckin` runs the `*multi_gpu*` cases on pull requests | AIHPBLAS-4625 |
 | Three parallel enum-to-string tables can drift | Low | Medium | None automated | AIHPBLAS-3558 |
+| The Python bindings lanes compile and test against an installed hipBLASLt (a pinned TheRock nightly), so changes to its declarations or behavior reach these tests only after the pinned version is bumped. New status values are still caught on the PR that adds them | Medium | Medium | The lanes run when the public headers change, and the bindings' status check reads the PR's own hipblas-common.h | AIHPBLAS-5268 |
+| TheRock's CI path filter keeps only the new path of a renamed file, so moving a library source into `projects/hipblaslt/python/` could let the bindings' entry in `.github/skip-ci-config.toml` skip TheRock CI for that pull request | Low | High if hit | Any other library change in the same pull request still runs TheRock CI, and the gfx1250 gate reads both paths of a rename | AIHPBLAS-5276 |
 
 ## Owners and Review Cadence
 

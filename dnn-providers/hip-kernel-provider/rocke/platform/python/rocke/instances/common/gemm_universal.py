@@ -45,10 +45,10 @@ What is left out for now (called out explicitly):
   - persistent kernels (the dispatcher allows both; `persistent=False`
     is what every preselected_fp16_rcr_compute entry uses for the
     standard variant)
-  - padding (`pad_m/n/k`) — the standard configs in default_config.json
-    use `pad_*=false`; the dispatcher tries pad-on variants in the
-    preselect set; we accept those as input but emit the same body
-    (the bounds are statically expected to divide).
+
+Padding: `pad_m` / `pad_n` guard the C stores past M / N, and `pad_k` masks
+the last K tile on the VGPR loader. Which runtime K a kernel accepts is stated
+once, in ``dsl_docs/instances/gemm.md`` (Validation).
 """
 
 from __future__ import annotations
@@ -250,10 +250,9 @@ class TraitSpec:
     #   * replaces the ``C`` output param with an f32 workspace
     #     ``Cf32[M, N]`` and the epilogue atomic-adds each warp's f32
     #     accumulator into it (instead of the direct/cshuffle bf16 store).
-    # The grid becomes ``(N_tiles, M_tiles, split_k)``. The caller must
-    # zero-init the f32 workspace before launch and cast it to the target
-    # dtype afterwards (Python-side finalisation, matching the v1 StreamK
-    # atomic-strategy contract). This re-uses the fast vectorized +
+    # The grid becomes ``(N_tiles, M_tiles, split_k)``. What the host owes
+    # the workspace (zero before every launch, cast to the C dtype after) is
+    # declared by ``UniversalGemmSpec.output``. This re-uses the fast vectorized +
     # LDS-double-buffered ``compv4`` load/MFMA inner verbatim; only the
     # K-loop bound and the epilogue change. ``split_k == 1`` (default)
     # keeps the canonical single-K-pass body byte-identical.
@@ -349,7 +348,42 @@ def mono_data_spec(dtype: str) -> DataSpec:
 
 
 @dataclass(frozen=True)
+class UniversalGemmOutput:
+    """The buffer a UniversalGemm kernel writes its result into, and what the
+    host owes that buffer around a launch.
+
+    Read it from :attr:`UniversalGemmSpec.output`. The Python engine names the
+    kernel's output parameter and picks its epilogue from it; the C++ engine
+    mirrors the same rule, and the byte-identity gate holds the two together.
+    Two shapes exist::
+
+        split_k == 1   C    [M, N] result_dtype   every launch overwrites it
+        split_k  > 1   Cf32 [M, N] fp32           every launch atomically adds
+
+    In the split-K shape the ``split_k`` K-slice CTAs of one output tile each
+    add an f32 partial sum, so the host must zero the buffer before every
+    launch and convert the f32 sums to ``result_dtype`` itself afterwards; the
+    kernel never writes a ``result_dtype`` C. A buffer sized for
+    ``result_dtype`` is too small: the kernel touches ``4 * M * N`` bytes.
+    """
+
+    param_name: str
+    """Name of the kernel's output pointer parameter (its third argument)."""
+    dtype: str
+    """Element dtype of the buffer the kernel writes."""
+    result_dtype: str
+    """Element dtype of the GEMM result (the spec's ``dtype_c``)."""
+    accumulates: bool
+    """Whether each launch adds into the buffer instead of overwriting it."""
+
+
+@dataclass(frozen=True)
 class UniversalGemmSpec(WarpTileBlockSizeMixin):
+    """One universal GEMM instance: tile geometry, traits and data types.
+
+    Which runtime K it accepts: ``dsl_docs/instances/gemm.md`` (Validation).
+    """
+
     name: str
     tile: TileSpec
     trait: TraitSpec = field(default_factory=TraitSpec)
@@ -371,6 +405,24 @@ class UniversalGemmSpec(WarpTileBlockSizeMixin):
 
     def __post_init__(self) -> None:
         self._init_block_size()
+
+    @property
+    def output(self) -> UniversalGemmOutput:
+        """The output buffer this spec's kernel writes, and the host's duties
+        toward it (see :class:`UniversalGemmOutput`)."""
+        if self.trait.split_k > 1:
+            return UniversalGemmOutput(
+                param_name="Cf32",
+                dtype="fp32",
+                result_dtype=self.data.dtype_c,
+                accumulates=True,
+            )
+        return UniversalGemmOutput(
+            param_name="C",
+            dtype=self.data.dtype_c,
+            result_dtype=self.data.dtype_c,
+            accumulates=False,
+        )
 
     def kernel_name(self) -> str:
         from ...helpers.spec import kernel_name_join
@@ -871,8 +923,7 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
         if spec.trait.tdm_depth != 2:
             return False, "tdm_early_refill needs tdm_depth == 2"
     # fp64 is limited to the 16x16x4 MFMA atom, the mem / compv3 / compv4
-    # pipelines, DirectToLDS without pad_k and the matmul-only default /
-    # cshuffle epilogues.
+    # pipelines and the matmul-only default / cshuffle epilogues.
     if a_name == "fp64":
         if atom != (16, 16, 4):
             return False, (
@@ -886,10 +937,6 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
         for flag, label in (
             (spec.trait.split_k > 1, "split_k > 1"),
             (getattr(spec, "_fused_epilogue", None) is not None, "fused epilogues"),
-            (
-                spec.trait.direct_to_lds and spec.trait.pad_k,
-                "direct_to_lds with pad_k",
-            ),
         ):
             if flag:
                 return False, f"fp64 GEMM does not support {label} on {arch}"
@@ -901,6 +948,14 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     # backend aborts the whole process -- so an arch with too little width to
     # satisfy tile_k, or none at all, must be rejected here.
     if spec.trait.direct_to_lds:
+        # The direct-to-LDS loader copies whole tile_k rows and has no K mask:
+        # refuse pad_k rather than emit a kernel that ignores it.
+        if spec.trait.pad_k:
+            return False, (
+                "pad_k=True, expected False with direct_to_lds: the "
+                "direct-to-LDS loader has no K mask (use direct_to_lds=False "
+                "for a K that is not a multiple of tile_k)"
+            )
         if target.async_lds_max_dwords < 1:
             return False, f"direct_to_lds: {arch} has no DRAM->LDS DMA instruction"
         _dtl_chunk_bytes = min(4, target.async_lds_max_dwords) * 4
@@ -944,8 +999,8 @@ def is_valid_spec(spec: UniversalGemmSpec, arch: str = "gfx950") -> Tuple[bool, 
     # emitter builds and runs fine: a 256x256 C tile is 128 KiB, enough to push
     # a tile that fits comfortably past every cap we have, which silently
     # removed the deepest tiles from cshuffle sweeps. Counted as ``max`` only
-    # where ``gemm.cshuffle_lds_aliased`` is set (gfx1250, where it has run on
-    # silicon); the other targets keep the sum until they have been run with it.
+    # where the arch data sets ``gemm.cshuffle_lds_aliased``, which it does once
+    # the aliased GEMM has run on that arch; the other targets keep the sum.
     #
     # Two flags opt out, and both really are additive. ``cshuffle_no_alias``
     # marks the C tile exclusive so the packer gives it its own byte range.
@@ -1302,17 +1357,21 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     Bp = b.param(
         "B", PtrType(storage_dtype, "global"), noalias=True, readonly=True, align=16
     )
-    # In split-K mode the output is the f32 accumulation workspace the
-    # epilogue atomic-adds into (the caller casts it to the target dtype
-    # afterwards). It is read+write (atomicrmw), so drop the writeonly
-    # attribute. Outside split-K the C param is byte-identical to before.
-    if _is_split_k:
-        from ...core.ir import F32 as _F32
-
-        C = b.param("Cf32", PtrType(_F32, "global"), noalias=True, align=4)
+    # The output parameter is the one ``spec.output`` declares, so host code
+    # that sizes the buffer and the kernel that writes it read the same fact.
+    # An accumulating output (the split-K f32 workspace) is read+write
+    # (atomicrmw), so it drops the writeonly attribute.
+    output = spec.output
+    if output.accumulates:
+        C = b.param(
+            output.param_name,
+            PtrType(dtype_to_ir_type(output.dtype), "global"),
+            noalias=True,
+            align=4,
+        )
     else:
         C = b.param(
-            "C",
+            output.param_name,
             PtrType(c_storage_dtype, "global"),
             noalias=True,
             writeonly=True,
@@ -2753,12 +2812,12 @@ def build_universal_gemm(spec: UniversalGemmSpec, arch: str = "gfx950") -> Kerne
     def _emit_epilogue() -> None:
         # ---- epilogue ----
         fused_ep = getattr(spec, "_fused_epilogue", None)
-        if _is_split_k:
+        if output.accumulates:
             # Split-K: atomic-add each warp's f32 accumulator into the
             # Cf32[M, N] workspace. Reuses the same MFMA acc -> (row, col)
             # scatter as the direct epilogue, but the per-cell write is an
-            # f32 atomicrmw fadd instead of a bf16 global store. The caller
-            # zero-inits the workspace and casts it to bf16 afterwards.
+            # f32 atomicrmw fadd instead of a C-dtype global store. The host
+            # zeroes the workspace and casts it to the C dtype (spec.output).
             _emit_epilogue_split_k(
                 b,
                 spec,

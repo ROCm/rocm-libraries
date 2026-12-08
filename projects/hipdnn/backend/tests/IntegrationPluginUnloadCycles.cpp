@@ -7,6 +7,7 @@
 // unloaded plugins must not accumulate, and process exit must still be marked once every
 // plugin is unloaded.
 
+#include "HeapUsage.hpp"
 #include "PlatformUtils.hpp"
 #include "TestPluginConstants.hpp"
 #include "hipdnn_backend.h"
@@ -31,10 +32,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#if defined(__GLIBC__)
-#include <malloc.h>
-#endif
 
 using namespace hipdnn_backend::plugin;
 
@@ -61,34 +58,14 @@ bool isAnyShutdownFlagSet()
 }
 
 #if defined(__GLIBC__)
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-constexpr bool K_SANITIZED_ALLOCATOR = true;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) \
-    || __has_feature(memory_sanitizer)
-constexpr bool K_SANITIZED_ALLOCATOR = true;
-#else
-constexpr bool K_SANITIZED_ALLOCATOR = false;
-#endif
-#else
-constexpr bool K_SANITIZED_ALLOCATOR = false;
-#endif
+using hipdnn_backend::test_utilities::heapBytesInUse;
+using hipdnn_backend::test_utilities::K_SANITIZED_ALLOCATOR;
 
 #if defined(HIPDNN_COVERAGE_BUILD)
 constexpr bool K_COVERAGE_BUILD = true;
 #else
 constexpr bool K_COVERAGE_BUILD = false;
 #endif
-
-// Bytes the allocator currently hands out, summed over every arena.
-size_t heapBytesInUse()
-{
-#if __GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33)
-    return mallinfo2().uordblks;
-#else
-    return static_cast<size_t>(static_cast<unsigned int>(mallinfo().uordblks));
-#endif
-}
 #endif
 
 #if defined(__linux__)

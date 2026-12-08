@@ -151,7 +151,11 @@ import numpy as np
 import pytest
 from kernels.common._attention_bwd_worklist import worklist_reference
 
-from ._attention_bwd_test_utils import device_configs, find_bwd_case
+from ._attention_bwd_test_utils import (
+    device_configs,
+    find_bwd_case,
+    reaches_shipped_tuning,
+)
 from ._attention_bwd_harness import (
     ARCH,
     DEVICE_ARCHS,
@@ -527,13 +531,15 @@ RUNTIME_VARIANTS = {
 
 
 def _variant_params():
+    """The runtime-variant cells. A variant the shipped tuning reaches runs
+    on its first case in the standard tier; its other cases and every other
+    variant are exhaustive."""
     if ARCH not in DEVICE_ARCHS:
         return [pytest.param(None, None, None, id="no-device")]
     i, n = (int(x) for x in os.environ.get("ROCKE_BWD_SHARD", "0/1").split("/"))
     out = []
+    standard = set()
     for cid in VARIANT_CASES:
-        if shard_of(cid, n) != i:
-            continue
         case = find_bwd_case(cid)
         group = math.gcd(case.h_q // case.h_k, case.h_q // case.h_v)
         for name in RUNTIME_VARIANTS:
@@ -548,8 +554,21 @@ def _variant_params():
                 continue  # 'all' is legal in atomic mode only (h_k != h_v here)
             if name == "agpr128" and ARCH not in ("gfx942", "gfx950"):
                 continue  # AGPRs exist on the MFMA targets only
+            overrides, request, _ = RUNTIME_VARIANTS[name]
+            marks = [pytest.mark.exhaustive]
+            if (
+                name not in standard
+                and request is None
+                and reaches_shipped_tuning(overrides)
+            ):
+                standard.add(name)
+                marks = []
+            if shard_of(cid, n) != i:
+                continue
             for cfg in selected_configs(ARCH):
-                out.append(pytest.param(cid, name, cfg, id=f"{cid}-{name}-{cfg}"))
+                out.append(
+                    pytest.param(cid, name, cfg, id=f"{cid}-{name}-{cfg}", marks=marks)
+                )
     return out
 
 
@@ -725,6 +744,7 @@ def _asm_overrides(case, config, nop, cluster, s_in_agpr=False, extra=None) -> d
     pytest.skip(f"no legal asm_g13 reservation for {spec.kernel_name('main')}")
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,variant,nop,cluster,s_in_agpr,config", _asm_params())
 def test_asm_g13_variants_agree(case_id, variant, nop, cluster, s_in_agpr, config):
     """asm_g13 G1 / G3 (one cluster per K step or per GEMM, any requested
@@ -812,6 +832,7 @@ def _wide_overrides(case, config) -> dict:
     return ov
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,variant,config", _wide_params())
 def test_wide_g13_atom_agrees(case_id, variant, config):
     """The 16x16x32 G1 / G3 atom passes the oracle; its edge-tile, asm and
@@ -878,6 +899,7 @@ def _g4_params():
     return out
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,value,div,edge,config", _g4_params())
 def test_g4_slicing_agrees(case_id, value, div, edge, config):
     """Every non-step ``g4_slicing`` passes the oracle and gives dK / dV (direct
@@ -942,6 +964,7 @@ def _stage_order_params():
     return out
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,order,edge,config", _stage_order_params())
 def test_stage_order_agrees(case_id, order, edge, config):
     """Every non-default ``stage_order`` passes the oracle and, in direct mode,
@@ -993,6 +1016,7 @@ def _static_scale_params():
     ]
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,config", _static_scale_params())
 def test_static_scale_matches_the_runtime_multipliers(case_id, config):
     """Per scale placement: main compiled for the placement (the multipliers
@@ -1061,6 +1085,7 @@ def _merge_params():
     ]
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,variant,config", _merge_params())
 def test_barrier_merge_agrees(case_id, variant, config):
     """``barrier_merge = "on"`` passes the oracle and, in direct mode, gives
@@ -1098,6 +1123,7 @@ def test_barrier_merge_agrees(case_id, variant, config):
         assert np.array_equal(run.dq, dq), f"dQ differs across {variant}"
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,variant,config", [
     p for p in _variant_params()
     if p.values[1]
@@ -1136,6 +1162,7 @@ def _knob_set_params():
     return out or [pytest.param(None, None, id="no-set-on-arch")]
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("set_name,case_id", _knob_set_params())
 def test_knob_value_sets(set_name, case_id):
     """Knob value sets the sweep builds and enumerates without a prior device
@@ -1180,6 +1207,7 @@ def _layout_twin_params():
     return out or [pytest.param(None, None, id="no-set-on-arch")]
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("set_name,case_id", _layout_twin_params())
 def test_layout_twin_sets(set_name, case_id):
     """A layout lever on top of other knobs (``LAYOUT_TWIN_SETS``): the set
@@ -1227,6 +1255,7 @@ def _compose_twin_params():
 _TWIN_RUNS: dict = {}
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("set_name,case_id", _compose_twin_params())
 def test_compose_twin_sets(set_name, case_id):
     """A lever composed with a structure it was built apart from
@@ -1455,13 +1484,24 @@ OFFSET_FORMS = {
 OFFSET_FORM_CASES = ("bwd_ragged_gqa4_br", "bwd_kern_thd_hkv_842_tl_fp16_d64")
 
 
-def _thd_params(keys):
+def _thd_params(keys, standard=None):
     """``(case id, variant, config)`` params of the THD tests, dealt round
-    robin over the shards by ``case id / variant``."""
+    robin over the shards by ``case id / variant``. With ``standard`` (a set
+    of keys), every other key is marked exhaustive."""
     if ARCH not in DEVICE_ARCHS:
         return [pytest.param(None, None, None, id="no-device")]
     return [
-        pytest.param(cid, var, cfg, id=f"{cid}-{var}-{cfg}")
+        pytest.param(
+            cid,
+            var,
+            cfg,
+            id=f"{cid}-{var}-{cfg}",
+            marks=(
+                []
+                if standard is None or f"{cid}/{var}" in standard
+                else [pytest.mark.exhaustive]
+            ),
+        )  # fmt: skip
         for cid, var in (k.split("/") for k in _round_robin(keys))
         for cfg in selected_configs(ARCH)
     ]
@@ -1501,6 +1541,7 @@ SLAB_HOIST_CASES = ("bwd_ragged_gqa4_br", "bwd_ragged_tails_br")
 SLAB_HOIST_FORMS = {"compact": None, "int64_units8": OFFSET_FORMS["int64_units8"]}
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize(
     "case_id,form,config",
     _thd_params([f"{c}/{f}" for c in SLAB_HOIST_CASES for f in SLAB_HOIST_FORMS]),
@@ -1691,9 +1732,21 @@ def _worklist_case(case_id):
     return _thd_case(case_id)
 
 
+# The work list variants the shipped tuning reaches (it sets use_worklist)
+# run on the first case in the standard tier; the rest are exhaustive.
+_WORKLIST_STANDARD = {
+    f"{WORKLIST_CASES[0]}/{v}"
+    for v, (overrides, request, _form) in WORKLIST_VARIANTS.items()
+    if request is None and reaches_shipped_tuning({**overrides, "use_worklist": True})
+}
+
+
 @pytest.mark.parametrize(
     "case_id,variant,config",
-    _thd_params([f"{c}/{v}" for c in WORKLIST_CASES for v in WORKLIST_VARIANTS]),
+    _thd_params(
+        [f"{c}/{v}" for c in WORKLIST_CASES for v in WORKLIST_VARIANTS],
+        standard=_WORKLIST_STANDARD,
+    ),
 )
 def test_worklist_agrees(case_id, variant, config):
     """The THD work list (``use_worklist``): the prep role writes exactly the
@@ -1814,6 +1867,7 @@ TOKEN_MAJOR_CASES = (
 )
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize(
     "case_id,layout,config",
     _thd_params([f"{c}/token_major" for c in TOKEN_MAJOR_CASES]),
@@ -1900,6 +1954,7 @@ _REQUEST_FIELDS = ("head_size", "dtype", "seq_mode", "dkv_mode", "stage_vec",
                    "mask_class", "name")  # fmt: skip
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("case_id,config", _twin_params())
 def test_narrow_twin_agrees(case_id, config):
     """A ``stage_vec = 8`` run and its ``stage_vec = 1`` twin on the same tile

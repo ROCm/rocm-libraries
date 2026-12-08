@@ -18,7 +18,8 @@ engine:
   knobs: [local_size]
   heuristic: native
 
-# local_size defaults to LayernormFwdConfig's own default, LayernormFwdParams::LOCAL_SIZE.
+# local_size defaults to LayernormFwdConfig's own default, the widest workgroup. The launch
+# heuristics (defaultLayernormFwdConfig()) pick a workgroup from the row length.
 kmd_fields:
   - name: operation
     type: string
@@ -37,9 +38,27 @@ authored_subpath: descriptors/HipMlops/layernorm_fwd
 
 packs:
   # One launch, a workgroup per row. One kernel per workgroup size the build takes: a power
-  # of two the kernel's tree reduction halves, 256, 512 or 1024 threads.
+  # of two the kernel's tree reduction halves, 64 to 1024 threads.
   - name: layernorm_fwd
     kernels:
+      - name: hip_mlops.layernorm_fwd.local64
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 64
+        priority: 0
+      - name: hip_mlops.layernorm_fwd.local128
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormFwd.cpp
+          entry_point: LayernormFwd
+        metadata:
+          operation: LAYERNORM_FWD
+          local_size: 128
+        priority: 0
       - name: hip_mlops.layernorm_fwd.local256
         kernel_source:
           kind: embedded_source

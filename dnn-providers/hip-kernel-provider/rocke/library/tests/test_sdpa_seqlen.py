@@ -167,8 +167,8 @@ def test_both_unset_is_a_noop():
 # (not through ``sdpa_seqlens``) to check ``seq_len_q`` / ``seq_len_kv``
 # against the request's own extent before binding a launch. These mirror the
 # cases ``tests/sdpa/test_unified_sdpa_binding.py::
-# test_invalid_seq_len_is_refused_before_launch`` pins on a GPU-capable (torch)
-# run, so the same rule is also checked here with no GPU and no torch.
+# test_invalid_seq_len_is_refused_before_launch`` pins on a GPU, so the same
+# rule is also checked here with no GPU.
 _BAD_LENGTHS = [
     ("seq_len_q", [2, 1], 1, r"seq_len_q: every length must satisfy 0 <= len <= 1"),
     ("seq_len_q", [-1, 1], 1, "seq_len_q: every length must be >= 0"),

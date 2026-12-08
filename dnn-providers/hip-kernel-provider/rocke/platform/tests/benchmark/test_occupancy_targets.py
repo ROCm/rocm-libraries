@@ -68,6 +68,47 @@ class TestGfx908RegisterFiles(unittest.TestCase):
                 self.assertEqual(res["occupancy"], reported)
                 detail = occupancy.estimate_occupancy_detail(code_object, "gfx908")
                 self.assertEqual(detail["waves_per_simd"], reported)
+                # The file holding the larger count binds.
+                self.assertEqual(
+                    detail["limited_by"], "AGPR" if agprs >= vgprs else "VGPR"
+                )
+
+
+# (VGPRs, AGPRs) used by a kernel on gfx90a, gfx942 and gfx950: VGPRs only,
+# AGPR-heavy, and both halves of the file full. The code object's ``.vgpr_count``
+# is the VGPRs rounded up to 4 plus the AGPRs (176 for the first AGPR-heavy one,
+# 512 for the last).
+_COMBINED_FILE_REGISTER_USES = (
+    (64, 0),
+    (44, 132),
+    (100, 60),
+    (128, 128),
+    (1, 256),
+    (256, 256),
+)
+_COMBINED_FILE_PROCESSORS = ("gfx90a", "gfx942", "gfx950")
+
+
+class TestCombinedRegisterFile(unittest.TestCase):
+    """On gfx90a, gfx942 and gfx950 the VGPRs and AGPRs share one file, and the
+    multi-limiter model counts a kernel's AGPRs once: its wave count equals the
+    compiler's occupancy report, a kernel that fills the whole file included (one
+    wave, not zero)."""
+
+    def test_code_objects_match_the_local_compiler(self):
+        llc = require_amdgpu_llc()
+        for processor in _COMBINED_FILE_PROCESSORS:
+            for vgprs, agprs in _COMBINED_FILE_REGISTER_USES:
+                with self.subTest(processor=processor, vgprs=vgprs, agprs=agprs):
+                    code_object = llc_code_object(
+                        llc, processor, vgprs, wave_size=64, agprs=agprs
+                    )
+                    reported = llc_occupancy(llc, processor, vgprs, agprs)
+                    detail = occupancy.estimate_occupancy_detail(code_object, processor)
+                    self.assertEqual(detail["waves_per_simd"], reported)
+                    self.assertEqual(
+                        detail["limited_by"], "VGPR+AGPR" if agprs else "VGPR"
+                    )
 
 
 class TestEveryTargetIsModelled(unittest.TestCase):

@@ -37,7 +37,8 @@ __global__ void pre_emphasis_filter_tensor(float* srcPtr, uint srcStride, float*
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if (id_x >= srcLengthTensor[id_z]) return;
+    int remaining = srcLengthTensor[id_z] - id_x;
+    if (remaining <= 0) return;
 
     uint srcIdx = (id_z * srcStride) + id_x;
     uint dstIdx = (id_z * dstStride) + id_x;
@@ -45,17 +46,25 @@ __global__ void pre_emphasis_filter_tensor(float* srcPtr, uint srcStride, float*
 
     d_float8 src1_f8, src2_f8, dst_f8;
     float4 coeff_f4 = MAKE_FLOAT4(coeff);
-    rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src1_f8);
+    if (remaining >= 8)
+        rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx, &src1_f8);
+    else
+        rpp_hip_load_n_and_unpack_to_float8(srcPtr + srcIdx, &src1_f8, remaining);
     if (id_x == 0) {
         src2_f8.f1[0] = (borderType == RpptAudioBorderType::CLAMP)     ? src1_f8.f1[0]
                         : (borderType == RpptAudioBorderType::REFLECT) ? src1_f8.f1[1]
                                                                        : 0.0f;
         for (int i = 1; i < 8; i++) src2_f8.f1[i] = src1_f8.f1[i - 1];
-    } else
+    } else if (remaining >= 8)
         rpp_hip_load8_and_unpack_to_float8(srcPtr + srcIdx - 1, &src2_f8);
+    else
+        rpp_hip_load_n_and_unpack_to_float8(srcPtr + srcIdx - 1, &src2_f8, remaining);
 
     pre_emphasis_filter_hip_compute(&src1_f8, &src2_f8, &dst_f8, &coeff_f4);
-    rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    if (remaining >= 8)
+        rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    else
+        rpp_hip_pack_float8_and_store_n(dstPtr + dstIdx, &dst_f8, remaining);
 }
 
 RppStatus hip_exec_pre_emphasis_filter_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,

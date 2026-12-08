@@ -32,7 +32,7 @@ template <>
 inline auto to<data_objects::BatchnormInferenceAttributesVarianceExt>(
     flatbuffers::FlatBufferBuilder& builder, const nlohmann::json& entry)
 {
-    auto& inputs = entry["inputs"];
+    auto& inputs = entry.at("inputs");
     return data_objects::CreateBatchnormInferenceAttributesVarianceExt(
         builder,
         inputs.at("x_tensor_uid").get<int64_t>(),

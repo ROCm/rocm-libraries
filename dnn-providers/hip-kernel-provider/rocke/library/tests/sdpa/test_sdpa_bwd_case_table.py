@@ -494,8 +494,11 @@ def test_reference_bwd_for_by_id():
     assert inp.case.id == "bwd_gqa_mqa_causal_tl"
 
 
-def test_to_torch_bwd_roundtrip_if_torch_available():
-    torch = pytest.importorskip("torch")
+def test_backward_descriptors_view_the_case_buffers():
+    """Each backward descriptor names a buffer the case provides: Q, K, V, O
+    and dO read the case's values through theirs, dQ, dK and dV have their
+    gradient's shape over a buffer the case sizes, and a packed QKV layout
+    packs dQ and dK into one buffer too."""
     for cid in (
         "bwd_layout_packed_qkv_mha_d128",
         "bwd_layout_strided_bshd_fp16_causal_tl",
@@ -503,19 +506,23 @@ def test_to_torch_bwd_roundtrip_if_torch_available():
         "bwd_padding_q_lt_kv_tl",
     ):
         inp = BC.materialize_bwd(BC.get_bwd_case(cid))
-        t = BC.to_torch_bwd(inp, device="cpu")
         for n in ("q", "k", "v", "o", "do"):
-            assert np.array_equal(
-                t[n].float().numpy().astype(np.float64), getattr(inp, n)
-            ), n
-        for n in ("dq", "dk", "dv"):
-            assert tuple(t[n].shape) == tuple(inp.descs[n].dims)
-            assert not t[n].float().abs().sum().item()
-        assert (
-            t["lse"].dtype == torch.float32 and tuple(t["lse"].shape) == inp.lse.shape
-        )
-        if inp.case.layout == "packed_qkv":
-            assert (
-                t["dq"].untyped_storage().data_ptr()
-                == t["dk"].untyped_storage().data_ptr()
+            desc = inp.descs[n]
+            values = H.strided_view(
+                n, inp.buffers[desc.buffer], desc.offset, desc.dims, desc.strides
             )
+            assert np.array_equal(values.astype(np.float64), getattr(inp, n)), n
+        for n, logical in (("dq", inp.q), ("dk", inp.k), ("dv", inp.v)):
+            desc = inp.descs[n]
+            assert tuple(desc.dims) == logical.shape, n
+            H.strided_view(
+                n,
+                np.zeros(inp.sizes[desc.buffer]),
+                desc.offset,
+                desc.dims,
+                desc.strides,
+            )
+        assert inp.buffers["lse"].dtype == np.float32
+        assert inp.buffers["lse"].shape == inp.lse.shape
+        if inp.case.layout == "packed_qkv":
+            assert inp.descs["dq"].buffer == inp.descs["dk"].buffer

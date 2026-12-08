@@ -7,10 +7,14 @@
 
 #include "include/rocroller_selected.hpp"
 
-rocblaslt_status rankRocRollerSelectedTiles(const RocblasltContractionProblem& prob,
+rocblaslt_status rankRocRollerSelectedTiles(const RocblasltContractionProblem&  prob,
+                                            int                                 deviceId,
+                                            const hipDeviceProp_t&              deviceProp,
                                             std::vector<RocRollerSelectedTile>& tiles)
 {
     static_cast<void>(prob);
+    static_cast<void>(deviceId);
+    static_cast<void>(deviceProp);
     tiles.clear();
     return rocblaslt_status_success;
 }

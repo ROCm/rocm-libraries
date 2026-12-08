@@ -93,6 +93,8 @@ inline std::string bufferToString(const std::vector<char>& buf, size_t len)
     return {buf.data(), len};
 }
 
+// Copies a C string and stops at its first NUL, so it does not preserve embedded NUL bytes. Use a
+// counted copy when the source can contain them.
 inline void copyMaxSizeWithNullTerminator(char* destination, const char* source, size_t maxSize)
 {
     if(source == nullptr || destination == nullptr || maxSize == 0)

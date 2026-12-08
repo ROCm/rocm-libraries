@@ -1,4 +1,4 @@
-// Copyright (C) 2016 - 2022 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2016 - 2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -208,6 +208,21 @@ INSTANTIATE_TEST_SUITE_P(mix_1D,
                                                              place_range,
                                                              true)),
                          accuracy_test::TestName);
+
+INSTANTIATE_TEST_SUITE_P(mix_1D_sp_dp,
+                         accuracy_test,
+                         ::testing::ValuesIn(param_generator(test_prob,
+                                                             generate_lengths({mix_range_1D_sp_dp}),
+                                                             precision_range_sp_dp,
+                                                             batch_range_1D,
+                                                             stride_range,
+                                                             stride_range,
+                                                             ioffset_range_zero,
+                                                             ooffset_range_zero,
+                                                             place_range,
+                                                             true)),
+                         accuracy_test::TestName);
+
 INSTANTIATE_TEST_SUITE_P(DISABLED_offset_mix_1D,
                          accuracy_test,
                          ::testing::ValuesIn(param_generator(test_prob,

@@ -11,8 +11,11 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 /// @file PoolAssembly.hpp
@@ -236,6 +239,30 @@ inline double gapFromEqualShares(const Parameter& parameter,
     return gap;
 }
 
+/// How evenly @p combinations hold @p parameter's values: the count of its rarest value over
+/// that of its commonest, over the values that appear. A value the declared constraints confine
+/// to one form's combinations holds a small fraction of them.
+inline double rarestValueRatio(const Parameter& parameter,
+                               const std::vector<ProblemPoint>& combinations)
+{
+    std::map<std::string, size_t> held;
+    for(const auto& combination : combinations)
+    {
+        const auto found = combination.find(parameter.name);
+        if(found != combination.end())
+        {
+            ++held[describe({*found})];
+        }
+    }
+    if(held.empty())
+    {
+        return 1.0;
+    }
+    const auto [rarest, commonest] = std::minmax_element(
+        held.begin(), held.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    return static_cast<double>(rarest->second) / static_cast<double>(commonest->second);
+}
+
 } // namespace detail
 
 /// Sets the group and weight of every entry of @p pool, so that a cut of the pool holds each
@@ -243,9 +270,12 @@ inline double gapFromEqualShares(const Parameter& parameter,
 /// happens to hold: a group is a categorical combination, weighing its size under
 /// combinationSizes with every unweighted enum and bool parameter's values at equal shares.
 /// When equal shares are unreachable under the declared constraints (the raking approaches
-/// them only by taking some combination toward 0, and does not settle), the parameter furthest
-/// from them is left as the combinations carry it, one at a time until the raking settles, so
-/// no combination drops out of the cut. A declaration with no weights is left unweighed. Only
+/// them only by taking some combination toward 0, and does not settle), a parameter is left as
+/// the combinations carry it, one at a time until the raking settles, so no combination drops
+/// out of the cut: the one the constraints confine most (rarestValueRatio: a facet only one form
+/// reads, whose other values that form alone holds, rather than the form) whose release alone
+/// lets the raking settle, else the most confined, ties going to the furthest from equal shares.
+/// A declaration with no weights is left unweighed. Only
 /// for pools of generated problems; recorded shapes (a model's, a kernel pack's) are what they
 /// are and are cut in proportion to what the pool holds.
 inline GroupWeighing weighGroups(std::vector<PoolEntry>& pool, const OperationMetadata& metadata)
@@ -292,24 +322,47 @@ inline GroupWeighing weighGroups(std::vector<PoolEntry>& pool, const OperationMe
     auto sizes = detail::combinationSizes(metadata, combinations, even, &settled);
     while(!settled && !even.empty())
     {
-        const Parameter* furthest = nullptr;
-        double gap = -1.0;
+        // (rarest value ratio, gap from equal shares, parameter)
+        std::vector<std::tuple<double, double, const Parameter*>> candidates;
         for(const auto& parameter : metadata.parameters)
         {
-            if(even.count(parameter.name) == 0)
+            if(even.count(parameter.name) != 0)
             {
-                continue;
-            }
-            const auto own = detail::gapFromEqualShares(parameter, combinations, sizes);
-            if(own > gap)
-            {
-                gap = own;
-                furthest = &parameter;
+                candidates.emplace_back(detail::rarestValueRatio(parameter, combinations),
+                                        detail::gapFromEqualShares(parameter, combinations, sizes),
+                                        &parameter);
             }
         }
-        even.erase(furthest->name);
-        weighing.uneven.push_back(furthest->name);
-        sizes = detail::combinationSizes(metadata, combinations, even, &settled);
+        std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+            return std::get<0>(a) != std::get<0>(b) ? std::get<0>(a) < std::get<0>(b)
+                                                    : std::get<1>(a) > std::get<1>(b);
+        });
+        const Parameter* released = std::get<2>(candidates.front());
+        std::optional<std::vector<double>> settledSizes;
+        for(const auto& candidate : candidates)
+        {
+            auto rest = even;
+            rest.erase(std::get<2>(candidate)->name);
+            bool restSettles = false;
+            auto restSizes = detail::combinationSizes(metadata, combinations, rest, &restSettles);
+            if(restSettles)
+            {
+                released = std::get<2>(candidate);
+                settledSizes = std::move(restSizes);
+                break;
+            }
+        }
+        even.erase(released->name);
+        weighing.uneven.push_back(released->name);
+        if(settledSizes.has_value())
+        {
+            sizes = std::move(*settledSizes);
+            settled = true;
+        }
+        else
+        {
+            sizes = detail::combinationSizes(metadata, combinations, even, &settled);
+        }
     }
     for(auto& entry : pool)
     {

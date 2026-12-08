@@ -18,6 +18,7 @@ from component_ci import (
     COMPONENTS,
     EXCLUSION_EXCEPTIONS,
     EXCLUSIONS,
+    HIPBLASLT_PYTHON_ALL_LANES_PATHS,
     INFRA_PATHS,
     detect_changed_components,
 )
@@ -30,6 +31,7 @@ class ComponentCIPathsTest(unittest.TestCase):
         patterns.update(INFRA_PATHS)
         for table in (EXCLUSIONS, EXCLUSION_EXCEPTIONS):
             patterns.update(path for group in table.values() for path in group)
+        patterns.update(HIPBLASLT_PYTHON_ALL_LANES_PATHS)
 
         # Git can list the complete tree even in component CI's sparse checkout.
         tracked = subprocess.run(
@@ -48,6 +50,52 @@ class ComponentCIPathsTest(unittest.TestCase):
         self.assertEqual(
             unmatched, [], f"Component CI patterns matching no file: {unmatched}"
         )
+
+
+class LogicCorpusSelectionTest(unittest.TestCase):
+    # Code outside logic/ that TensileLogic --check-all decides with. A change
+    # to one can reject or accept logic for an architecture that no
+    # pull-request build targets (ROCM-33914). Mirrors the validators in
+    # run_tensile_logic_check.py. test_run_tensile_logic_check.py checks both
+    # lists against what logic/ imports, in the logic-corpus lane.
+    CHECK_ALL_DEPENDENCIES = [
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
+        "MatrixInstruction.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Validators/"
+        "WorkGroup.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Problem.py",
+        "projects/hipblaslt/tensilelite/tensilelite/SolutionStructs/Utilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/__init__.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Architectures.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Capabilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/DataType.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/GlobalParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/MatrixInstructionNaming.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Parallel.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Types.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/Utilities.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Common/ValidParameters.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Toolchain/Validators.py",
+        "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
+        "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/RuntimeGroup_Cijk_"
+        "Alik_Bljk_I4B_BBS_BH_SABBGU8_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151.s",
+        "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
+        "projects/hipblaslt/tensilelite/tensilelite/resources.py",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
+        "projects/hipblaslt/tensilelite/rocisa/rocisa/include/instruction/mfma.hpp",
+    ]
+
+    def test_check_all_dependency_runs_logic_corpus(self):
+        for path in self.CHECK_ALL_DEPENDENCIES:
+            with self.subTest(path=path):
+                changed = detect_changed_components({path})
+                self.assertTrue(changed["hipblaslt_logic_corpus"])
+
+    def test_other_tensilelite_code_skips_logic_corpus(self):
+        path = "projects/hipblaslt/tensilelite/tensilelite/KernelWriterAssembly.py"
+        changed = detect_changed_components({path})
+        self.assertFalse(changed["hipblaslt_logic_corpus"])
+        self.assertTrue(changed["tensilelite_coverage"])
 
 
 class MiopenProseSelectionTest(unittest.TestCase):

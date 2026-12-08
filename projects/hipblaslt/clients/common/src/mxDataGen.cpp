@@ -288,94 +288,6 @@ void packData(std::vector<uint8_t> const& dataBytes, uint8_t* packedData)
     }
 }
 
-/**
- * @brief Align data with scale and return reference floats
- *
- * mxDataGenerator returns data and scale in which every consecutive
- * 32 data share a scale (i.e., data 0-31 use scale 0, data 32-63 use
- * scale 1, etc.). But when doing matrix multiplication with non-transpose
- * matrix A or transpose matrix B, the data and scale are accessed in a
- * different order (see the example in comment below). This function
- * re-arranges the data to let the data use the correct scale.
- * Note, the passed-in dataBytes will be changed due to the rearrangement.
- *
- * @return float values of generated MX type data aligned with scale, or an
- *         empty vector when returnReference is false (the data is still re-arranged)
- */
-template <typename DT>
-std::vector<float> getAlignedFloat(std::vector<uint8_t>&              dataBytes,
-                                   std::vector<uint8_t> const&        scaleBytes,
-                                   std::array<DGen::index_t, 2> const sizes,
-                                   int                                elementsPerMXBlock,
-                                   bool                               isMatrixA,
-                                   bool                               returnReference)
-{
-    std::vector<float>   refFloat(returnReference ? sizes[0] * sizes[1] : 0, 0.0);
-    std::vector<uint8_t> alignedDataBytes(dataBytes.size());
-
-    if(isMatrixA) // non-transpose
-    {
-        int M = sizes[0];
-        int K = sizes[1];
-
-        int const tailStartM
-            = (M % elementsPerMXBlock != 0) ? (M / elementsPerMXBlock) * elementsPerMXBlock : M;
-
-#pragma omp parallel for
-        for(size_t mk = 0; mk < static_cast<size_t>(M * K); ++mk)
-        {
-            auto const m             = static_cast<int>(mk % static_cast<size_t>(M));
-            auto const k             = static_cast<int>(mk / static_cast<size_t>(M));
-            auto const kBlock        = k / elementsPerMXBlock;
-            auto const offsetInBlock = k - kBlock * elementsPerMXBlock;
-            auto const scale_id      = kBlock * M + m;
-            auto const data_id       = (m >= tailStartM)
-                                           ? mk
-                                           : static_cast<size_t>(scale_id) * elementsPerMXBlock
-                                                 + offsetInBlock;
-
-            alignedDataBytes[mk] = dataBytes[data_id];
-            if(returnReference)
-                refFloat[mk] = DGen::toFloat<DT>(scaleBytes.data(),
-                                                 dataBytes.data(),
-                                                 scale_id,
-                                                 static_cast<DGen::index_t>(data_id));
-        }
-        std::swap(dataBytes, alignedDataBytes);
-    }
-    else // transpose matrixB
-    {
-        int N = sizes[0];
-        int K = sizes[1];
-
-        int const tailStartN
-            = (N % elementsPerMXBlock != 0) ? (N / elementsPerMXBlock) * elementsPerMXBlock : N;
-
-#pragma omp parallel for
-        for(size_t kn = 0; kn < static_cast<size_t>(K * N); ++kn)
-        {
-            auto const k             = static_cast<int>(kn / static_cast<size_t>(N));
-            auto const n             = static_cast<int>(kn % static_cast<size_t>(N));
-            auto const kBlock        = k / elementsPerMXBlock;
-            auto const offsetInBlock = k - kBlock * elementsPerMXBlock;
-            auto const scale_id      = kBlock * N + n;
-            auto const data_id       = (n >= tailStartN)
-                                           ? kn
-                                           : static_cast<size_t>(scale_id) * elementsPerMXBlock
-                                                 + offsetInBlock;
-
-            alignedDataBytes[kn] = dataBytes[data_id];
-            if(returnReference)
-                refFloat[kn] = DGen::toFloat<DT>(scaleBytes.data(),
-                                                 dataBytes.data(),
-                                                 scale_id,
-                                                 static_cast<DGen::index_t>(data_id));
-        }
-        std::swap(dataBytes, alignedDataBytes);
-    }
-    return refFloat;
-}
-
 template <typename DT>
 constexpr bool isMXFp6
     = std::is_same_v<DT, DGen::ocp_e2m3_mxfp6> || std::is_same_v<DT, DGen::ocp_e3m2_mxfp6>;
@@ -482,25 +394,28 @@ void restrideMXData(std::vector<uint8_t> const& unpackedDense,
     }
 }
 
-std::vector<uint8_t> swizzleScaleGFX950(std::vector<uint8_t> const& scaleBytes,
-                                       size_t                     rows,
-                                       size_t                     cols,
-                                       bool                       kIsRows,
-                                       size_t                     mxBlock)
+template <typename DT>
+constexpr bool isMXFp8
+    = std::is_same_v<DT, DGen::ocp_e5m2_mxfp8> || std::is_same_v<DT, DGen::ocp_e4m3_mxfp8>;
+
+// Element (r, c) of a dense column-major rows x cols matrix moves to (c, r) of a cols x rows one.
+template <typename V>
+std::vector<V> transposeDense(std::vector<V> const& src, size_t rows, size_t cols)
 {
-    size_t const kExtent = kIsRows ? rows : cols;
+    std::vector<V> dst(src.size());
+#pragma omp parallel for
+    for(size_t c = 0; c < cols; ++c)
+        for(size_t r = 0; r < rows; ++r)
+            dst[c + r * cols] = src[r + c * rows];
+    return dst;
+}
 
-    // When K runs along the columns the generator blocks along the contiguous MN
-    // dimension instead, so a partial trailing K block has no representation: the
-    // scales it emits describe MN blocks, not K blocks. The grid check below only
-    // catches that when the counts fail to factor, which depends on MN. At M = 64,
-    // K = 33 the 66 scales divide by kBlocks = 2 and pass it, leaving the reference
-    // to index a 64 by 2 grid into 66 entries. Reject the shape itself.
-    if(!kIsRows && mxBlock > 0 && kExtent % mxBlock != 0)
-        throw std::runtime_error(
-            "GFX950 scales with K along the columns require K to be a multiple of "
-            + std::to_string(mxBlock) + ", got " + std::to_string(kExtent));
-
+// generateData blocks along K in both orientations, so a partial trailing K block has its own
+// scale either way.
+std::vector<uint8_t> swizzleScaleGFX950(
+    std::vector<uint8_t> const& scaleBytes, size_t rows, size_t cols, bool kIsRows, size_t mxBlock)
+{
+    size_t const kExtent  = kIsRows ? rows : cols;
     size_t const kBlocks  = mxBlock > 0 ? (kExtent + mxBlock - 1) / mxBlock : 0;
     size_t const mnExtent = (kBlocks > 0 && scaleBytes.size() % kBlocks == 0)
                                 ? scaleBytes.size() / kBlocks
@@ -526,10 +441,16 @@ std::vector<uint8_t> swizzleScaleGFX950(std::vector<uint8_t> const& scaleBytes,
     }
     std::vector<uint8_t> const& swizzleInput = kIsRows ? scaleBytes : mnMajorScaleBytes;
 
-    return DGen::preSwizzleScalesGFX950(
-        swizzleInput, {/*numScaleRows=*/mnExtent, /*numScaleCols=*/kBlocks});
+    return DGen::preSwizzleScalesGFX950(swizzleInput,
+                                        {/*numScaleRows=*/mnExtent, /*numScaleCols=*/kBlocks});
 }
 
+// The generator always runs on the {K, MN} shape with K contiguous, so every operand's blocks run
+// along K and a partial trailing K block gets its own scale. Its scales come back MN-major:
+// scale (mn, kBlock) at mn * kBlocks + kBlock. Operands with K along the stored columns
+// (non-transposed A, transposed B) have their data and reference transposed into the stored
+// MN-contiguous layout afterwards, and their scales handed back K-block-major as callers and the
+// device expect: (mn, kBlock) at kBlock * MN + mn.
 template <typename T, typename DT>
 std::vector<float> generateData(T                           dgen,
                                 void*                       data,
@@ -551,190 +472,119 @@ std::vector<float> generateData(T                           dgen,
         throw std::invalid_argument(
             "MX leading dimension must be at least the stored row count");
 
-    // The non-K-major reference indexes scales canonically, whereas these device
-    // swizzles use a different grid. Do not return inconsistent exact reference values.
-    if(integerExact && scaleLayout != MXScaleLayout::None && isMatrixA != isTranspose)
-        throw std::runtime_error(
-            "integer_exact MX data with swizzled scales requires K along the stored rows");
+    bool const   kIsRows  = isMatrixA == isTranspose;
+    size_t const rows     = static_cast<size_t>(sizes[0]);
+    size_t const cols     = static_cast<size_t>(sizes[1]);
+    size_t const kExtent  = kIsRows ? rows : cols;
+    size_t const mnExtent = kIsRows ? cols : rows;
+    size_t const count    = rows * cols;
+    size_t const block    = elementsPerMXBlock > 0 ? static_cast<size_t>(elementsPerMXBlock) : 0;
+    size_t const kBlocks  = block > 0 ? (kExtent + block - 1) / block : 0;
 
-    // Non-K-major integer_exact (non-transposed A, transposed B) realigns through
-    // getAlignedFloat. A partial trailing K block makes that helper form a data index one
-    // past the packed buffer (rows=64, cols=33, block 32 indexes 2112 of 2112 elements).
-    // Refuse before generating or writing. The helper repair is a separate change; rand_int
-    // on the base branch has the same indexing and stays out of scope here.
-    if(integerExact && isMatrixA != isTranspose && elementsPerMXBlock > 0
-       && static_cast<size_t>(sizes[1]) % static_cast<size_t>(elementsPerMXBlock) != 0)
-        throw std::runtime_error(
-            "integer_exact MX data with K along the columns requires K to be a multiple of "
-            + std::to_string(elementsPerMXBlock) + ", got " + std::to_string(sizes[1]));
+    if(!kIsRows)
+    {
+        // Maf1_0 and the row and column index patterns describe the stored matrix, so they must
+        // survive the transpose: Maf1_0's idx = i + j * rows reads the generated (k, mn)
+        // coordinates through strides {MN, 1}, and row and column indices swap roles. Sequential
+        // numbers the generated {K, MN} grid, so stored element (mn, k) gets k + mn * K: it counts
+        // along each stored row, where generating in place counted down the columns.
+        if(auto* maf1_0 = std::get_if<Maf1_0>(&opt.initMode))
+            maf1_0->indexStrides = {static_cast<index_t>(mnExtent), 1};
+        else if(std::holds_alternative<RowIndex>(opt.initMode))
+            opt.initMode = ColIndex{};
+        else if(std::holds_alternative<ColIndex>(opt.initMode))
+            opt.initMode = RowIndex{};
+    }
 
+    index_t const genK  = static_cast<index_t>(kExtent);
+    index_t const genMN = static_cast<index_t>(mnExtent);
     dgen.setSeed(seed);
-    dgen.generate(sizes, {1, sizes[0]}, opt);
+    dgen.generate({genK, genMN}, {1, genK}, opt);
 
-    std::vector<uint8_t> dataBytes = dgen.getDataBytes();
-    std::vector<uint8_t> scaleBytes = dgen.getScaleBytes();
+    std::vector<uint8_t> dataBytes  = dgen.getDataBytes();
+    std::vector<uint8_t> scaleBytes = dgen.getScaleBytes(); // MN-major
     if(integerExact)
         makeIntegerExactMX<DT>(dataBytes, scaleBytes, isMatrixA);
 
-    // Apply per-architecture scale swizzle on top of the natural-packed
-    // scales mxDataGenerator wrote. Layouts are mutually exclusive by
-    // construction (single enum), so no validation is needed here.
-    size_t const scaleRows = (elementsPerMXBlock > 0)
-                                 ? (static_cast<size_t>(sizes[0]) + static_cast<size_t>(elementsPerMXBlock)
-                                    - 1)
-                                       / static_cast<size_t>(elementsPerMXBlock)
-                                 : 0;
-    size_t const scaleCols = static_cast<size_t>(sizes[1]);
+    // Reference on the generated grid. integer_exact replaced the generator's values, so decode
+    // the rewritten bytes instead of using the generator's floats.
+    std::vector<float> ref;
+    if(returnReference)
+    {
+        if(!integerExact)
+            ref = dgen.getReferenceFloat();
+        else
+        {
+            ref.resize(count);
+            for(size_t idx = 0; idx < count; idx++)
+            {
+                auto const dataIndex  = static_cast<index_t>(idx);
+                auto const scaleIndex = dgen.scaleIndexForData(dataIndex);
+                if constexpr(isMXFp6<DT>)
+                    ref[idx] = toFloatPacked<DT>(
+                        scaleBytes.data(), dataBytes.data(), scaleIndex, dataIndex);
+                else
+                    ref[idx]
+                        = toFloat<DT>(scaleBytes.data(), dataBytes.data(), scaleIndex, dataIndex);
+            }
+        }
+    }
+
+    // One code per byte, in the stored layout.
+    std::vector<uint8_t> codes;
+    if constexpr(isMXFp8<DT>)
+        codes = std::move(dataBytes);
+    else
+        codes = unpackData<DT>(dataBytes, count);
+    if(!kIsRows)
+    {
+        codes = transposeDense(codes, kExtent, mnExtent);
+        if(returnReference)
+            ref = transposeDense(ref, kExtent, mnExtent);
+    }
+
+    // Natural scales in the order callers expect, which the unswizzled output and the GFX950
+    // swizzle take; with K along the rows that is the generator's order.
+    std::vector<uint8_t> transposedScaleBytes;
+    if(!kIsRows && (scaleLayout == MXScaleLayout::None || scaleLayout == MXScaleLayout::GFX950))
+        transposedScaleBytes = transposeDense(scaleBytes, kBlocks, mnExtent);
+    std::vector<uint8_t> const& naturalScaleBytes = kIsRows ? scaleBytes : transposedScaleBytes;
 
     // Holds the arch-specific swizzled order the device consumes; empty when the
-    // layout needs no swizzle. scaleBytes is deliberately left in the generator's
-    // natural order because getAlignedFloat below indexes it canonically as
-    // scale_id = kBlock * MN + mn.
+    // layout needs no swizzle.
     std::vector<uint8_t> swizzledScaleBytes;
-
     switch(scaleLayout)
     {
     case MXScaleLayout::GFX950:
-        swizzledScaleBytes = swizzleScaleGFX950(
-            scaleBytes,
-            sizes[0],
-            sizes[1],
-            isMatrixA == isTranspose,
-            elementsPerMXBlock > 0 ? static_cast<size_t>(elementsPerMXBlock) : 0);
+        swizzledScaleBytes = swizzleScaleGFX950(naturalScaleBytes, rows, cols, kIsRows, block);
         break;
     case MXScaleLayout::GFX1250:
-        if(elementsPerMXBlock > 0)
-        {
-            swizzledScaleBytes
-                = DGen::preSwizzleScalesGFX1250(scaleBytes,
-                                                /*slowDim=*/scaleCols,
-                                                /*fastDim=*/scaleRows,
-                                                /*mxBlock=*/static_cast<size_t>(
-                                                    elementsPerMXBlock));
-        }
+        // One lane's scale register holds the 128 / block K blocks of one WMMA K step, so the
+        // swizzle groups K blocks in every orientation: it reads [MN][K block], the generator's
+        // order, as TensileLite's in-memory swizzle of the canonical scales does.
+        if(block > 0)
+            swizzledScaleBytes = DGen::preSwizzleScalesGFX1250(
+                scaleBytes, /*slowDim=*/mnExtent, /*fastDim=*/kBlocks, /*mxBlock=*/block);
         break;
     case MXScaleLayout::Tile128x4:
-    {
-        bool const kIsRows = (isMatrixA && isTranspose) || (!isMatrixA && !isTranspose);
-        if(!kIsRows || elementsPerMXBlock <= 0
-           || static_cast<size_t>(sizes[0]) % static_cast<size_t>(elementsPerMXBlock) != 0)
+        if(!kIsRows || block == 0 || kExtent % block != 0)
             throw std::runtime_error("128x4 scales require K along the stored rows, in whole "
                                      "blocks");
-        size_t const kBlocks
-            = static_cast<size_t>(sizes[0]) / static_cast<size_t>(elementsPerMXBlock);
-        swizzledScaleBytes = mx_tile128x4::shuffleScales(
-            scaleBytes, /*rows=*/static_cast<size_t>(sizes[1]), kBlocks);
+        swizzledScaleBytes = mx_tile128x4::shuffleScales(scaleBytes, /*rows=*/mnExtent, kBlocks);
         break;
-    }
     case MXScaleLayout::None:
         break;
     }
 
     std::vector<uint8_t> const& deviceScaleBytes
-        = swizzledScaleBytes.empty() ? scaleBytes : swizzledScaleBytes;
+        = swizzledScaleBytes.empty() ? naturalScaleBytes : swizzledScaleBytes;
     std::memcpy(scale, deviceScaleBytes.data(), deviceScaleBytes.size() * sizeof(uint8_t));
 
-    // Maf1_0 already writes element (i, j) of the stored matrix at i + j * stride with its
-    // sin/cos(i + j * row) code, and every block has the same scale. getAlignedFloat's reordering
-    // only exists to pair runs of data with their block scale, so it would just move elements
-    // away from their index; keep the generator's layout and reference instead.
-    bool const maf1_0 = std::holds_alternative<DGen::Maf1_0>(opt.initMode);
-    if((isMatrixA && isTranspose) || (!isMatrixA && !isTranspose) || maf1_0)
-    {
-        // For (1) transposed matrixA and (2) non-transposed matrixB,
-        // return the reference float directly since they are aligned already.
-        // FP4/FP6 generator bytes are packed, so restride them as unpacked elements.
-        if constexpr(std::is_same_v<DT, DGen::ocp_e5m2_mxfp8>
-                     || std::is_same_v<DT, DGen::ocp_e4m3_mxfp8>)
-            restrideMXData<DT>(dataBytes, data, sizes[0], sizes[1], strides[1]);
-        else
-            restrideMXData<DT>(unpackData<DT>(dataBytes, sizes[0] * sizes[1]),
-                                data,
-                                sizes[0],
-                                sizes[1],
-                                strides[1]);
-
-        if(!returnReference)
-            return {};
-        if(!integerExact)
-            return restrideReference(
-                dgen.getReferenceFloat(), sizes[0], sizes[1], strides[1]);
-
-        // The generator's reference floats describe its own values, which integerExact replaced.
-        // Recompute the dense logical reference from the replacement bytes, then apply the caller's
-        // leading dimension below.
-        size_t const count
-            = static_cast<size_t>(sizes[0]) * static_cast<size_t>(sizes[1]);
-        std::vector<float> ref(count);
-        for(size_t idx = 0; idx < count; idx++)
-        {
-            auto const dataIndex  = static_cast<DGen::index_t>(idx);
-            auto const scaleIndex = dgen.scaleIndexForData(dataIndex);
-            if constexpr(isMXFp6<DT>)
-                ref[idx] = DGen::toFloatPacked<DT>(
-                    scaleBytes.data(), dataBytes.data(), scaleIndex, dataIndex);
-            else
-                ref[idx]
-                    = DGen::toFloat<DT>(scaleBytes.data(), dataBytes.data(), scaleIndex, dataIndex);
-        }
-        return restrideReference(std::move(ref), sizes[0], sizes[1], strides[1]);
-    }
-
-    // For types smaller than 8-bit, mxDataGenerator returns packed data (i.e., two FP4 will be
-    // stored in a uint8_t), so unpacking the data is required before converting them to float
-    if constexpr(std::is_same_v<DT, DGen::ocp_e5m2_mxfp8>
-                 || std::is_same_v<DT, DGen::ocp_e4m3_mxfp8>)
-    {
-        auto ret = getAlignedFloat<DT>(dataBytes,
-                                       scaleBytes,
-                                       {sizes[0], sizes[1]},
-                                       elementsPerMXBlock,
-                                       isMatrixA,
-                                       returnReference);
-        restrideMXData<DT>(dataBytes, data, sizes[0], sizes[1], strides[1]);
-        if(!returnReference)
-            return {};
-        return restrideReference(std::move(ret), sizes[0], sizes[1], strides[1]);
-    }
-    else if constexpr(std::is_same_v<DT, DGen::ocp_e3m2_mxfp6>
-                      || std::is_same_v<DT, DGen::ocp_e2m3_mxfp6>)
-    {
-        size_t const elementCount = static_cast<size_t>(sizes[0]) * static_cast<size_t>(sizes[1]);
-        auto         unpackedDataBytes = unpackData<DT>(dataBytes, elementCount);
-        auto         ret               = getAlignedFloat<DT>(unpackedDataBytes,
-                                                             scaleBytes,
-                                                             {sizes[0], sizes[1]},
-                                                             elementsPerMXBlock,
-                                                             isMatrixA,
-                                                             returnReference);
-        // GPU expects the data are packed in the caller's padded leading dimension.
-        restrideMXData<DT>(unpackedDataBytes, data, sizes[0], sizes[1], strides[1]);
-        if(!returnReference)
-            return {};
-        return restrideReference(std::move(ret), sizes[0], sizes[1], strides[1]);
-    }
-    else if constexpr(std::is_same_v<DT, DGen::ocp_e2m1_mxfp4>
-                      || std::is_same_v<DT, DGen::ocp_e2m1_mxfp4_e5m3>
-                      || std::is_same_v<DT, DGen::ocp_e2m1_mxfp4_e4m3>)
-    {
-        size_t const elementCount = static_cast<size_t>(sizes[0]) * static_cast<size_t>(sizes[1]);
-        auto         unpackedDataBytes = unpackData<DT>(dataBytes, elementCount);
-        auto         ret               = getAlignedFloat<DT>(unpackedDataBytes,
-                                                             scaleBytes,
-                                                             {sizes[0], sizes[1]},
-                                                             elementsPerMXBlock,
-                                                             isMatrixA,
-                                                             returnReference);
-        // GPU expects the data are packed in the caller's padded leading dimension.
-        restrideMXData<DT>(unpackedDataBytes, data, sizes[0], sizes[1], strides[1]);
-        if(!returnReference)
-            return {};
-        return restrideReference(std::move(ret), sizes[0], sizes[1], strides[1]);
-    }
-    else
-    {
-        throw std::runtime_error("Unsupported data types in MX data generation!");
-    }
+    // FP4/FP6 are packed again at the caller's leading dimension.
+    restrideMXData<DT>(codes, data, rows, cols, static_cast<size_t>(strides[1]));
+    if(!returnReference)
+        return {};
+    return restrideReference(std::move(ref), rows, cols, static_cast<size_t>(strides[1]));
 }
 
 /**

@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -85,7 +86,9 @@ ingestor::DeviceProperties gfx1250()
 }
 
 /// Every kernel the packed catalog ships, as the engine's catalog holds it (a field the
-/// descriptor omits takes the KMD default), by dtype.
+/// descriptor omits takes the KMD default), by dtype. The table-upload kernel is left out:
+/// the kernel matcher never admits it, so it never reaches the ranker, and the model was
+/// trained without its direct_variant.
 std::map<std::string, std::vector<ingestor::KernelDefinition>>
     shippedKernelsByDtype(const ingestor::DescriptorSet& set)
 {
@@ -94,6 +97,13 @@ std::map<std::string, std::vector<ingestor::KernelDefinition>>
     {
         for(const auto& kernel : pack.kernels)
         {
+            const auto variant = kernel.metadata.find("direct_variant");
+            if(variant != kernel.metadata.end()
+               && std::get_if<std::string>(&variant->second) != nullptr
+               && std::get<std::string>(variant->second) == "table_upload")
+            {
+                continue;
+            }
             ingestor::KernelDefinition definition;
             definition.kernelId = kernel.id;
             definition.packId = pack.id;

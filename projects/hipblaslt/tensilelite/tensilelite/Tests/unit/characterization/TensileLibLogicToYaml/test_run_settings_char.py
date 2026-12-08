@@ -35,6 +35,11 @@ def test_client_parameter_map_reverses_client_writer():
     assert mapping["init-a"] == "DataInitTypeA"
     assert mapping["device-idx"] == "Device"
     assert decoders["init-a"] == "DataInitName"
+    # Conditionally rewritten in dataInitParams(), so they come from the overrides.
+    assert mapping["init-mx-a"] == "DataInitTypeMXSA"
+    assert mapping["init-mx-b"] == "DataInitTypeMXSB"
+    assert decoders["init-mx-a"] == "DataInitName"
+    assert decoders["init-mx-b"] == "DataInitName"
     assert decoders["bounds-check"] == "boundsCheckName"
     for excluded in M.CLIENT_PARAMETER_EXCLUSIONS:
         assert excluded not in mapping
