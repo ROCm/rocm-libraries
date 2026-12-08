@@ -1575,6 +1575,21 @@ bool rocke_dconv_depthwise_cpl_reason(
     return false;
 }
 
+/* Python _grid_z_reason: whether a launch grid Z of grid_z blocks exceeds the
+ * hardware cap; writes the reason when it does. */
+static bool rocke_dconv_grid_z_reason(long long grid_z, char* reason, size_t reason_cap)
+{
+    if(grid_z <= ROCKE_DCONV_MAX_GRID_DIM)
+        return false;
+    if(reason && reason_cap > 0)
+        snprintf(reason,
+                 reason_cap,
+                 "grid Z %lld exceeds the hardware cap of %d",
+                 grid_z,
+                 ROCKE_DCONV_MAX_GRID_DIM);
+    return true;
+}
+
 bool rocke_direct_depthwise_is_valid_spec(const rocke_direct_depthwise_spec_t* spec,
                                           const char* arch,
                                           char* reason,
@@ -1683,6 +1698,9 @@ bool rocke_direct_depthwise_is_valid_spec(const rocke_direct_depthwise_spec_t* s
         }
         return false;
     }
+    /* Grid Z = N (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(p->N, reason, reason_cap))
+        return false;
     block_ch = rocke_direct_depthwise_block_ch(spec);
     (void)block_ch;
     rocke_spec_set_reason(reason, reason_cap, "ok");
@@ -1842,6 +1860,9 @@ bool rocke_direct_depthwise_spatial_is_valid_spec(const rocke_direct_depthwise_s
         }
         return false;
     }
+    /* Grid Z = N (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(p->N, reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -2372,6 +2393,10 @@ bool rocke_direct_depthwise_col_is_valid_spec(const rocke_direct_depthwise_col_s
         }
         return false;
     }
+    /* Grid Z = N * ceil(Ho / block_h) (direct_launch_geometry). */
+    if(rocke_dconv_grid_z_reason(
+           (long long)p->N * rocke_ceil_div(Ho, spec->block_h), reason, reason_cap))
+        return false;
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;
 }
@@ -3823,6 +3848,15 @@ bool rocke_direct_depthwise_tiled_is_valid_spec(const rocke_direct_depthwise_til
                      fmas,
                      ROCKE_DCONV_DW_TILED_UNROLL_MAX_FMAS);
         return false;
+    }
+    {
+        /* Grid Z = N * ceil(out_h / block_h) (direct_launch_geometry). */
+        int out_h = 0;
+        int out_w = 0;
+        rocke_direct_depthwise_tiled_out_hw(spec, &out_h, &out_w);
+        if(rocke_dconv_grid_z_reason(
+               (long long)p->N * rocke_ceil_div(out_h, spec->block_h), reason, reason_cap))
+            return false;
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");
     return true;

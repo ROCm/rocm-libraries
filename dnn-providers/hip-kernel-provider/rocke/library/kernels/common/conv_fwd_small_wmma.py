@@ -78,6 +78,8 @@ from kernels.common.conv_fwd_wmma_gate import (
 SMALL_WMMA_VGPR_BUDGET = 448
 SMALLC_MAX_C = 4
 SMALLK_MAX_K = 8
+# Hardware cap on gridDim.y: the small-C grid Y is ceil(total_k / block_k).
+SMALL_WMMA_MAX_GRID_DIM = 65535
 
 
 def _common_reason(
@@ -256,7 +258,13 @@ def fwd_smallc_reason(spec: FwdSmallcWmmaSpec, arch: str = "gfx1250") -> str | N
     vgprs = 8 * spec.tiles_k * (spec.tiles_p + spec.steps) + 8 * spec.tiles_p
     if vgprs > SMALL_WMMA_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of accumulators and fragments"
-    return scheduler_strategy_reason(spec.sched)
+    why = scheduler_strategy_reason(spec.sched)
+    if why:
+        return why
+    grid_y = spec.grid()[1]
+    if grid_y > SMALL_WMMA_MAX_GRID_DIM:
+        return f"grid Y {grid_y} exceeds the hardware cap of {SMALL_WMMA_MAX_GRID_DIM}"
+    return None
 
 
 def is_valid_fwd_smallc_spec(

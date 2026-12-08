@@ -623,6 +623,111 @@ static void test_dw_fwd_grid_z_boundary(void)
           "grid Z 3 * 21846 accepted");
 }
 
+/* The validator @p is_valid admits @p at_cap and refuses @p over_cap with a
+ * reason naming the grid axis @p axis (Python: test_direct_depthwise_col_validate.py
+ * test_scalar_depthwise_refuses_a_grid_z_past_the_cap, test_fwd_small_wmma.py
+ * test_smallc_grid_y_cap). */
+template <typename Spec, typename Valid>
+static void check_grid_cap(const char* kernel,
+                           const char* arch,
+                           const char* axis,
+                           const Spec& at_cap,
+                           const Spec& over_cap,
+                           Valid is_valid)
+{
+    char reason[ERR_CAP];
+    CHECK(is_valid(&at_cap, arch, reason, sizeof(reason)),
+          "%s refused grid %s 65535: %s",
+          kernel,
+          axis,
+          reason);
+    CHECK(!is_valid(&over_cap, arch, reason, sizeof(reason)),
+          "%s accepted grid %s 65536",
+          kernel,
+          axis);
+    char needle[32];
+    snprintf(needle, sizeof(needle), "grid %s", axis);
+    CHECK(strstr(reason, needle) != NULL, "%s reason names %s: %s", kernel, needle, reason);
+}
+
+/* Grid Z of the scalar depthwise forward kernels: N (row-streaming, spatial) or
+ * N * ceil(Ho / block_h) (tiled, col); and grid Y = ceil(K / block_k) of small-C WMMA. */
+static void test_scalar_dw_and_smallc_grid_caps(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 1, -1);
+    p.N = 1;
+    p.H = 4;
+    p.W = 4;
+    p.groups = 16;
+
+    {
+        rocke_direct_depthwise_spec_t at = rocke_direct_depthwise_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap(
+            "direct_depthwise", "gfx950", "Z", at, over, rocke_direct_depthwise_is_valid_spec);
+    }
+    {
+        rocke_direct_depthwise_spatial_spec_t at = rocke_direct_depthwise_spatial_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_spatial_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_spatial",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_spatial_is_valid_spec);
+    }
+    {
+        /* Ho = H; block_h 4: ceil(4 * 65535 / 4) = 65535, one row more 65536. */
+        rocke_direct_depthwise_tiled_spec_t at = rocke_direct_depthwise_tiled_spec_default();
+        at.problem = p;
+        at.problem.H = 4 * 65535;
+        at.block_h = 4;
+        rocke_direct_depthwise_tiled_spec_t over = at;
+        over.problem.H = 4 * 65535 + 1;
+        check_grid_cap("direct_depthwise_tiled",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_tiled_is_valid_spec);
+    }
+    {
+        /* Both factors count: N 3, ceil(Ho / 16) 21845 -> 65535. */
+        rocke_direct_depthwise_col_spec_t at = rocke_direct_depthwise_col_spec_default();
+        at.problem = p;
+        at.problem.N = 3;
+        at.problem.H = 16 * 21845;
+        at.problem.W = 8;
+        at.block_h = 16;
+        rocke_direct_depthwise_col_spec_t over = at;
+        over.problem.H = 16 * 21845 + 1;
+        check_grid_cap("direct_depthwise_col",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_col_is_valid_spec);
+    }
+    {
+        /* block_k 16: K 16 * 65535 is grid Y 65535; 8 more channels give 65536. */
+        rocke_fwd_smallc_wmma_spec_t at = rocke_fwd_smallc_wmma_spec_default();
+        at.problem = dense_problem(4, 4, 3, 16 * 65535);
+        at.problem.N = 1;
+        at.waves_k = 1;
+        at.tiles_k = 1;
+        rocke_fwd_smallc_wmma_spec_t over = at;
+        over.problem.kpg = 16 * 65535 + 8;
+        check_grid_cap(
+            "fwd_smallc_wmma", "gfx1250", "Y", at, over, rocke_fwd_smallc_wmma_is_valid_spec);
+    }
+}
+
 static void test_toeplitz_wmma_refusals(void)
 {
     char reason[ERR_CAP];
@@ -1240,6 +1345,7 @@ int main(void)
     test_toeplitz_wmma_refusals();
     test_dw_fwd_build_null_arch();
     test_dw_fwd_grid_z_boundary();
+    test_scalar_dw_and_smallc_grid_caps();
     test_fwd_wmma_strided_view_refusals();
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();

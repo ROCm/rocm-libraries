@@ -848,6 +848,18 @@ class DirectConv16cSpec:
 # (and their C++ builders) keep in 32 bits must not exceed it.
 I32_MAX = (1 << 31) - 1
 
+#: Hardware cap on gridDim.y and gridDim.z. The scalar depthwise validators
+#: refuse a problem whose grid Z (batch, times the row tiles where the kernel
+#: tiles rows) exceeds it.
+DIRECT_MAX_GRID_DIM = 65535
+
+
+def _grid_z_reason(grid_z: int) -> Optional[str]:
+    """Why a launch grid Z of ``grid_z`` blocks does not fit, or None."""
+    if grid_z > DIRECT_MAX_GRID_DIM:
+        return f"grid Z {grid_z} exceeds the hardware cap of {DIRECT_MAX_GRID_DIM}"
+    return None
+
 
 def channel_totals_reason(p: "DirectConvProblem") -> Optional[str]:
     """Why ``p``'s channel totals (``groups * cpg``, ``groups * kpg``) do not
@@ -12111,6 +12123,10 @@ def is_valid_depthwise_spec(
             f"{spec.cpl * spec.block_w * p.KH} accumulator-rows per lane "
             f"(max {_DW_MAX_PRELOAD_TAPS} / {_DW_CPL_MAX_ACC})"
         )
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -12915,6 +12931,10 @@ def is_valid_depthwise_tiled_spec(
             f"unrolling the filter-row loop emits {spec.unrolled_fmas} FMAs "
             f"(max {_DW_TILED_UNROLL_MAX_FMAS})"
         )
+    # Grid Z = N * ceil(out_h / block_h) (direct_launch_geometry).
+    why = _grid_z_reason(p.N * ceil_div(spec.out_hw[0], spec.block_h))
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -13596,6 +13616,10 @@ def is_valid_depthwise_col_spec(
             f"{spec.block_h}*{spec.block_w} + {p.KH}) exceeds max_live_f32="
             f"{allowed} on {arch}; lower block_h or block_w"
         )
+    # Grid Z = N * ceil(Ho / block_h) (direct_launch_geometry).
+    why = _grid_z_reason(p.N * ceil_div(p.Ho, spec.block_h))
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
@@ -13907,6 +13931,10 @@ def is_valid_depthwise_spatial_spec(
         return False, f"groups {p.groups} > wave_size {spec.wave_size}"
     if spec.n_w_per_wave == 0:
         return False, f"groups={p.groups} == wave_size: no W positions per wave"
+    # Grid Z = N (direct_launch_geometry).
+    why = _grid_z_reason(p.N)
+    if why is not None:
+        return False, why
     return True, "ok"
 
 
