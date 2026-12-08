@@ -63,7 +63,7 @@ BenchmarkProblems:
         - ScheduleIterAlg: [4]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
-        - ClusterLocalRead: [0]
+        - ClusterLocalRead: [1]
         - StoreRemapVectorWidth: [0]
         - GlobalSplitU: [1]
         - GlobalSplitUAlgorithm: [MultipleBuffer]

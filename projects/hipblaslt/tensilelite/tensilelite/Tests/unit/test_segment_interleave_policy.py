@@ -627,9 +627,16 @@ def test_persistent_paired_budget_failure_keeps_unpaired_interleave(derive, monk
 
 
 @pytest.mark.parametrize("problem_index", [0, 1, 2], ids=["bf16", "fp8-shared-B", "mxfp8"])
-def test_persistent_yaml_reaches_paired_tail_reset(problem_index):
+def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
+    import importlib
     from pathlib import Path
     from config_harness import solutions_from_config, emit_kernels_from_config
+
+    # These kernels tail-fold; a persistent kernel that cannot fold keeps the tail loop and its paired reset.
+    monkeypatch.setattr(importlib.import_module("tensilelite.SolutionStructs.Solution"), "tailFoldable",
+                        lambda state: False)
+    # derive in this process: pool workers would not see the patch
+    monkeypatch.setattr(importlib.import_module("tensilelite.Common.Parallel"), "CPUThreadCount", lambda enable=True: 1)
 
     config = (Path(__file__).resolve().parents[1] / "common" / "streamk" /
               "gfx1250" / "core" / "paired_lds_tail.yaml")

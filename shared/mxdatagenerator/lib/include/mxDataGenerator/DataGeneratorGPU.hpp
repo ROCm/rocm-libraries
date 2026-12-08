@@ -155,10 +155,10 @@ namespace DGen
          * @brief Apply `preSwizzleScalesGFX1250` to the scale buffer.
          *
          * Same buffer-replacement semantics as `preSwizzleScalesGFX950Device`
-         * (NOT in-place). `slowDim` and `fastDim` are the natural-layout
-         * scale dimensions (see the host `preSwizzleScalesGFX1250` doc for
-         * how these map to A / B and trans flags); `mxBlock` is the MX
-         * block size (16 or 32).
+         * (NOT in-place). The buffer must be `[MN][K block]`: `slowDim` is
+         * the MN extent and `fastDim` the K-block count (see the host
+         * `preSwizzleScalesGFX1250` doc); `mxBlock` is the MX block size
+         * (16 or 32).
          */
         void preSwizzleScalesGFX1250Device(size_t      slowDim,
                                            size_t      fastDim,

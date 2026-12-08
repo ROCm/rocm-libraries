@@ -4,6 +4,12 @@ import re
 import platform
 import argparse
 import contextlib
+from pathlib import Path
+
+# Python leaves the script's directory off sys.path when PYTHONSAFEPATH is set,
+# and a failed import here would silently drop the Catch2 suites.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from parse_test_categories import install_timeout_lines  # noqa: E402
 
 # Allowlist patterns for YAML-sourced values
 _TAG_RE = re.compile(r"^~?\[[\w\-\.\*\/]*\]$")
@@ -283,8 +289,9 @@ def main():
                         install_cmd = f'add_test({target_name}_{category_name}_suite "../{target_name}")\n'
                     install_file_handle.write(install_cmd)
                     env_prop = f' ENVIRONMENT "{env_string}"' if env_string else ""
+                    install_file_handle.write(install_timeout_lines(timeout))
                     install_file_handle.write(
-                        f"set_tests_properties({target_name}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT {timeout}{env_prop})\n\n"
+                        f"set_tests_properties({target_name}_{category_name}_suite PROPERTIES LABELS {label_string} TIMEOUT ${{_rocm_test_timeout}}{env_prop})\n\n"
                     )
                     install_file_handle.flush()
                 except OSError as e:

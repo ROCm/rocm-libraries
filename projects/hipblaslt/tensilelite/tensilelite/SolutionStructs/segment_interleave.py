@@ -127,8 +127,10 @@ still loads one component per wave pair, so the layouts above apply unchanged to
 
 With [1,1] every wave reads all of A and B, so neither operand has a per-wave
 component; vIdx group v reads component v * nV // 2 through the read immediate
-(MIWaveTile/VectorWidth must be even). TDMSplit, swizzled TDM, MX scales and
-persistent kernels are not supported with LocalSplitU>1.
+(MIWaveTile/VectorWidth must be even). MX scales stay whole after the A/B
+components, as for LocalSplitU=1 [4,1]/[1,4]; each LSU group reads its K slice
+from the relocated scale base. TDMSplit, swizzled TDM and persistent kernels
+are not supported with LocalSplitU>1.
 """
 
 from ..Components.TDMFuse import tdmWaveComponents
@@ -491,7 +493,6 @@ def evaluate(state):
         if state.get("TDMSplit"):                              return _no("LocalSplitU>1 with TDMSplit")
         if pt.get("SwizzleTensorA") or pt.get("SwizzleTensorB"):
             return _no("LocalSplitU>1 with swizzled TDM")
-        if pt.get("MXBlockA") or pt.get("MXBlockB"):           return _no("LocalSplitU>1 with MX scales")
         if isPersistent(state):                                return _no("LocalSplitU>1 with a persistent kernel")
     if state.get("NumWaveSplitK", 1) > 1:
         return _no("NumWaveSplitK>1")

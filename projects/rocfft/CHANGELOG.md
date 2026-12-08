@@ -30,6 +30,10 @@ Documentation for rocFFT is available at
   * 36864
   * 40000
 
+### Resolved issues
+
+* Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+
 ## rocFFT 1.0.42 for ROCm 10.3
 
 ### Added

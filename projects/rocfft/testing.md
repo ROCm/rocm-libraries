@@ -98,6 +98,21 @@ threads or on strides and padding, but it does change when elements move. The im
 libraries, or processes. Bitwise reproducibility requires the same rocFFT version, the same ROCm
 compiler, runtime, and driver, and the same GPU model.
 
+These tests are only generated when `rocfft-test` is given a database file with `--repro-db <file>`;
+the file is created if it does not exist. The input and output hashes of each transform are stored
+under a key made of the token, the rocFFT version (major.minor.patch), the HIP version the test
+client was built with (major.minor), and the GPU architecture of device 0. If the database has no
+entry for that key, the hashes are recorded and the test is reported as skipped; otherwise the test
+fails if the hashes differ from the recorded ones. A new database therefore needs two passes, for
+example:
+
+```
+rocfft-test --gtest_filter=*bitwise_repro* --repro-db bitwise_repro.db --gtest_repeat=2
+```
+
+When the two passes are separate runs with `--test_prob` below 1, give both the same `--seed`, since
+the seed determines which cases are selected.
+
 
 #### Memory canary tests
 

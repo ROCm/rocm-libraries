@@ -309,7 +309,7 @@ BenchmarkProblems:
           # - [16, 16, 64, 1, 1, 8, 8, 2, 2] # m, n = 16, k = 64
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
-        - ClusterLocalRead: [0]
+        - ClusterLocalRead: [1]
         - DepthU: [64, 128]
         - WavefrontSize: [32] # from 64 -> 32 !!!
         - ScheduleIterAlg: [4]

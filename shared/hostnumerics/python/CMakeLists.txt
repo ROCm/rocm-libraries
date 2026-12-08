@@ -42,6 +42,13 @@ if(HOSTNUMERICS_BUILD_TESTING)
     set_tests_properties(hostnumerics-python-tests
         PROPERTIES ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
     )
+
+    add_executable(hostnumerics-tensor-numpy-probe ../tests/tensor_numpy_probe.cpp)
+    target_link_libraries(hostnumerics-tensor-numpy-probe PRIVATE roc::hostnumerics-core)
+    add_test(NAME hostnumerics-tensor-numpy
+        COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/tensor_numpy_test.py"
+                "$<TARGET_FILE:hostnumerics-tensor-numpy-probe>"
+    )
 endif()
 
 set(HOSTNUMERICS_PYTHON_INSTALL_DIR

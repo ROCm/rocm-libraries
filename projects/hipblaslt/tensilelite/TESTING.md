@@ -523,7 +523,9 @@ tree, characterization included, on all four architectures. Then, *only if that 
 `tox -e py3 -- tensilelite/Tests "-m common"`, the GEMM selection that genuinely needs hardware. (Before
 that reorder, `common` ran first and `unit` was conditional on it; if you are reading an older mirror
 of this document or a stale local copy, check which order applies before trusting either stage's
-gating story.)
+gating story.) The `py3` stage kills a client run that takes longer than an hour
+(`--client-timeout`, ROCM-33651), so a hung kernel fails its own test instead of holding the GPU and
+stalling the stage. `TENSILE_CLIENT_TIMEOUT` changes the limit, and 0 turns it off.
 
 Two conditions narrow when any of this happens, and both are easy to miss:
 

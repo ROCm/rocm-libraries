@@ -645,7 +645,8 @@ int main(int argc, char* argv[])
 
     app.add_option("--repro-db",
                    repro_db_path,
-                   "Database file full path name for bitwise reproducibility tests");
+                   "Database file full path name for bitwise reproducibility tests. Tests "
+                   "comparing results to the database are only generated if this is set.");
     app.add_option("--precompile",
                    precompile_file,
                    "Precompile kernels to a file for all test cases before running tests")
@@ -670,6 +671,10 @@ int main(int argc, char* argv[])
     {
         return app.exit(e);
     }
+
+    // InitGoogleTest() evaluates the bitwise_repro_test generators, which read repro_db.
+    if(!repro_db_path.empty() && !*opt_help)
+        repro_db = std::make_unique<fft_hash_db>(repro_db_path);
 
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
@@ -803,9 +808,6 @@ int main(int argc, char* argv[])
         fftw_import_wisdom_from_string(fftw_wisdom.c_str());
         fftwf_import_wisdom_from_string(fftwf_wisdom.c_str());
     }
-
-    if(!repro_db_path.empty())
-        repro_db.reset(new fft_hash_db(repro_db_path));
 
     if(!test_token.empty())
     {
