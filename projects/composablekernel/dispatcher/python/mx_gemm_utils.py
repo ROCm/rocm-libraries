@@ -826,7 +826,37 @@ class GpuMxGemmRunner:
 # =============================================================================
 
 
-def _generate_kernel(cfg: MxGemmKernelConfig, headers_dir: Path) -> Optional[Path]:
+CODEGEN_TIMEOUT_S = 180
+COMPILE_TIMEOUT_S = 1800
+
+
+def _step(
+    cmd, timeout: int, what: str, errors: Optional[Dict[str, str]], name: str
+) -> bool:
+    """Run one build step; on failure log it and record "<what> failed: <output>" in
+    ``errors[name]``, the first line of which says why (a timeout is a failure too)."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        why = f"{what} failed: timed out after {timeout} s"
+        log.error("%s for %s", why, name)
+        if errors is not None:
+            errors[name] = why
+        return False
+    if r.returncode != 0:
+        log.error("%s failed for %s:\n%s", what.lower(), name, r.stderr[-3000:])
+        if errors is not None:
+            errors[name] = f"{what} failed:\n{r.stderr[-8000:]}"
+        return False
+    return True
+
+
+def _generate_kernel(
+    cfg: MxGemmKernelConfig,
+    headers_dir: Path,
+    timeout: int = CODEGEN_TIMEOUT_S,
+    errors: Optional[Dict[str, str]] = None,
+) -> Optional[Path]:
     cmd = [
         sys.executable,
         str(_CODEGEN_SCRIPT),
@@ -835,12 +865,14 @@ def _generate_kernel(cfg: MxGemmKernelConfig, headers_dir: Path) -> Optional[Pat
         "--config-json",
         json.dumps(cfg.to_codegen_config()),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if r.returncode != 0:
-        log.error("codegen failed for %s:\n%s", cfg.name, r.stderr[-1500:])
+    if not _step(cmd, timeout, "Codegen", errors, cfg.name):
         return None
     hpp = headers_dir / f"{cfg.name}.hpp"
-    return hpp if hpp.exists() else None
+    if not hpp.exists():
+        if errors is not None:
+            errors[cfg.name] = f"Codegen failed: no {hpp.name} written"
+        return None
+    return hpp
 
 
 # AMDGPU codegen / optimization flags that Old-TE compiles the mx_gemm device
@@ -903,7 +935,15 @@ def _mx_codegen_flags() -> Tuple[str, ...]:
     return tuple(flags)
 
 
-def _compile_kernel(hpp: Path, so: Path, arch: str, pipeline: str = "") -> bool:
+def _compile_kernel(
+    hpp: Path,
+    so: Path,
+    arch: str,
+    pipeline: str = "",
+    timeout: int = COMPILE_TIMEOUT_S,
+    errors: Optional[Dict[str, str]] = None,
+    name: Optional[str] = None,
+) -> bool:
     extension = mx_pipeline_extension(pipeline)
     inc = [
         f"-I{_CK_ROOT}/include",
@@ -937,11 +977,7 @@ def _compile_kernel(hpp: Path, so: Path, arch: str, pipeline: str = "") -> bool:
         "-o",
         str(so),
     ]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-    if r.returncode != 0:
-        log.error("compile failed for %s:\n%s", so.name, r.stderr[-3000:])
-        return False
-    return True
+    return _step(cmd, timeout, "Compile", errors, name or so.name)
 
 
 def setup_multiple_mx_gemm_dispatchers(
@@ -950,9 +986,16 @@ def setup_multiple_mx_gemm_dispatchers(
     gfx_arch: Optional[str] = None,
     parallel: bool = True,
     max_workers: Optional[int] = None,
+    errors: Optional[Dict[str, str]] = None,
+    build_timeout: Optional[int] = None,
 ) -> List[Optional[Path]]:
     """codegen -> hipcc -> .so for each config. Returns paths aligned with
-    `configs` (None on failure). Dedups by .name; per-arch .so cache."""
+    `configs` (None on failure). Dedups by .name; per-arch .so cache: a .so already in
+    output_dir is reused as is, whatever source it was built from.
+
+    ``errors``, if given, gets each failed kernel's step and output by kernel name
+    ("Codegen failed: ..." or "Compile failed: ..."). ``build_timeout`` limits each step
+    in seconds (default: CODEGEN_TIMEOUT_S for the codegen, COMPILE_TIMEOUT_S for hipcc)."""
     if not configs:
         return []
     arch = normalize_arch(gfx_arch or configs[0].gpu_target or _get_arch())
@@ -989,10 +1032,21 @@ def setup_multiple_mx_gemm_dispatchers(
         so = libs / f"lib_{cfg.name}_{arch}.so"
         if so.exists():
             return idx, so
-        hpp = _generate_kernel(cfg, headers)
+        hpp = _generate_kernel(
+            cfg, headers, timeout=build_timeout or CODEGEN_TIMEOUT_S, errors=errors
+        )
         if hpp is None:
             return idx, None
-        return idx, (so if _compile_kernel(hpp, so, arch, cfg.pipeline) else None)
+        ok = _compile_kernel(
+            hpp,
+            so,
+            arch,
+            cfg.pipeline,
+            timeout=build_timeout or COMPILE_TIMEOUT_S,
+            errors=errors,
+            name=cfg.name,
+        )
+        return idx, (so if ok else None)
 
     if parallel and len(deduped) > 1:
         workers = max_workers or min(len(deduped), os.cpu_count() or 4)
