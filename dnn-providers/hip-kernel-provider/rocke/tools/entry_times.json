@@ -152,7 +152,7 @@
       "Linux gfx94X TheRock Multi-Arch CI run 47863560149 at 81cc16131dd, 2026-12-07: the four standard hipkernelprovider shards, count plus one test added since": [
         "rocke_library_conv_pytest"
       ],
-      "PR 15722 gfx94X shards (run 47722725734)": [
+      "Linux gfx94X TheRock Multi-Arch CI hipkernelprovider test job, standard shards of run 47722725734, commit 32305128da, 2026-12-07": [
         "rocke_library_gpu_pytest"
       ]
     },
