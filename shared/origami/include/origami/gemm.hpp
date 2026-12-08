@@ -174,6 +174,18 @@ ORIGAMI_EXPORT std::tuple<reduction_t, size_t, size_t, size_t, size_t> compute_l
     grid_selection_t grid_selection);
 
 /**
+ * @brief Data type operand A has in LDS
+ *
+ * The type of A in global memory, unless the kernel converts A before writing it to LDS (a
+ * W4A16 kernel dequantizes its int4 A to the MI type).
+ *
+ * @param problem Problem characteristics (@see origami::problem_t)
+ * @param hardware Hardware characteristics (@see origami::hardware_t)
+ * @return data_type_t Type of A's elements in LDS
+ */
+ORIGAMI_EXPORT data_type_t lds_dtype_a(const problem_t& problem, const hardware_t& hardware);
+
+/**
  * @brief Check if MT fits in LDS
  *
  * @param hardware Hardware characteristics (@see origami::hardware_t)
@@ -186,6 +198,16 @@ ORIGAMI_EXPORT bool check_lds_capacity(const hardware_t& hardware,
                         const dim3_t& mt,
                         const data_type_t& a_dtype,
                         const data_type_t& b_dtype);
+
+/**
+ * @brief Check kernel feasibility short-circuit rules used before latency ranking.
+ *
+ * Mirrors the pre-latency rejection rules in compute_total_latency (small-tile,
+ * dot2, and cache-hint gates). Returns false when the config should be dropped.
+ */
+ORIGAMI_EXPORT bool is_config_feasible(const problem_t& problem,
+                                       const hardware_t& hardware,
+                                       const config_t& config);
 
 /**
  * @brief Compute limited achievable memory bandwidth based on active CUs
@@ -317,11 +339,11 @@ ORIGAMI_EXPORT dim4_t count_unique_tiles_timestep(const dim4_t& grid,
  * @param unique_bytes If set, receives the A + B bytes of the domain's distinct tiles.
  * @return (L2 A, L2 B, MALL A, MALL B) hit rates; there is no MALL, so its rates are 0.
  */
-cache_hit_rates_t estimate_l2_hit_cdna5(const problem_t& problem,
-                                        const hardware_t& hardware,
-                                        const config_t& config,
-                                        const context_t& context,
-                                        double* unique_bytes = nullptr);
+ORIGAMI_EXPORT cache_hit_rates_t estimate_l2_hit_cdna5(const problem_t& problem,
+                                                       const hardware_t& hardware,
+                                                       const config_t& config,
+                                                       const context_t& context,
+                                                       double* unique_bytes = nullptr);
 
 /**
  * @brief Compute the number of matrix instructions required to compute a single MT_MXMT_NXMT_K

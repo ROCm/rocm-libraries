@@ -1331,6 +1331,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 0
+  SolutionUID: 0uZr0wUyZLJY
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -1564,6 +1565,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 1
+  SolutionUID: 0uZr0wUxy2Ed
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -1797,6 +1799,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 2
+  SolutionUID: 0uZr0wUySvTt
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -2031,6 +2034,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 3
+  SolutionUID: 0uZr0wUyvtjv
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -2262,6 +2266,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 4
+  SolutionUID: 0uZr0wUziM18
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -2495,6 +2500,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 5
+  SolutionUID: 0uZr0wUzgPDB
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -2726,6 +2732,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 6
+  SolutionUID: 0uZr0wUzZesE
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -2960,6 +2967,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 7
+  SolutionUID: 0uZr0wUzDiak
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -3192,6 +3200,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 8
+  SolutionUID: 0uZr0wUzppCH
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -3423,6 +3432,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 9
+  SolutionUID: 0uZr0wUzVvWd
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -3654,6 +3664,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 10
+  SolutionUID: 0uZr0wUzAgFI
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: true
@@ -3885,6 +3896,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 11
+  SolutionUID: 0uZr0wUzl7Bq
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -4117,6 +4129,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 12
+  SolutionUID: 0uZr0wV0AxRt
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -4350,6 +4363,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 13
+  SolutionUID: 0uZr0wV0vR2A
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -4583,6 +4597,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 14
+  SolutionUID: 0uZr0wV11ihv
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: true
@@ -4815,6 +4830,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 15
+  SolutionUID: 0uZr0wV0DJk1
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -5047,6 +5063,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 16
+  SolutionUID: 0uZr0wV0QiI0
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -5283,6 +5300,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 17
+  SolutionUID: 0uZr0wV0MgNU
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -5520,6 +5538,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 18
+  SolutionUID: 0uZr0wV0ciCe
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -5761,6 +5780,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 19
+  SolutionUID: 0uZr0wV0YT94
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -5994,6 +6014,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 20
+  SolutionUID: 0uZr0wV1kbIJ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -6232,6 +6253,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 21
+  SolutionUID: 0uZr0wV1ktVe
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -6471,6 +6493,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 22
+  SolutionUID: 0uZr0wV1feYZ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -6709,6 +6732,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 23
+  SolutionUID: 0uZr0wV1b2wU
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -6722,7 +6746,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
+  TemporalHintA: 0
   ThreadTile: [1, 1]
   ThreadTile0: 64
   ThreadTile1: 5
@@ -6948,6 +6972,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 24
+  SolutionUID: 0uZr0wV1HFPo
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -6961,7 +6986,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 3
+  TemporalHintA: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -7188,6 +7213,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 25
+  SolutionUID: 0uZr0wV1I00k
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -7430,6 +7456,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 26
+  SolutionUID: 0uZr0wV1gYFU
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -7444,7 +7471,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 1
+  TemporalHintB: 0
   ThreadTile: [1, 1]
   ThreadTile0: 64
   ThreadTile1: 6
@@ -7669,6 +7696,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 27
+  SolutionUID: 0uZr0wV1v5bQ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -7910,6 +7938,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 28
+  SolutionUID: 0uZr0wV27jNQ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -8148,6 +8177,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 29
+  SolutionUID: 0uZr0wV2Zvzy
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -8383,6 +8413,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 30
+  SolutionUID: 0uZr0wV2X8CD
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -8620,6 +8651,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 31
+  SolutionUID: 0uZr0wV3GJNm
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -8854,6 +8886,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 32
+  SolutionUID: 0uZr0wV2Kr3M
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -9093,6 +9126,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 33
+  SolutionUID: 0uZr0wV2x2hc
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -9328,6 +9362,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 34
+  SolutionUID: 0uZr0wV2jHwz
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -9566,6 +9601,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 35
+  SolutionUID: 0uZr0wV3GKTm
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -9815,6 +9851,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 36
+  SolutionUID: 0uZr0wV2Q3jo
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -9828,7 +9865,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 3
+  TemporalHintB: 0
   ThreadTile: [1, 1]
   ThreadTile0: 32
   ThreadTile1: 4
@@ -10058,6 +10095,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 37
+  SolutionUID: 0uZr0wV3vCaW
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -10297,6 +10335,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 38
+  SolutionUID: 0uZr0wV3wff7
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -10534,6 +10573,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 39
+  SolutionUID: 0uZr0wV44M3c
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -10770,6 +10810,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 40
+  SolutionUID: 0uZr0wV4NZDJ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -11008,6 +11049,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 41
+  SolutionUID: 0uZr0wV3liKb
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -11244,6 +11286,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 42
+  SolutionUID: 0uZr0wV4A7IY
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -11479,6 +11522,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 43
+  SolutionUID: 0uZr0wV4MtYC
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -11714,6 +11758,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 44
+  SolutionUID: 0uZr0wV3VJoc
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -11949,6 +11994,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 45
+  SolutionUID: 0uZr0wV4xey8
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -12183,6 +12229,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 46
+  SolutionUID: 0uZr0wV4Y0JY
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -12418,6 +12465,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 47
+  SolutionUID: 0uZr0wV4eFng
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -12654,6 +12702,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 48
+  SolutionUID: 0uZr0wV4tihP
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -12891,6 +12940,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 49
+  SolutionUID: 0uZr0wV4npfR
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -13126,6 +13176,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 50
+  SolutionUID: 0uZr0wV4wOJ7
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -13374,6 +13425,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 51
+  SolutionUID: 0uZr0wV5JJ9N
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -13387,7 +13439,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 3
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -13622,6 +13674,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 52
+  SolutionUID: 0uZr0wV5cPHT
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -13635,7 +13688,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 1
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -13871,6 +13924,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 53
+  SolutionUID: 0uZr0wV4YIaI
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -13884,8 +13938,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -14121,6 +14175,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 54
+  SolutionUID: 0uZr0wV5rksL
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -14357,6 +14412,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 55
+  SolutionUID: 0uZr0wV62vRy
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -14590,6 +14646,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 56
+  SolutionUID: 0uZr0wV5fvQU
   SourceSwap: true
   StaggerU: 16
   StaggerUStride: 2048
@@ -14829,6 +14886,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 57
+  SolutionUID: 0uZr0wV63ML2
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -15075,6 +15133,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 58
+  SolutionUID: 0uZr0wV6isoL
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -15316,6 +15375,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 59
+  SolutionUID: 0uZr0wV6IzLG
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -15328,8 +15388,8 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 72
@@ -15550,6 +15610,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 60
+  SolutionUID: 0uZr0wV6Hx5e
   StaggerU: 2
   StoreSwapAddr: false
   StoreVectorWidth: 8
@@ -15783,6 +15844,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 61
+  SolutionUID: 0uZr0wV6GZgw
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -15794,7 +15856,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 3
+  TemporalHintA: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 72
@@ -16016,6 +16078,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 62
+  SolutionUID: 0uZr0wV7Z4pn
   StaggerU: 16
   StoreSwapAddr: true
   StoreVectorWidth: 8
@@ -16249,6 +16312,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 63
+  SolutionUID: 0uZr0wV7kfv7
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -16487,6 +16551,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 64
+  SolutionUID: 0uZr0wV6nSxa
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -16499,8 +16564,8 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 72
@@ -16723,6 +16788,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 65
+  SolutionUID: 0uZr0wV7APMY
   StaggerU: 8
   StoreSwapAddr: true
   StoreVectorWidth: 8
@@ -16960,6 +17026,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 66
+  SolutionUID: 0uZr0wV74aZ1
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -16972,7 +17039,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 1
+  TemporalHintA: 0
   ThreadTile: [1, 1]
   ThreadTile0: 72
   ThreadTile1: 4
@@ -17195,6 +17262,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 67
+  SolutionUID: 0uZr0wV7qIge
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: true
@@ -17429,6 +17497,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 68
+  SolutionUID: 0uZr0wV7ICXj
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -17440,7 +17509,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 3
+  TemporalHintA: 0
   ThreadTile: [1, 1]
   ThreadTile0: 72
   ThreadTile1: 9
@@ -17664,6 +17733,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 69
+  SolutionUID: 0uZr0wV7SywJ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -17901,6 +17971,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 70
+  SolutionUID: 0uZr0wV8XYRf
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: true
@@ -18139,6 +18210,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 71
+  SolutionUID: 0uZr0wV82NFo
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -18376,6 +18448,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 72
+  SolutionUID: 0uZr0wV90Vj2
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -18615,6 +18688,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 73
+  SolutionUID: 0uZr0wV8Gkpy
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -18852,6 +18926,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 74
+  SolutionUID: 0uZr0wV8C3X6
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -18864,8 +18939,8 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 48
@@ -19091,6 +19166,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 75
+  SolutionUID: 0uZr0wV8eWd2
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -19329,6 +19405,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 76
+  SolutionUID: 0uZr0wV8iYhO
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -19341,7 +19418,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintB: 1
+  TemporalHintB: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 48
@@ -19565,6 +19642,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 77
+  SolutionUID: 0uZr0wV8Vfep
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -19798,6 +19876,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 78
+  SolutionUID: 0uZr0wV8kfp5
   StaggerU: 8
   StoreSwapAddr: false
   StoreVectorWidth: 8
@@ -19809,8 +19888,8 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   ThreadTile: [1, 1]
   ThreadTile0: 48
   ThreadTile1: 7
@@ -20032,6 +20111,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 79
+  SolutionUID: 0uZr0wV9NQ21
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -20268,6 +20348,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 80
+  SolutionUID: 0uZr0wV9ldPh
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: true
@@ -20504,6 +20585,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 81
+  SolutionUID: 0uZr0wV9ykph
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -20743,6 +20825,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 82
+  SolutionUID: 0uZr0wV9TQHm
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -20756,7 +20839,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 1
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -20981,6 +21064,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 83
+  SolutionUID: 0uZr0wV97ZWN
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -21216,6 +21300,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 84
+  SolutionUID: 0uZr0wV9z0b5
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -21451,6 +21536,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 85
+  SolutionUID: 0uZr0wV9TEQS
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -21686,6 +21772,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 86
+  SolutionUID: 0uZr0wV99Gqo
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -21920,6 +22007,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 87
+  SolutionUID: 0uZr0wVANeWB
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -22158,6 +22246,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 88
+  SolutionUID: 0uZr0wVB3uZ5
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -22170,7 +22259,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 1
+  TemporalHintA: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -22397,6 +22486,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 89
+  SolutionUID: 0uZr0wVAsoIk
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -22411,8 +22501,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -22634,6 +22724,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 90
+  SolutionUID: 0uZr0wVB5e2O
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -22872,6 +22963,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 91
+  SolutionUID: 0uZr0wVAftsk
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -23113,6 +23205,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 92
+  SolutionUID: 0uZr0wVB3R1D
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -23126,8 +23219,8 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -23353,6 +23446,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 93
+  SolutionUID: 0uZr0wVAugL7
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -23597,6 +23691,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 94
+  SolutionUID: 0uZr0wVAGMas
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -23611,8 +23706,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -23835,6 +23930,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 95
+  SolutionUID: 0uZr0wVAT6Fz
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -24072,6 +24168,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 96
+  SolutionUID: 0uZr0wVBYvWX
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -24314,6 +24411,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 97
+  SolutionUID: 0uZr0wVBPZ1b
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -24551,6 +24649,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 98
+  SolutionUID: 0uZr0wVCPTIY
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -24789,6 +24888,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 99
+  SolutionUID: 0uZr0wVC8Jyv
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -25030,6 +25130,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 100
+  SolutionUID: 0uZr0wVBYWhy
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -25043,7 +25144,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintB: 1
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -25269,6 +25370,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 101
+  SolutionUID: 0uZr0wVBeSnE
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -25282,8 +25384,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -25509,6 +25611,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 102
+  SolutionUID: 0uZr0wVCIdK3
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -25522,8 +25625,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -25750,6 +25853,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 103
+  SolutionUID: 0uZr0wVBmlHj
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -25763,8 +25867,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -25989,6 +26093,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 104
+  SolutionUID: 0uZr0wVCr74n
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -26228,6 +26333,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 105
+  SolutionUID: 0uZr0wVCb0yo
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -26463,6 +26569,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 106
+  SolutionUID: 0uZr0wVCZIhC
   SourceSwap: true
   StaggerUStride: 1024
   StoreSwapAddr: false
@@ -26694,6 +26801,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 107
+  SolutionUID: 0uZr0wVDWTQJ
   SourceSwap: true
   StaggerU: 2
   StoreSwapAddr: false
@@ -26926,6 +27034,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 108
+  SolutionUID: 0uZr0wVD1vyS
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -27158,6 +27267,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 109
+  SolutionUID: 0uZr0wVDR68z
   SourceSwap: true
   StaggerU: 2
   StoreSwapAddr: false
@@ -27394,6 +27504,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 110
+  SolutionUID: 0uZr0wVD4gvn
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -27636,6 +27747,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 111
+  SolutionUID: 0uZr0wVCg2sn
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -27881,6 +27993,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 112
+  SolutionUID: 0uZr0wVDzXdH
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -28119,6 +28232,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 113
+  SolutionUID: 0uZr0wVDckxL
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -28362,6 +28476,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 114
+  SolutionUID: 0uZr0wVE3N6j
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: false
@@ -28602,6 +28717,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 115
+  SolutionUID: 0uZr0wVDuWRm
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -28844,6 +28960,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 116
+  SolutionUID: 0uZr0wVDg4oP
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -28857,8 +28974,8 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -29084,6 +29201,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 117
+  SolutionUID: 0uZr0wVEdCS7
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -29097,7 +29215,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 1
+  TemporalHintA: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -29323,6 +29441,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 118
+  SolutionUID: 0uZr0wVETTM5
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -29337,7 +29456,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
+  TemporalHintA: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -29565,6 +29684,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 119
+  SolutionUID: 0uZr0wVEVkfx
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -29803,6 +29923,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 120
+  SolutionUID: 0uZr0wVDm6KD
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -30038,6 +30159,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 121
+  SolutionUID: 0uZr0wVEkkKq
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -30275,6 +30397,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 122
+  SolutionUID: 0uZr0wVFoiEE
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -30514,6 +30637,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 123
+  SolutionUID: 0uZr0wVFFv6K
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -30528,8 +30652,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -30753,6 +30877,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 124
+  SolutionUID: 0uZr0wVF2nt9
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -30991,6 +31116,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 125
+  SolutionUID: 0uZr0wVF7PcR
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -31230,6 +31356,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 126
+  SolutionUID: 0uZr0wVFSa5K
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -31467,6 +31594,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 127
+  SolutionUID: 0uZr0wVFhPKu
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -31706,6 +31834,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 128
+  SolutionUID: 0uZr0wVF8yWX
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -31951,6 +32080,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 129
+  SolutionUID: 0uZr0wVG0Aat
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -31965,8 +32095,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 64
@@ -32195,6 +32325,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 130
+  SolutionUID: 0uZr0wVGhNJQ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -32446,6 +32577,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 131
+  SolutionUID: 0uZr0wVGD0gj
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -32459,7 +32591,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 3
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -32694,6 +32826,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 132
+  SolutionUID: 0uZr0wVGplzN
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -32946,6 +33079,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 133
+  SolutionUID: 0uZr0wVGGh3C
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -32960,8 +33094,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 3
-  TemporalHintB: 1
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -33199,6 +33333,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 134
+  SolutionUID: 0uZr0wVGDS7p
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -33441,6 +33576,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 135
+  SolutionUID: 0uZr0wVGOypb
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -33685,6 +33821,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 136
+  SolutionUID: 0uZr0wVFxhZT
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -33698,8 +33835,8 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
-  TemporalHintB: 3
+  TemporalHintA: 0
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -33925,6 +34062,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 137
+  SolutionUID: 0uZr0wVHCa8h
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -34168,6 +34306,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 138
+  SolutionUID: 0uZr0wVI2z71
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -34410,6 +34549,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 139
+  SolutionUID: 0uZr0wVHlvRM
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -34648,6 +34788,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 140
+  SolutionUID: 0uZr0wVHCfAJ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -34661,7 +34802,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintA: 1
+  TemporalHintA: 0
   ThreadTile: [1, 1]
   ThreadTile0: 32
   ThreadTile1: 5
@@ -34888,6 +35029,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 141
+  SolutionUID: 0uZr0wVHPZbv
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -34901,7 +35043,7 @@ Solutions:
   TDMFuse: 0
   TDMInst: 3
   TDMIterateMode: 1
-  TemporalHintB: 3
+  TemporalHintB: 0
   TemporalHintD: 1
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -35129,6 +35271,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 142
+  SolutionUID: 0uZr0wVHCgs1
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -35142,7 +35285,7 @@ Solutions:
   SwInstructionPrefetch: -1
   TDMFuse: 0
   TDMInst: 3
-  TemporalHintA: 3
+  TemporalHintA: 0
   TemporalHintD: 3
   ThreadTile: [1, 1]
   ThreadTile0: 32
@@ -35369,6 +35512,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 143
+  SolutionUID: 0uZr0wVH9xTj
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -35605,6 +35749,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 144
+  SolutionUID: 0uZr0wVHIuEe
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -35841,6 +35986,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 145
+  SolutionUID: 0uZr0wVHN9fG
   StaggerU: 2
   StoreSwapAddr: false
   StoreVectorWidth: 8
@@ -36071,6 +36217,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 146
+  SolutionUID: 0uZr0wVIsrYm
   StaggerU: 64
   StaggerUStride: 1024
   StoreSwapAddr: false
@@ -36302,6 +36449,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 147
+  SolutionUID: 0uZr0wVIQPeB
   StaggerU: 16
   StaggerUStride: 512
   StoreSwapAddr: false
@@ -36537,6 +36685,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 148
+  SolutionUID: 0uZr0wVITLBR
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -36775,6 +36924,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 149
+  SolutionUID: 0uZr0wVIews5
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -37003,6 +37153,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 150
+  SolutionUID: 0uZr0wVIuOmQ
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -37235,6 +37386,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 151
+  SolutionUID: 0uZr0wVIbNe7
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -37462,6 +37614,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 152
+  SolutionUID: 0uZr0wVIWP9T
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -37694,6 +37847,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 153
+  SolutionUID: 0uZr0wVIAVmt
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -37924,6 +38078,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 154
+  SolutionUID: 0uZr0wVJyBmp
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -38152,6 +38307,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 155
+  SolutionUID: 0uZr0wVJXhbS
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -38386,6 +38542,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 156
+  SolutionUID: 0uZr0wVJUFZz
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -38618,6 +38775,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 157
+  SolutionUID: 0uZr0wVKKyeV
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -38848,6 +39006,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 158
+  SolutionUID: 0uZr0wVKHxMf
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -39080,6 +39239,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 159
+  SolutionUID: 0uZr0wVK4cKg
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -39311,6 +39471,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 160
+  SolutionUID: 0uZr0wVJJ2Ne
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -39540,6 +39701,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 161
+  SolutionUID: 0uZr0wVJFOZi
   StaggerU: 0
   StaggerUStride: 0
   StoreSwapAddr: true
@@ -39763,6 +39925,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 162
+  SolutionUID: 0uZr0wVJxxnS
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -39990,6 +40153,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 163
+  SolutionUID: 0uZr0wVKZpLL
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -40214,6 +40378,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 164
+  SolutionUID: 0uZr0wVKPl9r
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -40443,6 +40608,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 165
+  SolutionUID: 0uZr0wVKisBW
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -40670,6 +40836,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 166
+  SolutionUID: 0uZr0wVLT4qi
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -40895,6 +41062,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 167
+  SolutionUID: 0uZr0wVKojKf
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
@@ -41123,6 +41291,7 @@ Solutions:
   ScheduleGROverBarrier: 0
   ScheduleIterAlg: 4
   SolutionIndex: 168
+  SolutionUID: 0uZr0wVKtcqR
   SourceSwap: true
   StaggerU: 0
   StaggerUStride: 0
