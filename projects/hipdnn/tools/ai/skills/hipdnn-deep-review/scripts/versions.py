@@ -33,9 +33,13 @@ Round mode (--evidence/--round) reads PIN.md, drift.txt and versions.txt of the 
 explicit --clone/--base/--head/--tip/--release/--target override the round's values (replay).
 Replay mode without a round takes --target develop by default.
 
-Exit codes: 0 whenever a report is produced (signals are data, not failures); 1 with a
-one-line `versions: <reason>` for an unreadable ref, a missing versions.txt or a failed
-fetch; 2 for a usage error.
+Exit codes: 0 whenever a report is produced (signals are data, not failures). 1, with a
+one-line `versions: <reason>`, for a missing or invalid input (a flag replay mode needs, --evidence
+without --round, a missing or incomplete versions.txt or PIN.md), an unreadable ref or a failed
+fetch. 2 for an argparse usage error (an unknown flag, a missing subcommand argument, --release
+with --no-release, --tip with --range).
+
+`check` and `fetch` write UTF-8 to stdout whatever the console code page.
 """
 
 import argparse
@@ -393,7 +397,9 @@ def file_class(comp, rel):
     name = parts[-1]
     if rel == "version.json":
         return "version"
-    if is_doc(parts) or TEST_DIRS & set(parts[:-1]):
+    if TEST_DIRS & set(parts[:-1]):
+        return "none"
+    if name != "CMakeLists.txt" and is_doc(parts):
         return "none"
     surface, exclude = GLOBS[comp]
     if any(g.match(rel) for g in surface):
@@ -428,6 +434,20 @@ def provider_counts(rel):
 # ---------------------------------------------------------------------------------------------
 
 
+def _is_quote(text, i):
+    """True when text[i] opens a string or character literal; a `'` inside a number literal
+    is a digit separator (1'000, 0x1'ff)."""
+    c = text[i]
+    if c == '"':
+        return True
+    if c != "'":
+        return False
+    j = i
+    while j and (text[j - 1].isalnum() or text[j - 1] in "_.'"):
+        j -= 1
+    return not (j < i and text[j].isdigit())
+
+
 def _skip_quoted(code, i):
     quote, i = code[i], i + 1
     while i < len(code) and code[i] != quote:
@@ -453,7 +473,7 @@ def strip_comments(text):
             j = n if j < 0 else j + 2
             out.append(re.sub(r"[^\n]", " ", text[i:j]))
             i = j
-        elif c in "\"'" and not (c == "'" and i and text[i - 1].isalnum()):
+        elif _is_quote(text, i):
             j = _skip_quoted(text, i)
             out.append(text[i:j])
             i = j
@@ -523,7 +543,7 @@ def _match(code, i, open_, close):
     depth, n = 0, len(code)
     while i < n:
         c = code[i]
-        if c in "\"'":
+        if c in "\"'" and _is_quote(code, i):
             i = _skip_quoted(code, i)
             continue
         if c == open_:
@@ -541,7 +561,7 @@ def _top_level(text, chars):
     out, depth, i = [], 0, 0
     while i < len(text):
         c = text[i]
-        if c in "\"'":
+        if c in "\"'" and _is_quote(text, i):
             i = _skip_quoted(text, i)
             continue
         if depth == 0 and c in chars:
@@ -597,6 +617,27 @@ BUILTIN_TYPES = {
     "uint8_t", "uint16_t", "uint32_t", "uint64_t", "wchar_t",
 }  # fmt: skip
 COUNTED_SPECIFIERS = ("static", "virtual", "explicit", "constexpr", "consteval")
+# Words that never form a parameter type on their own: `struct Foo` is an unnamed parameter.
+TYPE_PREFIX_WORDS = {
+    "const",
+    "volatile",
+    "struct",
+    "union",
+    "enum",
+    "class",
+    "typename",
+}
+# The declarator of a function pointer, member-function pointer or array reference,
+# `(*name)`, `(Cls::*name)`, `(&name)`, followed by its parameter list or array bound.
+FNPTR_RE = re.compile(
+    r"\(\s*((?:[A-Za-z_][\w:]*::\s*)?[*&^]+(?:\s*\b(?:const|volatile)\b)*)\s*"
+    r"([A-Za-z_]\w*)?\s*\)\s*(?=[(\[])"
+)
+# A using-declaration `using [typename] A::B::name`: group 1 the qualifier, group 2 the name.
+USING_DECL_RE = re.compile(
+    r"using\s+(?:typename\s+)?((?:::\s*)?(?:[A-Za-z_]\w*\s*(?:<.*?>)?\s*::\s*)+)"
+    r"(operator\b.*|~?[A-Za-z_]\w*)"
+)
 
 
 def _strip_template(text):
@@ -624,6 +665,21 @@ def _attributes(text):
     return text, deprecated
 
 
+def fnptr_declarator(text):
+    """(name or None, type) of a function-pointer declaration `R (*name)(params)`: the type
+    drops the name and the parameter names of its parameter list. None for other text.
+    """
+    m = FNPTR_RE.search(text)
+    if not m:
+        return None
+    rest = text[m.end() :]
+    if rest.startswith("("):
+        close = _match(rest, 0, "(", ")")
+        inner = param_types(rest[1 : close - 1])[0]
+        rest = "(" + ",".join(inner) + ")" + rest[close:]
+    return m.group(2), compact(text[: m.start()] + "(" + m.group(1) + ")" + rest)
+
+
 def param_types(params):
     """The parameter-type list of a parameter clause: names and default values dropped."""
     params = params.strip()
@@ -638,11 +694,16 @@ def param_types(params):
             default = compact(p[eq[0] + 1 :])
             p = p[: eq[0]]
         p = collapse(p)
+        fp = fnptr_declarator(p)
+        if fp:
+            types.append(fp[1])
+            defaults.append(default)
+            continue
         m = re.match(r"^(.*?[\w>*&\])])\s*\b([A-Za-z_]\w*)\s*((?:\[[^\]]*\])*)$", p)
         if (
             m
             and m.group(2) not in BUILTIN_TYPES
-            and m.group(1).strip() not in ("", "const")
+            and not set(m.group(1).split()) <= TYPE_PREFIX_WORDS
         ):
             p = m.group(1) + (m.group(3) or "")
         types.append(compact(p))
@@ -724,7 +785,7 @@ class CxxParser:
         i, start, n = 0, 0, len(code)
         while i < n:
             c = code[i]
-            if c in "\"'":
+            if c in "\"'" and _is_quote(code, i):
                 i = _skip_quoted(code, i)
                 continue
             if c == "(":
@@ -932,12 +993,16 @@ class CxxParser:
         if h.startswith("using"):
             m = re.match(r"using\s+([A-Za-z_]\w*)\s*=\s*(.*)$", h)
             if not m:
-                return  # a using-declaration
+                self.using(scope, h)
+                return
             name, target = m.group(1), m.group(2)
+            fp = fnptr_declarator(target)
+            if fp:
+                target = fp[1]
         else:
-            m = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", h)
-            if m:
-                name, target = m.group(1), h
+            fp = fnptr_declarator(h)
+            if fp and fp[0]:
+                name, target = fp
             else:
                 words = re.findall(r"[A-Za-z_]\w*", h)
                 if len(words) < 2:
@@ -954,16 +1019,46 @@ class CxxParser:
             h,
         )
 
+    def using(self, scope, h):
+        """A using-declaration `using A::B::f;` declares `f` in the enclosing scope; its key
+        is the name it refers to. In a class, `using Base::Base;` (the member named as the
+        last component of the base) inherits the base's constructors, so it is recorded
+        under the class's own constructor name."""
+        m = USING_DECL_RE.fullmatch(h)
+        if not m:
+            return
+        name = collapse(m.group(2))
+        if scope.kind == "class" and scope.cname:
+            base = m.group(1).replace(" ", "")
+            while "<" in base:
+                stripped = re.sub(r"<[^<>]*>", "", base)
+                if stripped == base:
+                    break
+                base = stripped
+            base = base.rstrip(":")
+            if name == base.split("::")[-1]:
+                name = scope.cname
+        self.add(
+            scope.flag(),
+            "using",
+            scope.q,
+            name,
+            ("using",),
+            ("using", compact(m.group(1) + m.group(2))),
+            None,
+            h,
+        )
+
     def variable(self, scope, h, tmpl):
         cuts = _top_level(h, "={")
-        fp = re.search(r"\(\s*\*\s*(\w+)\s*\)", h[: cuts[0]] if cuts else h)
-        if fp:  # a function-pointer field or variable: R (*name)(params)
-            vtype = compact(h[: fp.start(1)] + h[fp.end(1) :])
+        fp = fnptr_declarator(h[: cuts[0]] if cuts else h)
+        if fp and fp[0]:  # a function-pointer field or variable: R (*name)(params)
+            vtype = fp[1] + (compact(h[cuts[0] :]) if cuts else "")
             self.add(
                 scope.flag(),
                 "var",
                 scope.q,
-                fp.group(1),
+                fp[0],
                 (),
                 ("var", tmpl, vtype),
                 "",
@@ -976,7 +1071,7 @@ class CxxParser:
         cutpos = cuts[0] if cuts else None
         decl = first if cutpos is None else first[:cutpos]
         init = "" if cutpos is None else first[cutpos:].lstrip("=")
-        decl = re.sub(r"\[[^\]]*\]\s*$", "", decl.strip())
+        decl = re.sub(r"(?:\s*\[[^\]]*\])+\s*$", "", decl.strip())
         decl = re.sub(r":\s*\d+\s*$", "", decl)  # bit field
         m = re.search(r"([A-Za-z_]\w*)\s*$", decl)
         if not m:
@@ -1019,7 +1114,7 @@ class CxxParser:
         i = 0
         while i < len(rest):
             c = rest[i]
-            if c in "\"'":
+            if c in "\"'" and _is_quote(rest, i):
                 i = _skip_quoted(rest, i)
                 continue
             if (
@@ -1284,8 +1379,11 @@ def config_text(path, text):
 
 INTRO_RE = re.compile(r"(introduced|added) in", re.I)
 TRIPLE_RE = re.compile(r"\d+\.\d+\.\d+")
+# A package name, or a plugin API: "engine plugin API" or "engine API" names engine_api,
+# "heuristic plugin API" or "heuristic API" names heuristic_api (any case).
 NAMED_RE = re.compile(
     r"\bhipdnn_(backend|frontend|data_sdk|flatbuffers_sdk|plugin_sdk|test_sdk)\b"
+    r"|\b(?i:(engine|heuristic)(?:\s+plugin)?\s+API)\b"
 )
 COMMENT_LINE_RE = re.compile(r"^\s*(//|/\*|\*)")
 
@@ -1328,7 +1426,8 @@ def intro_comments(before, after):
             named = None
             if tm:
                 nm = NAMED_RE.search(window[: tm.start()])
-                named = nm.group(1) if nm else None
+                if nm:
+                    named = nm.group(1) or f"{nm.group(2).lower()}_api"
             found.append((named, tm.group(0) if tm else None))
     return found
 
@@ -1658,13 +1757,16 @@ class Check:
     def compare(self, comp, info, base_decls, head_decls):
         """Additions, removal candidates, declaration changes and body changes of one
         package's changed surface files (rule: per qualified name, identities only at the base
-        are removed, identities only at the head are added)."""
+        are removed, identities only at the head are added). The declarations that share an
+        identity, such as a member declaration and its out-of-class definition, are compared
+        in order of appearance."""
 
         def group(decls, scope):
+            """qualified name -> identity -> every declaration of that identity."""
             out = {}
             for d in decls:
                 if d.scope == scope and d.kind not in ("struct-field", "assert"):
-                    out.setdefault(d.qname, {}).setdefault(d.ident, d)
+                    out.setdefault(d.qname, {}).setdefault(d.ident, []).append(d)
             return out
 
         def detail_set(decls):
@@ -1686,16 +1788,16 @@ class Check:
         # private/protected regions: only a function body change counts.
         sb, sh = group(base_decls, "skipped"), group(head_decls, "skipped")
         for q, ids in sh.items():
-            for ident, d in ids.items():
-                o = sb.get(q, {}).get(ident)
-                if o and d.kind == "func" and o.body != d.body:
-                    info["patch"] = True
-                    body_changed(d)
+            for ident, ds in ids.items():
+                for o, d in zip(sb.get(q, {}).get(ident, ()), ds):
+                    if d.kind == "func" and o.body != d.body:
+                        info["patch"] = True
+                        body_changed(d)
         pb, ph = group(base_decls, "public"), group(head_decls, "public")
         for q in list(pb) + [q for q in ph if q not in pb]:
             b, h = pb.get(q, {}), ph.get(q, {})
-            removed = [b[i] for i in b if i not in h]
-            added = [h[i] for i in h if i not in b]
+            removed = [b[i][0] for i in b if i not in h]
+            added = [h[i][0] for i in h if i not in b]
             if added and not removed:
                 info["additions"].extend(added)
             elif added and removed:
@@ -1709,8 +1811,7 @@ class Check:
                         body_changed(added[0])
             elif removed:
                 info["candidates"].append(("removal", removed[0], removed))
-            for ident in (i for i in h if i in b):
-                o, d = b[ident], h[ident]
+            for o, d in (p for i in h if i in b for p in zip(b[i], h[i])):
                 if o.key != d.key:
                     if d.key[0] == "cfunc":
                         info["candidates"].append(("c-signature", o, [d]))
@@ -2044,6 +2145,12 @@ class Check:
                     f"literal {literal} -> macros {nums['head']}",
                 )
         bv, hv = nums["base"], nums["head"]
+        if present(bv) and present(hv) and vkey(hv) < vkey(bv):
+            self.report.signal(
+                comp,
+                "version-decrease",
+                f"numbers base={bv} tip={nums['tip']} head={hv}",
+            )
         if (
             (new_required or changed_sig)
             and present(hv)
@@ -2361,9 +2468,11 @@ def main(argv=None):
     s = sub.add_parser("check", help=cmd_check.__doc__)
     s.add_argument("--evidence")
     s.add_argument("--round", type=int)
-    for a in ("--clone", "--base", "--head", "--tip", "--target"):
+    for a in ("--clone", "--base", "--head", "--target"):
         s.add_argument(a)
-    s.add_argument("--range", action="store_true", help="range review: no target tip")
+    tip = s.add_mutually_exclusive_group()
+    tip.add_argument("--tip", help="target tip ref")
+    tip.add_argument("--range", action="store_true", help="range review: no target tip")
     rel = s.add_mutually_exclusive_group()
     rel.add_argument("--release", help="release ref name, resolved with rev-parse")
     rel.add_argument("--no-release", action="store_true", help="no release ref")
@@ -2373,6 +2482,12 @@ def main(argv=None):
     )
     s.set_defaults(fn=cmd_check)
     args = p.parse_args(argv)
+    # Commit subjects and paths are written as they are; a legacy console code page cannot
+    # encode every one of them.
+    if (sys.stdout.encoding or "").lower().replace("-", "") != "utf8":
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8")
     try:
         args.fn(args)
     except rl.Fail as e:
