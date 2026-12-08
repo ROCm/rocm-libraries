@@ -120,6 +120,26 @@ def _selector_constants(asm):
     return {int(m.group(1), 16) for m in re.finditer(r"^v_mov_b32 v\d+, (0x[0-9a-f]+) +// scaleMXSA: (?:selector delta|identity byte selector)", asm, re.M)}
 
 
+def _vPermB32(src0, src1, sel):
+    """Bytes of v_perm_b32: selector byte 0-3 picks a byte of src1, 4-7 a byte of src0."""
+    pool = [(src1 >> (8 * i)) & 0xFF for i in range(4)] + [(src0 >> (8 * i)) & 0xFF for i in range(4)]
+    return [pool[(sel >> (8 * i)) & 0xFF] for i in range(4)]
+
+
+@pytest.mark.parametrize("parity", [0, 1])
+def test_the_2d_fixup_selects_the_group_of_the_upper_tile(parity):
+    # emit_scale_fix passes src0 = the next register and src1 = the register itself; the 2D read leaves
+    # [b0, b1, 0, 0] in each.
+    selector = SSE.SCALE_PERM_SEL_IDENTITY_2D + parity * SSE.SCALE_PERM_SEL_DELTA_2D
+    own, own1, nxt0, nxt1 = 0x11, 0x22, 0x33, 0x44
+    self_ = own | own1 << 8
+    next_ = nxt0 | nxt1 << 8
+    upper = [own, own1, own, own1] if parity == 0 else [own, own1, nxt0, nxt1]
+    assert _vPermB32(next_, self_, selector) == upper
+    # The last register (and a one-tile dimension) uses itself as the next one.
+    assert _vPermB32(self_, self_, selector) == [own, own1, own, own1]
+
+
 def test_the_fixup_selectors_are_the_2d_ones(kernels):
     (_, _, _, _, _, scheme), (asm2d, asm1d) = kernels
     constants = _selector_constants(asm2d)
@@ -151,21 +171,21 @@ def _byte_selects_by_tile(asm, tilesM):
 def test_the_mfma_byte_selects_follow_the_scheme(kernels):
     (_, mi, _, _, _, scheme), (asm2d, _) = kernels
     selects = _byte_selects_by_tile(asm2d, mi[5])
-    assert selects, "the MFMAs name their accumulators"
+    assert set(selects) == set(range(mi[5])), "every tile of the wave has MFMAs"
     for tile, bytes_ in selects.items():
         expected = {2 * (tile % 2), 2 * (tile % 2) + 1} if scheme == "perm" else {0, 1}
-        assert bytes_ <= expected, (tile, bytes_)
-    if scheme == "perm" and mi[5] >= 2:
-        assert {b // 2 for bytes_ in selects.values() for b in bytes_} == {0, 1}
+        assert bytes_ == expected, (tile, bytes_)
 
 
 def test_a_workgroup_starting_mid_group_reads_the_group_of_its_first_row(kernels):
     (_, mi, _, _, _, _), (asm2d, asm1d) = kernels
     # One wave in M with an odd tile count: MT0 is not a multiple of 32, so workgroups start mid-group.
     midGroup = mi[5] % 2 == 1 and mi[7] == 1
+    groupStart = r"^s_mul_i32 (s\d+), s\[sgprWorkGroup0\], \d+ .*\ns_lshr_b32 \1, \1, 5\b"
+    startParity = r"^s_and_b32 s\[sgprScaleStartParityMXSA\], s\[sgprWorkGroup0\], 1\b"
     for asm in (asm2d, asm1d):
-        assert ("floor(WG*MT / 32)" in asm) == midGroup
-        assert ("sgprScaleStartParityMXSA" in asm) == midGroup
+        assert bool(re.search(groupStart, asm, re.M)) == midGroup
+        assert bool(re.search(startParity, asm, re.M)) == midGroup
 
 
 def test_every_base_advance_has_the_shrink_of_the_limit(kernels):
@@ -202,3 +222,85 @@ def test_the_scale_srd_of_a_mid_group_tile_ends_at_the_last_existing_group(case,
             first = workGroup * macroTile0 // 32
             expected = min(groups - first, groupsPerTile) * span
             assert _evaluateScaleSrdLimit(lines, workGroup, sizeM, span) == expected, (sizeM, workGroup)
+
+
+# ---------------------------------------------------------------------------
+# Dual-period tail: after an odd count of completed DepthU the tail owns scale phase 1, so the scale
+# dwords are shifted down by one K-phase. The 2D A scale holds its two phases in adjacent bytes of the
+# u16 read, the other scales in adjacent halves of the dword.
+# ---------------------------------------------------------------------------
+_DUAL_CASES = [c for c in _CASES if "dual" in c[0]]
+_TAIL_SHIFT = re.compile(r"^v_lshrrev_b32 (v\d+), (\d+), \1 +// odd count: advance scale dword to phase 1", re.M)
+
+
+def _tailPhaseShifts(asm):
+    """Shift amounts of the tail phase advance, by the scale tensor whose read produced the register."""
+    shifts = {"MXSA": set(), "MXSB": set()}
+    for match in _TAIL_SHIFT.finditer(asm):
+        reads = re.findall(rf"^ds_read_\w+ {match.group(1)}, v\d+ offset:\d+ +// scale(MXS[AB])\[", asm[:match.start()], re.M)
+        assert reads, f"no scale read produces {match.group(1)}"
+        shifts[reads[-1]].add(int(match.group(2)))
+    return shifts
+
+
+@pytest.mark.parametrize("case", _DUAL_CASES, ids=lambda c: c[0])
+def test_the_dual_period_tail_advances_the_2d_a_scale_by_one_byte(case, tmp_path_factory):
+    asm2d, asm1d = _kernels(tmp_path_factory, case)
+    assert _tailPhaseShifts(asm2d) == {"MXSA": {8}, "MXSB": {16}}
+    assert _tailPhaseShifts(asm1d) == {"MXSA": {16}, "MXSB": {16}}
+
+
+# ---------------------------------------------------------------------------
+# LocalSplitU: group g starts at the limit of group 0 minus g * perGroup bytes, clamped at 0, and every
+# group then shrinks by the whole epoch advance (perGroup * groups) with an unsigned subtract. A one-group
+# tile has exactly the host row (K bytes rounded up to 8) of limit, so a load whose epoch lies beyond
+# the group's data would see a wrapped limit. The main loop has no such load, and the tail loads of a
+# group without tail K are closed by the tail clamp (emitLsuTailSrdClamp); the last model below shows the
+# wrap is real without that clamp.
+# ---------------------------------------------------------------------------
+_LSU_CASES = [c for c in _CASES if c[4]]
+_SIGN_BIT = 1 << 31
+
+
+def _lsuKernel(tmp_path_factory, case, pgr):
+    key = (case[0], "lsu", pgr)
+    if key not in _cache:
+        name, mi, depthU, _, workGroup, _ = case
+        _cache[key] = _emit(tmp_path_factory.mktemp(f"{name}_pgr{pgr}"), [32, 32], mi, depthU, pgr, workGroup)
+    return _cache[key]
+
+
+def _wrappingLoads(asm, groups, depthU, checkEveryTail):
+    """(K, group) pairs for which a scale A load sees a limit past the sign bit."""
+    from test_MXScale2DSubtile import _programOfAsm, _replayLimits
+    program = _programOfAsm(asm)
+    inc = int(re.search(r"s_sub_u32 s\[sgprSrdMXSA\+2\], s\[sgprSrdMXSA\+2\], (\d+) +// shrink", asm).group(1))
+    perGroup = int(re.search(r"MXSA: LSU K displacement = groupId \* (\d+) bytes", asm).group(1))
+    assert inc == perGroup * groups and inc * 32 == depthU
+    tailLoads = program.tail.count("L")
+    wraps = []
+    for k in range(1, 4 * depthU + 1):
+        row = -(-(-(-k // 32)) // 8) * 8
+        fullIters, tailK = divmod(k, depthU)
+        for group in range(groups):
+            seen = _replayLimits(program, fullIters, int(tailK > 0), max(0, row - group * perGroup), inc)
+            hasTail = tailK > group * (depthU // groups)
+            if tailK and not hasTail and not checkEveryTail:
+                seen = seen[:len(seen) - tailLoads]
+            if any(limit >= _SIGN_BIT for limit in seen):
+                wraps.append((k, group))
+    return wraps
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("case", _LSU_CASES, ids=lambda c: c[0])
+def test_the_a_scale_limit_does_not_wrap_in_any_local_split_u_group(case, pgr, tmp_path_factory):
+    asm = _lsuKernel(tmp_path_factory, case, pgr)
+    assert _wrappingLoads(asm, case[4][2], case[2], checkEveryTail=False) == []
+
+
+@pytest.mark.parametrize("case", [c for c in _LSU_CASES if c[4][2] == 4], ids=lambda c: c[0])
+def test_the_local_split_u_tail_clamp_is_what_keeps_the_a_scale_limit_from_wrapping(case, tmp_path_factory):
+    asm = _lsuKernel(tmp_path_factory, case, 1)
+    assert "MXSA: no tail K for this group -> read zeros" in asm
+    assert _wrappingLoads(asm, case[4][2], case[2], checkEveryTail=True)

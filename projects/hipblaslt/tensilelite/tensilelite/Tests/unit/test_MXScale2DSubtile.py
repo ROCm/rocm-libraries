@@ -671,10 +671,8 @@ def _pathEvents(text):
     return paths.pop() if paths else ""
 
 
-@functools.lru_cache(maxsize=None)
-def _scaleProgram(problemIndex):
+def _programOfAsm(asm):
     """Scale A events of each part of a kernel and the loop-counter thresholds that select them."""
-    asm = _scaleKernelAsm(problemIndex)
     loop = _events(_region(asm, "label_LoopBeginL:", "label_SkipMainloop:"))
     half = len(loop) // 2
     assert loop[:half] == loop[half:], "the two unrolled loop copies differ"
@@ -692,9 +690,14 @@ def _scaleProgram(problemIndex):
         loopExitCount=int(re.search(r"// counterL == (\d+)\? \(copy 0 exit\)", asm).group(1)))
 
 
-def _replayLimits(program, fullIters, hasTail, limit):
+@functools.lru_cache(maxsize=None)
+def _scaleProgram(problemIndex):
+    return _programOfAsm(_scaleKernelAsm(problemIndex))
+
+
+def _replayLimits(program, fullIters, hasTail, limit, inc=None):
     """Srd+2 (as an unsigned dword) seen by each scale A load of a work item that starts at `limit`."""
-    inc = _emittedShrink()
+    inc = inc or _emittedShrink()
     seen = []
 
     def run(events):

@@ -77,6 +77,9 @@ BenchmarkProblems:
           - Exact: [17, 512, 1, 640]
           - Exact: [33, 768, 1, 896]
           - Exact: [100, 512, 1, 512]
+          - Exact: [1000, 512, 1, 704]   # K tail of 64
+          - Exact: [4095, 512, 1, 512]
+          - Exact: [33, 512, 1, 608]     # K tail of 96
   ########################################
   # Skinny N: MTMx16 (MIWaveTile[1]=1), dual-period DU128 PGR2.  Tile N across
   # workgroups and sweep K deep.

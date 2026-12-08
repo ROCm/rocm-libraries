@@ -1,7 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# MXFP8 subtile LocalSplitU with the 2D A scale (MXBlockA: [32, 32], gfx950), verified on the GPU.
+# MXFP8 subtile LocalSplitU with the 2D A scale (MXBlockA: [32, 32], gfx950).
 #
 # LocalSplitU is WorkGroup[2]; DepthU must be a multiple of 2 * MatrixInstK * LocalSplitU.  Each
 # group reads the scales of its own K slice (displaced SRD and LDS read base), and the tail loop
