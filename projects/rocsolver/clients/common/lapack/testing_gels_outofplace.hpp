@@ -531,17 +531,34 @@ void testing_gels_outofplace(Arguments& argus)
 
     if(BATCHED)
     {
-        CHECK_HOST_ALLOCATION(
+        CATCH_HOST_ALLOCATION(
             // memory allocations
-            host_batch_vector<T> hA(size_A, 1, bc); host_batch_vector<T> hB(size_B, 1, bc);
-            host_batch_vector<T> hBRes(size_BRes, 1, bc);
-            host_batch_vector<T> hX(std::max(m, n) * nrhs, 1, bc);
-            host_batch_vector<T> hXRes(size_XRes, 1, bc);
+            host_batch_vector<T> hA(size_A, 1, bc); // for hA
+            host_batch_vector<T> hB(size_B, 1, bc); // for hB
+            host_batch_vector<T> hBRes(size_BRes, 1, bc); // for hBRes
+
+            if(size_A > 0) { CHECK_HOST_ALLOCATION(hA.memcheck()); };
+            if(size_B > 0) { CHECK_HOST_ALLOCATION(hB.memcheck()); };
+            if(size_BRes > 0) { CHECK_HOST_ALLOCATION(hBRes.memcheck()); };
+
+            // TODO: should this be size_X ?
+            size_t const size_hX = std::max(m, n) * nrhs;
+            host_batch_vector<T> hX(size_hX, 1, bc); host_batch_vector<T> hXRes(size_XRes, 1, bc);
+
+            if(size_hX > 0) { CHECK_HOST_ALLOCATION(hX.memcheck()); };
+            if(size_XRes > 0) { CHECK_HOST_ALLOCATION(hXRes.memcheck()); };
+
             host_strided_batch_vector<rocblas_int> hInfo(1, 1, 1, bc);
             host_strided_batch_vector<rocblas_int> hInfoRes(1, 1, 1, bc);
-            device_batch_vector<T> dA(size_A, 1, bc); device_batch_vector<T> dB(size_B, 1, bc);
-            device_batch_vector<T> dX(size_X, 1, bc);
+
+            if(bc > 0) { CHECK_HOST_ALLOCATION(hInfo.memcheck()); };
+            if(bc > 0) { CHECK_HOST_ALLOCATION(hInfoRes.memcheck()); };
+
+            device_batch_vector<T> dA(size_A, 1, bc); // for dA
+            device_batch_vector<T> dB(size_B, 1, bc); // for dB
+            device_batch_vector<T> dX(size_X, 1, bc); // for dX
             device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, bc);
+
             if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
             if(size_B) CHECK_HIP_ERROR(dB.memcheck());
             if(size_X) CHECK_DEVICE_ALLOCATION(dX.memcheck());
@@ -573,7 +590,7 @@ void testing_gels_outofplace(Arguments& argus)
     }
     else
     {
-        CHECK_HOST_ALLOCATION(
+        CATCH_HOST_ALLOCATION(
             // memory allocations
             host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
             host_strided_batch_vector<T> hB(size_B, 1, stB, bc);

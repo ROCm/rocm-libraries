@@ -516,14 +516,15 @@ void testing_geqr2_geqrf(Arguments& argus)
 
     if(BATCHED && STRIDED)
     {
-        CHECK_HOST_ALLOCATION(
+        CATCH_HOST_ALLOCATION(
             // memory allocations
-            host_batch_vector<T> hA(size_A, 1, bc); host_batch_vector<T> hARes(size_ARes, 1, bc);
+            host_batch_vector<T> hA(size_A, 1, bc); // for hA
+            host_batch_vector<T> hARes(size_ARes, 1, bc); // for hARes
             host_strided_batch_vector<T> hIpiv(size_P, 1, stP, bc);
 
-            if(size_A > 0) { CHECK_CPU_ALLOCATION(hA.memcheck()); } if(size_ARes > 0) {
-                CHECK_CPU_ALLOCATION(hARes.memcheck());
-            } if(size_P > 0) { CHECK_CPU_ALLOCATION(hIpiv.memcheck()); }
+            if(size_A > 0) { CHECK_HOST_ALLOCATION(hA.memcheck()); };
+            if(size_ARes > 0) { CHECK_HOST_ALLOCATION(hARes.memcheck()); };
+            if(size_P > 0) { CHECK_HOST_ALLOCATION(hIpiv.memcheck()); };
 
             device_batch_vector<T> dA(size_A, 1, bc);
             device_strided_batch_vector<T> dIpiv(size_P, 1, stP, bc);
@@ -552,7 +553,7 @@ void testing_geqr2_geqrf(Arguments& argus)
     }
     else if(BATCHED)
     {
-        CHECK_HOST_ALLOCATION(
+        CATCH_HOST_ALLOCATION(
             // memory allocations
             host_batch_vector<T> hA(size_A, 1, bc); host_batch_vector<T> hARes(size_ARes, 1, bc);
             host_batch_vector<T> hIpiv(size_P, 1, bc); device_batch_vector<T> dA(size_A, 1, bc);
@@ -582,7 +583,7 @@ void testing_geqr2_geqrf(Arguments& argus)
     }
     else
     {
-        CHECK_HOST_ALLOCATION(
+        CATCH_HOST_ALLOCATION(
             // memory allocations
             host_strided_batch_vector<T> hA(size_A, 1, stA, bc);
             host_strided_batch_vector<T> hARes(size_ARes, 1, stARes, bc);
