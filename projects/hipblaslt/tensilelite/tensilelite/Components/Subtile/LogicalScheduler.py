@@ -6073,6 +6073,8 @@ class LogicalScheduler:
                 for inst in em.instructions)
         splitCells = (schedule and self.halfDisjoint
                       and injectAfterPartition is None and injectBeforeSlot is None)
+        # (partition, cell) of the second cell of each cell split below.
+        secondCells = set()
         if splitCells:
             # A balanced read takes a gap behind the opener and stays
             # minGapDsReadToWait MFMAs ahead of its consumer's wait.
@@ -6082,8 +6084,27 @@ class LogicalScheduler:
                     for em_list in partition_emitted for em in em_list):
                 raise RuntimeError(
                     "BALANCE_MIN_LEAD_MFMAS leaves no gap for a balanced read")
+            whole = emitted_3d
             emitted_3d = self._splitBalancedCells(
                 emitted_3d, minGapDsReadToWait, mustSplit=label.startswith("MAINLOOP"))
+            # A cell that is not one handed in is a piece of a split cell;
+            # the pieces of a cell follow each other.
+            for pi, (cells, pieces) in enumerate(zip(whole, emitted_3d)):
+                piece = 0
+                for k, cell in enumerate(pieces):
+                    piece = 0 if any(cell is given for given in cells) else piece % 2 + 1
+                    if piece == 2:
+                        secondCells.add((pi, k))
+
+        def cellMarker(pi, k):
+            """The comment ahead of cell k of partition pi. A split cell's
+            second cell is the same K step as its first, not the next."""
+            ahead = sum((pi, j) in secondCells for j in range(k + 1))
+            marker = f"partition={pi} subIterK={k - ahead}"
+            if (pi, k) in secondCells:
+                marker += " from its balanced read's consumer"
+            return marker
+
         # A half-disjoint main loop schedules all cells of a half with more
         # than one partition together, so its loads and reads share the
         # half's MFMA gaps.
@@ -6124,7 +6145,7 @@ class LogicalScheduler:
                 half_group = half_cells.get((pi, k))
                 if half_group is not None and half_group[0] != (pi, k):
                     continue
-                partModule.addComment0(f"partition={pi} subIterK={k}")
+                partModule.addComment0(cellMarker(pi, k))
                 if injectBeforeSlot is not None:
                     _pre = injectBeforeSlot.get((pi, k))
                     if _pre is not None:
@@ -6139,7 +6160,7 @@ class LogicalScheduler:
                     if half_group is not None:
                         markers = Module()
                         for gpi, gk in half_group[1:]:
-                            markers.addComment0(f"partition={gpi} subIterK={gk}")
+                            markers.addComment0(cellMarker(gpi, gk))
                         group_lists = [emitted_3d[gpi][gk] for gpi, gk in half_group]
                         partModule.add(instructionScheduleHalf(
                             group_lists,

@@ -947,6 +947,31 @@ def test_8x10_balances_main_loop_and_exit_bodies(balanced_8x10):
         assert all(items.index(read) > first for read in reads), body.name
 
 
+def test_8x10_split_cells_are_marked_as_one_k_step(balanced_8x10):
+    """The cell behind the cut is the rest of partition 0's one K step:
+    its marker says so instead of counting it as a second step."""
+    src, calls = balanced_8x10
+    for body, _reads, _split in calls:
+        lines = src.splitlines()
+        start = lines.index("/* %s start */" % body.name)
+        markers = [ln for ln in lines[start:lines.index("/* %s end */" % body.name, start)]
+                   if ln.startswith("/* partition=")]
+        assert markers == [
+            "/* partition=0 subIterK=0 */",
+            "/* partition=0 subIterK=0 from its balanced read's consumer */",
+            "/* partition=1 subIterK=0 */", "/* partition=2 subIterK=0 */",
+            "/* partition=3 subIterK=0 */"], body.name
+
+
+def test_cells_that_are_not_split_keep_their_marker(dual_src):
+    for name in ("MAINLOOP_C0", "MAINLOOP_C1", "NGLL_C0", "NLL_C0"):
+        lines = dual_src.splitlines()
+        start = lines.index("/* %s start */" % name)
+        markers = [ln for ln in lines[start:lines.index("/* %s end */" % name, start)]
+                   if ln.startswith("/* partition=")]
+        assert markers == ["/* partition=%d subIterK=0 */" % pi for pi in range(4)], name
+
+
 def _region_lines(src, name):
     """Code lines between a loop region's start and end markers."""
     lines = src.splitlines()
