@@ -29,7 +29,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
                             VMovB32, VMovB64, VLShiftRightB32, VCvtFP8toF16, VCvtScalePkFP8toF16, VCvtFP8toF32, VCvtScaleFP8toF16, VCvtScalePkFP8toF16, \
                             VCvtPkF32toBF16, VCvtBF16toFP32, PVCvtBF16toFP32, VDot2CF32BF16, VSubF32, VSwapB32, MFMAInstruction, \
                             VAndB32, VCmpClassF32, VCndMaskB32, \
-                            ECvtPkFP8toF32, ECvtF32toF16, CvtFp8ToF16Pack, CvtFp8ToF16Single, CvtFp8ToF16PkInplace, DSLoadU8
+                            ECvtPkFP8toF32, ECvtF32toF16, EPackHiHalfB32, CvtFp8ToF16Pack, CvtFp8ToF16Single, CvtFp8ToF16PkInplace, DSLoadU8
 
 from ..Component import LocalRead
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
@@ -1806,10 +1806,7 @@ class LocalReadMFMA(LocalRead):
                                     elif writer.states.archCaps["HasEccHalf"] or not writer.states.asmCaps["HasWMMA_V1"]: # ECC pack
                                         if highBitsForHalf:
                                             highVgpr = vgpr("Valu%s_X%u_I%u_D%u+%u"%(tc, bufferIdx, iui, rIdx%2, valuiIdx), numVgpr)
-                                            if writer.states.archCaps["DSLow16NotPreserve"]:
-                                              packCodeT.add(VLShiftLeftOrB32(dst=baseLRVgpr, src0=highVgpr, shiftHex=hex(0x10), src1=baseLRVgpr, comment="pack two half Vgpr to one Vgpr"))
-                                            else:
-                                              packCodeT.add(VOrB32(dst=baseLRVgpr, src0=baseLRVgpr, src1=highVgpr, comment="pack two half Vgpr to one Vgpr"))
+                                            packCodeT.add(EPackHiHalfB32(dst=baseLRVgpr, srcHalf=highVgpr))
                                             destVgpr = highVgpr
                                         # pack for blockWidth 0.25 type
                                         if rIdx != 0:
@@ -1820,10 +1817,7 @@ class LocalReadMFMA(LocalRead):
                                                 lowVgpr = vgpr("Valu%s_X%u_I%u_D%u+%u"%(tc, bufferIdx, iui, (rIdx%4)-1, valuiIdx), numVgpr) if isHigh16Bits else baseLRVgpr
                                                 packCodeT.add(VLShiftLeftOrB32(dst=lowVgpr, src0=highVgpr, shiftHex=8, src1=lowVgpr, comment="pack two int8 Vgpr to one half Vgpr"))
                                                 if isHigh16Bits:
-                                                    if writer.states.archCaps["DSLow16NotPreserve"]:
-                                                      packCodeT.add(VLShiftLeftOrB32(dst=baseLRVgpr, src0=lowVgpr, shiftHex=hex(0x10), src1=baseLRVgpr, comment="pack two half Vgpr to one Vgpr"))
-                                                    else:
-                                                      packCodeT.add(VOrB32(dst=baseLRVgpr, src0=baseLRVgpr, src1=lowVgpr, comment="pack two half Vgpr to one Vgpr"))
+                                                    packCodeT.add(EPackHiHalfB32(dst=baseLRVgpr, srcHalf=lowVgpr))
                                     else: # no ECC pack
                                     # pack for No ECC blockwidth 0.25 type
                                         if rIdx != 0:
@@ -1991,7 +1985,8 @@ class LocalReadMFMA(LocalRead):
                                 comment = "L -> Reg lro=%d swapByteOffset=%u ti=%u vIdx=%u eIdx=%u rIdx=%u oIdx=%u buffer=%u iui=%u" \
                                     % (tP["localReadOffset"], tP["localReadSwapByteOffset"], MIWaveGroupShape[tile01], vIdx, eIdx, rIdx, oIdx, bufferIdx, iui)
 
-                            highBits = 0 if writer.states.archCaps["DSLow16NotPreserve"] else highBitsForHalf or isHigh16Bits
+                            # getInst() clamps this to the low half on DSLow16NotPreserve arches.
+                            highBits = highBitsForHalf or isHigh16Bits
 
                             addrIdx = paramList[0] // 65536
                             if tc == "B" and kernel.get("LDSSegmentBRotate"):

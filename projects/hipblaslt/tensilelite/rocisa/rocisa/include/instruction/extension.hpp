@@ -688,6 +688,25 @@ namespace rocisa
         return std::make_shared<VCvtBF8toF32>(dst, src, sdwa, std::nullopt, comment);
     }
 
+    /// Merge the half-word `srcHalf` into the high 16 bits of `dst`, choosing the
+    /// form by the `DSLow16NotPreserve` arch cap: when the ds_read did not place
+    /// the half in `dst`'s high word (`srcHalf` sits in its low 16), shift it up
+    /// via `VLShiftLeftOrB32`; otherwise the half is already positioned and a
+    /// plain `VOrB32` suffices. No scratch either way (operates on dst + srcHalf).
+    inline std::shared_ptr<Item>
+        EPackHiHalfB32(const std::shared_ptr<Container>& dst,
+                       const InstructionInput&           srcHalf,
+                       const std::string& comment = "pack two half Vgpr to one Vgpr")
+    {
+        rocIsa& instance = rocIsa::getInstance();
+        if(capOrDefault(instance.getArchCaps(), "DSLow16NotPreserve"))
+        {
+            return std::make_shared<VLShiftLeftOrB32>(
+                dst, InstructionInput(std::string("0x10")), srcHalf, dst, comment);
+        }
+        return std::make_shared<VOrB32>(dst, dst, srcHalf, std::nullopt, comment);
+    }
+
     inline std::shared_ptr<Item>
         VCvtBF16toFP32(const std::shared_ptr<RegisterContainer>&         dst,
                        const std::shared_ptr<RegisterContainer>&         src,
