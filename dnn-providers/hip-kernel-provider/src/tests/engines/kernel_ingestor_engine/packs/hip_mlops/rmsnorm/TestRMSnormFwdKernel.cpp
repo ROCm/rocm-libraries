@@ -384,6 +384,20 @@ TEST(TestRMSnormFwdKernelBfp16, BuildSetsCorrectDefinesForDoubleNodeGraph)
     EXPECT_TRUE(hasOption(options, "-DHIP_PLUGIN_RMSNORM_NRN_OP_ID=10"));
 }
 
+TEST(TestRMSnormFwdKernel, BuildSetsTheVectorSizeToASixteenByteAccess)
+{
+    const auto fp32 = optionsOf(buildFromGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}));
+    EXPECT_TRUE(hasOption(fp32, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=4"));
+
+    const auto bf16
+        = optionsOf(buildFromGraph({150528, 50176, 224, 1}, {1, 3, 224, 224}, DataType::BFLOAT16));
+    EXPECT_TRUE(hasOption(bf16, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=8"));
+
+    // A row of 6 elements divides by 2 only
+    const auto narrow = optionsOf(buildFromGraph({6, 6, 6, 1}, {1, 1, 1, 6}, DataType::BFLOAT16));
+    EXPECT_TRUE(hasOption(narrow, "-DHIP_PLUGIN_RMSNORM_VEC_SIZE=2"));
+}
+
 TEST(TestRMSnormFwdKernel, BuildWithUnsupportedDimensionThrowsForSingleNodeGraph)
 {
     // 3D tensor is not supported

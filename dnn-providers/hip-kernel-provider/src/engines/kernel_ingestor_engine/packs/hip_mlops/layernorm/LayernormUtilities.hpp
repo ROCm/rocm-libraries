@@ -11,6 +11,7 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 
+#include "../VectorAccess.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 
 namespace hip_kernel_provider::layernorm
@@ -50,12 +51,11 @@ inline bool isLocalSizeSupported(int64_t localSize)
 }
 
 /// The workgroup for a kernel that reduces one normalized row per workgroup: the row length
-/// rounded up to a power of two, divided by 4 (each thread then covers a few elements), clamped
-/// to [64, 1024]. A fixed 1024-thread workgroup leaves most threads idle on short rows. The
-/// tree reductions in the kernels need a power of two.
-constexpr int64_t rowLocalSize(int64_t innerSize)
+/// rounded up to a power of two, divided by @p elementsPerThread (each thread then covers a few
+/// elements), clamped to [64, 1024]. A fixed 1024-thread workgroup leaves most threads idle on
+/// short rows. The tree reductions in the kernels need a power of two.
+constexpr int64_t rowLocalSize(int64_t innerSize, int64_t elementsPerThread = 4)
 {
-    constexpr int64_t ELEMENTS_PER_THREAD = 4;
     constexpr int64_t MIN_SIZE = 64;
     constexpr int64_t MAX_SIZE = 1024;
     int64_t size = 1;
@@ -63,7 +63,7 @@ constexpr int64_t rowLocalSize(int64_t innerSize)
     {
         size *= 2;
     }
-    size /= ELEMENTS_PER_THREAD;
+    size /= elementsPerThread;
     return std::clamp(size, MIN_SIZE, MAX_SIZE);
 }
 
@@ -110,26 +110,17 @@ constexpr RowBlockShape rowBlockShape(int64_t innerSize, int64_t stride, int64_t
 /// The default workgroup of the layernorm forward: the full 1024-thread budget when that lets
 /// the strided rows of one outer index share a 2D block (rowBlockShape()), else the workgroup
 /// sized to the row (rowLocalSize()). A budget sized to the row alone would keep a short strided
-/// row 1D whenever the stride exceeds it.
-constexpr int64_t defaultFwdLocalSize(int64_t innerSize, int64_t stride)
+/// row 1D whenever the stride exceeds it. A thread covers at least 4 elements, or one vectorized
+/// access (rowVectorSize() of @p elementBytes elements) when that is wider.
+constexpr int64_t defaultFwdLocalSize(int64_t innerSize, int64_t stride, int64_t elementBytes)
 {
     constexpr int64_t MAX_SIZE = 1024;
-    return rowBlockShape(innerSize, stride, MAX_SIZE).y > 1 ? MAX_SIZE : rowLocalSize(innerSize);
-}
-
-/// Elements per vectorized access: only contiguous rows whose length divides evenly, so every
-/// row starts aligned and has no tail.
-constexpr int64_t rowVectorSize(int64_t innerSize, int64_t stride)
-{
-    if(stride != 1)
-    {
-        return 1;
-    }
-    if(innerSize % 4 == 0)
-    {
-        return 4;
-    }
-    return innerSize % 2 == 0 ? 2 : 1;
+    constexpr int64_t MIN_ELEMENTS_PER_THREAD = 4;
+    return rowBlockShape(innerSize, stride, MAX_SIZE).y > 1
+               ? MAX_SIZE
+               : rowLocalSize(innerSize,
+                              std::max(MIN_ELEMENTS_PER_THREAD,
+                                       rowVectorSize(innerSize, stride, elementBytes)));
 }
 
 /// The performance choice of the layernorm forward launch: the thread budget of the workgroup
@@ -203,10 +194,16 @@ public:
     {
         return _stride;
     }
+    /// Size in bytes of one element of the input tensor.
+    int64_t elementBytes() const
+    {
+        return _elementBytes;
+    }
 
 private:
     Direction _direction;
     size_t _normalizedDim;
+    int64_t _elementBytes;
     int64_t _outerSize{1};
     int64_t _innerSize{1};
     int64_t _stride{1};

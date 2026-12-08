@@ -3,6 +3,7 @@
 
 #include "RMSnormFwdKernel.hpp"
 #include "../PlanUtils.hpp"
+#include "../VectorAccess.hpp"
 #include "RMSnormCommon.hpp"
 #include "compilation/KernelCompileOptions.hpp"
 #include "core/Utils.hpp"
@@ -166,6 +167,8 @@ RMSnormKernelBuild buildRMSnormFwdKernel(const RMSnormFwdParams& params,
     KernelCompileOptions options(params.x(), gcnArchName);
     options.add("HIP_PLUGIN_RMSNORM_INNER_SIZE", innerSize);
     options.add("HIP_PLUGIN_RMSNORM_STRIDE", stride);
+    options.add("HIP_PLUGIN_RMSNORM_VEC_SIZE",
+                rowVectorSize(innerSize, stride, dataTypeBytes(inputDataType)));
     options.add("HIP_PLUGIN_RMSNORM_INPUT_TYPE", inputTypeString);
     options.add("HIP_PLUGIN_RMSNORM_OUTPUT_TYPE", outputTypeString);
     options.add("HIP_PLUGIN_RMSNORM_SCALE_TYPE", scaleTypeString);
