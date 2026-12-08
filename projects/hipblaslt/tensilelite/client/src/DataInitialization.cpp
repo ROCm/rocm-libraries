@@ -2577,7 +2577,7 @@ namespace TensileLite
                                                        takeMXScaleTileMax(dataInitMode,
                                                                           unsignedExponentScale));
                           if(shouldVaryMXScaleFreeTiles(
-                                 dataInitMode, scaleInitMode, unsignedExponentScale))
+                                 dataInitMode, scaleInitMode, mxBlockFree, unsignedExponentScale))
                               varyMXScaleFreeTiles(scalePtr, tiledFree, compactKBlocks, kFast);
                           if(kFast)
                               restrideMXScaleBufferKFast(
