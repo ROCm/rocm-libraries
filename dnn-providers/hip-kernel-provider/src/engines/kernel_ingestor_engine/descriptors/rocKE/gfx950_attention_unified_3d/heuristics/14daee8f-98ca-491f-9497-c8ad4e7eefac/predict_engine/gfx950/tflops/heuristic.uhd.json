@@ -1,0 +1,160 @@
+{
+  "version": "1.2",
+  "id": "c5333bbf-3b94-457d-9942-9a6e7c1766fb",
+  "name": "hipkernel:Gfx950AttentionUnified3D (gfx950, 31 contribution(s))",
+  "adapter": "mlp_data",
+  "features_signature": [
+    "$gfx950_attention_unified_3d.mask_type",
+    "$graph.arithmetic_intensity",
+    "$graph.flops",
+    "$graph.flops_by_type.SdpaAttributes",
+    "$graph.logical_bytes",
+    "$graph.nodes[0].diagonal_alignment",
+    "$graph.nodes[0].flops",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].generate_stats",
+        false
+      ]
+    },
+    "$graph.nodes[0].k.data_type",
+    "$graph.nodes[0].k.dims[0]",
+    "$graph.nodes[0].k.dims[1]",
+    "$graph.nodes[0].k.dims[2]",
+    "$graph.nodes[0].k.dims[3]",
+    "$graph.nodes[0].k.strides[0]",
+    "$graph.nodes[0].k.strides[1]",
+    "$graph.nodes[0].k.strides[2]",
+    "$graph.nodes[0].o.data_type",
+    "$graph.nodes[0].o.dims[0]",
+    "$graph.nodes[0].o.dims[1]",
+    "$graph.nodes[0].o.dims[3]",
+    "$graph.nodes[0].o.strides[0]",
+    "$graph.nodes[0].o.strides[1]",
+    "$graph.nodes[0].o.strides[2]",
+    "$graph.nodes[0].q.data_type",
+    "$graph.nodes[0].q.dims[0]",
+    "$graph.nodes[0].q.dims[1]",
+    "$graph.nodes[0].q.dims[3]",
+    "$graph.nodes[0].q.strides[0]",
+    "$graph.nodes[0].q.strides[1]",
+    "$graph.nodes[0].q.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].right_bound",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].stats.virtual",
+        -1
+      ]
+    },
+    "$graph.nodes[0].v.data_type",
+    "$graph.nodes[0].v.dims[0]",
+    "$graph.nodes[0].v.dims[1]",
+    "$graph.nodes[0].v.dims[2]",
+    "$graph.nodes[0].v.dims[3]",
+    "$graph.nodes[0].v.strides[0]",
+    "$graph.nodes[0].v.strides[1]",
+    "$graph.nodes[0].v.strides[2]",
+    "$graph.tensor_count",
+    {
+      "!=": [
+        "$gfx950_attention_unified_3d.stats.uid",
+        -1
+      ]
+    }
+  ],
+  "features_hash": "sha256:abaf7e22c943a744",
+  "trained_against": {
+    "ued": {
+      "id": "14daee8f-98ca-491f-9497-c8ad4e7eefac",
+      "revision": "1.0"
+    },
+    "kmd": {
+      "id": "372fd988-a41b-4fac-9eda-2cfd3c67ecbd",
+      "revision": "1.0"
+    },
+    "umd": [
+      {
+        "id": "863769dd-3baa-4ed6-b87e-7e36d075c858",
+        "revision": "1.0"
+      }
+    ],
+    "selector_revision": "generic-untuned-v1/e8a78635fa323d95dc628d5ab8de6ed6310a8280135e017656282ce1e769e651",
+    "codegen_revision": "generic-codegen-v1/b5709347230f4a69dc34bef0cbb526a1cec125703844ebff92d97057cd6449eb",
+    "feature_semantics_revision": 1
+  },
+  "objective": "max",
+  "score": {
+    "metric": "tflops",
+    "calibrated": true,
+    "transform": "log"
+  },
+  "mlp_data": {
+    "artifact": "model.bin",
+    "hash": "f9f3991523c5696d82b8e00f465f00be78c3514f326d23f597579634a904ed35"
+  }
+}

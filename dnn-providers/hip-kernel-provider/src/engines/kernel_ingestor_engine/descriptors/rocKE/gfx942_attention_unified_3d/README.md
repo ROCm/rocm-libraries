@@ -44,19 +44,27 @@ the selection's `authored_subpath`.
 
 ## Models
 
-One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker `ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8`
-(ranks this catalog's kernels), is bound in the UED for gfx942. It is tracked at
-`heuristics/4208dcf6-3128-4146-ab2a-affa5b6ab4eb/sort_kernel_catalog/gfx942/tflops/` (the UED id,
-role, arch and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin`
-from DVC.
+Two trained models (UHDs) are bound in the UED for gfx942, each tracked under
+`heuristics/4208dcf6-3128-4146-ab2a-affa5b6ab4eb/<role>/gfx942/tflops/` (the UED id, role, arch
+and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin` from DVC.
 
-The L1 `predict_engine` (predicts the engine's TFLOPS) is held: its selector revision was recorded on
-an older build, so the runtime refuses it on a build of the current source. It follows in a separate
-change, once re-measured on a build of current source. It is measured under the L2 and its selector
-revision digests the code identity of every kernel packed at build time, so retrain it whenever the
-L2, the catalog (the KDP) or the kernels' code changes. A compiler bump within one LLVM flavor
-only rebuilds the code objects, which moves its codegen revision instead: the runtime still binds
-it and logs a warning.
+- The L2 `sort_kernel_catalog` kernel ranker `ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8` ranks this
+  catalog's kernels.
+- The L1 `predict_engine` model `19bd6436-5991-494a-a802-ded84ec14c7e` estimates the engine's
+  TFLOPS on a graph, measured under the L2's pick, so engine selection can compare this engine
+  with the others.
+
+The L1 records the selector revision of the build it was trained on. That revision digests the L2
+and the code identity of every kernel packed at build time, so retrain the L1 whenever the L2, the
+catalog (the KDP) or the kernels' code changes, on a build of the new source and after the L2,
+with hipDNN's UHD tooling: `python -m uhd_gen generate` with `--role predict_engine --arch gfx942`,
+then `python -m uhd_gen promote --role predict_engine --arch gfx942` into this bundle
+(`projects/hipdnn/tools/uhd_gen/README.md`, "Regenerating a shipped model"; the `hipdnn-uhd` skill
+under `projects/hipdnn/tools/ai/skills` walks the same steps). Until then the runtime refuses it
+(the engine reports no estimate), and the `TestGfx942AttentionUnified3dModelBinding` and
+`TestShippedEnginePredictors` census suites fail. A compiler bump within one LLVM flavor only
+rebuilds the code objects, which moves its codegen revision instead: the runtime still binds it and
+logs a warning.
 
 A build without `dvc pull -r ingestor` on a `model.bin.dvc` packs the bundle without that
 model: the pack warns, the model's UHD does not ship, and the loader logs the dangling id

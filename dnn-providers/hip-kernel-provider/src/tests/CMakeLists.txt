@@ -790,26 +790,31 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     endif()
 
     # Every engine-prediction (L1) model the product shard ships, for every kernel-ingestor
-    # engine whatever its family: each must load and record the selector revision this build
-    # computes, or GenericEngine refuses it at runtime with one log line and ranks the engine
-    # without an estimate. One entry per architecture the product pack stages a shard for
-    # (an architecture no enabled engine ships for has none to read); a shard that binds no
-    # L1 has nothing to refuse, and engines this build does not pack are named, not checked.
-    # The ASM SDPA engine's L1s are not descriptor sets: TestAsmSdpaEngine checks theirs.
-    hkp_product_shard_arches(_hkp_product_shard_arches)
-    if(_hkp_product_shard_arches)
+    # engine whatever its family: each must load, pass the runtime's acceptance and record
+    # the selector revision this build computes, or GenericEngine refuses it at runtime with
+    # one log line and ranks the engine without an estimate; a forward SDPA one must also
+    # estimate its representative graphs in TFLOPS. One entry per architecture whose product
+    # shard ships an engine binding an L1 for it, since each shard binds its own models; a
+    # shard that binds none has nothing to refuse (nor one the packer stages no shard for),
+    # and engines this build does not pack are named, not checked. The ASM SDPA engine's L1s
+    # are not descriptor sets: TestAsmSdpaEngine checks theirs.
+    hkp_product_engine_prediction_arches(_hkp_engine_prediction_arches)
+    if(_hkp_engine_prediction_arches)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
-            ARCHES ${_hkp_product_shard_arches}
+            ARCHES ${_hkp_engine_prediction_arches}
             SUITES TestShippedEnginePredictors
             EXPECTED_CASES
                 EveryEnginePredictorThisShardShipsMatchesThisBuild
+                EveryServedEnginePredictorLoadsAndMatchesThisBuild
+                EveryServedEnginePredictorPassesTheRuntimeAcceptance
+                EveryServedSdpaForwardPredictorEstimatesItsRepresentativeGraphs
         )
     else()
         message(STATUS
-            "hkp: the product pack stages no shard in this configuration, so "
-            "TestShippedEnginePredictors is not registered.")
+            "hkp: no architecture's product shard ships an engine-prediction (L1) model, "
+            "so TestShippedEnginePredictors is not registered.")
     endif()
 
     # The cases every generated Test<Engine>Packs suite below registers, shared by the
@@ -1150,7 +1155,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "hkp: this configuration does not ship hipkernel:Gfx1250ConvDgradAot for "
             "gfx1250, so its census is not registered.")
     endif()
-
 endif()
 
 clang_tidy_check(hip_kernel_provider_tests)

@@ -17,5 +17,10 @@
   "knobs": [
     "num_segments"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "predict_engine": {
+    "gfx950": [
+      "c5333bbf-3b94-457d-9942-9a6e7c1766fb"
+    ]
+  }
 }

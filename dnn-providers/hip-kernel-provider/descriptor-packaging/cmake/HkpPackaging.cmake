@@ -1359,18 +1359,20 @@ function(_hkp_disabled_families out_var)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# _hkp_root_probe(<out_shipped> <out_offered> <out_offered_by_arch> <out_ok> <root> <arches>
-#                 <exclude_folders> <disabled_kinds>)
+# _hkp_root_probe(<out_shipped> <out_predicting> <out_offered> <out_offered_by_arch> <out_ok>
+#                 <root> <arches> <exclude_folders> <disabled_kinds>)
 #   What a pack of <root> would ship, asked of the packer: its own load_flat_input(),
-#   shipped_engines(), offered_engines() and offered_engines_by_arch(), with the same
-#   excluded folders and disabled kinds (bare kind names) the pack step gets, run under the
-#   base interpreter.
+#   shipped_engines(), predicting_engines(), offered_engines() and
+#   offered_engines_by_arch(), with the same excluded folders and disabled kinds (bare kind
+#   names) the pack step gets, run under the base interpreter.
 #
 #   <out_ok> is TRUE when the packer answered. Then <out_shipped> is JSON
 #   {"<arch>": ["<engine name>", ...]}, where every arch mapping to an empty list is a
-#   root with nothing to pack; <out_offered> is the CMake list of engine names the root
-#   carries for any arch at all; and <out_offered_by_arch> is JSON like <out_shipped> for
-#   every arch the root's descriptors or the generic-targets table name. The last two are
+#   root with nothing to pack; <out_predicting> is the same JSON over the shipped engines
+#   whose UED binds an engine-prediction (L1) model under the arch or `default`;
+#   <out_offered> is the CMake list of engine names the root carries for any arch at all;
+#   and <out_offered_by_arch> is JSON like <out_shipped> for every arch the root's
+#   descriptors or the generic-targets table name. The last two are
 #   independent of <arches>.
 #
 #   Asked of the packer rather than mirrored here: what survives turns on the KDP arch
@@ -1378,7 +1380,7 @@ endfunction()
 #   CMake's JSON reader takes seconds per configure on a KDP of a few hundred UKDs.
 #
 #   When the packer cannot answer -- a malformed root, an interpreter that cannot run
-#   it -- <out_ok> is FALSE, both answers are empty, and a STATUS line carries the
+#   it -- <out_ok> is FALSE, every answer is empty, and a STATUS line carries the
 #   packer's own reason. Callers then wire the root, so the pack reports what is wrong
 #   with it.
 #
@@ -1386,9 +1388,11 @@ endfunction()
 #   answer turns on their contents.
 # ---------------------------------------------------------------------------
 # cmake-lint: disable=R0913
-function(_hkp_root_probe out_shipped out_offered out_offered_by_arch out_ok root arches
+function(_hkp_root_probe out_shipped out_predicting out_offered out_offered_by_arch out_ok
+         root arches
          exclude_folders disabled_kinds)
     set(${out_shipped} "" PARENT_SCOPE)
+    set(${out_predicting} "" PARENT_SCOPE)
     set(${out_offered} "" PARENT_SCOPE)
     set(${out_offered_by_arch} "{}" PARENT_SCOPE)
     set(${out_ok} FALSE PARENT_SCOPE)
@@ -1407,7 +1411,8 @@ function(_hkp_root_probe out_shipped out_offered out_offered_by_arch out_ok root
 from hkp_pack.descriptors import load_flat_input
 from hkp_pack.errors import HkpPackError
 from hkp_pack.generic_targets import GenericTargets
-from hkp_pack.pipeline import offered_engines, offered_engines_by_arch, shipped_engines
+from hkp_pack.pipeline import (offered_engines, offered_engines_by_arch,
+                               predicting_engines, shipped_engines)
 lists = {k: tuple(v for v in rest.split(',') if v)
          for k, _, rest in (a.partition('=') for a in sys.argv[3:])}
 try:
@@ -1415,7 +1420,9 @@ try:
                            log=lambda *_args: None,
                            exclude_folders=lists['folders'],
                            disabled_kinds=lists['kinds'])
-    print(json.dumps({'shipped': shipped_engines(flat, lists['arches']),
+    shipped = shipped_engines(flat, lists['arches'])
+    print(json.dumps({'shipped': shipped,
+                      'predicting': predicting_engines(flat, shipped),
                       'offered': offered_engines(flat),
                       'offered_by_arch': offered_engines_by_arch(flat)}))
 except HkpPackError as exc:
@@ -1453,6 +1460,7 @@ except HkpPackError as exc:
     endif()
 
     string(JSON _shipped GET "${_out}" shipped)
+    string(JSON _predicting GET "${_out}" predicting)
     string(JSON _offered_by_arch GET "${_out}" offered_by_arch)
     set(_offered "")
     string(JSON _count LENGTH "${_out}" offered)
@@ -1466,13 +1474,15 @@ except HkpPackError as exc:
     endif()
     set(${out_ok} TRUE PARENT_SCOPE)
     set(${out_shipped} "${_shipped}" PARENT_SCOPE)
+    set(${out_predicting} "${_predicting}" PARENT_SCOPE)
     set(${out_offered} "${_offered}" PARENT_SCOPE)
     set(${out_offered_by_arch} "${_offered_by_arch}" PARENT_SCOPE)
 endfunction()
 
 # ---------------------------------------------------------------------------
 # _hkp_shipped_engines_for_arch(<out_var> <shipped-json> <arch>)
-#   The engine names <shipped-json> (from _hkp_root_probe) lists for <arch>.
+#   The engine names <shipped-json> (from _hkp_root_probe, shipped or predicting) lists
+#   for <arch>.
 # ---------------------------------------------------------------------------
 function(_hkp_shipped_engines_for_arch out_var shipped arch)
     set(_engines "")
@@ -1576,6 +1586,44 @@ function(hkp_product_shard_arches out_var)
     set(_arches "")
     foreach(_arch IN LISTS _wired)
         _hkp_shipped_engines_for_arch(_engines "${_shipped}" "${_arch}")
+        if(_engines)
+            list(APPEND _arches "${_arch}")
+        endif()
+    endforeach()
+    set(${out_var} "${_arches}" PARENT_SCOPE)
+endfunction()
+
+# ---------------------------------------------------------------------------
+# hkp_product_engine_prediction_arches(<out>)
+#   The architectures the `product` pack target is wired for whose shard ships an engine
+#   that binds an engine-prediction (L1, `predict_engine`) model under that architecture or
+#   `default`, in wiring order: the shards a census of those models has something to read.
+#   A subset of hkp_product_shard_arches(). Empty when `product` is not wired.
+#
+#   Arch-aware like hkp_product_ships_engine_for_arch(), and like it a probe that could not
+#   answer reads as HIPKERNELPROVIDER_ENABLE_ROCKE, here for every wired architecture.
+# ---------------------------------------------------------------------------
+function(hkp_product_engine_prediction_arches out_var)
+    set(${out_var} "" PARENT_SCOPE)
+
+    get_property(_labels GLOBAL PROPERTY HKP_PACK_LABELS)
+    if(NOT "product" IN_LIST _labels)
+        return()
+    endif()
+
+    get_property(_wired GLOBAL PROPERTY HKP_PACK_ARCHES_product)
+    get_property(_probe_ok GLOBAL PROPERTY HKP_PACK_PROBE_OK_product)
+    if(NOT _probe_ok)
+        if(HIPKERNELPROVIDER_ENABLE_ROCKE)
+            set(${out_var} "${_wired}" PARENT_SCOPE)
+        endif()
+        return()
+    endif()
+
+    get_property(_predicting GLOBAL PROPERTY HKP_PACK_PREDICTING_ENGINES_product)
+    set(_arches "")
+    foreach(_arch IN LISTS _wired)
+        _hkp_shipped_engines_for_arch(_engines "${_predicting}" "${_arch}")
         if(_engines)
             list(APPEND _arches "${_arch}")
         endif()
@@ -1921,9 +1969,9 @@ endfunction()
 #
 #   Every probed root, wired or dormant, sets the global properties
 #   HKP_PACK_PROBE_OK_<NAME>, HKP_PACK_OFFERED_ENGINES_<NAME> and
-#   HKP_PACK_OFFERED_BY_ARCH_<NAME>; a wired root also sets HKP_PACK_SHIPPED_ENGINES_<NAME>.
-#   A root with an empty SOURCE_ROOT is never probed and leaves HKP_PACK_PROBE_OK_<NAME>
-#   unset.
+#   HKP_PACK_OFFERED_BY_ARCH_<NAME>; a wired root also sets HKP_PACK_SHIPPED_ENGINES_<NAME>
+#   and HKP_PACK_PREDICTING_ENGINES_<NAME>. A root with an empty SOURCE_ROOT is never probed
+#   and leaves HKP_PACK_PROBE_OK_<NAME> unset.
 #
 #   Forwards each parsed keyword to hkp_wire_pack_target() by naming it again, never
 #   through ${ARGN} or ${ARGV}: ARCHES is a one-value keyword whose list value would be
@@ -1940,11 +1988,13 @@ function(_hkp_wire_root)
 
     _hkp_disabled_kinds(_disabled_pairs "${W_ENABLE_ROCKE}")
     set(_shipped "")
+    set(_predicting "")
     if(NOT W_SOURCE_ROOT)
         set(_reason "empty-root")
     else()
         _hkp_disabled_kind_names(_kinds "${W_ENABLE_ROCKE}")
-        _hkp_root_probe(_shipped _offered _offered_by_arch _probe_ok "${W_SOURCE_ROOT}"
+        _hkp_root_probe(_shipped _predicting _offered _offered_by_arch _probe_ok
+                        "${W_SOURCE_ROOT}"
                         "${W_ARCHES}" "${W_EXCLUDE_FOLDERS}" "${_kinds}")
         set_property(GLOBAL PROPERTY HKP_PACK_PROBE_OK_${W_NAME} "${_probe_ok}")
         set_property(GLOBAL PROPERTY HKP_PACK_OFFERED_ENGINES_${W_NAME} "${_offered}")
@@ -1962,6 +2012,7 @@ function(_hkp_wire_root)
             ${W_UNPARSED_ARGUMENTS}
             EXCLUDE_FOLDERS ${W_EXCLUDE_FOLDERS})
         set_property(GLOBAL PROPERTY HKP_PACK_SHIPPED_ENGINES_${W_NAME} "${_shipped}")
+        set_property(GLOBAL PROPERTY HKP_PACK_PREDICTING_ENGINES_${W_NAME} "${_predicting}")
         return()
     endif()
 
@@ -2301,6 +2352,20 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
     if(rocke_comgr_lib)
         list(APPEND _pyenv "ROCKE_COMGR_LIB=${rocke_comgr_lib}")
     endif()
+    # test_shipped_model_optionals.py lints every shipped UHD model through hipDNN's feature
+    # evaluator: the superbuild's target, else the installed tool. Without one the test skips,
+    # as uhd_gen's suites do, unless the build requires those suites.
+    if(TARGET hipdnn_uhd_features)
+        list(APPEND _pyenv "HIPDNN_UHD_FEATURE_EVALUATOR=$<TARGET_FILE:hipdnn_uhd_features>")
+    else()
+        find_program(HKP_UHD_FEATURE_EVALUATOR hipdnn_uhd_features)
+        if(HKP_UHD_FEATURE_EVALUATOR)
+            list(APPEND _pyenv "HIPDNN_UHD_FEATURE_EVALUATOR=${HKP_UHD_FEATURE_EVALUATOR}")
+        endif()
+    endif()
+    if(HIPDNN_REQUIRE_UHD_GEN_TESTS)
+        list(APPEND _pyenv "HIPDNN_REQUIRE_UHD_GEN_TESTS=1")
+    endif()
 
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -c "import pytest"
@@ -2330,6 +2395,14 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
                      ${_rocke_ignore})
     set_tests_properties(hip-kernel-provider-hkp-pack PROPERTIES
         ENVIRONMENT "${_pyenv}")
+
+    # The quick entry runs hipdnn_uhd_features (test_shipped_model_optionals.py), which in a
+    # Windows address-sanitizer build needs the sanitizer, ROCm and build DLL directories on
+    # PATH, as uhd_gen_tests and the census entries get them.
+    if(DEFINED TEST_ENVIRONMENT_MODIFICATION)
+        set_tests_properties(hip-kernel-provider-hkp-pack-quick hip-kernel-provider-hkp-pack
+            PROPERTIES ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+    endif()
 
     # Both entries are add_test()'d in this scope, so the YAML's test_patterns match them
     # via the directory-property loop. EXPLICIT_TESTS is avoided:
