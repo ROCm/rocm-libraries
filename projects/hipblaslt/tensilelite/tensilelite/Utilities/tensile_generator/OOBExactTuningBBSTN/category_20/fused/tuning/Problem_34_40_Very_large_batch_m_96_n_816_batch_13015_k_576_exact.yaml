@@ -10,7 +10,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -25,8 +25,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 109
+  EnqueuesPerSync: 109
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -72,7 +72,7 @@ BenchmarkProblems:
           # - [16, 16, 32, 1, 1, 4, 7, 2, 2]  # MT128x224  pruned: best kernel 2.79x of problem best (> 20% slower)
           # - [16, 16, 32, 1, 1, 7, 4, 1, 4]  # MT112x256  pruned: best kernel 2.94x of problem best (> 20% slower)
           - [16, 16, 32, 1, 1, 3, 4, 2, 2]  # MT96x128  [round5 CD[1,1]: CU gran 100.0% / CD-adj CU gran 100.0% / total gran 91.0%]
-          - [16, 16, 32, 1, 1, 6, 2, 1, 2]  # MT96x64  [round5 CD[1,1]: CU gran 100.0% / CD-adj CU gran 100.0% / total gran 98.1%]
+          # - [16, 16, 32, 1, 1, 6, 2, 1, 2]  # MT96x64  [round5 CD[1,1]: CU gran 100.0% / CD-adj CU gran 100.0% / total gran 98.1%]  [pruned: best kernel 1.14x of problem best within ClusterDim 1_1, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.12x]
           # - [16, 16, 32, 1, 1, 3, 2, 1, 2]  # MT48x64  pruned: best kernel 1.22x of problem best (> 20% slower)
           # - [16, 16, 32, 1, 1, 3, 3, 2, 1]  # MT96x48  round5: NEW tile, no line in BASE's yaml  [round5 CD[1,1]: CU gran 99.9% / CD-adj CU gran 99.9% / total gran 99.9%]  [pruned: best kernel 1.26x of problem best within ClusterDim 1_1, measured in tdm_store_v2]
           - [16, 16, 32, 1, 1, 3, 9, 2, 1]  # MT96x144  round5: NEW tile, no line in BASE's yaml  [round5 CD[1,1]: CU gran 99.7% / CD-adj CU gran 99.7% / total gran 94.1%]
@@ -81,7 +81,8 @@ BenchmarkProblems:
         - ClusterLocalRead: [0]  # OOB baseline majority (22/40); not forked
         - PrefetchGL2: [0]  # review section 4: biggest single-param speedup (1.05-1.42x) for bandwidth-bound sizes in cat14/15; not forked before
         # pruned PrefetchGL2: 1 [best kernel 1.20x of problem best]; 2 [best kernel 1.21x of problem best]
-        - HalfPLR: [0, 1, 2]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
+        - HalfPLR: [0, 2]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
+        # pruned HalfPLR: 1 [best kernel 1.14x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.12x]
         # DepthU inferred per problem from K scale.
         # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
         # (512/1024 never won in any previous run).
@@ -108,7 +109,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        - TDMStoreInst: [False, True]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
         # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
@@ -131,6 +132,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 96 (M = 96), lda = ldb = 576 (K = 576) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [96, 816, 13015, 576, 96, 96, 576, 576]
+        - ICacheFlush: [True]
 
 LibraryLogic:
   ScheduleName: gfx1250

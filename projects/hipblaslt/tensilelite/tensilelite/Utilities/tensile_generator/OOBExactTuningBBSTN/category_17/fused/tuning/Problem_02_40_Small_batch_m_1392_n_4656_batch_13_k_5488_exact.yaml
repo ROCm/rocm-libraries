@@ -1,4 +1,4 @@
-# th0_newbuild: root winner regenerated on develop 2174b7c0a59 with TemporalHintA/B = 0 (the build rejects the hint 2 that no tensor_load carried, #15558); every fork pinned to the winner, one kernel
+# v9_tiles: P02 (1392 x 4656 x 13 x 5488) re-tuned under the V9 measurement settings with tiles ranked by a cycle model (tile cycles = 10000 + 8 x wave-tile blocks x K / 32; cost per useful element): low padding + large tiles, both store paths (TDMStoreInst / buffer_store with AdaptiveGemm 1), ClusterDim, PrefetchGL2, persistent or not; root winner MT256x256x128_M, MAIDAS tile 160x320x128_1
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201] # not supported yet
 GlobalParameters:
@@ -10,8 +10,8 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
-  CpuThreads: 32  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM
+  RotatingBufferSize: 512
+  CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
   # DataInitTypeBias: 0
@@ -25,8 +25,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 5
-  EnqueuesPerSync: 5
+  NumWarmups: 141
+  EnqueuesPerSync: 141
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -56,32 +56,25 @@ BenchmarkProblems:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
-        # Pruned per problem from this problem's own benchmark/ results (measured on GPU1, 2026-11-04):
-        # a fork value / MI tile is removed only if its best kernel is >20% slower than the problem best (Nx = best kernel with that value / best overall).
-        # Removed MI tiles are kept below as commented-out lines; removed values are listed in "# pruned <Param>: ..." comments; "no kernel built" = rejected/not generated.
-        # EXCEPTION (this yaml): round2 additionally hand-narrowed the space. Removals that say "narrowed by round2 to reduce tuning time" were NOT measured >20% slower; the measured Nx is given for each.
         - MatrixInstruction:
-          - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256
-        - PrefetchGlobalRead: [2]
-        - PrefetchLocalRead: [1]  # OOB baseline majority (32/40); not forked
-        - ClusterLocalRead: [0]  # OOB baseline majority (22/40); not forked
-        - PrefetchGL2: [2]  # pinned to winner (was [1, 2])  # round2
-        # pruned PrefetchGL2: 0 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.03x of problem best (< 20%); see the "# round2" note]
-        - HalfPLR: [1]  # pinned to winner (was [1, 2])  # round2
-        # pruned HalfPLR: 0 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.03x of problem best (< 20%); see the "# round2" note]
-        # DepthU inferred per problem from K scale.
-        # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
-        # (512/1024 never won in any previous run).
-        - DepthU: [128]  # round2
-        # pruned DepthU: 64 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.05x of problem best (< 20%); see the "# round2" note]
-        # pruned DepthU: 256 [best kernel 1.45x of problem best]
+          - [16, 16, 32, 1, 1, 11, 7, 2, 2]  # MT352x224  4x21 tiles, 97.9% used, model cost 1.000
+          - [16, 16, 32, 1, 1, 11, 8, 2, 2]  # MT352x256  4x19 tiles, 94.6% used, model cost 1.023
+          - [16, 16, 32, 1, 1, 11, 6, 2, 2]  # MT352x192  4x25 tiles, 95.9% used, model cost 1.035
+          - [16, 16, 32, 1, 1, 9, 7, 2, 2]  # MT288x224  5x21 tiles, 95.7% used, model cost 1.042
+          - [16, 16, 32, 1, 1, 15, 5, 1, 4]  # MT240x320  6x15 tiles, 93.8% used, model cost 1.046
+          - [16, 16, 32, 1, 1, 8, 8, 2, 2]  # MT256x256  6x19 tiles, 86.7% used, model cost 1.148; root winner tile before v9_tiles
+          - [16, 16, 32, 1, 1, 5, 10, 2, 2]  # MT160x320  9x15 tiles, 93.8% used, model cost 1.092; MAIDAS tile
+        - PrefetchGlobalRead: [2]  # P22: PGR1 +11%
+        - PrefetchLocalRead: [1]
+        - ClusterLocalRead: [0]
+        - PrefetchGL2: [0, 2]
+        - HalfPLR: [1, 2]  # the big-K root winners use 1
+        - DepthU: [64, 128]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
-        - SourceSwap: [true]  # round2
-        # pruned SourceSwap: false [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.11x of problem best (< 20%); see the "# round2" note]
-        # round4: fork AdaptiveGemm [0, 1] for every problem: AG=1 builds the ThenN/Then1 edge-tile store blocks chosen at runtime (round3 P01: AG1/AG0 median 1.13, AG1 wins 85% of 16806 pairs); BASE never forked it for the other problems
-        - AdaptiveGemm: [1]  # pinned to winner (was [0, 1])  # round4: new knob
+        - SourceSwap: [true]
+        - AdaptiveGemm: [0, 1]  # 1 is only valid with buffer_store
         - LdsBlockSizePerPadA: [-1]
         - LdsBlockSizePerPadB: [-1]
         - LdsBlockSizePerPadMetadata: [-1]
@@ -98,27 +91,21 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
-        - ScheduleGROverBarrier: [0]  # pinned to winner (was [0, 1])  # round2
-        # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
-        - LDSSegmentInterleave: [0]  # round2
-        # pruned LDSSegmentInterleave: 1 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.05x of problem best (< 20%); see the "# round2" note]
-        # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
-        # NOTE: known incorrect results observed with CD2_2, CD4_4 on shapes: [224, 128, 98666, 96].
-        - ClusterDim: [[1, 1]]  # round2
-        # pruned ClusterDim: 2_2 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.05x of problem best (< 20%); see the "# round2" note]
-        # pruned ClusterDim: 1_4 [best kernel 1.26x of problem best]
-        # pruned ClusterDim: 4_1 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.08x of problem best (< 20%); see the "# round2" note]
-        # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
-        - StreamK: [0]  # round2
-        # pruned StreamK: 3 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.01x of problem best (< 20%); see the "# round2" note]
-        - ActivationFuncCall: [false]  # pinned to winner (was [false, true])  # round2: new knob
-        - TemporalHintA: [0]  # was 2: rejected by the build since #15558 (no tensor_load carried it)
-        - TemporalHintB: [0]  # was None: rejected by the build since #15558 (no tensor_load carried it)
-        - WorkGroupMapping: [16]  # pinned to winner (was [8, 16])  # round2
-        # pruned WorkGroupMapping: 1 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.06x of problem best (< 20%); see the "# round2" note]
-        - StaggerU: [0]  # round2
-        # pruned StaggerU: 32 [narrowed by round2 to reduce tuning time, NOT measured slower: v1 best kernel 1.03x of problem best (< 20%); see the "# round2" note]
+        - TDMStoreInst: [False, True]
+        - CompactLoopStore: [False]
+        - TDMFuse: [0, 1]
+        - TDMSplit: [False]  # disabled in Solution.py
+        - TDMLoadWaveSync: [False]
+        - TDMPlusLdsBuf: [0]
+        - ScheduleGROverBarrier: [1]
+        - LDSSegmentInterleave: [0]
+        - ClusterDim: [[1, 1], [2, 2]]
+        - TileProcessingStrategy: [None, DataParallel]  # current winner is non-persistent
+        - WorkAssignment: [StaticGrid]
+        - PrefetchAcrossPersistent: [0]  # rejected with TDMStoreInst
+        - ReuseAcrossPersistent: [0]
+        - WorkGroupMapping: [1]
+        - StaggerU: [0]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
@@ -126,7 +113,9 @@ BenchmarkProblems:
         - ProblemSizes:
           # per_problem_v3: ldd = ldc = 1392 (M = 1392), lda = ldb = 5504 (K = 5488) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [1392, 4656, 13, 5488, 1392, 1392, 5504, 5504]
+          # ldd / ldc 1392 -> 1408 (256 B aligned D rows, the preferred setting): exact us x1.001 in a GPU3 A/B, no difference (round ldd_256, 2026-12-08); the search below was tuned with the old ldd
+          - Exact: [1392, 4656, 13, 5488, 1408, 1408, 5504, 5504]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

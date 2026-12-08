@@ -11,7 +11,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -26,8 +26,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 27
+  EnqueuesPerSync: 27
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -83,7 +83,8 @@ BenchmarkProblems:
         # DepthU inferred per problem from K scale.
         # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
         # (512/1024 never won in any previous run).
-        - DepthU: [64, 128]
+        - DepthU: [128]
+        # pruned DepthU: 64 [best kernel 1.13x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.12x]
         - WavefrontSize: [32]
         - ScheduleIterAlg: [4]
         - TransposeLDS: [-1]
@@ -105,7 +106,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        - TDMStoreInst: [False, True]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
         # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
@@ -127,6 +128,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 640 (M = 624), lda = ldb = 1024 (K = 928) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [624, 1472, 2930, 928, 640, 640, 1024, 1024]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

@@ -1,3 +1,4 @@
+# v9_retune: BASE search space unchanged; re-tuned with the measurement settings of the reference bench yaml (V9_BBS_TN_heuristic.yaml: RotatingBufferSize 512, NumWarmups / EnqueuesPerSync = cold_iters / iters, ICacheFlush)
 # round5: MI x ClusterDim x DepthU hand-designed per problem: one benchmark section per ClusterDim; per section the MI tiles chosen for that ClusterDim are active, the others commented out with the reason (measured % of the problem best, or not measured with that ClusterDim); every MI tile is annotated with its CU / CD-adjusted CU / total granularity for that ClusterDim; every other fork is BASE.
 # round4 tried: AdaptiveGemm [0, 1] (tuned + benchmarked on GPU2): exact x1.01 vs BASE (merge rule >= x1.05),
 # BASE kept. Do not retry as is.
@@ -12,7 +13,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -27,8 +28,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 13
-  EnqueuesPerSync: 13
+  NumWarmups: 1961
+  EnqueuesPerSync: 1961
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -127,6 +128,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 48 (M = 48), lda = ldb = 256 (K = 208) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [48, 720, 3028, 208, 48, 48, 256, 256]
+        - ICacheFlush: [False]
     - # Problem 26/40 - Large batch - m=48, n=720, batch=3028, k=208 [round5 section 2/3: ClusterDim 1_2]
       # round5: hand-designed MI/CD/DepthU for this problem; section 2/3 with ClusterDim 1_2 only
       InitialSolutionParameters:
@@ -201,6 +203,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 48 (M = 48), lda = ldb = 256 (K = 208) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [48, 720, 3028, 208, 48, 48, 256, 256]
+        - ICacheFlush: [False]
     - # Problem 26/40 - Large batch - m=48, n=720, batch=3028, k=208 [round5 section 3/3: ClusterDim 1_4]
       # round5: hand-designed MI/CD/DepthU for this problem; section 3/3 with ClusterDim 1_4 only
       InitialSolutionParameters:
@@ -275,6 +278,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 48 (M = 48), lda = ldb = 256 (K = 208) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [48, 720, 3028, 208, 48, 48, 256, 256]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

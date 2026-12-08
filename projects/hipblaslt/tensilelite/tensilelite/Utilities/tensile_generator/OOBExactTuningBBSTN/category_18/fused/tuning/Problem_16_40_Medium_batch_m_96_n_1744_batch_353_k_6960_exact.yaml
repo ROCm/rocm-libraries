@@ -11,7 +11,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -26,8 +26,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 3
-  EnqueuesPerSync: 3
+  NumWarmups: 159
+  EnqueuesPerSync: 159
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -66,19 +66,20 @@ BenchmarkProblems:
           # padding waste, tile traffic); best tiles + smaller-tile hedges.
           # MIWaveGroup=[1,1] is excluded (TDM swap requires NumWaves>1).
           - [16, 16, 32, 1, 1, 3, 8, 2, 2]  # MT96x256
-          - [16, 16, 32, 1, 1, 7, 4, 1, 4]  # MT112x256
+          # - [16, 16, 32, 1, 1, 7, 4, 1, 4]  # MT112x256  [pruned: best kernel 1.07x of problem best within ClusterDim 1_1_1_4_1_2, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.04x]
           - [16, 16, 32, 1, 1, 3, 7, 2, 2]  # MT96x224
-          - [16, 16, 32, 1, 1, 4, 8, 2, 2]  # MT128x256
+          # - [16, 16, 32, 1, 1, 4, 8, 2, 2]  # MT128x256  [pruned: best kernel 1.11x of problem best within ClusterDim 1_1_1_4_1_2, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.04x]
           # - [16, 16, 32, 1, 1, 9, 4, 1, 4]  # MT144x256  pruned: best kernel 1.24x of problem best (> 20% slower)
           - [16, 16, 32, 1, 1, 3, 5, 2, 2]  # MT96x160
-          - [16, 16, 32, 1, 1, 3, 4, 2, 2]  # MT96x128
+          # - [16, 16, 32, 1, 1, 3, 4, 2, 2]  # MT96x128  [pruned: best kernel 1.04x of problem best within ClusterDim 1_1_1_4_1_2, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.04x]
           # - [16, 16, 32, 1, 1, 6, 2, 1, 2]  # MT96x64  pruned: best kernel 1.41x of problem best (> 20% slower)
           # - [16, 16, 32, 1, 1, 3, 2, 1, 2]  # MT48x64  pruned: best kernel 1.85x of problem best (> 20% slower)
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]  # OOB baseline majority (32/40); not forked
         - ClusterLocalRead: [0]  # OOB baseline majority (22/40); not forked
         - PrefetchGL2: [0, 1, 2]  # review section 4: biggest single-param speedup (1.05-1.42x) for bandwidth-bound sizes in cat14/15; not forked before
-        - HalfPLR: [0, 1, 2]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
+        - HalfPLR: [0, 2]  # review section 4: OOB winner was HPLR2, never independently verified against the default (0)
+        # pruned HalfPLR: 1 [best kernel 1.11x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.04x]
         # DepthU inferred per problem from K scale.
         # K<=32: DU32; K<=256: 32/64/128; K<=1024: 64/128; else 64/128/256
         # (512/1024 never won in any previous run).
@@ -107,7 +108,8 @@ BenchmarkProblems:
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
         # pruned ScheduleGROverBarrier: -1 [auto, duplicate of 0/1]
-        - LDSSegmentInterleave: [0, 1]
+        - LDSSegmentInterleave: [0]
+        # pruned LDSSegmentInterleave: 1 [best kernel 1.07x of problem best, measured in v9_retune; narrowed for the 20 min tuning budget, threshold 1.04x]
         # CD candidates from the batch-aware time model (A/B multicast vs round-up cost); [1,1] always kept.
         - ClusterDim: [[1, 1], [1, 4], [1, 2]]
         # NOTE: known incorrect results observed with SK3 on shapes: [336, 144, 2108, 7776], [208, 2256, 2367, 192], [48, 720, 3028, 208].
@@ -122,6 +124,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 96 (M = 96), lda = ldb = 7040 (K = 6960) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [96, 1744, 353, 6960, 96, 96, 7040, 7040]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

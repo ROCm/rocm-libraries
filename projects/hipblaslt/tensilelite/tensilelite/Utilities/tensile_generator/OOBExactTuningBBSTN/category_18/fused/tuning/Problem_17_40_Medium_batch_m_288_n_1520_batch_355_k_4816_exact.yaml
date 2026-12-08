@@ -11,7 +11,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -26,8 +26,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 2
-  EnqueuesPerSync: 2
+  NumWarmups: 88
+  EnqueuesPerSync: 88
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -107,7 +107,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
+        - TDMStoreInst: [False, True]  # tdm_store_v2: was [0, 1, 2, 3] (tdm_store); PR 15133 final form is a 0/1 switch
         # pruned TDMStoreInst: 2, 3 [tdm_store_v2: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
         - ScheduleGROverBarrier: [0, 1]
@@ -129,7 +129,9 @@ BenchmarkProblems:
         - ProblemSizes:
           # per_problem_v3: ldd = ldc = 384 (M = 288), lda = ldb = 4864 (K = 4816) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
-          - Exact: [288, 1520, 355, 4816, 384, 384, 4864, 4864]
+          # ldd / ldc 384 -> 288, exact us x0.989 in a GPU3 A/B (tight D rows; round ldd_m, 2026-12-08); the search below was tuned with the old ldd
+          - Exact: [288, 1520, 355, 4816, 288, 288, 4864, 4864]
+        - ICacheFlush: [False]
 
 LibraryLogic:
   ScheduleName: gfx1250

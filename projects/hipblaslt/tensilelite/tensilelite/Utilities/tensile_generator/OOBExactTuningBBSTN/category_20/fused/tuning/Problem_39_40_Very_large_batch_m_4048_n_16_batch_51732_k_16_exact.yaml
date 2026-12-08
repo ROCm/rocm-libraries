@@ -13,7 +13,7 @@ GlobalParameters:
   ValidationMaxToPrint: 4      # maximum number of mismatches to print
   ValidationPrintValids: False # print matches too
   Architecture: gfx1250
-  RotatingBufferSize: 384
+  RotatingBufferSize: 512
   CpuThreads: 64  # cap kernel-gen workers: -1 (=256 on this host) used >80 GB host RAM; ~0.7 GB/worker measured, 64 keeps anon+page cache < 100 GiB cgroup cap
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
@@ -28,8 +28,8 @@ GlobalParameters:
   # PrintTensorRef: 1
   # GenerateSourcesAndExit: True
   KeepBuildTmp: False
-  NumWarmups: 1
-  EnqueuesPerSync: 1
+  NumWarmups: 42
+  EnqueuesPerSync: 42
   SyncsPerBenchmark: 1
   NumBenchmarks: 1
 BenchmarkProblems:
@@ -106,7 +106,7 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - LDSTrInst: [True]
         - TDMInst: [3]
-        - TDMStoreInst: [0, 1]  # smallk_pf0: was [0, 1, 2, 3] (BASE tdm_store); PR 15133 final form is a switch (0 = buffer_store, 1 = TDM store), 2/3 are no longer valid
+        - TDMStoreInst: [False, True]  # smallk_pf0: was [0, 1, 2, 3] (BASE tdm_store); PR 15133 final form is a switch (0 = buffer_store, 1 = TDM store), 2/3 are no longer valid
         # pruned TDMStoreInst: 2 [smallk_pf0: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         # pruned TDMStoreInst: 3 [smallk_pf0: invalid after PR 15133 (TDMStoreInst is a 0/1 switch)]
         - TDMPlusLdsBuf: [0]  # triple LDS buffer is forced to 0 in Solution.py; -1/1 were no-op duplicates
@@ -131,6 +131,7 @@ BenchmarkProblems:
           # per_problem_v3: ldd = ldc = 4096 (M = 4048), lda = ldb = 16 (K = 16) from workloads.csv
           # per_problem_v3: Exact = [m, n, batch, k, ldd, ldc, lda, ldb]
           - Exact: [4048, 16, 51732, 16, 4096, 4096, 16, 16]
+        - ICacheFlush: [True]
 
 LibraryLogic:
   ScheduleName: gfx1250
