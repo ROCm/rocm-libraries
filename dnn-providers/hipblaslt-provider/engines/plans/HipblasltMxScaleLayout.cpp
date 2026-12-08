@@ -109,19 +109,20 @@ hipblasLtMatmulMatrixScale_t scaleModeFor(MxScaleFormat format)
 
 size_t mxScaleBytes(MxScaleFormat format, int64_t mn, int64_t kBlocks)
 {
+    const auto mnSize = static_cast<size_t>(mn);
+    const auto kBlocksSize = static_cast<size_t>(kBlocks);
     switch(format)
     {
     case MxScaleFormat::SWIZZLED_GFX950:
-        return hipblaslt_utils::alignUp(static_cast<size_t>(mn), mx_scale_relayout::GFX950_TILE_MN)
-               * hipblaslt_utils::alignUp(static_cast<size_t>(kBlocks),
-                                          mx_scale_relayout::GFX950_TILE_KB);
+        return checkedMul(checkedAlignUp(mnSize, mx_scale_relayout::GFX950_TILE_MN),
+                          checkedAlignUp(kBlocksSize, mx_scale_relayout::GFX950_TILE_KB));
     case MxScaleFormat::SWIZZLED_GFX1250:
-        return static_cast<size_t>(mn)
-               * hipblaslt_utils::alignUp(static_cast<size_t>(kBlocks),
-                                          mx_scale_relayout::GFX1250_GROUP_KB);
+        return checkedMul(mnSize, checkedAlignUp(kBlocksSize, mx_scale_relayout::GFX1250_GROUP_KB));
     case MxScaleFormat::NATURAL:
+        return checkedMul(mnSize, kBlocksSize);
     default:
-        return static_cast<size_t>(mn * kBlocks);
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                                       "MX scale prep: unknown scale format");
     }
 }
 
@@ -170,33 +171,13 @@ size_t mxScalePrepWorkspaceBytes(
 {
     checkMxScalePrepInputs(operandOrder, format, mn, kBlocks);
 
-    const auto mnSize = static_cast<size_t>(mn);
-    const auto kBlocksSize = static_cast<size_t>(kBlocks);
-    size_t rawBytes = 0;
-    switch(format)
+    // rocRoller reads each scale in its operand's order and never transposes it;
+    // a vector scale reads the same in either order.
+    if(format == MxScaleFormat::NATURAL && (sourceOrder == operandOrder || mn == 1 || kBlocks == 1))
     {
-    case MxScaleFormat::NATURAL:
-        // rocRoller reads each scale in its operand's order and never transposes it;
-        // a vector scale reads the same in either order.
-        if(sourceOrder == operandOrder || mn == 1 || kBlocks == 1)
-        {
-            return 0;
-        }
-        rawBytes = checkedMul(mnSize, kBlocksSize);
-        break;
-    case MxScaleFormat::SWIZZLED_GFX950:
-        rawBytes = checkedMul(checkedAlignUp(mnSize, mx_scale_relayout::GFX950_TILE_MN),
-                              checkedAlignUp(kBlocksSize, mx_scale_relayout::GFX950_TILE_KB));
-        break;
-    case MxScaleFormat::SWIZZLED_GFX1250:
-        rawBytes
-            = checkedMul(mnSize, checkedAlignUp(kBlocksSize, mx_scale_relayout::GFX1250_GROUP_KB));
-        break;
-    default:
-        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                                                       "MX scale prep: unknown scale format");
+        return 0;
     }
-    return checkedAlignUp(rawBytes, hipblaslt_utils::WORKSPACE_ALIGNMENT);
+    return checkedAlignUp(mxScaleBytes(format, mn, kBlocks), hipblaslt_utils::WORKSPACE_ALIGNMENT);
 }
 
 MxScalePrep::MxScalePrep(

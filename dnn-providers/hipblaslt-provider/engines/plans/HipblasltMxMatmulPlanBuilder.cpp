@@ -615,7 +615,7 @@ size_t HipblasltMxMatmulPlanBuilder::getWorkspaceSize(
                                                         resolved.scaleFormat,
                                                         resolved.bScale.mn,
                                                         resolved.bScale.kBlocks);
-    const size_t matmulWorkspaceBytes = resolved.heuristicResult.workspaceSize;
+    const size_t matmulWorkspaceBytes = resolved.matmulWorkspaceBytes;
     PLUGIN_THROW_IF_TRUE(aPrepBytes > std::numeric_limits<size_t>::max() - bPrepBytes,
                          HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                          "MX matmul workspace size overflow");

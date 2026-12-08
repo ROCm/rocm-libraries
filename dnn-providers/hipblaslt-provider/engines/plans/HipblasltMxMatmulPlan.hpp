@@ -188,11 +188,11 @@ private:
 
 // Plan-selection result from resolveMxPlanScaleFormat(): the kernel's resolved scale
 // format (after any #14286 _MXSFNS -> NATURAL adjustment or SWIZZLED_GFX950 fallback),
-// the hipBLASLt heuristic result, and both scale operands in hipBLAS's frame.
+// the hipBLASLt heuristic workspace size, and both scale operands in hipBLAS's frame.
 struct MxResolvedPlanConfig
 {
     MxScaleFormat scaleFormat = MxScaleFormat::NATURAL;
-    hipblasLtMatmulHeuristicResult_t heuristicResult{};
+    size_t matmulWorkspaceBytes = 0;
     MxScaleOperand aScale;
     MxScaleOperand bScale;
 };
@@ -201,8 +201,8 @@ struct MxResolvedPlanConfig
 // usable kernel for it (an algorithm exists, the #14286 guard accepts its kernel, and
 // both scales can be prepared in the format that kernel reads). SWIZZLED_GFX950 without
 // one falls back to rocRoller (NATURAL); other formats have no fallback and throw.
-// Returns MxResolvedPlanConfig (resolved scale format, heuristic result, and scale
-// operands); compiles nothing.
+// Returns MxResolvedPlanConfig (resolved scale format, heuristic workspace size, and
+// scale operands); compiles nothing.
 MxResolvedPlanConfig resolveMxPlanScaleFormat(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::data_objects::BlockScaleDequantizeAttributes& deqAttrA,

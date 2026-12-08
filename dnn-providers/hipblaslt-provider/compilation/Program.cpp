@@ -19,23 +19,9 @@ namespace hipblaslt_plugin::compilation
 namespace
 {
 
-std::atomic<uint64_t>& compileCountStorage() noexcept
-{
-    static std::atomic<uint64_t> s_compileCount{0};
-    return s_compileCount;
-}
-
-std::atomic<uint64_t>& moduleLoadCountStorage() noexcept
-{
-    static std::atomic<uint64_t> s_moduleLoadCount{0};
-    return s_moduleLoadCount;
-}
-
-std::atomic<bool>& forceCompileFailureStorage() noexcept
-{
-    static std::atomic<bool> s_forceCompileFailure{false};
-    return s_forceCompileFailure;
-}
+std::atomic<uint64_t> compileCounter{0};
+std::atomic<uint64_t> moduleLoadCounter{0};
+thread_local bool forceCompileFailure = false;
 
 void throwOnHiprtcFailure(hiprtcResult result, const char* call, const std::string& programName)
 {
@@ -103,8 +89,8 @@ std::vector<char> compileKernelSource(const std::string& sourceName,
     {
         optionPtrs.push_back(option.c_str());
     }
-    compileCountStorage().fetch_add(1, std::memory_order_relaxed);
-    const auto result = forceCompileFailureStorage().load(std::memory_order_acquire)
+    compileCounter.fetch_add(1, std::memory_order_relaxed);
+    const auto result = forceCompileFailure
                             ? HIPRTC_ERROR_COMPILATION
                             : hiprtcCompileProgram(
                                   program, static_cast<int>(optionPtrs.size()), optionPtrs.data());
@@ -127,7 +113,7 @@ Program::Program(std::string sourceName, const std::vector<std::string>& options
     : _programName(std::move(sourceName))
     , _binary(compileKernelSource(_programName, options))
 {
-    moduleLoadCountStorage().fetch_add(1, std::memory_order_relaxed);
+    moduleLoadCounter.fetch_add(1, std::memory_order_relaxed);
     THROW_ON_HIP_FAILURE(hipModuleLoadData(&_module, _binary.data()));
 }
 
@@ -160,22 +146,22 @@ hipFunction_t Program::getKernel(const std::string& kernelName) const
 
 uint64_t compileCount() noexcept
 {
-    return compileCountStorage().load(std::memory_order_relaxed);
+    return compileCounter.load(std::memory_order_relaxed);
 }
 
 uint64_t moduleLoadCount() noexcept
 {
-    return moduleLoadCountStorage().load(std::memory_order_relaxed);
+    return moduleLoadCounter.load(std::memory_order_relaxed);
 }
 
 ScopedCompileFailureForTesting::ScopedCompileFailureForTesting() noexcept
-    : _previous(forceCompileFailureStorage().exchange(true, std::memory_order_acq_rel))
+    : _previous(std::exchange(forceCompileFailure, true))
 {
 }
 
 ScopedCompileFailureForTesting::~ScopedCompileFailureForTesting() noexcept
 {
-    forceCompileFailureStorage().store(_previous, std::memory_order_release);
+    forceCompileFailure = _previous;
 }
 
 } // namespace hipblaslt_plugin::compilation

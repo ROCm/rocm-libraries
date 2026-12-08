@@ -370,7 +370,7 @@ MxResolvedPlanConfig checkMxKernel(const HipdnnEnginePluginHandle& handle,
                           params.aScale().kBlocks,
                           params.bScale().mn,
                           params.bScale().kBlocks);
-    return {scaleFormat, algorithm, params.aScale(), params.bScale()};
+    return {scaleFormat, algorithm.workspaceSize, params.aScale(), params.bScale()};
 }
 
 } // namespace
