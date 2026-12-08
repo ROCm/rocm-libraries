@@ -431,6 +431,8 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 - `--arch` is required with `--tune`.
 - `--arch` is also required whenever `--inline ... MX` is used (needed to resolve the correct MX scale value).
 - `MX: True` (or an MX-only data type such as F4) combined with an ARCH that doesn't support Microscaling (e.g. the gfx942 family) raises an error.
+- `MX_A_2D: True` (list YAML) tunes MXFP8 with one E8 scale per 32x32 block of A (hipBLASLt scale mode 1020), paired with B at 1001. A workload log row with `scaleA: 1020, scaleB: 1001` decodes to the same GEMM; any other pairing with 1020 is rejected. It needs gfx950 and F8 with TRANSA T / TRANSB N, turns MX on, and its files are tagged `F8BS_MXAE8B32x32_MXBE8B32_TN`.
+- With an MX GEMM on gfx950 and no explicit `--search-space`, the `subtile` search space is used, as TensileLite builds gfx950 MX kernels only with `UseSubtileImpl`.
 
 ---
 

@@ -26,7 +26,7 @@ from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 from typing import ClassVar, List, Tuple
 
-from .constants import DTYPE, GEMM_LOG_FIELDS
+from .constants import DTYPE, GEMM_LOG_FIELDS, MX_SCALING_FORMAT_BLK32X32
 from .utils import get_utc_timestamp, compute_file_sha256
 
 TRANSPOSE_TYPES = ("N", "T", "C")
@@ -352,6 +352,9 @@ class GemmConfig:
             arch's default (``mx_block_size``). 0 asks for no MX.
         mx_scale_type (str | None): MX scale DataType, "F8" or "E5M3";
             None (or "E8") is E8.
+        mx_a_2d (bool): A has one E8 scale per 32x32 block (hipBLASLt scale
+            mode 1020) while B keeps 1x32 scales. Only F8 TN with block 32 and
+            E8 scales; turns mx on.
     """
 
     gemm_type: GemmType
@@ -359,6 +362,7 @@ class GemmConfig:
     mx: bool = False
     mx_block: int | None = None
     mx_scale_type: str | None = None
+    mx_a_2d: bool = False
 
     def __post_init__(self):
         # Validate that sizes is a list of lists of length 4
@@ -370,6 +374,8 @@ class GemmConfig:
                 raise ValueError(f"Each size must be a list of four positive integers [M, N, batch_count, K], got: {s}")
 
         dt = self.gemm_type.data_type
+        if self.mx_a_2d:
+            self._validate_mx_a_2d()
         if self.mx_block is not None:
             block = int(self.mx_block)
             if block == 0:
@@ -398,6 +404,19 @@ class GemmConfig:
                 raise ValueError(f"MX_SCALE_TYPE {self.mx_scale_type!r} needs MX: set MX_BLOCK or MX: True")
             object.__setattr__(self, "mx_scale_type", None if scale_type == "E8" else scale_type)
 
+    def _validate_mx_a_2d(self) -> None:
+        """Check the 32x32 A scale's constraints and turn mx on."""
+        gt = self.gemm_type
+        if gt.data_type != "F8":
+            raise ValueError(f"MX_A_2D needs data type F8, got '{gt.data_type}'")
+        if (gt.transA, gt.transB) != ("T", "N"):
+            raise ValueError(f"MX_A_2D needs TRANSA T and TRANSB N, got {gt.transA}{gt.transB}")
+        if self.mx_block not in (None, 32):
+            raise ValueError(f"MX_A_2D needs MX_BLOCK 32, got {self.mx_block}")
+        if self.mx_scale_type is not None and str(self.mx_scale_type).upper() != "E8":
+            raise ValueError(f"MX_A_2D needs E8 scales, got MX_SCALE_TYPE {self.mx_scale_type!r}")
+        object.__setattr__(self, "mx", True)
+
     @property
     def name(self) -> str:
         """``gemm_type.gemm_name``, tagged with the MX format where the data type does not imply it.
@@ -412,8 +431,11 @@ class GemmConfig:
             gt.data_type in _MX_ONLY_DATA_TYPES and self.mx_block in (None, 32) and self.mx_scale_type is None
         ):
             return gt.gemm_name
-        tag = f"MX{self.mx_scale_type or 'E8'}" + (f"B{self.mx_block}" if self.mx_block else "")
         types = f"{gt.data_type}{gt.dest_data_type}{gt.compute_data_type}"
+        if self.mx_a_2d:
+            # The block may still be unset before resolve_mx_defaults; 2D is always 32.
+            return f"{types}_MXAE8B32x32_MXBE8B32_{gt.transA}{gt.transB}"
+        tag = f"MX{self.mx_scale_type or 'E8'}" + (f"B{self.mx_block}" if self.mx_block else "")
         return f"{types}_{tag}_{gt.transA}{gt.transB}"
 
     def workload_log_rows(self, mx_scale: int = 3) -> List[dict]:
@@ -421,11 +443,13 @@ class GemmConfig:
 
         Args:
             mx_scale: hipblaslt scaleA/scaleB value of this GEMM's MX format
-                (config_generator.constants.mx_scale_code).
+                (config_generator.constants.mx_scale_code), the B / 1D code.
                 Only used when self.mx is True; non-MX always uses 0 (no scaling).
+                A of a 2D config always gets 1020.
         """
         base = self.gemm_type.workload_log_type_fields()
         scale_val = mx_scale if self.mx else 0
+        scale_a = MX_SCALING_FORMAT_BLK32X32 if self.mx and self.mx_a_2d else scale_val
         rows: List[dict] = []
         for m, n, b, kk in self.sizes:
             row = {
@@ -434,7 +458,7 @@ class GemmConfig:
                 "M": int(m),
                 "N": int(n),
                 "K": int(kk),
-                "scaleA": scale_val,
+                "scaleA": scale_a,
                 "scaleB": scale_val,
             }
             if set(row) != set(GEMM_LOG_FIELDS) or len(row) != len(GEMM_LOG_FIELDS):

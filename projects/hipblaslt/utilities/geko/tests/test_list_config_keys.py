@@ -57,6 +57,14 @@ def test_list_rows_carry_the_mx_format(tmp_path: Path, keys: dict, scale: int, f
     assert gc.name == name
 
 
+def test_list_rows_carry_the_2d_a_scale(tmp_path: Path) -> None:
+    cfg = {**_TN, "DataType": "F8", "ARCH": "gfx950", "MX_A_2D": True}
+    rows, _ = _rows_from_gemm_config_yaml(_write(tmp_path, cfg), "gfx950")
+    assert [(r["scaleA"], r["scaleB"]) for r in rows] == [(1020, 1001)]
+    (gc,) = gemm_configs_from_gemm_dataframe(pd.DataFrame(rows))
+    assert (gc.mx_a_2d, gc.name) == (True, "F8BS_MXAE8B32x32_MXBE8B32_TN")
+
+
 def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "EPILOGUES": False})
     _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
@@ -122,6 +130,7 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("MX", "1", False),
         ("MX_BLOCK", "32", None),
         ("MX_SCALE_TYPE", "F8", None),
+        ("MX_A_2D", "1", False),
         ("EPILOGUES", "0", True),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],

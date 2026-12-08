@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         choices=["heuristic", "generic", "subtile"],
         dest="search_space",
-        help="Search space strategy. Defaults to 'generic' for ductile, 'heuristic' for tensile (only used with --tune)",
+        help="Search space strategy. Defaults to 'generic' for ductile, 'heuristic' for tensile, and 'subtile' for MX GEMMs on gfx950 (only used with --tune)",
     )
     parser.add_argument(
         "--workdir",

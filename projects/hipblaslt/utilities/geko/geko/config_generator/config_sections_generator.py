@@ -149,7 +149,8 @@ class ConfigSectionGenerator:
         epi_tag = "" if self._use_epilogues() else "#"
         if self._is_mx():
             mx_block, scale_type = self._mx_format()
-            pt['MXBlockA'] = mx_block
+            # The 32x32 A scale is Tensile's [free, K] block pair.
+            pt['MXBlockA'] = [32, mx_block] if self.config["GemmProblem"].mx_a_2d else mx_block
             pt['MXBlockB'] = mx_block
             if scale_type != "E8":
                 pt['DataTypeMXSA'] = scale_type

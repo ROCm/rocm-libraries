@@ -117,6 +117,13 @@ def test_create_bench_input_mx_block_uses_arch_mx_scale(tmp_path: Path) -> None:
     assert gemms[0]["scaleB"] == 1001
 
 
+def test_create_bench_input_2d_a_scale_uses_scale_mode_1020(tmp_path: Path) -> None:
+    lib = _mk_lib(problem_overrides={"MXBlockA": 32, "MXBlockFreeA": 32, "MXBlockB": 32, "MXBlockFreeB": 1})
+    bench_file, _ = lib.create_bench_input(tmp_path, verify=False)
+    gemms = yaml.safe_load(Path(bench_file).read_text())
+    assert (gemms[0]["scaleA"], gemms[0]["scaleB"]) == (1020, 1001)
+
+
 def test_create_bench_input_mx_block_unknown_arch_uses_canonical_scale(tmp_path: Path) -> None:
     lib = _mk_lib(problem_overrides={"MXBlockA": 32, "MXBlockB": 32})
     lib.data[2] = "gfx_unknown"

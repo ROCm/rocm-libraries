@@ -85,7 +85,7 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 |-----|------|
 | `StreamK` | `True` adds persistent kernels (`TileProcessingStrategy` StreamK, plus DataParallel in the gfx1250 generic space). `False` keeps ordinary one-workgroup-per-tile kernels (`TileProcessingStrategy: None`) |
 | `backend` | `"ductile"` or `"tensile"` (default: `"ductile"`; CLI `--backend` overrides). |
-| `search_space` | `"heuristic"`, `"generic"`, or `"subtile"` (default: auto from `backend` — `generic` for ductile, `heuristic` for tensile). Subtile uses UseSubtileImpl=1 variants with MI16x16-base only, persistent StreamK, CMS off (gfx950 only). MX subtile also searches odd MIWaveTile (MXFP8 only; FP4/FP6 stay even) and LocalSplitU 1/2/4 (MX DepthU a multiple of 2*MatrixInstK*LSU, NumThreads divisible by MT0, MT0*MT1 divisible by NumThreads). DepthU 1024 is kept only for LSU>1, and DepthU 128 only for the MXFP8 TN dual-period case (MI16x16, a wave tile of at least 3, LSU 1), which pins PrefetchGlobalRead 2 on its MI group. For full fork ranges with `backend: tensile`, set `search_space: generic`. |
+| `search_space` | `"heuristic"`, `"generic"`, or `"subtile"` (default: auto from `backend` — `generic` for ductile, `heuristic` for tensile — and `subtile` for MX GEMMs on gfx950). Subtile uses UseSubtileImpl=1 variants with MI16x16-base only, persistent StreamK, CMS off (gfx950 only). MX subtile also searches odd MIWaveTile (MXFP8 only; FP4/FP6 stay even) and LocalSplitU 1/2/4 (MX DepthU a multiple of 2*MatrixInstK*LSU, NumThreads divisible by MT0, MT0*MT1 divisible by NumThreads). DepthU 1024 is kept only for LSU>1, and DepthU 128 only for the MXFP8 TN dual-period case (MI16x16, a wave tile of at least 3, LSU 1), which pins PrefetchGlobalRead 2 on its MI group. For full fork ranges with `backend: tensile`, set `search_space: generic`. |
 | `MACROTILE_OPT` | Origami macro-tile tuning. Works with the Ductile backend, or with `backend: tensile` when `SIZE_OPTION: 0` (explicit `Sizes:` list); the tensile path emits `Backend: Tensile` and TensileLite enumerates the pinned fork space exhaustively. |
 | `MT_DU` | Fixed `[MT0, MT1, DU]` when `MACROTILE_OPT` |
 | `ONE_SIZE_PER_CONFIG` | One size per output config file |
@@ -97,12 +97,13 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 | `MX` | `True` = MX block scaling on the arch's default block (32) with E8 scales. `F4` is always MX; only `F4` and `F8` take MX |
 | `MX_BLOCK` | MX block size, 16 or 32; setting it turns MX on. `0` forces plain non-MX, which `F4` and `MX: True` reject. MXFP8 is `F8` with 32, NVFP4 is `F4` with 16 |
 | `MX_SCALE_TYPE` | MX scale dtype: `E8` (E8M0, default), `F8` (E4M3, for NVFP4) or `E5M3` |
+| `MX_A_2D` | `True` = A has one E8 scale per 32x32 block (hipBLASLt scale mode 1020, B stays 1001); emitted as `MXBlockA: [32, 32]`. gfx950 `F8` TN only; turns MX on. Output files are tagged `MXAE8B32x32_MXBE8B32` |
 | `LIBRARY_TYPE` | gfx1250 only. `"OOB"` (default), with StreamK, hands WGM / StaggerU to origami; `"Equality"` searches them. For MX, OOB keeps `UseScaleAlphaVec` and Equality drops it, as the hipBLASLt MX libraries of each kind do |
 | `CLUSTER` | `0` = all-in-one, `1` = cluster by top MI |
 
 With `SIZE_OPTION: 2`, each log row's `scaleA` / `scaleB` gives its MX format. The MX keys apply to the log's `F4` / `F8` rows that carry none, and must agree with the rows that do. Output files of an MX format the data type does not imply are tagged with it, e.g. `F8BS_MXE8B32_TN_0.yaml` (MXFP8) or `F4BS_MXF8B16_TN_0.yaml` (NVFP4).
 
-With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
+With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`, `MX_A_2D`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
 
 ### Environment variable override
 

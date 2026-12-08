@@ -13,7 +13,7 @@ import yaml
 
 from geko.config_generator.config_generator import mi_design_mx_options
 from geko.config_generator.config_sections_generator import ConfigSectionGenerator
-from geko.config_generator.constants import mx_format, mx_format_from_scale_code, mx_scale_code
+from geko.config_generator.constants import mx_format, mx_format_from_scale_code, mx_format_from_scale_codes, mx_scale_code
 from geko.config_generator.load_input_config import (
     apply_input_config_defaults,
     gemm_configs_from_gemm_dataframe,
@@ -21,6 +21,7 @@ from geko.config_generator.load_input_config import (
     load_prepared_config_from_yaml,
     resolve_mx_defaults,
     validate_input_config,
+    validate_mx_arch_support,
 )
 from geko.schemas import GemmConfig, GemmType
 
@@ -171,6 +172,15 @@ def test_equal_formats_merge_into_one_gemm_config() -> None:
     assert (gc.name, gc.mx_block, gc.sizes) == ("F4BS_TN", 32, [[256, 256, 1, 256], [512, 256, 1, 256]])
 
 
+def test_2d_a_scale_config_names_the_log_row_it_cannot_apply_to(tmp_path: Path) -> None:
+    rows = [
+        {"a_type": "f8_r", "b_type": "f8_r", "scaleA": 0, "scaleB": 0},
+        {"a_type": "f4_r", "b_type": "f4_r", "scaleA": 0, "scaleB": 0, "M": 1024},
+    ]
+    with pytest.raises(ValueError, match="GEMM_LOG_PATH row F4BS_TN: MX_A_2D needs data type F8"):
+        _log_config(tmp_path, rows, ARCH="gfx950", MX_A_2D=True)
+
+
 def test_config_mx_keys_must_agree_with_the_log(tmp_path: Path) -> None:
     rows = [{"a_type": "f4_r", "b_type": "f4_r", "scaleA": 6, "scaleB": 6}]
     with pytest.raises(ValueError, match="asks for"):
@@ -233,3 +243,128 @@ def test_mx_problem_type_and_global_parameters() -> None:
 )
 def test_subtile_mi_checks_only_for_gfx950(arch: str, data_type: str, keys: dict, expected: tuple) -> None:
     assert mi_design_mx_options(_config(arch, data_type, **keys)) == expected
+
+
+_F8_2D_NAME = "F8BS_MXAE8B32x32_MXBE8B32_TN"
+
+
+def test_2d_a_scale_round_trips_through_log_rows() -> None:
+    df = pd.DataFrame([_row("f8_r", 1020, 1001), _row("f8_r", 1001, m=512), _row("f8_r", 3, m=1024)])
+    configs = resolve_mx_defaults(gemm_configs_from_gemm_dataframe(df), "gfx950")
+    assert sorted((gc.name, gc.mx_a_2d, gc.mx_block) for gc in configs) == [
+        (_F8_2D_NAME, True, 32),
+        ("F8BS_MXE8B32_TN", False, 32),
+    ]
+    gc_2d = next(gc for gc in configs if gc.mx_a_2d)
+    rows = gc_2d.workload_log_rows(mx_scale=1001)
+    assert [(r["scaleA"], r["scaleB"]) for r in rows] == [(1020, 1001)]
+    (decoded,) = gemm_configs_from_gemm_dataframe(pd.DataFrame(rows))
+    assert decoded == gc_2d
+
+
+@pytest.mark.parametrize(
+    "codes,expected",
+    [((1020, 1001), ((32, "E8"), True)), ((1001, 1001), ((32, "E8"), False)), ((3, 1001), ((32, "E8"), False))],
+)
+def test_scale_code_pairs(codes: tuple, expected: tuple) -> None:
+    assert mx_format_from_scale_codes(*codes) == expected
+
+
+@pytest.mark.parametrize("codes", [(1020, 3), (1020, 1020), (1001, 1020), (1020, 0)])
+def test_2d_a_scale_needs_the_1001_b_scale(codes: tuple) -> None:
+    with pytest.raises(ValueError, match="needs scaleB 1001"):
+        mx_format_from_scale_codes(*codes)
+    with pytest.raises(ValueError, match="needs scaleB 1001"):
+        gemm_configs_from_gemm_dataframe(pd.DataFrame([_row("f8_r", *codes)]))
+
+
+def test_1020_alone_is_not_a_scale_format() -> None:
+    with pytest.raises(ValueError, match="Unknown hipBLASLt scale value"):
+        mx_format_from_scale_code(1020)
+    with pytest.raises(ValueError, match="share one MX format"):
+        mx_format_from_scale_codes(3, 0)
+
+
+def test_2d_a_scale_config_name_and_merging() -> None:
+    gc_2d = GemmConfig(_F8, _SIZES, mx_a_2d=True)
+    assert (gc_2d.name, gc_2d.mx, gc_2d.mx_block) == (_F8_2D_NAME, True, None)
+    assert gc_2d.name != GemmConfig(_F8, _SIZES, mx_block=32).name
+    merged = resolve_mx_defaults([gc_2d, GemmConfig(_F8, _SIZES, mx_block=32)], "gfx950")
+    assert [(gc.mx_a_2d, gc.mx_block) for gc in merged] == [(True, 32), (False, 32)]
+
+
+@pytest.mark.parametrize(
+    "gt,kw,match",
+    [
+        (_F4, {}, "needs data type F8"),
+        (GemmType.from_tensile("N", "T", "F8", "B", "S"), {}, "TRANSA T and TRANSB N"),
+        (_F8, {"mx_block": 16}, "needs MX_BLOCK 32"),
+        (_F8, {"mx_block": 0}, "needs MX_BLOCK 32"),
+        (_F8, {"mx_scale_type": "F8"}, "needs E8 scales"),
+    ],
+)
+def test_2d_a_scale_rejects_unsupported_settings(gt: GemmType, kw: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        GemmConfig(gt, _SIZES, mx_a_2d=True, **kw)
+
+
+def test_2d_a_scale_problem_type() -> None:
+    pt = ConfigSectionGenerator(_config("gfx950", "F8", MX_A_2D=True))._problem_type
+    assert (pt["MXBlockA"], pt["MXBlockB"]) == ([32, 32], 32)
+    assert (pt["UseScaleAB"], pt["UseScaleAlphaVec"]) == ("Scalar", "1")
+    pt_1d = ConfigSectionGenerator(_config("gfx950", "F8", MX=True))._problem_type
+    assert (pt_1d["MXBlockA"], pt_1d["MXBlockB"]) == (32, 32)
+    assert mi_design_mx_options(_config("gfx950", "F8", MX_A_2D=True)) == ((32, 32), True)
+
+
+def _load_list_yaml(tmp_path: Path, **keys) -> dict:
+    path = tmp_path / "list.yaml"
+    cfg = {
+        "TRANSA": "T", "TRANSB": "N", "DataType": "F8", "DestDataType": "B", "ComputeDataType": "S",
+        "ARCH": "gfx950", "Sizes": [[256, 256, 1, 256]], "MX_A_2D": True, **keys,
+    }
+    path.write_text(yaml.safe_dump(cfg))
+    return load_prepared_config_from_yaml(path)
+
+
+def test_list_yaml_mx_a_2d(tmp_path: Path) -> None:
+    (gc,) = _load_list_yaml(tmp_path)["GemmProblems"]
+    assert (gc.mx_a_2d, gc.mx_block, gc.name) == (True, 32, _F8_2D_NAME)
+
+
+@pytest.mark.parametrize(
+    "keys,match",
+    [
+        ({"ARCH": "gfx942"}, "MX_A_2D \\(32x32 A scale\\) needs gfx950, not ARCH 'gfx942'"),
+        ({"ARCH": "gfx1250"}, "needs gfx950"),
+        ({"DataType": "F4"}, "needs data type F8"),
+        ({"DataType": "H"}, "needs data type F8"),
+        ({"TRANSA": "N"}, "TRANSA T and TRANSB N"),
+    ],
+)
+def test_list_yaml_mx_a_2d_errors(tmp_path: Path, keys: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _load_list_yaml(tmp_path, **keys)
+
+
+def test_validate_mx_arch_support_rejects_2d_a_scale_off_gfx950() -> None:
+    gc = GemmConfig(_F8, _SIZES, mx_a_2d=True)
+    validate_mx_arch_support([gc], "gfx950")
+    with pytest.raises(ValueError, match="MX_A_2D"):
+        validate_mx_arch_support([gc], "gfx1250")
+
+
+@pytest.mark.parametrize(
+    "arch,data_type,keys,expected",
+    [
+        ("gfx950", "F8", {"MX": True}, "subtile"),
+        ("gfx950", "F8", {"MX_A_2D": True}, "subtile"),
+        ("gfx950", "F4", {}, "subtile"),
+        ("gfx950", "F8", {"MX": True, "search_space": "generic"}, "generic"),
+        ("gfx950", "F8", {}, "generic"),
+        ("gfx950", "B", {}, "generic"),
+        ("gfx1250", "F8", {"MX": True}, "generic"),
+    ],
+)
+def test_search_space_defaults_to_subtile_for_gfx950_mx(arch: str, data_type: str, keys: dict, expected: str) -> None:
+    assert _config(arch, data_type, **keys)["search_space"] == expected

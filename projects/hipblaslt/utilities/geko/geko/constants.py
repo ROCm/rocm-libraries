@@ -190,6 +190,9 @@ MX_SCALING_FORMAT = {
 # Block_32_UE8M0_32_8_EXT: E8 scales on 32-element blocks, pre-swizzled into
 # 32x8 tiles. hipBLASLt maps it to the same Tensile problem as 3.
 MX_SCALING_FORMAT_PRESWIZZLED = 1001
+# Block_32x32_UE8M0_EXT: one E8 scale per 32x32 block of A. Only valid for A,
+# paired with B using MX_SCALING_FORMAT_PRESWIZZLED.
+MX_SCALING_FORMAT_BLK32X32 = 1020
 # MX scale DataTypes as library logic stores them (Tensile DataTypeEnum values).
 MX_SCALE_DATATYPE_ENUM = {22: "E8", 15: "F8", 23: "E5M3"}
 

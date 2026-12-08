@@ -42,10 +42,10 @@ from geko.config_generator.constants import (
     VALID_BACKENDS,
     VALID_SEARCH_SPACES,
     mx_format,
-    mx_format_from_scale_code,
+    mx_format_from_scale_codes,
 )
 from geko.config_generator.sizes import get_sizes
-from geko.constants import GEMM_TYPE_FIELDS, canonical_arch
+from geko.constants import GEMM_TYPE_FIELDS, MX_SCALING_FORMAT_PRESWIZZLED, canonical_arch
 from geko.schemas import GemmConfig, GemmType
 
 logger = logging.getLogger("GEKO")
@@ -140,23 +140,21 @@ def gemm_configs_from_gemm_dataframe(
         ["M", "N", "batch_count", "K"] if "M" in df.columns else ["m", "n", "batch_count", "k"]
     )
     df = df.copy()
-    df["_mx_block"], df["_mx_scale"] = 0, ""
+    df["_mx_block"], df["_mx_scale"], df["_mx_a_2d"] = 0, "", False
     if "scaleA" in df.columns and "scaleB" in df.columns:
-        formats = []
-        for code_a, code_b in zip(df["scaleA"].fillna(0), df["scaleB"].fillna(0)):
-            fmt = mx_format_from_scale_code(code_a)
-            if fmt != mx_format_from_scale_code(code_b):
-                raise ValueError(
-                    f"A and B must share one MX format; got scaleA={int(code_a)}, scaleB={int(code_b)}"
-                )
-            formats.append(fmt or (0, ""))
+        decoded = [
+            mx_format_from_scale_codes(code_a, code_b)
+            for code_a, code_b in zip(df["scaleA"].fillna(0), df["scaleB"].fillna(0))
+        ]
+        formats = [fmt or (0, "") for fmt, _ in decoded]
         df["_mx_block"] = [block for block, _ in formats]
         df["_mx_scale"] = [scale for _, scale in formats]
+        df["_mx_a_2d"] = [a_2d for _, a_2d in decoded]
 
-    group_cols = list(GEMM_TYPE_FIELDS) + ["_mx_block", "_mx_scale"]
+    group_cols = list(GEMM_TYPE_FIELDS) + ["_mx_block", "_mx_scale", "_mx_a_2d"]
     gemm_configs: List[GemmConfig] = []
     for group_key, gby in df.groupby(group_cols, sort=False):
-        *type_vals, mx_block, mx_scale = group_key
+        *type_vals, mx_block, mx_scale, a_2d = group_key
         sizes = gby[size_cols].values.tolist()
         fields = dict(zip(GEMM_TYPE_FIELDS, type_vals))
         gt = GemmType.from_hipblaslt(
@@ -168,7 +166,9 @@ def gemm_configs_from_gemm_dataframe(
             fields["compute_type"],
         )
         gemm_configs.append(
-            GemmConfig(gt, sizes, mx_block=int(mx_block) or None, mx_scale_type=mx_scale or None)
+            GemmConfig(
+                gt, sizes, mx_block=int(mx_block) or None, mx_scale_type=mx_scale or None, mx_a_2d=bool(a_2d)
+            )
         )
     return gemm_configs
 
@@ -186,9 +186,9 @@ def resolve_mx_defaults(gemm_configs: List[GemmConfig], arch: str) -> List[GemmC
     for gc in gemm_configs:
         if gc.mx and gc.mx_block is None and block is not None:
             gc = dataclasses.replace(gc, mx_block=block)
-        key = (gc.gemm_type, gc.mx, gc.mx_block, gc.mx_scale_type)
+        key = (gc.gemm_type, gc.mx, gc.mx_block, gc.mx_scale_type, gc.mx_a_2d)
         for i, other in enumerate(merged):
-            if (other.gemm_type, other.mx, other.mx_block, other.mx_scale_type) == key:
+            if (other.gemm_type, other.mx, other.mx_block, other.mx_scale_type, other.mx_a_2d) == key:
                 extra = [s for s in gc.sizes if s not in other.sizes]
                 merged[i] = dataclasses.replace(other, sizes=other.sizes + extra)
                 break
@@ -203,24 +203,31 @@ def _apply_config_mx(gemm_configs: List[GemmConfig], config: Dict[str, Any]) -> 
     A log row carries its MX format in scaleA / scaleB. Rows without one take the
     config's MX / MX_BLOCK / MX_SCALE_TYPE; rows with one must agree with it.
     """
-    if not config["MX"] and config["MX_BLOCK"] is None and config["MX_SCALE_TYPE"] is None:
+    mx_a_2d = bool(config.get("MX_A_2D"))
+    if not config["MX"] and config["MX_BLOCK"] is None and config["MX_SCALE_TYPE"] is None and not mx_a_2d:
         return gemm_configs
     out = []
     for gc in gemm_configs:
         if gc.gemm_type.data_type not in ("F4", "F8"):
             out.append(gc)
             continue
-        wanted = GemmConfig(
-            gc.gemm_type,
-            gc.sizes,
-            mx=bool(config["MX"]),
-            mx_block=config["MX_BLOCK"],
-            mx_scale_type=config["MX_SCALE_TYPE"],
-        )
-        if gc.mx_block is not None and mx_format(gc, config["ARCH"]) != mx_format(wanted, config["ARCH"]):
+        try:
+            wanted = GemmConfig(
+                gc.gemm_type,
+                gc.sizes,
+                mx=bool(config["MX"]),
+                mx_block=config["MX_BLOCK"],
+                mx_scale_type=config["MX_SCALE_TYPE"],
+                mx_a_2d=mx_a_2d,
+            )
+        except ValueError as e:
+            raise ValueError(f"GEMM_LOG_PATH row {gc.name}: {e}") from e
+        if gc.mx_block is not None and (
+            mx_format(gc, config["ARCH"]) != mx_format(wanted, config["ARCH"]) or gc.mx_a_2d != wanted.mx_a_2d
+        ):
             raise ValueError(
                 f"GEMM_LOG_PATH has {gc.name} with MX format {mx_format(gc, config['ARCH'])}, "
-                f"but the input config asks for {mx_format(wanted, config['ARCH'])}"
+                f"but the input config asks for {wanted.name} with MX format {mx_format(wanted, config['ARCH'])}"
             )
         out.append(gc if gc.mx_block is not None else wanted)
     return out
@@ -242,9 +249,13 @@ def validate_mx_arch_support(gemm_configs: List[GemmConfig], arch: str) -> None:
 
     Raises:
         ValueError: If any gemm_configs entry has mx=True while
-            HARDWARE_MAP[arch]["mx_scale"] == 0.
+            HARDWARE_MAP[arch]["mx_scale"] == 0, or any entry has mx_a_2d
+            on an arch whose mx_scale is not the gfx950 pre-swizzled value.
     """
-    if HARDWARE_MAP.get(arch, {}).get("mx_scale", 0) != 0:
+    mx_scale = HARDWARE_MAP.get(arch, {}).get("mx_scale", 0)
+    if mx_scale != MX_SCALING_FORMAT_PRESWIZZLED and any(gc.mx_a_2d for gc in gemm_configs):
+        raise ValueError(f"MX_A_2D (32x32 A scale) needs gfx950, not ARCH '{arch}'")
+    if mx_scale != 0:
         return
     if any(gc.mx for gc in gemm_configs):
         raise ValueError(
@@ -281,6 +292,7 @@ def get_gemm_problem(config: dict) -> None:
         mx=bool(config.get("MX", False)),
         mx_block=config.get("MX_BLOCK"),
         mx_scale_type=config.get("MX_SCALE_TYPE"),
+        mx_a_2d=bool(config.get("MX_A_2D", False)),
     )
     config["GemmProblems"] = resolve_mx_defaults([gemm_config], config["ARCH"])
 
@@ -355,6 +367,21 @@ def validate_input_config(config: Dict[str, Any]) -> None:
         )
 
 
+def _is_gfx950_mx(config: Dict[str, Any]) -> bool:
+    """Whether the config tunes an MX GEMM on a gfx950-family arch.
+
+    GemmProblems are not set yet when a list YAML is first defaulted, so the MX keys decide then.
+    """
+    if HARDWARE_MAP[config["ARCH"]]["mx_scale"] != MX_SCALING_FORMAT_PRESWIZZLED:
+        return False
+    problems = config.get("GemmProblems")
+    if problems:
+        return any(gp.mx for gp in problems)
+    return bool(
+        config.get("MX") or config.get("MX_BLOCK") or config.get("MX_A_2D") or str(config.get("DataType")) == "F4"
+    )
+
+
 def _resolve_search_space(config: Dict[str, Any]) -> str:
     """Resolve search_space from explicit value or backend defaults."""
     backend = config.get("backend", "ductile").lower()
@@ -366,6 +393,9 @@ def _resolve_search_space(config: Dict[str, Any]) -> str:
     ss = config.get("search_space")
     if ss is None:
         ss = "generic" if backend == "ductile" else "heuristic"
+        # TensileLite builds gfx950 MX kernels only with UseSubtileImpl, which only this space emits.
+        if _is_gfx950_mx(config):
+            ss = "subtile"
     else:
         ss = ss.lower()
         if ss not in VALID_SEARCH_SPACES:

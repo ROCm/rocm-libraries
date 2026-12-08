@@ -261,7 +261,12 @@ ONLY_INCLUDE_MIs_MI45X = {
 
 from typing import Any, Optional, Tuple
 
-from geko.constants import MX_SCALING_FORMAT, MX_SCALING_FORMAT_PRESWIZZLED, SUPPORTED_ARCH
+from geko.constants import (
+    MX_SCALING_FORMAT,
+    MX_SCALING_FORMAT_BLK32X32,
+    MX_SCALING_FORMAT_PRESWIZZLED,
+    SUPPORTED_ARCH,
+)
 
 # TensileLite LibraryLogic ``DeviceNames`` as emitted in YAML (asm_full conventions).
 LIBRARY_LOGIC_DEVICE_NAMES_GFX950 = '["Device 75a0"]'
@@ -432,6 +437,27 @@ def mx_scale_code(arch: Optional[str], fmt: Optional[Tuple[int, str]]) -> int:
     return MX_SCALING_FORMAT[fmt]
 
 
+def mx_format_from_scale_codes(code_a: int, code_b: int) -> Tuple[Optional[Tuple[int, str]], bool]:
+    """``(format, a_2d)`` of an A / B scale value pair; a_2d is True for the 32x32 A scale.
+
+    Raises:
+        ValueError: If the pair is not one MX format shared by A and B, or a
+            1020 A scale is not paired with a 1001 B scale.
+    """
+    code_a, code_b = int(code_a), int(code_b)
+    if MX_SCALING_FORMAT_BLK32X32 in (code_a, code_b):
+        if (code_a, code_b) != (MX_SCALING_FORMAT_BLK32X32, MX_SCALING_FORMAT_PRESWIZZLED):
+            raise ValueError(
+                f"scaleA {MX_SCALING_FORMAT_BLK32X32} (32x32 A scale) needs scaleB "
+                f"{MX_SCALING_FORMAT_PRESWIZZLED}; got scaleA={code_a}, scaleB={code_b}"
+            )
+        return (32, "E8"), True
+    fmt = mx_format_from_scale_code(code_a)
+    if fmt != mx_format_from_scale_code(code_b):
+        raise ValueError(f"A and B must share one MX format; got scaleA={code_a}, scaleB={code_b}")
+    return fmt, False
+
+
 def mx_format_from_scale_code(code: int) -> Optional[Tuple[int, str]]:
     """(block size, scale DataType) for a hipBLASLt scale value; None when it is not block scaling.
 
@@ -527,6 +553,9 @@ _CONFIG_OPTIONAL_COMMON = {
     # MX_BLOCK 16 and MX_SCALE_TYPE F8 (``MXAF8B16``). Only F4 and F8 take MX.
     "MX_BLOCK": None,
     "MX_SCALE_TYPE": None,
+    # A uses one scale per 32x32 block (hipBLASLt scale mode 1020, B stays 1001).
+    # Only gfx950 F8 TN; turns MX on.
+    "MX_A_2D": False,
     "search_space": None,
     "MACROTILE_OPT": False,
     "MT_DU": None,

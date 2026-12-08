@@ -52,13 +52,14 @@ def _base_template() -> dict:
     }
 
 
-def _mx_subtile_groups(tmp_path: Path, data_type: str, size: tuple) -> list:
+def _mx_subtile_groups(tmp_path: Path, data_type: str, size: tuple, mx_a_2d: bool = False) -> list:
     """Generate MX+subtile MI groups for a TN gfx950 problem with the subtile DepthU list."""
     cfg = _base_template()
     cfg["TRANSA"] = "T"
     cfg["search_space"] = "subtile"
     cfg["DataType"] = data_type
     cfg["Sizes"] = [list(size)]
+    cfg["MX_A_2D"] = mx_a_2d
 
     validate_input_config(cfg)
     apply_input_config_defaults(cfg)
@@ -67,7 +68,7 @@ def _mx_subtile_groups(tmp_path: Path, data_type: str, size: tuple) -> list:
 
     mi_log = tmp_path / "MI_finder_log"
     mi_log.mkdir(parents=True, exist_ok=True)
-    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True, mx_a_2d=mx_a_2d)
     return designer.generate_for_size(size, depthu_values=[64, 128, 256, 512, 1024])
 
 
@@ -568,6 +569,29 @@ def test_reject1_reject2_use_rounded_scale_bytes(mxfp8_groups: list) -> None:
         for mt in meta["MT"]:
             assert loaded >= MIDesign._mx_scale_bytes(period, 32, mt)
     assert any(g["MatrixInstruction"].metadata["MT"][0] % 32 for g in mxfp8_groups)
+
+
+@pytest.mark.cg_components
+def test_mx_scale_bytes_2d_a_scale_keeps_one_row_per_group() -> None:
+    """The 32x32 A scale stores 1 scale row per 32-row group, so TL needs 1/32 of the 1D bytes."""
+    assert MIDesign._mx_scale_bytes(512, 32, 128, rows_per_group=1) == 16 * 128 // 32
+    assert MIDesign._mx_scale_bytes(512, 32, 48, rows_per_group=1) == 16 * 64 // 32
+
+
+@pytest.mark.cg_components
+def test_reject1_2d_a_scale_loads_a_dword_per_thread(mxfp8_groups: list, tmp_path: Path) -> None:
+    """The 2D A scale accepts every 1D group and more, within num_threads * 4 bytes."""
+    groups_2d = _mx_subtile_groups(tmp_path, "F8", (4096, 4096, 1, 8192), mx_a_2d=True)
+
+    def keys(groups: list) -> set:
+        return {(tuple(g["MatrixInstruction"].values), g["MatrixInstruction"].metadata["DepthU"]) for g in groups}
+
+    assert keys(mxfp8_groups) < keys(groups_2d)
+    for group in groups_2d:
+        meta = group["MatrixInstruction"].metadata
+        period = 256 if "PrefetchGlobalRead" in group else meta["DepthU"]
+        assert _num_threads(group) * 4 >= MIDesign._mx_scale_bytes(period, 32, meta["MT"][0], rows_per_group=1)
+        assert _num_threads(group) * 16 >= MIDesign._mx_scale_bytes(period, 32, meta["MT"][1])
 
 
 @pytest.mark.cg_components
