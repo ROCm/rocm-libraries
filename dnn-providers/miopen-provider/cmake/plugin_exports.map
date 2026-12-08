@@ -9,7 +9,7 @@
     global:
         hipdnnPlugin*;
         hipdnnEnginePlugin*;
-        hipdnnHeuristicPlugin*;
+        hipdnnHeuristic*;
     local:
         *;
 };

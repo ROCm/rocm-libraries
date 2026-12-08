@@ -4,15 +4,26 @@
 
 """Checks the dynamic symbol table of the MIOpen hipDNN plugin.
 
-The plugin must export only its hipdnn* entry points, as text (`T`) symbols.
+The plugin must export only its hipdnn* entry points, as text (`T`) symbols,
+and must export every entry point hipDNN requires of an engine plugin.
 An exported C++ standard library instantiation (`W`, `V`) or unique inline
 static (`u`) lets libMIOpen and its dependencies bind into the plugin, which
 then stays mapped after hipDNN unloads it under HIPDNN_PLUGIN_UNLOAD_EAGER.
 
 Reads `<nm> -D --defined-only <plugin>`, or the same text from a file given
-with --nm-output, and prints one `plugin exports check: PASS` or
-`plugin exports check: FAIL` line; exits 0 only on PASS. An empty symbol list
-fails, so a stripped plugin or a failed nm run cannot pass.
+with --nm-output, and prints one of three results:
+
+- `plugin exports check: PASS`, exit 0: the symbol table satisfies the policy.
+- `plugin exports check: REJECT`, exit 1: the symbol table was read and
+  violates the policy (a symbol that is not a `T` hipdnn* symbol, or a
+  missing required entry point).
+- `plugin exports check: ERROR`, exit 2: the symbol table could not be read
+  (nm cannot be run or exits non-zero, the --nm-output file cannot be read,
+  or the output has unparsable lines or no symbols at all). An error is not
+  a rejection: a stripped plugin or a failed nm run neither passes nor
+  rejects.
+
+Command-line usage errors also exit 2, through argparse.
 """
 
 import argparse
@@ -21,9 +32,36 @@ import sys
 from pathlib import Path
 
 PASS = "plugin exports check: PASS"
-FAIL = "plugin exports check: FAIL"
-REQUIRED_SYMBOL = "hipdnnPluginGetName"
+REJECT = "plugin exports check: REJECT"
+ERROR = "plugin exports check: ERROR"
+EXIT_PASS = 0
+EXIT_REJECT = 1
+EXIT_ERROR = 2
 EXPORT_PREFIX = "hipdnn"
+
+# The entry points hipDNN's backend loads with SharedLibrary::getSymbol, which throws when
+# the symbol is absent: PluginBase::resolveSymbols in
+# projects/hipdnn/backend/src/plugin/PluginCore.cpp and EnginePlugin::resolveSymbols in
+# projects/hipdnn/backend/src/plugin/EnginePlugin.cpp. The symbols those functions load with
+# tryAssignSymbol are optional and not listed.
+REQUIRED_SYMBOLS = (
+    "hipdnnPluginGetName",
+    "hipdnnPluginGetVersion",
+    "hipdnnPluginGetType",
+    "hipdnnPluginGetLastErrorString",
+    "hipdnnEnginePluginGetAllEngineIds",
+    "hipdnnEnginePluginCreate",
+    "hipdnnEnginePluginDestroy",
+    "hipdnnEnginePluginSetStream",
+    "hipdnnEnginePluginGetApplicableEngineIds",
+    "hipdnnEnginePluginGetEngineDetails",
+    "hipdnnEnginePluginDestroyEngineDetails",
+    "hipdnnEnginePluginGetWorkspaceSize",
+    "hipdnnEnginePluginCreateExecutionContext",
+    "hipdnnEnginePluginDestroyExecutionContext",
+    "hipdnnEnginePluginGetWorkspaceSizeFromExecutionContext",
+    "hipdnnEnginePluginExecuteOpGraph",
+)
 
 
 def parse_nm(text: str) -> tuple[list[tuple[str, str]], list[str]]:
@@ -56,9 +94,10 @@ def run_nm(nm: str, plugin: str) -> tuple[str, str]:
             [nm, "-D", "--defined-only", plugin],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         return "", f"cannot run {nm}: {error}"
     if result.returncode != 0:
         return "", f"{nm} exited {result.returncode}: {result.stderr.strip()}"
@@ -79,44 +118,51 @@ def main(argv: list[str]) -> int:
     if args.nm_output is not None:
         try:
             text = args.nm_output.read_text(encoding="utf-8")
-        except OSError as error:
-            print(f"{FAIL}: cannot read {args.nm_output}: {error}")
-            return 1
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"{ERROR}: cannot read {args.nm_output}: {error}")
+            return EXIT_ERROR
     else:
         text, error = run_nm(args.nm, args.plugin)
         if error:
-            print(f"{FAIL}: {error}")
-            return 1
+            print(f"{ERROR}: {error}")
+            return EXIT_ERROR
 
     symbols, unparsed = parse_nm(text)
     if unparsed:
-        print(f"{FAIL}: {len(unparsed)} unparsable nm lines for {args.plugin}:")
+        print(f"{ERROR}: {len(unparsed)} unparsable nm lines for {args.plugin}:")
         for line in unparsed:
             print(f"  {line}")
-        return 1
+        return EXIT_ERROR
     if not symbols:
-        print(f"{FAIL}: {args.plugin} lists no defined dynamic symbols")
-        return 1
+        print(f"{ERROR}: {args.plugin} lists no defined dynamic symbols")
+        return EXIT_ERROR
 
     unexpected = [
         (symbol_type, name)
         for symbol_type, name in symbols
         if symbol_type != "T" or not name.startswith(EXPORT_PREFIX)
     ]
+    exported = {name for symbol_type, name in symbols if symbol_type == "T"}
+    missing = [name for name in REQUIRED_SYMBOLS if name not in exported]
     if unexpected:
         print(
-            f"{FAIL}: {args.plugin} exports {len(unexpected)} symbols other than "
+            f"{REJECT}: {args.plugin} exports {len(unexpected)} symbols other than "
             f"{EXPORT_PREFIX}* text symbols:"
         )
         for symbol_type, name in unexpected:
             print(f"  {symbol_type} {name}")
-        return 1
-    if REQUIRED_SYMBOL not in {name for _, name in symbols}:
-        print(f"{FAIL}: {args.plugin} does not export {REQUIRED_SYMBOL}")
-        return 1
+    if missing:
+        print(
+            f"{REJECT}: {args.plugin} does not export {len(missing)} required "
+            "entry points as text symbols:"
+        )
+        for name in missing:
+            print(f"  {name}")
+    if unexpected or missing:
+        return EXIT_REJECT
 
     print(f"{PASS} ({len(symbols)} symbols)")
-    return 0
+    return EXIT_PASS
 
 
 if __name__ == "__main__":

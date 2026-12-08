@@ -605,9 +605,11 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
 
     # The plugin must export only its hipdnn* entry points (cmake/plugin_exports.map);
     # check_plugin_exports.py reads its dynamic symbol table with nm. The second entry runs the
-    # check on the stand-in, which is linked without the export list, and requires the
-    # "plugin exports check: FAIL" line, so a script error does not count as a rejection. The
-    # third runs the script's own tests and needs no build.
+    # check on the stand-in, which is linked without the export list. It passes only on the
+    # script's policy rejection line, "plugin exports check: REJECT", and fails on its
+    # "plugin exports check: ERROR" line, so a script or nm error (nm not runnable, nm failing,
+    # no symbols listed) does not count as a rejection. The third runs the script's own tests
+    # and needs no build.
     if(Python3_EXECUTABLE)
         enable_testing()
         set(miopen_plugin_export_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_plugin_exports.py")
@@ -622,9 +624,19 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
                     COMMAND ${Python3_EXECUTABLE} ${miopen_plugin_export_script}
                             --nm ${CMAKE_NM} $<TARGET_FILE:miopen_plugin_public_stand_in>)
                 set_tests_properties(${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin
-                    PROPERTIES PASS_REGULAR_EXPRESSION "plugin exports check: FAIL")
+                    PROPERTIES
+                        PASS_REGULAR_EXPRESSION "plugin exports check: REJECT"
+                        FAIL_REGULAR_EXPRESSION "plugin exports check: ERROR")
                 list(APPEND miopen_plugin_export_tests
                      ${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin)
+            elseif(NOT TARGET MIOpen_private)
+                message(STATUS "miopen-provider: plugin export negative control not registered: "
+                               "miopen_plugin_public_stand_in not built (MIOpen_private target "
+                               "not found)")
+            else()
+                message(STATUS "miopen-provider: plugin export negative control not registered: "
+                               "miopen_plugin_public_stand_in not built "
+                               "(${miopen_plugin_abi_script} not found)")
             endif()
         elseif(NOT WIN32)
             message(STATUS "miopen-provider: plugin export check not registered: CMAKE_NM not set")
