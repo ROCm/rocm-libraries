@@ -246,6 +246,7 @@ def _arch_facts(args) -> list[tuple[str, int, str]]:
     """The gfx1250 limits and Python budgets the C++ port restates, as (name, value,
     source): arch limits from arch_specs.json, kernel budgets from the builder modules.
     The unit test static_asserts the port's constants against them."""
+    from kernels.common import conv_direct_dw_fwd_wmma as dw_wmma
     from kernels.common import conv_direct_fwd_gstream_wmma as gstream
     from kernels.common import conv_direct_fwd_tapouter_wmma as tapouter
     from kernels.common import conv_direct_fwd_wmma as fwd_wmma
@@ -271,6 +272,7 @@ def _arch_facts(args) -> list[tuple[str, int, str]]:
         ("SMALL_WMMA_VGPR_BUDGET", small.SMALL_WMMA_VGPR_BUDGET, "small_wmma"),
         ("SMALLC_MAX_C", small.SMALLC_MAX_C, "small_wmma"),
         ("SMALLK_MAX_K", small.SMALLK_MAX_K, "small_wmma"),
+        ("DW_FWD_WMMA_MAX_GRID_DIM", dw_wmma.DW_FWD_WMMA_MAX_GRID_DIM, "dw_fwd_wmma"),
     ]
 
 

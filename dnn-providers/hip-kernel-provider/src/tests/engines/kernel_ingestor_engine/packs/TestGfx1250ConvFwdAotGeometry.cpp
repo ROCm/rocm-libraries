@@ -46,6 +46,7 @@ static_assert(port::direct_fwd_wmma::POLY_ZERO_LANE_CH == pinned::POLY_ZERO_LANE
 static_assert(port::SMALL_WMMA_VGPR_BUDGET == pinned::SMALL_WMMA_VGPR_BUDGET);
 static_assert(port::SMALLC_MAX_C == pinned::SMALLC_MAX_C);
 static_assert(port::SMALLK_MAX_K == pinned::SMALLK_MAX_K);
+static_assert(port::MAX_GRID_DIM == pinned::DW_FWD_WMMA_MAX_GRID_DIM);
 
 namespace
 {

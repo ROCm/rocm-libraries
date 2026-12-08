@@ -21,6 +21,10 @@
  * rule after it for this family), and DwFwdWmmaSpec.grid() / threads_per_block (the
  * launch_geometry() direct_launch_geometry falls back to).
  *
+ * Pinned by static_assert (TestGfx1250ConvFwdAotGeometry.cpp, against the generated vector
+ * header): the gridDim.z cap DW_FWD_WMMA_MAX_GRID_DIM 65535 that refuse() applies to
+ * ceil(N / w_fold) * ceil(Ho / block_h), as the shared MAX_GRID_DIM.
+ *
  * Unchecked agreements (restated by hand, pinned only by the golden vectors):
  * - the spec defaults block_waves 4, block_h 8, w_fold 1, prefetch_rows 2;
  * - DW_FWD_WMMA_WAVE 32, DW_FWD_WMMA_MAX_WAVES 16, DW_FWD_WMMA_WIDE_WAVES 8,
