@@ -95,7 +95,7 @@ try
         *tau, *workArr, *workArr2;
     rocblas_device_malloc mem(handle, size_VUtmp, size_UVtmpZ, size_scalars, size_work1, size_work2,
                               size_work3, size_work4, size_work5_ipiv, size_splits, size_tmptau_W,
-                              size_tau, size_workArr, size_workArr, size_workArr2);
+                              size_tau, size_workArr, size_workArr2);
 
     if(!mem)
         return rocblas_status_memory_error;
