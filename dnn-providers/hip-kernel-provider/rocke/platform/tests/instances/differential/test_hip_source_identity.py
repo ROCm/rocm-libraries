@@ -51,6 +51,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -116,11 +117,10 @@ def test_the_family_lists_name_families() -> None:
 
 # One emitter process of a family's check: one config_chunks range of its
 # configs. This bounds a hung emitter below the 120 s per-test limit of the
-# rocke_hip_source_identity CTest,
-# so the hang is reported here rather than as a pytest-timeout kill. A family's
-# check then lowers its kernels with the C++ engine, a run that engines.py
-# bounds on its own; it takes a few seconds for the largest family, so the two
-# together stay well inside the per-test limit.
+# rocke_hip_source_identity CTest, so the hang is reported here rather than as
+# a pytest-timeout kill. A family's check then lowers its kernels with the C++
+# engine, a run that engines.py bounds on its own; it takes a few seconds for
+# the largest family, so the two together stay well inside the per-test limit.
 EMITTER_TIMEOUT_S = 100
 
 # How a builder refusing a config ends: the exception line of one of these.
@@ -136,6 +136,13 @@ FAMILIES = run_diff.find_families(python_only=True)
 # cap also bounds memory, as a family's check holds all of its kernels until it
 # has compared them.
 MAX_PREFETCHED_FAMILIES = run_diff.MAX_FAMILY_WORKERS
+
+# At most this many emitter processes run at once, whatever families they
+# serve: a family's check runs its config_chunks ranges side by side, and each
+# emitter process holds a few hundred MB.
+_EMITTER_SLOTS = threading.BoundedSemaphore(
+    min(MAX_PREFETCHED_FAMILIES, run_diff.available_cpus())
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -156,7 +163,10 @@ def _hip_case_runs(name: str, src_dir: Path, indices: list[int]) -> list[Emitter
     """Run one family's emitter in the hip-case mode over the configs
     ``indices``, in one process; return every config it ran."""
     emitter = src_dir / f"{name}_emit.py"
-    with tempfile.TemporaryDirectory(prefix=f"hip_identity_{name}_") as out_dir:
+    with (
+        _EMITTER_SLOTS,
+        tempfile.TemporaryDirectory(prefix=f"hip_identity_{name}_") as out_dir,
+    ):
         proc = subprocess.run(
             [
                 sys.executable,
@@ -349,6 +359,26 @@ def test_only_builder_refusals_and_the_end_of_the_list_pass(tmp_path: Path) -> N
     ]
 
 
+def test_the_runs_of_a_family_split_in_chunks_merge_in_index_order(
+    tmp_path: Path,
+) -> None:
+    """The chunked runs of a family come back as one run of every config, in
+    index order, each chunk ending at the end of the list on its own, with the
+    same failures the single process finds."""
+    (tmp_path / "outcomes_emit.py").write_text(_OUTCOME_EMITTER, encoding="utf-8")
+    single = _hip_case_runs("outcomes", tmp_path, list(range(10)))
+    chunked = _hip_case_runs_in_chunks(
+        "outcomes", tmp_path, [range(0, 10, 2), range(1, 10, 2)]
+    )
+    # Each chunk stops at its own first index past the list: 8 and 9.
+    assert [run.index for run in chunked] == list(range(10))
+    assert [run.index for run in chunked if run_diff.is_end_emission(run.emission)] == [
+        8,
+        9,
+    ]
+    assert _unexpected_failures(chunked) == _unexpected_failures(single)
+
+
 def _store_one_kernel() -> KernelDef:
     builder = IRBuilder("store_one")
     out = builder.param("D", PtrType(F32, "global"))
@@ -494,19 +524,30 @@ class FamilyCheck:
     python_refusals: list[HipRefusal]
 
 
-def _check_family(name: str, src_dir: Path, blessed_count: int) -> FamilyCheck:
-    """Run ``name``'s emitter in the hip-case mode over every config, in one
-    process per ``run_diff.config_chunks`` range of its ``blessed_count``
-    blessed configs, side by side; lower the kernels of the configs that built
-    them with the C++ engine, and compare each kernel's two outcomes."""
-    chunks = run_diff.config_chunks(name, blessed_count)
+def _hip_case_runs_in_chunks(
+    name: str, src_dir: Path, chunks: list[range]
+) -> list[EmitterRun]:
+    """``_hip_case_runs`` over each of ``chunks`` (``run_diff.config_chunks``),
+    side by side, one process each; every config any of them ran, in index
+    order."""
     with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
-        chunk_runs = pool.map(
-            lambda chunk: _hip_case_runs(name, src_dir, list(chunk)), chunks
+        runs_of_chunks = list(
+            pool.map(lambda chunk: _hip_case_runs(name, src_dir, list(chunk)), chunks)
         )
-        runs = sorted(
-            (run for runs in chunk_runs for run in runs), key=lambda run: run.index
-        )
+    return sorted(
+        (run for chunk_runs in runs_of_chunks for run in chunk_runs),
+        key=lambda run: run.index,
+    )
+
+
+def _check_family(name: str, src_dir: Path, blessed_end: int) -> FamilyCheck:
+    """Run ``name``'s emitter in the hip-case mode over every config, in one
+    process per ``run_diff.config_chunks`` range (``blessed_end``: its blessed
+    config end), side by side; lower the kernels of the configs that built them
+    with the C++ engine, and compare each kernel's two outcomes."""
+    runs = _hip_case_runs_in_chunks(
+        name, src_dir, run_diff.config_chunks(name, blessed_end)
+    )
     emissions = [run.emission for run in runs]
     if name in run_diff.NO_KERNEL_FAMILIES or any(
         map(run_diff.mode_unsupported, emissions)
@@ -568,17 +609,15 @@ def family_checks(
         for item in request.session.items
         if getattr(item, "function", None) is test_both_engines_emit_the_same_hip_source
     ]
-    blessed_counts = run_diff.blessed_config_counts(
-        (name, source_dirs[name]) for name in selected
+    config_ends = run_diff.blessed_config_ends(
+        run_diff.anchored_golden_files((name, source_dirs[name]) for name in selected)
     )
     pool = ThreadPoolExecutor(
         max_workers=min(MAX_PREFETCHED_FAMILIES, run_diff.available_cpus())
     )
     try:
         yield {
-            name: pool.submit(
-                _check_family, name, source_dirs[name], blessed_counts[name]
-            )
+            name: pool.submit(_check_family, name, source_dirs[name], config_ends[name])
             for name in selected
         }
     finally:

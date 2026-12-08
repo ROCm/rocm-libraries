@@ -51,10 +51,11 @@
 
 import argparse
 import ast
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -280,31 +281,59 @@ def config_limit(family: str) -> int:
 CONFIGS_PER_PROCESS = 48
 
 
-def blessed_config_counts(families: Iterable[tuple[str, Path]]) -> dict[str, int]:
-    """How far each of ``families``' configs reached when its golden file was
-    recorded (``GoldenStore.config_count``), reading each golden file once."""
-    stores: dict[Path, GoldenStore] = {}
-    counts = {}
+def anchored_golden_files(
+    families: Iterable[tuple[str, Path]],
+) -> dict[Path, set[str]]:
+    """Each golden file that anchors some of ``families`` (``golden_file_for``,
+    beside their emitters), with the families it anchors."""
+    files: dict[Path, set[str]] = {}
     for name, src_dir in families:
-        golden_file = golden_file_for(src_dir)
-        if golden_file not in stores:
-            stores[golden_file] = GoldenStore.load(golden_file)
-        counts[name] = stores[golden_file].config_count(name)
-    return counts
+        files.setdefault(golden_file_for(src_dir), set()).add(name)
+    return files
 
 
-def config_chunks(family: str, blessed_count: int) -> list[range]:
+def blessed_config_ends(golden_files: Mapping[Path, Iterable[str]]) -> dict[str, int]:
+    """Each family's ``GoldenStore.config_end`` in the golden file that holds it,
+    from ``{golden file: its families}`` (``anchored_golden_files``, or a run's
+    --golden-file for every family), reading each file once."""
+    config_ends: dict[str, int] = {}
+    for golden_file, names in golden_files.items():
+        store = GoldenStore.load(golden_file)
+        for name in names:
+            config_ends[name] = store.config_end(name)
+    return config_ends
+
+
+def config_chunks(family: str, blessed_end: int) -> list[range]:
     """The configs a run emits for ``family``, split over one emitter process
-    per range: enough processes that each runs about CONFIGS_PER_PROCESS of its
-    ``blessed_count`` blessed configs (``blessed_config_counts``), and process
-    ``k`` of ``n`` runs every ``n``-th config from config ``k``, so configs that
+    per range: enough processes that each runs about CONFIGS_PER_PROCESS of the
+    configs below ``blessed_end`` (``blessed_config_ends``), and process ``k``
+    of ``n`` runs every ``n``-th config from config ``k``, so configs that
     neighbour each other in the list, which are often alike in cost, spread
     over the processes. Each range runs on to ``config_limit(family)``, where
     its process stops at the end of the emitter's list, so configs past the
     blessed ones still run. A family with no blessed config is one range."""
     limit = config_limit(family)
-    processes = max(1, -(-min(blessed_count, limit) // CONFIGS_PER_PROCESS))
+    blessed = min(blessed_end, limit)
+    processes = max(1, math.ceil(blessed / CONFIGS_PER_PROCESS))
     return [range(start, limit, processes) for start in range(processes)]
+
+
+def golden_emitter_tasks(
+    families: Iterable[tuple[str, Path]],
+    flavors: Sequence[str],
+    config_ends: Mapping[str, int],
+) -> list[tuple[str, Path, str, range]]:
+    """The emitter processes a golden run of ``families`` at ``flavors`` starts:
+    ``(family, emitter directory, flavor, configs)``, one per ``config_chunks``
+    range of each (family, flavor) pair it emits (``emission_flavors``), with
+    each family's blessed config end from ``config_ends`` (0 when absent)."""
+    return [
+        (name, src_dir, flavor, configs)
+        for name, src_dir in families
+        for flavor in emission_flavors(name, flavors)
+        for configs in config_chunks(name, config_ends.get(name, 0))
+    ]
 
 
 def _reference_python_on_path() -> None:
@@ -1292,13 +1321,16 @@ def _default_family_workers(task_count: int, children_per_task: int) -> int:
     )
 
 
-def python_reference_shas(name, mode, canonical, src_dir, flavor=None, configs=None):
+def python_reference_shas(
+    name, mode, canonical, src_dir, flavor=None, configs: Sequence[int] | None = None
+):
     """One family's Python reference hashes, {config index: sha}, without the
-    C++ engine: what a golden records, for LLVM flavor ``flavor``, over the
-    ascending ``configs`` (default: every config up to ``config_limit``) in
-    one emitter process, which stops at the end of the emitter's list. Returns (shas, error); a family whose emitter does not
-    accept the mode yields ({}, None). With ``canonical``, an output without a
-    canonical form is an error: no hash stands in for it."""
+    C++ engine: what a golden records, for LLVM flavor ``flavor``. One emitter
+    process runs ``configs`` in order (default: every config up to
+    ``config_limit``) and stops at the end of the emitter's list. Returns
+    (shas, error); a family whose emitter does not accept the mode yields
+    ({}, None). With ``canonical``, an output without a canonical form is an
+    error: no hash stands in for it."""
     if configs is None:
         configs = range(config_limit(name))
     batch = _run_python_batch(
@@ -1332,18 +1364,27 @@ def python_reference_shas(name, mode, canonical, src_dir, flavor=None, configs=N
     return shas, None
 
 
-def python_reference_families(families, flavors, mode, canonical, family_workers):
-    """`python_reference_shas` for every (family, flavor) pair a run emits
-    (``emission_flavors``), each split into its ``config_chunks``, in one pool:
-    no flavor waits for another flavor's slowest family, and no family's
-    configs wait for one process. Returns
-    {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
+def python_reference_families(
+    families,
+    flavors,
+    mode,
+    canonical,
+    family_workers,
+    config_ends: Mapping[str, int] | None = None,
+):
+    """`python_reference_shas` for every emitter process of
+    ``golden_emitter_tasks``, in one pool of ``family_workers``: no flavor
+    waits for another flavor's slowest family, and no family's configs wait
+    for one process. ``config_ends`` holds each family's blessed config end
+    (default: ``blessed_config_ends`` of the golden files that anchor them).
+    Returns {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
     ``flavors``; a family emitted at one flavor fills every one."""
     results = {flavor: ({}, []) for flavor in flavors}
     if not families:
         return results
-    counts = blessed_config_counts(families)
-    emitted: dict[tuple[str, str], tuple[dict, list]] = {}
+    if config_ends is None:
+        config_ends = blessed_config_ends(anchored_golden_files(families))
+    emitted: dict[tuple[str, str], tuple[dict[str, str], list[str]]] = {}
     with ThreadPoolExecutor(max_workers=family_workers) as pool:
         futures = {
             pool.submit(
@@ -1353,11 +1394,11 @@ def python_reference_families(families, flavors, mode, canonical, family_workers
                 canonical,
                 src_dir,
                 flavor,
-                configs=chunk,
+                configs=configs,
             ): (name, flavor)
-            for name, src_dir in families
-            for flavor in emission_flavors(name, flavors)
-            for chunk in config_chunks(name, counts[name])
+            for name, src_dir, flavor, configs in golden_emitter_tasks(
+                families, flavors, config_ends
+            )
         }
         for future in as_completed(futures):
             chunk_shas, error = future.result()
@@ -1467,9 +1508,9 @@ def main():
         type=int,
         default=0,
         help="emitter tasks to run concurrently: families for a parity run, "
-        "(family, flavor) pairs for --python-only (default: at most 8, and "
-        "no more than the available CPUs hold at one or two emitter processes "
-        "per task)",
+        "emitter processes (one config_chunks range of a family at one flavor) "
+        f"for --python-only (default: at most {MAX_FAMILY_WORKERS}, and no more "
+        "than the available CPUs hold at one or two emitter processes per task)",
     )
     ap.add_argument(
         "--record-golden",
@@ -1582,11 +1623,13 @@ def main():
             run_fams = [(name, d) for name, d in fams if shard.owns(name)]
         status = 0
         selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
+        config_ends = blessed_config_ends(_golden_files(args, run_fams))
         jobs = args.jobs or _default_family_workers(
-            len(run_fams) * len(selected), GOLDEN_CHILDREN_PER_TASK
+            len(golden_emitter_tasks(run_fams, selected, config_ends)),
+            GOLDEN_CHILDREN_PER_TASK,
         )
         references = python_reference_families(
-            run_fams, selected, args.mode, args.canonical, jobs
+            run_fams, selected, args.mode, args.canonical, jobs, config_ends
         )
         for flavor in selected:
             print(
@@ -1714,10 +1757,7 @@ def _golden_files(args, fams) -> dict[Path, set[str]]:
     an explicit --golden-file takes every family."""
     if _explicit_golden_file(args):
         return {Path(args.golden_file): {name for name, _ in fams}}
-    files: dict[Path, set[str]] = {}
-    for name, src_dir in fams:
-        files.setdefault(golden_file_for(src_dir), set()).add(name)
-    return files
+    return anchored_golden_files(fams)
 
 
 def _misrouted_families(kind, flavor, fams) -> list[str]:

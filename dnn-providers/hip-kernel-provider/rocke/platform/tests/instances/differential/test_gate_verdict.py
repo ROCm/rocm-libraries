@@ -490,7 +490,7 @@ class TestBatchAndBuildReuse(unittest.TestCase):
             families = [("first", root), ("second", root)]
             with mock.patch.dict(os.environ, {"ROCKE_LLVM_FLAVOR": "not-a-flavor"}):
                 results = run_diff.python_reference_families(
-                    families, flavors, "ll", False, 4
+                    families, flavors, "ll", False, 4, config_ends={}
                 )
                 self.assertEqual(os.environ["ROCKE_LLVM_FLAVOR"], "not-a-flavor")
         self.assertEqual(sorted(results), sorted(flavors))

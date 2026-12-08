@@ -23,6 +23,7 @@ skip in a platform-only tree. Importing run_diff creates its /tmp working dir.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -121,7 +122,7 @@ class TestFamiliesThatBuildNoKernel(unittest.TestCase):
         families = [("conv_abi", Path("lib")), ("plat", Path("platform"))]
         with mock.patch.object(run_diff, "python_reference_shas", reference):
             results = run_diff.python_reference_families(
-                families, list(self.FLAVORS), "ll", False, 2
+                families, list(self.FLAVORS), "ll", False, 2, config_ends={}
             )
         self.assertEqual(
             sorted(emitted),
@@ -139,17 +140,64 @@ class TestFamiliesThatBuildNoKernel(unittest.TestCase):
 
         with mock.patch.object(run_diff, "python_reference_shas", reference):
             results = run_diff.python_reference_families(
-                [("conv_abi", Path("lib"))], list(self.FLAVORS), "ll", False, 1
+                [("conv_abi", Path("lib"))],
+                list(self.FLAVORS),
+                "ll",
+                False,
+                1,
+                config_ends={},
             )
         for flavor in self.FLAVORS:
             self.assertEqual(results[flavor], ({}, [("conv_abi", "emitter crashed")]))
 
 
-# An emitter of 75 configs, each printing its index; each run appends its pid and
-# the config it ran to calls.txt beside it, so a test sees which process ran
-# which config. Config 50 ends its process when the file crash.txt is beside it.
+class TestConfigChunks(unittest.TestCase):
+    """A golden run splits each family's configs over emitter processes of
+    about run_diff.CONFIGS_PER_PROCESS of its blessed configs each
+    (config_chunks), process k of n running every n-th config from k."""
+
+    SIZE = run_diff.CONFIGS_PER_PROCESS
+    LIMIT = run_diff.config_limit("gemm")
+
+    def test_a_family_is_split_by_its_blessed_configs(self):
+        self.assertEqual(
+            run_diff.config_chunks("gemm", 2 * self.SIZE + 6),
+            [range(0, self.LIMIT, 3), range(1, self.LIMIT, 3), range(2, self.LIMIT, 3)],
+        )
+        self.assertEqual(
+            run_diff.config_chunks("gemm", 2 * self.SIZE),
+            [range(0, self.LIMIT, 2), range(1, self.LIMIT, 2)],
+        )
+
+    def test_a_family_without_blessed_configs_is_one_process(self):
+        self.assertEqual(run_diff.config_chunks("gemm", 0), [range(0, self.LIMIT)])
+
+    def test_the_chunks_cover_every_config_up_to_the_limit_once(self):
+        size = self.SIZE
+        for blessed_end in (
+            1,
+            size - 1,
+            size,
+            size + 1,
+            4 * size,
+            self.LIMIT,
+            self.LIMIT + 100,
+        ):
+            chunks = run_diff.config_chunks("gemm", blessed_end)
+            with self.subTest(blessed_end=blessed_end):
+                self.assertEqual(
+                    sorted(index for chunk in chunks for index in chunk),
+                    list(range(self.LIMIT)),
+                )
+
+
+# An emitter of 75 configs, each printing "config <index>"; each run appends its
+# pid and the config it ran to calls.txt beside it, so a test sees which process
+# ran which config. Config 50 ends its process when the file crash.txt is beside
+# it.
 _CHUNKED_EMITTER = """
-import os, sys
+import os
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -169,37 +217,9 @@ def main():
 """
 
 
-class TestFamilyConfigChunks(unittest.TestCase):
-    """A golden run splits each family's configs over emitter processes of
-    about run_diff.CONFIGS_PER_PROCESS of its blessed configs each
-    (config_chunks), process k of n running every n-th config from k, and
-    merges them back into one set of hashes per family."""
-
-    def test_a_family_is_split_by_its_blessed_configs(self):
-        size = run_diff.CONFIGS_PER_PROCESS
-        limit = run_diff.config_limit("gemm")
-        self.assertEqual(
-            run_diff.config_chunks("gemm", 2 * size + 6),
-            [range(0, limit, 3), range(1, limit, 3), range(2, limit, 3)],
-        )
-        self.assertEqual(
-            run_diff.config_chunks("gemm", 2 * size),
-            [range(0, limit, 2), range(1, limit, 2)],
-        )
-
-    def test_a_family_without_blessed_configs_is_one_process(self):
-        limit = run_diff.config_limit("gemm")
-        self.assertEqual(run_diff.config_chunks("gemm", 0), [range(0, limit)])
-
-    def test_the_chunks_cover_every_config_up_to_the_limit_once(self):
-        limit = run_diff.config_limit("gemm")
-        for blessed in (1, 47, 48, 49, 200, limit, limit + 100):
-            chunks = run_diff.config_chunks("gemm", blessed)
-            with self.subTest(blessed=blessed):
-                self.assertEqual(
-                    sorted(index for chunk in chunks for index in chunk),
-                    list(range(limit)),
-                )
+class TestChunkedGoldenRun(unittest.TestCase):
+    """python_reference_families runs a family's config_chunks ranges in their
+    own processes and merges them back into one set of hashes per family."""
 
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -225,7 +245,13 @@ class TestFamilyConfigChunks(unittest.TestCase):
     def test_the_chunks_merge_into_every_config_of_the_family(self):
         shas, errors = self.run_family()
         self.assertEqual(errors, [])
-        self.assertEqual(list(shas["fam"]), [str(index) for index in range(75)])
+        self.assertEqual(
+            shas["fam"],
+            {
+                str(index): hashlib.sha256(f"config {index}".encode()).hexdigest()
+                for index in range(75)
+            },
+        )
         processes: dict[str, list[int]] = {}
         for line in (self.parity / "calls.txt").read_text().splitlines():
             pid, index = line.split()
