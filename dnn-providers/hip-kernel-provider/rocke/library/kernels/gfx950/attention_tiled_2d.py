@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from typing import ClassVar, Optional, Tuple
 
 from kernels.common._fmha_common import check_head_counts
+from kernels.common import _presence_gate as _pg
 from kernels.common._attention_additive_bias import (
     add_additive_bias,
     declare_additive_bias_params,
@@ -93,6 +94,12 @@ from rocke.helpers.attention import (
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.layouts import TransposeLdsReader
+from rocke.helpers.runtime_params import (
+    RuntimeFlags,
+    uniform_if,
+    uniform_scope,
+    unswitch,
+)
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     TensorDescriptor,
@@ -134,6 +141,17 @@ _warp_xor_reduce_max = warp_xor_reduce_max
 _warp_xor_reduce_max_32lane = warp_xor_reduce_max_32lane
 _warp_xor_reduce_sum = warp_xor_reduce_sum
 _warp_xor_reduce_sum_32lane = warp_xor_reduce_sum_32lane
+
+# Features a runtime flag can switch off, and the spec field that compiles each in.
+RUNTIME_FLAG_FIELDS = {
+    "sinks": "use_sinks",
+    "emit_lse": "emit_lse",
+    "softcap": "has_softcap",
+    "additive_bias": "use_additive_bias",
+    "alibi": "use_alibi",
+    "qq_bias": "use_qq_bias",
+}
+RUNTIME_LOOP_FLAGS = ("softcap", "additive_bias", "alibi", "qq_bias")
 
 
 @dataclass(frozen=True)
@@ -505,9 +523,43 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
     #   cu_q_start * num_query_heads, i.e. [B, Hq, S, 1] for equal-length
     #   sequences (the hipDNN SDPA stats tensor). Needs emit_lse.
     lse_layout: str = field(default="token_major", kw_only=True)
+    # runtime_flags: compiled-in features whose code is switched on or off per launch
+    #   by a bit of a trailing i32 ``runtime_flags`` kernarg (rocke.helpers.runtime_params).
+    #   "sinks" and "emit_lse" gate a uniform branch in the prologue / epilogue;
+    #   "softcap", "additive_bias", "alibi" and "qq_bias" are loop-unswitched above the
+    #   KV loop (one loop copy per on/off combination). Each name needs its feature
+    #   compiled in. Empty (the default) emits no flag kernarg and no gate IR.
+    runtime_flags: tuple[str, ...] = field(default=(), kw_only=True)
+    # runtime_profiles: k-way selection over the loop features in runtime_flags, instead of
+    #   one loop copy per on/off combination. Each profile lists the loop features on in one
+    #   loop copy; the launcher passes the exact flag word of a listed profile, and the last
+    #   profile is the fallback arm. Default off.
+    runtime_profiles: tuple[tuple[str, ...], ...] = field(default=(), kw_only=True)
+    # runtime_branch_before_prefetch: emit the loop-unswitch branch before the first tile's
+    #   K/V prefetch (inside each arm) instead of after it. Default off.
+    runtime_branch_before_prefetch: bool = field(default=False, kw_only=True)
+    # runtime_merged_score_bias: one loop copy holds the additive-bias, ALiBi and QQ-bias paths,
+    #   each weighted by its flag bit (bias and QQ lane masks ANDed with the flag; the ALiBi slope
+    #   is zero when its flag is clear), so the loop has two copies (off, merged). Default off.
+    runtime_merged_score_bias: bool = field(default=False, kw_only=True)
+    # runtime_mask_limit_split: the in-loop feature copies run the transposed path without the
+    #   mask-limit / mask-once knobs (features reject them), while the all-OFF copy keeps the
+    #   spec's own knobs. Feature code is compiled in only for those copies. Default off.
+    runtime_mask_limit_split: bool = field(default=False, kw_only=True)
+    # presence_mode: run-time gate form for compiled-in presence
+    # features. "static" is the shipped build (no gate IR). See _presence_gate.py.
+    presence_mode: str = field(default="static", kw_only=True)
 
     def __post_init__(self):
         require_bool("emit_lse", self.emit_lse)
+        if self.presence_mode not in _pg.MODES:
+            raise ValueError(
+                f"presence_mode must be one of {_pg.MODES}, got {self.presence_mode!r}"
+            )
+        if self.presence_mode != "static" and self.runtime_flags:
+            raise ValueError(
+                "presence_mode and runtime_flags are exclusive: a spec gates its features one way"
+            )
         if self.lse_layout not in UNIFIED_LSE_LAYOUTS:
             raise ValueError(
                 f"lse_layout must be one of {UNIFIED_LSE_LAYOUTS}, "
@@ -515,6 +567,55 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
             )
         if self.lse_layout != "token_major" and not self.emit_lse:
             raise ValueError(f"lse_layout={self.lse_layout!r} requires emit_lse")
+        for name in self.runtime_flags:
+            if name not in RUNTIME_FLAG_FIELDS:
+                raise ValueError(
+                    f"runtime_flags entry {name!r} is not runtime-switchable; "
+                    f"one of {tuple(RUNTIME_FLAG_FIELDS)}"
+                )
+            if not getattr(self, RUNTIME_FLAG_FIELDS[name]):
+                raise ValueError(
+                    f"runtime_flags {name!r} needs {RUNTIME_FLAG_FIELDS[name]}=True: "
+                    "the feature is compiled in and the flag switches it per launch"
+                )
+        RuntimeFlags(self.runtime_flags)
+        if self.runtime_profiles:
+            union = {n for prof in self.runtime_profiles for n in prof}
+            if len(set(self.runtime_profiles)) != len(self.runtime_profiles) or (
+                union != set(self.runtime_flags) or not union <= set(RUNTIME_LOOP_FLAGS)
+            ):
+                raise ValueError(
+                    "runtime_profiles needs distinct profiles, and runtime_flags equal to "
+                    "the loop features they name (softcap, additive_bias, alibi, qq_bias)"
+                )
+        if self.runtime_branch_before_prefetch and not (
+            set(self.runtime_flags) & set(RUNTIME_LOOP_FLAGS)
+        ):
+            raise ValueError(
+                "runtime_branch_before_prefetch needs a loop-unswitched runtime flag"
+            )
+        if self.runtime_merged_score_bias and (
+            set(self.runtime_flags) != {"additive_bias", "alibi", "qq_bias"}
+            or self.runtime_profiles
+        ):
+            raise ValueError(
+                "runtime_merged_score_bias needs runtime_flags = additive_bias, alibi, qq_bias "
+                "and no runtime_profiles"
+            )
+        if self.runtime_mask_limit_split:
+            if not (
+                self.use_transposed_mask_limit
+                and not self.use_transposed_invariant_hoist
+                and not self.use_mask_phase_split
+                and self.runtime_flags
+                and set(self.runtime_flags) <= set(RUNTIME_LOOP_FLAGS)
+                and not self.runtime_profiles
+                and not self.runtime_merged_score_bias
+            ):
+                raise ValueError(
+                    "runtime_mask_limit_split needs use_transposed_mask_limit, no invariant hoist, "
+                    "no mask-phase split, and runtime_flags of loop features only"
+                )
         if type(self.use_additive_bias) is not bool:
             raise ValueError(
                 "use_additive_bias must be a bool, got "
@@ -601,7 +702,7 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
                 raise ValueError(
                     "transposed softmax VALU opts require no sliding window"
                 )
-            if (
+            if not self.runtime_mask_limit_split and (
                 self.has_softcap
                 or self.use_alibi
                 or self.use_qq_bias
@@ -618,7 +719,7 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
         # Additive bias is emitted only on the score paths the selectors route a
         # bias problem to (16x16 and the plain transposed 32x32 path); the hoisted
         # and mask-once query-head variants and non-transposed 32x32 are not.
-        if self.use_additive_bias:
+        if self.use_additive_bias and not self.runtime_mask_limit_split:
             if self.use_transposed_invariant_hoist:
                 raise ValueError(
                     "use_additive_bias does not support use_transposed_invariant_hoist"
@@ -1060,6 +1161,11 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
                 if self.emit_lse
                 else ""
             ),
+            (f"rtf_{'_'.join(self.runtime_flags)}" if self.runtime_flags else ""),
+            (f"rtp{len(self.runtime_profiles)}" if self.runtime_profiles else ""),
+            ("brpre" if self.runtime_branch_before_prefetch else ""),
+            ("mls" if self.runtime_mask_limit_split else ""),
+            f"pm_{self.presence_mode}" if self.presence_mode != "static" else "",
         )
 
 
@@ -1406,6 +1512,48 @@ def build_unified_attention_2d_tiled(
         if spec.emit_lse
         else None
     )
+
+    # Run-time flags: one trailing i32 kernarg; each gate is computed here, once.
+    rflags = RuntimeFlags(spec.runtime_flags)
+    rflags.declare(b)
+
+    def _rt_gate(name: str):
+        return rflags.flag(name) if name in rflags else None
+
+    def _gated(name, pg, n, defaults, body):
+        # Prologue values of a gated feature: ``body()`` under its runtime-flag gate or presence gate.
+        gate = _rt_gate(name)
+        if gate is None:
+            return _pg.values(b, pg, defaults, body)
+        return uniform_if(b, gate, body, defaults, result_types=[F32] * n)
+
+    def _and_w(mask, w):
+        # A uniform flag weight ANDed into a lane mask (merged copies); None means no weight.
+        if w is None:
+            return mask
+        return w if mask is None else b.land(mask, w)
+
+    # Presence gates (presence_mode, see _presence_gate.py): None in static mode.
+    pm = spec.presence_mode
+    # placed = merged gates + early next-tile issue; merged = merged gates only; early = early issue, per-site gates
+    EARLY_NEXT_LOADS = (
+        pm in ("placed", "early")
+        and USE_MFMA_32X32
+        and TRANSPOSED_QK_32X32
+        and not GROUPED_KV2
+    )
+    MERGED_GATES = pm in ("placed", "merged")
+    pflags = _pg.declare_presence_flags(b, pm)
+    pg_alibi = _pg.gate_cond(b, pm, "alibi", flags=pflags) if USE_ALIBI else None
+    pg_qq = _pg.gate_cond(b, pm, "qq_bias", flags=pflags) if USE_QQ_BIAS else None
+    pg_bias = (
+        _pg.gate_cond(b, pm, "additive_bias", flags=pflags)
+        if USE_ADDITIVE_BIAS
+        else None
+    )
+    pg_sinks = _pg.gate_cond(b, pm, "sinks", flags=pflags) if USE_SINKS else None
+    pg_softcap = _pg.gate_cond(b, pm, "softcap", flags=pflags) if USE_SOFTCAP else None
+    pg_lse = _pg.gate_cond(b, pm, "emit_lse", flags=pflags) if spec.emit_lse else None
 
     kv_head_idx = b.block_id_x()
     q_block_global_idx = b.block_id_y()
@@ -1903,26 +2051,38 @@ def build_unified_attention_2d_tiled(
     _pack_p_a32 = lanes.pack_p_a32
 
     if USE_SINKS:
-        m_inits = []
-        if USE_MFMA_32X32 and TRANSPOSED_QK_32X32 and TRANSPOSED_SCALAR_STATE:
-            row = b.add(wave_row_base, lane_col32)
-            qh = b.add(
-                b.mul(kv_head_idx, b.const_i32(NQK)), b.mod(row, b.const_i32(NQK))
-            )
-            qh_in = b.cmp_lt(qh, num_qh_p)
-            sink_h = b.global_load(sinks, qh, dtype, align=2)
-            sink_f = b.fmul(b.cast_to_f32(sink_h), rcp_ln2)
-            m_inits.append(b.select(qh_in, sink_f, neg_inf))
-        else:
-            for r in range(REGS_PER_LANE):
-                row = b.add(wave_row_base, _state_row(r))
+
+        def _sink_init():
+            out = []
+            if USE_MFMA_32X32 and TRANSPOSED_QK_32X32 and TRANSPOSED_SCALAR_STATE:
+                row = b.add(wave_row_base, lane_col32)
                 qh = b.add(
                     b.mul(kv_head_idx, b.const_i32(NQK)), b.mod(row, b.const_i32(NQK))
                 )
                 qh_in = b.cmp_lt(qh, num_qh_p)
                 sink_h = b.global_load(sinks, qh, dtype, align=2)
                 sink_f = b.fmul(b.cast_to_f32(sink_h), rcp_ln2)
-                m_inits.append(b.select(qh_in, sink_f, neg_inf))
+                out.append(b.select(qh_in, sink_f, neg_inf))
+            else:
+                for r in range(REGS_PER_LANE):
+                    row = b.add(wave_row_base, _state_row(r))
+                    qh = b.add(
+                        b.mul(kv_head_idx, b.const_i32(NQK)),
+                        b.mod(row, b.const_i32(NQK)),
+                    )
+                    qh_in = b.cmp_lt(qh, num_qh_p)
+                    sink_h = b.global_load(sinks, qh, dtype, align=2)
+                    sink_f = b.fmul(b.cast_to_f32(sink_h), rcp_ln2)
+                    out.append(b.select(qh_in, sink_f, neg_inf))
+            return out
+
+        m_inits = _gated(
+            "sinks",
+            pg_sinks,
+            SOFTMAX_STATE_SLOTS,
+            lambda: [neg_inf for _ in range(SOFTMAX_STATE_SLOTS)],
+            _sink_init,
+        )
     else:
         m_inits = [neg_inf for _ in range(SOFTMAX_STATE_SLOTS)]
     l_inits = [one_f for _ in range(SOFTMAX_STATE_SLOTS)]
@@ -2928,25 +3088,33 @@ def build_unified_attention_2d_tiled(
         start_pages = _tile_page_ids(tile_start)
         start_next_pages = _tile_page_ids(start_next)
         tile_pages[id(tile_start)] = start_pages
-    # Prefetch tile_start's K into buffer 0 BEFORE the loop.
-    _issue_k(tile_start, b.const_i32(0))
-    if RING3:
-        # Deep ring: also pre-issue K[start+1] into slot 1 so the ring is
-        # primed with 2 tiles before the loop. Iter 0 then prefetches K[start+2]
-        # into slot 2, keeping 3 K tiles resident. The clamp keeps the index in
-        # range when the loop has fewer than 2 tiles (then this duplicates the
-        # last tile into slot 1; QK on it is masked out / never consumed because
-        # the loop trip count is < ring depth, so it is a harmless prefetch).
-        tile_start1_raw = b.add(tile_start, b.const_i32(1))
-        tile_start1 = b.select(
-            b.cmp_lt(tile_start1_raw, tile_end), tile_start1_raw, tile_start
-        )
-        _issue_k(tile_start1, b.const_i32(1))
-    # V double-buffer: also prefetch tile_start's V into slot 0 before the loop
-    # so iter 0 finds V ready (mirrors the K prologue). Each iter then prefetches
-    # V[i+1] into the alternate slot instead of issuing V[i] in-iter.
-    if V_DOUBLE_BUF:
-        _issue_v(tile_start, b.const_i32(0))
+
+    # Prefetch tile_start's K into buffer 0 BEFORE the loop (and V, and the deep-ring slot 1).
+    # Emitted here by default; with runtime_branch_before_prefetch it is emitted inside each
+    # unswitch arm instead, so the branch sits before these loads.
+    def _pre_loop_issue():
+        _issue_k(tile_start, b.const_i32(0))
+        if RING3:
+            # Deep ring: also pre-issue K[start+1] into slot 1 so the ring is
+            # primed with 2 tiles before the loop. Iter 0 then prefetches K[start+2]
+            # into slot 2, keeping 3 K tiles resident. The clamp keeps the index in
+            # range when the loop has fewer than 2 tiles (then this duplicates the
+            # last tile into slot 1; QK on it is masked out / never consumed because
+            # the loop trip count is < ring depth, so it is a harmless prefetch).
+            tile_start1_raw = b.add(tile_start, b.const_i32(1))
+            tile_start1 = b.select(
+                b.cmp_lt(tile_start1_raw, tile_end), tile_start1_raw, tile_start
+            )
+            _issue_k(tile_start1, b.const_i32(1))
+        # V double-buffer: also prefetch tile_start's V into slot 0 before the loop
+        # so iter 0 finds V ready (mirrors the K prologue). Each iter then prefetches
+        # V[i+1] into the alternate slot instead of issuing V[i] in-iter.
+        if V_DOUBLE_BUF:
+            _issue_v(tile_start, b.const_i32(0))
+
+    pre_loop = _pre_loop_issue if spec.runtime_branch_before_prefetch else None
+    if pre_loop is None:
+        _pre_loop_issue()
 
     # ---------------- KV tile loop ----------------
     # Double-buffered: we carry ``cur_buf`` (the buffer that holds tile i's
@@ -3008,14 +3176,31 @@ def build_unified_attention_2d_tiled(
         hoist_causal_lim.append(causal_lim)
 
     if USE_ALIBI:
-        hoist_alibi = []
-        for reg in range(REGS_PER_LANE):
-            qh_r = hoist_qh_r[reg]
-            qh_ok = b.cmp_lt(qh_r, num_qh_p)
-            slope = b.masked_global_load(
-                alibi_slopes_ptr, qh_r, qh_ok, b.const_f32(0.0), dtype=F32, align=4
-            )
-            hoist_alibi.append(slope)
+
+        def _alibi_hoist():
+            slopes = []
+            for reg in range(REGS_PER_LANE):
+                qh_r = hoist_qh_r[reg]
+                qh_ok = b.cmp_lt(qh_r, num_qh_p)
+                slopes.append(
+                    b.masked_global_load(
+                        alibi_slopes_ptr,
+                        qh_r,
+                        qh_ok,
+                        b.const_f32(0.0),
+                        dtype=F32,
+                        align=4,
+                    )
+                )
+            return slopes
+
+        hoist_alibi = _gated(
+            "alibi",
+            pg_alibi,
+            REGS_PER_LANE,
+            lambda: [b.const_f32(0.0) for _ in range(REGS_PER_LANE)],
+            _alibi_hoist,
+        )
     else:
         hoist_alibi = None
 
@@ -3054,10 +3239,23 @@ def build_unified_attention_2d_tiled(
         and TRANSPOSED_QK_32X32
         and TRANSPOSED_INVARIANT_HOIST
     ):
-        st_qh_ok = b.cmp_lt(st_qh, num_qh_p)
-        st_alibi_slope = b.masked_global_load(
-            alibi_slopes_ptr, st_qh, st_qh_ok, b.const_f32(0.0), dtype=F32, align=4
-        )
+
+        def _st_slope():
+            st_qh_ok = b.cmp_lt(st_qh, num_qh_p)
+            return [
+                b.masked_global_load(
+                    alibi_slopes_ptr,
+                    st_qh,
+                    st_qh_ok,
+                    b.const_f32(0.0),
+                    dtype=F32,
+                    align=4,
+                )
+            ]
+
+        st_alibi_slope = _gated(
+            "alibi", pg_alibi, 1, lambda: [b.const_f32(0.0)], _st_slope
+        )[0]
     else:
         st_alibi_slope = None
 
@@ -3073,7 +3271,22 @@ def build_unified_attention_2d_tiled(
     # Kept as a single masked loop. ``skip_mask`` is wired through (always
     # False here) so the experiment can be re-tried behind a flag if a future
     # change makes the kernel throughput-bound.
-    def _emit_kv_body(kv_tile_iv, carry, skip_mask, v_tail=True):
+    def _emit_kv_body(
+        kv_tile_iv,
+        carry,
+        skip_mask,
+        *,
+        softcap_on,
+        bias_on,
+        alibi_on,
+        qq_on,
+        w_bias=None,
+        w_qq=None,
+        v_tail=True,
+        TRANSPOSED_MASK_LIMIT=TRANSPOSED_MASK_LIMIT,
+        TRANSPOSED_INVARIANT_HOIST=TRANSPOSED_INVARIANT_HOIST,
+        TRANSPOSED_MASK_ONCE=TRANSPOSED_MASK_ONCE,
+    ):
         m_vals = [carry[2 * r] for r in range(SOFTMAX_STATE_SLOTS)]
         l_vals = [carry[2 * r + 1] for r in range(SOFTMAX_STATE_SLOTS)]
         ml_count = 2 * SOFTMAX_STATE_SLOTS
@@ -3150,16 +3363,24 @@ def build_unified_attention_2d_tiled(
                 else _st_row_ok_iter_inner
             )
             st_causal_lim_iter = b.add(context_len, st_qp_iter)
-            if USE_ALIBI:
-                st_qh_iter_ok = b.cmp_lt(st_qh_iter, num_qh_p)
-                st_alibi_slope_iter = b.masked_global_load(
-                    alibi_slopes_ptr,
-                    st_qh_iter,
-                    st_qh_iter_ok,
-                    b.const_f32(0.0),
-                    dtype=F32,
-                    align=4,
-                )
+            if alibi_on:
+
+                def _st_iter_slope():
+                    st_qh_iter_ok = b.cmp_lt(st_qh_iter, num_qh_p)
+                    return [
+                        b.masked_global_load(
+                            alibi_slopes_ptr,
+                            st_qh_iter,
+                            st_qh_iter_ok,
+                            b.const_f32(0.0),
+                            dtype=F32,
+                            align=4,
+                        )
+                    ]
+
+                st_alibi_slope_iter = _pg.values(
+                    b, pg_alibi, lambda: [b.const_f32(0.0)], _st_iter_slope
+                )[0]
             else:
                 st_alibi_slope_iter = None
         else:
@@ -3256,6 +3477,54 @@ def build_unified_attention_2d_tiled(
         # in one chunk-pipelined sequence, so no extra work is needed at
         # this point in the loop for FP8.
 
+        def _emit_next_loads() -> None:
+            # Lever 3 (CK-Tile-derived): fence the just-emitted QK MFMA cluster from the post-QK
+            # async prefetch VMEM below, so the LLVM post-RA scheduler keeps the QK
+            # MFMAs packed instead of interleaving the next-tile buffer_load_lds into
+            # the MFMA window (CK Tile places sched_barrier here for the same reason).
+            if USE_SCHED_BARRIER:
+                b.sched_barrier(mask=SCHED_BARRIER_MASK)
+
+            # Now that QK no longer needs VMEM, start current V first and next K
+            # second. This ordering is what lets the partial wait before PV leave
+            # only next K pending.
+            if RING3:
+                # Deep ring: V is single-buffered (slot 0). Issue V[i] for this
+                # iter's PV, then prefetch K[i+2] into the freed ring slot
+                # (ring_pf_buf == (cur_buf+2)%3) so 3 K tiles stay resident. V[i] is
+                # issued BEFORE the K prefetch so it is the older op in the queue and
+                # the PV partial-wait can drain it while K[i+2] streams.
+                _issue_v(kv_tile_iv, cur_buf)
+                _issue_k(ring_pf_tile, ring_pf_buf)
+            elif GROUPED_KV2:
+                _issue_v(kv_tile_iv, cur_buf)
+                # Both K buffers have been consumed by QK0/QK1. Refill cur_buf
+                # with the next group's first K tile and carry cur_buf forward.
+                _issue_k(safe_next_tile, cur_buf)
+            elif EARLY_V_SCHEDULE:
+                _issue_k(safe_next_tile, nxt_buf)
+            elif V_DOUBLE_BUF and STAGGER_ITER_WAIT:
+                # Lever 1 (CK-Tile-derived): K-FIRST prefetch so K[i+1] is the OLDER outstanding
+                # op at the next iter-start (lets the staggered partial wait drain
+                # only K and leave V streaming). PV reads V[i] from cur_buf.
+                _issue_k(safe_next_tile, nxt_buf)
+                _issue_v(safe_next_tile, nxt_buf)
+            elif V_DOUBLE_BUF:
+                # V[i] (cur_buf) already prefetched; prefetch V[i+1] + K[i+1] into
+                # the alternate slot to overlap this iter (PV reads V[i] from cur_buf).
+                _issue_v(safe_next_tile, nxt_buf)
+                _issue_k(safe_next_tile, nxt_buf)
+            elif K_SINGLE_BUFFER:
+                # single K slot: issue V[i] now (overlaps softmax), but DEFER the
+                # next-K prefetch -- writing K[i+1] into the single slot here would
+                # WAR-race QK[i]'s ds_reads (the documented gfx942 naive-single-buffer
+                # race). K[i+1] is re-issued after the PV-wait s_barrier below, where
+                # all QK[i] reads are guaranteed retired. K[i+1] then overlaps PV[i].
+                _issue_v(kv_tile_iv, cur_buf)
+            else:
+                _issue_v(kv_tile_iv, cur_buf)
+                _issue_k(safe_next_tile, nxt_buf)
+
         # ---- S = Q @ K^T (per-warp MFMA) ----
         # Q is in LDS only; we re-read it per iter -- the compiler hoists the
         # LDS reads across iterations when alignment lets it (Q never changes
@@ -3316,6 +3585,8 @@ def build_unified_attention_2d_tiled(
                         B_q_t = _read_q32(k) if Q_REREAD else Q32_reg[k]
                         acc32 = _mfma_32x32x16(b, dtype, A_k_t, B_q_t, acc32)
                     ST32_n[n] = acc32
+                if EARLY_NEXT_LOADS:
+                    _emit_next_loads()
                 # STEP 2 lever (mode 2): sched_group_barrier grouping to pull
                 # MFMA work INTO the softmax/mask VALU window that follows. We
                 # emit ``softmax_interleave_groups`` alternating (MFMA, VALU)
@@ -3408,13 +3679,57 @@ def build_unified_attention_2d_tiled(
                     st_mask_thresh = None
                     st_row_half_base = None
 
+                # merged/placed forms: every softcap site of this tile behind ONE uniform gate, emitted after
+                # the next-tile K/V issue (EARLY_NEXT_LOADS) so VMEM is in flight.
+                _sc_iter = None
+                _bias_defer = []
+                # merged forms: alibi, qq-bias and additive-bias sites of this tile are deferred, then each
+                # feature is gated once after the score loop instead of per site.
+                _defer_on = MERGED_GATES and (alibi_on or qq_on or bias_on)
+
+                def _alibi_site(s, col_abs):
+                    pos_f = b.sitofp_f32(b.sub(col_abs, context_len))
+                    return b.fadd(s, b.fmul(b.fmul(slope_for_lane, pos_f), rcp_ln2))
+
+                def _qq_site(s, d):
+                    _, _, _, _, _, qp_r, _, col_abs, row_ok = d
+                    krp = b.sub(col_abs, context_len)
+                    krp_ok = b.land(
+                        b.cmp_ge(krp, b.const_i32(0)), b.cmp_lt(krp, qq_bias_stride0_p)
+                    )
+                    qq_ok = b.land(row_ok, krp_ok)
+                    qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
+                    qq_idx = b.add(b.mul(qp_safe, qq_bias_stride0_p), krp)
+                    qq_v = b.masked_global_load(
+                        qq_bias_ptr, qq_idx, qq_ok, b.const_f32(0.0), dtype=F32, align=4
+                    )
+                    return b.fadd(s, b.fmul(qq_v, rcp_ln2))
+
+                if MERGED_GATES and softcap_on:
+                    _sc_raw = [
+                        b.fmul(b.vec_extract(st_regs[n], reg), qk_scale)
+                        for st_regs, _gt in st_groups
+                        for n in range(QK_N_TILES)
+                        for reg in range(16)
+                    ]
+                    _sc_iter = iter(
+                        _pg.values(
+                            b,
+                            pg_softcap,
+                            _sc_raw,
+                            lambda: [
+                                b.fmul(_apply_softcap(b, s, softcap_p), rcp_ln2)
+                                for s in _sc_raw
+                            ],
+                        )
+                    )
                 # Transposed-32x32 ALiBi/QQ-bias plumbing. ``slope`` is
                 # per-lane (depends on ``st_qh`` / ``st_qh_iter`` which is
                 # already invariant across (n, reg) in this lane); we reuse
                 # the hoisted ``st_alibi_slope`` (or the per-iter
                 # ``st_alibi_slope_iter``) so the computation is a single
                 # ``v_pk_mul_f32`` chain per (n, reg).
-                if USE_ALIBI:
+                if alibi_on:
                     if TRANSPOSED_INVARIANT_HOIST:
                         slope_for_lane = st_alibi_slope
                     elif TRANSPOSED_MASK_ONCE:
@@ -3430,14 +3745,21 @@ def build_unified_attention_2d_tiled(
                             b.mul(kv_head_idx, b.const_i32(NQK)),
                             b.mod(q_row_t_alibi, b.const_i32(NQK)),
                         )
-                        slope_for_lane = b.masked_global_load(
-                            alibi_slopes_ptr,
-                            qh_t_alibi,
-                            b.cmp_lt(qh_t_alibi, num_qh_p),
-                            b.const_f32(0.0),
-                            dtype=F32,
-                            align=4,
-                        )
+                        slope_for_lane = _pg.values(
+                            b,
+                            pg_alibi,
+                            lambda: [b.const_f32(0.0)],
+                            lambda: [
+                                b.masked_global_load(
+                                    alibi_slopes_ptr,
+                                    qh_t_alibi,
+                                    b.cmp_lt(qh_t_alibi, num_qh_p),
+                                    b.const_f32(0.0),
+                                    dtype=F32,
+                                    align=4,
+                                )
+                            ],
+                        )[0]
                 else:
                     slope_for_lane = None
 
@@ -3511,9 +3833,16 @@ def build_unified_attention_2d_tiled(
                                     m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                             s_raw = b.vec_extract(st_regs[n], reg)
                             s_scaled = b.fmul(s_raw, qk_scale)
-                            if USE_SOFTCAP:
-                                s_scaled = b.fmul(
-                                    _apply_softcap(b, s_scaled, softcap_p), rcp_ln2
+                            if _sc_iter is not None:
+                                s_scaled = next(_sc_iter)
+                            elif softcap_on:
+                                s_scaled = _pg.apply(
+                                    b,
+                                    pg_softcap,
+                                    s_scaled,
+                                    lambda s: b.fmul(
+                                        _apply_softcap(b, s, softcap_p), rcp_ln2
+                                    ),
                                 )
                             # ``m_ok is None`` => causal full-tile peel: no mask.
                             score = (
@@ -3521,36 +3850,58 @@ def build_unified_attention_2d_tiled(
                                 if m_ok is None
                                 else b.select(m_ok, s_scaled, neg_inf)
                             )
-                            if USE_ALIBI:
+                            if alibi_on and not MERGED_GATES:
                                 # ``slope * (key_pos - context_len) * RCP_LN2``;
                                 # mirrors AITER ``unified_attention.py:317``.
-                                pos_off = b.sub(col_abs, context_len)
-                                pos_f = b.sitofp_f32(pos_off)
-                                add_term = b.fmul(
-                                    b.fmul(slope_for_lane, pos_f), rcp_ln2
-                                )
-                                score = b.fadd(score, add_term)
-                            if USE_QQ_BIAS:
+                                def _alibi_add(s):
+                                    pos_off = b.sub(col_abs, context_len)
+                                    pos_f = b.sitofp_f32(pos_off)
+                                    add_term = b.fmul(
+                                        b.fmul(slope_for_lane, pos_f), rcp_ln2
+                                    )
+                                    return b.fadd(s, add_term)
+
+                                score = _pg.apply(b, pg_alibi, score, _alibi_add)
+                            if qq_on and not MERGED_GATES:
                                 # ``qq_bias[qp_r, key_pos - context_len]``;
                                 # mirrors AITER ``unified_attention.py:319-330``.
-                                krp = b.sub(col_abs, context_len)
-                                krp_ok = b.land(
-                                    b.cmp_ge(krp, b.const_i32(0)),
-                                    b.cmp_lt(krp, qq_bias_stride0_p),
+                                def _qq_add(s):
+                                    krp = b.sub(col_abs, context_len)
+                                    krp_ok = b.land(
+                                        b.cmp_ge(krp, b.const_i32(0)),
+                                        b.cmp_lt(krp, qq_bias_stride0_p),
+                                    )
+                                    qq_ok = _and_w(b.land(row_ok, krp_ok), w_qq)
+                                    qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
+                                    qq_idx = b.add(
+                                        b.mul(qp_safe, qq_bias_stride0_p), krp
+                                    )
+                                    qq_v = b.masked_global_load(
+                                        qq_bias_ptr,
+                                        qq_idx,
+                                        qq_ok,
+                                        b.const_f32(0.0),
+                                        dtype=F32,
+                                        align=4,
+                                    )
+                                    return b.fadd(s, b.fmul(qq_v, rcp_ln2))
+
+                                score = _pg.apply(b, pg_qq, score, _qq_add)
+                            if _defer_on:
+                                _bias_defer.append(
+                                    (
+                                        group_idx,
+                                        n,
+                                        reg,
+                                        score,
+                                        m_ok,
+                                        qp_r,
+                                        qh_r,
+                                        col_abs,
+                                        row_ok if qq_on else None,
+                                    )
                                 )
-                                qq_ok = b.land(row_ok, krp_ok)
-                                qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
-                                qq_idx = b.add(b.mul(qp_safe, qq_bias_stride0_p), krp)
-                                qq_v = b.masked_global_load(
-                                    qq_bias_ptr,
-                                    qq_idx,
-                                    qq_ok,
-                                    b.const_f32(0.0),
-                                    dtype=F32,
-                                    align=4,
-                                )
-                                score = b.fadd(score, b.fmul(qq_v, rcp_ln2))
-                            if USE_ADDITIVE_BIAS:
+                            elif bias_on:
                                 # additive_bias[seq_idx*batch_stride + q_head*head_stride
                                 #               + qp_r*sq_stride + col_abs]
                                 # stride=0 broadcasts that dimension. The head is
@@ -3559,19 +3910,70 @@ def build_unified_attention_2d_tiled(
                                 # so ``qh_r`` is always set here). Under ``m_ok``,
                                 # padding rows and tail columns (col_abs >= seq_len)
                                 # load element 0 instead of an out-of-range index.
-                                score = add_additive_bias(
+                                score = _pg.apply(
                                     b,
+                                    pg_bias,
                                     score,
-                                    additive_bias,
-                                    seq_idx=seq_idx,
-                                    q_head=qh_r,
-                                    q_row=qp_r,
-                                    col=col_abs,
-                                    mask=m_ok,
-                                    rcp_ln2=rcp_ln2,
+                                    lambda s: add_additive_bias(
+                                        b,
+                                        s,
+                                        additive_bias,
+                                        seq_idx=seq_idx,
+                                        q_head=qh_r,
+                                        q_row=qp_r,
+                                        col=col_abs,
+                                        mask=_and_w(m_ok, w_bias),
+                                        rcp_ln2=rcp_ln2,
+                                    ),
                                 )
                             st_scores[(group_idx, n, reg)] = score
-                            st_local_max = b.fmax(st_local_max, score)
+                            if not _defer_on:
+                                st_local_max = b.fmax(st_local_max, score)
+                if _bias_defer:
+                    # merged form: one uniform gate per deferred feature, in site order (alibi, qq-bias, additive bias)
+                    _vals = [d[3] for d in _bias_defer]
+                    if alibi_on:
+                        _vals = _pg.values(
+                            b,
+                            pg_alibi,
+                            _vals,
+                            lambda: [
+                                _alibi_site(s, d[7]) for d, s in zip(_bias_defer, _vals)
+                            ],
+                        )
+                    if qq_on:
+                        _vals = _pg.values(
+                            b,
+                            pg_qq,
+                            _vals,
+                            lambda: [
+                                _qq_site(s, d) for d, s in zip(_bias_defer, _vals)
+                            ],
+                        )
+                    if bias_on:
+                        _vals = _pg.values(
+                            b,
+                            pg_bias,
+                            _vals,
+                            lambda: [
+                                add_additive_bias(
+                                    b,
+                                    s,
+                                    additive_bias,
+                                    seq_idx=seq_idx,
+                                    q_head=d[6],
+                                    q_row=d[5],
+                                    col=d[7],
+                                    mask=d[4],
+                                    rcp_ln2=rcp_ln2,
+                                )
+                                for d, s in zip(_bias_defer, _vals)
+                            ],
+                        )
+                    st_local_max = neg_inf
+                    for d, v in zip(_bias_defer, _vals):
+                        st_scores[(d[0], d[1], d[2])] = v
+                        st_local_max = b.fmax(st_local_max, v)
                 st_remote_max = b.warp_shuffle_xor(st_local_max, 32)
                 st_tile_max = b.fmax(st_local_max, st_remote_max)
                 st_m_raw = b.fmax(m_vals[0], st_tile_max)
@@ -3713,7 +4115,7 @@ def build_unified_attention_2d_tiled(
         # ``S_n[r // 4][n]``.
         # ``alibi_per_row``, ``qp_r``, ``qh_r``, ``row_ok``, ``causal_lim``
         # are all CTA-constants -- pulled in from the pre-loop hoist above.
-        alibi_per_row = hoist_alibi if USE_ALIBI else None
+        alibi_per_row = hoist_alibi if alibi_on else None
         if USE_MFMA_32X32 and TRANSPOSED_QK_32X32:
             # Transposed orientation: ``masked`` / ``m_new`` / ``l_local``
             # were already produced by the in-place transposed softmax
@@ -3737,34 +4139,47 @@ def build_unified_attention_2d_tiled(
                         m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                     s_raw = b.vec_extract(S32_n[n], reg)
                     s_scaled = b.fmul(s_raw, qk_scale)
-                    if USE_SOFTCAP:
-                        s_scaled = b.fmul(
-                            _apply_softcap(b, s_scaled, softcap_p), rcp_ln2
+                    if softcap_on:
+                        s_scaled = _pg.apply(
+                            b,
+                            pg_softcap,
+                            s_scaled,
+                            lambda s: b.fmul(_apply_softcap(b, s, softcap_p), rcp_ln2),
                         )
                     score = b.select(m_ok, s_scaled, neg_inf)
-                    if USE_ALIBI:
-                        pos_off = b.sub(col_abs, context_len)
-                        pos_f = b.sitofp_f32(pos_off)
-                        add_term = b.fmul(b.fmul(alibi_per_row[reg], pos_f), rcp_ln2)
-                        score = b.fadd(score, add_term)
-                    if USE_QQ_BIAS:
-                        krp = b.sub(col_abs, context_len)
-                        krp_ok = b.land(
-                            b.cmp_ge(krp, b.const_i32(0)),
-                            b.cmp_lt(krp, qq_bias_stride0_p),
-                        )
-                        qq_ok = b.land(row_ok, krp_ok)
-                        qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
-                        qq_idx = b.add(b.mul(qp_safe, qq_bias_stride0_p), krp)
-                        qq_v = b.masked_global_load(
-                            qq_bias_ptr,
-                            qq_idx,
-                            qq_ok,
-                            b.const_f32(0.0),
-                            dtype=F32,
-                            align=4,
-                        )
-                        score = b.fadd(score, b.fmul(qq_v, rcp_ln2))
+                    if alibi_on:
+
+                        def _alibi_add(s):
+                            pos_off = b.sub(col_abs, context_len)
+                            pos_f = b.sitofp_f32(pos_off)
+                            add_term = b.fmul(
+                                b.fmul(alibi_per_row[reg], pos_f), rcp_ln2
+                            )
+                            return b.fadd(s, add_term)
+
+                        score = _pg.apply(b, pg_alibi, score, _alibi_add)
+                    if qq_on:
+
+                        def _qq_add(s):
+                            krp = b.sub(col_abs, context_len)
+                            krp_ok = b.land(
+                                b.cmp_ge(krp, b.const_i32(0)),
+                                b.cmp_lt(krp, qq_bias_stride0_p),
+                            )
+                            qq_ok = _and_w(b.land(row_ok, krp_ok), w_qq)
+                            qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
+                            qq_idx = b.add(b.mul(qp_safe, qq_bias_stride0_p), krp)
+                            qq_v = b.masked_global_load(
+                                qq_bias_ptr,
+                                qq_idx,
+                                qq_ok,
+                                b.const_f32(0.0),
+                                dtype=F32,
+                                align=4,
+                            )
+                            return b.fadd(s, b.fmul(qq_v, rcp_ln2))
+
+                        score = _pg.apply(b, pg_qq, score, _qq_add)
                     masked[(n, reg)] = score
 
             m_new = []
@@ -3814,20 +4229,28 @@ def build_unified_attention_2d_tiled(
                         m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                     s_raw = b.vec_extract(S_n[atom][n], in_atom)
                     s_scaled = b.fmul(s_raw, qk_scale)
-                    if USE_SOFTCAP:
-                        s_scaled = b.fmul(
-                            _apply_softcap(b, s_scaled, softcap_p), rcp_ln2
+                    if softcap_on:
+                        s_scaled = _pg.apply(
+                            b,
+                            pg_softcap,
+                            s_scaled,
+                            lambda s: b.fmul(_apply_softcap(b, s, softcap_p), rcp_ln2),
                         )
                     score = b.select(m_ok, s_scaled, neg_inf)
-                    if USE_ALIBI:
+                    if alibi_on:
                         # Triton order: mask first, then add ALiBi. For invalid
                         # cells this is `-inf + finite == -inf`, avoiding any
                         # pre-mask finite arithmetic from leaking into reductions.
-                        pos_off = b.sub(col_abs, context_len)
-                        pos_f = b.sitofp_f32(pos_off)
-                        add_term = b.fmul(b.fmul(alibi_per_row[reg], pos_f), rcp_ln2)
-                        score = b.fadd(score, add_term)
-                    if USE_QQ_BIAS:
+                        def _alibi_add(s):
+                            pos_off = b.sub(col_abs, context_len)
+                            pos_f = b.sitofp_f32(pos_off)
+                            add_term = b.fmul(
+                                b.fmul(alibi_per_row[reg], pos_f), rcp_ln2
+                            )
+                            return b.fadd(s, add_term)
+
+                        score = _pg.apply(b, pg_alibi, score, _alibi_add)
+                    if qq_on:
                         # qq_bias[qp_r, key_rel_pos] with key_rel_pos = col - ctx.
                         # Valid range 0 <= key_rel_pos < qq_bias_stride_0 AND
                         # qp_r is a non-padding query position. The padding-row
@@ -3835,36 +4258,44 @@ def build_unified_attention_2d_tiled(
                         # cur_batch_query_len for the last Q-block of a sequence;
                         # without it `qq_bias_ptr + qp_r*stride0 + krp` can run
                         # off the end of the tensor for tail blocks.
-                        krp = b.sub(col_abs, context_len)
-                        krp_ok = b.land(
-                            b.cmp_ge(krp, b.const_i32(0)),
-                            b.cmp_lt(krp, qq_bias_stride0_p),
-                        )
-                        qq_ok = b.land(row_ok, krp_ok)
-                        qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
-                        qq_idx = b.add(b.mul(qp_safe, qq_bias_stride0_p), krp)
-                        qq_v = b.masked_global_load(
-                            qq_bias_ptr,
-                            qq_idx,
-                            qq_ok,
-                            b.const_f32(0.0),
-                            dtype=F32,
-                            align=4,
-                        )
-                        score = b.fadd(score, b.fmul(qq_v, rcp_ln2))
-                    if USE_ADDITIVE_BIAS:
+                        def _qq_add(s):
+                            krp = b.sub(col_abs, context_len)
+                            krp_ok = b.land(
+                                b.cmp_ge(krp, b.const_i32(0)),
+                                b.cmp_lt(krp, qq_bias_stride0_p),
+                            )
+                            qq_ok = _and_w(b.land(row_ok, krp_ok), w_qq)
+                            qp_safe = b.select(row_ok, qp_r, b.const_i32(0))
+                            qq_idx = b.add(b.mul(qp_safe, qq_bias_stride0_p), krp)
+                            qq_v = b.masked_global_load(
+                                qq_bias_ptr,
+                                qq_idx,
+                                qq_ok,
+                                b.const_f32(0.0),
+                                dtype=F32,
+                                align=4,
+                            )
+                            return b.fadd(s, b.fmul(qq_v, rcp_ln2))
+
+                        score = _pg.apply(b, pg_qq, score, _qq_add)
+                    if bias_on:
                         # Per-row query head; ``m_ok`` guards the load (see
                         # the transposed path above).
-                        score = add_additive_bias(
+                        score = _pg.apply(
                             b,
+                            pg_bias,
                             score,
-                            additive_bias,
-                            seq_idx=seq_idx,
-                            q_head=hoist_qh_r[reg],
-                            q_row=qp_r,
-                            col=col_abs,
-                            mask=m_ok,
-                            rcp_ln2=rcp_ln2,
+                            lambda s: add_additive_bias(
+                                b,
+                                s,
+                                additive_bias,
+                                seq_idx=seq_idx,
+                                q_head=hoist_qh_r[reg],
+                                q_row=qp_r,
+                                col=col_abs,
+                                mask=_and_w(m_ok, w_bias),
+                                rcp_ln2=rcp_ln2,
+                            ),
                         )
                     masked[(n, reg)] = score
 
@@ -4383,56 +4814,180 @@ def build_unified_attention_2d_tiled(
         and TRANSPOSED_MASK_LIMIT
         and SLIDING_WINDOW == 0
     )
-    if MASK_PHASE_SPLIT:
-        # Full-tile peel: a tile j (keys [j*T, (j+1)*T)) needs NO causal/prefix
-        # masking iff its last key is within the bound for EVERY row in the
-        # block. The minimum causal limit over the block's rows is
-        # ``context_len + qb_start_pos`` (the first query position), and every
-        # key must also be < max_seq_prefix_len. So the first masked tile is
-        #   split = min((min_causal_lim+1)//T, max_seq_prefix_len//T)
-        # clamped to [tile_start, tile_end]. Phase 1 (tile_start..split) elides
-        # the mask; phase 2 (split..tile_end) is the masked boundary.
-        if RIGHT < 0:
-            # no upper bound: only the prefix ends a full tile
-            split_raw = b.div(max_seq_prefix_len, b.const_i32(T))
-        else:
-            min_causal_lim = _upper_lim(b.add(context_len, qb_start_pos))
-            full_by_causal = b.div(
-                b.add(min_causal_lim, b.const_i32(1)), b.const_i32(T)
-            )
-            full_by_prefix = b.div(max_seq_prefix_len, b.const_i32(T))
-            split_raw = b.select(
-                b.cmp_lt(full_by_causal, full_by_prefix),
-                full_by_causal,
-                full_by_prefix,
-            )
-        # clamp into [tile_start, tile_end]
-        split_lo = b.select(b.cmp_lt(split_raw, tile_start), tile_start, split_raw)
-        split = b.select(b.cmp_lt(split_lo, tile_end), split_lo, tile_end)
-        loop1 = b.scf_for_iter(
-            tile_start, split, kv_step, iter_args, iv_name="kv_tile_f"
+
+    def _emit_kv_loops(
+        softcap_on, bias_on, alibi_on, qq_on, tag, w_bias=None, w_qq=None, knobs=None
+    ):
+        # One copy of the KV-loop phases with the in-loop features bound as given.
+        # ``tag`` suffixes this copy's loop and carry names: unswitched copies share
+        # one function, and the default (empty) tag leaves the names unchanged.
+        tagged = [(nm + tag, v) for nm, v in iter_args]
+        on = dict(
+            softcap_on=softcap_on,
+            bias_on=bias_on,
+            alibi_on=alibi_on,
+            qq_on=qq_on,
+            w_bias=w_bias,
+            w_qq=w_qq,
         )
-        with loop1 as (kv_tile_iv, carry):
-            # Its tiles lie inside the sequence: V needs no tail handling there
-            # unless the body also loads the next tile's V.
-            _emit_kv_body(kv_tile_iv, carry, True, v_tail=v_lookahead > 0)
-        # thread loop1 results into loop2's iter_args. The iter_arg NAMES seed the
-        # minted SSA value names, so loop2 MUST use distinct names or the two
-        # loops collide ("multiple definition of local value 'm0'"). Suffix them.
-        r1 = loop1.results
-        iter_args2 = [(iter_args[i][0] + "_b", r1[i]) for i in range(len(iter_args))]
-        loop2 = b.scf_for_iter(
-            split, tile_end, kv_step, iter_args2, iv_name="kv_tile_b"
-        )
-        with loop2 as (kv_tile_iv, carry):
-            _emit_kv_body(kv_tile_iv, carry, False)
-        kvloop = loop2
-    else:
+        if knobs is not None:
+            on.update(
+                TRANSPOSED_MASK_LIMIT=knobs[0],
+                TRANSPOSED_INVARIANT_HOIST=knobs[1],
+                TRANSPOSED_MASK_ONCE=knobs[2],
+            )
+        if MASK_PHASE_SPLIT:
+            # Full-tile peel: a tile j (keys [j*T, (j+1)*T)) needs NO causal/prefix
+            # masking iff its last key is within the bound for EVERY row in the
+            # block. The minimum causal limit over the block's rows is
+            # ``context_len + qb_start_pos`` (the first query position), and every
+            # key must also be < max_seq_prefix_len. So the first masked tile is
+            #   split = min((min_causal_lim+1)//T, max_seq_prefix_len//T)
+            # clamped to [tile_start, tile_end]. Phase 1 (tile_start..split) elides
+            # the mask; phase 2 (split..tile_end) is the masked boundary.
+            if RIGHT < 0:
+                # no upper bound: only the prefix ends a full tile
+                split_raw = b.div(max_seq_prefix_len, b.const_i32(T))
+            else:
+                min_causal_lim = _upper_lim(b.add(context_len, qb_start_pos))
+                full_by_causal = b.div(
+                    b.add(min_causal_lim, b.const_i32(1)), b.const_i32(T)
+                )
+                full_by_prefix = b.div(max_seq_prefix_len, b.const_i32(T))
+                split_raw = b.select(
+                    b.cmp_lt(full_by_causal, full_by_prefix),
+                    full_by_causal,
+                    full_by_prefix,
+                )
+            # clamp into [tile_start, tile_end]
+            split_lo = b.select(b.cmp_lt(split_raw, tile_start), tile_start, split_raw)
+            split = b.select(b.cmp_lt(split_lo, tile_end), split_lo, tile_end)
+            loop1 = b.scf_for_iter(
+                tile_start, split, kv_step, tagged, iv_name="kv_tile_f" + tag
+            )
+            with loop1 as (kv_tile_iv, carry):
+                # Its tiles lie inside the sequence: V needs no tail handling there
+                # unless the body also loads the next tile's V.
+                _emit_kv_body(kv_tile_iv, carry, True, v_tail=v_lookahead > 0, **on)
+            # thread loop1 results into loop2's iter_args. The iter_arg NAMES seed the
+            # minted SSA value names, so loop2 MUST use distinct names or the two
+            # loops collide ("multiple definition of local value 'm0'"). Suffix them.
+            r1 = loop1.results
+            iter_args2 = [(tagged[i][0] + "_b", r1[i]) for i in range(len(tagged))]
+            loop2 = b.scf_for_iter(
+                split, tile_end, kv_step, iter_args2, iv_name="kv_tile_b" + tag
+            )
+            with loop2 as (kv_tile_iv, carry):
+                _emit_kv_body(kv_tile_iv, carry, False, **on)
+            return loop2.results
         kvloop = b.scf_for_iter(
-            tile_start, tile_end, kv_step, iter_args, iv_name="kv_tile"
+            tile_start, tile_end, kv_step, tagged, iv_name="kv_tile" + tag
         )
         with kvloop as (kv_tile_iv, carry):
-            _emit_kv_body(kv_tile_iv, carry, False)
+            _emit_kv_body(kv_tile_iv, carry, False, **on)
+        return kvloop.results
+
+    # In-loop features the launcher can switch off: one uniform branch above the KV
+    # loop per feature (nested for several), each copy bound on or off. A feature
+    # that is not runtime-gated keeps its compile-time value and emits no branch.
+    uw_types = [v.type for _, v in iter_args]
+    runtime_loop_features = tuple(
+        f for f in ("softcap", "additive_bias", "alibi", "qq_bias") if f in rflags
+    )
+
+    def _split_knobs(bound):
+        # Feature copies of a runtime_mask_limit_split kernel run the pinned transposed path.
+        if spec.runtime_mask_limit_split and any(bound.values()):
+            return (False, TRANSPOSED_INVARIANT_HOIST, False)
+        return None
+
+    def _kv_copies(pending, bound, tag):
+        if not pending:
+            if pre_loop is not None:
+                pre_loop()
+            return _emit_kv_loops(
+                bound["softcap"],
+                bound["additive_bias"],
+                bound["alibi"],
+                bound["qq_bias"],
+                tag,
+                knobs=_split_knobs(bound),
+            )
+        feat = pending[0]
+        return unswitch(
+            b,
+            rflags.flag(feat),
+            lambda on: _kv_copies(
+                pending[1:], {**bound, feat: on}, tag + ("_on" if on else "_off")
+            ),
+            result_types=uw_types,
+        )
+
+    FEAT_COMPILE = {
+        "softcap": USE_SOFTCAP,
+        "additive_bias": USE_ADDITIVE_BIAS,
+        "alibi": USE_ALIBI,
+        "qq_bias": USE_QQ_BIAS,
+    }
+
+    def _profile_copies(i, tag):
+        # k-way: profile i is one loop copy with exactly its features on; the last profile
+        # is the fallback arm (no compare), so the flag word must name a listed profile.
+        enabled = spec.runtime_profiles[i]
+        bound = {
+            f: ((f in enabled) if f in rflags else FEAT_COMPILE[f])
+            for f in FEAT_COMPILE
+        }
+
+        def copy_i():
+            if pre_loop is not None:
+                pre_loop()
+            return _emit_kv_loops(
+                bound["softcap"],
+                bound["additive_bias"],
+                bound["alibi"],
+                bound["qq_bias"],
+                tag,
+            )
+
+        if i == len(spec.runtime_profiles) - 1:
+            return copy_i()
+        return uniform_if(
+            b,
+            rflags.profile(b, enabled),
+            copy_i,
+            lambda: _profile_copies(i + 1, tag + f"_p{i + 1}"),
+            result_types=uw_types,
+        )
+
+    if spec.runtime_merged_score_bias:
+        # One merged copy (its three features weighted by their flags) and the compiled-out copy.
+        kv_results = unswitch(
+            b,
+            rflags.any_of(b, ("additive_bias", "alibi", "qq_bias")),
+            lambda on: (
+                _emit_kv_loops(
+                    USE_SOFTCAP,
+                    True,
+                    True,
+                    True,
+                    "_mg",
+                    w_bias=_rt_gate("additive_bias"),
+                    w_qq=_rt_gate("qq_bias"),
+                )
+                if on
+                else _emit_kv_loops(USE_SOFTCAP, False, False, False, "_mg_off")
+            ),
+            result_types=uw_types,
+        )
+    elif spec.runtime_profiles:
+        kv_results = _profile_copies(0, "")
+    else:
+        kv_results = _kv_copies(
+            runtime_loop_features,
+            FEAT_COMPILE,
+            "",
+        )
 
     # ---------------- epilogue ----------------
     # The loop issues a uniform "next K" async load every iteration, including
@@ -4444,7 +4999,7 @@ def build_unified_attention_2d_tiled(
     b.s_waitcnt(vmcnt=0, lgkmcnt=0)
     b.sync()
 
-    final = kvloop.results
+    final = kv_results
     l_final = [final[2 * r + 1] for r in range(SOFTMAX_STATE_SLOTS)]
     if spec.emit_lse:
         # m is in log2 units (scores carry scale*log2e), reduced across lanes.
@@ -4501,23 +5056,26 @@ def build_unified_attention_2d_tiled(
             if spec.emit_lse:
                 # One row per lane; lanes l and l^32 hold the same (m, l), so
                 # only the low half writes. Emitted once, outside the n-loop.
-                with b.scf_if(b.land(op_mask_t, b.cmp_eq(lane_half32, b.const_i32(0)))):
-                    lse_store(
-                        b,
-                        lse,
-                        unified_lse_offset(
+                with uniform_scope(b, _rt_gate("emit_lse")), _pg.lse_gate(b, pg_lse):
+                    with b.scf_if(
+                        b.land(op_mask_t, b.cmp_eq(lane_half32, b.const_i32(0)))
+                    ):
+                        lse_store(
                             b,
-                            spec.lse_layout,
-                            cu_q_start=cu_q_start,
-                            q_len=cur_batch_q_len,
-                            pos=op_pos_t,
-                            head=op_qh_t,
-                            num_heads=num_qh_p,
-                        ),
-                        m_final[0],
-                        l_final[0],
-                        row_has_mass=lse_row_has_mass(b, l_final[0]),
-                    )
+                            lse,
+                            unified_lse_offset(
+                                b,
+                                spec.lse_layout,
+                                cu_q_start=cu_q_start,
+                                q_len=cur_batch_q_len,
+                                pos=op_pos_t,
+                                head=op_qh_t,
+                                num_heads=num_qh_p,
+                            ),
+                            m_final[0],
+                            l_final[0],
+                            row_has_mass=lse_row_has_mass(b, l_final[0]),
+                        )
             for n in range(ACC_N_TILES):
                 acc32 = _acc_final_get(n, 0)
                 for reg in range(REGS_PER_LANE):
@@ -4570,28 +5128,29 @@ def build_unified_attention_2d_tiled(
             dim=b.const_i32(0),
         )
         if spec.emit_lse:
-            # State slot reg's row is wave_row_base + mfma_32x32_c_row(lane, reg)
-            # (= hoist_row[reg]); all 32 lanes of a half agree, lane_col32 == 0
-            # (lanes 0 and 32) writes.
-            lse_writer32 = b.cmp_eq(lane_col32, b.const_i32(0))
-            for reg in range(REGS_PER_LANE):
-                with b.scf_if(b.land(lse_writer32, hoist_row_ok[reg])):
-                    lse_store(
-                        b,
-                        lse,
-                        unified_lse_offset(
+            with uniform_scope(b, _rt_gate("emit_lse")), _pg.lse_gate(b, pg_lse):
+                # State slot reg's row is wave_row_base + mfma_32x32_c_row(lane, reg)
+                # (= hoist_row[reg]); all 32 lanes of a half agree, lane_col32 == 0
+                # (lanes 0 and 32) writes.
+                lse_writer32 = b.cmp_eq(lane_col32, b.const_i32(0))
+                for reg in range(REGS_PER_LANE):
+                    with b.scf_if(b.land(lse_writer32, hoist_row_ok[reg])):
+                        lse_store(
                             b,
-                            spec.lse_layout,
-                            cu_q_start=cu_q_start,
-                            q_len=cur_batch_q_len,
-                            pos=hoist_qp_r[reg],
-                            head=hoist_qh_r[reg],
-                            num_heads=num_qh_p,
-                        ),
-                        m_final[reg],
-                        l_final[reg],
-                        row_has_mass=lse_row_has_mass(b, l_final[reg]),
-                    )
+                            lse,
+                            unified_lse_offset(
+                                b,
+                                spec.lse_layout,
+                                cu_q_start=cu_q_start,
+                                q_len=cur_batch_q_len,
+                                pos=hoist_qp_r[reg],
+                                head=hoist_qh_r[reg],
+                                num_heads=num_qh_p,
+                            ),
+                            m_final[reg],
+                            l_final[reg],
+                            row_has_mass=lse_row_has_mass(b, l_final[reg]),
+                        )
         for n in range(ACC_N_TILES):
             acc32 = _acc_final_get(n, 0)
             for reg in range(REGS_PER_LANE):
@@ -4736,24 +5295,25 @@ def build_unified_attention_2d_tiled(
         # Slot r's row is wave_row_base + _in_warp_row(r) (= hoist_row[r]); the
         # 16 lanes of a row group agree, lane_col == 0 (one per lane_rg) writes.
         lse_writer16 = b.cmp_eq(lane_col, b.const_i32(0))
-        for reg in range(REGS_PER_LANE):
-            with b.scf_if(b.land(lse_writer16, hoist_row_ok[reg])):
-                lse_store(
-                    b,
-                    lse,
-                    unified_lse_offset(
+        with uniform_scope(b, _rt_gate("emit_lse")), _pg.lse_gate(b, pg_lse):
+            for reg in range(REGS_PER_LANE):
+                with b.scf_if(b.land(lse_writer16, hoist_row_ok[reg])):
+                    lse_store(
                         b,
-                        spec.lse_layout,
-                        cu_q_start=cu_q_start,
-                        q_len=cur_batch_q_len,
-                        pos=hoist_qp_r[reg],
-                        head=hoist_qh_r[reg],
-                        num_heads=num_qh_p,
-                    ),
-                    m_final[reg],
-                    l_final[reg],
-                    row_has_mass=lse_row_has_mass(b, l_final[reg]),
-                )
+                        lse,
+                        unified_lse_offset(
+                            b,
+                            spec.lse_layout,
+                            cu_q_start=cu_q_start,
+                            q_len=cur_batch_q_len,
+                            pos=hoist_qp_r[reg],
+                            head=hoist_qh_r[reg],
+                            num_heads=num_qh_p,
+                        ),
+                        m_final[reg],
+                        l_final[reg],
+                        row_has_mass=lse_row_has_mass(b, l_final[reg]),
+                    )
 
     return b.kernel
 
