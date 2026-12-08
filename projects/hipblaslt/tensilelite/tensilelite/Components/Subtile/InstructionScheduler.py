@@ -58,6 +58,9 @@ class _SlotPlacer:
         self._adjusters = adjusters or []
         # Set per path by instructionSchedule; applies on reverse walks.
         self._reverseAdjuster = None
+        # Set per path whose instructions are interleaved across its modules:
+        # the walk's own ordering is then the only constraint.
+        self.pathOrderOnly = False
         self._onPlace = onPlace
         self.denseToFit = False
         # (first, last) slot every search and forced placement stays within.
@@ -93,6 +96,8 @@ class _SlotPlacer:
         return limit
 
     def bounds(self, mid: int) -> Tuple[int, int]:
+        if self.pathOrderOnly:
+            return 0, self.totalSlots - 1
         lo = 0
         pred = self._prevInPath[mid]
         if 0 <= pred < self._n and self._lastPos[pred] is not None:
@@ -530,6 +535,7 @@ class _SchedulingRules:
         self.numBufLoads = 0
         self.reverseBufLoadStride = 0
         self.reverseBufLoadIdx = 0
+        self.reverseBufLoadCount = 0
 
     # ── Validators: (placer, pos, inst) -> bool ──
 
@@ -703,7 +709,8 @@ class _SchedulingRules:
     def spreadBufferLoadsReverse(self, placer, limit, inst):
         """Spread a reverse path's buffer_loads back from the region's end:
         the n-th placed may sit no later than n strides before it."""
-        if not _isBufferLoad(inst) or self.reverseBufLoadStride <= 0:
+        if (not _isBufferLoad(inst) or self.reverseBufLoadStride <= 0
+                or self.reverseBufLoadIdx >= self.reverseBufLoadCount):
             return limit
         limit = min(limit, placer.totalSlots - 1
                     - self.reverseBufLoadIdx * self.reverseBufLoadStride)
@@ -711,10 +718,23 @@ class _SchedulingRules:
         return max(limit, 0)
 
     def setupBufLoadSpreadingReverse(self, pathInsts):
-        """Spread a reverse path's buffer_loads over the whole region."""
-        numLoads = sum(1 for _, inst in pathInsts if _isBufferLoad(inst))
-        if numLoads > 1:
-            self.reverseBufLoadStride = max(1, self._totalSlots // numLoads)
+        """Spread the buffer_loads a reverse path issues after its last
+        ds_read over the region left after what issues before them: an
+        interval per ds_read (oneDsReadPerInterval), a slot per sync and the
+        read-to-wait gap, so those reads stay spread too.  Loads among the
+        reads share their intervals and just follow them."""
+        # pathInsts is reversed: what issues first comes last.
+        lastRead = next((i for i, (_, inst) in enumerate(pathInsts) if _isDsRead(inst)), len(pathInsts))
+        tail = sum(1 for _, inst in pathInsts[:lastRead] if _isBufferLoad(inst))
+        if tail < 2:
+            return
+        prefix = [inst for _, inst in pathInsts[lastRead:]]
+        reserved = sum(2 if _isDsRead(inst) else 1 for inst in prefix
+                       if _isDsRead(inst) or _isWaitCnt(inst) or _isBarrier(inst))
+        if lastRead < len(pathInsts):
+            reserved += 2 * self.minGap
+        self.reverseBufLoadCount = tail
+        self.reverseBufLoadStride = max(1, (self._totalSlots - reserved) // tail)
 
     # ── Placement hook: (placer, pos, inst) -> None ──
 
@@ -1991,6 +2011,40 @@ def _scheduleHalfDisjointHalf(
     return scheduled
 
 
+def _interleaveReadsAndLoads(pathInsts):
+    """Interleave a split slot's ds_reads with its early buffer_loads.
+
+    Between the slot's opening barrier and the next waitcnt (the gate in
+    front of its remaining GRs) sit only the slot's LRs and the GRs issued
+    ahead of them (LogicalScheduler._markIssueEarly), which touch disjoint
+    LDS.  The loads, each with the SALU setup before it, are spread evenly
+    over the reads; both keep their own order, so wait counts hold.
+    Returns None if the path has no such section.
+    """
+    insts = [inst for _, inst in pathInsts]
+    start = next((i + 1 for i, x in enumerate(insts) if _isBarrier(x)), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start, len(insts)) if _isWaitCnt(insts[i])), len(insts))
+    reads, units, unit = [], [], []
+    for item in pathInsts[start:end]:
+        if _isDsRead(item[1]) and not unit:
+            reads.append(item)
+            continue
+        unit.append(item)
+        if _isBufferLoad(item[1]):
+            units.append(unit)
+            unit = []
+    if unit or not reads or len(units) < 2:
+        return None
+    # Unit u goes after read floor(u * len(reads) / len(units)).
+    after = [[] for _ in reads]
+    for u, unitItems in enumerate(units):
+        after[u * len(reads) // len(units)].extend(unitItems)
+    section = [item for r, tail in zip(reads, after) for item in [r] + tail]
+    return pathInsts[:start] + section + pathInsts[end:]
+
+
 def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], List[List[int]]]:
     """Extract non-MFMA dependency paths using only EmittedModule.before links.
 
@@ -2282,12 +2336,19 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         pathInsts = _flattenPath(order, emittedModules, reverse=reverse)
         rules.resetPath()
         placer._reverseAdjuster = None
+        placer.pathOrderOnly = False
         if not hasWaitGR:
             rules.setupBufLoadSpreading(placer, pathInsts, order)
         elif reverse and any(getattr(emittedModules[mid].source, "spreadLoads", False)
                              for mid in order):
             # Ring and plane slots (LogicalScheduler._markIssueEarly) spread
-            # the GRs that follow their LRs over the slot.
+            # the GRs that follow their LRs over the slot, the early ones
+            # among the LRs.
+            if any(getattr(emittedModules[mid].source, "issueEarly", False) for mid in order):
+                mixed = _interleaveReadsAndLoads(pathInsts[::-1])
+                if mixed is not None:
+                    pathInsts = mixed[::-1]
+                    placer.pathOrderOnly = True
             rules.setupBufLoadSpreadingReverse(pathInsts)
             placer._reverseAdjuster = (lambda pl, lim, inst:
                                        rules.spreadBufferLoadsReverse(pl, lim, inst))
