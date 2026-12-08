@@ -192,7 +192,7 @@ namespace TensileLite
         struct SizeIndependentRows
         {
             std::mutex                                  mutex;
-            Table const*                                builtFor = nullptr;
+            std::shared_ptr<Table>                      builtFor;
             std::shared_ptr<std::vector<Element> const> rows;
         };
 
@@ -204,7 +204,7 @@ namespace TensileLite
         std::shared_ptr<std::vector<Element> const> sizeIndependentRows() const
         {
             std::lock_guard<std::mutex> lock(m_sizeIndependentRows->mutex);
-            if(m_sizeIndependentRows->builtFor != table.get())
+            if(m_sizeIndependentRows->builtFor != table)
             {
                 using Single                 = SingleSolutionLibrary<MyProblem, MySolution>;
                 auto                    rows = std::make_shared<std::vector<Element>>();
@@ -217,7 +217,7 @@ namespace TensileLite
                         rows->push_back(row);
                 }
                 m_sizeIndependentRows->rows     = std::move(rows);
-                m_sizeIndependentRows->builtFor = table.get();
+                m_sizeIndependentRows->builtFor = table;
             }
             return m_sizeIndependentRows->rows;
         }

@@ -13,9 +13,11 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include <Tensile/AMDGPU.hpp>
@@ -37,24 +39,25 @@ namespace
                                                   std::shared_ptr<ContractionSolution>,
                                                   Matching::Equality<Key>>;
 
+    using SearchCounts = std::map<int, std::atomic<int>>;
+
     // A leaf for one solution, as the loader builds one per table entry. Leaves for the same
     // index share one solution object, as they do when loaded. Counts its searches per index.
     struct CountingSingleLibrary : public SingleContractionLibrary
     {
-        CountingSingleLibrary(std::shared_ptr<ContractionSolution> solution,
-                              std::map<int, int>&                  searches)
+        CountingSingleLibrary(std::shared_ptr<ContractionSolution> solution, SearchCounts& searches)
             : SingleContractionLibrary(std::move(solution))
             , searches(searches)
         {
         }
 
-        std::map<int, int>& searches;
+        SearchCounts& searches;
 
         SolutionSet<ContractionSolution> findAllSolutions(ContractionProblemGemm const&,
                                                           Hardware const&,
                                                           SolutionLibrarySearchType) const override
         {
-            ++searches[solution->index];
+            ++searches.at(solution->index);
             return {solution};
         }
     };
@@ -80,6 +83,7 @@ namespace
                 {
                     solution        = std::make_shared<ContractionSolution>();
                     solution->index = index;
+                    searches[index] = 0;
                 }
                 table->table.push_back({Key{size, size, 1, size},
                                         std::make_shared<CountingSingleLibrary>(solution, searches),
@@ -88,9 +92,25 @@ namespace
             }
         }
 
+        // The search count of each index searched at least once.
+        std::map<int, int> counts() const
+        {
+            std::map<int, int> rv;
+            for(auto const& [index, count] : searches)
+                if(count > 0)
+                    rv[index] = count;
+            return rv;
+        }
+
+        void resetCounts()
+        {
+            for(auto& entry : searches)
+                entry.second = 0;
+        }
+
         std::shared_ptr<Table>                              table;
         std::map<int, std::shared_ptr<ContractionSolution>> solutions;
-        std::map<int, int>                                  searches;
+        SearchCounts                                        searches;
     };
 
     ContractionProblemGemm makeProblem(size_t size)
@@ -151,10 +171,10 @@ TEST(GetAllAlgosSearch, smoke_SizeIndependentSearchVisitsEachSolutionOnce)
     {
         for(int repeat = 0; repeat < 2; ++repeat)
         {
-            t.searches.clear();
+            t.resetCounts();
             auto solutions = library.findAllSolutions(makeProblem(1), makeGpu(), searchType);
             EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
-            EXPECT_EQ(t.searches, (std::map<int, int>{{7, 1}, {9, 1}}))
+            EXPECT_EQ(t.counts(), (std::map<int, int>{{7, 1}, {9, 1}}))
                 << "search type " << static_cast<int>(searchType) << ", search " << repeat;
         }
     }
@@ -170,12 +190,12 @@ TEST(GetAllAlgosSearch, smoke_DefaultSearchSearchesEveryMatchedEntry)
 
     // A size-independent search first, so the DEFAULT search runs after the rows are kept.
     library.findAllSolutions(makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
-    t.searches.clear();
+    t.resetCounts();
 
     auto solutions
         = library.findAllSolutions(makeProblem(128), makeGpu(), SolutionLibrarySearchType::DEFAULT);
     EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
-    EXPECT_EQ(t.searches, (std::map<int, int>{{7, 3}, {9, 2}}));
+    EXPECT_EQ(t.counts(), (std::map<int, int>{{7, 3}, {9, 2}}));
 }
 
 // A library given a different table searches that table, not the rows it kept for the old one.
@@ -191,5 +211,34 @@ TEST(GetAllAlgosSearch, smoke_ReplacedTableIsSearched)
     auto solutions = library.findAllSolutions(
         makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
     EXPECT_EQ(solutions, solutionsOf(second, {11}));
-    EXPECT_EQ(second.searches, (std::map<int, int>{{11, 1}}));
+    EXPECT_EQ(second.counts(), (std::map<int, int>{{11, 1}}));
+}
+
+// Searches that start together on a new library build the kept rows once between them, and each
+// still searches each solution once.
+TEST(GetAllAlgosSearch, smoke_ConcurrentSearchesEachVisitEachSolutionOnce)
+{
+    CountingTable                     t({7, 9, 7, 7, 9});
+    ContractionProblemMatchingLibrary library;
+    library.table = t.table;
+
+    constexpr int                                 threads = 8;
+    std::vector<SolutionSet<ContractionSolution>> results(threads);
+    std::vector<std::thread>                      workers;
+    std::atomic<int>                              ready{0};
+    for(int i = 0; i < threads; ++i)
+        workers.emplace_back([&, i] {
+            // Start every search only once all threads are running.
+            ++ready;
+            while(ready.load() < threads)
+                std::this_thread::yield();
+            results[i] = library.findAllSolutions(
+                makeProblem(1), makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+        });
+    for(auto& worker : workers)
+        worker.join();
+
+    for(auto const& solutions : results)
+        EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
+    EXPECT_EQ(t.counts(), (std::map<int, int>{{7, threads}, {9, threads}}));
 }
