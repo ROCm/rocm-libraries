@@ -74,7 +74,7 @@ searched as copies and readers, so a stale pin or a stale import is yours.
 | A C++ table disagreement that holds | A `source-claim`: `BLOCKING` when a valid row's values differ, or when no C++ refusal on the engine's call path refuses a row Python refuses. `IMPORTANT` when the engine path refuses it but the header's own function does not, and another caller reaches the function directly. **Proof**: the harness, the driver command and the disagreeing rows |
 | An unverified `heuristic` row | No finding of `IMPACT`'s own: the row goes on its arch's census list under **Handoffs**. `RUN` files the arch's finding when that census was neither run nor covered ([build-validate.md](build-validate.md) *Shipped heuristic models*) |
 
-For every `changed` row without a finding, except `heuristic` rows (their host census is `RUN`'s, `NEEDS-HOST-CENSUS`), put the device run the reference says to name under
+For every `changed` row without a finding, except `heuristic` rows (their host census is `RUN`'s), put the device run the reference says to name under
 **Approval requests**, and add `AUTH: requires <arch> <suite> with the ingestor flags ON` under
 **Handoffs**; `AUTH` decides whether a run executed.
 
@@ -83,7 +83,8 @@ For every `changed` row without a finding, except `heuristic` rows (their host c
 - `API`: a changed declaration in a plugin_sdk header, or a `.fbs` change.
 - `BUILD`: flag matrix, option defaults, test registration, install rules.
 - `ROCK`, `AUTH`: whether CI builds and tests the change; you supply the required pairs only.
-- `RUN`, `AUTH`: one census list per arch named in `NEEDS-HOST-CENSUS`: the arch, the census command its rows' reason carries, and
+- `RUN`, `AUTH`: one census list per arch of the `changed` `heuristic` rows (`impact.py heuristics` lists them), even when the
+  rollup reads `BREAKS` and so prints no `NEEDS-HOST-CENSUS` token: the arch, the census command its rows' reason carries, and
   each `heuristic` row's model path, trigger paths, engine family (`FlyDSL` or `rocKE`) and status (`merged-only` or not). `RUN`
   runs or credits that arch's census as [build-validate.md](build-validate.md) *Shipped heuristic models* says; `AUTH` compares
   the author's census log with the entries the arch registers.

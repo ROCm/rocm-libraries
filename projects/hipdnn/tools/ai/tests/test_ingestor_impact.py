@@ -2166,6 +2166,51 @@ def test_documentation_tests_and_l1_models_reach_no_engine(mod, capsys, tmp_path
     assert not rows_of(data, "heuristic")
 
 
+@pytest.mark.parametrize(
+    "path",
+    [HKP + "rocke/library/tests/CMakeLists.txt", HKP + "rocke/library/tests/deps.cmake",
+     HKP + "rocke/library/tests/requirements.txt",
+     ENGINE_TREE + "test_descriptors/CMakeLists.txt",
+     ENGINE_TREE + "test_descriptors/unit/requirements.txt"],
+    ids=["rocke-test-cmakelists", "rocke-test-cmake", "rocke-test-requirements",
+         "engine-test-cmakelists", "engine-test-requirements"],
+)  # fmt: skip
+def test_build_and_dependency_files_in_test_directories_reach_no_engine(
+    mod, capsys, tmp_path, path
+):
+    # catches: a test-directory CMake or requirements file, tagged `cmake` or `deps` ahead of
+    # the test surface, read as a change to the engine's selector inputs
+    repo, base = make_repo(tmp_path, heuristic_files())
+    head = commit(repo, {path: "# changed\n"})
+    data = report(mod, capsys, repo, base, head)
+    assert not rows_of(data, "heuristic")
+
+
+def test_rocke_build_file_outside_a_test_directory_still_reaches_rocke_engines(
+    mod, capsys, tmp_path
+):
+    # catches: the test-path exclusion widened to every rocKE CMake or requirements file
+    repo, base = make_repo(tmp_path, heuristic_files())
+    head = commit(repo, {HKP + "rocke/library/requirements.txt": "# changed\n"})
+    data = report(mod, capsys, repo, base, head)
+    assert {engine_of(m) for m in heuristic_models(data)} == {ROCKE_ENGINE, ROCKE_942}
+
+
+def test_descriptor_directory_without_a_descriptor_reaches_its_family_only(
+    mod, capsys, tmp_path
+):
+    # catches: a `.dvc` in a FlyDSL directory that holds no `.json` file (no engine's closure
+    # contains it) reaching the rocKE engines too, instead of the FlyDSL engines only
+    files = {
+        **heuristic_files(),
+        DESC_TREE + "FlyDSL/pointer_only/gfx950.dvc": dvc("a"),
+    }
+    repo, base = make_repo(tmp_path, files)
+    head = commit(repo, {DESC_TREE + "FlyDSL/pointer_only/gfx950.dvc": dvc("b")})
+    data = report(mod, capsys, repo, base, head)
+    assert {engine_of(m) for m in heuristic_models(data)} == {SPLIT, SOLO}
+
+
 def test_several_triggers_fold_into_one_row_per_model(mod, capsys, tmp_path):
     # catches: one row per (model, trigger) instead of one per model, or a trigger dropped
     repo, base = make_repo(tmp_path, heuristic_files())
@@ -2259,13 +2304,17 @@ HIP_ENGINE, HIP_ID = (
     "HipMlops/batchnorm_backward",
     "00000000-0000-0000-0000-000000000009",
 )
+HIP_SIBLING, HIP_SIBLING_ID = (
+    "HipMlops/batchnorm_forward",
+    "00000000-0000-0000-0000-00000000000b",
+)
 HIP_SHARED_ID = "00000000-0000-0000-0000-00000000000a"
 
 
 @pytest.mark.parametrize(
     "path, engines",
     [(DESC_TREE + HIP_ENGINE + "/kernels/bn.hip", {HIP_ENGINE}),
-     (DESC_TREE + "HipMlops/include/common.hpp", EVERY_ENGINE | {HIP_ENGINE})],
+     (DESC_TREE + "HipMlops/include/common.hpp", {HIP_ENGINE, HIP_SIBLING})],
     ids=["engine-kernel-source", "producer-root-header"],
 )  # fmt: skip
 def test_descriptor_tree_file_reaches_the_engine_whose_directory_holds_it(
@@ -2273,15 +2322,17 @@ def test_descriptor_tree_file_reaches_the_engine_whose_directory_holds_it(
 ):
     # catches: a file below an engine's directory (the HIP engines keep kernel sources in
     # `kernels/`) matched only against the closure directories themselves, so it reaches
-    # every engine; or a producer's root, here the directory of a descriptor the engine
-    # reaches, counted as an engine directory, so a header shared by the producer reaches that
-    # one engine only
+    # every engine; a producer's root, here the directory of a descriptor the engine reaches,
+    # counted as an engine directory, so a header shared by the producer reaches only the
+    # engine whose closure contains that root; or a header no closure holds falling back to
+    # every engine, so it reaches the engines of other families, not just the producer's
     files = {
         **heuristic_files(),
         DESC_TREE + "HipMlops/shared.kmd.json": json.dumps({"id": HIP_SHARED_ID, "name": "shared"}),
         DESC_TREE + HIP_ENGINE + "/kernels/bn.hip": "int bn;\n",
         DESC_TREE + "HipMlops/include/common.hpp": "int common;\n",
         **engine_files(HIP_ENGINE, HIP_ID, "hipkernel:hip_bn", [HIP_SHARED_ID], [(L1, "gfx950")]),
+        **engine_files(HIP_SIBLING, HIP_SIBLING_ID, "hipkernel:hip_bn_fwd", models=[(L1, "gfx950")]),
     }  # fmt: skip
     repo, base = make_repo(tmp_path, files)
     head = commit(repo, {path: "int changed;\n"})

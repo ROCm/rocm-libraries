@@ -54,12 +54,14 @@ change reaches the L1 models of the engine whose UED `id` is the model's directo
 an L1 model change reaches nothing; another descriptor-tree file reaches the engines with a
 closure directory equal to its directory or an ancestor of it, counting only directories at least
 two levels below the descriptor tree (never the tree or a producer's root such as `FlyDSL/`),
-and every engine when none has one; a `packs/` file reaches the FlyDSL engines (`Flydsl*`), the
+and when none has one the engines of the file's producer family (`descriptors/<family>/`), or
+every engine when that family has none; a `packs/` file reaches the FlyDSL engines (`Flydsl*`), the
 rocKE engines (`Gfx<digit>*`) or, for any other name, every engine; a rocKE file (`rocke/`,
 tests excepted) reaches the rocKE engines; other engine files outside `descriptors/` and
 `packs/`, the ingestor SDK headers and the headers of the loader's include closure, and the
 packer's Python and tools reach every engine on every arch. Documentation, `.gitignore` and test
-files reach nothing. A DVC blob is never read, so any `.dvc` edit triggers, restamps included.
+files (by location, their CMake and requirements files included) reach nothing. A DVC blob is
+never read, so any `.dvc` edit triggers, restamps included.
 The row's reason ends with a pointer to hipdnn-deep-review `lanes/build-validate.md` (configure,
 entry check and PR CI coverage) and the host census of the model's arch (`ctest -R
 '^hip-kernel-provider-hkp-census-<arch>-' --no-tests=error`); its counterparts are the triggers.
@@ -3364,7 +3366,8 @@ class Trigger:
 
     path: str
     #: The engines it reaches: `id` (the UED whose `id` is `arg`), `closure` (the engines with a
-    #: closure directory that `holds` the path's directory, every engine when none has),
+    #: closure directory that `holds` the path's directory, else those of its producer family,
+    #: else every engine),
     #: `prefix` (the UEDs below `arg`) or `all`.
     reach: str
     arg: str = ""
@@ -3426,6 +3429,15 @@ def holds(closure_dir: str, where: str) -> bool:
     )
 
 
+def is_test_path(path: str) -> bool:
+    """True when `SURFACE_TABLE` files `path` as a test by location. `tag_of` ranks a CMake or
+    requirements file ahead of the table, so its tag cannot answer this."""
+    return any(
+        tag == "test" and fnmatch.fnmatchcase(path, pattern)
+        for tag, pattern in SURFACE_TABLE
+    )
+
+
 def heuristic_triggers(ctx: Ctx) -> list:
     """The changed paths of the view that can move a shipped engine's selector revision."""
     out = []
@@ -3445,10 +3457,10 @@ def heuristic_triggers(ctx: Ctx) -> list:
                 Trigger(path, "prefix", family) if family else Trigger(path, "all")
             )
         elif path.startswith(ENGINE):
-            if ch.tag != "test":
+            if not is_test_path(path):
                 out.append(Trigger(path, "all", named=False))
         elif path.startswith(HKP + "rocke/"):
-            if ch.tag != "test":
+            if not is_test_path(path):
                 out.append(Trigger(path, "prefix", ROCKE_DESC_DIR))
         elif (
             path.startswith((SDK_INGESTOR, PACKER + "python/", PACKER + "tools/"))
@@ -3563,11 +3575,18 @@ def heuristic_rows(ctx: Ctx, branch: Ctx = None) -> list:
             return engines.by_id.get(trigger.arg, set())
         if trigger.reach == "closure":
             where = posixpath.dirname(trigger.path)
-            return {
+            held = {
                 u
                 for u, dirs in engines.dirs.items()
                 if any(holds(d, where) for d in dirs)
-            } or every
+            }
+            if held:
+                return held
+            family, slash, _ = trigger.path[len(DESC_DIR) :].partition("/")
+            if slash:
+                prefix = DESC_DIR + family + "/"
+                return {u for u in every if u.startswith(prefix)} or every
+            return every
         if trigger.reach == "prefix":
             return {u for u in every if u.startswith(trigger.arg)}
         return every

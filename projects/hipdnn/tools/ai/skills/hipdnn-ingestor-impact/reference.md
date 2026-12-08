@@ -91,7 +91,7 @@ set, generic targets expanded on both sides, and its role is one the trigger rea
 |---|---|---|
 | An L2 model, `heuristics/<ued-id>/sort_kernel_catalog/<arch>/...` | The engine whose UED `id` is `<ued-id>`: its **L1** models only | That `<arch>` |
 | An L1 model, `.../predict_engine/...` | None: the model itself changed, and the `data` row covers it | - |
-| Any other file under `descriptors/` (descriptors, `.dvc` pointers, kernels) | Every engine with a closure directory equal to the file's directory or an ancestor of it, counting only directories at least two levels below `descriptors/` (never `descriptors/` itself or a family root such as `descriptors/FlyDSL/`); every engine when none does. `HipMlops/batchnorm_backward/kernels/x.hip` reaches only the batchnorm_backward engine | The archs the path names |
+| Any other file under `descriptors/` (descriptors, `.dvc` pointers, kernels) | Every engine with a closure directory equal to the file's directory or an ancestor of it, counting only directories at least two levels below `descriptors/` (never `descriptors/` itself or a family root such as `descriptors/FlyDSL/`). When none does, every engine under the file's own `descriptors/<family>/`; only when that family has none (or the file sits directly in `descriptors/`), every engine. `HipMlops/batchnorm_backward/kernels/x.hip` reaches only the batchnorm_backward engine; a `.dvc` in a FlyDSL directory with no descriptor reaches FlyDSL engines only | The archs the path names |
 | `packs/Flydsl*` | Every engine under `descriptors/FlyDSL/` | The archs the path names |
 | `packs/Gfx<digit>*` | Every engine under `descriptors/rocKE/` | The archs the path names |
 | Any other `packs/` file (`PackFeatures.hpp`, `SdpaGraphMatch.hpp`, `Conv*`, `AttentionDense*`, `Pointwise*`, ...) | Every engine | The archs the path names |
@@ -103,7 +103,9 @@ set, generic targets expanded on both sides, and its role is one the trigger rea
 "The archs the path names" is the `NEEDS-DEVICE` rule: the gfx names in the path, widened to every
 arch a KDP named for that arch ships on, or every arch when the path names none. Documentation
 (`*.md`, `*.SOURCE.md`, `.gitignore`) and test files trigger nothing, and a change inside a model
-directory of any other role is the model itself.
+directory of any other role is the model itself. A test file is one by location (`rocke/*/tests/`,
+`kernel_ingestor_engine/test_descriptors/`), so its `CMakeLists.txt`, `*.cmake` and
+`requirements.txt` trigger nothing either.
 
 A row is `changed`, never `inert` or foldable: an emit that proves a rocKE module's IR equal says
 nothing about a pointer or a pack. It carries the model's arch and one counterpart for each

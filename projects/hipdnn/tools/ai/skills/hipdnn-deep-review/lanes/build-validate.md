@@ -38,8 +38,18 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
    **Shipped heuristic models.** Such a change can move the selector revision a shipped model recorded, and no other test fails when
    it does. What the host census of an arch is, and what it checks, is in
    [../../hipdnn-ingestor-impact/reference.md](../../hipdnn-ingestor-impact/reference.md) *Shipped heuristics*. Touched arches are
-   the arches of `IMPACT`'s census list (its Handoffs) plus the arches the change names; census entry names take concrete targets
-   only. Run the census of every touched arch the way PR CI's `HipDNN Linux L1 Census` job (`hipdnn-linux-l1-census` in
+   the arches of the `changed` `heuristic` rows plus the arches the change names. `RUN` starts in the first fan-out, before
+   `IMPACT` returns, so get the rows yourself with the refs `IMPACT` uses
+   ([runtime-impact.md](runtime-impact.md) step 1); `IMPACT`'s Handoffs census list is the cross-check, and a disagreement is
+   reported:
+
+   ```bash
+   ( . ./env.sh; python3 "$SKILL/../hipdnn-ingestor-impact/scripts/impact.py" heuristics \
+       --repo "$CLONE" --base "$BASE" --head "$HEAD" --target-tip "$TARGET_TIP" )
+   ```
+
+   Census entry names take concrete targets only. Run the census of every touched arch the way PR CI's `HipDNN Linux L1 Census`
+   job (`hipdnn-linux-l1-census` in
    `.github/workflows/hipdnn-superbuild-ci.yml`) does, in `$SCRATCH/RUN/head`:
 
    1. Pull the production descriptors:
@@ -48,11 +58,23 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
       dvc pull --recursive dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors
       ```
 
+      With `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON`, configure also checks the rocKE integration descriptors, and
+      `-DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` makes an unpulled one a `FATAL_ERROR`. Pull those too:
+
+      ```bash
+      dvc pull --recursive dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/test_descriptors/integration/rocKE
+      ```
+
    2. Configure the superbuild with the job's flags. `<archs>` is the touched arches, `;`-separated. `<rocm>`, `<python>` and
-      `<kpack>` are what the job's earlier steps set up: the ROCm SDK, a Python with
-      `.github/requirements-hipdnn-superbuild-ci.txt` installed, and the directory of the `rocm_kpack` checked out at the
-      `kpack-ref` of `.github/actions/ci-env`. Add `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` when a row's engine is under
-      `descriptors/rocKE/`; the job leaves it off.
+      `<kpack>` are what the job's earlier steps set up. `<rocm>` is the ROCm SDK. `<python>` is the interpreter of a virtual
+      environment with `.github/requirements-hipdnn-superbuild-ci.txt` installed and `rocm_kpack` installed into it from
+      `shared/kpack` of `rocm-systems` at the `kpack-ref` of `.github/actions/ci-env`: the requirements file lacks `msgpack` and
+      `zstandard`, which that install brings in. `<kpack>` is the directory that contains `rocm_kpack/` (its parent, not
+      `rocm_kpack/` itself): the environment's `site-packages`, or `<rocm-systems>/shared/kpack/python` when `<python>` already
+      has `msgpack` and `zstandard`. Configure fails with `FATAL_ERROR` when `<kpack>/rocm_kpack/kpack.py` does not exist
+      (`dnn-providers/hip-kernel-provider/cmake/KpackPython.cmake`). Add `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` when a row's
+      engine is under `descriptors/rocKE/`, after the `dvc pull` of that engine's integration descriptors in step 1; the job
+      leaves it off.
 
       ```bash
       cmake --preset hip-kernel-provider -GNinja \
@@ -108,10 +130,12 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
    registers. A row whose engine is under `descriptors/rocKE/` is never covered. Run the entries of a covered arch that the log
    does not show, and record the job, the run and the entries it covered under **Checked, no finding**.
 
-   File **at most one finding per arch**: a `process` finding at `IMPORTANT` for each touched arch whose census was neither run
-   green nor covered by PR CI. **Where**: the arch and its `IMPACT` rows' model paths. A run filtered to fewer entries than step 3
-   lists for the arch is incomplete; for example, only the `ServesStamped*` cases of a pack suite such as `TestFlydslSdpaBwdPacks`.
-   For author-supplied logs, follow [../RUNBOOK.md](../RUNBOOK.md) *Borrowed evidence and dropped lanes*.
+   File **at most one finding per arch**: a `process` finding at `IMPORTANT` for each touched arch whose census `RUN` neither ran
+   green on every entry the arch registers nor credited from PR CI. **Where**: the arch and its `IMPACT` rows' model paths. A run
+   `RUN` executes, or credits from PR CI, that is filtered to fewer entries than step 3 lists for the arch is incomplete. An
+   author's census log is not credited here: its omitted entries are `AUTH`'s `test-gap`
+   ([author-testing.md](author-testing.md) *Red flags*), and `RUN` lists them as `UNVERIFIED` as
+   [../RUNBOOK.md](../RUNBOOK.md) *Borrowed evidence and dropped lanes* says.
 
    A raw standalone build is used only when the PR's own steps or the change itself requires it (options the superbuild does not expose), and never on Windows: it skips the superbuild's DLL staging (`amd_comgr.dll`, `amdhip64_<N>.dll`), so load failures would also occur at `$BASE`, be labelled pre-existing and drop coverage.
 

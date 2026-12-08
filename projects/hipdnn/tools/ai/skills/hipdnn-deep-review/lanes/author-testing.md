@@ -55,7 +55,9 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
   set that went untested.
 - An author census log that omits registered census entries for a touched arch (for example only the `ServesStamped*` cases of
   `TestFlydslSdpaBwdPacks`, without `TestShippedEnginePredictors` and the `*ModelBinding` suites): one `test-gap` IMPORTANT per
-  arch, listing each omitted entry. A census that was not run at all is `RUN`'s finding, not this one.
+  arch, listing each omitted entry. This is the only finding a filtered author log produces; `RUN` files a `process` finding
+  only for an arch whose census it neither ran nor credited from PR CI ([build-validate.md](build-validate.md) *Shipped
+  heuristic models*).
 - Testing section absent, or "tested locally" without a command: `process` finding (IMPORTANT).
 - Checklist items marked passed with no log or CI run: `process` finding (IMPORTANT).
 - Results from a head other than `$HEAD` when the delta touches the tested code: `process` finding (IMPORTANT).
