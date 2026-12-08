@@ -177,8 +177,9 @@ const auto ROWS = std::to_array<Row>({
     {.family="cvt.f32.fp8", .targets=G942 | G950 | R12 | R1250}, {.family="cvt.f32.bf8", .targets=G942 | G950 | R12 | R1250},
     // ---- Every row below measured by tests/robust/intrinsic_probes.py and probe_verify.py: compiled
     // with the table bypassed AND assembled by llvm-mc for each processor of the class.
-    // gfx1250 WMMA (16x16x32 f16/bf16, fp8/bf8 x64 and x128, scaled f8f6f4)
-    {.family="wmma.f32.16x16x32.f16", .targets=R1250}, {.family="wmma.f32.16x16x32.bf16", .targets=R1250}, {.family="wmma.f32.16x16x64.fp8.fp8", .targets=R1250},
+    // gfx1250 WMMA (16x16x32 f16/bf16, exact-fp32 16x16x4, fp8/bf8 x64 and x128, scaled f8f6f4)
+    {.family="wmma.f32.16x16x32.f16", .targets=R1250}, {.family="wmma.f32.16x16x32.bf16", .targets=R1250}, {.family="wmma.f32.16x16x4.f32", .targets=R1250},
+    {.family="wmma.f32.16x16x64.fp8.fp8", .targets=R1250},
     {.family="wmma.f32.16x16x64.fp8.bf8", .targets=R1250}, {.family="wmma.f32.16x16x64.bf8.fp8", .targets=R1250}, {.family="wmma.f32.16x16x64.bf8.bf8", .targets=R1250},
     {.family="wmma.f32.16x16x128.fp8.fp8", .targets=R1250}, {.family="wmma.scale.f32.16x16x128.f8f6f4", .targets=R1250}, {.family="wmma.scale16.f32.16x16x128.f8f6f4", .targets=R1250},
     // gfx1250 tensor data mover, async global<->LDS, waits, named / cluster barriers, transposing loads
