@@ -475,9 +475,20 @@ void testing_gels(Arguments& argus)
             // memory allocations
             host_batch_vector<T> hA(size_A, 1, bc); host_batch_vector<T> hB(size_B, 1, bc);
             host_batch_vector<T> hBRes(size_BRes, 1, bc);
+
+            if(size_A > 0) { CHECK_CPU_ALLOCATION(hA.memcheck()); } if(size_B > 0) {
+                CHECK_CPU_ALLOCATION(hB.memcheck());
+            } if(size_BRes > 0) { CHECK_CPU_ALLOCATION(hBRes.memcheck()); }
+
             host_strided_batch_vector<rocblas_int> hInfo(1, 1, 1, bc);
             host_strided_batch_vector<rocblas_int> hInfoRes(1, 1, 1, bc);
-            device_batch_vector<T> dA(size_A, 1, bc); device_batch_vector<T> dB(size_B, 1, bc);
+
+            if(bc > 1) { CHECK_CPU_ALLOCATION(hInfo.memcheck()); } if(bc > 1) {
+                CHECK_CPU_ALLOCATION(hInfoRes.memcheck());
+            }
+
+            device_batch_vector<T> dA(size_A, 1, bc);
+            device_batch_vector<T> dB(size_B, 1, bc);
             device_strided_batch_vector<rocblas_int> dInfo(1, 1, 1, bc);
             if(size_A) CHECK_DEVICE_ALLOCATION(dA.memcheck());
             if(size_B) CHECK_HIP_ERROR(dB.memcheck());
