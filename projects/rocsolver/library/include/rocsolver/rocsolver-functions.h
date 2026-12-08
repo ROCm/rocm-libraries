@@ -14344,10 +14344,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvd_strided_batched(rocblas_handle 
     (resp. LQ factorization to \f$U^H A\f$ if \f$m < n\f$), where \f$V\f$ (resp. \f$U\f$) is found as the
     eigenvectors of \f$A^H A\f$ (resp. \f$A A^H\f$) using the Divide-and-Conquer eigensolver.
 
-    Forming \f$A^H A\f$ (resp. \f$A A^H\f$) squares the condition number of ``A``. Singular values below
-    about \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ have no correct digits, larger ones have a relative error of
-    up to about \f$\epsilon (\sigma_{max} / \sigma)^2\f$, and the backward error of the computed factorization
-    grows with the condition number. Use \ref rocsolver_sgesvd "GESVD" when these matter.
+    Forming \f$A^H A\f$ (resp. \f$A A^H\f$) squares the condition number of ``A``.
+    A single small singular value keeps a relative error of up to about \f$\epsilon \cdot \sigma_{max} / \sigma\f$,
+    but several singular values near or below \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ can lose all accuracy,
+    and the backward error of the computed factorization grows with the condition number.
+    Use \ref rocsolver_sgesvd "GESVD" when these matter.
 
     @param[in]
     handle      rocblas_handle.
@@ -14489,10 +14490,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesdd(rocblas_handle handle,
     found as the eigenvectors of \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) using the Divide-and-Conquer
     eigensolver.
 
-    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$. Singular values below
-    about \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ have no correct digits, larger ones have a relative error of
-    up to about \f$\epsilon (\sigma_{max} / \sigma)^2\f$, and the backward error of the computed factorization
-    grows with the condition number. Use \ref rocsolver_sgesvd "GESVD" when these matter.
+    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$.
+    A single small singular value keeps a relative error of up to about \f$\epsilon \cdot \sigma_{max} / \sigma\f$,
+    but several singular values near or below \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ can lose all accuracy,
+    and the backward error of the computed factorization grows with the condition number.
+    Use \ref rocsolver_sgesvd "GESVD" when these matter.
 
     @param[in]
     handle      rocblas_handle.
@@ -14669,10 +14671,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesdd_batched(rocblas_handle handle,
     found as the eigenvectors of \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) using the Divide-and-Conquer
     eigensolver.
 
-    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$. Singular values below
-    about \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ have no correct digits, larger ones have a relative error of
-    up to about \f$\epsilon (\sigma_{max} / \sigma)^2\f$, and the backward error of the computed factorization
-    grows with the condition number. Use \ref rocsolver_sgesvd "GESVD" when these matter.
+    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$.
+    A single small singular value keeps a relative error of up to about \f$\epsilon \cdot \sigma_{max} / \sigma\f$,
+    but several singular values near or below \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ can lose all accuracy,
+    and the backward error of the computed factorization grows with the condition number.
+    Use \ref rocsolver_sgesvd "GESVD" when these matter.
 
     @param[in]
     handle      rocblas_handle.
@@ -14855,10 +14858,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesdd_strided_batched(rocblas_handle 
     (resp. LQ factorization to \f$U^H A\f$ if \f$m < n\f$), where \f$V\f$ (resp. \f$U\f$) is found as the
     eigenvectors of \f$A^H A\f$ (resp. \f$A A^H\f$) using the Jacobi eigenvalue algorithm.
 
-    Forming \f$A^H A\f$ (resp. \f$A A^H\f$) squares the condition number of ``A``. Singular values below
-    about \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ have no correct digits, larger ones have a relative error of
-    up to about \f$\epsilon (\sigma_{max} / \sigma)^2\f$, and the backward error of the computed factorization
-    grows with the condition number. Use \ref rocsolver_sgesvd "GESVD" when these matter.
+    Forming \f$A^H A\f$ (resp. \f$A A^H\f$) squares the condition number of ``A``.
+    A single small singular value keeps a relative error of up to about \f$\epsilon \cdot \sigma_{max} / \sigma\f$,
+    but several singular values near or below \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ can lose all accuracy,
+    and the backward error of the computed factorization grows with the condition number.
+    Use \ref rocsolver_sgesvd "GESVD" when these matter.
 
     \note
     In order to carry out calculations, this method could potentially synchronize the stream contained within the
@@ -15037,10 +15041,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj(rocblas_handle handle,
     found as the eigenvectors of \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) using the Jacobi
     eigenvalue algorithm.
 
-    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$. Singular values below
-    about \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ have no correct digits, larger ones have a relative error of
-    up to about \f$\epsilon (\sigma_{max} / \sigma)^2\f$, and the backward error of the computed factorization
-    grows with the condition number. Use \ref rocsolver_sgesvd "GESVD" when these matter.
+    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$.
+    A single small singular value keeps a relative error of up to about \f$\epsilon \cdot \sigma_{max} / \sigma\f$,
+    but several singular values near or below \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ can lose all accuracy,
+    and the backward error of the computed factorization grows with the condition number.
+    Use \ref rocsolver_sgesvd "GESVD" when these matter.
 
     \note
     In order to carry out calculations, this method could potentially synchronize the stream contained within the
@@ -15254,10 +15259,11 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj_batched(rocblas_handle handle,
     found as the eigenvectors of \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) using the Jacobi
     eigenvalue algorithm.
 
-    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$. Singular values below
-    about \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ have no correct digits, larger ones have a relative error of
-    up to about \f$\epsilon (\sigma_{max} / \sigma)^2\f$, and the backward error of the computed factorization
-    grows with the condition number. Use \ref rocsolver_sgesvd "GESVD" when these matter.
+    Forming \f$A_l^H A_l\f$ (resp. \f$A_l A_l^H\f$) squares the condition number of \f$A_l\f$.
+    A single small singular value keeps a relative error of up to about \f$\epsilon \cdot \sigma_{max} / \sigma\f$,
+    but several singular values near or below \f$\sqrt{\epsilon} \cdot \sigma_{max}\f$ can lose all accuracy,
+    and the backward error of the computed factorization grows with the condition number.
+    Use \ref rocsolver_sgesvd "GESVD" when these matter.
 
     \note
     In order to carry out calculations, this method could potentially synchronize the stream contained within the

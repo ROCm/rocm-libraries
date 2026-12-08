@@ -19,7 +19,7 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Known issues
 
-* GESVDJ and GESDD compute the SVD from the eigendecomposition of `A^H A` (or `A A^H`), which squares the condition number: singular values below about `sqrt(eps) * sigma_max` have no correct digits, and the singular vectors and backward error degrade as the condition number grows. Use GESVD when these matter.
+* GESVDJ and GESDD compute the SVD from the eigendecomposition of `A^H A` (or `A A^H`), which squares the condition number: a single small singular value keeps a relative error of up to about `eps * sigma_max / sigma`, but several singular values near or below `sqrt(eps) * sigma_max` can lose all accuracy, and the singular vectors and backward error degrade as the condition number grows. Use GESVD when these matter.
 
 ### Upcoming changes
 
