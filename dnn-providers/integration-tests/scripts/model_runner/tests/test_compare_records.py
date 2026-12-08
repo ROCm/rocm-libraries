@@ -55,3 +55,22 @@ def test_malformed_line_is_a_read_error(tmp_path):
     a.write_text("not json\n", encoding="utf-8")
     b = write_records(tmp_path / "b.jsonl", [RECORD])
     assert compare_records.main([str(a), b]) == 2
+
+
+def test_sharded_run_matches_unsharded_run(tmp_path):
+    cases = [dict(RECORD, i=i, name=f"SelfTest.fp32_{i:02d}") for i in range(4)]
+    whole = write_records(tmp_path / "whole.jsonl", cases)
+    sharded = tmp_path / "sharded"
+    sharded.mkdir()
+    write_records(sharded / "records.0of2.jsonl", [cases[0], cases[2]])
+    write_records(sharded / "records.1of2.jsonl", [cases[1], cases[3]])
+    assert compare_records.main([str(sharded), whole]) == 0
+    assert compare_records.main([str(sharded / "records.jsonl"), whole]) == 0
+
+
+def test_missing_shard_part_is_a_read_error(tmp_path):
+    whole = write_records(tmp_path / "whole.jsonl", [RECORD])
+    sharded = tmp_path / "sharded"
+    sharded.mkdir()
+    write_records(sharded / "records.0of2.jsonl", [RECORD])
+    assert compare_records.main([str(sharded), whole]) == 2

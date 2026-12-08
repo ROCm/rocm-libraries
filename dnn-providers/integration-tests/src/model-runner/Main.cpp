@@ -71,7 +71,7 @@ struct Options
     std::set<std::uint64_t> checkpoints;
     mr::ExecutorOptions executor;
     std::string reportDir;
-    // Writes ledger-delta.json and a pin-engine proposal file under --report-dir.
+    // Writes the ledger delta and the pin-engine proposal file under --report-dir.
     bool ledgerDelta = false;
     bool fuzz = false;
     std::uint64_t seed = 0;
@@ -166,11 +166,14 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .flag()
         .help("generate only cases inside the --engine envelope for the GPU of the device");
     parser.add_argument("--report-dir")
-        .help("directory for records.jsonl; with --ledger-delta, also ledger-delta.json and "
-              "pin-engine-proposals.json; with shapes_at_base, shapes-never-fit.txt");
+        .help("directory for records.jsonl (records.<k>of<N>.jsonl when the run is sharded); with "
+              "--ledger-delta, also ledger-delta.json and pin-engine-proposals.json, named "
+              "the same way; with shapes_at_base, shapes-never-fit.txt, which keeps a fixed "
+              "name, so give each shard its own directory");
     parser.add_argument("--ledger-delta")
         .flag()
-        .help("write ledger-delta.json and pin-engine-proposals.json under --report-dir");
+        .help("write ledger-delta.json and pin-engine-proposals.json under --report-dir; a "
+              "sharded run names them like records.<k>of<N>.jsonl");
 
     try
     {
@@ -627,23 +630,6 @@ void forEachSelected(
     }
 }
 
-std::ofstream openRecords(const std::string& reportDir, bool append)
-{
-    std::ofstream records;
-    if(reportDir.empty())
-    {
-        return records;
-    }
-    std::filesystem::create_directories(reportDir);
-    const std::filesystem::path file = std::filesystem::path(reportDir) / "records.jsonl";
-    records.open(file, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
-    if(!records)
-    {
-        throw std::runtime_error("cannot write " + file.string());
-    }
-    return records;
-}
-
 // Runs single cases against the engine, prints their MR lines, writes their records and counts
 // their verdicts.
 class CaseRunner
@@ -722,7 +708,7 @@ public:
             _records << mr::startedJsonLine(j, record.key, record.values) << "\n" << std::flush;
             if(!_records)
             {
-                throw std::runtime_error("cannot write records.jsonl");
+                throw std::runtime_error("cannot write the records file");
             }
         }
         mr::VerdictContext context;
@@ -782,7 +768,7 @@ public:
             _records << mr::toJsonLine(record) << "\n" << std::flush;
             if(!_records)
             {
-                throw std::runtime_error("cannot write records.jsonl");
+                throw std::runtime_error("cannot write the records file");
             }
         }
     }
@@ -910,15 +896,16 @@ int runFuzz(const Options& options)
     const mr::EngineConfig config = loadEngineConfig(options, model);
     if(options.resume && !options.reportDir.empty())
     {
-        const std::size_t dropped = mr::trimFuzzRecords(
-            std::filesystem::path(options.reportDir) / "records.jsonl", state.lastFinished);
+        const std::size_t dropped = mr::trimFuzzRecords(std::filesystem::path(options.reportDir)
+                                                            / mr::recordsFileName(state.split),
+                                                        state.lastFinished);
         std::cout << "MR-FUZZ-TRIM dropped=" << dropped << "\n";
     }
     if(!options.resume)
     {
         mr::saveFuzzState(state, statePath);
     }
-    std::ofstream records = openRecords(options.reportDir, options.resume);
+    std::ofstream records = mr::openRecords(options.reportDir, state.split, options.resume);
     CaseRunner runner(options, model, dir, config, records, false);
     const std::vector<std::pair<std::string, std::string>> header
         = {{"fuzz_header", "1"},
@@ -950,7 +937,7 @@ int runFuzz(const Options& options)
         records << mr::jsonObjectLine(header) << "\n" << std::flush;
         if(!records)
         {
-            throw std::runtime_error("cannot write records.jsonl");
+            throw std::runtime_error("cannot write the records file");
         }
     }
     for(std::uint64_t i = selection.start; !selection.pastEnd(i); ++i)
@@ -1098,7 +1085,7 @@ int run(const Options& options)
         return EXIT_SUCCESS;
     }
 
-    std::ofstream records = openRecords(options.reportDir, false);
+    std::ofstream records = mr::openRecords(options.reportDir, selection.shard, false);
     const bool probe = !options.probeName.empty();
     CaseRunner runner(options, model, dir, config, records, !probe && options.ledgerDelta);
     std::map<std::string, bool> pinNamesEngine;
@@ -1143,6 +1130,7 @@ int run(const Options& options)
     {
         mr::writeLedgerDeltaFiles(
             options.reportDir,
+            selection.shard,
             options.ledgerDelta,
             ledger.deltaJson(options.op),
             mr::pinEngineProposalJson(

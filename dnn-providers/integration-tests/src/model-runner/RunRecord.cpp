@@ -174,7 +174,41 @@ std::string pinEngineProposalJson(const std::string& op,
     return out;
 }
 
+std::string
+    shardedFileName(const std::string& stem, const std::string& extension, const ShardSpec& shard)
+{
+    if(shard.total == 1)
+    {
+        return stem + extension;
+    }
+    return stem + "." + std::to_string(shard.index) + "of" + std::to_string(shard.total)
+           + extension;
+}
+
+std::string recordsFileName(const ShardSpec& shard)
+{
+    return shardedFileName("records", ".jsonl", shard);
+}
+
+std::ofstream openRecords(const std::string& reportDir, const ShardSpec& shard, bool append)
+{
+    std::ofstream records;
+    if(reportDir.empty())
+    {
+        return records;
+    }
+    std::filesystem::create_directories(reportDir);
+    const std::filesystem::path file = std::filesystem::path(reportDir) / recordsFileName(shard);
+    records.open(file, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+    if(!records)
+    {
+        throw std::runtime_error("cannot write " + file.string());
+    }
+    return records;
+}
+
 void writeLedgerDeltaFiles(const std::filesystem::path& dir,
+                           const ShardSpec& shard,
                            bool on,
                            const std::string& ledgerDeltaJson,
                            const std::string& proposalJson)
@@ -183,14 +217,15 @@ void writeLedgerDeltaFiles(const std::filesystem::path& dir,
     {
         return;
     }
-    const std::filesystem::path deltaFile = dir / "ledger-delta.json";
+    const std::filesystem::path deltaFile = dir / shardedFileName("ledger-delta", ".json", shard);
     std::ofstream delta(deltaFile, std::ios::binary | std::ios::trunc);
     delta << ledgerDeltaJson << "\n";
     if(!delta)
     {
         throw std::runtime_error("cannot write " + deltaFile.string());
     }
-    const std::filesystem::path proposalFile = dir / "pin-engine-proposals.json";
+    const std::filesystem::path proposalFile
+        = dir / shardedFileName("pin-engine-proposals", ".json", shard);
     std::ofstream proposals(proposalFile, std::ios::binary | std::ios::trunc);
     proposals << proposalJson << "\n";
     if(!proposals)

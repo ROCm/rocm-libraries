@@ -147,15 +147,19 @@ Runs 50 positions starting at position 100 of the tier's sequence.
 
 ### Read the report
 
-With `--report-dir <dir>` the runner writes `<dir>/records.jsonl`. With `--ledger-delta` (default
-off), outside of `--probe` and `--fuzz` runs, it also writes `<dir>/ledger-delta.json` and
-`<dir>/pin-engine-proposals.json`: a proposal to add, for each pin whose case passed with the
+With `--report-dir <dir>` the runner writes `<dir>/records.jsonl`
+(`<dir>/records.<k>of<N>.jsonl` for shard k of N). With `--ledger-delta` (default off), outside
+of `--probe` and `--fuzz` runs, it also writes `<dir>/ledger-delta.json` and
+`<dir>/pin-engine-proposals.json` (also named `.<k>of<N>` for a sharded run): a proposal to add,
+for each pin whose case passed with the
 engine not already listed for it on this run's GPU, an entry to that pin's `engines:` list in
 `models/<op>/pins.yaml`. A pin the engine declined is never proposed, even when the verdict
 passed. Like `ledger-delta.json`, this is a proposal file the runner never applies itself. With
 `--generator shapes_at_base`, it also writes `<dir>/shapes-never-fit.txt`, listing the values that
-no case of the tier could hold. In a fuzz
-run, the first `records.jsonl` line is a `fuzz_header` object (and `--resume` appends another one);
+no case of the tier could hold; that file keeps a fixed name, so give each shard its own
+`--report-dir` for it. In a fuzz
+run, the first line of the records file is a `fuzz_header` object (and `--resume` appends another
+one);
 every other line is one case. Each case line carries (fields are omitted when empty): `op`, `name`,
 `key`, `verdict`, `cause`, `ticket` (the matching defect-skip's ticket), `engine`, `gpu`, `i` (the
 position), `pin` (the pin id, if the case came from a pin), `wall_ms`, `validate_refused` (true when
@@ -210,7 +214,7 @@ What it can do:
   line gives `i`; the run's `MR-FUZZ` line gives the op, seed, model fingerprint, data mode, data
   seed, oracle and `nan_inf_one_element` used. Pass a different `--state` and `--report-dir` for the
   reproduction run: reusing the originals truncates the long run's progress file and its
-  `records.jsonl`, destroying its resume point and records.
+  records file (`records.<k>of<N>.jsonl` for part k of N), destroying its resume point and records.
 - **The same verdict table and defect skips as a tier run** — fuzz cases are graded with the same
   ledger, envelope and `[[defect_skips]]` rules described in the reference doc's
   [Verdicts](../../docs/model-runner.md#verdicts) section (fuzz runs read the ledger but never

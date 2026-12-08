@@ -151,7 +151,8 @@ TEST(TestModelRunnerLedger, ProposalJsonListsTheOpEngineGpuAndSortedPins)
 TEST(TestModelRunnerLedger, LedgerDeltaOffWritesNeitherFile)
 {
     const ScratchDir dir;
-    mr::writeLedgerDeltaFiles(dir.path(), false, "{\"ignored\":true}", "{\"ignored\":true}");
+    mr::writeLedgerDeltaFiles(
+        dir.path(), {1, 0}, false, "{\"ignored\":true}", "{\"ignored\":true}");
     EXPECT_FALSE(std::filesystem::exists(dir.path() / "ledger-delta.json"));
     EXPECT_FALSE(std::filesystem::exists(dir.path() / "pin-engine-proposals.json"));
 }
@@ -159,7 +160,8 @@ TEST(TestModelRunnerLedger, LedgerDeltaOffWritesNeitherFile)
 TEST(TestModelRunnerLedger, LedgerDeltaOnWritesBothFilesWithTheGivenContent)
 {
     const ScratchDir dir;
-    mr::writeLedgerDeltaFiles(dir.path(), true, "{\"op\":\"sdpa_fwd\"}", "{\"pins\":[\"pin-a\"]}");
+    mr::writeLedgerDeltaFiles(
+        dir.path(), {1, 0}, true, "{\"op\":\"sdpa_fwd\"}", "{\"pins\":[\"pin-a\"]}");
     ASSERT_TRUE(std::filesystem::exists(dir.path() / "ledger-delta.json"));
     ASSERT_TRUE(std::filesystem::exists(dir.path() / "pin-engine-proposals.json"));
     std::ifstream delta(dir.path() / "ledger-delta.json");
@@ -170,4 +172,24 @@ TEST(TestModelRunnerLedger, LedgerDeltaOnWritesBothFilesWithTheGivenContent)
     std::string proposalsLine;
     std::getline(proposals, proposalsLine);
     EXPECT_EQ(proposalsLine, "{\"pins\":[\"pin-a\"]}");
+}
+
+TEST(TestModelRunnerLedger, ShardedRunWritesLedgerDeltaFilesNamedAfterTheShard)
+{
+    const ScratchDir dir;
+    mr::writeLedgerDeltaFiles(dir.path(), {2, 0}, true, "{\"delta\":0}", "{\"pins\":[\"pin-0\"]}");
+    mr::writeLedgerDeltaFiles(dir.path(), {2, 1}, true, "{\"delta\":1}", "{\"pins\":[\"pin-1\"]}");
+
+    const auto firstLine = [&](const char* name) {
+        std::ifstream in(dir.path() / name);
+        std::string line;
+        std::getline(in, line);
+        return line;
+    };
+    EXPECT_EQ(firstLine("ledger-delta.0of2.json"), "{\"delta\":0}");
+    EXPECT_EQ(firstLine("ledger-delta.1of2.json"), "{\"delta\":1}");
+    EXPECT_EQ(firstLine("pin-engine-proposals.0of2.json"), "{\"pins\":[\"pin-0\"]}");
+    EXPECT_EQ(firstLine("pin-engine-proposals.1of2.json"), "{\"pins\":[\"pin-1\"]}");
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "ledger-delta.json"));
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "pin-engine-proposals.json"));
 }

@@ -104,9 +104,13 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
 The runner prints one `MR` line per case and a summary at the end. With `--report-dir` it also
 writes `records.jsonl` (a started line before each case, then a finished line). With
 `--ledger-delta` (default off), except in a `--probe` run, it also writes `ledger-delta.json`
-and `pin-engine-proposals.json`. The exit code
-is not zero when a case fails. A generator that gives fewer cases than the run asks for is
-reported on stderr and does not change the exit code.
+and `pin-engine-proposals.json`. A sharded run writes `records.<k>of<N>.jsonl`,
+`ledger-delta.<k>of<N>.json` and `pin-engine-proposals.<k>of<N>.json` instead, so shards can share
+one `--report-dir`; an unsharded run keeps the plain names. `shapes-never-fit.txt` keeps its
+fixed name, so give each shard its own `--report-dir` when you use `shapes_at_base`.
+`scripts/model_runner/compare_records.py` reads a report directory of a sharded run as one run.
+The exit code is not zero when a case fails. A generator that gives fewer cases than the run
+asks for is reported on stderr and does not change the exit code.
 
 ## Fuzzing
 
@@ -149,7 +153,8 @@ hipdnn_model_runner_tests --op sdpa_fwd --fuzz --seed 7 --count 2000 \
   model fingerprint, changed. `--resume` takes no `--start` or `--count`.
 - With `--report-dir`, `records.jsonl` starts with a header line (`fuzz_header`) that holds the
   run identity, then a started and a finished line per case. `--resume` adds a header and its
-  cases to the same file.
+  cases to the same file. With `--split`, the file is `records.<k>of<N>.jsonl` for part k of N,
+  and `--resume` trims only its own part's file.
 - `--list` with `--count` prints the fuzz cases and runs nothing.
 
 Fuzz runs use the verdict table and the defect skips of a tier run. They read the ledger, but
@@ -212,10 +217,14 @@ After a run, merge the delta into the ledger by hand:
 python3 scripts/model_runner/ledger.py apply <report dir>/ledger-delta.json
 ```
 
+For a sharded run, pass every `<report dir>/ledger-delta.<k>of<N>.json`; `apply` takes several
+files.
+
 The delta lists the new keys that the engine accepted and got right, and the ledger keys that
 the engine now declines. Commit the changed `ledger.support.json` when you agree with it.
 
-`--ledger-delta` also writes `<report dir>/pin-engine-proposals.json`: the pins whose case passed
+`--ledger-delta` also writes `<report dir>/pin-engine-proposals.json`
+(`pin-engine-proposals.<k>of<N>.json` for a sharded run): the pins whose case passed
 with the engine not already listed for it on the run's GPU, as `{"op","engine","gpu","pins":[...]}`.
 Add the named engine and GPU to each listed pin's `engines:` entry in `models/<op>/pins.yaml` by
 hand when you agree with the proposal. A pin the engine declined is never proposed, even when the

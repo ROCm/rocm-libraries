@@ -5,12 +5,15 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <ostream>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "model-runner/Positions.hpp"
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -47,7 +50,7 @@ struct CaseRecord
 std::string toJsonLine(const CaseRecord& record);
 
 // {"started":true,"i":<position>,"key":<key>,"values":<values>}, written before a case runs. A
-// crash during the case still leaves this line in records.jsonl, naming it. No verdict or cause
+// crash during the case still leaves this line in the records file, naming it. No verdict or cause
 // field distinguishes it from a finished CaseRecord line.
 std::string
     startedJsonLine(std::uint64_t position, const std::string& key, const std::string& values);
@@ -73,10 +76,22 @@ std::string pinEngineProposalJson(const std::string& op,
                                   const std::string& gpu,
                                   const std::set<std::string>& pins);
 
+std::string
+    shardedFileName(const std::string& stem, const std::string& extension, const ShardSpec& shard);
+
+std::string recordsFileName(const ShardSpec& shard);
+
+// Opens the shard's records file under `reportDir`, creating the directory; appends when `append`
+// is true, else truncates. Returns a closed stream when `reportDir` is empty. Throws
+// std::runtime_error when the file cannot be opened.
+std::ofstream openRecords(const std::string& reportDir, const ShardSpec& shard, bool append);
+
 // Writes `ledgerDeltaJson` to <dir>/ledger-delta.json and `proposalJson` to
-// <dir>/pin-engine-proposals.json when `on` is true. Writes neither file when `on` is false.
-// Throws std::runtime_error on a write failure.
+// <dir>/pin-engine-proposals.json when `on` is true; a sharded run names them
+// ledger-delta.<k>of<N>.json and pin-engine-proposals.<k>of<N>.json. Writes neither file when `on`
+// is false. Throws std::runtime_error on a write failure.
 void writeLedgerDeltaFiles(const std::filesystem::path& dir,
+                           const ShardSpec& shard,
                            bool on,
                            const std::string& ledgerDeltaJson,
                            const std::string& proposalJson);

@@ -479,3 +479,127 @@ TEST(TestModelRunnerVerdict, StartedThenFinishedWritesExactlyTwoLinesPerCaseInOr
         EXPECT_NE(finished.find(positionTag), std::string::npos) << finished;
     }
 }
+
+TEST(TestModelRunnerVerdict, RecordsFileNameCarriesTheShardOnlyWhenSharded)
+{
+    EXPECT_EQ(mr::recordsFileName({1, 0}), "records.jsonl");
+    EXPECT_EQ(mr::recordsFileName({4, 0}), "records.0of4.jsonl");
+    EXPECT_EQ(mr::recordsFileName({4, 3}), "records.3of4.jsonl");
+}
+
+namespace
+{
+
+std::vector<std::string> readNonEmptyLines(const std::filesystem::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    std::vector<std::string> lines;
+    std::string line;
+    while(std::getline(in, line))
+    {
+        if(!line.empty())
+        {
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+void writeStartedAndFinished(std::ofstream& out, std::uint64_t position)
+{
+    mr::CaseRecord record;
+    record.key = "key" + std::to_string(position);
+    record.values = "x=1";
+    record.position = position;
+    record.verdict = "PASS";
+    record.cause = "accepted";
+    out << mr::startedJsonLine(position, record.key, record.values) << "\n";
+    out << mr::toJsonLine(record) << "\n";
+    out.flush();
+}
+
+void expectCompleteJsonLines(const std::vector<std::string>& lines)
+{
+    for(const std::string& line : lines)
+    {
+        EXPECT_EQ(line.front(), '{') << line;
+        EXPECT_EQ(line.back(), '}') << line;
+        EXPECT_EQ(line.find('\0'), std::string::npos) << line;
+    }
+}
+
+void expectPositions(const std::vector<std::string>& lines,
+                     std::uint64_t first,
+                     std::uint64_t second)
+{
+    ASSERT_EQ(lines.size(), 4U);
+    const std::string firstTag = ",\"i\":" + std::to_string(first);
+    const std::string secondTag = ",\"i\":" + std::to_string(second);
+    EXPECT_NE(lines[0].find(firstTag), std::string::npos) << lines[0];
+    EXPECT_NE(lines[1].find(firstTag), std::string::npos) << lines[1];
+    EXPECT_NE(lines[2].find(secondTag), std::string::npos) << lines[2];
+    EXPECT_NE(lines[3].find(secondTag), std::string::npos) << lines[3];
+}
+
+} // namespace
+
+TEST(TestModelRunnerVerdict, TwoShardsInOneReportDirectoryKeepTheirOwnFiles)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(),
+        "model_runner_two_shards_records");
+    const std::string dir = scratch.path().string();
+
+    {
+        std::ofstream shard0 = mr::openRecords(dir, {2, 0}, false);
+        writeStartedAndFinished(shard0, 0);
+        std::ofstream shard1 = mr::openRecords(dir, {2, 1}, false);
+        writeStartedAndFinished(shard1, 1);
+        writeStartedAndFinished(shard0, 2);
+        writeStartedAndFinished(shard1, 3);
+    }
+
+    const std::filesystem::path file0 = scratch.path() / "records.0of2.jsonl";
+    const std::filesystem::path file1 = scratch.path() / "records.1of2.jsonl";
+    ASSERT_TRUE(std::filesystem::exists(file0));
+    ASSERT_TRUE(std::filesystem::exists(file1));
+    EXPECT_FALSE(std::filesystem::exists(scratch.path() / "records.jsonl"));
+
+    const std::vector<std::string> lines0 = readNonEmptyLines(file0);
+    const std::vector<std::string> lines1 = readNonEmptyLines(file1);
+    expectCompleteJsonLines(lines0);
+    expectCompleteJsonLines(lines1);
+    expectPositions(lines0, 0, 2);
+    expectPositions(lines1, 1, 3);
+}
+
+TEST(TestModelRunnerVerdict, UnshardedRunKeepsRecordsJsonlAndTruncatesIt)
+{
+    auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectoryUnder(
+        hipdnn_data_sdk::utilities::getCurrentExecutableDirectory(),
+        "model_runner_unsharded_records");
+    const std::string dir = scratch.path().string();
+    const std::filesystem::path file = scratch.path() / "records.jsonl";
+
+    {
+        std::ofstream first = mr::openRecords(dir, {1, 0}, false);
+        writeStartedAndFinished(first, 0);
+    }
+    ASSERT_EQ(readNonEmptyLines(file).size(), 2U);
+
+    {
+        std::ofstream second = mr::openRecords(dir, {1, 0}, false);
+    }
+    ASSERT_TRUE(std::filesystem::exists(file));
+    EXPECT_TRUE(readNonEmptyLines(file).empty());
+
+    {
+        std::ofstream appended = mr::openRecords(dir, {1, 0}, false);
+        writeStartedAndFinished(appended, 0);
+    }
+    {
+        std::ofstream appended = mr::openRecords(dir, {1, 0}, true);
+        writeStartedAndFinished(appended, 1);
+    }
+    EXPECT_EQ(readNonEmptyLines(file).size(), 4U);
+}
