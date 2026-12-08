@@ -70,6 +70,7 @@ from .ir import (
     _global_ptr_to_i64_op_error,
     _gpu_check_failed_op_error,
     _if_else_yields,
+    _index_switch_check,
     _is_unsigned,
     _ldexp_op_error,
     _refuse_malformed_control_flow,
@@ -7387,6 +7388,63 @@ class _Lowerer:
 
         for i, line in enumerate(cur.lines):
             cur.lines[i] = line.replace("%IF_END", f"%{end_blk.label}")
+
+    def _op_scf_index_switch(self, op: Op) -> None:
+        """Lower ``scf.index_switch`` to one LLVM ``switch`` on the i32 index, an arm per region and one join.
+
+        LLVM IR shape::
+
+            switch i32 %idx, label %sw.default [ i32 0, label %sw.case0 ... ]
+          sw.case0:
+            [region 0]
+            br label %sw.end
+          ...
+          sw.end:
+            %switchK = phi float [ %a, %sw.case0 ], [ %b, %sw.case1 ]
+
+        Without a default region the last case is the default arm, since the index is clamped to the
+        table (``ir._index_switch_check``). The direct compiler lowers the same op to a computed jump.
+        """
+        cases, has_default = _index_switch_check(op)
+        (index,) = op.operands
+        cur = self._current()
+        # Placeholders for the arm labels and the join: this switch's own, numbered from the block counter.
+        key = self._block_counter
+        arm = [f"@@{key}:{i}@@" for i in range(cases)]
+        default_arm = f"@@{key}:d@@" if has_default else arm[-1]
+        table = [f"i32 {i}, label {arm[i]}" for i in range(cases - (not has_default))]
+        cur.emit(
+            f"  switch i32 {self._operand(index)}, label {default_arm} [ {' '.join(table)} ]"
+        )
+        cur.terminated = True
+        end_token = f"@@{key}:end@@"
+        lowered = (
+            []
+        )  # (the block each region starts in, the block it ends in, the values it yields)
+        for i, region in enumerate(op.regions):
+            start = self._new_block(f"sw.case{i}")
+            values = self._lower_if_else_branch(op, region)
+            last = self._current()
+            if not last.terminated:
+                last.emit(f"  br label {end_token}")
+                last.terminated = True
+            lowered.append((start, last, values))
+        end = self._new_block("sw.end")
+        for k, result in enumerate(op.results):
+            incoming = ", ".join(
+                f"[ {values[k]}, %{last.label} ]" for _, last, values in lowered
+            )
+            end.emit(f"  {result.name} = phi {_llvm_type(result.type)} {incoming}")
+        labels = {end_token: f"%{end.label}"}
+        for i, (start, _, _) in enumerate(lowered):
+            labels[f"@@{key}:d@@" if i == cases else f"@@{key}:{i}@@"] = (
+                f"%{start.label}"
+            )
+        for blk in [cur] + [last for _, last, _ in lowered]:
+            for j, line in enumerate(blk.lines):
+                for token, label in labels.items():
+                    line = line.replace(token, label)
+                blk.lines[j] = line
 
     def _op_scf_if_else(self, op: Op) -> None:
         """Lower ``scf.if_else`` to a true LLVM if/else with a shared join block.

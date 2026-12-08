@@ -96,6 +96,7 @@ from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.runtime_params import (
     RuntimeFlags,
+    index_switch,
     uniform_if,
     uniform_scope,
     unswitch,
@@ -546,6 +547,15 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
     #   mask-limit / mask-once knobs (features reject them), while the all-OFF copy keeps the
     #   spec's own knobs. Feature code is compiled in only for those copies. Default off.
     runtime_mask_limit_split: bool = field(default=False, kw_only=True)
+    # runtime_selector: how runtime_flags pick the KV-loop copy. "unswitch" (default): nested uniform
+    #   branches, one per feature (2**n copies, n branches per request). "cjump": one scf.index_switch on
+    #   the flags word, which the LLVM lowering emits as one switch. With runtime_cjump_profiles empty, a
+    #   copy per flags word (2**n); with profiles, one copy per listed profile, the last one the fallback
+    #   for any other word (the host passes a listed word, as runtime_profiles).
+    runtime_selector: str = field(default="unswitch", kw_only=True)
+    runtime_cjump_profiles: tuple[tuple[str, ...], ...] = field(
+        default=(), kw_only=True
+    )
     # presence_mode: run-time gate form for compiled-in presence
     # features. "static" is the shipped build (no gate IR). See _presence_gate.py.
     presence_mode: str = field(default="static", kw_only=True)
@@ -616,6 +626,33 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
                     "runtime_mask_limit_split needs use_transposed_mask_limit, no invariant hoist, "
                     "no mask-phase split, and runtime_flags of loop features only"
                 )
+        if self.runtime_selector not in ("unswitch", "cjump"):
+            raise ValueError(
+                "runtime_selector must be 'unswitch' or 'cjump', got "
+                f"{self.runtime_selector!r}"
+            )
+        if self.runtime_selector == "cjump":
+            if not (
+                self.runtime_flags
+                and set(self.runtime_flags) <= set(RUNTIME_LOOP_FLAGS)
+            ):
+                raise ValueError(
+                    "runtime_selector='cjump' needs runtime_flags of loop features only"
+                )
+            if self.runtime_profiles or self.runtime_merged_score_bias:
+                raise ValueError(
+                    "runtime_selector='cjump' excludes runtime_profiles and runtime_merged_score_bias"
+                )
+            profiles = self.runtime_cjump_profiles
+            if profiles and (
+                len(set(profiles)) != len(profiles)
+                or not all(set(p) <= set(self.runtime_flags) for p in profiles)
+            ):
+                raise ValueError(
+                    "runtime_cjump_profiles needs distinct profiles of runtime_flags names"
+                )
+        elif self.runtime_cjump_profiles:
+            raise ValueError("runtime_cjump_profiles needs runtime_selector='cjump'")
         if type(self.use_additive_bias) is not bool:
             raise ValueError(
                 "use_additive_bias must be a bool, got "
@@ -1165,6 +1202,12 @@ class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
             (f"rtp{len(self.runtime_profiles)}" if self.runtime_profiles else ""),
             ("brpre" if self.runtime_branch_before_prefetch else ""),
             ("mls" if self.runtime_mask_limit_split else ""),
+            ("cjump" if self.runtime_selector == "cjump" else ""),
+            (
+                f"cjp{len(self.runtime_cjump_profiles)}"
+                if self.runtime_cjump_profiles
+                else ""
+            ),
             f"pm_{self.presence_mode}" if self.presence_mode != "static" else "",
         )
 
@@ -4960,7 +5003,53 @@ def build_unified_attention_2d_tiled(
             result_types=uw_types,
         )
 
-    if spec.runtime_merged_score_bias:
+    def _cjump_copies():
+        # Computed jump (runtime_selector="cjump"): one scf.index_switch picks the KV-loop copy. Without
+        # profiles the flags word is the index and case j binds each feature on iff its bit is set in j.
+        # With profiles the index is the listed profile the word holds, and the last profile is the fallback.
+        def copy_for(bound, tag):
+            def emit():
+                if pre_loop is not None:
+                    pre_loop()
+                return _emit_kv_loops(
+                    bound["softcap"],
+                    bound["additive_bias"],
+                    bound["alibi"],
+                    bound["qq_bias"],
+                    tag,
+                    knobs=_split_knobs(bound),
+                )
+
+            return emit
+
+        if spec.runtime_cjump_profiles:
+            index = rflags.profile_index(b, spec.runtime_cjump_profiles)
+            bounds = [
+                {
+                    f: ((f in p) if f in rflags else FEAT_COMPILE[f])
+                    for f in FEAT_COMPILE
+                }
+                for p in spec.runtime_cjump_profiles
+            ]
+        else:
+            index = rflags.word()
+            bounds = [
+                {
+                    f: (((j & rflags.bits[f]) != 0) if f in rflags else FEAT_COMPILE[f])
+                    for f in FEAT_COMPILE
+                }
+                for j in range(1 << len(rflags.names))
+            ]
+        return index_switch(
+            b,
+            index,
+            [copy_for(bound, f"_c{i}") for i, bound in enumerate(bounds)],
+            result_types=uw_types,
+        )
+
+    if spec.runtime_selector == "cjump":
+        kv_results = _cjump_copies()
+    elif spec.runtime_merged_score_bias:
         # One merged copy (its three features weighted by their flags) and the compiled-out copy.
         kv_results = unswitch(
             b,
