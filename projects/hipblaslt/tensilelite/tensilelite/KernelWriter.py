@@ -381,6 +381,7 @@ class StateValues:
   numVgprSKConsts: int                   = 0
   startVgprIdentityMatrix: int           = -1
   startVgprInfCheck: int                 = -1
+  startVgprWmmaSecondAcc: int            = -1
 
   numSgprSizesSum: int                   = 0
   numSgprSizesFree: int                  = 0
@@ -10418,6 +10419,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.states.b.tmpVgprCvtSub = vgprIdx
         vgprIdx += 1
   
+      # Second accumulator of the WMMAs (see wmmaSecondAccNeeded).
+      self.states.startVgprWmmaSecondAcc = -1
+      if self.wmmaSecondAccNeeded(kernel):
+        vgprIdx = ((vgprIdx + 1) // 2) * 2  # even, like ValuC and every 64-bit operand
+        self.states.startVgprWmmaSecondAcc = vgprIdx
+        vgprIdx += self.wmmaAccNumVgprs(kernel)
+
       # The prefetch addresses start on an even register. From an odd index, Serial takes
       # the slot that alignment would leave empty.
       serialFirst = bool(kernel["PrefetchGL2"]) and vgprIdx % 2 == 1
@@ -11925,6 +11933,24 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def closeShadowInit(self, kernel):
     return ""
+
+  def wmmaSecondAccNeeded(self, kernel) -> bool:
+    """True if the WMMAs of the kernel use a second accumulator.
+
+    Complex kernels issue two WMMAs per real and imaginary accumulator of a
+    tile. On WMMA v3 the first WMMA of each pair writes its sum to the second
+    accumulator and the second WMMA adds onto it into the tile's accumulator
+    (see mfmaIter), so consecutive WMMAs never write the same accumulator.
+    """
+    return bool(self.states.asmCaps["HasWMMA_V3"]
+                and kernel["EnableMatrixInstruction"]
+                and not kernel.get("UseSubtileImpl", False)
+                and kernel["ProblemType"]["DataType"].isComplex())
+
+  def wmmaAccNumVgprs(self, kernel) -> int:
+    """VGPRs of the accumulator of one WMMA tile."""
+    return int(kernel["MatrixInstM"] * kernel["MatrixInstN"] * kernel["MatrixInstB"]
+               // kernel["WavefrontSize"] * kernel["MIRegPerOut"])
 
   ##############################################################################
   # Initialize C
