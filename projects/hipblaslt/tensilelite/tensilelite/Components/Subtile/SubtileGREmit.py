@@ -753,6 +753,31 @@ def _grComputeAllOffsets_legacy(module, writer, tileInfo, colId, rowId, rowOffse
     _grComputeOffset_legacy(module, writer, tileInfo, rotatedcolId, rowOffset, tileInfo.sharedVgprGROffset[i])
     writer.vgprPool.checkIn(rotatedcolId)
 
+def _c0c1LinearWaveBytes(tileInfo):
+  """Bytes of a K step's image between a wave's consecutive loads."""
+  return tileInfo.numWaves * tileInfo.waveSize * tileInfo.loadWidthGR
+
+
+def _grComputeOffsetsC0C1Linear(module, writer, kernel, tileInfo, laneId, waveId):
+  """GR offset of a c0c1 operand copied verbatim (TileInfo.c0c1Linear).
+
+  A K step of the workgroup's 256-row block is one contiguous image; wave w's
+  load i copies KB w + numWaves * i of it, lane L its 16 B at 16 * L.  The
+  load and the K step ride in soffset (emitSingleBufferLoad).
+  """
+  tc = tileInfo.tc
+  out = tileInfo.sharedVgprGROffset[0]
+  loadBytes = tileInfo.waveSize * tileInfo.loadWidthGR
+  module.addComment0("%s: c0c1 linear GR offset" % tc)
+  module.add(VLShiftLeftB32(dst=vgpr(out), shiftHex=hex(tileInfo.loadWidthGR.bit_length() - 1), src=vgpr(laneId),
+                            comment="%s: lane * %u" % (tc, tileInfo.loadWidthGR)))
+  tmp = writer.vgprPool.checkOut(1, tag="_grComputeOffsetsC0C1Linear")
+  module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(loadBytes.bit_length() - 1), src=vgpr(waveId),
+                            comment="%s: wave * %u" % (tc, loadBytes)))
+  module.add(VAddU32(dst=vgpr(out), src0=vgpr(out), src1=vgpr(tmp), comment="%s: GR offset" % tc))
+  writer.vgprPool.checkIn(tmp)
+
+
 def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowOffset):
   """Per-lane GR offsets of a COL256_R128 (c0c1) fp6 operand, one VGPR per
   (subtile row, load).
@@ -1081,6 +1106,9 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB)
   for tile, colId, rowOff in ((tileInfoA, colIdA, rowOffsetA), (tileInfoB, colIdB, rowOffsetB)):
+    if tile.c0c1Linear:
+      _grComputeOffsetsC0C1Linear(module, writer, kernel, tile, laneId, waveId)
+      continue
     if tile.isC0C1:
       _grComputeOffsetsC0C1(module, writer, kernel, tile, laneId, rowOff)
       continue
@@ -1825,6 +1853,22 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if baseSoffset != 0:
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
+  if tileInfo.c0c1Linear:
+    # One atom per K step: the wave's loads of the block image, the load's
+    # place in it and the K step in soffset.
+    soff = writer.sgprPool.checkOut(1, tag="grC0C1Linear%s" % tc, preventOverflow=False)
+    stride = _c0c1LinearWaveBytes(tileInfo)
+    base = tileInfo.ldsSubtileOffset(0, sId1)
+    mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+    for i in range(tileInfo.grLoadsPerAtom):
+      module.add(SMovB32(dst=sgpr(soff), src=hex(offsetK + i * stride),
+                         comment="%s: K block %u, load %u" % (tc, sId1, i)))
+      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=base + i * stride))
+      module.add(BufferLoadB128(dst=None, vaddr=vgpr(tileInfo.sharedVgprGROffset[0]),
+                                saddr=sgpr("Srd%s" % tc, 4), soffset=sgpr(soff), mubuf=mubuf,
+                                comment="c0c1 linear K %u load %u" % (sId1, i)))
+    writer.sgprPool.checkIn(soff)
+    return module
   if isC0C1 and sId1 > 0:
     assert writer is not None, "c0c1 K-window GR load needs writer for an soffset SGPR"
     kWindowSoffset = writer.sgprPool.checkOut(1, tag="grKWindowSoffset%s" % tc,
@@ -1922,8 +1966,14 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   rowOffsetB = tmpVgpr + 1
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, vgprWaveId, rowOffsetA)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, vgprWaveId, rowOffsetB)
-  _emitLdsRowBytes(writer, module, rowOffsetA, tileInfoA, "Apply wave-specific offset for A")
-  _emitLdsRowBytes(writer, module, rowOffsetB, tileInfoB, "Apply wave-specific offset for B")
+  for ti, rowOff in ((tileInfoA, rowOffsetA), (tileInfoB, rowOffsetB)):
+    if ti.c0c1Linear:
+      # The wave's first KB of the image (_grComputeOffsetsC0C1Linear).
+      loadBytes = ti.waveSize * ti.loadWidthGR
+      module.add(VLShiftLeftB32(dst=vgpr(rowOff), shiftHex=hex(loadBytes.bit_length() - 1), src=vgpr(vgprWaveId),
+                                comment="%s: wave * %u" % (ti.tc, loadBytes)))
+    else:
+      _emitLdsRowBytes(writer, module, rowOff, ti, "Apply wave-specific offset for %s" % ti.tc)
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrA"), src=vgpr(rowOffsetA), comment="Store base LDS offset, will be modified"))
   module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrB"), src=vgpr(rowOffsetB), comment="Store base LDS offset, will be modified"))

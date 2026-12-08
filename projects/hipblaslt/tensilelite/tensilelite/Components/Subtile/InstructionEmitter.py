@@ -98,6 +98,12 @@ def mfmaTilePairs(aTiles, bTiles, zigzag=False):
     return [(a, b) for a in aTiles for b in bTiles]
 
 
+def _grLoadsPerAtom(ti):
+    """buffer_loads per GR atom when a TileInfo fixes it (grLoadsPerAtom), else None."""
+    n = getattr(ti, "grLoadsPerAtom", None)
+    return n if isinstance(n, int) else None
+
+
 class InstructionEmitter:
     """Emits GPU instructions for each opType in the LogicalScheduler output.
 
@@ -471,8 +477,10 @@ class InstructionEmitter:
                                    comment=f"Wait TDM ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")]
 
         # TODO. Hardcoded for now, but we should just get this from atomic emit codes (emitSingleBufferLoad, ...)
-        grMap = {'A': max(1,int(1.0/self.tileInfoA.loadRatioGR)),
-                 'B':  max(1,int(1.0/self.tileInfoB.loadRatioGR)),
+        def loadsPerAtom(ti):
+            return _grLoadsPerAtom(ti) or max(1, int(1.0 / ti.loadRatioGR))
+        grMap = {'A': loadsPerAtom(self.tileInfoA),
+                 'B': loadsPerAtom(self.tileInfoB),
                  'SA': 1, 
                  'SB': 1}  
         if force_drain:
@@ -488,8 +496,10 @@ class InstructionEmitter:
             sb_info = self.tileInfoMap.get('SB')
             def _to_loads(n, ratio):
                 return math.ceil(n / ratio) if (n and ratio) else 0
-            nA  = _to_loads(counts.A,  self.tileInfoA.loadRatioGR)
-            nB  = _to_loads(counts.B,  self.tileInfoB.loadRatioGR)
+            nA  = (counts.A * _grLoadsPerAtom(self.tileInfoA) if _grLoadsPerAtom(self.tileInfoA)
+                   else _to_loads(counts.A,  self.tileInfoA.loadRatioGR))
+            nB  = (counts.B * _grLoadsPerAtom(self.tileInfoB) if _grLoadsPerAtom(self.tileInfoB)
+                   else _to_loads(counts.B,  self.tileInfoB.loadRatioGR))
             nSA = _to_loads(counts.SA, sa_info.loadRatioGR) if sa_info else 0
             nSB = _to_loads(counts.SB, sb_info.loadRatioGR) if sb_info else 0
             grCnt = nA + nB + nSA + nSB

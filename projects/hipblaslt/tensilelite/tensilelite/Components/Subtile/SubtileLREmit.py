@@ -32,6 +32,7 @@ from .SubtileGeometry import (
     LRTag_1x1, LRTag_1x2, LRTag_TLU1,
 )
 from .SubtileLdsRing import emitReadOffsetsAdvance
+from ...Common.Utilities import C0C1_BLOCK_ROWS, C0C1_LOW_PLANE_BYTES
 from .SubtileFp6Planes import GROUP_BYTES, GROUP_ROWS, KSTEP_BYTES, LINE_BYTES, READ_BYTES, UNIT_BYTES
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
@@ -464,6 +465,14 @@ def _lraTileAssignment_fp6(writer, kernel, module):
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
+  for tileInfo in (tileInfoA, tileInfoB):
+    if tileInfo.c0c1Linear:
+      # The c1 plane holds half as many bytes per tile, after the c0 plane.
+      off0, off1 = tileInfo.sharedVgprLROffset
+      module.add(VLShiftRightB32(dst=vgpr(off1), shiftHex=hex(1), src=vgpr(off0),
+                                 comment=f"{tileInfo.tc}: c0 / 2"))
+      module.add(VAddU32(dst=vgpr(off1), src0=hex(C0C1_LOW_PLANE_BYTES), src1=vgpr(off1),
+                         comment=f"{tileInfo.tc}: c1 = {C0C1_LOW_PLANE_BYTES} + c0 / 2"))
   for off in tileInfoB.sharedVgprLROffset:
     module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetB, src1=vgpr(off),
                comment="B matrix offset in LDS"))
@@ -519,18 +528,24 @@ def _emitLinePlaneTileDsRead(tileInfo, dstVgpr, tileOffset, kStep, tag):
   return module
 
 
-def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
+def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag, sId0=0, sId1=0):
   """Read one fp6 MFMA operand (6 VGPRs).
 
-  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64.
+  c0c1: the 16 B plane as one b128 and the 8 B plane as one b64; a linear
+  image (TileInfo.c0c1Linear) steps them 1 KB and 512 B per tile.
   Canonical: the 24 B packed in its row, as three b64.
   """
   module = Module()
   slot0, slot1 = addrVgprs
   if tileInfo.isC0C1:
-    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=offset),
+    off0 = off1 = offset
+    if tileInfo.c0c1Linear:
+      window = tileInfo.ldsSubtileOffset(0, sId1)
+      off0 = window + sId0 * C0C1_LOW_PLANE_BYTES // (C0C1_BLOCK_ROWS // 16)
+      off1 = window + sId0 * (C0C1_LOW_PLANE_BYTES // 2) // (C0C1_BLOCK_ROWS // 16)
+    module.add(DSLoadB128(dst=vgpr(dstVgpr, 4), src=vgpr(slot0), ds=DSModifiers(offset=off0),
                           comment="%s c0" % tag))
-    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=offset),
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 4, 2), src=vgpr(slot1), ds=DSModifiers(offset=off1),
                          comment="%s c1" % tag))
     return module
   for dw in range(0, 6, 2):
@@ -986,7 +1001,8 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
   if tileInfo.isFp6:
     slots = tileInfo.sharedVgprLROffset[2 * mfmaId:2 * mfmaId + 2]
     return _emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
-                              "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK))
+                              "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK),
+                              sId0, sId1)
   numReadsForTile = numRegs // REGS_PER_DS_READ
 
   module = Module()
@@ -1026,7 +1042,8 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
     if tileInfo.isFp6:
       slots = tileInfo.sharedVgprLROffset[lrOffsetIdx:lrOffsetIdx + 2]
       module.add(_emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
-                                    "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du)))
+                                    "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du),
+                                    sId0, sId1))
       lrOffsetIdx += 2
       continue
     # Each tile may need multiple ds_read_b128 when numRegs > 4 (e.g. FP8 8-vgpr tiles).
