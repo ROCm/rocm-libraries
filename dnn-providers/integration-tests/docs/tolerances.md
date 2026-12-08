@@ -101,7 +101,7 @@ acceptance band (see "What kind of tolerance this is") is:
 ```text
 |impl_i - ref_i| <= 2 * eps * |ref_i|                      rtol
                   + sqrt(K) * u32 * sigma                   atol
-                  + lambda * eps * M
+                  + lambda * eps * sigma
                   + sum over rounding points of s * eps_p * m
                   + minNormal
 ```
@@ -110,11 +110,9 @@ acceptance band (see "What kind of tolerance this is") is:
 |---|---|
 | `K` | Products summed per output: the weight tensor's channel dimension (C / groups) times the filter volume (forward; see "Backward data and backward weights" for the other directions). |
 | `sigma` | The typical output magnitude of zero-mean inputs, `sqrt(K * mean(x^2) * mean(w^2))`, times the factor by which the graded output carries the convolution's result: the product of the largest magnitudes of the tensors the fused multiplies apply, and the sum over paths where they meet again (see "What the harness feeds it"). The moments come from how the inputs were filled (see below). |
-| `rms` | The root mean square of the output, `sqrt(K * mean(x^2) * mean(w^2) + K * (K - 1) * mean(x)^2 * mean(w)^2)` times the same factor: `sigma` plus what nonzero means of both inputs add (0 for zero-mean inputs). An engine's `lambda` and the rounding points are priced on it. |
-| `M` | The magnitude `lambda` is priced on: `sigma` for the SDK's `lambda`, `rms` for an engine's (see "SDK defaults and an engine's allowance"). |
 | `eps` | Machine epsilon of the output type: 2^-7 for bfloat16, 2^-10 for half. |
 | `u32` | Unit roundoff of float, 2^-24. |
-| `lambda` | The allowance for intermediates and partial results, in units of `eps * M`. The SDK's is for kernels that sum the `K` products in float and round once: 0 for half and bfloat16 in every direction (float has its own, see "SDK defaults and an engine's allowance"). An engine's own allowance replaces it. |
+| `lambda` | The allowance for intermediates and partial results, in units of `eps * sigma`. The SDK's is for kernels that sum the `K` products in float and round once: 0 for half and bfloat16 in every direction (float has its own, see "SDK defaults and an engine's allowance"). An engine's own allowance replaces it. |
 | `minNormal` | The smallest normal number of the output type. |
 | `eps_p`, `m`, `s` | One rounding point: the epsilon of the type rounded to, the root mean square of the value rounded, and the largest factor by which an error in it reaches the output. |
 
@@ -129,7 +127,7 @@ Each term is one way two correct implementations differ:
   products in a different order differ by a random walk of rounding errors,
   about `u32 * sqrt(K) * sigma`. This is what decides an output near zero,
   where the relative term is small. See "Where the summation term comes from".
-- **Intermediates in the io type** (`lambda * eps * M`). A kernel that sums
+- **Intermediates in the io type** (`lambda * eps * sigma`). A kernel that sums
   the `K` products in float and rounds once leaves nothing beyond the final
   rounding and the order of the sum, so the SDK's `lambda` is 0 for half and
   bfloat16. Kernels that are not that arithmetic need more: Winograd
@@ -287,24 +285,24 @@ Only the bundle harness reads the tables. A `[[tolerance_overrides]]` entry that
 matches a test still replaces the dynamic tolerance whole.
 
 An engine value replaces the SDK's, also where it is lower (a table that sets
-`lambda` to 0 for backward-data float drops the SDK's 1). It is also priced
-differently. The SDK's own terms, the summation term and its `lambda`, use
-`sigma`; an engine's `lambda` uses `rms`, means included:
+`lambda` to 0 for backward-data float drops the SDK's 1). It is priced on
+`sigma`, as the SDK's own terms are:
 
 ```text
 lambda_engine(K) = min(lambda + lambda_per_quartic_root_k * K^(1/4), lambda_max)
-atol = c * sqrt(K) * u32 * sigma + lambda_engine(K) * eps * rms
+atol = c * sqrt(K) * u32 * sigma + lambda_engine(K) * eps * sigma
        + sum over rounding points of s * eps_p * m + minNormal
 ```
 
-The mean term is the engine's because only the split-K kernels' error grows
-with the partial sums, which with a nonzero mean grow with the output
-(`K * mean * mean`), not as `sqrt(K)`; priced on `rms`, their allowance follows
-it (the measurement is in "Backward summation coefficient against the theory
-and float64"). The conforming arithmetic does not need it: its error is a
-rounding of partial sums of the size of the output, which the `|ref|` term
-covers (the two-step derivation of "Where the summation term comes from": the
-`sigma` part is the zero-mean case and the `|ref|` part the mean).
+The backward-weights split-K error may grow with a nonzero mean of both
+operands, through partial sums that grow with the output (`K * mean * mean`),
+not as `sqrt(K)`. No calibration output has such inputs (the only such class,
+`F21large`, is left out; see "Backward summation coefficient against the theory
+and float64"), so the tolerance does not model it: a calibration with them would
+show whether an engine needs more. The conforming arithmetic does not need it:
+its error is a rounding of partial sums of the size of the output, which the
+`|ref|` term covers (the two-step derivation of "Where the summation term comes
+from": the `sigma` part is the zero-mean case and the `|ref|` part the mean).
 
 MIOpen's allowances are in
 `dnn-providers/miopen-provider/config/MIOPEN_ENGINE.toml`, each with its solver
@@ -536,9 +534,8 @@ The sum of the points is a statistical band like the rest of the tolerance: it
 adds the typical-extreme levels of the roundings, and is not a bound on the
 largest error they can make together.
 
-The magnitude `m` follows the graph from the convolution's `rms` (without
-the scales; `sigma` for zero-mean inputs). A value is a factor times the
-convolution's result plus a
+The magnitude `m` follows the graph from the convolution's `sigma` (without
+the scales). A value is a factor times the convolution's result plus a
 remainder that does not depend on it. A `MUL` multiplies both by the largest
 magnitude of the scale. An `ADD`, a `SUBTRACT` and every other mode with
 several operands add the factors (two paths from the convolution carry the
@@ -634,15 +631,13 @@ A graph input's statistics come from, in this order:
 With zero-mean inputs partial sums cancel and the output grows as `sqrt(K)`.
 With a nonzero mean on both operands (uniform on `[0, a]`, say; a constant
 fill is a different case) they do not: the output grows as
-`K * mean(x) * mean(w)`, which `rms` carries and `sigma` does not. `sigma`
-would be 3, 25 and 190 times smaller than `rms` for uniform on `[0, 1]` at
-`K` = 16, 1,152 and 65,536. The SDK's own terms use `sigma`: the `|ref|` term
-covers the mean (see "Where the summation term comes from"). An engine's
-`lambda` is priced on `rms`, because the kernels it allows for add partial
-results in the output type, and those partial sums grow with the output (see
-"SDK defaults and an engine's allowance"). A nonzero mean on one operand only
-adds nothing: the other operand's signs still cancel. The calibration covered
-the fills of the test-plan bundles, which are mostly zero-mean.
+`K * mean(x) * mean(w)`, which `sigma` does not carry. The SDK's own terms
+use `sigma`: the `|ref|` term covers the mean (see "Where the summation term
+comes from"). An engine's `lambda` and the rounding points are priced on
+`sigma` too (see "SDK defaults and an engine's allowance" for what that leaves
+out). A nonzero mean on one operand only adds nothing: the other operand's
+signs still cancel. The calibration covered the fills of the test-plan
+bundles, which are mostly zero-mean.
 
 ### Where the tolerance can exceed the output
 
@@ -1359,11 +1354,13 @@ fails grows with its element count.
 
 ### Which backward solvers need lambda
 
-`lambda` needed, in units of `eps * rms`, is the error left after `2 * eps *
-|ref|` and the summation term, over `eps * rms`, over every element, from
+`lambda` needed, in units of `eps * sigma`, is the error left after `2 * eps *
+|ref|` and the summation term, over `eps * sigma`, over every element, from
 the MIOpen log's solver of each output (the calibration set above; the log is
-that of the run that produced the output, and `rms` is `sigma` for zero-mean
-fills). The largest need per class of solver at a headroom of 1, MI250 /
+that of the run that produced the output). Every output of this calibration has
+zero-mean inputs, so `eps * sigma` and `eps` times the root mean square of the
+output are the same unit here, and the measured numbers are the same in both.
+The largest need per class of solver at a headroom of 1, MI250 /
 MI308X / MI325X, and the allowances:
 
 | Direction, output | Not conforming: largest need, MI250 / MI308X / MI325X | Conforming: largest need, MI250 / MI308X / MI325X | SDK | MIOpen |
@@ -1380,7 +1377,7 @@ The conforming column is the largest need of the solvers that sum the `K`
 products in float and round once: at most 0.01 for half and bfloat16 in every
 direction, so the SDK's allowance for them is 0 (see "SDK defaults and an
 engine's allowance"), and negative for float, where the summation term alone
-passes at a headroom of 1. The float rows are in units of `eps * rms` as the
+passes at a headroom of 1. The float rows are in units of `eps * sigma` as the
 others; at a headroom of 1.5 the SDK's float backward-data need is 0.70 (below).
 
 A value in the allowance columns is not 1.5 times the need: the headroom is
@@ -1428,7 +1425,7 @@ identical runs differ in 62 to 73 % of the elements, and the error's rms equals
 that of an io-type running sum over the split count `G` (the number after the
 `+` of the CK kernel id in the MIOpen log) and not over `K`. The need follows
 `G`, which MIOpen caps at 128. The largest need of the CK split-K solvers by
-`G` for backward weights, in units of `eps * rms` at a headroom of 1 (outputs
+`G` for backward weights, in units of `eps * sigma` at a headroom of 1 (outputs
 in brackets; "none" is 0 or less):
 
 | `G` | half: MI250 | MI308X | MI325X | largest / sqrt(`G`) | `K` of the MI308X and MI325X outputs |
@@ -1469,7 +1466,7 @@ half when its split is not packed) need about 0. This is a kernel that does not
 honour the float compute type (ALMIOPEN-3380), and MIOpen's allowance is what
 the tolerance pays for it, with a ceiling, `lambda_max`: 54 for half, 24 for
 bfloat16 and, on gfx90a, 62 for half. Each is the largest need at a headroom of
-1.5 (53.8, 23.4 and 61.4, above), and with 54 and 24 `eps * rms` the `atol` is
+1.5 (53.8, 23.4 and 61.4, above), and with 54 and 24 `eps * sigma` the `atol` is
 0.053 and 0.19 `sigma`. Without a ceiling the bfloat16 allowance, 2 + 2
 `K^(1/4)`, would pass a quarter of `sigma`, the calibration's rule for a wrong
 output, from `K` of about 51,000 on; 24 keeps it below.
@@ -1535,16 +1532,13 @@ and the reading is the same.
 
 Two operands with a nonzero mean (uniform on `[0, a]`: the class `F21large`,
 the only such class in the data of the earlier gfx942 fit, now excluded) are
-where `rms` matters. Float and backward data do not need it: without it the
-`|ref|` term of the band carries the mean, as the derivation says (`c` needed
-0.75 to 1.0). The backward-weights half and bfloat16 outputs do: their split-K
-error grows with the partial sums, which with a nonzero mean grow with `|ref|`,
-and without a magnitude that includes the mean they would need `lambda` of 64 or
-an `rtol` of 5 `eps`. That is why an engine's `lambda` is priced on `rms`. MIOpen's forward half
-`lambda` of 12 was fitted on `sigma` and is now priced on `rms` too: for zero-mean fills the
-band is the same, and for fills with a nonzero mean on both operands it is wider than before
-(2.4 to 6.8 times for uniform on `[0, 1]` at `K` = 16 to 65,536; 3.3 times for the half
-`F21large` case at `K` = 48).
+not modeled by an engine's `lambda`, which is priced on `sigma` like the SDK's.
+Float and backward data do not need it: the `|ref|` term of the band carries
+the mean, as the derivation says (`c` needed 0.75 to 1.0). The split-K error
+of backward-weights half and bfloat16 may grow with the partial sums, which
+with a nonzero mean on both operands grow with `|ref|`; no calibration output
+has such inputs, so the tolerance does not model it. A calibration with them
+would show whether an engine needs more.
 
 ### The cases the SDK bound failed, backward
 

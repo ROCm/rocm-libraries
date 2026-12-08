@@ -1794,7 +1794,7 @@ TEST(TestConvFpropOutputToleranceFloat, MissingTermFails)
 // One element of dx or dw is, like one element of y, a dot product of K products: the dot
 // problems above stand for every direction. Forward is covered by ConvFpropOutputToleranceFixture
 // and the float tests above; these hold backward data and backward weights, with their own
-// constants, and the engine coefficients (and input means) that every direction shares.
+// constants, and the engine coefficients that every direction shares.
 // =================================================================================================
 
 namespace
@@ -1802,16 +1802,14 @@ namespace
 
 using ConvDirection = hipdnn_test_sdk::utilities::conv::detail::ConvDirection;
 
-// The statistics of a dot problem: K and the mean squares and means of its two operands. The
-// draws of makeDotProblem() have a zero mean.
+// The statistics of a dot problem: K and the mean squares of its two operands, whose draws in
+// makeDotProblem() have a zero mean.
 struct DotScale
 {
     uint64_t k = 0;
     double firstMeanSquare = 0.0;
     double secondMeanSquare = 0.0;
     double outputScale = 1.0;
-    double firstMean = 0.0;
-    double secondMean = 0.0;
 };
 
 DotScale statisticsOf(const DotProblem& p)
@@ -1847,8 +1845,6 @@ struct OutputCase
             scale.inputMeanSquare = s.firstMeanSquare;
             scale.weightMeanSquare = s.secondMeanSquare;
             scale.outputScale = s.outputScale;
-            scale.inputMean = s.firstMean;
-            scale.weightMean = s.secondMean;
             return calculateConvFpropOutputTolerance<Out>(scale, coefficients);
         }
         else if constexpr(Direction == ConvDirection::DGRAD)
@@ -1858,8 +1854,6 @@ struct OutputCase
             scale.dyMeanSquare = s.firstMeanSquare;
             scale.weightMeanSquare = s.secondMeanSquare;
             scale.outputScale = s.outputScale;
-            scale.dyMean = s.firstMean;
-            scale.weightMean = s.secondMean;
             return calculateConvDgradOutputTolerance<Out>(scale, coefficients);
         }
         else
@@ -1869,8 +1863,6 @@ struct OutputCase
             scale.inputMeanSquare = s.firstMeanSquare;
             scale.dyMeanSquare = s.secondMeanSquare;
             scale.outputScale = s.outputScale;
-            scale.inputMean = s.firstMean;
-            scale.dyMean = s.secondMean;
             return calculateConvWrwOutputTolerance<Out>(scale, coefficients);
         }
     }
@@ -2011,10 +2003,6 @@ TYPED_TEST(ConvBackwardOutputToleranceFixture, InvalidScaleIsRejected)
     negativeMoment.firstMeanSquare = -1.0;
     EXPECT_THROW(TypeParam::tolerance(negativeMoment), std::invalid_argument);
 
-    auto nanMean = UNIFORM_144;
-    nanMean.secondMean = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_THROW(TypeParam::tolerance(nanMean), std::invalid_argument);
-
     auto infiniteScale = UNIFORM_144;
     infiniteScale.outputScale = std::numeric_limits<double>::infinity();
     EXPECT_THROW(TypeParam::tolerance(infiniteScale), std::invalid_argument);
@@ -2098,7 +2086,7 @@ TYPED_TEST(ConvBackwardLowPrecisionToleranceFixture, AllowanceIsZeroAtEveryReduc
 }
 
 template <typename Case>
-class ConvOutputMeanToleranceFixture : public ::testing::Test
+class ConvEngineToleranceFixture : public ::testing::Test
 {
 };
 
@@ -2111,29 +2099,7 @@ using ConvAllOutputCases = ::testing::Types<OutputCase<ConvDirection::FPROP, flo
                                             OutputCase<ConvDirection::WRW, float>,
                                             OutputCase<ConvDirection::WRW, half>,
                                             OutputCase<ConvDirection::WRW, bfloat16>>;
-TYPED_TEST_SUITE(ConvOutputMeanToleranceFixture, ConvAllOutputCases, );
-
-// The SDK's allowance is priced on the root mean square of an output with zero-mean inputs,
-// sigma0 = sqrt(K * E[a^2] * E[b^2]): means of the inputs, which an engine that sets no lambda
-// never sees, change nothing. Catches the means leaking into the SDK's atol.
-TYPED_TEST(ConvOutputMeanToleranceFixture, MeansOfTheInputsDoNotChangeTheSdkAllowance)
-{
-    const DotScale zeroMean{144, 1.0, 1.0};
-    const auto spread = TypeParam::tolerance(zeroMean);
-
-    DotScale constant = zeroMean;
-    constant.firstMean = 1.0;
-    constant.secondMean = 1.0;
-    const auto withMeans = TypeParam::tolerance(constant);
-    EXPECT_DOUBLE_EQ(withMeans.atol, spread.atol);
-    EXPECT_DOUBLE_EQ(withMeans.rtol, spread.rtol);
-
-    // An engine that sets only the summation order has no lambda of its own either.
-    ConvToleranceCoefficients orderOnly;
-    orderOnly.summationOrder = 9.0;
-    EXPECT_DOUBLE_EQ(TypeParam::tolerance(constant, orderOnly).atol,
-                     TypeParam::tolerance(zeroMean, orderOnly).atol);
-}
+TYPED_TEST_SUITE(ConvEngineToleranceFixture, ConvAllOutputCases, );
 
 // The summation-order term of atol, c * sqrt(K) * u32 * sigma0, and the minimum, which the
 // engine's lambda term is added to.
@@ -2145,12 +2111,11 @@ static double atolWithoutLambda(double c, uint64_t k, double sigma0)
            + static_cast<double>(std::numeric_limits<T>::min());
 }
 
-// An engine's lambda replaces the SDK's (it is not added to it) and is priced on the root mean
-// square of the output, which has the inputs' means in it: K * m_a * m_b for constant operands.
-// K = 144 and operands of mean 3 and 0.5, mean squares 9 and 0.25: sigma0 = 12 * 1.5 = 18 and
-// rms = 144 * 1.5 = 216. The SDK's lambda is not 7 in any case, so an engine lambda added to the
-// SDK's, or ignored, fails.
-TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaReplacesTheSdkLambdaAndIsPricedOnTheRms)
+// An engine's lambda replaces the SDK's (it is not added to it) and is priced on sigma0, as the
+// SDK's is: the inputs' means, which the root mean square of the output carries, are not in it.
+// K = 144 and operands of mean squares 9 and 0.25: sigma0 = 12 * 1.5 = 18. The SDK's lambda is
+// not 7 in any case, so an engine lambda added to the SDK's, or ignored, fails.
+TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaReplacesTheSdkLambdaAndIsPricedOnSigma0)
 {
     using T = typename TypeParam::OutputType;
     const auto allowances = calibratedAllowances<TypeParam>();
@@ -2159,26 +2124,15 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaReplacesTheSdkLambdaAndIs
     engine.lambda = 7.0;
     const double summationAndMinimum = atolWithoutLambda<TypeParam>(allowances.c, 144, 18.0);
 
-    const DotScale zeroMean{144, 9.0, 0.25};
-    const auto spread = TypeParam::tolerance(zeroMean, engine);
-    EXPECT_NEAR(spread.atol, summationAndMinimum + 7.0 * eps * 18.0, 1e-9 * spread.atol);
-
-    DotScale constant = zeroMean;
-    constant.firstMean = 3.0;
-    constant.secondMean = 0.5;
-    const auto withMeans = TypeParam::tolerance(constant, engine);
-    EXPECT_NEAR(withMeans.atol, summationAndMinimum + 7.0 * eps * 216.0, 1e-9 * withMeans.atol);
-    EXPECT_DOUBLE_EQ(withMeans.rtol, spread.rtol);
-
-    // Only the product of the means counts: one operand with a mean does not widen it.
-    DotScale oneSided = constant;
-    oneSided.secondMean = 0.0;
-    EXPECT_NEAR(TypeParam::tolerance(oneSided, engine).atol, spread.atol, 1e-9 * spread.atol);
+    const DotScale scale{144, 9.0, 0.25};
+    const auto tolerance = TypeParam::tolerance(scale, engine);
+    EXPECT_NEAR(tolerance.atol, summationAndMinimum + 7.0 * eps * 18.0, 1e-9 * tolerance.atol);
+    EXPECT_DOUBLE_EQ(tolerance.rtol, TypeParam::tolerance(scale).rtol);
 }
 
 // The engine's per-K coefficient adds lambdaPerQuarticRootK * K^(1/4) to its lambda; the SDK's
 // lambda has no per-K term: K = 16, 256 and 65536 have K^(1/4) of 2, 4 and 16.
-TYPED_TEST(ConvOutputMeanToleranceFixture, EnginePerQuarticRootKTermGrowsAsTheFourthRootOfK)
+TYPED_TEST(ConvEngineToleranceFixture, EnginePerQuarticRootKTermGrowsAsTheFourthRootOfK)
 {
     using T = typename TypeParam::OutputType;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -2211,7 +2165,7 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, EnginePerQuarticRootKTermGrowsAsTheFo
 
 // An engine's summation order replaces the SDK's in every direction: atol and, for float, rtol
 // move by the difference in units of sqrt(K) * u32 (sigma0 = 12 at K = 144 and mean squares 1).
-TYPED_TEST(ConvOutputMeanToleranceFixture, EngineSummationOrderReplacesTheSdkOne)
+TYPED_TEST(ConvEngineToleranceFixture, EngineSummationOrderReplacesTheSdkOne)
 {
     using T = typename TypeParam::OutputType;
     const DotScale scale{144, 1.0, 1.0};
@@ -2229,7 +2183,7 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, EngineSummationOrderReplacesTheSdkOne
 // An engine's lambda that is not finite and not negative is rejected, and so is a per-K
 // coefficient or a ceiling without a lambda to adjust; zero is allowed, since an engine may need
 // nothing.
-TYPED_TEST(ConvOutputMeanToleranceFixture, InvalidEngineLambdaCoefficientsAreRejected)
+TYPED_TEST(ConvEngineToleranceFixture, InvalidEngineLambdaCoefficientsAreRejected)
 {
     const DotScale scale{144, 1.0, 1.0};
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -2275,7 +2229,7 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, InvalidEngineLambdaCoefficientsAreRej
 // The ceiling stops the growth of lambda + lambdaPerQuarticRootK * K^(1/4): lambda 2 and 3 per
 // K^(1/4) reach the ceiling of 14 at K = 256 (K^(1/4) = 4). Below the crossing the allowance is
 // the uncapped one (K = 16: 8); at it and above, the ceiling.
-TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaMaxCapsTheAllowance)
+TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxCapsTheAllowance)
 {
     using T = typename TypeParam::OutputType;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -2316,7 +2270,7 @@ TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaMaxCapsTheAllowance)
 }
 
 // A ceiling below lambda is rejected; one equal to lambda is the smallest allowed.
-TYPED_TEST(ConvOutputMeanToleranceFixture, EngineLambdaMaxBelowLambdaIsRejected)
+TYPED_TEST(ConvEngineToleranceFixture, EngineLambdaMaxBelowLambdaIsRejected)
 {
     const DotScale scale{144, 1.0, 1.0};
     ConvToleranceCoefficients below;

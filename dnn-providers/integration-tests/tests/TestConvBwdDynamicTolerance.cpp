@@ -317,12 +317,13 @@ void expectFixedOnBothOperandsToFallBack(Direction direction)
 }
 
 // The dgrad or wrw result stored in half and read by the node after it is a rounding point at
-// the root mean square of the result. With operands a and b of mean square 4/3 and mean 1 and
-// K = 2 that is
-//   sqrt(K ms_a ms_b + K (K - 1) m_a^2 m_b^2) = sqrt(2 * 16/9 + 2 * 1) = sqrt(50/9) = 2.357,
-// where the zero-mean form sqrt(K ms_a ms_b) = sqrt(32)/3 = 1.886, K sqrt(ms_a ms_b) = 8/3 = 2.667
-// and K m_a m_b = 2 each give another value.
-void expectRoundingPointMagnitudeToCarryTheMeans(GraphSpec spec)
+// the zero-mean spread of the result, the model's sigma0 as the SDK prices it. With operands a
+// and b of mean square 4/3 and mean 1 and K = 2 that is
+//   sqrt(K ms_a ms_b) = sqrt(2 * 16/9) = sqrt(32)/3 = 1.886,
+// and the means leave it unchanged: the root mean square sqrt(K ms_a ms_b + K (K - 1) m_a^2
+// m_b^2) = sqrt(50)/3 = 2.357, K sqrt(ms_a ms_b) = 8/3 = 2.667 and K m_a m_b = 2 each give
+// another value.
+void expectRoundingPointMagnitudeToLeaveOutTheMeans(GraphSpec spec)
 {
     using hipdnn_integration_tests::FillRecipe;
     spec.fusedBackwardActivation = true;
@@ -334,7 +335,7 @@ void expectRoundingPointMagnitudeToCarryTheMeans(GraphSpec spec)
         [](const auto& s) -> const std::vector<sdk::RoundingPoint>& { return s.roundingPoints; },
         *scale);
     ASSERT_EQ(points.size(), 1u);
-    EXPECT_NEAR(points[0].magnitude, std::sqrt(50.0) / 3.0, 1e-12);
+    EXPECT_NEAR(points[0].magnitude, std::sqrt(32.0) / 3.0, 1e-12);
 }
 
 // RELU_BWD, SIGMOID_BWD and TANH_BWD are priced behind a dgrad; no output of the other five was
@@ -381,8 +382,6 @@ TEST(TestConvBwdDynamicTolerance, DgradStatisticsComeFromDyAndTheWeights)
     ASSERT_TRUE(scale.has_value());
     EXPECT_DOUBLE_EQ(scale->dyMeanSquare, 9.0);
     EXPECT_DOUBLE_EQ(scale->weightMeanSquare, 0.25);
-    EXPECT_DOUBLE_EQ(scale->dyMean, 3.0);
-    EXPECT_DOUBLE_EQ(scale->weightMean, 0.5);
     EXPECT_DOUBLE_EQ(scale->outputScale, 1.0);
 }
 
@@ -428,7 +427,7 @@ TEST(TestConvBwdDynamicTolerance, DgradFollowedByABackwardActivationIsModeled)
 
 // The dgrad result stored in half before the activation reads it is rounded there: a rounding
 // point at the size of that result. dy is 3 and w 0.5 everywhere, so with K = 16 * 3 * 3 = 144
-// products of 1.5 the result is 216, its root mean square, and relu passes an error on with
+// the result is 18, its zero-mean spread sqrt(144 * 9 * 0.25), and relu passes an error on with
 // slope 1.
 TEST(TestConvBwdDynamicTolerance, DgradResultStoredInHalfAndReadByAnActivationIsARoundingPoint)
 {
@@ -439,20 +438,20 @@ TEST(TestConvBwdDynamicTolerance, DgradResultStoredInHalfAndReadByAnActivationIs
     ASSERT_TRUE(scale.has_value());
     ASSERT_EQ(scale->roundingPoints.size(), 1u);
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].epsilon, std::ldexp(1.0, -10));
-    EXPECT_DOUBLE_EQ(scale->roundingPoints[0].magnitude, 216.0);
+    EXPECT_DOUBLE_EQ(scale->roundingPoints[0].magnitude, 18.0);
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].slope, 1.0);
 }
 
-// Catches the mean term of a rounding point's magnitude being dropped or mis-scaled behind a
-// dgrad. The constant operands of the test above cannot: their mean square equals their squared
-// mean. dy and w are uniform on [0, 2] (mean square 4/3, mean 1); w has 4 output channels in 2
+// Catches a mean term entering the magnitude of a rounding point behind a dgrad. The constant
+// operands of the test above cannot: their mean square equals their squared mean. dy and w are
+// uniform on [0, 2] (mean square 4/3, mean 1); w has 4 output channels in 2
 // groups of 1x1 taps, so K = 2.
-TEST(TestConvBwdDynamicTolerance, DgradResultMagnitudeAddsWhatTheMeansOfTheOperandsSum)
+TEST(TestConvBwdDynamicTolerance, DgradResultMagnitudeLeavesOutTheMeansOfTheOperands)
 {
     GraphSpec spec;
     spec.dyDims = {2, 4, 8, 8};
     spec.wDims = {4, 8, 1, 1};
-    expectRoundingPointMagnitudeToCarryTheMeans(spec);
+    expectRoundingPointMagnitudeToLeaveOutTheMeans(spec);
 }
 
 // Catches a priced backward mode dropped from the priced set: each has a derivative of at most 1.
@@ -526,7 +525,7 @@ TEST(TestConvBwdDynamicTolerance,
 
 // Catches the forward input of a backward activation entering the magnitude of its result. The
 // activation computes in half and stores its result as float, so the result is a rounding point
-// at its own size: that of the dgrad result, 216, with act_x (mean square 1) adding nothing; the
+// at its own size: that of the dgrad result, 18, with act_x (mean square 1) adding nothing; the
 // float dgrad result converted to half is a second point at the same size.
 TEST(TestConvBwdDynamicTolerance, ForwardInputDoesNotEnterTheMagnitudeOfABackwardActivation)
 {
@@ -539,11 +538,11 @@ TEST(TestConvBwdDynamicTolerance, ForwardInputDoesNotEnterTheMagnitudeOfABackwar
     ASSERT_EQ(scale->roundingPoints.size(), 2u);
     for(const auto& point : scale->roundingPoints)
     {
-        EXPECT_DOUBLE_EQ(point.magnitude, 216.0);
+        EXPECT_DOUBLE_EQ(point.magnitude, 18.0);
     }
 }
 
-// Catches a half-compute activation not rounding the float dgrad result it reads (at 216).
+// Catches a half-compute activation not rounding the float dgrad result it reads (at 18).
 TEST(TestConvBwdDynamicTolerance, BackwardActivationComputingInHalfRoundsTheDgradResult)
 {
     GraphSpec spec;
@@ -553,7 +552,7 @@ TEST(TestConvBwdDynamicTolerance, BackwardActivationComputingInHalfRoundsTheDgra
     ASSERT_TRUE(scale.has_value());
     ASSERT_EQ(scale->roundingPoints.size(), 1u);
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].epsilon, std::ldexp(1.0, -10));
-    EXPECT_DOUBLE_EQ(scale->roundingPoints[0].magnitude, 216.0);
+    EXPECT_DOUBLE_EQ(scale->roundingPoints[0].magnitude, 18.0);
     EXPECT_DOUBLE_EQ(scale->roundingPoints[0].slope, 1.0);
 }
 
@@ -628,8 +627,6 @@ TEST(TestConvBwdDynamicTolerance, WrwStatisticsComeFromTheInputAndDy)
     ASSERT_TRUE(scale.has_value());
     EXPECT_DOUBLE_EQ(scale->inputMeanSquare, 4.0);
     EXPECT_DOUBLE_EQ(scale->dyMeanSquare, 9.0);
-    EXPECT_DOUBLE_EQ(scale->inputMean, 2.0);
-    EXPECT_DOUBLE_EQ(scale->dyMean, 3.0);
 }
 
 TEST(TestConvBwdDynamicTolerance, WrwWithAnEmptyBatchIsNotModeled)
@@ -660,10 +657,10 @@ TEST(TestConvBwdDynamicTolerance, BackwardActivationBehindWrwIsNotModeled)
     }
 }
 
-// Catches the mean term of a rounding point's magnitude being dropped or mis-scaled behind a wrw.
-// A wrw result stored in half and read by a one-operand node is a rounding point at its size; x
-// and dy are uniform on [0, 2] (mean square 4/3, mean 1) and K = 2 * 1 * 1 = 2.
-TEST(TestConvBwdDynamicTolerance, WrwResultMagnitudeAddsWhatTheMeansOfTheOperandsSum)
+// Catches a mean term entering the magnitude of a rounding point behind a wrw. A wrw result
+// stored in half and read by a one-operand node is a rounding point at its size; x and dy are
+// uniform on [0, 2] (mean square 4/3, mean 1) and K = 2 * 1 * 1 = 2.
+TEST(TestConvBwdDynamicTolerance, WrwResultMagnitudeLeavesOutTheMeansOfTheOperands)
 {
     GraphSpec spec;
     spec.direction = Direction::WRW;
@@ -671,7 +668,7 @@ TEST(TestConvBwdDynamicTolerance, WrwResultMagnitudeAddsWhatTheMeansOfTheOperand
     spec.dyDims = {2, 32, 1, 1};
     spec.backwardMode = PointwiseMode::IDENTITY;
     spec.activationReadsForwardInput = false;
-    expectRoundingPointMagnitudeToCarryTheMeans(spec);
+    expectRoundingPointMagnitudeToLeaveOutTheMeans(spec);
 }
 
 // ── Output dispatch ─────────────────────────────────────────────────────────

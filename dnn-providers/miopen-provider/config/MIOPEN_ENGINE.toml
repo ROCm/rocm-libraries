@@ -20,8 +20,7 @@ summation_order = 9.0
 # inputs) covers kernels that sum the K products in float and round once. Some of MIOpen's
 # solvers do not: Winograd, split-K kernels that add their partial results in the output type,
 # and kernels that round the operands below the io type. An engine value replaces the SDK's value
-# whole and is in units of eps times the root mean square of the output, the means of the inputs
-# included (the same as sigma for zero-mean inputs). Each value below keeps a headroom of 1.5 or
+# whole and is in units of eps times sigma too. Each value below keeps a headroom of 1.5 or
 # more on the calibration data (gfx942 and gfx90a) over the solvers named with it, except forward
 # half: its 12 is 1.48 times Winograd's 8.09. A table named by an arch applies to the devices
 # whose gcnArchName contains it (a case-sensitive substring; a misspelt name loads and never

@@ -387,15 +387,14 @@ struct Inputs
     }
 };
 
-// x is +-2 and w +-0.5, alternating, so their means are zero and sigma is sqrt(K * 4 * 0.25);
-// the scale cycles through -3, 1, 2 (largest magnitude 3, root mean square 2.2, mean square
-// 14/3), and the bias is small.
+// x is 2.0 everywhere and w 0.5; the scale cycles through -3, 1, 2 (largest magnitude 3, root
+// mean square 2.2, mean square 14/3), and the bias is small.
 Inputs defaultInputs(const GraphSpec& spec)
 {
     Inputs in;
-    in.byUid[X_UID] = filledWith<half>({2, 16, 8, 8}, {2.0f, -2.0f});
-    in.byUid[RAW_X_UID] = filledWith<half>({2, 16, 8, 8}, {2.0f, -2.0f});
-    in.byUid[W_UID] = filledWith<half>(spec.wDims, {0.5f, -0.5f});
+    in.byUid[X_UID] = filled({2, 16, 8, 8}, 2.0f);
+    in.byUid[RAW_X_UID] = filled({2, 16, 8, 8}, 2.0f);
+    in.byUid[W_UID] = filled(spec.wDims, 0.5f);
     in.byUid[SCALE_UID] = filledWith<half>({1, 3, 1, 1}, {-3.0f, 1.0f, 2.0f});
     in.byUid[BIAS_UID] = filled({1, 32, 1, 1}, 0.01f);
     return in;

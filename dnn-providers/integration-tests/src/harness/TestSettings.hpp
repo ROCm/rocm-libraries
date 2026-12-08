@@ -136,7 +136,7 @@ struct ValidatorOverride
 //   - 'summation_order' multiplies sqrt(K) * u32 in the summation-order term. float sub-table
 //     only. A finite positive number.
 //   - 'lambda' is the allowance for intermediates and partial results, in units of eps times
-//     the root mean square of the output (the means of the inputs included). It replaces the
+//     sigma, as the SDK's is. It replaces the
 //     SDK's allowance of the direction and type, it does not add to it. A finite number, not
 //     negative.
 //   - 'lambda_per_quartic_root_k' is added to 'lambda' per K^(1/4), for kernels that split a

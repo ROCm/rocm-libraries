@@ -52,7 +52,6 @@ struct InputMoments
 {
     double meanSquare = 0.0;
     double maxAbs = 0.0;
-    double mean = 0.0;
     /// Every element holds one value: a FIXED fill recipe, or a value baked into the graph.
     bool constant = false;
 };
@@ -62,38 +61,36 @@ struct InputMoments
 /// value: a baked value is read from the graph, not from here.
 using InputMomentsLookup = std::function<std::optional<InputMoments>(int64_t uid)>;
 
-/// Moments of a tensor filled from a recipe, without reading it: a uniform draw on [lo, hi] has
-/// E[x] = (lo + hi) / 2 and E[x^2] = (lo^2 + lo*hi + hi^2) / 3, and a value list the moments of
-/// the list (the list repeats over the elements). The fill rounds each draw to the element type,
-/// which changes the moments by far less than the tolerance's margin.
+/// Moments of a tensor filled from a recipe, without reading it: E[x^2] of a uniform draw on
+/// [lo, hi] is (lo^2 + lo*hi + hi^2) / 3, and of a value list the mean square of the list (the
+/// list repeats over the elements). The fill rounds each draw to the element type, which
+/// changes the mean square by far less than the tolerance's margin.
 inline InputMoments recipeMoments(const FillRecipe& recipe)
 {
     const auto maxAbs = static_cast<double>(recipe.maxMagnitude());
     if(recipe.kind == FillRecipe::Kind::FIXED)
     {
         const auto v = static_cast<double>(recipe.value);
-        return {v * v, maxAbs, v, true};
+        return {v * v, maxAbs, true};
     }
     if(recipe.kind == FillRecipe::Kind::VALUES && recipe.list != nullptr)
     {
-        return std::visit(
-            [maxAbs](const auto& numbers) {
+        const auto meanSquare = std::visit(
+            [](const auto& numbers) {
                 double sum = 0.0;
-                double sumOfSquares = 0.0;
                 for(const auto number : numbers)
                 {
                     const auto v = static_cast<double>(number);
-                    sum += v;
-                    sumOfSquares += v * v;
+                    sum += v * v;
                 }
-                const auto n = static_cast<double>(numbers.size());
-                return InputMoments{sumOfSquares / n, maxAbs, sum / n};
+                return sum / static_cast<double>(numbers.size());
             },
             *recipe.list);
+        return {meanSquare, maxAbs};
     }
     const auto lo = static_cast<double>(recipe.lo);
     const auto hi = static_cast<double>(recipe.hi);
-    return {(lo * lo + lo * hi + hi * hi) / 3.0, maxAbs, (lo + hi) / 2.0};
+    return {(lo * lo + lo * hi + hi * hi) / 3.0, maxAbs};
 }
 
 /// Moments of a tensor whose value is baked into the graph (a constant scalar, the way the
@@ -120,7 +117,7 @@ inline std::optional<InputMoments>
     {
         return std::nullopt;
     }
-    return InputMoments{v * v, std::abs(v), v, true};
+    return InputMoments{v * v, std::abs(v), true};
 }
 
 namespace detail
@@ -128,7 +125,6 @@ namespace detail
 
 struct ElementSums
 {
-    double sum = 0.0;
     double sumOfSquares = 0.0;
     double maxAbs = 0.0;
     uint64_t count = 0;
@@ -138,7 +134,6 @@ template <typename T>
 void accumulateElements(hipdnn_data_sdk::utilities::ITensor& tensor, ElementSums& sums)
 {
     const auto add = [&](double v) {
-        sums.sum += v;
         sums.sumOfSquares += v * v;
         sums.maxAbs = std::max(sums.maxAbs, std::abs(v));
         ++sums.count;
@@ -194,7 +189,7 @@ inline std::optional<InputMoments>
         return std::nullopt;
     }
     const auto n = static_cast<double>(sums.count);
-    return InputMoments{sums.sumOfSquares / n, sums.maxAbs, sums.sum / n};
+    return InputMoments{sums.sumOfSquares / n, sums.maxAbs};
 }
 
 namespace detail
@@ -479,7 +474,8 @@ using ConvErrorScale = std::variant<hipdnn_test_sdk::utilities::conv::ConvFpropE
 /// a half or bfloat16 compute type, and a later add can cancel the rest. The points at stored
 /// tensors stay for the same reason.
 ///
-/// The magnitude at a point is a root mean square. A value is modeled as a factor (the one above)
+/// The magnitude at a point is a root mean square of the zero-mean model (the means of the inputs
+/// do not enter it). A value is modeled as a factor (the one above)
 /// times the convolution's result plus a remainder that does not depend on it: a multiply
 /// multiplies both by the scale's max |v|; an add, a subtract and every other mode with several
 /// operands add the factors and the remainders' mean squares (independent inputs add in
@@ -624,9 +620,7 @@ inline std::optional<ConvErrorScale>
         // A recipe's moments are taken as given, so one that is not finite (a fill of an
         // infinity) is stopped here, as hostMoments() and bakedMoments() stop theirs.
         const auto moments = momentsFor(uid);
-        if(moments
-           && !(std::isfinite(moments->meanSquare) && std::isfinite(moments->maxAbs)
-                && std::isfinite(moments->mean)))
+        if(moments && !(std::isfinite(moments->meanSquare) && std::isfinite(moments->maxAbs)))
         {
             return std::nullopt;
         }
@@ -645,8 +639,6 @@ inline std::optional<ConvErrorScale>
     }
     scale.inputMeanSquare = xMoments->meanSquare;
     scale.weightMeanSquare = wMoments->meanSquare;
-    scale.inputMean = xMoments->mean;
-    scale.weightMean = wMoments->mean;
 
     // The pointwise node that writes each tensor.
     std::map<int64_t, size_t> writer;
@@ -793,12 +785,10 @@ inline std::optional<ConvErrorScale>
         return std::nullopt;
     }
 
-    // The root mean square of the convolution's result (see the test SDK's model): with means,
-    // the partial sums do not cancel and the result grows as K * mean * mean.
-    const auto products = static_cast<double>(scale.accumulationLength);
-    const double meanProduct = scale.inputMean * scale.weightMean;
-    const double sigma = std::sqrt(products * scale.inputMeanSquare * scale.weightMeanSquare
-                                   + products * (products - 1.0) * meanProduct * meanProduct);
+    // The typical magnitude of the convolution's result for zero-mean inputs (the test SDK's
+    // sigma0, before outputScale).
+    const double sigma = std::sqrt(static_cast<double>(scale.accumulationLength)
+                                   * scale.inputMeanSquare * scale.weightMeanSquare);
     // The typical magnitude of a tensor, from the statistics of the inputs it depends on; none
     // when one of them has none. A value is `factor` times the convolution's result plus a
     // remainder of mean square `independent`: a multiply multiplies the remainder by the square
@@ -1033,8 +1023,6 @@ inline std::optional<ConvErrorScale>
         dgrad.weightMeanSquare = scale.weightMeanSquare;
         dgrad.outputScale = scale.outputScale;
         dgrad.roundingPoints = std::move(scale.roundingPoints);
-        dgrad.dyMean = scale.inputMean;
-        dgrad.weightMean = scale.weightMean;
         return dgrad;
     }
     default:
@@ -1045,8 +1033,6 @@ inline std::optional<ConvErrorScale>
         wrw.dyMeanSquare = scale.weightMeanSquare;
         wrw.outputScale = scale.outputScale;
         wrw.roundingPoints = std::move(scale.roundingPoints);
-        wrw.inputMean = scale.inputMean;
-        wrw.dyMean = scale.weightMean;
         return wrw;
     }
     }

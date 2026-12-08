@@ -416,12 +416,6 @@ struct ConvFpropErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16 (none for a graph whose intermediates and pointwise nodes are float).
     std::vector<RoundingPoint> roundingPoints;
-    /// Mean of x over the input tensor. Finite. The means are read only when an engine sets
-    /// ConvToleranceCoefficients::lambda, which is priced on rms; 0, the default, prices the
-    /// output as zero-mean (rms = sigma0).
-    double inputMean = 0.0;
-    /// Mean of w over the weight tensor. Finite. Read only with an engine lambda; see inputMean.
-    double weightMean = 0.0;
 };
 
 /// Statistics of a convolution backward-data (dgrad) problem; see ConvFpropErrorScale.
@@ -438,12 +432,6 @@ struct ConvDgradErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16.
     std::vector<RoundingPoint> roundingPoints;
-    /// Mean of dy over the output-gradient tensor. Finite. The means are read only when an engine
-    /// sets ConvToleranceCoefficients::lambda, which is priced on rms; 0, the default, prices the
-    /// output as zero-mean (rms = sigma0).
-    double dyMean = 0.0;
-    /// Mean of w over the weight tensor. Finite. Read only with an engine lambda; see dyMean.
-    double weightMean = 0.0;
 };
 
 /// Statistics of a convolution backward-weights (wrw) problem; see ConvFpropErrorScale.
@@ -460,13 +448,6 @@ struct ConvWrwErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16.
     std::vector<RoundingPoint> roundingPoints;
-    /// Mean of x over the input tensor. Finite. The means are read only when an engine sets
-    /// ConvToleranceCoefficients::lambda, which is priced on rms; 0, the default, prices the
-    /// output as zero-mean (rms = sigma0).
-    double inputMean = 0.0;
-    /// Mean of dy over the output-gradient tensor. Finite. Read only with an engine lambda; see
-    /// inputMean.
-    double dyMean = 0.0;
 };
 
 /// An absolute and a relative tolerance, graded per element as |impl - ref| <= atol + rtol*|ref|.
@@ -491,9 +472,8 @@ struct ConvToleranceCoefficients
     /// Multiplies sqrt(K) * u32 in the summation-order term. Default: 1 for half and bfloat16,
     /// DEFAULT_FLOAT_SUMMATION_ORDER for float. Finite and positive.
     std::optional<double> summationOrder;
-    /// The allowance of the intermediates and partial results, in units of eps * rms, with rms
-    /// the root mean square of an output element (the means of the inputs included). When set it
-    /// replaces the SDK's allowance of the direction and output type.
+    /// The allowance of the intermediates and partial results, in units of eps * sigma0. When set
+    /// it replaces the SDK's allowance of the direction and output type.
     /// Finite and not negative.
     std::optional<double> lambda;
     /// Added to lambda per K^(1/4), for kernels that split a longer reduction into more parts
@@ -523,9 +503,9 @@ enum class ConvDirection
 ///
 /// These are the allowance of kernels that sum the K products in float and round once. What such
 /// a kernel does not do is an engine's own allowance, set through ConvToleranceCoefficients (in
-/// its TOML), which replaces lambda and is priced on the root mean square of the output instead
-/// of sigma0: Winograd, split-K kernels that add their partial results in the output type, and
-/// operands rounded below the io type.
+/// its TOML), which replaces lambda and is priced on sigma0 all the same: Winograd, split-K
+/// kernels that add their partial results in the output type, and operands rounded below the io
+/// type.
 ///
 /// A kernel that sums the K products in float and rounds once needs no lambda for half or
 /// bfloat16: the rounding of two floats a and b to the output type differs by at most
@@ -569,8 +549,6 @@ struct ConvOutputStatistics
     uint64_t accumulationLength = 0;
     double firstMeanSquare = 0.0;
     double secondMeanSquare = 0.0;
-    double firstMean = 0.0;
-    double secondMean = 0.0;
     double outputScale = 1.0;
     const std::vector<RoundingPoint>* roundingPoints = nullptr;
 };
@@ -617,13 +595,12 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
         throw std::invalid_argument(std::string(caller) + ": lambdaMax must not be below lambda.");
     }
     if(s.accumulationLength == 0 || !validMoment(s.firstMeanSquare)
-       || !validMoment(s.secondMeanSquare) || !std::isfinite(s.firstMean)
-       || !std::isfinite(s.secondMean) || !std::isfinite(s.outputScale) || !validPoints)
+       || !validMoment(s.secondMeanSquare) || !std::isfinite(s.outputScale) || !validPoints)
     {
         throw std::invalid_argument(std::string(caller)
                                     + ": the error scale needs a nonzero accumulationLength, "
-                                      "finite non-negative mean squares, finite means, a finite "
-                                      "outputScale and finite non-negative rounding points.");
+                                      "finite non-negative mean squares, a finite outputScale "
+                                      "and finite non-negative rounding points.");
     }
 
     constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
@@ -660,11 +637,9 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
     const double summationOrder = coefficients.summationOrder.value_or(ALLOWANCES.summationOrder);
     const double summationError = summationOrder * std::sqrt(k) * floatUnitRoundoff;
 
-    // The allowance of the intermediates and partial results. The SDK's is in units of sigma0.
-    // An engine's replaces it whole and is in units of the root mean square of the output, which
-    // adds what the means of the inputs sum to: K * (K - 1) * E[a]^2 * E[b]^2.
+    // The allowance of the intermediates and partial results, in units of eps * sigma0. An
+    // engine's replaces the SDK's whole.
     double lambda = ALLOWANCES.intermediateLambda;
-    double magnitude = sigma0;
     if(coefficients.lambda.has_value())
     {
         const double quarticRootK = std::sqrt(std::sqrt(k));
@@ -674,17 +649,6 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
         {
             lambda = std::min(lambda, *coefficients.lambdaMax);
         }
-        const double meanProduct = s.firstMean * s.secondMean;
-        magnitude = std::sqrt(k * s.firstMeanSquare * s.secondMeanSquare
-                              + k * (k - 1.0) * meanProduct * meanProduct)
-                    * std::abs(s.outputScale);
-        if(std::isnan(magnitude))
-        {
-            throw std::overflow_error(std::string(caller)
-                                      + ": the root mean square of the output is not a number "
-                                        "(the product of the statistics overflows against a "
-                                        "zero factor).");
-        }
     }
 
     AbsRelTolerance tolerance;
@@ -693,9 +657,9 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
     {
         tolerance.rtol += summationError;
     }
-    // No allowance, no term: a magnitude that overflowed to infinity must not turn 0 * infinity
+    // No allowance, no term: a sigma0 that overflowed to infinity must not turn 0 * infinity
     // into a NaN, which no range check rejects.
-    const double partialResultError = lambda == 0.0 ? 0.0 : lambda * eps * magnitude;
+    const double partialResultError = lambda == 0.0 ? 0.0 : lambda * eps * sigma0;
     tolerance.atol = summationError * sigma0 + partialResultError
                      + ROUNDING_POINT_MARGIN * roundingPointError + minNormal;
     hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tolerance.atol);
@@ -711,29 +675,29 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  *   |impl_i - ref_i| <= rtol * |ref_i| + atol
  *   rtol = 2 * eps                       (half, bfloat16)
  *   rtol = 2 * eps + c * sqrt(K) * u32   (float)
- *   atol = c * sqrt(K) * u32 * sigma0 + lambda(K) * eps * M
+ *   atol = c * sqrt(K) * u32 * sigma0 + lambda(K) * eps * sigma0
  *          + sum over the rounding points of (slope * eps_p * magnitude) + minNormal
  *   sigma0 = sqrt(K * mean(x^2) * mean(w^2)) * outputScale
- *   rms = sqrt(K * mean(x^2) * mean(w^2) + K * (K - 1) * mean(x)^2 * mean(w)^2) * outputScale
  *
  * - eps is the machine epsilon of the output type, u32 the unit roundoff of float (2^-24),
  *   minNormal the smallest normal number of the output type.
  * - c is the summation-order coefficient: 1 for half and bfloat16, and for float
  *   DEFAULT_FLOAT_SUMMATION_ORDER, unless `coefficients` sets it.
  * - Without an engine lambda, lambda(K) is the SDK's allowance for the output type (1 for float
- *   dgrad, 0 for the rest), flat in K, and M = sigma0. These values are for kernels that sum
+ *   dgrad, 0 for the rest), flat in K. These values are for kernels that sum
  *   the K products in float and round once: a kernel that does so needs no allowance for half
  *   or bfloat16, because the rounding of two nearby float sums to the output type differs by
  *   at most their difference plus one unit in the last place, which the 2 * eps * |ref| and
  *   summation terms already cover.
  * - With `coefficients.lambda`, lambda(K) = min(lambda + lambdaPerQuarticRootK * K^(1/4),
  *   lambdaMax) (an unset per-K coefficient is 0, an unset lambdaMax no ceiling) replaces the
- *   SDK's allowance, and M = rms. An engine whose kernels need more than the SDK's allowance
- *   (Winograd, split-K kernels that add partial results in the output type) sets its own this
- *   way.
+ *   SDK's allowance, and is priced on sigma0 all the same. An engine whose kernels need more
+ *   than the SDK's allowance (Winograd, split-K kernels that add partial results in the output
+ *   type) sets its own this way.
  * - sigma0 is the root mean square of an output element for independent zero-mean inputs: the
- *   partial sums cancel and it grows as sqrt(K). rms adds what nonzero means of both inputs sum
- *   to, which grows as K; it enters only through an engine lambda.
+ *   partial sums cancel and it grows as sqrt(K). With a nonzero mean on the inputs the output is
+ *   larger and the model does not follow it (tolerances.md, "SDK defaults and an engine's
+ *   allowance").
  *
  * The terms cover the two roundings of the float result to the output type (2 * eps), the order of
  * the float summation (c * sqrt(K) * u32, on sigma0 and for float on |ref|), partial results that
@@ -748,13 +712,12 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  * @param coefficients Engine-set coefficients; see ConvToleranceCoefficients.
  * @return atol and rtol for an allclose comparison.
  * @throws std::invalid_argument if scale.accumulationLength is 0, a mean square is negative or
- * not finite, a mean or outputScale is not finite, a rounding point has a negative or not finite
- * field, the summation-order coefficient is not finite or not positive, lambda,
+ * not finite, outputScale is not finite, a rounding point has a negative or not finite field,
+ * the summation-order coefficient is not finite or not positive, lambda,
  * lambdaPerQuarticRootK or lambdaMax is negative or not finite, lambdaPerQuarticRootK or
  * lambdaMax is set without lambda, or lambdaMax is below lambda.
- * @throws std::overflow_error if atol exceeds the largest value of OutputType, or if sigma0 (or
- * rms, with an engine lambda) is not a number (an overflowing product of the statistics against
- * a zero factor).
+ * @throws std::overflow_error if atol exceeds the largest value of OutputType, or if sigma0 is
+ * not a number (an overflowing product of the statistics against a zero factor).
  */
 template <typename OutputType>
 AbsRelTolerance calculateConvFpropOutputTolerance(const ConvFpropErrorScale& scale,
@@ -765,8 +728,6 @@ AbsRelTolerance calculateConvFpropOutputTolerance(const ConvFpropErrorScale& sca
         {scale.accumulationLength,
          scale.inputMeanSquare,
          scale.weightMeanSquare,
-         scale.inputMean,
-         scale.weightMean,
          scale.outputScale,
          &scale.roundingPoints},
         coefficients,
@@ -784,7 +745,7 @@ AbsRelTolerance calculateConvFpropOutputTolerance(const ConvFpropErrorScale& sca
  * largest need of a conforming kernel, 0.7 at a headroom of 1.5 (GEMM-based 1x1 stride-1 solver,
  * K = 512). An engine whose kernels need more (Winograd, split-K kernels that add partial
  * results in the output type, operands rounded below the io type) sets `coefficients`, priced
- * on the root mean square of the output (see calculateConvFpropOutputTolerance()).
+ * on sigma0 like the SDK's allowance.
  *
  * @tparam OutputType half, bfloat16 or float.
  * @param scale The problem statistics; see ConvDgradErrorScale.
@@ -801,8 +762,6 @@ AbsRelTolerance calculateConvDgradOutputTolerance(const ConvDgradErrorScale& sca
         {scale.accumulationLength,
          scale.dyMeanSquare,
          scale.weightMeanSquare,
-         scale.dyMean,
-         scale.weightMean,
          scale.outputScale,
          &scale.roundingPoints},
         coefficients,
@@ -818,8 +777,8 @@ AbsRelTolerance calculateConvDgradOutputTolerance(const ConvDgradErrorScale& sca
  * the K products in float and round once: lambda 0 for half, bfloat16 and float; c 1 for half and
  * bfloat16 and DEFAULT_FLOAT_SUMMATION_ORDER for float. An engine whose kernels need more
  * (Winograd, split-K kernels that add partial results in the output type, more of them the
- * longer the reduction, operands rounded below the io type) sets `coefficients`, priced on the
- * root mean square of the output (see calculateConvFpropOutputTolerance()).
+ * longer the reduction, operands rounded below the io type) sets `coefficients`, priced on
+ * sigma0 like the SDK's.
  *
  * @tparam OutputType half, bfloat16 or float.
  * @param scale The problem statistics; see ConvWrwErrorScale.
@@ -835,8 +794,6 @@ AbsRelTolerance calculateConvWrwOutputTolerance(const ConvWrwErrorScale& scale,
         {scale.accumulationLength,
          scale.inputMeanSquare,
          scale.dyMeanSquare,
-         scale.inputMean,
-         scale.dyMean,
          scale.outputScale,
          &scale.roundingPoints},
         coefficients,

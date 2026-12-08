@@ -839,8 +839,6 @@ TEST_F(TestConvFwdToleranceGradingFixture, GoldenBlobInputsAreScannedOnTheHost)
         scale.accumulationLength = K_ACCUMULATION;
         scale.inputMeanSquare = 4.0; // x is 2.0 everywhere
         scale.weightMeanSquare = 0.25; // w is 0.5 everywhere
-        scale.inputMean = 2.0;
-        scale.weightMean = 0.5;
         expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), dynamicTolerance(isHalf, scale));
     }
 }
@@ -858,8 +856,6 @@ TEST_F(TestConvFwdToleranceGradingFixture, GoldenBlobInputsAreScannedAsTheirOwnT
     scale.accumulationLength = K_ACCUMULATION;
     scale.inputMeanSquare = 4.0; // x is 2.0 everywhere
     scale.weightMeanSquare = 0.25; // w is 0.5 everywhere
-    scale.inputMean = 2.0;
-    scale.weightMean = 0.5;
     expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), dynamicTolerance(true, scale));
 }
 
@@ -1463,27 +1459,22 @@ lambda_per_quartic_root_k = 1.0
     expectReported(grade(spec, K_FAR_OFF, K_REFERENCE), fwd);
 }
 
-// An engine's lambda is in units of the root mean square of the output, which has the means of
-// the inputs in it: dy and w uniform on [0, 2] have a mean of 1 and a mean square of 4/3, so the
-// rms of a dx element is sqrt(72 * 16/9 + 72 * 71) = 72.4 where its zero-mean spread is 11.3.
-TEST_F(TestConvFwdToleranceGradingFixture, EngineLambdaIsPricedOnTheMeansOfTheInputs)
+// An engine's lambda is in units of sigma, the zero-mean spread of the output, as the SDK's is:
+// dy and w uniform on [0, 2] have a mean of 1 and a mean square of 4/3, and the band is the one of
+// that mean square alone (a dx element's spread sqrt(72 * 16/9) = 11.3, not its root mean
+// square sqrt(72 * 16/9 + 72 * 71) = 72.4).
+TEST_F(TestConvFwdToleranceGradingFixture, EngineLambdaIsPricedOnTheZeroMeanSpreadOfTheInputs)
 {
     useTomlSettings(K_THREE_TABLES_TOML);
     ConvDgradErrorScale scale = dgradScale();
     scale.dyMeanSquare = 4.0 / 3.0;
     scale.weightMeanSquare = 4.0 / 3.0;
-    scale.dyMean = 1.0;
-    scale.weightMean = 1.0;
     const auto coefficients = coefficientsOf(std::nullopt, 20.0);
     const auto expected = hipdnn_test_sdk::utilities::conv::calculateConvDgradOutputTolerance<half>(
         scale, coefficients);
-    auto withoutMeans = scale;
-    withoutMeans.dyMean = 0.0;
-    withoutMeans.weightMean = 0.0;
     ASSERT_GT(expected.atol,
               2.0
-                  * hipdnn_test_sdk::utilities::conv::calculateConvDgradOutputTolerance<half>(
-                        withoutMeans, coefficients)
+                  * hipdnn_test_sdk::utilities::conv::calculateConvDgradOutputTolerance<half>(scale)
                         .atol);
 
     const auto positive = [](InputFillRecipes& recipes) {
