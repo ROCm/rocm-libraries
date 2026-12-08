@@ -864,7 +864,7 @@ inline std::vector<std::pair<int64_t, double>> pagedCacheElements(const Graph& g
         }
         const auto extent = keyExtent(graph, *op);
         const auto* q = tensor(graph, op->q_tensor_uid());
-        if(!extent || !shaped(q, 4))
+        if(!extent || !shaped(q, 4) || q->dims()->size() != 4)
         {
             continue;
         }

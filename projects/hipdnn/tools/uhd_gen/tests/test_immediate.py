@@ -835,6 +835,15 @@ def test_catalog_rows_record_the_revision_their_page_reported():
         "unrecorded": 1
     }
     assert feature_semantics_note({"unrecorded": 3}, 2, "rows") is None
+    # An empty binding cell (a CSV corpus) and 0 (the schema's "not reported") record none.
+    assert recorded_feature_semantics(
+        pd.DataFrame(
+            [
+                {"benchmark": "g0", "binding": "", "feature_semantics_revision": None},
+                {"benchmark": "g1", "binding": None, "feature_semantics_revision": 0},
+            ]
+        )
+    ) == {"unrecorded": 2}
 
 
 @pytest.mark.parametrize("revision", [0, "2", True, 1.5])

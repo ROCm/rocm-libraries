@@ -12,7 +12,6 @@ import pytest
 
 pytest.importorskip("pandas")
 
-from uhd_gen.__main__ import main
 from uhd_gen.features import compute_features_hash
 from uhd_gen.provenance import validate_provenance
 from uhd_gen.restamp import restamp
@@ -523,6 +522,10 @@ def test_identity_rows_may_name_graphs_by_graph_key(tmp_path):
 
 
 def test_the_command_writes_its_report_and_exit_code(tmp_path, capsys):
+    # The CLI imports the trainers, which need flatbuffers; the rest of this file does not.
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+
     path = _model(tmp_path, ["$graph.flops"])
     before = _rows(tmp_path, "before", _forward)
     report_path = tmp_path / "out" / "report.json"

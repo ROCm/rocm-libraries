@@ -161,14 +161,18 @@ def validate_binding(value) -> dict:
 
 def _row_revision(value) -> int | None:
     """The revision one recorded value names: a binding (object or JSON text) or the catalog
-    row's own column. None when it names none."""
+    row's own column. None when it names none: an empty cell, or 0, the schema's "not
+    reported"."""
     if isinstance(value, str):
+        if not value.strip():
+            return None
         value = json.loads(value)
     if isinstance(value, dict):
         value = value.get(FEATURE_SEMANTICS_REVISION)
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return None
-    return int(value)
+    revision = int(value)
+    return revision if revision >= 1 else None
 
 
 def recorded_feature_semantics(frame: pd.DataFrame) -> dict[str, int]:
