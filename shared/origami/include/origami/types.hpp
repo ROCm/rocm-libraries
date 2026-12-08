@@ -351,11 +351,6 @@ struct ORIGAMI_EXPORT runtime_options {
   /// Format: "MxNxK" e.g. "128x128x64". When set, non-matching configs get max latency.
   dim3_t gemm_pick{0, 0, 0};
 
-  /// Apply the measured correction for odd MIWaveTile MXFP8 subtile kernels on gfx950 (reads
-  /// from ANALYTICAL_GEMM_ODD_TILE_CALIBRATION; on unless the variable is "0").
-  /// @see gemm::odd_wave_tile_calibration
-  bool odd_tile_calibration_enabled = true;
-
   /**
    * @brief Constructor with explicit values (does not read from environment).
    */
@@ -395,12 +390,6 @@ struct ORIGAMI_EXPORT runtime_options {
    * @return dim3_t MT size from ANALYTICAL_GEMM_PICK, or {0,0,0} if not set
    */
   static dim3_t read_gemm_pick_from_env();
-
-  /**
-   * @brief Read the odd-tile calibration switch from environment variable.
-   * @return false if ANALYTICAL_GEMM_ODD_TILE_CALIBRATION is set to "0", true otherwise
-   */
-  static bool read_odd_tile_calibration_from_env();
 
   /**
    * @brief Update runtime options from environment variables.

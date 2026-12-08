@@ -3261,124 +3261,6 @@ double compute_parallel_reduction_latency(const problem_t& problem,
   return L_total;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Odd MIWaveTile calibration: MXFP8 subtile kernels on gfx950.
-//
-// A subtile kernel computes tiles_m x tiles_n MFMA tiles per wave.  Kernels with an odd count in
-// M or N (including 1) exist for MXFP8 on gfx950 only, and the model has no term for them.  The
-// table holds the measured ratio of kernel time to this model's prediction, relative to the other
-// kernels timed on the same problem: 93 production shapes x 10 kernels (485 odd, 445 even),
-// hipblaslt-bench adaptive timing with rotating buffers and flush, 3 rounds, MI355X, 2026-12-08.
-//
-// One entry per combination of (tile count kind in M, in N, wave layout class, tiles per wave).
-// A kernel matches at most one entry and gets that one factor: the entries are measured per
-// combination, so they are not multiplied together.  Only combinations with at least 8 timed
-// kernels whose 95 % interval excludes 1 are listed; every other odd combination, and every even
-// kernel, keeps the model's prediction (factor 1).  Leave-one-shape-out, the table raises "the
-// lowest predicted of the ten timed kernels is the fastest" from 26 to 41 of 93 shapes.
-//
-// Limits: the layout and size effects in the table are not specific to odd tiles (even kernels
-// show them too and are deliberately left alone here), and the entries below 1 for large tiles
-// favour an odd tile over an equally underestimated even one.  Benchmarking aid, not a model term.
-// ---------------------------------------------------------------------------------------------
-namespace {
-
-enum class tile_count_kind_t { one, odd, even };
-enum class wave_layout_class_t {
-  square_2x2,    // 2x2 waves, larger tile count below 2.5x the smaller
-  lopsided_2x2,  // 2x2 waves, larger tile count at least 2.5x the smaller
-  four_in_line,  // 1x4 or 4x1 waves
-  eight_or_more, // 8 or more waves
-  one_or_two     // 1 or 2 waves
-};
-enum class tiles_per_wave_band_t { up_to_32, from_33_to_64, above_64 };
-
-struct odd_tile_factor_t {
-  tile_count_kind_t m;
-  tile_count_kind_t n;
-  wave_layout_class_t layout;
-  tiles_per_wave_band_t size;
-  double factor;
-};
-
-using K = tile_count_kind_t;
-using L = wave_layout_class_t;
-using S = tiles_per_wave_band_t;
-
-// M count, N count, layout, tiles per wave, factor.  Comment: timed kernels, 95 % interval.
-constexpr odd_tile_factor_t ODD_TILE_FACTORS[] = {
-    {K::odd, K::even, L::eight_or_more, S::up_to_32, 1.0815},   // 24 kernels, 1.058..1.105
-    {K::one, K::one, L::square_2x2, S::up_to_32, 1.0761},       // 19, 1.050..1.103
-    {K::one, K::odd, L::lopsided_2x2, S::up_to_32, 1.0747},     // 20, 1.049..1.101
-    {K::even, K::odd, L::eight_or_more, S::up_to_32, 1.0641},   // 30, 1.044..1.085
-    {K::odd, K::even, L::lopsided_2x2, S::from_33_to_64, 1.0508},// 20, 1.026..1.076
-    {K::odd, K::even, L::four_in_line, S::from_33_to_64, 1.0488},// 17, 1.022..1.076
-    {K::one, K::even, L::square_2x2, S::up_to_32, 1.0485},      //  9, 1.012..1.086
-    {K::even, K::odd, L::lopsided_2x2, S::from_33_to_64, 1.0482},// 23, 1.025..1.072
-    {K::even, K::odd, L::four_in_line, S::from_33_to_64, 1.0466},// 20, 1.022..1.072
-    {K::odd, K::one, L::lopsided_2x2, S::up_to_32, 1.0443},     // 10, 1.010..1.080
-    {K::odd, K::odd, L::lopsided_2x2, S::above_64, 0.9710},     // 13, 0.943..1.000
-    {K::odd, K::even, L::square_2x2, S::above_64, 0.9616},      // 18, 0.938..0.986
-    {K::even, K::odd, L::square_2x2, S::above_64, 0.9560},      // 20, 0.933..0.979
-};
-
-constexpr tile_count_kind_t tile_count_kind(size_t tiles) {
-  if (tiles == 1) return tile_count_kind_t::one;
-  return tiles % 2 ? tile_count_kind_t::odd : tile_count_kind_t::even;
-}
-
-}  // namespace
-
-double odd_wave_tile_calibration(const problem_t& problem,
-                                 const hardware_t& hardware,
-                                 const config_t& config) {
-  if (!runtime_options::get().odd_tile_calibration_enabled) return 1.0;
-  // Odd MIWaveTile exists for 8-bit MX inputs (MXFP8) in gfx950 subtile kernels only.
-  if (hardware.arch != hardware_t::architecture_t::gfx950 || !config.subtile) return 1.0;
-  if (problem.a_mx_block_size == 0 || problem.b_mx_block_size == 0) return 1.0;
-  if (datatype_to_bits(problem.a_dtype) != 8 || datatype_to_bits(problem.b_dtype) != 8) return 1.0;
-  if (config.mi.m == 0 || config.mi.n == 0) return 1.0;
-
-  const auto& tp           = tparams(config);
-  const size_t waves_m     = static_cast<size_t>(std::max(tp.wave_group_m, 1));
-  const size_t waves_n     = static_cast<size_t>(std::max(tp.wave_group_n, 1));
-  const size_t wave_elem_m = config.mt.m / waves_m;
-  const size_t wave_elem_n = config.mt.n / waves_n;
-  // A wave owns a whole number of MFMA tiles in a subtile kernel; anything else is not one.
-  if (config.mt.m % waves_m || config.mt.n % waves_n) return 1.0;
-  if (wave_elem_m % config.mi.m || wave_elem_n % config.mi.n) return 1.0;
-  const size_t tiles_m = wave_elem_m / config.mi.m;
-  const size_t tiles_n = wave_elem_n / config.mi.n;
-  if (tiles_m == 0 || tiles_n == 0 || (tiles_m % 2 == 0 && tiles_n % 2 == 0)) return 1.0;
-
-  const size_t waves = waves_m * waves_n;
-  wave_layout_class_t layout;
-  if (waves >= 8) {
-    layout = wave_layout_class_t::eight_or_more;
-  } else if (waves <= 2) {
-    layout = wave_layout_class_t::one_or_two;
-  } else if (waves_m == 2 && waves_n == 2) {
-    // "lopsided" = larger count >= 2.5 x smaller, in integers: 2 * larger >= 5 * smaller.
-    const bool lopsided = 2 * std::max(tiles_m, tiles_n) >= 5 * std::min(tiles_m, tiles_n);
-    layout = lopsided ? wave_layout_class_t::lopsided_2x2 : wave_layout_class_t::square_2x2;
-  } else {
-    layout = wave_layout_class_t::four_in_line;
-  }
-  const size_t tiles = tiles_m * tiles_n;
-  tiles_per_wave_band_t size = tiles_per_wave_band_t::above_64;
-  if (tiles <= 32) {
-    size = tiles_per_wave_band_t::up_to_32;
-  } else if (tiles <= 64) {
-    size = tiles_per_wave_band_t::from_33_to_64;
-  }
-  const tile_count_kind_t kind_m = tile_count_kind(tiles_m);
-  const tile_count_kind_t kind_n = tile_count_kind(tiles_n);
-  for (const auto& e : ODD_TILE_FACTORS) {
-    if (e.m == kind_m && e.n == kind_n && e.layout == layout && e.size == size) return e.factor;
-  }
-  return 1.0;
-}
-
 double compute_total_latency(const problem_t& problem,
                              const hardware_t& hardware,
                              const config_t& config) {
@@ -3473,13 +3355,8 @@ double compute_total_latency(const problem_t& problem,
   double L_parallel_reduce = compute_parallel_reduction_latency(problem, hardware, config, context);
   total_latency += L_parallel_reduce;
 
-  //  6) Measured correction for odd MIWaveTile MXFP8 kernels (1 for everything else).
-  const double odd_tile_factor = odd_wave_tile_calibration(problem, hardware, config);
-  total_latency *= odd_tile_factor;
-
   if (context.debug) {
     OLOG_DEBUG("L_parallel_reduce: " << L_parallel_reduce);
-    OLOG_DEBUG("odd_tile_factor: " << odd_tile_factor);
     OLOG_DEBUG("total_latency: " << total_latency);
     OLOG_DEBUG("=================================");
   }
