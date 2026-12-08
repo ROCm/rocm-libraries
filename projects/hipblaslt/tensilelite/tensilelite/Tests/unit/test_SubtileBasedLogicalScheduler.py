@@ -8355,3 +8355,29 @@ class TestSplitBalancedCells:
     def test_a_main_loop_cell_with_no_balanced_read_is_left_alone(self):
         cell = self._cell(rank=None)
         assert LogicalScheduler._splitBalancedCells([[cell]], 1, mustSplit=True) == [[cell]]
+
+    @staticmethod
+    def _cellWithReadAhead(rank=5):
+        """The other read ahead of the balanced one: sync, read, balanced read."""
+        cell = TestSplitBalancedCells._cell(rank=rank)
+        cell[4].before, cell[3].before = 2, 4
+        return cell
+
+    def test_a_main_loop_cell_with_a_read_ahead_of_the_balanced_one_raises(self):
+        """Whole, the cell's MFMA wait retires every read ahead of the
+        balanced one. Split, the first cell's MFMAs wait on none of them."""
+        with pytest.raises(RuntimeError, match="a read sits ahead of a balanced"):
+            LogicalScheduler._splitBalancedCells(
+                [[self._cellWithReadAhead()]], 1, mustSplit=True)
+
+    def test_an_exit_cell_with_a_read_ahead_of_the_balanced_one_stays_whole(self):
+        cell = self._cellWithReadAhead()
+        assert LogicalScheduler._splitBalancedCells([[cell]], 1) == [[cell]]
+
+    def test_the_opener_ahead_of_the_balanced_read_is_no_read(self):
+        """The path of every kernel today: waits, barrier, balanced read."""
+        cell = self._cell(rank=5)
+        assert [cell[i].opType for i in (2, 1, 0)] == ["sync", "wait_lr", "wait_gr"]
+        assert cell[3].before == 2
+        (first, _second), = LogicalScheduler._splitBalancedCells([[cell]], 1, mustSplit=True)
+        assert first[3].source.balancedCurrentCell
