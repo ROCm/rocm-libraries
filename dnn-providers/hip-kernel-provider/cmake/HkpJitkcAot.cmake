@@ -94,6 +94,51 @@ function(_hkp_jitkc_content_archs out_var set_name)
     set(${out_var} "${_content}" PARENT_SCOPE)
 endfunction()
 
+# _hkp_jitkc_engine_in_root(<out_var> <engine name>)
+#   The UED under the production source root that names <engine name>, or empty. The UHD
+#   evaluation branch checks in jitkc's generated JIT trees (jitkc_uhd_descriptors/) so the UHD
+#   pipeline can resolve the engines, and the pipeline packs an engine from its checked-in
+#   bundle by pointing HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT at a copy of it. The engine's
+#   name, not the file name, decides: hipkernel:flydsl_sdpa_cdna's UED shares
+#   jitkc:flydsl_sdpa_cdna's file name.
+function(_hkp_jitkc_engine_in_root out_var engine)
+    set(${out_var} "" PARENT_SCOPE)
+    if(DEFINED HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT)
+        set(_root "${HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT}")
+    else()
+        set(_root "${HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT}")
+    endif()
+    if(NOT _root OR NOT IS_DIRECTORY "${_root}")
+        return()
+    endif()
+    file(GLOB_RECURSE _ueds "${_root}/*.ued.json")
+    foreach(_ued IN LISTS _ueds)
+        file(READ "${_ued}" _text)
+        string(JSON _name ERROR_VARIABLE _error GET "${_text}" name)
+        if(NOT _error AND _name STREQUAL engine)
+            set(${out_var} "${_ued}" PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
+# _hkp_jitkc_build_archs(<out_var> <arch set variable or ALL> <selected arches>)
+#   The arches an engine compiles an AOT catalog for in this build: those of <selected
+#   arches> that are in JITKC_TARGETS and in the engine's set.
+function(_hkp_jitkc_build_archs out_var set_name selected)
+    set(_archs "")
+    foreach(_arch IN LISTS selected)
+        if(NOT _arch IN_LIST JITKC_TARGETS)
+            continue()
+        endif()
+        if(NOT set_name STREQUAL "ALL" AND NOT _arch IN_LIST ${set_name})
+            continue()
+        endif()
+        list(APPEND _archs "${_arch}")
+    endforeach()
+    set(${out_var} "${_archs}" PARENT_SCOPE)
+endfunction()
+
 # hkp_add_jitkc_aot()
 #   Adds one jitkc AOT catalog per engine in HKP_JITKC_AOT_ENGINES for the arches this
 #   build, jitkc and the engine all have, and sets HKP_PRODUCT_EXTRA_ROOTS,
@@ -124,16 +169,19 @@ function(hkp_add_jitkc_aot)
         _hkp_jitkc_content_archs(_content "${_set}")
         set(HKP_JITKC_CONTENT_ARCHS_${_name} "${_content}" PARENT_SCOPE)
 
-        set(_archs "")
-        foreach(_arch IN LISTS _selected)
-            if(NOT _arch IN_LIST JITKC_TARGETS)
-                continue()
-            endif()
-            if(NOT _set STREQUAL "ALL" AND NOT _arch IN_LIST ${_set})
-                continue()
-            endif()
-            list(APPEND _archs "${_arch}")
-        endforeach()
+        # The production root already holds this engine's descriptors: mounting its generated
+        # catalog too would define every descriptor id twice (hkp_pack: duplicate descriptor id).
+        # Its variants then all compile at plan build, in jitkc-worker.
+        _hkp_jitkc_engine_in_root(_checked_in "jitkc:${_name}")
+        if(_checked_in)
+            set(HKP_JITKC_AOT_ARCHS_${_name} "" PARENT_SCOPE)
+            message(STATUS
+                "hkp: jitkc:${_name} has no AOT catalog; the production root holds its "
+                "descriptors (${_checked_in})")
+            continue()
+        endif()
+
+        _hkp_jitkc_build_archs(_archs "${_set}" "${_selected}")
         set(HKP_JITKC_AOT_ARCHS_${_name} "${_archs}" PARENT_SCOPE)
         if(NOT _archs)
             message(STATUS
