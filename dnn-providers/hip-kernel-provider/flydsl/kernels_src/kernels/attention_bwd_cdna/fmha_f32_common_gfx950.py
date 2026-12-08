@@ -37,8 +37,8 @@ the head dim) is described by a `ColMask` and handled as follows:
 
   - resident registers and stores: masked element-wise forms (`ldg_v4_masked`, `stg_v4_masked`);
   - staged tiles: *bounded buffer DMA* (`stage_panel` with `bound`), the 16-bit family's mechanism: the buffer resource's `num_records` ends the
-    (batch, head) slab on its last accessed element, `slab_span` = `(rows - 1) * stride_seq + ceil8(hdim)` elements (`_slab_span_elems` of the
-    16-bit modules; the 8xD input contract grants `ceil8(hdim)` contiguous elements per row). The bound only protects the end of the slab (those
+    (batch, head) slab on its last accessed element, `slab_span` = `(rows - 1) * stride_seq + ceil4(hdim)` elements (the 16-bit modules'
+    `_slab_span_elems` round to 8, the 8xD input contract of those modules granting `ceil8(hdim)` contiguous elements per row; the fp32 contract needs only a smallest stride of `ceil4(hdim)` (DT-8), and a 16 B chunk starts on a multiple of 4 elements so lies wholly inside or outside a ceil4 bound). The bound only protects the end of the slab (those
     lanes read 0); a row's columns past `hdim` read whatever follows in memory (slack, or the next row), so
   - the A operand of every contraction over d (`scores_block`, the dQ `scores`) is masked on the read side (`mask_a`): panels entirely below
     `ColMask.floor` skip it. Column reads (`col_read`) feed output rows d, so their garbage stays in unstored columns.
@@ -373,11 +373,11 @@ class ColMask(NamedTuple):
 
 
 def slab_span(ops, rows, stride_seq, hdim):
-    """Elements of a (batch, head) slab ending on its last accessed element: `(rows - 1) * stride_seq + ceil8(hdim)`, 0 for no rows. The
-    `num_records` of a bounded buffer DMA is `4 * slab_span`. Same bound as the 16-bit modules' `_slab_span_elems`.
+    """Elements of a (batch, head) slab ending on its last accessed element: `(rows - 1) * stride_seq + ceil4(hdim)`, 0 for no rows. The
+    `num_records` of a bounded buffer DMA is `4 * slab_span`. The 16-bit modules' `_slab_span_elems` rounds to 8; 16 B chunks start on multiples of 4 elements, so ceil4 bounds them exactly.
     """
     r = ops.i64(rows)
-    span = (r - 1) * ops.i64(stride_seq) + (ops.i64(hdim) + 7) // 8 * 8
+    span = (r - 1) * ops.i64(stride_seq) + (ops.i64(hdim) + 3) // 4 * 4
     return ops.sel(r > 0, span, ops.i64(0))
 
 
@@ -388,7 +388,7 @@ SLAB_SPAN_LIMIT = 1 << 30
 
 def check_slab_span(name, rows, stride_seq, hdim):
     """Refuse a (batch, head) slab of a padded object whose `slab_span` reaches `SLAB_SPAN_LIMIT` elements (host-side, plain ints)."""
-    span = (rows - 1) * stride_seq + (hdim + 7) // 8 * 8 if rows > 0 else 0
+    span = (rows - 1) * stride_seq + (hdim + 3) // 4 * 4 if rows > 0 else 0
     if span >= SLAB_SPAN_LIMIT:
         raise ValueError(
             f"{name}: a (batch, head) slab of {rows} rows x row stride {stride_seq} elements spans {span} elements; "

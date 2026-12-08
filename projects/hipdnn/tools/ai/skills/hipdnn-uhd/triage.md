@@ -68,7 +68,10 @@ there too, it is the kernel.
 installed, and needs no action. corpus_gen's `no declared archetype was admitted for ...;
 that combination is exploration only` is not a failure either: the engine served none of the
 operation's named workloads for that combination, which the search still explores. Report it
-when the engine is meant to serve those workloads.
+when the engine is meant to serve those workloads. At `HIPDNN_LOG_LEVEL=info`, corpus_gen's
+`engine '<name>' ... is disabled by HIPDNN_DISABLE_ENGINES; skipping it` lines name engines it
+was not asked about: it adds every loaded engine but the asked ones to that variable and
+reloads the plugins, so they are expected though you set no such variable.
 
 corpus_gen's `WARNING: archetype <name> was never admitted (N drawn): ...` is expected when
 the reason it gives is `--max-bytes`: the archetype's graphs are past the byte limit at every

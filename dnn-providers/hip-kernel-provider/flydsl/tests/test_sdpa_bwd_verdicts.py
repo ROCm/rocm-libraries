@@ -115,6 +115,7 @@ def test_every_selection_entry_is_reproduced(rows, entries):
     """Each of the bundle's 666 entries: a graph that takes its `exact: false` row and one that takes its default row,
     both carrying the routed hash in the entry's slot."""
     assert len(entries) == 666
+    small = sv.small_sq_from_reference(sv.GFX11)
     hit = {}
     for r in served(rows):
         tile = rung_of(max(r["dqk"], r["dv"]))
@@ -126,6 +127,15 @@ def test_every_selection_entry_is_reproduced(rows, entries):
                 rung_of(r["dv"]) if kernel == "prep" else tile
             )  # contract: prep's tile is the rung >= Dv
             slot_exact = r["dqk"] == r["dv"] == slot_tile
+            if (
+                kernel != "prep"
+                and slot_tile == 16
+                and r["dtype"] != "fp32"
+                and r["sq"] <= sv.SMALL_SQ_MAX[kernel]
+            ):
+                # gfx11 serves the small-Sq row of the reference CSV, which holds no routing entry (fp32 has no small rows)
+                assert r[kernel] == small[(kernel, r["dtype"], cls, drop)], r["id"]
+                continue
             key = (
                 kernel,
                 r["dtype"],

@@ -22,11 +22,13 @@ from rocke.tests.arch_marks import COVERED_ARCHES
 
 
 class FakeRuntime:
-    """Host-memory stand-in for the HIP runtime's allocate/copy surface."""
+    """Host-memory stand-in for the HIP runtime's allocate/copy/launch surface;
+    queued fills and launches are recorded in ``calls``."""
 
     def __init__(self) -> None:
         self.mem: dict[int, bytearray] = {}
         self._next = 0x1000
+        self.calls: list[tuple] = []
 
     def alloc(self, n: int) -> int:
         ptr = self._next
@@ -43,18 +45,31 @@ class FakeRuntime:
     def memset(self, ptr: int, value: int, n: int) -> None:
         self.mem[ptr][:n] = bytes([value]) * n
 
+    def memset_async(self, ptr: int, value: int, n: int, stream: int = 0) -> None:
+        self.calls.append(("memset_async", ptr, value, n, stream))
+        self.memset(ptr, value, n)
 
-def _write_reference_output(rt, binding, ptrs, req, dtype):
-    """Fill the C buffer with the exact expected result, as a perfect kernel would."""
+    def launch(self, fn, grid, block, args, *, stream: int = 0) -> None:
+        self.calls.append(("launch", fn, grid, block, args, stream))
+
+
+def _reference_f32(req):
+    """The exact f32 GEMM result of the binding's seeded inputs."""
     import numpy as np
-
     from rocke.dispatch.gemm.binding import _SEED
-    from rocke.numeric.bf16 import f32_to_bf16
 
     rng = np.random.default_rng(_SEED)
     a = rng.integers(-5, 6, size=(req.M, req.K), dtype=np.int16)
     b = rng.integers(-5, 6, size=(req.N, req.K), dtype=np.int16)
-    ref = a.astype(np.float32) @ b.astype(np.float32).T
+    return a.astype(np.float32) @ b.astype(np.float32).T
+
+
+def _write_reference_output(rt, binding, ptrs, req, dtype):
+    """Fill the C buffer with the exact expected result, as a perfect kernel would."""
+    import numpy as np
+    from rocke.numeric.bf16 import f32_to_bf16
+
+    ref = _reference_f32(req)
     encoded = ref.astype(np.float16) if dtype == "fp16" else f32_to_bf16(ref)
     rt.mem[ptrs[2]][: encoded.nbytes] = encoded.tobytes()
 
@@ -92,12 +107,39 @@ class TestBindSeam(unittest.TestCase):
             flop=1.0,
             bytes_moved=2.0,
         )
-        make_args, grid, block, flop, bytes_xfer, check = binding.as_problem_builder()
+        make_args, grid, block, flop, bytes_xfer, check, reset_outputs = (
+            binding.as_problem_builder()
+        )
         self.assertEqual(
             (grid, block, flop, bytes_xfer), ((2, 3, 4), (64, 1, 1), 1.0, 2.0)
         )
         self.assertIs(make_args, binding.make_args)
         self.assertIs(check, binding.check)
+        self.assertIsNone(reset_outputs)
+
+    def test_launch_queues_the_reset_before_the_kernel(self):
+        binding = ProblemBinding(
+            grid=(2, 3, 4),
+            block=(64, 1, 1),
+            make_args=lambda rt: (b"", ()),
+            check=lambda rt, ptrs: (0.0, 0, 0),
+            flop=1.0,
+            bytes_moved=2.0,
+            reset_outputs=lambda rt, ptrs, stream: rt.memset_async(
+                ptrs[0], 0, 16, stream
+            ),
+        )
+        rt = FakeRuntime()
+        buffer = rt.alloc(16)
+        binding.launch(rt, "fn", b"args", (buffer,), stream=7)
+        binding.launch(rt, "fn", b"args", (buffer,), stream=7)
+        # Every launch, not only the first, is preceded by the reset, on the
+        # launch's own stream.
+        expected_pair = [
+            ("memset_async", buffer, 0, 16, 7),
+            ("launch", "fn", (2, 3, 4), (64, 1, 1), b"args", 7),
+        ]
+        self.assertEqual(rt.calls, expected_pair * 2)
 
 
 class TestGemmBinding(unittest.TestCase):
@@ -183,6 +225,94 @@ class TestGemmBinding(unittest.TestCase):
         for candidate in gemm_fp16_candidates() + gemm_bf16_candidates():
             with self.subTest(candidate=candidate.name):
                 self.assertIsNotNone(candidate.bind)
+
+
+class TestGemmSplitKBinding(unittest.TestCase):
+    """A split-K selection binds to the f32 workspace its spec declares.
+
+    M=N=512, K=1024 leaves a 4x4 tile grid, which the dispatcher splits over K
+    on every covered target. The kernel then adds f32 partial sums into
+    ``Cf32[M, N]``: 4 * M * N bytes, twice a 16-bit C.
+    """
+
+    M, N, K = 512, 512, 1024
+
+    def _results(self):
+        for arch, dtype, dispatch in TestGemmBinding.CASES:
+            req = GemmRequest(M=self.M, N=self.N, K=self.K, arch=arch, dtype=dtype)
+            result = dispatch(req)
+            # Precondition, not the claim: without split-K nothing here is
+            # exercised (ROCKE_GEMM_SPLIT_K=off in the environment would do it).
+            self.assertGreater(result.spec.trait.split_k, 1, f"{arch} {dtype}")
+            yield arch, dtype, result
+
+    def test_output_is_the_f32_workspace_reset_by_every_launch(self):
+        workspace_bytes = 4 * self.M * self.N
+        for arch, dtype, result in self._results():
+            with self.subTest(arch=arch, dtype=dtype):
+                binding = result.bind()
+                rt = FakeRuntime()
+                args, ptrs = binding.make_args(rt)
+                self.assertEqual(len(rt.mem[ptrs[2]]), workspace_bytes)
+                self.assertEqual(struct.unpack("<QQQiii", args)[2], ptrs[2])
+                binding.launch(rt, "fn", args, ptrs)
+                binding.launch(rt, "fn", args, ptrs)
+                fills = [c for c in rt.calls if c[0] == "memset_async"]
+                launches = [c for c in rt.calls if c[0] == "launch"]
+                self.assertEqual(
+                    fills, [("memset_async", ptrs[2], 0, workspace_bytes, 0)] * 2
+                )
+                self.assertEqual(rt.calls[0][0], "memset_async")
+                self.assertEqual(len(launches), 2)
+                self.assertEqual(launches[0][2], result.grid)
+
+    def test_verify_casts_the_f32_workspace_to_the_result_dtype(self):
+        for arch, dtype, result in self._results():
+            with self.subTest(arch=arch, dtype=dtype):
+                binding = result.bind(verify=True)
+                rt = FakeRuntime()
+                _args, ptrs = binding.make_args(rt)
+                # Exact f32 sums pass only when check reads 4-byte elements and
+                # rounds them to the 16-bit result itself.
+                ref = _reference_f32(result.request)
+                rt.mem[ptrs[2]][:] = ref.tobytes()
+                _diff, bad, total = binding.check(rt, ptrs)
+                self.assertEqual((bad, total), (0, self.M * self.N))
+
+                rt.mem[ptrs[2]][:] = bytes(len(rt.mem[ptrs[2]]))
+                _diff, bad_zero, _total = binding.check(rt, ptrs)
+                self.assertGreater(bad_zero, 0, "an untouched workspace must fail")
+
+    def test_a_selection_without_split_k_needs_no_reset(self):
+        for arch, dtype, dispatch in TestGemmBinding.CASES:
+            with self.subTest(arch=arch, dtype=dtype):
+                result = dispatch(
+                    GemmRequest(M=64, N=128, K=256, arch=arch, dtype=dtype)
+                )
+                self.assertEqual(result.spec.trait.split_k, 1)
+                binding = result.bind()
+                self.assertIsNone(binding.reset_outputs)
+                rt = FakeRuntime()
+                _args, ptrs = binding.make_args(rt)
+                self.assertEqual(len(rt.mem[ptrs[2]]), 2 * 64 * 128)
+
+    def test_a_spec_whose_result_is_not_the_binding_dtype_is_refused(self):
+        from dataclasses import replace
+
+        from rocke.dispatch.gemm.binding import gemm_rcr_binding
+        from rocke.instances.common.gemm_universal import DataSpec
+
+        result = dispatch_gemm_fp16(
+            GemmRequest(M=64, N=128, K=256, arch=COVERED_ARCHES[0])
+        )
+        bf16 = DataSpec(dtype_a="bf16", dtype_b="bf16", dtype_c="bf16")
+        result = replace(result, spec=replace(result.spec, data=bf16))
+        with self.assertRaisesRegex(
+            ValueError,
+            r"gemm binding failed - spec.output.result_dtype='bf16', "
+            r"expected the binding dtype 'fp16'",
+        ):
+            gemm_rcr_binding(result, True, dtype="fp16")
 
 
 class TestBindingRatchet(unittest.TestCase):
@@ -290,30 +420,27 @@ class TestBindingRatchet(unittest.TestCase):
         self.assertTrue(all(c["bindable"] for c in coverage["candidates"]))
 
 
-class TestBf16Encoding(unittest.TestCase):
-    """The binding encodes bf16 with rocke.numeric.bf16, not a codec of its own.
+class TestHostEncoding(unittest.TestCase):
+    """The binding encodes through rocke.numeric.storage, not a codec of its own.
 
     A second codec beside the shared one is how a harness ends up agreeing with
-    itself rather than with the device: the binding's old copy turned a NaN
-    into an infinity.
+    itself rather than with the device: the binding's old bf16 copy turned a NaN
+    into an infinity. The shared codec's own tests pin NaN and rounding.
     """
 
-    def test_binding_uses_the_shared_codec(self):
+    def test_binding_holds_no_codec_of_its_own(self):
         from rocke.dispatch.gemm import binding
-        from rocke.numeric import bf16
 
-        self.assertIs(binding.f32_to_bf16, bf16.f32_to_bf16)
-        self.assertIs(binding.bf16_to_f32, bf16.bf16_to_f32)
-        self.assertFalse(hasattr(binding, "bf16_from_f32"))
-        self.assertFalse(hasattr(binding, "f32_from_bf16"))
-
-    def test_nan_stays_nan(self):
-        import numpy as np
-
-        from rocke.dispatch.gemm.binding import bf16_to_f32, f32_to_bf16
-
-        nan_low_payload = np.array([0x7F800001], dtype=np.uint32).view(np.float32)
-        self.assertTrue(np.isnan(bf16_to_f32(f32_to_bf16(nan_low_payload))[0]))
+        for name in (
+            "f32_to_bf16",
+            "bf16_to_f32",
+            "bf16_from_f32",
+            "f32_from_bf16",
+            "encode",
+            "decode",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(binding, name))
 
 
 if __name__ == "__main__":
