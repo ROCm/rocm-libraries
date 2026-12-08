@@ -1353,23 +1353,6 @@ data_type_t lds_dtype_a(const problem_t& problem, [[maybe_unused]] const hardwar
   return converts_a_in_kernel(problem) ? problem.mi_dtype : problem.a_dtype;
 }
 
-// MALL and DRAM rates (hardware_t::mem2_perf_ratio / mem3_perf_ratio) the tile model uses for
-// a problem: on gfx1151 and gfx1150 a W4A16 problem keeps the rates its constants were fitted
-// with (w4a16_params_t::GFX1151_FIT_*_RATE_SCALE, GFX1150_FIT_DRAM_RATE_SCALE).
-static bool uses_w4a16_fit_rates(const problem_t& problem, const hardware_t& hardware) {
-  return hardware.arch == hardware_t::architecture_t::gfx1151 && is_w4a16(problem, hardware);
-}
-static double mall_rate(const problem_t& problem, const hardware_t& hardware) {
-  return hardware.mem2_perf_ratio *
-         (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_MALL_RATE_SCALE : 1.0);
-}
-static double dram_rate(const problem_t& problem, const hardware_t& hardware) {
-  if (hardware.arch == hardware_t::architecture_t::gfx1150 && is_w4a16(problem, hardware))
-    return hardware.mem3_perf_ratio * w4a16_params_t::GFX1150_FIT_DRAM_RATE_SCALE;
-  return hardware.mem3_perf_ratio *
-         (uses_w4a16_fit_rates(problem, hardware) ? w4a16_params_t::GFX1151_FIT_DRAM_RATE_SCALE : 1.0);
-}
-
 // Cost of converting A to the MI type inside the kernel (dequant_params_t), per K-iteration of
 // a workgroup, in the units of compute_mt_compute_latency (cycles of a CU, its SIMDs in
 // parallel).  Zero when A needs no conversion or the conversion is not modelled.
@@ -1408,15 +1391,8 @@ static double compute_dot_kernel_latency(const problem_t& problem,
                                          const hardware_t& hardware,
                                          const config_t& config) {
   const double dram_bytes_per_us = *dot_kernel_dram_bytes_per_us(hardware);
-  // 2200 is not the device clock (hardware.compute_clock_ghz is 2.9 GHz on gfx1150 and
-  // gfx1151).  It cancels in the wave term, whose constants are cycles, so all it sets is what
-  // the DRAM stream costs against the waves and against the tiles: 2200 cycles per us, 24%
-  // less than the device's 2900.  With the device clock the picks that change get slower,
-  // measured 1.04x on gfx1151 and 1.08x on gfx1150 on 1-5 token shapes.  The factor makes up
-  // for the memory rates the tile model is calibrated with (on gfx1151 the earlier ones, DRAM
-  // 623 against 247 GB/s measured; w4a16_params_t::GFX1151_FIT_DRAM_RATE_SCALE).  Keep it
-  // until the tile model is refitted on the corrected rates, then use the device clock.
-  constexpr double CYCLES_PER_US = 2200.0;
+  // The cycles of the tile model: the device clock.
+  const double CYCLES_PER_US = hardware.compute_clock_ghz * 1e3;
   const double m                 = static_cast<double>(problem.size.m);
   const double k                 = static_cast<double>(problem.size.k);
   const double depth_u           = static_cast<double>(config.mt.k);
@@ -2196,18 +2172,21 @@ static double memory_latency_impl(const problem_t&        problem,
   double Ld_dram   = Ld_A_dram + Ld_B_dram;
 
   // 7) MALL latency
-  double mall_bw    = mall_rate(problem, hardware) * bw_limited;
+  double mall_bw    = hardware.mem2_perf_ratio * bw_limited;
   double L_mem_mall = (mall_bw > 0) ? (Ld_mall / mall_bw) : 0.0;
 
   // 8) DRAM latency
-  double dram_bw    = dram_rate(problem, hardware) * bw_limited;
+  double dram_bw    = hardware.mem3_perf_ratio * bw_limited;
   double L_mem_dram = (dram_bw > 0) ? (Ld_dram / dram_bw) : 0.0;
 
   // 9) Worst-case across all memory levels.  A K-iteration's loads are all in flight together,
   // so one that is served from the caches still takes a load round trip on top of its L2
   // transfer; a MALL- or DRAM-bound stream overlaps that latency.
+  // Not for W4A16: its kernels keep enough loads in flight to hide it (with it, token tiles'
+  // load-only time came out 1.45x and their exposed loads 2.6x the measured ones, against 1.17x
+  // and 0.94x without).
   const double L_load_latency = (hardware.arch == hardware_t::architecture_t::gfx1151 &&
-                                 !uses_w4a16_fit_rates(problem, hardware))
+                                 !is_w4a16(problem, hardware))
                                     ? heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES
                                     : 0.0;
   double L_mem = std::max({L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram});
@@ -2223,8 +2202,7 @@ static double memory_latency_impl(const problem_t&        problem,
   double L_camp = 0.0;
   const size_t dram_channels = hardware.dram_channels();
   const size_t interleave    = hardware.dram_interleave_bytes();
-  // W4A16 keeps the memory model its dequantize and Stream-K terms were calibrated with (see
-  // dram_rate()); with camping, 2 of the 3 gfx1150 W4A16 picks it changed got slower.
+  // Not for W4A16: with camping, 2 of the 3 gfx1150 W4A16 picks it changed got slower.
   if (dram_channels > 1 && interleave > 0 && dram_bw > 0 && !is_w4a16(problem, hardware)) {
     // A tile row loads row_elems contiguous elements per K-iteration; consecutive rows are ld
     // apart.  Along a K-contiguous operand the tiles next to each other in M (A) or N (B) load
@@ -2587,8 +2565,8 @@ double compute_epilogue_latency(const problem_t& problem,
   // store ceiling in a soft minimum.  The rates scale with mem3 as fractions of the measured
   // DRAM peak.  The K-split reduction reads its partials at the read bandwidth and writes D at
   // the store one.
-  double store_bw           = dram_rate(problem, hardware) * context.mem_bw_limited;
-  const double reduce_bw    = dram_rate(problem, hardware) * context.write_mem_bw_limited;
+  double store_bw           = hardware.mem3_perf_ratio * context.mem_bw_limited;
+  const double reduce_bw    = hardware.mem3_perf_ratio * context.write_mem_bw_limited;
   double reduce_write_bw    = reduce_bw;
 
   // Per-CU write bandwidth: total write BW shared among all writers.
@@ -3099,8 +3077,7 @@ static double tile_latency_impl(const problem_t&      problem,
   // back to additive (non-overlapped) mode when pgr <= 1.  On gfx1151 a PGR 1 kernel was
   // measured to overlap as well (full kernel time about max(compute-only, memory-only)).
   const bool additive_iter =
-      pgr <= 0 || (pgr == 1 && (hardware.arch != hardware_t::architecture_t::gfx1151 ||
-                                uses_w4a16_fit_rates(problem, hardware)));
+      pgr <= 0 || (pgr == 1 && hardware.arch != hardware_t::architecture_t::gfx1151);
   const double L_mem_stream         = L_mem * static_cast<double>(num_main_iters);
   const double L_compute_stream     = L_compute * static_cast<double>(num_main_iters);
   const double L_compute_stream_eff = L_compute_stream * compute_tile_penalty;
@@ -3535,7 +3512,7 @@ double compute_parallel_reduction_latency(const problem_t& problem,
   // main-kernel cache_hints_d setting; without a MALL they come from DRAM.
   const double bw_per_cu = compute_mem_bw_from_occupancy(hardware, active_wgs);
   const double partials_ratio =
-      hardware.has_MALL() ? mall_rate(problem, hardware) : dram_rate(problem, hardware);
+      hardware.has_MALL() ? hardware.mem2_perf_ratio : hardware.mem3_perf_ratio;
   double read_bw = std::max(partials_ratio * bw_per_cu, 1e-12);
 
   // Total data movement per timestep:

@@ -290,8 +290,7 @@ struct dequant_params_t {
  *
  * The two architectures run the same kernels on the same ISA, so every constant that describes
  * the kernels is the same on both.  What differs is read from hardware_t (CUs, SIMDs per CU,
- * MALL) and from the kernel's CUOccupancy, except the DRAM bandwidth of the dot-kernel model
- * and the tile-model memory rates (GFX1151_FIT_*_RATE_SCALE, GFX1150_FIT_DRAM_RATE_SCALE).
+ * MALL, memory rates) and from the kernel's CUOccupancy.
  */
 struct w4a16_params_t {
   // Legend: the tag at the end of each constant says how its value was obtained.
@@ -325,20 +324,6 @@ struct w4a16_params_t {
   static constexpr double DP_MAX_WAVE_ROUNDING         = 1.06;  // [EMPIRICAL]
   // Rule 5: token tiles (MT_N at most this) get one workgroup per SIMD of the CU.
   static constexpr size_t TOKEN_TILE_MAX_N = 48;  // [EMPIRICAL]
-
-
-  // --- gfx1151 memory rates of the tile model ---
-  // The constants above were fitted with hardware_t's earlier gfx1151 MALL and DRAM rates
-  // (device path: 2191 and 623 GB/s), which AIESW-51613 corrected to 1133 and 215 GB/s.  A refit
-  // on the corrected rates (these constants and the dot-kernel ones) left some problems slower than
-  // with the earlier rates, so the W4A16 tile model keeps the rates it was fitted with: these are
-  // the earlier rates over the corrected ones.  It also keeps the load latency and the PGR 1
-  // overlap of the corrected gfx1151 model off.
-  static constexpr double GFX1151_FIT_MALL_RATE_SCALE = 2.9 / 1.5;
-  static constexpr double GFX1151_FIT_DRAM_RATE_SCALE = 2.9;
-  // gfx1150: the device-path DRAM rate the W4A16 terms were fitted with (0.0300383 TB/s over
-  // HIP's 2.8 GHz memory clock), over the 60 GB/s hardware_t now models.
-  static constexpr double GFX1150_FIT_DRAM_RATE_SCALE = (1e3 * 0.0300383 / 2.8) / (1e3 * 0.060 / 2.9);
 };
 
 /// Whether the W4A16 model applies to @p problem on @p hardware. The latency model and the

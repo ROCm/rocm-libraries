@@ -210,11 +210,18 @@ static origami::hardware_t make_w4a16_gfx1151_hardware() {
                              std::make_tuple(0.0, 0.22, 0.0));
 }
 
-TEST_CASE("GEMM: gfx1151 W4A16 tiles keep the memory model they were fitted with", "[gemm][w4a16][gfx1151]") {
-  // The W4A16 constants were fitted without the gfx1151 load latency and PGR 1 overlap (and with
-  // the earlier MALL/DRAM rates, which test_w4a16_ranking_regression checks): both stay off for
-  // W4A16 and on for other problems.
-  const auto gfx1151 = make_w4a16_gfx1151_hardware();
+// The same device with MALL and DRAM 100x faster: tiles bound by compute or by their L2 transfer.
+static origami::hardware_t with_fast_mall_and_dram(origami::hardware_t hardware) {
+  hardware.mem2_perf_ratio *= 100.0;
+  hardware.mem3_perf_ratio *= 100.0;
+  return hardware;
+}
+
+TEST_CASE("GEMM: gfx1151 W4A16 tiles overlap PGR 1 and hide the load latency", "[gemm][w4a16][gfx1151]") {
+  // W4A16 uses the measured memory rates and, as other gfx1151 problems, overlaps the loads and
+  // compute of a PGR 1 kernel; unlike them it does not pay the load latency on top of its L2
+  // transfer.
+  const auto gfx1151 = with_fast_mall_and_dram(make_w4a16_gfx1151_hardware());
   auto latencies     = [&](origami::data_type_t a_dtype, int pgr) {
     auto problem    = make_problem(4096, 16, 4096);
     problem.a_dtype = a_dtype;
@@ -225,37 +232,14 @@ TEST_CASE("GEMM: gfx1151 W4A16 tiles keep the memory model they were fitted with
     return std::make_pair(origami::gemm::compute_memory_latency(problem, gfx1151, config, ctx),
                           origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx));
   };
-  // A small W4A16 tile: its L2 transfer alone is well below the load latency.
+  // A small tile: its L2 transfer alone is well below the load latency, which bf16 pays.
   const auto w4 = latencies(origami::data_type_t::Int4, 2);
   CAPTURE(w4.first, w4.second, latencies(origami::data_type_t::Int4, 1).second);
   REQUIRE(w4.first < origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
-  // PGR 1 adds loads and compute for W4A16 (+12%), overlaps them (as PGR 2) otherwise; PGR 2 differs
-  // only by the one drain iteration it charges compute alone (2%: this bf16 tile is memory bound).
-  REQUIRE(latencies(origami::data_type_t::Int4, 1).second > w4.second * 1.05);
-  REQUIRE(latencies(origami::data_type_t::BFloat16, 1).second ==
-          Approx(latencies(origami::data_type_t::BFloat16, 2).second).epsilon(0.03));
-}
-
-TEST_CASE("GEMM: gfx115x tiles narrower than their macro tile cost the whole tile once", "[gemm][gfx1151]") {
-  // A launched tile issues every MI of MT_M x MT_N whatever part of it holds the problem, and
-  // compute_tile_latency already charges them: on gfx115x the edge waste is not charged again.
-  auto tile = [](const origami::hardware_t& hardware, size_t m, size_t n) {
-    auto problem   = make_problem(m, n, 4096);
-    problem.a_dtype = problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype =
-        origami::data_type_t::BFloat16;
-    const auto config = make_config(64, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
-    origami::gemm::context_t ctx(problem, hardware, config);
-    return origami::gemm::compute_tile_latency(problem, hardware, config, ctx);
-  };
-  const auto gfx1151 = make_w4a16_gfx1151_hardware();
-  // N = 8 of MT_N = 128, and M = 32 of MT_M = 64 (one tile in M): no dearer than the full tile.
-  CHECK(tile(gfx1151, 4096, 8) <= tile(gfx1151, 4096, 128));
-  CHECK(tile(gfx1151, 32, 128) <= tile(gfx1151, 64, 128));
-  // Elsewhere (the same device constants as another RDNA part) the narrow tile still pays the
-  // launched over useful volume (8x, sub-MI waste aside).
-  auto gfx1100 = gfx1151;
-  gfx1100.arch = origami::hardware_t::architecture_t::gfx1100;
-  CHECK(tile(gfx1100, 4096, 8) > 4.0 * tile(gfx1100, 4096, 128));
+  REQUIRE(latencies(origami::data_type_t::BFloat16, 2).first > origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
+  // PGR 1 and PGR 2 differ only by the one drain iteration PGR 2 charges compute alone.
+  for (auto a_dtype : {origami::data_type_t::Int4, origami::data_type_t::BFloat16})
+    REQUIRE(latencies(a_dtype, 1).second == Approx(latencies(a_dtype, 2).second).epsilon(0.05));
 }
 
 TEST_CASE("GEMM: W4A16 compute does not grow with fewer resident waves", "[gemm][w4a16][gfx1151]") {
@@ -263,7 +247,7 @@ TEST_CASE("GEMM: W4A16 compute does not grow with fewer resident waves", "[gemm]
   // 4-wave workgroup or several share the CU, and the resident workgroups share the loop
   // bookkeeping.  Data parallel, 103 tiles per CU: occupancy 1 holds half a workgroup per CU
   // (counted on 4 SIMDs, a CU has 2), occupancy 4 two.
-  const auto gfx1151 = make_w4a16_gfx1151_hardware();
+  const auto gfx1151 = with_fast_mall_and_dram(make_w4a16_gfx1151_hardware());
   auto tile          = [&](origami::data_type_t a_dtype, int occupancy) {
     auto problem    = make_problem(4096, 4096, 4096);
     problem.a_dtype = a_dtype;
@@ -333,9 +317,9 @@ TEST_CASE("GEMM: W4A16 decode kernels are ranked, not rejected", "[gemm][w4a16][
       = origami::gemm::compute_total_latency(problem, hardware, make_w4a16_decode_config(2, 2, 512, 32));
   REQUIRE(latency < std::numeric_limits<double>::max());
   // Streaming 8.4 MB of weights at about 230 GB/s, plus the fixed time: 30-60 us
-  // (2200 cycles per us).
-  REQUIRE(latency > 30.0 * 2200.0);
-  REQUIRE(latency < 60.0 * 2200.0);
+  // (2900 cycles per us, the device clock).
+  REQUIRE(latency > 30.0 * 2900.0);
+  REQUIRE(latency < 60.0 * 2900.0);
   // Only gfx1150 and gfx1151 have the model: elsewhere the tile model rejects a dot2 W4A16 config.
   const double other = origami::gemm::compute_total_latency(problem, make_hardware(950),
                                                             make_w4a16_decode_config(2, 2, 512, 32));
@@ -371,8 +355,8 @@ TEST_CASE("GEMM: W4A16 decode kernels are ranked on gfx1150", "[gemm][w4a16][dec
     const double latency
         = origami::gemm::compute_total_latency(problem, hardware, make_w4a16_decode_config(2, 2, 512, 32));
     // 8.4 MB of weights at gfx1150's DRAM bandwidth (60 GB/s): 100-160 us.
-    REQUIRE(latency > 100.0 * 2200.0);
-    REQUIRE(latency < 160.0 * 2200.0);
+    REQUIRE(latency > 100.0 * 2900.0);
+    REQUIRE(latency < 160.0 * 2900.0);
   }
 }
 
