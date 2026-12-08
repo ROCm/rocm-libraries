@@ -37,6 +37,7 @@
 #include "OnlineTuner.hpp"
 #include "alpha_mode_logging.hpp"
 #include "include/check_numerics_matrix.hpp"
+#include "include/library_snapshot_cache.hpp"
 #include "rocblaslt-types.h"
 #include "mx_scale_format.hpp"
 #include "rocblaslt_fused_a2a_peers.hpp"
@@ -8560,27 +8561,13 @@ static rocblaslt_status
         std::vector<std::shared_ptr<TensileLite::ContractionSolution>> kernels;
         std::vector<RocRollerKernelFields>                             fields;
     };
-    struct RocRollerCandidateCache
-    {
-        // weak_ptr so a library freed and reallocated at the same address,
-        // or two libraries taking turns, cannot be served the other snapshot.
-        std::weak_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
-                                                   library;
-        size_t                                     count = 0;
-        std::shared_ptr<const RocRollerCandidates> snap;
-    };
-    static RocRollerCandidateCache cached;
-    static std::mutex              cachedMu;
+    static LibrarySnapshotCache<RocRollerCandidates> cache;
 
     std::shared_ptr<const RocRollerCandidates> snap;
     {
         std::lock_guard<std::mutex> lock(library->solutionsGuard);
-        std::lock_guard<std::mutex> cacheLock(cachedMu);
-        const auto                  live = cached.library.lock();
-        if(live.get() != library.get() || cached.count != library->solutions.size()
-           || !cached.snap)
-        {
-            auto built = std::make_shared<RocRollerCandidates>();
+        snap = cache.get(library, library->solutions.size(), [&library, func = __func__] {
+            auto   built         = std::make_shared<RocRollerCandidates>();
             size_t skippedUnroll = 0;
             for(auto const& entry : library->solutions)
             {
@@ -8596,16 +8583,13 @@ static rocblaslt_status
                 built->kernels.push_back(solution);
                 built->fields.push_back(rocRollerKernelFields(*solution));
             }
-            cached.snap    = std::move(built);
-            cached.library = library;
-            cached.count   = library->solutions.size();
             if(skippedUnroll > 0)
-                log_info(__func__,
+                log_info(func,
                          "rocRoller-off walk skipped ",
                          skippedUnroll,
                          " kernel(s) that declare no unroll");
-        }
-        snap = cached.snap;
+            return built;
+        });
     }
     std::vector<std::shared_ptr<TensileLite::ContractionSolution>> kernels;
     std::vector<RocRollerKernelFields>                             fields;
