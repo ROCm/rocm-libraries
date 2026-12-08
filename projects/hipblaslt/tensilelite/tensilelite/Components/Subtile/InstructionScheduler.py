@@ -56,6 +56,8 @@ class _SlotPlacer:
         self._validators = validators or []
         self._preferences = preferences or []
         self._adjusters = adjusters or []
+        # Set per path by instructionSchedule; applies on reverse walks.
+        self._reverseAdjuster = None
         self._onPlace = onPlace
         self.denseToFit = False
         # (first, last) slot every search and forced placement stays within.
@@ -275,6 +277,8 @@ class _SlotPlacer:
                 mid, inst = item
                 if not reverse:
                     limit = self.adjustLimit(limit, inst)
+                elif self._reverseAdjuster is not None:
+                    limit = self._reverseAdjuster(self, limit, inst)
                 pos = self.findSlot(mid, inst, limit, reverse=reverse)
                 if pos is None:
                     pos = self._forceSlot(mid, limit, reverse)
@@ -507,6 +511,7 @@ class _SchedulingRules:
             self, totalSlots: int,
             minGapDsReadToWait: int = _MIN_MFMA_GAP_DS_READ_TO_WAIT_DEFAULT,
             allowReadsAcrossWait: bool = False):
+        self._totalSlots = totalSlots
         # Cross-path state
         self.lastDsReadPos = -1
         self.earliestWaitCntPos = totalSlots
@@ -523,6 +528,8 @@ class _SchedulingRules:
         self.bufLoadIdx = 0
         self.bufLoadMaxSlot = 0
         self.numBufLoads = 0
+        self.reverseBufLoadStride = 0
+        self.reverseBufLoadIdx = 0
 
     # ── Validators: (placer, pos, inst) -> bool ──
 
@@ -692,6 +699,22 @@ class _SchedulingRules:
                         + self.bufLoadIdx * stride)
         self.bufLoadIdx += 1
         return limit
+
+    def spreadBufferLoadsReverse(self, placer, limit, inst):
+        """Spread a reverse path's buffer_loads back from the region's end:
+        the n-th placed may sit no later than n strides before it."""
+        if not _isBufferLoad(inst) or self.reverseBufLoadStride <= 0:
+            return limit
+        limit = min(limit, placer.totalSlots - 1
+                    - self.reverseBufLoadIdx * self.reverseBufLoadStride)
+        self.reverseBufLoadIdx += 1
+        return max(limit, 0)
+
+    def setupBufLoadSpreadingReverse(self, pathInsts):
+        """Spread a reverse path's buffer_loads over the whole region."""
+        numLoads = sum(1 for _, inst in pathInsts if _isBufferLoad(inst))
+        if numLoads > 1:
+            self.reverseBufLoadStride = max(1, self._totalSlots // numLoads)
 
     # ── Placement hook: (placer, pos, inst) -> None ──
 
@@ -2258,8 +2281,16 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         reverse = (not multiDU) and hasWaitGR
         pathInsts = _flattenPath(order, emittedModules, reverse=reverse)
         rules.resetPath()
+        placer._reverseAdjuster = None
         if not hasWaitGR:
             rules.setupBufLoadSpreading(placer, pathInsts, order)
+        elif reverse and any(getattr(emittedModules[mid].source, "spreadLoads", False)
+                             for mid in order):
+            # Ring and plane slots (LogicalScheduler._markIssueEarly) spread
+            # the GRs that follow their LRs over the slot.
+            rules.setupBufLoadSpreadingReverse(pathInsts)
+            placer._reverseAdjuster = (lambda pl, lim, inst:
+                                       rules.spreadBufferLoadsReverse(pl, lim, inst))
         placer.placePath(pathInsts, reverse=reverse, multiDU=multiDU)
         if multiDU and hasWaitGR:
             rules.setPostWaitGrDsReadFence(placer)

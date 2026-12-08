@@ -780,6 +780,9 @@ class GRPlacement(Emittable):
     # Issued from its slot's start instead of after the slot's LRs (set by
     # annotate_deps, see _markIssueEarly).
     issueEarly: bool = False
+    # The instruction scheduler spreads this slot's GRs over the whole slot
+    # even when they follow its LRs (set by _markIssueEarly).
+    spreadLoads: bool = False
     deps: List['Dep'] = field(default_factory=list)      # populated by annotate_deps()
     preOps: List['BaseOp'] = field(default_factory=list)     # populated by remove_cross_deps()
     postOps: List['BaseOp'] = field(default_factory=list)    # populated by insert_gr_lr_inc()
@@ -2656,7 +2659,7 @@ class LogicalScheduler:
         A slot's GRs normally all follow its LRs once any of them waits on
         one.  In a slot with ring or plane GRs, the tensors none of whose GRs
         wait on an LR of this slot are marked issueEarly instead: group_lr_gr
-        issues them ahead of the slot's LRs, and _gr_sort_key orders them
+        issues them ahead of that barrier, and _gr_sort_key orders them
         first so the vmcnt counts, computed before grouping, see that order.
         A tensor is marked as a whole so its GRs and gr_inc keep their order.
         """
@@ -2670,6 +2673,8 @@ class LogicalScheduler:
             for slot in slots:
                 if not any(self._kGranularGR(gr.tensor) for gr in slot.grs):
                     continue
+                for gr in slot.grs:
+                    gr.spreadLoads = True
                 gated = {gr.tensor for gr in slot.grs
                          if any(sameSlot(gr, d) for d in gr.deps)}
                 if not gated or gated == {gr.tensor for gr in slot.grs}:
@@ -3851,37 +3856,30 @@ class LogicalScheduler:
                 split = (len(ordered_grs) > 1 and last_lr is not None
                          and any(gr.issueEarly for gr in ordered_grs))
                 if split:
-                    # One path: early GRs, this slot's LRs, then the rest.
-                    # The early GRs take over the LR chain's waits, plus an
-                    # LDS-read wait for the slot they overwrite, under one
-                    # barrier; the rest follow the last LR behind their own.
-                    # A fixed issue order keeps the vmcnt counts, computed in
-                    # _gr_sort_key order, exact.
+                    # One path: this slot's LRs, the early GRs, then the
+                    # rest.  The LRs' waits gain an LDS-read wait under their
+                    # barrier, which also clears the early GRs to overwrite
+                    # what earlier slots read; the rest wait for this slot's
+                    # LRs behind their own barrier.  Early GRs issue before
+                    # the rest, which is the _gr_sort_key order the vmcnt
+                    # counts were computed in.
                     def noSync(ops):
                         return [op for op in ops
                                 if not (isinstance(op, WaitLROp) and op.has_sync)]
                     early = [gr for gr in ordered_grs if gr.issueEarly]
                     gated = [gr for gr in ordered_grs if not gr.issueEarly]
                     firstLr = ordered_lrs[0]
-                    lrWaits = firstLr.preOps
-                    if any(getattr(op, 'has_sync', False) for op in lrWaits):
-                        heads = [WaitLROp(has_sync=False)] + lrWaits
+                    if any(getattr(op, 'has_sync', False) for op in firstLr.preOps):
+                        firstLr.preOps = [WaitLROp(has_sync=False)] + firstLr.preOps
                     else:
-                        heads = lrWaits + [WaitLROp(has_sync=True)]
-                    firstLr.preOps = []
-                    for gr in early:
-                        gr.preOps = noSync(gr.preOps)
-                    early[0].preOps = heads + early[0].preOps
-                    early[0].deps = []
-                    for i in range(1, len(early)):
-                        early[i].deps = [Dep(ref=early[i - 1], mt_offset=0)]
-                    firstLr.deps = [Dep(ref=early[-1], mt_offset=0)]
-                    for gr in gated:
+                        firstLr.preOps = firstLr.preOps + [WaitLROp(has_sync=True)]
+                    chain = early + gated
+                    for gr in chain:
                         gr.preOps = noSync(gr.preOps)
                     gated[0].preOps.insert(0, WaitLROp(has_sync=True))
-                    gated[0].deps = [Dep(ref=last_lr, mt_offset=0)]
-                    for i in range(1, len(gated)):
-                        gated[i].deps = [Dep(ref=gated[i - 1], mt_offset=0)]
+                    chain[0].deps = [Dep(ref=last_lr, mt_offset=0)]
+                    for i in range(1, len(chain)):
+                        chain[i].deps = [Dep(ref=chain[i - 1], mt_offset=0)]
                     # Phase 3 below merges an LR reading one of this slot's
                     # GRs; a split slot has none.
                     slot_gr_set = set(id(gr) for gr in ordered_grs)
