@@ -269,6 +269,7 @@ in [`clients/tests/src/`](clients/tests/src/). Files marked `unit/` are in
 | `unit/scaling_format_gtest.cpp` | `HostUnitScalingFormat` | Scaling-format helpers, including the two independent paddings in scale-buffer sizing |
 | `unit/yaml_conversion_gtest.cpp` | `HostUnitYamlConversionDeathTest` | `--yaml` conversion through `hipblaslt_gentest.py`: the client exits with failure on malformed input and accepts a valid empty test list. Needs Python with PyYAML |
 | `unit/exception_logging_gtest.cpp` | `HostUnitExceptionLoggingDeathTest` | A public call that fails with a C++ exception (an unparsable `HIPBLASLT_OVERRIDE_COMPUTE_TYPE_XF32` makes `hipblasLtMatmulDescCreate` throw) returns `HIPBLAS_STATUS_INTERNAL_ERROR` and writes the API name and exception text to the error log at `HIPBLASLT_LOG_LEVEL=1`. Runs in a child process because the logger reads its environment once |
+| `unit/matmul_desc_attribute_gtest.cpp` | `HostUnitMatmulDescAttribute` | Every attribute `hipblasLtMatmulDescSetAttribute` accepts reads back through `hipblasLtMatmulDescGetAttribute` with the value set and the right `sizeWritten`. All attributes are set before any is read, so a getter that reads another attribute's field fails. A size query (`sizeInBytes` 0) succeeds and reports the size, including on a fresh descriptor, an undersized buffer returns `INVALID_VALUE` and leaves the buffer unchanged, a read with a null `sizeWritten` succeeds, and a size query for an unknown attribute fails. Another case sets 16 zero bytes on every attribute value below `HIPBLASLT_MATMUL_DESC_MAX` and fails when one is accepted but missing from the round-trip table, so a new setter that accepts zeros fails CI until its attribute joins the round trip |
 
 The sources in `clients/tests/unit/` also build a second, CPU-only client, `hipblaslt-test-hostunit`
 ([PR #9733](https://github.com/ROCm/rocm-libraries/pull/9733)), so they can run on a machine with no
@@ -383,8 +384,9 @@ variables control these checks:
 
 All tiers exclude `*known_bug*`. Multi-GPU coverage is narrow: the `*multi_gpu*` cases run on a
 gfx950 node with two HIP devices in Math CI's `precheckin` on pull requests. They are the fused
-GEMM plus all-to-all cases, built only with `HIPBLASLT_ENABLE_GEMM_A2A_FUSION` (off by default),
-and the experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
+GEMM plus all-to-all cases, which create SDMA queues through `hsakmt` and so are built only with
+`HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS` (off by default; `invoke build --a2a-sdma-clients`), and the
+experimental `PartitionedGemm` cases (`partitioned_gemm_ext_*_multi_gpu`). Those use the
 two partitions of a GPU in DPX mode if there is one, and otherwise two devices that can reach each
 other's memory; the first of them prints which pair it uses.
 
