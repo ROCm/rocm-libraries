@@ -1370,8 +1370,7 @@ rocblas_status gebal_multiblock(rocblas_handle handle,
     const I bcb = (bc - 1) / BS1 + 1;
     gebal_mb_state<S, I> st(ws, n, bc);
 
-    ROCSOLVER_LAUNCH_KERNEL((gebal_mb_init_kernel<S, I>), dim3(bcb), dim3(BS1), 0, stream, n, bc,
-                            ws);
+    ROCSOLVER_LAUNCH_KERNEL((gebal_mb_init_kernel<S, I>), dim3(bcb), dim3(BS1), 0, stream, n, bc, ws);
     if(job != rocsolver_balance_scale)
     {
         ROCSOLVER_LAUNCH_KERNEL((gebal_mb_rowcnt_kernel<BS, T, I, S>), dim3((n - 1) / 64 + 1, bc),
