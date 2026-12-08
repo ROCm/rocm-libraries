@@ -13,6 +13,7 @@
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
+#include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 
 using namespace hipblaslt_plugin;
 using namespace hipblaslt_utils;
@@ -688,9 +689,11 @@ TEST_P(TestHipblasltUtilsApplicabilityFailure, PluginExceptionSeverityFollowsSta
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const hipdnn_test_sdk::utilities::MockGraph graph;
 
     logApplicabilityFailure(
         "Test plan builder",
+        graph,
         hipdnn_plugin_sdk::HipdnnPluginException(GetParam().status, "failure detail"));
 
     EXPECT_TRUE(recorder.hasLogContaining("failure detail")) << recorder.getRecordedLogsAsString();
@@ -698,6 +701,16 @@ TEST_P(TestHipblasltUtilsApplicabilityFailure, PluginExceptionSeverityFollowsSta
         << recorder.getRecordedLogsAsString();
     EXPECT_EQ(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "failure detail"), !GetParam().isDecline)
         << recorder.getRecordedLogsAsString();
+    if(!GetParam().isDecline)
+    {
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Test plan builder"))
+            << recorder.getRecordedLogsAsString();
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "graph 'mock_graph'"))
+            << recorder.getRecordedLogsAsString();
+        EXPECT_TRUE(recorder.hasLogContaining(
+            HIPDNN_SEV_ERROR, "(plugin status " + std::to_string(GetParam().status) + ")"))
+            << recorder.getRecordedLogsAsString();
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -714,16 +727,38 @@ TEST_F(TestHipblasltUtilsApplicabilityLogging, StandardExceptionsAreErrors)
 {
     const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const hipdnn_test_sdk::utilities::MockGraph graph;
+    // What bad_alloc reports is up to the standard library, so the expected text is read
+    // from the exception rather than spelled out.
+    const std::bad_alloc allocFailure;
 
-    logApplicabilityFailure("Test plan builder", std::invalid_argument("null dims"));
-    logApplicabilityFailure("Test plan builder", std::bad_alloc());
+    logApplicabilityFailure("Test plan builder", graph, std::invalid_argument("null dims"));
+    logApplicabilityFailure("Test plan builder", graph, allocFailure);
 
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Test plan builder"))
         << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "graph 'mock_graph'"))
+        << recorder.getRecordedLogsAsString();
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "null dims"))
         << recorder.getRecordedLogsAsString();
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "bad_alloc"))
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, allocFailure.what()))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "plugin status"))
         << recorder.getRecordedLogsAsString();
     EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "null dims"))
+        << recorder.getRecordedLogsAsString();
+}
+
+// The helper runs inside a catch block, so a graph that cannot name itself must not make it
+// throw.
+TEST_F(TestHipblasltUtilsApplicabilityLogging, ErrorLogSurvivesAGraphThatCannotBeRead)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const hipdnn_test_sdk::utilities::MockGraph graph;
+    EXPECT_CALL(graph, getGraph()).WillOnce(::testing::Throw(std::runtime_error("unreadable")));
+
+    EXPECT_NO_THROW(logApplicabilityFailure("Test plan builder", graph, std::runtime_error("x")));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "graph '<unknown>'"))
         << recorder.getRecordedLogsAsString();
 }

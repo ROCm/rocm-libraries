@@ -147,7 +147,8 @@ MatmulParams::MatmulParams(
         if(!biasAttr->in_1_tensor_uid().has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "MatmulParams: biasAttr missing in_1_tensor_uid");
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "MatmulParams: biasAttr missing in_1_tensor_uid");
         }
 
         if(biasAttr->in_0_tensor_uid() == attributes.c_tensor_uid())
@@ -161,7 +162,7 @@ MatmulParams::MatmulParams(
         else
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                 "MatmulParams: biasAttr tensor UIDs do not match c_tensor_uid");
         }
 

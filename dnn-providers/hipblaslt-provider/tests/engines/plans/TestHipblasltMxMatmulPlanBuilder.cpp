@@ -1,7 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +16,7 @@
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "GraphTestHelpers.hpp"
 #include "HipblasltUtils.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
 #include "TestWorkarounds.hpp"
@@ -174,6 +174,15 @@ protected:
         hipdnn_plugin_sdk::logging::initializeCallbackLogging(
             "hipblaslt_plugin_tests",
             hipdnn_test_sdk::utilities::initializeTestLogRecordingShared());
+    }
+
+    // A decline is quiet: isApplicable() is false, with at most info records and no error.
+    void expectQuietDecline(const IGraph& graph)
+    {
+        const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+        EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
+            << recorder.getRecordedLogsAsString();
     }
 
     HipblasltMxMatmulPlanBuilder _builder;
@@ -348,7 +357,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsPlainMatmul)
 {
     const auto fb = createValidMatmulGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // Wrong node count (not 3)
@@ -356,14 +365,14 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongNodeCount)
 {
     const MockGraph mockGraph;
     EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(1));
-    EXPECT_FALSE(_builder.isApplicable(_handle, mockGraph));
+    expectQuietDecline(mockGraph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongNodeCount4)
 {
     const MockGraph mockGraph;
     EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(4));
-    EXPECT_FALSE(_builder.isApplicable(_handle, mockGraph));
+    expectQuietDecline(mockGraph);
 }
 
 // Non-MX input types
@@ -380,7 +389,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNonMxInputHalf)
                                              DT::HALF,
                                              DT::HALF);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNonMxInputFloat)
@@ -396,7 +405,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNonMxInputFloat)
                                              DT::FLOAT,
                                              DT::HALF);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // FP8 output type not allowed
@@ -413,7 +422,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsFp8Output)
                                              DT::FP8_E4M3,
                                              DT::FP8_E4M3);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsFp8E8M0Output)
@@ -429,7 +438,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsFp8E8M0Output)
                                              DT::FP8_E4M3,
                                              DT::FP8_E8M0);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // m not divisible by 16
@@ -438,7 +447,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsMNotDiv16)
     const auto fb = createValidMxMatmulGraph(
         {33, 128}, {1, 33}, {128, 32}, {32, 1}, {33, 32}, {32, 1}, {33, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // n not divisible by 16
@@ -447,7 +456,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNNotDiv16)
     const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 33}, {33, 1}, {32, 33}, {33, 1}, {32, 4}, {4, 33});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // K not divisible by 128 (96 is block-aligned at 32 but not 128-aligned)
@@ -456,7 +465,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsKNotDiv128)
     const auto fb = createValidMxMatmulGraph(
         {32, 96}, {1, 32}, {96, 32}, {32, 1}, {32, 32}, {32, 1}, {32, 3}, {3, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // block_size != 32
@@ -477,7 +486,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongBlockSize)
                                              DT::FLOAT,
                                              16 /*blockSize*/);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // Operands and scales must be packed row- or column-major matrices: rocRoller
@@ -798,7 +807,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsBatchnormGraph)
 {
     const auto fb = createValidBatchnormInferenceGraph();
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // batch > 1 (hipBLASLt requires B==1 for VEC32_UE8M0) — leading batch dim of 2 must
@@ -814,7 +823,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsBatchGreaterThan1)
                                              {2, 32, 4},
                                              {2, 4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // Fused epilogue (4th Pointwise node) is not allowed — extra node → not 3 nodes
@@ -836,7 +845,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsEpilogue)
                                              32,
                                              true /*withEpilogue*/);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // See WORKAROUND_ISSUE_10811 in Workarounds.hpp.
@@ -911,7 +920,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNonFloatComputeType)
                                              DT::FP8_E8M0,
                                              DT::HALF /*computeType*/);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // Input shapes must be consistent with the output: C's N-dim (48) differs from
@@ -922,7 +931,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsShapeMismatch)
     const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {32, 1}, {32, 48}, {48, 1}, {32, 4}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // Virtual/non-virtual contract: the inputs, their scales, and C are real device
@@ -932,49 +941,49 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsVirtualFp8InputA)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::XA);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsVirtualFp8InputB)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::XB);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsVirtualScaleA)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::SCALE_A);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsVirtualScaleB)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::SCALE_B);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNonVirtualDequantOutputA)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::YA);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsNonVirtualDequantOutputB)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::YB);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsVirtualOutputC)
 {
     const auto fb = createMxGraphWithWrongVirtual(MxTensor::C);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // is_negative_scale selects Y = X * 2^(-scale), which the VEC32_UE8M0 plan does not
@@ -1105,7 +1114,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleTypeA)
                                              DT::HALF,
                                              DT::FLOAT /*scaleAType*/);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleTypeB)
@@ -1123,7 +1132,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleTypeB)
                                              DT::FP8_E8M0,
                                              DT::FLOAT /*scaleBType*/);
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleShapeA)
@@ -1132,7 +1141,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleShapeA)
     const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {32, 1}, {32, 32}, {32, 1}, {32, 5}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleShapeB)
@@ -1141,7 +1150,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsWrongScaleShapeB)
     const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {32, 1}, {32, 32}, {32, 1}, {32, 4}, {5, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // A scale with the correct total element count but the K axis split on the wrong
@@ -1152,7 +1161,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsTransposedScaleA)
     const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {32, 1}, {32, 32}, {32, 1}, {4, 32}, {4, 32});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsTransposedScaleB)
@@ -1161,7 +1170,7 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableRejectsTransposedScaleB)
     const auto fb = createValidMxMatmulGraph(
         {32, 128}, {1, 32}, {128, 32}, {32, 1}, {32, 32}, {32, 1}, {32, 4}, {32, 4});
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
-    EXPECT_FALSE(_builder.isApplicable(_handle, graph));
+    expectQuietDecline(graph);
 }
 
 // ===========================================================================
@@ -1186,24 +1195,23 @@ TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableLogsDeclineAtInfoNotError)
 
     EXPECT_FALSE(_builder.isApplicable(_handle, graph));
     EXPECT_GT(recorder.getRecordedLogs().size(), 0U);
-    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, ""))
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
         << recorder.getRecordedLogsAsString();
 }
 
 TEST_F(TestHipblasltMxMatmulPlanBuilder, IsApplicableLogsTensorMissingFromMapAsError)
 {
     const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    const auto fb = mutateGraph(createMxGraphWithWrongVirtual(MxTensor::NONE), [](auto& graph) {
-        graph.tensors.erase(
-            std::remove_if(graph.tensors.begin(),
-                           graph.tensors.end(),
-                           [](const auto& tensor) { return tensor->name == "x_a"; }),
-            graph.tensors.end());
-    });
+    const auto fb = withoutTensorNamed(createMxGraphWithWrongVirtual(MxTensor::NONE), "x_a");
     const GraphWrapper graph(fb.GetBufferPointer(), fb.GetSize());
 
     EXPECT_FALSE(_builder.isApplicable(_handle, graph));
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Failed to find tensor with UID"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_ERROR, "MX matmul plan builder isApplicable failed"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "(plugin status 3)"))
         << recorder.getRecordedLogsAsString();
 }
 

@@ -20,6 +20,9 @@ class IPlanBuilder
 public:
     virtual ~IPlanBuilder() = default;
 
+    // Returns false for a graph this builder does not serve. A decline throws a
+    // HipdnnPluginException with BAD_PARAM or NOT_APPLICABLE, which is logged at info;
+    // any other exception is a real error, still reported as false but logged at error.
     virtual bool
         isApplicable(const HipdnnEnginePluginHandle& handle,
                      const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
