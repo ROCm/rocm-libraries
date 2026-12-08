@@ -21,7 +21,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Common.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaHeadPad.hpp"
@@ -527,7 +527,7 @@ compilation::KpackModuleCache& moduleCache()
 
 const flydsl_sdpa::HeadPadDispatchHandler& dispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_compiler;
+    static const compilation::HiprtcKernelCompiler s_compiler;
     static const compilation::KpackKernelLoader s_loader(moduleCache());
     static const PrefillDispatchHandler s_inner(s_compiler, s_loader);
     static const flydsl_sdpa::HeadPadDispatchHandler s_handler(s_inner, s_loader);

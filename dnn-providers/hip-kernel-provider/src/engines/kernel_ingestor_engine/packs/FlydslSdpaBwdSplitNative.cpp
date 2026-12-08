@@ -4718,7 +4718,8 @@ public:
                                                         std::move(object.target),
                                                         std::move(object.sha256),
                                                         source.signature,
-                                                        std::move(object.bytes)});
+                                                        std::move(object.bytes),
+                                                        std::string(name)});
         };
         if constexpr(C2)
         {
@@ -5845,7 +5846,8 @@ public:
                                                         std::move(object.target),
                                                         std::move(object.sha256),
                                                         source.signature,
-                                                        std::move(object.bytes)});
+                                                        std::move(object.bytes),
+                                                        name});
         };
         save("producer", plan.producerCode);
         save("merge", plan.mergeCode);
@@ -6067,7 +6069,7 @@ void registerFlydslSdpaBwdSplitSymbols(SymbolScope<Handle>& scope)
     addDispatch(PREP_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::PREP>());
     addDispatch(PREP_SINK_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::PREP, true>());
     addDispatch(DKDV_DISPATCH_SYMBOL, flydslSdpaBwdSplitDispatchHandler<Slot::DKDV>());
-    static const HipMlopsKernelCompiler c2Compiler;
+    static const compilation::HiprtcKernelCompiler c2Compiler;
     static const compilation::KpackKernelLoader c2Loader(flydslSdpaBwdSplitKpackModuleCache());
     static const FlydslSdpaBwdSplitDispatchHandler<Slot::DKDV, false, false, true> c2Handler(
         c2Compiler, c2Loader);

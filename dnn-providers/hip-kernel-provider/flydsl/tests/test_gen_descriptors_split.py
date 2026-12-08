@@ -268,8 +268,8 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
     # and every slot's schedule fields are knobs.
     assert by_slot == {
         "prep": ["head_dim", "block_m", "waves_per_eu", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "waves_per_eu"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
+        "dq": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
     }
     for op, slot in zip(SLOT_OPS, SLOTS):
         fields = [
@@ -277,6 +277,8 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
         ]
         assert set(by_slot[slot]) <= set(fields)
         alternatives = gd.ALTERNATIVE_KNOBS[op]
+        if slot in {"dkdv", "dq"}:
+            alternatives |= {"gfx1250_long_causal_bshd"}
         assert not set(by_slot[slot]) & gd.GRAPH_DETERMINED_FIELDS - alternatives
         assert set(by_slot[slot]) == set(fields) & (gd.TUNING_FIELDS | alternatives)
     # reduce_symbol is graph-determined: a dq KMD field, never a knob.

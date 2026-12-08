@@ -92,8 +92,17 @@ def _knob_owners(
 def _assert_exposes_exactly_tuning_fields(ued_path: Path, root: Path) -> None:
     ued = json.loads(ued_path.read_text(encoding="utf-8"))
     for label, op, knobs, fields in _knob_owners(ued, ued_path.parent, root):
-        assert knobs == gen_descriptors.knob_fields(op, fields), label
+        expected = gen_descriptors.knob_fields(op, fields)
         alternatives = gen_descriptors.alternative_knobs(op)
+        # Composite gradient slots must distinguish overlapping gfx1250 policies.
+        if (
+            ued_path.parent.name in {"sdpa_bwd_split", "sdpa_bwd_selective"}
+            and label in {"slot dkdv", "slot dq"}
+            and "gfx1250_long_causal_bshd" in fields
+        ):
+            expected.append("gfx1250_long_causal_bshd")
+            alternatives |= {"gfx1250_long_causal_bshd"}
+        assert knobs == expected, label
         assert (
             not set(knobs) & gen_descriptors.GRAPH_DETERMINED_FIELDS - alternatives
         ), label
@@ -138,8 +147,8 @@ def test_a_slotted_engine_exposes_exactly_each_slots_tuning_fields(
     # head_dim is an alternative of every slot (their tiles overlap).
     assert knobs == {
         "prep": ["head_dim", "block_m", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "role_order"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
+        "dq": ["head_dim", "block_m", "role_order", "gfx1250_long_causal_bshd"],
     }
 
 
@@ -260,6 +269,8 @@ CAPTURE_SAFE = {
     "sdpa_gfx1250_prefill",
     "sdpa_bwd_merged",
     "sdpa_bwd_split",
+    "sdpa_bwd_direct",
+    "sdpa_bwd_selective",
     "gfx950_attention_dense",
     "gfx1151_wmma_attention",
     "gfx1151_wmma_attention_decode",

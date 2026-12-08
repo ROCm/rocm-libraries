@@ -39,7 +39,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#include "engines/hip_mlops_engine/HipMlopsKernelCompiler.hpp"
+#include "compilation/HiprtcKernelCompiler.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Common.hpp"
@@ -1073,7 +1073,7 @@ namespace
 /// graph reaches the engine's own handler unchanged.
 const flydsl_sdpa::HeadPadDispatchHandler& flydslSdpaGfx1250DispatchHandler()
 {
-    static const HipMlopsKernelCompiler s_kernelCompiler;
+    static const compilation::HiprtcKernelCompiler s_kernelCompiler;
     static const compilation::KpackKernelLoader s_kpackLoader(flydslSdpaGfx1250KpackModuleCache());
     static const FlydslSdpaGfx1250DispatchHandler s_engineHandler(s_kernelCompiler, s_kpackLoader);
     static const flydsl_sdpa::HeadPadDispatchHandler s_dispatchHandler(

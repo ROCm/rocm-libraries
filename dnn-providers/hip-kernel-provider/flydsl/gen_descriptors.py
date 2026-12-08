@@ -168,6 +168,8 @@ GRAPH_CAPTURE_OPS: tuple[str, ...] = (
     "sdpa_gfx1250_prefill",
     "sdpa_bwd_merged",
     "sdpa_bwd_split",
+    "sdpa_bwd_direct",
+    "sdpa_bwd_selective",
 )
 # Ops whose engines author `numerical_notes: []`, the claim that the engine's results are
 # bit-for-bit repeatable (no NONDETERMINISTIC note). The claim is per engine and holds for
