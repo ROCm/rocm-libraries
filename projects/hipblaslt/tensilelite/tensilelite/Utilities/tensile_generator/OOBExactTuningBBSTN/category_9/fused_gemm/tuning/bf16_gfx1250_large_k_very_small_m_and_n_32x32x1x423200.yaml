@@ -8,9 +8,17 @@
 # hipblaslt-bench (g04-2 GPU2, after, commit 6fbab63, 10/27) reached 110.02% of MAIDAS
 # (57.9 vs 52.6 TFLOPS); vs MAIDAS (%) is bench GFLOPS / MAIDAS GFLOPS, so below 100%
 # is slower.
-# Leading dimensions are packed: lda = ldb = K, ldc = ldd = M.
+# Every leading dimension is padded to a multiple of 256 bytes (128 bf16 elements):
+# lda = ldb = K and ldc = ldd = M, each rounded up. Exact: [M, N, batch, K, ldd, ldc, lda, ldb].
 # The fork values are the ones that tuning run used for this kernel, taken from its benchmark cache
 # bf16_gfx1250_large_k_very_small_m_and_n/1_BenchmarkProblems/Cijk_Alik_Bljk_BBS_BH_Bias_HA_S_SAV_UserArgs_00_04/00_Final/caches/3b0c1bad7d90/cache.yaml.
+# Pure GEMM (no bias, no scale-alpha-vector, no activation), problem type
+# Cijk_Alik_Bljk_BBS_BH_UserArgs. The tuning parameters, macro tile and 256B-padded leading
+# dimensions are unchanged from the fused config, so this builds the same kernel shape with
+# the epilogue switched off; in the kernel name that is AFC1 -> AFC0.
+# Fused-GEMM winner for 32x32x423200 (11/17, 12/07 沒打敗它).
+# 這個檔案只建這一顆 kernel，不做任何搜尋。
+#
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201]
 GlobalParameters:
@@ -61,20 +69,12 @@ BenchmarkProblems:
     ForkParameters:
     - UseSgprForGRO: [0]
     - ForceDisableShadowInit: [true]
-    - MatrixInstruction: [[16, 16, 32, 1, 1, 1, 1, 2, 2]]
-    - DepthU: [256]
     - TDMInst: [3]
     - TDMIterateMode: [-1]
-    - PrefetchGL2: [2]
-    - ClusterDim: [[1, 1]]
+    - PrefetchGL2: [1]
     - ClusterLocalRead: [1]
-    - HalfPLR: [0]
     - LDSSegmentInterleave: [0]
     - TransposeLDS: [-1]
-    - LdsPadA: [-1]
-    - LdsPadB: [-1]
-    - LdsBlockSizePerPadA: [-1]
-    - LdsBlockSizePerPadB: [-1]
     - LDSTrInst: [false]
     - StaggerU: [0]
     - ScheduleIterAlg: [4]
@@ -84,8 +84,6 @@ BenchmarkProblems:
     - StoreRemapVectorWidth: [0]
     - GlobalReadVectorWidthA: [-1]
     - GlobalReadVectorWidthB: [-1]
-    - VectorWidthA: [-1]
-    - VectorWidthB: [-1]
     - LocalReadVectorWidth: [-1]
     - StoreVectorWidth: [-1]
     - SourceSwap: [true]
@@ -96,15 +94,30 @@ BenchmarkProblems:
     - WavefrontSize: [32]
     - ExpandPointerSwap: [false]
     - AssertFree0ElementMultiple: [8]
+    # auto rather than inherited: a pinned VectorWidth or LdsPad rejects every
+    # candidate whose wave tile disagrees with it
+    - VectorWidthA: [-1]
+    - VectorWidthB: [-1]
+    - LdsPadA: [-1]
+    - LdsPadB: [-1]
+    - LdsBlockSizePerPadA: [-1]
+    - LdsBlockSizePerPadB: [-1]
+    - MatrixInstruction: [[16, 16, 32, 1, 1, 1, 1, 2, 2]]
+    - DepthU: [256]
+    - TileProcessingStrategy: [None]
     - GlobalSplitU: [128]
     - GlobalSplitUAlgorithm: [MultipleBuffer]
     - GlobalSplitUCoalesced: [true]
+    - ClusterDim: [[1, 1]]
+    - HalfPLR: [0]
+    - TDMStoreInst: [false]
+    - CompactLoopStore: [True]
     BenchmarkForkParameters: null
     JoinParameters: null
     BenchmarkJoinParameters: null
     BenchmarkFinalParameters:
     - ProblemSizes:
-      - Exact: [32, 32, 1, 423200]
+      - Exact: [32, 32, 1, 423200, 128, 128, 423296, 423296]
     - ActivationArgs:
       - - Enum: none
     - BiasTypeArgs: [s]
