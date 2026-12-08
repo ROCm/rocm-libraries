@@ -1728,6 +1728,13 @@ _VLLM_WVSPLITK_BIAS = [
 ]
 _VLLM_WVSPLITK_BIAS_NAMES = [f"wvSplitK_vllm_{dt}_tn_n{n}_{tile}" for dt, n, tile in _VLLM_WVSPLITK_BIAS]
 
+# The vLLM wvSplitKQ FP8 kernels, (type of C and D, n, tile).
+_VLLM_WVSPLITKQ = [
+    *[(dt, n, "y2u2") for dt in ("bf16", "f16") for n in (1, 2)],
+    *[(dt, n, "y2u1") for dt in ("bf16", "f16") for n in (3, 4)],
+]
+_VLLM_WVSPLITKQ_NAMES = [f"wvSplitKQ_vllm_f8_{dt}_tn_n{n}_{tile}" for dt, n, tile in _VLLM_WVSPLITKQ]
+
 _SKINNY_TN_ARGS = [
     "SizeSum",
     "SizeFree0",
@@ -1749,7 +1756,7 @@ _SKINNY_TN_ARGS = [
 _WVSPLTK_NAMES = ["wvSpltK_bf16_tn_m1", "wvSpltK_bf16_tn_m2", "wvSpltK_bf16_tn_m4"]
 
 
-@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES])
+@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES])
 def test_wvspltk_code_object_version_matches_library_build(name):
     """Library logic references these kernels, so TensileCreateLibrary links each
     into one code object with Tensile's kernels, which hipBLASLt assembles at its
@@ -1762,7 +1769,7 @@ def test_wvspltk_code_object_version_matches_library_build(name):
 _ARG_BYTES = {"int32": 4, "float32": 4, "address": 8}
 
 
-@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES])
+@pytest.mark.parametrize("name", [*_WVSPLTK_NAMES, *_VLLM_WVSPLITK_NAMES, *_VLLM_WVSPLITKQ_NAMES])
 def test_skinny_tn_args_match_kernarg_layout(name):
     """hipBLASLt packs these kernels' arguments from custom.config alone, back to
     back, so the list must match the kernel's own argument metadata: an argument
@@ -1857,19 +1864,58 @@ def test_vllm_wvsplitk_shipped_config(dt, n, tile):
     )
 
 
+@pytest.mark.parametrize("dt,n,tile", _VLLM_WVSPLITKQ)
+def test_vllm_wvsplitkq_shipped_config(dt, n, tile):
+    """FP8 A and B with scalar scales, C and D in BF16 or FP16, and a bias of
+    D's type on each row of D: the wvSplitK layout and arguments, then the two
+    scale addresses and the bias address. A null bias address adds nothing, so
+    the kernels also serve GEMMs without a bias. Rows past m read the last row
+    and are not written, so m has no bound, and each lane loads 16 bytes of K
+    at a time."""
+    name = f"wvSplitKQ_vllm_f8_{dt}_tn_n{n}_{tile}"
+    ck_root = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
+    valid, msg = validateCustomKernelMetadata(name, ck_root)
+    assert valid, msg
+
+    config = getCustomKernelConfig(name, {}, ck_root)
+    pt = config["ProblemType"]
+    d = {"bf16": "b", "f16": "h"}[dt]
+    assert (pt["DataType"], pt["DestDataType"], pt["ComputeDataType"]) == ("F8", d, "s")
+    assert pt["UseScaleAB"] == "Scalar"
+    assert (pt["TransposeA"], pt["TransposeB"]) == (True, False)
+    assert not pt.get("Activation") and not pt.get("UseScaleAlphaVec")
+    assert (pt["UseBias"], pt["BiasSrc"], pt["BiasDataTypeList"]) == (1, "D", [d])
+    assert readCustomKernelConfig(name, ck_root)["Features"]["SupportsBias"] is True
+    assert config["AssertSizeEqual"] == {1: n, 2: 1}
+    assert "AssertSizeGreaterThan" not in config
+    assert "AssertSizeLessThan" not in config
+    assert config["AssertSummationElementMultiple"] == 16
+    assert config["StaggerU"] == 0
+    for key in _UNIT_STRIDE_KEYS:
+        assert config[key] == {0: 1}, key
+    ck = config["CustomKernel"]
+    assert ck["grid"] == ["ComputeUnits", "One", "One"]
+    assert ck["threads"] == [64, 16, 1]
+    assert [a["semantic"] for a in ck["args"]] == [
+        *_SKINNY_TN_ARGS, "AddressScaleA", "AddressScaleB", "AddressBias"]
+    assert ck["uniformSummationOrder"] is True
+
+
 _HALF = 4
+_FLOAT8 = 15
+_BFLOAT16 = 7
 _GFX950_HEADER = {
     "ScheduleName": "gfx950",
     "ArchitectureName": "gfx950",
 }
 
 
-def _plain_tn_problem_type(dataType):
+def _plain_tn_problem_type(dataType, destDataType=None, useScaleAB=None):
     """Plain TN GEMM, with every unlisted field at its TensileLite default."""
-    return {
+    problemType = {
         "OperationType": "GEMM",
         "DataType": dataType,
-        "DestDataType": dataType,
+        "DestDataType": dataType if destDataType is None else destDataType,
         "ComputeDataType": 0,
         "HighPrecisionAccumulate": True,
         "TransposeA": True,
@@ -1878,6 +1924,9 @@ def _plain_tn_problem_type(dataType):
         "Batched": True,
         "SupportUserArgs": True,
     }
+    if useScaleAB is not None:
+        problemType["UseScaleAB"] = useScaleAB
+    return problemType
 
 
 def _boxes_overlap(a, b):
@@ -1902,58 +1951,89 @@ def _box_covered(box, boxes):
     return all(any(inside(p, b) for b in boxes) for p in itertools.product(*corners))
 
 
+def _with_bias(problemType):
+    """The same problem type with a bias of D's type on each row of D."""
+    return {**problemType, "UseBias": 1, "BiasSrc": "D", "BiasDataTypeList": [problemType["DestDataType"]]}
+
+
 _PLAIN_RANGE = {
     7: "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_UserArgs.yaml",
     _HALF: "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_UserArgs.yaml",
 }
+_F8_RANGE = "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_{}_UserArgs.yaml"
 
 
 @needs_logic_corpus
 @pytest.mark.parametrize(
-    "rel,dataType,kernels,bias",
+    "rel,problemType,kernels,plainRel",
     [
         (
             _PLAIN_RANGE[7],
-            7,
+            _plain_tn_problem_type(_BFLOAT16),
             set(_WVSPLTK_NAMES) | {name for name in _VLLM_WVSPLITK_NAMES if "_bf16_" in name},
-            False,
+            None,
         ),
         (
             _PLAIN_RANGE[_HALF],
-            _HALF,
+            _plain_tn_problem_type(_HALF),
             {name for name in _VLLM_WVSPLITK_NAMES if "_f16_" in name},
-            False,
+            None,
         ),
         (
             "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_BBS_BH_Bias_B_UserArgs.yaml",
-            7,
+            _with_bias(_plain_tn_problem_type(_BFLOAT16)),
             {name for name in _VLLM_WVSPLITK_BIAS_NAMES if "_bf16_" in name},
-            True,
+            _PLAIN_RANGE[7],
         ),
         (
             "gfx950/gfx950/Range/gfx950_Cijk_Alik_Bljk_HHS_BH_Bias_H_UserArgs.yaml",
-            _HALF,
+            _with_bias(_plain_tn_problem_type(_HALF)),
             {name for name in _VLLM_WVSPLITK_BIAS_NAMES if "_f16_" in name},
-            True,
+            _PLAIN_RANGE[_HALF],
+        ),
+        (
+            _F8_RANGE.format("F8BS_BH_SAB"),
+            _plain_tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar"),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_bf16_" in name},
+            None,
+        ),
+        (
+            _F8_RANGE.format("F8HS_BH_SAB"),
+            _plain_tn_problem_type(_FLOAT8, _HALF, "Scalar"),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_f16_" in name},
+            None,
+        ),
+        (
+            _F8_RANGE.format("F8BS_BH_Bias_B_SAB"),
+            _with_bias(_plain_tn_problem_type(_FLOAT8, _BFLOAT16, "Scalar")),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_bf16_" in name},
+            _F8_RANGE.format("F8BS_BH_SAB"),
+        ),
+        (
+            _F8_RANGE.format("F8HS_BH_Bias_H_SAB"),
+            _with_bias(_plain_tn_problem_type(_FLOAT8, _HALF, "Scalar")),
+            {name for name in _VLLM_WVSPLITKQ_NAMES if "_f16_" in name},
+            _F8_RANGE.format("F8HS_BH_SAB"),
         ),
     ],
 )
-def test_skinny_tn_range_logic(rel, dataType, kernels, bias):
+def test_skinny_tn_range_logic(rel, problemType, kernels, plainRel):
     """hipBLASLt reaches the skinny TN kernels through these Range files. A custom
     kernel takes the logic file's problem type. The kernels support no
     activation or scale vector, so the plain files' type must be plain GEMM in
-    the kernels' data type, and the bias files' type adds only a bias of D's
-    type. The kernels with a bias epilogue serve both: a plain GEMM passes a
-    null bias address, which adds nothing. Types are compared after TensileLite
-    fills in defaults, since a logic file may write a default out or leave it
-    implicit. Keys are [m_min, m_max, n_min, n_max, batch_min, batch_max, K_min,
-    K_max], -1 unbounded. hipBLASLt takes the first row containing the problem,
-    so the rows must not overlap, and each must sit inside its kernel's
-    predicates. Each solution lists its kernel's arguments, the bias address
-    included, and refuses a user split-K or WGM override: the kernels take
-    neither, and hipBLASLt would run a split-K by passing the workspace as C
-    and D. A bias file names the same devices and CU count as its plain file,
-    so that hipBLASLt searches both for the same devices.
+    the kernels' data types, with scalar A and B scales for the FP8 kernels, and
+    the bias files' type adds only a bias of D's type. The kernels with a bias
+    epilogue serve both: a plain GEMM passes a null bias address, which adds
+    nothing. Types are compared after TensileLite fills in defaults, since a
+    logic file may write a default out or leave it implicit. Keys are [m_min,
+    m_max, n_min, n_max, batch_min, batch_max, K_min, K_max], -1 unbounded.
+    hipBLASLt takes the first row containing the problem, so the rows must not
+    overlap, and each must sit inside its kernel's predicates. Each solution
+    lists its kernel's arguments, the bias address included, and refuses a user
+    split-K or WGM override: the kernels take neither, and hipBLASLt would run a
+    split-K by passing the workspace as C and D. A bias file names the same
+    devices and CU count as its plain file, so that hipBLASLt searches both for
+    the same devices.
 
     The BF16 file must also share the placeholder of the shipped plain-GEMM
     Equality file beside it. That is a fact about two corpus files, so
@@ -1963,11 +2043,8 @@ def test_skinny_tn_range_logic(rel, dataType, kernels, bias):
         doc = yaml.safe_load(f)
     assert doc["LibraryType"] == "Range"
     assert {k: doc[k] for k in _GFX950_HEADER} == _GFX950_HEADER
-    expected = _plain_tn_problem_type(dataType)
-    if bias:
-        expected.update(UseBias=1, BiasSrc="D", BiasDataTypeList=[dataType])
     actualType = ProblemType(deepcopy(doc["ProblemType"]), False).state
-    expectedType = ProblemType(expected, False).state
+    expectedType = ProblemType(deepcopy(problemType), False).state
     assert actualType == expectedType
 
     names = {s["SolutionIndex"]: s["CustomKernel"]["name"] for s in doc["Solutions"]}
@@ -1977,11 +2054,11 @@ def test_skinny_tn_range_logic(rel, dataType, kernels, bias):
         for b, nameB in rows[i + 1 :]:
             assert not _boxes_overlap(a, b), (a, nameA, b, nameB)
 
-    if bias:
+    if plainRel:
         # A problem without a bias also matches the bias type. hipBLASLt searches
         # the plain-GEMM file first, so rows inside its rows keep those problems
         # on the plain-GEMM rows.
-        with open(require_logic_file(_PLAIN_RANGE[dataType])) as f:
+        with open(require_logic_file(plainRel)) as f:
             plain = yaml.safe_load(f)
         plainRows = [key for key, _ in plain["ExactLogic"]]
         for key, name in rows:
@@ -2006,6 +2083,7 @@ def test_skinny_tn_range_logic(rel, dataType, kernels, bias):
             if dim in config.get("AssertSizeLessThan", {}):
                 assert -1 < hi < config["AssertSizeLessThan"][dim], (name, dim)
         assert key[6] >= config["AssertSummationElementMultiple"], name
+
 
 
 # ---------------------------------------------------------------------------

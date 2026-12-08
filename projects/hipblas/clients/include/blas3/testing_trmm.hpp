@@ -484,18 +484,43 @@ void testing_trmm(const Arguments& arg)
         CHECK_HIPBLAS_ERROR(hipblasGetStream(handle, &stream));
         CHECK_HIPBLAS_ERROR(hipblasSetPointerMode(handle, HIPBLAS_POINTER_MODE_DEVICE));
 
+        // in place, B is also the output and is not rotated twice
+        size_t flush_batch_count = inplace ? hipblas_flush_batch_count(arg, dA, dB)
+                                           : hipblas_flush_batch_count(arg, dA, dB, *dOut);
+        device_rotating_buffer<T> dA_rot(dA, dA.nmemb(), flush_batch_count);
+        device_rotating_buffer<T> dB_rot(dB, dB.nmemb(), flush_batch_count);
+        device_rotating_buffer<T> dOut_rot(*dOut, dOut->nmemb(), inplace ? 1 : flush_batch_count);
+        CHECK_DEVICE_ALLOCATION(dA_rot.memcheck());
+        CHECK_DEVICE_ALLOCATION(dB_rot.memcheck());
+        CHECK_DEVICE_ALLOCATION(dOut_rot.memcheck());
+
         int runs = arg.cold_iters + arg.iters;
         for(int iter = 0; iter < runs; iter++)
         {
+            size_t flush_index = (iter + 1) % flush_batch_count;
             if(iter == arg.cold_iters)
             {
                 getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
             }
 
-            DAPI_DISPATCH(
-                hipblasTrmmFn,
-                (handle, side, uplo, transA, diag, M, N, d_alpha, dA, lda, dB, ldb, *dOut, ldOut));
+            auto* dB_iter   = dB_rot[flush_index];
+            auto* dOut_iter = inplace ? dB_iter : dOut_rot[flush_index];
+            DAPI_DISPATCH(hipblasTrmmFn,
+                          (handle,
+                           side,
+                           uplo,
+                           transA,
+                           diag,
+                           M,
+                           N,
+                           d_alpha,
+                           dA_rot[flush_index],
+                           lda,
+                           dB_iter,
+                           ldb,
+                           dOut_iter,
+                           ldOut));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
         getFrequencyMonitor().stop();

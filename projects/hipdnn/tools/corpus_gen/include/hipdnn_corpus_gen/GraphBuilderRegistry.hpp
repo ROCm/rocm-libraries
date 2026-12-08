@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -60,16 +61,18 @@ inline std::optional<hipdnn_flatbuffers_sdk::data_objects::DataType>
     };
 
     const auto alias = s_aliases.find(name);
-    const std::string canonical = alias == s_aliases.end() ? name : alias->second;
+    const auto& canonical = alias == s_aliases.end() ? name : alias->second;
 
-    // NLOHMANN_JSON_SERIALIZE_ENUM maps an unknown name to its first entry (UNSET);
-    // the round trip turns that into a refusal.
-    const auto type = nlohmann::json(canonical).get<DataType>();
-    if(type == DataType::UNSET || nlohmann::json(type).get<std::string>() != canonical)
+    const nlohmann::json encodedName = canonical;
+    try
+    {
+        const auto type = encodedName.get<DataType>();
+        return type == DataType::UNSET ? std::nullopt : std::optional{type};
+    }
+    catch(const std::invalid_argument&)
     {
         return std::nullopt;
     }
-    return type;
 }
 
 /// Reads a resolved argument as a dims list, by name. Never by position: metadata argument

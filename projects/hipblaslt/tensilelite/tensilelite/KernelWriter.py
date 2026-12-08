@@ -570,6 +570,9 @@ class StateValues:
   dcpTokenGate: bool                     = False
   # Number of WaveIdx bits packed from ArgType bit 8.
   tdmWaveIdBitsInArgType: int            = 0
+  # The host selects the pure-gemm store pass through ArgType bit 29
+  # (KernelWriterAssembly.pureGemmArgBitEnabled).
+  pureGemmArgBit: bool                   = False
   scheduleGROverBarrier: bool            = False
   numLDSBlk: int                         = 0
   # Loop bodies emitted per unroll-loop iteration. Each advances the LDS tokens
@@ -619,6 +622,8 @@ class StateValues:
     # runtime gate + both push/local versions (default, unchanged behavior);
     # "PUSH"/"LOCAL" emit only that single version (gate hoisted to caller).
     self.fusedA2ADispatchMode = "BOTH"
+    # gfx1250 GemmA2A direct stores of the PUSH replay being emitted (Components.GlobalWriteBatch.FusedA2ADirect).
+    self.fusedA2ADirect = None
 
     self.preloadGuard = []
     self.tmpvgpr = {}
@@ -3860,8 +3865,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
     # read would start at the K-advanced base, where tensor dim1 (SizeL) no
     # longer bounds K, and can run past the end of A/B.
+    # TailFolding: the partial iteration is an unrolled one, so only an empty K range (an empty StreamK work
+    # unit, whose K dim is negative) runs none.
     skipZeroIterLoads = None
-    if (kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"]
+    tfNoRap = kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]
+    if (kernel["enableTDMA"] and kernel["enableTDMB"] and (not kernel["NoTailLoop"] or tfNoRap)
         and self.states.currentTileWork.k_start is not None):
       skipZeroIterLoads = Label(self.labels.getNameInc("PapSkipZeroIterLoads"), "")
       module.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
@@ -10668,7 +10676,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Grouped GEMM but has to piggy back on Strided Batched GEMM logic.
     #if kernel["ProblemType"]["SupportUserArgs"]:
     # 0: normal, 1: hbm, 2: user args, 3: general batched;
-    # bit 8 = TDM wave-parity, bit 9 = device scalar alpha.
+    # bit 8 = TDM wave-parity, bit 9 = device scalar alpha, bit 29 = host pure-gemm call.
     self.defineSgpr("ArgType", 1)
 
     # To avoid corrupting tmp sgprs that may be used around the assert,
@@ -10785,7 +10793,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # n_shard = FusedAM / FusedW, divided once in the prologue (W is not a
       # power of two, so this is a real u32 divide, not a shift).
       self.defineSgpr("FusedNShard", 1)
-      # ceil(N / MT1), needed by both the counter3 address and the handshake's
+      # ceil(N / (MT1 * tiles per band)), needed by both the counter3 address and the handshake's
       # counter index; latched so the two do not each recompute it.
       self.defineSgpr("FusedTokenTiles", 1)
       # Offset of this WG's peer group within the kernarg segment. Every pointer
@@ -12419,14 +12427,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           keptItems.append(item)
         elif isinstance(item, SBarrier) and not clusterHandoff \
              and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in item.comment:
+             and "PGR bypass sync" not in item.comment \
+             and "SDMA handshake sync" not in item.comment:
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast
           # prologue arrive, are placed deliberately by other components and
           # carry no LDS token, so preserve them rather than dropping a half of
-          # a cluster handshake. The PGR bypass syncs are matched on the comment
-          # attribute: str() drops comments under --disable-asm-comments.
+          # a cluster handshake. The PGR bypass and SDMA handshake syncs are matched
+          # on the comment attribute: str() drops comments under --disable-asm-comments.
           removedCount += 1
           continue
         else:
@@ -13256,7 +13265,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """Compare the named ArgType domain (low 8 bits) to *value*.
 
     Bits above the low byte of sgpr ArgType are internal side channels: bit 8
-    is TDM wave parity and bit 9 is device scalar alpha. Masking every named
+    is TDM wave parity, bit 9 is device scalar alpha and bit 29 is the host's
+    pure-gemm bit. Masking every named
     value test keeps == 2 / == 3 dispatch correct independent of those flags
     (persistent graWorkGroup is emitted before parity packing but runs after it
     on tile N+1).

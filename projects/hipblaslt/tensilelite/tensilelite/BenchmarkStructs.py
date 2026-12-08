@@ -27,6 +27,7 @@ import itertools
 
 from .Common.ValidParameters import checkParametersAreValid, validateInternalSupportParams
 from .Common import print1, print2, hasParam, printExit
+from .Common.PureGemmCall import PureGemmCallModes
 from .Common.GlobalParameters import defaultBenchmarkCommonParameters, globalParameters, \
                                             defaultBatchedBenchmarkFinalProblemSizes, \
                                             defaultBenchmarkFinalProblemSizes
@@ -216,6 +217,7 @@ class BenchmarkProcess:
         biasTypesConf  = ""
         factorDimConf  = ""
         deviceScalarAlphaModes = None
+        pureGemmCallModes = None
         icacheFlush = None
         gateTypesConf = ""
         if "BenchmarkFinalParameters" in config:
@@ -242,6 +244,15 @@ class BenchmarkProcess:
                       or any(type(mode) is not bool for mode in deviceScalarAlphaModes)
                       or len(set(deviceScalarAlphaModes)) != len(deviceScalarAlphaModes)):
                     printExit("DeviceScalarAlpha must be a non-empty list of distinct booleans.")
+                if "PureGemmCall" in bfp:
+                  if pureGemmCallModes is not None:
+                    printExit("Duplicated PureGemmCall.")
+                  pureGemmCallModes = bfp["PureGemmCall"]
+                  if (not isinstance(pureGemmCallModes, list)
+                      or not pureGemmCallModes
+                      or any(mode not in PureGemmCallModes for mode in pureGemmCallModes)
+                      or len(set(pureGemmCallModes)) != len(pureGemmCallModes)):
+                    printExit("PureGemmCall must be a non-empty list of distinct modes from %s." % list(PureGemmCallModes))
                 if "ICacheFlush" in bfp:
                   if icacheFlush is not None:
                     printExit("Duplicated ICacheFlush.")
@@ -264,6 +275,7 @@ class BenchmarkProcess:
         self.activationArgs = ActivationArgs(self.problemType, activationConf)
         self.factorDimArgs  = FactorDimArgs(self.problemType, factorDimConf)
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
+        self.pureGemmCallModes = pureGemmCallModes
         self.icacheFlushArgs = icacheFlush
         self.gateTypesArgs = GateTypeArgs(self.problemType, gateTypesConf)
 
@@ -348,7 +360,8 @@ class BenchmarkProcess:
                 self.icacheFlushArgs, \
                 self.benchmarkStepIdx, \
                 gateTypeArgs=self.gateTypesArgs,
-                deviceScalarAlphaModes=self.deviceScalarAlphaModes)
+                deviceScalarAlphaModes=self.deviceScalarAlphaModes,
+                pureGemmCallModes=self.pureGemmCallModes)
         self.benchmarkSteps.append(benchmarkStep)
         self.benchmarkStepIdx += 1
 
@@ -419,7 +432,7 @@ def constructLazyForkPermutations(forkParams, paramGroups):
 class BenchmarkStep:
     """A single benchmark step which consists of constant and fork parameters and a set of sizes"""
 
-    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None):
+    def __init__(self, forkParams, constantParams, paramGroups, customKernels, internalSupportParams, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, idx, gateTypeArgs=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
         """Basic constructor storing each argument"""
         self.forkParams = forkParams
         self.constantParams = constantParams
@@ -430,6 +443,7 @@ class BenchmarkStep:
         self.biasTypeArgs = biasTypeArgs
         self.factorDimArgs = factorDimArgs
         self.deviceScalarAlphaModes = deviceScalarAlphaModes
+        self.pureGemmCallModes = pureGemmCallModes
         self.activationArgs = activationArgs
         self.icacheFlushArgs = icacheFlushArgs
         self.gateTypeArgs = gateTypeArgs
