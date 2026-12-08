@@ -1648,3 +1648,48 @@ def test_exit_paths_through_the_fused_arms_are_checked(monkeypatch):
     tails = {tuple(names[-2:]): count for names, count in seen}
     assert tails[("NGLL_C0_INIT", "NLL_C0_FUSED")] == tails[("NGLL_C0", "NLL_C0")] > 0
     assert tails[("NGLL_C1_INIT", "NLL_C1_FUSED")] == tails[("NGLL_C1", "NLL_C1")] > 0
+
+
+def _emit_loop_errors(monkeypatch, label, before):
+    """Wrap _emitLoop so ``before(scheduler, emitted_3d)`` runs ahead of the
+    body named ``label``; returns the list its RuntimeErrors are added to."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    real = ls.LogicalScheduler._emitLoop
+    raised = []
+
+    def spy(self, writer, kernel, name, emitted_3d, *args, **kwargs):
+        if name != label:
+            return real(self, writer, kernel, name, emitted_3d, *args, **kwargs)
+        before(self, emitted_3d)
+        try:
+            return real(self, writer, kernel, name, emitted_3d, *args, **kwargs)
+        except RuntimeError as error:
+            raised.append(str(error))
+            raise
+
+    monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", spy)
+    return raised
+
+
+@pytest.mark.parametrize("spill", [False, True], ids=["tail-has-gaps", "tail-spills"])
+def test_entry_scale_reads_with_no_c0_schedule_fail_the_build_by_name(monkeypatch, spill):
+    """C1's entry scale reads are held to C0's schedule: the reads its tail
+    has no gap for spill into it, and the wait ahead of them is sized from
+    its scale loads. A C1 built with no C0 schedule says so, whether or not
+    its tail spills."""
+    from tensilelite.Components.Subtile import InstructionScheduler, SchedulePasses
+    if spill:
+        place = InstructionScheduler.placeScaleShadowReads
+
+        def noGap(entries, gaps, start, **kwargs):
+            return place(entries, gaps, start, **dict(kwargs, tiers=()))
+
+        monkeypatch.setattr(InstructionScheduler, "placeScaleShadowReads", noGap)
+        monkeypatch.setattr(SchedulePasses, "placeScaleShadowReads", noGap)
+
+    def forgetC0(scheduler, _emitted_3d):
+        scheduler._mainloopC0Schedule = None
+
+    raised = _emit_loop_errors(monkeypatch, "MAINLOOP_C1", forgetC0)
+    assert _codegen_kernel().err != 0
+    assert len(raised) == 1 and "entry scale reads with no MAINLOOP_C0 schedule" in raised[0]
